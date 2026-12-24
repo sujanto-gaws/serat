@@ -127,7 +127,7 @@ Written by test-engineer as `docs/05-testing/p2-gate-protocol.md` before M2, mir
 
 | Risk | Bearing on P2 | Plan |
 |---|---|---|
-| RISK-001 write-back corrupts notes (Critical) | the whole of C | TC-030 before any cell write ships; hostile suite in CI; the patcher is the only writer of field ranges; the register's "git auto-commit before any view-originated write in first releases" is ruled in C.1 (keep, or replace with the recovery journal architecture.md already names and tauri-app-dev owns) and recorded, never dropped silently |
+| RISK-001 write-back corrupts notes (Critical) | the whole of C | TC-030 before any cell write ships; hostile suite in CI; the patcher is the only writer of field ranges; the register's "git auto-commit before any view-originated write in first releases" is ruled in C.1 (keep, or replace with a pre-write copy; the recovery journal architecture.md names holds unsaved editor buffers, not pre-write copies of a note a view edited, so it does not substitute as it stands) and recorded, never dropped silently |
 | RISK-004 binary parsing is an attack surface (High) | D | ADR-0004 child process with limits and no network; the no-network proof extended to the child; a hostile corpus |
 | RISK-009 extractors are a long tail (Medium) | D | PDF first; the other six FR-BIN-05 formats behind the same trait in D6's order, and any not reached by M4 is an owner scope ruling (D.2); a format with no extractor still indexes (FR-BIN-10) |
 | RISK-015 online-only files (ADR-0018) | F.2 | lands in P2; until then the owner's vault stays local |
@@ -152,7 +152,7 @@ Proposed task list on "go" (numbers continue the permanent scheme; #230 and #231
 
 | # | Subject | Owner | Needs |
 |---|---|---|---|
-| 232 | `[P2/design] Type-note format, registry reload rule, `001_init.sql` additions and INDEX_VERSION 14` (A.1) | architect | D1 |
+| 232 | `[P2/design] Type-note format, registry reload rule, 001_init.sql additions and INDEX_VERSION 14` (A.1) | architect | D1 |
 | 233 | `[P2/design] grammar/sq.ebnf, grammar/lowering.md, grammar/conformance.md` (B.1) | architect | D1 |
 | 234 | `[P2/design] Field patch contract: range, base hash, stale refusal, append order, write echo, unified undo` (C.1) | architect | D1 |
 | 235 | `[P2/design] contracts/extractor.rs, cache layout, PDF first` (D.1) | architect | D1, D6 |
