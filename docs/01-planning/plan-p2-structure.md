@@ -56,7 +56,7 @@ Six workstreams. A, B, D and C.1 can start on day one; C's implementation depend
 
 ### A — Types and fields (FR-STR-01, FR-STR-02, FR-STR-04, FR-STR-05; ADR-0003, C-01, C-02)
 
-1. Architect: type-note format (fields, kinds, required, enumerations, defaults, order; all plain Markdown frontmatter), the registry's reload-within-one-second rule, the `schema/001_init.sql` additions (a `types` table; `INDEX_VERSION` 14), how a type binds to a note (frontmatter `type:` first; folder rules are P3). ADR candidate: "type notes are ordinary notes; the registry is a cache". S–M.
+1. Architect: type-note format (fields, kinds, required, enumerations, defaults, order; all plain Markdown frontmatter), the registry's reload-within-one-second rule, the `schema/001_init.sql` additions (a `types` table; on `assets`, the extraction state, extractor version and content hash columns D.1 fixes; `INDEX_VERSION` 14), how a type binds to a note (frontmatter `type:` first; folder rules are P3). ADR candidate: "type notes are ordinary notes; the registry is a cache". S–M.
 2. Product-analyst: FR-STR-01's acceptance criterion gains the kinds list and the coercion failures' behaviour (a value that will not coerce is indexed as text and reported, never dropped); US-09/US-10 Given/When/Then checked. S.
 3. Rust-core-dev: `serat-index` type registry (load, validate, cache, reload on change through the existing watcher path), FR-STR-04 inline fields indexed from body positions with the fence exclusion (TC-031 asserts the 51,600 decoys produce zero fields), FR-STR-05 coercion into the three typed columns. M–L.
 4. Test-engineer: TC-031 executes against the benchmark vault; a registry reload test (type note edited, dependent query re-typechecks within one second); FR-STR-05 coercion table test. S–M.
@@ -72,8 +72,8 @@ Six workstreams. A, B, D and C.1 can start on day one; C's implementation depend
 
 ### C — Writable tables (FR-VIW-01, FR-VIW-05..08, FR-EDT-08, FR-VLT-06, NFR-MNT-03; ADR-0008, C-04, C-05 not involved)
 
-1. Architect: the patch contract for a field write (target range from the index, base hash, replacement bytes, result), the stale-range refusal and refresh (FR-VIW-07), append-in-type-order for a missing field (FR-VIW-08), the write-echo rule for view writes (FR-VLT-06: the shipped `(path, hash)` suppressor, recorded only after the submit succeeds per §3.2, covers the patcher's writes through the same save path; the task verifies it with a view-write test and rules the two consequences §3.2 names), and how a view write enters the editor's undo stack when the note is open (FR-EDT-08). ADR-0008 is the baseline; an amendment if the contract changes it. M.
-2. Rust-core-dev: the field patcher in `serat-vault` (byte range in, atomic write out, never re-serialise), the property test over a corpus of real notes (TC-030: no byte outside the range changes; the most important test in the plan), the echo suppression, the stale guard. L.
+1. Architect: the patch contract for a field write (target range from the index, base hash, replacement bytes, result), the stale-range refusal and refresh (FR-VIW-07), append-in-type-order for a missing field (FR-VIW-08), the write-echo rule for view writes (FR-VLT-06: the shipped `(path, hash)` suppressor, recorded only after the submit succeeds per §3.2, covers the patcher's writes through the same save path; the task verifies it with a view-write test and rules the two consequences architecture §3.1.1 names), and how a view write enters the editor's undo stack when the note is open (FR-EDT-08). ADR-0008 is the baseline; an amendment if the contract changes it. M.
+2. Rust-core-dev: the field patcher in `serat-vault` (byte range in, atomic write out, never re-serialise), the property test over a corpus of real notes (TC-030: no byte outside the range changes; the most important test in the plan), the view-write echo verification, the stale guard. L.
 3. Frontend-designer: table view spec (typed columns, sort, cell edit affordance, stale-row state, error states) in `docs/03-design/ui`. S–M.
 4. Vue-frontend-dev: FR-VIW-01 table view over the query result; FR-VIW-05 cell editing through the patch command; refresh on stale; unified undo with the open editor. L.
 5. Test-engineer: the hostile suite TC-032 (concurrent external edit during a write), TC-033 (undo/redo across a cell write-back), TC-034 (crash mid-write leaves the file intact, run as a child process killed between write and rename), in CI. M.
@@ -95,7 +95,7 @@ Six workstreams. A, B, D and C.1 can start on day one; C's implementation depend
 ### F — Platform carried from P1
 
 1. NFR-USE-03 themes: the theming study's eleven tasks (ten P2, one P5) in its stated order; tasks 1 and 2 start immediately (task 2 is already on the list as #230; it also fixes three WCAG AA failures of the light theme, an NFR-USE-02 debt).
-2. FR-VLT-12 online-only files (ADR-0018 is still **proposed**; its acceptance by the architect is the first task, then the implementation; RISK-015): list, never download in the background, an explicit open downloads; the locality predicate from #143. M. Owner's week stays on a local vault until this lands.
+2. FR-VLT-12 online-only files (ADR-0018 is still **proposed**; its review by rust-core-dev, tauri-app-dev, vue-frontend-dev and test-engineer and the architect's acceptance are the first task, then the implementation; RISK-015): list, never download in the background, an explicit open downloads; the locality predicate from #143. M. Owner's week stays on a local vault until this lands.
 3. #219 Linux cold start (RISK-016): the `s_shell` split with marks, then the webkit2gtk bootstrap and the post-paint tree listing. Pending by owner decision; proposed for the second half of P2. M.
 4. Budgets: NFR-PRF-05 and NFR-PRF-09 jobs in `budgets.yml` (ADR-0019 rules apply; both get an `ubuntu-latest` asserting job and a Windows report-only job), and the gate report's table gains the two rows. S.
 
@@ -127,9 +127,9 @@ Written by test-engineer as `docs/05-testing/p2-gate-protocol.md` before M2, mir
 
 | Risk | Bearing on P2 | Plan |
 |---|---|---|
-| RISK-001 write-back corrupts notes (Critical) | the whole of C | TC-030 before any cell write ships; hostile suite in CI; the patcher is the only writer of field ranges; the register's "git auto-commit before any view-originated write in first releases" is ruled in C.1 (keep, or replace with the recovery journal) and recorded, never dropped silently |
+| RISK-001 write-back corrupts notes (Critical) | the whole of C | TC-030 before any cell write ships; hostile suite in CI; the patcher is the only writer of field ranges; the register's "git auto-commit before any view-originated write in first releases" is ruled in C.1 (keep, or replace with the recovery journal architecture.md already names and tauri-app-dev owns) and recorded, never dropped silently |
 | RISK-004 binary parsing is an attack surface (High) | D | ADR-0004 child process with limits and no network; the no-network proof extended to the child; a hostile corpus |
-| RISK-009 extractors are a long tail (Medium) | D | PDF first; Office and CSV behind the same trait only after M4; a format with no extractor still indexes (FR-BIN-10) |
+| RISK-009 extractors are a long tail (Medium) | D | PDF first; the other six FR-BIN-05 formats behind the same trait in D6's order, and any not reached by M4 is an owner scope ruling (D.2); a format with no extractor still indexes (FR-BIN-10) |
 | RISK-015 online-only files (ADR-0018) | F.2 | lands in P2; until then the owner's vault stays local |
 | RISK-016 Linux cold start | F.3 (#219) | P2 fix by owner decision; timing D5 |
 | RISK-017 checkpoint flush contention on Windows | C, D add write and extraction traffic | the FR-VLT-04 and prf03 excusal rules stand; extraction writes go through the same single writer and are budgeted apart (NFR-PRF-09) |
@@ -152,7 +152,7 @@ Proposed task list on "go" (numbers continue the permanent scheme; #230 and #231
 
 | # | Subject | Owner | Needs |
 |---|---|---|---|
-| 232 | `[P2/design] Type-note format, registry reload rule, schema 002 and INDEX_VERSION 13` (A.1) | architect | D1 |
+| 232 | `[P2/design] Type-note format, registry reload rule, `001_init.sql` additions and INDEX_VERSION 14` (A.1) | architect | D1 |
 | 233 | `[P2/design] grammar/sq.ebnf, grammar/lowering.md, grammar/conformance.md` (B.1) | architect | D1 |
 | 234 | `[P2/design] Field patch contract: range, base hash, stale refusal, append order, write echo, unified undo` (C.1) | architect | D1 |
 | 235 | `[P2/design] contracts/extractor.rs, cache layout, PDF first` (D.1) | architect | D1, D6 |
@@ -161,7 +161,7 @@ Proposed task list on "go" (numbers continue the permanent scheme; #230 and #231
 | 238 | `[P2/test] P2 gate protocol` (§6) | test-engineer | 233, 234 |
 | 239 | `[P2/design] Dark token set and theme-matrix contrast table` (theming task 1) | frontend-designer | D4 |
 | 240 | `[P2/impl] Type registry, inline-field indexing with the fence exclusion, typed coercion` (A.3) | rust-core-dev | 232, 236 |
-| 241 | `[P2/design+impl] Accept ADR-0018, then FR-VLT-12 online-only files` (F.2) | architect, then rust-core-dev and tauri-app-dev | D7 |
+| 241 | `[P2/design+impl] Review and accept ADR-0018, then FR-VLT-12 online-only files` (F.2) | architect with the four implementing roles' review, then rust-core-dev and tauri-app-dev | D7 |
 | 242 | `[P2/test] NFR-PRF-05 and NFR-PRF-09 budget jobs (ADR-0019)` (F.4) | test-engineer | 233 for the query shape, 235 for the extraction unit |
 
 #230 (theming task 2) is on the shared task list, ready now, and needs no decision; it gets its `tasks-p2-structure.md` row on "go". Tasks for B.2 onward, C.2 onward and D.2 onward are opened when their design task merges, each citing its FR/NFR/US IDs and ADRs (working agreement 2).
