@@ -393,7 +393,7 @@ P1 needs five reads and has no SQ (C-03, ADR-0010: SQ is P2). Each read is a **f
 
 #### 4.6 P2 additions: declared types, extraction state, `INDEX_VERSION` 14
 
-**Status: specified by task #232, applied by task #240.** Until #240 merges, `schema/001_init.sql` is at version 13 and is the correct description of the index. #240 makes these changes to that file in place and sets `PRAGMA user_version = 14` and `INDEX_VERSION = 14` in the same commit. There is no migration: every index is rebuilt on first open (ADR-0002, §4.3). The type-note format, the coercion rules and the reload rule are ADR-0021.
+**Status: specified by task #232, applied by task #240.** Until #240 merges, `schema/001_init.sql` is at version 13 and is the correct description of the index. One column is already in it, unused: `fields.on_task` (task #245). #240 makes the other changes to that file in place and sets `PRAGMA user_version = 14` and `INDEX_VERSION = 14` in the same commit. There is no migration: every index is rebuilt on first open (ADR-0002, §4.3). The type-note format, the coercion rules and the reload rule are ADR-0021.
 
 **`types`: one row per type note** (FR-STR-01, FR-STR-02). It is a cache of declarations whose source is the notes (C-02).
 
@@ -416,13 +416,29 @@ CREATE UNIQUE INDEX ux_types_active ON types(name) WHERE active = 1;
 
 The key is `note_id`, not the name: two notes may declare one name, and both must be visible to report the conflict. The path is `notes.path`, so a rename leaves no second copy to update. The writer clears `active` before setting it, because the unique index is checked per statement.
 
-**`fields`: one column more** (FR-STR-05). `val_text` holds the literal as written, for every row. `lit_kind` lets a changed or removed declaration be applied from the index alone, with the same result as a rebuild.
+**`types_stale`: which types are still being re-coerced** (ADR-0021 Amendment 1 §4). It stays empty unless the short-transaction fallback is used. The executor refuses a query that consulted a type listed here.
+
+```sql
+CREATE TABLE types_stale (
+    name       TEXT    PRIMARY KEY,         -- a type name, declared or no longer declared
+    after_note INTEGER NOT NULL DEFAULT 0   -- notes of this type up to this id are done
+) WITHOUT ROWID;
+```
+
+**`fields`: two columns more** (FR-STR-04, FR-STR-05). `val_text` holds the literal as written, for every row. `lit_kind` lets a changed or removed declaration be applied from the index alone, with the same result as a rebuild.
 
 ```sql
     -- in CREATE TABLE fields, after val_text
     lit_kind   TEXT    NOT NULL CHECK (lit_kind IN ('text','num','date','bool')),
                                            -- the kind serat-parse inferred, before any declaration
+    -- after source; #240 removes the DEFAULT 0 that 001_init.sql carries until then
+    on_task    INTEGER NOT NULL CHECK (on_task IN (0,1)),
+                                           -- 1: written on a checkbox item, so the task's and not the note's
+    -- with the table's other checks
+    CHECK (on_task = 0 OR source = 'inline'),
 ```
+
+Every read of a note's own value has `on_task = 0`. What counts as a task line, and which reads this covers, is ADR-0021 Amendment 1 §1. Inferred and declared values are coerced by the same functions, so `val_date` always holds the `T` form (§3 there).
 
 **`assets`: the extraction columns** (FR-BIN-05, FR-BIN-08, FR-BIN-09, FR-BIN-10). This replaces the P1 table.
 
@@ -1241,18 +1257,20 @@ Seven passes, none of which can loop: resolve the source, collect referenced fie
       SELECT n.id AS note_id, n.hash AS base_hash, ..., f3.val_date AS f3_date, f3.id AS f3_id
       FROM notes n
       LEFT JOIN fields f3 ON f3.note_id = n.id AND f3.key = :due
-        AND f3.id = (SELECT min(x.id) FROM fields x WHERE x.note_id = n.id AND x.key = :due)
+        AND f3.id = (SELECT min(x.id) FROM fields x
+                     WHERE x.note_id = n.id AND x.key = :due AND x.on_task = 0)
       ...
       WHERE n.type = :type AND f1.val_text IS NOT :done
         AND EXISTS (SELECT 1 FROM fields x
-                    WHERE x.note_id = n.id AND x.key = :lens AND x.val_text = :pm)
+                    WHERE x.note_id = n.id AND x.key = :lens AND x.val_text = :pm
+                      AND x.on_task = 0)
     ), l1 AS (... the rollup, as "remaining" ...), l2 AS (... "slipping" ...)
     SELECT note_id, base_hash, patchable, path, ... FROM l2
     ORDER BY grp ASC NULLS LAST, v2 DESC NULLS LAST, f3_date ASC NULLS LAST, path ASC
     LIMIT :cap
 
 - IS NOT rather than != — a missing field pivots to NULL, and NULL != 'done' drops the row. A project with no status set is exactly the row a status filter should surface. The same holds under `not`: every condition is true or false, never unknown (ADR-0022).
-- The join takes only the lowest `fields.id` for its key. A scalar key written twice in a note would otherwise return the note twice.
+- The join takes only the lowest `fields.id` for its key, among rows that are the note's own (`on_task = 0`). A scalar key written twice in a note would otherwise return the note twice.
 - Provenance columns — every editable cell ships the fields.id that produced it, and its row ships the note id and base_hash. Together they are the cell anchor the write-back patcher needs. Computed columns have none, which is why the UI renders them read-only. `patchable` is 0 for an asset with no sidecar (FR-BIN-19).
 - EXISTS for list membership — a list-valued field is many rows, and joining it would multiply the result set.
 - NULLS LAST — an undated project must not float to the top of a due-date sort.
@@ -1274,7 +1292,7 @@ The rules and their reasons are in ADR-0008 Amendment 1 (task #234). The steps:
 1.  The cell carries an anchor: path, field key, field id, and the file hash at the time the row was read. The index resolves it to a byte range in one statement that matches all four, because a field id can be reused after a reindex. If nothing matches, serat-app reads and hashes the file: a different hash is Refused{StaleHash} with that hash, and the same hash is Refused{RangeMoved}, because the note was reindexed and its ids changed.
 2.  Under the per-path lock, the core re-reads the file and verifies the hash. A mismatch refuses the write and returns Refused{StaleHash} with the current hash — an expected outcome, not an error.
 3.  It verifies, by parsing those bytes, that the recorded range still contains the field it claims to. A mismatch returns Refused{RangeMoved}.
-4.  It replaces exactly those bytes with the new value, encoded as one scalar or one flow list. Nothing else in the file is touched — no reflow, no key reordering, no re-serialisation. The result is parsed and compared before anything is written: the target reads back as the value asked for, and every other field is unchanged.
+4.  It replaces exactly those bytes with the new value, encoded as one scalar. Lists and repeated keys are read-only in P2 (ADR-0008, *Amendment 1, narrowed for views*). Nothing else in the file is touched — no reflow, no key reordering, no re-serialisation. The result is parsed and compared before anything is written: the target reads back as the value asked for, and every other field is unchanged.
 5.  It keeps a copy of the previous bytes in `.serat/prewrite/` (RISK-001), then writes to a temporary file, re-hashes the target and renames. The write records no echo (§3.2).
 6.  The file is loaded, parsed and submitted by the same `apply` as any save, and its hash is recorded for echo suppression only once that submit has succeeded; the watcher's event is then dropped, the note is reindexed alone, and the view refreshes on `index.changed`. If the submit is refused, nothing was recorded and the watcher indexes the note instead — one path or the other, never neither.
 7.  After Refused{StaleHash} or Refused{RangeMoved} the view re-runs its query, and the path is submitted to the index as well, so that the refresh reads what is on disk even if the watcher missed it. The submit is skipped when step 1 found nothing but the index already holds the disk's hash.
@@ -1286,7 +1304,7 @@ The rules and their reasons are in ADR-0008 Amendment 1 (task #234). The steps:
 | No byte outside the field's range changes            | Property test over a corpus of real notes; this is NFR-MNT-03 and the single most important test in the suite. |
 | A concurrent external edit never loses data          | Optimistic lock on the file hash; the write is refused and the view refreshes.                                 |
 | The document is never re-serialised                  | The patcher's only operation is byte-range replacement. It has no serialiser to call.                          |
-| Creating an absent field is the only structural edit | Appended to frontmatter at the position the type declares (#232). A key that is present but empty is filled, never duplicated.           |
+| Creating an absent field is the only structural edit | Appended to frontmatter at the position the type declares (#232), and only for a field the type declares. A key that is present but empty is filled, never duplicated.           |
 | Undo crosses the boundary                            | A write to an open note enters that editor's undo stack; a closed note's undo is the inverse patch, sent through `save_patch` under the same stale guard. |
 | A wrong range can be recovered from                  | The note's previous bytes are copied to `.serat/prewrite/` before the write, and the write is refused if they cannot be (RISK-001, first releases). |
 
@@ -1332,7 +1350,7 @@ An AST round-trip would be simpler to write and would lose the author's formatti
 
     WriteFieldArgs    { path, base_hash, target: CellTarget, value: CellInput }
     CellTarget        = Field { key, field_id } | MissingField { key } | Task { task_id }
-    CellInput         = Text { value } | List { items } | Clear
+    CellInput         = Text { value } | Clear                    // a List variant is not in P2
     FieldWriteOutcome = Written { file: FileWritten, base_hash, edits: Vec<Patch>, inverse: Vec<Patch> } |
                         Refused { reason: CellRefusal }
     CellRefusal       = StaleHash { current_hash } | RangeMoved | NotEditable { message } |
@@ -1340,6 +1358,7 @@ An AST round-trip would be simpler to write and would lose the author's formatti
 
 - Refusals are outcomes. `IpcError` keeps the failures: `NotFound`, `NotUtf8`, `NotWritable`, `PathEscapesVault`, `MalformedHash`, `LineEndingsWouldFuse`, `Io`. When the pre-write copy fails, `Io`'s `path` is the copy's path under `.serat/prewrite/`.
 - `current_hash` is always read from the disk for this call: by `write_field` under the lock, or by serat-app when the anchor lookup finds nothing.
+- A list, a repeated key and a missing key that the type does not declare are `NotEditable` (ADR-0008, *Amendment 1, narrowed for views*).
 - `declared_order` never crosses the boundary: serat-app reads it from the type registry, and checks the value against the declared kind and enumeration before the write.
 - `field_id` and `task_id` carry `#[ts(type = "number")]`, like every 64-bit field.
 - The command runs on the blocking pool and holds the open-vault lock shared across the write and the submit, as `save_patch` does (§3.1.1). On success it advances the editor's registered base for an open note before it submits.
@@ -1827,13 +1846,16 @@ A path in the Where column marked *(planned)* names a repo-ready file **that is 
 | P1 read paths: search, backlinks, property lookup (fixed statements, one search syntax, sidecar-as-asset, re-resolution on note create/delete). Latency figures are expectations, not budgets; R1's common-term cost is accepted, and R3 returns 500 rows in one statement (#15's measurement) | §4.5 | FR-NAV-02, FR-NAV-04, FR-STR-03, FR-BIN-02, C-03 (not NFR-PRF-05 or NFR-PRF-06) |
 | Rebuild-not-migrate                     | §4.3, ADR-02               | FR-VLT-02, NFR-REL-02                                                         |
 | Type notes: format, binding by frontmatter `type`, the `types` table, reload as the type note's own commit (specified by #232, implemented by #240) | §4.6, ADR-0021 | FR-STR-01, FR-STR-02, US-09, C-01, C-02 |
-| Typed coercion on the writer from the literal, for frontmatter and inline fields alike; a failure is kept as text and reported (`fields.lit_kind`, INDEX_VERSION 14) | §4.2, §4.6, ADR-0021 | FR-STR-04, FR-STR-05, US-09, US-10, NFR-PRF-05 |
-| Stale-registry check: a compiled query's `spec_hash` values compared in the read snapshot that runs it | ADR-0021 decision 5 | FR-STR-02, FR-STR-07 |
+| Typed coercion on the writer from the literal, for frontmatter and inline fields alike; a failure is kept as text and reported (`fields.lit_kind`, INDEX_VERSION 14). Inference uses the same functions | §4.2, §4.6, ADR-0021 with Amendment 1 §3 | FR-STR-04, FR-STR-05, US-09, US-10, NFR-PRF-05 |
+| Inline-field grammar: line form and bracketed form, no overlap, nothing in code or HTML (specified by #245, implemented by #240) | ADR-0021 Amendment 1 §2 and §5 | FR-STR-04, US-10, C-01, C-04 |
+| Fields on task lines belong to the task: `fields.on_task`, excluded from every read of a note's own value | §4.6, §5.2, ADR-0021 Amendment 1 §1, grammar/lowering.md §3 | FR-STR-04, FR-STR-05, US-10 |
+| Stale-registry check: a compiled query's `spec_hash` values compared in the read snapshot that runs it; and `types_stale` for a type still being re-coerced | §4.6, ADR-0021 decision 5 and Amendment 1 §4 | FR-STR-02, FR-STR-07 |
 | Extraction state on `assets`, and the queue that fills it | §4.6, §7.3, §7.5, ADR-0024 | FR-BIN-05, FR-BIN-08, FR-BIN-09, FR-BIN-10, NFR-PRF-09 |
 | SQ grammar and type rules               | §5, grammar/sq.ebnf, ADR-0022 | FR-STR-06, FR-STR-07, FR-STR-09 |
 | Lowering algorithm                      | §5.2, grammar/lowering.md | FR-STR-05, FR-STR-08, FR-STR-12, FR-BIN-04, NFR-PRF-05 |
 | Conformance suite                       | grammar/conformance.md (the cases exist; the runner is #237) | FR-STR-06, FR-STR-07, FR-STR-08, FR-STR-10, P2 gate |
-| Write-back patcher, view undo, view-write echo | §6, §3.2, ADR-0008 Amendment 1 | FR-VIW-05, FR-VIW-06, FR-VIW-07, FR-VIW-08, FR-EDT-08, FR-VLT-06, NFR-MNT-03 |
+| Write-back patcher, view undo, view-write echo | §6, §3.2, ADR-0008 Amendment 1, narrowed for views by #245 | FR-VIW-05, FR-VIW-06, FR-VIW-07, FR-VIW-08, FR-EDT-08, FR-VLT-06, NFR-MNT-03 |
+| Undo of a view write shared by two panes: **not designed** (§Open design questions) | ADR-0008, *Amendment 1, narrowed for views* | FR-EDT-08, FR-EDT-09, US-14 |
 | Extractor contract and worker protocol (contract written, not implemented) | §7, contracts/extractor.rs, ADR-0024 | FR-BIN-05..10, FR-BIN-16, FR-BIN-19, FR-NAV-08, NFR-SEC-03, NFR-REL-03 |
 | Extraction cache: `.serat/extract/`, by content hash and extractor version | §7.2, ADR-0024 | FR-BIN-08, C-02 |
 | Assets are ordinary rows: sidecars, and no second query path | §7, §7.3, ADR-05 | FR-BIN-02, FR-BIN-04                                              |
@@ -1888,13 +1910,9 @@ Recorded rather than resolved, because resolving them now would mean guessing. E
 | Do OneDrive and iCloud raise a watcher event when a file is freed or downloaded (ADR-0018 P2 rule items 6–7)? Without one, a download made outside Serat is noticed only by the next open's catch-up. | A run on a OneDrive-synced Windows machine and an iCloud Mac: free one file, download another, and record the `notify` events each produces. Owner: test-engineer, with the Windows runner (#77). |
 | Does the 150ms watcher debounce hold for every sync tool?             | Observation during P1 against git, Syncthing and iCloud, which behave differently. This is the only question that may move `COALESCE_WINDOW`. Headroom on a CI runner that cannot produce a gate number is not a reason to move it (ADR-0019 point 6, task #165). |
 | Can hosted `ubuntu-latest` carry NFR-PRF-04 and FR-VLT-04 as asserting regression jobs (ADR-0019 point 3)? | Their first hosted runs, read against ADR-0019 point 2. Owner: test-engineer, task #168, which adds the jobs. Determinate and inside the limit: they stay `Always`. A spread at least the margin (the #165 triage reproduced FR-VLT-04's tail on 2 contended Linux cores): that runner is classed on the recorded runs, and the gate report says no runner asserts that budget. |
-| Which inline-field positions does FR-STR-04 cover? The PRD says "anywhere in a note body" and US-10 says "mid-paragraph", while serat-parse accepts a field only at the start of a line or after a list marker, and not the bracketed `[due:: 2026-01-01]`. | A ruling by product-analyst in task #236, informed by the Dataview corpus (#237), before #240 indexes inline fields. Changing it later costs an `INDEX_VERSION` bump. |
 | Should saved views live in .serat or in the vault as notes?           | Follows from whether a user wants views to sync with their vault. Leaning toward notes, for consistency with types and lenses. |
-| May a block list, block scalar or multi-line scalar stay read-only in a view in P2 (FR-VIW-05)? ADR-0008 Amendment 1 refuses them, because undo of a multi-line value is not byte-exact in a mixed-ending note. | A product-analyst ruling on FR-VIW-05's scope, informed by how many of the columns in the owner's Dataview corpus (#237) are block lists. If they must be editable, the design needs an inverse that carries raw bytes. |
-| Does FR-VLT-06's "exactly one incremental reindex" need rewording? Late recording (§3.2) allows a second, identical reindex when the watcher's event is handled before the submit. | Product-analyst, with test-engineer: either the criterion names the ordinary order, or the ordering is made a guarantee, which is the per-path sequencing question above. |
-| How does a view write reach a note open in two panes (FR-EDT-09)? ADR-0008 Amendment 1 assumes one buffer per note. | The FR-EDT-09 design: one shared document per note, or a rule for telling the second buffer. |
+| How do a view write and its undo reach a note open in two panes (FR-EDT-08, FR-EDT-09)? ADR-0008 Amendment 1 §5 assumes one editor history per note. FR-EDT-08 needs one undo step shared by both panes and never applied twice. | A design by the architect with vue-frontend-dev, **before the cell-editing task starts**: one shared document and history per note, or a rule for telling the second editor. |
 | Does §3.2's redundant index contend with P2's write-back submits?     | A P2 measurement of writer-queue depth while patching under load. Reasoning settles the correctness half — a redundant index touches no vault byte — and settles nothing about backpressure (ADR-11). |
 | Which Dataview constructs does the owner's vault use that SQ does not have? conformance.md §5.2 names the gaps; `flatten`, `file-mtime`, `file-day` and `inline-position` are the likeliest to matter. | The corpus intake (#237, D2). Each query becomes a case or is filed under a named gap, and the owner accepts any gap that remains in writing (P2 plan §6). Closing a gap that needs a clause amends ADR-0022. |
-| Should a query whose estimated cost is far over NFR-PRF-05 be refused? **Interim default: it warns and runs** (lowering.md §8). Sorting by a rollup over all 20,000 notes took about 0.7 s on a synthetic index (not a gate number). | Product-analyst, in #236, by milestone M2, with TC-036's figures from the benchmark vault (#242) for the threshold. |
-| Does an inline field on a task line also belong to the note? By ADR-0021's governing row it does, so a note with no frontmatter `due` takes the `due::` of its first dated task, in `from type:x where due < ...` as well as in `note.due` (conformance.md §5.1). | Product-analyst in #236, before #240 indexes inline fields. |
+| Should a query whose estimated cost is far over NFR-PRF-05 be refused? **Interim default: it warns and runs** (lowering.md §8). Sorting by a rollup over all 20,000 notes took about 0.7 s on a synthetic index (not a gate number). | Product-analyst, by milestone M2, with TC-036's figures from the benchmark vault (#242) for the threshold. |
 | Are rollups and `from tasks` executed in P2? FR-STR-12 and FR-LNS-06 are P3, while Dataview's `TASK` and `length(file.inlinks)` fall under the P2 gate. The grammar has both. | The corpus (#237), then product-analyst. |

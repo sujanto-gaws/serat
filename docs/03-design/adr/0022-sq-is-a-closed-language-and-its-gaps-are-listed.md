@@ -38,7 +38,7 @@ Users write queries into their notes, so SQ is a file format: changing what a qu
 1. The clauses, functions, attributes and aggregates of `sq.ebnf` are the whole language. Adding a function is an ordinary change with a conformance case. Adding a clause, a second hop, or anything that takes user code needs an ADR.
 2. Conditions are two-valued. Missing values sort last in both directions.
 3. An unknown field is an error on a typed source and a warning on an untyped one. No value is converted by a query.
-4. A scalar key that repeats in a note contributes its governing row only (ADR-0021), and the cell reports how many there are.
+4. A scalar key that repeats in a note contributes its governing row only (ADR-0021), and the cell reports how many there are. A field on a task line is not the note's and is never counted or read as one (update below).
 5. Nothing the user typed enters the SQL text. The current date is a parameter, in local time.
 6. `limit` is added to the clauses FR-STR-06 lists, because Dataview queries use it and it bounds the result. FR-STR-06 must list it; that is product-analyst's change, in #236.
 7. Every query is compiled whole, including rollups and `from tasks`, whose requirements (FR-STR-12, FR-LNS-06) are P3. Leaving them out of the grammar would mean widening it after queries exist, which is what ADR-0010's *Tested against* warns about.
@@ -69,3 +69,14 @@ None yet. No teammate was consulted while this was written; it is proposed on th
 - **Every case in `conformance.md`, by a throwaway Python prototype** that compiled each query and ran it on SQLite 3.55.0 with the repository's DDL at version 13. Writing it changed the design: repeated keys and sidecar notes each returned wrong rows in the obvious lowering, and nested `ends_with` calls made the SQL grow exponentially, hence the size limit.
 - **Cost, indicative only.** On a synthetic 20,000-note index the ordinary shapes ran in under 100 ms at p95. A rollup over all 20,000 notes that is sorted on took about 0.7 s, against NFR-PRF-05's 100 ms; the same rollup only shown took about 30 ms. TC-036 decides on the benchmark vault.
 - **Not tested: a real Dataview query.** The mapping table is from knowledge of the language. The owner's corpus (D2, #237) is the case that would test this decision, and test-engineer should bring the first query that maps badly back here.
+
+## Update (2026-12-25, task #245): what PRD v1.16 and ADR-0021 Amendment 1 settle
+
+No decision changes. **Serves:** FR-STR-04, FR-STR-05, FR-VIW-05, FR-VIW-08.
+
+- **Task-line fields.** Every read of a note's own fields carries `on_task = 0`: the pivot, the repeated-key count, `has`, list cells and the `tags` field. So `note.due` is never a task's `due`. `coalesce(due, note.due)` stays the mapping for Dataview's inherited page fields. Conformance cases pin both.
+- **`inline-position` is narrower.** The bracketed forms are fields once #240 ships. The gap is now bare `key:: value` in mid-sentence.
+- **Decision 6 is done:** FR-STR-06 lists `limit`.
+- **Costly queries still warn and run.** Product-analyst decides on a threshold, and on refusal, by milestone M2.
+- **Editable cells.** The PRD adopts lowering.md §6: lists and repeated keys are read-only, and only declared fields are created. ADR-0008 is narrowed to match.
+- **The stale check has a second refusal**, for a type whose rows are still being re-coerced (ADR-0021 Amendment 1 §4).
