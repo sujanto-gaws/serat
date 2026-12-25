@@ -41,7 +41,7 @@ Cited requirement IDs are the ones a component exists to satisfy; screen specs i
 - Revealed raw syntax (the line under the cursor/selection): `typography.mono-source`, in `color.role.text-secondary` for the marker characters (`**`, `#`, `[[`, `]]`) and `text-primary` for the content between them — so the eye can tell "structure" from "content" without colour-coding every token.
 - Headings render in the `ui` family (Bricolage), deliberately breaking from the serif body: a heading is the app's structure imposed on the prose, not more prose. H1 `display`, H2 `heading-lg`, H3 `heading-md`, H4 `heading-sm`, H5 and H6 `heading-xs`. Full inline, block and Mode 2 rules: `screens/editor.md`, Live-preview typography; implementation reference: `live-preview.css`.
 - Inline code / fenced code blocks: `mono-source`, on `bg-surface-sunken`, no border — a filled band reads as "this is data" without adding a rule.
-- Wikilinks (resolved): `color.role.text-link`, a quiet 1px underline at rest (60% alpha) that goes solid on hover/focus; indigo against ink body text is 1.9:1, so colour alone cannot carry a link. Unresolved: `color.role.unresolved-link` (rust) with a dotted underline — colour alone is not the only signal (colour-blindness; NFR-USE-02 is P5 but the habit starts now).
+- Wikilinks (resolved): `color.role.text-link`, a quiet 1px underline at rest (70% alpha) that goes solid on hover/focus; indigo against ink body text is 1.9:1, so colour alone cannot carry a link. Unresolved: `color.role.unresolved-link` (rust) with a dotted underline — colour alone is not the only signal (colour-blindness; NFR-USE-02 is P5 but the habit starts now).
 - Block reference / inline field markers (`^id`, `key:: value`): `mono-source`, `text-secondary`, always visible (never hidden by the reveal rule — they are structurally load-bearing, not typographic decoration).
 - **Foldable callout** (`> [!tip]- Title` collapsed, `+` expanded; #152): a disclosure control on the title row. Leading CSS chevron (7 px box, 1.5 px borders in `currentColor`, 24 x 24 px hit target), `text-secondary` at rest, `accent-interactive` on hover and focus, hover fill `bg-surface-sunken` with `radius.sm`. Right-pointing when collapsed, turned 90 degrees when expanded, over `motion.duration.micro` (1 ms under reduced motion); the body is never animated. Collapsed shows a trailing `N lines hidden` in `typography.small`, `text-secondary`. The title row is `role="button"`, `tabindex="0"`, `aria-expanded`, `aria-controls` the body; the glyph is `aria-hidden`. A click on the glyph toggles the view only (no document change, no caret move); a click elsewhere reveals the source. Full rules and acceptance list: `screens/editor.md`, Callouts and the fold marker.
 **Split-preview pane**: read-only render of the same document, `body-serif`, in a sibling pane separated by a hairline. See `editor.md`.
@@ -63,7 +63,7 @@ Cited requirement IDs are the ones a component exists to satisfy; screen specs i
 ## 5. Overlays (palette, switcher, dialogs, tooltips)
 
 Shared chrome for `command-palette.md` and `quick-switcher.md`:
-- **Every floating layer takes this recipe**: the tree context menu, the external-edit notice, tooltips and the editor's floating bars use `--serat-surface-overlay` (#FFFFFE, light only until the dark ramp lands), `--serat-elevation-overlay` and a 1px `--serat-border-hairline`. They never use `--serat-surface-raised` (#F3F4F1, equal to the app background), which is for in-flow tints such as the callout body.
+- **Every floating layer takes this recipe**: the tree context menu, the external-edit notice, tooltips and the editor's floating bars use `--serat-surface-overlay` (one step lighter than the page in dark, where the shadow is `none`), `--serat-elevation-overlay` and a 1px `--serat-border-hairline`. They never use `--serat-surface-raised` (#F3F4F1, equal to the app background), which is for in-flow tints such as the callout body.
 - Card: `bg-overlay`, `radius.md`, `elevation.overlay`, 1px `border-hairline`. Centred horizontally, upper-third vertically (never true centre — true centre reads as a modal that owns the whole window; upper-third reads as a tool you summon and dismiss).
 - Input row: `typography.input`, `ui` family, no visible border once the card itself has the hairline — the input is the card, not a box inside it.
 - Result rows: `typography.ui`, icon + label + right-aligned metadata (mono, `small`/`micro`) + keybinding chip where relevant.
@@ -79,7 +79,7 @@ Shared chrome for `command-palette.md` and `quick-switcher.md`:
 
 ## 6. Buttons, inputs, chips
 
-**Button**: `ui-medium`, `radius.sm`, 1px `border-hairline` by default (secondary), filled `accent-interactive` / `text-on-indigo` for primary, filled `accent-error` for destructive. No pill shape, no drop shadow. Hover darkens the fill/border by one ramp step (`indigo.700`, `rust.600`); no scale or lift transform (motion is reserved for state that actually changed, per the frontend-design skill's motion guidance).
+**Button**: `ui-medium`, `radius.sm`, 1px `border-hairline` by default (secondary), filled `accent-interactive` / `text-on-indigo` for primary, filled `accent-error` for destructive. No pill shape, no drop shadow. A destructive button's text is `text-on-indigo` too. Hover moves the fill/border to the `-hover` role (darker in light, lighter in dark); no scale or lift transform (motion is reserved for state that actually changed, per the frontend-design skill's motion guidance).
 
 **Text input / search field**: `typography.input`, `bg-surface`, 1px `border-input`, `radius.sm`; focus replaces that border with `border.focus-ring` (2px indigo) rather than adding a glow — a ring, not a halo.
 
@@ -218,4 +218,6 @@ Opening it has no default chord: `↵`/`Space` on the focused strip count, or th
 - Colour is never the only carrier of a state: unresolved links get a dotted underline, conflicts get an icon and a label, errors get text, not just rust fill.
 - Hit targets ≥ 24×24px even where the visual glyph is 16px (tree row kind icons, chip close buttons).
 - `prefers-reduced-motion` collapses overlay open/close to opacity-only per `tokens.json` `motion.reduced-motion`.
-- All body/prose text meets 4.5:1 contrast against `bg-app`/`bg-surface`; `text-tertiary` is reserved for metadata never required for comprehension (word counts, timestamps).
+- All body/prose text meets 4.5:1 contrast against `bg-app`/`bg-surface`; `text-tertiary` is for disabled text and decorative marks only; counts, timestamps, paths and result metadata use `text-secondary`. Both themes: pairs and ratios in `theme-matrix.md`.
+- A selected row (tree, overlay, search, backlinks) carries the 2px `accent-interactive` rail: the `bg-selected` wash alone is only 1.10 to 1.51:1 against its grounds.
+- Focus on the title bar uses `titlebar-text`, not `border-focus`.

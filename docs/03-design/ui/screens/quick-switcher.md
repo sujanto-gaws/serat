@@ -34,7 +34,7 @@ With `#` present in the query (`Roadmap#risk`), results switch to heading mode f
 ## Content and ranking (as designed in architecture.md §9.2 — this spec renders it, not re-derives it)
 
 - Candidates: title, vault-relative path, aliases (default mode); note headings after `#` (heading mode). Note prefix before `#` filters which notes' headings are searched; empty prefix searches every heading.
-- Each result row shows: kind glyph, matched candidate text with matched characters bolded in `accent-interactive` (never background-highlighted — components.md §5), and right-aligned metadata in `text-tertiary`/`micro`: the containing folder for a title/path match, `Alias: <name>` for an alias match, nothing extra for a heading match (the note title already carries that context via the `›` separator).
+- Each result row shows: kind glyph, matched candidate text with matched characters bolded in `accent-interactive` (never background-highlighted — components.md §5), and right-aligned metadata in `text-secondary`/`micro`: the containing folder for a title/path match, `Alias: <name>` for an alias match, nothing extra for a heading match (the note title already carries that context via the `›` separator).
 - **An empty query** shows the 20 most frecent notes, unlabelled as "recent" — the ranking already communicates that, and a literal "Recent" eyebrow would be exactly the kind of unnecessary label the design guidance warns against.
 - No match: "No note matches “xyz”" plus a secondary action row, `Create note "xyz"`, `↵`-able directly — turning a dead end into the obvious next step (writing guidance: an empty state is an invitation to act).
 
