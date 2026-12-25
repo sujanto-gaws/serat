@@ -20,8 +20,8 @@
 
 use rusqlite::{OptionalExtension, Transaction, params};
 use serat_core::{
-    Block, BlockKind, Field, FieldSource, FieldValue, IndexError, IndexOp, Link, LinkKind,
-    NoteMeta, ParsedNote, Task, VaultPath, fold_case,
+    Block, BlockKind, Field, FieldOwner, FieldSource, FieldValue, IndexError, IndexOp, Link,
+    LinkKind, NoteMeta, ParsedNote, Task, VaultPath, fold_case,
 };
 
 use crate::resolve;
@@ -174,7 +174,19 @@ fn upsert_note(
     };
 
     for field in &parsed.fields {
-        insert_field(tx, note_id, id_of(field.block_ord), field)?;
+        let block_id = id_of(field.block_ord);
+        // The parser emits an inline field only for a block that gets a row. Not
+        // relied on: the CHECK on `fields` would fail the whole batch (ADR-0021
+        // Amendment 1 §5).
+        if field.source == FieldSource::Inline && block_id.is_none() {
+            eprintln!(
+                "serat: index: {}: inline field {:?} has no block; skipped",
+                meta.path.as_str(),
+                field.key
+            );
+            continue;
+        }
+        insert_field(tx, note_id, block_id, field)?;
     }
     let frontmatter_fields: Vec<&Field> = parsed
         .fields
@@ -551,36 +563,40 @@ fn block_kind(kind: &BlockKind) -> Option<&'static str> {
     }
 }
 
-/// Write a field into exactly one typed column.
+/// Write a field: one row per scalar, so a list is many rows with the same key, which
+/// is why a list-valued field is filtered with EXISTS rather than joined
+/// (architecture §5.2).
 ///
-/// `val_text` always carries the text projection for display and for untyped
-/// comparison; the typed column is what the query compiler plans against
-/// (architecture §4.2). A list is many rows with the same key, which is why a
-/// list-valued field is filtered with EXISTS rather than joined (§5.2).
+/// `val_text` always carries the literal as written; the typed column is what the
+/// query compiler plans against (architecture §4.2, ADR-0021 decision 4).
 fn insert_field(
     tx: &Transaction<'_>,
     note_id: i64,
     block_id: Option<i64>,
     field: &Field,
 ) -> Result<(), IndexError> {
-    for value in flatten(&field.value) {
-        let (text, num, date, boolean) = columns(value);
+    for (value, literal) in field.scalars() {
+        let Some((kind, num, date, boolean)) = columns(value) else {
+            continue; // a nested list: the parser produces none
+        };
         tx.prepare_cached(
             "INSERT INTO fields
-                 (note_id, block_id, key, val_text, val_num, val_date, val_bool, source,
-                  byte_start, byte_end)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                 (note_id, block_id, key, val_text, lit_kind, val_num, val_date, val_bool,
+                  source, on_task, byte_start, byte_end)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         )
         .map_err(sqlite)?
         .execute(params![
             note_id,
             block_id,
             field.key,
-            text,
+            literal,
+            kind,
             num,
             date,
             boolean,
             source_name(field.source),
+            i64::from(field.owner != FieldOwner::Note),
             field.value_range.start as i64,
             field.value_range.end as i64,
         ])
@@ -589,24 +605,26 @@ fn insert_field(
     Ok(())
 }
 
-/// One row per scalar. A nested list flattens: the schema has no place for depth and
-/// nobody queries for one.
-fn flatten(value: &FieldValue) -> Vec<&FieldValue> {
-    match value {
-        FieldValue::List(values) => values.iter().flat_map(flatten).collect(),
-        scalar => vec![scalar],
-    }
+/// `lit_kind` and the three typed columns for one scalar.
+type Columns<'a> = (&'static str, Option<f64>, Option<&'a str>, Option<i64>);
+
+fn columns(value: &FieldValue) -> Option<Columns<'_>> {
+    Some(match value {
+        FieldValue::Text(_) => ("text", None, None, None),
+        FieldValue::Num(number) => ("num", Some(*number), None, None),
+        FieldValue::Date(date) => ("date", None, Some(date), None),
+        FieldValue::Bool(flag) => ("bool", None, None, Some(i64::from(*flag))),
+        FieldValue::List(_) => return None,
+    })
 }
 
-/// The four value columns for one scalar.
-fn columns(value: &FieldValue) -> (Option<String>, Option<f64>, Option<String>, Option<i64>) {
+/// The text of an inferred scalar, as the roll-up stores it.
+fn inferred_text(value: &FieldValue) -> Option<String> {
     match value {
-        FieldValue::Text(text) => (Some(text.clone()), None, None, None),
-        FieldValue::Num(number) => (Some(number.to_string()), Some(*number), None, None),
-        FieldValue::Date(date) => (Some(date.clone()), None, Some(date.clone()), None),
-        FieldValue::Bool(flag) => (Some(flag.to_string()), None, None, Some(i64::from(*flag))),
-        // Already flattened; a list cannot reach here.
-        FieldValue::List(_) => (None, None, None, None),
+        FieldValue::Text(text) | FieldValue::Date(text) => Some(text.clone()),
+        FieldValue::Num(number) => Some(number.to_string()),
+        FieldValue::Bool(flag) => Some(flag.to_string()),
+        FieldValue::List(_) => None,
     }
 }
 
@@ -697,32 +715,30 @@ fn insert_task(
     Ok(())
 }
 
-/// `due`, `owner` and `est` for one task's block, read off the fields already parsed
-/// for it — not queried back from the database, since this runs before the fields
-/// inserted above are visible to anything but this same transaction's own writes.
+/// `due`, `owner` and `est` for one task, read off the fields already parsed for its
+/// block — not queried back from the database.
 ///
-/// Which three keys are special is a schema question and becomes the schema
-/// registry's answer in P2 (FR-STR-01); fixed here for P0, matching the DDL comment.
-/// A list-valued `due`/`owner`/`est` does not roll up — none of the three is a key
-/// anyone writes more than once per task, and inventing a first-wins rule for a case
-/// nobody has produced would be a decision made up rather than one asked for.
+/// Only fields that are the task's own: a plain child bullet's are the note's, and a
+/// checkbox in a quote has no task row (ADR-0021 Amendment 1 §1). The first
+/// occurrence of a key in the file decides, as for the governing row, even when it
+/// yields nothing (a list, or an `est` that is not a number). These keys do not
+/// follow declarations (ADR-0021 decision 4).
 fn task_rollup(fields: &[Field], block_ord: u32) -> (Option<String>, Option<String>, Option<f64>) {
-    let mut due = None;
-    let mut owner = None;
-    let mut est = None;
-    for field in fields {
-        if field.block_ord != Some(block_ord) {
-            continue;
-        }
-        let (text, num, date, _) = columns(&field.value);
-        match field.key.as_str() {
-            "due" => due = date.or(text),
-            "owner" => owner = text,
-            "est" => est = num,
-            _ => {}
-        }
-    }
-    (due, owner, est)
+    let first = |key: &str| {
+        fields
+            .iter()
+            .filter(|f| f.owner == FieldOwner::Task && f.block_ord == Some(block_ord))
+            .find(|f| f.key == key)
+            .map(|f| &f.value)
+    };
+    (
+        first("due").and_then(inferred_text),
+        first("owner").and_then(inferred_text),
+        match first("est") {
+            Some(FieldValue::Num(number)) => Some(*number),
+            _ => None,
+        },
+    )
 }
 
 /// Keep `index_meta.note_count` in step, in the same transaction as the change.
@@ -829,9 +845,12 @@ mod tests {
     }
 
     fn field(key: &str, value: FieldValue, block_ord: u32) -> Field {
+        let literal = inferred_text(&value).expect("a scalar");
         Field {
             key: key.to_owned(),
             value,
+            literals: vec![literal],
+            owner: FieldOwner::Task,
             source: FieldSource::Inline,
             range: ByteRange::new(0, 1),
             value_range: ByteRange::new(0, 1),
@@ -1016,5 +1035,134 @@ mod tests {
             )
             .expect("row");
         assert_eq!((due, owner, est), (None, None, None));
+    }
+
+    #[test]
+    fn the_task_rollup_takes_the_first_occurrence() {
+        let conn = open_in_memory().expect("open");
+        bootstrap(&conn).expect("bootstrap");
+        let tx = conn.unchecked_transaction().expect("tx");
+
+        let fields = vec![
+            field("due", FieldValue::Date("2024-01-01".to_owned()), 0),
+            field("due", FieldValue::Date("2025-05-05".to_owned()), 0),
+            field("est", FieldValue::Text("soon".to_owned()), 0),
+            field("est", FieldValue::Num(2.0), 0),
+        ];
+        let (meta, parsed) = note(fields, vec![task(0, ByteRange::new(6, 7))]);
+        upsert_note(&tx, &meta, &parsed, false).expect("upsert");
+
+        let (due, est): (String, Option<f64>) = tx
+            .query_row("SELECT due, est FROM tasks", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .expect("row");
+        assert_eq!((due.as_str(), est), ("2024-01-01", None));
+    }
+
+    #[test]
+    fn only_the_tasks_own_fields_roll_up_and_on_task_marks_both_task_owners() {
+        let conn = open_in_memory().expect("open");
+        bootstrap(&conn).expect("bootstrap");
+        let tx = conn.unchecked_transaction().expect("tx");
+
+        let owned = |key: &str, owner| Field {
+            owner,
+            ..field(key, FieldValue::Text("x".to_owned()), 0)
+        };
+        let fields = vec![
+            owned("note", FieldOwner::Note),
+            owned("owner", FieldOwner::UnlistedTask),
+        ];
+        let (meta, parsed) = note(fields, vec![task(0, ByteRange::new(6, 7))]);
+        upsert_note(&tx, &meta, &parsed, false).expect("upsert");
+
+        let rows: String = tx
+            .query_row(
+                "SELECT group_concat(key || '=' || on_task) FROM fields ORDER BY id",
+                [],
+                |row| row.get(0),
+            )
+            .expect("fields");
+        assert_eq!(rows, "note=0,owner=1");
+        let owner: Option<String> = tx
+            .query_row("SELECT owner FROM tasks", [], |row| row.get(0))
+            .expect("row");
+        assert_eq!(owner, None);
+    }
+
+    #[test]
+    fn a_field_row_keeps_the_literal_its_kind_and_one_typed_column() {
+        let conn = open_in_memory().expect("open");
+        bootstrap(&conn).expect("bootstrap");
+        let tx = conn.unchecked_transaction().expect("tx");
+
+        let list = Field {
+            value: FieldValue::List(vec![
+                FieldValue::Num(7.0),
+                FieldValue::Date("2026-01-09T10:00".to_owned()),
+                FieldValue::Text("2026".to_owned()),
+                FieldValue::Bool(true),
+            ]),
+            literals: ["007", "2026-01-09 10:00", "2026", "True"]
+                .map(str::to_owned)
+                .to_vec(),
+            owner: FieldOwner::Note,
+            ..field("k", FieldValue::Num(0.0), 0)
+        };
+        let (meta, parsed) = note(vec![list], Vec::new());
+        upsert_note(&tx, &meta, &parsed, false).expect("upsert");
+
+        let rows: String = tx
+            .query_row(
+                "SELECT group_concat(val_text || '/' || lit_kind || '/' ||
+                        coalesce(val_num, val_date, val_bool, '-'), ';')
+                   FROM (SELECT * FROM fields ORDER BY id)",
+                [],
+                |row| row.get(0),
+            )
+            .expect("fields");
+        assert_eq!(
+            rows,
+            "007/num/7.0;2026-01-09 10:00/date/2026-01-09T10:00;2026/text/-;True/bool/1"
+        );
+    }
+
+    #[test]
+    fn an_inline_field_without_a_block_is_skipped_and_the_batch_commits() {
+        let conn = open_in_memory().expect("open");
+        bootstrap(&conn).expect("bootstrap");
+        let tx = conn.unchecked_transaction().expect("tx");
+
+        // Ord 9 names no block, as a field in a block that gets no row would.
+        let (meta, parsed) = note(
+            vec![
+                field("lost", FieldValue::Num(1.0), 9),
+                field("kept", FieldValue::Num(2.0), 0),
+            ],
+            Vec::new(),
+        );
+        for op in [
+            IndexOp::UpsertNote {
+                meta,
+                parsed: Box::new(parsed),
+            },
+            IndexOp::UpsertNote {
+                meta: note_named("other.md", Vec::new()).0,
+                parsed: Box::default(),
+            },
+        ] {
+            apply(&tx, &op, false).expect("apply");
+        }
+        tx.commit().expect("commit");
+
+        let (notes, keys): (i64, String) = conn
+            .query_row(
+                "SELECT (SELECT count(*) FROM notes), (SELECT group_concat(key) FROM fields)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("row");
+        assert_eq!((notes, keys.as_str()), (2, "kept"));
     }
 }

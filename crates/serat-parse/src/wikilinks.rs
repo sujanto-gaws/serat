@@ -16,6 +16,19 @@
 
 use serat_core::{ByteRange, Link, LinkKind, LinkTarget};
 
+/// A set of byte ranges, asked whether it covers an offset.
+pub(crate) struct Ranges(Vec<ByteRange>);
+
+impl Ranges {
+    pub(crate) fn new(ranges: &[ByteRange]) -> Self {
+        Self(merged(ranges))
+    }
+
+    pub(crate) fn contains(&self, offset: usize) -> bool {
+        excluded(&self.0, offset)
+    }
+}
+
 /// Every wikilink, embed and tag in `text`, outside of `exclude`d ranges.
 pub(crate) fn scan(text: &str, exclude: &[ByteRange]) -> Vec<Link> {
     let exclude = &merged(exclude);

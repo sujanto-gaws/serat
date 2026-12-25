@@ -17,6 +17,24 @@ pub enum FieldSource {
     Inline,
 }
 
+/// Whose value a field is (ADR-0021 Amendment 1 §1).
+///
+/// A field is on a task when the innermost list item that contains it is a checkbox
+/// item. Such a field gives the note no value; the index stores that as
+/// `fields.on_task`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FieldOwner {
+    /// The note's own.
+    Note,
+    /// The task whose block is the field's `block_ord`: it rolls up into that
+    /// task's `due`, `owner` and `est`.
+    Task,
+    /// A checkbox that has no block, and so no task row, of its own (one inside a
+    /// quote or callout). It gives no note value and rolls up into nothing.
+    UnlistedTask,
+}
+
 /// Which typed column in `fields` a value occupies.
 ///
 /// The index writes into `val_text`, `val_num`, `val_date` or `val_bool`, chosen at
@@ -97,8 +115,12 @@ impl FieldValue {
 pub struct Field {
     /// The key, as written. Case is preserved; matching is the schema's business.
     pub key: String,
-    /// The parsed value.
+    /// The inferred value.
     pub value: FieldValue,
+    /// The literal as written, with quotes removed, one per scalar of `value` in
+    /// order. This is what `val_text` holds and what a declaration coerces
+    /// (ADR-0021 decision 4).
+    pub literals: Vec<String>,
     /// Frontmatter or inline.
     pub source: FieldSource,
     /// The whole `key: value` occurrence.
@@ -108,9 +130,21 @@ pub struct Field {
     /// The block the field was found in, for an inline field. `None` for
     /// frontmatter, which belongs to the note rather than to a block.
     pub block_ord: Option<u32>,
+    /// The note's, or a task's. Frontmatter is always the note's.
+    pub owner: FieldOwner,
 }
 
 impl Field {
+    /// One `(value, literal)` pair per row the index writes: the items of a list, or
+    /// the value itself.
+    pub fn scalars(&self) -> impl Iterator<Item = (&FieldValue, &str)> {
+        let values = match &self.value {
+            FieldValue::List(items) => items.as_slice(),
+            scalar => std::slice::from_ref(scalar),
+        };
+        values.iter().zip(self.literals.iter().map(String::as_str))
+    }
+
     /// Whether the recorded value range still holds `expected` in `bytes`.
     ///
     /// This is architecture §6.1 step 3 — the check that turns a moved range into
@@ -146,10 +180,12 @@ mod tests {
         let field = Field {
             key: "status".into(),
             value: FieldValue::Text("active".into()),
+            literals: vec!["active".into()],
             source: FieldSource::Inline,
             range: ByteRange::new(0, 15),
             value_range: ByteRange::new(9, 15),
             block_ord: Some(0),
+            owner: FieldOwner::Note,
         };
         assert!(field.value_range_still_holds(before, "active"));
 

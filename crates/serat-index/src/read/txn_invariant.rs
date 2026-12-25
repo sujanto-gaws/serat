@@ -45,8 +45,8 @@ fn db() -> (tempfile::TempDir, std::path::PathBuf) {
          SELECT 1, i, 'para', 'commonword filler ' || i, 0, 1
            FROM (WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 3000)
                  SELECT i FROM n);
-         INSERT INTO fields (note_id, key, val_text, source)
-         VALUES (1, 'status', 'open', 'frontmatter');
+         INSERT INTO fields (note_id, key, val_text, lit_kind, source, on_task)
+         VALUES (1, 'status', 'open', 'text', 'frontmatter', 0);
          INSERT INTO links (src_note, dst_path, dst_fold, dst_note, kind)
          VALUES (2, 'a', 'a', 1, 'wiki');",
     )
