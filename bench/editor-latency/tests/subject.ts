@@ -87,20 +87,31 @@ function serve(dir: string): Promise<{ url: string; close: () => Promise<void> }
   );
 }
 
-/** Tauri v2 IPC internals, stubbed: every command resolves; listeners register and never fire. */
+/** Tauri v2 IPC internals, stubbed: every command resolves; listeners register and fire only when a spec calls
+ * `window.__SERAT_STUB_EMIT__(event, payload)`. `query` is answered by `window.__SERAT_STUB_QUERY__(args)` when a
+ * spec installs one (task #290), else null like every other command. */
 const TAURI_STUB = `
   (function () {
     var cbs = 0;
+    var callbacks = {};
+    var listeners = {};
+    window.__SERAT_STUB_EMIT__ = function (event, payload) {
+      (listeners[event] || []).forEach(function (cb) { cb({ event: event, id: 0, payload: payload }); });
+    };
     // Task #147: since the vault chooser (#151) the shell shows "No vault open" and hides the editor (v-show) unless
     // the launch boot info names a vault. The harness stubs one, so the editor is mounted and visible as before.
     // vault and vault_id are fake in bridge mode too: the bridge's own vault is a temp directory the shell never sees.
     window.__SERAT_BOOT__ = { vault: "/bench/vault", vault_id: "bench-vault-id", open: null, exit_after_ready: false };
     window.__TAURI_INTERNALS__ = {
       metadata: { currentWindow: { label: "main" }, currentWebview: { windowLabel: "main", label: "main" } },
-      transformCallback: function () { return ++cbs; },
+      transformCallback: function (cb) { callbacks[++cbs] = cb; return cbs; },
       unregisterCallback: function () {},
       invoke: function (cmd, payload) {
-        if (cmd === "plugin:event|listen") return Promise.resolve(++cbs);
+        if (cmd === "plugin:event|listen") {
+          (listeners[payload.event] = listeners[payload.event] || []).push(callbacks[payload.handler]);
+          return Promise.resolve(++cbs);
+        }
+        if (cmd === "query" && window.__SERAT_STUB_QUERY__) return window.__SERAT_STUB_QUERY__(payload.args);
         // The real-IPC arm (task #61): forward every command to a real serat-app AppState over loopback.
         if (window.__SERAT_IPC_BRIDGE__ && cmd.indexOf("plugin:") !== 0) {
           return fetch(window.__SERAT_IPC_BRIDGE__ + "/invoke/" + cmd, {

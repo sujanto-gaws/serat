@@ -8,8 +8,9 @@
 
 import liveCss from "@/editor/livePreview.css?raw";
 import supplementCss from "@/editor/livePreviewSupplement.css?raw";
+import embedCss from "@/hydrate/onlineEmbed.css?raw";
 
-export const EDITOR_CSS = `${liveCss}\n${supplementCss}`;
+export const EDITOR_CSS = `${liveCss}\n${supplementCss}\n${embedCss}`;
 
 let sheet: CSSStyleSheet | null = null;
 

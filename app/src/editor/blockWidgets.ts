@@ -30,15 +30,17 @@
 // tables cost.
 
 import { syntaxTree, syntaxTreeAvailable } from "@codemirror/language";
-import { EditorState, MapMode, RangeSetBuilder, StateEffect, StateField, Text, type Extension, type Transaction } from "@codemirror/state";
-import { Decoration, EditorView, WidgetType, type DecorationSet } from "@codemirror/view";
+import { EditorState, Facet, MapMode, Prec, RangeSetBuilder, StateEffect, StateField, Text, type Extension, type Transaction } from "@codemirror/state";
+import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 
 import { assetUrl, isImageTarget } from "@/editor/assetUrl";
 export { isImageTarget };
 import { hasResolutionEffect, innerOfLinkNode, linkKey, parseLinkInner, resolutionsField } from "@/editor/linkState";
+import { linkNodeAt } from "@/editor/links";
 import { queryBlockExtension, queryFence, queryHost, QueryWidget } from "@/editor/queryBlock";
 import { selectedLineNumbers, type Span } from "@/editor/reveal";
+import { imageNotLoaded, mountEmbed, probeEmbed, type EmbedHost, type MountedEmbed } from "@/hydrate/onlineEmbed";
 
 // ---------------------------------------------------------------------------
 // Pure helpers — unit tested directly (blockWidgets.test.ts), independent of
@@ -153,6 +155,64 @@ class TableWidget extends WidgetType {
   }
 }
 
+/** The online-only placeholders' store and actions (FR-VLT-12); absent: embeds draw as before. */
+export const embedHost = Facet.define<EmbedHost, EmbedHost | null>({ combine: (values) => values[0] ?? null });
+
+/** The set of online-only files changed: widgets are decided again. */
+export const refreshEmbeds = StateEffect.define<null>();
+
+const mounted = new WeakMap<HTMLElement, MountedEmbed>();
+
+function keep(embed: MountedEmbed): HTMLElement {
+  mounted.set(embed.dom, embed);
+  return embed.dom;
+}
+
+function release(dom: HTMLElement): void {
+  mounted.get(dom)?.destroy();
+  mounted.delete(dom);
+}
+
+/** A click on a placeholder's button is the button's: it moves no caret and reveals no source. */
+function onButton(event: Event): boolean {
+  return event.target instanceof Element && event.target.closest("button") !== null;
+}
+
+/** A `![[note]]` or non-image binary whose file is online only. While it is local there is no widget, so the
+ * source shows as before. */
+class FileEmbedWidget extends WidgetType {
+  constructor(
+    private readonly host: EmbedHost,
+    private readonly path: string,
+    private readonly label: string,
+    private readonly source: string,
+  ) {
+    super();
+  }
+
+  eq(other: FileEmbedWidget): boolean {
+    return this.path === other.path && this.label === other.label && this.source === other.source;
+  }
+
+  toDOM(): HTMLElement {
+    const kind = this.path.toLowerCase().endsWith(".pdf") ? "pdf" : "file";
+    return keep(
+      mountEmbed(
+        { path: this.path, label: this.label, kind, content: () => document.createTextNode(this.source) },
+        this.host,
+      ),
+    );
+  }
+
+  destroy(dom: HTMLElement): void {
+    release(dom);
+  }
+
+  ignoreEvent(event: Event): boolean {
+    return onButton(event);
+  }
+}
+
 /** An image embed. With a RESOLVED vault path it renders a plain
  * `<img src=serat-asset…>` (platform-aware URL, ADR-0017); with none (not
  * resolved yet, or the scheme handler is not there) or when the image fails
@@ -162,6 +222,7 @@ class ImageEmbedWidget extends WidgetType {
     private readonly label: string,
     private readonly resolvedPath: string | null,
     private readonly widthAttr: string | null,
+    private readonly host: EmbedHost | null = null,
   ) {
     super();
   }
@@ -173,10 +234,7 @@ class ImageEmbedWidget extends WidgetType {
   }
 
   private placeholder(): HTMLElement {
-    const span = document.createElement("span");
-    span.className = "serat-embed-placeholder";
-    span.textContent = `[image not loaded: ${this.label}]`;
-    return span;
+    return imageNotLoaded(this.label);
   }
 
   toDOM(): HTMLElement {
@@ -184,6 +242,9 @@ class ImageEmbedWidget extends WidgetType {
     // plain <img src='serat-asset://…'>, and nothing else". Never
     // <object>/<iframe>/inline SVG/v-html.
     if (this.resolvedPath === null) return this.placeholder();
+    if (this.host) {
+      return keep(mountEmbed({ path: this.resolvedPath, label: this.label, kind: "image", width: this.widthAttr }, this.host));
+    }
     const img = document.createElement("img");
     try {
       img.src = assetUrl(this.resolvedPath);
@@ -199,8 +260,12 @@ class ImageEmbedWidget extends WidgetType {
     return img;
   }
 
-  ignoreEvent(): boolean {
-    return false; // a click may place the cursor on the embed (revealing its source)
+  destroy(dom: HTMLElement): void {
+    release(dom);
+  }
+
+  ignoreEvent(event: Event): boolean {
+    return onButton(event); // elsewhere, a click may place the cursor on the embed (revealing its source)
   }
 }
 
@@ -479,13 +544,23 @@ function decorationForNode(state: EditorState, node: SyntaxNode): BlockDecoratio
     const link = parseLinkInner(inner);
     const resolution = state.field(resolutionsField, false)?.get(linkKey(link.target));
     const resolvedPath = resolution?.path ?? null;
-    if (!isImageTarget(link.note) && !(resolvedPath !== null && isImageTarget(resolvedPath))) return null;
+    const host = state.facet(embedHost);
+    if (!isImageTarget(link.note) && !(resolvedPath !== null && isImageTarget(resolvedPath))) {
+      if (!host || resolvedPath === null || !host.store.embeds[resolvedPath]) return null;
+      return {
+        from: node.from,
+        to: node.to,
+        decoration: Decoration.replace({
+          widget: new FileEmbedWidget(host, resolvedPath, link.note || link.target, doc.sliceString(node.from, node.to)),
+        }),
+      };
+    }
     const width = link.display !== null && /^\d+$/.test(link.display.trim()) ? link.display.trim() : null;
     return {
       from: node.from,
       to: node.to,
       decoration: Decoration.replace({
-        widget: new ImageEmbedWidget(link.note || link.target, resolvedPath, width),
+        widget: new ImageEmbedWidget(link.note || link.target, resolvedPath, width, host),
       }),
     };
   }
@@ -813,7 +888,7 @@ function updateBlockWidgets(value: BlockWidgetState, tr: Transaction): BlockWidg
     // Resolved paths arrived (or were refreshed): embed widgets depend on them
     // and the answer can touch any embed in view, so rebuild once. This is an
     // IPC-arrival event, not a keystroke.
-    if (hasResolutionEffect(tr.effects)) {
+    if (hasResolutionEffect(tr.effects) || tr.effects.some((e) => e.is(refreshEmbeds))) {
       return buildAll(tr.state);
     }
     if (
@@ -848,6 +923,72 @@ function updateBlockWidgets(value: BlockWidgetState, tr: Transaction): BlockWidg
     }
     return { deco: next, examined: nextExamined };
   }
+}
+
+/** How long after the last change the visible non-image embeds are asked about. */
+const EMBED_PROBE_DEBOUNCE_MS = 200;
+
+/** Asks, once per path (`probeEmbed`) and off the input path, whether the visible non-image embeds are online only (an
+ * image says so by failing to load). Downloads nothing. */
+export const embedProbePlugin = ViewPlugin.fromClass(
+  class {
+    private timer: ReturnType<typeof setTimeout> | null = null;
+    constructor(private readonly view: EditorView) {
+      this.schedule();
+    }
+
+    update(update: ViewUpdate): void {
+      let resolved = false;
+      for (const tr of update.transactions) {
+        if (tr.effects.length === 0) continue; // every keystroke: nothing to read
+        resolved ||= hasResolutionEffect(tr.effects);
+      }
+      if (update.docChanged || update.viewportChanged || resolved) this.schedule();
+    }
+
+    private schedule(): void {
+      if (!this.view.state.facet(embedHost)) return;
+      if (this.timer) clearTimeout(this.timer);
+      this.timer = setTimeout(() => this.scan(), EMBED_PROBE_DEBOUNCE_MS);
+    }
+
+    private scan(): void {
+      this.timer = null;
+      const state = this.view.state;
+      const host = state.facet(embedHost);
+      const resolutions = state.field(resolutionsField, false);
+      if (!host || !resolutions) return;
+      for (const { from, to } of this.view.visibleRanges) {
+        syntaxTree(state).iterate({
+          from,
+          to,
+          enter: (node) => {
+            if (node.type.name !== "SeratEmbed") return;
+            const inner = innerOfLinkNode(state.sliceDoc(node.from, node.to));
+            if (inner === null) return;
+            const path = resolutions.get(linkKey(parseLinkInner(inner).target))?.path;
+            if (!path || isImageTarget(path)) return;
+            void probeEmbed(host, path);
+          },
+        });
+      }
+    }
+
+    destroy(): void {
+      if (this.timer) clearTimeout(this.timer);
+    }
+  },
+);
+
+/** The online-only (or downloading) file of the embed the cursor is in, for the palette commands. */
+export function onlineEmbedAtCaret(view: EditorView): string | null {
+  const state = view.state;
+  const host = state.facet(embedHost);
+  const head = state.selection.main.head;
+  const node = linkNodeAt(state, head);
+  if (!host || !node?.isEmbed) return null;
+  const path = state.field(resolutionsField, false)?.get(linkKey(node.link.target))?.path;
+  return path && host.store.embeds[path] ? path : null;
 }
 
 /** Minimal widget styling (serat-identity.md tokens). Injected
@@ -922,5 +1063,7 @@ const widgetTheme = EditorView.baseTheme({
 });
 
 export function blockWidgetsExtension(): Extension {
-  return [resolutionsField, calloutFoldField, blockWidgetsField, widgetTheme, ...queryBlockExtension()];
+  // `Prec.high`: an inline embed widget must win over the reveal plugin's hidden `![[`, which starts at the
+  // same position and would otherwise swallow the whole widget.
+  return [resolutionsField, calloutFoldField, Prec.high(blockWidgetsField), widgetTheme, embedProbePlugin, ...queryBlockExtension()];
 }

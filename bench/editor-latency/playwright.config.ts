@@ -27,8 +27,9 @@ export default defineConfig({
   testDir: "./tests",
   timeout: 60_000,
   // Task #221: a stalled run must end inside Playwright, which then prints the tests that were running, rather
-  // than at the CI job timeout with no log (budgets run 465 hung 56 min). 40 min is twice the longest normal run
-  // (scenarios step, 17 min with its unit and controls dependencies). Override: SERAT_GLOBAL_TIMEOUT_MS.
+  // than at the CI job timeout with no log (budgets run 465 hung 56 min). The longest normal run is the scenarios
+  // step with its unit and controls dependencies: about 26 min on a hosted runner (17 measured before task #290,
+  // plus about 9 estimated for its sq widget scenarios). Override: SERAT_GLOBAL_TIMEOUT_MS.
   globalTimeout: Number(process.env.SERAT_GLOBAL_TIMEOUT_MS ?? 40 * 60_000),
   fullyParallel: false, // latency sampling shares one browser instance deliberately
   retries: 0, // a budget harness that retries away a slow run is not a budget harness
@@ -43,7 +44,8 @@ export default defineConfig({
     // control skips the subject tests. `--no-deps` skips the controls; never use it for a gated run (`-g` does not bypass them).
     { name: "subject", testMatch: /nfr-prf-02-subject\.spec\.ts/, dependencies: ["controls"], use: chromiumUse },
     // Task #61: the other §9.3 scenarios and the CRLF / BOM+CRLF fixture variants. Report only; same controls gate.
-    { name: "scenarios", testMatch: /nfr-prf-02-scenarios\.spec\.ts/, dependencies: ["controls"], use: chromiumUse },
+    // Task #290: the fenced sq block widget's draw cost runs in the same step, on the same terms.
+    { name: "scenarios", testMatch: /nfr-prf-02-(scenarios|sq-widget)\.spec\.ts/, dependencies: ["controls"], use: chromiumUse },
     // Task #61: the real-IPC arm (needs the editor_ipc_bridge example binary). Report only.
     { name: "real-ipc", testMatch: /nfr-prf-02-real-ipc\.spec\.ts/, dependencies: ["controls"], use: chromiumUse },
   ],

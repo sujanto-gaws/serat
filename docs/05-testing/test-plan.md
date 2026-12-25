@@ -242,6 +242,10 @@ Four things in `ci.yml` are deliberate:
 
 One job, `definition of done`, is green only when every leg is, so a branch protection rule has a single thing to point at.
 
+### Dependency hygiene (NFR-SEC-07, TC-129)
+
+- 2026-12-25, task #310: bumped rustix 1.1.4 to 1.1.7 (RUSTSEC-2026-0486) and serde_json 1.0.151 to 1.0.157 (RUSTSEC-2026-0649, -0650, -0659), with libc 0.2.189 to 0.2.192 as rustix requires; ignored RUSTSEC-2026-0543 (chrono unmaintained, no fixed version) in `deny.toml`, review by 2027-03-25.
+
 ## P1 coverage (task #27)
 
 Every requirement in scope for P1 (`docs/01-planning/tasks-p1-editor.md`: 32 requirements, 15 stories; the file says 31 and 12, its own list has 32 and 15), with the tests that verify it, as file and test name on the tree at the head of the task #27 branch. Method: every `.rs`, `*.test.ts` and `*.spec.ts` under `crates/`, `app/src/` and `bench/` was searched for the ID; the tests named below were then read to confirm they exercise the requirement. A bare file name means the file cites the ID at module level and every test in it serves it. **Status:** COVERED (the requirement's acceptance criterion has a test that fails if it breaks), PARTIAL (a test covers part of the criterion; the gap is named), MISSING (nothing verifies it; reason and task given). `TC-nnn` is allocated only to rows that need a procedure beyond the named test.
@@ -379,6 +383,12 @@ All in `bench/sq-conformance`, CI job `sq-conformance` (gates on ubuntu and Wind
 | TC-188 | FR-STR-08, ADR-0010 — a second statement is seen, a `;` in a literal, name or comment is not one | `...::tc_188_the_one_statement_pin_counts_outside_literals` |
 | TC-189 | NFR-MNT-01 — a wrong row, position or owed mark, or a §4 case with no assertion, fails its case (the guard seen to fail) | `...::tc_189_a_wrong_expectation_fails_its_case`, `...::tc_189_an_unimplemented_provenance_case_fails` |
 | TC-190 | FR-STR-08, design goal 4 — the depth cap's pair: 400 deep runs, 401 is `too-large` | `...::tc_190_the_depth_cap_pair` |
+
+### The `sq` block widget's draw cost (task #290)
+
+| Test ID | Verifies | Level | Where | Status |
+|---|---|---|---|---|
+| TC-191 | NFR-PRF-02, FR-STR-10, US-11..13, C-06, ADR-0019, ADR-0010, task #290: the fenced `sq` block widget's draw with a mocked `query`: cached 100 rows x 5 columns drawn in the view update; 500 rows x 5 columns arriving. 2026-12-25, shared container (load 6.4-9.0), controls pass: cached draw 53.6% / 59.6% on time (FAIL); key meeting the 500-row draw 6.0% / 0.0% on time; widget unchanged | bench (report-only) | `bench/editor-latency/tests/nfr-prf-02-sq-widget.spec.ts`, `docs/05-testing/reports/nfr-prf-02-editor-latency-scenarios.md` | breach on this container; finding to vue-frontend-dev; hosted sitting owed |
 
 ## Flake log
 
