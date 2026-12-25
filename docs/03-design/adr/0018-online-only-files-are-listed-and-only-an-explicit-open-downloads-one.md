@@ -71,7 +71,7 @@ Two pieces ship in P1 because they cost little and stop the worst outcome:
    **Ruled:**
    - **The gate.** Every byte read in serat-vault goes through one private gate, `open_bytes(path, Hydrate::{No, Yes})`. It does the `resolve` metadata check, the open, the handle re-test and the read.
    - **Two public wrappers.** `Vault::read` is `Hydrate::No`. `Vault::read_hydrating` is `Hydrate::Yes`, and it is the only public function that downloads.
-   - **A chunked variant.** `Vault::hydrate(path) -> Result<()>` is the gate's chunked-discard variant, for an asset that must be downloaded but not loaded whole (SF-8).
+   - **A chunked variant.** `Vault::hydrate(path) -> Result<()>` is the gate's chunked-discard variant, for an asset that must be downloaded but not loaded whole (SF-8). *(Task #299: the wrapper is removed; `Vault::hydrate_with` is that variant, and it downloads as `read_hydrating` does.)*
    - **The asset scheme** opens through a serat-vault function built on the same gate. It keeps its own containment re-check, but not its own `File::open`.
    - **Mechanical enforcement (SF-11).** These go into `disallowed-methods`:
      - `std::fs::read`, `std::fs::read_to_string`, `std::fs::File::open` and `std::fs::OpenOptions::open`, because `asset.rs` around line 222 opens for reading through `OpenOptions`;
