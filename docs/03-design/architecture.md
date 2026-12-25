@@ -393,7 +393,7 @@ P1 needs five reads and has no SQ (C-03, ADR-0010: SQ is P2). Each read is a **f
 
 #### 4.6 P2 additions: declared types, extraction state, `INDEX_VERSION` 14
 
-**Status: specified by task #232, applied by task #240.** Until #240 merges, `schema/001_init.sql` is at version 13 and is the correct description of the index. #240 makes these changes to that file in place and sets `PRAGMA user_version = 14` and `INDEX_VERSION = 14` in the same commit. There is no migration: every index is rebuilt on first open (ADR-0002, §4.3). The type-note format, the coercion rules and the reload rule are ADR-0021.
+**Status: shipped by task #240 as `INDEX_VERSION` 14**, with `types`, `types_stale`, the two `fields` columns and the extraction columns of `assets`. `schema/001_init.sql` is at `PRAGMA user_version = 14` and is the correct copy of the DDL below. There is no migration: every index of an earlier version is rebuilt on first open (ADR-0002, §4.3). **The extraction columns exist and nothing fills them yet:** `upsert_asset` writes `mime` and `bytes`, so every asset row is `pending` until the extraction queue ships (#260). The type-note format, the coercion rules and the reload rule are ADR-0021; what the implementation settled is its Amendment 1 §6.
 
 **`types`: one row per type note** (FR-STR-01, FR-STR-02). It is a cache of declarations whose source is the notes (C-02).
 
@@ -416,7 +416,7 @@ CREATE UNIQUE INDEX ux_types_active ON types(name) WHERE active = 1;
 
 The key is `note_id`, not the name: two notes may declare one name, and both must be visible to report the conflict. The path is `notes.path`, so a rename leaves no second copy to update. The writer clears `active` before setting it, because the unique index is checked per statement.
 
-**`types_stale`: which types are still being re-coerced** (ADR-0021 Amendment 1 §4). It stays empty unless the short-transaction fallback is used. The executor refuses a query that consulted a type listed here.
+**`types_stale`: which types are still being re-coerced** (ADR-0021 Amendment 1 §4). The commit that changes how a type's fields are coerced inserts its name. The writer then re-coerces 512 notes per transaction, serving saves in between, and the last transaction removes the name. A failed step leaves it in place and is retried. `flush` and the other barriers wait until the table is empty. The executor refuses a query that consulted a type listed here.
 
 ```sql
 CREATE TABLE types_stale (
