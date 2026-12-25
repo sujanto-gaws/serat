@@ -621,8 +621,9 @@ pub enum Locator {
     },
     /// DOCX: the nth heading and what follows it, 0 before the first heading, because
     /// a DOCX has no pages until something lays it out. EPUB: the item's position in
-    /// the spine; headings inside it are not counted. EML: MIME part in depth-first
-    /// order.
+    /// the spine; headings inside it are not counted. EML: MIME part, depth
+    /// first, the message being 1; containers and unread parts count, and an attached
+    /// message is one part with all that is in it.
     Section {
         /// Section number.
         section: u32,
