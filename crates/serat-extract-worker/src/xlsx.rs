@@ -29,8 +29,8 @@ use quick_xml::events::BytesStart;
 use crate::contract::{Cell, FailureKind, is_date};
 use crate::grid::{Row, Window, cell_text};
 use crate::ooxml::{
-    Archive, DOCTYPE, Node, OLE, PART_BYTES, SIDE_PART_BYTES, attribute, main_part, metadata, walk,
-    walk_within, zip_failure,
+    Archive, DOCTYPE, Node, OLE, PART_BYTES, Relationship, SIDE_PART_BYTES, main_part, metadata,
+    relationships, value, walk, walk_within, zip_failure,
 };
 use crate::worker::{Emitter, Failure, Summary};
 
@@ -61,15 +61,6 @@ const NAME_BYTES: usize = 255;
 
 /// Most cell formats kept.
 const FORMATS: usize = 64 * 1024;
-
-/// The attribute with this local name, its character references resolved.
-fn value(start: &BytesStart<'_>, name: &[u8]) -> Option<String> {
-    attribute(start, name).map(|raw| {
-        quick_xml::escape::unescape(&raw)
-            .map(Cow::into_owned)
-            .unwrap_or(raw)
-    })
-}
 
 /// `text` cut to at most `ceiling` bytes at a character boundary; whether it was.
 fn cut_to(text: &mut String, ceiling: usize) -> bool {
@@ -247,12 +238,6 @@ fn serial(number: f64, shows: Shows, from_1904: bool) -> Option<Cell> {
     }))
 }
 
-struct Relationship {
-    id: String,
-    kind: String,
-    path: String,
-}
-
 #[derive(Default)]
 struct Workbook {
     /// Name and relationship id, in the workbook's order.
@@ -304,36 +289,6 @@ fn workbook(archive: &mut Archive<'_>, main: &str, out: &mut Emitter) -> Result<
         return Err(Failure(FailureKind::Unsupported, "not an Excel workbook"));
     }
     Ok(book)
-}
-
-/// The workbook's relationships, their targets as entry names.
-fn relationships(
-    archive: &mut Archive<'_>,
-    main: &str,
-    out: &mut Emitter,
-) -> Result<Vec<Relationship>, Failure> {
-    let (directory, file) = main.split_at(main.rfind('/').map_or(0, |at| at + 1));
-    let mut found = Vec::new();
-    let name = format!("{directory}_rels/{file}.rels");
-    let cut = walk(archive, &name, SIDE_PART_BYTES, |node| {
-        if let Node::Open(b"Relationship", start) = node
-            && let Some(id) = value(start, b"Id")
-            && let Some(kind) = value(start, b"Type")
-            && let Some(target) = value(start, b"Target")
-        {
-            // From the package's root, or beside the workbook.
-            let path = match target.strip_prefix('/') {
-                Some(rooted) => rooted.to_owned(),
-                None => format!("{directory}{}", target.trim_start_matches("./")),
-            };
-            found.push(Relationship { id, kind, path });
-        }
-        true
-    })?;
-    if cut == Some(true) {
-        out.truncate();
-    }
-    Ok(found)
 }
 
 /// The shared strings, end to end.
@@ -702,7 +657,10 @@ pub fn extract(input: &[u8], out: &mut Emitter) -> Result<Summary, Failure> {
         return Err(Failure(FailureKind::Unsupported, "a binary workbook"));
     }
     let book = workbook(&mut archive, &main, out)?;
-    let related = relationships(&mut archive, &main, out)?;
+    let (related, cut) = relationships(&mut archive, &main, &mut { u64::MAX })?;
+    if cut {
+        out.truncate();
+    }
     let of_kind = |kind: &str| {
         related
             .iter()

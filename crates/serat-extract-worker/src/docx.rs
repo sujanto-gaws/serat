@@ -25,8 +25,8 @@ use crate::contract::{
     Block, BlockKind, FailureKind, Locator, MAX_BLOCK_TEXT_BYTES, MAX_ROWS_PER_BLOCK,
 };
 use crate::ooxml::{
-    Archive, DOCTYPE, Node, OLE, PART_BYTES, SIDE_PART_BYTES, attribute, main_part, metadata, walk,
-    zip_failure,
+    Archive, DOCTYPE, Node, OLE, PART_BYTES, SIDE_PART_BYTES, attribute, main_part, metadata, tidy,
+    walk, zip_failure,
 };
 use crate::worker::{Emitter, Failure, Summary, split_block};
 
@@ -141,19 +141,6 @@ impl Styles {
         }
         None
     }
-}
-
-/// `text` with no control character but line breaks and tabs, and no white space
-/// around it.
-fn tidy(text: &str) -> String {
-    text.trim()
-        .chars()
-        .map(|c| match c {
-            '\n' | '\t' => c,
-            c if c.is_control() => ' ',
-            c => c,
-        })
-        .collect()
 }
 
 /// Lines gathered for one block: paragraphs, or table rows.
