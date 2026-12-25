@@ -404,5 +404,5 @@ None. code-reviewer accepted rulings 1 to 4 and left 5 open between recording an
 
 ### Amendment tested against
 
-- **The worker's source** at the reviewed commit, for rulings 1 to 4, and **the source of `zip` 8.6.0** for "last wins": it collects the central directory into a map by name, where a later entry replaces an earlier one.
+- **The worker's source** at the reviewed commit, for rulings 1 to 4, and **the source of `zip` 9.10.1**, the version #307 uses, for "last wins": it collects the central directory into a map by name, where a later entry replaces an earlier one. A worker test in #307 pins this (`of_two_entries_with_one_name_the_last_wins`).
 - **Not tested:** nothing was run for this amendment, and no file from a real generator was read.
