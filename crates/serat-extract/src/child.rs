@@ -11,7 +11,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -75,6 +75,7 @@ pub(crate) struct Job<'a> {
     pub locator: Arc<dyn AssetLocator>,
     pub path: VaultPath,
     pub spawner: &'a Spawner,
+    pub feeders: &'a Arc<AtomicUsize>,
     pub shutdown: &'a AtomicBool,
 }
 
@@ -146,14 +147,43 @@ struct Feeder {
     read_failed: Receiver<()>,
 }
 
+/// Most feeder threads one extractor has alive. A hung read cannot be interrupted, so
+/// each one stays until the filesystem answers; the queue runs at most four at once.
+const MAX_FEEDERS: usize = 16;
+
+/// One live feeder thread, counted until it ends.
+struct Slot(Arc<AtomicUsize>);
+
+impl Slot {
+    fn take(live: &Arc<AtomicUsize>) -> Option<Self> {
+        live.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            (n < MAX_FEEDERS).then_some(n + 1)
+        })
+        .ok()
+        .map(|_| Self(Arc::clone(live)))
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 /// Open the file on a thread of its own, then stream it once told where to.
-fn feeder(locator: Arc<dyn AssetLocator>, path: VaultPath) -> io::Result<Feeder> {
+fn feeder(
+    locator: Arc<dyn AssetLocator>,
+    path: VaultPath,
+    live: &Arc<AtomicUsize>,
+) -> io::Result<Feeder> {
+    let slot = Slot::take(live).ok_or_else(|| io::Error::other("too many hung reads"))?;
     let (opened_tx, opened) = mpsc::sync_channel(1);
     let (send_to, stdin_rx) = mpsc::sync_channel::<ChildStdin>(1);
     let (failed_tx, read_failed) = mpsc::sync_channel(1);
     thread::Builder::new()
         .name("extract-feed".to_owned())
         .spawn(move || {
+            let _slot = slot;
             let file = open_regular(locator.as_ref(), &path);
             let (file, size) = match file {
                 Ok(opened) => opened,
@@ -337,6 +367,22 @@ fn limit_memory(_: &Child, _: u64) -> bool {
     false
 }
 
+/// The niceness a worker runs at (ADR-0024 decision 4 item 2).
+const WORKER_NICE: i32 = 10;
+
+/// Before it has input. A worker that could not be lowered still runs: this is about
+/// the keystroke's share of the CPU, not about containment.
+#[cfg(target_os = "linux")]
+fn lower_priority(child: &Child) {
+    use rustix::process::{Pid, setpriority_process};
+    if let Some(pid) = i32::try_from(child.id()).ok().and_then(Pid::from_raw) {
+        let _ = setpriority_process(Some(pid), WORKER_NICE);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn lower_priority(_: &Child) {}
+
 /// Run one worker over one file, writing the block messages into `entry` as they pass.
 pub(crate) fn run(job: Job<'_>, entry: &mut Pending) -> Verdict {
     if !cfg!(target_os = "linux") {
@@ -345,7 +391,7 @@ pub(crate) fn run(job: Job<'_>, entry: &mut Pending) -> Verdict {
     let io_failure = || Verdict::failed(FailureKind::Io, false);
     let wall_clock = Duration::from_millis(job.limits.wall_clock_ms);
 
-    let Ok(feeder) = feeder(Arc::clone(&job.locator), job.path.clone()) else {
+    let Ok(feeder) = feeder(Arc::clone(&job.locator), job.path.clone(), job.feeders) else {
         return io_failure();
     };
     let size = match wait_for(&feeder.opened, Instant::now() + wall_clock, job.shutdown) {
@@ -381,6 +427,7 @@ pub(crate) fn run(job: Job<'_>, entry: &mut Pending) -> Verdict {
     if !limit_memory(&child.0, job.limits.memory_bytes) {
         return Verdict::failed(FailureKind::ConfinementUnavailable, false);
     }
+    lower_priority(&child.0);
     let (Some(mut stdin), Some(stdout)) = (child.0.stdin.take(), child.0.stdout.take()) else {
         return io_failure();
     };
@@ -464,7 +511,10 @@ pub(crate) fn run(job: Job<'_>, entry: &mut Pending) -> Verdict {
                 && !partial
                 && kind.worker_may_report()
                 // Before the file is sent, its size is the supervisor's to judge.
-                && (accepted || kind != FailureKind::TooLarge) =>
+                && (accepted || kind != FailureKind::TooLarge)
+                // Once it has said it is confined and has the file, a worker may
+                // not switch extraction off for everyone else's.
+                && !(accepted && kind == FailureKind::ConfinementUnavailable) =>
         {
             let mut end = detail.len().min(DETAIL_BYTES);
             while !detail.is_char_boundary(end) {

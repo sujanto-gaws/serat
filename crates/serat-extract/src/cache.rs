@@ -141,8 +141,12 @@ impl Cache {
             cache_entry_path(header.extractor, &header.hash).ok_or(io::ErrorKind::InvalidInput)?;
         let dest = self.path(&relative, true)?;
         let temp = dest.with_file_name(format!(
-            "{TEMP_PREFIX}{}-{}",
+            "{TEMP_PREFIX}{}-{}-{}",
             std::process::id(),
+            // A crash's leftover under a reused pid must not be in the way.
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map_or(0, |since| since.as_nanos()),
             COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
         let file = OpenOptions::new()
@@ -306,7 +310,12 @@ fn read_header(from: &mut impl BufRead, id: ExtractorId, hash: &str) -> io::Resu
     let mut line = Vec::new();
     read_line(from, &mut line)?;
     let header: CacheHeader = serde_json::from_slice(&line)?;
-    if header.record != CACHE_RECORD_VERSION || header.extractor != id || header.hash != hash {
+    if header.record != CACHE_RECORD_VERSION
+        || header.extractor != id
+        || header.hash != hash
+        // The placeholder `begin` writes: `commit` did not finish.
+        || header.extracted_at < 0
+    {
         return Err(damaged());
     }
     Ok(header)
@@ -316,8 +325,12 @@ fn read_entry(path: &Path, id: ExtractorId, hash: &str, limits: &Limits) -> io::
     let mut file = BufReader::new(File::open(path)?);
     let header = read_header(&mut file, id, hash)?;
     let start = file.stream_position()?;
-    // The entry's own limits bound it; `limits` only bounds what a forged header asks.
-    let max_blocks = header.limits.max_blocks.max(limits.max_blocks);
+    // Never the header's own limits, which whoever wrote the file chose. The
+    // defaults keep an entry made under them readable when the limits are lowered.
+    let ceiling = Limits::default();
+    let max_blocks = limits.max_blocks.max(ceiling.max_blocks);
+    let max_text = limits.max_text_bytes.max(ceiling.max_text_bytes);
+    let mut text = 0u64;
     let mut line = Vec::new();
     let mut blocks = 0u32;
     let terminal = loop {
@@ -325,7 +338,8 @@ fn read_entry(path: &Path, id: ExtractorId, hash: &str, limits: &Limits) -> io::
             Message::Block(block) => {
                 block.check(id.format).map_err(|_| damaged())?;
                 blocks = blocks.checked_add(1).ok_or_else(damaged)?;
-                if blocks > max_blocks {
+                text = text.saturating_add(block.text_bytes());
+                if blocks > max_blocks || text > max_text {
                     return Err(damaged());
                 }
             }

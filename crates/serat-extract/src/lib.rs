@@ -11,7 +11,7 @@
 use std::io::{self, BufReader};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serat_core::{
@@ -71,6 +71,8 @@ pub struct Extractor {
     shutdown: AtomicBool,
     /// Set by the first `ConfinementUnavailable`, for the rest of the session.
     off: AtomicBool,
+    /// Feeder threads alive, hung ones included.
+    feeders: Arc<AtomicUsize>,
 }
 
 impl std::fmt::Debug for Extractor {
@@ -109,6 +111,7 @@ impl Extractor {
             spawner: Spawner::new()?,
             shutdown: AtomicBool::new(false),
             off: AtomicBool::new(false),
+            feeders: Arc::default(),
         })
     }
 
@@ -189,6 +192,7 @@ impl Extractor {
             locator: Arc::clone(&self.locator),
             path: path.clone(),
             spawner: &self.spawner,
+            feeders: &self.feeders,
             shutdown: &self.shutdown,
         };
         let terminal = match child::run(job, &mut pending) {

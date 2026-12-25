@@ -140,6 +140,10 @@ fn serve(mode: &str, format: Format, dir: &Path) -> io::Result<ExitCode> {
     match mode {
         "malformed" => return fail(FailureKind::Malformed),
         "claims-verdict" => return fail(FailureKind::TimedOut),
+        // Says so after the fact, and only about a file that asks for it.
+        "late-unconfinable" if input.starts_with(b"lie") => {
+            return fail(FailureKind::ConfinementUnavailable);
+        }
         "sigsys" => forbidden(),
         "crash" => std::process::abort(),
         "hang" => hang(),

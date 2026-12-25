@@ -7,6 +7,7 @@ mod support;
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use serat_core::{AssetExtractor, AssetLocator, ExtractionOutcome, VaultError, VaultPath};
@@ -104,6 +105,43 @@ fn a_hit_needs_no_worker_and_a_change_of_bytes_or_version_misses() {
     assert!(!rig.serat().join("extract/v1/docx-0").exists());
 }
 
+/// The entry with the time `begin` reserves in place of the real one.
+fn with_placeholder_time(entry: &str) -> String {
+    let (before, rest) = entry.split_once("\"extracted_at\":").expect("a time");
+    let after = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+    format!("{before}\"extracted_at\":{}{after}", i64::MIN)
+}
+
+/// A vault can arrive with a cache in it: the header's limits bound nothing.
+#[test]
+fn an_entry_past_the_ceiling_is_a_miss_whatever_its_header_says() {
+    let rig = Rig::new();
+    let (path, hash) = rig.write("a.pdf", BYTES);
+    let extractor = rig.extractor("ok");
+    let first = texts(extractor.extract(&path, hash));
+    let entry = rig.cache_files().pop().expect("an entry");
+    let good = std::fs::read_to_string(&entry).expect("read");
+    let lines: Vec<&str> = good.lines().collect();
+    let header = lines[0]
+        .replace("\"max_blocks\":100000", "\"max_blocks\":4000000")
+        .replace(
+            "\"max_text_bytes\":67108864",
+            "\"max_text_bytes\":999999999",
+        );
+    assert_ne!(header, lines[0]);
+    let forge = |block: &str, count: usize| {
+        let done = lines[4].replace("\"blocks\":3", &format!("\"blocks\":{count}"));
+        let blocks = format!("{block}\n").repeat(count);
+        std::fs::write(&entry, format!("{header}\n{blocks}{done}\n")).expect("forge");
+    };
+    // Too many blocks, and few blocks with too much text.
+    let long = lines[1].replace("Title", &"x".repeat(60_000));
+    for (block, count) in [(lines[2], 100_001), (long.as_str(), 1_200)] {
+        forge(block, count);
+        assert_eq!(texts(extractor.extract(&path, hash)), first, "{count}");
+    }
+}
+
 #[test]
 fn a_damaged_or_foreign_entry_is_a_miss() {
     let rig = Rig::new();
@@ -117,6 +155,8 @@ fn a_damaged_or_foreign_entry_is_a_miss() {
         good[..good.len() - 5].to_vec(),
         text.replace("\"page\":2", "\"page\":0").into_bytes(),
         text.replace("\"blocks\":3", "\"blocks\":2").into_bytes(),
+        // The header as `begin` leaves it.
+        with_placeholder_time(&text).into_bytes(),
         [good.clone(), b"{}\n".to_vec()].concat(),
         text.replacen(&hash.to_hex(), &hash_of(b"x").to_hex(), 1)
             .into_bytes(),
@@ -178,6 +218,20 @@ fn an_unconfinable_platform_turns_extraction_off_for_the_session() {
         ExtractionOutcome::Off
     ));
     assert_eq!(rig.cache_files(), Vec::<PathBuf>::new());
+}
+
+/// NFR-REL-03, contract rule 8: one subverted parser costs its own file only.
+#[test]
+fn an_accepted_worker_cannot_turn_extraction_off() {
+    let rig = Rig::new();
+    let extractor = rig.extractor("late-unconfinable");
+    let (path, hash) = rig.write("a.pdf", b"lie\n");
+    assert_eq!(
+        failed(&extractor.extract(&path, hash)),
+        "protocol_violation"
+    );
+    let (path, hash) = rig.write("b.pdf", BYTES);
+    assert_eq!(texts(extractor.extract(&path, hash)).len(), 3);
 }
 
 #[test]
@@ -387,10 +441,12 @@ fn shutdown_ends_a_running_worker_at_once() {
 }
 
 /// A read of the vault's file that hangs, as on a lost network drive.
-struct Hangs;
+#[derive(Default)]
+struct Hangs(AtomicUsize);
 
 impl AssetLocator for Hangs {
     fn locate(&self, _: &VaultPath) -> Result<PathBuf, VaultError> {
+        self.0.fetch_add(1, Ordering::Relaxed);
         loop {
             std::thread::park();
         }
@@ -401,9 +457,17 @@ impl AssetLocator for Hangs {
 fn a_hung_read_of_the_vault_does_not_hold_the_supervisor() {
     let rig = Rig::new();
     let (path, hash) = rig.write("a.pdf", BYTES);
-    let extractor =
-        Extractor::new(rig.workers("ok"), rig.serat(), Arc::new(Hangs), short()).expect("new");
-    assert_eq!(deferred(&extractor.extract(&path, hash)), "io");
+    let hangs = Arc::new(Hangs::default());
+    let limits = Limits {
+        wall_clock_ms: 30,
+        ..Limits::default()
+    };
+    let locator = Arc::clone(&hangs) as Arc<dyn AssetLocator>;
+    let extractor = Extractor::new(rig.workers("ok"), rig.serat(), locator, limits).expect("new");
+    for _ in 0..20 {
+        assert_eq!(deferred(&extractor.extract(&path, hash)), "io");
+    }
+    assert_eq!(hangs.0.load(Ordering::Relaxed), 16, "threads left behind");
 }
 
 #[test]
@@ -442,7 +506,36 @@ fn extract_until_killed() {
     let _ = extractor.extract(&path, hash_of(BYTES));
 }
 
-/// The app dies while an entry is half written (T-06; the definition of done).
+struct Stat {
+    state: char,
+    parent: u32,
+    nice: i64,
+}
+
+fn stat(pid: u32) -> Option<Stat> {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // Fields from the third on, after the parenthesised name.
+    let fields: Vec<&str> = text.rsplit_once(") ")?.1.split(' ').collect();
+    Some(Stat {
+        state: fields[0].chars().next()?,
+        parent: fields[1].parse().ok()?,
+        nice: fields[16].parse().ok()?,
+    })
+}
+
+fn confined_child_of(parent: u32) -> Option<u32> {
+    std::fs::read_dir("/proc")
+        .ok()?
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+        .find(|&pid| {
+            stat(pid).is_some_and(|s| s.parent == parent)
+                && std::fs::read_to_string(format!("/proc/{pid}/status"))
+                    .is_ok_and(|status| status.contains("Seccomp:\t2"))
+        })
+}
+
+/// The app dies while an entry is half written (T-06; the definition of done), and its
+/// worker dies with it.
 #[test]
 fn a_crash_mid_write_leaves_no_partial_entry() {
     let rig = Rig::new();
@@ -460,9 +553,25 @@ fn a_crash_mid_write_leaves_no_partial_entry() {
         assert!(Instant::now() < deadline, "nothing was being written");
         std::thread::sleep(Duration::from_millis(10));
     }
-    std::thread::sleep(Duration::from_millis(100));
+    // The worker, once it is confined: by then it has its limits and its priority.
+    let worker = loop {
+        if let Some(pid) = confined_child_of(app.id()) {
+            break pid;
+        }
+        assert!(Instant::now() < deadline, "no confined worker");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert!(
+        stat(worker).expect("running").nice >= 10,
+        "lowered priority"
+    );
     app.kill().expect("kill");
     app.wait().expect("reap");
+    // It spins for ever, so only the parent-death signal can end it.
+    while stat(worker).is_some_and(|s| s.state != 'Z') {
+        assert!(Instant::now() < deadline, "the worker outlived the app");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 
     let left = rig.cache_files();
     assert!(
