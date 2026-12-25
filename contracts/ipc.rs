@@ -75,6 +75,7 @@
 //! | Settings, command registry | `get_ui_settings`, `set_live_preview`, `set_keybinding`, `set_ui_theme` | §9.3, FR-PLT-05, NFR-USE-03 |
 //! | Names the vault cannot show | `refused_names`; the count rides on `IndexStatus::refused_names` | FR-VLT-01, task #34 |
 //! | `.serat/` ignore offer | `gitignore_offer_status`, `append_gitignore_entry`, `decline_gitignore_offer` | NFR-CMP-04, T-06 |
+//! | Settings values replaced at load | `BootInfo::settings_problems` (launch only: settings are read once) | NFR-USE-03, NFR-REL-02, task #263 |
 //! | Which vault is open | `BootInfo` (`window.__SERAT_BOOT__`, launch), event `vault://opened` (every later open) | §3.4, task #79 |
 //!
 //! `write_file` stays, and in P1 its **only** job is creating a note: the editor
@@ -448,6 +449,21 @@ pub const REFUSED_NAMES_COMMAND: &str = "refused_names";
 /// nothing else does.
 pub const INDEX_STATUS_EVENT: &str = "index://status";
 
+/// One settings value that could not be used, and what is in use instead
+/// (task #263; NFR-USE-03, NFR-REL-02). Both strings come from a hand-edited
+/// file: the front end renders them as text only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SettingsProblem {
+    /// Dotted settings key, such as `ui.theme`. **Empty when the whole file
+    /// could not be used** and every setting is at its default.
+    pub key: String,
+    /// What the file held, or why it could not be read; at most 64 characters.
+    pub found: String,
+    /// What is in use instead.
+    pub replaced_with: String,
+}
+
 /// What `window.__SERAT_BOOT__` holds: the webview's facts before its first line
 /// of script runs, set by an initialization script on the main window (§3.4).
 /// Not a command and not an event, so it adds nothing to the ACL (ADR-0012): it is
@@ -487,6 +503,12 @@ pub struct BootInfo {
     pub open: Option<String>,
     /// Whether this process is a benchmark run (`--exit-after-ready`).
     pub exit_after_ready: bool,
+    /// What loading the settings file replaced with a default (task #263). Empty
+    /// is absent on the wire. Settings are read once, at launch, so there is no
+    /// event for this.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<SettingsProblem>>")]
+    pub settings_problems: Vec<SettingsProblem>,
 }
 
 /// Event `vault://opened`: a vault was opened in this window after launch

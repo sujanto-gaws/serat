@@ -34,6 +34,7 @@ use crate::index::{
     DetachedWriters, IndexActor, IndexHandleSlot, IndexOpen, SeratIndexOpen, StatusPublisher,
     StatusSink, index_dir_for,
 };
+use crate::ipc::SettingsProblem;
 use crate::ipc::{
     AppClosing, AssetArgs, AssetInfo, Backlink, CreateFolderArgs, ExternalChange, FileContents,
     FileWritten, FlushAckArgs, FolderCreated, GitignoreAppended, GitignoreOffer, IndexChanged,
@@ -705,11 +706,11 @@ impl std::fmt::Debug for AppState {
 impl AppState {
     /// Load settings and build the state. Runs on the main thread, first row of §3.4.
     ///
-    /// Returns the state and anything that went wrong reading settings, which is a
-    /// message to log rather than an error to handle: a broken settings file must not
-    /// stop the window opening.
+    /// Returns the state and anything that went wrong reading settings: a message
+    /// to log and the replaced values to show (task #263), never an error to handle,
+    /// because a broken settings file must not stop the window opening.
     #[must_use]
-    pub fn new(startup: Arc<Startup>, boot: Boot) -> (Self, Option<String>) {
+    pub fn new(startup: Arc<Startup>, boot: Boot) -> (Self, Option<String>, Vec<SettingsProblem>) {
         let loaded = Settings::load();
         let state = Self {
             startup,
@@ -743,7 +744,7 @@ impl AppState {
             save_submitted: AtomicU64::new(0),
             asset_budget: crate::asset::ByteBudget::new(crate::asset::IN_FLIGHT_BYTES),
         };
-        (state, loaded.problem)
+        (state, loaded.problem, loaded.problems)
     }
 
     /// As [`AppState::new`], with settings supplied rather than loaded. For tests.
@@ -7282,6 +7283,7 @@ mod tests {
             vault_id: Some(opened.vault_id),
             open: None,
             exit_after_ready: false,
+            settings_problems: Vec::new(),
         };
         wait_ready(&state);
         assert_eq!(
