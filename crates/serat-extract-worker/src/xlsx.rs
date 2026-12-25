@@ -176,6 +176,26 @@ fn custom(code: &str) -> Shows {
     }
 }
 
+/// Whether the whole of `text` is an ISO 8601 date, or a date-time with or without a
+/// fraction and an offset.
+fn is_iso(text: &str) -> bool {
+    let Some((day, time)) = text.split_once('T') else {
+        return text.len() == 10 && is_date(text);
+    };
+    let zone = time.find(['Z', '+', '-']).unwrap_or(time.len());
+    let (clock, zone) = time.split_at(zone);
+    let clock = match clock.split_once('.') {
+        Some((whole, part)) if !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()) => {
+            whole
+        }
+        Some(_) => return false,
+        None => clock,
+    };
+    let zone = if zone.is_empty() { "Z" } else { zone };
+    // The contract's check of a date-time, which wants an offset.
+    day.len() == 10 && is_date(&format!("{day}T{clock}{zone}"))
+}
+
 /// Year, month and day of the day `days` after 1970-01-01 (Howard Hinnant's
 /// `civil_from_days`), for days from 1899 on.
 fn civil(days: i64) -> (i64, i64, i64) {
@@ -375,13 +395,23 @@ fn formats(
 ) -> Result<Vec<Shows>, Failure> {
     let mut codes = HashMap::new();
     let mut cells = Vec::new();
-    let (mut in_cells, mut over) = (false, false);
+    // A `numFmt` elsewhere, in a conditional format's `dxf` above all, has ids of its
+    // own and styles no cell.
+    let (mut in_codes, mut in_cells, mut over) = (false, false, false);
+    // A custom format was left out; the cell formats after it are still read.
+    let mut codes_cut = false;
     let read = walk(archive, path, SIDE_PART_BYTES, |node| {
         match node {
-            Node::Open(b"numFmt", start) if codes.len() < FORMATS => {
+            Node::Open(b"numFmts", _) => in_codes = true,
+            Node::Close(b"numFmts") => in_codes = false,
+            Node::Open(b"numFmt", start) if in_codes => {
                 let id = value(start, b"numFmtId").and_then(|v| v.parse::<u32>().ok());
                 if let (Some(id), Some(code)) = (id, value(start, b"formatCode")) {
-                    codes.insert(id, custom(&code));
+                    if codes.len() < FORMATS || codes.contains_key(&id) {
+                        codes.insert(id, custom(&code));
+                    } else {
+                        codes_cut = true;
+                    }
                 }
             }
             Node::Open(b"cellXfs", _) => in_cells = true,
@@ -398,8 +428,9 @@ fn formats(
         !over
     });
     match read {
+        // Named and not there, or not all of it.
         Ok(cut) => {
-            if over || cut == Some(true) {
+            if over || codes_cut || cut != Some(false) {
                 out.truncate();
             }
         }
@@ -544,6 +575,8 @@ impl Sheet<'_> {
         }
         let stored = open.value.as_str();
         let text = |text: String| Some((Cell::Text(text.clone()), text));
+        // What the row can still take.
+        let room = ROW_BYTES - self.row_bytes;
         let found = match open.kind.as_str() {
             "s" => {
                 let shared = stored
@@ -554,16 +587,22 @@ impl Sheet<'_> {
                 if shared.is_none() {
                     self.out.truncate();
                 }
+                // Looked at before it is copied: a long string may be referred to
+                // any number of times.
+                if shared.is_some_and(|s| s.len() > room) {
+                    self.out.truncate();
+                    return;
+                }
                 shared.and_then(|s| text(s.to_owned()))
             }
-            "b" => {
-                let truth = stored.trim() == "1";
-                let shown = if truth { "TRUE" } else { "FALSE" };
-                Some((Cell::Bool(truth), shown.to_owned()))
-            }
+            "b" => match stored.trim() {
+                "1" | "true" => Some((Cell::Bool(true), "TRUE".to_owned())),
+                "0" | "false" => Some((Cell::Bool(false), "FALSE".to_owned())),
+                _ => text(clean(stored)),
+            },
             // ISO 8601 as written; anything else it holds is text.
-            "d" if stored.get(..10).is_some_and(is_date) => {
-                let date = clean(stored);
+            "d" if is_iso(stored.trim()) => {
+                let date = stored.trim().to_owned();
                 Some((Cell::Date(date.clone()), date))
             }
             "" | "n" => match stored.trim().parse::<f64>() {
@@ -585,10 +624,7 @@ impl Sheet<'_> {
         let Some((cell, shown)) = found.filter(|(_, shown)| !shown.trim().is_empty()) else {
             return;
         };
-        if open.column > LAST_COL
-            || self.cells.len() == LAST_COL as usize
-            || self.row_bytes + shown.len() > ROW_BYTES
-        {
+        if open.column > LAST_COL || self.cells.len() == LAST_COL as usize || shown.len() > room {
             self.out.truncate();
             return;
         }
@@ -752,7 +788,12 @@ mod tests {
         for id in [14, 15, 16, 17, 18, 19, 20, 21, 22, 45, 46, 47] {
             assert_ne!(builtin(id), Shows::Number, "{id}");
         }
-        for id in [0, 1, 13, 23, 44, 48, 49] {
+        // The East Asian ids among them (ADR-0024 Amendment 5 §5).
+        for id in [0, 1, 13, 23, 44, 48, 49]
+            .into_iter()
+            .chain(27..=36)
+            .chain(50..=58)
+        {
             assert_eq!(builtin(id), Shows::Number, "{id}");
         }
     }
@@ -783,7 +824,33 @@ mod tests {
             Some(Cell::Text("18:00:00".to_owned()))
         );
         assert_eq!(serial(1.25, Shows::Time, false), None);
+        // Under a day until it is rounded to a second.
+        assert_eq!(serial(0.999_999, Shows::Time, false), None);
         assert_eq!(serial(45_292.0, Shows::Number, false), None);
+    }
+
+    #[test]
+    fn an_iso_date_is_the_whole_value() {
+        for good in [
+            "2026-01-02",
+            "2026-01-02T03:04:05",
+            "2026-01-02T03:04:05.125",
+            "2026-01-02T03:04:05Z",
+            "2026-01-02T03:04:05+07:00",
+        ] {
+            assert!(is_iso(good), "{good}");
+        }
+        for bad in [
+            "2026-01-02 junk text",
+            "2026-01-02Tjunk",
+            "2026-01-02T03:04:05.Z",
+            "2026-01-02T03:04:05 junk",
+            "2026-13-02",
+            "2026-01-02T25:00:00",
+            "é026-01-02",
+        ] {
+            assert!(!is_iso(bad), "{bad}");
+        }
     }
 
     #[test]

@@ -61,6 +61,7 @@ fn workbook(sheets: &[(&str, &str)], strings: &str, more: &[(&str, &[u8])]) -> V
         "xl/sharedStrings.xml".to_owned(),
         format!("<sst {NS}>{strings}</sst>"),
     ));
+    parts.push(("xl/styles.xml".to_owned(), format!("<styleSheet {NS}/>")));
     let mut all: Vec<(&str, &[u8])> = more.to_vec();
     all.extend(
         parts
@@ -429,4 +430,129 @@ fn a_file_over_the_input_cap_is_too_large() {
     let mut bytes = sheet(&row(1, &["a"]));
     bytes.resize(128 * 1024 * 1024 + 1, 0);
     fails(&bytes, "too_large");
+}
+
+/// A conditional format's `numFmt` shares ids with the cells' and styles none of them.
+#[test]
+fn only_the_cell_formats_of_num_fmts_are_read() {
+    let styles = br#"<styleSheet><numFmts><numFmt numFmtId="164" formatCode="0.00"/></numFmts><cellXfs><xf numFmtId="164"/></cellXfs><dxfs><dxf><numFmt numFmtId="164" formatCode="yyyy-mm-dd"/></dxf></dxfs></styleSheet>"#;
+    let file = workbook(
+        &[("S", "<row><c s=\"0\"><v>1250</v></c></row>")],
+        "",
+        &[("xl/styles.xml", styles)],
+    );
+    let (blocks, truncated) = read(&file);
+    assert_eq!((blocks[0].text.as_str(), truncated), ("1250", false));
+}
+
+#[test]
+fn a_named_part_that_is_not_there_truncates() {
+    let book = format!("<workbook {NS}><sheets><sheet name=\"S\" r:id=\"r\"/></sheets></workbook>");
+    let rels = format!(
+        r#"<Relationships><Relationship Id="r" Type="{TYPES}/worksheet" Target="s.xml"/><Relationship Id="t" Type="{TYPES}/styles" Target="styles.xml"/></Relationships>"#
+    );
+    let data = format!(
+        "<worksheet><sheetData>{}</sheetData></worksheet>",
+        row(1, &["a"])
+    );
+    let (blocks, truncated) = read(&archive(&[
+        ("xl/workbook.xml", book.as_bytes()),
+        ("xl/_rels/workbook.xml.rels", rels.as_bytes()),
+        ("xl/s.xml", data.as_bytes()),
+    ]));
+    assert_eq!((blocks.len(), truncated), (1, true));
+}
+
+#[test]
+fn booleans_and_dates_are_taken_only_whole() {
+    let data = concat!(
+        r#"<row><c t="b"><v>true</v></c><c t="b"><v>false</v></c><c t="b"><v>0</v></c><c t="b"><v>yes</v></c>"#,
+        r#"<c t="d"><v>2026-01-02</v></c><c t="d"><v>2026-01-02 junk text</v></c></row>"#,
+    );
+    let (blocks, _) = read(&sheet(data));
+    assert_eq!(
+        blocks[0].text,
+        "TRUE\tFALSE\tFALSE\tyes\t2026-01-02\t2026-01-02 junk text"
+    );
+}
+
+/// A long string referred to in every cell of many rows costs no copy past a row's room.
+#[test]
+fn a_string_referred_to_very_often_is_not_copied_for_every_cell() {
+    let strings = format!("<si><t>{}</t></si>", "a".repeat(128 * 1024));
+    let row = format!("<row>{}</row>", "<c t=\"s\"><v>0</v></c>".repeat(16_000));
+    // A copy for every cell would be some 100 GB, and the worker would time out.
+    let (blocks, truncated) = read(&workbook(&[("R", &row.repeat(100))], &strings, &[]));
+    assert!(truncated && !blocks.is_empty());
+}
+
+#[test]
+fn a_hidden_sheet_is_read_and_a_chart_sheet_only_counted() {
+    let book = format!(
+        r#"<workbook {NS}><sheets><sheet name="Hidden" state="hidden" r:id="r0"/><sheet name="Chart" r:id="c"/></sheets></workbook>"#
+    );
+    let rels = format!(
+        r#"<Relationships><Relationship Id="r0" Type="{TYPES}/worksheet" Target="worksheets/sheet0.xml"/><Relationship Id="c" Type="{TYPES}/chartsheet" Target="chartsheets/sheet1.xml"/></Relationships>"#
+    );
+    let file = workbook(
+        &[("unused", &row(1, &["secret"]))],
+        "",
+        &[
+            ("xl/workbook.xml", book.as_bytes()),
+            ("xl/_rels/workbook.xml.rels", rels.as_bytes()),
+            ("xl/chartsheets/sheet1.xml", b"<chartsheet/>"),
+        ],
+    );
+    let (sheets, blocks, truncated) = extracted(&file, Limits::default());
+    assert_eq!((sheets, truncated), (2, false));
+    assert_eq!(shape(&blocks), [("Hidden!A1:A1", "secret")]);
+}
+
+#[test]
+fn an_east_asian_built_in_id_is_a_date_only_where_the_file_defines_it() {
+    let ids: Vec<u32> = (27..=36).chain(50..=58).collect();
+    let formats: String = ids
+        .iter()
+        .map(|id| format!("<xf numFmtId=\"{id}\"/>"))
+        .collect();
+    let cells: String = (0..ids.len())
+        .map(|s| format!("<c s=\"{s}\"><v>45292</v></c>"))
+        .collect();
+    let data = format!("<row>{cells}</row>");
+    let read_under = |codes: &str| {
+        let styles = format!("<styleSheet>{codes}<cellXfs>{formats}</cellXfs></styleSheet>");
+        read(&workbook(
+            &[("S", &data)],
+            "",
+            &[("xl/styles.xml", styles.as_bytes())],
+        ))
+    };
+    let (blocks, truncated) = read_under("");
+    assert_eq!(blocks[0].text, vec!["45292"; ids.len()].join("\t"));
+    assert!(!truncated);
+
+    let (blocks, _) =
+        read_under(r#"<numFmts><numFmt numFmtId="27" formatCode="yyyy-mm-dd"/></numFmts>"#);
+    assert!(blocks[0].text.starts_with("2024-01-01\t45292\t"));
+}
+
+#[test]
+fn custom_number_formats_past_the_ceiling_truncate() {
+    let read_with = |count: u32| {
+        let codes: String = (0..count)
+            .map(|n| format!("<numFmt numFmtId=\"{}\" formatCode=\"d\"/>", 164 + n))
+            .collect();
+        let styles = format!(
+            "<styleSheet><numFmts>{codes}</numFmts><cellXfs><xf numFmtId=\"164\"/></cellXfs></styleSheet>"
+        );
+        read(&workbook(
+            &[("S", "<row><c s=\"0\"><v>45292</v></c></row>")],
+            "",
+            &[("xl/styles.xml", styles.as_bytes())],
+        ))
+    };
+    for (count, cut) in [(64 * 1024, false), (64 * 1024 + 1, true)] {
+        let (blocks, truncated) = read_with(count);
+        assert_eq!((blocks[0].text.as_str(), truncated), ("2024-01-01", cut));
+    }
 }
