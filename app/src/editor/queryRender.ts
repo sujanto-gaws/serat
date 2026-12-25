@@ -3,6 +3,7 @@
 // Display only: every value becomes a text node, never markup.
 
 import { describeIndexState, describeRebuildReason } from "@/stores/vault";
+import type { DrawStep } from "@/editor/queryDraw";
 import { parseLinkInner } from "@/editor/linkState";
 import type { BlockMemory, QueryState } from "@/editor/queryRunner";
 import { numericValue, sortRows } from "@/editor/querySort";
@@ -38,6 +39,8 @@ export interface RenderContext {
   sorted?(message: string | null): void;
   /** Puts the caret at `offset` of the block's source. */
   editQuery?(offset: number): void;
+  /** Present: rows are not appended but queued here, in document order, for a chunked draw (queryDraw.ts). */
+  later?: DrawStep[];
 }
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -55,6 +58,12 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text 
   if (className) node.className = className;
   if (text) node.textContent = text;
   return node;
+}
+
+/** Appends a row, now or in its turn of a chunked draw. */
+function addRow(ctx: RenderContext, parent: Node, build: () => Node): void {
+  if (ctx.later) ctx.later.push(() => parent.appendChild(build()));
+  else parent.appendChild(build());
 }
 
 const count = (n: number): string => n.toLocaleString("en-US");
@@ -259,8 +268,8 @@ function table(answer: QueryAnswer, ctx: RenderContext): HTMLElement {
       th.colSpan = Math.max(answer.columns.length + (noteColumn ? 1 : 0), 1);
       body.insertRow().append(th);
     }
-    for (const row of isSorted(answer, ctx) ? sortRows(section.rows, answer, ctx.memory.sort!) : section.rows) {
-      const tr = body.insertRow();
+    const tableRow = (row: QueryRow): HTMLTableRowElement => {
+      const tr = el("tr");
       if (noteColumn) {
         const td = tr.insertCell();
         if (row.source && needsNoteLink(answer, row)) td.append(noteLink(row.source.path, ctx));
@@ -272,6 +281,10 @@ function table(answer: QueryAnswer, ctx: RenderContext): HTMLElement {
         appendCell(td, answer, row, index, ctx);
         tr.append(td);
       });
+      return tr;
+    };
+    for (const row of isSorted(answer, ctx) ? sortRows(section.rows, answer, ctx.memory.sort!) : section.rows) {
+      addRow(ctx, body, () => tableRow(row));
     }
     out.append(body);
   }
@@ -282,9 +295,11 @@ function table(answer: QueryAnswer, ctx: RenderContext): HTMLElement {
 function items(answer: QueryAnswer, rows: QueryRow[], ctx: RenderContext): HTMLUListElement {
   const ul = el("ul", "serat-query-list");
   for (const row of rows) {
-    const li = el("li");
-    li.append(summary(answer, row, ctx));
-    ul.append(li);
+    addRow(ctx, ul, () => {
+      const li = el("li");
+      li.append(summary(answer, row, ctx));
+      return li;
+    });
   }
   return ul;
 }
@@ -440,7 +455,7 @@ function coverCandidates(row: QueryRow): string[] {
 
 function cards(answer: QueryAnswer, rows: QueryRow[], ctx: RenderContext): HTMLUListElement {
   const ul = el("ul", "serat-query-gallery");
-  for (const row of rows) {
+  const card = (row: QueryRow): HTMLLIElement => {
     const li = el("li", "serat-query-card");
     const cover = el("div", "serat-query-cover");
     // Filled once the links are resolved (queryLinks.ts).
@@ -450,8 +465,9 @@ function cards(answer: QueryAnswer, rows: QueryRow[], ctx: RenderContext): HTMLU
     fallback.setAttribute("aria-hidden", "true");
     cover.append(fallback);
     li.append(cover, summary(answer, row, ctx));
-    ul.append(li);
-  }
+    return li;
+  };
+  for (const row of rows) addRow(ctx, ul, () => card(row));
   return ul;
 }
 
@@ -579,8 +595,8 @@ function line(className: string, text: string, ownWording: boolean): HTMLDivElem
   return out;
 }
 
-/** The block's body and the one line a screen reader hears when it changes. */
-export function renderQueryState(state: QueryState, ctx: RenderContext): { body: Node[]; announcement: string } {
+/** The block's body, the part of it that is the view, and the one line a screen reader hears when it changes. */
+export function renderQueryState(state: QueryState, ctx: RenderContext): { body: Node[]; view: HTMLElement | null; announcement: string } {
   const body: Node[] = [];
   const error = state.error;
   const problems = refusal(state);
@@ -588,9 +604,10 @@ export function renderQueryState(state: QueryState, ctx: RenderContext): { body:
   if (error !== null && error !== "failed" && error.kind === "sq_compile") body.push(compileError(problems[0], error.diagnostics, ctx));
   else for (const problem of problems) body.push(line("serat-query-refusal", problem, costly));
   const answer = state.answer;
+  let shown: HTMLElement | null = null;
   if (answer) {
     for (const warning of answer.warnings) body.push(line("serat-query-warning", warningText(warning), warning.code === "expensive"));
-    body.push(view(answer, ctx));
+    body.push((shown = view(answer, ctx)));
     if (answer.truncated) {
       const n = answer.rows.length;
       const rest = isSorted(answer, ctx) ? ", sorted among those shown. Add sort to the query to sort them all." : ". Narrow the query or add limit to choose which.";
@@ -604,5 +621,5 @@ export function renderQueryState(state: QueryState, ctx: RenderContext): { body:
         ? problems.slice(0, 2)
         : [...problems];
   said.push(...(answer?.warnings ?? []).map(warningText));
-  return { body, announcement: said.join(" ") };
+  return { body, view: shown, announcement: said.join(" ") };
 }

@@ -32,6 +32,8 @@ export interface BlockMemory {
   sort: { column: number; direction: "ascending" | "descending" } | null;
   /** Calendar days showing all their rows. */
   openDays: Set<string>;
+  /** The view's height when last drawn in chunks, reserved while it is drawn again. */
+  drawn?: { rows: number; height: number };
 }
 
 export type QueryListener = (state: QueryState) => void;

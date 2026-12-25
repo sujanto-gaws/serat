@@ -11,6 +11,7 @@ import { blockWidgetsExtension } from "@/editor/blockWidgets";
 import CodeMirrorEditor from "@/editor/CodeMirrorEditor.vue";
 import { seratMarkdown } from "@/editor/markdownLanguage";
 import { DRAW_INLINE_CELLS, queryHost, type QueryHost } from "@/editor/queryBlock";
+import { CHUNK_BATCH } from "@/editor/queryDraw";
 import { type RenderContext, renderQueryState } from "@/editor/queryRender";
 import { QUERY_SETTLE_MS, QueryRunner, type QueryState } from "@/editor/queryRunner";
 import type { EditorIpcAdapter } from "@/ipc/editorAdapter";
@@ -329,6 +330,7 @@ describe("in the editor state", () => {
   afterEach(() => {
     views.splice(0).forEach((v) => v.destroy());
     vi.useRealTimers();
+    vi.restoreAllMocks();
   });
   const settle = () => vi.advanceTimersByTimeAsync(QUERY_SETTLE_MS);
 
@@ -381,18 +383,116 @@ describe("in the editor state", () => {
     expect(query).toHaveBeenCalledTimes(1);
   });
 
-  it("draws a large cached answer after the view update, a small one inside it", async () => {
+  // Task #309 (NFR-PRF-02): a large result is drawn in chunks, each after a painted frame.
+  const rowsOf = (n: number, mark = "t") => answer([["title", "text"], ["n", "num"]], Array.from({ length: n }, (_, i) => row([`${mark}${i}`, i])));
+  const drawn = (view: EditorView) => [...block(view)!.querySelectorAll(".serat-query-body > div:not(.serat-query-pending) tbody tr")].map((tr) => tr.children[0].textContent);
+  const prefix = (n: number, mark = "t") => Array.from({ length: n }, (_, i) => `${mark}${i}`);
+  const busy = (view: EditorView) => block(view)!.querySelector(".serat-query-body")!.getAttribute("aria-busy");
+  /** One frame and the task after its paint. */
+  const chunk = (): void => {
+    vi.advanceTimersToNextFrame();
+    vi.advanceTimersByTime(1);
+  };
+  const finish = async (): Promise<void> => void (await vi.advanceTimersByTimeAsync(2000));
+  /** Every look at the clock is 3 ms later, so a chunk holds one batch. */
+  const slowClock = (): void => {
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => (now += 3));
+  };
+
+  it("draws a small cached answer inside the view update, a larger one in chunks after it", async () => {
     // Two columns: the bound is in cells, so half as many rows reach it.
-    for (const [rows, deferred] of [[DRAW_INLINE_CELLS / 2, false], [DRAW_INLINE_CELLS / 2 + 1, true]] as const) {
-      const big = answer([["title", "text"], ["n", "num"]], Array.from({ length: rows }, (_, i) => row([`t${i}`, i])));
-      const view = open(vi.fn().mockResolvedValue(big));
+    for (const [rows, chunked] of [[DRAW_INLINE_CELLS / 2, false], [DRAW_INLINE_CELLS / 2 + 1, true]] as const) {
+      const view = open(vi.fn().mockResolvedValue(rowsOf(rows)));
       await settle();
+      await finish();
       move(view, INSIDE);
       move(view, 0);
-      expect(block(view)!.querySelector("table") === null).toBe(deferred);
-      await vi.advanceTimersByTimeAsync(0);
-      expect(block(view)!.querySelectorAll("tbody tr")).toHaveLength(rows);
+      expect(block(view)!.querySelectorAll("thead th")).toHaveLength(2); // the header is there at once
+      expect(drawn(view)).toHaveLength(chunked ? 0 : rows);
+      await finish();
+      expect(drawn(view)).toEqual(prefix(rows));
+      expect(busy(view)).toBeNull();
     }
+  });
+
+  it("appends the rows in order, a batch to a chunk, none before a frame", async () => {
+    slowClock();
+    const view = open(vi.fn().mockResolvedValue(rowsOf(40)));
+    await vi.advanceTimersByTimeAsync(QUERY_SETTLE_MS);
+    let seen = drawn(view).length;
+    expect(seen).toBe(0);
+    while (busy(view)) {
+      chunk();
+      const now = drawn(view);
+      expect(now).toEqual(prefix(now.length));
+      expect(now.length - seen).toBeLessThanOrEqual(CHUNK_BATCH);
+      seen = now.length;
+    }
+    expect(seen).toBe(40);
+  });
+
+  it("moves no caret and no text while drawing, and holds the rows' room until they are all there", async () => {
+    slowClock();
+    const view = open(vi.fn().mockResolvedValue(rowsOf(40)));
+    await vi.advanceTimersByTimeAsync(QUERY_SETTLE_MS);
+    const selection = view.state.selection;
+    const room = () => block(view)!.querySelector<HTMLElement>(".serat-query-scroll")!.style.minHeight;
+    expect(room()).not.toBe("");
+    const dispatch = vi.spyOn(view, "dispatch");
+    chunk();
+    expect(busy(view)).toBe("true");
+    await finish();
+    expect(room()).toBe("");
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(view.state.selection).toBe(selection);
+    expect(view.state.doc.toString()).toBe(DOC);
+  });
+
+  it("stops a draw under way when the block's text changes or the caret enters it", async () => {
+    slowClock();
+    for (const interrupt of [
+      (view: EditorView) => view.dispatch({ changes: { from: DOC.indexOf("title, due"), insert: "n, " } }),
+      (view: EditorView) => move(view, INSIDE),
+    ]) {
+      const view = open(vi.fn().mockResolvedValue(rowsOf(40)));
+      await vi.advanceTimersByTimeAsync(QUERY_SETTLE_MS);
+      chunk();
+      const old = block(view)!;
+      const partial = old.querySelectorAll("tbody tr").length;
+      expect(partial).toBeGreaterThan(0);
+      expect(partial).toBeLessThan(40);
+      interrupt(view);
+      expect(old.isConnected).toBe(false);
+      chunk();
+      chunk();
+      expect(old.querySelectorAll("tbody tr")).toHaveLength(partial);
+    }
+  });
+
+  it("keeps the old rows, and the focus, until a redraw is whole", async () => {
+    let n = 0;
+    const view = open(vi.fn(async () => rowsOf(40, `r${n++}-`)));
+    await vi.advanceTimersByTimeAsync(QUERY_SETTLE_MS);
+    await finish();
+    slowClock();
+    const sort = () => block(view)!.querySelectorAll<HTMLButtonElement>(".serat-query-sort")[1];
+    sort().focus();
+    const before = drawn(view);
+    sort().click();
+    chunk();
+    expect(drawn(view)).toEqual(before);
+    expect(sort().closest("th")!.getAttribute("aria-sort")).toBeNull();
+    await finish();
+    expect(sort().closest("th")!.getAttribute("aria-sort")).toBe("ascending");
+    expect(block(view)!.querySelectorAll("table")).toHaveLength(1);
+    expect(document.activeElement).toBe(sort());
+    sort().click(); // descending, then a redraw on top of it before it is done
+    chunk();
+    sort().click();
+    await finish();
+    expect(block(view)!.querySelectorAll("table")).toHaveLength(1);
+    expect(drawn(view)).toHaveLength(40);
   });
 
   it("marks a diagnostic that arrives after the caret entered the fence", async () => {
