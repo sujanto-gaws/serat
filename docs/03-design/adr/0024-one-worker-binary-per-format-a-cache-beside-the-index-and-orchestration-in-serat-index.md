@@ -3,7 +3,7 @@
 **Status:** proposed (task #235; review by rust-core-dev, tauri-app-dev and test-engineer owed; the supervisor is implemented by #256 and the queue of decision 4 by #260, architecture §7.5) · **Date:** 2026-12-25 · **Serves:** FR-BIN-04, FR-BIN-05, FR-BIN-06, FR-BIN-07, FR-BIN-08, FR-BIN-09, FR-BIN-10, FR-BIN-19, FR-NAV-08, NFR-SEC-03, NFR-REL-03, NFR-PRF-09, US-20, US-21, US-22, US-23
 **Honours:** C-02, C-06, ADR-0001 (one writer), ADR-0002 (rebuild, not migrate), ADR-0004 (a child process), ADR-0005 (sidecars), ADR-0011 (which producer may block), ADR-0018 (online-only files)
 **Defines:** `contracts/extractor.rs`; amends architecture §2.1, §4.6 and §7
-**Amended:** 2026-12-25, Amendment 1 (task #255): the file reaches the worker as bytes on stdin, and a sandbox kill has its own failure kind. It replaces what decisions 5 and 6 say about the worker opening a file. · 2026-12-25, Amendment 2 (task #284): document metadata, block locators per format, the caching of `Encrypted`, and when a version is bumped. · 2026-12-25, Amendment 3 (task #295): cached text is served without a worker and while extraction is off. · 2026-12-25, Amendment 4 (task #311): DOCX sections, heading levels, caps and zip entry names.
+**Amended:** 2026-12-25, Amendment 1 (task #255): the file reaches the worker as bytes on stdin, and a sandbox kill has its own failure kind. It replaces what decisions 5 and 6 say about the worker opening a file. · 2026-12-25, Amendment 2 (task #284): document metadata, block locators per format, the caching of `Encrypted`, and when a version is bumped. · 2026-12-25, Amendment 3 (task #295): cached text is served without a worker and while extraction is off. · 2026-12-25, Amendment 4 (task #311): DOCX sections, heading levels, caps and zip entry names. · 2026-12-25, Amendment 5 (task #316): XLSX ceilings, the budget over all sheets, and time-only and East Asian number formats.
 
 ## Context
 
@@ -406,3 +406,46 @@ None. code-reviewer accepted rulings 1 to 4 and left 5 open between recording an
 
 - **The worker's source** at the reviewed commit, for rulings 1 to 4, and **the source of `zip` 9.10.1**, the version #307 uses, for "last wins": it collects the central directory into a map by name, where a later entry replaces an earlier one. A worker test in #307 pins this (`of_two_entries_with_one_name_the_last_wins`).
 - **Not tested:** nothing was run for this amendment, and no file from a real generator was read.
+
+## Amendment 5 (2026-12-25, task #316): XLSX ceilings, the all-sheets budget and number formats
+
+**Status:** proposed, with the ADR it amends · **Serves:** FR-BIN-05, FR-BIN-06, NFR-SEC-03 · **Honours:** C-02, ADR-0004
+**Source:** the review of the XLSX worker (task #314), which asked for four rulings and a confirmation. The locator is not among them: `Sheet!A1:D50` is already in the contract and in Amendment 2 §2.
+
+1. **The ceilings are ratified, as constants of the worker.** They bound time and memory inside the sandbox (NFR-SEC-03) and are not in `Limits`, so changing one bumps the XLSX entry of `EXTRACTOR_VERSIONS` (Amendment 2 §4). XLSX also adopts Amendment 4's rulings 4 and 5 where they concern the package: XML depth, the 4 MiB parts, and entry names. As there, a cut that can lose text or leave a date as a number sets `truncated`.
+
+   | Ceiling | Value | When it is passed |
+   |---|---|---|
+   | One worksheet, inflated | 64 MiB | `truncated`; the rows read are kept |
+   | Shared strings, inflated | 64 MiB, and 1,048,576 strings | `truncated`; a reference to a string not read is an empty cell |
+   | Workbook, its relationships and the styles, inflated | 4 MiB each | `truncated` |
+   | Sheets | 1,024 | `truncated`; `page_count` still counts them all |
+   | Row and column | 1,048,576 and 16,384, Excel's own | `truncated`; the row or cell is left out |
+   | One cell | 128 KiB; Excel allows 32,767 characters | `truncated`; the text is cut at a character boundary |
+   | Text of one row (`ROW_BYTES`) | 1 MiB | `truncated`; a cell that does not fit is left out |
+   | Sheet name | 255 bytes; Excel allows 31 characters | `truncated`; the name is cut |
+   | Cell formats, and custom number formats | 65,536 each | `truncated`; later dates stay numbers |
+
+   The row ceiling is there because a cell costs a few bytes and may point at a long shared string: 16,384 references to a 100 KB string would be 1.6 GB. *Binds:* the worker, which at the reviewed commit ignores a custom number format past the 65,536th without setting `truncated`; and `extraction-sandbox.md`, which does not list the last two rows of the table.
+
+2. **All worksheets together inflate to at most 256 MiB.** The budget is spent in the workbook's order. The sheet on which it ends is cut there, later ones give nothing, and the result is `truncated`. The ceiling per part is not enough, because a workbook may name one part as many sheets: 1,024 names for a part of 64 MiB are 64 GiB of inflation from a small file. `max_text_bytes` does not stop that, since padding gives no text, and the wall clock would stop it by killing the worker, which loses the text already read. Reading a shared part only once was the alternative; it does not help against many different parts. The cost is that an honest workbook with more than 256 MiB of sheet XML is searchable only in part. *Binds:* the worker. The budget is a constant like those in ruling 1. The test that names one part 2,000 times stays.
+
+3. **A number in a time-only format is `HH:MM:SS` text if it is under one day, and stays a number otherwise.** `Cell::Date` holds a date or a date-time, and a time alone is neither. Giving it a third form would change the contract for every reader, and adding an invented day would be false. As text, the time can be found as it is read and it sorts correctly. The value is rounded to a whole second first, so one that rounds up to a full day counts as a day. **From one day on, the number is sent as the file writes it, and `truncated` is not set.** Such a value is either a length of time (1.25 under `[h]:mm` is 30 hours) or a date-time whose day the format hides, and the file does not say which. A clock time would silently drop the days. *Binds:* the worker, and whoever builds sheets as data (FR-BIN-14): one column of durations may hold both text and numbers.
+
+4. **The header row needs no ruling; this is confirmed.** Row 1 is an ordinary row in the first block, as with CSV. The file does not say that it is a header, so a flag would be a guess. *Binds:* nothing new.
+
+5. **The East Asian built-in formats, ids 27 to 36 and 50 to 58, are not read as dates.** What these ids show depends on the language of the program that opens the file: a date in one, a time or something else in another. The worker cannot know that language, and a wrong date is worse than a number. The cell stays the number the file holds, and `truncated` is not set, because no text is lost. If the file itself defines one of these ids with a format code, that code decides, as for any custom format. The cost is that some workbooks from Japanese, Chinese and Korean programs show serial numbers where their users see dates. *Binds:* the worker, and `extraction-sandbox.md` §Formats, which must name the ids among what is not read. Reading them later bumps the XLSX version.
+
+### Consequences of the amendment
+
+- **#314** owes: `truncated` for custom number formats past the ceiling, with a test; a test that ids 27 to 36 and 50 to 58 stay numbers unless the file defines them; and in `extraction-sandbox.md`, the two ceilings of ruling 1 and the ids of ruling 5. The XLSX version stays 1, because no build has shipped it.
+- The contract does not change.
+
+### Objections recorded for the amendment
+
+None. code-reviewer proposed rulings 1 to 3 and 5 as they stand, and held that 4 needs none. rust-core-dev has not been asked, and should answer for the two gaps in #314.
+
+### Amendment tested against
+
+- **The worker's source and tests** at the reviewed commit (760f58c), by reading. They cover the budget (`bombs_stop_at_the_caps`) and both sides of the one-day rule (`a_serial_number_is_the_date_excel_shows`).
+- **Not tested:** nothing was run for this amendment, and no workbook from a real program was read, East Asian ones included.
