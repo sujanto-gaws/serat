@@ -41,7 +41,6 @@ fn first_poll<F: Future>(fut: std::pin::Pin<&mut F>) -> (Duration, bool) {
 fn read(path: &str) -> ReadFileArgs {
     ReadFileArgs {
         path: path.to_string(),
-        hydrate: false,
     }
 }
 

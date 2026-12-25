@@ -71,7 +71,7 @@ Two pieces ship in P1 because they cost little and stop the worst outcome:
    **Ruled:**
    - **The gate.** Every byte read in serat-vault goes through one private gate, `open_bytes(path, Hydrate::{No, Yes})`. It does the `resolve` metadata check, the open, the handle re-test and the read.
    - **Two public wrappers.** `Vault::read` is `Hydrate::No`. `Vault::read_hydrating` is `Hydrate::Yes`, and it is the only public function that downloads.
-   - **A chunked variant.** `Vault::hydrate(path) -> Result<()>` is the gate's chunked-discard variant, for an asset that must be downloaded but not loaded whole (SF-8).
+   - **A chunked variant.** `Vault::hydrate(path) -> Result<()>` is the gate's chunked-discard variant, for an asset that must be downloaded but not loaded whole (SF-8). *(Task #299: the wrapper is removed; `Vault::hydrate_with` is that variant, and it downloads as `read_hydrating` does.)*
    - **The asset scheme** opens through a serat-vault function built on the same gate. It keeps its own containment re-check, but not its own `File::open`.
    - **Mechanical enforcement (SF-11).** These go into `disallowed-methods`:
      - `std::fs::read`, `std::fs::read_to_string`, `std::fs::File::open` and `std::fs::OpenOptions::open`, because `asset.rs` around line 222 opens for reading through `OpenOptions`;
@@ -130,7 +130,7 @@ Two pieces ship in P1 because they cost little and stop the worst outcome:
 10. **The boundary**, changed by the implementing task:
     - `ReadFileArgs::hydrate: bool` (absent means `false`) reaches `Vault::read_hydrating`.
     - `AssetArgs::hydrate: bool` reaches `Vault::hydrate`, the chunked-discard variant, so `asset_info` never loads a 100 MB PDF to download it (SF-8). `AssetArgs` is `asset_info`'s argument only; `read_asset_range` has its own type. Its doc comment (`contracts/ipc.rs` around line 1636, "Arguments to `asset_info` and `read_asset_range`'s path") is reworded when `hydrate` is added.
-    - ~~No separate download command exists.~~ *(Amended by Amendment 1: one exists, `hydrate`, for one file, with `hydrate_cancel`. The UI downloads through it and does not send the two arguments above.)*
+    - ~~No separate download command exists.~~ *(Amended by Amendment 1: one exists, `hydrate`, for one file, with `hydrate_cancel`. The UI downloads through it and does not send the two arguments above.)* *(Task #299: both arguments are removed; `read_file` and `asset_info` never download.)*
     - **Nothing downloads on the webview main thread (B-5, goal 2).** `read_file` is today a sync `#[tauri::command]` (`crates/serat-app/src/commands.rs` around lines 52–53), so it runs on the main thread. Task #49 makes it async through `offload::blocking` (on #49's branch, `task/p1-49-io-off-main`; merging now), as `asset_info` already is through `blocking` (commands.rs around lines 389–411). `ReadFileArgs::hydrate` must not land before #49. Hydrating work inside `save_patch` and `request_external_diff` runs on the blocking pool too, as commands.rs requires around lines 149–152.
     - `IpcError::NotLocal { path }`.
     - `local: Option<bool>` on `TreeEntry` (`None` on the no-index arm, item 2) and `local: bool` on `AssetInfo` and the switcher's entries. *(Amended by C7: `Option<bool>` on `AssetInfo`.)*
