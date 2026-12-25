@@ -20,8 +20,8 @@
 
 use rusqlite::{OptionalExtension, Transaction, params};
 use serat_core::{
-    Block, BlockKind, Field, FieldOwner, FieldSource, FieldValue, IndexError, IndexOp, Link,
-    LinkKind, NoteMeta, ParsedNote, ScalarKind, Task, VaultPath, fold_case,
+    Block, BlockKind, ContentHash, Field, FieldOwner, FieldSource, FieldValue, IndexError, IndexOp,
+    Link, LinkKind, NoteKind, NoteMeta, ParsedNote, ScalarKind, Task, VaultPath, fold_case,
 };
 
 use crate::registry::{self, Registry};
@@ -51,14 +51,44 @@ pub(crate) fn apply(
 ) -> Result<Applied, IndexError> {
     match op {
         IndexOp::UpsertNote { meta, parsed } => {
-            upsert_note(tx, meta, parsed, bulk_load, types)?;
+            upsert_note(tx, meta, &meta.hash.to_hex(), parsed, bulk_load, types)?;
             Ok(Applied {
                 notes: 1,
                 removed: 0,
             })
         }
         IndexOp::UpsertAsset { meta } => {
-            upsert_asset(tx, meta, bulk_load, types)?;
+            upsert_asset(tx, meta, &meta.hash.to_hex(), bulk_load, types)?;
+            Ok(Applied {
+                notes: 1,
+                removed: 0,
+            })
+        }
+        IndexOp::UpsertNotLocal {
+            path,
+            kind,
+            size,
+            mtime_ms,
+        } => {
+            // The hash is unused: a path-only row stores '' (ADR-0018 item 6), which
+            // `ContentHash` cannot hold, so it is passed beside the meta.
+            let meta = NoteMeta {
+                path: path.clone(),
+                hash: ContentHash::from_bytes([0; 32]),
+                kind: *kind,
+                size: *size,
+                mtime_ms: *mtime_ms,
+            };
+            match kind {
+                NoteKind::Note => {
+                    let parsed = ParsedNote {
+                        title: Some(path.stem().to_owned()),
+                        ..ParsedNote::default()
+                    };
+                    upsert_note(tx, &meta, NOT_LOCAL_HASH, &parsed, bulk_load, types)?;
+                }
+                NoteKind::Asset => upsert_asset(tx, &meta, NOT_LOCAL_HASH, bulk_load, types)?,
+            }
             Ok(Applied {
                 notes: 1,
                 removed: 0,
@@ -99,6 +129,10 @@ pub(crate) fn apply(
     }
 }
 
+/// `notes.hash` of a row whose file is not stored locally; the schema's CHECK ties it
+/// to `local = 0`, and both inserts derive one from the other.
+const NOT_LOCAL_HASH: &str = "";
+
 /// `notes.size` from the walk's size; saturating, since a file past `i64::MAX` bytes is
 /// not a case to represent, only to survive.
 fn size_column(meta: &NoteMeta) -> i64 {
@@ -132,6 +166,7 @@ fn size_column(meta: &NoteMeta) -> i64 {
 fn upsert_note(
     tx: &Transaction<'_>,
     meta: &NoteMeta,
+    hash: &str,
     parsed: &ParsedNote,
     bulk_load: bool,
     types: &mut Registry,
@@ -146,8 +181,8 @@ fn upsert_note(
 
     tx.prepare_cached(
         "INSERT INTO notes (path, file_name, path_fold, file_name_fold,
-                            title, type, kind, mtime, size, hash, word_count)
-         VALUES (?1, ?2, ?8, ?9, ?3, ?4, 'note', ?5, ?10, ?6, ?7)",
+                            title, type, kind, mtime, size, hash, word_count, local)
+         VALUES (?1, ?2, ?8, ?9, ?3, ?4, 'note', ?5, ?10, ?6, ?7, ?6 <> '')",
     )
     .map_err(sqlite)?
     .execute(params![
@@ -159,7 +194,7 @@ fn upsert_note(
         parsed.title.as_deref(),
         parsed.note_type.as_deref(),
         meta.mtime_ms,
-        meta.hash.to_hex(),
+        hash,
         word_count,
         // The folded keys link resolution compares by (architecture §4.5).
         fold_case(meta.path.as_str()),
@@ -383,6 +418,7 @@ fn resolve_outbound(tx: &Transaction<'_>, note_id: i64) -> Result<(), IndexError
 fn upsert_asset(
     tx: &Transaction<'_>,
     meta: &NoteMeta,
+    hash: &str,
     bulk_load: bool,
     types: &mut Registry,
 ) -> Result<(), IndexError> {
@@ -395,16 +431,17 @@ fn upsert_asset(
     // silently drops every embed (F-313).
     tx.prepare_cached(
         "INSERT INTO notes (path, file_name, kind, asset_path, mtime, hash,
-                            path_fold, file_name_fold, size, sidecar_path)
+                            path_fold, file_name_fold, size, sidecar_path, local)
          VALUES (?1, ?2, 'asset', ?1, ?3, ?4, ?5, ?6, ?7,
-                 (SELECT s.path FROM notes s WHERE s.path = ?1 || '.md' AND s.kind = 'note'))",
+                 (SELECT s.path FROM notes s WHERE s.path = ?1 || '.md' AND s.kind = 'note'),
+                 ?4 <> '')",
     )
     .map_err(sqlite)?
     .execute(params![
         meta.path.as_str(),
         meta.path.file_name(),
         meta.mtime_ms,
-        meta.hash.to_hex(),
+        hash,
         fold_case(meta.path.as_str()),
         fold_case(meta.path.file_name()),
         size_column(meta),
@@ -974,10 +1011,24 @@ mod tests {
         let (meta_a, parsed_a) = note_named("a.md", vec![link_to("b")]);
         let (meta_b, parsed_b) = note_named("b.md", vec![link_to("a")]);
 
-        upsert_note(&tx, &meta_a, &parsed_a, true, &mut Registry::default())
-            .expect("upsert a (bulk)");
-        upsert_note(&tx, &meta_b, &parsed_b, true, &mut Registry::default())
-            .expect("upsert b (bulk)");
+        upsert_note(
+            &tx,
+            &meta_a,
+            &meta_a.hash.to_hex(),
+            &parsed_a,
+            true,
+            &mut Registry::default(),
+        )
+        .expect("upsert a (bulk)");
+        upsert_note(
+            &tx,
+            &meta_b,
+            &meta_b.hash.to_hex(),
+            &parsed_b,
+            true,
+            &mut Registry::default(),
+        )
+        .expect("upsert b (bulk)");
         assert_eq!(
             unresolved_link_count(&tx),
             2,
@@ -988,10 +1039,24 @@ mod tests {
         // Off bulk load, the same shape resolves immediately, as task #13 intended.
         let (meta_c, parsed_c) = note_named("c.md", vec![link_to("d")]);
         let (meta_d, parsed_d) = note_named("d.md", vec![link_to("c")]);
-        upsert_note(&tx, &meta_c, &parsed_c, false, &mut Registry::default())
-            .expect("upsert c (incremental)");
-        upsert_note(&tx, &meta_d, &parsed_d, false, &mut Registry::default())
-            .expect("upsert d (incremental)");
+        upsert_note(
+            &tx,
+            &meta_c,
+            &meta_c.hash.to_hex(),
+            &parsed_c,
+            false,
+            &mut Registry::default(),
+        )
+        .expect("upsert c (incremental)");
+        upsert_note(
+            &tx,
+            &meta_d,
+            &meta_d.hash.to_hex(),
+            &parsed_d,
+            false,
+            &mut Registry::default(),
+        )
+        .expect("upsert d (incremental)");
         assert_eq!(
             unresolved_link_count(&tx),
             2,
@@ -1009,7 +1074,15 @@ mod tests {
         let tx = conn.unchecked_transaction().expect("tx");
 
         let (meta, parsed) = note(Vec::new(), vec![task(0, ByteRange::new(6, 7))]);
-        upsert_note(&tx, &meta, &parsed, false, &mut Registry::default()).expect("upsert");
+        upsert_note(
+            &tx,
+            &meta,
+            &meta.hash.to_hex(),
+            &parsed,
+            false,
+            &mut Registry::default(),
+        )
+        .expect("upsert");
 
         let (start, end): (i64, i64) = tx
             .query_row(
@@ -1036,7 +1109,15 @@ mod tests {
             field("est", FieldValue::Num(2.5), 0),
         ];
         let (meta, parsed) = note(fields, vec![task(0, ByteRange::new(6, 7))]);
-        upsert_note(&tx, &meta, &parsed, false, &mut Registry::default()).expect("upsert");
+        upsert_note(
+            &tx,
+            &meta,
+            &meta.hash.to_hex(),
+            &parsed,
+            false,
+            &mut Registry::default(),
+        )
+        .expect("upsert");
 
         let (due, owner, est): (String, String, f64) = tx
             .query_row(
@@ -1060,7 +1141,15 @@ mod tests {
 
         let fields = vec![field("due", FieldValue::Date("2024-01-01".to_owned()), 1)];
         let (meta, parsed) = note_with_blocks(2, fields, vec![task(0, ByteRange::new(6, 7))]);
-        upsert_note(&tx, &meta, &parsed, false, &mut Registry::default()).expect("upsert");
+        upsert_note(
+            &tx,
+            &meta,
+            &meta.hash.to_hex(),
+            &parsed,
+            false,
+            &mut Registry::default(),
+        )
+        .expect("upsert");
 
         let due: Option<String> = tx
             .query_row(
@@ -1079,7 +1168,15 @@ mod tests {
         let tx = conn.unchecked_transaction().expect("tx");
 
         let (meta, parsed) = note(Vec::new(), vec![task(0, ByteRange::new(6, 7))]);
-        upsert_note(&tx, &meta, &parsed, false, &mut Registry::default()).expect("upsert");
+        upsert_note(
+            &tx,
+            &meta,
+            &meta.hash.to_hex(),
+            &parsed,
+            false,
+            &mut Registry::default(),
+        )
+        .expect("upsert");
 
         let (due, owner, est): (Option<String>, Option<String>, Option<f64>) = tx
             .query_row(
@@ -1104,7 +1201,15 @@ mod tests {
             field("est", FieldValue::Num(2.0), 0),
         ];
         let (meta, parsed) = note(fields, vec![task(0, ByteRange::new(6, 7))]);
-        upsert_note(&tx, &meta, &parsed, false, &mut Registry::default()).expect("upsert");
+        upsert_note(
+            &tx,
+            &meta,
+            &meta.hash.to_hex(),
+            &parsed,
+            false,
+            &mut Registry::default(),
+        )
+        .expect("upsert");
 
         let (due, est): (String, Option<f64>) = tx
             .query_row("SELECT due, est FROM tasks", [], |row| {
@@ -1129,7 +1234,15 @@ mod tests {
             owned("owner", FieldOwner::UnlistedTask),
         ];
         let (meta, parsed) = note(fields, vec![task(0, ByteRange::new(6, 7))]);
-        upsert_note(&tx, &meta, &parsed, false, &mut Registry::default()).expect("upsert");
+        upsert_note(
+            &tx,
+            &meta,
+            &meta.hash.to_hex(),
+            &parsed,
+            false,
+            &mut Registry::default(),
+        )
+        .expect("upsert");
 
         let rows: String = tx
             .query_row(
@@ -1165,7 +1278,15 @@ mod tests {
             ..field("k", FieldValue::Num(0.0), 0)
         };
         let (meta, parsed) = note(vec![list], Vec::new());
-        upsert_note(&tx, &meta, &parsed, false, &mut Registry::default()).expect("upsert");
+        upsert_note(
+            &tx,
+            &meta,
+            &meta.hash.to_hex(),
+            &parsed,
+            false,
+            &mut Registry::default(),
+        )
+        .expect("upsert");
 
         let rows: String = tx
             .query_row(

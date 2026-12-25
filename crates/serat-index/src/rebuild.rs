@@ -8,7 +8,10 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use serat_core::{IndexError, IndexWriter, NoteParser, NoteSource, VaultPath};
+use serat_core::{
+    IndexError, IndexOp, IndexWriter, NoteKind, NoteParser, NoteSource, SourceEntry, VaultError,
+    VaultPath,
+};
 
 use crate::schema;
 use crate::writer::{DEFAULT_QUEUE_DEPTH, IndexActor, WriterHandle};
@@ -194,7 +197,7 @@ pub(crate) fn rebuild_locked(
         // the rebuild no longer re-derives what the walk already knew. index_one still
         // takes the path because load() is what supplies the hash, and the hash is
         // what the index stores.
-        match index_one(source, parser, &writer, &entry.path, &mut timing) {
+        match index_one(source, parser, &writer, &entry, &mut timing) {
             Ok(()) => {}
             Err(Skip) => skipped += 1,
         }
@@ -289,14 +292,36 @@ fn index_one(
     source: &dyn NoteSource,
     parser: &dyn NoteParser,
     writer: &WriterHandle,
-    path: &VaultPath,
+    entry: &SourceEntry,
     timing: &mut Phases,
 ) -> Result<(), Skip> {
-    let reading = Instant::now();
-    let loaded = source.load(path).map_err(|_| Skip)?;
-    timing.read_hash += reading.elapsed();
-
-    let (op, parse, _) = crate::incremental::build_op(parser, path, loaded);
+    let path = &entry.path;
+    // Not stored locally: listed by path, never loaded (ADR-0018 item 6, C5). Not a
+    // skipped file.
+    let (op, parse) = if entry.local == Some(false) {
+        (
+            path_only(path, entry.kind, entry.size, entry.mtime_ms),
+            Duration::ZERO,
+        )
+    } else {
+        let reading = Instant::now();
+        let loaded = source.load(path);
+        timing.read_hash += reading.elapsed();
+        match loaded {
+            Ok(loaded) => {
+                let (op, parse, _) = crate::incremental::build_op(parser, path, loaded);
+                (op, parse)
+            }
+            // Freed between the walk and the read.
+            Err(VaultError::NotLocal {
+                note_kind,
+                size,
+                mtime_ms,
+                ..
+            }) => (path_only(path, note_kind, size, mtime_ms), Duration::ZERO),
+            Err(_) => return Err(Skip),
+        }
+    };
     timing.parse += parse;
 
     // Blocking submit, deliberately, and this is the one place it is right.
@@ -313,6 +338,15 @@ fn index_one(
     let result = writer.submit_blocking(op).map_err(|_| Skip);
     timing.producer_wait += submitting.elapsed();
     result
+}
+
+fn path_only(path: &VaultPath, kind: NoteKind, size: u64, mtime_ms: i64) -> IndexOp {
+    IndexOp::UpsertNotLocal {
+        path: path.clone(),
+        kind,
+        size,
+        mtime_ms,
+    }
 }
 
 /// Count what actually landed.

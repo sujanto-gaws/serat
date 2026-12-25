@@ -40,6 +40,8 @@ pub mod ignore;
 mod ignore_file_tests;
 #[cfg(all(test, unix))]
 mod name_rules_tests;
+#[cfg(test)]
+mod not_local_tests;
 pub mod patch;
 #[cfg(test)]
 mod patch_props;
@@ -79,6 +81,51 @@ pub use tree::{
 };
 
 pub use watch::{VaultEvent, Watcher, WatcherConfig};
+
+/// Whether a read may make a sync client download the file (ADR-0018 item 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Hydrate {
+    /// Refuse a file whose bytes are not on this machine.
+    No,
+    /// Read it, downloading if need be: an explicit open of this one file.
+    Yes,
+}
+
+/// Which vault-relative paths a test treats as online-only.
+#[cfg(any(test, feature = "test-hooks"))]
+type Marked = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// The index's own directory is not a vault file, however it is spelt (T-07, NFR-SEC-06).
+fn refuse_index_dir(path: &VaultPath) -> Result<(), VaultError> {
+    if path
+        .as_str()
+        .split('/')
+        .next()
+        .is_some_and(|first| first.eq_ignore_ascii_case(".serat"))
+    {
+        return Err(VaultError::PathEscapesVault {
+            path: path.as_str().to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// The test seam of ADR-0018 C9: marks chosen vault-relative paths not local, so the
+/// refusal is testable where the platform gives no signal.
+#[cfg(any(test, feature = "test-hooks"))]
+#[derive(Clone, Default)]
+struct Seam {
+    not_local: Option<Marked>,
+    /// Files opened for their bytes, through the one gate.
+    opens: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+impl std::fmt::Debug for Seam {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Seam")
+    }
+}
 
 /// What [`Vault::write_atomic_if`] requires of the file as it is on disk, checked under
 /// the per-path lock.
@@ -127,6 +174,8 @@ pub struct Vault {
     /// The name rules every walked and watched name is judged by. Always
     /// [`Platform::current`] unless a test overrides it.
     platform: Platform,
+    #[cfg(any(test, feature = "test-hooks"))]
+    seam: Seam,
 }
 
 impl Vault {
@@ -170,6 +219,8 @@ impl Vault {
             locks: Arc::default(),
             identity: FileIdentity::of_dir(&canonical),
             platform: Platform::current(),
+            #[cfg(any(test, feature = "test-hooks"))]
+            seam: Seam::default(),
         };
         vault.reload_ignore_file();
         Ok(vault)
@@ -195,6 +246,108 @@ impl Vault {
         self
     }
 
+    /// Treat every vault-relative path `not_local` accepts as an online-only file
+    /// (ADR-0018 C9). Test-only, as [`Vault::with_platform`] is.
+    #[cfg(any(test, feature = "test-hooks"))]
+    #[must_use]
+    pub fn with_not_local(
+        mut self,
+        not_local: impl Fn(&str) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.seam.not_local = Some(Arc::new(not_local));
+        self
+    }
+
+    /// How many times a file has been opened for its bytes, counted at the gate.
+    /// Test-only.
+    #[cfg(any(test, feature = "test-hooks"))]
+    #[must_use]
+    pub fn byte_opens(&self) -> usize {
+        self.seam.opens.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Whether `meta`'s file, at vault-relative `rel`, is on this machine
+    /// ([`serat_core::locality::is_local`]; `None`: no signal). Opens nothing.
+    pub(crate) fn locality_of(&self, rel: &str, meta: &fs::Metadata) -> Option<bool> {
+        #[cfg(any(test, feature = "test-hooks"))]
+        if self
+            .seam
+            .not_local
+            .as_ref()
+            .is_some_and(|marked| marked(rel))
+        {
+            return Some(false);
+        }
+        #[cfg(not(any(test, feature = "test-hooks")))]
+        let _ = rel;
+        serat_core::locality::is_local(meta)
+    }
+
+    /// [`VaultError::NotLocal`] if `meta` is a file whose bytes are elsewhere.
+    /// Directories are not judged (ADR-0018 item 3).
+    fn refuse_not_local(&self, rel: &str, meta: &fs::Metadata) -> Result<(), VaultError> {
+        if !meta.is_file() || self.locality_of(rel, meta) != Some(false) {
+            return Ok(());
+        }
+        Err(VaultError::NotLocal {
+            path: rel.to_owned(),
+            note_kind: if is_note_file(rel.rsplit('/').next().unwrap_or(rel)) {
+                NoteKind::Note
+            } else {
+                NoteKind::Asset
+            },
+            size: meta.len(),
+            mtime_ms: walk::mtime_ms(meta),
+        })
+    }
+
+    /// The only place this crate opens a vault file to read its bytes (ADR-0018 item 4;
+    /// clippy's `disallowed-methods` holds the rest of the crate to it).
+    fn open_file(&self, absolute: &Path) -> std::io::Result<fs::File> {
+        #[cfg(any(test, feature = "test-hooks"))]
+        self.seam
+            .opens
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        #[allow(clippy::disallowed_methods)]
+        fs::File::open(absolute)
+    }
+
+    /// The gate. With [`Hydrate::No`], refuses on `before` (a stat the caller already
+    /// holds) without opening, and again on the opened handle before any byte is read.
+    pub(crate) fn open_bytes(
+        &self,
+        absolute: &Path,
+        rel: &str,
+        before: Option<&fs::Metadata>,
+        hydrate: Hydrate,
+    ) -> Result<(fs::File, fs::Metadata), VaultError> {
+        if let (Hydrate::No, Some(meta)) = (hydrate, before) {
+            self.refuse_not_local(rel, meta)?;
+        }
+        let io = |err: std::io::Error| VaultError::io(rel, &err);
+        let file = self.open_file(absolute).map_err(io)?;
+        let stat = file.metadata().map_err(io)?;
+        if hydrate == Hydrate::No {
+            self.refuse_not_local(rel, &stat)?;
+        }
+        Ok((file, stat))
+    }
+
+    /// All of a file's bytes, through [`Vault::open_bytes`].
+    pub(crate) fn read_bytes(
+        &self,
+        absolute: &Path,
+        rel: &str,
+        before: Option<&fs::Metadata>,
+        hydrate: Hydrate,
+    ) -> Result<Vec<u8>, VaultError> {
+        let (mut file, stat) = self.open_bytes(absolute, rel, before, hydrate)?;
+        let mut bytes = Vec::with_capacity(usize::try_from(stat.len()).unwrap_or(0));
+        std::io::Read::read_to_end(&mut file, &mut bytes)
+            .map_err(|err| VaultError::io(rel, &err))?;
+        Ok(bytes)
+    }
+
     /// Re-read the ignore file ([`IGNORE_FILE`], at the root) into the rules in
     /// force. Returns whether the effective patterns changed, in which case what the
     /// vault contains has changed too and the caller must walk it again (the watcher
@@ -205,7 +358,10 @@ impl Vault {
     pub fn reload_ignore_file(&self) -> bool {
         let path = self.root.join(IGNORE_FILE);
         let bytes = match fs::symlink_metadata(&path) {
-            Ok(stat) if stat.is_file() => fs::read(&path).ok(),
+            // Online-only reads as "no user patterns" and is not downloaded (SF-12).
+            Ok(stat) if stat.is_file() => self
+                .read_bytes(&path, IGNORE_FILE, Some(&stat), Hydrate::No)
+                .ok(),
             _ => None,
         };
         self.ignore.set_ignore_file(bytes.as_deref())
@@ -308,6 +464,30 @@ impl Vault {
         self.resolve_segments(path.as_str().split('/'), path.as_str())
     }
 
+    /// [`Vault::resolve`] plus the final component's `lstat`, which the walk down
+    /// already took (ADR-0018 item 2: no path pays a new stat). `None` if it does not
+    /// exist.
+    fn resolve_meta(
+        &self,
+        path: &VaultPath,
+    ) -> Result<(PathBuf, Option<fs::Metadata>), VaultError> {
+        self.resolve_segments_meta(path.as_str().split('/'), path.as_str())
+    }
+
+    /// Whether the file's bytes are on this machine, without reading it (ADR-0018 item
+    /// 5: the stat before a reconciliation). `None` where the platform gives no signal.
+    ///
+    /// # Errors
+    ///
+    /// As [`Vault::stat`].
+    pub fn locality(&self, path: &VaultPath) -> Result<Option<bool>, VaultError> {
+        let (_, meta) = self.resolve_meta(path)?;
+        let meta = meta.ok_or_else(|| VaultError::NotFound {
+            path: path.as_str().to_owned(),
+        })?;
+        Ok(self.locality_of(path.as_str(), &meta))
+    }
+
     /// The body of [`Vault::resolve`], parameterised over raw segments rather
     /// than a [`VaultPath`].
     ///
@@ -326,13 +506,21 @@ impl Vault {
         segments: impl Iterator<Item = &'a str>,
         reported_path: &str,
     ) -> Result<PathBuf, VaultError> {
+        self.resolve_segments_meta(segments, reported_path)
+            .map(|(path, _)| path)
+    }
+
+    fn resolve_segments_meta<'a>(
+        &self,
+        segments: impl Iterator<Item = &'a str>,
+        reported_path: &str,
+    ) -> Result<(PathBuf, Option<fs::Metadata>), VaultError> {
         let mut current = self.root.clone();
+        let mut last = None;
         for component in segments {
             current.push(component);
-            let is_symlink = fs::symlink_metadata(&current)
-                .map(|meta| meta.is_symlink())
-                .unwrap_or(false);
-            if is_symlink {
+            last = fs::symlink_metadata(&current).ok();
+            if last.as_ref().is_some_and(fs::Metadata::is_symlink) {
                 return Err(VaultError::PathEscapesVault {
                     path: reported_path.to_owned(),
                 });
@@ -356,7 +544,7 @@ impl Vault {
                 path: reported_path.to_owned(),
             });
         }
-        Ok(current)
+        Ok((current, last))
     }
 
     /// Turn an absolute path into a vault-relative one.
@@ -403,7 +591,8 @@ impl Vault {
         walk::walk(self)
     }
 
-    /// Read a file and hash it. The mtime in the result is the handle's, taken before
+    /// Read a file and hash it, **never downloading**: an online-only file is refused
+    /// with [`VaultError::NotLocal`] (ADR-0018). The mtime in the result is the handle's, taken before
     /// the bytes are read (see the body for why the order matters).
     ///
     /// # Errors
@@ -412,6 +601,34 @@ impl Vault {
     /// resolves through a symlink (T-07), [`VaultError::Io`] otherwise.
     pub fn read(&self, path: &VaultPath) -> Result<LoadedNote, VaultError> {
         self.read_hooked(path, || {})
+    }
+
+    /// [`Vault::read`] for an explicit open of this one file by the user (ADR-0018
+    /// item 5): the only public read that downloads. A failed download is an `Err`,
+    /// never a prefix.
+    ///
+    /// # Errors
+    ///
+    /// As [`Vault::read`], without `NotLocal`.
+    pub fn read_hydrating(&self, path: &VaultPath) -> Result<LoadedNote, VaultError> {
+        refuse_index_dir(path)?;
+        self.read_via(path, Hydrate::Yes, || {}, |file| file)
+    }
+
+    /// Download a file without holding it in memory, for an asset the user opened
+    /// (ADR-0018 SF-8).
+    ///
+    /// # Errors
+    ///
+    /// As [`Vault::read_hydrating`].
+    pub fn hydrate(&self, path: &VaultPath) -> Result<(), VaultError> {
+        refuse_index_dir(path)?;
+        let (absolute, meta) = self.resolve_meta(path)?;
+        let (mut file, _) =
+            self.open_bytes(&absolute, path.as_str(), meta.as_ref(), Hydrate::Yes)?;
+        std::io::copy(&mut file, &mut std::io::sink())
+            .map_err(|err| VaultError::io(path.as_str(), &err))?;
+        Ok(())
     }
 
     /// The file's mtime and size without reading it: `(mtime_ms, size)`.
@@ -439,7 +656,7 @@ impl Vault {
         path: &VaultPath,
         after_stat: impl FnOnce(),
     ) -> Result<LoadedNote, VaultError> {
-        self.read_via(path, after_stat, |file| file)
+        self.read_via(path, Hydrate::No, after_stat, |file| file)
     }
 
     /// [`Vault::read_hooked`] reading through `wrap(file)`, so a test can hand the read
@@ -451,17 +668,17 @@ impl Vault {
     fn read_via<R: std::io::Read>(
         &self,
         path: &VaultPath,
+        hydrate: Hydrate,
         after_stat: impl FnOnce(),
         wrap: impl FnOnce(fs::File) -> R,
     ) -> Result<LoadedNote, VaultError> {
-        let absolute = self.resolve(path)?;
+        let (absolute, meta) = self.resolve_meta(path)?;
         // One open, stat the handle, then read from it. The mtime must be taken
         // *before* the bytes: a write landing between the two then leaves an old
         // mtime beside the new hash, which the next mtime comparison catches. The
         // other order records the new mtime beside the old hash and hides the change.
         let io = |err: std::io::Error| VaultError::io(path.as_str(), &err);
-        let file = fs::File::open(&absolute).map_err(io)?;
-        let stat = file.metadata().map_err(io)?;
+        let (file, stat) = self.open_bytes(&absolute, path.as_str(), meta.as_ref(), hydrate)?;
         let mut file = wrap(file);
         after_stat();
         let mut bytes = Vec::with_capacity(usize::try_from(stat.len()).unwrap_or(0));
@@ -601,7 +818,7 @@ impl Vault {
         // else now; recording is [`EchoGuard::record_echo`], called by the index's save
         // path only after a submit has actually been accepted (F-224).
 
-        let target = self.resolve(path)?;
+        let (target, target_meta) = self.resolve_meta(path)?;
         let parent = target.parent().ok_or_else(|| VaultError::InvalidPath {
             path: path.as_str().to_owned(),
             reason: "has no parent directory".to_owned(),
@@ -618,7 +835,20 @@ impl Vault {
 
         // Step 1 of ADR-0016 §2, under the lock: what the caller believes is on disk.
         if let Some(expect) = expect {
-            match (fs::read(&target), expect) {
+            // Never downloads (SF-13): what is not here cannot be compared.
+            let current =
+                self.read_bytes(&target, path.as_str(), target_meta.as_ref(), Hydrate::No);
+            match (current, expect) {
+                (Err(VaultError::NotLocal { .. }), expect) => {
+                    return Err(VaultError::StaleHash {
+                        path: path.as_str().to_owned(),
+                        expected: match expect {
+                            Expect::Absent => "absent".to_owned(),
+                            Expect::Hash(want) => want.to_hex(),
+                        },
+                        found: String::new(),
+                    });
+                }
                 (Ok(current), Expect::Absent) => {
                     return Err(VaultError::StaleHash {
                         path: path.as_str().to_owned(),
@@ -636,13 +866,13 @@ impl Vault {
                         });
                     }
                 }
-                (Err(err), Expect::Hash(_)) if err.kind() == std::io::ErrorKind::NotFound => {
+                (Err(VaultError::NotFound { .. }), Expect::Hash(_)) => {
                     return Err(VaultError::NotFound {
                         path: path.as_str().to_owned(),
                     });
                 }
-                (Err(err), _) if err.kind() == std::io::ErrorKind::NotFound => {}
-                (Err(err), _) => return Err(VaultError::io(path.as_str(), &err)),
+                (Err(VaultError::NotFound { .. }), _) => {}
+                (Err(err), _) => return Err(err),
             }
         }
         save_phases::mark(save_phases::SavePhase::Hash);
@@ -748,7 +978,8 @@ impl Vault {
             path,
             base_hash,
             edits,
-            |target: &Path| fs::read(target),
+            // The save path is explicit (ADR-0018 item 8), so it may download.
+            |target: &Path| self.read_bytes(target, path.as_str(), None, Hydrate::Yes),
             before_rehash,
             before_rename,
             after_commit,
@@ -763,7 +994,7 @@ impl Vault {
         path: &VaultPath,
         base_hash: ContentHash,
         edits: &[patch::Edit],
-        read_base: impl FnOnce(&Path) -> std::io::Result<Vec<u8>>,
+        read_base: impl FnOnce(&Path) -> Result<Vec<u8>, VaultError>,
         before_rehash: impl FnOnce(),
         before_rename: impl FnOnce(),
         after_commit: impl FnOnce(),
@@ -792,8 +1023,7 @@ impl Vault {
         // Step 1: the hash lock. A delete or a rewrite between the caller's read
         // and this call surfaces here rather than silently patching the wrong
         // bytes.
-        let current_bytes =
-            read_base(&target).map_err(|err| VaultError::io(path.as_str(), &err))?;
+        let current_bytes = read_base(&target)?;
         phases::mark("vault.read_base");
         let current_hash = hash_bytes(&current_bytes);
         phases::mark("vault.hash_before");
@@ -839,11 +1069,11 @@ impl Vault {
         // Step 4's re-hash, immediately before the rename (ADR-0016 §2). This is
         // what "immediately before" means in code: nothing between this read and
         // the `fs::rename` call below touches the disk.
-        let reread = match fs::read(&target) {
+        let reread = match self.read_bytes(&target, path.as_str(), None, Hydrate::Yes) {
             Ok(bytes) => bytes,
             Err(err) => {
                 let _ = fs::remove_file(&temp);
-                return Err(VaultError::io(path.as_str(), &err));
+                return Err(err);
             }
         };
         phases::mark("vault.reread");
@@ -890,7 +1120,8 @@ impl Vault {
         base: &str,
     ) -> Result<Option<(ContentHash, diff::EditScript)>, VaultError> {
         let target = self.resolve(path)?;
-        let bytes = fs::read(&target).map_err(|err| VaultError::io(path.as_str(), &err))?;
+        // Reconciliation of an open pane is explicit too.
+        let bytes = self.read_bytes(&target, path.as_str(), None, Hydrate::Yes)?;
         let hash = hash_bytes(&bytes);
         if hash == base_hash {
             return Ok(None);
@@ -969,6 +1200,20 @@ fn is_contained(root: &Path, candidate: &Path) -> bool {
     candidate.starts_with(root)
 }
 
+/// `DirEntry::metadata`, counted per thread under test, so a test can pin that the
+/// no-index tree walk takes no stat (ADR-0018 item 2, FR-VLT-01).
+#[allow(clippy::disallowed_methods)]
+pub(crate) fn entry_metadata(entry: &fs::DirEntry) -> std::io::Result<fs::Metadata> {
+    #[cfg(test)]
+    ENTRY_STATS.with(|calls| calls.set(calls.get() + 1));
+    entry.metadata()
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static ENTRY_STATS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// `fs::canonicalize`, counted per thread under test: the one place `relativise` touches
 /// the disk, so a test can pin "the walk does not call it per entry" by count and not by
 /// wall time (task #107; F-12).
@@ -986,6 +1231,9 @@ thread_local! {
 
 #[cfg(test)]
 mod tests {
+    // Test code reads its own fixtures (ADR-0018 C1).
+    #![allow(clippy::disallowed_methods)]
+
     use super::*;
 
     fn vault() -> (tempfile::TempDir, Vault) {
@@ -1677,6 +1925,9 @@ impl serat_core::NoteSource for Vault {
 
 #[cfg(test)]
 mod source_tests {
+    // Test code reads its own fixtures (ADR-0018 C1).
+    #![allow(clippy::disallowed_methods)]
+
     use super::*;
     use serat_core::NoteSource as _;
 
@@ -1720,6 +1971,9 @@ mod source_tests {
 
 #[cfg(test)]
 mod permission_tests {
+    // Test code reads its own fixtures (ADR-0018 C1).
+    #![allow(clippy::disallowed_methods)]
+
     use super::*;
 
     fn vault() -> (tempfile::TempDir, Vault) {
@@ -1920,6 +2174,9 @@ mod permission_tests {
 // content, so one platform's coverage stands for the mechanism.
 #[cfg(all(test, unix))]
 mod symlink_tests {
+    // Test code reads its own fixtures (ADR-0018 C1).
+    #![allow(clippy::disallowed_methods)]
+
     use super::*;
     use std::os::unix::fs::symlink;
 

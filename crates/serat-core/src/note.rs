@@ -89,6 +89,19 @@ pub enum IndexOp {
         /// File identity and hash.
         meta: NoteMeta,
     },
+    /// A file whose bytes are not on this machine: a path-only row, `local = 0` with
+    /// an empty hash, and no blocks, links or properties (ADR-0018 item 6, C4). It
+    /// replaces every row for the path, which is how freeing space demotes a note.
+    UpsertNotLocal {
+        /// Vault-relative path.
+        path: VaultPath,
+        /// Note or asset.
+        kind: NoteKind,
+        /// Size in bytes, from the stat.
+        size: u64,
+        /// Modification time, ms since the epoch, from the stat.
+        mtime_ms: i64,
+    },
     /// The file is gone.
     Remove {
         /// Vault-relative path.
@@ -126,7 +139,9 @@ impl IndexOp {
     pub fn path(&self) -> &VaultPath {
         match self {
             Self::UpsertNote { meta, .. } | Self::UpsertAsset { meta } => &meta.path,
-            Self::Remove { path } | Self::TouchMtime { path, .. } => path,
+            Self::Remove { path }
+            | Self::TouchMtime { path, .. }
+            | Self::UpsertNotLocal { path, .. } => path,
             Self::Rename { to, .. } => to,
         }
     }
@@ -166,4 +181,8 @@ pub struct SourceEntry {
     /// Modification time, milliseconds since the Unix epoch. For display and
     /// ordering only — change detection is the hash gate's job.
     pub mtime_ms: i64,
+    /// Whether the bytes are on this machine, from the walk's own stat
+    /// ([`crate::locality::is_local`]); `None` where the platform gives no signal.
+    /// `Some(false)` means: do not read it (ADR-0018).
+    pub local: Option<bool>,
 }

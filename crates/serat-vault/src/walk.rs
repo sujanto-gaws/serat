@@ -74,7 +74,9 @@ fn scan(vault: &Vault, start: PathBuf, start_rel: &str) -> Result<Vec<SourceEntr
             // platform, so is_symlink here is the same answer fs::symlink_metadata
             // would have given — and the second call was a syscall per file on the
             // enumeration path.
-            let Ok(stat) = entry.metadata() else { continue };
+            let Ok(stat) = crate::entry_metadata(&entry) else {
+                continue;
+            };
 
             if stat.is_symlink() {
                 continue;
@@ -139,6 +141,7 @@ fn scan(vault: &Vault, start: PathBuf, start_rel: &str) -> Result<Vec<SourceEntr
                 },
                 size: stat.len(),
                 mtime_ms: mtime_ms(&stat),
+                local: vault.locality_of(path.as_str(), &stat),
                 path,
             });
         }

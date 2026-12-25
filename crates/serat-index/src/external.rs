@@ -70,9 +70,8 @@ pub enum CatchUp {
     /// differs, or has its mtime refreshed if it does not. One stat per file the walk
     /// already made, and a hash only where the mtime moved.
     ///
-    /// Amended by ADR-0018 (P2, not yet implemented): `local` is compared too, and
-    /// first. A not-local file is never a candidate and never hashed, the racy
-    /// window included; its row is demoted to path-only instead. A local file whose
+    /// Amended by ADR-0018: locality is tested first. A not-local file is never a
+    /// candidate and never hashed, the racy window included; its row is demoted to path-only instead. A local file whose
     /// row says `local = 0` is a candidate whatever mtime and size say.
     PathsAndMtime,
 }
@@ -136,10 +135,26 @@ fn caught_up_from_ms(conn: &Connection) -> Result<i64, IndexError> {
 /// One row of `notes`, as far as a comparison needs it.
 #[derive(Debug, Clone)]
 struct Row {
+    /// Empty exactly when `notes.local = 0` (the schema's CHECK).
     hash: String,
     mtime: i64,
     size: i64,
     kind: NoteKind,
+}
+
+impl Row {
+    fn local(&self) -> bool {
+        !self.hash.is_empty()
+    }
+
+    /// Whether this is already the path-only row those values would write.
+    fn is_path_only_for(&self, kind: NoteKind, size: u64, mtime_ms: i64) -> bool {
+        !self.local() && self.kind == kind && self.size == size_of(size) && self.mtime == mtime_ms
+    }
+}
+
+fn size_of(size: u64) -> i64 {
+    i64::try_from(size).unwrap_or(i64::MAX)
 }
 
 /// Brings the index into agreement with the disk. Cheap to build and to clone: it holds
@@ -369,11 +384,27 @@ impl Reconciler {
             self.pace(&outcome, &mut flushed)?;
             let known = rows.remove(entry.path.as_str());
             let CatchUp::PathsAndMtime = mode;
+            // Before candidacy (ADR-0018 item 7): a file that is not here is never
+            // read, the racy window included. Its row is written from the walk's stat.
+            if entry.local == Some(false) {
+                let step = self.path_only(
+                    &entry.path,
+                    known.as_ref(),
+                    entry.kind,
+                    entry.size,
+                    entry.mtime_ms,
+                )?;
+                outcome.absorb(step);
+                continue;
+            }
             let candidate = match &known {
                 None => true,
                 Some(row) => {
-                    row.mtime != entry.mtime_ms
-                        || row.size != i64::try_from(entry.size).unwrap_or(i64::MAX)
+                    // A path-only row whose file is back: read it whatever the
+                    // stat says.
+                    !row.local()
+                        || row.mtime != entry.mtime_ms
+                        || row.size != size_of(entry.size)
                         || row.kind != entry.kind
                         || scan.window.is_some_and(|from| entry.mtime_ms >= from)
                 }
@@ -415,6 +446,32 @@ impl Reconciler {
         Ok(outcome)
     }
 
+    /// Submit the path-only row for a file that is not stored locally, unless the index
+    /// already holds exactly it.
+    fn path_only(
+        &self,
+        path: &VaultPath,
+        known: Option<&Row>,
+        kind: NoteKind,
+        size: u64,
+        mtime_ms: i64,
+    ) -> Result<Outcome, IndexError> {
+        let mut outcome = Outcome::default();
+        if known.is_some_and(|row| row.is_path_only_for(kind, size, mtime_ms)) {
+            outcome.unchanged = 1;
+        } else {
+            self.health.set_round_phase(RoundPhase::Submit);
+            self.writer.submit_blocking(IndexOp::UpsertNotLocal {
+                path: path.clone(),
+                kind,
+                size,
+                mtime_ms,
+            })?;
+            outcome.upserted = 1;
+        }
+        Ok(outcome)
+    }
+
     /// Read one path and submit it if it is not already what the index holds.
     fn submit(
         &self,
@@ -427,6 +484,18 @@ impl Reconciler {
         self.health.set_round_phase(RoundPhase::Read);
         let loaded = match source.load(path) {
             Ok(loaded) => loaded,
+            // The race with the walk's answer, or a caller that had only a path: the
+            // refusal carries the row (ADR-0018 C4).
+            Err(VaultError::NotLocal {
+                note_kind,
+                size,
+                mtime_ms,
+                ..
+            }) => {
+                return Ok(Step::Done(
+                    self.path_only(path, known, note_kind, size, mtime_ms)?,
+                ));
+            }
             Err(error) => {
                 return Ok(Step::Gone {
                     not_found: matches!(error, VaultError::NotFound { .. }),

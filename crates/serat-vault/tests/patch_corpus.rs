@@ -20,6 +20,9 @@
 //! past non-ASCII text (UTF-16 against bytes), deletions that span a CRLF, and the
 //! conversion of an inserted newline to the note's own line ending.
 
+// Test code reads its own fixtures (ADR-0018 C1).
+#![allow(clippy::disallowed_methods)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 

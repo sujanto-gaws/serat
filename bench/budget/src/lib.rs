@@ -2452,6 +2452,77 @@ where
     Ok(Measurement::new(samples).with_phases(phases))
 }
 
+/// Whether a mostly-online rebuild indexed everything by path and read nothing it
+/// should not have (ADR-0018 brief A).
+///
+/// # Errors
+/// A marked file was loaded, a row is missing, or a path-only row has content.
+pub fn check_not_local_run(run: &subject::NotLocalTiming, rows: usize) -> Result<(), String> {
+    if run.marked_loads != 0 {
+        return Err(format!(
+            "the rebuild loaded {} not-local file(s); indexing never hydrates",
+            run.marked_loads
+        ));
+    }
+    if run.rows != rows || run.path_only != run.marked || run.marked == 0 {
+        return Err(format!(
+            "rows {} (expected {rows}), path-only {} (marked {})",
+            run.rows, run.path_only, run.marked
+        ));
+    }
+    if run.derived_from_path_only != 0 {
+        return Err(format!(
+            "{} blocks or links belong to path-only rows",
+            run.derived_from_path_only
+        ));
+    }
+    Ok(())
+}
+
+/// NFR-PRF-04 with its second arm: [`measure_full_rebuild`], then as many rebuilds with
+/// nine notes in ten not local. The measurement returned is the unchanged arm's; the
+/// second arm fails the job if it reads a marked file, loses a row or is the slower.
+///
+/// # Errors
+/// As [`measure_full_rebuild`], or the second arm's failure.
+pub fn measure_full_rebuild_both_arms(
+    vault: &VaultUnderTest,
+    iterations: usize,
+) -> Result<Measurement, String> {
+    let mut unchanged = Vec::new();
+    let measured = measure_full_rebuild_with(
+        vault,
+        iterations,
+        |vault, index| {
+            let timing = subject::full_rebuild(vault, index)?;
+            unchanged.push(timing.total);
+            Ok(timing)
+        },
+        subject::stat1_note_rows,
+    )?;
+    let mut totals = Vec::new();
+    for i in 0..iterations {
+        let index_dir =
+            std::env::temp_dir().join(format!("serat-bench-not-local-{}-{i}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&index_dir);
+        let run = subject::not_local_rebuild(&vault.path, &index_dir);
+        let _ = std::fs::remove_dir_all(&index_dir);
+        let run = run?;
+        check_not_local_run(&run, vault.notes + vault.assets)?;
+        totals.push(run.total);
+    }
+    let (arm, base) = (median_duration(totals), median_duration(unchanged));
+    println!(
+        "  90% not local   median {:.1} ms (unchanged arm {:.1} ms)",
+        arm.as_secs_f64() * 1000.0,
+        base.as_secs_f64() * 1000.0
+    );
+    if arm > base {
+        return Err("the 90%-not-local rebuild is slower than the unchanged one".to_owned());
+    }
+    Ok(measured)
+}
+
 /// NFR-PRF-03's measurement: 1,000 distinct saves through the real
 /// application (task #94, following #111).
 ///
@@ -7242,6 +7313,39 @@ mod tests {
                 0,
             );
             assert!(!o.determinate() && o.excusal().is_none(), "sync {sync}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod not_local_arm_tests {
+    use super::*;
+
+    #[test]
+    fn the_not_local_arm_rejects_a_load_a_missing_row_and_content() {
+        let good = subject::NotLocalTiming {
+            rows: 10,
+            marked: 9,
+            path_only: 9,
+            ..Default::default()
+        };
+        assert!(check_not_local_run(&good, 10).is_ok());
+        for bad in [
+            subject::NotLocalTiming {
+                marked_loads: 1,
+                ..good
+            },
+            subject::NotLocalTiming { rows: 9, ..good },
+            subject::NotLocalTiming {
+                path_only: 8,
+                ..good
+            },
+            subject::NotLocalTiming {
+                derived_from_path_only: 1,
+                ..good
+            },
+        ] {
+            assert!(check_not_local_run(&bad, 10).is_err(), "{bad:?}");
         }
     }
 }

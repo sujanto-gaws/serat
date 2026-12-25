@@ -216,7 +216,7 @@ impl Editor {
     pub fn note_opened(&self, args: &NoteBufferArgs) -> Result<(), IpcError> {
         let path = markdown(&args.path)?;
         let hash = parse_hash(&args.base_hash)?;
-        let loaded = self.vault.read(&path).map_err(from_vault_error)?;
+        let loaded = self.vault.read_hydrating(&path).map_err(from_vault_error)?;
         if loaded.meta.hash != hash {
             return Err(IpcError::StaleHash {
                 path: path.to_string(),
@@ -349,7 +349,7 @@ impl Editor {
             match self.vault.diff_against_disk(path, base.hash, &base.text) {
                 Ok(None) => return Ok(None),
                 Ok(Some((new_hash, script))) => {
-                    let Ok(loaded) = self.vault.read(path) else {
+                    let Ok(loaded) = self.vault.read_hydrating(path) else {
                         continue;
                     };
                     if loaded.meta.hash != new_hash {
@@ -397,7 +397,7 @@ impl Editor {
     pub fn rebase_buffer(&self, args: &RebaseBufferArgs) -> Result<Vec<Patch>, IpcError> {
         let path = markdown(&args.path)?;
         let disk_hash = parse_hash(&args.disk_hash)?;
-        let loaded = self.vault.read(&path).map_err(from_vault_error)?;
+        let loaded = self.vault.read_hydrating(&path).map_err(from_vault_error)?;
         if loaded.meta.hash != disk_hash {
             return Err(IpcError::StaleHash {
                 path: path.to_string(),

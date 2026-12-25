@@ -87,6 +87,7 @@ impl NoteSource for FakeVault {
                 },
                 size: bytes.len() as u64,
                 mtime_ms: 1_700_000_000_000,
+                local: None,
                 path: path.clone(),
             })
             .collect())
@@ -346,6 +347,7 @@ fn walk_dir(
             },
             size: metadata.len(),
             mtime_ms,
+            local: None,
             path: vault_path,
         });
     }
