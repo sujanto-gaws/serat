@@ -80,3 +80,13 @@ No decision changes. **Serves:** FR-STR-04, FR-STR-05, FR-VIW-05, FR-VIW-08.
 - **Costly queries still warn and run.** Product-analyst decides on a threshold, and on refusal, by milestone M2.
 - **Editable cells.** The PRD adopts lowering.md §6: lists and repeated keys are read-only, and only declared fields are created. ADR-0008 is narrowed to match.
 - **The stale check has a second refusal**, for a type whose rows are still being re-coerced (ADR-0021 Amendment 1 §4).
+
+## Update (2026-12-25, task #273): gaps found by implementing `serat-sq` (#267)
+
+No decision changes. **Serves:** FR-STR-06..10. Where the grammar was silent, the implementation refused, and these rulings keep that: a refusal can be lifted later without changing any query that runs, and an invented meaning cannot be withdrawn. No corpus query argues otherwise yet; #237 may. Each ruling has cases in `conformance.md`.
+
+- **`group by` without `select` is `not-grouped`.** Returning the keys would be a second default projection (lowering.md §5).
+- **A rollup's `sum`, `avg`, `min` or `max` over a field with no declared kind is `kind-needed`.** Reading the number column would total only the values that are numbers and not say so (§3). The gap is listed as `rollup-undeclared`.
+- **`exists` and the other field functions refuse attributes and lets**, a task's `due`, `owner` and `est` included (§4). A comparison replaces it.
+- **A value can be missing; a condition cannot.** A let changes neither (§4, *Missing values*).
+- **A missing Bool field is a blank cell**, not a false one, because the note does not say false (§4, *Bool cells*).

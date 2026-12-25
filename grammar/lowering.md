@@ -12,7 +12,7 @@ The rows and the shape described here are normative. The exact SQL text and the 
 1. **One statement.** The compiler builds one `WITH ... SELECT` and has no way to return two (FR-STR-08, ADR-0010).
 2. **No text from the query enters the SQL.** Strings, numbers, dates, field names, type names, tags and folders are all bound parameters. Result columns are called `c1`, `c2`, ..., and headings travel beside the statement. The only text that varies is chosen from the compiler's own constants (FR-STR-09).
 3. **No SQL function is registered.** Only SQLite built-ins are used, so there is nothing for a query to call into (C-03).
-4. **Every condition is true or false.** A missing value never makes a condition unknown (§4).
+4. **A value can be missing; a condition cannot.** Every condition is true or false, whatever is missing inside it (§4, *Missing values*).
 5. **The order of the rows is total.** Every sort ends in `path`, then the task id. Folded groups have neither, so their sort ends in the group keys, which are unique.
 
 ## 2. Parameters
@@ -56,6 +56,8 @@ A field's kind decides which column holds its value, so it must be known when co
 - Shown alone, the field shows `val_text`. Sorted alone, it sorts numbers first, then text.
 - Anywhere else, `kind-needed` asks for one of the above.
 
+**A rollup's field must have a declared kind**, except under `count`, which counts the linked rows where the field is not missing; for an undeclared field, those that have it. `sum`, `avg`, `min` and `max` over an undeclared or conflicting field are `kind-needed`: there is no literal to choose the column, and a selector cannot be written there. `sum` does not fall back to the number column, because it would leave out a value such as `high` and still show a total that looks complete. The remedies are to declare the field, or, when its types disagree, to name one in the filter: `rollup(out[type = "project"].priority, sum)`. In a folded query the argument is an expression, so `sum(number(rating))` says it.
+
 A comparison between different kinds is `kind-mismatch`. A Text field compared with a value outside its declared `values` warns with `unknown-value` and runs, because looking for such notes is legitimate.
 
 ## 4. Values and conditions
@@ -65,8 +67,8 @@ A comparison between different kinds is `kind-mismatch`. A Text field compared w
 | `a = b`, `a != b` | `IS`, `IS NOT` | `status != "done"` keeps a note with no status |
 | `a = literal`, in a positive place | `=` | Same rows as `IS`, and it can drive an index |
 | `a < b` and the like, `in` | the operator | Missing on either side is false |
-| the same under `not`, or as a value | `ifnull(..., 0)` | So `not (due < x)` keeps undated notes, and a Bool cell is never blank |
-| a Bool field alone | `val_bool`, wrapped as above | Missing is not true |
+| the same under `not`, or as a value | `ifnull(..., 0)` | So `not (due < x)` keeps undated notes, and the cell of a comparison is never blank |
+| a Bool field alone, as a condition | `val_bool`, wrapped as above | Missing is not true. As a value it is not wrapped: see *Bool cells* |
 | `list has v` | `EXISTS` on `fields`, with `on_task = 0` | A join would multiply the row. On an undeclared field it looks at every occurrence outside task lines |
 | `file.tags has #t`, `from #t` | `EXISTS` on body tags or the note's own `tags` field (`on_task = 0`); equal to `t`, or from `t/` up to `t0` | `0` is the character after `/`, so the range is exactly the subtags |
 | `folder:"f"` | `path >= 'f/' AND path < 'f0'` | The same device, on the path index. Case-sensitive |
@@ -78,7 +80,31 @@ A comparison between different kinds is `kind-mismatch`. A Text field compared w
 
 A positive place is a `where` condition reached through `and` and `or` alone. There, SQL cannot tell unknown from false, so the wrapper would change nothing except to hide the index.
 
-A let that is a field alone keeps the field's value, missing included, and is wrapped where it is used as the field itself would be: `let a = archived where a = false` keeps the same rows as `where archived = false`. A comparison, `has`, `in` or a Bool function as a let is a value, and so is never missing.
+### Missing values
+
+Two questions, with separate answers: what a **value** is, and which **rows** a condition keeps.
+
+**The value.** A field the note does not have, or whose text did not coerce, is missing. So is a division by zero, and arithmetic or a function on a missing value, except where the grammar says otherwise (`concat`, and the functions that return a Bool). `coalesce` and `if` return whatever they pick, missing or not. A missing value shows as a blank cell and sorts last.
+
+**The rows.** A condition is true or false, and only true keeps the row:
+
+| Condition | One side missing | Both missing |
+|---|---|---|
+| `a = b` | false | **true** |
+| `a != b` | true | false |
+| `a < b`, `<=`, `>`, `>=` | false | false |
+| `a in (...)`, `contains`, `starts_with`, `ends_with` | false | false |
+| a Bool value alone | false | |
+
+`not` then swaps true and false; it never sees "unknown". So `archived = false` drops a note with no `archived`, while `not archived` and `archived != true` keep it. `where owner = this.owner` matches the notes with no owner when `this` has none; add `exists(owner)` to exclude them.
+
+**A let changes neither answer.** `let a = archived` holds the value, missing included, and every condition on `a` keeps the rows that the same condition on `archived` keeps. `let b = archived = true` holds the result of a condition, so `b` is false, not missing, where `archived` is missing. `b = false` therefore keeps a row that `a = false` drops: the two lets hold different things, and the comparison rule is the same.
+
+**Bool cells.** A Bool cell is blank exactly when its value is missing. Comparisons, `has`, `in`, `and`, `or`, `not`, `exists`, `links_to` and the text predicates are conditions and are never blank, and neither is a task's `done`. **A Bool field is exempt**: `select archived` is blank where the note has no `archived`, as are `boolean(f)`, a let of either, and `coalesce`, `if`, `min` or `max` when that is what they return. It is not rendered as false (FR-STR-10), because the note does not say `false`: the cell stands for a field that is not there, with `cN_n` = 0 and no `cN_fid` (§6), and a write to it creates the field rather than changing one. A query that wants a false writes `coalesce(archived, false)` or `archived = true`.
+
+**`exists`, `len`, `links_to` and the selectors take a field**, not an attribute or a let. A task's `due`, `owner` and `est` are attributes, so `exists(due)` in a task's scope is `kind-mismatch`. The index stores them as single columns, where an `est` that is not a number is the same as no `est`, so `exists` could not keep its meaning of "has the field, even if unreadable". A comparison that is false on a missing value asks the question that can be answered: `due >= 0001-01-01`, `owner >= ""`, `abs(est) >= 0`. Allowing attributes later would change no query that runs today; the corpus (#237) is what would justify it.
+
+### Dates and text
 
 **A Date may carry a time.** `val_date` holds `2026-03-10` or `2026-03-10T09:00` (ADR-0021), and comparison is by that text. The rule this gives: **a bare day is the start of the day.** So for a value of `2026-03-10T09:00`:
 
@@ -130,7 +156,7 @@ The CTEs are `MATERIALIZED`, because otherwise SQLite may copy a rollup into eac
 
 **7. Emit.** The final `SELECT` takes the last CTE and adds the provenance columns (§6), the list values, the order and the limit. Lists are sent as `json_group_array`. This is a transport format for one cell; ADR-0003's objection to JSON was to storing and filtering on it.
 
-- A `group by` clause becomes `GROUP BY`. Select and sort may then use only the keys and aggregates; anything else is `not-grouped`.
+- A `group by` clause becomes `GROUP BY`. Select and sort may then use only the keys and aggregates; anything else is `not-grouped`. **So is leaving out `select`**, whatever the keys are: the default column below is one per row and a fold has no rows, and showing the keys instead would be a second default that the grammar does not state. The error points at the first key. Write `group by owner select owner`.
 - A view's `group by` becomes a column `grp` and the first sort key. The rows do not change.
 - `sort` is ascending unless told otherwise, and `NULLS LAST` in both directions.
 - Without `select`, the one column is `title`, or `text` for tasks. An asset with no sidecar has no title, so `title` falls back to the file name.
@@ -265,7 +291,7 @@ index lookups, where R is S for a rollup that runs before the limit and `row_cap
 | Rollups; lets | 8; 32 | Chosen |
 | Nesting of calls, parentheses, `not` and unary `-` | 64 | A level can become five in SQL |
 | Operands in one flat chain | 200 | SQLite's expression depth is 1,000, and a chain of n operands is n deep; 1,000 failed. Applies to `and`, `or`, `+ -`, `* /` and `concat`. The source and all `where` conditions count together, because they become one `AND` |
-| Depth of the parsed tree, a flat chain counting each operand | 400 | Long chains nested in one another stay inside each limit above; this bounds every later pass and SQLite's own depth |
+| Depth of the parsed tree | 400 | Long chains nested in one another can stay inside every limit above; this one bounds each later pass and SQLite's own depth. A name or literal is 1 deep. A call, `not`, unary `-`, comparison, `has` or `in` adds 1 to its deepest operand; a chain of n operands adds n. Parentheses add nothing |
 | Emitted SQL | 256 KiB, checked while it is built | `starts_with` and `ends_with` repeat their arguments, so nesting them multiplies: 20 levels gave 3.3 MiB |
 
 The failures were observed on SQLite 3.55.0 with default limits; queries of 200 operands, 100 columns and 64 levels ran.
@@ -302,13 +328,14 @@ Each has a code, a byte range in the query text and a message. An error stops th
 | `bad-date` | A date literal is not a calendar day |
 | `unknown-type`, `unknown-field`, `unknown-function` | The name does not exist there |
 | `unknown-value` | A task `status` other than open or done. As a warning, a value outside a field's `values` |
-| `kind-mismatch`, `kind-needed` | §3 |
+| `kind-mismatch` | §3. Also an attribute or a let where a function needs a field (§4) |
+| `kind-needed` | §3. Also `sum`, `avg`, `min` or `max` of a rollup over a field with no declared kind |
 | `wrong-arity` | A function has the wrong number of arguments |
 | `let-before-definition`, `duplicate-name` | A let is used above its line, or takes a name in use |
-| `not-grouped` | A plain field after `group by`, or an aggregate without one |
+| `not-grouped` | A plain field after `group by`, a `group by` without `select`, or an aggregate without a `group by` |
 | `empty-source` | An `and` in the source joins types that exclude each other. It points at the `type:` that conflicts with what stands before it |
 | `no-this` | `this` where no note holds the query |
 | `too-large` | §8 |
-| `types-updating` | A type the query consulted is listed in `types_stale` (§8, `deps`). It points at the `type:`, or at the first field looked up on an untyped source. Retryable |
+| `types-updating` | A type the query consulted is listed in `types_stale` (§8, `deps`). It points at the `type:`, or at the first field looked up on an untyped source. A query on an untyped source that looks up no field consults no type and runs. Retryable |
 
 Warnings: `undeclared-field`, `kind-conflict`, `unknown-value`, and, from serat-index, `unresolved-link` and `expensive`.
