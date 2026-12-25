@@ -288,7 +288,15 @@ impl<'a> Page<'a, '_> {
             match part {
                 // An encoding lopdf does not read fails here.
                 Object::String(bytes, _) => {
+                    let start = self.text.len();
                     if encoding.write_to_string(bytes, &mut self.text).is_err() {
+                        self.cut = true;
+                    }
+                    // A code a partial map leaves out comes back as U+FFFD.
+                    if self.text[start..].contains(char::REPLACEMENT_CHARACTER) {
+                        let mapped = self.text.split_off(start);
+                        self.text
+                            .extend(mapped.chars().filter(|&c| c != char::REPLACEMENT_CHARACTER));
                         self.cut = true;
                     }
                 }
