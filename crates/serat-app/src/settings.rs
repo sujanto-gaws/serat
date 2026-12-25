@@ -14,9 +14,10 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
-use crate::ipc::ThemeSetting;
+use crate::ipc::{SettingsProblem, ThemeSetting};
 
 /// Directory name under the platform config root.
 const DIR: &str = "Serat";
@@ -75,27 +76,93 @@ impl Default for EditorSettings {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiPreferences {
-    /// The colour theme (NFR-USE-03, US-38). A value that is not one of the three
-    /// reads as `system` without discarding the rest of the file.
-    #[serde(deserialize_with = "theme_or_system")]
+    /// The colour theme (NFR-USE-03, US-38).
     pub theme: ThemeSetting,
 }
 
-fn theme_or_system<'de, D: Deserializer<'de>>(de: D) -> Result<ThemeSetting, D::Error> {
-    let value = toml::Value::deserialize(de)?;
-    Ok(ThemeSetting::deserialize(value).unwrap_or_default())
+/// The longest [`SettingsProblem::found`], and the longest user-chosen part of a key.
+const MAX_PROBLEM_TEXT: usize = 64;
+
+fn clip(text: &str) -> String {
+    text.chars().take(MAX_PROBLEM_TEXT).collect()
 }
 
-/// The problem to report for a `ui.theme` that [`theme_or_system`] replaced.
-fn theme_problem(path: &Path, text: &str) -> Option<String> {
-    let table: toml::Table = toml::from_str(text).ok()?;
-    let value = table.get("ui")?.get("theme")?;
-    ThemeSetting::deserialize(value.clone()).err().map(|_| {
-        format!(
-            "{}: ui.theme is {value}, not \"system\", \"light\" or \"dark\", so \"system\" is in use and will be replaced at the next save",
-            path.display()
-        )
-    })
+/// Removes `table[name]` if it does not read as `T`, and records what replaced it.
+/// Removal is what applies the default: every field is `serde(default)`.
+fn check<T: DeserializeOwned>(
+    table: &mut toml::Table,
+    name: &str,
+    key: &str,
+    replaced_with: &str,
+    problems: &mut Vec<SettingsProblem>,
+) {
+    let Some(value) = table.get(name) else {
+        return;
+    };
+    if T::deserialize(value.clone()).is_ok() {
+        return;
+    }
+    problems.push(SettingsProblem {
+        key: key.to_owned(),
+        found: clip(&value.to_string()),
+        replaced_with: replaced_with.to_owned(),
+    });
+    table.remove(name);
+}
+
+/// The table `[name]`, or `None` if it is absent or was not a table (and is reported).
+fn section<'t>(
+    root: &'t mut toml::Table,
+    name: &str,
+    problems: &mut Vec<SettingsProblem>,
+) -> Option<&'t mut toml::Table> {
+    check::<toml::Table>(root, name, name, "the defaults", problems);
+    root.get_mut(name)?.as_table_mut()
+}
+
+/// Checks each entry of a section whose keys are the user's and values strings.
+fn check_entries(
+    root: &mut toml::Table,
+    name: &str,
+    replaced_with: &str,
+    problems: &mut Vec<SettingsProblem>,
+) {
+    let Some(table) = section(root, name, problems) else {
+        return;
+    };
+    for entry in table.keys().cloned().collect::<Vec<_>>() {
+        let key = format!("{name}.{}", clip(&entry));
+        check::<String>(table, &entry, &key, replaced_with, problems);
+    }
+}
+
+/// Every known value of the wrong type, removed from `root` and reported. Keys this
+/// build does not know are left alone: a newer build may have written them.
+///
+/// A field added to [`Settings`] needs its line here; without one, a bad value
+/// costs the whole file, which is reported too.
+fn replace_malformed(root: &mut toml::Table) -> Vec<SettingsProblem> {
+    let mut problems = Vec::new();
+    let p = &mut problems;
+    let window = WindowSettings::default();
+
+    check::<String>(root, "last_vault", "last_vault", "none", p);
+    check_entries(root, "last_open", "not set", p);
+    check_entries(root, "keybindings", "the default binding", p);
+    if let Some(table) = section(root, "window", p) {
+        let width = window.width.to_string();
+        let height = window.height.to_string();
+        check::<f64>(table, "width", "window.width", &width, p);
+        check::<f64>(table, "height", "window.height", &height, p);
+    }
+    if let Some(table) = section(root, "editor", p) {
+        let live = EditorSettings::default().live_preview.to_string();
+        check::<bool>(table, "live_preview", "editor.live_preview", &live, p);
+    }
+    if let Some(table) = section(root, "ui", p) {
+        check::<ThemeSetting>(table, "theme", "ui.theme", "system", p);
+    }
+    problems
 }
 
 /// The longest command id or key notation accepted. Settings are hand-editable; this
@@ -134,6 +201,38 @@ pub struct Loaded {
     /// the window opens either way. Reported so a user whose settings silently stopped
     /// applying can find out why.
     pub problem: Option<String>,
+    /// The same, one entry per replaced value, for the webview (task #263).
+    pub problems: Vec<SettingsProblem>,
+}
+
+/// Copies a file with a value that cannot be used to `<name>.toml.bad` (one,
+/// overwritten), before any save can replace what the user wrote. Returns what
+/// happened, for the log.
+fn keep_bad_copy(path: &Path) -> String {
+    let bad = path.with_extension("toml.bad");
+    // Serat's own settings, outside the vault (ADR-0018 item 4).
+    #[allow(clippy::disallowed_methods)]
+    match std::fs::copy(path, &bad) {
+        Ok(_) => format!("a copy is kept at {}", bad.display()),
+        Err(err) => format!("no copy could be kept at {}: {err}", bad.display()),
+    }
+}
+
+impl Loaded {
+    /// Defaults, because the whole of `path` could not be used.
+    fn unusable(path: &Path, why: &str, detail: &str) -> Self {
+        let kept = keep_bad_copy(path);
+        Self {
+            settings: Settings::default(),
+            path: Some(path.to_path_buf()),
+            problem: Some(format!("{} {why}: {detail}; {kept}", path.display())),
+            problems: vec![SettingsProblem {
+                key: String::new(),
+                found: clip(detail.lines().next().unwrap_or_default()),
+                replaced_with: "the defaults".to_owned(),
+            }],
+        }
+    }
 }
 
 impl Settings {
@@ -158,40 +257,58 @@ impl Settings {
                 problem: Some(
                     "no platform configuration directory; settings are not persisted".to_owned(),
                 ),
+                problems: Vec::new(),
             },
         }
     }
 
     /// Load from a specific file. Absent is not a problem; unreadable and malformed
-    /// are, and both still return usable defaults.
+    /// are, and both still return usable settings. A value of the wrong type costs
+    /// only itself; a file that is not TOML costs every value.
     #[must_use]
     pub fn load_from(path: &Path) -> Loaded {
-        let defaults = |problem: Option<String>| Loaded {
+        let defaults = || Loaded {
             settings: Self::default(),
             path: Some(path.to_path_buf()),
-            problem,
+            problem: None,
+            problems: Vec::new(),
         };
 
         // Serat's own settings, outside the vault (ADR-0018 item 4).
         #[allow(clippy::disallowed_methods)]
         let text = match std::fs::read_to_string(path) {
             Ok(text) => text,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return defaults(None),
-            Err(err) => {
-                return defaults(Some(format!("{} could not be read: {err}", path.display())));
-            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return defaults(),
+            Err(err) => return Loaded::unusable(path, "could not be read", &err.to_string()),
         };
 
-        match toml::from_str::<Self>(&text) {
+        let invalid = "is not valid settings, so defaults are in use";
+        let mut table = match toml::from_str::<toml::Table>(&text) {
+            Ok(table) => table,
+            Err(err) => return Loaded::unusable(path, invalid, &err.to_string()),
+        };
+        let problems = replace_malformed(&mut table);
+        match Self::deserialize(table) {
             Ok(settings) => Loaded {
                 settings,
-                path: Some(path.to_path_buf()),
-                problem: theme_problem(path, &text),
+                problem: (!problems.is_empty()).then(|| {
+                    let list: Vec<String> = problems
+                        .iter()
+                        .map(|p| {
+                            format!("{} is {}, so {} is in use", p.key, p.found, p.replaced_with)
+                        })
+                        .collect();
+                    format!(
+                        "{}: {}; {}",
+                        path.display(),
+                        list.join("; "),
+                        keep_bad_copy(path)
+                    )
+                }),
+                problems,
+                ..defaults()
             },
-            Err(err) => defaults(Some(format!(
-                "{} is not valid settings, so defaults are in use and the file is left untouched: {err}",
-                path.display()
-            ))),
+            Err(err) => Loaded::unusable(path, invalid, &err.to_string()),
         }
     }
 
@@ -279,11 +396,14 @@ mod tests {
         let loaded = Settings::load_from(&path);
         assert_eq!(loaded.settings, Settings::default());
         let problem = loaded.problem.expect("a malformed file is reported");
-        assert!(problem.contains("left untouched"), "{problem}");
+        assert!(problem.contains("settings.toml.bad"), "{problem}");
 
-        // And the bad file is still there: a parse failure must not delete the user's
-        // settings on its way past.
-        assert!(path.exists());
+        // Loading does not touch the file, and the copy survives the save that does.
+        let original = "last_vault = [ this is not toml";
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), original);
+        loaded.settings.save_to(&path).expect("save");
+        let bad = dir.join("settings.toml.bad");
+        assert_eq!(std::fs::read_to_string(&bad).expect("copy"), original);
     }
 
     #[test]
@@ -325,6 +445,106 @@ mod tests {
             let problem = loaded.problem.expect("reported");
             assert!(problem.contains("ui.theme"), "{problem}");
             assert_eq!(std::fs::read_to_string(&path).expect("read"), text);
+        }
+    }
+
+    #[test]
+    fn a_bad_theme_and_an_unknown_key_give_one_problem_and_usable_settings() {
+        let dir = temp_dir("problems");
+        let path = dir.join("settings.toml");
+        std::fs::write(
+            &path,
+            "last_vault = \"/v\"\nfrom_p4 = true\n[ui]\ntheme = \"sepia\"\nzoom = 2\n",
+        )
+        .expect("write");
+
+        let loaded = Settings::load_from(&path);
+        assert_eq!(loaded.settings.last_vault.as_deref(), Some("/v"));
+        assert_eq!(loaded.settings.ui.theme, ThemeSetting::System);
+        assert_eq!(
+            loaded.problems,
+            [SettingsProblem {
+                key: "ui.theme".to_owned(),
+                found: "\"sepia\"".to_owned(),
+                replaced_with: "system".to_owned(),
+            }],
+            "a key from a newer build is not a replaced value"
+        );
+    }
+
+    #[test]
+    fn every_wrongly_typed_value_is_replaced_on_its_own_and_listed() {
+        let dir = temp_dir("problems-all");
+        let path = dir.join("settings.toml");
+        let long = "é".repeat(200);
+        std::fs::write(
+            &path,
+            format!(
+                "last_vault = 7\nlast_open = {{ \"/a\" = \"one.md\", \"/b\" = 2 }}\n\
+                 [window]\nwidth = \"{long}\"\nheight = 600\n\
+                 [editor]\nlive_preview = \"no\"\n\
+                 [keybindings]\n\"editor.save\" = false\n\"search.open\" = \"Mod-p\"\n"
+            ),
+        )
+        .expect("write");
+
+        let loaded = Settings::load_from(&path);
+        let keys: Vec<&str> = loaded.problems.iter().map(|p| p.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            [
+                "last_vault",
+                "last_open./b",
+                "keybindings.editor.save",
+                "window.width",
+                "editor.live_preview"
+            ]
+        );
+        assert!(
+            loaded
+                .problems
+                .iter()
+                .all(|p| p.found.chars().count() <= MAX_PROBLEM_TEXT)
+        );
+        let settings = loaded.settings;
+        assert_eq!(settings.last_vault, None);
+        assert_eq!(settings.last_open_for(Path::new("/a")), Some("one.md"));
+        assert_eq!(settings.keybindings.len(), 1);
+        assert!((settings.window.height - 600.0).abs() < f64::EPSILON);
+        assert_eq!(settings.window.width, WindowSettings::default().width);
+        assert!(settings.editor.live_preview);
+    }
+
+    #[test]
+    fn a_section_that_is_not_a_table_and_a_file_that_is_not_toml_are_listed() {
+        let dir = temp_dir("problems-whole");
+        let path = dir.join("settings.toml");
+        std::fs::write(&path, "last_vault = \"/v\"\nui = 3\n").expect("write");
+        let loaded = Settings::load_from(&path);
+        assert_eq!(loaded.problems.len(), 1);
+        assert_eq!(loaded.problems[0].key, "ui");
+        assert_eq!(loaded.settings.last_vault.as_deref(), Some("/v"));
+
+        std::fs::write(&path, "last_vault = [ this is not toml").expect("write");
+        let loaded = Settings::load_from(&path);
+        assert_eq!(loaded.problems.len(), 1);
+        assert_eq!(loaded.problems[0].key, "", "empty key: the whole file");
+        assert!(!loaded.problems[0].found.is_empty());
+    }
+
+    #[test]
+    fn a_bad_value_or_bad_encoding_is_copied_and_a_good_file_is_not() {
+        let dir = temp_dir("bad-copy");
+        let path = dir.join("settings.toml");
+        let bad = dir.join("settings.toml.bad");
+        std::fs::write(&path, "[editor]\nlive_preview = true\n").expect("write");
+        let _ = Settings::load_from(&path);
+        assert!(!bad.exists());
+
+        for bytes in [&b"# mine\n[ui]\ntheme = 3\n"[..], &b"\xff\xfe"[..]] {
+            std::fs::write(&path, bytes).expect("write");
+            assert_eq!(Settings::load_from(&path).problems.len(), 1);
+            assert_eq!(std::fs::read(&bad).expect("copy"), bytes, "overwritten");
         }
     }
 

@@ -36,6 +36,7 @@ import type { SyntaxNode } from "@lezer/common";
 
 import { assetUrl } from "@/editor/assetUrl";
 import { hasResolutionEffect, innerOfLinkNode, linkKey, parseLinkInner, resolutionsField } from "@/editor/linkState";
+import { queryBlockExtension, queryFence, queryHost, QueryWidget } from "@/editor/queryBlock";
 import { selectedLineNumbers, type Span } from "@/editor/reveal";
 
 // ---------------------------------------------------------------------------
@@ -509,10 +510,20 @@ function decorationForNode(state: EditorState, node: SyntaxNode): BlockDecoratio
       decoration: Decoration.replace({ widget: new CalloutWidget(header, body, state.field(calloutFoldField, false)?.get(node.from) ?? null, node.from), block: true }),
     };
   }
+  if (node.type.name === "FencedCode") {
+    const host = state.facet(queryHost);
+    const fence = host ? queryFence(state, node) : null;
+    if (!host || !fence) return null;
+    return {
+      from: node.from,
+      to: node.to,
+      decoration: Decoration.replace({ widget: new QueryWidget(host, fence.text, host.getPath()), block: true }),
+    };
+  }
   return null;
 }
 
-/** Every top-level block node (Table, SeratEmbed, Blockquote) within
+/** Every top-level block node (Table, SeratEmbed, Blockquote, `sq` fence) within
  * `[from, to]`, decorated, unless its line range intersects `selectedLines`
  * — the reveal rule extended to block constructs. */
 function decorationsInRange(state: EditorState, from: number, to: number, selectedLines: ReadonlySet<number>): BlockDecoration[] {
@@ -521,7 +532,7 @@ function decorationsInRange(state: EditorState, from: number, to: number, select
     from,
     to,
     enter: (node) => {
-      if (node.type.name !== "Table" && node.type.name !== "SeratEmbed" && node.type.name !== "Blockquote") {
+      if (node.type.name !== "Table" && node.type.name !== "SeratEmbed" && node.type.name !== "Blockquote" && node.type.name !== "FencedCode") {
         return;
       }
       const startLine = state.doc.lineAt(node.from);
@@ -914,5 +925,5 @@ const widgetTheme = EditorView.baseTheme({
 });
 
 export function blockWidgetsExtension(): Extension {
-  return [resolutionsField, calloutFoldField, blockWidgetsField, widgetTheme];
+  return [resolutionsField, calloutFoldField, blockWidgetsField, widgetTheme, ...queryBlockExtension()];
 }

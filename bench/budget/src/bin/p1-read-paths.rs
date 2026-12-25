@@ -285,6 +285,34 @@ fn duplicate_names_rows(iterations: usize) -> Result<Vec<Row>, String> {
     Ok(rows)
 }
 
+/// `not_local_list` (task #275, FR-VLT-12) over half the vault marked online-only:
+/// the first page and the last. The bench vault has no placeholders, so the rows are
+/// marked in the index, which leaves this run's other measurements (all taken before)
+/// alone.
+fn not_local_rows(db: &Path, iterations: usize) -> Result<Vec<Row>, String> {
+    let marked = Connection::open(db)
+        .map_err(|e| e.to_string())?
+        .execute("UPDATE notes SET local = 0, hash = '' WHERE id % 2 = 0", [])
+        .map_err(|e| format!("mark not local: {e}"))?;
+    let reader = Reader::open(db).map_err(|e| e.to_string())?;
+    let last = u32::try_from(marked.saturating_sub(500)).map_err(|e| e.to_string())?;
+    Ok([("first page", 0), ("last page", last)]
+        .into_iter()
+        .map(|(what, offset)| {
+            time(
+                &format!("not_local_list, {what} of {marked} online-only files, LIMIT 500"),
+                Some(20.0),
+                iterations,
+                || {
+                    reader
+                        .not_local_page(offset, 500)
+                        .map_or(0, |p| p.files.len())
+                },
+            )
+        })
+        .collect())
+}
+
 fn measure(
     db: &Path,
     index_dir: &Path,
@@ -633,6 +661,7 @@ fn measure(
         iterations,
     )?);
     rows.extend(duplicate_names_rows(iterations)?);
+    rows.extend(not_local_rows(db, iterations)?);
 
     println!(
         "P1 read paths · {vault_name} vault · {iterations} timed runs per read (expectations, not gates)"

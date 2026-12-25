@@ -120,6 +120,9 @@ fn open_vault_is_refused_and_the_five_granted_commands_are_not() {
             commands::query,
             commands::resolve_links,
             commands::note_anchors,
+            commands::not_local_list,
+            commands::hydrate,
+            commands::hydrate_cancel,
             commands::open_tree,
             commands::mark_tree,
             commands::note_opened,
@@ -274,6 +277,15 @@ fn open_vault_is_refused_and_the_five_granted_commands_are_not() {
         (
             "resolve_links",
             json!({ "args": { "source_path": "existing.md", "targets": ["existing"] } }),
+        ),
+        (
+            "not_local_list",
+            json!({ "args": { "offset": 0, "limit": 5 } }),
+        ),
+        ("hydrate", json!({ "args": { "path": "existing.md" } })),
+        (
+            "hydrate_cancel",
+            json!({ "args": { "path": "existing.md" } }),
         ),
         ("decline_gitignore_offer", json!({})),
         ("append_gitignore_entry", json!({})),

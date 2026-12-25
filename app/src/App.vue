@@ -33,6 +33,7 @@ import { describeIndexCheckDetail, INDEX_CHECK_TEXT, useVaultStore } from "@/sto
 import { NEXT_THEME, THEME_LABELS, useThemeStore } from "@/stores/theme";
 import { CommandRegistry, COMMANDS_KEY } from "@/editor/commands";
 import RefusedNames from "@/refused/RefusedNames.vue";
+import SettingsNotice from "@/settings/SettingsNotice.vue";
 import { registerTreeInsertLink, TREE_INSERT_LINK_ID } from "@/tree/insertLinkCommand";
 import { detectPlatform } from "@/editor/codemirrorSetup";
 import { headingDocOffset } from "@/overlays/headingTarget";
@@ -42,6 +43,8 @@ import { getUiSettings, setLivePreview } from "@/ipc/client";
 
 const store = useVaultStore();
 const theme = useThemeStore();
+/** What loading the settings file replaced; known at boot (BootInfo). */
+const settingsProblems = window.__SERAT_BOOT__?.settings_problems ?? [];
 const editorRef = ref<InstanceType<typeof CodeMirrorEditor> | null>(null);
 let unlistenIndexStatus: UnlistenFn | null = null;
 let unlistenVaultOpened: UnlistenFn | null = null;
@@ -220,6 +223,14 @@ async function openNote(path: string, block: BlockLocation | null = null): Promi
   } catch (error) {
     store.setMark(`could not open ${path}: ${JSON.stringify(error)}`);
     return null;
+  }
+}
+
+/** A link in a query result: open the note and hand it the keyboard. */
+async function onQueryOpen(path: string): Promise<void> {
+  if ((await openNote(path)) !== null) {
+    await nextTick();
+    editorRef.value?.focus();
   }
 }
 
@@ -668,6 +679,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         @toggle-live-preview="toggleLivePreview"
         @save-outcome="onSaveOutcome"
         @follow-link="onFollowLink"
+        @open-note="onQueryOpen"
         @dirty-changed="(d: boolean) => (editorDirty = d)"
         @external-merged="onExternalMerged"
         @save-blocked="(b: boolean) => (saveBlocked = b)"
@@ -716,6 +728,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
     <span class="sr-only" role="status" aria-live="polite" data-testid="index-live">{{ store.indexAnnouncement }}</span>
     <span class="sr-only" role="status" aria-atomic="true" data-testid="theme-live">{{ themeAnnouncement }}</span>
     <RefusedNames ref="refusedRef" :count="store.refusedNames" @focus-fallback="focusAfterRefused" />
+    <SettingsNotice :problems="settingsProblems" @focus-fallback="focusAfterRefused" />
     <span v-if="updatedExternally" class="updated-externally" data-testid="updated-externally">Updated externally</span>
     <span v-if="saveBlocked" class="save-blocked" data-testid="save-blocked">
       Not saved — file changed on disk

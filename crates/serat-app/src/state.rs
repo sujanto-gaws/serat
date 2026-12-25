@@ -30,16 +30,19 @@ use crate::cli::Boot;
 use crate::consumer::{ChangeNotifier, Indexer, OpenCatchUp, SETTLE_BOUND, TREE_GRACE};
 use crate::editor::Editor;
 use crate::error::from_vault_error;
+use crate::extraction::Extraction;
 use crate::index::{
     DetachedWriters, IndexActor, IndexHandleSlot, IndexOpen, SeratIndexOpen, StatusPublisher,
     StatusSink, index_dir_for,
 };
+use crate::ipc::SettingsProblem;
 use crate::ipc::{
     AppClosing, AssetArgs, AssetInfo, Backlink, CreateFolderArgs, ExternalChange, FileContents,
-    FileWritten, FlushAckArgs, FolderCreated, GitignoreAppended, GitignoreOffer, IndexChanged,
-    IndexRead, IndexState, IndexStatus, IpcError, KeybindingChange, KeybindingOverride,
-    LinkResolution, MarkTreeArgs, NoteAnchors, NoteBufferArgs, NotePathArgs, OpenVaultArgs, Patch,
-    REFUSED_NAMES_CAP, ReadAssetRangeArgs, ReadFileArgs, RebaseBufferArgs, RefusedName,
+    FileWritten, FlushAckArgs, FolderCreated, GitignoreAppended, GitignoreOffer, HydrateArgs,
+    Hydrated, HydrationProgress, IndexChanged, IndexRead, IndexState, IndexStatus, IpcError,
+    KeybindingChange, KeybindingOverride, LinkResolution, MarkTreeArgs, NOT_LOCAL_LIST_MAX,
+    NotLocalList, NotLocalListArgs, NoteAnchors, NoteBufferArgs, NotePathArgs, OpenVaultArgs,
+    Patch, REFUSED_NAMES_CAP, ReadAssetRangeArgs, ReadFileArgs, RebaseBufferArgs, RefusedName,
     ResolveLinksArgs, SavePatchArgs, SearchArgs, SearchOutcome, SetKeybindingArgs,
     SetLivePreviewArgs, SetUiThemeArgs, SwitcherQueryArgs, SwitcherResults, ThemeSetting,
     TreeStatus, UiSettings, VaultOpened, WriteFileArgs,
@@ -65,6 +68,7 @@ pub struct Events {
     external: RwLock<Option<ExternalFn>>,
     tree_status: RwLock<Option<TreeStatusFn>>,
     changed: RwLock<Option<ChangedFn>>,
+    hydrating: std::sync::RwLock<Option<HydratingFn>>,
     closing: RwLock<Option<ClosingFn>>,
     opened: RwLock<Option<OpenedFn>>,
 }
@@ -74,6 +78,9 @@ type OpenedFn = Box<dyn Fn(&VaultOpened) + Send + Sync>;
 
 /// The installed `app://closing` sink.
 type ClosingFn = Box<dyn Fn(&AppClosing) + Send + Sync>;
+
+/// The installed `vault://hydrating` sink.
+type HydratingFn = Box<dyn Fn(&HydrationProgress) + Send + Sync>;
 
 /// The installed `index://changed` sink.
 type ChangedFn = Box<dyn Fn(&IndexChanged) + Send + Sync>;
@@ -145,6 +152,26 @@ impl Events {
             .as_ref()
         {
             sink(change);
+        }
+    }
+
+    /// Direct every future `vault://hydrating` at `sink`.
+    pub fn install_hydrating(&self, sink: impl Fn(&HydrationProgress) + Send + Sync + 'static) {
+        *self
+            .hydrating
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(sink));
+    }
+
+    /// Report a download. Paced by [`crate::hydrate`]; a no-op until a sink is installed.
+    pub fn emit_hydrating(&self, progress: &HydrationProgress) {
+        if let Some(sink) = self
+            .hydrating
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            sink(progress);
         }
     }
 
@@ -258,12 +285,16 @@ struct OpenVault {
     queries: Arc<crate::query::QueryService>,
     /// Serialises the background index check against rebuilds (task #69).
     checks: Arc<crate::quick_check::QuickCheckRunner>,
+    /// The extraction queue over this vault's index (task #294).
+    extraction: Arc<Extraction>,
     /// The file tree's stream and the threads that feed it (ADR-0015).
     tree: Arc<TreeFeed>,
     /// The base registry and the buffer commands (ADR-0016).
     editor: Arc<Editor>,
     /// Decides once whether the open's catch-up runs and which walk feeds it.
     catch_up: Arc<OpenCatchUp>,
+    /// The downloads in flight, cancelled when the vault closes.
+    hydrations: Arc<crate::hydrate::Hydrations>,
     /// Dropping this stops the watcher and the consumer.
     walk: VaultThread,
 }
@@ -454,6 +485,9 @@ pub(crate) struct OpenHooks {
     /// Paths the opened vault treats as online-only (ADR-0018 C9).
     #[cfg(test)]
     pub(crate) not_local: Option<Marked>,
+    /// Runs on a download's thread before each chunk, with the bytes read so far.
+    #[cfg(test)]
+    pub(crate) hydrate_chunk: Option<crate::hydrate::ChunkHook>,
     /// Runs between a download and the re-queue.
     #[cfg(test)]
     pub(crate) after_download: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -489,9 +523,12 @@ impl OpenVault {
         // Before the slot is looked in: an actor that fills it afterwards sees the
         // retirement and closes the handle itself (task #96).
         self.publisher.retire();
+        self.hydrations.cancel_all();
         self.indexer.notifier().close();
         self.indexer.stop();
         self.catch_up.cancel();
+        // Before the writer stops: kills the workers (task #294).
+        let clean_up = self.extraction.close(CLOSE_DEADLINE);
         self.walk.stop_within(CLOSE_DEADLINE);
         // The tree stream is over: its session releases its sink now (task #68).
         self.tree.close();
@@ -511,6 +548,10 @@ impl OpenVault {
             && let Err(err) = handle.close()
         {
             eprintln!("serat: the index did not close cleanly: {err}");
+        }
+        // Last: an exit cut short here has lost nothing but some cache garbage.
+        if let Some(clean_up) = clean_up {
+            clean_up.run();
         }
     }
 }
@@ -607,6 +648,8 @@ pub struct AppState {
     theme_apply: Mutex<()>,
     /// How long the tree walk and the vault thread wait for the first paint.
     walk_gate: std::time::Duration,
+    /// Where the extraction worker binaries are (`crate::extraction`).
+    worker_dir: PathBuf,
     hooks: OpenHooks,
     /// Index actors detached past their deadline, by `index.db` (task #96).
     detached: Arc<DetachedWriters>,
@@ -707,11 +750,11 @@ impl std::fmt::Debug for AppState {
 impl AppState {
     /// Load settings and build the state. Runs on the main thread, first row of §3.4.
     ///
-    /// Returns the state and anything that went wrong reading settings, which is a
-    /// message to log rather than an error to handle: a broken settings file must not
-    /// stop the window opening.
+    /// Returns the state and anything that went wrong reading settings: a message
+    /// to log and the replaced values to show (task #263), never an error to handle,
+    /// because a broken settings file must not stop the window opening.
     #[must_use]
-    pub fn new(startup: Arc<Startup>, boot: Boot) -> (Self, Option<String>) {
+    pub fn new(startup: Arc<Startup>, boot: Boot) -> (Self, Option<String>, Vec<SettingsProblem>) {
         let loaded = Settings::load();
         let state = Self {
             startup,
@@ -733,6 +776,7 @@ impl AppState {
             settings_path: loaded.path,
             theme_apply: Mutex::new(()),
             walk_gate: WALK_GATE_TIMEOUT,
+            worker_dir: crate::extraction::installed_worker_dir(),
             hooks: OpenHooks::default(),
             detached: Arc::default(),
             actor_deadline: CLOSE_DEADLINE,
@@ -745,7 +789,7 @@ impl AppState {
             save_submitted: AtomicU64::new(0),
             asset_budget: crate::asset::ByteBudget::new(crate::asset::IN_FLIGHT_BYTES),
         };
-        (state, loaded.problem)
+        (state, loaded.problem, loaded.problems)
     }
 
     /// As [`AppState::new`], with settings supplied rather than loaded. For tests.
@@ -771,6 +815,7 @@ impl AppState {
             settings_path: None,
             theme_apply: Mutex::new(()),
             walk_gate: WALK_GATE_TIMEOUT,
+            worker_dir: crate::extraction::installed_worker_dir(),
             hooks: OpenHooks::default(),
             detached: Arc::default(),
             actor_deadline: CLOSE_DEADLINE,
@@ -790,6 +835,15 @@ impl AppState {
     #[must_use]
     pub fn with_walk_gate(mut self, gate: std::time::Duration) -> Self {
         self.walk_gate = gate;
+        self
+    }
+
+    /// Look for the extraction workers in `dir`, an absolute path, instead of beside
+    /// the executable. For tests and harnesses. No command or setting reaches it: what
+    /// it names is run.
+    #[must_use]
+    pub fn with_worker_dir(mut self, dir: PathBuf) -> Self {
+        self.worker_dir = dir;
         self
     }
 
@@ -1023,8 +1077,21 @@ impl AppState {
         let queries = Arc::new(crate::query::QueryService::default());
         // A rebuild commits in bulk, which the commit observer does not see.
         let recounting = Arc::clone(&queries);
+        let index_handle: IndexHandleSlot = Arc::new(Mutex::new(None));
+        // Task #294: started once the index is `Ready` and caught up, never during a
+        // rebuild's first pass.
+        let extraction = Extraction::new(
+            Arc::clone(&vault),
+            self.worker_dir.clone(),
+            &publisher,
+            Arc::clone(&index_handle),
+        );
+        let extracting = Arc::downgrade(&extraction);
         publisher.on_publish(move |state| {
             recounting.index_changed();
+            if let Some(extraction) = extracting.upgrade() {
+                extraction.index_published(state);
+            }
             publishing.index_published(state);
             if !matches!(state, IndexState::Opening { .. }) {
                 settled.mark_index_settled();
@@ -1053,7 +1120,6 @@ impl AppState {
         let epoch = crate::index::HandleEpoch::default();
         #[cfg(test)]
         self.inject(FailAt::IndexActor, &root)?;
-        let index_handle: IndexHandleSlot = Arc::new(Mutex::new(None));
         if let Some(blocker) = blocker {
             let (cell, publisher, slot, epoch, gate) = (
                 Arc::clone(&index_cell),
@@ -1179,10 +1245,15 @@ impl AppState {
             slot: Arc::downgrade(&index_handle),
             search: Arc::downgrade(&search),
             indexer: Arc::downgrade(&indexer),
+            extraction: Arc::downgrade(&extraction),
         };
         let hook_checks = Arc::clone(&checks);
         let timing = self.check_timing;
+        let extracting = Arc::downgrade(&extraction);
         indexer.on_caught_up(move |unclean| {
+            if let Some(extraction) = extracting.upgrade() {
+                extraction.start();
+            }
             if !unclean {
                 return;
             }
@@ -1399,9 +1470,11 @@ impl AppState {
             search,
             queries,
             checks,
+            extraction,
             tree,
             editor,
             catch_up: catch_up_gate,
+            hydrations: Arc::default(),
             walk,
         });
         // The vault that was open is closed cleanly, outside the lock.
@@ -1518,6 +1591,122 @@ impl AppState {
             queue.push(path.clone());
         }
         Ok(done)
+    }
+
+    /// `not_local_list`. FR-VLT-12. An index read; `limit` is cut to
+    /// [`NOT_LOCAL_LIST_MAX`].
+    ///
+    /// # Errors
+    ///
+    /// [`IpcError::VaultNotFound`] with no vault open.
+    pub fn not_local_list(
+        &self,
+        args: NotLocalListArgs,
+    ) -> Result<IndexRead<NotLocalList>, IpcError> {
+        let (root, state, _, _) = self.read_context()?;
+        let limit = args.limit.min(NOT_LOCAL_LIST_MAX);
+        Ok(crate::reads::read_when_ready(
+            state,
+            &root,
+            None,
+            |reader| {
+                reader
+                    .not_local_page(args.offset, limit)
+                    .map(crate::reads::map_not_local)
+            },
+        ))
+    }
+
+    /// `hydrate`: download one online-only file (ADR-0018 brief C). Blocks until the
+    /// download ends or is cancelled, so it belongs on the blocking pool.
+    ///
+    /// # Errors
+    ///
+    /// As [`crate::ipc::HydrateArgs`] lists.
+    pub fn hydrate(&self, args: HydrateArgs) -> Result<Hydrated, IpcError> {
+        let path = Self::vault_path(&args.path)?;
+        let (vault, queue, hydrations, vault_id) = {
+            let guard = self.open_lock();
+            let open = guard.as_ref().ok_or_else(Self::not_open)?;
+            (
+                Arc::clone(&open.vault),
+                open.walk.queue(),
+                Arc::clone(&open.hydrations),
+                open.publisher.vault_id().to_owned(),
+            )
+        };
+        let not_found = || IpcError::NotFound {
+            path: path.to_string(),
+        };
+        if path
+            .parent()
+            .is_some_and(|p| vault.ignore_rules().is_ignored_dir_chain(p))
+        {
+            return Err(not_found());
+        }
+        let absolute = vault.resolve(&path).map_err(from_vault_error)?;
+        if !std::fs::symlink_metadata(absolute).is_ok_and(|meta| meta.is_file()) {
+            return Err(not_found());
+        }
+        let locality = vault.locality(&path).map_err(from_vault_error)?;
+        if locality == Some(false) {
+            #[cfg(test)]
+            let hook = self.hooks.hydrate_chunk.clone();
+            #[cfg(not(test))]
+            let hook = None;
+            let events = Arc::clone(&self.events);
+            // Runs when the read ends, even one cancelled long ago: a file that has
+            // arrived is queued (C6).
+            let ended = {
+                let (vault, path, queue) = (Arc::clone(&vault), path.clone(), Arc::clone(&queue));
+                #[cfg(test)]
+                let after_download = self.hooks.after_download.clone();
+                move || {
+                    #[cfg(test)]
+                    if let Some(hook) = &after_download {
+                        hook();
+                    }
+                    if vault.locality(&path).is_ok_and(|now| now != Some(false)) {
+                        queue.push(path);
+                    }
+                }
+            };
+            hydrations.run(&vault, &path, hook, ended, |bytes_so_far, done| {
+                events.emit_hydrating(&HydrationProgress {
+                    vault_id: vault_id.clone(),
+                    path: path.to_string(),
+                    bytes_so_far: Some(bytes_so_far),
+                    done,
+                });
+            })?;
+            if vault.locality(&path).map_err(from_vault_error)? == Some(false) {
+                return Err(IpcError::NotLocal {
+                    path: path.to_string(),
+                });
+            }
+        }
+        let (_, size) = vault.stat(&path).map_err(from_vault_error)?;
+        // Queued, never indexed here (C6); a download queued itself above. A file found
+        // local already is queued in case its row has not caught up; without a signal
+        // there is no such row.
+        if locality == Some(true) {
+            queue.push(path);
+        }
+        Ok(Hydrated { size })
+    }
+
+    /// `hydrate_cancel`: stop waiting for the downloads of one path. Best effort.
+    ///
+    /// # Errors
+    ///
+    /// [`IpcError::PathEscapesVault`] for a bad path; [`IpcError::VaultNotFound`] with
+    /// no vault open.
+    pub fn hydrate_cancel(&self, args: HydrateArgs) -> Result<(), IpcError> {
+        let path = Self::vault_path(&args.path)?;
+        let guard = self.open_lock();
+        let open = guard.as_ref().ok_or_else(Self::not_open)?;
+        open.hydrations.cancel(&path);
+        Ok(())
     }
 
     /// `read_asset_range`, ADR-0017 section Fallback. Raw bytes, at most 1,000 KiB.
@@ -1637,6 +1826,7 @@ impl AppState {
                 wal_pinned_bytes: None,
                 index_check_problems: None,
                 not_local: None,
+                extraction: None,
             },
         }
     }
@@ -2223,7 +2413,9 @@ impl AppState {
             .map(ToOwned::to_owned)
     }
 
-    /// Remember the open note and write the settings file.
+    /// Remember the open note and write the settings file, if that changes anything:
+    /// restoring the remembered note must not rewrite a file whose bad values the
+    /// user has just been told about (task #263).
     ///
     /// Never on the critical path: the shell calls this after the vault is usable, and
     /// on shutdown. A failure is returned for logging and changes nothing.
@@ -2240,7 +2432,11 @@ impl AppState {
                 .settings
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let before = settings.clone();
             settings.remember_open(&root, note);
+            if *settings == before {
+                return Ok(());
+            }
             settings.clone()
         };
         match &self.settings_path {
@@ -2577,6 +2773,7 @@ impl AppState {
                 search: Arc::clone(&open.search),
                 indexer: Arc::clone(&open.indexer),
                 checks: Arc::clone(&open.checks),
+                extraction: Arc::clone(&open.extraction),
             }
         };
         rebuild_open_index(&parts, crate::ipc::RebuildReason::UserRequested)
@@ -2757,6 +2954,7 @@ struct RebuildParts {
     search: Arc<crate::reads::SearchSlot>,
     indexer: Arc<Indexer>,
     checks: Arc<crate::quick_check::QuickCheckRunner>,
+    extraction: Arc<Extraction>,
 }
 
 /// `AppState::rebuild_index`'s work, for `reason`. Holds the check runner's guard for its whole
@@ -2782,6 +2980,8 @@ fn rebuild_open_index(
             path: index_dir.display().to_string(),
             message: "there is no open index to rebuild".to_owned(),
         })?;
+    // The queue holds this writer and reads this database: stopped before either goes.
+    parts.extraction.pause();
     publisher.publish(IndexState::Rebuilding {
         reason,
         done: 0,
@@ -2804,6 +3004,8 @@ fn rebuild_open_index(
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(handle);
             search.epoch.fetch_add(1, Ordering::SeqCst);
             search.resume();
+            // `Ready` after `Rebuilding` starts a new queue.
+            parts.extraction.resume();
             publisher.publish(IndexState::Ready { note_count });
             indexer.notifier().changed();
             Ok(())
@@ -2812,6 +3014,8 @@ fn rebuild_open_index(
             // No handle is left (rebuild_in_place's contract): the index is
             // unavailable for the rest of the session and the vault stays editable.
             search.resume();
+            // No queue will run again, so nothing is said of extraction.
+            publisher.clear_extraction();
             publisher.publish(IndexState::Unavailable {
                 message: format!("the index could not be rebuilt: {err}"),
                 path: index_dir.display().to_string(),
@@ -2832,6 +3036,7 @@ struct WeakParts {
     slot: std::sync::Weak<Mutex<Option<serat_index::IndexHandle>>>,
     search: std::sync::Weak<crate::reads::SearchSlot>,
     indexer: std::sync::Weak<Indexer>,
+    extraction: std::sync::Weak<Extraction>,
 }
 
 impl WeakParts {
@@ -2843,6 +3048,7 @@ impl WeakParts {
             slot: self.slot.upgrade()?,
             search: self.search.upgrade()?,
             indexer: self.indexer.upgrade()?,
+            extraction: self.extraction.upgrade()?,
             checks: Arc::clone(checks),
         };
         (!parts.indexer.stopped() && !parts.publisher.is_retired()).then_some(parts)
@@ -4118,6 +4324,54 @@ mod tests {
     }
 
     #[test]
+    fn the_cache_is_not_cleaned_again_at_an_open_within_a_day() {
+        let dir = fixture("daily-clean-up");
+        // No worker is beside this test binary, so nothing is spawned (#189).
+        let cleaners = |dir: &Path| {
+            let state = gateless(dir);
+            let extraction = || {
+                let open = state.open_lock();
+                Arc::clone(&open.as_ref().expect("open").extraction)
+            };
+            wait_until("the queue", || extraction().is_running());
+            let count = extraction().cleaners.load(Ordering::SeqCst);
+            state.close_vault();
+            count
+        };
+        assert_eq!(cleaners(&dir), 1, "never cleaned");
+        std::fs::create_dir_all(dir.join(".serat/extract")).expect("cache");
+        std::fs::write(dir.join(".serat/extract/cleaned"), b"").expect("stamp");
+        assert_eq!(cleaners(&dir), 0, "cleaned just now");
+    }
+
+    #[test]
+    fn a_close_during_a_long_clean_up_does_not_wait_for_it() {
+        let dir = fixture("close-in-clean-up");
+        let state = gateless(&dir);
+        let extraction = {
+            let open = state.open_lock();
+            Arc::clone(&open.as_ref().expect("open").extraction)
+        };
+        wait_until("the queue", || extraction.is_running());
+        let gate = extraction.idle_gate().expect("running");
+        let (started, running) = std::sync::mpsc::channel();
+        // Stands for a clean-up with a great many entries: it ends only when told.
+        let work = std::thread::spawn(move || {
+            let long = |_: &_, end: &dyn Fn() -> bool| {
+                started.send(()).expect("test");
+                wait_until("to be told to end", end);
+            };
+            while gate.run_if_idle(long) == Some(false) {}
+        });
+        running.recv().expect("work");
+        let closing = Instant::now();
+        state.close_vault();
+        let took = closing.elapsed();
+        assert!(took < CLOSE_DEADLINE - Duration::from_secs(1), "{took:?}");
+        work.join().expect("work");
+    }
+
+    #[test]
     fn reads_with_no_vault_open_are_refused_by_name() {
         let bare = AppState::with_settings(
             Arc::new(Startup::begin()),
@@ -4410,6 +4664,39 @@ mod tests {
             Settings::load_from(&path).settings.ui.theme,
             ThemeSetting::Dark
         );
+    }
+
+    #[test]
+    fn a_launch_restore_leaves_a_malformed_settings_file_byte_identical() {
+        let (mut state, path) = settings_state("restore-untouched");
+        let vault = path.with_file_name("vault");
+        std::fs::create_dir_all(&vault).expect("vault");
+        std::fs::write(vault.join("a.md"), "a\n").expect("note");
+        let root = std::fs::canonicalize(&vault)
+            .expect("canonical")
+            .display()
+            .to_string();
+        let quoted = |s: &str| toml::Value::String(s.to_owned()).to_string();
+        let text = format!(
+            "# mine\nlast_vault = {}\n[last_open]\n{} = \"a.md\"\n[ui]\ntheme = \"sepia\"\n",
+            quoted(&root),
+            quoted(&root.replace('\\', "/")),
+        );
+        std::fs::write(&path, &text).expect("write");
+        let loaded = Settings::load_from(&path);
+        assert_eq!(loaded.problems.len(), 1);
+        state.settings = Mutex::new(loaded.settings);
+
+        let remembered = state.launch_last_vault().expect("remembered vault");
+        open_dir_real(&state, &remembered);
+        let note = state.note_to_open().expect("remembered note");
+        state.remember_open(&note).expect("remember");
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), text);
+
+        // A different note is a change, and is written.
+        state.remember_open("b.md").expect("remember");
+        assert_ne!(std::fs::read_to_string(&path).expect("read"), text);
+        state.close_vault();
     }
 
     #[test]
@@ -7308,6 +7595,7 @@ mod tests {
             vault_id: Some(opened.vault_id),
             open: None,
             exit_after_ready: false,
+            settings_problems: Vec::new(),
         };
         wait_ready(&state);
         assert_eq!(
@@ -8082,5 +8370,7 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod hydrate_tests;
 #[cfg(test)]
 mod not_local_tests;

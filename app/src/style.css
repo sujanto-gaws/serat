@@ -134,6 +134,7 @@ body {
 .statusbar .index-check,
 .statusbar .updated-externally,
 .statusbar .refused-names,
+.statusbar .settings-notice,
 .statusbar .save-blocked,
 .statusbar .theme-switch {
   flex-shrink: 0;

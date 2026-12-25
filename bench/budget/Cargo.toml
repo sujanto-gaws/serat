@@ -123,6 +123,8 @@ serat-sq = { path = "../../crates/serat-sq" }
 serat-vault = { path = "../../crates/serat-vault" }
 
 [dev-dependencies]
+# tests/lowering_diff.rs (task #297): the statement without ADR-0022 Amendment 2.
+serat-sq = { path = "../../crates/serat-sq", features = ["test-hooks"] }
 tempfile = { workspace = true }
 
 [lints]
