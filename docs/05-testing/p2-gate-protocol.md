@@ -42,7 +42,7 @@ Fixtures are synthetic. No note content from the owner's vault is copied into th
 ### 2.1 Clause 1: Dataview parity (FR-STR-06..10, US-11, US-12, US-13)
 
 1. **Corpus table:** every entry with its state, SQ text or gap name, and the owner's acceptance.
-2. **Conformance runner** `bench/sq-conformance` *(planned, #237)*, run on the gate head under `conformance.md` §1. It builds the fixture through serat-index, not from the prototype that generated the expected blocks. Every query case, refused case (code and position), warning case, provenance case (§4) and limit case (lowering.md §8) passes, and so do the corpus cases. The report states counts read from the run, not from the headings.
+2. **Conformance runner** `bench/sq-conformance` (#278), run on the gate head under `conformance.md` §1. It builds the fixture through serat-index, not from the prototype that generated the expected blocks. Every query case, refused case (code and position), warning case, provenance case (§4) and limit case (lowering.md §8) passes, and so do the corpus cases. The report states counts read from the run, not from the headings: it is the table `cargo run -p sq-conformance` prints (`TZ=UTC`), which the CI job `sq-conformance` writes to its summary. Owed cases are listed by task and are not passes. Until the executor (#276) is what runs the statement, the report says so.
 3. **One statement** (FR-STR-08, ADR-0010): the runner asserts that every compiled case leaves no remaining text after prepare.
 4. **No code execution** (FR-STR-09, C-03): Inspect. code-reviewer records that no grammar production admits user code and no evaluator or registered SQLite function is on the query path.
 5. **Embedded blocks** (FR-STR-10): an automated test that an `sq` block renders its result and updates after a source note changes.
@@ -164,7 +164,7 @@ The P2 budget numbers and every re-baseline input go to product-analyst and arch
 | Clause | IDs | Artefact | Task |
 |---|---|---|---|
 | Corpus and gaps | FR-STR-06, US-11, ADR-0022 | `bench/compat/dataview/` *(planned)*; `grammar/conformance.md` §5 | #233, #237; export owed (D2) |
-| Conformance, one statement, types | FR-STR-06..08, US-11, US-12, ADR-0010 | `bench/sq-conformance` *(planned)* | #237; serat-sq (B.2) not opened |
+| Conformance, one statement, types | FR-STR-06..08, US-11, US-12, ADR-0010 | `bench/sq-conformance` | #278; serat-sq #267; corpus #237 |
 | Type registry and fields under queries | FR-STR-07 | ADR-0021 and its Amendment 1 (#245); TC-031, `bench/budget/tests/registry_reload.rs`, `bench/budget/tests/coercion_table.rs` | #232, #240, #266 |
 | No code execution | FR-STR-09, C-03 | review record | not opened (B.2) |
 | Embedded blocks, table view | FR-STR-10, US-13 | block widget and tests | not opened (B.4, B.5, C.4) |

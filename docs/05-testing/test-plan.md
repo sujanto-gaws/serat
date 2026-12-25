@@ -359,7 +359,22 @@ Requirements with P2 tests on the tree. Rows are added as the work lands.
 | FR-STR-01 | COVERED (index side) | `bench/budget/tests/type_registry.rs` (declarations, violations); `bench/budget/tests/coercion_table.rs` |
 | FR-STR-02 | COVERED (index side) | `bench/budget/tests/registry_reload.rs` (a type note edited on disk is in force within 1 s on the 20k vault, through watcher, queue and reconciler; asserted on Linux, reported elsewhere, ADR-0019); `type_registry.rs` (history equals rebuild); `p2-type-registry` reports the timing in release. The SQ typechecker does not exist yet, so the dependent query is stood in for by `check_types` and the typed column |
 | FR-STR-04 | COVERED | TC-031; `crates/serat-parse/tests/inline_fields.rs`; `bench/budget/tests/inline_fields.rs` (task-line ownership) |
+| FR-STR-06 | COVERED (the conformance file); Dataview corpus owed (D2) | TC-187, TC-189 |
+| FR-STR-07 | COVERED (compiler side) | TC-187: every refused and warning case by code and byte range; TC-189 |
+| FR-STR-08 | COVERED | TC-187, TC-188: one statement in every compiled case and limit pair |
+| FR-STR-09 | COVERED for bound literals and names; the no-execution inspection stays owed | TC-187: the `injection*` cases of conformance.md §3.1; `crates/serat-sq/tests/safety.rs` |
 | FR-STR-05 | COVERED (coercion); range-scan bench owed | `bench/budget/tests/coercion_table.rs` (each kind, frontmatter and inline, type note before and after the note); `crates/serat-core/src/coerce.rs` |
+
+### SQ conformance cases (task #278)
+
+All in `bench/sq-conformance`, CI job `sq-conformance` (gates on ubuntu and Windows). The statement is run through rusqlite on an index serat-index built, not through an executor (#276), so `types_stale` and `spec_hash` at execution and the `unresolved-link` and `expensive` warnings are not covered.
+
+| Test ID | Verifies | Where |
+|---|---|---|
+| TC-187 | FR-STR-06..09, US-11, US-12, NFR-MNT-01 — every case of `grammar/conformance.md` §3 and §4 and a pair for each limit of `grammar/lowering.md` §8 | `bench/sq-conformance/tests/conformance.rs::tc_187_every_conformance_case_holds` |
+| TC-188 | FR-STR-08, ADR-0010 — a second statement is seen, a `;` in a literal, name or comment is not one | `...::tc_188_the_one_statement_pin_counts_outside_literals` |
+| TC-189 | NFR-MNT-01 — a wrong row, position or owed mark, or a §4 case with no assertion, fails its case (the guard seen to fail) | `...::tc_189_a_wrong_expectation_fails_its_case`, `...::tc_189_an_unimplemented_provenance_case_fails` |
+| TC-190 | FR-STR-08, design goal 4 — the depth cap's pair: 400 deep runs, 401 is `too-large` | `...::tc_190_the_depth_cap_pair` |
 
 ## Flake log
 
