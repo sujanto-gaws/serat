@@ -318,8 +318,8 @@ impl Snapshot<'_> {
 
     /// [`estimate`] for `statement`, with its source counted in this snapshot. A folder
     /// is one range count on the path index and a link source one count on a link
-    /// index, so this costs in proportion to the rows counted, about 25 ns each, and
-    /// never more than a scan of one index; types come from `sizes`.
+    /// index; types come from `sizes`. However many sides the source has, the counts
+    /// together read at most as many index entries as there are notes.
     ///
     /// # Errors
     ///
@@ -327,58 +327,81 @@ impl Snapshot<'_> {
     pub fn price(&self, statement: &Statement<'_>, sizes: &TableSizes) -> Result<u64, IndexError> {
         let rows = match statement.plan.source {
             SourceKind::Tasks => sizes.tasks,
-            _ => self.source_rows(&statement.plan.source_rows, statement, sizes)?,
+            _ => {
+                let (cap, mut budget) = (sizes.notes, sizes.notes);
+                let source = &statement.plan.source_rows;
+                self.source_rows(source, statement, sizes, cap, &mut budget)?
+            }
         };
         Ok(estimate(statement, sizes, rows))
     }
 
-    /// At most how many notes `source` selects.
+    /// At most how many notes `source` selects, and no more than `cap`. `budget` is
+    /// the index entries the counts may still read; a count it cuts short is `cap`,
+    /// which is still an upper bound.
     fn source_rows(
         &self,
         source: &SourceRows,
         statement: &Statement<'_>,
         sizes: &TableSizes,
+        cap: u64,
+        budget: &mut u64,
     ) -> Result<u64, IndexError> {
-        let rows = match source {
-            SourceRows::All => sizes.notes,
-            SourceRows::Type(name) => sizes.by_type.get(name).copied().unwrap_or(0),
-            SourceRows::Folder { from, to } => self
-                .txn
-                .prepare_cached("SELECT count(*) FROM notes WHERE path >= ?1 AND path < ?2")
-                .map_err(sqlite)?
-                .query_row([from, to], |row| count(row, 0))
-                .map_err(sqlite)?,
-            SourceRows::Backlinks(param) => self.links(
-                "SELECT count(*) FROM links WHERE dst_note IN
-                     (SELECT id FROM notes WHERE id = ?1
-                      UNION SELECT sc.id FROM notes t0
-                        JOIN notes sc ON sc.path = t0.sidecar_path WHERE t0.id = ?1)",
-                self.anchor(statement, param)?,
-            )?,
+        Ok(match source {
+            SourceRows::All => cap,
+            SourceRows::Type(name) => sizes.by_type.get(name).copied().unwrap_or(0).min(cap),
+            SourceRows::Folder { from, to } => counted(cap, budget, |limit| {
+                self.txn
+                    .prepare_cached(
+                        "SELECT count(*) FROM
+                             (SELECT 1 FROM notes WHERE path >= ?1 AND path < ?2 LIMIT ?3)",
+                    )
+                    .map_err(sqlite)?
+                    .query_row((from, to, limit), |row| count(row, 0))
+                    .map_err(sqlite)
+            })?,
+            SourceRows::Backlinks(param) => counted(cap, budget, |limit| {
+                self.links(
+                    "SELECT count(*) FROM (SELECT 1 FROM links WHERE dst_note IN
+                         (SELECT id FROM notes WHERE id = ?1
+                          UNION SELECT sc.id FROM notes t0
+                            JOIN notes sc ON sc.path = t0.sidecar_path WHERE t0.id = ?1)
+                         LIMIT ?2)",
+                    self.anchor(statement, param)?,
+                    limit,
+                )
+            })?,
             // A tag or an unresolved link leads to no note.
-            SourceRows::Outlinks(param) => self.links(
-                "SELECT count(*) FROM links WHERE dst_note IS NOT NULL AND src_note IN
-                     (SELECT id FROM notes WHERE id = ?1
-                      UNION SELECT sc.id FROM notes t0
-                        JOIN notes sc ON sc.path = t0.sidecar_path WHERE t0.id = ?1)",
-                self.anchor(statement, param)?,
-            )?,
+            SourceRows::Outlinks(param) => counted(cap, budget, |limit| {
+                self.links(
+                    "SELECT count(*) FROM (SELECT 1 FROM links
+                         WHERE dst_note IS NOT NULL AND src_note IN
+                         (SELECT id FROM notes WHERE id = ?1
+                          UNION SELECT sc.id FROM notes t0
+                            JOIN notes sc ON sc.path = t0.sidecar_path WHERE t0.id = ?1)
+                         LIMIT ?2)",
+                    self.anchor(statement, param)?,
+                    limit,
+                )
+            })?,
             SourceRows::And(of) => {
-                let mut least = sizes.notes;
+                let mut least = cap;
                 for part in of {
-                    least = least.min(self.source_rows(part, statement, sizes)?);
+                    least = self.source_rows(part, statement, sizes, least, budget)?;
                 }
                 least
             }
             SourceRows::Or(of) => {
-                let mut sum = 0_u64;
+                let mut sum = 0;
                 for part in of {
-                    sum = sum.saturating_add(self.source_rows(part, statement, sizes)?);
+                    if sum >= cap {
+                        break;
+                    }
+                    sum += self.source_rows(part, statement, sizes, cap - sum, budget)?;
                 }
                 sum
             }
-        };
-        Ok(rows.min(sizes.notes))
+        })
     }
 
     /// The note the parameter `name` of `statement` binds: `this` or a link.
@@ -392,11 +415,11 @@ impl Snapshot<'_> {
         }
     }
 
-    fn links(&self, sql: &str, anchor: Option<i64>) -> Result<u64, IndexError> {
+    fn links(&self, sql: &str, anchor: Option<i64>, limit: i64) -> Result<u64, IndexError> {
         self.txn
             .prepare_cached(sql)
             .map_err(sqlite)?
-            .query_row([anchor], |row| count(row, 0))
+            .query_row((anchor, limit), |row| count(row, 0))
             .map_err(sqlite)
     }
 
@@ -493,6 +516,21 @@ impl Snapshot<'_> {
 
 fn count(row: &Row<'_>, at: usize) -> rusqlite::Result<u64> {
     row.get::<_, i64>(at).map(|n| u64::try_from(n).unwrap_or(0))
+}
+
+/// Run `read`, a count that stops at the limit it is given, within `cap` and `budget`.
+fn counted(
+    cap: u64,
+    budget: &mut u64,
+    read: impl FnOnce(i64) -> Result<u64, IndexError>,
+) -> Result<u64, IndexError> {
+    let limit = cap.min(*budget);
+    if limit == 0 {
+        return Ok(cap);
+    }
+    let found = read(i64::try_from(limit).unwrap_or(i64::MAX))?;
+    *budget -= found.min(*budget);
+    Ok(if found == limit { cap } else { found })
 }
 
 /// Where each result column of lowering.md §6 is.

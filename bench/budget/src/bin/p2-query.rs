@@ -14,7 +14,9 @@
 //! except one kind, which is reported while the same query without the rollup is held
 //! in its place. It has a rollup that runs before the limit, either a full scan or a
 //! rollup that reads more than links, and an estimate above the warn tier; that is read
-//! from the `Plan` and the estimate.
+//! from the `Plan` and the estimate. The [`RANGE`] rows are reported too: PRD v1.20
+//! binds them, they measured over the limit, and they await a ruling on ADR-0022
+//! Amendment 2 option 3.
 //!
 //! The estimate's own cost (task #301: one count for a folder or link source) is
 //! reported for those sources and is part of every shape's figure.
@@ -156,6 +158,20 @@ const SHAPES: &[Shape] = &[
         rows: 500,
         remainder: Some("from notes select title"),
     },
+];
+
+/// A sorted sum rollup over folders of about 1,800 and 2,800 notes: under the warn
+/// tier, so bound (PRD v1.20), and measured over the limit in review of #301. Reported,
+/// not asserted, so that ADR-0022 option 3 can be ruled on figures.
+const RANGE: &[(&str, &str)] = &[
+    (
+        "range-sum-rollup-meetings",
+        "from folder:\"meetings\" let n = rollup(out.est, sum) select title, n sort n desc",
+    ),
+    (
+        "range-sum-rollup-inbox",
+        "from folder:\"inbox\" let n = rollup(out.est, sum) select title, n sort n desc",
+    ),
 ];
 
 /// ADR-0022 Amendment 1 §1 (a), as the note of #298 reads it, and (b). Clause (c) is
@@ -335,6 +351,15 @@ fn measure_all(work: &Path, assert: bool) -> Result<(), String> {
     ] {
         let text = text.replace("{folder}", &folder).replace("{hub}", &hub);
         price_cost(&reader, &sizes, name, &text).map_err(|e| e.to_string())?;
+    }
+    // The most sides a source can usefully have: the counting stays bounded.
+    for (name, op) in [("190-and", " and "), ("190-or", " or ")] {
+        let side = format!("folder:\"{folder}\"");
+        let text = format!("from {} select title", vec![side; 190].join(op));
+        price_cost(&reader, &sizes, name, &text).map_err(|e| e.to_string())?;
+    }
+    for (name, text) in RANGE {
+        timed(&reader, &sizes, name, text, 500)?;
     }
 
     let mut gated = 0;
