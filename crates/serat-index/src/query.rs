@@ -59,9 +59,11 @@ pub struct TableSizes {
 }
 
 /// The index lookups a statement needs, at most about (lowering.md §8):
-/// `S x (1 + 2P + E) + sum over rollups of R x (1 + D x (3 + 2 x pivots))`.
+/// `S x (1 + E) + Q x 2P + sum over rollups of R x (1 + D x (3 + 2 x pivots + T))`.
 /// S is an upper bound: the notes of the consulted types for a typed source, the tasks
-/// for `from tasks`, else every note.
+/// for `from tasks`, else every note. Q is `row_cap` (at most S) when the fields are
+/// joined after the limit, else S. T, the mean number of tasks per note, is counted
+/// only for a rollup that reads tasks.
 #[must_use]
 pub fn estimate(statement: &Statement<'_>, sizes: &TableSizes) -> u64 {
     let plan: &Plan = statement.plan;
@@ -77,18 +79,18 @@ pub fn estimate(statement: &Statement<'_>, sizes: &TableSizes) -> u64 {
         _ => sizes.notes,
     };
     let d = sizes.links.div_ceil(sizes.notes.max(1));
-    let per_row = 1 + 2 * plan.pivots as u64 + plan.probes as u64;
-    plan.rollups
-        .iter()
-        .fold(s.saturating_mul(per_row), |work, rollup| {
-            let rows = if rollup.after_limit {
-                s.min(plan.row_cap)
-            } else {
-                s
-            };
-            let each = 1 + d.saturating_mul(3 + 2 * rollup.pivots as u64);
-            work.saturating_add(rows.saturating_mul(each))
-        })
+    let t = sizes.tasks.div_ceil(sizes.notes.max(1));
+    let shown = s.min(plan.row_cap);
+    let joined = if plan.paged_pivot { shown } else { s };
+    let main = s
+        .saturating_mul(1 + plan.probes as u64)
+        .saturating_add(joined.saturating_mul(2 * plan.pivots as u64));
+    plan.rollups.iter().fold(main, |work, rollup| {
+        let rows = if rollup.after_limit { shown } else { s };
+        let tasks = if rollup.tasks { t } else { 0 };
+        let each = 1 + d.saturating_mul(3 + 2 * rollup.pivots as u64 + tasks);
+        work.saturating_add(rows.saturating_mul(each))
+    })
 }
 
 /// One value of a result.
@@ -553,6 +555,7 @@ mod tests {
             full_scan: false,
             pivots: 2,
             probes: 1,
+            paged_pivot: false,
             rollups: vec![RollupPlan {
                 out: true,
                 tasks: false,
@@ -591,5 +594,64 @@ mod tests {
         assert_eq!(work(&plan), 600 + 1_600);
         plan.source = SourceKind::Tasks;
         assert_eq!(work(&plan), 300 + 800);
+        // The two joins of the ten rows shown, instead of all hundred.
+        plan.source = SourceKind::Type;
+        plan.paged_pivot = true;
+        assert_eq!(work(&plan), 200 + 40 + 1_600);
+    }
+
+    /// A rollup over tasks costs the linked notes' tasks too: in a sparsely linked
+    /// vault that alone takes it over the warning tier (ADR-0022 Amendment 1).
+    #[test]
+    fn a_rollup_over_tasks_is_priced_by_the_tasks_per_note() {
+        let sizes = TableSizes {
+            notes: 20_200,
+            fields: 0,
+            tasks: 80_000,
+            links: 40_400,
+            by_type: BTreeMap::new(),
+        };
+        let mut plan = Plan {
+            source: SourceKind::All,
+            tables: Vec::new(),
+            indexes: Vec::new(),
+            full_scan: true,
+            pivots: 0,
+            probes: 0,
+            paged_pivot: false,
+            rollups: vec![RollupPlan {
+                out: true,
+                tasks: false,
+                pivots: 0,
+                after_limit: false,
+            }],
+            stages: 1,
+            row_cap: 501,
+        };
+        let deps = Deps::default();
+        let work = |plan: &Plan| {
+            estimate(
+                &Statement {
+                    sql: "",
+                    params: &[],
+                    columns: &[],
+                    view: serat_core::query::View {
+                        kind: serat_core::query::ViewKind::Table,
+                        grouped: false,
+                        group_kind: None,
+                        dated: false,
+                    },
+                    plan,
+                    deps: &deps,
+                },
+                &sizes,
+            )
+        };
+        // S 20,200, D 2, T 4.
+        assert_eq!(work(&plan), 20_200 + 20_200 * 7);
+        assert!(work(&plan) < WARN_WORK);
+        plan.rollups[0].tasks = true;
+        assert_eq!(work(&plan), 20_200 + 20_200 * 15);
+        assert!(work(&plan) > WARN_WORK);
     }
 }

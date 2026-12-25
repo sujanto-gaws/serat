@@ -179,3 +179,36 @@ Serves: NFR-USE-03, FR-PLT-05 · US-29, US-38. Source: `BootInfo::settings_probl
 - **Announcement:** the visible line, once, politely, after launch.
 - **Untrusted text:** keys and values come from a hand-edited file and are rendered as text, with control and bidi characters shown as escapes.
 - **Appearance:** the refused-names count's treatment: `text-secondary` at rest, `text-primary` and underline on hover and focus; the list uses `surface-overlay`, `border-hairline`, `radius.md`, `elevation.overlay`. No alarm colour and no motion.
+
+## Query blocks (#289)
+
+Serves: FR-STR-07, FR-STR-10, NFR-PRF-05, NFR-USE-02 · US-11, US-12, US-13. Basis: `query-block.md`, ADR-0022 Amendment 1, ADR-0021 Amendment 1 §4, `contracts/ipc.rs` `QueryWarning` and `IpcError` (task #285). The words are shown in the block, not in the status strip. The rules above on internal words and fake progress apply here too.
+
+**Numbers.** Row counts are exact, with `en-US` thousands separators. An estimate is "about", rounded to two significant figures with separators (`about 710,000`, `about 1,200,000`): `Intl.NumberFormat("en-US", { maximumSignificantDigits: 2 })`. `row` and `lookup` are singular at 1.
+
+| Case | Wire value | Visible text |
+|---|---|---|
+| Loading | No answer yet | `Running query…` |
+| Empty result | `rows` is empty | `No rows match this query.` |
+| Truncated | `truncated`, N = rows received | `Showing the first N of at least N+1 rows. Narrow the query or add limit to choose which.` |
+| Truncated and sorted by a header | The same, with a local sort | `Showing the first N of at least N+1 rows, sorted among those shown. Add sort to the query to sort them all.` |
+| Costly query | warning `expensive` | ``This query is costly: about E index lookups. It still ran. Narrowing `from` to a type or folder makes it cheaper.`` |
+| Query not run | error `expensive` | ``Not run: this query would take about E index lookups, which is too many. Narrow `from` to a type or folder, or stop sorting and filtering by a rollup.`` |
+| Unresolved links, up to three | warning `unresolved-link` | `No note or file found for [[a]], [[b]], [[c]], so they matched nothing.` With one target: `so it matched nothing.` |
+| Unresolved links, four or more | The same | `No note or file found for [[a]], [[b]], [[c]] +2, so they matched nothing.` |
+| Compiler warning | warning `compiler` | The diagnostic's message, as written |
+| Compile error, heading | error `sq_compile` | `This query has an error, so nothing ran.` or `This query has N errors, so nothing ran.` |
+| Compile error, each | The same | The message, then `Line L, column C`, the quoted line, and the button `Edit query` |
+| Types updating, rows kept | error `types_updating` | `Types are updating. These rows are from before the change.` |
+| Types updating, no rows | The same | `Types are updating. The query runs again when the index changes.` |
+| Index opening | `index_unavailable`, state `opening` | `Results are not ready yet.` then the strip's opening text for the reason |
+| Index rebuilding | state `rebuilding` | The reason phrase of *Rebuilding: one line per reason*, then `. Results appear when it finishes.` No done or total |
+| Index unavailable | state `unavailable` | `Results are unavailable: ` then the message as written |
+| Index read failed | state `ready` | `The index could not be read. The query runs again when the index changes.` |
+| Anything else | Any other rejection | `The query could not be run.` |
+
+The wire `message` of `types_updating` is not shown: it is for a person but not normative, and names one type where several may be stale.
+
+The word in code, `from`, is set in `--serat-font-mono` in the block.
+
+**Acceptance (for #291).** No block text contains `ready ·`, a wire value of `IndexState` or `RebuildReason`, or a raw estimate with more than two significant figures. Four unresolved targets show three and `+1`.

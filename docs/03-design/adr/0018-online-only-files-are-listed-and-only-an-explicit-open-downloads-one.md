@@ -129,12 +129,12 @@ Two pieces ship in P1 because they cost little and stop the worst outcome:
 10. **The boundary**, changed by the implementing task:
     - `ReadFileArgs::hydrate: bool` (absent means `false`) reaches `Vault::read_hydrating`.
     - `AssetArgs::hydrate: bool` reaches `Vault::hydrate`, the chunked-discard variant, so `asset_info` never loads a 100 MB PDF to download it (SF-8). `AssetArgs` is `asset_info`'s argument only; `read_asset_range` has its own type. Its doc comment (`contracts/ipc.rs` around line 1636, "Arguments to `asset_info` and `read_asset_range`'s path") is reworded when `hydrate` is added.
-    - No separate download command exists.
+    - ~~No separate download command exists.~~ *(Amended by Amendment 1: one exists, `hydrate`, for one file, with `hydrate_cancel`. The UI downloads through it and does not send the two arguments above.)*
     - **Nothing downloads on the webview main thread (B-5, goal 2).** `read_file` is today a sync `#[tauri::command]` (`crates/serat-app/src/commands.rs` around lines 52–53), so it runs on the main thread. Task #49 makes it async through `offload::blocking` (on #49's branch, `task/p1-49-io-off-main`; merging now), as `asset_info` already is through `blocking` (commands.rs around lines 389–411). `ReadFileArgs::hydrate` must not land before #49. Hydrating work inside `save_patch` and `request_external_diff` runs on the blocking pool too, as commands.rs requires around lines 149–152.
     - `IpcError::NotLocal { path }`.
     - `local: Option<bool>` on `TreeEntry` (`None` on the no-index arm, item 2) and `local: bool` on `AssetInfo` and the switcher's entries. *(Amended by C7: `Option<bool>` on `AssetInfo`.)*
     - `IndexStatus::not_local: Option<u32>`, a count under the same rules as `refused_names`.
-    - No ACL change, because both commands are already granted.
+    - ~~No ACL change, because both commands are already granted.~~ *(Amended by Amendment 1: three grants are added, `not_local_list`, `hydrate` and `hydrate_cancel`.)*
 
     The front end classifies actions by item 5. A pane shows "Downloading from OneDrive…" (or iCloud or Dropbox) as a non-blocking state, never a modal. Offline, it shows "This file is stored online only and could not be downloaded" with Retry.
 11. **The user is told.** The status strip shows "N files online only" beside "names not shown", with a list behind it, using the refused-names panel's pattern and cap. Tree rows carry a cloud glyph. frontend-designer writes the copy and the glyph.
@@ -322,6 +322,7 @@ IDs: FR-VLT-12, US-43, NFR-USE-02. Copy and glyph come from frontend-designer.
 
 - **Marker:** a glyph with a text equivalent on tree rows and switcher items, only for `local === false`. `null` and an absent field show nothing.
 - **Count:** "N files online only" in the status strip, with its list, beside "names not shown". Hidden when absent or zero.
+- *(Amended by Amendment 1: below, read "`hydrate: true`" as "a call to the `hydrate` command".)*
 - **Opening:** `hydrate: true` is sent only for item 5's "Yes" rows. It is set where the user acts, never as a default in the IPC client or in the shared function that fills a buffer. While waiting, the pane shows a non-blocking "Downloading" state; offline, the message with Retry.
 - **Not opening:** restored panes, transclusions, embeds and previews show "Stored online only" with **Download**.
 - **Budget:** NFR-PRF-02. A download never blocks typing in another pane. No new bench unless the editor's update path changes.
@@ -331,3 +332,39 @@ IDs: FR-VLT-12, US-43, NFR-USE-02. Copy and glyph come from frontend-designer.
 ### Closing RISK-015
 
 test-engineer runs the four real-machine tests on Windows with OneDrive, and by hand on a Mac with iCloud. Until then FR-VLT-12 is implemented but not verified, RISK-015 stays open, and the owner's week stays on a local vault.
+
+## Amendment 1 (2026-12-25, task #275): item 10 and the explicit per-file hydration command
+
+**Status:** accepted, under the same pending role reviews as the ADR · **Serves:** FR-VLT-12, US-43, NFR-PRF-02, NFR-USE-01, NFR-SEC-06 · **Honours:** ADR-0007, ADR-0012, ADR-0017
+
+**Why.** #275 added `hydrate` and `hydrate_cancel`. code-reviewer-275 found that item 10 forbids them. Item 10 was written to keep downloads to one named file, and it did not consider how long one download can take.
+
+**Options.**
+- **(a) Keep item 10, and download through `asset_info {hydrate: true}` and `read_file {hydrate: true}`.** Rejected. Each call answers only when the whole file has arrived, reports nothing before that, and cannot be cancelled, because a Tauri `invoke` has no abort. The wait is off the webview thread, so typing is not blocked. But a 200 MB PDF at 10 Mbit/s is about 160 seconds of an unmoving "Downloading" with no way to stop it. **That is not acceptable.**
+- **(c) Keep the open path, and add an event and a cancel to it.** Rejected. The cancel needs its own command and grant anyway, and `asset_info` and `read_file` would each need the same machinery.
+- **(b) One download command for one file, with progress and cancel.** **Chosen.** The rule of item 5 is unchanged: this changes how an explicit open downloads, not what counts as one.
+
+**Decision.**
+1. **`hydrate { path }`** downloads one file, and only for an item 5 "Yes" row. Serat reads the file and the operating system's sync client fetches it; Serat opens no connection. The path rules of item 4 apply (T-07). It reports on `vault://hydrating`: once at the start, at most every 100 ms, and once when done.
+2. **`hydrate_cancel { path }`** is best effort. The pending `hydrate` answers `NotLocal` at once and Serat stops at its next chunk. A read already blocked in the sync client cannot be interrupted, so the file may still arrive. **If the abandoned read then completes, the path is queued for indexing** (C6), or the row would stay `local = 0` for a local file until something else noticed it (FR-VLT-02).
+3. **No bulk download.** `hydrate` takes one path, never a list, folder or pattern. There is no "download all", and `not_local_list` is a list to read, not a queue: no code calls `hydrate` in a loop over it. The app cannot tell a loop from a series of clicks, so this is held by the front-end test below and by review, not by the command.
+4. **ACL (replaces item 10's sentence).** Three application commands are granted to `main`: `allow-not-local-list`, `allow-hydrate` and `allow-hydrate-cancel`. No plugin permission is added. The first returns paths the tree already shows, the second reaches nothing `read_file {hydrate: true}` did not, and the third only stops work.
+5. **The two `hydrate` arguments stay in the contract for now, and the UI does not send them.** This avoids reopening #274. Once #296 lands, a follow-up removes them, so that one command downloads. The downloads inside a save, a "Keep mine" and a reconciliation (item 8) are unchanged and have no progress or cancel.
+
+**Consequences for #275.**
+- **Keep** `not_local_list`, `hydrate`, `hydrate_cancel`, the event, its pacing, the cancel when the vault closes, and the three grants. `not_local_list`'s pages replace the refused-names cap of item 11.
+- **Delete** `Hydrated::local`. It is always `true`, including on Linux where locality is unknown, which C7 forbids claiming.
+- **Add** the queueing in point 2, with a test: cancel while the read is blocked, let it finish, and the row becomes local.
+- **Correct** the cited IDs: progress and cancel serve FR-VLT-12, not NFR-USE-03, which is the light and dark themes. Update the command counts under T-08 in the threat model.
+
+**Consequences for #296.**
+- **Open** is `hydrate`, then the ordinary `read_file` or `asset_info` without `hydrate: true`. If that answers `NotLocal`, the pane returns to "Stored online only". `hydrate`'s answer decides the outcome, never the event's `done`.
+- **The pane** shows "Downloading" with **Cancel**. The bar is indeterminate while the byte count is zero, because a sync client may fetch the whole file before the first read returns. The copy for Cancel must not promise that the sync client stops.
+- **Closing the last pane** that waits for a path cancels it. A finished download does not take focus or reopen a closed pane.
+- **A row in the online-only list** has one action, to open that file. It is an item 5 "Yes" row.
+- **Open and Cancel** are reachable from the keyboard (NFR-USE-01).
+- **Brief C's hostile test** now requires no `hydrate` call, and no `hydrate: true`, from restoring, embedding, an index change, or showing and paging the list. One **Download** makes exactly one `hydrate` call, for that path.
+
+**Accepted cost.** A cancelled read that is blocked keeps one thread until the sync client returns, and a retry meanwhile starts another. How real clients behave on a cancelled or partial read is unmeasured; it joins the #77 runner's list.
+
+**Objections recorded.** code-reviewer-275's finding is the reason for this amendment. tauri-app-dev and vue-frontend-dev have not yet answered it; their objections, or "none", are recorded with the role reviews this ADR still awaits.

@@ -105,6 +105,7 @@ Every P1 default binding, in one place, so it can be checked once for the regist
 | `⌘O` | Quick switcher | `quick-switcher.md` |
 | `⌘S` | Save now | `editor.md` |
 | `⌘⇧F` | Open/focus search panel (vault-wide) | `search-panel.md` |
+| `⌘⇧↵` | Focus query result; from a result, edit its query | `query-block.md` |
 | `⌘B` | Toggle tree pane | §1 above |
 | `⌘.` | Toggle context pane | §1 above |
 | `⌘1` | Focus tree pane | `editor.md`, `file-tree.md` |
@@ -223,3 +224,23 @@ Opening it has no default chord: `↵`/`Space` on the focused strip count, or th
 - All body/prose text meets 4.5:1 contrast against `bg-app`/`bg-surface`; `text-tertiary` is for disabled text and decorative marks only; counts, timestamps, paths and result metadata use `text-secondary`. Both themes: pairs and ratios in `theme-matrix.md`.
 - A selected row (tree, overlay, search, backlinks) carries the 2px `accent-interactive` rail: the `bg-selected` wash alone is only 1.10 to 1.51:1 against its grounds.
 - Focus on the title bar uses `titlebar-text`, not `border-focus`.
+
+---
+
+## 8. Query block (`query-block.md`; FR-VIW-01, FR-STR-10, NFR-USE-02, US-11, US-12, US-13)
+
+The rendered `sq` fence. All text is in the `ui` family except the quoted source (`mono`) and the gallery's title cover (`prose`). Keys local to a focused result are in `query-block.md`, *Keyboard map*.
+
+| Component | Variants and states |
+|---|---|
+| Query block | loading, result, empty, truncated, stale, refused, error |
+| Warning band | costly, unresolved link, compiler warning; above the view, `accent-secondary` rule |
+| Refusal | too expensive, types updating, index unavailable, failed; `accent-error` rule |
+| Query error | heading, message, position, quoted line with wavy underline, `Edit query` button |
+| Result table | header rest, hover, focus, ascending, descending, not sortable; group header row; note-link column |
+| Result cell | text, number, date, Bool glyph pair, wikilink resolved and unresolved, list, missing, uncoerced |
+| Result list | flat, grouped |
+| Result board | column with header and count, `No value` column, stacked (narrow) |
+| Result calendar | month grid, today, day overflow collapsed and open, undated list, agenda (narrow) |
+| Result gallery | card with image cover, card with title cover, grouped |
+| Truncation line | cut, cut and locally sorted |

@@ -2,7 +2,7 @@
 //! worker processes (ADR-0004, ADR-0024). It parses no format.
 //!
 //! [`Extractor`] is the whole API: `serat_core::AssetExtractor` for `serat-index`'s
-//! queue, plus [`Extractor::shutdown`] and [`Extractor::clean_up`].
+//! queue, `shutdown` included, plus [`Extractor::clean_up`].
 //!
 //! Serves: FR-BIN-07, FR-BIN-08, FR-BIN-10, FR-BIN-19, NFR-REL-03, NFR-PRF-09,
 //! NFR-SEC-03. Contract: `contracts/extractor.rs`. Only Linux can confine a worker so
@@ -265,6 +265,10 @@ impl AssetExtractor for Extractor {
     fn is_current(&self, mime: &str, hash: ContentHash) -> bool {
         format_of(mime)
             .is_some_and(|format| self.cache.current(extractor_id(format), hash, &self.limits))
+    }
+
+    fn shutdown(&self) {
+        Extractor::shutdown(self);
     }
 }
 
