@@ -36,5 +36,6 @@ owner: lead
 | 241 | `[P2/design+impl] Review and accept ADR-0018, then FR-VLT-12 online-only files` (F.2) | architect with the four implementing roles' review, then rust-core-dev and tauri-app-dev | D7: after M1 | pending |
 | 242 | `[P2/test] NFR-PRF-05 and NFR-PRF-09 budget jobs (ADR-0019)` (F.4) | test-engineer | 233, 235 | pending |
 | 243 | `[P2/lead] P2 kickoff docs: decisions D1–D7 recorded, this list, the status file, charter gate wording` | lead | 231 | in review, branch task/p2-243-kickoff-docs |
+| 247 | `[P2/test] vitest job in ci.yml on ubuntu and Windows (gate.needs)` (NFR-MNT-01, NFR-USE-03, FR-EDT-08, US-14, US-38; ADR-0019, C-06; prerequisite of the #238 gate protocol) | test-engineer | 238 | in CI, first run pending, branch task/p2-247-vitest-ci |
 
 Tasks for B.2 onward, C.2 onward and D.2 onward open when their design task merges (plan §9).
