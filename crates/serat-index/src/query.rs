@@ -14,8 +14,8 @@
 //!
 //! # Cost (design goal 4)
 //!
-//! [`estimate`] applies lowering.md §8 to the statement's [`Plan`] and the table sizes
-//! before anything runs. Above [`WARN_WORK`] the result is marked expensive and still
+//! [`Snapshot::price`] counts the source and applies lowering.md §8 to the statement's
+//! [`Plan`] and the table sizes before anything runs. Above [`WARN_WORK`] the result is marked expensive and still
 //! runs; above [`REFUSE_WORK`] it is refused unrun (lowering.md §8). The estimate counts index lookups, at roughly 0.5 µs each on the prototype's
 //! figures (lowering.md §8 "Measured, indicative only").
 
@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, named_params};
-use serat_core::query::{Column, ColumnKind, Param, Plan, SourceKind, Statement};
+use serat_core::query::{Column, ColumnKind, Param, Plan, SourceKind, SourceRows, Statement};
 use serat_core::{ByteRange, IndexError, fold_case};
 
 use crate::read::Reader;
@@ -58,26 +58,20 @@ pub struct TableSizes {
     pub by_type: BTreeMap<String, u64>,
 }
 
-/// The index lookups a statement needs, at most about (lowering.md §8):
+/// The index lookups a statement needs, at most about (lowering.md §8), where
+/// `source_rows` is the count of the notes the source selects:
 /// `S x (1 + E) + J x 2P_early + Q x 2P_late + sum over rollups of
 /// R x (1 + D x (3 + 2 x pivots + T))`, and `R x (1 + D)` for a rollup that reads links
-/// only. S is an upper bound: the notes of the consulted types for a typed source, the tasks
-/// for `from tasks`, else every note. J is S, or the smaller of S and the notes when
+/// only. S is an upper bound: the tasks for `from tasks`, else
+/// `source_rows`, at most every note. J is S, or the smaller of S and the notes when
 /// the early fields are joined once per note. Q is `row_cap` (at most S). T, the mean number of tasks per note, is counted
 /// only for a rollup that reads tasks.
 #[must_use]
-pub fn estimate(statement: &Statement<'_>, sizes: &TableSizes) -> u64 {
+pub fn estimate(statement: &Statement<'_>, sizes: &TableSizes, source_rows: u64) -> u64 {
     let plan: &Plan = statement.plan;
     let s = match plan.source {
         SourceKind::Tasks => sizes.tasks,
-        SourceKind::Type => statement
-            .deps
-            .types
-            .iter()
-            .filter_map(|(name, _)| sizes.by_type.get(name))
-            .sum::<u64>()
-            .min(sizes.notes),
-        _ => sizes.notes,
+        _ => source_rows.min(sizes.notes),
     };
     let d = sizes.links.div_ceil(sizes.notes.max(1));
     let t = sizes.tasks.div_ceil(sizes.notes.max(1));
@@ -322,6 +316,113 @@ impl Snapshot<'_> {
         })
     }
 
+    /// [`estimate`] for `statement`, with its source counted in this snapshot. A folder
+    /// is one range count on the path index and a link source one count on a link
+    /// index; types come from `sizes`. However many sides the source has, the counts
+    /// together read at most as many index entries as there are notes.
+    ///
+    /// # Errors
+    ///
+    /// Whatever SQLite says.
+    pub fn price(&self, statement: &Statement<'_>, sizes: &TableSizes) -> Result<u64, IndexError> {
+        let rows = match statement.plan.source {
+            SourceKind::Tasks => sizes.tasks,
+            _ => {
+                let (cap, mut budget) = (sizes.notes, sizes.notes);
+                let source = &statement.plan.source_rows;
+                self.source_rows(source, statement, sizes, cap, &mut budget)?
+            }
+        };
+        Ok(estimate(statement, sizes, rows))
+    }
+
+    /// At most how many notes `source` selects, and no more than `cap`. `budget` is
+    /// the index entries the counts may still read; a count it cuts short is `cap`,
+    /// which is still an upper bound.
+    fn source_rows(
+        &self,
+        source: &SourceRows,
+        statement: &Statement<'_>,
+        sizes: &TableSizes,
+        cap: u64,
+        budget: &mut u64,
+    ) -> Result<u64, IndexError> {
+        Ok(match source {
+            SourceRows::All => cap,
+            SourceRows::Type(name) => sizes.by_type.get(name).copied().unwrap_or(0).min(cap),
+            SourceRows::Folder { from, to } => counted(cap, budget, |limit| {
+                self.txn
+                    .prepare_cached(
+                        "SELECT count(*) FROM
+                             (SELECT 1 FROM notes WHERE path >= ?1 AND path < ?2 LIMIT ?3)",
+                    )
+                    .map_err(sqlite)?
+                    .query_row((from, to, limit), |row| count(row, 0))
+                    .map_err(sqlite)
+            })?,
+            SourceRows::Backlinks(param) => counted(cap, budget, |limit| {
+                self.links(
+                    "SELECT count(*) FROM (SELECT 1 FROM links WHERE dst_note IN
+                         (SELECT id FROM notes WHERE id = ?1
+                          UNION SELECT sc.id FROM notes t0
+                            JOIN notes sc ON sc.path = t0.sidecar_path WHERE t0.id = ?1)
+                         LIMIT ?2)",
+                    self.anchor(statement, param)?,
+                    limit,
+                )
+            })?,
+            // A tag or an unresolved link leads to no note.
+            SourceRows::Outlinks(param) => counted(cap, budget, |limit| {
+                self.links(
+                    "SELECT count(*) FROM (SELECT 1 FROM links
+                         WHERE dst_note IS NOT NULL AND src_note IN
+                         (SELECT id FROM notes WHERE id = ?1
+                          UNION SELECT sc.id FROM notes t0
+                            JOIN notes sc ON sc.path = t0.sidecar_path WHERE t0.id = ?1)
+                         LIMIT ?2)",
+                    self.anchor(statement, param)?,
+                    limit,
+                )
+            })?,
+            SourceRows::And(of) => {
+                let mut least = cap;
+                for part in of {
+                    least = self.source_rows(part, statement, sizes, least, budget)?;
+                }
+                least
+            }
+            SourceRows::Or(of) => {
+                let mut sum = 0;
+                for part in of {
+                    if sum >= cap {
+                        break;
+                    }
+                    sum += self.source_rows(part, statement, sizes, cap - sum, budget)?;
+                }
+                sum
+            }
+        })
+    }
+
+    /// The note the parameter `name` of `statement` binds: `this` or a link.
+    fn anchor(&self, statement: &Statement<'_>, name: &str) -> Result<Option<i64>, IndexError> {
+        match statement.params.iter().find(|(have, _)| have == name) {
+            Some((_, Param::Int(id))) => Ok(Some(*id)),
+            Some((_, Param::Link { target, .. })) => self.link_target(target),
+            _ => Err(IndexError::Sqlite {
+                message: format!("the source's parameter {name} names no note"),
+            }),
+        }
+    }
+
+    fn links(&self, sql: &str, anchor: Option<i64>, limit: i64) -> Result<u64, IndexError> {
+        self.txn
+            .prepare_cached(sql)
+            .map_err(sqlite)?
+            .query_row((anchor, limit), |row| count(row, 0))
+            .map_err(sqlite)
+    }
+
     /// Check, price and run `statement`.
     ///
     /// # Errors
@@ -337,7 +438,7 @@ impl Snapshot<'_> {
             Staleness::Updating(name) => return Ok(QueryOutcome::Updating(name)),
             Staleness::Changed(name) => return Ok(QueryOutcome::Changed(name)),
         }
-        let work = estimate(statement, sizes);
+        let work = self.price(statement, sizes)?;
         if work > REFUSE_WORK {
             return Ok(QueryOutcome::Expensive { work });
         }
@@ -415,6 +516,21 @@ impl Snapshot<'_> {
 
 fn count(row: &Row<'_>, at: usize) -> rusqlite::Result<u64> {
     row.get::<_, i64>(at).map(|n| u64::try_from(n).unwrap_or(0))
+}
+
+/// Run `read`, a count that stops at the limit it is given, within `cap` and `budget`.
+fn counted(
+    cap: u64,
+    budget: &mut u64,
+    read: impl FnOnce(i64) -> Result<u64, IndexError>,
+) -> Result<u64, IndexError> {
+    let limit = cap.min(*budget);
+    if limit == 0 {
+        return Ok(cap);
+    }
+    let found = read(i64::try_from(limit).unwrap_or(i64::MAX))?;
+    *budget -= found.min(*budget);
+    Ok(if found == limit { cap } else { found })
 }
 
 /// Where each result column of lowering.md §6 is.
@@ -557,6 +673,7 @@ mod tests {
         };
         let mut plan = Plan {
             source: SourceKind::Type,
+            source_rows: SourceRows::All,
             tables: Vec::new(),
             indexes: Vec::new(),
             full_scan: false,
@@ -574,11 +691,7 @@ mod tests {
             stages: 1,
             row_cap: 10,
         };
-        let deps = Deps {
-            types: vec![("project".to_owned(), None)],
-            every_type: false,
-            fields: Vec::new(),
-        };
+        let deps = Deps::default();
         let work = |plan: &Plan| {
             estimate(
                 &Statement {
@@ -595,6 +708,7 @@ mod tests {
                     deps: &deps,
                 },
                 &sizes,
+                100,
             )
         };
         // S 100, D 3: 100 x 6 + 10 x (1 + 3 x 5).
@@ -633,6 +747,7 @@ mod tests {
         };
         let mut plan = Plan {
             source: SourceKind::All,
+            source_rows: SourceRows::All,
             tables: Vec::new(),
             indexes: Vec::new(),
             full_scan: true,
@@ -667,6 +782,7 @@ mod tests {
                     deps: &deps,
                 },
                 &sizes,
+                sizes.notes,
             )
         };
         // S 20,200, D 2, T 4.

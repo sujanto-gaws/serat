@@ -11,10 +11,15 @@
 //! serat-app.
 //!
 //! The rule (PRD v1.20, ADR-0022 Amendments 1 and 2): every shape is held to the limit
-//! except two kinds, which are reported while the same query without the rollup is held
-//! in their place. One has a full scan and a rollup that runs before the limit, with an
-//! estimate above the warn tier; that is read from the `Plan` and the estimate. The
-//! other is the three rows of [`REPORTED_BY_NAME`], exempt by name until #301.
+//! except one kind, which is reported while the same query without the rollup is held
+//! in its place. It has a rollup that runs before the limit, either a full scan or a
+//! rollup that reads more than links, and an estimate above the warn tier; that is read
+//! from the `Plan` and the estimate. The [`RANGE`] rows are reported too: PRD v1.20
+//! binds them, they measured over the limit, and they await a ruling on ADR-0022
+//! Amendment 2 option 3.
+//!
+//! The estimate's own cost (task #301: one count for a folder or link source) is
+//! reported for those sources and is part of every shape's figure.
 //!
 //! `--assert` makes a miss fail the run; without it the figures are reported. No row is
 //! owed (ADR-0019 amendment of 2026-12-25): every asserted shape is in the gated job.
@@ -155,20 +160,27 @@ const SHAPES: &[Shape] = &[
     },
 ];
 
-/// TC-036-ROLL-SUM, -TASKS and -FILTER (PRD v1.20, #298): reported, never asserted,
-/// with the remainder asserted in their place. **Interim:** by name, whatever the
-/// estimate, until #301 prices a folder or link source by its real row count. #301
-/// removes this list; from then such a shape is exempt only above the warn tier, by
-/// what its `Plan` says its rollup reads.
-const REPORTED_BY_NAME: &[&str] = &[
-    "folder-sort-by-sum-rollup",
-    "folder-sort-by-task-sum-rollup",
-    "folder-sort-by-filtered-count",
+/// A sorted sum rollup over folders of about 1,800 and 2,800 notes: under the warn
+/// tier, so bound (PRD v1.20), and measured over the limit in review of #301. Reported,
+/// not asserted, so that ADR-0022 option 3 can be ruled on figures.
+const RANGE: &[(&str, &str)] = &[
+    (
+        "range-sum-rollup-meetings",
+        "from folder:\"meetings\" let n = rollup(out.est, sum) select title, n sort n desc",
+    ),
+    (
+        "range-sum-rollup-inbox",
+        "from folder:\"inbox\" let n = rollup(out.est, sum) select title, n sort n desc",
+    ),
 ];
 
-/// ADR-0022 Amendment 1 §1 (a) and (b). Clause (c) is the remainder's own gate.
+/// ADR-0022 Amendment 1 §1 (a), as the note of #298 reads it, and (b). Clause (c) is
+/// the remainder's own gate.
 fn exempt(plan: &Plan, estimate: u64) -> bool {
-    plan.full_scan && plan.rollups.iter().any(|r| !r.after_limit) && estimate > WARN_WORK
+    plan.rollups
+        .iter()
+        .any(|r| !r.after_limit && (plan.full_scan || !r.links_only))
+        && estimate > WARN_WORK
 }
 
 struct Ran {
@@ -201,8 +213,7 @@ fn once(reader: &Reader, sizes: &TableSizes, text: &str) -> Result<Ran, IndexErr
     })
 }
 
-/// Time one shape and print its line. Returns the p95 and whether it is exempt, by its
-/// plan or by name.
+/// Time one shape and print its line. Returns the p95 and whether it is exempt.
 fn timed(
     reader: &Reader,
     sizes: &TableSizes,
@@ -227,8 +238,7 @@ fn timed(
             last.rows
         ));
     }
-    let by_plan = exempt(&last.plan, last.estimate);
-    let by_name = REPORTED_BY_NAME.contains(&name);
+    let exempted = exempt(&last.plan, last.estimate);
     let p95 = samples.percentile(0.95);
     println!(
         "{name:34} p50 {:7.1} ms  p95 {p95:7.1} ms  min {:7.1}  max {:7.1}  determinate {:3}  \
@@ -243,13 +253,45 @@ fn timed(
         },
         last.rows,
         last.estimate,
-        match (by_name, by_plan) {
-            (true, _) => "name",
-            (false, true) => "yes",
-            (false, false) => "no",
-        },
+        if exempted { "yes" } else { "no" },
     );
-    Ok((p95, by_name || by_plan))
+    Ok((p95, exempted))
+}
+
+/// Time the estimate alone, its source count included, and print the line.
+fn price_cost(
+    reader: &Reader,
+    sizes: &TableSizes,
+    name: &str,
+    text: &str,
+) -> Result<(), IndexError> {
+    reader.snapshot(|snapshot| {
+        let types = snapshot.types()?;
+        let context = Context {
+            schema: &types,
+            stale: &[],
+            today: "2026-03-01",
+            this_note: None,
+            row_cap: ROW_CAP,
+        };
+        let compiled = compile(text, &context).map_err(|e| IndexError::Sqlite {
+            message: format!("{text}: {e:?}"),
+        })?;
+        let statement = compiled.statement();
+        let mut work = snapshot.price(&statement, sizes)?;
+        let mut samples = Samples::new();
+        for _ in 0..ITERATIONS {
+            let started = Instant::now();
+            work = snapshot.price(&statement, sizes)?;
+            samples.push(started.elapsed());
+        }
+        println!(
+            "estimate alone, {name}: p50 {:.3} ms, p95 {:.3} ms, {work} lookups",
+            samples.percentile(0.5),
+            samples.percentile(0.95)
+        );
+        Ok(())
+    })
 }
 
 /// The load averages, which a sitting records with its figures (ADR-0019).
@@ -302,6 +344,23 @@ fn measure_all(work: &Path, assert: bool) -> Result<(), String> {
         counting.percentile(0.5),
         counting.percentile(0.95)
     );
+
+    for (name, text) in [
+        ("folder", "from folder:\"{folder}\" select title"),
+        ("link-source", "from backlinks([[{hub}]]) select title"),
+    ] {
+        let text = text.replace("{folder}", &folder).replace("{hub}", &hub);
+        price_cost(&reader, &sizes, name, &text).map_err(|e| e.to_string())?;
+    }
+    // The most sides a source can usefully have: the counting stays bounded.
+    for (name, op) in [("190-and", " and "), ("190-or", " or ")] {
+        let side = format!("folder:\"{folder}\"");
+        let text = format!("from {} select title", vec![side; 190].join(op));
+        price_cost(&reader, &sizes, name, &text).map_err(|e| e.to_string())?;
+    }
+    for (name, text) in RANGE {
+        timed(&reader, &sizes, name, text, 500)?;
+    }
 
     let mut gated = 0;
     let mut misses = Vec::new();
@@ -410,7 +469,7 @@ mod tests {
     /// NFR-PRF-05, ADR-0022 Amendment 1: the warning alone never exempts, and nor
     /// does a full scan whose rollup runs after the limit.
     #[test]
-    fn only_a_full_scan_with_an_early_rollup_over_the_warn_tier_is_exempt() {
+    fn only_an_early_rollup_over_the_warn_tier_may_be_exempt() {
         let plan = |text: &str| {
             compile(
                 text,
@@ -434,15 +493,11 @@ mod tests {
         let narrowed =
             plan("from folder:\"a\" let n = rollup(out, count) select title, n sort n desc");
         assert!(!exempt(&narrowed, WARN_WORK + 1));
-    }
-
-    /// PRD v1.20: a row reported by name has a remainder to assert.
-    #[test]
-    fn a_row_reported_by_name_is_gated_through_its_remainder() {
-        for name in REPORTED_BY_NAME {
-            let found: Vec<_> = SHAPES.iter().filter(|s| s.name == *name).collect();
-            assert_eq!(found.len(), 1, "{name}");
-            assert!(found[0].remainder.is_some(), "{name}");
-        }
+        // PRD v1.20: narrowed, a rollup that reads more than links is exempt too.
+        let filtered = plan(
+            "from folder:\"a\" let n = rollup(out[status = \"x\"], count) select title, n sort n desc",
+        );
+        assert!(exempt(&filtered, WARN_WORK + 1));
+        assert!(!exempt(&filtered, WARN_WORK));
     }
 }

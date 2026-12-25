@@ -25,7 +25,8 @@ pub const TEST_HOOKS: bool = cfg!(feature = "test-hooks");
 
 pub use diag::{Code, Diagnostic};
 pub use serat_core::query::{
-    Column, ColumnKind, Deps, Param, Plan, RollupPlan, SourceKind, Statement, View, ViewKind,
+    Column, ColumnKind, Deps, Param, Plan, RollupPlan, SourceKind, SourceRows, Statement, View,
+    ViewKind,
 };
 
 impl Compiled {
