@@ -1,7 +1,7 @@
 //! The extraction path below the queue, over the 20k vault's assets (task #256;
-//! NFR-PRF-09, FR-BIN-08). Reports, gates nothing: NFR-PRF-09's unit ends at the
-//! commit to the index, which arrives with the queue (#260), and its threshold with
-//! the first real workers (#257, #242).
+//! NFR-PRF-09, FR-BIN-08; TC-035, the job `prf09-extraction`, #242). Reports, gates
+//! nothing: the PRD states no threshold yet (p2-gate-protocol.md §2.4), and the unit of
+//! NFR-PRF-09 ends at the commit to the index, which arrives with the queue (#260).
 //!
 //! Over the vault the worker is the test child, which parses nothing: it confines
 //! itself, reads and hashes the file and answers with one block for each line. So
@@ -183,6 +183,13 @@ fn pdf_arm(scratch: &Path) -> Result<(), String> {
             asset.bytes,
             samples.median(),
             samples.statistic(Statistic::P95),
+        );
+        // NFR-PRF-09 is stated per format in MiB/s and pages/s (p2-gate-protocol §2.4).
+        let seconds: f64 = samples.values().iter().sum::<f64>() / 1e3;
+        println!(
+            "pdf worker, {arm}: {:.1} pages/s, {:.3} MiB/s",
+            (3 * PDF_RUNS) as f64 / seconds,
+            (asset.bytes * PDF_RUNS as u64) as f64 / (1024.0 * 1024.0) / seconds,
         );
     }
     Ok(())

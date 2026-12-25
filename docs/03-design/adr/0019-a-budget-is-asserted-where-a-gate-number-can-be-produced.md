@@ -191,3 +191,12 @@ The 0.90 was set by the #207 ruling before any hosted array existed, and it is k
 - **test-engineer**, in #207's recommendation, proposed sync plus rename and read "`write` carrying it" as the scanner, so as support for (c). Not adopted, for two reasons: the scanner was OFF on these runs, and 455 is carried by `sync`, not `write`. Not yet put to test-engineer: #213 is that exchange. If test-engineer objects, the fallback is sync plus rename, at the cost that 455's shape stays INDETERMINATE.
 - **rust-core-dev** owns serat-vault, where the fsync pin lives. Its review of the pin is part of #213.
 - RISK-017's impact text ("INDETERMINATE when ... the outlier is unflagged") becomes partly stale when #213 lands. That text is product-analyst's and the lead's to change.
+
+## Note 2026-12-25 (task #242, test-engineer): eligibility of the two P2 jobs
+
+No decision changes. **Serves:** NFR-PRF-05, NFR-PRF-09.
+
+**`prf05-query-shapes` is `Always` on ubuntu-latest and windows-latest.** Entry into the report-only class needs all of point 2's conditions from recorded hosted runs, and this job has none. (a) is on record for hosted windows-latest only (scanner off). (b) and (c) are shown for neither runner. A red first run is judged under point 2 on its own figures.
+
+**`prf09-extraction` asserts nothing because there is no limit to assert**, not because it is in the report-only class. It fails when a measurement cannot be taken. It gains an assertion when the PRD states a threshold. It runs on ubuntu-latest only, the one platform where a worker can be confined.
+

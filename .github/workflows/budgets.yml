@@ -632,6 +632,74 @@ jobs:
           path: bench/out/prf05-range-scan*.txt
           if-no-files-found: ignore
 
+  # TC-036 (task #242, NFR-PRF-05, C-06, ADR-0019, ADR-0022 Amendment 1): one 500-row query
+  # for each shape class of the SQ lowering over the 20k vault. Every shape is held to 100 ms
+  # p95 except one the plan and estimate mark exempt (full scan, a rollup before the limit,
+  # above the warn tier); that one is reported and the same query without the rollup is held
+  # in its place. BOTH LEGS ASSERT: ADR-0019 point 2 makes report-only earned from recorded
+  # hosted runs and there are none yet (p2-gate-protocol.md §2.4). A regression gate; the
+  # gate figure is RM-1's.
+  prf05-query-shapes:
+    name: "NFR-PRF-05 · every bound SQ query shape < 100 ms p95 at 20k (${{ matrix.os }})"
+    needs: vault
+    if: ${{ !inputs.prf01_diagnostic }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.92
+      - uses: Swatinem/rust-cache@v2
+      - name: Generate the 20k vault and assert its digest
+        run: cargo run --release -p vaultgen -- --preset 20k --force --expect 35fcb867759df4b8737af8914f798d81d77396dfe051f38140139d3779bd393e
+      - name: Measurement environment and gate_eligible
+        shell: bash
+        run: |
+          mkdir -p bench/out
+          cargo run --release -p budget --bin environment | tee bench/out/prf05-query-shapes.env.txt || true
+      - name: Measure and assert
+        shell: bash
+        run: cargo run --release -p budget --bin p2-query -- --assert | tee bench/out/prf05-query-shapes.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: prf05-query-shapes-${{ matrix.os }}
+          path: bench/out/prf05-query-shapes*.txt
+          if-no-files-found: ignore
+
+  # TC-035 (task #242, NFR-PRF-09): extraction throughput, counted apart from the rebuild.
+  # REPORT ONLY because the PRD states no threshold yet (p2-gate-protocol.md §2.4): the first
+  # runs propose one. It fails when a measurement cannot be taken. Linux only: a worker can
+  # only be confined there, and the bin skips elsewhere, so a Windows job would measure
+  # nothing. It times the extractor, not the queue through to the index commit (#260).
+  prf09-extraction:
+    name: "NFR-PRF-09 · extraction throughput over the vault's assets (report only: no threshold in the PRD yet)"
+    needs: vault
+    if: ${{ !inputs.prf01_diagnostic }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.92
+      - uses: Swatinem/rust-cache@v2
+      - name: Generate the 20k vault and assert its digest
+        run: cargo run --release -p vaultgen -- --preset 20k --force --expect 35fcb867759df4b8737af8914f798d81d77396dfe051f38140139d3779bd393e
+      - name: Measurement environment and gate_eligible
+        shell: bash
+        run: |
+          mkdir -p bench/out
+          cargo run --release -p budget --bin environment | tee bench/out/prf09-extraction.env.txt || true
+      - name: Measure and report
+        shell: bash
+        run: cargo run --release -p budget --bin p2-extraction | tee bench/out/prf09-extraction.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: prf09-extraction
+          path: bench/out/prf09-extraction*.txt
+          if-no-files-found: ignore
+
   # NFR-PRF-08's acceptance criterion is Inspect: "CI configuration review
   # confirms each budget has an asserting job". This job is that review, run
   # automatically, so a budget added to the PRD without a job fails the build
@@ -857,6 +925,8 @@ jobs:
       - p1-external-change-linux
       - p1-switcher
       - prf05-range-scan
+      - prf05-query-shapes
+      - prf09-extraction
       - every-budget-has-a-job
     runs-on: ubuntu-latest
     steps:
@@ -879,5 +949,7 @@ jobs:
           check p1-external-change-linux "${{ needs.p1-external-change-linux.result }}"
           check p1-switcher "${{ needs.p1-switcher.result }}"
           check prf05-range-scan "${{ needs.prf05-range-scan.result }}"
+          check prf05-query-shapes "${{ needs.prf05-query-shapes.result }}"
+          check prf09-extraction "${{ needs.prf09-extraction.result }}"
           check every-budget-has-a-job "${{ needs.every-budget-has-a-job.result }}"
           $ok
