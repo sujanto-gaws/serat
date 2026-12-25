@@ -3,7 +3,7 @@
 **Status:** proposed (task #235; review by rust-core-dev, tauri-app-dev and test-engineer owed) · **Date:** 2026-12-25 · **Serves:** FR-BIN-04, FR-BIN-05, FR-BIN-06, FR-BIN-07, FR-BIN-08, FR-BIN-09, FR-BIN-10, FR-BIN-19, FR-NAV-08, NFR-SEC-03, NFR-REL-03, NFR-PRF-09, US-20, US-21, US-22, US-23
 **Honours:** C-02, C-06, ADR-0001 (one writer), ADR-0002 (rebuild, not migrate), ADR-0004 (a child process), ADR-0005 (sidecars), ADR-0011 (which producer may block), ADR-0018 (online-only files)
 **Defines:** `contracts/extractor.rs`; amends architecture §2.1, §4.6 and §7
-**Amended:** 2026-12-25, Amendment 1 (task #255): the file reaches the worker as bytes on stdin, and a sandbox kill has its own failure kind. It replaces what decisions 5 and 6 say about the worker opening a file.
+**Amended:** 2026-12-25, Amendment 1 (task #255): the file reaches the worker as bytes on stdin, and a sandbox kill has its own failure kind. It replaces what decisions 5 and 6 say about the worker opening a file. · 2026-12-25, Amendment 3 (task #295): cached text is served without a worker and while extraction is off.
 
 ## Context
 
@@ -46,7 +46,7 @@ What the code already gives:
 
 The first implementation task adds the crate to `POLICY` in `crates/serat-core/tests/dependency_rule.rs` with a forbid-list: no HTTP client, no `tokio`, no `rusqlite`, no `comrak`. `serat-extract` keeps its own list.
 
-A worker that is not installed means its format has no extractor. That is the `unavailable` state (FR-BIN-10), not an error.
+A worker that is not installed means its format has no extractor. That is the `unavailable` state (FR-BIN-10), not an error. A file the cache already answers for is still served (Amendment 3).
 
 ### 2. The cache is `.serat/extract/`, keyed by content hash and extractor version
 
@@ -212,3 +212,30 @@ None yet. rust-core-dev proposed both changes in the spike's findings. It has no
 
 - **The spike's `read` mode**, which takes its input on stdin under the full allow-list, for the timing above.
 - **Not tested:** the order in steps 2 to 4. The spike sends the input without waiting for a `Hello`, and speaks no protocol.
+
+## Amendment 3 (2026-12-25, task #295): cached text is served without a worker
+
+**Status:** proposed, with the ADR it amends · **Serves:** FR-BIN-07, FR-BIN-08, FR-BIN-10, NFR-REL-03 · **Honours:** C-02, design goal 5
+**Source:** the review of the extraction queue (task #260). The queue asked whether a worker was installed before it asked the cache, and `Off` stopped it with rows still `pending`. After a rebuild, text the user could search before was then missing, although the cache held it.
+
+**Ruling: the cache is asked first, always.** Only a new extraction needs a worker and its confinement. Reading an entry starts no process and parses no document, and it passes the same checks as any cache hit. An entry with text in it was made by a worker that had reported its confinement (Amendment 1).
+
+| Cache | Worker | Result for a `pending` row |
+|---|---|---|
+| Entry serves | Any: installed, absent, or extraction `Off` | **Served, not extracted again.** The row becomes `extracted`, or `failed` for a cached failure |
+| Miss | Installed, confinement works | Extracted |
+| Miss | Absent, or no extractor for the type | `unavailable` (decision 1) |
+| Miss | Installed, extraction `Off` | Stays `pending`, and is not tried again this session |
+
+- **"Serves" is `CacheHeader::serves`, unchanged**, for this build's extractor version. An entry of an older version, or one shaped by other limits, is a miss with or without a worker.
+- **`Off` belongs to new extraction, not to the queue.** The queue still takes every pending row, and rows that arrive later, to the cache. It starts no worker after the first `Off`, and reports `Off` once.
+- **Rejected: treat a missing worker as "no text".** It is simpler, but a rebuild would then lose searchable text because of a fault in the installation. C-02 says a rebuild loses nothing.
+
+### Consequences of the amendment
+
+- **#260:** the queue calls `extract` without checking `claims` first, and `ExtractionOutcome::Off` sets that one row aside instead of stopping the queue. The comment on `Off` in `serat-core` and architecture §7.5 say "stop the queue" and change with it. `Extractor::extract` already asks the cache first. Tests owed: after a rebuild, a cached row is served with the worker absent, and also when an uncached row before it has returned `Off`.
+- **#294 and #261:** the status copy is "extraction off; cached documents still searchable". `Off` is known only once a file has needed a worker, so a vault served wholly from the cache does not report it.
+
+### Objections recorded for the amendment
+
+None yet. rust-core-dev should answer for the queue change in #260.
