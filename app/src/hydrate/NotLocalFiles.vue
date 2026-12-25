@@ -48,7 +48,7 @@ let fetchSeq = 0;
 
 const sentence = computed(() => {
   const n = page.value?.total ?? 0;
-  if (n === 0) return "No files are stored online only.";
+  if (n === 0) return "No online-only files to show.";
   const what = n === 1 ? "1 file in your vault is" : `${n} files in your vault are`;
   return `${what} stored online only. Serat downloads one only when you open it.`;
 });
@@ -328,7 +328,7 @@ defineExpose({ open: openPanel, close: () => closePanel(false) });
   }
   .not-local-panel {
     right: 0;
-    bottom: 28px;
+    bottom: 36px; /* the 30px strip and the same 6px gap as on wide windows */
     width: auto;
     max-height: 60vh;
   }

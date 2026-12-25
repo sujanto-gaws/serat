@@ -5,12 +5,18 @@ import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { createPinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { CommandRegistry } from "@/editor/commands";
+
 type Handler = (event: { payload: unknown }) => void;
 const handlers = new Map<string, Handler[]>();
 const calls: Array<{ cmd: string; args: Record<string, unknown> }> = [];
 const local = new Set<string>();
 let pending: { path: string; resolve: (v: unknown) => void; reject: (e: unknown) => void } | null = null;
 let tree: ((m: unknown) => void) | null = null;
+const texts = new Map<string, string>();
+/** Holds the next `read_file` of a local file until released (or failed). */
+let hold = false;
+let held: { release: () => void; fail: (e: unknown) => void } | null = null;
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn((cmd: string, raw: Record<string, unknown> = {}) => {
@@ -18,10 +24,17 @@ vi.mock("@tauri-apps/api/core", () => ({
     calls.push({ cmd, args });
     const path = args.path as string;
     switch (cmd) {
-      case "read_file":
-        return local.has(path)
-          ? Promise.resolve({ path, text: `# ${path}\n`, hash: "h" })
-          : Promise.reject({ kind: "not_local", path });
+      case "read_file": {
+        if (!local.has(path)) return Promise.reject({ kind: "not_local", path });
+        const file = { path, text: texts.get(path) ?? `# ${path}\n`, hash: "h" };
+        if (!hold) return Promise.resolve(file);
+        hold = false;
+        return new Promise((resolve, reject) => (held = { release: () => resolve(file), fail: reject }));
+      }
+      case "resolve_links":
+        return Promise.resolve(
+          (args.targets as string[]).map((target) => ({ target, path: target, subpath_found: null, via: "index" })),
+        );
       case "asset_info":
         return Promise.resolve({
           path,
@@ -103,6 +116,9 @@ beforeEach(() => {
   local.clear();
   local.add("here.md");
   pending = null;
+  hold = false;
+  held = null;
+  texts.clear();
   vi.stubGlobal("requestAnimationFrame", () => 0);
 });
 afterEach(() => {
@@ -148,7 +164,8 @@ describe("App: online-only files", () => {
     emit("vault://hydrating", { vault_id: "v1", path: "away.md", done: true });
     await flushPromises();
     expect(find("online-only").exists()).toBe(true); // `done` decides nothing
-    const focused = document.activeElement;
+    const focused = wrapper.find('[data-testid="file-tree"]').element as HTMLElement;
+    focused.focus();
     await arrive();
     expect(find("online-only").exists()).toBe(false);
     expect(editorText()).toContain("away.md");
@@ -251,6 +268,118 @@ describe("App: online-only files", () => {
     await flushPromises();
     expect(of("hydrate").map((c) => c.args)).toEqual([{ path: "p500.md" }]);
     expect(find("not-local-panel").exists()).toBe(false);
+  });
+
+  // Reviewer BLOCKING on 92c9807: the re-open must not discard the read that follows the download.
+  it.each(["tree", "list"])("re-opening from the %s while the read after a download is pending still opens it", async (from) => {
+    await start();
+    status({ not_local: 1 });
+    await listing([file("p0.md", { local: false })]);
+    await click("p0.md");
+    hold = true;
+    await arrive();
+    expect(find("online-only").exists()).toBe(true);
+    if (from === "tree") await click("p0.md");
+    else {
+      await find("not-local-count").trigger("click");
+      await flushPromises();
+      await find("not-local-open").trigger("click");
+    }
+    held!.release();
+    await flushPromises();
+    expect(find("online-only").exists()).toBe(false);
+    expect(editorText()).toContain("p0.md");
+    expect(of("hydrate")).toHaveLength(1);
+  });
+
+  it("a read that fails after the download shows the pane's words, not the error", async () => {
+    await start();
+    await listing([file("away.md", { local: false })]);
+    await click("away.md");
+    hold = true;
+    await arrive();
+    held!.fail({ kind: "io", path: "away.md", message: "boom" });
+    await flushPromises();
+    expect(find("online-only-text").text()).toContain("Couldn't download this file.");
+    expect(wrapper.text()).not.toContain("boom");
+  });
+
+  // Embeds and transclusions of online-only files download nothing (their placeholder is #303).
+  it("rendering a note that embeds and transcludes online-only files makes no hydrate call", async () => {
+    texts.set("here.md", "intro\n\n![[away.png]]\n\n![[away]]\n\n![](away.png)\n\nend\n");
+    await start();
+    status({ not_local: 2 });
+    await listing([file("here.md"), file("away.md", { local: false })]);
+    await click("here.md");
+    const registry = (wrapper.findComponent(CodeMirrorEditor).props() as { commands: CommandRegistry }).commands;
+    for (const img of wrapper.findAll("img")) await img.trigger("error");
+    await registry.execute("editor.toggle-live-preview", null); // split preview renders them too
+    emit("index://changed", { vault_id: "v1" });
+    await new Promise((r) => setTimeout(r, 300));
+    await flushPromises();
+    expect(of("resolve_links").length).toBeGreaterThan(0);
+    expect(of("hydrate")).toHaveLength(0);
+  });
+
+  it("opening the listed file the editor already holds reads nothing again", async () => {
+    await start();
+    await listing([file("p0.md")]);
+    local.add("p0.md");
+    await click("p0.md");
+    status({ not_local: 1 });
+    await flushPromises();
+    await find("not-local-count").trigger("click");
+    await flushPromises();
+    await find("not-local-open").trigger("click");
+    await flushPromises();
+    expect(of("read_file")).toHaveLength(1);
+    expect(of("hydrate")).toHaveLength(0);
+  });
+
+  it("Esc cancels and focus moves to Download; a finished download moves no focus", async () => {
+    await start();
+    await listing([file("away.md", { local: false })]);
+    await click("away.md");
+    (find("online-only-cancel").element as HTMLElement).focus();
+    await find("online-only-cancel").trigger("keydown", { key: "Escape" });
+    await flushPromises();
+    expect(of("hydrate_cancel")).toHaveLength(1);
+    expect(document.activeElement).toBe(find("online-only-download").element);
+    await find("online-only-download").trigger("click");
+    (find("online-only").element as HTMLElement).focus();
+    await arrive();
+    expect(document.activeElement?.closest(".cm-editor") ?? null).toBeNull();
+  });
+
+  it("Ctrl+2 focuses the pane, and the palette commands download and cancel it", async () => {
+    await start("restored.md");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "2", code: "Digit2", ctrlKey: true }));
+    await flushPromises();
+    expect(document.activeElement).toBe(find("online-only").element);
+    const registry = (wrapper.findComponent(CodeMirrorEditor).props() as { commands: CommandRegistry }).commands;
+    expect(await registry.execute("file.download-cancel", null)).toBe("No download is running here");
+    expect(await registry.execute("vault.online-only", null)).toBe("No online-only files to show");
+    expect(await registry.execute("file.download", null)).toBeNull();
+    await flushPromises();
+    expect(of("hydrate")).toHaveLength(1);
+    expect(await registry.execute("file.download", null)).toBe("No online-only file here");
+    expect(await registry.execute("file.download-cancel", null)).toBeNull();
+    await flushPromises();
+    expect(of("hydrate_cancel")).toHaveLength(1);
+  });
+
+  it("the pane is labelled by the file name, and shows the size before any bytes", async () => {
+    await start();
+    status({ not_local: 1 });
+    await flushPromises();
+    await find("not-local-count").trigger("click");
+    await flushPromises();
+    await find("not-local-open").trigger("click");
+    await flushPromises();
+    expect(find("online-only").attributes("aria-labelledby")).toBe("online-only-name");
+    expect(find("online-only-amount").text()).toBe("4.0 KiB to download");
+    expect(find("online-only-progress").attributes("aria-valuetext")).toBe("4.0 KiB to download");
+    expect(find("online-only-progress").attributes("value")).toBeUndefined();
   });
 
   it("the count is hidden when absent or zero", async () => {

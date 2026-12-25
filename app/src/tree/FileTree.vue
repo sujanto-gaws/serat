@@ -734,7 +734,6 @@ defineExpose({
               }}<b v-if="nameParts(row).match" class="serat-tree-match">{{ nameParts(row).match }}</b
               >{{ nameParts(row).after }}</span
             >
-            <CloudGlyph v-if="row.onlineOnly" data-testid="tree-online-only" />
             <span
               v-if="isDot(row)"
               class="serat-tree-dot"
@@ -742,6 +741,8 @@ defineExpose({
               aria-hidden="true"
               >●</span
             >
+            <!-- Last, at the right end; the name truncates first (online-only-files.md). -->
+            <CloudGlyph v-if="row.onlineOnly" class="serat-tree-cloud" data-testid="tree-online-only" />
           </div>
         </div>
       </div>
@@ -814,6 +815,10 @@ defineExpose({
 .serat-tree-name {
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.serat-tree-cloud {
+  margin-inline-start: auto;
+  padding-inline: 4px; /* with the row's 4px gap: at least 8px after the name */
 }
 .serat-tree-match {
   color: var(--serat-accent-interactive);

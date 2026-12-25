@@ -1,19 +1,26 @@
-<!-- The online-only mark (ADR-0018 item 11). Decorative: the row or option carries the words. -->
+<!--
+  The online-only mark (online-only-files.md, "The mark"): 16px everywhere. The drawing is decorative; the
+  row, option or button it sits in carries the words, and the wrapper gives the tooltip.
+-->
 <template>
-  <svg class="serat-cloud" viewBox="0 0 16 16" width="1em" height="1em" aria-hidden="true" focusable="false">
-    <path
-      d="M4.5 12.5h7a3 3 0 0 0 .4-5.97A4 4 0 0 0 4.2 7.02 2.75 2.75 0 0 0 4.5 12.5Z"
-      fill="none"
-      stroke="currentColor"
-      stroke-width="1.3"
-      stroke-linejoin="round"
-    />
-  </svg>
+  <span class="serat-cloud" title="Stored online only">
+    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
+      <path
+        d="M4.5 12.5h7a3 3 0 0 0 .4-5.97A4 4 0 0 0 4.2 7.02 2.75 2.75 0 0 0 4.5 12.5Z"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.3"
+        stroke-linejoin="round"
+      />
+    </svg>
+  </span>
 </template>
 
 <style scoped>
 .serat-cloud {
+  display: inline-flex;
   flex: none;
+  vertical-align: middle;
   color: var(--serat-text-secondary);
 }
 </style>

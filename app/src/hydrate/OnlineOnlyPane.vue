@@ -4,7 +4,7 @@
   the host decides what a finished download opens.
 -->
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 
 import { escapeUntrusted } from "@/refused/refusedText";
 import type { OnlineOnlyState } from "@/stores/hydration";
@@ -29,17 +29,52 @@ const value = computed(() =>
 );
 const amount = computed(() => {
   const { bytes, total } = props.state;
-  if (bytes <= 0) return "";
+  if (bytes <= 0) return total ? `${formatBytes(total)} to download` : "";
   return total ? `${formatBytes(bytes)} of ${formatBytes(total)}` : `${formatBytes(bytes)} downloaded`;
 });
 
 const root = ref<HTMLElement | null>(null);
+const action = ref<HTMLButtonElement | null>(null);
+
+/** Set by Cancel: a click need not have focused the button (WebKit), and focus still goes to Download. */
+let cancelled = false;
+function cancel(): void {
+  cancelled = true;
+  emit("cancel");
+}
+function onEscape(event: KeyboardEvent): void {
+  if (props.state.phase !== "downloading") return;
+  event.preventDefault();
+  event.stopPropagation();
+  cancel();
+}
+// Runs before the DOM changes, so a focused Cancel is still there to be seen. Arrival moves no focus: the
+// pane goes away without its phase changing (ADR-0018 Amendment 1).
+watch(
+  () => props.state.phase,
+  async (phase, before) => {
+    if (before !== "downloading") return;
+    const keep = !!root.value?.contains(document.activeElement) || (cancelled && document.activeElement === document.body);
+    cancelled = false;
+    if (!keep || phase === "downloading") return;
+    await nextTick();
+    (action.value ?? root.value)?.focus();
+  },
+);
+
 defineExpose({ focus: () => root.value?.focus() });
 </script>
 
 <template>
-  <section ref="root" class="online-only" tabindex="-1" aria-label="Online-only file" data-testid="online-only">
-    <p class="online-only-name" data-testid="online-only-name"><CloudGlyph /> {{ name }}</p>
+  <section
+    ref="root"
+    class="online-only"
+    tabindex="-1"
+    aria-labelledby="online-only-name"
+    data-testid="online-only"
+    @keydown.esc="onEscape"
+  >
+    <p id="online-only-name" class="online-only-name" data-testid="online-only-name"><CloudGlyph /> {{ name }}</p>
     <p class="online-only-text" role="status" data-testid="online-only-text">{{ PHASE_TEXT[state.phase] }}</p>
     <template v-if="state.phase === 'downloading'">
       <progress
@@ -47,16 +82,18 @@ defineExpose({ focus: () => root.value?.focus() });
         aria-label="Download progress"
         :value="value"
         :max="state.total ?? undefined"
+        :aria-valuetext="amount || undefined"
         data-testid="online-only-progress"
       ></progress>
       <p v-if="amount" class="online-only-text" data-testid="online-only-amount">{{ amount }}</p>
-      <button type="button" data-testid="online-only-cancel" @click="emit('cancel')">Cancel</button>
+      <button type="button" data-testid="online-only-cancel" @click="cancel">Cancel</button>
       <p class="online-only-text online-only-note">
         Cancel stops Serat waiting. Your sync app may still finish the download.
       </p>
     </template>
     <button
       v-else-if="state.phase !== 'missing'"
+      ref="action"
       type="button"
       data-testid="online-only-download"
       @click="emit('download', state.path)"
@@ -73,6 +110,9 @@ defineExpose({ focus: () => root.value?.focus() });
   align-items: center;
   gap: 8px;
   padding: 2rem;
+  max-width: 360px;
+  margin-inline: auto;
+  box-sizing: content-box;
   text-align: center;
   color: var(--serat-text-primary);
 }
@@ -92,10 +132,11 @@ defineExpose({ focus: () => root.value?.focus() });
   font-size: 0.85rem;
 }
 .online-only-bar {
-  width: min(320px, 80%);
+  width: min(320px, 100%);
   accent-color: var(--serat-accent-interactive);
 }
 button {
+  min-height: 24px;
   border: 1px solid var(--serat-border-hairline);
   border-radius: var(--serat-radius-sm);
   background: transparent;
@@ -103,5 +144,10 @@ button {
   font: inherit;
   padding: 0.2rem 0.8rem;
   cursor: pointer;
+}
+@media (max-width: 719px) {
+  .online-only {
+    padding: 1rem;
+  }
 }
 </style>

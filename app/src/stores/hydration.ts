@@ -21,6 +21,11 @@ export interface OnlineOnlyState {
 /** Numbers each `download`, so the answer of a superseded one changes nothing. */
 let attempts = 0;
 
+function failurePhase(error: unknown): HydrationPhase {
+  const kind = isIpcError(error) ? error.kind : null;
+  return kind === "not_local" ? "online" : kind === "io" ? "failed" : kind === "not_found" ? "missing" : "error";
+}
+
 export const useHydrationStore = defineStore("hydration", {
   state: () => ({ pane: null as OnlineOnlyState | null, attempt: 0 }),
   actions: {
@@ -48,12 +53,16 @@ export const useHydrationStore = defineStore("hydration", {
         return true;
       } catch (error) {
         if (attempt !== this.attempt || !this.pane) return false;
-        const kind = isIpcError(error) ? error.kind : null;
-        this.pane.phase =
-          kind === "not_local" ? "online" : kind === "io" ? "failed" : kind === "not_found" ? "missing" : "error";
+        this.pane.phase = failurePhase(error);
         this.pane.bytes = 0;
         return false;
       }
+    },
+    /** The file arrived but the ordinary read of it failed: the pane says why, with no raw error. */
+    fail(path: string, error: unknown) {
+      if (this.pane?.path !== path) return;
+      this.pane.phase = failurePhase(error);
+      this.pane.bytes = 0;
     },
     /** Best effort (the sync client may carry on). The pending `hydrate`'s answer decides what shows. */
     cancel() {

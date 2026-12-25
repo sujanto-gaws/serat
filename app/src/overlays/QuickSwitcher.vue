@@ -246,9 +246,8 @@ onBeforeUnmount(() => {
             }}<template v-for="(piece, k) in row.pieces" :key="k"
               ><span v-if="piece.match" class="hit">{{ piece.text }}</span
               ><template v-else>{{ piece.text }}</template></template
-            ></span
-          >
-          <CloudGlyph v-if="row.item.local === false" data-testid="switcher-online-only" />
+            ><CloudGlyph v-if="row.item.local === false" data-testid="switcher-online-only"
+          /></span>
           <span v-if="row.aliasPieces" class="meta" aria-hidden="true"
             >Alias:
             <template v-for="(piece, k) in row.aliasPieces" :key="k"

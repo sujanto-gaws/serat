@@ -111,6 +111,9 @@ onBeforeUnmount(() => {
 
 watch(() => props.path, (p) => void load(p), { immediate: true });
 
+const root = ref<HTMLElement | null>(null);
+defineExpose({ focus: () => root.value?.focus() });
+
 /** FR-BIN-02: open the sidecar as a normal note; create it (empty frontmatter) when absent. */
 async function editMetadata(): Promise<void> {
   const sidecar = info.value?.sidecar_path ?? null;
@@ -133,7 +136,7 @@ async function editMetadata(): Promise<void> {
 </script>
 
 <template>
-  <section class="viewer-host" data-testid="viewer-host">
+  <section ref="root" class="viewer-host" tabindex="-1" data-testid="viewer-host">
     <header class="meta" data-testid="viewer-header">
       <span class="name" data-testid="viewer-name">{{ name }}</span>
       <span v-if="info" class="mono info" data-testid="viewer-info"

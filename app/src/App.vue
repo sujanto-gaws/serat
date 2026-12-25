@@ -8,7 +8,7 @@
   `CodeMirrorEditor.vue` rather than driven from here.
 -->
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, provide, ref } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, provide, ref, watch } from "vue";
 
 import BacklinksPane from "@/panes/BacklinksPane.vue";
 import SearchPanel from "@/panes/SearchPanel.vue";
@@ -54,6 +54,9 @@ const theme = useThemeStore();
 const settingsProblems = window.__SERAT_BOOT__?.settings_problems ?? [];
 const hydration = useHydrationStore();
 const onlineOnlyRef = ref<InstanceType<typeof OnlineOnlyPane> | null>(null);
+const viewerRef = ref<InstanceType<typeof ViewerHost> | null>(null);
+/** Unmounted: a listener that resolves late is released at once. */
+let disposed = false;
 const notLocalRef = ref<InstanceType<typeof NotLocalFiles> | null>(null);
 let unlistenHydrating: UnlistenFn | null = null;
 /** Bumped by every open: a finished download of a superseded one opens nothing. */
@@ -198,10 +201,16 @@ async function openNote(
   block: BlockLocation | null = null,
   heading: SwitcherHeading = null,
 ): Promise<string | null> {
+  const waiting = hydration.pane;
+  if (waiting?.path === path && waiting.phase === "downloading") {
+    // Already on its way (or being read on arrival): only where to land changes. Bumping `openSeq` here
+    // would discard that read and leave the pane waiting for ever.
+    pendingTarget = { block, heading };
+    return null;
+  }
   const seq = ++openSeq;
   downloaded = null;
   pendingTarget = { block, heading };
-  const waiting = hydration.pane;
   if (waiting?.path === path) {
     // Opening it again is an explicit open: one download, not a second one while it runs.
     void startDownload(path);
@@ -270,6 +279,10 @@ async function readIntoEditor(path: string, seq: number, afterDownload = false):
       else void startDownload(path);
       return null;
     }
+    if (afterDownload) {
+      if (seq === openSeq) hydration.fail(path, error); // the pane says why, with Retry
+      return null;
+    }
     if (seq === openSeq) hydration.reset();
     store.setMark(`could not open ${path}: ${JSON.stringify(error)}`);
     return null;
@@ -300,6 +313,12 @@ function onViewerNotLocal(path: string, bytes: number, restart: boolean): void {
 
 /** A row of the online-only list: the same explicit open as anywhere else. */
 function openListed(path: string, size: number): void {
+  if (hydration.pane?.path === path && hydration.pane.phase === "downloading") return;
+  // The editor already holds it: re-reading would replace the buffer and its undo history.
+  if (path === store.openNote) {
+    if (viewing.value !== null || hydration.pane) void openNote(path);
+    return;
+  }
   if (isViewerPath(path)) {
     void openNote(path);
     return;
@@ -310,10 +329,35 @@ function openListed(path: string, size: number): void {
   void startDownload(path, size);
 }
 
-/** The editor, or the online-only pane standing in for it. */
+/** The editor, or what stands in for it: the online-only pane or the viewer. */
 function focusDocument(): void {
   if (hydration.pane) onlineOnlyRef.value?.focus();
+  else if (viewing.value !== null) viewerRef.value?.focus();
   else editorRef.value?.focus();
+}
+
+// Before the DOM changes: a pane appearing where focus was about to be hidden (the editor or viewer), or
+// after an open that left focus nowhere, takes it. Restoring at launch (`openSeq` 0) takes nothing.
+// A download's arrival moves no focus at all.
+watch(
+  () => hydration.pane?.path,
+  async (path) => {
+    if (path === undefined) return;
+    const at = document.activeElement;
+    const hidden = !!at?.closest(".editor-column") || (at === document.body && openSeq > 0);
+    if (!hidden) return;
+    await nextTick();
+    onlineOnlyRef.value?.focus();
+  },
+);
+
+/** A backlink or search hit: with a block it would have put the caret in the editor. */
+async function openFromPane(hit: { path: string; block: BlockLocation | null }): Promise<void> {
+  await openNote(hit.path, hit.block);
+  if (hit.block && hydration.pane) {
+    await nextTick();
+    onlineOnlyRef.value?.focus();
+  }
 }
 
 /*
@@ -507,8 +551,24 @@ function registerCommands(): Array<() => void> {
     commands.register({
       id: "vault.online-only",
       name: "Show files online only",
-      unavailable: () => (!store.notLocal ? "No file is stored online only" : null),
+      unavailable: () => (!store.notLocal ? "No online-only files to show" : null),
       exec: () => void notLocalRef.value?.open(),
+    }),
+    commands.register({ id: "editor.focus", name: "Focus editor pane", defaultBinding: "Mod-2", exec: () => focusDocument() }),
+    commands.register({
+      id: "file.download",
+      name: "Download online-only file",
+      unavailable: () =>
+        hydration.pane && ["online", "failed", "error"].includes(hydration.pane.phase) ? null : "No online-only file here",
+      exec: () => {
+        if (hydration.pane) void startDownload(hydration.pane.path);
+      },
+    }),
+    commands.register({
+      id: "file.download-cancel",
+      name: "Cancel download",
+      unavailable: () => (hydration.pane?.phase === "downloading" ? null : "No download is running here"),
+      exec: () => hydration.cancel(),
     }),
     commands.register({ id: "backlinks.focus", name: "Focus backlinks", defaultBinding: "Mod-3", exec: () => backlinksRef.value?.focus() }),
   ];
@@ -636,7 +696,10 @@ onMounted(async () => {
   void onHydrating((progress) => {
     if (store.statusBelongsHere(progress.vault_id)) hydration.progress(progress);
   })
-    .then((unlisten) => (unlistenHydrating = unlisten))
+    .then((unlisten) => {
+      if (disposed) unlisten();
+      else unlistenHydrating = unlisten;
+    })
     .catch(() => undefined);
 
   // Late subscribers catch up by polling; the contract has both channels for this
@@ -672,6 +735,7 @@ onUnmounted(() => {
   for (const dispose of disposeCommands.splice(0)) dispose();
   unlistenIndexStatus?.();
   unlistenVaultOpened?.();
+  disposed = true;
   unlistenHydrating?.();
   hydration.close();
   if (updatedTimer) clearTimeout(updatedTimer);
@@ -765,6 +829,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         @cancel="hydration.cancel()"
       />
       <ViewerHost
+        ref="viewerRef"
         v-if="viewing !== null && !hydration.pane"
         :path="viewing"
         @not-local="onViewerNotLocal"
@@ -790,12 +855,12 @@ function onSaveOutcome(outcome: SaveOutcome): void {
     </div>
     <aside class="pane pane-context" aria-label="Context">
       <p v-if="pendingListing !== null" class="listing-note" role="status" data-testid="listing-note">Listing…</p>
-      <SearchPanel ref="searchRef" v-if="searchOpen" @open="(p) => openNote(p.path, p.block)" @close="closeSearch" />
+      <SearchPanel ref="searchRef" v-if="searchOpen" @open="openFromPane" @close="closeSearch" />
       <BacklinksPane
         ref="backlinksRef"
         :path="store.openNote"
         :missing="openNoteMissing"
-        @open="(p) => openNote(p.path, p.block)"
+        @open="openFromPane"
       />
     </aside>
   </main>
