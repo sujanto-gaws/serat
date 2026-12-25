@@ -28,6 +28,7 @@ pub mod lock;
 pub mod open;
 pub mod read;
 pub mod rebuild;
+mod registry;
 mod resolve;
 pub mod schema;
 pub mod switcher;
@@ -44,6 +45,7 @@ pub use incremental::{IndexHandle, apply, parse_pool_threads};
 pub use open::{IndexStatus, RebuildReason, open_or_rebuild, open_or_rebuild_observed};
 pub use read::{Attachment, Backlink, IndexedStat, Reader, SearchConn, SearchHit, SearchOutcome};
 pub use rebuild::{RebuildReport, index_path, rebuild, rebuild_with_queue_depth};
+pub use registry::{Registry, Staleness, TypeNote};
 pub use schema::{DDL, INDEX_VERSION, IndexState, UnusableReason, bootstrap, inspect, open};
 #[cfg(any(test, feature = "test-hooks"))]
 pub use writer::CommitHold;

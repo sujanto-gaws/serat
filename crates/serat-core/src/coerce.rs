@@ -5,7 +5,80 @@
 //! a rebuild and an un-declaration cannot disagree about the same literal. Each
 //! takes a literal with any quotes already removed.
 
+use serde::{Deserialize, Serialize};
+
 use crate::field::FieldValue;
+
+/// The kind of one value: what a type note can declare for it, and what `lit_kind`
+/// records as inferred.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScalarKind {
+    /// `text`.
+    Text,
+    /// `number`.
+    Number,
+    /// `date`.
+    Date,
+    /// `boolean`.
+    Boolean,
+}
+
+impl ScalarKind {
+    /// From the word a type note uses.
+    #[must_use]
+    pub fn from_declared(word: &str) -> Option<Self> {
+        match word {
+            "text" => Some(Self::Text),
+            "number" => Some(Self::Number),
+            "date" => Some(Self::Date),
+            "boolean" => Some(Self::Boolean),
+            _ => None,
+        }
+    }
+
+    /// The word a type note uses.
+    #[must_use]
+    pub const fn declared(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Number => "number",
+            Self::Date => "date",
+            Self::Boolean => "boolean",
+        }
+    }
+}
+
+/// The typed columns of one value. All empty for text, and for a literal the kind does
+/// not accept.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Typed {
+    /// `val_num`.
+    pub num: Option<f64>,
+    /// `val_date`.
+    pub date: Option<String>,
+    /// `val_bool`.
+    pub boolean: Option<bool>,
+}
+
+/// Coerce a literal to a kind. This is the whole of coercion and of un-declaring.
+#[must_use]
+pub fn typed(kind: ScalarKind, literal: &str) -> Typed {
+    let mut out = Typed::default();
+    match kind {
+        ScalarKind::Text => {}
+        ScalarKind::Number => out.num = number(literal),
+        ScalarKind::Date => out.date = date(literal),
+        ScalarKind::Boolean => out.boolean = boolean(literal),
+    }
+    out
+}
+
+/// Whether `literal` is a value of `kind`. Everything is text.
+#[must_use]
+pub fn accepts(kind: ScalarKind, literal: &str) -> bool {
+    kind == ScalarKind::Text || typed(kind, literal) != Typed::default()
+}
 
 /// `true` or `false`, any case.
 #[must_use]

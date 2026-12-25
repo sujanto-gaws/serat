@@ -28,6 +28,7 @@ mod inline_fields;
 mod line_index;
 mod positions;
 mod text;
+mod type_note;
 mod wikilinks;
 
 use comrak::nodes::{Node, NodeValue};
@@ -86,6 +87,7 @@ impl NoteParser for CommonMarkParser {
         let mut fm_range = None;
         let mut title = None;
         let mut note_type = None;
+        let mut declaration = None;
 
         for child in root.children() {
             let (value, sourcepos) = node_kind(child);
@@ -97,6 +99,10 @@ impl NoteParser for CommonMarkParser {
                 fm_fields = parsed.fields;
                 title = parsed.title;
                 note_type = parsed.note_type;
+                if note_type.as_deref() == Some(serat_core::schema::TYPE_NOTE) {
+                    let raw = type_note::read(bytes, range);
+                    declaration = Some(Box::new(serat_core::schema::declare(&raw, path.stem())));
+                }
             } else {
                 walker.walk_block(child, 0);
             }
@@ -182,6 +188,7 @@ impl NoteParser for CommonMarkParser {
             fields,
             links,
             tasks: walker.tasks,
+            declaration,
         })
     }
 }

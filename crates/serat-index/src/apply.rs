@@ -21,9 +21,10 @@
 use rusqlite::{OptionalExtension, Transaction, params};
 use serat_core::{
     Block, BlockKind, Field, FieldOwner, FieldSource, FieldValue, IndexError, IndexOp, Link,
-    LinkKind, NoteMeta, ParsedNote, Task, VaultPath, fold_case,
+    LinkKind, NoteMeta, ParsedNote, ScalarKind, Task, VaultPath, fold_case,
 };
 
+use crate::registry::{self, Registry};
 use crate::resolve;
 use crate::schema::sqlite;
 
@@ -46,24 +47,28 @@ pub(crate) fn apply(
     tx: &Transaction<'_>,
     op: &IndexOp,
     bulk_load: bool,
+    types: &mut Registry,
 ) -> Result<Applied, IndexError> {
     match op {
         IndexOp::UpsertNote { meta, parsed } => {
-            upsert_note(tx, meta, parsed, bulk_load)?;
+            upsert_note(tx, meta, parsed, bulk_load, types)?;
             Ok(Applied {
                 notes: 1,
                 removed: 0,
             })
         }
         IndexOp::UpsertAsset { meta } => {
-            upsert_asset(tx, meta, bulk_load)?;
+            upsert_asset(tx, meta, bulk_load, types)?;
             Ok(Applied {
                 notes: 1,
                 removed: 0,
             })
         }
         IndexOp::Remove { path } => {
-            let gone = remove(tx, path)?;
+            let (gone, declared) = remove(tx, path)?;
+            if let Some(name) = declared {
+                types.recompute(tx, &name, bulk_load)?;
+            }
             // B1 (architecture §4.5): `ON DELETE SET NULL` unresolved every inbound link;
             // those whose written target also names a remaining note go back to it.
             // Without this the index differs from a rebuild's, which C-02 forbids.
@@ -77,7 +82,7 @@ pub(crate) fn apply(
             })
         }
         IndexOp::Rename { from, to } => {
-            rename(tx, from, to, bulk_load)?;
+            rename(tx, from, to, bulk_load, types)?;
             Ok(Applied::default())
         }
         IndexOp::TouchMtime {
@@ -129,8 +134,9 @@ fn upsert_note(
     meta: &NoteMeta,
     parsed: &ParsedNote,
     bulk_load: bool,
+    types: &mut Registry,
 ) -> Result<(), IndexError> {
-    let existed = remove(tx, &meta.path)?;
+    let (existed, declared_before) = remove(tx, &meta.path)?;
 
     let word_count: i64 = parsed
         .blocks
@@ -163,6 +169,19 @@ fn upsert_note(
     .map_err(sqlite)?;
     let note_id = tx.last_insert_rowid();
 
+    // ADR-0021 decision 2: indexing a type note is the reload, and every later op of
+    // this transaction sees it.
+    let mut names: Vec<&str> = declared_before.as_deref().into_iter().collect();
+    if let Some(declaration) = &parsed.declaration {
+        registry::insert(tx, note_id, declaration)?;
+        if declared_before.as_deref() != Some(declaration.name.as_str()) {
+            names.push(&declaration.name);
+        }
+    }
+    for name in names {
+        types.recompute(tx, name, bulk_load)?;
+    }
+
     // Block ord to block id, so fields, links and tasks can name the block they were
     // found in. The parser refers to blocks by position because it has no ids to use.
     let mut block_ids = Vec::with_capacity(parsed.blocks.len());
@@ -186,7 +205,14 @@ fn upsert_note(
             );
             continue;
         }
-        insert_field(tx, note_id, block_id, field)?;
+        // A rebuild loads inferred values and coerces once at the end. A task-line
+        // field is the task's, and no declaration applies to it.
+        let declared = if bulk_load || field.owner != FieldOwner::Note {
+            None
+        } else {
+            types.kind(parsed.note_type.as_deref(), &field.key)
+        };
+        insert_field(tx, note_id, block_id, field, declared)?;
     }
     let frontmatter_fields: Vec<&Field> = parsed
         .fields
@@ -354,8 +380,16 @@ fn resolve_outbound(tx: &Transaction<'_>, note_id: i64) -> Result<(), IndexError
 /// Design goal 5. Until an extractor claims it (P2, architecture §7) it has a row, a
 /// path and a hash, so it is linkable and queryable even though nothing can search
 /// inside it.
-fn upsert_asset(tx: &Transaction<'_>, meta: &NoteMeta, bulk_load: bool) -> Result<(), IndexError> {
-    let existed = remove(tx, &meta.path)?;
+fn upsert_asset(
+    tx: &Transaction<'_>,
+    meta: &NoteMeta,
+    bulk_load: bool,
+    types: &mut Registry,
+) -> Result<(), IndexError> {
+    let (existed, declared) = remove(tx, &meta.path)?;
+    if let Some(name) = declared {
+        types.recompute(tx, &name, bulk_load)?;
+    }
     // Assets carry a file_name too: `![[report.pdf]]` names one, and §7.3
     // says an asset stays typed, linkable and queryable. Omitting it here
     // silently drops every embed (F-313).
@@ -408,14 +442,16 @@ fn upsert_asset(tx: &Transaction<'_>, meta: &NoteMeta, bulk_load: bool) -> Resul
     Ok(())
 }
 
-/// Delete a note and everything hanging off it. Returns whether a row was there.
-fn remove(tx: &Transaction<'_>, path: &VaultPath) -> Result<bool, IndexError> {
+/// Delete a note and everything hanging off it. Returns whether a row was there, and
+/// the type name it declared if it was a type note; the caller recomputes that name.
+fn remove(tx: &Transaction<'_>, path: &VaultPath) -> Result<(bool, Option<String>), IndexError> {
+    let declared = registry::declared_name(tx, path.as_str())?;
     let removed = tx
         .prepare_cached("DELETE FROM notes WHERE path = ?1")
         .map_err(sqlite)?
         .execute(params![path.as_str()])
         .map_err(sqlite)?;
-    Ok(removed > 0)
+    Ok((removed > 0, declared))
 }
 
 /// Move a note, keeping its rows and re-resolving the links the move changes.
@@ -438,6 +474,7 @@ fn rename(
     from: &VaultPath,
     to: &VaultPath,
     bulk_load: bool,
+    types: &mut Registry,
 ) -> Result<(), IndexError> {
     let id: Option<i64> = tx
         .prepare_cached("SELECT id FROM notes WHERE path = ?1")
@@ -477,6 +514,11 @@ fn rename(
         .map_err(sqlite)?
         .execute(params![id, serat_core::mime_for_path(to.as_str())])
         .map_err(sqlite)?;
+    // A type note's name may come from its file, and which of two notes of one name
+    // is in force goes by path.
+    for name in registry::rename(tx, id, to.stem())? {
+        types.recompute(tx, &name, bulk_load)?;
+    }
     if bulk_load {
         return Ok(());
     }
@@ -574,11 +616,19 @@ fn insert_field(
     note_id: i64,
     block_id: Option<i64>,
     field: &Field,
+    declared: Option<ScalarKind>,
 ) -> Result<(), IndexError> {
     for (value, literal) in field.scalars() {
-        let Some((kind, num, date, boolean)) = columns(value) else {
+        let Some((kind, mut num, mut date, mut boolean)) = columns(value) else {
             continue; // a nested list: the parser produces none
         };
+        // A declaration reads the literal, never the inferred value (ADR-0021 §4).
+        let coerced = declared.map(|d| registry::columns_for(Some(d), kind, literal));
+        if let Some(typed) = &coerced {
+            num = typed.num;
+            date = typed.date.as_deref();
+            boolean = typed.boolean.map(i64::from);
+        }
         tx.prepare_cached(
             "INSERT INTO fields
                  (note_id, block_id, key, val_text, lit_kind, val_num, val_date, val_bool,
@@ -924,8 +974,10 @@ mod tests {
         let (meta_a, parsed_a) = note_named("a.md", vec![link_to("b")]);
         let (meta_b, parsed_b) = note_named("b.md", vec![link_to("a")]);
 
-        upsert_note(&tx, &meta_a, &parsed_a, true).expect("upsert a (bulk)");
-        upsert_note(&tx, &meta_b, &parsed_b, true).expect("upsert b (bulk)");
+        upsert_note(&tx, &meta_a, &parsed_a, true, &mut Registry::default())
+            .expect("upsert a (bulk)");
+        upsert_note(&tx, &meta_b, &parsed_b, true, &mut Registry::default())
+            .expect("upsert b (bulk)");
         assert_eq!(
             unresolved_link_count(&tx),
             2,
@@ -936,8 +988,10 @@ mod tests {
         // Off bulk load, the same shape resolves immediately, as task #13 intended.
         let (meta_c, parsed_c) = note_named("c.md", vec![link_to("d")]);
         let (meta_d, parsed_d) = note_named("d.md", vec![link_to("c")]);
-        upsert_note(&tx, &meta_c, &parsed_c, false).expect("upsert c (incremental)");
-        upsert_note(&tx, &meta_d, &parsed_d, false).expect("upsert d (incremental)");
+        upsert_note(&tx, &meta_c, &parsed_c, false, &mut Registry::default())
+            .expect("upsert c (incremental)");
+        upsert_note(&tx, &meta_d, &parsed_d, false, &mut Registry::default())
+            .expect("upsert d (incremental)");
         assert_eq!(
             unresolved_link_count(&tx),
             2,
@@ -955,7 +1009,7 @@ mod tests {
         let tx = conn.unchecked_transaction().expect("tx");
 
         let (meta, parsed) = note(Vec::new(), vec![task(0, ByteRange::new(6, 7))]);
-        upsert_note(&tx, &meta, &parsed, false).expect("upsert");
+        upsert_note(&tx, &meta, &parsed, false, &mut Registry::default()).expect("upsert");
 
         let (start, end): (i64, i64) = tx
             .query_row(
@@ -982,7 +1036,7 @@ mod tests {
             field("est", FieldValue::Num(2.5), 0),
         ];
         let (meta, parsed) = note(fields, vec![task(0, ByteRange::new(6, 7))]);
-        upsert_note(&tx, &meta, &parsed, false).expect("upsert");
+        upsert_note(&tx, &meta, &parsed, false, &mut Registry::default()).expect("upsert");
 
         let (due, owner, est): (String, String, f64) = tx
             .query_row(
@@ -1006,7 +1060,7 @@ mod tests {
 
         let fields = vec![field("due", FieldValue::Date("2024-01-01".to_owned()), 1)];
         let (meta, parsed) = note_with_blocks(2, fields, vec![task(0, ByteRange::new(6, 7))]);
-        upsert_note(&tx, &meta, &parsed, false).expect("upsert");
+        upsert_note(&tx, &meta, &parsed, false, &mut Registry::default()).expect("upsert");
 
         let due: Option<String> = tx
             .query_row(
@@ -1025,7 +1079,7 @@ mod tests {
         let tx = conn.unchecked_transaction().expect("tx");
 
         let (meta, parsed) = note(Vec::new(), vec![task(0, ByteRange::new(6, 7))]);
-        upsert_note(&tx, &meta, &parsed, false).expect("upsert");
+        upsert_note(&tx, &meta, &parsed, false, &mut Registry::default()).expect("upsert");
 
         let (due, owner, est): (Option<String>, Option<String>, Option<f64>) = tx
             .query_row(
@@ -1050,7 +1104,7 @@ mod tests {
             field("est", FieldValue::Num(2.0), 0),
         ];
         let (meta, parsed) = note(fields, vec![task(0, ByteRange::new(6, 7))]);
-        upsert_note(&tx, &meta, &parsed, false).expect("upsert");
+        upsert_note(&tx, &meta, &parsed, false, &mut Registry::default()).expect("upsert");
 
         let (due, est): (String, Option<f64>) = tx
             .query_row("SELECT due, est FROM tasks", [], |row| {
@@ -1075,7 +1129,7 @@ mod tests {
             owned("owner", FieldOwner::UnlistedTask),
         ];
         let (meta, parsed) = note(fields, vec![task(0, ByteRange::new(6, 7))]);
-        upsert_note(&tx, &meta, &parsed, false).expect("upsert");
+        upsert_note(&tx, &meta, &parsed, false, &mut Registry::default()).expect("upsert");
 
         let rows: String = tx
             .query_row(
@@ -1111,7 +1165,7 @@ mod tests {
             ..field("k", FieldValue::Num(0.0), 0)
         };
         let (meta, parsed) = note(vec![list], Vec::new());
-        upsert_note(&tx, &meta, &parsed, false).expect("upsert");
+        upsert_note(&tx, &meta, &parsed, false, &mut Registry::default()).expect("upsert");
 
         let rows: String = tx
             .query_row(
@@ -1152,7 +1206,7 @@ mod tests {
                 parsed: Box::default(),
             },
         ] {
-            apply(&tx, &op, false).expect("apply");
+            apply(&tx, &op, false, &mut Registry::default()).expect("apply");
         }
         tx.commit().expect("commit");
 

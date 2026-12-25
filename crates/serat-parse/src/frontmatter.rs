@@ -157,7 +157,7 @@ pub(crate) fn parse(bytes: &[u8], content_range: ByteRange) -> Frontmatter {
 /// Every line of the frontmatter body, skipping the opening and closing delimiter
 /// lines, paired with its byte offset relative to the start of the body (the byte
 /// right after the opening `---` line's newline).
-fn body_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
+pub(crate) fn body_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
     let mut lines = text.split('\n');
     lines.next(); // the opening "---"
     let mut offset = text
@@ -181,7 +181,7 @@ fn body_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
 /// for anything this subset does not cover — a comment, a blank line, a `- item`
 /// line (block lists are read by [`parse`] when it sees a key with no inline value,
 /// see [`block_list`]).
-fn split_key_value(line: &str) -> Option<(&str, &str, usize)> {
+pub(crate) fn split_key_value(line: &str) -> Option<(&str, &str, usize)> {
     let trimmed = line.trim_start();
     let indent = line.len() - trimmed.len();
     if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('-') {
@@ -207,7 +207,7 @@ fn split_key_value(line: &str) -> Option<(&str, &str, usize)> {
 /// `from`: blank and comment lines, lines indented deeper than the key, and `-`
 /// items at the key's own indent. A line at the key's indent that is not an item is
 /// the next sibling key, never a child.
-fn continuation_end(lines: &[(usize, &str)], from: usize, key_indent: usize) -> usize {
+pub(crate) fn continuation_end(lines: &[(usize, &str)], from: usize, key_indent: usize) -> usize {
     let mut end = from;
     for (at, (_, raw)) in lines.iter().enumerate().skip(from) {
         let line = raw.trim_end_matches('\r');
@@ -229,7 +229,7 @@ fn continuation_end(lines: &[(usize, &str)], from: usize, key_indent: usize) -> 
 }
 
 /// `-` alone or followed by a space/tab: a sequence entry marker.
-fn is_item_marker(trimmed: &str) -> bool {
+pub(crate) fn is_item_marker(trimmed: &str) -> bool {
     let mut chars = trimmed.chars();
     chars.next() == Some('-') && matches!(chars.next(), None | Some(' ' | '\t'))
 }
@@ -332,7 +332,7 @@ fn closing_quote(text: &str) -> Option<usize> {
 /// The inside of a value that is one quoted scalar from end to end. Not unescaping:
 /// `\"` inside a double-quoted string is out of scope for the same reason nested maps
 /// are.
-fn quoted_scalar(value: &str) -> Option<&str> {
+pub(crate) fn quoted_scalar(value: &str) -> Option<&str> {
     if !value.starts_with(['"', '\'']) {
         return None;
     }
@@ -342,7 +342,7 @@ fn quoted_scalar(value: &str) -> Option<&str> {
 /// Where the value on a `key:` line stops: at a `#` that follows a space or tab and
 /// is not inside a quoted scalar (the value's own, or an item of a flow list), else
 /// at the end.
-fn value_end(value: &str) -> usize {
+pub(crate) fn value_end(value: &str) -> usize {
     let bytes = value.as_bytes();
     let flow = bytes.first() == Some(&b'[');
     // Whether a quote here would open a scalar.
