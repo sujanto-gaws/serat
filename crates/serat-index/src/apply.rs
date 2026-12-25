@@ -1260,7 +1260,15 @@ mod tests {
             tasks.push(task(ord, ByteRange::new(6, 7)));
         }
         let (meta, parsed) = note_with_blocks(8, fields, tasks);
-        upsert_note(&tx, &meta, &parsed, false, &mut Registry::default()).expect("upsert");
+        upsert_note(
+            &tx,
+            &meta,
+            &meta.hash.to_hex(),
+            &parsed,
+            false,
+            &mut Registry::default(),
+        )
+        .expect("upsert");
 
         let texts = |sql: &str| -> Vec<Option<String>> {
             tx.prepare(sql)
