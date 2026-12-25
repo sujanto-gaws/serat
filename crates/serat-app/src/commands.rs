@@ -182,11 +182,12 @@ pub async fn set_ui_theme<R: tauri::Runtime>(
     state: State<'_, Arc<AppState>>,
     args: SetUiThemeArgs,
 ) -> Result<(), IpcError> {
-    let theme = args.theme;
-    if state.set_ui_theme_off_thread(args).await? {
-        crate::apply_window_theme(&window, theme);
-    }
-    Ok(())
+    state.set_ui_theme_off_thread(args).await?;
+    // Always, also when the value did not change: it repairs a failed `set_theme`
+    // or a Linux desktop override.
+    state
+        .apply_ui_theme_off_thread(move |theme| crate::apply_window_theme(&window, theme))
+        .await
 }
 
 /// `set_keybinding(args) -> Result<(), IpcError>`

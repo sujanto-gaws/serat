@@ -584,12 +584,32 @@ fn window_theme(theme: ipc::ThemeSetting) -> Option<tauri::Theme> {
 }
 
 /// Set the native window theme. A failure is logged: the setting is already saved.
+///
+/// Linux, `system`: tao 0.35.3 turns `set_theme(None)` into "not dark"
+/// (`event_loop.rs:959`), which would leave a dark desktop light until restart
+/// (US-38). `set_theme(None)` also drops tao's cached theme, so `theme()` then asks
+/// the desktop portal, and that answer is set explicitly. Later portal changes still
+/// reach GTK. With no portal the answer is light.
+///
+/// What remains on Linux: the portal listener applies every desktop change to GTK
+/// whatever the setting, so a forced theme is overridden when the desktop changes,
+/// until the next `set_ui_theme` or restart.
 pub(crate) fn apply_window_theme<R: tauri::Runtime>(
     window: &tauri::WebviewWindow<R>,
     theme: ipc::ThemeSetting,
 ) {
-    if let Err(err) = window.set_theme(window_theme(theme)) {
-        eprintln!("serat: the window theme could not be set: {err}");
+    let set = |theme| {
+        if let Err(err) = window.set_theme(theme) {
+            eprintln!("serat: the window theme could not be set: {err}");
+        }
+    };
+    set(window_theme(theme));
+    #[cfg(target_os = "linux")]
+    if theme == ipc::ThemeSetting::System {
+        match window.theme() {
+            Ok(desktop) => set(Some(desktop)),
+            Err(err) => eprintln!("serat: the desktop theme could not be read: {err}"),
+        }
     }
 }
 
@@ -928,7 +948,7 @@ pub fn run(startup: Arc<Startup>, boot: Boot) -> Result<ExitCode, Box<dyn std::e
             // Linux only, see `.theme` above. Best effort: the setting is app-wide
             // GTK `prefer-dark`, whether WebKitGTK's `prefers-color-scheme` follows
             // it is unverified, and a desktop portal change overrides it. Nothing is
-            // called for `system`: `set_theme(None)` there would force light.
+            // called for `system`: tao has already taken the portal's theme.
             #[cfg(target_os = "linux")]
             {
                 let theme = state.ui_theme();
