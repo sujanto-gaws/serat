@@ -64,9 +64,15 @@ impl Scope {
         self.cols.len() - 1
     }
 
-    /// The joins the used columns need, onto the note whose id is `id`, and how many.
-    pub(crate) fn joins(&self, id: &str) -> (String, usize) {
-        let needed: BTreeSet<usize> = self.used.iter().filter_map(|&c| self.cols[c].1).collect();
+    /// The joins the used columns of the pivots `of` need, onto the note whose id is
+    /// `id`, and how many.
+    pub(crate) fn joins(&self, id: &str, of: impl Fn(usize) -> bool) -> (String, usize) {
+        let needed: BTreeSet<usize> = self
+            .used
+            .iter()
+            .filter_map(|&c| self.cols[c].1)
+            .filter(|&p| of(p))
+            .collect();
         let mut sql = String::new();
         for &at in &needed {
             let (alias, key) = (self.alias(at), &self.pivots[at]);
@@ -117,6 +123,8 @@ pub(crate) struct Checker<'a> {
     pub rollups: Vec<RollupPlan>,
     pub probes: usize,
     pub tables: BTreeSet<&'static str>,
+    /// Lower without ADR-0022 Amendment 2, for the differential tests.
+    pub general: bool,
     /// Where to point if a consulted type turns out to be stale.
     stale_at: Vec<(Option<String>, ByteRange)>,
 }
@@ -153,6 +161,21 @@ pub(crate) fn column_kind(ty: Ty) -> ColumnKind {
     }
 }
 
+/// `rollup(in, count)` over `links` alone: `{0}` is the row, `{1}` its asset or NULL.
+const LINKS_IN: &str = "(SELECT count(DISTINCT l.src_note) FROM links l \
+     WHERE l.dst_note IN ({0}, {1}) AND l.src_note <> {0})";
+
+/// `rollup(out, count)` over `links` alone. A linked asset stands as its sidecar, read
+/// from the CTE `sd` of [`SIDECARS`]; an unresolved link and a tag have no `dst_note`.
+const LINKS_OUT: &str = "(SELECT count(DISTINCT coalesce((SELECT sd.sidecar FROM sd \
+     WHERE sd.asset = l.dst_note), l.dst_note)) FROM links l WHERE l.src_note = {0} \
+     AND l.dst_note IS NOT NULL AND coalesce((SELECT sd.sidecar FROM sd \
+     WHERE sd.asset = l.dst_note), l.dst_note) <> {0})";
+
+/// The assets that have a sidecar, for [`LINKS_OUT`].
+pub(crate) const SIDECARS: &str = "sd AS MATERIALIZED (SELECT d.id AS asset, sc.id AS sidecar \
+     FROM notes d JOIN notes sc ON sc.path = d.sidecar_path WHERE d.sidecar_path IS NOT NULL)";
+
 /// `dst` is the row for `id`, or the sidecar of the asset it is.
 fn target_ids(id: &str) -> String {
     format!(
@@ -176,6 +199,7 @@ impl<'a> Checker<'a> {
             rollups: Vec::new(),
             probes: 0,
             tables: BTreeSet::new(),
+            general: false,
             stale_at: Vec::new(),
         }
     }
@@ -1451,7 +1475,8 @@ impl<'a> Checker<'a> {
                 "sum" => "total",
                 other => other,
             };
-            let (joins, pivots) = self.scope.joins(&format!("{}.id", self.scope.note));
+            let note = format!("{}.id", self.scope.note);
+            let (joins, pivots) = self.scope.joins(&note, |_| true);
             if pivots > limits::KEYS {
                 self.error(Code::TooLarge, r.span, "too many fields");
             }
@@ -1471,19 +1496,31 @@ impl<'a> Checker<'a> {
                 ""
             };
             self.tables.extend(["notes", "links"]);
+            // A count of the neighbours needs nothing of them: both ends of a link
+            // are rows of `notes`, or `dst_note` is NULL (ADR-0022 Amendment 2).
+            let links_only = !self.general
+                && r.agg == "count"
+                && r.field.is_none()
+                && r.filter.is_none()
+                && !r.tasks;
             self.rollups.push(RollupPlan {
                 out: r.out,
                 tasks: r.tasks,
                 pivots,
+                links_only,
                 after_limit: false,
             });
             let value = value.unwrap_or_else(|| "*".to_owned());
             let filter = filter.map_or_else(String::new, |f| format!(" AND {f}"));
-            Some(format!(
-                "(SELECT {function}({value}) FROM notes t \
-                 LEFT JOIN notes ta ON ta.sidecar_path = t.path{tasks}{joins} \
-                 WHERE t.id IN ({neighbours}) AND t.id <> {{0}}{filter})"
-            ))
+            Some(match (links_only, r.out) {
+                (true, false) => LINKS_IN.to_owned(),
+                (true, true) => LINKS_OUT.to_owned(),
+                (false, _) => format!(
+                    "(SELECT {function}({value}) FROM notes t \
+                     LEFT JOIN notes ta ON ta.sidecar_path = t.path{tasks}{joins} \
+                     WHERE t.id IN ({neighbours}) AND t.id <> {{0}}{filter})"
+                ),
+            })
         };
         self.scope = outer;
         match sql {
