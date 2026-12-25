@@ -103,17 +103,21 @@ The report uses ADR-0019 §8's two columns and never merges them.
 - **FR-STR-05's range scan** (TC-036-RANGE, `bench/budget/tests/range_scan.rs`, job `prf05-range-scan` on ubuntu-latest and windows-latest, both asserting) is one sub-case of the NFR-PRF-05 row. A green cell for it does not fill that row.
 - **A budget is enforced for the gate only with its RM-1 gate figure.** A Linux or report-only result does not substitute. With no gate figure the row reads "owed" and the gate is not GO.
 - **ubuntu-latest asserts.** Any Windows job for either budget starts `Always`, and is classed `WhenGateEligible` only once ADR-0019 §2's three conditions are recorded from its runs. Plan §4 F.4 (and task #242's wording) give it a report-only Windows job from the start; plan F.4 to be corrected.
-- **A row that is red for a breach already on `main` runs outside `gate.needs` until its owning task lands** (ADR-0019 amendment 2026-12-25). It is never report-only: it asserts in a second job, `prf05-query-shapes-owed` *(planned)*, which stays red. Every other row of the budget asserts in the gated job. The row needs a median over the limit in two recorded sittings, a live owning task, and a PR that changes no product code. The owning task's PR moves it back. The gate report lists each owed row with its figures, and **an owed row at the gate is NO-GO**. A row that was once green is never listed: ADR-0013 judges the change that broke it. The owed rows today, all owned by #297 (ADR-0022 Amendment 2):
+- **A row that is red for a breach already on `main` runs outside `gate.needs` until its owning task lands** (ADR-0019 amendment 2026-12-25). It is never report-only: it asserts in a second job, `prf05-query-shapes-owed` *(planned)*, which stays red. **#242 (test-engineer) builds that job** and puts the rows below in it. Every other row of the budget asserts in the gated job. An owed row needs a median over the limit in two recorded sittings, one of them hosted or determinate, a live owning task, and a PR that changes no product code. The owning task's PR moves it back. The gate report lists each owed row with its figures. A row that was once green is never listed: ADR-0013 judges the change that broke it.
+- **The phase gate is NO-GO until #298 closes and #297's rows are green.**
 
-  | Owed row (NFR-PRF-05) | p50 / p95 ms, #242 review | p50 / p95 ms, #297 probe |
-  |---|---|---|
-  | `folder:"notes"`, sort by `rollup(out, count)` | 192 / 304 | 174 / 224 |
-  | `folder:"notes"`, sort by `rollup(in, count)` | not run | 292 / 352 |
-  | `type:project`, sort by `rollup(in, count)` | 168 / 208 | 159 / 214 |
-  | `from notes`, fields shown, `sort due` | 137 / 163 | 112 / 138 |
-  | open tasks, `sort note.status` | 103 / 152 | 103 / 161 |
+  | Row (NFR-PRF-05) | Owner | p50 / p95 ms, #242 review | p50 / p95 ms, #297 probe | State |
+  |---|---|---|---|---|
+  | `folder:"notes"`, sort by `rollup(out, count)` | #297 | 192 / 304 | 174 / 224 | candidate |
+  | `folder:"notes"`, sort by `rollup(in, count)` | #297 | not run | 292 / 352 | candidate, one sitting |
+  | `type:project`, sort by `rollup(in, count)` | #297 | 168 / 208 | 159 / 214 | candidate |
+  | `from notes`, fields shown, `sort due` | #297 | 137 / 163 | 112 / 138 | candidate |
+  | open tasks, `sort note.status` | #297 | 103 / 152 | 103 / 161 | candidate, at the limit |
+  | `folder:"notes"`, sort by `rollup(out.est, sum)` | #298 | not run | 649 / not taken | candidate, one sitting |
+  | `folder:"notes"`, sort by `rollup(out.tasks[status != "done"].est, sum)` | #298 | not run | 553 / not taken | candidate, one sitting |
+  | `folder:"notes"`, sort by `rollup(out[type = "meeting"], count)` | #298 | not run | 167 / not taken | candidate, one sitting |
 
-  Both sittings were on a shared container at load 12 to 15, so these are not gate figures. The second row needs its second sitting before the list is merged. The `tag` shape read 90 / 141 in the #297 probe: its median is within the limit, so it stays gated.
+  Every sitting so far was on a shared container at load of about 12 to 15, so no row is confirmed and none is a gate figure. **#242 takes the missing sittings**, hosted or determinate, with the two-job split. A row whose median is then within the limit goes to the gated job. #298's figures are the lowered SQL run through the Python driver with today's indexes, nine runs each, not the harness. The `tag` shape read 90 / 141 in the #297 probe: its median is within the limit, so it stays gated.
 - **NFR-PRF-09 has no threshold yet.** The first runs propose one, and product-analyst records it in the PRD before the gate run. A budget without a limit cannot pass.
 - **The other budgets stay binding:** NFR-PRF-01, 02, 03, 04, 06 and FR-VLT-04 are read again on the gate head by the same two columns. The RM-1 figure is required for each (for NFR-PRF-02, the WebView2 run). A green CI cell is required only where a job asserts the limit: NFR-PRF-01's Serat term has none (ADR-0019 amendment 2026-11-25) and NFR-PRF-02 is report-only, and their cells read so. NFR-PRF-07 is P4 and is not read. NFR-PRF-02's scenarios include a note with an `sq` block and a table.
 - Reports carry the `tree_digest_sha256`, `VAULT_FORMAT_VERSION`, `INDEX_VERSION` and environment stamp.
@@ -147,7 +151,7 @@ A reach for Obsidian or another tool is logged with its reason, as in P1. The ch
 2. The conformance suite and corpus cases pass.
 3. TC-030 and TC-032 to TC-034 and the Amendment 1 items green on Linux and Windows, each hostile test seen to fail.
 4. The PDF demonstration witnessed, and 2.3's tests green for every shipped format.
-5. For every budget in 2.4, a determinate, gate-eligible RM-1 figure within limit, and CI green where a job asserts that limit. No owed row is left (2.4).
+5. For every budget in 2.4, a determinate, gate-eligible RM-1 figure within limit, and CI green where a job asserts that limit. No owed row is left, and #298 is closed (2.4).
 6. The theme matrix test green.
 7. A completed P2 week with no NO-GO event, and day 7 passed.
 8. Every P2 requirement has a passing test or recorded inspection citing it. A Should or Could not shipped is listed with the owner's ruling (test-plan.md exit criteria).
