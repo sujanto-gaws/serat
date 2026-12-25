@@ -483,9 +483,8 @@ impl OpenVault {
         self.indexer.notifier().close();
         self.indexer.stop();
         self.catch_up.cancel();
-        // Before the writer stops: kills the workers, and cleans the cache if the
-        // queue was idle (task #294).
-        self.extraction.close(CLOSE_DEADLINE);
+        // Before the writer stops: kills the workers (task #294).
+        let clean_up = self.extraction.close(CLOSE_DEADLINE);
         self.walk.stop_within(CLOSE_DEADLINE);
         // The tree stream is over: its session releases its sink now (task #68).
         self.tree.close();
@@ -505,6 +504,10 @@ impl OpenVault {
             && let Err(err) = handle.close()
         {
             eprintln!("serat: the index did not close cleanly: {err}");
+        }
+        // Last: an exit cut short here has lost nothing but some cache garbage.
+        if let Some(clean_up) = clean_up {
+            clean_up.run();
         }
     }
 }
@@ -2749,6 +2752,8 @@ fn rebuild_open_index(
             // No handle is left (rebuild_in_place's contract): the index is
             // unavailable for the rest of the session and the vault stays editable.
             search.resume();
+            // No queue will run again, so nothing is said of extraction.
+            publisher.clear_extraction();
             publisher.publish(IndexState::Unavailable {
                 message: format!("the index could not be rebuilt: {err}"),
                 path: index_dir.display().to_string(),
@@ -4044,6 +4049,27 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         panic!("the index never became Ready: {:?}", state.index_status());
+    }
+
+    #[test]
+    fn the_cache_is_not_cleaned_again_at_an_open_within_a_day() {
+        let dir = fixture("daily-clean-up");
+        // No worker is beside this test binary, so nothing is spawned (#189).
+        let cleaners = |dir: &Path| {
+            let state = gateless(dir);
+            let extraction = || {
+                let open = state.open_lock();
+                Arc::clone(&open.as_ref().expect("open").extraction)
+            };
+            wait_until("the queue", || extraction().is_running());
+            let count = extraction().cleaners.load(Ordering::SeqCst);
+            state.close_vault();
+            count
+        };
+        assert_eq!(cleaners(&dir), 1, "never cleaned");
+        std::fs::create_dir_all(dir.join(".serat/extract")).expect("cache");
+        std::fs::write(dir.join(".serat/extract/cleaned"), b"").expect("stamp");
+        assert_eq!(cleaners(&dir), 0, "cleaned just now");
     }
 
     #[test]

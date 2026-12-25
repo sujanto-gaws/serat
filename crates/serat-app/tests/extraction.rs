@@ -284,10 +284,16 @@ fn the_cache_is_cleaned_once_idle_at_open_daily_and_at_close() {
     // Cleaned today: not again at open, but again at close.
     plant();
     rig.write("b.pdf", "more\n");
+    let stamp = rig.vault().join(".serat/extract/cleaned");
+    let stamped = || {
+        std::fs::metadata(&stamp)
+            .and_then(|m| m.modified())
+            .expect("stamp")
+    };
+    let before = stamped();
     let app = rig.open(rig.workers("ok"));
     rig.wait_asset("b.pdf", "extracted");
-    std::thread::sleep(Duration::from_secs(2));
-    assert!(old.exists(), "a second clean-up at open within a day");
+    assert_eq!(stamped(), before, "a second clean-up at open within a day");
     app.state.close_vault();
     assert!(!old.exists(), "no clean-up at close");
 }

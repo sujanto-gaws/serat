@@ -347,6 +347,14 @@ impl<S: StatusSink> StatusPublisher<S> {
         }
     }
 
+    /// Say nothing of extraction from the next status on.
+    pub fn clear_extraction(&self) {
+        *self
+            .extraction
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
     fn check_problems(&self) -> Option<u32> {
         match self.check_problems.load(Ordering::Relaxed) {
             0 => None,

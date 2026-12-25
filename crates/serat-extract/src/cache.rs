@@ -171,10 +171,6 @@ impl Cache {
         Ok(pending)
     }
 
-    /// Delete what no longer serves anything (ADR-0024 decision 2): entries of
-    /// superseded versions, entries whose content `live` denies and that are older than
-    /// `grace`, and temporary files a crash left. Call it only when no extraction is
-    /// running.
     /// Record that a clean-up has just run. A vault with no cache gets no stamp.
     pub(crate) fn stamp_cleaned(&self) -> io::Result<()> {
         let path = self.path(STAMP, false).or_else(|e| {
@@ -212,6 +208,10 @@ impl Cache {
             .is_some_and(|since| since < age)
     }
 
+    /// Delete what no longer serves anything (ADR-0024 decision 2): entries of
+    /// superseded versions, entries whose content `live` denies and that are older than
+    /// `grace`, and temporary files a crash left. Call it only when no extraction is
+    /// running.
     pub(crate) fn clean_up(
         &self,
         live: &dyn Fn(ContentHash) -> bool,
