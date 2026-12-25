@@ -585,6 +585,14 @@ fn html_that_never_closes_is_bounded_and_flagged() {
     assert!(started.elapsed().as_secs() < 30);
 }
 
+#[test]
+fn a_header_line_is_cut_between_characters() {
+    let long = format!("Subject: {}\r\n\r\n", "\u{e9}".repeat(40_000));
+    let (blocks, truncated) = read(long.as_bytes());
+    assert!(truncated);
+    assert!(blocks[0].text.chars().all(|c| c == '\u{e9}'));
+}
+
 /// A container at the depth ceiling is not opened, so what is in it takes no number.
 #[test]
 fn a_container_at_the_depth_ceiling_is_not_opened() {

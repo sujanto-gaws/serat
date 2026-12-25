@@ -8,9 +8,10 @@
 //! resolved are numeric ones and the fixed WHATWG names ([`crate::entities`]). The
 //! content of `script`, `style` and `title` is dropped, and so is every attribute.
 //!
-//! What never ends is bounded and reported: a comment, a declaration, a CDATA section
-//! or a tag with an unclosed quote then ends at its first `>`. A tag with no `>`, and a
-//! `script`, `style` or `title` with no end tag, take the rest of the text.
+//! What never ends is bounded and reported: a comment, a declaration or a CDATA section
+//! then ends at its first `>`, and a tag with an unclosed quote at the first `>` after
+//! that quote. A tag the text ends inside, and a `script`, `style` or `title` with no
+//! end tag, take the rest of the text.
 //!
 //! Serves: FR-BIN-05, NFR-SEC-03; threat-model.md T-06.
 
@@ -167,9 +168,12 @@ fn reference(after: &str) -> Option<(String, usize)> {
 }
 
 /// Where the tag that starts `rest` ends, after its `>`; and whether it closed itself.
-/// `None` if the text ends inside it, or a quote opens that nothing closes: `last`
-/// holds how far from the end of the text the last `"` and `\'` stand.
-fn tag_end(rest: &[u8], last: [usize; 2]) -> Option<(usize, bool)> {
+/// `last` holds how far from the end of the text the last `"` and `\'` stand.
+///
+/// # Errors
+///
+/// Where a quote opens that nothing closes; `None` if the text ends inside the tag.
+fn tag_end(rest: &[u8], last: [usize; 2]) -> Result<(usize, bool), Option<usize>> {
     let mut quote = None;
     // The last byte was an `=`, but for white space: a quote here opens a value.
     let mut value = false;
@@ -178,10 +182,10 @@ fn tag_end(rest: &[u8], last: [usize; 2]) -> Option<(usize, bool)> {
             Some(q) if b == q => quote = None,
             Some(_) => {}
             None => match b {
-                b'>' => return Some((at + 1, at > 0 && rest[at - 1] == b'/')),
+                b'>' => return Ok((at + 1, at > 0 && rest[at - 1] == b'/')),
                 b'"' | b'\'' if value => {
                     if rest.len() - at <= last[usize::from(b == b'\'')] {
-                        return None;
+                        return Err(Some(at));
                     }
                     quote = Some(b);
                     value = false;
@@ -192,7 +196,7 @@ fn tag_end(rest: &[u8], last: [usize; 2]) -> Option<(usize, bool)> {
             },
         }
     }
-    None
+    Err(None)
 }
 
 /// Where `</name` next stands, in any case.
@@ -234,14 +238,20 @@ pub(crate) fn document(html: &str) -> (Document, bool) {
             let name: Vec<u8> = named.as_bytes()[..length.min(NAME_BYTES)].to_ascii_lowercase();
             let tag = &named.as_bytes()[length..];
             let (end, closed) = match tag_end(tag, quotes) {
-                Some(end) => end,
-                None => {
+                Ok(end) => end,
+                // Reading goes on from where it failed, never from before: what has
+                // been looked through is not looked through again.
+                Err(failed) => {
                     cut = true;
-                    let Some(end) = tag.iter().position(|&b| b == b'>') else {
+                    let end = failed.and_then(|from| {
+                        let found = tag[from..].iter().position(|&b| b == b'>')?;
+                        Some(from + found + 1)
+                    });
+                    let Some(end) = end else {
                         rest = "";
                         break;
                     };
-                    (end + 1, false)
+                    (end, false)
                 }
             };
             rest = &named[length + end..];
@@ -298,4 +308,23 @@ pub(crate) fn document(html: &str) -> (Document, bool) {
     tree.document.close(b"html");
     tree.document.finish();
     (tree.document, cut)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::*;
+
+    /// Tags that each end inside the next one's quotes, with the quotes paired and
+    /// with one left over.
+    #[test]
+    fn a_tag_that_does_not_end_is_looked_through_once() {
+        let many = "<a =\">\"".repeat((1 << 20) / 7);
+        for html in [many.clone(), format!("{many}<a =\">")] {
+            let started = Instant::now();
+            assert!(document(&html).1);
+            assert!(started.elapsed().as_secs_f64() < 1.0);
+        }
+    }
 }

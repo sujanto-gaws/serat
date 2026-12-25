@@ -108,7 +108,7 @@ impl Headers {
                 break;
             }
             if text.len() > LINE_BYTES {
-                text = &text[..LINE_BYTES];
+                text = &text[..whole_characters(&text[..LINE_BYTES])];
                 out.truncate();
             }
             let folded = matches!(text[0], b' ' | b'\t');
