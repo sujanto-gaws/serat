@@ -1706,7 +1706,8 @@ impl AppState {
     ///
     /// [`IpcError::VaultNotFound`] with no vault open.
     pub fn gitignore_offer_status(&self) -> Result<GitignoreOffer, IpcError> {
-        Ok(crate::gitignore::status(self.vault()?.root()))
+        let vault = self.vault()?;
+        Ok(crate::gitignore::status(&vault))
     }
 
     /// `append_gitignore_entry`: the single named exception to T-06. Takes no path.

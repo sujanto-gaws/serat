@@ -26,11 +26,19 @@
 //! refused rather than replaced: a rename over a symlink would swap the user's link for a
 //! regular file.
 //!
+//! # Online-only (ADR-0018 C1, SF-12)
+//!
+//! The read goes through `Vault::read`, which never downloads. A `.gitignore` that is
+//! online-only, or cannot be read for any other reason, is **not** read as absent: the
+//! offer is unavailable for this open.
+//!
 //! "Don't ask again" lives in `.serat/prefs.json`, safe under C-02: losing it only shows
 //! the offer again.
 
 use std::path::Path;
+use std::sync::Once;
 
+use serat_core::{VaultError, VaultPath};
 use serat_vault::{Vault, gitignore_ignores_serat};
 
 use crate::error::from_vault_error;
@@ -40,19 +48,37 @@ const IGNORE_FILE: &str = ".gitignore";
 const PREFS_FILE: &str = "prefs.json";
 const DECLINED_KEY: &str = "gitignore_offer_declined";
 
-/// Whether to show the offer for the vault rooted at `root`.
+/// Whether to show the offer for `vault`. Never downloads `.gitignore`; when its bytes
+/// cannot be had, the answer is one that shows no offer (the contract has no
+/// "unavailable", so [`GitignoreOffer::NotAGitRepo`] unless the user declined).
 #[must_use]
-pub fn status(root: &Path) -> GitignoreOffer {
+pub fn status(vault: &Vault) -> GitignoreOffer {
+    let root = vault.root();
     if std::fs::symlink_metadata(root.join(".git")).is_err() {
         return GitignoreOffer::NotAGitRepo;
     }
-    if let Ok(bytes) = std::fs::read(root.join(IGNORE_FILE))
-        && gitignore_ignores_serat(&bytes)
-    {
-        return GitignoreOffer::AlreadyIgnored;
-    }
+    let unavailable = match VaultPath::new(IGNORE_FILE).and_then(|path| vault.read(&path)) {
+        Ok(file) if gitignore_ignores_serat(&file.bytes) => {
+            return GitignoreOffer::AlreadyIgnored;
+        }
+        Ok(_) | Err(VaultError::NotFound { .. }) => false,
+        Err(VaultError::NotLocal { .. }) => {
+            static LOGGED: Once = Once::new();
+            LOGGED.call_once(|| {
+                eprintln!(
+                    "serat: .gitignore is stored online only and was not downloaded; \
+                     no ignore offer"
+                );
+            });
+            true
+        }
+        Err(_) => true,
+    };
     if declined(root) {
         return GitignoreOffer::Declined;
+    }
+    if unavailable {
+        return GitignoreOffer::NotAGitRepo;
     }
     GitignoreOffer::Offer
 }
@@ -96,6 +122,8 @@ fn parse_prefs(bytes: &[u8]) -> serde_json::Map<String, serde_json::Value> {
         .unwrap_or_default()
 }
 
+// Serat's own file under `.serat/`, not a vault file (ADR-0018 C1).
+#[allow(clippy::disallowed_methods)]
 fn declined(root: &Path) -> bool {
     std::fs::read(root.join(".serat").join(PREFS_FILE))
         .map(|b| parse_prefs(&b))
@@ -108,6 +136,10 @@ fn declined(root: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn status(root: &Path) -> GitignoreOffer {
+        super::status(&vault_of(root))
+    }
 
     /// A temp directory that derefs to its path and is removed on drop.
     struct Root(tempfile::TempDir);
@@ -249,5 +281,21 @@ mod tests {
         decline(&vault_of(&r)).unwrap();
         append(&vault_of(&r)).unwrap();
         assert_eq!(status(&r), GitignoreOffer::AlreadyIgnored);
+    }
+
+    #[test]
+    fn an_online_only_gitignore_is_not_opened_offered_or_replaced() {
+        let r = root("online-only");
+        std::fs::create_dir(r.join(".git")).unwrap();
+        std::fs::write(r.join(".gitignore"), "target\n").unwrap();
+        let cold = vault_of(&r).with_not_local(|rel| rel == ".gitignore");
+        assert_eq!(super::status(&cold), GitignoreOffer::NotAGitRepo);
+        assert!(append(&cold).is_err());
+        assert_eq!(cold.byte_opens(), 0);
+        assert_eq!(std::fs::read(r.join(".gitignore")).unwrap(), b"target\n");
+        // Control: the same file, local, is read once and offered.
+        let local = vault_of(&r);
+        assert_eq!(super::status(&local), GitignoreOffer::Offer);
+        assert_eq!(local.byte_opens(), 1);
     }
 }

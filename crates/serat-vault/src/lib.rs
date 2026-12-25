@@ -303,13 +303,17 @@ impl Vault {
 
     /// The only place this crate opens a vault file to read its bytes (ADR-0018 item 4;
     /// clippy's `disallowed-methods` holds the rest of the crate to it).
-    fn open_file(&self, absolute: &Path) -> std::io::Result<fs::File> {
+    fn open_counted(
+        &self,
+        absolute: &Path,
+        options: &fs::OpenOptions,
+    ) -> std::io::Result<fs::File> {
         #[cfg(any(test, feature = "test-hooks"))]
         self.seam
             .opens
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         #[allow(clippy::disallowed_methods)]
-        fs::File::open(absolute)
+        options.open(absolute)
     }
 
     /// The gate. With [`Hydrate::No`], refuses on `before` (a stat the caller already
@@ -325,7 +329,9 @@ impl Vault {
             self.refuse_not_local(rel, meta)?;
         }
         let io = |err: std::io::Error| VaultError::io(rel, &err);
-        let file = self.open_file(absolute).map_err(io)?;
+        let file = self
+            .open_counted(absolute, fs::OpenOptions::new().read(true))
+            .map_err(io)?;
         let stat = file.metadata().map_err(io)?;
         if hydrate == Hydrate::No {
             self.refuse_not_local(rel, &stat)?;
@@ -472,6 +478,50 @@ impl Vault {
         path: &VaultPath,
     ) -> Result<(PathBuf, Option<fs::Metadata>), VaultError> {
         self.resolve_segments_meta(path.as_str().split('/'), path.as_str())
+    }
+
+    /// [`Vault::resolve`] that refuses an online-only file from the `lstat` the walk down
+    /// already took, so the caller never opens it (ADR-0018 item 9).
+    ///
+    /// # Errors
+    ///
+    /// As [`Vault::resolve`], and [`VaultError::NotLocal`].
+    pub fn resolve_cold(&self, path: &VaultPath) -> Result<PathBuf, VaultError> {
+        let (absolute, meta) = self.resolve_meta(path)?;
+        if let Some(meta) = meta {
+            self.refuse_not_local(path.as_str(), &meta)?;
+        }
+        Ok(absolute)
+    }
+
+    /// The gate for a caller that streams the file itself (the asset scheme): opens
+    /// read-only and **never downloads**. The handle's metadata is tested before the
+    /// caller can read a byte. Call [`Vault::resolve_cold`] first, which refuses without
+    /// opening; containment stays with the caller.
+    ///
+    /// `custom_flags` are extra `open(2)` flags on Unix (`O_NOFOLLOW`, `O_NONBLOCK`), and
+    /// are ignored elsewhere.
+    ///
+    /// # Errors
+    ///
+    /// [`VaultError::NotLocal`], or [`VaultError::Io`].
+    pub fn open_cold(
+        &self,
+        absolute: &Path,
+        rel: &str,
+        custom_flags: i32,
+    ) -> Result<fs::File, VaultError> {
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, custom_flags);
+        #[cfg(not(unix))]
+        let _ = custom_flags;
+        let io = |err: std::io::Error| VaultError::io(rel, &err);
+        let file = self.open_counted(absolute, &options).map_err(io)?;
+        let stat = file.metadata().map_err(io)?;
+        self.refuse_not_local(rel, &stat)?;
+        Ok(file)
     }
 
     /// Whether the file's bytes are on this machine, without reading it (ADR-0018 item

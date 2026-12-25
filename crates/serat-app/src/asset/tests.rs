@@ -1669,3 +1669,86 @@ needs_a_window!(
     webkitgtk_and_wkwebview_deliver_a_custom_scheme_206_with_these_headers,
     "ADR-0017's open question: if either does not, that platform uses read_asset_range"
 );
+
+// ---------------------------------------------------------------------------
+// Online-only files (ADR-0018 item 9; FR-VLT-12, US-43)
+// ---------------------------------------------------------------------------
+
+/// A vault with a `.git` directory, a `.gitignore`, `photo.png` and `doc.pdf`.
+fn cloud_fixture(name: &str) -> Fx {
+    let fx = Fx::new(name);
+    fs::create_dir_all(fx.base.join("vault/.git")).unwrap();
+    fx.put(".gitignore", b"target\n");
+    fx.put("photo.png", b"PNGBYTES");
+    fx.put("doc.pdf", b"PDFBYTES");
+    fx
+}
+
+fn all_online_only(fx: &Fx) -> Vault {
+    Vault::open(fx.base.join("vault"))
+        .unwrap()
+        .with_not_local(|_| true)
+}
+
+#[test]
+fn opening_a_vault_and_painting_its_assets_opens_no_online_only_file() {
+    let mut fx = cloud_fixture("cloud-cold");
+    fx.vault = all_online_only(&fx);
+    fx.vault.walk().unwrap();
+    assert_eq!(
+        crate::gitignore::status(&fx.vault),
+        crate::ipc::GitignoreOffer::NotAGitRepo
+    );
+    for platform in BOTH {
+        for method in ["GET", "HEAD"] {
+            for path in ["photo.png", "doc.pdf"] {
+                let spec = Spec {
+                    method,
+                    ..Spec::get(path)
+                };
+                let reply = fx.send(platform, Limits::default(), &spec);
+                assert_eq!(reply.status, 404, "{method} {path}");
+                assert!(reply.body.is_empty());
+            }
+        }
+        let range = Spec::range("doc.pdf", "bytes=0-3");
+        assert_eq!(fx.send(platform, Limits::default(), &range).status, 404);
+    }
+    // The adapter Tauri registers for the scheme.
+    let request = tauri::http::Request::get("serat-asset://localhost/photo.png")
+        .body(Vec::new())
+        .unwrap();
+    let reply = handle(Some(&fx.vault), &fx.budget, Platform::Other, &request);
+    assert_eq!(reply.status, 404);
+
+    let photo = VaultPath::new("photo.png").unwrap();
+    let message = "this file is stored online only and was not downloaded";
+    for refused in [
+        info(&fx.vault, &photo).map(|_| ()),
+        read_range(&fx.vault, &fx.budget, &photo, 0, 4, None).map(|_| ()),
+    ] {
+        assert!(
+            matches!(&refused, Err(IpcError::Io { message: m, .. }) if m == message),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(fx.vault.byte_opens(), 0);
+}
+
+#[test]
+fn a_local_asset_is_served_through_the_gate() {
+    // Control for the test above: the counter does see the scheme's opens.
+    let fx = cloud_fixture("cloud-control");
+    assert_eq!(fx.get(Platform::Other, "photo.png").status, 200);
+    assert_eq!(fx.vault.byte_opens(), 1);
+}
+
+#[test]
+fn a_file_freed_between_the_stat_and_the_open_is_not_read() {
+    // `open_verified` alone, past the stat: the handle re-test refuses.
+    let mut fx = cloud_fixture("cloud-race");
+    fx.vault = all_online_only(&fx);
+    let absolute = fx.vault.root().join("photo.png");
+    assert!(open_verified(&absolute, &fx.vault).is_none());
+    assert_eq!(fx.vault.byte_opens(), 1);
+}

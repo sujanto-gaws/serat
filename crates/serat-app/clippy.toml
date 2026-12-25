@@ -1,0 +1,10 @@
+# ADR-0018 item 4: vault bytes are read only through serat-vault's gate, or an online-only
+# file is downloaded behind the user's back. The one production `#[allow]`s are reads of
+# files that are not the user's: the app settings and `.serat/prefs.json`.
+disallowed-methods = [
+    { path = "std::fs::read", reason = "read through serat-vault (ADR-0018)" },
+    { path = "std::fs::read_to_string", reason = "read through serat-vault (ADR-0018)" },
+    { path = "std::fs::File::open", reason = "read through serat-vault (ADR-0018)" },
+    { path = "std::fs::OpenOptions::open", reason = "read through serat-vault (ADR-0018)" },
+    { path = "std::fs::copy", reason = "it reads its source: use serat-vault (ADR-0018)" },
+]
