@@ -1,0 +1,84 @@
+# Extraction sandbox
+
+**Status:** spike result (task #244). Linux is implemented and tested; Windows and macOS are designed from their documentation and **nothing on either has been run**.
+**Serves:** NFR-SEC-03, NFR-REL-03, FR-BIN-07, NFR-PRF-09. **Honours:** ADR-0004, ADR-0024, C-02. **Threats:** T-03, T-06.
+**Code:** `crates/serat-extract-worker` (`sandbox`, the `serat-extract-spike` child, `tests/sandbox.rs`).
+
+## What the spike shows
+
+The child confines itself, reads one inherited descriptor (fd 0) to its end and writes stdout. The parent puts the memory limit on it before sending any input, and kills it on the clock. The tests show that `openat`, `socket`, `connect` and a read of any other descriptor each kill the child, and that the same calls succeed in an unconfined control arm.
+
+`run` and `ExtractError` in the spike are a stand-in for the supervisor, which belongs to `serat-extract` (ADR-0024). The spike does not speak the protocol of `contracts/extractor.rs`, and no format is parsed.
+
+## Three operating systems
+
+| | Linux (run) | Windows (not run) | macOS (not run) |
+|---|---|---|---|
+| Network | seccomp allow-list: `socket`, `connect` and `io_uring_setup` are not on it | AppContainer with no capabilities: `CreateAppContainerProfile`, then `CreateProcessW` with `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES`. A job object and a restricted token **do not block the network** | `sandbox_init`, or `/usr/bin/sandbox-exec -p` with `(version 1) (deny default)`; or an XPC service with `com.apple.security.app-sandbox` and no network entitlement |
+| Files | no `openat`; `read` on fd 0 only; `write` on fds 1 and 2; anonymous `mmap` only | AppContainer, plus `CreateRestrictedToken(DISABLE_MAX_PRIVILEGE)` and low integrity | the same profile, allowing only the reads the loader needs |
+| New processes | no `clone`, `fork` or `execve` | `JOB_OBJECT_LIMIT_ACTIVE_PROCESS` = 1 | `(deny process-fork)`, `(deny process-exec*)` |
+| Memory | `RLIMIT_AS`, set by the parent with `prlimit` and again by the child with `setrlimit` | `CreateJobObjectW`, `SetInformationJobObject` with `JOB_OBJECT_LIMIT_PROCESS_MEMORY`, `AssignProcessToJobObject` on a `CREATE_SUSPENDED` child | no known kernel cap (below) |
+| Wall clock | parent: deadline, `SIGKILL` | parent: deadline, `TerminateJobObject` | parent: deadline, `SIGKILL` |
+| Parent dies | `PR_SET_PDEATHSIG` | `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` | the child sees EOF or `EPIPE`; a hung child is not killed |
+| Crash dumps | `PR_SET_DUMPABLE` = 0 and `RLIMIT_CORE` = 0 | `JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION`; Windows Error Reporting settings still to be checked | `RLIMIT_CORE` = 0; the system crash reporter still writes a report |
+| Cannot enforce | a share of the CPU; resident memory (the cap is on address space); a total over several workers; anything against a kernel flaw. A kill does not say which call caused it (the audit log does) | a system-call filter: the child can still call any Win32 function its token permits, and read what `ALL APPLICATION PACKAGES` may read | a memory cap: `RLIMIT_AS` is not reliably enforced. `sandbox-exec` and the profile language are deprecated and undocumented. A child using `com.apple.security.inherit` gets the app's rights, network included once P4 adds it, so inheritance is not usable |
+
+The workspace forbids `unsafe`, so each platform needs a maintained crate with a safe API. On Linux these are `seccompiler` and `rustix`. For Windows the candidates are `win32job` (job objects) and `rappct` (AppContainer); for macOS none is named. Neither Windows candidate has been evaluated. Where no safe wrapper exists, an ADR must rule on the exception (ADR-0024 decision 5).
+
+### Why `seccompiler`
+
+It is pure Rust with one dependency (`libc`), maintained by the rust-vmm project for Firecracker, and Apache-2.0 OR BSD-3-Clause. Rejected: `libseccomp` (bindings that need the C library at build and run time), `extrasafe` (a layer of preset rules over `seccompiler`, more than this list needs) and `syscallz` (also over the C library). Landlock restricts paths, which a worker that opens nothing does not need; see the first finding below for when it would.
+
+## When the sandbox cannot be set up
+
+Capability degrades and nothing else breaks (design goal 5). The worker reads nothing and reports `ConfinementUnavailable`; on a platform with no implementation the parent does not spawn at all. The supervisor then turns extraction off for the session. Asset rows stay indexed, typed and linkable, and they stay `pending`, because this failure is not cached. The index status must say that extraction is off and why. `contracts/ipc.rs` has no field for that yet.
+
+There is no unconfined fallback and no setting that creates one.
+
+## Findings for the contract and the ADR
+
+1. **Send the bytes, not the path.** `contracts/extractor.rs` has the worker confine itself and then open `Request::path`. That needs `openat` on the allow-list, which lets a subverted parser read any file of the user's unless Landlock (kernel 5.13 or later) is added. The spike instead streams the file to stdin after the parent has opened it. Proposed: the `Request` line, then the file's bytes, then EOF. The hash check stays. The same design serves all three platforms.
+2. **No kind for a sandbox violation.** It maps to `FailureKind::Crashed`. A `SandboxViolation` kind, cacheable and not limit-caused, would keep a hostile file apart from a bug.
+3. **The child runs before the parent's limit lands.** It must not allocate from input until input arrives, which a worker that reads its request first satisfies.
+4. **A refused allocation aborts** (`SIGABRT`), so it reads as `Crashed`, as the contract already allows.
+
+## Spawn cost, an input to NFR-PRF-09
+
+One child: spawn, `prlimit`, confinement, an empty input, one line out, exit and reap. 100 iterations, release build, 4 cores of an Intel Xeon at 2.30 GHz, Linux 6.18, as root in a VM. The ranges span repeated runs:
+
+| | p50 | p95 |
+|---|---|---|
+| Confined | 1.65 to 1.67 ms | 1.82 to 2.13 ms |
+| Unconfined control | 1.46 to 1.50 ms | 1.64 to 1.77 ms |
+
+Those runs had the machine nearly idle. Repeated under other builds (load average 5 to 6), the confined p50 stayed between 1.59 and 1.77 ms and its p95 rose to between 3.7 and 4.5 ms, and worse at load 8. The p50 is the steady figure; the p95 is a property of the machine's load.
+
+The synthetic 20k vault has 200 assets (preset `20k`: 90 PDF, 24 DOCX, 20 XLSX, 50 PNG, 16 JPG).
+
+| Children | at p50 (1.67 ms) | at p95 (2.13 ms) |
+|---|---|---|
+| 200, every asset | 0.33 s | 0.43 s |
+| 134, the assets with an extractor | 0.22 s | 0.29 s |
+
+Under load, at a p95 of 4.5 ms, 200 children come to 0.9 s. These are sums of one child after another; the queue runs up to four at once. It is a floor: the spike's binary is 0.6 MB and parses nothing, and a real worker is larger. Against it the confinement adds about 0.2 ms at p50, so process-per-file costs well under a second on this vault.
+
+To repeat: `cargo test --release -p serat-extract-worker --test spawn_cost -- --ignored --nocapture`.
+
+## Not verified
+
+- aarch64 Linux: the list was run on x86_64 only, and libc's calls differ by architecture and version. A call missing from the list kills the worker, so each target needs the tests run on it.
+- A real parser under this list. A library that starts a thread, reads the clock through a system call or maps a file will be killed, and the list is then reviewed rather than widened by default.
+- Debug builds allow `fcntl(F_GETFD)`, which std uses there before closing a file. Release builds do not.
+
+## Follow-up tasks
+
+| # | Task | Owner | Serves |
+|---|---|---|---|
+| #255 | Amend `contracts/extractor.rs` for findings 1 and 2 | architect | NFR-SEC-03 |
+| #256 | `[P2/impl]` `serat-extract`: supervisor and cache on this sandbox | rust-core-dev | FR-BIN-07, FR-BIN-08, NFR-REL-03 |
+| #257 | `[P2/impl]` PDF worker, then one task per format in D6's order | rust-core-dev | FR-BIN-05, FR-BIN-06 |
+| #258 | `[P2/impl]` Windows confinement: AppContainer and job object | rust-core-dev | NFR-SEC-03 |
+| #259 | `[P2/impl]` macOS confinement, including a memory limit | rust-core-dev | NFR-SEC-03 |
+| #260 | `[P2/impl]` the extraction queue in `serat-index` (ADR-0024 decision 4) | rust-core-dev | FR-BIN-09 |
+| #261 | Index status: extraction off, and why | tauri-app-dev | FR-BIN-10 |
+| #262 | Ship and sign the worker binaries with the app | release-engineer | NFR-SEC-03 |
