@@ -61,7 +61,9 @@ fn only_an_explicit_open_reads_a_not_local_file() {
     ));
     assert_eq!(vault.byte_opens(), 0);
     assert_eq!(vault.read_hydrating(&n).expect("read").bytes, b"# N\n");
-    vault.hydrate(&n).expect("hydrate");
+    vault
+        .hydrate_with(&n, |_| std::ops::ControlFlow::Continue(()))
+        .expect("hydrate");
     assert_eq!(vault.byte_opens(), 2);
     assert!(matches!(
         vault.read_hydrating(&path(".Serat/index.db")),

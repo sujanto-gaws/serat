@@ -226,13 +226,9 @@ pub struct VaultOpened {
 #[ts(export)]
 pub struct ReadFileArgs {
     /// Vault-relative, `/`-separated.
+    /// An online-only file answers `IpcError::NotLocal` and nothing is read; `hydrate`
+    /// downloads it first (ADR-0018 item 10).
     pub path: String,
-    /// The user is explicitly opening this one file, so an online-only file is
-    /// downloaded (ADR-0018 item 5). Absent means `false`: the command answers
-    /// `IpcError::NotLocal` and reads nothing.
-    #[serde(default)]
-    #[ts(as = "Option<bool>", optional)]
-    pub hydrate: bool,
 }
 
 /// A file, as read from disk.
@@ -802,8 +798,8 @@ pub enum IpcError {
         path: String,
     },
 
-    /// The file is stored online only and was not downloaded (ADR-0018). Only a
-    /// command told to (`hydrate`), a save, or a reconciliation of an open note that
+    /// The file is stored online only and was not downloaded (ADR-0018). Only the
+    /// `hydrate` command, a save, or a reconciliation of an open note that
     /// changed remotely downloads.
     NotLocal {
         /// Vault-relative path.
@@ -2124,13 +2120,9 @@ pub const ASSET_SCHEME: &str = "serat-asset";
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct AssetArgs {
-    /// Vault-relative path.
+    /// Vault-relative path. An online-only asset is not opened and `AssetInfo::local`
+    /// says so; `hydrate` downloads it first (ADR-0018 item 10).
     pub path: String,
-    /// Download an online-only asset first, without loading it whole (ADR-0018 item
-    /// 10). Absent means `false`: nothing is opened and `AssetInfo::local` says so.
-    #[serde(default)]
-    #[ts(as = "Option<bool>", optional)]
-    pub hydrate: bool,
 }
 
 /// An asset's metadata.

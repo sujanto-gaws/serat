@@ -4,6 +4,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use jiff::Timestamp;
+use jiff::tz::{TimeZone, offset};
 use rusqlite::Connection;
 use serat_index::query::{TableSizes, WARN_WORK};
 
@@ -298,5 +300,41 @@ fn a_today_that_is_not_a_day_is_refused() {
             panic!("{today:?} was accepted");
         };
         assert_eq!(diagnostics[0].code, "bad-date", "{today:?}");
+    }
+}
+
+#[test]
+fn today_is_the_day_in_the_users_zone_not_in_utc() {
+    let day_at = |instant: &str, hours: i8| {
+        let zone = TimeZone::fixed(offset(hours));
+        super::day_of(
+            &instant
+                .parse::<Timestamp>()
+                .expect("instant")
+                .to_zoned(zone),
+        )
+    };
+    assert_eq!(day_at("2026-12-31T23:30:00Z", 0), "2026-12-31");
+    assert_eq!(day_at("2026-12-31T23:30:00Z", 2), "2027-01-01");
+    assert_eq!(day_at("2027-01-01T00:30:00Z", -5), "2026-12-31");
+    // Either side of the leap day's midnight.
+    assert_eq!(day_at("2028-02-28T22:59:59Z", 1), "2028-02-28");
+    assert_eq!(day_at("2028-02-28T23:00:00Z", 1), "2028-02-29");
+}
+
+#[test]
+fn a_today_is_a_leap_day_only_in_a_leap_year() {
+    for day in ["2000-02-29", "2028-02-29"] {
+        assert!(super::is_day(day), "{day:?} was refused");
+    }
+    for day in [
+        "2026-02-29",
+        "2100-02-29",
+        "20280229",
+        "+002028-02-29",
+        "-002026-03-01",
+        "-000001-01-01",
+    ] {
+        assert!(!super::is_day(day), "{day:?} was accepted");
     }
 }

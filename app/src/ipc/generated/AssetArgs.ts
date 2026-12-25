@@ -11,11 +11,7 @@
  */
 export type AssetArgs = { 
 /**
- * Vault-relative path.
+ * Vault-relative path. An online-only asset is not opened and `AssetInfo::local`
+ * says so; `hydrate` downloads it first (ADR-0018 item 10).
  */
-path: string, 
-/**
- * Download an online-only asset first, without loading it whole (ADR-0018 item
- * 10). Absent means `false`: nothing is opened and `AssetInfo::local` says so.
- */
-hydrate?: boolean, };
+path: string, };
