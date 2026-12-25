@@ -11,14 +11,20 @@
 //! must show a range search on the typed column's index. The same ranges behind
 //! `from type:stock` are held to the same limit and may not scan `fields`; which
 //! index the planner starts them from depends on the statistics, so it is not pinned.
-//! A range on an undeclared text field is printed for comparison and judged by nothing.
+//! No judged plan may scan `notes` or `fields`.
+//!
+//! The control, a range on an undeclared text field, is printed and judged by nothing.
+//! It is a range search too, on `ix_fields_key_text`, so a time like the typed ones is
+//! expected: it shows no typed-against-untyped gain, and it is not the full-scan shape
+//! that paging (#280) would have to be judged on.
 //!
 //! p95 under 100 ms is asserted with `SERAT_BUDGET_ASSERT=1`, which the
 //! `prf05-range-scan` job sets; otherwise it is reported. The plan is always
 //! asserted. This is one sub-case of TC-036, not the NFR-PRF-05 suite, and not a
 //! gate figure.
 //!
-//! The only test in this binary, so no other test loads the machine while it is timed.
+//! The other test in this binary only reads strings, so nothing loads the machine
+//! while this one is timed.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -157,16 +163,44 @@ fn plan(conn: &Connection, compiled: &Compiled) -> Vec<String> {
         .collect()
 }
 
-/// Whether a plan line walks a whole table: `notes` is `n`, `fields` is `x` or `f<n>`.
+/// Whether a plan line walks `notes` (`n`) or `fields` (`x`, `f<k>`) from end to end.
+/// `SCAN` does so even `USING INDEX`; a range or a lookup reads `SEARCH`. A scan of a
+/// materialised step (`SCAN s`) is not one.
 fn full_scan(line: &str) -> bool {
     let Some(rest) = line.strip_prefix("SCAN ") else {
         return false;
     };
     let table = rest.split(' ').next().unwrap_or_default();
-    let fields = table
+    let pivot = table
         .strip_prefix('f')
-        .is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()));
-    (fields || table == "x" || table == "fields") && !rest.contains("INDEX")
+        .is_some_and(|k| !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit()));
+    pivot || matches!(table, "n" | "x" | "notes" | "fields")
+}
+
+#[test]
+fn a_scan_of_notes_or_fields_is_refused_even_through_an_index() {
+    // Hand-written: each passes a check for the typed index alone.
+    let plan = [
+        "SCAN n",
+        "SEARCH f1 USING INDEX ix_fields_key_num (key=? AND val_num>? AND val_num<?)",
+    ];
+    assert!(plan.iter().any(|l| full_scan(l)));
+    for line in [
+        "SCAN f1 USING INDEX ix_fields_key_num",
+        "SCAN f12",
+        "SCAN x USING COVERING INDEX ix_fields_note_key",
+        "SCAN n USING INDEX ix_notes_type",
+    ] {
+        assert!(full_scan(line), "{line}");
+    }
+    for line in [
+        "SCAN s",
+        "SCAN base",
+        "SEARCH n USING INTEGER PRIMARY KEY (rowid=?)",
+        "MATERIALIZE base",
+    ] {
+        assert!(!full_scan(line), "{line}");
+    }
 }
 
 #[test]
@@ -258,7 +292,7 @@ fn a_typed_range_over_ten_thousand_notes_is_an_indexed_scan_under_100_ms() {
             true,
         ),
         (
-            "control: undeclared text range",
+            "control: undeclared text range (indexed)",
             "notes",
             "code >= \"10\" and code <= \"20\"",
             "code",
