@@ -3314,6 +3314,7 @@ dependencies = [
 name = "serat-index"
 version = "0.0.0"
 dependencies = [
+ "blake3",
  "rusqlite",
  "serat-core",
  "serde",
@@ -3327,7 +3328,6 @@ version = "0.0.0"
 dependencies = [
  "blake3",
  "comrak",
- "regex",
  "serat-core",
 ]
 

@@ -13,9 +13,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serat_core::{
-    Block, BlockKind, ByteRange, ContentHash, EchoGuard, Field, FieldSource, FieldValue, Link,
-    LinkKind, LinkTarget, LoadedNote, NoteKind, NoteMeta, NoteParser, NoteSource, ParseError,
-    ParsedNote, SourceEntry, Task, VaultError, VaultPath,
+    Block, BlockKind, ByteRange, ContentHash, EchoGuard, Field, FieldOwner, FieldSource,
+    FieldValue, Link, LinkKind, LinkTarget, LoadedNote, NoteKind, NoteMeta, NoteParser, NoteSource,
+    ParseError, ParsedNote, SourceEntry, Task, VaultError, VaultPath,
 };
 
 /// A vault that lives in a `Vec`.
@@ -167,6 +167,8 @@ impl NoteParser for LineParser {
                 parsed.fields.push(Field {
                     key: key.trim().to_owned(),
                     value: FieldValue::Text(value.trim().to_owned()),
+                    literals: vec![value.trim().to_owned()],
+                    owner: FieldOwner::Note,
                     source: FieldSource::Inline,
                     range,
                     value_range: ByteRange::new(range.end - value.trim().len(), range.end),

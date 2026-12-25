@@ -20,6 +20,7 @@
 //! extraction types arrive in P2 with the phases that need them.
 
 pub mod block;
+pub mod coerce;
 pub mod error;
 pub mod field;
 pub mod fold;
@@ -30,6 +31,7 @@ pub mod locality;
 pub mod mime;
 pub mod note;
 pub mod path;
+pub mod schema;
 pub mod span;
 pub mod task;
 pub mod traits;
@@ -37,8 +39,9 @@ pub mod tree;
 pub mod verbatim;
 
 pub use block::{Block, BlockKind};
+pub use coerce::ScalarKind;
 pub use error::{IndexError, ParseError, SeratError, VaultError};
-pub use field::{Field, FieldKind, FieldSource, FieldValue};
+pub use field::{Field, FieldKind, FieldOwner, FieldSource, FieldValue};
 pub use fold::fold_case;
 pub use hash::ContentHash;
 pub use ids::{BlockId, FieldId, NoteId};
@@ -48,6 +51,7 @@ pub use mime::{
 };
 pub use note::{IndexOp, LoadedNote, NoteKind, NoteMeta, ParsedNote, SourceEntry};
 pub use path::{Platform, VaultPath};
+pub use schema::{Declaration, FieldSpec, SchemaProvider, TypeSpec, Violation};
 pub use span::ByteRange;
 pub use task::Task;
 pub use traits::{EchoGuard, IndexWriter, NoteParser, NoteSource};

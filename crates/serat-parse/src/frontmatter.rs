@@ -46,9 +46,9 @@
 //! goal 5): the frontmatter's *other* keys, and the whole rest of the file, still
 //! index.
 
-use serat_core::{ByteRange, Field, FieldSource, FieldValue};
+use serat_core::{ByteRange, Field, FieldOwner, FieldSource, FieldValue};
 
-use crate::inline_fields::{infer_scalar, infer_value};
+use crate::inline_fields::infer_value;
 
 /// What frontmatter parsing found, beyond the field rows themselves.
 pub(crate) struct Frontmatter {
@@ -114,25 +114,36 @@ pub(crate) fn parse(bytes: &[u8], content_range: ByteRange) -> Frontmatter {
             continue;
         }
 
+        // A trailing comment is not part of the value, and so not of the range a
+        // write replaces (ADR-0008 Amendment 1 §2).
+        let value_text = value_text[..value_end(value_text)].trim_end();
         let value_start = line_start + value_offset;
-        let value_end = value_start + value_text.len();
-        let value_range = ByteRange::new(value_start, value_end);
-        let key_range = ByteRange::new(line_start, value_end);
+        let end = value_start + value_text.len();
+        let value_range = ByteRange::new(value_start, end);
+        let key_range = ByteRange::new(line_start, end);
 
+        // A quoted scalar is text, whatever it looks like (ADR-0021 Amendment 1 §2).
+        let quoted = quoted_scalar(value_text);
         if key == "title" {
-            title = Some(strip_quotes(value_text).to_owned());
+            title = Some(quoted.unwrap_or(value_text).to_owned());
         }
         if key == "type" {
-            note_type = Some(strip_quotes(value_text).to_owned());
+            note_type = Some(quoted.unwrap_or(value_text).to_owned());
         }
+        let (value, literals) = match quoted {
+            Some(inner) => (FieldValue::Text(inner.to_owned()), vec![inner.to_owned()]),
+            None => infer_value(value_text),
+        };
 
         fields.push(Field {
             key: key.to_owned(),
-            value: infer_value(strip_quotes(value_text)),
+            value,
+            literals,
             source: FieldSource::Frontmatter,
             range: key_range,
             value_range,
             block_ord: None,
+            owner: FieldOwner::Note,
         });
     }
 
@@ -146,7 +157,7 @@ pub(crate) fn parse(bytes: &[u8], content_range: ByteRange) -> Frontmatter {
 /// Every line of the frontmatter body, skipping the opening and closing delimiter
 /// lines, paired with its byte offset relative to the start of the body (the byte
 /// right after the opening `---` line's newline).
-fn body_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
+pub(crate) fn body_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
     let mut lines = text.split('\n');
     lines.next(); // the opening "---"
     let mut offset = text
@@ -170,14 +181,14 @@ fn body_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
 /// for anything this subset does not cover — a comment, a blank line, a `- item`
 /// line (block lists are read by [`parse`] when it sees a key with no inline value,
 /// see [`block_list`]).
-fn split_key_value(line: &str) -> Option<(&str, &str, usize)> {
+pub(crate) fn split_key_value(line: &str) -> Option<(&str, &str, usize)> {
     let trimmed = line.trim_start();
     let indent = line.len() - trimmed.len();
     if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('-') {
         return None;
     }
-    let (key, rest) = trimmed.split_once(':')?;
-    let key = key.trim();
+    let (raw_key, rest) = trimmed.split_once(':')?;
+    let key = raw_key.trim();
     if key.is_empty()
         || !key
             .chars()
@@ -187,7 +198,8 @@ fn split_key_value(line: &str) -> Option<(&str, &str, usize)> {
     }
     let value_in_rest = rest.len() - rest.trim_start().len();
     let value = rest.trim_start().trim_end_matches('\r').trim_end();
-    let value_offset = indent + key.len() + 1 + value_in_rest;
+    // From the untrimmed key, so `status : active` does not shift the range.
+    let value_offset = indent + raw_key.len() + 1 + value_in_rest;
     Some((key, value, value_offset))
 }
 
@@ -195,7 +207,7 @@ fn split_key_value(line: &str) -> Option<(&str, &str, usize)> {
 /// `from`: blank and comment lines, lines indented deeper than the key, and `-`
 /// items at the key's own indent. A line at the key's indent that is not an item is
 /// the next sibling key, never a child.
-fn continuation_end(lines: &[(usize, &str)], from: usize, key_indent: usize) -> usize {
+pub(crate) fn continuation_end(lines: &[(usize, &str)], from: usize, key_indent: usize) -> usize {
     let mut end = from;
     for (at, (_, raw)) in lines.iter().enumerate().skip(from) {
         let line = raw.trim_end_matches('\r');
@@ -217,7 +229,7 @@ fn continuation_end(lines: &[(usize, &str)], from: usize, key_indent: usize) -> 
 }
 
 /// `-` alone or followed by a space/tab: a sequence entry marker.
-fn is_item_marker(trimmed: &str) -> bool {
+pub(crate) fn is_item_marker(trimmed: &str) -> bool {
     let mut chars = trimmed.chars();
     chars.next() == Some('-') && matches!(chars.next(), None | Some(' ' | '\t'))
 }
@@ -226,6 +238,7 @@ fn is_item_marker(trimmed: &str) -> bool {
 /// are not one (module doc: what is refused). `lines` carries file-absolute offsets.
 fn block_list(key: &str, key_line_start: usize, lines: &[(usize, &str)]) -> Option<Field> {
     let mut items = Vec::new();
+    let mut literals = Vec::new();
     let mut indent = None;
     let mut first_marker = None;
     let mut last_end = None;
@@ -245,55 +258,46 @@ fn block_list(key: &str, key_line_start: usize, lines: &[(usize, &str)]) -> Opti
         let body_offset = this_indent + 1 + (after_marker.len() - body.len());
         first_marker.get_or_insert(line_start + this_indent);
 
-        let Some((value, length)) = item_scalar(body)? else {
+        let Some((value, literal, length)) = item_scalar(body)? else {
             continue; // null item
         };
         last_end = Some(line_start + body_offset + length);
         items.push(value);
+        literals.push(literal.to_owned());
     }
 
     let (first, last) = (first_marker?, last_end?);
     Some(Field {
         key: key.to_owned(),
         value: FieldValue::List(items),
+        literals,
         source: FieldSource::Frontmatter,
         range: ByteRange::new(key_line_start, last),
         value_range: ByteRange::new(first, last),
         block_ord: None,
+        owner: FieldOwner::Note,
     })
 }
 
 /// One block-list item's text. The outer `None` is a refusal; `Some(None)` is a null
-/// (empty) item; `Some(Some((value, len)))` is a scalar and how many bytes of `body`
-/// it spans (quotes included, trailing comment excluded).
-pub(crate) fn item_scalar(body: &str) -> Option<Option<(FieldValue, usize)>> {
-    let quote = match body.chars().next() {
+/// (empty) item; `Some(Some((value, literal, len)))` is a scalar, its literal with
+/// quotes removed, and how many bytes of `body` it spans (quotes included, trailing
+/// comment excluded).
+pub(crate) fn item_scalar(body: &str) -> Option<Option<(FieldValue, &str, usize)>> {
+    match body.chars().next() {
         None | Some('#') => return Some(None),
-        Some(q @ ('"' | '\'')) => q as u8,
+        Some('"' | '\'') => {
+            let close = closing_quote(body)?;
+            let rest = body[close + 1..].trim_start();
+            if !rest.is_empty() && !rest.starts_with('#') {
+                return None;
+            }
+            let inner = &body[1..close];
+            return Some(Some((FieldValue::Text(inner.to_owned()), inner, close + 1)));
+        }
         Some('[' | '{' | '&' | '*' | '!' | '|' | '>' | '%' | '@' | '`' | '?') => return None,
         Some('-') if is_item_marker(body) => return None,
-        Some(_) => 0,
-    };
-
-    if quote != 0 {
-        let bytes = body.as_bytes();
-        let mut at = 1;
-        let close = loop {
-            match *bytes.get(at)? {
-                b'\\' if quote == b'"' => at += 2,
-                b'\'' if quote == b'\'' && bytes.get(at + 1) == Some(&b'\'') => at += 2,
-                b if b == quote => break at,
-                _ => at += 1,
-            }
-        };
-        let rest = body[close + 1..].trim_start();
-        if !rest.is_empty() && !rest.starts_with('#') {
-            return None;
-        }
-        return Some(Some((
-            FieldValue::Text(body[1..close].to_owned()),
-            close + 1,
-        )));
+        Some(_) => {}
     }
 
     // Plain scalar: ends at ` #` (a comment) or the end of the line.
@@ -306,22 +310,62 @@ pub(crate) fn item_scalar(body: &str) -> Option<Option<(FieldValue, usize)>> {
     if text.ends_with(':') || text.contains(": ") || text.contains(":\t") {
         return None;
     }
-    Some(Some((infer_scalar(text), text.len())))
+    Some(Some((serat_core::coerce::infer(text), text, text.len())))
 }
 
-/// Strip one layer of matching quotes, the way a YAML scanner would for a quoted
-/// scalar. Not unescaping — `\"` inside a double-quoted string is out of scope for
-/// the same reason nested maps are.
-fn strip_quotes(value: &str) -> &str {
-    let bytes = value.as_bytes();
-    if bytes.len() >= 2
-        && ((bytes[0] == b'"' && bytes[bytes.len() - 1] == b'"')
-            || (bytes[0] == b'\'' && bytes[bytes.len() - 1] == b'\''))
-    {
-        &value[1..value.len() - 1]
-    } else {
-        value
+/// The offset of the quote that closes the one `text` starts with, by YAML's rules:
+/// `\\` escapes in a double-quoted scalar, `''` in a single-quoted one.
+fn closing_quote(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let quote = *bytes.first()?;
+    let mut at = 1;
+    loop {
+        match *bytes.get(at)? {
+            b'\\' if quote == b'"' => at += 2,
+            b'\'' if quote == b'\'' && bytes.get(at + 1) == Some(&b'\'') => at += 2,
+            b if b == quote => return Some(at),
+            _ => at += 1,
+        }
     }
+}
+
+/// The inside of a value that is one quoted scalar from end to end. Not unescaping:
+/// `\"` inside a double-quoted string is out of scope for the same reason nested maps
+/// are.
+pub(crate) fn quoted_scalar(value: &str) -> Option<&str> {
+    if !value.starts_with(['"', '\'']) {
+        return None;
+    }
+    (closing_quote(value)? == value.len() - 1).then(|| &value[1..value.len() - 1])
+}
+
+/// Where the value on a `key:` line stops: at a `#` that follows a space or tab and
+/// is not inside a quoted scalar (the value's own, or an item of a flow list), else
+/// at the end.
+pub(crate) fn value_end(value: &str) -> usize {
+    let bytes = value.as_bytes();
+    let flow = bytes.first() == Some(&b'[');
+    // Whether a quote here would open a scalar.
+    let mut item_start = true;
+    let mut at = 0;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'"' | b'\'' if item_start => {
+                // Unterminated: not YAML, so nothing is cut from it.
+                let Some(close) = closing_quote(&value[at..]) else {
+                    return value.len();
+                };
+                at += close;
+                item_start = false;
+            }
+            b'#' if at > 0 && matches!(bytes[at - 1], b' ' | b'\t') => return at,
+            b'[' | b',' if flow => item_start = true,
+            b' ' | b'\t' => {}
+            _ => item_start = false,
+        }
+        at += 1;
+    }
+    value.len()
 }
 
 #[cfg(test)]

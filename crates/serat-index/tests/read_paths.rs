@@ -39,8 +39,8 @@ impl Fixture {
     fn frontmatter(&self, note: &str, key: &str, value: &str) {
         let conn = schema::open(&self.db).expect("writer");
         conn.execute(
-            "INSERT INTO fields (note_id, block_id, key, val_text, source)
-             VALUES ((SELECT id FROM notes WHERE path = ?1), NULL, ?2, ?3, 'frontmatter')",
+            "INSERT INTO fields (note_id, block_id, key, val_text, lit_kind, source, on_task)
+             VALUES ((SELECT id FROM notes WHERE path = ?1), NULL, ?2, ?3, 'text', 'frontmatter', 0)",
             params![note, key, value],
         )
         .expect("insert field");
@@ -263,8 +263,8 @@ fn r3_alone_returns_up_to_five_hundred_in_one_statement_and_clamps_beyond() {
     let f = fixture(&refs);
     let conn = schema::open(&f.db).expect("writer");
     conn.execute(
-        "INSERT INTO fields (note_id, block_id, key, val_text, source)
-         SELECT id, NULL, 'status', 'active', 'frontmatter' FROM notes",
+        "INSERT INTO fields (note_id, block_id, key, val_text, lit_kind, source, on_task)
+         SELECT id, NULL, 'status', 'active', 'text', 'frontmatter', 0 FROM notes",
         [],
     )
     .expect("fields");

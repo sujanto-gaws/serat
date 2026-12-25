@@ -22,13 +22,13 @@ fn fixture() -> Connection {
            (11, 1, 1, 'para', 'not a heading', 51, 70),
            (12, 1, 2, 'heading', 'Risks', 71, 80),
            (13, 2, 0, 'heading', 'Plan', 0, 6);
-         INSERT INTO fields(note_id, key, val_text, source) VALUES
-           (1, 'aliases', 'RM', 'frontmatter'),
-           (1, 'alias', 'Plan of record', 'frontmatter'),
-           (1, 'aliases', NULL, 'frontmatter'),
-           (2, 'status', 'RM', 'frontmatter');
-         INSERT INTO fields(note_id, block_id, key, val_text, source) VALUES
-           (1, 11, 'aliases', 'inline is not an alias', 'inline');",
+         INSERT INTO fields(note_id, key, val_text, lit_kind, source, on_task) VALUES
+           (1, 'aliases', 'RM', 'text', 'frontmatter', 0),
+           (1, 'alias', 'Plan of record', 'text', 'frontmatter', 0),
+           (1, 'aliases', NULL, 'text', 'frontmatter', 0),
+           (2, 'status', 'RM', 'text', 'frontmatter', 0);
+         INSERT INTO fields(note_id, block_id, key, val_text, lit_kind, source, on_task) VALUES
+           (1, 11, 'aliases', 'inline is not an alias', 'text', 'inline', 0);",
     )
     .expect("fixture");
     conn

@@ -15,17 +15,15 @@
 -- SCOPE. This is the P0 subset: notes, blocks, fields, links, tasks, the
 -- full-text index, and the index's own stamp. Deliberately absent, with the
 -- phase that adds them:
---   P2  the extraction columns of assets: page_count, extractor, extractor_ver,
---       content_hash, extracted_at, needs_ocr        — FR-BIN-04..
 --   (assets(note_id, mime, bytes) is the P1 slice and exists since user_version 8,
---   task #17; sidecar_path has been written since the same version.)
+--   task #17; sidecar_path has been written since the same version. The extraction
+--   columns exist since user_version 14; nothing writes them until FR-BIN-04.)
 --   Withdrawn from this list by architecture §4.5 (task #4), reasons kept
 --   because a reason for an absence is the one a remover reads:
 --       ix_links_dst_path — shipped as the partial ix_links_unresolved; a full
 --         index on links(dst_path) would cost the rebuild once per link (F-373)
 --       ix_blocks_ref — UNIQUE(note_id, ord) already indexes note_id, so a
 --         block reference scans one note's dozen blocks
---   P2  types(name, path, spec_json)                — FR-STR-01, FR-STR-02
 --   P4  chunks(id, note_id, block_lo, block_hi, text) and the sqlite-vec
 --       virtual table chunk_vec(chunk_id, embedding FLOAT[384])
 --                                                   — FR-AIX-01, ADR-0009
@@ -110,7 +108,12 @@ PRAGMA synchronous = NORMAL;
 -- user_version 13 (task #184, FR-EDT-03, NFR-CMP-01, US-03): blocks.heading_level, the ATX/setext
 -- level (1..6) of a heading block, NULL for every other kind. R7 returns it so a `[[Note#A#B]]`
 -- subpath can require B to sit under A. Derived from file bytes only (C-02).
-PRAGMA user_version = 13;
+-- user_version 14 (task #240; FR-STR-03, FR-STR-04, FR-STR-05; ADR-0021 and Amendment 1,
+-- ADR-0008 Amendment 1): fields.lit_kind and fields.on_task, val_text is the literal as
+-- written, the types and types_stale tables. The derivation changes too: bracketed and
+-- indented inline fields, none in code or raw HTML, quoted values are text, dates are real
+-- ones and stored with T, and a frontmatter value ends before its comment.
+PRAGMA user_version = 14;
 
 -- ============================================================================
 -- Tables
@@ -233,9 +236,23 @@ CREATE TABLE notes (
 -- under ADR-0002 costs a rebuild and nothing else. note_id is the rowid, so no
 -- further index is needed, and the cascade is a rowid lookup.
 CREATE TABLE assets (
-    note_id INTEGER PRIMARY KEY REFERENCES notes(id) ON DELETE CASCADE,
-    mime    TEXT    NOT NULL,
-    bytes   INTEGER NOT NULL
+    note_id       INTEGER PRIMARY KEY REFERENCES notes(id) ON DELETE CASCADE,
+    mime          TEXT    NOT NULL,
+    bytes         INTEGER NOT NULL,
+    extract_state TEXT    NOT NULL DEFAULT 'pending'
+                  CHECK (extract_state IN ('pending','extracted','failed','unavailable')),
+    content_hash  TEXT,                    -- blake3 of the bytes the outcome describes; half of the cache key
+    extractor     TEXT,
+    extractor_ver INTEGER,                 -- the other half of the cache key
+    extracted_at  INTEGER,                 -- unix seconds, copied from the cache entry
+    extract_error TEXT,
+    page_count    INTEGER,                 -- pages, slides or sheets
+    needs_ocr     INTEGER CHECK (needs_ocr IS NULL OR needs_ocr IN (0,1)),
+    truncated     INTEGER CHECK (truncated IS NULL OR truncated IN (0,1)),
+                                           -- a limit was reached; the text is incomplete (ADR-0024)
+    CHECK (extract_state NOT IN ('extracted','failed')
+           OR (content_hash IS NOT NULL AND extractor IS NOT NULL AND extractor_ver IS NOT NULL)),
+    CHECK ((extract_state = 'failed') = (extract_error IS NOT NULL))
 );
 
 -- ----------------------------------------------------------------------------
@@ -279,9 +296,9 @@ CREATE TABLE blocks (
 -- ----------------------------------------------------------------------------
 -- fields — the EAV table the query compiler pivots (ADR-0003, §4.2)
 -- ----------------------------------------------------------------------------
--- The value goes in exactly ONE typed column of val_num / val_date / val_bool,
--- chosen at index time from the schema, with val_text always carrying the text
--- projection for display and for untyped fields. That is what lets the compiler
+-- The value goes in at most ONE typed column of val_num / val_date / val_bool,
+-- chosen at index time, with val_text always carrying the literal as written (quotes
+-- removed) for display, untyped fields and re-coercion (ADR-0021 decision 4). That is what lets the compiler
 -- know at plan time which column a comparison touches, so a date range is an
 -- indexed scan and not a per-row string parse (FR-STR-05, NFR-PRF-05).
 --
@@ -293,18 +310,54 @@ CREATE TABLE fields (
     block_id   INTEGER REFERENCES blocks(id) ON DELETE CASCADE,
     key        TEXT    NOT NULL,
     val_text   TEXT,
+    lit_kind   TEXT    NOT NULL CHECK (lit_kind IN ('text','num','date','bool')),
+                                           -- the kind serat-parse inferred, before any declaration
     val_num    REAL,
     val_date   TEXT,                       -- ISO-8601, so lexical order is chronological
     val_bool   INTEGER CHECK (val_bool IS NULL OR val_bool IN (0,1)),
     source     TEXT    NOT NULL CHECK (source IN ('frontmatter','inline')),
+    -- 1: written on a checkbox item, so the task's and not the note's (ADR-0021
+    -- Amendment 1 §1). Every read of a note's own value has on_task = 0. No DEFAULT,
+    -- so a writer that forgets it fails.
+    on_task    INTEGER NOT NULL CHECK (on_task IN (0,1)),
     byte_start INTEGER,                    -- start of the VALUE's bytes: the patch target
     byte_end   INTEGER,
     -- Frontmatter fields belong to the note, inline fields to the block they were
     -- written in. FR-STR-03 indexes both identically; their provenance differs.
     CHECK ((source = 'frontmatter') = (block_id IS NULL)),
+    CHECK (on_task = 0 OR source = 'inline'),
     CHECK ((byte_start IS NULL) = (byte_end IS NULL)),
     CHECK (byte_start IS NULL OR byte_end >= byte_start)
 );
+
+-- ----------------------------------------------------------------------------
+-- types — one row per type note (FR-STR-01, FR-STR-02; ADR-0021, architecture §4.6)
+-- ----------------------------------------------------------------------------
+-- A cache of declarations whose source is the notes (C-02). The key is note_id, not
+-- the name: two notes may declare one name, and both must be visible to report it.
+CREATE TABLE types (
+    note_id       INTEGER PRIMARY KEY REFERENCES notes(id) ON DELETE CASCADE,
+    name          TEXT    NOT NULL,        -- compared exactly with notes.type
+    name_src      TEXT    NOT NULL CHECK (name_src IN ('key','file')),
+                                           -- 'file': recompute name when the note is renamed
+    spec_json     TEXT,                    -- canonical declaration; NULL if the note declares nothing valid
+    spec_hash     TEXT,                    -- blake3 of spec_json; a compiled query carries it
+    problems_json TEXT    NOT NULL DEFAULT '[]',  -- refused entries, for display
+    active        INTEGER NOT NULL DEFAULT 0 CHECK (active IN (0,1)),
+    CHECK ((spec_json IS NULL) = (spec_hash IS NULL)),
+    CHECK (active = 0 OR spec_json IS NOT NULL)
+);
+-- At most one declaration in force per name: the lowest path among the valid ones.
+CREATE UNIQUE INDEX ux_types_active ON types(name) WHERE active = 1;
+
+-- Which types are still being re-coerced (ADR-0021 Amendment 1 §4). Written by the
+-- commit that changes a declaration, removed by the last of the writer's short
+-- re-coercion transactions; the executor refuses a query that consulted a type listed
+-- here.
+CREATE TABLE types_stale (
+    name       TEXT    PRIMARY KEY,         -- a type name, declared or no longer declared
+    after_note INTEGER NOT NULL DEFAULT 0   -- notes of this type up to this id are done
+) WITHOUT ROWID;
 
 -- ----------------------------------------------------------------------------
 -- links — the graph. Backlinks read dst, rollups read src (§4.4)
@@ -367,12 +420,12 @@ CREATE TABLE tasks (
     CHECK (byte_start IS NULL OR byte_end >= byte_start)
 );
 -- due, owner and est are denormalised from inline fields, and serat-index fills
--- them from the field rows it is already writing — not serat-parse. Which keys
--- are special is a schema question, and it becomes the schema registry's answer
--- in P2 (FR-STR-01); putting it in the parser would mean the same decision
--- living in two places, and would give serat-parse domain knowledge that has
--- nothing to do with Markdown. serat-index needs no Markdown knowledge for this
--- either: it reads field keys off rows, never off a document.
+-- them from the field rows it is already writing — not serat-parse. They do NOT
+-- follow declarations (ADR-0021 decision 4): a task query spans notes of every
+-- type, so ix_tasks_open needs due to mean one thing across the vault. They are a
+-- fixed roll-up of the fields on the task's own item, from the inferred value, the
+-- first occurrence of each key in the file (Amendment 1 §1). serat-index needs no
+-- Markdown knowledge for this: it reads field keys off rows, never off a document.
 --
 -- byte_start/byte_end are Task::marker_range — just the character between the
 -- brackets, the smallest possible instance of ADR-0008 (F-237). Mirrors fields'
@@ -482,6 +535,7 @@ CREATE INDEX ix_tasks_open ON tasks(due, note_id) WHERE done = 0;
 -- partial: `child = ?` implies IS NOT NULL, and a NULL child references nothing.
 -- serat-index's writer drops and recreates all four around a bulk load, like
 -- ix_links_unresolved, so a rebuild sorts them once instead of maintaining them.
+-- The four fields indexes above (ix_fields_*) are dropped and recreated the same way.
 CREATE INDEX ix_links_src_block ON links(src_block) WHERE src_block IS NOT NULL;
 CREATE INDEX ix_fields_block ON fields(block_id) WHERE block_id IS NOT NULL;
 CREATE INDEX ix_tasks_block ON tasks(block_id);

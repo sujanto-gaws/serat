@@ -26,17 +26,24 @@
 mod frontmatter;
 mod inline_fields;
 mod line_index;
+mod positions;
 mod text;
+mod type_note;
 mod wikilinks;
 
 use comrak::nodes::{Node, NodeValue};
 use comrak::{Arena, Options, parse_document};
+use std::sync::Arc;
+
+use comrak::options::BrokenLinkCallback;
 use serat_core::{
     Block, BlockKind, ByteRange, Link, LinkKind, LinkTarget, NoteParser, ParseError, ParsedNote,
     Task, VaultPath,
 };
 
+use inline_fields::Item;
 use line_index::LineIndex;
+use wikilinks::Ranges;
 
 /// Parses plain Markdown, with the Obsidian-compatible extensions C-01 permits
 /// (frontmatter, wikilinks, inline fields, tags) because they are ordinary Markdown
@@ -63,7 +70,7 @@ impl NoteParser for CommonMarkParser {
 
         let lines = LineIndex::new(bytes);
         let arena = Arena::new();
-        let root = parse_document(&arena, text, &options());
+        let root = positions::parse(&arena, text);
 
         let mut walker = Walker {
             bytes,
@@ -71,6 +78,7 @@ impl NoteParser for CommonMarkParser {
             blocks: Vec::new(),
             markdown_links: Vec::new(),
             tasks: Vec::new(),
+            task_content: Vec::new(),
             heading_stack: Vec::new(),
             excluded: Vec::new(),
         };
@@ -79,6 +87,7 @@ impl NoteParser for CommonMarkParser {
         let mut fm_range = None;
         let mut title = None;
         let mut note_type = None;
+        let mut declaration = None;
 
         for child in root.children() {
             let (value, sourcepos) = node_kind(child);
@@ -90,15 +99,17 @@ impl NoteParser for CommonMarkParser {
                 fm_fields = parsed.fields;
                 title = parsed.title;
                 note_type = parsed.note_type;
+                if note_type.as_deref() == Some(serat_core::schema::TYPE_NOTE) {
+                    let raw = type_note::read(bytes, range);
+                    declaration = Some(Box::new(serat_core::schema::declare(&raw, path.stem())));
+                }
             } else {
                 walker.walk_block(child, 0);
             }
         }
 
-        let mut fields = fm_fields;
-        for block in &walker.blocks {
-            fields.extend(inline_fields::scan(bytes, block));
-        }
+        let regions = Regions::collect(root, bytes, &lines);
+        walker.excluded.extend_from_slice(&regions.code_blocks);
 
         let mut links = walker.markdown_links;
         links.extend(wikilinks::scan(text, &walker.excluded));
@@ -126,6 +137,33 @@ impl NoteParser for CommonMarkParser {
                     .filter(|link| link.kind != LinkKind::Tag),
             );
         }
+        let body_links: Vec<ByteRange> = links
+            .iter()
+            .filter(|link| matches!(link.kind, LinkKind::Wikilink | LinkKind::Embed))
+            .map(|link| link.range)
+            .chain(regions.links)
+            .collect();
+        let mut code = regions.code_blocks;
+        code.extend(regions.inline_code);
+        let inline = inline_fields::scan(
+            text,
+            fm_range.map_or(0, |range| range.end),
+            &inline_fields::Context {
+                blocks: &walker.blocks,
+                items: &regions.items,
+                code: &Ranges::new(&code),
+                links: &Ranges::new(&body_links),
+            },
+        );
+        let mut references = None;
+        for (task, content) in walker.tasks.iter_mut().zip(&walker.task_content) {
+            if let Some(display) = task_text(text, content, &inline, &mut references) {
+                task.text = display;
+            }
+        }
+        let mut fields = fm_fields;
+        fields.extend(inline);
+
         for link in &mut links {
             if link.block_ord.is_none() {
                 link.block_ord = containing_block(&walker.blocks, link.range);
@@ -150,6 +188,7 @@ impl NoteParser for CommonMarkParser {
             fields,
             links,
             tasks: walker.tasks,
+            declaration,
         })
     }
 }
@@ -193,6 +232,130 @@ fn containing_block(blocks: &[Block], range: ByteRange) -> Option<u32> {
         .map(|block| block.ord)
 }
 
+/// What the field scan needs from the whole tree, at every depth: the walker only
+/// visits the nodes that become blocks, so code inside a list item or a quote is not
+/// among them.
+#[derive(Default)]
+struct Regions {
+    /// Code blocks and HTML blocks. Wikilinks and tags skip these too.
+    code_blocks: Vec<ByteRange>,
+    /// Code spans and inline HTML tags.
+    inline_code: Vec<ByteRange>,
+    /// Markdown links and images.
+    links: Vec<ByteRange>,
+    /// Every list item, sorted by start.
+    items: Vec<Item>,
+}
+
+impl Regions {
+    fn collect<'a>(root: Node<'a>, bytes: &[u8], lines: &LineIndex) -> Self {
+        let mut regions = Self::default();
+        for node in root.descendants() {
+            let data = node.data();
+            let range = || lines.range(bytes, data.sourcepos);
+            match data.value {
+                NodeValue::CodeBlock(_) | NodeValue::HtmlBlock(_) => {
+                    regions.code_blocks.push(range());
+                }
+                NodeValue::Code(ref code) => {
+                    let found = code_span(bytes, range().start, code.num_backticks);
+                    regions.inline_code.push(found.unwrap_or_else(range));
+                }
+                NodeValue::HtmlInline(_) => regions.inline_code.push(range()),
+                NodeValue::Link(_) | NodeValue::Image(_) => regions.links.push(range()),
+                NodeValue::Item(_) => regions.items.push(Item {
+                    range: range(),
+                    task: false,
+                }),
+                NodeValue::TaskItem(_) => regions.items.push(Item {
+                    range: range(),
+                    task: true,
+                }),
+                _ => {}
+            }
+        }
+        // comrak moves footnote definitions to the end of the tree.
+        regions.items.sort_by_key(|item| item.range.start);
+        regions
+    }
+}
+
+/// The code span that opens at or after `from` with a run of `ticks` backticks and
+/// ends with the next run of that length.
+///
+/// comrak's end position is short by the stripped indentation when a span closes on
+/// an indented continuation line, so it is not taken on trust.
+fn code_span(bytes: &[u8], from: usize, ticks: usize) -> Option<ByteRange> {
+    let mut runs = bytes
+        .get(from..)?
+        .chunk_by(|a, b| (*a == b'`') == (*b == b'`'))
+        .scan(from, |at, run| {
+            let start = *at;
+            *at += run.len();
+            Some((start, run))
+        })
+        .filter(|(_, run)| run.len() == ticks && run[0] == b'`');
+    let (start, _) = runs.next()?;
+    let (close, run) = runs.next()?;
+    Some(ByteRange::new(start, close + run.len()))
+}
+
+/// A task's display text with the fields the scan found taken out, or `None` if it
+/// holds none. `content` is the source of each of the item's own blocks, the first one
+/// after its checkbox: every child but a nested list. What is left of them once the
+/// fields' bytes are cut is flattened by comrak, so no second pattern decides what a
+/// field is.
+fn task_text(
+    text: &str,
+    content: &[ByteRange],
+    fields: &[serat_core::Field],
+    references: &mut Option<Arc<dyn BrokenLinkCallback>>,
+) -> Option<String> {
+    // The leading word keeps what is left a paragraph, whatever it now starts with.
+    let mut rest = String::from("x ");
+    let mut cut = false;
+    for (index, segment) in content.iter().enumerate() {
+        if index > 0 {
+            rest.push_str("\n\n");
+        }
+        let first = fields.partition_point(|field| field.range.start < segment.start);
+        let mut at = segment.start;
+        for field in fields[first..]
+            .iter()
+            .take_while(|field| field.range.end <= segment.end)
+        {
+            rest.push_str(&text[at..field.range.start]);
+            at = field.range.end;
+            cut = true;
+        }
+        rest.push_str(&text[at..segment.end]);
+    }
+    if !cut {
+        return None;
+    }
+
+    // The definitions are elsewhere in the note: `[text][label]` stays a link.
+    let references = references.get_or_insert_with(|| {
+        positions::references(
+            text.lines()
+                .map(|line| line.trim_start_matches([' ', '\t', '>']))
+                .filter(|line| line.starts_with('[') && line.contains("]:")),
+        )
+    });
+    let mut options = options();
+    options.parse.broken_link_callback = Some(Arc::clone(references));
+    let arena = Arena::new();
+    let mut out = String::new();
+    for child in parse_document(&arena, &rest, &options).children() {
+        if !matches!(node_kind(child).0, NodeValue::List(_)) {
+            text::collect_into(child, &mut out);
+            out.push(' ');
+        }
+    }
+    let out = normalise_whitespace(out.strip_prefix('x').unwrap_or(&out));
+    Some(strip_block_ref(out).0)
+}
+
 /// Walks comrak's block tree, producing [`Block`]s, [`Task`]s and Markdown
 /// [`Link`]s in document order.
 struct Walker<'b> {
@@ -201,6 +364,8 @@ struct Walker<'b> {
     blocks: Vec<Block>,
     markdown_links: Vec<Link>,
     tasks: Vec<Task>,
+    /// For each of `tasks`, the source of its own blocks, past the checkbox.
+    task_content: Vec<Vec<ByteRange>>,
     /// Level and text of every open heading, outermost first — popped down to the
     /// level of a new heading before it is pushed, which is what turns a flat
     /// sequence of headings into a path.
@@ -311,10 +476,21 @@ impl<'b> Walker<'b> {
                     block_ord: ord,
                     done,
                     marker,
-                    text: inline_fields::strip(&raw_text),
+                    text: normalise_whitespace(&raw_text),
                     range,
                     marker_range,
                 });
+                // Past the marker and its `]`.
+                let past_marker = marker_range.end + 1;
+                let content = node
+                    .children()
+                    .filter(|child| !matches!(node_kind(child).0, NodeValue::List(_)))
+                    .map(|child| {
+                        let own = self.lines.range(self.bytes, node_kind(child).1);
+                        ByteRange::new(own.start.max(past_marker).min(own.end), own.end)
+                    })
+                    .collect();
+                self.task_content.push(content);
                 self.walk_nested_lists(node, depth);
             }
             // No BlockKind exists for these (module doc): dropped along with
