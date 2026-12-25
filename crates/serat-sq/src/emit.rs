@@ -166,6 +166,20 @@ fn order_term(sql: &str, ty: Ty, desc: bool) -> String {
     format!("{sql}{nocase} {direction} NULLS LAST")
 }
 
+/// A condition that is `done = 0`, or an `and` that holds one: what the partial
+/// index on open tasks needs.
+fn asks_open(t: &T, scope: &Scope) -> bool {
+    match &t.node {
+        Node::Chain(" AND ", of) => of.iter().any(|t| asks_open(t, scope)),
+        Node::Nullable(inner) => asks_open(inner, scope),
+        Node::Call(template, args) if template == "({0} = 0)" => matches!(
+            args.first().map(|a| &a.node),
+            Some(Node::Col(at)) if scope.cols[*at].0 == format!("{}.done", scope.task)
+        ),
+        _ => false,
+    }
+}
+
 /// The first field or let that `t` reads without being a key or inside an aggregate.
 fn ungrouped(t: &T, keys: &[T]) -> Option<ByteRange> {
     if keys.contains(t) {
@@ -240,7 +254,6 @@ pub(crate) fn lower(
                     LetValue::Expr(e) => {
                         let t = c.expr(e, cx);
                         match t.ty {
-                            Ty::Known(Kind::Bool) => c.condition(t),
                             Ty::Open => c.kind_needed(&t),
                             Ty::List(_) => {
                                 c.error(Code::KindMismatch, t.span, "a let is one value")
@@ -301,24 +314,21 @@ pub(crate) fn lower(
         selected.push((t, heading, undeclared));
     }
     if query.select.is_empty() {
-        if grouped {
-            for (key, e) in keys.iter().zip(&query.group) {
-                selected.push((
-                    key.clone(),
-                    text[e.span.start..e.span.end].to_owned(),
-                    false,
-                ));
-            }
-        } else {
-            let name = if query.tasks { "text" } else { "title" };
-            let at = c.scope.column(
-                if query.tasks {
-                    "k.text".to_owned()
-                } else {
-                    "coalesce(n.title, n.file_name)".to_owned()
-                },
-                None,
+        let name = if query.tasks { "text" } else { "title" };
+        if let Some(key) = query.group.first() {
+            // The default column is not a key (lowering.md §5).
+            c.error(
+                Code::NotGrouped,
+                key.span,
+                format!("without `select` the column is `{name}`, which is not grouped"),
             );
+        } else {
+            let sql = if query.tasks {
+                "k.text"
+            } else {
+                "coalesce(n.title, n.file_name)"
+            };
+            let at = c.scope.column(sql.to_owned(), None);
             let t = T::new(Node::Col(at), Ty::Known(Kind::Text), whole);
             selected.push((t, name.to_owned(), false));
         }
@@ -497,6 +507,10 @@ fn assemble(
         .map(|t| lets_of(t).iter().map(|&i| early[i]).max().unwrap_or(0))
         .collect();
 
+    let open_tasks = conditions
+        .iter()
+        .zip(&condition_levels)
+        .any(|(t, level)| *level == 0 && asks_open(t, &c.scope));
     let lets = std::mem::take(&mut c.lets);
     let tasks = query.tasks;
     // Fixed columns of the first stage.
@@ -524,6 +538,15 @@ fn assemble(
         })
         .collect();
     c.probes += anchors.iter().flatten().count();
+    // A list cell is a subquery for each row; `file.tags` reads two tables.
+    c.probes += selected
+        .iter()
+        .filter(|(t, ..)| matches!(t.ty, Ty::List(_)))
+        .map(|(t, ..)| match &t.field {
+            Some(used) if used.key == "file.tags" => 2,
+            _ => 1,
+        })
+        .sum::<usize>();
 
     let tables = &mut c.tables;
     tables.insert("notes");
@@ -654,6 +677,8 @@ fn assemble(
             let sql = e.emit(t, &mut Mode::Stage, false);
             extra.push((sql, "grp".to_owned()));
             terms.push(("grp".to_owned(), t.ty, false));
+            // Then exactly, so that `Ada` and `ada` stay two runs of rows.
+            terms.push(("grp".to_owned(), Ty::Error, false));
         }
         if let Some(t) = &date_column {
             let sql = e.emit(t, &mut Mode::Stage, false);
@@ -785,7 +810,6 @@ fn assemble(
         // A sidecar stands for its asset (ADR-0005), which is not returned twice.
         wheres.push("NOT (n.kind = 'asset' AND n.sidecar_path IS NOT NULL)".to_owned());
     }
-    let open_tasks = base_where.iter().any(|w| w == "(k.done = 0)");
     if let Some(source) = &source {
         wheres.push(source.sql.clone());
     }
@@ -805,16 +829,8 @@ fn assemble(
         )]);
     }
 
-    let mut indexes = Vec::new();
-    let indexed = source.as_ref().is_some_and(|s| s.indexed);
-    if indexed {
-        match source.as_ref().map(|s| s.kind) {
-            Some(SourceKind::Type) => indexes.push("ix_notes_type"),
-            Some(SourceKind::Folder) => indexes.push("notes(path)"),
-            Some(SourceKind::Link) => indexes.extend(["ix_links_dst", "ix_links_src"]),
-            _ => {}
-        }
-    }
+    let mut indexes = source.as_ref().map_or_else(Vec::new, |s| s.indexes.clone());
+    let full_scan = indexes.is_empty() && !open_tasks;
     if open_tasks {
         indexes.push("ix_tasks_open");
     }
@@ -829,7 +845,7 @@ fn assemble(
         },
         tables: c.tables.iter().copied().collect(),
         indexes,
-        full_scan: !indexed && !open_tasks,
+        full_scan,
         pivots,
         probes: c.probes,
         rollups: c.rollups,
