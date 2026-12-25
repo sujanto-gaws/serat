@@ -92,7 +92,7 @@ A note's type is its frontmatter `type` scalar, compared **exactly** with the ac
 
 ### 4. Coercion
 
-Coercion reads the **literal as written**, with quotes removed, never the inferred value. Two changes make that possible: `val_text` always holds the literal, and a new column `fields.lit_kind` holds the kind the parser inferred. A removed declaration can then be undone in SQL alone, including for a quoted `"2026"`, which a list item reads as text.
+Coercion reads the **literal as written**, with quotes removed, never the inferred value. Two changes make that possible: `val_text` always holds the literal, and a new column `fields.lit_kind` holds the kind the parser inferred. A removed declaration can then be undone from the index alone (how: Amendment 1 §3), including for a quoted `"2026"`, which a list item reads as text.
 
 | Declared | Accepted | Column set besides `val_text` |
 |---|---|---|
@@ -113,11 +113,11 @@ Violations are derived at read time from `types` and `fields`; there is no viola
 - **not in `values`**: the literal is outside the enumeration;
 - **several values**: a scalar field has more than one row, from a list or from repeated keys.
 
-For *several values* the governing row is the one with the lowest `fields.id`. Rows are inserted frontmatter first, then in body order. The SQ lowering must join that row only, or the pivot of ADR-0003 multiplies the note (obligation on #233). Fields a type does not declare are inferred and are not violations.
+For *several values* the governing row is the one with the lowest `fields.id` **among the rows that belong to the note**; a field on a task line does not (Amendment 1 §1). Rows are inserted frontmatter first, then in body order. The SQ lowering must join that row only, or the pivot of ADR-0003 multiplies the note (obligation on #233). Fields a type does not declare are inferred and are not violations.
 
 **`tasks.due`, `tasks.owner` and `tasks.est` do not follow declarations.** They stay a fixed roll-up of the task block's inline fields, computed from the inferred value as `task_rollup` (`crates/serat-index/src/apply.rs`) does today, and re-coercion never updates them. A task query spans notes of every type, and `ix_tasks_open` needs `due` to mean one thing across the vault. A type that declares `due` as `text` therefore changes that note's `fields` rows and not its tasks. Because the roll-up does not depend on the registry, a type edit cannot leave it stale. This answers the question the `tasks` comment in `schema/001_init.sql` left to P2; #240 updates that comment.
 
-**Open, for #236: which body positions count as an inline field.** FR-STR-04 says "anywhere in a note body" and US-10 says "mid-paragraph". The parser accepts a field only at the start of a line or after a list marker, and not the bracketed `[due:: 2026-01-01]`. The question is recorded in architecture.md §Open design questions and must be ruled before #240 indexes inline fields. Whatever is ruled, the coercion rules above apply unchanged to the fields found.
+**Which body positions count as an inline field** is ruled by FR-STR-04 (PRD v1.16). The exact grammar is in Amendment 1 §2.
 
 ### 5. A query compiled against a stale registry never runs
 
@@ -157,3 +157,145 @@ None yet. No teammate was consulted while this was written; it is proposed on th
 - **The DDL of architecture §4.6, applied to a copy of `schema/001_init.sql` in SQLite 3.55.0.** It loads, and the constraints refuse a second active declaration, an active refused note and an extraction outcome without its provenance.
 - **Re-coercion cost, indicative only.** A synthetic index of 20,000 notes and 100,000 field rows, Python driver, dev container, 9 runs: 17 ms median for one field over 5,000 notes, 37 ms over 9,000 notes, 166 ms for five fields over 9,000 notes. This is inside FR-STR-02's second, but the last figure is above the 50 ms of NFR-PRF-03 for a save queued behind it. It is not a gate number. #240 measures it in the real writer on the benchmark vault, for one changed field and for all fields of the largest type. **The fallback in *Options considered* applies if either limit is missed:** the type edit takes more than FR-STR-02's one second, or a save queued directly behind it exceeds NFR-PRF-03's 50 ms. The 166 ms figure suggests that the second limit is the one at risk.
 - **Not tested:** a real user's type notes, and a type note rewritten by Obsidian's property editor. test-engineer should add the second to the compatibility corpus.
+
+## Amendment 1 (2026-12-25, task #245): task-line fields, the inline grammar, dates, and the stale mark
+
+**Status:** proposed, with the ADR it amends · **Serves:** FR-STR-01, FR-STR-03, FR-STR-04, FR-STR-05, US-09, US-10 · **Honours:** C-01, C-02, C-04, ADR-0002, ADR-0008
+**Source:** rust-core-dev's implementability review, and the product rulings of PRD v1.16 (task #236).
+
+Nothing above is reversed. This closes what #240 could not implement without guessing. Everything here ships under the same `INDEX_VERSION` 14.
+
+### 1. A field on a task line belongs to the task
+
+FR-STR-04 rules that such a field gives the note no value. The index must therefore tell the two apart.
+
+**Definition.** A field is on a task when the innermost list item that contains it is a checkbox item.
+
+| Where the field is | Belongs to |
+|---|---|
+| On the checkbox line: `- [ ] ship [due:: 2026-01-09]` | the task |
+| On a continuation line, indented or not, such as conformance's `est:: 6` under `- [ ] Draft` | the task. Markdown makes it part of the same item |
+| In a later paragraph or a quote inside the same item | the task |
+| On a plain child bullet: `  - due:: 2026-01-09` under a task | **the note**. The bullet is a block of its own and is not a checkbox line |
+| On a child checkbox | the child task only |
+| On a checkbox under a plain bullet | that checkbox's task |
+| On a checkbox inside a quote or callout | no note value. Such a checkbox has no `tasks` row today, so the field is found by search only |
+
+**Storage.** serat-parse sets a flag on the field, and the index stores it as `fields.on_task`. Deriving it from `blocks.kind = 'task'` was rejected: it costs a join in every pivot, and it is wrong for the checkbox in a quote.
+
+**What reads such rows.** Every read of a note's own value has `on_task = 0`:
+
+| Excluded | Kept |
+|---|---|
+| The governing row and the pivot | The roll-up into `tasks.due`, `tasks.owner` and `tasks.est` |
+| The count of repeated keys, `cN_n` | Full-text search, which reads the block's text |
+| `list has`, list cells, and the `tags` field behind `file.tags` | |
+| Violations: not coercible, missing, not in `values`, several values | |
+| Coercion and re-coercion: the row keeps its inferred value | |
+
+A required `due` that a note has only on a task line is therefore reported as missing.
+
+**The roll-up takes the first occurrence in the file**, as the governing row does. The shipped `task_rollup` takes the last. Bracketed fields make two on one line easy to write, so #240 changes it.
+
+**Rows are inserted in byte order within the body**, so that "lowest id" means "first in the file" when items nest. Each occurrence gives one field, attached to its innermost block. An item's byte range includes its children, so a scan of each block's whole range would find an indented child's field twice.
+
+### 2. The inline-field grammar
+
+`key` is as in decision 1: ASCII letters, digits, `_`, `-`, starting with a letter or `_`. `::` follows it directly.
+
+- **Line form:** `key:: value`, after indentation and at most one list marker with its checkbox. The value runs to the end of the line, or to the first bracketed field on it, and never includes a trailing block reference (` ^id`).
+- **Bracketed form:** `[key:: value]` or `(key:: value)`, anywhere in a line. The key directly follows the opening bracket. The value runs to the matching closer **on the same line**. Brackets of the same kind inside the value are counted, so they must balance. A bracket after a backslash or inside a code span is not counted.
+
+Values are trimmed. An empty value gives no field. Rules for the hard cases:
+
+1. **Fields never overlap or nest.** The scan goes left to right and resumes after the closer of an accepted field. After a refused opener it resumes at the next character.
+2. **An occurrence inside a link, an image or a wikilink is not a field.** The reverse is allowed: a value may contain links.
+3. **A bracketed field inside a line field ends the line field's value.** Both are fields, with separate byte ranges, so patching one cannot change the other (C-04). Text after the bracketed field belongs to neither.
+4. **A value that starts with `[[` is text**, never a flow list. The shipped `infer_value` reads `owner:: [[Ann]]` as a list holding `[Ann]`, which loses the link.
+5. **Nothing inside code or raw HTML is a field**: code spans, fenced and indented code blocks, HTML blocks, and inline HTML tags. This holds at every depth, including code inside a list item or a quote, which the shipped exclusion list misses.
+
+| Line | Fields |
+|---|---|
+| `ship [due:: 2026-01-09] with (owner:: Ana)` | `due` = `2026-01-09`, `owner` = `Ana` |
+| `[owner:: [[Ann]]]` | `owner` = `[[Ann]]`, text |
+| `[owner:: [Ann](people/ann.md)]` | `owner` = `[Ann](people/ann.md)` |
+| `(note:: f(x) holds)` | `note` = `f(x) holds` |
+| `[lens:: [pm, eng]]` | `lens` = a list of `pm` and `eng` |
+| `[a:: [b:: c]]` | `a` only |
+| `[a:: b](url)` | none: a Markdown link |
+| `[[a:: b]]` | none: a wikilink |
+| `[a:: b` | none: no closer on the line |
+| `[a:: x [b:: y]` | `b` = `y`; the first bracket never closes |
+| `[ a:: b]`, `\[a:: b]`, `[a::]` | none |
+| `- due:: 2026-01-01 [est:: 3]` | `due` = `2026-01-01`, `est` = `3` |
+| `note:: see [due:: 2026-01-01] first` | `note` = `see`, `due` = `2026-01-01` |
+| `note:: [due:: 2026-01-01]` | `due` only; `note` is empty |
+| `owner:: [[Ann]], [[Bo]]` | `owner` = `[[Ann]], [[Bo]]`, text |
+| `see the due:: 2026-01-01 line` | none: bare, in mid-sentence |
+
+Rule 3 may differ from Dataview, which as we understand it drops the line field when the line has a bracketed one. That is not verified; the corpus (#237) will show whether it matters.
+
+`tasks.text` removes the byte ranges this scan found. It does not search the text again with a second pattern, which could disagree.
+
+### 3. One function decides a value's kind, declared or inferred
+
+The shipped inference accepts any text that starts like a date (`2026-01-01 was busy`, `9999-99-99`) and stores it unchanged, while decision 4's coercion is strict and stores `T`. A note would then change value when its type was declared and removed again.
+
+**Ruling: inference uses decision 4's coercion functions.** A literal is inferred as a boolean, a number or a date exactly when the function for that kind accepts it, tried in that order; otherwise it is text. So:
+
+- **Yes, a space becomes `T` in `val_date`**, inferred or declared. `val_text` keeps the space.
+- An impossible date, a date with trailing words and a date with an offset are inferred as text. So are `nan` and `inf`, which today are inferred as numbers.
+- **Un-declaring a field runs the function named by `lit_kind` on `val_text`**, in Rust on the writer. Decision 4 first said this needed SQL alone, but SQL's number parsing is a second definition that could differ from Rust's. A quoted value has `lit_kind` `text` and stays text.
+
+A rebuild and an un-declaration then agree because they run the same function on the same literal. #240 owes that as a property test over literals that include all of the above.
+
+### 4. The stale mark that the short-transaction fallback needs
+
+Option 3 of *How rows follow a changed declaration* needs a mark that readers can see and that survives a crash. A column on `types` cannot hold it: deleting a type note deletes its row, and the notes of that type still need their coercion undone. So it is a table keyed by type name.
+
+```sql
+CREATE TABLE types_stale (
+    name       TEXT    PRIMARY KEY,         -- a type name, declared or no longer declared
+    after_note INTEGER NOT NULL DEFAULT 0   -- notes of this type up to this id are done
+) WITHOUT ROWID;
+```
+
+If the fallback is used:
+
+1. The commit that changes a declaration also inserts the name, or resets `after_note` to 0 if it is there. From that commit on, new writes coerce by the new declaration.
+2. The writer re-coerces notes of that type in id order, in short transactions, and serves waiting saves between them. Each advances `after_note`. The last deletes the row in the same transaction.
+3. After a crash, the writer resumes from the rows it finds at open. Re-coercing a note twice gives the same rows.
+4. **The executor refuses a query that consulted a marked type**, in the same snapshot check as decision 5. A query with an untyped source consults every type, so any mark refuses it. Compiling again would not help, so this does not use decision 5's retry: the result is *retryable, types updating*, and the view keeps its rows until the next `index.changed`.
+5. Violations of a marked type are not shown. FR-STR-02's second then ends at the commit that removes the mark.
+
+**The table ships in version 14 even if option 1 passes its measurement**, and stays empty. The executor makes the check from the start. Adding either later would cost a rebuild and a second look at every reader.
+
+### 5. An inline field inside an HTML block is not indexed
+
+The index gives an HTML block no `blocks` row today, so such a field has no `block_id`, and the CHECK on `fields` fails the whole batch. Of the two remedies, exclusion is chosen (rule 5 of §2). Wikilinks and tags in HTML are already skipped, and `a::b` in an attribute or a script is not the author's data. **In general, serat-parse emits a field only for a block that gets a row.** The writer must not rely on that alone: an inline field with no block id is skipped and logged, not allowed to fail a batch of up to 512 operations.
+
+FR-STR-04 names code but not HTML among its exclusions. Product-analyst should add it.
+
+### What #240 owes because of this amendment
+
+- `on_task` written by the indexer, and the `DEFAULT 0` that `schema/001_init.sql` carries until then removed, so that a writer that forgets the flag fails.
+- A parser test for every row of the two tables above, and for a field in code and in HTML inside a list item.
+- The property test of §3, and a test that deletes a type note.
+- **The frontmatter range fixes of ADR-0008 Amendment 1 §2 must cover `type`, `title` and flow lists**, not only ordinary scalars. `type: project # main` must bind to `project`. `title: Apollo # draft` must give `Apollo`. `lens: [pm, eng] # both` must be a list of two, where today the closing bracket is not last and the value is read as text.
+
+### Consequences of the amendment
+
+- A field on a task other than `due`, `owner` and `est` can be found by search but not by a query (the `task-fields` gap of conformance.md).
+- Text such as `(std::vector)` reads as a field named `std`. That is the price of accepting `[due::2026-01-01]` without a space.
+
+### Objections recorded for the amendment
+
+- **rust-core-dev** raised the gaps ruled here in its implementability review, which reached the architect through the lead. It has not yet read these rulings.
+- **vue-frontend-dev** and **test-engineer** were not consulted. The likeliest objection is to the child bullet in §1: a user may expect `- due::` under a task to be the task's.
+
+### Amendment tested against
+
+- **The edited DDL** in SQLite 3.55.0: it loads with §4.6's `types_stale`, and refuses a frontmatter row marked as on a task.
+- **The new conformance cases**, by hand-written SQL in the shape of lowering.md §5 over rows typed in from the fixture, not through a parser or compiler.
+- **The table in §2**, by a throwaway Python scanner. Its link and code ranges were found by pattern, not by comrak, so the rows that depend on them need the parser tests above.
+- **Not tested:** a real vault's inline fields. The corpus (#237) is the case that would test this.

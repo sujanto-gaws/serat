@@ -204,3 +204,31 @@ To be opened when this merges. Work that changes the editor or the write path wa
 2. **The key-offset arithmetic** in the same file, read by code-reviewer-234 and checked again by hand: `status : active` yields ` activ`.
 3. **The shipped suppressor and reconciler**, read rather than run: the leftover-entry sequence in §6 follows from `EchoSuppressor::take_echo` and the order of checks in `Reconciler::submit`. The test in §6 is what would demonstrate it.
 4. **Not yet tested:** a real vault. TC-030's corpus is the case that would, and test-engineer owns it.
+
+## Amendment 1, narrowed for views (2026-12-25, task #245)
+
+**Status:** ruled by the architect on PRD v1.16 (task #236) · **Serves:** FR-VIW-05, FR-VIW-08, FR-EDT-08, US-14 · **Honours:** C-01, C-04, ADR-0021 Amendment 1
+
+The PRD allows less than Amendment 1 designed. **Where the two differ, this section applies in P2.** The text above is kept because the wider mechanism is sound and may be opened later.
+
+| Amendment 1 | In P2 |
+|---|---|
+| §2: a flow list is replaced as a whole | **A list cell is read-only**, flow or block, declared or not. |
+| §2: silent on a key that occurs more than once | **A repeated key is read-only.** It counts the note's own occurrences, in frontmatter and body together. Fields on task lines are not counted (ADR-0021 Amendment 1 §1). |
+| §4: any missing key may be created | **Only a field that the note's active type declares, and that is a scalar, is created.** This includes rule 1, a key present with no value: the cell looks absent, so filling it is creation. An untyped note gets no new field from a view. |
+
+- **The core enforces this, not only the view.** Each case is refused as `NotEditable`, and no byte changes. serat-app refuses an undeclared key from the registry before it calls the vault. The planner refuses lists and repeated keys from the bytes it has just parsed, because the row's count can be stale.
+- **The command does not carry a list value in P2.** Adding the variant later is additive.
+- §4 rules 3 to 5 stand for declared fields. The empty key order for untyped notes remains only as a way to test the planner.
+- **A single inline field stays editable**, in either form. In the bracketed form the new value must keep its brackets balanced. In both forms a value that would read back differently, for example because it contains a bracketed field, is `InvalidValue`.
+- A task row's `due`, `owner` and `est` have no anchor and are read-only.
+
+**The parser fixes of §2 cover more than ordinary scalars.** Ending a value before a trailing comment, and allowing for spaces before the colon, must also apply to `type`, `title` and flow lists. These may be read on other paths than a plain field. The cases are in ADR-0021 Amendment 1; both fixes land with #240.
+
+### Open questions after this section
+
+- **Closed:** block lists, block scalars and multi-line scalars stay read-only in P2 (FR-VIW-05).
+- **Closed:** FR-VLT-06 now allows one redundant reindex when the watcher's event is handled before the echo is recorded.
+- **Open: §5 designs no undo shared by two panes.** It assumes one editor history per note. FR-EDT-08 requires a view write to appear in both panes as one undo step that they share and that is never applied twice. §5 applied to each pane would record the write in two histories, and undoing in both would apply the inverse twice. The architect owes the design, with vue-frontend-dev, **before the cell-editing task starts**. Until then that task is not ready.
+
+vue-frontend-dev and rust-core-dev have not yet read this section.
