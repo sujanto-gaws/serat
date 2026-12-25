@@ -123,7 +123,7 @@ function rebuildCopy(reason: unknown): { phrase: string; detail: string } {
     : REBUILD_GENERIC;
 }
 
-function describeRebuildReason(reason: RebuildReason): string {
+export function describeRebuildReason(reason: RebuildReason): string {
   return rebuildCopy(reason).phrase;
 }
 

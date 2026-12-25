@@ -46,6 +46,9 @@ import type { ExternalChange } from "@/ipc/generated/ExternalChange";
 import { LinkResolver } from "@/editor/linkResolver";
 import { linkExtensions, linkNodeAt } from "@/editor/links";
 import { refreshLinks } from "@/editor/linkState";
+import { queryHost, type QueryHost } from "@/editor/queryBlock";
+import { QueryRunner } from "@/editor/queryRunner";
+import { defaultQueryIpc, type QueryIpcAdapter } from "@/ipc/queryAdapter";
 import { revealMarkersPlugin } from "@/editor/reveal";
 import { adoptEditorStyles } from "@/editor/editorStyles";
 import { modeClass, typographyExtensions } from "@/editor/typography";
@@ -73,6 +76,8 @@ const props = withDefaults(
     ipc?: EditorIpcAdapter;
     /** `resolve_links` / `note_anchors` / `switcher_query` / `index://changed`. */
     linkIpc?: LinkIpcAdapter;
+    /** `query` / `index://status`, for the fenced `sq` blocks. */
+    queryIpc?: QueryIpcAdapter;
     /** The open vault's `vault_id` (`BootInfo` / `vault://opened`; opaque, compared for equality only).
      * `null`/absent until known: events are then not filtered, since nothing can be
      * compared. Captured per buffer at `loadNote`, so an `app://closing` for the OLD
@@ -84,7 +89,7 @@ const props = withDefaults(
      * it for as long as it is mounted, so the palette lists them; a private one when absent. */
     commands?: CommandRegistry;
   }>(),
-  { livePreview: true, dark: false, vaultId: null, vaultOpen: true, ipc: () => defaultEditorIpc, linkIpc: () => defaultLinkIpc },
+  { livePreview: true, dark: false, vaultId: null, vaultOpen: true, ipc: () => defaultEditorIpc, linkIpc: () => defaultLinkIpc, queryIpc: () => defaultQueryIpc },
 );
 
 const emit = defineEmits<{
@@ -93,6 +98,8 @@ const emit = defineEmits<{
   "toggle-live-preview": [];
   "wikilink-click": [target: string];
   "external-link-click": [url: string];
+  /** A link in a query result was activated: the host opens the file. */
+  "open-note": [path: string];
   /** Follow-link command (FR-EDT-03): the host navigates. `path` is null when unresolved (offer to create). */
   "follow-link": [target: FollowLinkTarget];
   /** *Compare* on an external-change conflict: the host opens a diff of the two texts. */
@@ -577,6 +584,22 @@ function scheduleAutosave(): void {
 
 const resolver = new LinkResolver(props.linkIpc);
 let unlistenIndexChanged: (() => void) | null = null;
+let unlistenIndexStatus: (() => void) | null = null;
+const queries = new QueryRunner(props.queryIpc);
+const queryBlocks: QueryHost = {
+  runner: queries,
+  getPath: () => buffer?.path ?? null,
+  actions: {
+    openPath: (path) => emit("open-note", path),
+    openLink: (target, fromPath) => {
+      void (async () => {
+        const [answer] = fromPath ? await resolver.resolve(fromPath, [target]) : [];
+        if (answer?.path) emit("open-note", answer.path);
+        else emit("follow-link", { target, subpath: null, path: null, subpathFound: null, isEmbed: false });
+      })();
+    },
+  },
+};
 let unlistenExternal: (() => void) | null = null;
 let unlistenClosing: (() => void) | null = null;
 
@@ -698,6 +721,7 @@ function buildExtensions(livePreview: boolean): Extension[] {
     EditorState.readOnly.of(!buffer),
     EditorView.editable.of(!!buffer),
     seratMarkdown(),
+    queryHost.of(queryBlocks),
     darkCompartment.of(EditorView.darkTheme.of(props.dark)),
     revealCompartment.of(livePreview ? liveExtensions : []),
     modeCompartment.of(modeClass(livePreview ? "live" : "source")),
@@ -744,6 +768,7 @@ onMounted(() => {
   props.linkIpc
     .onIndexChanged(() => {
       resolver.invalidate();
+      queries.invalidate();
       view?.dispatch({ effects: refreshLinks.of(null) });
     })
     .then((unlisten) => {
@@ -752,6 +777,17 @@ onMounted(() => {
     })
     .catch(() => {
       /* no event channel (tests, early boot): links resolve on the next scan only */
+    });
+  props.queryIpc
+    .onIndexStatus((status) => {
+      if (status.state.kind === "ready") queries.indexReady();
+    })
+    .then((unlisten) => {
+      if (view) unlistenIndexStatus = unlisten;
+      else unlisten();
+    })
+    .catch(() => {
+      /* no event channel (tests, early boot): `index://changed` still re-runs */
     });
   props.ipc
     .onExternalChange((change) => void onExternalChange(change))
@@ -785,6 +821,9 @@ onBeforeUnmount(() => {
   if (props.commands) for (const id of ownCommandIds) registry.unregister(id);
   unlistenIndexChanged?.();
   unlistenIndexChanged = null;
+  unlistenIndexStatus?.();
+  unlistenIndexStatus = null;
+  queries.reset();
   unlistenExternal?.();
   unlistenExternal = null;
   unlistenClosing?.();
@@ -899,6 +938,7 @@ function closeNote(): void {
   notice.value = null;
   comparing.value = null;
   blocked.value = false;
+  queries.reset(); // the next vault may hold the same path and text
   replaceState("");
   markDirty();
 }

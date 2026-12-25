@@ -363,6 +363,14 @@ async function openFromPane(hit: { path: string; block: BlockLocation | null }):
   }
 }
 
+/** A link in a query result: open the note and hand it the keyboard. */
+async function onQueryOpen(path: string): Promise<void> {
+  if ((await openNote(path)) !== null) {
+    await nextTick();
+    editorRef.value?.focus();
+  }
+}
+
 /*
  * Quick switcher (⌘O, FR-NAV-01) and command palette (⌘K, FR-NAV-06). The two
  * overlays are mutually exclusive. Every user-invocable action lives in ONE
@@ -851,6 +859,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         @toggle-live-preview="toggleLivePreview"
         @save-outcome="onSaveOutcome"
         @follow-link="onFollowLink"
+        @open-note="onQueryOpen"
         @dirty-changed="(d: boolean) => (editorDirty = d)"
         @external-merged="onExternalMerged"
         @save-blocked="(b: boolean) => (saveBlocked = b)"
