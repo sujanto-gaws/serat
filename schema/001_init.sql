@@ -115,7 +115,10 @@ PRAGMA synchronous = NORMAL;
 -- ones and stored with T, and a frontmatter value ends before its comment.
 -- user_version 15 (task #251; FR-NAV-01, FR-NAV-02, ADR-0003): derivation only. A Markdown
 -- link inside a nested list item is one links row, not one per level of nesting.
-PRAGMA user_version = 15;
+-- user_version 16 (task #270; FR-VLT-12, US-43; ADR-0018 item 6 and C10): notes.local, and a
+-- row has an empty hash exactly when its file is not stored locally. Derived from the file's
+-- attributes on disk, never from .serat/ (C-02).
+PRAGMA user_version = 16;
 
 -- ============================================================================
 -- Tables
@@ -221,11 +224,18 @@ CREATE TABLE notes (
     size         INTEGER NOT NULL,         -- file size in bytes at last index; the catch-up
                                            -- compares it with mtime (user_version 11)
     hash         TEXT    NOT NULL,         -- blake3 of file bytes; the hash gate (§3.1)
-                                           -- and the stale guard (§6.1) read this
+                                           -- and the stale guard (§6.1) read this;
+                                           -- '' when local = 0
+    -- 0: an online-only file (cloud placeholder), listed by path, size and mtime and never
+    -- read (FR-VLT-12, ADR-0018 item 6). It has no blocks, fields or links. 1 everywhere the
+    -- platform gives no signal, Linux included (A-09).
+    local        INTEGER NOT NULL DEFAULT 1 CHECK (local IN (0,1)),
     word_count   INTEGER,
     -- kind='note' rows describe a Markdown file directly; only assets carry the
     -- two indirection paths. Enforced rather than assumed (design goal 3).
-    CHECK (kind = 'asset' OR (asset_path IS NULL AND sidecar_path IS NULL))
+    CHECK (kind = 'asset' OR (asset_path IS NULL AND sidecar_path IS NULL)),
+    -- Both directions, so a path-only writer that forgets `local` fails on the DEFAULT.
+    CHECK ((local = 0) = (hash = ''))
 );
 
 -- ----------------------------------------------------------------------------

@@ -391,9 +391,17 @@ P1 needs five reads and has no SQ (C-03, ADR-0010: SQ is P2). Each read is a **f
 
 **Not covered by this ruling.** Property values (R3 above) stay ASCII `NOCASE` in P1. Unicode normalisation (NFC against NFD, which macOS file names can carry) is not applied to either side, and it is in §Open design questions.
 
-#### 4.6 P2 additions: declared types, extraction state, `INDEX_VERSION` 14
+#### 4.6 P2 additions: declared types, extraction state (`INDEX_VERSION` 14), online-only files (16)
 
-**Status: shipped by task #240 as `INDEX_VERSION` 14**, with `types`, `types_stale`, the two `fields` columns and the extraction columns of `assets`. `schema/001_init.sql` is at `PRAGMA user_version = 14` and is the correct copy of the DDL below. There is no migration: every index of an earlier version is rebuilt on first open (ADR-0002, §4.3). **The extraction columns exist and nothing fills them yet:** `upsert_asset` writes `mime` and `bytes`, so every asset row is `pending` until the extraction queue ships (#260). The type-note format, the coercion rules and the reload rule are ADR-0021; what the implementation settled is its Amendment 1 §6.
+**Status: shipped by task #240 as `INDEX_VERSION` 14**, with `types`, `types_stale`, the two `fields` columns and the extraction columns of `assets`. `schema/001_init.sql` is the correct copy of the DDL below, and is now at version 16. The versions since 13:
+
+| `INDEX_VERSION` | Task | What changed |
+|---|---|---|
+| 14 | #240 | Declared types, typed coercion, task-line ownership, the extraction columns |
+| 15 | #251 | Link rows only, no DDL: a Markdown link in a nested list item is one row, not one per level |
+| 16 | #270 | `notes.local` for online-only files, at the end of this section |
+
+There is no migration: every index of an earlier version is rebuilt on first open (ADR-0002, §4.3). **The extraction columns exist and nothing fills them yet:** `upsert_asset` writes `mime` and `bytes`, so every asset row is `pending` until the extraction queue ships (#260). The type-note format, the coercion rules and the reload rule are ADR-0021; what the implementation settled is its Amendment 1 §6.
 
 15 (#251): derivation only, one `links` row per nested Markdown link
 
@@ -470,6 +478,20 @@ CREATE TABLE assets (
 - **There is no `running` state.** A crash would leave it behind. What is running is known only to the supervisor's process.
 - **`content_hash` is not a copy of `notes.hash`.** `notes.hash` is the file as last indexed; `content_hash` is the bytes that were extracted. A result whose `content_hash` differs from `notes.hash` is late and is discarded.
 - **The extraction cache is not here.** It is outside the index (§7.2). Its layout and the extractor protocol are ADR-0024 and `contracts/extractor.rs` (task #235). #235 added one column to this table, `truncated`: without it, a search that finds nothing in a long document would read as proof that the phrase is absent.
+
+**`notes.local`: `INDEX_VERSION` 16, because `notes` gains a column and a check for online-only files** (FR-VLT-12, US-43; ADR-0018 item 6 and C10; task #270).
+
+```sql
+    -- in CREATE TABLE notes, after hash
+    local        INTEGER NOT NULL DEFAULT 1 CHECK (local IN (0,1)),
+    -- with the table's other checks
+    CHECK ((local = 0) = (hash = ''))
+```
+
+- **The check runs both ways.** ADR-0018 asked only that a not-local row have an empty hash. With `DEFAULT 1`, a path-only writer that forgot `local` would then store a row that claims to be local. The reverse direction refuses it.
+- **Nothing else is stored.** A path-only row carries `kind`, `size` and `mtime`, which are already `NOT NULL` and are what the catch-up compares (ADR-0015 §2). An asset's `mime` and `bytes` come from its name and its stat. There is no reason column: `local = 0` has one meaning, and why the sync client freed a file is not on disk.
+- **A fully local vault gets the same rows as before**, each with `local = 1`.
+- **The column precedes its writer.** Until #268 no code writes `local = 0`. An index built in between needs no further version: #268's catch-up demotes a not-local file whose row says `local = 1`.
 
 ## Key flows
 
@@ -726,7 +748,7 @@ Serves **FR-VLT-12** (Must, P2) and US-43. FR-VLT-13 (Won't) excludes legacy iCl
 
 Cloud clients leave files on disk without their bytes: OneDrive placeholders (`RECALL_ON_DATA_ACCESS`), File Provider dataless files on macOS (`SF_DATALESS`) and legacy `.<name>.icloud` stubs. Reading one makes the operating system download it.
 
-**Status: ADR-0018 accepted pending role objections, 2026-12-25 (task #241); the P2 rule is not implemented yet.** The reviews by rust-core-dev, tauri-app-dev, vue-frontend-dev and test-engineer are still owed. Its §Acceptance review corrects the decision in ten places (C1 to C10), and its implementation brief divides the work.
+**Status: ADR-0018 accepted pending role objections, 2026-12-25 (task #241); the P2 rule is not implemented yet, but its column is in the schema (§4.6, task #270).** The reviews by rust-core-dev, tauri-app-dev, vue-frontend-dev and test-engineer are still owed. Its §Acceptance review corrects the decision in ten places (C1 to C10), and its implementation brief divides the work.
 
 **P1 is an interim.** Background work may download, and RISK-015 records the consequences: a rebuild over an online-only vault is network-bound, and the watcher can re-download a file the user has freed. Two pieces ship in P1:
 - a failed or interrupted read is an error, never zero bytes;
