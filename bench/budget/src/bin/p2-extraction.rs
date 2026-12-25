@@ -7,7 +7,8 @@
 //! those figures are the supervisor's floor (spawn, confinement, the pipe, checking,
 //! the cache write), not a parser's cost. The generated assets are not real documents,
 //! so each real worker has an arm of its own, cold and warm: PDF (#257) over a
-//! three-page fixture, CSV (#292) over 20,000 generated rows.
+//! three-page fixture, CSV (#292) over 20,000 generated rows, DOCX (#307) over a
+//! generated document of some 200 pages.
 //!
 //! Arms: cold (empty cache) one asset at a time; warm (full cache, "cache read
 //! time"); cold again with four supervising threads. PNG and JPEG have no extractor.
@@ -21,6 +22,7 @@
 //! ```
 
 use std::fmt::Write as _;
+use std::io::{Cursor, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::sync::Arc;
@@ -36,6 +38,8 @@ use serat_extract::Extractor;
 use serat_extract::contract::{Format, Limits};
 use serat_index::{ExtractionQueue, IndexHandle, QueueOptions, WriterHandle};
 use serat_parse::CommonMarkParser;
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipWriter};
 
 struct Root(PathBuf);
 
@@ -80,6 +84,46 @@ const PDF: &[u8] =
 
 /// Rows of the CSV arm's file, about 1 MiB.
 const CSV_ROWS: usize = 20_000;
+
+/// Pages of the DOCX arm's document: a heading, eight paragraphs and on every fifth
+/// page a table.
+const DOCX_PAGES: u32 = 200;
+
+fn docx() -> Result<Vec<u8>, String> {
+    let paragraph = |style: &str, text: &str| {
+        format!("<w:p>{style}<w:r><w:t xml:space=\"preserve\">{text}</w:t></w:r></w:p>")
+    };
+    let mut body = String::new();
+    for page in 1..=DOCX_PAGES {
+        let heading = "<w:pPr><w:pStyle w:val=\"Heading1\"/></w:pPr>";
+        body.push_str(&paragraph(heading, &format!("Section {page}")));
+        for n in 0..8 {
+            body.push_str(&paragraph("", &prose(page * 8 + n, 350)));
+        }
+        if page % 5 == 0 {
+            body.push_str("<w:tbl>");
+            for row in 0..10 {
+                body.push_str("<w:tr>");
+                for column in 0..4 {
+                    let cell = paragraph("", &prose(row * 4 + column, 12));
+                    let _ = write!(body, "<w:tc>{cell}</w:tc>");
+                }
+                body.push_str("</w:tr>");
+            }
+            body.push_str("</w:tbl>");
+        }
+    }
+    let xml = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>{body}</w:body></w:document>"
+    );
+    let text = |e: zip::result::ZipError| e.to_string();
+    let mut file = ZipWriter::new(Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    file.start_file("word/document.xml", options)
+        .map_err(text)?;
+    file.write_all(xml.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(file.finish().map_err(text)?.into_inner())
+}
 
 /// Runs of each real worker's arm, each with an empty cache.
 const WORKER_RUNS: usize = 100;
@@ -445,6 +489,7 @@ fn run() -> Result<(), String> {
     worker_arm(&scratch, Format::Pdf, PDF)?;
     let csv = "2026-01-02,a description of a purchase,42.50,paid\n".repeat(CSV_ROWS);
     worker_arm(&scratch, Format::Csv, csv.as_bytes())?;
+    worker_arm(&scratch, Format::Docx, &docx()?)?;
     let index = scratch.join("index");
     queued("cold", &index, extractor("queue")?, &assets)?;
     queued("warm", &index, extractor("queue")?, &assets)?;

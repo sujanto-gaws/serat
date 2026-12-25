@@ -369,6 +369,7 @@ name = "budget"
 version = "0.0.0"
 dependencies = [
  "blake3",
+ "flate2",
  "reporoot",
  "rusqlite",
  "serat-core",
@@ -379,6 +380,7 @@ dependencies = [
  "serat-vault",
  "tempfile",
  "vaultgen",
+ "zip",
 ]
 
 [[package]]
@@ -3523,11 +3525,13 @@ name = "serat-extract"
 version = "0.0.0"
 dependencies = [
  "blake3",
+ "flate2",
  "rustix",
  "serat-core",
  "serde",
  "serde_json",
  "tempfile",
+ "zip",
 ]
 
 [[package]]
@@ -3536,13 +3540,16 @@ version = "0.0.0"
 dependencies = [
  "blake3",
  "csv",
+ "flate2",
  "libc",
  "lopdf",
+ "quick-xml",
  "rustix",
  "seccompiler",
  "serde",
  "serde_json",
  "tempfile",
+ "zip",
 ]
 
 [[package]]
@@ -4776,6 +4783,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6af6ae20167a9ece4bcb41af5b80f8a1f1df981f6391189ce00fd257af04126a"
 
 [[package]]
+name = "typed-path"
+version = "0.12.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "54ec2755506471f54baf5e4bb5499d8e510cc1caf271270e778a736bd2d7336c"
+
+[[package]]
 name = "typeid"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5915,6 +5928,19 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.5",
+]
+
+[[package]]
+name = "zip"
+version = "8.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2d04a6b5381502aa6087c94c669499eb1602eb9c5e8198e534de571f7154809b"
+dependencies = [
+ "crc32fast",
+ "flate2",
+ "indexmap 2.14.2",
+ "memchr",
+ "typed-path",
 ]
 
 [[package]]

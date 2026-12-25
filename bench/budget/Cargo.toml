@@ -116,6 +116,10 @@ serat-core = { path = "../../crates/serat-core" }
 serat-extract = { path = "../../crates/serat-extract" }
 # The asset hashes the extractor is given.
 blake3 = { workspace = true }
+# p2-extraction writes the DOCX it gives the worker.
+zip = { version = "8.6.0", default-features = false, features = ["deflate-flate2"] }
+# zip picks no inflate backend of its own: flate2's default is the pure-Rust one.
+flate2 = "1.1.10"
 # test-hooks: p1-read-paths toggles the progress handler on one connection (task #51).
 serat-index = { path = "../../crates/serat-index", features = ["test-hooks"] }
 serat-parse = { path = "../../crates/serat-parse" }

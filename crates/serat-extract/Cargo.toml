@@ -23,6 +23,10 @@ rustix = { version = "1.1.4", features = ["process"] }
 
 [dev-dependencies]
 blake3 = { workspace = true }
+# Writes the DOCX files of tests/docx.rs; the worker reads them with the same crate.
+zip = { version = "8.6.0", default-features = false, features = ["deflate-flate2"] }
+# zip picks no inflate backend of its own: flate2's default is the pure-Rust one.
+flate2 = "1.1.10"
 tempfile = { workspace = true }
 
 [lints]
