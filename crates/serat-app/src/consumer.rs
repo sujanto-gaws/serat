@@ -65,15 +65,16 @@ const DEFERRED_CAP: usize = 4096;
 ///
 /// **Lock invariant (ADR-0020 decision 3, N3).** The observer runs on the index writer's
 /// thread, so everything it takes must never be held by a thread that waits on the
-/// writer. It takes, in this order and never nested the other way: the notifier's own
-/// mutex (held across `Events::emit_changed`, whose sink only queues and takes a
-/// read lock on the sink table), released; then the [`Switcher`](crate::switcher::Switcher)'s
-/// work mutex inside `on_change`'s `index_changed` (held for one store). So no holder of
-/// the notifier mutex or the switcher's work mutex may call `flush`, `close`,
+/// writer. It takes, one after another and never nested: inside `on_change`'s observer,
+/// the [`QueryService`](crate::query::QueryService)'s cache mutex and then the
+/// [`Switcher`](crate::switcher::Switcher)'s work mutex (each held for one store); then
+/// the notifier's own mutex (held across `Events::emit_changed`, whose sink only queues
+/// and takes a read lock on the sink table). So no holder of the cache mutex, the
+/// switcher's work mutex or the notifier mutex may call `flush`, `close`,
 /// `close_clean`, `submit_blocking` or join the writer while holding it. Every such call
 /// in this crate (`OpenVault::shut_down`'s `handle.close()`, `rebuild_open_index`'s
 /// `rebuild_in_place`, the reconciler's own flush inside `Consumer::index_paths`) is made
-/// with neither held; `the_announcing_path_never_waits_on_the_writer` pins it.
+/// with none of them held; `the_announcing_path_never_waits_on_the_writer` pins it.
 ///
 /// The event is emitted while the notifier's lock is held, so generations reach the
 /// sink in order. The sink is `AppHandle::emit`, which queues and returns, and takes no
@@ -141,17 +142,16 @@ impl ChangeNotifier {
         }
     }
 
-    /// The index changed: emit now if the interval allows, else on a later
-    /// [`ChangeNotifier::poll`].
+    /// The index changed: run the observer, then emit now if the interval allows, else
+    /// on a later [`ChangeNotifier::poll`]. The observer is first so that a view that
+    /// asks again on the event never finds a cache not yet invalidated.
     pub fn changed(&self) {
-        {
-            let mut state = self.lock();
-            let generation = state.signal.changed(Instant::now());
-            self.emit(&state, generation);
-        }
         if let Some(observer) = self.observer.get() {
             observer();
         }
+        let mut state = self.lock();
+        let generation = state.signal.changed(Instant::now());
+        self.emit(&state, generation);
     }
 
     /// The observer to install on the vault's index writer: every non-bulk committed

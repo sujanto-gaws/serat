@@ -255,6 +255,8 @@ struct OpenVault {
     index_handle: IndexHandleSlot,
     /// The vault's one full-text search connection (§4.5 obligation 2).
     search: Arc<crate::reads::SearchSlot>,
+    /// Runs SQ and keeps the table sizes its estimates are made from (task #285).
+    queries: Arc<crate::query::QueryService>,
     /// Serialises the background index check against rebuilds (task #69).
     checks: Arc<crate::quick_check::QuickCheckRunner>,
     /// The extraction queue over this vault's index (task #294).
@@ -1040,6 +1042,9 @@ impl AppState {
             message: format!("could not start the switcher thread: {err}"),
         })?;
         let observing = Arc::clone(&switcher);
+        let queries = Arc::new(crate::query::QueryService::default());
+        // A rebuild commits in bulk, which the commit observer does not see.
+        let recounting = Arc::clone(&queries);
         let index_handle: IndexHandleSlot = Arc::new(Mutex::new(None));
         // Task #294: started once the index is `Ready` and caught up, never during a
         // rebuild's first pass.
@@ -1051,6 +1056,7 @@ impl AppState {
         );
         let extracting = Arc::downgrade(&extraction);
         publisher.on_publish(move |state| {
+            recounting.index_changed();
             if let Some(extraction) = extracting.upgrade() {
                 extraction.index_published(state);
             }
@@ -1071,7 +1077,12 @@ impl AppState {
             Arc::clone(&self.events),
         ));
         let refreshing = Arc::clone(&switcher);
-        notifier.on_change(move || refreshing.index_changed());
+        // Takes only the query cache's mutex, never held across anything that waits.
+        let recounting = Arc::clone(&queries);
+        notifier.on_change(move || {
+            recounting.index_changed();
+            refreshing.index_changed();
+        });
         opener.install_commit_observer(notifier.commit_observer());
 
         let epoch = crate::index::HandleEpoch::default();
@@ -1425,6 +1436,7 @@ impl AppState {
             switcher,
             index_handle,
             search,
+            queries,
             checks,
             extraction,
             tree,
@@ -1951,6 +1963,20 @@ impl AppState {
         }
     }
 
+    /// The root, the last published index state and the query service, read without
+    /// blocking.
+    pub(crate) fn query_context(
+        &self,
+    ) -> Result<(PathBuf, IndexState, Arc<crate::query::QueryService>), IpcError> {
+        let guard = self.open_lock();
+        let open = guard.as_ref().ok_or_else(Self::not_open)?;
+        Ok((
+            open.vault.root().to_path_buf(),
+            open.publisher.status().state,
+            Arc::clone(&open.queries),
+        ))
+    }
+
     /// The root, the last published index state and the search slot, read without blocking.
     fn read_context(
         &self,
@@ -2390,7 +2416,7 @@ impl AppState {
     // -- internals ----------------------------------------------------------
 
     /// Rule 2, applied before any filesystem call.
-    fn vault_path(raw: &str) -> Result<VaultPath, IpcError> {
+    pub(crate) fn vault_path(raw: &str) -> Result<VaultPath, IpcError> {
         VaultPath::new(raw).map_err(from_vault_error)
     }
 
