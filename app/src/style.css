@@ -114,7 +114,6 @@ body {
 
 .statusbar {
   display: flex;
-  justify-content: space-between;
   gap: 1rem;
   padding: 0.35rem 0.9rem;
   border-top: 1px solid var(--serat-border-hairline);
@@ -123,23 +122,53 @@ body {
 }
 
 .marks {
+  margin-left: auto;
   color: var(--serat-text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+/* The strip stays one line; only the index state and the marks give way (index-state-copy.md, Narrow windows). */
+.statusbar .refused-names,
+.statusbar .save-blocked,
+.statusbar .theme-switch {
+  flex-shrink: 0;
   white-space: nowrap;
 }
 
-/* The theme mode (#254): a text control in the strip's own colour. */
+/* The theme control (#254, #264): a text button. Padding cancelled by margin gives a 24px target
+   without growing the strip. */
 .statusbar .theme-switch {
   background: none;
   border: 0;
-  padding: 0;
+  padding: 3px 0;
+  margin: -3px 0;
+  min-height: 24px;
   font: inherit;
-  color: inherit;
-  white-space: nowrap;
+  color: var(--serat-text-secondary);
   cursor: pointer;
+}
+.statusbar .theme-switch:hover,
+.statusbar .theme-switch:focus-visible,
+.statusbar .theme-switch:active {
+  color: var(--serat-text-primary);
+  text-decoration: underline;
 }
 .statusbar .theme-switch:focus-visible {
   outline: var(--serat-focus-ring);
   outline-offset: var(--serat-focus-ring-offset);
+}
+.statusbar .theme-switch:active {
+  background: var(--serat-surface-sunken);
+  border-radius: var(--serat-radius-sm);
+}
+/* layout.breakpoint-compact: the accessible name and tooltip keep the parenthesis. */
+@media (max-width: 719px) {
+  .theme-resolved {
+    display: none;
+  }
 }
 
 /* Visually hidden, still read by assistive technology (live-region text, "1000 or more"). */

@@ -10,12 +10,15 @@ const ipc = vi.hoisted(() => ({
   settings: null as null | ((value: unknown) => void),
   saved: [] as string[],
   fail: false,
+  /** When set, `set_ui_theme` stays in flight until the test calls the pushed resolver. */
+  hold: null as null | Array<() => void>,
 }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn((cmd: string, args?: { args?: { theme?: string } }) => {
     if (cmd === "get_ui_settings") return new Promise((resolve) => (ipc.settings = resolve));
     if (cmd === "set_ui_theme") {
       ipc.saved.push(args?.args?.theme ?? "");
+      if (ipc.hold) return new Promise<void>((resolve) => ipc.hold!.push(resolve));
       return ipc.fail ? Promise.reject(new Error("disk")) : Promise.resolve();
     }
     return new Promise(() => {});
@@ -66,6 +69,7 @@ beforeEach(() => {
   ipc.settings = null;
   ipc.saved = [];
   ipc.fail = false;
+  ipc.hold = null;
   document.documentElement.removeAttribute("data-theme");
   paint.mockClear();
 });
@@ -83,9 +87,12 @@ describe("theme mode switch", () => {
   ] as const)("hydrates a stored %s", async (stored, expected) => {
     stubMedia(false);
     document.documentElement.setAttribute("data-theme", "stale");
-    const { button } = await open(stored);
+    const { wrapper, button } = await open(stored);
     expect(attr()).toBe(expected);
-    expect(button.text().toLowerCase()).toBe(`theme: ${stored}`);
+    expect(button.text()).toBe(
+      { system: "Theme: System (light)", light: "Theme: Light", dark: "Theme: Dark" }[stored],
+    );
+    expect(wrapper.get('[data-testid="theme-live"]').text()).toBe("");
     expect(ipc.saved).toEqual([]);
   });
 
@@ -116,6 +123,31 @@ describe("theme mode switch", () => {
     expect(ipc.saved).toEqual(["light", "dark", "system"]);
   });
 
+  it("names the next mode, sits last, and announces user changes only", async () => {
+    const media = stubMedia(false);
+    const { wrapper, button } = await open("system");
+    const live = () => wrapper.get('[data-testid="theme-live"]').text();
+    const named = () => [button.attributes("aria-label"), button.attributes("title")];
+    expect(named()).toEqual(Array(2).fill("Theme: System (light). Switch to Light"));
+    media.flip(true);
+    await flushPromises();
+    expect(named()).toEqual(Array(2).fill("Theme: System (dark). Switch to Light"));
+    expect(live()).toBe("");
+    expect(wrapper.get("footer").element.lastElementChild).toBe(button.element);
+
+    const after: Array<[string, string]> = [];
+    for (let i = 0; i < 3; i++) {
+      await button.trigger("click");
+      await flushPromises();
+      after.push([button.attributes("aria-label")!, live()]);
+    }
+    expect(after).toEqual([
+      ["Theme: Light. Switch to Dark", "Theme: Light"],
+      ["Theme: Dark. Switch to System", "Theme: Dark"],
+      ["Theme: System (dark). Switch to Light", "Theme: System (dark)"],
+    ]);
+  });
+
   it("keeps a choice made before the settings answer", async () => {
     const { button } = await open();
     await button.trigger("click");
@@ -131,6 +163,29 @@ describe("theme mode switch", () => {
     await flushPromises();
     expect(attr()).toBe("light");
     expect(wrapper.get(".marks").text()).toContain("theme not saved");
+  });
+
+  it("drops the not-saved notice after a later successful save", async () => {
+    ipc.fail = true;
+    const { wrapper, button } = await open("system");
+    await button.trigger("click");
+    await flushPromises();
+    ipc.fail = false;
+    await button.trigger("click");
+    await flushPromises();
+    expect(wrapper.get(".marks").text()).not.toContain("theme not saved");
+  });
+
+  it("writes two quick switches in order, the second only after the first", async () => {
+    ipc.hold = [];
+    const { button } = await open("system");
+    await button.trigger("click");
+    await button.trigger("click");
+    await flushPromises();
+    expect(ipc.saved).toEqual(["light"]);
+    ipc.hold[0]();
+    await flushPromises();
+    expect(ipc.saved).toEqual(["light", "dark"]);
   });
 
   it("is in the command palette with no default chord", async () => {

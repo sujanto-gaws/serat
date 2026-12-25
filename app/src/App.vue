@@ -30,7 +30,7 @@ import { describeCreateError, noteFileName, type CreateRequest } from "@/tree/cr
 import { childPath } from "@/tree/treeModel";
 import { hydrateBuffer, schedulePaintMark } from "@/startup";
 import { describeIndexCheckDetail, INDEX_CHECK_TEXT, useVaultStore } from "@/stores/vault";
-import { THEME_LABELS, useThemeStore } from "@/stores/theme";
+import { NEXT_THEME, THEME_LABELS, useThemeStore } from "@/stores/theme";
 import { CommandRegistry, COMMANDS_KEY } from "@/editor/commands";
 import RefusedNames from "@/refused/RefusedNames.vue";
 import { registerTreeInsertLink, TREE_INSERT_LINK_ID } from "@/tree/insertLinkCommand";
@@ -293,10 +293,33 @@ function toggleLivePreview(): void {
   void setLivePreview({ enabled: livePreview.value }).catch(() => undefined);
 }
 
+const THEME_NOT_SAVED = "theme not saved: it applies until Serat closes";
+
 /** System, Light, Dark, in turn (NFR-USE-03, US-38). The choice applies even when it cannot be stored. */
 async function cycleTheme(): Promise<void> {
-  await theme.cycle().catch(() => store.setMark("theme not saved: it applies until Serat closes"));
+  const write = theme.cycle(); // the mode has changed when this returns
+  themeAnnouncement.value = themeText.value;
+  try {
+    await write;
+  } catch {
+    store.setMark(THEME_NOT_SAVED);
+    return;
+  }
+  // A later save stored the current choice, so the earlier notice no longer holds.
+  if (store.marksText.includes(THEME_NOT_SAVED)) {
+    store.setMark(store.marksText.split(" · ").filter((mark) => mark !== THEME_NOT_SAVED).join(" · "));
+  }
 }
+
+/* The theme control's copy (index-state-copy.md, "The theme control"). */
+/** What System resolved to; `null` for Light and Dark, which need no parenthesis. */
+const themeResolved = computed(() => (theme.mode === "system" ? (theme.dark ? "dark" : "light") : null));
+const themeText = computed(
+  () => `Theme: ${THEME_LABELS[theme.mode]}${themeResolved.value ? ` (${themeResolved.value})` : ""}`,
+);
+const themeName = computed(() => `${themeText.value}. Switch to ${THEME_LABELS[NEXT_THEME[theme.mode]]}`);
+/** Written only by a user's change, never by hydration or the OS. */
+const themeAnnouncement = ref("");
 
 /** True once the launch vault (or its absence) has been read, so the empty state never flashes at launch. */
 const bootRead = ref(false);
@@ -683,21 +706,23 @@ function onSaveOutcome(outcome: SaveOutcome): void {
     </template>
     <!-- One-shot snapshot on entering and on leaving the waiting state (index-state-copy.md: announced once). -->
     <span class="sr-only" role="status" aria-live="polite" data-testid="index-live">{{ store.indexAnnouncement }}</span>
+    <span class="sr-only" role="status" aria-atomic="true" data-testid="theme-live">{{ themeAnnouncement }}</span>
     <RefusedNames ref="refusedRef" :count="store.refusedNames" @focus-fallback="focusAfterRefused" />
     <span v-if="updatedExternally" class="updated-externally" data-testid="updated-externally">Updated externally</span>
     <span v-if="saveBlocked" class="save-blocked" data-testid="save-blocked">
       Not saved — file changed on disk
       <button type="button" data-testid="blocked-compare" @click="editorRef?.compareWithDisk()">Compare</button>
     </span>
+    <span class="marks" :title="store.marksText">{{ store.marksText }}</span>
     <button
       type="button"
       class="theme-switch"
-      title="Switch theme: System, Light, Dark"
+      :title="themeName"
+      :aria-label="themeName"
       data-testid="theme-switch"
       @click="cycleTheme()"
     >
-      Theme: {{ THEME_LABELS[theme.mode] }}
+      Theme: {{ THEME_LABELS[theme.mode] }}<span v-if="themeResolved" class="theme-resolved"> ({{ themeResolved }})</span>
     </button>
-    <span class="marks">{{ store.marksText }}</span>
   </footer>
 </template>

@@ -6,8 +6,8 @@
 //
 // Ordering at boot (theming study §2.3). `get_ui_settings` is IPC, so the attribute CANNOT precede the
 // first frame without holding the mount (NFR-PRF-01). The first frame is covered without script: the
-// stylesheet's media query (System), and the native window theme serat-app sets before showing the
-// window (forced Light/Dark; best effort on Linux). App.vue hydrates this store from the same
+// stylesheet's media query (System), and the native window theme serat-app sets (forced Light/Dark:
+// before the window is shown on Windows and macOS; on Linux only after it is built, best effort). App.vue hydrates this store from the same
 // `get_ui_settings` call as the rest of the UI settings, after scheduling the paint mark; from then on
 // the attribute is authoritative.
 import { defineStore } from "pinia";
@@ -18,7 +18,7 @@ import type { ThemeSetting } from "@/ipc/generated/ThemeSetting";
 
 export const THEME_LABELS: Record<ThemeSetting, string> = { system: "System", light: "Light", dark: "Dark" };
 
-const NEXT: Record<ThemeSetting, ThemeSetting> = { system: "light", light: "dark", dark: "system" };
+export const NEXT_THEME: Record<ThemeSetting, ThemeSetting> = { system: "light", light: "dark", dark: "system" };
 
 function applyAttribute(mode: ThemeSetting): void {
   const root = document.documentElement;
@@ -52,7 +52,7 @@ export const useThemeStore = defineStore("theme", () => {
     return write;
   }
 
-  const cycle = (): Promise<void> => setMode(NEXT[mode.value]);
+  const cycle = (): Promise<void> => setMode(NEXT_THEME[mode.value]);
 
   /** Follows the OS colour scheme; returns the unsubscribe. */
   function watchSystem(): () => void {
