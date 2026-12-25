@@ -93,9 +93,10 @@ The dashed outline is the tree's existing sign for "not here yet". `ui` family, 
 | Surface | How it learns the file is online only |
 |---|---|
 | Image embed, live preview and split preview | Only after the `<img>` fails: one `asset_info` without `hydrate`; `local === false` gives this placeholder, anything else the existing one |
-| `![[note]]`, `![[note#…]]` transclusion | `read_file` answers `NotLocal` |
+| `![[note]]`, `![[note#…]]` transclusion | Transclusion is not built, so until it is: a locality probe, `asset_info` without `hydrate`, and `local === false`. When it renders content, its `read_file` answering `NotLocal` replaces the probe |
 | Hover and link previews | The same answer. These are not built; when they are, closing the card cancels its download |
-| PDF or other binary embed chip | The chip carries the mark, from `AssetInfo::local` of the asset's path (`asset_info` without `hydrate`, which opens nothing). Activating it opens the viewer, which is an explicit open and downloads |
+| PDF embed chip | The chip carries the mark, from `AssetInfo::local` of the asset's path (`asset_info` without `hydrate`, which opens nothing). Activating it opens the viewer, which is an explicit open and downloads |
+| Embed of a binary with no viewer (neither PDF nor image) | The same probe. It shows this placeholder with `Download`, which downloads in place and opens no viewer (ADR-0018 §P2 rule item 5, *Click Download*). Activating the placeholder outside the button does nothing. Once local, it is the ordinary chip |
 
 - `Download` makes one `hydrate` call for one path. There is no "download all", also when a note embeds many online-only files.
 - Download state is kept by path, outside the widget. CodeMirror destroys widgets on scroll and reveal, and that must not cancel. A download is cancelled only when the last surface waiting for that path goes: closing or replacing a host note does not cancel while another placeholder or the pane awaits the same file. If the user opens that file, the pane takes over the call in flight.
