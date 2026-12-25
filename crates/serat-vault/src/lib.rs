@@ -348,15 +348,6 @@ impl Vault {
         Ok(bytes)
     }
 
-    /// The bytes of a note that is open for editing: the save path and reconciliation
-    /// are explicit (ADR-0018 item 8), so this downloads.
-    fn read_hydrated(&self, absolute: &Path) -> std::io::Result<Vec<u8>> {
-        let mut file = self.open_file(absolute)?;
-        let mut bytes = Vec::new();
-        std::io::Read::read_to_end(&mut file, &mut bytes)?;
-        Ok(bytes)
-    }
-
     /// Re-read the ignore file ([`IGNORE_FILE`], at the root) into the rules in
     /// force. Returns whether the effective patterns changed, in which case what the
     /// vault contains has changed too and the caller must walk it again (the watcher
@@ -987,7 +978,8 @@ impl Vault {
             path,
             base_hash,
             edits,
-            |target: &Path| self.read_hydrated(target),
+            // The save path is explicit (ADR-0018 item 8), so it may download.
+            |target: &Path| self.read_bytes(target, path.as_str(), None, Hydrate::Yes),
             before_rehash,
             before_rename,
             after_commit,
@@ -1002,7 +994,7 @@ impl Vault {
         path: &VaultPath,
         base_hash: ContentHash,
         edits: &[patch::Edit],
-        read_base: impl FnOnce(&Path) -> std::io::Result<Vec<u8>>,
+        read_base: impl FnOnce(&Path) -> Result<Vec<u8>, VaultError>,
         before_rehash: impl FnOnce(),
         before_rename: impl FnOnce(),
         after_commit: impl FnOnce(),
@@ -1031,8 +1023,7 @@ impl Vault {
         // Step 1: the hash lock. A delete or a rewrite between the caller's read
         // and this call surfaces here rather than silently patching the wrong
         // bytes.
-        let current_bytes =
-            read_base(&target).map_err(|err| VaultError::io(path.as_str(), &err))?;
+        let current_bytes = read_base(&target)?;
         phases::mark("vault.read_base");
         let current_hash = hash_bytes(&current_bytes);
         phases::mark("vault.hash_before");
@@ -1078,11 +1069,11 @@ impl Vault {
         // Step 4's re-hash, immediately before the rename (ADR-0016 §2). This is
         // what "immediately before" means in code: nothing between this read and
         // the `fs::rename` call below touches the disk.
-        let reread = match self.read_hydrated(&target) {
+        let reread = match self.read_bytes(&target, path.as_str(), None, Hydrate::Yes) {
             Ok(bytes) => bytes,
             Err(err) => {
                 let _ = fs::remove_file(&temp);
-                return Err(VaultError::io(path.as_str(), &err));
+                return Err(err);
             }
         };
         phases::mark("vault.reread");
@@ -1129,9 +1120,8 @@ impl Vault {
         base: &str,
     ) -> Result<Option<(ContentHash, diff::EditScript)>, VaultError> {
         let target = self.resolve(path)?;
-        let bytes = self
-            .read_hydrated(&target)
-            .map_err(|err| VaultError::io(path.as_str(), &err))?;
+        // Reconciliation of an open pane is explicit too.
+        let bytes = self.read_bytes(&target, path.as_str(), None, Hydrate::Yes)?;
         let hash = hash_bytes(&bytes);
         if hash == base_hash {
             return Ok(None);
@@ -1208,6 +1198,20 @@ pub(crate) fn vault_path_from_relative(
 /// which is the point of using it rather than a string comparison.
 fn is_contained(root: &Path, candidate: &Path) -> bool {
     candidate.starts_with(root)
+}
+
+/// `DirEntry::metadata`, counted per thread under test, so a test can pin that the
+/// no-index tree walk takes no stat (ADR-0018 item 2, FR-VLT-01).
+#[allow(clippy::disallowed_methods)]
+pub(crate) fn entry_metadata(entry: &fs::DirEntry) -> std::io::Result<fs::Metadata> {
+    #[cfg(test)]
+    ENTRY_STATS.with(|calls| calls.set(calls.get() + 1));
+    entry.metadata()
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static ENTRY_STATS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// `fs::canonicalize`, counted per thread under test: the one place `relativise` touches

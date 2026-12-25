@@ -221,7 +221,7 @@ impl Vault {
                     // when the caller will compare it (the warm path's catch-up).
                     // Not even a stat on the plain walk (FR-VLT-01, NFR-PRF-01).
                     entries.push(if metadata {
-                        match entry.metadata() {
+                        match crate::entry_metadata(&entry) {
                             Ok(stat) => raw
                                 .with_metadata(stat.len(), crate::walk::mtime_ms(&stat))
                                 .with_local(self.locality_of(child.as_str(), &stat)),

@@ -44,6 +44,8 @@ mod imp {
     /// `FILE_FLAG_BACKUP_SEMANTICS`: required to open a directory by handle.
     const BACKUP_SEMANTICS: u32 = 0x0200_0000;
 
+    // Opens a directory and reads no bytes (ADR-0018 item 4).
+    #[allow(clippy::disallowed_methods)]
     pub(super) fn of_dir(path: &Path) -> Option<FileIdentity> {
         let file = std::fs::OpenOptions::new()
             .read(true)

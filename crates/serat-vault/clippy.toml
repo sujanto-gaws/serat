@@ -1,5 +1,6 @@
 disallowed-methods = [
     { path = "std::fs::canonicalize", reason = "count it: use canonicalize_counted (F-12, task #107)" },
+    { path = "std::fs::DirEntry::metadata", reason = "count it: use entry_metadata (ADR-0018 item 2)" },
     # ADR-0018 item 4: every read of a vault file's bytes goes through `Vault::open_bytes`,
     # or an online-only file is downloaded behind the user's back.
     { path = "std::fs::read", reason = "read through the gate (ADR-0018)" },

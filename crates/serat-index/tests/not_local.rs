@@ -348,6 +348,24 @@ fn the_index_after_any_locality_change_equals_a_rebuild() {
     assert_eq!(outcome.upserted, 3);
     assert_eq!(dump(&open.index), rebuilt(&cloud));
 
+    // And through a directory reconciliation, which has no racy window: only the
+    // row's `local = 0` makes the file a candidate.
+    cloud.free(&AWAY);
+    open.catch_up(&cloud);
+    for at in AWAY {
+        cloud.download(at);
+    }
+    let outcome = Reconciler::new(&open.handle)
+        .reconcile_dir(
+            &cloud,
+            &open.parser,
+            &path("d"),
+            &cloud.entries().expect("entries"),
+        )
+        .expect("reconcile");
+    assert_eq!(outcome.upserted, 3);
+    assert_eq!(dump(&open.index), rebuilt(&cloud));
+
     // Deleting a not-local file removes its row.
     cloud.free(&AWAY);
     open.catch_up(&cloud);

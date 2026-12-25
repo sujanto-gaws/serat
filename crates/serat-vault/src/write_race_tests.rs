@@ -475,10 +475,8 @@ fn a_save_whose_base_read_fails_writes_nothing() {
         base,
         &edit("BBB"),
         |_| {
-            Err(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                "injected read failure",
-            ))
+            let fault = std::io::Error::new(std::io::ErrorKind::TimedOut, "injected read failure");
+            Err(VaultError::io("note.md", &fault))
         },
         || {},
         || {},

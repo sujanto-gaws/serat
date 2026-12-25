@@ -70,8 +70,8 @@ pub enum CatchUp {
     /// differs, or has its mtime refreshed if it does not. One stat per file the walk
     /// already made, and a hash only where the mtime moved.
     ///
-    /// Amended by ADR-0018: locality is tested first. A not-local file is never a candidate and never hashed, the racy
-    /// window included; its row is demoted to path-only instead. A local file whose
+    /// Amended by ADR-0018: locality is tested first. A not-local file is never a
+    /// candidate and never hashed, the racy window included; its row is demoted to path-only instead. A local file whose
     /// row says `local = 0` is a candidate whatever mtime and size say.
     PathsAndMtime,
 }

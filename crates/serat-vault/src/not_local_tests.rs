@@ -5,10 +5,12 @@
 #![allow(clippy::disallowed_methods)]
 
 use std::fs;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serat_core::{NoteKind, VaultError, VaultPath};
 
-use crate::{Expect, IGNORE_FILE, Vault};
+use crate::{ENTRY_STATS, Edit, Expect, IGNORE_FILE, Position, Vault};
 
 fn path(raw: &str) -> VaultPath {
     VaultPath::new(raw).expect("path")
@@ -120,6 +122,100 @@ fn only_the_metadata_tree_walk_reports_locality() {
         .expect("walk");
     assert_eq!(seen[0].local, None);
     assert_eq!(vault.byte_opens(), 0);
+}
+
+/// The file is freed between the stat and the open: the handle's metadata refuses it
+/// before any byte is read (ADR-0018 item 4).
+#[test]
+fn a_file_freed_after_the_first_check_is_refused_on_the_opened_handle() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    fs::write(dir.path().join("n.md"), b"x").expect("write");
+    let checks = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&checks);
+    let vault = Vault::open(dir.path())
+        .expect("open")
+        .with_not_local(move |_| seen.fetch_add(1, Ordering::SeqCst) > 0);
+    assert!(matches!(
+        vault.read(&path("n.md")),
+        Err(VaultError::NotLocal { .. })
+    ));
+    assert_eq!(checks.load(Ordering::SeqCst), 2);
+    assert_eq!(vault.byte_opens(), 1, "opened, then refused");
+}
+
+#[test]
+fn the_no_index_tree_walk_takes_no_stat_and_reports_local_unknown() {
+    let (_dir, vault) = online_only(&[("a/n.md", b"x")]);
+    let stats = || ENTRY_STATS.with(std::cell::Cell::get);
+    let before = stats();
+    let mut seen = Vec::new();
+    vault
+        .walk_tree("", |_, entries| seen.extend(entries))
+        .expect("walk");
+    assert_eq!(stats(), before);
+    assert!(seen.iter().all(|entry| entry.local.is_none()));
+    vault.walk_tree_with_metadata("", |_, _| {}).expect("walk");
+    assert!(stats() > before, "the counter is on the metadata arm");
+}
+
+/// Evidence, not the control (that is clippy's `disallowed-methods`): each place this
+/// crate reads a file's bytes, in both modes.
+#[test]
+fn every_byte_read_goes_through_the_gate() {
+    let (_dir, vault) = online_only(&[
+        ("n.md", b"one\n"),
+        (IGNORE_FILE, b"skip/\n"),
+        (".gitignore", b"target\n"),
+    ]);
+    let n = path("n.md");
+    let base = crate::hash_bytes(b"one\n");
+    // `Vault::open` read the ignore file before the seam marked it.
+    let at_open = vault.byte_opens();
+    let opened = || vault.byte_opens() - at_open;
+    // `Hydrate::No`: the ignore file, `read`, the expect check, `.gitignore`.
+    vault.reload_ignore_file();
+    assert!(vault.read(&n).is_err());
+    assert!(
+        vault
+            .write_atomic_if(&n, Expect::Hash(base), b"two\n")
+            .is_err()
+    );
+    assert!(vault.append_gitignore_entry().is_err());
+    assert_eq!(opened(), 0);
+    // `Hydrate::Yes`: `read_hydrating`, the diff, the save's base read and re-read.
+    vault.read_hydrating(&n).expect("read");
+    assert_eq!(opened(), 1);
+    vault.diff_against_disk(&n, base, "one\n").expect("diff");
+    assert_eq!(opened(), 2);
+    vault.write_patch(&n, base, &[]).expect("save");
+    assert_eq!(opened(), 4);
+}
+
+#[test]
+fn a_save_on_a_not_local_note_downloads_it_and_patches_only_the_range() {
+    let (dir, vault) = online_only(&[("n.md", b"one\ntwo\n")]);
+    let edit = Edit {
+        from: Position { line: 1, col: 0 },
+        to: Position { line: 1, col: 3 },
+        insert: "2".to_owned(),
+    };
+    vault
+        .write_patch(&path("n.md"), crate::hash_bytes(b"one\ntwo\n"), &[edit])
+        .expect("save");
+    assert_eq!(fs::read(dir.path().join("n.md")).unwrap(), b"one\n2\n");
+}
+
+#[test]
+fn a_diff_against_a_not_local_note_reads_the_bytes_on_disk() {
+    let (_dir, vault) = online_only(&[("n.md", b"theirs\n")]);
+    let n = path("n.md");
+    let stale = crate::hash_bytes(b"mine\n");
+    let (hash, _) = vault
+        .diff_against_disk(&n, stale, "mine\n")
+        .expect("diff")
+        .expect("changed");
+    assert_eq!(hash, crate::hash_bytes(b"theirs\n"));
+    assert_eq!(vault.byte_opens(), 1);
 }
 
 /// Linux has no signal (ADR-0018 item 1): without the seam every file is read.
