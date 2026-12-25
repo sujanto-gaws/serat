@@ -139,7 +139,7 @@ function onFocusout(event: FocusEvent): void {
   }
   .settings-panel {
     right: 0;
-    bottom: 28px;
+    bottom: 36px;
     width: auto;
     max-width: none;
   }
