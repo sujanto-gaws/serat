@@ -215,7 +215,7 @@ The P0 gate is: full index of 20,000 notes < 30 s · save→index < 50 ms p95 ·
 | TC-034 | hostile — crash mid-write leaves the file intact | P2 | |
 | TC-035 | NFR-PRF-09 — extraction throughput, budgeted separately from the rebuild | P2 | Never counted against NFR-PRF-04. |
 | TC-036 | NFR-PRF-05 — 500-row query over 20,000 notes < 100 ms p95 | P2 | Sub-case TC-036-RANGE only; the suite over every query shape is not written (#242). |
-| TC-036-RANGE | FR-STR-05, NFR-PRF-05 — a typed range over 10,000 notes is an indexed range scan under 100 ms p95 | P2 | `bench/budget/tests/range_scan.rs` (task #272), job `prf05-range-scan`, asserting on ubuntu-latest and windows-latest (ADR-0019); no CI run yet. 12,000 of the 20k notes declare a number and a date; 500 rows. The plan must be a range search on the typed index for `from notes`, and must not scan `fields` for `from type:`. A range on an undeclared text field is printed, not judged. |
+| TC-036-RANGE | FR-STR-05, NFR-PRF-05 — a typed range over 10,000 notes is an indexed range scan under 100 ms p95 | P2 | `bench/budget/tests/range_scan.rs` (task #272), job `prf05-range-scan`, asserting on ubuntu-latest and windows-latest (ADR-0019); no CI run yet. 12,000 of the 20k notes declare a number and a date; 500 rows. The plan must be a range search on the typed index for `from notes`, and no judged plan may scan `notes` or `fields`. A range on an undeclared text field, itself indexed, is printed, not judged. |
 
 ## Continuous integration
 
