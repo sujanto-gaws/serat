@@ -11,7 +11,7 @@ derived_from: Serat Design Description 1.0 (design baseline, August 2026) — or
 
 How the requirements are actually built: the crate graph, the indexing pipeline, the query compiler, the write-back patcher, the extraction sandbox and the ten decisions that would be expensive to reverse. The original document has six figures; they did not survive conversion to Markdown and are referenced below by figure number — open the HTML original to see them.
 
-> The design description names companion repo-ready files — `schema/001_init.sql`, `grammar/sq.ebnf`, `grammar/lowering.md`, `grammar/conformance.md`, `contracts/ipc.rs`, `contracts/extractor.rs`, `contracts/mcp-tools.json` — and states that where this document and those files disagree, the files are correct. `schema/001_init.sql` exists as of P0 and is the correct copy of §4; §4 and §4.4 have been updated where writing and running it contradicted them. The rest arrive with the phase that needs them: `contracts/ipc.rs` in P0 as the four-command subset and extended in P1 with the tree channel, editor buffers, switcher, search, backlinks, assets, settings and the ignore offer (task #7), the `grammar/` files in P2, `contracts/extractor.rs` in P2 (written, task #235) and `contracts/mcp-tools.json` in P4.
+> The design description names companion repo-ready files — `schema/001_init.sql`, `grammar/sq.ebnf`, `grammar/lowering.md`, `grammar/conformance.md`, `contracts/ipc.rs`, `contracts/extractor.rs`, `contracts/mcp-tools.json` — and states that where this document and those files disagree, the files are correct. `schema/001_init.sql` exists as of P0 and is the correct copy of §4; §4 and §4.4 have been updated where writing and running it contradicted them. The rest arrive with the phase that needs them: `contracts/ipc.rs` in P0 as the four-command subset and extended in P1 with the tree channel, editor buffers, switcher, search, backlinks, assets, settings and the ignore offer (task #7), the `grammar/` files in P2 (written, task #233, before `serat-sq` exists), `contracts/extractor.rs` in P2 (written, task #235) and `contracts/mcp-tools.json` in P4.
 
 ## Context diagram
 
@@ -1236,24 +1236,32 @@ They buy two things. Because no query can execute arbitrary code, the engine can
 
 Seven passes, none of which can loop: resolve the source, collect referenced field keys, plan one LEFT JOIN per key, lower rollups to correlated scalar subqueries, bind let-expressions inside a CTE, choose the value column from the schema kind, and emit. The output is one statement. The worked example in lowering.md was executed against a fixture during design and returns the rows it should.
 
-    -- fragment of the emitted statement for the reference query
-    SELECT note_id, path, base_hash, title, status, owner, due, remaining,
-           (due < date('now','+7 day') AND remaining > 8) AS slipping,
-           status__fid, owner__fid, due__fid
-    FROM base
-    WHERE status IS NOT 'done'
-      AND EXISTS (SELECT 1 FROM fields fl
-                  WHERE fl.note_id = base.note_id AND fl.key='lens' AND fl.val_text='pm')
-    ORDER BY slipping DESC, due ASC NULLS LAST;
+    -- abridged from grammar/lowering.md §7, the reference query
+    WITH base AS MATERIALIZED (
+      SELECT n.id AS note_id, n.hash AS base_hash, ..., f3.val_date AS f3_date, f3.id AS f3_id
+      FROM notes n
+      LEFT JOIN fields f3 ON f3.note_id = n.id AND f3.key = :due
+        AND f3.id = (SELECT min(x.id) FROM fields x WHERE x.note_id = n.id AND x.key = :due)
+      ...
+      WHERE n.type = :type AND f1.val_text IS NOT :done
+        AND EXISTS (SELECT 1 FROM fields x
+                    WHERE x.note_id = n.id AND x.key = :lens AND x.val_text = :pm)
+    ), l1 AS (... the rollup, as "remaining" ...), l2 AS (... "slipping" ...)
+    SELECT note_id, base_hash, patchable, path, ... FROM l2
+    ORDER BY grp ASC NULLS LAST, v2 DESC NULLS LAST, f3_date ASC NULLS LAST, path ASC
+    LIMIT :cap
 
-- IS NOT rather than != — a missing field pivots to NULL, and NULL != 'done' drops the row. A project with no status set is exactly the row a status filter should surface.
-- \_\_fid columns — every editable cell ships the fields.id that produced it. With base_hash this is the cell anchor the write-back patcher needs; computed columns have none, which is why the UI renders them read-only.
+- IS NOT rather than != — a missing field pivots to NULL, and NULL != 'done' drops the row. A project with no status set is exactly the row a status filter should surface. The same holds under `not`: every condition is true or false, never unknown (ADR-0022).
+- The join takes only the lowest `fields.id` for its key. A scalar key written twice in a note would otherwise return the note twice.
+- Provenance columns — every editable cell ships the fields.id that produced it, and its row ships the note id and base_hash. Together they are the cell anchor the write-back patcher needs. Computed columns have none, which is why the UI renders them read-only. `patchable` is 0 for an asset with no sidecar (FR-BIN-19).
 - EXISTS for list membership — a list-valued field is many rows, and joining it would multiply the result set.
 - NULLS LAST — an undated project must not float to the top of a due-date sort.
+- Every value and name from the query is a bound parameter, and so is today's date, in local time. `date('now')` would be UTC.
+- The compiler returns a plan with the statement: joins, probes, rollups and the row cap. serat-index adds row estimates from SQLite's statistics, so the cost is known before the query runs (design goal 4; lowering.md §8).
 
 #### 5.3 The typechecker is load-bearing
 
-Lowering is only sound because types are known. If due were Text, pass six would pivot it to val_text and the date comparison would compare strings, returning plausible and wrong rows in silence. The type rules are not ergonomics; they are what makes the emitted SQL correct. This is also why unknown fields are an error on a typed source rather than a warning.
+Lowering is only sound because types are known. If due were Text, pass six would pivot it to val_text and the date comparison would compare strings, returning plausible and wrong rows in silence. The type rules are not ergonomics; they are what makes the emitted SQL correct. This is also why unknown fields are an error on a typed source rather than a warning. On an untyped source (a folder, a tag) they are a warning: the kind comes from the literal the field is compared with, or from a selector such as `number(rating)`, and nothing is converted at run time (lowering.md §3).
 
 ### Write-back
 
@@ -1774,6 +1782,7 @@ Security enforcement mechanisms are also recorded in `threat-model.md`.
 - ADR-0019 — A budget is asserted where a gate number can be produced (serves C-06, NFR-PRF-08, NFR-PRF-04, FR-VLT-04, NFR-PRF-01, NFR-PRF-03)
 - ADR-0020 — The save path parses before the command returns, and announces the index change after the commit (serves NFR-PRF-03, FR-VLT-04, US-01)
 - ADR-0021 — Type notes are ordinary notes; the registry is a cache; proposed (serves FR-STR-01, FR-STR-02, FR-STR-04, FR-STR-05, FR-STR-07, US-09, US-10)
+- ADR-0022 — SQ is a closed language, and its gaps are listed; proposed (serves FR-STR-06, FR-STR-07, FR-STR-08, FR-STR-09, FR-STR-12, NFR-PRF-05, US-11, US-12, US-15)
 - ADR-0024 — Extraction runs one worker binary per format, caches beside the index, and is orchestrated in serat-index; proposed (serves FR-BIN-04..10, FR-BIN-19, FR-NAV-08, NFR-SEC-03, NFR-REL-03, NFR-PRF-09)
 
 ## Traceability
@@ -1821,9 +1830,9 @@ A path in the Where column marked *(planned)* names a repo-ready file **that is 
 | Typed coercion on the writer from the literal, for frontmatter and inline fields alike; a failure is kept as text and reported (`fields.lit_kind`, INDEX_VERSION 14) | §4.2, §4.6, ADR-0021 | FR-STR-04, FR-STR-05, US-09, US-10, NFR-PRF-05 |
 | Stale-registry check: a compiled query's `spec_hash` values compared in the read snapshot that runs it | ADR-0021 decision 5 | FR-STR-02, FR-STR-07 |
 | Extraction state on `assets`, and the queue that fills it | §4.6, §7.3, §7.5, ADR-0024 | FR-BIN-05, FR-BIN-08, FR-BIN-09, FR-BIN-10, NFR-PRF-09 |
-| SQ grammar and type rules               | §5, grammar/sq.ebnf *(planned)* | FR-STR-06, FR-STR-07, FR-STR-09                                          |
-| Lowering algorithm                      | §5.2, grammar/lowering.md *(planned)* | FR-STR-08, FR-STR-12, NFR-PRF-05                                    |
-| Conformance suite                       | grammar/conformance.md *(planned — the whole of this row)* | FR-STR-06, FR-STR-07, FR-STR-10, P2 gate                |
+| SQ grammar and type rules               | §5, grammar/sq.ebnf, ADR-0022 | FR-STR-06, FR-STR-07, FR-STR-09 |
+| Lowering algorithm                      | §5.2, grammar/lowering.md | FR-STR-05, FR-STR-08, FR-STR-12, FR-BIN-04, NFR-PRF-05 |
+| Conformance suite                       | grammar/conformance.md (the cases exist; the runner is #237) | FR-STR-06, FR-STR-07, FR-STR-08, FR-STR-10, P2 gate |
 | Write-back patcher, view undo, view-write echo | §6, §3.2, ADR-0008 Amendment 1 | FR-VIW-05, FR-VIW-06, FR-VIW-07, FR-VIW-08, FR-EDT-08, FR-VLT-06, NFR-MNT-03 |
 | Extractor contract and worker protocol (contract written, not implemented) | §7, contracts/extractor.rs, ADR-0024 | FR-BIN-05..10, FR-BIN-16, FR-BIN-19, FR-NAV-08, NFR-SEC-03, NFR-REL-03 |
 | Extraction cache: `.serat/extract/`, by content hash and extractor version | §7.2, ADR-0024 | FR-BIN-08, C-02 |
@@ -1885,3 +1894,7 @@ Recorded rather than resolved, because resolving them now would mean guessing. E
 | Does FR-VLT-06's "exactly one incremental reindex" need rewording? Late recording (§3.2) allows a second, identical reindex when the watcher's event is handled before the submit. | Product-analyst, with test-engineer: either the criterion names the ordinary order, or the ordering is made a guarantee, which is the per-path sequencing question above. |
 | How does a view write reach a note open in two panes (FR-EDT-09)? ADR-0008 Amendment 1 assumes one buffer per note. | The FR-EDT-09 design: one shared document per note, or a rule for telling the second buffer. |
 | Does §3.2's redundant index contend with P2's write-back submits?     | A P2 measurement of writer-queue depth while patching under load. Reasoning settles the correctness half — a redundant index touches no vault byte — and settles nothing about backpressure (ADR-11). |
+| Which Dataview constructs does the owner's vault use that SQ does not have? conformance.md §5.2 names the gaps; `flatten`, `file-mtime`, `file-day` and `inline-position` are the likeliest to matter. | The corpus intake (#237, D2). Each query becomes a case or is filed under a named gap, and the owner accepts any gap that remains in writing (P2 plan §6). Closing a gap that needs a clause amends ADR-0022. |
+| Should a query whose estimated cost is far over NFR-PRF-05 be refused? **Interim default: it warns and runs** (lowering.md §8). Sorting by a rollup over all 20,000 notes took about 0.7 s on a synthetic index (not a gate number). | Product-analyst, in #236, by milestone M2, with TC-036's figures from the benchmark vault (#242) for the threshold. |
+| Does an inline field on a task line also belong to the note? By ADR-0021's governing row it does, so a note with no frontmatter `due` takes the `due::` of its first dated task, in `from type:x where due < ...` as well as in `note.due` (conformance.md §5.1). | Product-analyst in #236, before #240 indexes inline fields. |
+| Are rollups and `from tasks` executed in P2? FR-STR-12 and FR-LNS-06 are P3, while Dataview's `TASK` and `length(file.inlinks)` fall under the P2 gate. The grammar has both. | The corpus (#237), then product-analyst. |

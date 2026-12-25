@@ -1,0 +1,186 @@
+(* sq.ebnf: the SQ query language.
+
+   Serves:  FR-STR-06, FR-STR-07, FR-STR-09, FR-STR-10, FR-STR-12, FR-BIN-04
+   Honours: C-03, ADR-0003, ADR-0010, ADR-0022
+   With:    grammar/lowering.md (meaning), grammar/conformance.md (expected rows)
+
+   Notation: ISO/IEC 14977. "," sequence, "|" choice, [ ] optional, { } repeat,
+   ? ? prose. Comments and spaces between tokens are skipped.
+
+   WHAT THE SHAPE FORBIDS (FR-STR-09). There is no production for a function
+   definition, a lambda, a loop, a subquery, an SQL fragment or a script. There is
+   one statement per query and no separator. A rollup names one direction and then
+   a field, so a second hop has no spelling. A rollup is a let definition and not an
+   expression, so rollups cannot nest. Adding any of these is a grammar change and
+   needs an ADR. *)
+
+
+(* ===== Query. The clause order is fixed. ===== *)
+
+query        = "from" , source_clause ,
+               { where_clause | let_clause } ,
+               [ group_clause ] ,
+               [ select_clause ] ,
+               [ sort_clause ] ,
+               [ limit_clause ] ,
+               [ view_clause ] ;
+
+
+(* ===== from: which rows ===== *)
+
+source_clause = "tasks" , [ "in" , source ]      (* one row per task *)
+              | source ;                         (* one row per note or asset *)
+
+source       = source_and , { "or" , source_and } ;
+source_and   = source_not , { "and" , source_not } ;
+source_not   = "not" , source_not | source_atom ;
+source_atom  = "type" , ":" , ( name | string )
+             | tag                               (* and its subtags *)
+             | "folder" , ":" , string           (* and its subfolders; notes and assets *)
+             | "notes"                           (* every Markdown file, sidecars included *)
+             | "assets"                          (* every binary, with or without a sidecar *)
+             | "backlinks" , "(" , target , ")"  (* rows that link to the target *)
+             | "outlinks"  , "(" , target , ")"  (* rows the target links to *)
+             | "(" , source , ")" ;
+
+target       = link | "this" ;                   (* this: the note holding the query *)
+
+
+(* ===== where, let ===== *)
+
+where_clause = "where" , expr ;                  (* several are joined with "and" *)
+let_clause   = "let" , name , "=" , ( rollup | expr ) ;
+               (* A let sees only the lets above it, so it cannot recurse. *)
+
+rollup       = "rollup" , "(" , ( "out" | "in" ) ,
+               [ "." , "tasks" ] ,
+               [ "[" , expr , "]" ] ,            (* read in the linked row's scope *)
+               [ "." , rollup_field ] ,
+               "," , aggregate , ")" ;
+rollup_field = [ "file" , "." ] , name ;         (* optional only with "count" *)
+aggregate    = "sum" | "count" | "min" | "max" | "avg" ;
+
+
+(* ===== group by, select, sort, limit =====
+   group_clause FOLDS: one result row per group. To keep every row and only
+   present them in groups, use "group by" inside view_clause. *)
+
+group_clause  = "group" , "by" , expr , { "," , expr } ;
+select_clause = "select" , select_item , { "," , select_item } ;
+select_item   = expr , [ "as" , string ] ;       (* the string is the heading *)
+sort_clause   = "sort" , sort_key , { "," , sort_key } ;
+sort_key      = expr , [ "asc" | "desc" ] ;
+limit_clause  = "limit" , integer ;              (* at least 1. Not in FR-STR-06's list: ADR-0022 *)
+
+
+(* ===== view ===== *)
+
+view_clause  = "as" , view_kind , [ "on" , expr ] , [ "group" , "by" , expr ] ;
+view_kind    = "table" | "list" | "board" | "calendar" | "gallery" ;
+               (* default "table". board requires "group by"; calendar requires
+                  "on" with a Date. Neither option may follow a group_clause. *)
+
+
+(* ===== Expressions, loosest first. Comparisons do not chain. ===== *)
+
+expr         = and_expr , { "or" , and_expr } ;
+and_expr     = not_expr , { "and" , not_expr } ;
+not_expr     = "not" , not_expr | comparison ;
+comparison   = sum , [ compare_op , sum
+                     | "has" , ( literal | tag )
+                     | "in" , "(" , literal , { "," , literal } , ")" ] ;
+compare_op   = "=" | "!=" | "<" | "<=" | ">" | ">=" ;
+sum          = product , { ( "+" | "-" ) , ( duration | product ) } ;
+product      = unary , { ( "*" | "/" ) , unary } ;
+unary        = "-" , unary | primary ;
+primary      = literal | "true" | "false"
+             | this_ref | call | field_ref
+             | "(" , expr , ")" ;
+
+literal      = string | number | date ;
+field_ref    = [ "note" , "." ] , [ "file" , "." ] , name ;
+               (* "note." only with "from tasks": the note that holds the task *)
+this_ref     = "this" , "." , [ "file" , "." ] , name ;
+
+
+(* ===== Functions: a closed list. No other name before "(" is accepted. =====
+
+   Kinds: Text Num Date Bool List. "field" is a field_ref to a field, not to a
+   file attribute or a let. Any kind marked K must be the same throughout.
+
+   today()                      -> Date    the user's local date
+   week_start(Date)             -> Date    Monday
+   month_start(Date)            -> Date
+   year_start(Date)             -> Date
+   year(Date) month(Date) day(Date) -> Num
+   weekday(Date)                -> Num     1 Monday .. 7 Sunday
+   lower(Text) upper(Text)      -> Text    ASCII letters only
+   length(Text)                 -> Num     characters
+   contains(Text, Text)         -> Bool    ASCII case ignored, as in the next two
+   starts_with(Text, Text)      -> Bool
+   ends_with(Text, Text)        -> Bool
+   concat(Text, Text, ...)      -> Text    a missing part is ""
+   round(Num) abs(Num)          -> Num
+   coalesce(K, K, ...)          -> K       the first that is not missing
+   if(Bool, K, K)               -> K
+   exists(field)                -> Bool    the row has the field, even if unreadable
+   len(field)                   -> Num     how many values the field has
+   links_to(field, target)      -> Bool    a frontmatter field holds that link
+   text(field) number(field) date(field) boolean(field)
+                                -> that kind. Chooses a stored column. It does not
+                                   convert: number() of "high" is missing.
+
+   Only in select and sort after a group_clause:
+   count() count(K)             -> Num
+   sum(Num) avg(Num)            -> Num
+   min(K) max(K)                -> K *)
+
+call         = function , "(" , [ argument , { "," , argument } ] , ")" ;
+argument     = expr | target ;                   (* target: links_to only *)
+function     = "today" | "week_start" | "month_start" | "year_start"
+             | "year" | "month" | "day" | "weekday"
+             | "lower" | "upper" | "length" | "contains" | "starts_with"
+             | "ends_with" | "concat" | "round" | "abs" | "coalesce" | "if"
+             | "exists" | "len" | "links_to"
+             | "text" | "number" | "date" | "boolean"
+             | "count" | "sum" | "avg" | "min" | "max" ;
+
+
+(* ===== Built-in attributes =====
+
+   On a note or asset row:
+     title Text, type Text,
+     file.path Text, file.name Text (without .md), file.folder Text,
+     file.kind Text ("note" or "asset"), file.size Num (bytes),
+     file.words Num, file.mday Date (day last modified),
+     file.tags List (body and frontmatter)
+   On a task row:
+     text Text, status Text ("open" or "done"), done Bool,
+     marker Text (the character in the brackets),
+     due Date, owner Text, est Num;  the note's own through "note."
+   Through "this.": title, file.path, and any scalar field.
+
+   Every other name is a field. title and type always mean the attribute. *)
+
+
+(* ===== Tokens. The longest match wins. Keywords are lower case. ===== *)
+
+keyword      = "from" | "where" | "let" | "select" | "sort" | "group" | "by"
+             | "as" | "and" | "or" | "not" | "has" | "in" | "asc" | "desc"
+             | "limit" | "true" | "false" | "this" ;
+               (* Other quoted words, such as "tasks" or "out", are ordinary
+                  names outside the place that gives them a meaning. *)
+
+name         = bare_name | "`" , ? 1+ characters except ` and newline ? , "`" ;
+bare_name    = ? [A-Za-z_][A-Za-z0-9_]* with single "-" allowed inside, not a keyword ? ;
+               (* The character set of a field key in serat-parse. So "a-b" is one
+                  name, and a subtraction needs spaces: "a - b". *)
+string       = '"' , { ? character except " \ newline ? | '\"' | '\\' } , '"' ;
+integer      = ? [0-9]+ ? ;
+number       = integer , [ "." , integer ] ;
+date         = ? YYYY-MM-DD, a real calendar day ? ;
+duration     = ? [0-9]+ then d, w, mo or y, with no space ? ;
+               (* Only after "+" or "-". There are no hours or minutes. *)
+tag          = ? "#" then 1+ of: letter, digit, "_", "-", "/" ? ;
+link         = ? "[[" then 1+ characters except [ ] newline, then "]]" ? ;
+comment      = ? "//" to the end of the line ? ;
