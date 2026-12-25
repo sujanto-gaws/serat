@@ -185,7 +185,7 @@ Arrow keys stop at the edges. In a board, `←` `→` change column and `↑` `�
 
 Only `--serat-*` custom properties; no literal colour, in the stylesheet or in script. Used: `text-primary`, `text-secondary`, `text-tertiary`, `text-link`, `unresolved-link`, `surface-raised`, `surface-sunken`, `border-hairline`, `border-strong`, `border-input`, `border-focus`, `accent-interactive`, `accent-secondary`, `accent-secondary-bg`, `accent-error`, `accent-error-bg`, the `space`, `radius`, `font` and `type-ui` families.
 
-Not yet (#308): an `sq` fence inside a callout stays callout text, and a `#^block` link target opens the note at its top.
+An `sq` fence inside a callout is drawn as a query block in the callout's box (task #308); it must be closed inside the callout, a fence in a quote nested in the callout stays text, and a collapsed callout runs its queries when first expanded. A `#^id` link target scrolls the block that carries the id into view (the block before, when `^id` is on a line of its own) and puts the caret on the id's line, as a `#heading` target does (an id counts where the indexer counts it, `strip_block_ref`, ADR-0021: at the end of a paragraph, table, list item or whole quote, never in code); a long table is scrolled to as a block, not to a row.
 
 ## What #291 ratifies and changes in #288
 

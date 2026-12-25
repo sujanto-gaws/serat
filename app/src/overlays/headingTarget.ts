@@ -8,6 +8,9 @@
 // The offset is raw-file based (CRLF counts two) and the editor document is
 // LF-normalised, so it goes through `rawIndexToDocOffset` like `locateBlock`.
 
+import type { SyntaxNode } from "@lezer/common";
+
+import { seratMarkdown } from "@/editor/markdownLanguage";
 import { byteToUtf16Index, rawIndexToDocOffset } from "@/panes/locate";
 
 const ATX = /^ {0,3}#{1,6}(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
@@ -93,6 +96,82 @@ export function headingOffsetByName(raw: string, subpath: string): number | null
     }
     const heading = headingOf(lines[i].text, lines[i + 1]?.text);
     if (heading !== null && fold(heading) === want) return rawIndexToDocOffset(raw, lines[i].start);
+  }
+  return null;
+}
+
+/** Containers a block's first line can open with: quote and list markers, and a task's checkbox. */
+const CONTAINERS = /^(?:[ \t]*(?:>|(?:[-*+]|\d+[.)])(?=[ \t])(?:[ \t]+\[.\])?))*[ \t]*$/;
+const MARKS = new Set(["QuoteMark", "ListMark"]);
+const LISTS = new Set(["BulletList", "OrderedList"]);
+const parser = seratMarkdown().language.parser;
+
+/** The block children of `node`, without the markers. */
+function blocksOf(node: SyntaxNode): SyntaxNode[] {
+  const out: SyntaxNode[] = [];
+  for (let child = node.firstChild; child; child = child.nextSibling) if (!MARKS.has(child.type.name)) out.push(child);
+  return out;
+}
+
+/** Editor-document offsets for a `#^id` subpath: `caret` is the line that carries the id, `top` the start of
+ * the block it names (the block before, for an id on a line of its own). Null when the note has no such id.
+ *
+ * The index lists a note's ids (`note_anchors`) but not where they are, so they are read from the text. The
+ * id grammar is the indexer's, `strip_block_ref` in serat-parse (ADR-0021, the trailing block reference): a
+ * `^id` after a blank, at the END of a paragraph, table, list item's own content or whole quote, and never
+ * in code. The blocks are Lezer's, so containers and fences end where Markdown says. It parses the whole
+ * note: for following a link, not for the input path. */
+export function blockOffsetsById(raw: string, subpath: string): { caret: number; top: number } | null {
+  if (!subpath.startsWith("^")) return null;
+  const id = subpath.slice(1);
+  let doc = raw.replace(/\r\n/g, "\n");
+  const lines = linesOf(doc);
+  const body = lines[bodyStart(lines)]?.start ?? doc.length;
+  doc = doc.slice(0, body).replace(/[^\n]/g, " ") + doc.slice(body); // frontmatter blanked, offsets kept
+  const lineStart = (pos: number): number => doc.lastIndexOf("\n", pos - 1) + 1;
+
+  /** The match, if the id ends `block`: its last leaf, when that is text. `outer` is what the id names. */
+  const ending = (block: SyntaxNode, outer: SyntaxNode): { caret: number; top: number } | null => {
+    let leaf = block;
+    while (leaf.type.name === "Blockquote" || leaf.type.name === "ListItem" || LISTS.has(leaf.type.name)) {
+      const last = blocksOf(leaf).pop();
+      if (!last) return null;
+      leaf = last;
+    }
+    if (!["Paragraph", "Task", "Table"].includes(leaf.type.name)) return null;
+    const text = doc.slice(leaf.from, leaf.to).replace(leaf.type.name === "Table" ? /[\s|]+$/ : /\s+$/, "");
+    if (!text.endsWith(`^${id}`)) return null;
+    const at = leaf.from + text.length - id.length - 1;
+    const before = doc.slice(lineStart(at), at);
+    const alone = CONTAINERS.test(before);
+    if (!alone && !/\s$/.test(before)) return null;
+    let previous = alone && lineStart(at) <= leaf.from ? leaf.prevSibling : null;
+    while (previous && MARKS.has(previous.type.name)) previous = previous.prevSibling;
+    return { caret: lineStart(at), top: lineStart((previous ?? outer).from) };
+  };
+
+  /** Top-level blocks and, through lists, each item: the blocks the indexer gives a `block_ref`. */
+  const search = (block: SyntaxNode): { caret: number; top: number } | null => {
+    if (LISTS.has(block.type.name)) {
+      for (const item of blocksOf(block)) {
+        const parts = blocksOf(item);
+        const own = parts.filter((part) => !LISTS.has(part.type.name)).pop();
+        const found = own ? ending(own, item) : null;
+        if (found) return found;
+        for (const nested of parts.filter((part) => LISTS.has(part.type.name))) {
+          const deeper = search(nested);
+          if (deeper) return deeper;
+        }
+      }
+      return null;
+    }
+    return ending(block, block);
+  };
+
+  if (id === "") return null;
+  for (const block of blocksOf(parser.parse(doc).topNode)) {
+    const found = search(block);
+    if (found) return found;
   }
   return null;
 }
