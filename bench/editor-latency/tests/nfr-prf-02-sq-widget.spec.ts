@@ -8,7 +8,8 @@
 //   sq-cached-100  100 rows x 5 columns = 500 cells, the largest answer drawn INSIDE the view update
 //                  (`DRAW_INLINE_CELLS`). The measured key is the ArrowLeft that takes the caret out of the fence.
 //                  The ArrowRight that reveals the source draws no table and is printed beside it for comparison.
-//   sq-fresh-500   500 rows x 5 columns = 2500 cells, drawn off the update cycle when the answer arrives.
+//   sq-fresh-500   500 rows x 5 columns = 2500 cells, drawn directly in the reply's task when the answer arrives
+//                  (the widget defers with `setTimeout` only a CACHED answer over 500 cells; no arm measures that path).
 //                  (1) first paint: a new block shows "Running query", the answer is released by the harness and one
 //                      key is sent at once, so that key meets the draw;
 //                  (2) typing with the table in view while `index://changed` brings a different answer every second;
@@ -222,7 +223,7 @@ test.describe("sq block widget", () => {
         // (1) First paint. A new path is a new cache key, so the block starts from "Running query".
         const paints: number[] = [];
         const keys0 = await page.evaluate(() => (window as any).__seratCapture.keydowns.length as number);
-        const frames0 = await frameCount(page);
+        let longestFirst = 0; // over the release-to-paint windows only, not the note opens between them
         const releases: number[] = [];
         for (let i = 0; i < FIRST_PAINTS; i++) {
           await page.evaluate(() => { (window as unknown as Win).__mock.gated = true; });
@@ -231,16 +232,17 @@ test.describe("sq block widget", () => {
           await expect(page.locator(WIDGET)).toContainText("Running query");
           await subject.editor.focus();
           await new Promise((r) => setTimeout(r, 150 + next() * R));
+          const released = await frameCount(page);
           await page.evaluate(() => { setTimeout(() => (window as unknown as Win).__mock.release!(), 0); });
           await page.keyboard.press("x");
           await page.waitForFunction(() => (window as unknown as Win).__mock.paintMs !== null, null, { timeout: 10_000 });
           const got = await page.evaluate(() => { const m = (window as unknown as Win).__mock; return { at: m.releasedAt, ms: m.paintMs! }; });
+          longestFirst = Math.max(longestFirst, await longestFrameSince(page, released));
           releases.push(got.at);
           paints.push(got.ms);
           await expect(page.locator(`${WIDGET} tbody tr`)).toHaveCount(rows);
           await new Promise((r) => setTimeout(r, 300));
         }
-        const longestFirst = await longestFrameSince(page, frames0);
         const met = await scoreKeys(page, keys0, 0, 1);
         expect(met.scores.length).toBe(FIRST_PAINTS);
         const inside = met.scores.filter((s, i) => s.t >= releases[i] && s.t <= releases[i] + paints[i]).length;

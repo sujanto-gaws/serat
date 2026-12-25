@@ -97,22 +97,26 @@ Serves NFR-PRF-02, FR-STR-10, US-11..13, C-06; ADR-0019 (report only, hosted sit
 | p95 frames | 2 / 2 | not recorded |
 | Longest frame | 33.4 / 33.4 ms (whole run) | |
 
-### 500-row fresh draw (2500 cells, after the current task)
+### 500-row fresh draw (2500 cells, drawn in the reply's task)
+
+The widget draws a fresh answer directly when the reply arrives. Its `setTimeout` deferral applies only to a cached answer of more than 500 cells, and **that path is not measured here**.
 
 | | Strict | Swept |
 |---|---|---|
 | First paint, answer to paint p50/p95/max (n=50) | 51.7/74.5/76.1 ms | 70.6/87.3/149.9 ms |
-| Longest frame during the first paints | 66.6 ms | 133.3 ms |
+| Longest frame, release to paint (re-run below) | 116.7 ms | 116.7 ms |
 | Key sent as the answer arrives: landed inside the draw | 47/50 | 49/50 |
 | Its latency p50/p95/max; on time | 48/72/72 ms; 6.0% | 56/80/136 ms; 0.0% |
 | Typing, one redraw a second (56 / 61 redraws, 500 keys) | 94.0% INDETERMINATE | 85.4% FAIL |
 | Its latency p50/p95/max; longest frame | 17/25/64 ms; 50.0 ms | 17/33/120 ms; 116.7 ms |
 | Typing, same place, no redraw (comparison) | 96.0% INDETERMINATE | 88.6% INDETERMINATE |
 
-An earlier run the same day (load 6.8 to 7.8, without the no-redraw arm) read first paint p50/p95 64.5/89.5 and 70.5/95.1 ms (longest frame 83.3 and 183.3 ms), 0.0% on time for the colliding key on both cadences, and typing with redraws 91.8% INDETERMINATE and 84.2% FAIL.
+An earlier run the same day (load 6.8 to 7.8, without the no-redraw arm) read first paint p50/p95 64.5/89.5 and 70.5/95.1 ms (its longest-frame figures included the note opens and are dropped), 0.0% on time for the colliding key on both cadences, and typing with redraws 91.8% INDETERMINATE and 84.2% FAIL.
+
+**Re-run after review and the merge of main `2acb2ec`** (same day, load 10 to 15, so much slower; the longest frame now covers only each release-to-paint window). Cached draw: 32.4% / 35.6% on time, FAIL; to paint p95 39.5 / 40.4 ms; longest frame 50.0 / 33.5 ms. Fresh draw: answer to paint p50/p95 91.5/126.6 and 99.0/140.4 ms; colliding key 0.0% on time on both; typing with redraws 70.6% / 49.4% and with no redraw 80.8% / 56.0%, all FAIL. The controls were not re-run (`--no-deps`), so these confirm that the scenarios run and are not read as measurements. The other figures in the tables above are from the earlier runs.
 
 ### Findings (owner: vue-frontend-dev; the widget is unchanged by this task)
 
 1. **Breach: the 100-row cached draw is late.** At the inline bound (`DRAW_INLINE_CELLS` = 500) the key that leaves the fence misses the first frame about 4 times in 10. `DRAW_INLINE_CELLS` is too high on this container; options are a lower bound, chunking or virtualising. Reproduce: `cd app && npm ci && npm run build:bench`, then `cd ../bench/editor-latency && npm ci && npx playwright test --project=scenarios -g "sq-cached-100"`.
-2. **Breach: the 500-row draw blocks a key that meets it.** Deferring it keeps it out of the key's view update but it is still one task of about three to five frames. Chunking or virtualising would be needed. Same command with `-g "sq-fresh-500"`.
+2. **Breach: the 500-row draw blocks a key that meets it.** It runs outside any key's view update (in the reply's task), but it is one task of about three to five frames. Chunking or virtualising would be needed. Same command with `-g "sq-fresh-500"`.
 3. **Not attributable to the widget:** typing with the table merely in view also reads under or barely over 95% here (96.0% / 88.6%), so the typing-average rows above mix load with draw cost. They need the quiet or hosted re-run.
