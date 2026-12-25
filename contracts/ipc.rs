@@ -1684,6 +1684,13 @@ pub struct HydrationProgress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "number")]
     pub bytes_so_far: Option<u64>,
+    /// The file's size, the same on every event of one download, from the metadata
+    /// `hydrate` took before reading. Windows placeholders and macOS dataless files
+    /// report the whole file's size with no bytes on disk (ADR-0018, Context). Absent
+    /// when the metadata says 0: an empty file, or a client that reports no size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub total_bytes: Option<u64>,
     /// This download is over, however it ended; `hydrate`'s answer says how.
     pub done: bool,
 }

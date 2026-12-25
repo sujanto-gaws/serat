@@ -174,6 +174,23 @@ describe("App: online-only files", () => {
     expect(of("hydrate_cancel")).toHaveLength(0);
   });
 
+  it("total_bytes on the event gives an open from the tree the size, then how far it is", async () => {
+    await start();
+    await listing([file("away.md", { local: false })]);
+    await click("away.md");
+    expect(find("online-only-amount").exists()).toBe(false); // the tree knows no size
+    const total_bytes = 12 * 1024 * 1024;
+    emit("vault://hydrating", { vault_id: "v1", path: "away.md", bytes_so_far: 0, total_bytes, done: false });
+    await flushPromises();
+    expect(find("online-only-amount").text()).toBe("12.0 MiB to download");
+    expect(find("online-only-progress").attributes("value")).toBeUndefined();
+    emit("vault://hydrating", { vault_id: "v1", path: "away.md", bytes_so_far: 3 * 1024 * 1024, total_bytes, done: false });
+    await flushPromises();
+    expect(find("online-only-amount").text()).toBe("3.0 MiB of 12.0 MiB");
+    expect(find("online-only-progress").attributes("value")).toBe(String(3 * 1024 * 1024));
+    expect(find("online-only-progress").attributes("max")).toBe(String(total_bytes));
+  });
+
   it("Cancel leaves 'Stored online only', and Download asks once more", async () => {
     await start();
     await listing([file("away.md", { local: false })]);

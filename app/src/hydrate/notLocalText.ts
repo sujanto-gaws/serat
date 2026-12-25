@@ -2,7 +2,9 @@
 
 export function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KiB`;
+  // The unit is chosen after rounding, so no size reads "1024.0 KiB".
+  const kib = (n / 1024).toFixed(1);
+  if (Number(kib) < 1024) return `${kib} KiB`;
   return `${(n / 1024 / 1024).toFixed(1)} MiB`;
 }
 

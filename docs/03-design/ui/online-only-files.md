@@ -64,7 +64,7 @@ The progress line is in the pane, not in the strip. Progress belongs to the file
 
 The bar stays indeterminate at zero bytes even when the size is known: a sync client may fetch the whole file before the first read returns, and a bar resting at 0% reads as stuck. No percentage, time estimate or speed is shown. The provider is not named ("OneDrive", "iCloud"), because nothing tells Serat which it is.
 
-**Contract request (architect).** `vault://hydrating` should carry the file's size, as an optional `total_bytes` taken from the stat `hydrate` already holds. Today only the list and the viewer know the size, so an open from the tree, the switcher or a link cannot say how big the wait is, which is what the user needs to decide whether to cancel.
+**Contract request (architect).** `vault://hydrating` should carry the file's size, as an optional `total_bytes` taken from the stat `hydrate` already holds. Today only the list and the viewer know the size, so an open from the tree, the switcher or a link cannot say how big the wait is, which is what the user needs to decide whether to cancel. **Closed by task #305:** every event of a download carries `total_bytes`, absent when the metadata says 0, and the amount line then follows the table above.
 
 ## The list
 
