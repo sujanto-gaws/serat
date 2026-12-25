@@ -30,7 +30,7 @@ pub(super) fn wait_until(what: &str, mut ok: impl FnMut() -> bool) {
 pub(super) struct Cloud {
     pub(super) dir: crate::TestDir,
     pub(super) state: AppState,
-    freed: Arc<AtomicBool>,
+    pub(super) freed: Arc<AtomicBool>,
 }
 
 pub(super) fn cloud(name: &str) -> Cloud {

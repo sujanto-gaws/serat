@@ -1283,7 +1283,8 @@ pub const NOT_LOCAL_LIST_MAX: u32 = 500;
 
 /// `not_local_list(args: NotLocalListArgs) -> Result<IndexRead<NotLocalList>, IpcError>`
 ///
-/// Serves FR-VLT-12, NFR-USE-03. The list behind `IndexStatus::not_local`: the files
+/// Serves FR-VLT-12 (its criterion that each online-only file is listed and counted)
+/// and US-43. The list behind `IndexStatus::not_local`: the files
 /// the index holds by path only, ordered by path in byte order. An index read, so it
 /// answers `NotReady` until the index is `Ready`. Empty where the platform gives no
 /// signal (Linux, A-09). Downloads nothing.
@@ -1323,7 +1324,7 @@ pub struct NotLocalList {
 /// `hydrate(args: HydrateArgs) -> Result<Hydrated, IpcError>` and
 /// `hydrate_cancel(args: HydrateArgs) -> Result<(), IpcError>`
 ///
-/// Serves FR-VLT-12, NFR-PRF-02. An explicit download of one file (ADR-0018 item 5):
+/// Serves FR-VLT-12, US-43, NFR-PRF-02. An explicit download of one file (ADR-0018 item 5):
 /// Serat reads it, and the operating system's sync client fetches the bytes. Serat
 /// opens no connection of its own (ADR-0017). Runs on the blocking pool and reports
 /// on [`HYDRATING_EVENT`]. The path is then queued for the watcher's consumer, which
@@ -1337,9 +1338,10 @@ pub struct NotLocalList {
 /// local after the read, or cancelled).
 ///
 /// `hydrate_cancel` is best effort: every `hydrate` of that path in flight answers
-/// `NotLocal` at once, its read stops at the next chunk, and nothing is queued, so
-/// the row stays not-local. A read already blocked in the sync client runs on until
-/// that client returns, and the file may still arrive. Nothing in flight is `Ok`.
+/// `NotLocal` at once and its read stops at the next chunk. A read already blocked in
+/// the sync client runs on until that client returns. If the file is local when the
+/// read ends, the path is queued for indexing; otherwise the row stays not-local.
+/// Nothing in flight is `Ok`. Closing the vault cancels the same way.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct HydrateArgs {
@@ -1347,13 +1349,10 @@ pub struct HydrateArgs {
     pub path: String,
 }
 
-/// `hydrate`'s answer.
+/// `hydrate`'s answer. A file still online only is `IpcError::NotLocal` instead.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct Hydrated {
-    /// Always `true`: anything else is `IpcError::NotLocal`. Where the platform gives
-    /// no signal it means "nothing to download", not proof.
-    pub local: bool,
     /// The file's size.
     #[ts(type = "number")]
     pub size: u64,

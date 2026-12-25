@@ -1602,7 +1602,23 @@ impl AppState {
             #[cfg(not(test))]
             let hook = None;
             let events = Arc::clone(&self.events);
-            hydrations.run(&vault, &path, hook, |bytes_so_far, done| {
+            // Runs when the read ends, even one cancelled long ago: a file that has
+            // arrived is queued (C6).
+            let ended = {
+                let (vault, path, queue) = (Arc::clone(&vault), path.clone(), Arc::clone(&queue));
+                #[cfg(test)]
+                let after_download = self.hooks.after_download.clone();
+                move || {
+                    #[cfg(test)]
+                    if let Some(hook) = &after_download {
+                        hook();
+                    }
+                    if vault.locality(&path).is_ok_and(|now| now != Some(false)) {
+                        queue.push(path);
+                    }
+                }
+            };
+            hydrations.run(&vault, &path, hook, ended, |bytes_so_far, done| {
                 events.emit_hydrating(&HydrationProgress {
                     vault_id: vault_id.clone(),
                     path: path.to_string(),
@@ -1610,10 +1626,6 @@ impl AppState {
                     done,
                 });
             })?;
-            #[cfg(test)]
-            if let Some(hook) = &self.hooks.after_download {
-                hook();
-            }
             if vault.locality(&path).map_err(from_vault_error)? == Some(false) {
                 return Err(IpcError::NotLocal {
                     path: path.to_string(),
@@ -1621,12 +1633,13 @@ impl AppState {
             }
         }
         let (_, size) = vault.stat(&path).map_err(from_vault_error)?;
-        // Queued, never indexed here (C6). A file found local already is queued too, in
-        // case its row has not caught up; without a signal there is no such row.
-        if locality.is_some() {
+        // Queued, never indexed here (C6); a download queued itself above. A file found
+        // local already is queued in case its row has not caught up; without a signal
+        // there is no such row.
+        if locality == Some(true) {
             queue.push(path);
         }
-        Ok(Hydrated { local: true, size })
+        Ok(Hydrated { size })
     }
 
     /// `hydrate_cancel`: stop waiting for the downloads of one path. Best effort.
