@@ -185,7 +185,7 @@ The links table is not scanned per note: `ix_links_src` and `ix_links_dst` exist
        AND coalesce((SELECT sd.sidecar FROM sd WHERE sd.asset = l.dst_note), l.dst_note) <> s.b1)
    ```
 3. **Only fields that decide the rows are joined before the limit.** This extends #280 from "no deciding field" to "each field by itself": a field read by `where`, `sort`, `on` or a view's `group by`, directly or through a let, is joined early; a field only shown is joined on the page. The early CTE carries the deciding values, the ids and the path, and the rest is read by id afterwards. In `from tasks`, early fields of the note are joined once per note, not once per task.
-4. **Every other rollup keeps its lowering and stays bound** (*What this does not fix*).
+4. **Every other rollup keeps its lowering.** Sorted on above the warn tier, a value, filtered or task rollup is reported and not asserted (PRD v1.20; the note of #298 at the end, with its interim limit until #301). At or below the tier it stays bound, and so does an unfiltered `count` over a type, a folder or a link, whatever its estimate.
 
 ### Measured, indicative only
 
