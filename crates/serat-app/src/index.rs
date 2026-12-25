@@ -36,7 +36,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::ipc::{IndexState, IndexStatus, OpeningReason, REFUSED_NAMES_CAP, RebuildReason};
+use crate::ipc::{
+    ExtractionStatus, IndexState, IndexStatus, OpeningReason, REFUSED_NAMES_CAP, RebuildReason,
+};
 use crate::startup::Startup;
 
 /// Minimum gap between two `index://status` emissions that do not change the kind of
@@ -89,6 +91,8 @@ pub struct StatusPublisher<S> {
     check_problems: std::sync::atomic::AtomicU32,
     /// The online-only count; `u64::MAX` until the index has been read.
     not_local: std::sync::atomic::AtomicU64,
+    /// The extraction queue's state, once it has been started (task #294).
+    extraction: Mutex<Option<ExtractionStatus>>,
     /// Serialises building a status and handing it to the sink (task #144 review): two
     /// emitters must not each read a count and then race to the sink, or the older one can
     /// arrive last and the front end keep a stale count. Held across the sink call, which
@@ -168,6 +172,7 @@ impl<S: StatusSink> StatusPublisher<S> {
             refusal_flush_pending: std::sync::atomic::AtomicBool::new(false),
             check_problems: std::sync::atomic::AtomicU32::new(0),
             not_local: std::sync::atomic::AtomicU64::new(u64::MAX),
+            extraction: Mutex::new(None),
             emit_lock: Mutex::new(()),
         }
     }
@@ -322,6 +327,7 @@ impl<S: StatusSink> StatusPublisher<S> {
             wal_pinned_bytes: self.wal_pinned_bytes(),
             index_check_problems: self.check_problems(),
             not_local: self.not_local(),
+            extraction: self.extraction(),
         }
     }
 
@@ -334,6 +340,34 @@ impl<S: StatusSink> StatusPublisher<S> {
         if self.not_local.swap(u64::from(count), Ordering::Relaxed) != u64::from(count) {
             self.re_emit();
         }
+    }
+
+    fn extraction(&self) -> Option<ExtractionStatus> {
+        *self
+            .extraction
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Record the extraction queue's state and, if it changed, re-emit the status: it is
+    /// not part of the index state (task #294).
+    pub fn set_extraction(&self, status: ExtractionStatus) {
+        let old = self
+            .extraction
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .replace(status);
+        if old != Some(status) {
+            self.re_emit();
+        }
+    }
+
+    /// Say nothing of extraction from the next status on.
+    pub fn clear_extraction(&self) {
+        *self
+            .extraction
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
     fn check_problems(&self) -> Option<u32> {
@@ -467,6 +501,7 @@ impl<S: StatusSink> StatusPublisher<S> {
                 wal_pinned_bytes: self.wal_pinned_bytes(),
                 index_check_problems: self.check_problems(),
                 not_local: self.not_local(),
+                extraction: self.extraction(),
             }
         };
 

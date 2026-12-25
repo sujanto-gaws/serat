@@ -198,6 +198,8 @@ struct Shared {
     retry_after: Duration,
     on_off: Option<OnOff>,
     stop: AtomicBool,
+    /// The idle work in progress, and any later one, is to end early.
+    interrupt: AtomicBool,
     off: Mutex<Option<OffReason>>,
     claims: Mutex<Claims>,
     wake: Arc<Wake>,
@@ -216,6 +218,50 @@ enum Next {
     /// Nothing to claim until woken, or until this much time has passed.
     Wait(Option<Duration>),
     Exit,
+}
+
+/// See [`ExtractionQueue::idle_gate`].
+pub struct IdleGate(Arc<Shared>);
+
+impl std::fmt::Debug for IdleGate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("IdleGate")
+    }
+}
+
+impl IdleGate {
+    /// If the queue is idle, run `work` with the content hash of every asset the index
+    /// holds, and claim nothing until it returns: no extraction runs beside it.
+    ///
+    /// A close and a stop wait for `work`, so it has to ask the function it is given
+    /// between steps and return once that answers `true`.
+    ///
+    /// `None` once the queue is stopping, `Some(false)` if `work` was not run because
+    /// the queue was busy or the index could not be read, which is not an empty set.
+    pub fn run_if_idle(
+        &self,
+        work: impl FnOnce(&HashSet<ContentHash>, &dyn Fn() -> bool),
+    ) -> Option<bool> {
+        let claims = lock(&self.0.claims);
+        if self.0.stopped() {
+            return None;
+        }
+        if !self.0.idle(&claims) {
+            return Some(false);
+        }
+        match self.0.asset_hashes() {
+            Ok(hashes) => {
+                work(&hashes, &|| {
+                    self.0.stopped() || self.0.interrupt.load(Ordering::SeqCst)
+                });
+                Some(true)
+            }
+            Err(error) => {
+                eprintln!("serat: extraction: {error}");
+                Some(false)
+            }
+        }
+    }
 }
 
 /// The queue of one open index.
@@ -259,6 +305,7 @@ impl ExtractionQueue {
             retry_after: options.retry_after,
             on_off: options.on_off,
             stop: AtomicBool::new(false),
+            interrupt: AtomicBool::new(false),
             off: Mutex::new(None),
             claims: Mutex::default(),
             wake,
@@ -299,13 +346,20 @@ impl ExtractionQueue {
     /// idle.
     #[must_use]
     pub fn is_idle(&self) -> bool {
-        let claims = lock(&self.shared.claims);
-        claims.claimed.is_empty()
-            && claims.reconciled
-            && matches!(
-                self.shared.find(&claims),
-                Ok((None, None)) | Err(IndexError::WriterStopped)
-            )
+        self.shared.idle(&lock(&self.shared.claims))
+    }
+
+    /// A handle for work that no extraction may run beside, the cache clean-up. It
+    /// outlives the queue, so it can be used without holding the queue.
+    #[must_use]
+    pub fn idle_gate(&self) -> IdleGate {
+        IdleGate(Arc::clone(&self.shared))
+    }
+
+    /// Tell the work [`IdleGate::run_if_idle`] is running to end early, for a close.
+    /// It takes no lock and does not wait. Stopping the queue says the same.
+    pub fn interrupt_idle_work(&self) {
+        self.shared.interrupt.store(true, Ordering::SeqCst);
     }
 
     /// Stop the extractor's workers and the queue's threads, and wait for them. What
@@ -333,6 +387,32 @@ impl Drop for ExtractionQueue {
 impl Shared {
     fn stopped(&self) -> bool {
         self.stop.load(Ordering::SeqCst)
+    }
+
+    fn idle(&self, claims: &Claims) -> bool {
+        claims.claimed.is_empty()
+            && claims.reconciled
+            && matches!(
+                self.find(claims),
+                Ok((None, None)) | Err(IndexError::WriterStopped)
+            )
+    }
+
+    /// The content hash of every asset the index holds (decision 2).
+    fn asset_hashes(&self) -> Result<HashSet<ContentHash>, IndexError> {
+        let conn = self.read()?;
+        let mut statement = conn
+            .prepare("SELECT n.hash FROM assets a JOIN notes n ON n.id = a.note_id")
+            .map_err(sqlite)?;
+        let mut rows = statement.query([]).map_err(sqlite)?;
+        let mut hashes = HashSet::new();
+        while let Some(row) = rows.next().map_err(sqlite)? {
+            let hex: String = row.get(0).map_err(sqlite)?;
+            if let Ok(hash) = ContentHash::from_hex(&hex) {
+                hashes.insert(hash);
+            }
+        }
+        Ok(hashes)
     }
 
     fn run(&self) {

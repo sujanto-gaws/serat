@@ -25,6 +25,9 @@ use crate::version_of;
 
 const TEMP_PREFIX: &str = ".tmp-";
 
+/// The file whose modification time is the last clean-up's.
+const STAMP: &str = "cleaned";
+
 /// How much of an entry's end [`Cache::current`] reads for its last line. A terminal
 /// message is far shorter: its detail is at most 512 bytes before JSON escaping.
 const TAIL_BYTES: u64 = 8 * 1024;
@@ -171,18 +174,57 @@ impl Cache {
         Ok(pending)
     }
 
+    /// Record that a clean-up has just run. A vault with no cache gets no stamp.
+    pub(crate) fn stamp_cleaned(&self) -> io::Result<()> {
+        let path = self.path(STAMP, false).or_else(|e| {
+            if e.kind() == io::ErrorKind::NotFound {
+                // `extract` itself may be there without the stamp.
+                self.path("", false).map(|dir| dir.join(STAMP))
+            } else {
+                Err(e)
+            }
+        });
+        let path = match path {
+            Ok(path) => path,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        match fs::remove_file(&path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        // `create_new` follows no link.
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .map(drop)
+    }
+
+    /// Whether [`Cache::stamp_cleaned`] ran less than `age` ago.
+    pub(crate) fn cleaned_within(&self, age: Duration) -> bool {
+        self.path(STAMP, false)
+            .and_then(fs::symlink_metadata)
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|then| SystemTime::now().duration_since(then).ok())
+            .is_some_and(|since| since < age)
+    }
+
     /// Delete what no longer serves anything (ADR-0024 decision 2): entries of
     /// superseded versions, entries whose content `live` denies and that are older than
     /// `grace`, and temporary files a crash left. Call it only when no extraction is
-    /// running.
+    /// running. Asks `end` before each file and stops, answering `false`, once it is
+    /// `true`.
     pub(crate) fn clean_up(
         &self,
         live: &dyn Fn(ContentHash) -> bool,
         grace: Duration,
-    ) -> io::Result<()> {
+        end: &dyn Fn() -> bool,
+    ) -> io::Result<bool> {
         let root = match self.path(&format!("v{CACHE_RECORD_VERSION}"), false) {
             Ok(root) => root,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(true),
             Err(e) => return Err(e),
         };
         for (version_dir, name) in directories(&root)? {
@@ -191,6 +233,9 @@ impl Cache {
             });
             for (shard, _) in directories(&version_dir)? {
                 for entry in fs::read_dir(&shard)? {
+                    if end() {
+                        return Ok(false);
+                    }
                     let entry = entry?;
                     let meta = entry.metadata()?;
                     if !meta.is_file() {
@@ -216,7 +261,7 @@ impl Cache {
             }
             let _ = fs::remove_dir(&version_dir);
         }
-        Ok(())
+        Ok(true)
     }
 }
 

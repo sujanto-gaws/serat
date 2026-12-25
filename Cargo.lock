@@ -3456,6 +3456,7 @@ dependencies = [
  "nix",
  "rusqlite",
  "serat-core",
+ "serat-extract",
  "serat-index",
  "serat-parse",
  "serat-sq",
