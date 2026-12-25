@@ -54,6 +54,8 @@ export class QueryWidget extends WidgetType {
   toDOM(view: EditorView): HTMLElement {
     const root = document.createElement("div");
     root.className = "serat-query";
+    root.setAttribute("role", "group");
+    root.setAttribute("aria-label", "Query result");
     const status = document.createElement("div");
     status.className = "serat-query-status";
     status.setAttribute("role", "status");
@@ -85,7 +87,8 @@ export class QueryWidget extends WidgetType {
       const focused = active ? focusable().indexOf(active as HTMLElement) : -1;
       const rendered = renderQueryState(state, { actions: this.host.actions, fromPath: this.path, month });
       body.replaceChildren(...rendered.body);
-      status.textContent = rendered.announcement;
+      // Speaks only when the words change.
+      if (status.textContent !== rendered.announcement) status.textContent = rendered.announcement;
       if (focused >= 0) focusable()[focused]?.focus();
       view.requestMeasure();
     };
@@ -199,8 +202,9 @@ const queryTheme = EditorView.baseTheme({
     lineHeight: "var(--serat-type-ui-line)",
     color: "var(--serat-text-primary)",
     whiteSpace: "normal",
+    containerType: "inline-size",
   },
-  ".serat-query-status": { position: "absolute", width: "1px", height: "1px", overflow: "hidden", clip: "rect(0 0 0 0)", whiteSpace: "nowrap" },
+  ".serat-query-status, .serat-query-hidden": { position: "absolute", width: "1px", height: "1px", overflow: "hidden", clip: "rect(0 0 0 0)", whiteSpace: "nowrap" },
   ".serat-query-scroll": { overflowX: "auto" },
   ".serat-query table": { borderCollapse: "collapse" },
   ".serat-query th, .serat-query td": {
@@ -209,11 +213,22 @@ const queryTheme = EditorView.baseTheme({
     textAlign: "left",
     verticalAlign: "top",
   },
+  ".serat-query th": { fontWeight: "var(--serat-type-ui-medium-weight)" },
+  // The result table is ruled horizontally only; the month grid keeps its boxes.
+  ".serat-query .serat-query-table th, .serat-query .serat-query-table td": { border: "0", borderBottom: "1px solid var(--serat-border-hairline)" },
+  ".serat-query .serat-query-table thead th": { borderBottomColor: "var(--serat-border-strong)" },
+  ".serat-query .serat-query-today .serat-query-day": { borderTop: "2px solid var(--serat-accent-interactive)" },
+  ".serat-query-uncoerced": { color: "var(--serat-text-secondary)", textDecoration: "underline dotted" },
+  ".serat-query-code": { fontFamily: "var(--serat-font-mono)" },
+  "@container (max-width: 31.99em)": {
+    ".serat-query-board": { flexDirection: "column", alignItems: "stretch" },
+    ".serat-query-column": { flex: "0 0 auto" },
+  },
   ".serat-query th.serat-query-num, .serat-query td.serat-query-num": { textAlign: "right", fontVariantNumeric: "tabular-nums" },
   ".serat-query-list": { margin: "0", paddingLeft: "var(--serat-space-5)" },
   ".serat-query-field": { marginLeft: "var(--serat-space-2)" },
   ".serat-query-field-name, .serat-query-note, .serat-query-day": { color: "var(--serat-text-secondary)" },
-  ".serat-query-group": { fontWeight: "600" },
+  ".serat-query-group": { fontWeight: "var(--serat-type-ui-medium-weight)" },
   ".serat-query-board": { display: "flex", gap: "var(--serat-space-3)", alignItems: "flex-start" },
   ".serat-query-column": {
     flex: "0 0 16em",

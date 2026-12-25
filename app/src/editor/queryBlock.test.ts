@@ -72,7 +72,7 @@ describe("rendering an answer", () => {
   it("draws a table with column semantics, cells by kind and links", () => {
     const { root, ctx, announcement } = render({ answer: PROJECTS });
     expect(texts(root, "thead th[scope=col]")).toEqual(["title", "due", "n", "done", "who"]);
-    expect(texts(root, "tbody tr:first-child td")).toEqual(["Alpha", "2026-03-04", "3", "false", "Annie, Bo"]);
+    expect(texts(root, "tbody tr:first-child td")).toEqual(["Alpha", "2026-03-04", "3", "\u2717false", "Annie, Bo"]);
     expect(texts(root, "tbody tr:last-child td")).toEqual(["Beta", "", "", "", ""]); // missing is blank, never false
     expect(root.querySelector("time")!.dateTime).toBe("2026-03-04");
     expect(root.querySelector("thead th:nth-child(3)")!.className).toBe("serat-query-num");
@@ -129,8 +129,8 @@ describe("rendering an answer", () => {
   });
 
   it("says when rows were cut, and when there are none", () => {
-    expect(render({ answer: { ...PROJECTS, truncated: true } }).root.textContent).toContain("Showing the first 2 rows.");
-    expect(render({ answer: answer([["title", "text"]], []) }).root.textContent).toBe("No results");
+    expect(render({ answer: { ...PROJECTS, truncated: true } }).root.textContent).toContain("Showing the first 2 of at least 3 rows. Narrow the query or add limit to choose which.");
+    expect(render({ answer: answer([["title", "text"]], []) }).root.textContent).toBe("No rows match this query.");
   });
 
   it("shows warnings under the result", () => {
@@ -140,33 +140,57 @@ describe("rendering an answer", () => {
         ...PROJECTS,
         warnings: [
           { code: "expensive", estimate: 1234567 },
-          { code: "unresolved-link", targets: ["[[x]]", "[[y]]"] },
+          { code: "unresolved-link", targets: ["x", "y"] },
           { code: "compiler", diagnostic: { code: "undeclared-field", message: "no type declares due", byte_start: 0, byte_end: 4, span } },
         ],
       },
     });
     expect(texts(root, ".serat-query-warning")).toEqual([
-      "Expensive query: about 1,234,567 index lookups.",
-      "No note or file found for [[x]], [[y]]. A link that resolves to nothing matches no rows.",
+      "This query is costly: about 1,200,000 index lookups. It still ran. Narrowing from to a type or folder makes it cheaper.",
+      "No note or file found for [[x]], [[y]], so they matched nothing.",
       "no type declares due",
     ]);
+    expect(root.querySelector("code")!.textContent).toBe("from");
+    expect(root.firstElementChild!.className).toBe("serat-query-warning"); // above the view
   });
 
-  it("announces the expensive and unresolved-link warnings, not compiler notes", () => {
+  it("announces every warning, and shows at most three unresolved targets", () => {
     const span = { start: 0, end: 1 };
     const { announcement } = render({
       answer: {
         ...PROJECTS,
         warnings: [
-          { code: "expensive", estimate: 9000 },
-          { code: "unresolved-link", targets: ["[[x]]"] },
+          { code: "unresolved-link", targets: ["a", "b", "c", "d"] },
           { code: "compiler", diagnostic: { code: "undeclared-field", message: "note", byte_start: 0, byte_end: 1, span } },
         ],
       },
     });
-    expect(announcement).toBe(
-      "Query result: 2 rows. Expensive query: about 9,000 index lookups. No note or file found for [[x]]. A link that resolves to nothing matches no rows.",
-    );
+    expect(announcement).toBe("Query result: 2 rows. No note or file found for [[a]], [[b]], [[c]] +1, so they matched nothing. note");
+  });
+
+  it("adds a note column when no column names the row, or the name is itself a link", () => {
+    for (const [name, value] of [["status", "open"], ["title", "[[Other]]"]] as const) {
+      const ctx = context();
+      const { root } = render({ answer: answer([[name, "text"]], [row([value], {}, "dir/a.md")]) }, ctx);
+      expect(texts(root, "thead th")).toEqual(["Note", name]);
+      root.querySelector<HTMLAnchorElement>("tbody td a")!.click();
+      expect(ctx.actions.openPath).toHaveBeenCalledWith("dir/a.md");
+      expect(root.querySelectorAll("tbody td")).toHaveLength(2);
+    }
+  });
+
+  it("right-aligns numeric strings under any, shows an uncoerced literal, and places a timed date", () => {
+    const bad = row([null, "12"]);
+    bad.cells[0].anchor = { note_id: 1, base_hash: "h", field_id: 1, raw: "soon", count: 1 };
+    const { root } = render({ answer: answer([["due", "date"], ["n", "any"]], [bad, row([null, "0x10"])]) });
+    expect(root.querySelector(".serat-query-uncoerced")!.getAttribute("title")).toBe("not a date");
+    expect(root.querySelector(".serat-query-uncoerced")!.textContent).toBe("soon (not a date)");
+    expect(root.querySelectorAll("td.serat-query-num")).toHaveLength(1);
+    const month = render({
+      answer: answer([["title", "text"]], [row(["T"], { date: "2001-03-04T09:00" })], { view: { kind: "calendar", grouped: false, dated: true } }),
+    });
+    expect(month.root.querySelector("caption")!.textContent).toBe("March 2001");
+    expect(month.root.textContent).not.toContain("without a date");
   });
 
   it("shows a gallery as a table and says so", () => {
@@ -177,13 +201,16 @@ describe("rendering an answer", () => {
 
   it("renders each refusal as the block's body", () => {
     const said = (error: QueryState["error"]) => render({ error }).root.textContent;
-    expect(said({ kind: "expensive", estimate: 5000000 })).toContain("about 5,000,000 index lookups");
+    expect(said({ kind: "expensive", estimate: 712345 })).toContain("Not run: this query would take about 710,000 index lookups");
+    expect(said({ kind: "index_unavailable", state: { kind: "rebuilding", reason: "corrupt", done: 1, total: 2, walk_complete: true } })).toBe("Repairing the index. Results appear when it finishes.");
+    expect(said({ kind: "index_unavailable", state: { kind: "unavailable", message: "disk full", path: "p" } })).toBe("Results are unavailable: disk full");
+    expect(said({ kind: "index_unavailable", state: { kind: "ready", note_count: 1 } as never })).toContain("could not be read");
     expect(said({ kind: "types_updating", message: "x" })).toContain("Types are updating");
     expect(said({ kind: "index_unavailable", state: { kind: "opening" } })).toContain("Opening index");
     expect(said({ kind: "vault_not_found", path: "p" })).toBe("The query could not be run.");
     expect(said("failed")).toBe("The query could not be run.");
     const diagnostic = { code: "syntax-error", message: "expected a source", byte_start: 0, byte_end: 1, span: { start: 0, end: 1 } };
-    expect(said({ kind: "sq_compile", diagnostics: [diagnostic] })).toBe("expected a source");
+    expect(said({ kind: "sq_compile", diagnostics: [diagnostic] })).toBe("This query has an error, so nothing ran.expected a source");
     const stale = render({ answer: PROJECTS, error: { kind: "types_updating", message: "x" } }).root;
     expect(stale.textContent).toContain("These rows are from before the change.");
     expect(stale.querySelector("table")).not.toBeNull();
