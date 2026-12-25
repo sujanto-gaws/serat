@@ -1,0 +1,41 @@
+# sq-conformance -- runs grammar/conformance.md against serat-sq on an index that
+# serat-index built from the file's own fixture (task #278; FR-STR-06..09,
+# NFR-MNT-01; ADR-0010, ADR-0022). See docs/05-testing/p2-gate-protocol.md §2.1.
+#
+# A bench crate: it links the product to measure it, and nothing under crates/ may
+# depend on it (crates/serat-core/tests/dependency_rule.rs).
+[package]
+name = "sq-conformance"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Runs the SQ conformance suite (grammar/conformance.md)"
+
+[lib]
+name = "sq_conformance"
+path = "src/lib.rs"
+
+[[bin]]
+name = "sq-conformance"
+path = "src/main.rs"
+
+[dependencies]
+blake3 = { workspace = true }
+reporoot = { path = "../reporoot" }
+rusqlite = { workspace = true }
+serat-core = { workspace = true }
+serat-index = { path = "../../crates/serat-index" }
+serat-parse = { path = "../../crates/serat-parse" }
+serat-sq = { path = "../../crates/serat-sq" }
+serat-vault = { path = "../../crates/serat-vault" }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+rusqlite = { workspace = true }

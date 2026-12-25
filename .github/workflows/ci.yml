@@ -303,6 +303,35 @@ jobs:
         run: npx vitest run
         working-directory: app
 
+  # Task #278 (FR-STR-06..09, NFR-MNT-01, C-03; ADR-0010, ADR-0022): grammar/conformance.md run
+  # against serat-sq on an index serat-index builds from the file's fixture, then the evidence
+  # table of docs/05-testing/p2-gate-protocol.md §2.1 in the job summary. It is a correctness
+  # suite, not a budget: no timing. ubuntu asserts; Windows is report-only, as ADR-0019 has a new
+  # leg start. TZ=UTC is conformance.md §1. The `workspace` and `crate` jobs also run the crate's
+  # tests, so on Windows the `workspace` leg still gates them.
+  sq-conformance:
+    name: SQ conformance (${{ matrix.os }}${{ matrix.os == 'windows-latest' && ', report-only' || '' }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.os == 'windows-latest' }}
+    timeout-minutes: 30
+    env:
+      TZ: UTC
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: The runner's own tests (the pin and the comparisons can fail)
+        run: cargo test -p sq-conformance
+      - name: Run the suite and record the evidence table
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo run -q -p sq-conformance | tee -a "$GITHUB_STEP_SUMMARY"
+
   # The member list, read from cargo rather than typed out, so the matrix below
   # cannot drift away from the workspace.
   members:
@@ -401,7 +430,7 @@ jobs:
   # `needs` result.
   gate:
     name: definition of done
-    needs: [fmt, clippy, workspace, crate, location-independence, deny, ipc-types, npm-deny, frontend-bundle, windows-compile, vitest]
+    needs: [fmt, clippy, workspace, crate, location-independence, deny, ipc-types, npm-deny, frontend-bundle, windows-compile, vitest, sq-conformance]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -420,7 +449,8 @@ jobs:
           bundle_result="${{ needs['frontend-bundle'].result }}"
           winc_result="${{ needs['windows-compile'].result }}"
           vitest_result='${{ needs.vitest.result }}'
-          results="$fmt_result $clippy_result $workspace_result $crate_result $li_result $deny_result $ipc_result $npm_result $bundle_result $winc_result $vitest_result"
+          sqc_result="${{ needs['sq-conformance'].result }}"
+          results="$fmt_result $clippy_result $workspace_result $crate_result $li_result $deny_result $ipc_result $npm_result $bundle_result $winc_result $vitest_result $sqc_result"
           echo "upstream results: ${results}"
           for r in $results; do
             if [ "$r" != "success" ]; then

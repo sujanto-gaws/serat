@@ -90,6 +90,19 @@ const POLICY: &[(&str, &[&str])] = &[
     // (only `reporoot`, the bench tier's own root rule) -- the same reasoning as vaultgen: it must not need the product to
     // build in order to say something about the product's documentation.
     ("doclint", &["reporoot"]),
+    // The SQ conformance runner (task #278): compiles with serat-sq and runs on an
+    // index serat-index built, so it links the crates it checks.
+    ("sq-conformance", SQ_CONFORMANCE_MAY_LINK),
+];
+
+/// What the SQ conformance runner may link.
+const SQ_CONFORMANCE_MAY_LINK: &[&str] = &[
+    "serat-core",
+    "serat-vault",
+    "serat-parse",
+    "serat-index",
+    "serat-sq",
+    "reporoot",
 ];
 
 /// What the budget harness may link.
@@ -117,7 +130,13 @@ const BUDGET_MAY_LINK: &[&str] = &[
 ///
 /// The direction of the arrow is the whole point: a bench crate may depend on the
 /// product, and nothing in the product may depend on a bench crate.
-const BENCH_CRATES: &[&str] = &["vaultgen", "budget", "doclint", "reporoot"];
+const BENCH_CRATES: &[&str] = &[
+    "vaultgen",
+    "budget",
+    "doclint",
+    "reporoot",
+    "sq-conformance",
+];
 
 /// External crates each product crate may **not** take, and why.
 ///
@@ -345,6 +364,7 @@ const NO_FORBID_LIST_YET: &[&str] = &[
     "budget",
     "doclint",
     "reporoot",
+    "sq-conformance",
 ];
 
 #[test]
