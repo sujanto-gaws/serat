@@ -268,7 +268,9 @@ impl Vault {
 
     /// Whether `meta`'s file, at vault-relative `rel`, is on this machine
     /// ([`serat_core::locality::is_local`]; `None`: no signal). Opens nothing.
-    pub(crate) fn locality_of(&self, rel: &str, meta: &fs::Metadata) -> Option<bool> {
+    /// For a caller that already holds the stat; [`Vault::locality`] takes its own.
+    #[must_use]
+    pub fn locality_of(&self, rel: &str, meta: &fs::Metadata) -> Option<bool> {
         #[cfg(any(test, feature = "test-hooks"))]
         if self
             .seam

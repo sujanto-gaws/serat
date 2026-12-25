@@ -1472,6 +1472,8 @@ impl AppState {
             && !path
                 .parent()
                 .is_some_and(|p| vault.ignore_rules().is_ignored_dir_chain(p))
+            // A local file has nothing to download, so it is not read through.
+            && vault.locality(&path).ok().flatten() == Some(false)
         {
             // In chunks, so a large PDF is never held in memory to be downloaded.
             self.downloading(&path, || vault.hydrate(&path).map_err(from_vault_error))?;
@@ -1487,10 +1489,10 @@ impl AppState {
         path: &VaultPath,
         op: impl FnOnce() -> Result<T, IpcError>,
     ) -> Result<T, IpcError> {
-        let (vault, indexer) = {
+        let (vault, queue) = {
             let guard = self.open_lock();
             let open = guard.as_ref().ok_or_else(Self::not_open)?;
-            (Arc::clone(&open.vault), Arc::clone(&open.indexer))
+            (Arc::clone(&open.vault), open.walk.queue())
         };
         let was_not_local = vault.locality(path).ok().flatten() == Some(false);
         let done = op()?;
@@ -1499,7 +1501,9 @@ impl AppState {
             if let Some(hook) = &self.hooks.after_download {
                 hook();
             }
-            indexer.index_paths(std::slice::from_ref(path));
+            // The watcher's own queue: the vault thread indexes it, and the open does not
+            // wait for a commit.
+            queue.push(path.clone());
         }
         Ok(done)
     }

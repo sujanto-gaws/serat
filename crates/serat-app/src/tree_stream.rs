@@ -742,7 +742,10 @@ impl TreeFeed {
                 } else {
                     TreeKind::Asset
                 };
-                let local = vault.locality(path).ok().flatten();
+                // From the stat above: a watcher event pays for no second one.
+                let local = (!meta.is_dir())
+                    .then(|| vault.locality_of(path.as_str(), &meta))
+                    .flatten();
                 // The unconditional rescan after a created directory.
                 let _ = session
                     .created_with_local(path.as_str(), kind, local)

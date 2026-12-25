@@ -179,6 +179,16 @@ fn asset_info_with_hydrate_downloads_the_asset() {
         })
         .expect("info");
     assert!(opens(&cloud.state) > before);
+    // A local file is not read through: one open, `asset_info`'s own.
+    let before = opens(&cloud.state);
+    cloud
+        .state
+        .asset_info(AssetArgs {
+            path: "warm.md".to_owned(),
+            hydrate: true,
+        })
+        .expect("info");
+    assert_eq!(opens(&cloud.state), before + 1);
     assert!(info.etag.is_some());
     assert_ne!(info.local, Some(false));
 }
