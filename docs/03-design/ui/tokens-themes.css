@@ -10,7 +10,7 @@
   color-scheme: light;
   accent-color: var(--serat-accent-interactive);
 
-  /* Steps only the dark theme reads (never read by components) */
+  /* Ramp steps added by #239 (never read by components) */
   --serat-ink-950: #0E1011;
   --serat-ink-900: #111314;
   --serat-ink-800: #16191B;
@@ -28,6 +28,11 @@
   --serat-rust-200: #ECB5A8;
   --serat-rust-300: #E39A89;
   --serat-rust-900: #3E211B;
+  --serat-brass-700: #86602F;
+  --serat-brass-800: #6B4C24;
+
+  /* Both themes: 60% fails 3:1 on highlight and selection */
+  --serat-lp-link-underline-alpha: 70%;
 
   /* Light: roles added, and roles the contrast matrix corrected */
   --serat-scrim: transparent;
@@ -36,8 +41,8 @@
   --serat-surface-page: #FFFFFF;
   --serat-surface-checker: var(--serat-neutral-100);
   --serat-unsaved-dot: var(--serat-brass-600);
-  --serat-accent-secondary: var(--serat-brass-600);
-  --serat-accent-secondary-hover: #86602F;
+  --serat-accent-secondary: var(--serat-brass-700);
+  --serat-accent-secondary-hover: var(--serat-brass-800);
   --serat-conflict-border: var(--serat-brass-600);
   --serat-unresolved-link: var(--serat-rust-600);
   --serat-rule-quote: var(--serat-neutral-500);

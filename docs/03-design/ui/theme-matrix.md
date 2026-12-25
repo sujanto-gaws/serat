@@ -2,7 +2,7 @@
 
 Owner: **frontend-designer** · Task: #239 · Serves: NFR-USE-03, NFR-USE-02 · US-38
 
-Every text/ground and component/ground pair in both themes. Method: WCAG 2.x relative luminance, the same formula as `app/src/styles/contrast.test.ts`; values are computed from `tokens.json`, not estimated. Thresholds: **4.5:1** for text (no large-text allowance is used), **3:1** for component boundaries, focus indicators and marks that carry state. All 61 text pairs and 32 component pairs pass in both themes. Ground names drop the `bg-` prefix (`app` is `bg-app`, `sunken` is `bg-surface-sunken`).
+Every text/ground and component/ground pair in both themes. Method: WCAG 2.x relative luminance, the same formula as `app/src/styles/contrast.test.ts`; values are computed from `tokens.json`, not estimated. Thresholds: **4.5:1** for text (no large-text allowance is used), **3:1** for component boundaries, focus indicators and marks that carry state. All 61 text pairs and 42 component pairs pass in both themes. Ground names drop the `bg-` prefix (`app` is `bg-app`, `sunken` is `bg-surface-sunken`).
 
 ## Text (4.5:1)
 
@@ -96,16 +96,26 @@ Every text/ground and component/ground pair in both themes. Method: WCAG 2.x rel
 | unsaved-dot | sunken | 3.25 | 6.33 | unsaved dot |
 | unsaved-dot | overlay | 4.00 | 5.13 | unsaved dot |
 | unsaved-dot | selected | 3.28 | 4.11 | unsaved dot |
-| accent-secondary | app | 3.62 | 6.18 | sidecar dot, external-change dot, missing-subpath underline |
-| accent-secondary | surface | 4.00 | 5.86 | sidecar dot, external-change dot, missing-subpath underline |
-| accent-secondary | selected | 3.28 | 4.11 | sidecar dot, external-change dot, missing-subpath underline |
+| accent-secondary | app | 5.10 | 6.18 | sidecar dot, external-change dot, missing-subpath underline |
+| accent-secondary | surface | 5.63 | 5.86 | sidecar dot, external-change dot, missing-subpath underline |
+| accent-secondary | raised | 5.10 | 5.51 | sidecar dot, external-change dot, missing-subpath underline |
+| accent-secondary | overlay | 5.63 | 5.13 | sidecar dot, external-change dot, missing-subpath underline |
+| accent-secondary | selected | 4.62 | 4.11 | sidecar dot, external-change dot, missing-subpath underline |
+| accent-secondary | selection | 3.85 | 3.13 | sidecar dot, external-change dot, missing-subpath underline |
+| accent-secondary | highlight | 4.58 | 3.59 | sidecar dot, external-change dot, missing-subpath underline |
+| accent-secondary | accent-secondary-bg | 4.58 | 3.59 | sidecar dot, external-change dot, missing-subpath underline |
 | accent-error | app | 5.51 | 8.21 | refused-names dot |
 | accent-error | surface | 6.08 | 7.78 | error outline |
 | rule-quote | surface | 5.13 | 3.44 | quote rule |
 | rule-quote | raised | 4.65 | 3.24 | quote inside a callout |
-| link underline | surface | 3.27 | 3.96 | link underline, 60% alpha |
-| link underline | raised | 3.13 | 3.87 | link underline, 60% alpha |
-| link underline | overlay | 3.27 | 3.71 | link underline, 60% alpha |
+| conflict-border | conflict-bg | 3.25 | 3.59 | conflict notice edge |
+| link underline | surface | 4.17 | 4.93 | link underline, 70% alpha |
+| link underline | sunken | 3.74 | 5.18 | link underline, 70% alpha |
+| link underline | raised | 3.95 | 4.75 | link underline, 70% alpha |
+| link underline | overlay | 4.17 | 4.54 | link underline, 70% alpha |
+| link underline | selected-weak | 3.92 | 4.39 | link underline, 70% alpha |
+| link underline | selection | 3.41 | 3.16 | link underline, 70% alpha |
+| link underline | highlight | 3.78 | 3.46 | link underline, 70% alpha |
 
 ## Exempt (listed so nobody mistakes them for passes)
 
@@ -124,7 +134,7 @@ WCAG exempts disabled controls and decoration that carries no information.
 ## Rules the ratios depend on
 
 1. **`text-tertiary` is for disabled text and decorative marks only.** It is 3.25:1 on surface in light. Timestamps, counts, paths and result metadata use `text-secondary`.
-2. **A selected row carries the 2px `accent-interactive` rail** (tree, overlays, search and backlink hits). The `selected` wash against its ground is only about 1.2:1, so it cannot be the sole cue (WCAG 1.4.11).
+2. **A selected row carries the 2px `accent-interactive` rail** (tree, overlays, search and backlink hits). The `selected` wash against its grounds is only 1.10 to 1.51:1, so it cannot be the sole cue (WCAG 1.4.11).
 3. **Focus on the title bar uses `titlebar-text`,** not `border-focus`: the light ring is the same indigo as the bar.
 4. **Text on an indigo or error fill is `text-on-indigo`,** which is paper in light and ink in dark. No component hard-codes paper there.
 5. `accent-secondary` and `unsaved-dot` are never text colours.
@@ -136,11 +146,13 @@ WCAG exempts disabled controls and decoration that carries no information.
 |---|---|---|
 | dark `text-on-indigo` (paper) on `accent-interactive` `#9DB8EA` (pressed and primary buttons read these two roles) | 1.82 | dark `text-on-indigo` is ink; no `indigo-500` fill, so no new role and no component edit |
 | light `unresolved-link` `#9C4A3A` on `selection` | 4.15 | light `unresolved-link` is rust-600; dark is rust-200 |
-| light brass-500 dots (`unsaved-dot`, `accent-secondary`) on `app` / `selected` (the tree) | 2.73 / 2.47 | light uses brass-600; the brand mark keeps brass-500 |
+| light brass-500 dots (`unsaved-dot`, `accent-secondary`) on `app` / `selected` (the tree) | 2.73 / 2.47 | light uses brass-600 (`unsaved-dot`) and brass-700 (`accent-secondary`); the brand mark keeps brass-500 |
 | dark `border-input` neutral-500 on `selected` (rename field in a selected tree row) | 2.41 | dark `border-input` is neutral-400 |
 | dark `text-tertiary` neutral-400 on `selected` | 3.81 | dark `text-tertiary` is `#A3A79F`, and rule 1 |
 | light `text-tertiary` as text | 3.25 | rule 1 (the one use left after #230 is a disabled row) |
 | light `rule-quote` neutral-400 on `raised` (a quote inside a callout) | 2.94 | light `rule-quote` is neutral-500 |
+| link underline at 60% alpha on `highlight` (dark) and `selection` (both) | 2.72 to 2.95 | alpha is 70% in both themes |
+| light `accent-secondary` brass-600 (missing-subpath underline) on `selection` | 2.73 | light `accent-secondary` is brass-700 |
 | light focus ring on the title bar | 1.00 | rule 3 |
 
 ## `border-input` ratification
@@ -174,8 +186,8 @@ WCAG exempts disabled controls and decoration that carries no information.
 | text-link | `#24457E` | `#9DB8EA` |
 | accent-interactive | `#24457E` | `#9DB8EA` |
 | accent-interactive-hover | `#1B3660` | `#BCD0F2` |
-| accent-secondary | `#A5763A` | `#C08A47` |
-| accent-secondary-hover | `#86602F` | `#D3A266` |
+| accent-secondary | `#86602F` | `#C08A47` |
+| accent-secondary-hover | `#6B4C24` | `#D3A266` |
 | accent-secondary-bg | `#F3E6D2` | `#4A3B22` |
 | accent-error | `#9C4A3A` | `#E39A89` |
 | accent-error-hover | `#7E3A2C` | `#ECB5A8` |

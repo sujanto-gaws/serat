@@ -140,7 +140,7 @@ Opens above the strip at its left edge, width 440px (max 90vw), `max-height` 50v
 | Pending directory | Dashed folder glyph, no chevron, `text-secondary` name. |
 | Listed, collapsed | Solid folder glyph, chevron pointing right. |
 | Listed, expanded | Chevron pointing down, children indented 16px. |
-| Selected (has focus ring or is the open note) | 2px `accent-interactive` left rail; row background unchanged (keeps text legible — see components.md). |
+| Selected (has focus ring or is the open note) | 2px `accent-interactive` left rail on a `bg-selected` wash, not a boxed highlight (components.md §2). The rail is the cue that meets 3:1; the wash does not. |
 | Note open in editor, unsaved | Brass dot replaces the note glyph. |
 | Asset + sidecar | Asset glyph + brass corner dot. |
 | Dragging | Row 60% opacity; drop-target line shown at valid targets. |

@@ -343,7 +343,7 @@ Shape: a list of `[fg role, bg role, threshold]` pairs (the 4.2 and 4.3 tables a
 
 ### 4.6 Settled in #239
 
-The dark set and the full light and dark matrix are in `theme-matrix.md`; the values are in `tokens.json` `theme` and `tokens-themes.css`. Where they differ from sections 3.3 and 4, they win: dark `text-on-indigo` is ink (no `indigo-500` button fill), `unresolved-link` uses the strong rust step, light brass marks use brass-600, light `rule-quote` is neutral-500, dark `border-input` is neutral-400. The dark roles sit in a top-level `theme` object, not `color.role-dark`, so `color.*` still matches the installed `tokens.css`.
+The dark set and the full light and dark matrix are in `theme-matrix.md`; the values are in `tokens.json` `theme` and `tokens-themes.css`. Where they differ from sections 3.3 and 4, they win: dark `text-on-indigo` is ink (no `indigo-500` button fill), `unresolved-link` uses the strong rust step, light brass marks use brass-600, light `rule-quote` is neutral-500, the link underline is 70% alpha in both themes, light `accent-secondary` is brass-700, dark `border-input` is neutral-400. The dark roles sit in a top-level `theme` object, not `color.role-dark`, so `color.*` still matches the installed `tokens.css`.
 
 Notes for tasks 3 and 6: append `tokens-themes.css` to both copies of `tokens.css`. `tokens.test.ts` and `contrast.test.ts` read one flat definition per property (last wins), so they must parse the light and dark blocks separately in the same commit. `style.css` `.titlebar` reads `titlebar-bg`/`titlebar-text`; the PDF sheet reads `surface-page`; the image checkerboard reads `surface-checker`; the overlay and pane selected rows gain the rail.
 
