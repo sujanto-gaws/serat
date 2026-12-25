@@ -19,6 +19,10 @@ mod parser;
 
 use serat_core::{ByteRange, SchemaProvider};
 
+/// Whether the `test-hooks` feature is compiled in. serat-app asserts it is not in a
+/// release build, because the feature exposes `compile_general`.
+pub const TEST_HOOKS: bool = cfg!(feature = "test-hooks");
+
 pub use diag::{Code, Diagnostic};
 pub use serat_core::query::{
     Column, ColumnKind, Deps, Param, Plan, RollupPlan, SourceKind, Statement, View, ViewKind,
@@ -91,6 +95,26 @@ pub struct Compiled {
 /// Every diagnostic that stops the query (FR-STR-07). A syntax error is reported
 /// alone; kind errors may be reported together.
 pub fn compile(text: &str, context: &Context<'_>) -> Result<Compiled, Vec<Diagnostic>> {
+    compile_as(text, context, false)
+}
+
+/// [`compile`] without the two lowerings of ADR-0022 Amendment 2: every rollup reads
+/// the linked notes, and fields are joined after the limit only when none decides the
+/// rows. For the differential tests, which run both statements and compare the rows.
+///
+/// # Errors
+///
+/// As [`compile`].
+#[cfg(feature = "test-hooks")]
+pub fn compile_general(text: &str, context: &Context<'_>) -> Result<Compiled, Vec<Diagnostic>> {
+    compile_as(text, context, true)
+}
+
+fn compile_as(
+    text: &str,
+    context: &Context<'_>,
+    general: bool,
+) -> Result<Compiled, Vec<Diagnostic>> {
     if text.len() > limits::TEXT {
         let mut start = limits::TEXT;
         while !text.is_char_boundary(start) {
@@ -105,5 +129,5 @@ pub fn compile(text: &str, context: &Context<'_>) -> Result<Compiled, Vec<Diagno
     let query = lexer::lex(text)
         .and_then(|tokens| parser::parse(text, &tokens))
         .map_err(|error| vec![error])?;
-    emit::lower(text, &query, context)
+    emit::lower(text, &query, context, general)
 }

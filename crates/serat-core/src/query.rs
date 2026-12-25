@@ -125,6 +125,8 @@ pub struct RollupPlan {
     pub tasks: bool,
     /// Field joins inside the subquery.
     pub pivots: usize,
+    /// An unfiltered `count`: the subquery reads `links` alone (ADR-0022 Amendment 2).
+    pub links_only: bool,
     /// Runs only for the rows shown.
     pub after_limit: bool,
 }
@@ -140,12 +142,14 @@ pub struct Plan {
     pub indexes: Vec<&'static str>,
     /// Nothing narrows the source through an index: every note (or task) is visited.
     pub full_scan: bool,
-    /// Field joins in the main query, P.
-    pub pivots: usize,
+    /// Field joins made before the limit: the fields that decide the rows.
+    pub early_pivots: usize,
+    /// Field joins made after the limit, for the rows shown only.
+    pub late_pivots: usize,
+    /// The early joins are made once for each note with tasks, not once for each task.
+    pub per_note: bool,
     /// `EXISTS`, `len` and per-cell counts, E.
     pub probes: usize,
-    /// The `pivots` joins are made after the limit, for the rows shown only.
-    pub paged_pivot: bool,
     /// The rollups.
     pub rollups: Vec<RollupPlan>,
     /// Let levels.

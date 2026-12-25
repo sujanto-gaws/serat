@@ -270,7 +270,14 @@ fn the_plan_says_what_a_query_costs() {
     let plan = |query: &str| run(&schema, &[], query).expect(query).plan;
     let typed = plan("from type:project where status = \"done\" and lens has \"pm\" select owner");
     assert!(!typed.full_scan);
-    assert_eq!((typed.pivots, typed.probes, typed.row_cap), (2, 2, 501));
+    assert_eq!(
+        (
+            typed.early_pivots + typed.late_pivots,
+            typed.probes,
+            typed.row_cap
+        ),
+        (2, 2, 501)
+    );
     assert!(typed.indexes.contains(&"ix_notes_type"));
     assert!(plan("from #x").full_scan);
     assert!(plan("from type:project or #x").full_scan);
@@ -305,32 +312,123 @@ fn the_plan_says_what_a_query_costs() {
 }
 
 #[test]
-fn fields_are_joined_after_the_limit_only_when_nothing_deciding_the_rows_reads_one() {
+fn only_the_fields_that_decide_the_rows_are_joined_before_the_limit() {
     let schema = registry();
     let compiled = |q: &str| run(&schema, &[], q).expect(q);
-    for q in [
-        "from notes select title, status, owner",
-        "from notes where title != \"x\" select title, status sort file.name",
-        "from notes let n = rollup(out, count) select title, status, n sort n",
-        "from notes let s = status select title, s",
-        "from notes let n = rollup(out, count) let s = concat(status, \"-\", owner) select title, n, s",
-        "from tasks where not done select text, note.status",
+    for (q, early, late) in [
+        ("from notes select title, status, owner", 0, 2),
+        (
+            "from notes where title != \"x\" select title, status sort file.name",
+            0,
+            1,
+        ),
+        (
+            "from notes let n = rollup(out, count) select title, status, n sort n",
+            0,
+            1,
+        ),
+        ("from notes let s = status select title, s", 0, 1),
+        (
+            "from notes let n = rollup(out, count) let s = concat(status, \"-\", owner) \
+             select title, n, s",
+            0,
+            2,
+        ),
+        ("from tasks where not done select text, note.status", 0, 1),
+        ("from notes where status = \"active\" select title", 1, 0),
+        ("from notes select title, owner sort status", 1, 1),
+        (
+            "from notes let s = status where s = \"active\" select title, owner",
+            1,
+            1,
+        ),
+        (
+            "from notes select title, owner as board group by status",
+            1,
+            1,
+        ),
+        ("from notes group by status select status, count()", 1, 0),
+        ("from notes select title", 0, 0),
     ] {
         let c = compiled(q);
-        assert!(c.plan.paged_pivot, "{q}");
-        let pg = c.sql.find("pg AS MATERIALIZED").expect(q);
-        let join = c.sql.find("LEFT JOIN fields").expect(q);
-        assert!(join > pg, "{q}: {}", c.sql);
+        let plan = &c.plan;
+        assert_eq!((plan.early_pivots, plan.late_pivots), (early, late), "{q}");
+        let base = c.sql.find("base AS MATERIALIZED").expect(q);
+        let pv = c.sql.find("pv AS MATERIALIZED");
+        assert_eq!(pv.is_some(), late > 0, "{q}: {}", c.sql);
+        let base_end = c.sql[base..]
+            .find("), ")
+            .map_or(c.sql.len(), |at| at + base);
+        assert_eq!(
+            c.sql[base..base_end].matches("LEFT JOIN fields").count(),
+            early,
+            "{q}: {}",
+            c.sql
+        );
+    }
+}
+
+#[test]
+fn the_early_fields_of_a_task_query_are_joined_once_per_note() {
+    let schema = registry();
+    let compiled = |q: &str| run(&schema, &[], q).expect(q);
+    let c = compiled("from tasks where not done select text, note.status sort note.status");
+    assert!(c.plan.per_note);
+    assert!(
+        c.sql
+            .starts_with("WITH nf AS MATERIALIZED (SELECT t0.note_id"),
+        "{}",
+        c.sql
+    );
+    assert!(
+        c.sql
+            .contains("FROM tasks WHERE done = 0) AS t0 LEFT JOIN fields")
+    );
+    assert!(c.sql.contains("LEFT JOIN nf ON nf.note_id = n.id"));
+    // Without `not done` the done tasks' notes are needed too.
+    let all = compiled("from tasks sort note.status");
+    assert!(all.sql.contains("FROM tasks) AS t0"), "{}", all.sql);
+    // Nothing decides by a field, or the query is folded: no CTE.
+    for q in [
+        "from tasks where not done select text, note.status sort due",
+        "from tasks group by note.status select note.status, count()",
+    ] {
+        assert!(!compiled(q).plan.per_note, "{q}");
+    }
+}
+
+#[test]
+fn an_unfiltered_link_count_reads_links_alone() {
+    let schema = registry();
+    let compiled = |q: &str| run(&schema, &[], q).expect(q);
+    let c = compiled("from notes let n = rollup(out, count) select title, n sort n");
+    assert!(c.plan.rollups[0].links_only);
+    assert!(c.sql.starts_with("WITH sd AS MATERIALIZED"), "{}", c.sql);
+    assert!(!c.sql.contains("FROM notes t "), "{}", c.sql);
+    let both =
+        compiled("from notes let a = rollup(out, count) let b = rollup(out, count) select a, b");
+    assert_eq!(
+        both.sql.matches("sd AS MATERIALIZED").count(),
+        1,
+        "{}",
+        both.sql
+    );
+    // `in` needs no sidecar list, nor does a count no clause reads.
+    for q in [
+        "from notes let n = rollup(in, count) select title, n sort n",
+        "from notes let n = rollup(out, count) select title",
+    ] {
+        assert!(!compiled(q).sql.contains("sd AS"), "{q}");
     }
     for q in [
-        "from notes where status = \"active\" select title",
-        "from notes select title, owner sort status",
-        "from notes let s = status where s = \"active\" select title, owner",
-        "from notes select title, owner as board group by status",
-        "from notes group by status select status, count()",
-        "from notes select title",
+        "from notes let n = rollup(out.status, count) select n",
+        "from notes let n = rollup(out[status = \"x\"], count) select n",
+        "from notes let n = rollup(out.tasks, count) select n",
+        "from notes let n = rollup(in.est, sum) select n",
     ] {
-        assert!(!compiled(q).plan.paged_pivot, "{q}");
+        let c = compiled(q);
+        assert!(!c.plan.rollups[0].links_only, "{q}");
+        assert!(c.sql.contains("FROM notes t "), "{q}");
     }
 }
 
