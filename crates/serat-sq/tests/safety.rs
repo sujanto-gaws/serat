@@ -304,6 +304,62 @@ fn the_plan_says_what_a_query_costs() {
     assert_eq!((rolled.row_cap, rolled.stages), (3, 2));
 }
 
+#[test]
+fn fields_are_joined_after_the_limit_only_when_nothing_deciding_the_rows_reads_one() {
+    let schema = registry();
+    let compiled = |q: &str| run(&schema, &[], q).expect(q);
+    for q in [
+        "from notes select title, status, owner",
+        "from notes where title != \"x\" select title, status sort file.name",
+        "from notes let n = rollup(out, count) select title, status, n sort n",
+        "from notes let s = status select title, s",
+        "from tasks where not done select text, note.status",
+    ] {
+        let c = compiled(q);
+        assert!(c.plan.paged_pivot, "{q}");
+        let pg = c.sql.find("pg AS MATERIALIZED").expect(q);
+        let join = c.sql.find("LEFT JOIN fields").expect(q);
+        assert!(join > pg, "{q}: {}", c.sql);
+    }
+    for q in [
+        "from notes where status = \"active\" select title",
+        "from notes select title, owner sort status",
+        "from notes let s = status where s = \"active\" select title, owner",
+        "from notes select title, owner as board group by status",
+        "from notes group by status select status, count()",
+        "from notes select title",
+    ] {
+        assert!(!compiled(q).plan.paged_pivot, "{q}");
+    }
+}
+
+#[test]
+fn a_let_no_clause_reads_is_not_computed() {
+    let schema = registry();
+    let compiled = |q: &str| run(&schema, &[], q).expect(q);
+    let without = compiled("from notes group by status select status, count()");
+    for q in [
+        "from notes let n = rollup(out, count) group by status select status, count()",
+        "from notes let n = rollup(out.tasks, count) let m = n + 1 \
+         group by status select status, count()",
+    ] {
+        let c = compiled(q);
+        assert_eq!(c.plan, without.plan, "{q}");
+        // The aliases are numbered differently; the links are not read.
+        assert!(!c.sql.contains("links"), "{q}: {}", c.sql);
+    }
+    let unshown =
+        compiled("from notes let e = exists(owner) let n = rollup(in, count) select title");
+    assert_eq!(unshown.plan, compiled("from notes select title").plan);
+    // Read in `where`, directly or through another let, it is computed.
+    for q in [
+        "from notes let n = rollup(out, count) where n >= 0 select title, status, due, owner",
+        "from notes let n = rollup(out, count) let m = n + 1 group by m select m, count()",
+    ] {
+        assert_eq!(compiled(q).plan.rollups.len(), 1, "{q}");
+    }
+}
+
 fn repeat(n: usize, part: &str, separator: &str) -> String {
     vec![part; n].join(separator)
 }

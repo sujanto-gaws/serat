@@ -144,6 +144,8 @@ pub struct Plan {
     pub pivots: usize,
     /// `EXISTS`, `len` and per-cell counts, E.
     pub probes: usize,
+    /// The `pivots` joins are made after the limit, for the rows shown only.
+    pub paged_pivot: bool,
     /// The rollups.
     pub rollups: Vec<RollupPlan>,
     /// Let levels.
