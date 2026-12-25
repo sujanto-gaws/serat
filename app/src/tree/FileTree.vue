@@ -29,6 +29,7 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
 
 import { defaultPaneIpc, type PaneIpcAdapter } from "@/ipc/paneAdapter";
 import { folderName, noteFileName, takenNames, uniqueName, type CreateKind, type CreateRequest } from "@/tree/createEntry";
+import CloudGlyph from "@/hydrate/CloudGlyph.vue";
 import TreeContextMenu, { type MenuItem } from "@/tree/TreeContextMenu.vue";
 import { chordGlyphs, chordSpoken, COMMANDS_KEY, type CommandContextInfo } from "@/editor/commands";
 import { detectPlatform } from "@/editor/codemirrorSetup";
@@ -241,6 +242,10 @@ function onScroll(): void {
 }
 
 function rowLabel(row: TreeRow): string {
+  return row.onlineOnly ? `${kindLabel(row)}, online only` : kindLabel(row);
+}
+
+function kindLabel(row: TreeRow): string {
   if (row.kind === "dir") {
     if (row.state === "pending") return `${row.name}, folder, contents loading`;
     if (row.state === "empty") return `${row.name}, folder, empty`;
@@ -729,6 +734,7 @@ defineExpose({
               }}<b v-if="nameParts(row).match" class="serat-tree-match">{{ nameParts(row).match }}</b
               >{{ nameParts(row).after }}</span
             >
+            <CloudGlyph v-if="row.onlineOnly" data-testid="tree-online-only" />
             <span
               v-if="isDot(row)"
               class="serat-tree-dot"

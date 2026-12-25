@@ -26,6 +26,8 @@ export interface TreeRow {
   kind: TreeEntryKind;
   /** An asset paired with a sidecar note (folded into this one row). */
   sidecar: boolean;
+  /** `TreeEntry.local === false`: stored online only. Absent draws nothing (ADR-0018 item 10). */
+  onlineOnly?: boolean;
   depth: number;
   state: RowState;
 }
@@ -240,6 +242,7 @@ export class TreeModel {
           name: entry.name,
           kind: entry.kind,
           sidecar: entry.sidecar,
+          ...(entry.local === false ? { onlineOnly: true } : {}),
           depth: frame.depth,
           state,
         });

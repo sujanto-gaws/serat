@@ -1,0 +1,336 @@
+<!--
+  The "N files online only" strip fact and its paged list (ADR-0018 item 11 and Amendment 1; FR-VLT-12,
+  US-43, NFR-USE-01). Same pattern as the refused-names panel. The list is something to read, not a queue:
+  its only action opens one row's file, and nothing here calls `hydrate`. Paths are untrusted text.
+-->
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+
+import { notLocalList } from "@/ipc/client";
+import type { IndexRead } from "@/ipc/generated/IndexRead";
+import type { NotLocalList } from "@/ipc/generated/NotLocalList";
+import type { NotLocalListArgs } from "@/ipc/generated/NotLocalListArgs";
+import { ANNOUNCE_DEBOUNCE_MS, escapeUntrusted, REFETCH_DEBOUNCE_MS } from "@/refused/refusedText";
+import CloudGlyph from "./CloudGlyph.vue";
+import { formatBytes, notLocalCountText } from "./notLocalText";
+
+const props = withDefaults(
+  defineProps<{
+    /** `IndexStatus.not_local`; `null` = absent (not counting). */
+    count: number | null;
+    /** The `not_local_list` command; injectable for tests. */
+    load?: (args: NotLocalListArgs) => Promise<IndexRead<NotLocalList>>;
+  }>(),
+  { load: (args: NotLocalListArgs) => notLocalList(args) },
+);
+
+const emit = defineEmits<{
+  open: [path: string, size: number];
+  "focus-fallback": [];
+}>();
+
+/** `NOT_LOCAL_LIST_MAX` in contracts/ipc.rs: one page. */
+const PAGE = 500;
+
+const open = ref(false);
+const page = ref<NotLocalList | null>(null);
+const offset = ref(0);
+const problem = ref<"" | "failed" | "not-ready">("");
+const root = ref<HTMLElement | null>(null);
+const button = ref<HTMLButtonElement | null>(null);
+const dialog = ref<HTMLElement | null>(null);
+
+const text = computed(() => notLocalCountText(props.count));
+const announced = ref<number | null>(props.count);
+let announceTimer: ReturnType<typeof setTimeout> | null = null;
+let refetchTimer: ReturnType<typeof setTimeout> | null = null;
+let fetchSeq = 0;
+
+const sentence = computed(() => {
+  const n = page.value?.total ?? 0;
+  if (n === 0) return "No files are stored online only.";
+  const what = n === 1 ? "1 file in your vault is" : `${n} files in your vault are`;
+  return `${what} stored online only. Serat downloads one only when you open it.`;
+});
+const range = computed(() => {
+  const p = page.value;
+  if (!p || p.total <= PAGE) return "";
+  return `Showing ${offset.value + 1}–${offset.value + p.entries.length} of ${p.total}`;
+});
+
+async function fetchPage(at: number): Promise<void> {
+  const seq = ++fetchSeq;
+  const hadFocus = !!dialog.value?.contains(document.activeElement);
+  try {
+    let read = await props.load({ offset: at, limit: PAGE });
+    // The list shrank under this page: show the last page that exists.
+    if (read.kind === "ready" && at > 0 && read.value.entries.length === 0) {
+      at = Math.max(0, Math.floor((read.value.total - 1) / PAGE) * PAGE);
+      if (seq !== fetchSeq) return;
+      read = await props.load({ offset: at, limit: PAGE });
+    }
+    if (seq !== fetchSeq) return;
+    if (read.kind === "not_ready") problem.value = "not-ready";
+    else {
+      problem.value = "";
+      offset.value = at;
+      page.value = read.value;
+    }
+  } catch {
+    if (seq !== fetchSeq) return;
+    problem.value = "failed";
+  }
+  await nextTick();
+  // A page button or Retry that unmounted must not drop focus to <body>.
+  if (open.value && hadFocus && !dialog.value?.contains(document.activeElement)) dialog.value?.focus();
+}
+
+async function openPanel(): Promise<void> {
+  if (open.value) return;
+  page.value = null;
+  offset.value = 0;
+  problem.value = "";
+  open.value = true;
+  void fetchPage(0);
+  await nextTick();
+  dialog.value?.focus();
+}
+
+function closePanel(restore: boolean): void {
+  if (!open.value) return;
+  open.value = false;
+  fetchSeq += 1;
+  if (refetchTimer) clearTimeout(refetchTimer);
+  refetchTimer = null;
+  if (!restore) return;
+  void nextTick(() => (button.value ? button.value.focus() : emit("focus-fallback")));
+}
+
+function toggle(): void {
+  if (open.value) closePanel(true);
+  else void openPanel();
+}
+
+function openRow(path: string, size: number): void {
+  closePanel(false);
+  emit("open", path, size);
+}
+
+watch(
+  () => props.count,
+  (next) => {
+    if (announceTimer) clearTimeout(announceTimer);
+    announceTimer = setTimeout(() => (announced.value = next), ANNOUNCE_DEBOUNCE_MS);
+    if (!open.value) return;
+    if (next === null) return closePanel(true);
+    if (refetchTimer) clearTimeout(refetchTimer);
+    refetchTimer = setTimeout(() => void fetchPage(offset.value), REFETCH_DEBOUNCE_MS);
+  },
+);
+
+function onKeydown(event: KeyboardEvent): void {
+  if (event.key !== "Escape") return;
+  event.preventDefault();
+  event.stopPropagation();
+  closePanel(true);
+}
+function onFocusout(event: FocusEvent): void {
+  const next = event.relatedTarget as Node | null;
+  if (open.value && next && !root.value?.contains(next)) closePanel(false);
+}
+function onPointerDown(event: Event): void {
+  if (open.value && !root.value?.contains(event.target as Node)) closePanel(false);
+}
+document.addEventListener("pointerdown", onPointerDown, true);
+onBeforeUnmount(() => {
+  document.removeEventListener("pointerdown", onPointerDown, true);
+  if (announceTimer) clearTimeout(announceTimer);
+  if (refetchTimer) clearTimeout(refetchTimer);
+});
+
+defineExpose({ open: openPanel, close: () => closePanel(false) });
+</script>
+
+<template>
+  <span ref="root" class="not-local" @focusout="onFocusout">
+    <span role="status" aria-live="polite" aria-atomic="true" class="sr-only" data-testid="not-local-status">{{
+      notLocalCountText(announced) ?? ""
+    }}</span>
+    <button
+      v-if="text !== null"
+      ref="button"
+      type="button"
+      class="not-local-count"
+      data-testid="not-local-count"
+      aria-haspopup="dialog"
+      :aria-expanded="open"
+      @click="toggle"
+    >
+      <CloudGlyph /> {{ text }}
+    </button>
+    <div
+      v-if="open"
+      ref="dialog"
+      class="not-local-panel"
+      role="dialog"
+      aria-modal="false"
+      aria-labelledby="not-local-title"
+      tabindex="-1"
+      data-testid="not-local-panel"
+      @keydown="onKeydown"
+    >
+      <div class="not-local-head">
+        <h2 id="not-local-title">Files online only</h2>
+        <button type="button" class="not-local-close" aria-label="Close" data-testid="not-local-close" @click="closePanel(true)">&times;</button>
+      </div>
+      <p v-if="problem === 'not-ready'" class="not-local-secondary" role="status" data-testid="not-local-not-ready">
+        The list is available when the index is ready.
+      </p>
+      <p v-else-if="problem === 'failed'" class="not-local-secondary" role="status" data-testid="not-local-failed">
+        Couldn't load the list.
+      </p>
+      <button v-if="problem" type="button" class="not-local-button" data-testid="not-local-retry" @click="fetchPage(offset)">Retry</button>
+      <template v-if="page">
+        <p class="not-local-secondary" data-testid="not-local-sentence">{{ sentence }}</p>
+        <ul v-if="page.entries.length > 0" role="list" tabindex="0" aria-label="Files online only" class="not-local-rows">
+          <li v-for="entry in page.entries" :key="entry.path" class="not-local-row">
+            <span class="not-local-path" data-testid="not-local-path">{{ escapeUntrusted(entry.path) }}</span>
+            <span class="not-local-secondary">{{ formatBytes(entry.size) }}</span>
+            <button
+              type="button"
+              class="not-local-button"
+              data-testid="not-local-open"
+              :aria-label="`Open ${escapeUntrusted(entry.path)}`"
+              @click="openRow(entry.path, entry.size)"
+            >
+              Open
+            </button>
+          </li>
+        </ul>
+        <div v-if="range" class="not-local-pager">
+          <button type="button" class="not-local-button" data-testid="not-local-prev" :disabled="offset === 0" @click="fetchPage(offset - PAGE)">Previous</button>
+          <span class="not-local-secondary" data-testid="not-local-range">{{ range }}</span>
+          <button
+            type="button"
+            class="not-local-button"
+            data-testid="not-local-next"
+            :disabled="offset + page.entries.length >= page.total"
+            @click="fetchPage(offset + PAGE)"
+          >
+            Next
+          </button>
+        </div>
+      </template>
+    </div>
+  </span>
+</template>
+
+<style scoped>
+.not-local {
+  position: relative;
+  display: inline-block;
+}
+.not-local-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: var(--serat-text-secondary);
+  cursor: pointer;
+}
+.not-local-count:hover,
+.not-local-count:focus-visible {
+  color: var(--serat-text-primary);
+  text-decoration: underline;
+}
+.not-local-panel {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 40;
+  width: min(440px, 90vw);
+  max-height: 50vh;
+  display: flex;
+  flex-direction: column;
+  padding: 10px 12px;
+  background: var(--serat-surface-overlay);
+  color: var(--serat-text-primary);
+  border: 1px solid var(--serat-border-hairline);
+  border-radius: var(--serat-radius-md);
+  box-shadow: var(--serat-elevation-overlay);
+}
+.not-local-head,
+.not-local-pager {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.not-local-head h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.not-local-close {
+  width: 24px;
+  height: 24px;
+  border: 0;
+  background: none;
+  font-size: 18px;
+  line-height: 1;
+  color: inherit;
+  cursor: pointer;
+}
+.not-local-secondary {
+  margin: 6px 0;
+  color: var(--serat-text-secondary);
+}
+.not-local-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+}
+.not-local-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  border-top: 1px solid var(--serat-border-hairline);
+  content-visibility: auto;
+}
+.not-local-path {
+  flex: 1;
+  min-width: 0;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  overflow-wrap: anywhere;
+}
+.not-local-button {
+  align-self: flex-start;
+  min-height: 24px;
+  border: 1px solid var(--serat-border-hairline);
+  border-radius: var(--serat-radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.not-local-button:disabled {
+  color: var(--serat-text-tertiary);
+  cursor: default;
+}
+@media (max-width: 719px) {
+  .not-local {
+    position: static;
+  }
+  .not-local-panel {
+    right: 0;
+    bottom: 28px;
+    width: auto;
+    max-height: 60vh;
+  }
+}
+</style>

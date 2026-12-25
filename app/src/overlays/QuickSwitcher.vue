@@ -17,6 +17,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 
+import CloudGlyph from "@/hydrate/CloudGlyph.vue";
 import type { SwitcherItem } from "@/ipc/generated/SwitcherItem";
 import type { SwitcherQueryArgs } from "@/ipc/generated/SwitcherQueryArgs";
 import { defaultLinkIpc } from "@/ipc/linkAdapter";
@@ -66,6 +67,11 @@ interface Row {
 }
 
 function toRow(item: SwitcherItem): Row {
+  const row = describe(item);
+  return item.local === false ? { ...row, label: `${row.label}, online only` } : row;
+}
+
+function describe(item: SwitcherItem): Row {
   const title = titleOf(item.path, item.title);
   const folder = folderOf(item.path);
   const base = { item, key: `${item.path}#${item.matched}#${item.candidate}` };
@@ -242,6 +248,7 @@ onBeforeUnmount(() => {
               ><template v-else>{{ piece.text }}</template></template
             ></span
           >
+          <CloudGlyph v-if="row.item.local === false" data-testid="switcher-online-only" />
           <span v-if="row.aliasPieces" class="meta" aria-hidden="true"
             >Alias:
             <template v-for="(piece, k) in row.aliasPieces" :key="k"
