@@ -1,5 +1,6 @@
 # ADR-0008: Byte-range patching, never round-tripping
 **Status:** accepted (design baseline 1.0) · **Date:** 2026-08 · **Serves:** FR-VIW-06, FR-VIW-08, NFR-MNT-03
+**Amended:** 2026-12-25, Amendment 1 (task #234): the field-write contract, view undo, the echo rule for view writes, and the RISK-001 ruling. It also serves FR-VIW-05, FR-VIW-07, FR-EDT-08, FR-VLT-06 and NFR-REL-01.
 **Extended by ADR-0016:** the same rule, with no serialiser in the write path, applies to editor saves. They are patch sets against a base hash, never whole documents.
 **Source:** Serat Design Description §11, decision ADR-08
 
@@ -17,3 +18,160 @@ Formatting is preserved exactly, so a save is not a diff and git history stays m
 
 ## Objections recorded
 None recorded at baseline.
+
+## Amendment 1 (2026-12-25, task #234): the field-write contract
+
+**Status:** ruled by the architect; the implementing roles have not yet read it (*Objections*, below) · **Serves:** FR-VIW-05, FR-VIW-06, FR-VIW-07, FR-VIW-08, FR-EDT-08, FR-VLT-06, NFR-MNT-03, NFR-REL-01, US-14, RISK-001 · **Honours:** C-01, C-02, C-04, ADR-0001, ADR-0002, ADR-0016, ADR-0020
+
+**Why an amendment and not a new ADR.** The baseline decision stands unchanged: a view write replaces the bytes of one field, and nothing in the write path serialises a note. What follows is the contract the baseline left open. No earlier decision is reversed.
+
+The type sketch and the command shape are in `docs/03-design/architecture.md` §6.3 and §6.4. This record holds the rules and their reasons.
+
+### 1. The request, and what is trusted
+
+A cell sends an **anchor** and a **value**.
+
+- **The anchor** is the vault path, the `base_hash` of the row as it was read, the field key, and the `fields.id` that produced the cell. The id is absent when the note has no such field. A task marker is anchored by its `tasks.id` in the same way (FR-VIW-06 covers both).
+- **The value** is what the user typed, or the list of items, or *clear*. The front end never sends encoded YAML or byte offsets.
+
+**An id alone is never trusted.** `upsert_note` deletes and re-inserts, and `fields.id` is a plain `INTEGER PRIMARY KEY`, so SQLite may give a freed id to another field. The index therefore resolves the anchor in one statement that requires the id, the key, the path and `notes.hash = base_hash` together. No row means the index has moved on, and the write is refused as stale.
+
+The resolved byte range is a claim about the bytes whose hash is `base_hash`. The write path checks both halves: the hash, and then the range.
+
+**A value the declared type does not accept is refused before the write**, as `InvalidValue`: one that does not coerce to the field's kind, or is outside its enumeration (the type-note format of #232). An untyped field accepts any text.
+
+### 2. The write
+
+`Vault::write_field` runs these steps under the per-path lock of ADR-0016 §2:
+
+1. Re-read the file. Refuse with the current hash if it is not `base_hash`.
+2. Ask the **planner** for one byte range and its replacement text. The planner parses the bytes just read and refuses with `RangeMoved` unless that parse finds a field with the same key, source and value range as the anchor.
+3. Splice with `apply_edits`, the same function editor saves use. Every byte outside the range is copied.
+4. Ask the planner to **verify** the result: the target reads back as the value asked for, every other field keeps its key, source and value bytes in the same order, and the number of blocks is unchanged. Refuse otherwise, with nothing written.
+5. Keep the pre-write copy (§7).
+6. Write the temporary file, re-hash the target, refuse if it moved, and rename. These are ADR-0016 §2 steps 4 and 5, unchanged, with the same stated window.
+
+**The planner lives in serat-parse, behind a trait in serat-core.** Finding the frontmatter, a sibling key or a trailing comment is knowledge of Markdown, which serat-vault must not have (architecture §2.1). serat-parse takes bytes and returns a plan, with no file access. serat-app passes one to the other, so no crate gains an internal dependency.
+
+**Encoding one scalar is not re-serialising.** The planner writes the value's own bytes and nothing else, by these rules:
+
+- **Frontmatter.** The existing quote style is kept if the value can be written in it. Otherwise the value is plain only when YAML reads it back as the same string, and quoted when it does not (`: `, ` #`, a leading indicator such as `[` or `*`, or text that reads as a number, date, boolean or null in a field declared as text). The test is YAML's rules, not only our parser's, because Obsidian reads the same file (C-01). Our parser removes quotes without unescaping, so a value that would need an escape is refused as `InvalidValue`.
+- **Inline `key:: value`.** The raw text, trimmed.
+- **Lists.** A flow list (`[a, b]`) is replaced as a whole. Every row of a list carries the same range, so any of its ids is a valid anchor.
+- **Task marker.** One character, never `]` or a line break.
+- **Clear.** A frontmatter value becomes empty and its key stays. Clearing an inline field is refused, because an empty inline field has no row and the next write would create a second field in the frontmatter.
+
+**No value may contain a line break, and no replaced range may span one.** This is what makes undo byte-exact: ADR-0016 writes every inserted separator in the note's majority ending, so restoring a multi-line value in a mixed-ending note would not restore its bytes. The consequence is stated plainly: **a block list, a block scalar and a multi-line scalar are read-only in a view in P2**, refused as `NotEditable`. That narrows FR-VIW-05 and is an open question for the product-analyst (architecture §Open design questions).
+
+**Values that are not what the index says are refused, never half-written.** The parser records only the first line of `note: one` followed by an indented continuation, and records `|` as the value of a block scalar (checked on 2026-12-25). The planner refuses a value that starts with `|`, `>`, `&`, `*`, `!` or `{`, that opens a flow list it does not close, or that is followed by a continuation line.
+
+**Prerequisite, found while writing this.** The parser includes a trailing YAML comment in a frontmatter scalar: `status: active # why` is indexed with the value and the range `active # why` (checked on 2026-12-25). A cell write would delete the user's comment, and the property test over byte ranges would pass, because the comment is inside the range. serat-parse must end the value before the comment before any cell write ships. That changes what is derived from unchanged files, so it goes under the `INDEX_VERSION` 14 bump of #232.
+
+### 3. Refusal, and the refresh that must follow it (FR-VIW-07)
+
+Refusals are outcomes, not errors: `StaleHash`, `RangeMoved`, `NotEditable`, `InvalidValue`, and `IndexNotReady` while the index is opening or rebuilding. The file is untouched in every one. The cell keeps the text the user typed, and says in place why it was refused. There is no modal and no automatic retry.
+
+**After `StaleHash` or `RangeMoved`, serat-app submits the path to the index through the ordinary `apply`.** Without that the refresh might not converge: if the watcher missed the change, re-running the query returns the same stale row and every retry is refused. This submit is not a save, so it has its own counter and does not enter the `save_submitted` census. The view refreshes on the `index://changed` that follows the commit (ADR-0020 decision 3).
+
+**A second edit to a row whose write is not yet indexed is held, not refused.** Its anchor is out of date by our own hand. The front end holds it until the row re-reads with `base_hash` equal to the hash the first write returned, then sends it with the new anchor. If the row returns with any other hash, another program wrote, and the held edit is treated as refused.
+
+### 4. A field the note does not have (FR-VIW-08)
+
+The planner receives the type's declared key order as a list of keys. **That order is the order of the `fields` list in the type note, fixed by #232 and served by the registry (#240).** For an untyped note the list is empty, so the patcher can be built and tested before #240 lands. FR-VIW-08 itself cannot be accepted until it does. The first rule that fits applies:
+
+1. **The key is present with no value** (`status:`, common in Obsidian). The index has no row for it, so the cell looks absent. The value goes after the colon, as ` value`. Appending would create a duplicate key.
+2. **The key is present in a form the parser refused.** `NotEditable`. Nothing is appended.
+3. **The key is absent and the type declares it.** The new line goes directly after the last line of the nearest earlier declared key that the note has. If there is none, it goes directly before the nearest later declared key.
+4. **The note has frontmatter and no declared neighbour applies.** The new line goes after the last key, directly before the closing `---`.
+5. **The note has no frontmatter.** A block holding the one key is inserted at the start of the file, after a BOM if there is one. If the file already begins with a `---` line that the parser did not read as frontmatter, the write is refused.
+
+The inserted line copies its neighbour's indentation and uses the note's line ending. Existing keys are never moved, even when the note's order differs from the type's.
+
+### 5. Undo (FR-EDT-08)
+
+A successful write returns `edits` (what was done, in the old text's coordinates) and `inverse` (what undoes it, in the new text's coordinates), both as ADR-0016 patches.
+
+**The note is open in an editor.** Core writes the file; the edit then enters that note's CodeMirror history:
+
+- The front end applies `edits` as **one history-recorded transaction**, isolated from its neighbours (`isolateHistory`), and moves the base to the new hash. It is not recorded as a pending change, so the buffer does not become dirty. This is the one difference from an external change, which ADR-0016 §4 applies outside the history.
+- Undo in the editor is then ordinary: it makes a local change, and `save_patch` writes the previous bytes.
+- **Unsaved edits** follow ADR-0016 §4 with the same difference: disjoint edits are mapped and stay dirty, overlapping edits take its conflict path.
+- **A save in flight** delays the cell write until it resolves. The anchor is then stale and the cell refreshes (§3).
+- **A cell write in flight holds an arriving `ExternalChange` for that note**, exactly as a save in flight does (ADR-0016 §2). Without this, a watcher event that overtakes the command's reply would apply the write outside the history, and undo would never reach it. When the reply arrives, the held change's base no longer matches, so it is dropped and `request_external_diff` answers that nothing differs.
+
+**The note is not open.** Nothing opens it. The front end keeps a session list of view writes: path, hash before, hash after, `edits`, `inverse`. Undo sends `inverse` through the existing `save_patch` against the hash after. No new command is needed, and the stale guard applies: if the file has changed since, undo is refused with a notice and nothing is written. The hash that comes back must equal the hash before, which proves that the previous bytes are back. Redo sends `edits` against that hash.
+
+**Undo with the focus in a view** takes the newest entry of that list. If its note is open, the front end asks CodeMirror for the pending undo transaction without dispatching it, and dispatches it only when the buffer is clean and that transaction equals the entry's `inverse`. Otherwise the user has typed since, and the view says to undo in the editor rather than reverting typing the user cannot see. If the note was opened after the write, its editor history does not hold the edit; the undo is written through `save_patch` as for a closed note, and its `inverse` is applied to the buffer as another history-recorded transaction.
+
+The list is per session. After a restart the pre-write copy (§7) is what remains.
+
+### 6. The write echo (FR-VLT-06)
+
+A view write goes through the same sequence as a save: write, `apply` (load, parse, submit), then `record_echo(path, hash)` only after the submit is accepted. There is no second suppressor and no flag for view writes. The two consequences architecture §3.1.1 names are ruled for view writes as follows:
+
+- **Another program writes between our rename and our load.** The index takes their bytes and records their hash. The row then comes back with a hash other than the one the write returned. The view shows their value, and undo of our write is refused as stale. An open buffer still hears of the change, because the editor is told of every watcher event whether or not the index suppressed it.
+- **The path never calls `flush()`.** The cell shows the written value when the command returns and its indexed value after `index://changed`.
+
+**The suppressor has a defect that view undo makes ordinary, and it is fixed with this work.** An entry is removed only when its own hash arrives. A write to B and an undo to A inside one 150 ms coalescing window produce one event, carrying A, so the entry for B stays. If another program later restores B, that event matches the leftover entry and is dropped, and the index keeps A. The echo is asked before the row's own hash, so nothing else catches it. **The rule: at most one entry per path. Recording replaces the path's entry, and an event for the path removes it whether or not it matches.** An entry then means "the last thing the save path gave the index for this path", which is the only case where suppressing is right. The cost is at most one redundant reindex.
+
+What the view-write test asserts, with the watcher event delivered by hand so that no timing is involved:
+
+- after a write, exactly one committed batch for the path, the echo consumed, and none pending;
+- no `ExternalChange` for a note open at the written hash, and no change to the document when one arrives while the write is in flight;
+- a refused write changes no byte and records no echo beyond the one its resubmit earns;
+- write B, undo to A, one event, then an external restore of B: the index holds B;
+- the event handled before the submit: the note is indexed twice and the rows are the same. **This is allowed by late recording (architecture §3.2)**, so "exactly one" in FR-VLT-06 holds when the submit is recorded before the watcher's event is handled, not in every interleaving.
+
+### 7. RISK-001: a pre-write copy replaces the git auto-commit
+
+The register asks for a git auto-commit before any view-originated write in first releases.
+
+| Option | Ruling |
+|---|---|
+| Git auto-commit | **Withdrawn.** It protects only vaults that are repositories. It would commit whatever else the user has changed or staged, and run their hooks. It also contradicts architecture §3.4: whether a vault is a git repository is the user's business. |
+| The atomic write and TC-030 alone | **Not enough for first releases.** The atomic write protects against a crash, and TC-030 proves that no byte outside the range changes. Neither catches a range that is itself wrong. The trailing-comment defect in §2 is exactly that case, and it was found in shipped code. |
+| The recovery journal | **Not a substitute.** It holds unsaved editor buffers, and is cleared on clean shutdown. |
+| A pre-write copy | **Adopted.** It works in every vault, touches one file, and is taken from the bytes the hash check has just accepted. |
+
+**The rule.** Before `write_field` writes the temporary file, it writes the note's current bytes, unchanged, to `.serat/prewrite/<UTC time>-<note name, shortened>-<first 16 hex digits of base_hash>.md`, through the same temporary-file, fsync and rename path and with the note's permissions.
+
+- **If the copy cannot be made, the write is refused** with `Io`. Goal 1 outranks the edit.
+- **Retention:** 30 days or 64 MiB in total, whichever is reached first, oldest removed first, never the copy just made. Pruning runs after a vault opens and after a write. Both numbers are choices, not measurements.
+- **Nothing reads the copies** except the user, by hand. Deleting `.serat/` loses the safety net and nothing else, so C-02 holds. A rebuild does not touch them.
+- **Undo is not copied.** It returns to bytes that a copy already held when the write was made. Editor saves are not copied either: the user has that file open. The fsync count that ADR-0019 pins for a save is therefore unchanged.
+- **Privacy:** a copy can outlive the note it came from, and leaves the machine if `.serat/` is synced or committed. The threat model records this.
+
+**When it may be removed.** Only by a further amendment, once the P2 gate has passed with TC-030 and TC-032 to TC-034 green and the owner's use of writable tables has produced no wrong-range write.
+
+### Consequences of the amendment
+
+**Positive.** A cell edit, its undo and an editor save share one splice function, one lock, one stale guard and one echo rule. A planner bug is stopped by the verify step, or leaves a copy.
+
+**Negative.** A cell write parses the note twice before writing and once more to index it, and adds a file copy with its fsync. On a 5,000-line note a parse is about 31 ms (ADR-0020), so three are about 93 ms. This runs off the webview's thread and no keystroke waits for it. No budget covers it. The implementation adds a report-only benchmark (working agreement 4). Block lists stay read-only.
+
+**Risks.** The verify step uses the same parser as the plan, so a parser that misreads YAML consistently passes it. The guard against that is TC-030's corpus, which must include trailing comments, empty keys, continuation lines, quoted values, CRLF, mixed endings and BOMs.
+
+### Implementation tasks
+
+To be opened when this merges. Work that changes the editor or the write path waits for the owner's week in the vault (P2 plan §8, D1).
+
+- **`[P2/impl] End a frontmatter value before its trailing comment`**: rust-core-dev, serat-parse. Serves FR-STR-03, FR-VIW-06. Lands with `INDEX_VERSION` 14 (#240).
+- **`[P2/impl] Keep one echo entry per path`**: rust-core-dev, serat-vault. Serves FR-VLT-06, FR-VLT-04.
+- **`[P2/impl] Field planner, write_field, anchor resolution and the pre-write copy`**: rust-core-dev, serat-core, serat-parse, serat-vault, serat-index. Serves FR-VIW-06, FR-VIW-07, FR-VIW-08, NFR-MNT-03 (TC-030).
+- **`[P2/impl] write_field command, base advance and refusal resubmit`**: tauri-app-dev, serat-app and `contracts/ipc.rs`. Serves FR-VIW-05, FR-VIW-07, FR-VLT-06.
+- **`[P2/impl] Cell editing, held edits and unified undo`**: vue-frontend-dev. Serves FR-VIW-05, FR-EDT-08.
+
+### Objections recorded for the amendment
+
+**rust-core-dev, vue-frontend-dev, tauri-app-dev and test-engineer were not consulted in the session that wrote this**; the architect had no channel to them. Their objections are **absent, not waived**. Where I expect them:
+
+- *rust-core-dev:* two parses per write, and whether verification can stop at the frontmatter.
+- *vue-frontend-dev:* comparing CodeMirror's pending undo transaction with `inverse`, and one note in two panes (FR-EDT-09), which this contract does not cover.
+- *tauri-app-dev:* refusals as outcomes where `save_patch` reports `StaleHash` as an error.
+- *test-engineer:* FR-VLT-06's "exactly one", given §6's last assertion.
+
+### Tested against
+
+1. **The shipped parser**, run on 2026-12-25 over nine short frontmatter samples. It found the trailing-comment defect and the continuation-line case, and confirmed that an empty key produces no row and that BOM and CRLF frontmatter is read.
+2. **The shipped suppressor and reconciler**, read rather than run: the leftover-entry sequence in §6 follows from `EchoSuppressor::take_echo` and the order of checks in `Reconciler::submit`. The test in §6 is what would demonstrate it.
+3. **Not yet tested:** a real vault. TC-030's corpus is the case that would, and test-engineer owns it.
