@@ -7,4 +7,4 @@
  * vault's ignore file. "Don't ask again" persists in `.serat/prefs.json`,
  * which is safe under C-02: losing the file only shows the offer again.
  */
-export type GitignoreOffer = "not_a_git_repo" | "already_ignored" | "declined" | "offer";
+export type GitignoreOffer = "not_a_git_repo" | "already_ignored" | "declined" | "offer" | "unavailable";

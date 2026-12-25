@@ -77,6 +77,12 @@ wal_pinned_bytes?: number,
  */
 index_check_problems?: number, 
 /**
+ * How many files the index lists by path only because they are stored online only
+ * (ADR-0018 item 10). Absent until the index has been read, and with no vault open;
+ * it then means "not counting", never zero.
+ */
+not_local?: number, 
+/**
  * Whether text is being extracted from binaries (task #294; FR-BIN-07, FR-BIN-10,
  * NFR-USE-03, ADR-0024 Amendment 3). Absent until the extraction queue has been
  * started, which is after the index is `Ready` and caught up, and with no vault

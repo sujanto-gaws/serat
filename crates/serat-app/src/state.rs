@@ -426,6 +426,10 @@ impl serat_core::NoteSource for LoadHook<'_> {
     }
 }
 
+/// Which paths a test treats as online-only.
+#[cfg(test)]
+pub(crate) type Marked = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 /// Test seams on the open path, so the orderings §3.4 states can be forced.
 #[derive(Default, Clone)]
 pub(crate) struct OpenHooks {
@@ -448,6 +452,12 @@ pub(crate) struct OpenHooks {
     /// testable end to end on any runner.
     #[cfg(test)]
     pub(crate) platform: Option<serat_core::Platform>,
+    /// Paths the opened vault treats as online-only (ADR-0018 C9).
+    #[cfg(test)]
+    pub(crate) not_local: Option<Marked>,
+    /// Runs between a download and the re-queue.
+    #[cfg(test)]
+    pub(crate) after_download: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Mutant switch for task #96's test: ignore the detached-writer registry.
     #[cfg(test)]
     pub(crate) skip_registry_check: bool,
@@ -925,6 +935,14 @@ impl AppState {
             Some(platform) => opened.with_platform(platform),
             None => opened,
         };
+        #[cfg(test)]
+        let opened = match &self.hooks.not_local {
+            Some(marked) => {
+                let marked = Arc::clone(marked);
+                opened.with_not_local(move |rel| marked(rel))
+            }
+            None => opened,
+        };
         let vault = Arc::new(opened);
         let root = vault.root().to_path_buf();
 
@@ -1288,6 +1306,17 @@ impl AppState {
             vault_id.clone(),
             Arc::clone(&self.events),
         );
+        // Each index snapshot's online-only files: the status count and the tree's marks.
+        // Weak, because the publisher's observer holds the switcher.
+        let (counting, marking) = (Arc::downgrade(&publisher), Arc::downgrade(&tree));
+        switcher.on_not_local(move |paths| {
+            if let Some(publisher) = counting.upgrade() {
+                publisher.set_not_local(u32::try_from(paths.len()).unwrap_or(u32::MAX));
+            }
+            if let Some(tree) = marking.upgrade() {
+                tree.set_not_local(paths);
+            }
+        });
         let live: Arc<dyn Live> = Arc::new(LiveBridge {
             tree: Arc::clone(&tree),
             editor: Arc::clone(&editor),
@@ -1432,9 +1461,14 @@ impl AppState {
         let vault = self.vault()?;
         #[cfg(test)]
         self.slow_read_seam(path.as_str());
-        // An explicit open, so it may download (ADR-0018 item 5), until the contract
-        // carries `hydrate` and restored panes can ask not to.
-        let loaded = vault.read_hydrating(&path).map_err(from_vault_error)?;
+        // Only an explicit open downloads (ADR-0018 item 5).
+        let loaded = if args.hydrate {
+            self.downloading(&path, || {
+                vault.read_hydrating(&path).map_err(from_vault_error)
+            })?
+        } else {
+            vault.read(&path).map_err(from_vault_error)?
+        };
 
         let text = String::from_utf8(loaded.bytes).map_err(|_| IpcError::NotUtf8 {
             path: path.to_string(),
@@ -1474,7 +1508,44 @@ impl AppState {
     pub fn asset_info(&self, args: AssetArgs) -> Result<AssetInfo, IpcError> {
         let path = Self::vault_path(&args.path)?;
         let vault = self.vault()?;
+        if args.hydrate
+            && !path
+                .parent()
+                .is_some_and(|p| vault.ignore_rules().is_ignored_dir_chain(p))
+            // A local file has nothing to download, so it is not read through.
+            && vault.locality(&path).ok().flatten() == Some(false)
+        {
+            // In chunks, so a large PDF is never held in memory to be downloaded.
+            self.downloading(&path, || vault.hydrate(&path).map_err(from_vault_error))?;
+        }
         crate::asset::info(&vault, &path)
+    }
+
+    /// Run `op`, which may download `path`, and if the file was online-only queue it for
+    /// indexing: Serat does not wait for a watcher event after its own download
+    /// (ADR-0018 C6).
+    fn downloading<T>(
+        &self,
+        path: &VaultPath,
+        op: impl FnOnce() -> Result<T, IpcError>,
+    ) -> Result<T, IpcError> {
+        let (vault, queue) = {
+            let guard = self.open_lock();
+            let open = guard.as_ref().ok_or_else(Self::not_open)?;
+            (Arc::clone(&open.vault), open.walk.queue())
+        };
+        let was_not_local = vault.locality(path).ok().flatten() == Some(false);
+        let done = op()?;
+        if was_not_local {
+            #[cfg(test)]
+            if let Some(hook) = &self.hooks.after_download {
+                hook();
+            }
+            // The watcher's own queue: the vault thread indexes it, and the open does not
+            // wait for a commit.
+            queue.push(path.clone());
+        }
+        Ok(done)
     }
 
     /// `read_asset_range`, ADR-0017 section Fallback. Raw bytes, at most 1,000 KiB.
@@ -1593,6 +1664,7 @@ impl AppState {
                 refused_names: None,
                 wal_pinned_bytes: None,
                 index_check_problems: None,
+                not_local: None,
                 extraction: None,
             },
         }
@@ -1747,7 +1819,8 @@ impl AppState {
     ///
     /// [`IpcError::VaultNotFound`] with no vault open.
     pub fn gitignore_offer_status(&self) -> Result<GitignoreOffer, IpcError> {
-        Ok(crate::gitignore::status(self.vault()?.root()))
+        let vault = self.vault()?;
+        Ok(crate::gitignore::status(&vault))
     }
 
     /// `append_gitignore_entry`: the single named exception to T-06. Takes no path.
@@ -2044,7 +2117,11 @@ impl AppState {
         &self,
         args: &NoteBufferArgs,
     ) -> Result<Option<ExternalChange>, IpcError> {
-        self.editor()?.request_external_diff(args)
+        let editor = self.editor()?;
+        match VaultPath::new(&args.path) {
+            Ok(path) => self.downloading(&path, || editor.request_external_diff(args)),
+            Err(_) => editor.request_external_diff(args),
+        }
     }
 
     /// `rebase_buffer`. FR-VLT-05. See [`Editor::rebase_buffer`].
@@ -2054,7 +2131,11 @@ impl AppState {
     /// As [`Editor::rebase_buffer`], plus [`IpcError::VaultNotFound`] with no vault
     /// open.
     pub fn rebase_buffer(&self, args: &RebaseBufferArgs) -> Result<Vec<Patch>, IpcError> {
-        self.editor()?.rebase_buffer(args)
+        let editor = self.editor()?;
+        match VaultPath::new(&args.path) {
+            Ok(path) => self.downloading(&path, || editor.rebase_buffer(args)),
+            Err(_) => editor.rebase_buffer(args),
+        }
     }
 
     fn tree(&self) -> Result<Arc<TreeFeed>, IpcError> {
@@ -3091,6 +3172,7 @@ mod tests {
         let file = state
             .read_file(ReadFileArgs {
                 path: "10-projects/serat.md".into(),
+                hydrate: false,
             })
             .expect("read");
 
@@ -3117,6 +3199,7 @@ mod tests {
         let err = state
             .read_file(ReadFileArgs {
                 path: "broken.md".into(),
+                hydrate: false,
             })
             .expect_err("must refuse");
         assert!(matches!(err, IpcError::NotUtf8 { .. }), "{err:?}");
@@ -3134,7 +3217,10 @@ mod tests {
             "a/../../b.md",
         ] {
             let err = state
-                .read_file(ReadFileArgs { path: bad.into() })
+                .read_file(ReadFileArgs {
+                    path: bad.into(),
+                    hydrate: false,
+                })
                 .expect_err("must refuse {bad}");
             assert!(
                 matches!(err, IpcError::PathEscapesVault { .. }),
@@ -3187,6 +3273,7 @@ mod tests {
         let file = state
             .read_file(ReadFileArgs {
                 path: "10-projects/serat.md".into(),
+                hydrate: false,
             })
             .expect("read");
 
@@ -3285,7 +3372,8 @@ mod tests {
         );
         assert!(matches!(
             state.read_file(ReadFileArgs {
-                path: "a.md".into()
+                path: "a.md".into(),
+                hydrate: false
             }),
             Err(IpcError::VaultNotFound { .. })
         ));
@@ -3583,6 +3671,7 @@ mod tests {
                 let state = state(&dir);
                 let result = state.read_file(ReadFileArgs {
                     path: "escape.md".into(),
+                    hydrate: false,
                 });
                 assert!(
                     matches!(result, Err(IpcError::PathEscapesVault { .. })),
@@ -3728,6 +3817,7 @@ mod tests {
         let read = state
             .read_file(ReadFileArgs {
                 path: "10-projects/serat.md".into(),
+                hydrate: false,
             })
             .expect("read the fixture note");
 
@@ -3902,6 +3992,7 @@ mod tests {
         let read = state
             .read_file(ReadFileArgs {
                 path: "10-projects/serat.md".into(),
+                hydrate: false,
             })
             .expect("read");
         state
@@ -4802,6 +4893,7 @@ mod tests {
         let read = state
             .read_file(ReadFileArgs {
                 path: "10-projects/serat.md".into(),
+                hydrate: false,
             })
             .expect("read");
         let buffer = NoteBufferArgs {
@@ -4853,6 +4945,7 @@ mod tests {
         let read = state
             .read_file(ReadFileArgs {
                 path: "10-projects/serat.md".into(),
+                hydrate: false,
             })
             .expect("read");
         state
@@ -5008,6 +5101,7 @@ mod tests {
         let read = state
             .read_file(ReadFileArgs {
                 path: "10-projects/serat.md".into(),
+                hydrate: false,
             })
             .expect("read");
         state
@@ -5231,6 +5325,7 @@ mod tests {
         let read = state
             .read_file(ReadFileArgs {
                 path: "10-projects/serat.md".into(),
+                hydrate: false,
             })
             .expect("read");
         state
@@ -5271,6 +5366,7 @@ mod tests {
             let read = state
                 .read_file(ReadFileArgs {
                     path: "10-projects/serat.md".into(),
+                    hydrate: false,
                 })
                 .expect("read");
             state
@@ -5359,6 +5455,7 @@ mod tests {
                 let mut base = state
                     .read_file(ReadFileArgs {
                         path: "10-projects/serat.md".into(),
+                        hydrate: false,
                     })
                     .expect("read")
                     .hash;
@@ -5803,6 +5900,7 @@ mod tests {
         let read = state
             .read_file(ReadFileArgs {
                 path: "beta.md".into(),
+                hydrate: false,
             })
             .expect("read");
         let before = state.save_path_outcomes();
@@ -5948,6 +6046,7 @@ mod tests {
         let read = state
             .read_file(ReadFileArgs {
                 path: "notes.md".into(),
+                hydrate: false,
             })
             .expect("read");
         state
@@ -5998,6 +6097,7 @@ mod tests {
         let read = state
             .read_file(ReadFileArgs {
                 path: "10-projects/serat.md".into(),
+                hydrate: false,
             })
             .expect("read");
         state
@@ -6012,6 +6112,7 @@ mod tests {
         let read = state
             .read_file(ReadFileArgs {
                 path: "10-projects/serat.md".into(),
+                hydrate: false,
             })
             .expect("read");
         SavePatchArgs {
@@ -7328,6 +7429,7 @@ mod tests {
         let read = state
             .read_file(ReadFileArgs {
                 path: "10-projects/serat.md".into(),
+                hydrate: false,
             })
             .expect("read");
         state
@@ -7813,6 +7915,7 @@ mod tests {
             let read = second
                 .read_file(ReadFileArgs {
                     path: "second.md".into(),
+                    hydrate: false,
                 })
                 .expect("read");
             second
@@ -8011,6 +8114,7 @@ mod tests {
                     base_hash: opened
                         .read_file(ReadFileArgs {
                             path: "other.md".into(),
+                            hydrate: false,
                         })
                         .expect("read")
                         .hash,
@@ -8050,3 +8154,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+mod not_local_tests;

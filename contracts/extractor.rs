@@ -1,6 +1,6 @@
 //! Serat extractor contract: the protocol between the extraction supervisor and
 //! its child processes, and the record the extraction cache keeps (task #235; input
-//! and `SandboxViolation` amended by task #255).
+//! and `SandboxViolation` amended by task #255; document metadata by tasks #284/#287).
 //!
 //! Serves:  FR-BIN-05, FR-BIN-06, FR-BIN-07, FR-BIN-08, FR-BIN-09, FR-BIN-10,
 //!          FR-BIN-19, FR-NAV-08, NFR-SEC-03, NFR-REL-03, NFR-PRF-09
@@ -125,6 +125,19 @@ pub const MAX_BLOCK_TEXT_BYTES: usize = 64 * 1024;
 /// worker uses fewer rows, or splits a wide sheet by columns, to stay inside
 /// [`MAX_BLOCK_TEXT_BYTES`] and [`MAX_LINE_BYTES`].
 pub const MAX_ROWS_PER_BLOCK: usize = 50;
+
+/// Longest [`DocumentMeta::title`], UTF-8 bytes. The three ceilings are constants and
+/// not [`Limits`]: the terminal line carries them, and it must fit what the cache reads
+/// from an entry's end and what a worker keeps of its stream for it (ADR-0024
+/// Amendment 2).
+pub const MAX_TITLE_BYTES: usize = 1024;
+
+/// Longest [`DocumentMeta::author`], UTF-8 bytes.
+pub const MAX_AUTHOR_BYTES: usize = 512;
+
+/// Longest [`DocumentMeta::created`] and [`DocumentMeta::modified`]: a date-time with
+/// its offset.
+pub const MAX_DATE_BYTES: usize = 25;
 
 /// A format Serat extracts. The order is the order they are built in (owner decision
 /// D6): PDF, then CSV, DOCX, XLSX, PPTX, EPUB, EML.
@@ -302,7 +315,7 @@ pub const EXIT_DONE: i32 = 0;
 pub const EXIT_FAILED: i32 = 2;
 
 /// Summary of a successful extraction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Done {
     /// Number of `Block` messages sent.
     pub blocks: u32,
@@ -313,6 +326,121 @@ pub struct Done {
     /// A limit on blocks or text was reached and the rest was not extracted. Stored in
     /// `assets.truncated`, so a search that finds nothing is not read as an absence.
     pub truncated: bool,
+    /// What the file says about itself. It is kept in the cache and nowhere else: no
+    /// index column, never a note's title or fields, never the sidecar (ADR-0005).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<DocumentMeta>,
+}
+
+/// A document's own metadata (ADR-0024 Amendment 2). Each field is what the file says
+/// and is left out rather than guessed. Text is one line with no control character
+/// ([`char::is_control`]); a date is in one of the forms [`is_date`] accepts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentMeta {
+    /// Title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Author; several joined by `; `.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    /// When it was made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<String>,
+    /// When it was last changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified: Option<String>,
+}
+
+/// What is wrong with a [`DocumentMeta`]. From a worker it is a
+/// [`FailureKind::ProtocolViolation`]; in a cache entry it is damage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BadMeta {
+    /// A field is present and empty.
+    Empty,
+    /// A field has a control character.
+    Control,
+    /// A field is over its ceiling.
+    TooLong,
+    /// A date is in neither form.
+    Date,
+}
+
+impl DocumentMeta {
+    /// Check everything the types do not guarantee.
+    ///
+    /// # Errors
+    ///
+    /// The first [`BadMeta`] found.
+    pub fn check(&self) -> Result<(), BadMeta> {
+        for (field, ceiling) in [
+            (&self.title, MAX_TITLE_BYTES),
+            (&self.author, MAX_AUTHOR_BYTES),
+            (&self.created, MAX_DATE_BYTES),
+            (&self.modified, MAX_DATE_BYTES),
+        ] {
+            let Some(field) = field else { continue };
+            if field.is_empty() {
+                return Err(BadMeta::Empty);
+            }
+            if field.len() > ceiling {
+                return Err(BadMeta::TooLong);
+            }
+            if field.chars().any(char::is_control) {
+                return Err(BadMeta::Control);
+            }
+        }
+        let mut dates = [&self.created, &self.modified].into_iter().flatten();
+        if !dates.all(|date| is_date(date)) {
+            return Err(BadMeta::Date);
+        }
+        Ok(())
+    }
+}
+
+/// Whether `text` is an RFC 3339 day, `YYYY-MM-DD`, or a date-time in whole seconds
+/// with its offset, `YYYY-MM-DDTHH:MM:SSZ` or `...+HH:MM`, that the calendar has.
+#[must_use]
+pub fn is_date(text: &str) -> bool {
+    // `0` stands for a digit, `+` for a sign, anything else for itself.
+    let shaped = |shape: &str| {
+        text.len() == shape.len()
+            && text.bytes().zip(shape.bytes()).all(|(b, s)| match s {
+                b'0' => b.is_ascii_digit(),
+                b'+' => b == b'+' || b == b'-',
+                _ => b == s,
+            })
+    };
+    let zulu = shaped("0000-00-00T00:00:00Z");
+    let offset = shaped("0000-00-00T00:00:00+00:00");
+    if !(zulu || offset || shaped("0000-00-00")) {
+        return false;
+    }
+    // Every slice read below is digits, by the shape.
+    let number = |from: usize, to: usize| text[from..to].parse().unwrap_or(u32::MAX);
+    let (year, month, day) = (number(0, 4), number(5, 7), number(8, 10));
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        2 => 28 + u32::from(leap),
+        4 | 6 | 9 | 11 => 30,
+        1..=12 => 31,
+        _ => return false,
+    };
+    (1..=days).contains(&day)
+        // 60 is RFC 3339's leap second.
+        && (!(zulu || offset)
+            || (number(11, 13) < 24 && number(14, 16) < 60 && number(17, 19) <= 60))
+        && (!offset || (number(20, 22) < 24 && number(23, 25) < 60))
+}
+
+impl Done {
+    /// Check [`Done::meta`], where there is one.
+    ///
+    /// # Errors
+    ///
+    /// The first [`BadMeta`] found.
+    pub fn check(&self) -> Result<(), BadMeta> {
+        self.meta.as_ref().map_or(Ok(()), DocumentMeta::check)
+    }
 }
 
 /// One extracted block: a `blocks` row with a locator and no byte range.

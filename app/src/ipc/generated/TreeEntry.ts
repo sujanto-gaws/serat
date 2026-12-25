@@ -19,4 +19,9 @@ kind: TreeEntryKind,
  * is folded into this entry and not listed separately (FR-BIN-03). Always
  * `false` for notes and directories.
  */
-sidecar: boolean, };
+sidecar: boolean, 
+/**
+ * `Some(false)`: a file stored online only. Absent otherwise, including before
+ * anything has looked (ADR-0018 items 2 and 10); absent draws nothing.
+ */
+local?: boolean, };

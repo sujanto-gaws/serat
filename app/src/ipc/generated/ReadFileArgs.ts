@@ -12,4 +12,10 @@ export type ReadFileArgs = {
 /**
  * Vault-relative, `/`-separated.
  */
-path: string, };
+path: string, 
+/**
+ * The user is explicitly opening this one file, so an online-only file is
+ * downloaded (ADR-0018 item 5). Absent means `false`: the command answers
+ * `IpcError::NotLocal` and reads nothing.
+ */
+hydrate?: boolean, };

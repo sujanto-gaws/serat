@@ -67,7 +67,9 @@ const NEG: i32 = i32::MIN / 2;
 
 /// The corpus reads (§9.2): fixed shapes, no schema change. Notes in path order.
 pub const SQL_NOTES: &str =
-    "SELECT id, path, title, mtime FROM notes WHERE kind = 'note' ORDER BY path";
+    "SELECT id, path, title, mtime, local FROM notes WHERE kind = 'note' ORDER BY path";
+/// The online-only files, for the count and the tree's marks (ADR-0018 item 10).
+pub const SQL_NOT_LOCAL: &str = "SELECT path FROM notes WHERE local = 0";
 /// Frontmatter aliases, one row per list item as serat-parse emits them.
 pub const SQL_ALIASES: &str = "SELECT note_id, val_text FROM fields \
      WHERE source = 'frontmatter' AND key IN ('aliases', 'alias') \
@@ -116,6 +118,8 @@ pub struct Hit {
     /// The shortest link text that resolves back to the note, without brackets: the file
     /// stem when it is unique among notes, otherwise the path without `.md`.
     pub link_text: String,
+    /// `false` for an online-only note (`notes.local = 0`); `true` from a tree corpus.
+    pub local: bool,
 }
 
 #[derive(Debug)]
@@ -129,6 +133,7 @@ struct NoteEntry {
     stem_unique: bool,
     /// `notes.mtime`; 0 for a tree corpus, which has none.
     mtime: i64,
+    local: bool,
 }
 
 #[derive(Debug)]
@@ -145,6 +150,8 @@ pub struct Corpus {
     aliases: Vec<String>,
     headings: Vec<Heading>,
     by_path: HashMap<String, u32>,
+    /// Every online-only path, notes and assets.
+    not_local: Vec<String>,
 }
 
 fn sqlite(e: &rusqlite::Error) -> IndexError {
@@ -168,6 +175,12 @@ fn to_u32(n: usize) -> u32 {
 }
 
 impl Corpus {
+    /// Every online-only path in the index this snapshot was read from.
+    #[must_use]
+    pub fn not_local(&self) -> &[String] {
+        &self.not_local
+    }
+
     /// An empty snapshot.
     #[must_use]
     pub fn empty(source: CorpusSource) -> Self {
@@ -177,6 +190,7 @@ impl Corpus {
             aliases: Vec::new(),
             headings: Vec::new(),
             by_path: HashMap::new(),
+            not_local: Vec::new(),
         }
     }
 
@@ -254,7 +268,7 @@ impl Corpus {
     pub fn from_connection(conn: &Connection) -> Result<Self, IndexError> {
         let e = |e: rusqlite::Error| sqlite(&e);
         // Notes in path order, so the corpus is deterministic and ids can be binary-searched.
-        let mut rows: Vec<(i64, String, Option<String>, i64)> = Vec::new();
+        let mut rows: Vec<(i64, String, Option<String>, i64, bool)> = Vec::new();
         {
             let mut stmt = conn.prepare(SQL_NOTES).map_err(e)?;
             let mut q = stmt.query([]).map_err(e)?;
@@ -264,6 +278,7 @@ impl Corpus {
                     r.get(1).map_err(e)?,
                     r.get(2).map_err(e)?,
                     r.get(3).map_err(e)?,
+                    r.get(4).map_err(e)?,
                 ));
             }
         }
@@ -301,14 +316,24 @@ impl Corpus {
         }
 
         let mut b = Builder::new(CorpusSource::Index);
-        for (i, (_, path, title, mtime)) in rows.into_iter().enumerate() {
+        for (i, (_, path, title, mtime, local)) in rows.into_iter().enumerate() {
             let stem = stem_range(&path);
             let title = title
                 .filter(|t| !t.is_empty())
                 .unwrap_or_else(|| path[stem.0 as usize..stem.1 as usize].to_owned());
             b.note(path, title, &aliases[i], &headings[i], mtime);
+            if !local && let Some(note) = b.corpus.notes.last_mut() {
+                note.local = false;
+            }
         }
-        Ok(b.finish())
+        let mut corpus = b.finish();
+        let mut stmt = conn.prepare(SQL_NOT_LOCAL).map_err(e)?;
+        corpus.not_local = stmt
+            .query_map([], |r| r.get(0))
+            .map_err(e)?
+            .collect::<Result<_, _>>()
+            .map_err(e)?;
+        Ok(corpus)
     }
 }
 
@@ -357,6 +382,7 @@ impl Builder {
             headings: (h0, to_u32(c.headings.len())),
             stem_unique: false,
             mtime,
+            local: true,
         });
     }
 
@@ -990,6 +1016,7 @@ impl Corpus {
             highlight,
             heading,
             link_text,
+            local: n.local,
         }
     }
 }

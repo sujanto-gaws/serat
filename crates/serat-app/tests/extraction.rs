@@ -3,6 +3,8 @@
 //! test child of serat-extract-worker, which parses nothing: one block per line. A
 //! test binary of its own, because it spawns processes (#189).
 #![cfg(target_os = "linux")]
+// Reads here are of /proc and the index, never a vault file (clippy.toml).
+#![allow(clippy::disallowed_methods)]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

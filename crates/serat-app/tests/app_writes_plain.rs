@@ -22,6 +22,9 @@
 //! 6. the settings file is UTF-8 TOML that parses back (where it lives is not asserted here:
 //!    the test chooses the path, so an assertion on it could not fail).
 
+// Test code reads its own fixtures (ADR-0018 C1).
+#![allow(clippy::disallowed_methods)]
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;

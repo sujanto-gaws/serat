@@ -7,7 +7,7 @@ owner: lead
 
 # P2 — Structure: types, SQ, writable tables — Task List
 
-**Gate (charter §Milestones):** every Dataview query (DQL) in the owner's vault expressible in SQ; a cell edit survives the hostile tests (concurrent edit, undo/redo, crash mid-write); a phrase inside a PDF findable from the note search box. Protocol: `docs/05-testing/p2-gate-protocol.md` (task #238, not yet written). Plan: `docs/01-planning/plan-p2-structure.md` (#231).
+**Gate (charter §Milestones):** every Dataview query (DQL) in the owner's vault expressible in SQ; a cell edit survives the hostile tests (concurrent edit, undo/redo, crash mid-write); a phrase inside a PDF findable from the note search box. Protocol: `docs/05-testing/p2-gate-protocol.md` (task #238, merged 7cf7d77). Plan: `docs/01-planning/plan-p2-structure.md` (#231).
 
 **Entry decision (owner, 2026-12-25, D1):** P2 design work, theming tasks and #230 start with the P1 gate not yet run; implementation that changes the editor or the write path (workstream C) waits for the owner's week in the vault. Same precedent as P0→P1.
 
@@ -43,13 +43,13 @@ owner: lead
 | 248 | `[P2/lead] Status refresh 2 and task list at 7a53c3b; plan F.4 corrected` | lead | — | **merged** 16e7038 |
 | 249 | `[P2/impl] Install the dark token blocks and set color-scheme and accent-color` (theming task 6) | vue-frontend-dev | 239 | **merged** b4820f7 |
 | 250 | `[P2/test] Theme-matrix contrast test over every theme block and the no-literal-colour guard` (theming task 3) | test-engineer | 249 | **merged** 18bf684 (allowlist empty; dead P0 aliases deleted) |
-| 251 | `[P2/impl] One links row per occurrence inside nested list items` (pre-existing, seen in the #240 review) | rust-core-dev | 240 | in progress |
-| 252 | `[P2/design] ADR-0021 .fff and quoted-checkbox text; §4.6 version 14 status; #240 implementation readings` | architect | 240 | in review (branch task/p2-252-255-design with #255) |
+| 251 | `[P2/impl] One links row per occurrence inside nested list items` (pre-existing, seen in the #240 review) | rust-core-dev | 240 | **merged** b5cf0fd (INDEX_VERSION 15) |
+| 252 | `[P2/design] ADR-0021 .fff and quoted-checkbox text; §4.6 version 14 status; #240 implementation readings` | architect | 240 | **merged** 4d737e7 (with #255) |
 | 253 | `[P2/impl] Persisted [ui] theme setting, window theme at launch, get/set ui theme IPC` (theming task 4) | tauri-app-dev | 249 | **merged** f72e522 (re-authored -r; Linux System re-reads the portal; in-app notice for bad values is #263) |
 | 254 | `[P2/impl] Theme mode switch: store, palette command theme.cycle, status-strip control` (theming task 5) | vue-frontend-dev | 253, 264 | **merged** f1ddcac |
-| 255 | `[P2/design] ADR-0024 Amendment 1: extractor input as bytes on stdin, FailureKind::SandboxViolation` (from #244) | architect | 244 | in review (with #252) |
-| 256 | `[P2/impl] serat-extract supervisor and extraction cache on the sandboxed child` (D.2) | rust-core-dev | 255 | pending |
-| 257 | `[P2/impl] PDF worker, then one task per format in the D6 order` (D.3) | rust-core-dev | 256 | pending |
+| 255 | `[P2/design] ADR-0024 Amendment 1: extractor input as bytes on stdin, FailureKind::SandboxViolation` (from #244) | architect | 244 | **merged** 4d737e7 (with #252) |
+| 256 | `[P2/impl] serat-extract supervisor and extraction cache on the sandboxed child` (D.2) | rust-core-dev | 255 | **merged** b8438cf (limits in the cache header; no fsync, a damaged entry is a miss; `extract` runs on the caller's thread, so #260 enforces the cap of four) |
+| 257 | `[P2/impl] PDF worker, then one task per format in the D6 order` (D.3) | rust-core-dev | 256 | at the gate (task/p2-257-pdf-worker-r: `lopdf` 0.48 MIT, 55 transitive crates; contract gaps → #284) |
 | 258 | `[P2/impl] Windows confinement: AppContainer plus job object` | rust-core-dev | 256 | pending (needs a Windows CI run) |
 | 259 | `[P2/impl] macOS confinement including a memory limit` | rust-core-dev | 256 | pending (needs a macOS run) |
 | 260 | `[P2/impl] Extraction queue in serat-index (ADR-0024 decision 4)` (D.4) | rust-core-dev | 256, 240 | pending |
@@ -58,10 +58,26 @@ owner: lead
 | 263 | `[P2/impl] Settings-file problems reach the user in-app (strip notice), not only stderr` (from the #253 review) | tauri-app-dev, vue-frontend-dev | 253 | pending |
 | 264 | `[P2/design] Status-strip theme control spec and components.md row` (theming task 5 gap) | frontend-designer | — | **merged** e4d7292 |
 | 265 | `[P2/design+impl] Pre-paint theme: an enum-chosen init script sets data-theme before the first frame` (study §2.3 layer 3; from the #254 review) | tauri-app-dev, architect | 253, Linux probe (study task 8) | pending |
-| 266 | `[P2/test] TC-031 over the benchmark vault, registry reload within one second, coercion table` (A.4) | test-engineer | 240 | in progress |
-| 267 | `[P2/impl] New crate serat-sq: lexer, parser, typechecker, codegen to exactly one statement with a plan` (B.2) | rust-core-dev | 233, 240 | in progress |
-| 268 | `[P2/impl] FR-VLT-12 brief A: VaultError::NotLocal, path-only rows, indexing never hydrates` (ADR-0018; #241 part 2) | rust-core-dev | 270 | blocked: schema 14 has no `local` column |
-| 269 | `[P2/lead] Status refresh 3 and task list at 22e5f25` | lead | — | this change |
-| 270 | `[P2/design] ADR-0018 item 6 DDL (`local` with CHECKs on notes), INDEX_VERSION 15` | architect | 252 | in progress (stacked on #252) |
+| 266 | `[P2/test] TC-031 over the benchmark vault, registry reload within one second, coercion table` (A.4) | test-engineer | 240 | **merged** 1bc9525 |
+| 267 | `[P2/impl] New crate serat-sq: lexer, parser, typechecker, codegen to exactly one statement with a plan` (B.2) | rust-core-dev | 233, 240 | **merged** 6263101 (re-authored -r; 62 run / 32 refused conformance cases) |
+| 268 | `[P2/impl] FR-VLT-12 brief A: VaultError::NotLocal, path-only rows, indexing never hydrates` (ADR-0018; #241 part 2) | rust-core-dev | 270 | **merged** c44a127 (Windows case cfg-gated, unrun) |
+| 269 | `[P2/lead] Status refresh 3 and task list at 22e5f25` | lead | — | **merged** c4bffea |
+| 270 | `[P2/design] ADR-0018 item 6 DDL (`local` with CHECKs on notes), INDEX_VERSION 15` | architect | 252 | **merged** e67dc7d (INDEX_VERSION 16) |
+| 271 | `[P2/req] PRD v1.18: extractor input cap under FR-BIN-05, allow-list digest rule under NFR-SEC-03` | product-analyst | 255 | **merged** 45f90c5 |
+| 272 | `[P2/test] FR-STR-05 range-scan bench: a typed range over 10,000 notes is an indexed scan under 100 ms (budgets.yml)` | test-engineer | 267 | approved; at the gate (re-authored task/p2-272-range-scan-bench-r; asserts on ubuntu and Windows; first hosted run owed) |
+| 273 | `[P2/design] SQ grammar gaps from the #267 implementation; ADR-0022 update; ADR-0021 Amendment 2 (tasks.due holds a Date or nothing)` | architect | 267 | **merged** fdc5ad8 (re-authored -r) |
+| 274 | `[P2/impl] FR-VLT-12 brief B: IpcError::NotLocal, hydrate on explicit open, local fields, IndexStatus.not_local, asset-scheme and .gitignore leaks closed` (ADR-0018 :317) | tauri-app-dev | 268 | in review (25a6e6f; first push covered only the two leaks and was sent back for the rest of brief B) |
+| 275 | `[P2/impl] FR-VLT-12 brief C: webview shows not-local files and offers the download (hydrate)` | vue-frontend-dev | 274 | pending |
+| 276 | `[P2/impl] SQ executor: statement types in serat-core, execution in serat-index on read connections, serat-app composes; link binding, unresolved-link report, cost estimate, expensive refusal, staleness check` (B.2 second half) | rust-core-dev | 267 | **merged** 7c05ae6 (warn above 200k estimated lookups, refuse above 5M) |
+| 277 | `[P2/impl] tasks.due accepts only Date values; INDEX_VERSION 17` (ADR-0021 Amendment 2) | rust-core-dev | 273 | **merged** 9ed113b |
+| 278 | `[P2/test] SQ conformance runner over grammar/conformance.md, one-statement pin, depth-cap pair, CI job` (B.3 without the D2 corpus) | test-engineer | 267 | **merged** 97c8f3b (71 run, 37 refused, 4 warning, 9 provenance, 18 limit pairs; gates on ubuntu and Windows) |
+| 279 | `[P2/req] PRD v1.19: SQ cost tiers, unresolved-link rule, the shapes NFR-PRF-05 binds` | product-analyst | 276, 281 | in review (task/p2-279-prd-v1.19; two wording SHOULDs being applied) |
+| 280 | `[P2/impl] serat-sq lowering: page by note id before pivoting when no filter, sort or group reads pivoted fields` (TC-036 untyped all-notes shape 79/128 ms) | rust-core-dev | 276 | in progress (one branch with #282, #283) |
+| 281 | `[P2/req+design] NFR-PRF-05 binds every shape except a full scan with a rollup before the limit above the warn tier; estimate-and-warn final for P2` (ADR-0022 Amendment 1) | architect | 276 | **merged** ff63299 |
+| 282 | `[P2/impl] estimate() prices RollupPlan::tasks` | rust-core-dev | 276 | in progress (with #280) |
+| 283 | `[P2/impl] Unused grouped lets are dropped so an unused early rollup cannot exempt a query` | rust-core-dev | 281 | in progress (with #280) |
+| 284 | `[P2/design] contracts/extractor.rs: metadata fields, block offsets, the Encrypted kind's caching rule` (from the #257 review) | architect | 257 | pending |
+| 285 | `[P2/impl] query Tauri command: QueryService per vault, off-thread run, QueryAnswer with anchors, cost and link warnings` (B.4) | tauri-app-dev | 276 | in progress |
+| 286 | `[P2/lead] Status refresh 4 and task list at ff63299` | lead | — | this change |
 
-B.2 (#267) and A.4 (#266) are open; B.3 waits on the D2 export (#237); B.4/B.5 open when #267 merges; C.2 onward waits for the P1 week (D1); D.2 onward (#256–#261) opens when #255 merges.
+B.2 (#267, #276, #280), B.3 (#278), B.4 (#285) and A.4 (#266) are merged or at the gate; B.5 (#288) and the query-block spec (#289) are in review; B.6 waits on the D2 export (#237); C.2 onward waits for the P1 week (D1); D.2 (#256, #257) is merged, #260 and #284/#287 are in review, the CSV worker (#292) follows the D6 order; F.2 brief B (#274) is at its review fixes, brief C (#275) next.

@@ -89,6 +89,8 @@ pub struct StatusPublisher<S> {
     refusal_flush_pending: std::sync::atomic::AtomicBool,
     /// How many problems the background index check found (0: none), task #69.
     check_problems: std::sync::atomic::AtomicU32,
+    /// The online-only count; `u64::MAX` until the index has been read.
+    not_local: std::sync::atomic::AtomicU64,
     /// The extraction queue's state, once it has been started (task #294).
     extraction: Mutex<Option<ExtractionStatus>>,
     /// Serialises building a status and handing it to the sink (task #144 review): two
@@ -169,6 +171,7 @@ impl<S: StatusSink> StatusPublisher<S> {
             last_refused: std::sync::atomic::AtomicU32::new(NOT_EMITTED),
             refusal_flush_pending: std::sync::atomic::AtomicBool::new(false),
             check_problems: std::sync::atomic::AtomicU32::new(0),
+            not_local: std::sync::atomic::AtomicU64::new(u64::MAX),
             extraction: Mutex::new(None),
             emit_lock: Mutex::new(()),
         }
@@ -323,7 +326,19 @@ impl<S: StatusSink> StatusPublisher<S> {
             refused_names: self.refused_count(),
             wal_pinned_bytes: self.wal_pinned_bytes(),
             index_check_problems: self.check_problems(),
+            not_local: self.not_local(),
             extraction: self.extraction(),
+        }
+    }
+
+    fn not_local(&self) -> Option<u32> {
+        u32::try_from(self.not_local.load(Ordering::Relaxed)).ok()
+    }
+
+    /// Record the online-only count, re-emitting when it changed (ADR-0018 item 10).
+    pub fn set_not_local(&self, count: u32) {
+        if self.not_local.swap(u64::from(count), Ordering::Relaxed) != u64::from(count) {
+            self.re_emit();
         }
     }
 
@@ -485,6 +500,7 @@ impl<S: StatusSink> StatusPublisher<S> {
                 refused_names: self.refused_count(),
                 wal_pinned_bytes: self.wal_pinned_bytes(),
                 index_check_problems: self.check_problems(),
+                not_local: self.not_local(),
                 extraction: self.extraction(),
             }
         };

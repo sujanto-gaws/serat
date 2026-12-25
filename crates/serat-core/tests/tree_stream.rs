@@ -206,7 +206,8 @@ fn an_upsert_names_the_sibling_it_follows() {
             entry: TreeEntry {
                 name: "b.md".into(),
                 kind: TreeKind::Note,
-                sidecar: false
+                sidecar: false,
+                local: None,
             },
             after: Some("a.md".into())
         }]

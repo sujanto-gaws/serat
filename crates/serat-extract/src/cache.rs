@@ -132,6 +132,9 @@ impl Cache {
                 .next()
                 .ok_or_else(damaged)?;
             let terminal: Message = serde_json::from_slice(last)?;
+            if matches!(&terminal, Message::Done(done) if done.check().is_err()) {
+                return Ok(false);
+            }
             Ok(header.serves(&terminal, limits))
         };
         read().unwrap_or(false)
@@ -388,7 +391,9 @@ fn read_entry(path: &Path, id: ExtractorId, hash: &str, limits: &Limits) -> io::
                     return Err(damaged());
                 }
             }
-            Message::Done(done) if done.blocks == blocks => break Message::Done(done),
+            Message::Done(done) if done.blocks == blocks && done.check().is_ok() => {
+                break Message::Done(done);
+            }
             failed @ Message::Failed { .. } if blocks == 0 => break failed,
             _ => return Err(damaged()),
         }
@@ -402,4 +407,31 @@ fn read_entry(path: &Path, id: ExtractorId, hash: &str, limits: &Limits) -> io::
         terminal,
         messages: file,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contract::{DocumentMeta, Done, MAX_AUTHOR_BYTES, MAX_DATE_BYTES, MAX_TITLE_BYTES};
+
+    /// [`Cache::current`] finds the last line in the entry's tail, whatever its
+    /// metadata (ADR-0024 Amendment 2).
+    #[test]
+    fn the_largest_terminal_line_fits_the_tail() {
+        let meta = DocumentMeta {
+            title: Some("\"".repeat(MAX_TITLE_BYTES)),
+            author: Some("\\".repeat(MAX_AUTHOR_BYTES)),
+            created: Some("9".repeat(MAX_DATE_BYTES)),
+            modified: Some("9".repeat(MAX_DATE_BYTES)),
+        };
+        let done = Message::Done(Done {
+            blocks: u32::MAX,
+            page_count: Some(u32::MAX),
+            needs_ocr: false,
+            truncated: false,
+            meta: Some(meta),
+        });
+        let line = serde_json::to_vec(&done).expect("a line");
+        assert!((line.len() as u64) < TAIL_BYTES, "{}", line.len());
+    }
 }

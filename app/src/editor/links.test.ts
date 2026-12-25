@@ -78,7 +78,7 @@ function fakeLinks(corpus: SwitcherCorpus = "index"): LinkIpcAdapter & { resolve
         for (const [candidate, matched] of candidates) {
           const c = lower(candidate);
           if (c.startsWith(q) || c.includes(q)) {
-            items.push({ path: n.path, title: n.title ?? null, matched, candidate, highlight: [], heading: null, link_text });
+            items.push({ path: n.path, title: n.title ?? null, matched, candidate, highlight: [], heading: null, link_text, local: true });
             break;
           }
         }
