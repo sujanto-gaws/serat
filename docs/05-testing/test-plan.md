@@ -209,7 +209,7 @@ The P0 gate is: full index of 20,000 notes < 30 s · save→index < 50 ms p95 ·
 | Test ID | Verifies | Phase | Note |
 |---|---|---|---|
 | TC-030 | NFR-MNT-03 — no byte outside the target field's range changes | P2 | Property test over a corpus of real notes. The most important test in the suite (arch §10.3). |
-| TC-031 | FR-STR-04 — no field is created from `key:: value` inside a fence | P2 | The 20k vault already carries 51,600 such decoys and the manifest counts them. |
+| TC-031 | FR-STR-04 — no field is created from `key:: value` inside a fence | P2 | **pass** (task #266). `bench/budget/tests/inline_fields.rs::tc_031_the_20k_vaults_decoys_give_no_field_and_its_fields_are_all_indexed`: on the 20k vault, 51,600 decoys (fences and code spans) give no row and the 174,532 fields the generator declares are all indexed, each outside code. Indented code, HTML, links and wikilinks are not in the generator's decoys; `crates/serat-parse/tests/inline_fields.rs` covers them. |
 | TC-032 | hostile — concurrent external edit during a write | P2 | |
 | TC-033 | hostile — undo/redo across a cell write-back | P2 | |
 | TC-034 | hostile — crash mid-write leaves the file intact | P2 | |
@@ -349,6 +349,17 @@ New tests and the mutants that show each can fail (task #27):
 | `CodeMirrorEditor.test.ts` split preview | `v-if="!livePreview"` on the preview pane changed to `v-if="false"`: "live_preview false shows the source editor and the preview pane..." fails |
 | `ipc-types` job | a field added to `AppClosing` in `contracts/ipc.rs`: regeneration leaves `M app/src/ipc/generated/AppClosing.ts` |
 | `app_writes_plain.rs` | `write_file` appends a `0xFF` byte to what the caller sent: fails ("Untitled.md is not UTF-8"). `write_file` prefixes `---\nserat-id: 1\n---\n`: fails (the created note is not exactly the caller's bytes; the Serat-only-markup scan is the second line of defence). `serat-vault` `.gitignore` append always writes `\n`: fails ("a bare LF in a CRLF .gitignore") |
+
+## P2 coverage
+
+Requirements with P2 tests on the tree. Rows are added as the work lands.
+
+| ID | Status | Verified by |
+|---|---|---|
+| FR-STR-01 | COVERED (index side) | `bench/budget/tests/type_registry.rs` (declarations, violations); `bench/budget/tests/coercion_table.rs` |
+| FR-STR-02 | COVERED (index side) | `bench/budget/tests/registry_reload.rs` (a type note edited on disk is in force within 1 s on the 20k vault, through watcher, queue and reconciler; asserted on Linux, reported elsewhere, ADR-0019); `type_registry.rs` (history equals rebuild); `p2-type-registry` reports the timing in release. The SQ typechecker does not exist yet, so the dependent query is stood in for by `check_types` and the typed column |
+| FR-STR-04 | COVERED | TC-031; `crates/serat-parse/tests/inline_fields.rs`; `bench/budget/tests/inline_fields.rs` (task-line ownership) |
+| FR-STR-05 | COVERED | `bench/budget/tests/coercion_table.rs` (each kind, frontmatter and inline, type note before and after the note); `crates/serat-core/src/coerce.rs` |
 
 ## Flake log
 

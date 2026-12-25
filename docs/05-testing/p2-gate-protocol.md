@@ -165,7 +165,7 @@ The P2 budget numbers and every re-baseline input go to product-analyst and arch
 |---|---|---|---|
 | Corpus and gaps | FR-STR-06, US-11, ADR-0022 | `bench/compat/dataview/` *(planned)*; `grammar/conformance.md` §5 | #233, #237; export owed (D2) |
 | Conformance, one statement, types | FR-STR-06..08, US-11, US-12, ADR-0010 | `bench/sq-conformance` *(planned)* | #237; serat-sq (B.2) not opened |
-| Type registry and fields under queries | FR-STR-07 | ADR-0021 and its Amendment 1 (#245, `task/p2-245-adr-amendments`, in the gate now); registry and TC-031 | #232, #240 |
+| Type registry and fields under queries | FR-STR-07 | ADR-0021 and its Amendment 1 (#245); TC-031, `bench/budget/tests/registry_reload.rs`, `bench/budget/tests/coercion_table.rs` | #232, #240, #266 |
 | No code execution | FR-STR-09, C-03 | review record | not opened (B.2) |
 | Embedded blocks, table view | FR-STR-10, US-13 | block widget and tests | not opened (B.4, B.5, C.4) |
 | Patch property test | NFR-MNT-03, FR-VIW-06, C-04, US-14 | TC-030; ADR-0008 Amendment 1, narrowed for views by #245 (`task/p2-245-adr-amendments`) | #234; C.2 not opened |
