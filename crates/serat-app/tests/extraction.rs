@@ -297,5 +297,12 @@ fn the_cache_is_cleaned_once_idle_at_open_daily_and_at_close() {
     rig.wait_asset("b.pdf", "extracted");
     assert_eq!(stamped(), before, "a second clean-up at open within a day");
     app.state.close_vault();
-    assert!(!old.exists(), "no clean-up at close");
+    // Not waited for: `close_vault` returns after the clean-up it owes, and nothing
+    // runs it later, so a wait here could only hide a close that did not.
+    assert!(
+        !old.exists(),
+        "no clean-up at close: a.pdf {:?}, b.pdf {:?}",
+        rig.asset("a.pdf"),
+        rig.asset("b.pdf")
+    );
 }
