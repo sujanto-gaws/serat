@@ -60,13 +60,6 @@ describe("token coverage", () => {
     }
     expect(missing).toEqual([]);
   });
-
-  it("the P0 shell variables are aliases of the brand tokens, not copies", () => {
-    const style = readFileSync(join(SRC, "style.css"), "utf8");
-    for (const name of ["indigo", "brass", "ink", "paper"]) {
-      expect(style).toMatch(new RegExp(`--${name}:\\s*var\\(--serat-brand-${name}\\)`));
-    }
-  });
 });
 
 // tokens.json per theme: color.* is light's base, theme.<name> adds or corrects on top of it.

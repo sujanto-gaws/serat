@@ -88,6 +88,32 @@ describe("theme block discovery", () => {
   });
 });
 
+describe("theme block resolver", () => {
+  const probe = everyTheme(`
+    :root { --serat-a: #111111; --serat-b: #222222; }
+    :root[data-theme="dark"] { --serat-a: #AAAAAA; --serat-b: #BBBBBB; }
+    @media (prefers-contrast: more) {
+      :root { --serat-a: #000000; }
+      :root[data-theme="dark"] { --serat-a: #FFFFFF; }
+    }
+  `);
+
+  it("keeps the @media of every rule inside it", () => {
+    expect([...probe.keys()]).toEqual([
+      "light",
+      ':root[data-theme="dark"]',
+      "@media (prefers-contrast: more) :root",
+      '@media (prefers-contrast: more) :root[data-theme="dark"]',
+    ]);
+    expect(probe.get(':root[data-theme="dark"]')!.get("--serat-a")).toBe("#AAAAAA");
+  });
+
+  it("lays a conditional dark block over dark", () => {
+    const more = probe.get('@media (prefers-contrast: more) :root[data-theme="dark"]')!;
+    expect([more.get("--serat-a"), more.get("--serat-b")]).toEqual(["#FFFFFF", "#BBBBBB"]);
+  });
+});
+
 describe("text-tertiary", () => {
   it("text-tertiary carries no essential text in the editor stylesheets", () => {
     const dir = resolve(__dirname, "../editor");

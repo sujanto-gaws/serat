@@ -20,7 +20,7 @@ function sourceFiles(dir: string): string[] {
   });
 }
 
-const SOURCES = sourceFiles(SRC).map((path) => ({
+const SOURCES = [...sourceFiles(SRC), resolve(SRC, "../index.html")].map((path) => ({
   file: relative(SRC, path).split(sep).join("/"),
   path,
   code: stripComments(readFileSync(path, "utf8")),
@@ -51,16 +51,21 @@ const NAMED = (
 /** Every colour literal and raw brand or ramp variable in comment-free code. Named colours count only in a paint
  * declaration, style assignment or SVG attribute, so prose, identifiers and `white-space` do not. */
 function findings(code: string): string[] {
-  // `%23` is `#` inside an SVG data URI.
+  // `%23` is `#` inside an SVG data URI. An `href` or `url()` fragment and an id selector are not colours.
   const hexOrFn =
-    /(?:(?<=[:\s(,"'=])#|%23)(?:[0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3,4})(?![\w-])|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(/gi;
+    /(?:(?<=[:\s(,"'`=])(?<!(?:href=|url\()["'`]?)#|%23)(?:[0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3,4})(?![\w-]|\s*\{)|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(/gi;
   const found = [...code.matchAll(hexOrFn)].map((m) => m[0]);
-  const paint =
-    /(?<![\w-])[\w-]*(?:color|background|border|outline|shadow|fill|stroke)[\w-]*(?:\s*:\s*|\s*=\s*(?=["'`]))([^;{}\n>]*)/gi;
+  const prop = "[\\w-]*(?:color|background|border|outline|shadow|fill|stroke|decoration)[\\w-]*";
   const named = new RegExp(`(?<![\\w-])(?:${NAMED.join("|")})(?![\\w-])`, "gi");
-  for (const m of code.matchAll(paint)) {
-    found.push(...[...m[1].replace(/--[\w-]+/g, "").matchAll(named)].map((n) => n[0]));
-  }
+  const names = (value: string) => found.push(...[...value.replace(/--[\w-]+/g, "").matchAll(named)].map((n) => n[0]));
+  const strings = (value: string) => (value.match(/"[^"]*"|'[^']*'|`[^`]*`/g) ?? []).forEach(names);
+  // A declaration's value, across lines, up to `;`, a brace, or the next key of a style object.
+  const declared = new RegExp(`(?<![\\w-])${prop}\\s*:((?:(?!,\\s*["']?[\\w-]+["']?\\s*:)[^;{}>])*)`, "gi");
+  for (const m of code.matchAll(declared)) names(m[1]);
+  // An assignment or attribute, and the two DOM setters: only what is quoted.
+  const assigned = new RegExp(`(?<![\\w-])${prop}\\s*=(?!=)([^;\\n]*)`, "gi");
+  const setter = new RegExp(`set(?:Attribute|Property)\\(\\s*["'\`]${prop}["'\`]\\s*,([^;\\n]*)`, "gi");
+  for (const m of [...code.matchAll(assigned), ...code.matchAll(setter)]) strings(m[1]);
   const raw = /(?<![\w-])--(?:serat-)?(?:brand|ink|paper|indigo|brass|rust|neutral)(?:-[\w-]+)?(?![\w-])/g;
   found.push(...[...code.matchAll(raw)].map((m) => m[0]));
   return found;
@@ -83,7 +88,7 @@ describe("no-literal-colour guard", () => {
     const found = SOURCES.filter((s) => s.path !== TOKENS_CSS).flatMap((s) =>
       findings(s.code).map((hit) => `${s.file}: ${hit}`),
     );
-    const allowed = allowlist.colour.flatMap((e) => e.matches.map((hit) => `${e.file}: ${hit}`));
+    const allowed = (allowlist.colour as Array<{ file: string; matches: string[] }>).flatMap((e) => e.matches.map((hit) => `${e.file}: ${hit}`));
     // Occurrence for occurrence: a second copy of an allowed literal fails, and so does a stale entry.
     expect(found.sort()).toEqual(allowed.sort());
   });
@@ -94,7 +99,7 @@ describe("no-literal-colour guard", () => {
   });
 
   it("every allowlist entry gives a reason", () => {
-    for (const entry of [...allowlist.colour, ...(allowlist.runtimeProperties as Array<{ reason: string }>)]) {
+    for (const entry of [...allowlist.colour, ...allowlist.runtimeProperties] as Array<{ reason: string }>) {
       expect(entry.reason.length).toBeGreaterThan(10);
     }
   });
@@ -117,6 +122,12 @@ describe("no-literal-colour guard", () => {
       "a { color: var(--ink) }",
       "a { color: var(--serat-indigo-600) }",
       "a { color: var(--serat-brand-paper) }",
+      "const c = `#fff`;",
+      "a { text-decoration: underline red }",
+      "a { box-shadow: 0 0 1px\n    black; }",
+      'el.setAttribute("fill", "red");',
+      'el.style.setProperty("color", "red");',
+      'ctx.fillStyle = d > 0 ? "red" : other;',
     ];
     for (const code of bad) expect(findings(code), code).toHaveLength(1);
     const good = [
@@ -124,6 +135,10 @@ describe("no-literal-colour guard", () => {
       "a { color: color-mix(in srgb, var(--serat-text-link) 60%, transparent); border-color: currentColor }",
       "a { border-color: var(--serat-border-input); color: var(--serat-text-on-indigo) }",
       "// task #151: a red build",
+      '<a href="#add">x</a>',
+      'a { filter: url("#abc") }',
+      "a #abc { margin: 0 }",
+      'const s = { color: c,\n  label: "red" };',
     ];
     for (const code of good) expect(findings(stripComments(code)), code).toEqual([]);
   });
