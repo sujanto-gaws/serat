@@ -67,8 +67,8 @@ mod extractor_wire {
 
     use crate::extractor::{
         BadBlock, Block, BlockKind, CACHE_RECORD_VERSION, CacheHeader, Cell, CellRange,
-        Confinement, Done, Enforcement, ExtractorId, FailureKind, Format, Limits, Locator,
-        MAX_BLOCK_TEXT_BYTES, MAX_ROWS_PER_BLOCK, Message, PROTOCOL_VERSION, Request,
+        Confinement, DocumentMeta, Done, Enforcement, ExtractorId, FailureKind, Format, Limits,
+        Locator, MAX_BLOCK_TEXT_BYTES, MAX_ROWS_PER_BLOCK, Message, PROTOCOL_VERSION, Request,
         cache_entry_path,
     };
 
@@ -183,8 +183,24 @@ mod extractor_wire {
                     page_count: Some(12),
                     needs_ocr: false,
                     truncated: false,
+                    meta: None,
                 }),
                 r#"{"type":"done","blocks":2,"page_count":12,"needs_ocr":false,"truncated":false}"#,
+            ),
+            (
+                Message::Done(Done {
+                    blocks: 2,
+                    page_count: None,
+                    needs_ocr: false,
+                    truncated: false,
+                    meta: Some(DocumentMeta {
+                        title: Some("Terms".to_owned()),
+                        author: Some("A; B".to_owned()),
+                        created: Some("2026-01-02".to_owned()),
+                        modified: None,
+                    }),
+                }),
+                r#"{"type":"done","blocks":2,"page_count":null,"needs_ocr":false,"truncated":false,"meta":{"title":"Terms","author":"A; B","created":"2026-01-02"}}"#,
             ),
             (
                 Message::Failed {
@@ -389,6 +405,7 @@ mod extractor_wire {
                 page_count: None,
                 needs_ocr: false,
                 truncated,
+                meta: None,
             })
         };
 
