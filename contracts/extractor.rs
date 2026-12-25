@@ -620,8 +620,9 @@ pub enum Locator {
         range: CellRange,
     },
     /// DOCX: the nth heading and what follows it, 0 before the first heading, because
-    /// a DOCX has no pages until something lays it out. EPUB: spine item. EML: MIME
-    /// part in depth-first order.
+    /// a DOCX has no pages until something lays it out. EPUB: the item's position in
+    /// the spine; headings inside it are not counted. EML: MIME part in depth-first
+    /// order.
     Section {
         /// Section number.
         section: u32,
