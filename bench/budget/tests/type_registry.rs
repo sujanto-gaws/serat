@@ -179,6 +179,25 @@ fn a_type_edit_delete_and_rename_recoerce_the_notes_of_the_type() {
 }
 
 #[test]
+fn a_file_named_type_keeps_its_declaration_through_the_reserved_name() {
+    let work = Work::new("reserved");
+    work.save("n.md", Some("---\ntype: p\nk: \"1\"\n---\n"));
+    work.save(
+        "types/type.md",
+        Some(&type_note(None, &[("k", "type: number")])),
+    );
+    let notes = work.reader().type_notes().expect("types");
+    assert!(!notes[0].active);
+    assert!(notes[0].problems[0].contains("reserved"), "{notes:?}");
+    work.rename("types/type.md", "types/p.md");
+    assert_eq!(typed(&work, "n.md", "k"), [(Some(1.0), None, None)]);
+    work.assert_equals_rebuild("out of the reserved name");
+    work.rename("types/p.md", "types/type.md");
+    assert_eq!(typed(&work, "n.md", "k"), [(None, None, None)]);
+    work.assert_equals_rebuild("back into it");
+}
+
+#[test]
 fn the_lowest_path_declares_a_name_and_the_others_are_reported() {
     let work = Work::new("shadow");
     work.save("n.md", Some("---\ntype: p\nk: \"1\"\n---\n"));
@@ -365,7 +384,7 @@ fn any_history_of_type_edits_equals_a_rebuild() {
         "type: list; items: number",
         "type: list; items: date",
     ];
-    const TYPE_PATHS: [&str; 3] = ["types/a.md", "types/b.md", "types/p.md"];
+    const TYPE_PATHS: [&str; 4] = ["types/a.md", "types/b.md", "types/p.md", "types/type.md"];
     let mut state = 0x2545_f491_4f6c_dd1d_u64;
     let mut below = move |n: usize| {
         state ^= state << 13;
@@ -375,12 +394,14 @@ fn any_history_of_type_edits_equals_a_rebuild() {
     };
     let work = Work::new("history");
     for step in 0..150 {
-        let type_path = TYPE_PATHS[below(3)];
+        let type_path = TYPE_PATHS[below(TYPE_PATHS.len())];
         let exists = work.vault().join(type_path).exists();
         match below(8) {
             0..=2 => {
-                // p.md is named by its file; the others by key.
-                let name = (type_path != "types/p.md").then(|| ["p", "q"][below(2)]);
+                // p.md and type.md are named by their file; the others by key.
+                let name = ["types/a.md", "types/b.md"]
+                    .contains(&type_path)
+                    .then(|| ["p", "q"][below(2)]);
                 let fields: Vec<(&str, &str)> = ["k0", "k1", "k2"]
                     .into_iter()
                     .filter(|_| below(3) > 0)
@@ -392,10 +413,11 @@ fn any_history_of_type_edits_equals_a_rebuild() {
             }
             3 if exists => work.save(type_path, None),
             4 if exists => {
-                let to = TYPE_PATHS[below(3)];
+                let to = TYPE_PATHS[below(TYPE_PATHS.len())];
                 if !work.vault().join(to).exists() {
                     work.rename(type_path, to);
-                    // As the watcher would: a changed name may rename the declaration.
+                    work.assert_equals_rebuild(&format!("step {step}, renamed only"));
+                    // And with the save that may follow.
                     let content = std::fs::read_to_string(work.vault().join(to)).expect("read");
                     if below(2) == 0 {
                         work.save(to, Some(&content));

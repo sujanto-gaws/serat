@@ -468,6 +468,13 @@ pub(crate) fn check(
 /// and `fields`; task-line fields are not the note's and are not looked at. Nothing is
 /// reported for a type that is being re-coerced.
 pub(crate) fn violations(conn: &Connection, path: &str) -> Result<Vec<Violation>, IndexError> {
+    // One snapshot for every statement: a save between two of them would report a
+    // field missing that neither version of the note lacks.
+    let tx = conn.unchecked_transaction().map_err(sqlite)?;
+    violations_in(&tx, path)
+}
+
+fn violations_in(conn: &Connection, path: &str) -> Result<Vec<Violation>, IndexError> {
     let note: Option<(i64, Option<String>)> = conn
         .prepare_cached("SELECT id, type FROM notes WHERE path = ?1")
         .map_err(sqlite)?
@@ -564,7 +571,10 @@ pub(crate) fn type_notes(conn: &Connection) -> Result<Vec<TypeNote>, IndexError>
             active: row.get(2).map_err(sqlite)?,
             problems: serde_json::from_str(&problems).map_err(json_error)?,
         };
-        if row.get(4).map_err(sqlite)? {
+        if note.name == TYPE_NOTE {
+            note.problems
+                .push(format!("the name `{TYPE_NOTE}` is reserved"));
+        } else if row.get(4).map_err(sqlite)? {
             note.problems.push(format!(
                 "another type note with a lower path declares `{}`",
                 note.name
@@ -775,5 +785,49 @@ mod tests {
         actor.handle().flush().expect("flush");
         assert_eq!(count(coerced), notes as i64);
         assert_eq!(count("SELECT count(*) FROM types_stale"), 0);
+    }
+
+    #[test]
+    fn the_end_of_a_recoercion_is_announced_when_the_type_is_gone() {
+        let f = fixture();
+        f.send([declares("number"), note("n.md")]);
+        f.actor.handle().flush().expect("flush");
+        let before = f.batches.lock().expect("lock").len();
+        f.send([IndexOp::Remove {
+            path: VaultPath::new("t.md").expect("path"),
+        }]);
+        f.actor.handle().flush().expect("flush");
+        // The commit that removed the type note, then the end of the re-coercion.
+        assert_eq!(f.batches.lock().expect("lock").len(), before + 2);
+        assert_eq!(f.num("n.md"), None);
+    }
+
+    #[test]
+    fn a_failed_recoercion_keeps_its_mark_until_one_succeeds() {
+        let f = fixture();
+        f.send([declares("text"), note("n.md")]);
+        f.actor.handle().flush().expect("flush");
+        let fault = f.actor.fault_injector();
+        let marked = || -> i64 {
+            crate::schema::open(&f.db)
+                .expect("open")
+                .query_row("SELECT count(*) FROM types_stale", [], |row| row.get(0))
+                .expect("count")
+        };
+
+        fault.fail_recoercion(true);
+        f.send([declares("number")]);
+        assert!(f.actor.handle().flush().is_err());
+        assert!(f.actor.handle().flush().is_err(), "a barrier retries");
+        assert_eq!(marked(), 1);
+
+        // With no caller, the writer retries by itself.
+        fault.fail_recoercion(false);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while marked() == 1 {
+            assert!(std::time::Instant::now() < deadline, "never retried");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(f.num("n.md"), Some(7.0));
     }
 }

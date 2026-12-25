@@ -19,8 +19,9 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, TrySendError, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
 use serat_core::{IndexError, IndexOp, IndexWriter};
@@ -708,15 +709,20 @@ fn run(
         // for at most the one in progress (ADR-0021 Amendment 1 §4).
         let waiting = match deferred.take() {
             Some(command) => Some(command),
-            None if session.stale && !session.closed && !bulk_load => match rx.try_recv() {
-                Ok(command) => Some(command),
-                Err(TryRecvError::Disconnected) => None,
-                Err(TryRecvError::Empty) => {
-                    let _busy = health.writer_turn_guard();
-                    recoercion_turn(&conn, &mut session, fault, hooks);
-                    continue;
+            None if session.stale && !session.closed && !bulk_load => {
+                let wait = session.retry_at.map_or(Duration::ZERO, |at| {
+                    at.saturating_duration_since(Instant::now())
+                });
+                match rx.recv_timeout(wait) {
+                    Ok(command) => Some(command),
+                    Err(RecvTimeoutError::Disconnected) => None,
+                    Err(RecvTimeoutError::Timeout) => {
+                        let _busy = health.writer_turn_guard();
+                        recoercion_turn(&conn, &mut session, fault, hooks);
+                        continue;
+                    }
                 }
-            },
+            }
             None => None,
         };
         let next = match waiting {
@@ -1075,6 +1081,9 @@ struct FaultState {
     /// [`FaultInjector::fail_next_inside_transaction`].
     #[cfg(test)]
     in_tx_once: std::sync::atomic::AtomicBool,
+    /// [`FaultInjector::fail_recoercion`].
+    #[cfg(test)]
+    step_fails: std::sync::atomic::AtomicBool,
     /// [`FaultInjector::stop_recoercion_after`]: one more than the steps still
     /// allowed, or 0 for no limit.
     #[cfg(test)]
@@ -1162,6 +1171,25 @@ impl FaultInjector {
         self.0
             .steps
             .store(steps + 1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Make re-coercion transactions fail, or stop doing so.
+    #[cfg(test)]
+    pub(crate) fn fail_recoercion(&self, fail: bool) {
+        self.0
+            .step_fails
+            .store(fail, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Writer thread: an error if re-coercion is to fail. Never one in production.
+    fn fail_step(&self) -> Result<(), IndexError> {
+        #[cfg(test)]
+        if self.0.step_fails.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(IndexError::Corrupt {
+                message: "simulated re-coercion failure".to_owned(),
+            });
+        }
+        Ok(())
     }
 
     /// Writer thread: whether a re-coercion transaction may run. True in production.
@@ -1277,7 +1305,14 @@ struct Session {
     /// `types_stale` may hold a mark: true for a new writer, which finishes what an
     /// earlier one left, and after a commit that marked a type.
     stale: bool,
+    /// A re-coercion transaction failed: the next one without a caller waits until
+    /// then.
+    retry_at: Option<Instant>,
 }
+
+/// How long the writer leaves a failed re-coercion before trying again by itself. A
+/// barrier tries at once.
+const RECOERCION_RETRY: Duration = Duration::from_secs(1);
 
 /// One re-coercion transaction, and the announcement when a type is done. Clears
 /// `session.stale` when nothing is marked.
@@ -1291,6 +1326,7 @@ fn recoercion_step(
         session.stale = false;
         return Ok(Step::Idle);
     }
+    fault.fail_step()?;
     let tx = conn.unchecked_transaction().map_err(sqlite)?;
     if session.types.is_none() {
         session.types = Some(Registry::load(&tx)?);
@@ -1300,39 +1336,42 @@ fn recoercion_step(
         None => Step::Idle,
     };
     tx.commit().map_err(sqlite)?;
+    session.retry_at = None;
     match &step {
         Step::Idle => session.stale = false,
         Step::More => {}
         // Views asked while the type was marked were refused: tell them again.
         Step::Finished(name) => {
-            if let Some(observer) = &hooks.observer
-                && let Some(path) = registry::active_path(conn, name)?
-                && let Ok(path) = serat_core::VaultPath::new(&path)
-            {
-                announce(
-                    observer,
-                    CommittedBatch {
-                        ops: 1,
-                        paths: vec![path],
-                    },
-                );
+            if let Some(observer) = &hooks.observer {
+                // Announced whether or not a note still declares the name: a deleted
+                // or emptied type was being waited for too.
+                let paths = registry::active_path(conn, name)
+                    .ok()
+                    .flatten()
+                    .and_then(|path| serat_core::VaultPath::new(&path).ok())
+                    .into_iter()
+                    .collect();
+                announce(observer, CommittedBatch { ops: 1, paths });
             }
         }
     }
     Ok(step)
 }
 
-/// [`recoercion_step`] with no caller to answer. A failure is reported and the work
-/// stays marked; the next barrier or writer takes it up again.
+/// [`recoercion_step`] with no caller to answer. A failure is reported, the work stays
+/// marked and is retried after [`RECOERCION_RETRY`].
 fn recoercion_turn(
     conn: &Connection,
     session: &mut Session,
     fault: &FaultInjector,
     hooks: &CommitHooks,
 ) {
+    if session.retry_at.is_some_and(|at| Instant::now() < at) {
+        return;
+    }
     if let Err(error) = recoercion_step(conn, session, fault, hooks) {
         eprintln!("serat: index: re-coercion failed: {error}");
-        session.stale = false;
+        session.retry_at = Some(Instant::now() + RECOERCION_RETRY);
     }
 }
 

@@ -120,6 +120,12 @@ pub fn name_from_stem(stem: &str) -> String {
 /// Validate a type note (ADR-0021 decision 1). `stem` is its file name without the
 /// extension.
 ///
+/// The name `type` is reserved: the index never puts such a declaration in force, and
+/// says so when the type notes are read.
+///
+/// An empty `values` or `default` (`values:`, which YAML reads as nothing, or `[]`) is
+/// the key left out, not an enumeration nothing belongs to.
+///
 /// An entry with anything invalid in it is refused whole and reported; the others
 /// stand. There is no last-good declaration: the result depends on these bytes only.
 #[must_use]
@@ -128,9 +134,9 @@ pub fn declare(raw: &RawTypeNote, stem: &str) -> Declaration {
     let name = written.map_or_else(|| name_from_stem(stem), str::to_owned);
     let mut problems = Vec::new();
     let mut spec = None;
-    if name == TYPE_NOTE {
-        problems.push(format!("the name `{TYPE_NOTE}` is reserved"));
-    } else if let Some(entries) = &raw.fields {
+    // A type named [`TYPE_NOTE`] is read like any other, so that renaming a file-named
+    // one loses nothing; the index never puts it in force.
+    if let Some(entries) = &raw.fields {
         let mut fields: Vec<FieldSpec> = Vec::new();
         for (at, entry) in entries.iter().enumerate() {
             match field_spec(entry, &mut problems) {
@@ -230,7 +236,8 @@ fn field_spec(entry: &RawEntry, problems: &mut Vec<String>) -> Result<FieldSpec,
             Err(format!("`{value}` is not a {}", kind.declared()))
         }
     };
-    let values = match get("values") {
+    let given = |key: &str| get(key).filter(|v| !matches!(v, RawValue::List(l) if l.is_empty()));
+    let values = match given("values") {
         None => None,
         Some(RawValue::List(values)) => {
             values.iter().try_for_each(coerces)?;
@@ -238,7 +245,7 @@ fn field_spec(entry: &RawEntry, problems: &mut Vec<String>) -> Result<FieldSpec,
         }
         Some(RawValue::Scalar(_)) => return Err("`values` is not a list".to_owned()),
     };
-    let default = match get("default") {
+    let default = match given("default") {
         None => None,
         Some(RawValue::Scalar(value)) => Some(vec![value.clone()]),
         Some(RawValue::List(items)) if list => Some(items.clone()),
@@ -338,22 +345,29 @@ mod tests {
     }
 
     #[test]
-    fn the_stem_names_an_unnamed_type_and_type_is_reserved() {
+    fn the_stem_names_an_unnamed_type() {
         let found = declared(vec![]);
         assert_eq!(
             (found.name.as_str(), found.name_from_file),
             ("project", true)
         );
         assert_eq!(found.spec.expect("spec").fields, []);
-        let reserved = declare(
-            &RawTypeNote {
-                name: Some("type".to_owned()),
-                fields: Some(vec![]),
-            },
-            "x",
-        );
-        assert_eq!(reserved.spec, None);
         assert_eq!(declare(&RawTypeNote::default(), "x").spec, None);
+    }
+
+    #[test]
+    fn an_empty_values_or_default_is_left_out() {
+        let found = declared(vec![RawEntry {
+            keys: ["values", "default"]
+                .map(|k| (k.to_owned(), RawValue::List(Vec::new())))
+                .into_iter()
+                .chain([("name".to_owned(), RawValue::Scalar("a".to_owned()))])
+                .collect(),
+            broken: false,
+        }]);
+        let field = &found.spec.expect("spec").fields[0];
+        assert_eq!((&field.values, &field.default), (&None, &None));
+        assert!(found.problems.is_empty());
     }
 
     #[test]
