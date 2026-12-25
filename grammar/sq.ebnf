@@ -57,13 +57,16 @@ rollup       = "rollup" , "(" , ( "out" | "in" ) ,
                [ "[" , expr , "]" ] ,            (* read in the linked row's scope *)
                [ "." , rollup_field ] ,
                "," , aggregate , ")" ;
-rollup_field = [ "file" , "." ] , name ;         (* optional only with "count" *)
+rollup_field = [ "file" , "." ] , name ;         (* optional only with "count".
+                  Every other aggregate needs a declared kind: lowering.md section 3 *)
 aggregate    = "sum" | "count" | "min" | "max" | "avg" ;
 
 
 (* ===== group by, select, sort, limit =====
    group_clause FOLDS: one result row per group. To keep every row and only
-   present them in groups, use "group by" inside view_clause. *)
+   present them in groups, use "group by" inside view_clause.
+   With group_clause, select_clause is required: "not-grouped" without it
+   (lowering.md section 5, pass 7). *)
 
 group_clause  = "group" , "by" , expr , { "," , expr } ;
 select_clause = "select" , select_item , { "," , select_item } ;
@@ -106,7 +109,9 @@ this_ref     = "this" , "." , [ "file" , "." ] , name ;
 (* ===== Functions: a closed list. No other name before "(" is accepted. =====
 
    Kinds: Text Num Date Bool List. "field" is a field_ref to a field, not to a
-   file attribute or a let. Any kind marked K must be the same throughout.
+   file attribute, a task attribute or a let: exists(due) under "from tasks" is
+   "kind-mismatch" (lowering.md section 4). Any kind marked K must be the same
+   throughout.
 
    today()                      -> Date    the user's local date
    week_start(Date)             -> Date    Monday
