@@ -127,9 +127,13 @@ fn a_five_megabyte_quoted_cell_is_split_under_its_own_row() {
 #[test]
 fn a_million_empty_rows_and_very_wide_ones_finish() {
     assert_eq!(read("lines.csv", &b"\n".repeat(1_000_000)).0, []);
-    let (blocks, truncated) = read("commas.csv", ",,\r\n".repeat(1_000_000).as_bytes());
-    assert_eq!((blocks.len(), truncated), (20_000, false));
-    assert_eq!(blocks[19_999].locator, "A999951:C1000000");
+    // Rows of nothing are counted and make no block.
+    let empty = ",,\r\n".repeat(999_999);
+    assert_eq!(read("commas.csv", empty.as_bytes()).0, []);
+    let (blocks, truncated) = read("last.csv", format!("{empty}a,,\r\n").as_bytes());
+    assert!(!truncated);
+    assert_eq!(located(&blocks).len(), 1);
+    assert_eq!(blocks[0].locator, "A999951:C1000000");
 
     // Cells cost JSON where they cost no text: no line may pass the supervisor's bound.
     let sparse = format!("{}x\n", ",".repeat(8000)).repeat(100);
@@ -161,6 +165,26 @@ fn what_is_not_well_formed_is_read_or_said() {
         matches!(&outcome, ExtractionOutcome::Failed { error, .. } if error == "unsupported"),
         "{outcome:?}"
     );
+}
+
+/// A record is held whole, with some 8 bytes for each of its cells: one of very many
+/// cells passes the memory cap, the worker aborts and that file is a cached `crashed`.
+/// Small limits, for a small file.
+#[test]
+fn a_record_past_the_memory_cap_is_a_cached_crash() {
+    let rig = Rig::new();
+    let (path, hash) = rig.write("commas.csv", &vec![b','; 8 * 1024 * 1024]);
+    let small = Limits {
+        memory_bytes: 48 * 1024 * 1024,
+        ..Limits::default()
+    };
+    let extractor = extractor(&rig, small);
+    let outcome = extractor.extract(&path, hash);
+    assert!(
+        matches!(&outcome, ExtractionOutcome::Failed { error, .. } if error == "crashed"),
+        "{outcome:?}"
+    );
+    assert!(extractor.is_current("text/csv", hash));
 }
 
 #[test]
