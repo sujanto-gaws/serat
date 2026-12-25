@@ -43,7 +43,7 @@ Order from the top: refusal, warnings, the view, the truncation line. Text is `-
 | Index unavailable | `index_unavailable` | One refusal line per index state | None |
 | Failed | Any other rejection | `The query could not be run.` | None |
 
-A re-run keeps the old rows on screen until the new answer arrives, and an identical answer redraws nothing. An answer of more than 50 cells (rows times columns) shows its header and reserved room at once, and its rows are appended in chunks, each after a painted frame (NFR-PRF-02, task #309). Over a result already shown, the new one is built out of sight and replaces it when whole; an answer that arrives meanwhile is drawn after it. The contract caps a result at 500 rows and returns it in one piece, so architecture §9.1's "first page immediately" is met by drawing those rows in chunks off the update cycle; nothing streams from the engine.
+A re-run keeps the old rows on screen until the new answer arrives, and an identical answer redraws nothing. An answer of more than 50 cells (rows times columns) shows its header and reserved room at once, and its rows are appended in chunks, each after a painted frame (NFR-PRF-02, task #309). Over a result already shown, the new one is built out of sight and replaces it when whole; an answer that arrives meanwhile is drawn after it. The contract caps a result at 500 rows and returns it in one piece, so architecture §9.1's "first page immediately" is met by drawing those rows in chunks off the update cycle; nothing streams from the engine. A long table draws only its window (*Long tables*, task #319), so the chunked draw fills the window and no more.
 
 **Warning band.** One line per warning: `accent-secondary-bg` fill, 3px left rule in `accent-secondary`, `text-primary`. It sits above the view, because a note under 500 rows is not seen.
 
@@ -71,7 +71,7 @@ Shared by every view kind. Values are text nodes, never markup.
 
 | Value | Shown as | Alignment |
 |---|---|---|
-| Text | As written; wraps | Left |
+| Text | As written; wraps, except in a long table | Left |
 | Number (kind `num`, or a numeric string under `any`, below) | As written, no digit grouping (a year must not read `2,026`), tabular figures | Right |
 | Date | As written, in `<time>`; a time keeps its `T` | Left |
 | Bool | A glyph pair: check mark `✓` (U+2713) for true, ballot cross `✗` (U+2717) for false, both `text-primary`, each with hidden text `true` or `false`. Not a checkbox: nothing here can be ticked | Left |
@@ -107,6 +107,18 @@ Unresolved links are found with the `resolve_links` resolver live preview alread
 | Link values (no kind of their own) | By the label shown | As their column |
 
 The caret is a CSS chevron in `currentColor`, up for ascending and down for descending, `aria-hidden`; unsorted headers show none at rest and a `text-tertiary` chevron on hover or focus. The sort is held in memory for the block (note path and block text), survives the caret entering and leaving, and is never written. When the result is truncated, the truncation line also says that only the rows shown are sorted.
+
+#### Long tables (task #319)
+
+A table of more than 30 lines (rows and group headings together) is **windowed**: only the lines in view, six beyond each edge and the line that holds the keyboard are in the DOM, and empty spacer rows hold the room of the others. A table of 30 lines or fewer is as above. The list, board, calendar and gallery are unchanged.
+
+- The table has its own scroll box, 24 UI lines high (`calc(var(--serat-type-ui-line) * 24)`), scrolling both ways. The block's height does not change as rows are drawn, so nothing below it moves. The header stays at the top of the box, on `surface`, over a `border-strong` rule.
+- Cells do not wrap, and are cut with an ellipsis at 32em (*Windowed tables* gives the ruling and how the whole text is read), so every line is one row high. The height is measured once, from the first row drawn. A column is as wide as its longest text among all the rows, up to the cut, so it does not change width while scrolling (longest by character count, so a column of wide letters can still grow).
+- A line under the box says `500 rows`, unless the result is truncated.
+- Sorting orders all the rows, not the drawn ones. The box keeps its scroll position through a sort, a re-run and the caret passing through the block; none of this is written.
+- The arrows, `Home`, `End` and `⌘` with them move over all the rows; a move to a row out of view scrolls the box to it. The row holding the tab stop stays in the DOM when the reader scrolls away, so the focus is not lost, and the next key brings it back into view.
+- A press on the box's scrollbar does not reveal the source.
+- Only drawn rows can be selected with the mouse or found by the webview's find.
 
 ### List
 
@@ -159,12 +171,13 @@ The result is one Tab stop (two or three with calendar buttons), so a long table
 | Sort by the focused header | `↵` or `Space` |
 | Leave the result for the editor | `Esc` |
 
-Arrow keys stop at the edges. In a board, `←` `→` change column and `↑` `↓` change card. Keys pressed inside the result belong to it, not to CodeMirror. A click on a link or button acts; a click anywhere else places the caret and reveals the source. After a redraw, focus returns to the same row and column, or the nearest that exists.
+Arrow keys stop at the edges. In a board, `←` `→` change column and `↑` `↓` change card. Keys pressed inside the result belong to it, not to CodeMirror. A click on a link or button acts; a click anywhere else places the caret and reveals the source. After a redraw, focus returns to the same row and column, or the nearest that exists. In a long table the arrows count every row, drawn or not.
 
 ## Accessibility
 
 - The block is `role="group"` with `aria-label="Query result"`.
 - A table is a native `table` with `role="grid"`, `th scope="col"` and `scope="rowgroup"`, `aria-sort` on the sorted header, and a roving `tabindex`. The calendar is the same with full dates as cell labels. Lists, boards and galleries are lists; each board column is a `section` labelled with its value and count.
+- A long table says its full size: `aria-rowcount` on the table (rows and group headings, plus the header) and `aria-rowindex` on every row in the DOM, so a screen reader announces "row 57 of 501" though about 30 rows are there. Spacer rows and the column-width row are `aria-hidden`. Each group's `tbody` carries its heading and count as `aria-label`, for when the heading row is not drawn. A screen reader's browse mode reaches only the rows drawn; the arrows of the grid reach them all. Scrolling says nothing, and the live region says the same line as for a short table (`Query result: 500 rows.`).
 - **One polite, atomic live region per block**, present before its content. It says the result line and then every warning: `Query result: first 500 rows. This query is costly: …`. For a refusal it says the refusal. A compile error says the heading and the first message. It speaks only when its text differs from what it last said for this block, so re-runs and the caret passing through are silent. Sorting says `Sorted by due, ascending.`
 - Focus is a 2px `border-focus` outline with `--serat-focus-ring-offset`. Link and Bool states never rest on colour alone. No motion.
 

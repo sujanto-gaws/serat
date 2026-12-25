@@ -1,5 +1,9 @@
 // Keyboard focus inside a query result (task #291; NFR-USE-01, docs/03-design/ui/query-block.md
 // "Keyboard map"). The result is one Tab stop: one cell, card or item is tabbable and the arrows move it.
+// In a windowed table (queryWindow.ts) places are counted over every line, drawn or not; the line that
+// holds the tab stop is kept in the DOM, and moving to another draws it first.
+
+import { rowWindows } from "@/editor/queryWindow";
 
 type Matrix = Array<Array<HTMLElement | null>>;
 
@@ -11,6 +15,9 @@ export interface Kept {
   extra: number;
 }
 
+/** Stands for a cell of a line that is not in the DOM. Never attached. */
+const UNDRAWN = document.createElement("td");
+
 const list = <T extends Element>(root: ParentNode, selector: string): T[] => [...root.querySelectorAll<T>(selector)];
 const visible = (node: HTMLElement): boolean => getComputedStyle(node).display !== "none";
 const column = (items: HTMLElement[]): Matrix => items.map((item) => [item]);
@@ -20,8 +27,18 @@ function matrix(body: HTMLElement): Matrix {
   const view = body.querySelector<HTMLElement>("[data-roving]");
   if (!view) return [];
   switch (view.dataset.roving) {
-    case "table":
-      return list<HTMLTableRowElement>(view, "tr").map((tr) => [...tr.cells].map((cell) => cell.querySelector<HTMLElement>(":scope > .serat-query-sort") ?? cell));
+    case "table": {
+      const cells = (tr: HTMLTableRowElement): HTMLElement[] => [...tr.cells].map((cell) => cell.querySelector<HTMLElement>(":scope > .serat-query-sort") ?? cell);
+      const rows = rowWindows.get(view);
+      if (!rows) return list<HTMLTableRowElement>(view, "tr").map(cells);
+      const head = list<HTMLTableRowElement>(view, "thead tr").map(cells);
+      return head.concat(
+        Array.from({ length: rows.count }, (_, line) => {
+          const tr = rows.row(line);
+          return tr ? cells(tr) : Array<HTMLElement>(rows.isHeader(line) ? 1 : rows.columns).fill(UNDRAWN);
+        }),
+      );
+    }
     case "calendar": {
       const weeks = list<HTMLTableRowElement>(view, "tbody tr");
       let days: Matrix = weeks.map((tr) => [...tr.cells].map((cell) => (cell.dataset.date ? cell : null)));
@@ -77,6 +94,11 @@ export class ResultFocus {
     return [r, cols.reduce((best, next) => (Math.abs(next - col) < Math.abs(best - col) ? next : best))];
   }
 
+  private window() {
+    const view = this.body.querySelector<HTMLElement>("[data-roving]");
+    return view ? rowWindows.get(view) : undefined;
+  }
+
   /** Makes exactly one item tabbable. */
   private apply(grid: Matrix): HTMLElement | null {
     let start = this.at;
@@ -87,6 +109,11 @@ export class ResultFocus {
     const at = this.nearest(grid, start);
     if (!at) return null;
     this.at = at;
+    const rows = this.window();
+    if (rows) {
+      rows.pin(at[0] > 0 ? at[0] - 1 : null); // row 0 is the header
+      grid = matrix(this.body);
+    }
     for (const item of grid.flat()) {
       if (!item) continue;
       item.tabIndex = -1;
@@ -100,6 +127,11 @@ export class ResultFocus {
   private focus(grid: Matrix, at: [number, number]): void {
     this.at = at;
     this.placed = true;
+    const rows = this.window();
+    if (rows && at[0] > 0) {
+      rows.reveal(at[0] - 1);
+      grid = matrix(this.body);
+    }
     this.apply(grid)?.focus();
   }
 
@@ -142,8 +174,10 @@ export class ResultFocus {
     if (kept) this.at = kept.at;
     const target = this.apply(grid);
     if (!kept) return;
-    if (kept.extra >= 0) this.extras()[kept.extra]?.focus();
-    else if (target) (controls(target)[kept.control] ?? target).focus();
+    // A windowed table keeps the reader's place: a redraw must not scroll its box to the focused row.
+    const options = { preventScroll: this.window() !== undefined };
+    if (kept.extra >= 0) this.extras()[kept.extra]?.focus(options);
+    else if (target) (controls(target)[kept.control] ?? target).focus(options);
   }
 
   /** Handles a key pressed on an item; false when the key is not the result's. */

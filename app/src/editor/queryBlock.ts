@@ -8,10 +8,12 @@ import { type EditorState, Facet, type Range, StateEffect } from "@codemirror/st
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 
+import { cellFullText } from "@/editor/queryCellBox";
 import { type DrawStep, drawInChunks } from "@/editor/queryDraw";
-import { decorateLinks } from "@/editor/queryLinks";
-import { type QueryActions, type RenderContext, renderQueryState } from "@/editor/queryRender";
+import { decorateLinks, type Resolved, styleLinks } from "@/editor/queryLinks";
+import { linkTargets, type QueryActions, type RenderContext, renderQueryState } from "@/editor/queryRender";
 import { ResultFocus } from "@/editor/queryRoving";
+import { rowWindows } from "@/editor/queryWindow";
 import type { QueryRunner, QueryState } from "@/editor/queryRunner";
 
 export interface QueryHost {
@@ -184,6 +186,7 @@ export class QueryWidget extends WidgetType {
     root.append(status, body);
 
     const focus = new ResultFocus(body);
+    const fullText = cellFullText(root);
     const toSource = (offset = 0): void => {
       const fence = fenceOfBlock(view, root);
       if (!fence) return;
@@ -195,6 +198,10 @@ export class QueryWidget extends WidgetType {
         event.preventDefault();
         event.stopPropagation();
         toSource();
+      } else if (event.key === "Escape" && fullText.close()) {
+        // The first Escape shuts a cell's full text; the next one is the result's.
+        event.preventDefault();
+        event.stopPropagation();
       } else if (focus.key(event)) {
         event.preventDefault();
         event.stopPropagation();
@@ -216,7 +223,21 @@ export class QueryWidget extends WidgetType {
      * takes must not keep restarting it. */
     let waiting: QueryState | null = null;
     let alive = true;
-    const links = (): void => decorateLinks(body, this.path, this.host.actions, () => alive && view.requestMeasure());
+    /** What links resolved to, for the rows a windowed table draws later. */
+    const known: Resolved = new Map();
+    const measure = (): void => void (alive && view.requestMeasure());
+    const links = (): void => {
+      const shownView = body.querySelector<HTMLElement>(":scope > div > [data-roving]");
+      const more = shownView && rowWindows.has(shownView) && current?.answer ? linkTargets(current.answer) : [];
+      decorateLinks(body, this.path, this.host.actions, measure, known, more);
+    };
+    const windowed = (whole: boolean): void => {
+      const shownView = body.querySelector<HTMLElement>(":scope > div > [data-roving]");
+      const rows = shownView ? rowWindows.get(shownView) : undefined;
+      if (!rows) return;
+      rows.onInsert = (row) => styleLinks(row, known);
+      rows.attach(whole);
+    };
     const context: RenderContext = {
       actions: this.host.actions,
       fromPath: this.path,
@@ -236,6 +257,7 @@ export class QueryWidget extends WidgetType {
     };
     /** After the rows are all there: the tab stop, the links, the editor's measure. */
     const settled = (kept: ReturnType<ResultFocus["save"]>): void => {
+      windowed(true);
       focus.restore(kept);
       links();
       view.requestMeasure();
@@ -243,6 +265,7 @@ export class QueryWidget extends WidgetType {
     const render = (): void => {
       if (!current) return;
       stop();
+      fullText.close();
       const answer = current.answer;
       const cells = (answer?.rows.length ?? 0) * Math.max(answer?.columns.length ?? 0, 1);
       const steps: DrawStep[] = [];
@@ -261,6 +284,8 @@ export class QueryWidget extends WidgetType {
       // stay until then. A first draw shows its header and a placeholder, and fills in.
       const behind = body.querySelector("[data-roving]") !== null;
       const shownView = rendered.view!;
+      // A windowed table holds its own room: its box has a fixed height and spacers for what is not drawn.
+      const window = rowWindows.get(shownView);
       const remembered = context.memory.drawn?.rows === steps.length ? context.memory.drawn.height : null;
       if (behind) {
         drawing.className = "serat-query-pending";
@@ -268,7 +293,8 @@ export class QueryWidget extends WidgetType {
       } else {
         const kept = focus.save();
         body.replaceChildren(drawing);
-        reserve(shownView, steps.length, remembered);
+        if (!window) reserve(shownView, steps.length, remembered);
+        windowed(false);
         focus.restore(kept);
         view.requestMeasure();
       }
@@ -277,6 +303,7 @@ export class QueryWidget extends WidgetType {
         steps,
         drawing,
         (done) => {
+          if (window) return;
           const table = shownView.querySelector<HTMLTableElement>(":scope > .serat-query-table");
           // What is there, plus the rows to come at the last row's height: steady when rows are alike.
           if (!behind && remembered === null && table) {
@@ -293,7 +320,7 @@ export class QueryWidget extends WidgetType {
             drawing.className = "";
           }
           shownView.style.minHeight = "";
-          context.memory.drawn = { rows: steps.length, height: shownView.offsetHeight };
+          if (!window) context.memory.drawn = { rows: steps.length, height: shownView.offsetHeight };
           settled(kept);
           if (waiting) {
             current = waiting;
@@ -339,6 +366,8 @@ export class QueryWidget extends WidgetType {
   ignoreEvent(event: Event): boolean {
     if (event instanceof KeyboardEvent) return true;
     const target = event.target instanceof Element ? event.target : null;
+    // A press on the scrollbar of a windowed table lands on its box, and must not reveal the source.
+    if (target?.classList.contains("serat-query-windowed")) return true;
     return target?.closest("a, button") != null;
   }
 }
@@ -420,6 +449,7 @@ const queryTheme = EditorView.baseTheme({
     lineHeight: "var(--serat-type-ui-line)",
     color: "var(--serat-text-primary)",
     whiteSpace: "normal",
+    position: "relative", // holds a cell's full-text box
     containerType: "inline-size",
   },
   ".serat-query-status, .serat-query-hidden": { position: "absolute", width: "1px", height: "1px", overflow: "hidden", clip: "rect(0 0 0 0)", whiteSpace: "nowrap" },
@@ -439,6 +469,46 @@ const queryTheme = EditorView.baseTheme({
   ".serat-query .serat-query-table th, .serat-query .serat-query-table td": { border: "0", borderBottom: "1px solid var(--serat-border-hairline)" },
   ".serat-query .serat-query-table thead th": { borderBottomColor: "var(--serat-border-strong)" },
   ".serat-query .serat-query-today .serat-query-day": { borderTop: "2px solid var(--serat-accent-interactive)" },
+  // A long table (queryWindow.ts): its own scroll box, one row to a line, the header held at the top.
+  ".serat-query .serat-query-windowed": { height: "calc(var(--serat-type-ui-line) * 24)", overflow: "auto", overflowAnchor: "none" },
+  ".serat-query .serat-query-windowed th, .serat-query .serat-query-windowed td": { whiteSpace: "nowrap" },
+  ".serat-query .serat-query-windowed thead th": {
+    position: "sticky",
+    top: "0",
+    zIndex: "1",
+    background: "var(--serat-surface)",
+    boxShadow: "inset 0 -1px 0 var(--serat-border-strong)", // a collapsed border does not move with it
+  },
+  // Padding and as much negative margin: the cut leaves room for a link's focus ring.
+  ".serat-query-cut": {
+    maxWidth: "32em",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    padding: "var(--serat-space-1) var(--serat-space-2)",
+    margin: "calc(-1 * var(--serat-space-1)) calc(-1 * var(--serat-space-2))",
+  },
+  ".serat-query-full": {
+    position: "absolute",
+    zIndex: "2",
+    boxSizing: "border-box",
+    width: "max-content",
+    maxWidth: "min(32em, 100%)",
+    maxHeight: "calc(var(--serat-type-ui-line) * 12)",
+    overflow: "hidden",
+    overflowWrap: "anywhere",
+    padding: "var(--serat-space-1) var(--serat-space-2)",
+    background: "var(--serat-surface-overlay)",
+    boxShadow: "var(--serat-elevation-overlay)",
+    border: "1px solid var(--serat-border-hairline)",
+    borderRadius: "var(--serat-radius-md)",
+  },
+  ".serat-query-windowed tr[data-line]": { height: "var(--query-row, auto)" },
+  ".serat-query .serat-query-windowed .serat-query-spacer td": { padding: "0", border: "0" },
+  // The column-width row: no height, not seen. Not `visibility: collapse`, which engines treat differently,
+  // nor `display: none`, which would take its widths away.
+  ".serat-query .serat-query-sizer td": { paddingTop: "0", paddingBottom: "0", border: "0", lineHeight: "0", visibility: "hidden" },
+  ".serat-query-sizer .serat-query-cut": { height: "0", paddingTop: "0", paddingBottom: "0", marginTop: "0", marginBottom: "0" },
   ".serat-query-uncoerced": { color: "var(--serat-text-secondary)", textDecoration: "underline dotted" },
   ".serat-query-code": { fontFamily: "var(--serat-font-mono)" },
   ".serat-query th.serat-query-num, .serat-query td.serat-query-num": { textAlign: "right", fontVariantNumeric: "tabular-nums" },

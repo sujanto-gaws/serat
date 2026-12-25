@@ -5,6 +5,9 @@
 // Playwright project "scenarios" (depends on "controls"). `query` is answered by the harness (no Tauri, no index):
 // the figures are the widget's draw, not the query's run time.
 //
+// Task #319: a table of more than 30 lines is windowed, so "all rows" below means the window is filled: the
+// table says its row count, rows are in it and no draw is under way (`drawnRows`).
+//
 //   sq-cached-100  100 rows x 5 columns = 500 cells, cached. The widget draws it in chunks (task #309,
 //                  `DRAW_INLINE_CELLS`): the measured key is the ArrowLeft that takes the caret out of the fence,
 //                  which paints the header and the reserved room. The time to the last row is printed beside it.
@@ -38,6 +41,13 @@ const HEAD = ["## Section 0", "", "```sq", 'table status, due, priority, owner f
 const NOTE = [...HEAD, ...buildFixtureNote(FIXTURE_NOTE_LINE_COUNT - HEAD.length).split("\n")].join("\n");
 
 const WIDGET = '[data-testid="serat-editor"] .serat-query';
+/** The rows of a windowed table of `rows` rows whose draw has ended. */
+const drawnRows = (rows: number) => `.serat-query-body:not([aria-busy]) table[aria-rowcount="${rows + 1}"] tr[data-line]`;
+/** Waits for the draw to end, and asserts that only a window of the rows is in the DOM. */
+async function expectDrawn(page: Page, rows: number, timeout?: number): Promise<void> {
+  await expect(page.locator(`${WIDGET} ${drawnRows(rows)}`).first()).toBeAttached({ timeout });
+  expect(await page.locator(`${WIDGET} ${drawnRows(rows)}`).count()).toBeLessThan(60);
+}
 const CADENCES: [string, Cadence][] = [["strict", { kind: "strict" }], ["swept", { kind: "swept", seed: 1 }]];
 
 interface Mock { rows: number; gated: boolean; calls: number; release: (() => void) | null; releasedAt: number; paintMs: number | null }
@@ -81,8 +91,8 @@ async function installQueryMock(page: Page, rows: number): Promise<void> {
           let root: ShadowRoot | undefined;
           const tick = () => {
             root ??= roots().find((r) => r.querySelector(".serat-query"));
-            const n = (root ?? document).querySelectorAll(".serat-query tbody tr").length;
-            if (n === mock.rows) setTimeout(() => ((mock as any).completeMs = performance.now() - mock.releasedAt), 0);
+            const done = (root ?? document).querySelector(`.serat-query-body:not([aria-busy]) table[aria-rowcount="${mock.rows + 1}"] tr[data-line]`);
+            if (done) setTimeout(() => ((mock as any).completeMs = performance.now() - mock.releasedAt), 0);
             else requestAnimationFrame(tick);
           };
           requestAnimationFrame(tick);
@@ -153,7 +163,7 @@ async function drawn(page: Page, rows: number, subject: { editor: import("@playw
   await page.waitForFunction(() => typeof (window as unknown as Win).__seratBenchOpenNote === "function", null, { timeout: 10_000 });
   await open(page, "__bench__.md");
   await subject.editor.getByText("Section 0").first().waitFor({ timeout: 10_000 });
-  await expect(page.locator(`${WIDGET} tbody tr`)).toHaveCount(rows, { timeout: 10_000 });
+  await expectDrawn(page, rows, 10_000);
   const { refreshIntervalMs } = await installCapture(page);
   await caretAboveFence(page, subject.editor);
   await new Promise((r) => setTimeout(r, 600));
@@ -182,7 +192,7 @@ test.describe("sq block widget", () => {
         await page.keyboard.press("ArrowRight");
         await expect(page.locator(WIDGET)).toHaveCount(0);
         await page.keyboard.press("ArrowLeft");
-        await expect(page.locator(`${WIDGET} tbody tr`)).toHaveCount(rows);
+        await expectDrawn(page, rows);
         await new Promise((r) => setTimeout(r, 600));
         const calls = await page.evaluate(() => (window as unknown as Win).__mock.calls);
         await watchToPaint(page, "ArrowLeft");
@@ -203,26 +213,26 @@ test.describe("sq block widget", () => {
         expect(leave.scores.length).toBe(SUBJECT_KEYS);
         expect(toPaint.length).toBe(SUBJECT_KEYS);
         expect(await page.evaluate(() => (window as unknown as Win).__mock.calls), "no query ran: every draw came from the cache").toBe(calls);
-        await expect(page.locator(`${WIDGET} tbody tr`)).toHaveCount(rows);
+        await expectDrawn(page, rows);
         // After the scored keys, so that they start cold (no warm-up).
         const complete: number[] = [];
         for (let i = 0; i < 30; i++) {
           await page.keyboard.press("ArrowRight");
           await expect(page.locator(WIDGET)).toHaveCount(0);
-          await page.evaluate((rows) => {
+          await page.evaluate((done) => {
             const w = window as any;
             w.__complete = null;
             document.addEventListener("keydown", (e) => {
               const root = ((w.__root ??= [...document.querySelectorAll("*")].map((el) => el.shadowRoot).find((r) => r?.querySelector(".cm-editor"))) as ShadowRoot);
               const tick = () => {
-                if (root.querySelectorAll(".serat-query tbody tr").length === rows) setTimeout(() => (w.__complete = performance.now() - e.timeStamp), 0);
+                if (root.querySelector(`.serat-query ${done}`)) setTimeout(() => (w.__complete = performance.now() - e.timeStamp), 0);
                 else requestAnimationFrame(tick);
               };
               requestAnimationFrame(tick);
             }, { capture: true, once: true });
-          }, rows);
+          }, drawnRows(rows));
           await page.keyboard.press("ArrowLeft");
-          await expect(page.locator(`${WIDGET} tbody tr`)).toHaveCount(rows);
+          await expectDrawn(page, rows);
           await page.waitForFunction(() => (window as any).__complete !== null);
           complete.push(await page.evaluate(() => (window as any).__complete));
         }
@@ -276,7 +286,7 @@ test.describe("sq block widget", () => {
           longestFirst = Math.max(longestFirst, await longestFrameSince(page, released));
           releases.push(got.at);
           paints.push(got.ms);
-          await expect(page.locator(`${WIDGET} tbody tr`)).toHaveCount(rows);
+          await expectDrawn(page, rows);
           await page.waitForFunction(() => (window as any).__mock.completeMs !== null);
           completes.push(await page.evaluate(() => (window as any).__mock.completeMs));
           await new Promise((r) => setTimeout(r, 300));
@@ -307,7 +317,7 @@ test.describe("sq block widget", () => {
         // (2) Typing above the table while the index changes under it.
         await page.evaluate(() => { (window as unknown as Win).__mock.gated = false; });
         await open(page, `typing-${label}.md`);
-        await expect(page.locator(`${WIDGET} tbody tr`)).toHaveCount(rows, { timeout: 10_000 });
+        await expectDrawn(page, rows, 10_000);
         await caretAboveFence(page, subject.editor);
         await new Promise((r) => setTimeout(r, 600));
         const calls0 = await page.evaluate((every) => {
