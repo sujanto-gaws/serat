@@ -224,13 +224,18 @@ fn begin_bulk_load_drops_ix_links_unresolved_and_end_bulk_load_restores_it() {
 
     let reader = schema::open(&path).expect("reader");
     // ix_links_unresolved, and the four foreign-key child indexes of user_version 7
-    // (architecture §4.4, task #51), which are built once after the load.
+    // (architecture §4.4, task #51) and the fields indexes (task #240), which are built
+    // once after the load.
     let names = [
         "ix_links_unresolved",
         "ix_links_src_block",
         "ix_fields_block",
         "ix_tasks_block",
         "ix_tasks_note",
+        "ix_fields_note_key",
+        "ix_fields_key_date",
+        "ix_fields_key_num",
+        "ix_fields_key_text",
     ];
     for name in names {
         assert!(

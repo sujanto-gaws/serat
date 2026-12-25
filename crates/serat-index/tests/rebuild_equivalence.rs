@@ -92,7 +92,7 @@ impl Snapshot {
             fields: rows(
                 &conn,
                 "SELECT n.path, f.key, f.val_text, f.val_num, f.val_date, f.val_bool,
-                        f.source, f.byte_start, f.byte_end
+                        f.source, f.byte_start, f.byte_end, f.lit_kind, f.on_task
                    FROM fields f JOIN notes n ON n.id = f.note_id
                   ORDER BY n.path, f.key, f.byte_start",
             ),

@@ -32,8 +32,8 @@ fn fixture() -> Connection {
          INSERT INTO links(src_note, src_block, dst_path, dst_fold, kind)
            SELECT (i - 1) % 780 / 13 + 1, (i - 1) % 780 + 1, 'x', 'x', 'wiki' FROM r;
          WITH RECURSIVE r(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM r WHERE i < 6000)
-         INSERT INTO fields(note_id, block_id, key, val_text, source)
-           SELECT (i - 1) % 780 / 13 + 1, (i - 1) % 780 + 1, 'k', 'v', 'inline' FROM r;
+         INSERT INTO fields(note_id, block_id, key, val_text, lit_kind, source, on_task)
+           SELECT (i - 1) % 780 / 13 + 1, (i - 1) % 780 + 1, 'k', 'v', 'text', 'inline', 0 FROM r;
          WITH RECURSIVE r(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM r WHERE i < 6000)
          INSERT INTO tasks(note_id, block_id, status, done)
            SELECT (i - 1) % 780 / 13 + 1, (i - 1) % 780 + 1, ' ', 0 FROM r;",

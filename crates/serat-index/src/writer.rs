@@ -924,9 +924,9 @@ fn run(
     }
 }
 
-/// Capture the `blocks_fts` trigger definitions, `ix_links_unresolved` and the four
-/// foreign-key child indexes of user_version 7 (architecture §4.4, task #51), then
-/// drop them. The four exist only to serve the cascade on a delete; a rebuild deletes
+/// Capture the `blocks_fts` trigger definitions, `ix_links_unresolved`, the four
+/// foreign-key child indexes of user_version 7 (architecture §4.4, task #51) and the
+/// `fields` indexes, then drop them. The foreign-key four exist only to serve the cascade on a delete; a rebuild deletes
 /// nothing, so it builds them once in [`end_bulk_load`] instead of maintaining them.
 ///
 /// F-373 (task #82): a trigger is not the only per-row obligation a bulk load cannot
@@ -937,6 +937,10 @@ fn run(
 /// Dropping it here and rebuilding it once in [`end_bulk_load`] turns ~220,000
 /// incremental B-tree updates into one sorted build, the same trade this function
 /// already makes for `blocks_fts`'s triggers.
+///
+/// The four `fields` indexes (task #240) are the same trade again: FR-STR-04's inline
+/// grammar more than doubled the benchmark vault's field rows, and maintaining them
+/// per insert added about 2.5 s to a 20k rebuild. Nothing reads `fields` during a load.
 ///
 /// Both come out of `sqlite_master` rather than a second copy of the DDL, so what is
 /// restored is identical to what was delivered by construction rather than by a test
@@ -949,6 +953,8 @@ fn begin_bulk_load(conn: &Connection) -> Result<Vec<String>, IndexError> {
                   WHERE (type = 'trigger' AND tbl_name = 'blocks')
                      OR (type = 'index' AND name IN ('ix_links_unresolved',
                          'ix_links_src_block', 'ix_fields_block', 'ix_tasks_block',
+                         'ix_fields_note_key', 'ix_fields_key_date', 'ix_fields_key_num',
+                         'ix_fields_key_text',
                          'ix_tasks_note'))
                   ORDER BY type, name",
             )

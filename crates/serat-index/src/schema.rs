@@ -33,7 +33,7 @@ pub const DDL: &str = include_str!("../../../schema/001_init.sql");
 /// other value is deleted and rebuilt. It must equal the `PRAGMA user_version` in
 /// [`DDL`], which is asserted by a test rather than remembered by two people — under
 /// ADR-0002 a silent drift costs every user a full reindex.
-pub const INDEX_VERSION: i64 = 13;
+pub const INDEX_VERSION: i64 = 14;
 
 /// What an existing database turned out to be.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -532,6 +532,33 @@ mod tests {
             inspect(&dir.path().join("index.db")).expect("inspect"),
             IndexState::Absent
         );
+    }
+
+    #[test]
+    fn the_version_14_constraints_hold() {
+        let conn = open_in_memory().expect("open");
+        bootstrap(&conn).expect("bootstrap");
+        conn.execute_batch(
+            "INSERT INTO notes (id, path, kind, mtime, size, hash)
+                  VALUES (1, 'a.md', 'note', 0, 0, ''), (2, 'b.md', 'note', 0, 0, '');
+             INSERT INTO types (note_id, name, name_src, spec_json, spec_hash, active)
+                  VALUES (1, 'project', 'key', '{}', 'h', 1);
+             INSERT INTO types_stale (name) VALUES ('project');",
+        )
+        .expect("valid rows");
+        for refused in [
+            // A second active declaration, and an active note that declares nothing.
+            "INSERT INTO types (note_id, name, name_src, spec_json, spec_hash, active)
+                  VALUES (2, 'project', 'file', '{}', 'h', 1)",
+            "INSERT INTO types (note_id, name, name_src, active) VALUES (2, 'x', 'file', 1)",
+            // A frontmatter field is never a task's; neither new column has a default.
+            "INSERT INTO fields (note_id, key, lit_kind, source, on_task)
+                  VALUES (1, 'k', 'text', 'frontmatter', 1)",
+            "INSERT INTO fields (note_id, key, lit_kind, source) VALUES (1, 'k', 'text', 'frontmatter')",
+            "INSERT INTO fields (note_id, key, source, on_task) VALUES (1, 'k', 'frontmatter', 0)",
+        ] {
+            assert!(conn.execute(refused, []).is_err(), "{refused}");
+        }
     }
 
     #[test]
