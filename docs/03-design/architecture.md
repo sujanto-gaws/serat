@@ -398,12 +398,10 @@ P1 needs five reads and has no SQ (C-03, ADR-0010: SQ is P2). Each read is a **f
 | `INDEX_VERSION` | Task | What changed |
 |---|---|---|
 | 14 | #240 | Declared types, typed coercion, task-line ownership, the extraction columns |
-| 15 | #251 | Link rows only, no DDL: a Markdown link in a nested list item is one row, not one per level |
-| 16 | #270 | `notes.local` for online-only files, at the end of this section |
+| 15 | #251 | Derivation only, one `links` row per nested Markdown link |
+| 16 | #270 | DDL only, `notes.local` for online-only files (end of this section) |
 
 There is no migration: every index of an earlier version is rebuilt on first open (ADR-0002, §4.3). **The extraction columns exist and nothing fills them yet:** `upsert_asset` writes `mime` and `bytes`, so every asset row is `pending` until the extraction queue ships (#260). The type-note format, the coercion rules and the reload rule are ADR-0021; what the implementation settled is its Amendment 1 §6.
-
-15 (#251): derivation only, one `links` row per nested Markdown link
 
 **`types`: one row per type note** (FR-STR-01, FR-STR-02). It is a cache of declarations whose source is the notes (C-02).
 

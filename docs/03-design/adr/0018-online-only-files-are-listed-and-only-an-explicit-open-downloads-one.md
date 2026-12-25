@@ -280,7 +280,7 @@ Task #241 part 1, by the architect. Owner decision D7 puts FR-VLT-12 early in P2
 - **C7. `AssetInfo::local` is `Option<bool>`, not `bool`.** On Linux a `bool` would have to claim "local", which item 1 forbids. The switcher's `local` stays a `bool` because it comes from the index, where `false` is the only value the front end may show.
 - **C8. `note_opened` on a not-local file returns `IpcError::NotLocal` and registers no base.** Item 8 says such a pane is "accepted". But the command needs the hash of bytes the pane has read, and a restored pane has none. So a restored pane does not call it until the user downloads the file.
 - **C9. The test seam cannot be `#[cfg(test)]`.** That is invisible to other crates' tests. serat-vault's override goes under its existing `test-hooks` feature, which serat-app's release guard already keeps out of shipped builds. serat-index needs no seam: a `NoteSource` wrapper is enough.
-- **C10. The schema version is the next free one when the branch merges.** #240 owns 14. If it merges first, this is 15. The two never share a number. *(#240 took 14 and #251 took 15, so this is 16, task #270.)*
+- **C10. The schema version is the next free one when the branch merges.** No two changes share a number. *(It is 16, task #270: #240 took 14 and #251 took 15.)*
 
 **Accepted consequence, not seen before:** freeing a type note withdraws its type declaration (ADR-0021), because the index holds what a rebuild could read. The count of online-only files is what explains it.
 
