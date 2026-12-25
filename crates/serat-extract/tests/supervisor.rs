@@ -22,7 +22,7 @@ const BYTES: &[u8] = b"Title\nfirst line\nsecond line\n";
 /// still starts the worker and reads its `Hello` inside it (#317).
 fn short() -> Limits {
     Limits {
-        wall_clock_ms: 5_000,
+        wall_clock_ms: 3_000,
         ..Limits::default()
     }
 }
@@ -423,6 +423,17 @@ fn a_worker_past_the_memory_cap_is_stopped() {
     assert_eq!(failed(&outcome), "crashed");
 }
 
+/// Whether a process was started from a binary under `dir`.
+fn runs_from(dir: &std::path::Path) -> bool {
+    let dir = dir.as_os_str().as_encoded_bytes();
+    std::fs::read_dir("/proc")
+        .expect("proc")
+        .flatten()
+        .any(|process| {
+            std::fs::read(process.path().join("cmdline")).is_ok_and(|line| line.starts_with(dir))
+        })
+}
+
 #[test]
 fn bytes_that_are_not_the_hashed_ones_give_nothing_and_no_entry() {
     let rig = Rig::new();
@@ -434,9 +445,16 @@ fn bytes_that_are_not_the_hashed_ones_give_nothing_and_no_entry() {
     let (path, hash) = rig.write("b.pdf", BYTES);
     let extractor = rig.extractor("slow-hello");
     let file = rig.vault().join("b.pdf");
+    let worker = rig.workers("slow-hello");
     let outcome = std::thread::scope(|scope| {
         scope.spawn(|| {
-            std::thread::sleep(Duration::from_millis(150));
+            // The size is taken before the worker is spawned. This still races the
+            // worker's 500 ms wait before `Hello`, after which the file is sent.
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !runs_from(&worker) {
+                assert!(Instant::now() < deadline, "no worker");
+                std::thread::sleep(Duration::from_millis(5));
+            }
             std::fs::write(file, b"Ti").expect("truncate");
         });
         extractor.extract(&path, hash)
@@ -488,6 +506,7 @@ fn shutdown_ends_a_running_worker_at_once() {
     let rig = Rig::new();
     let (path, hash) = rig.write("a.pdf", BYTES);
     let extractor = rig.extractor("hang");
+    let started = Instant::now();
     let outcome = std::thread::scope(|scope| {
         scope.spawn(|| {
             std::thread::sleep(Duration::from_millis(300));
@@ -498,6 +517,8 @@ fn shutdown_ends_a_running_worker_at_once() {
     // `io` is the shutdown's answer. Left to the clock, the worker would give
     // `timed_out`.
     assert_eq!(deferred(&outcome), "io");
+    // At once: well inside the default clock of 60 s.
+    assert!(started.elapsed() < Duration::from_secs(30));
     assert_eq!(rig.cache_files(), Vec::<PathBuf>::new());
 }
 
