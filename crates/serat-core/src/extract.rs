@@ -74,8 +74,9 @@ pub enum ExtractionOutcome {
         /// The failure kind's name, for a log.
         error: String,
     },
-    /// The platform cannot confine a worker, so extraction is off for the session.
-    /// Leave the row `pending`, stop the queue and say so (NFR-SEC-03).
+    /// The file needs a worker and the platform cannot confine one, so no new
+    /// extraction is made this session. Leave the row `pending`, set it aside and say
+    /// so (NFR-SEC-03). Rows the cache answers are still served (ADR-0024 Amendment 3).
     Off,
     /// No extractor claims the file, or its worker is not installed (FR-BIN-10).
     Unavailable,

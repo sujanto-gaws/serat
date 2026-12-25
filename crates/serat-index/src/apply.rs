@@ -24,7 +24,7 @@ use serat_core::{
     Link, LinkKind, NoteKind, NoteMeta, ParsedNote, ScalarKind, Task, VaultPath, fold_case,
 };
 
-use crate::extraction::{Key, Write};
+use crate::extraction::{GROUP_BLOCKS, GROUP_BYTES, Key, Write};
 use crate::registry::{self, Registry};
 use crate::resolve;
 use crate::schema::sqlite;
@@ -591,6 +591,38 @@ fn delete_blocks(tx: &Transaction<'_>, note_id: i64) -> Result<(), IndexError> {
     Ok(())
 }
 
+/// Delete the first of a note's blocks, as many as one group of the extraction queue
+/// may carry. Returns whether it deleted any.
+fn clear_blocks(tx: &Transaction<'_>, note_id: i64) -> Result<bool, IndexError> {
+    let mut statement = tx
+        .prepare_cached(
+            "SELECT ord, octet_length(text) FROM blocks WHERE note_id = ?1 ORDER BY ord",
+        )
+        .map_err(sqlite)?;
+    let mut rows = statement.query(params![note_id]).map_err(sqlite)?;
+    let (mut upto, mut count, mut bytes) = (None, 0, 0);
+    while count < GROUP_BLOCKS
+        && let Some(row) = rows.next().map_err(sqlite)?
+    {
+        let length: Option<i64> = row.get(1).map_err(sqlite)?;
+        bytes += usize::try_from(length.unwrap_or(0)).unwrap_or(0);
+        if count > 0 && bytes > GROUP_BYTES {
+            break;
+        }
+        upto = Some(row.get::<_, i64>(0).map_err(sqlite)?);
+        count += 1;
+    }
+    drop(rows);
+    let Some(upto) = upto else {
+        return Ok(false);
+    };
+    tx.prepare_cached("DELETE FROM blocks WHERE note_id = ?1 AND ord <= ?2")
+        .map_err(sqlite)?
+        .execute(params![note_id, upto])
+        .map_err(sqlite)?;
+    Ok(true)
+}
+
 /// The path of the asset a write is for, while its row is still `pending` with the
 /// same bytes and type. `None` discards the write (ADR-0024 decision 4 item 6).
 fn pending_asset(tx: &Transaction<'_>, key: &Key) -> Result<Option<VaultPath>, IndexError> {
@@ -626,11 +658,16 @@ pub(crate) fn extraction(
             }
             Ok((true, None))
         }
+        Write::Clear(key) => {
+            if pending_asset(tx, key)?.is_none() {
+                return Ok((false, None));
+            }
+            Ok((clear_blocks(tx, key.note_id)?, None))
+        }
         Write::Unavailable(key) => {
             let Some(path) = pending_asset(tx, key)? else {
                 return Ok((false, None));
             };
-            delete_blocks(tx, key.note_id)?;
             tx.prepare_cached(
                 "UPDATE assets SET extract_state = 'unavailable', content_hash = NULL,
                         extractor = NULL, extractor_ver = NULL, extracted_at = NULL,
@@ -652,7 +689,6 @@ pub(crate) fn extraction(
             let Some(path) = pending_asset(tx, key)? else {
                 return Ok((false, None));
             };
-            delete_blocks(tx, key.note_id)?;
             tx.prepare_cached(
                 "UPDATE assets SET extract_state = 'failed', content_hash = ?2, extractor = ?3,
                         extractor_ver = ?4, extracted_at = ?5, extract_error = ?6,
@@ -680,9 +716,6 @@ pub(crate) fn extraction(
             let Some(path) = pending_asset(tx, key)? else {
                 return Ok((false, None));
             };
-            if *ord == 0 {
-                delete_blocks(tx, key.note_id)?;
-            }
             let mut insert = tx
                 .prepare_cached(
                     "INSERT INTO blocks (note_id, ord, kind, heading_path, text, heading_level,

@@ -24,6 +24,7 @@ enum Answer {
     Failed,
     Deferred,
     Off,
+    Panic,
 }
 
 #[derive(Default)]
@@ -31,7 +32,7 @@ struct Stub {
     version: u32,
     answers: Mutex<HashMap<String, Answer>>,
     calls: Mutex<Vec<(String, ContentHash)>>,
-    /// While true, `extract` does not return.
+    /// While true, `extract` returns only an `Off`.
     held: Mutex<bool>,
     released: Condvar,
     running: AtomicUsize,
@@ -87,19 +88,24 @@ impl AssetExtractor for Stub {
         self.calls.lock().expect("calls").push((name.clone(), hash));
         let now = self.running.fetch_add(1, Ordering::SeqCst) + 1;
         self.peak.fetch_max(now, Ordering::SeqCst);
-        let held = self.held.lock().expect("held");
-        drop(self.released.wait_while(held, |held| *held));
+        let off = matches!(
+            self.answers.lock().expect("answers").get(&name),
+            Some(Answer::Off)
+        );
+        if !off {
+            let held = self.held.lock().expect("held");
+            drop(self.released.wait_while(held, |held| *held));
+        }
         self.running.fetch_sub(1, Ordering::SeqCst);
         if self.down.load(Ordering::SeqCst) {
             return ExtractionOutcome::Deferred { error: "io".into() };
         }
-        let answer = self
-            .answers
-            .lock()
-            .expect("answers")
-            .get(&name)
-            .copied()
-            .unwrap_or(Answer::Blocks(1));
+        let answer = self.answers.lock().expect("answers").get(&name).copied();
+        // As the real one: a type nothing claims is only answered from the cache.
+        if answer.is_none() && !name.ends_with(".pdf") {
+            return ExtractionOutcome::Unavailable;
+        }
+        let answer = answer.unwrap_or(Answer::Blocks(1));
         match answer {
             Answer::Blocks(count) => {
                 let tag = hash.to_hex()[..2].to_owned();
@@ -128,6 +134,7 @@ impl AssetExtractor for Stub {
             },
             Answer::Deferred => ExtractionOutcome::Deferred { error: "io".into() },
             Answer::Off => ExtractionOutcome::Off,
+            Answer::Panic => panic!("a stub that panics"),
         }
     }
 
@@ -141,14 +148,25 @@ impl AssetExtractor for Stub {
     }
 }
 
+/// A fixture directory on tmpfs where there is one, as serat-app's `test_temp_dir`
+/// has it (`docs/05-testing/sigbus-105.md`): a WAL `-shm` mapping on a full disk can
+/// kill the test binary. Exclusive locking is no alternative, because the queue reads
+/// over connections of its own.
+fn temp_dir() -> tempfile::TempDir {
+    tempfile::tempdir_in("/dev/shm")
+        .or_else(|_| tempfile::tempdir())
+        .expect("temp")
+}
+
+/// The handle is declared first, so it closes before its directory goes.
 struct Rig {
-    _dir: tempfile::TempDir,
     handle: IndexHandle,
+    _dir: tempfile::TempDir,
 }
 
 impl Rig {
     fn new() -> Self {
-        let dir = tempfile::tempdir().expect("temp");
+        let dir = temp_dir();
         let handle = IndexHandle::open(&dir.path().join(".serat")).expect("index");
         Self { _dir: dir, handle }
     }
@@ -231,11 +249,11 @@ fn until(what: &str, done: impl Fn() -> bool) {
 }
 
 #[test]
-fn five_pending_put_four_in_flight() {
+fn twenty_pending_put_four_in_flight() {
     let rig = Rig::new();
     let stub = Stub::new(1);
     stub.hold(true);
-    for n in 0..5 {
+    for n in 0..20 {
         rig.put(&format!("{n}.pdf"), n);
     }
     let queue = rig.start_with(
@@ -253,15 +271,15 @@ fn five_pending_put_four_in_flight() {
     );
     assert!(!queue.is_idle());
     // The writer is free while four extractions run.
-    rig.put("later.png", 9);
+    rig.put("later.png", 90);
     stub.hold(false);
     until("idle", || queue.is_idle());
     assert_eq!(stub.peak.load(Ordering::SeqCst), 4);
-    for n in 0..5 {
+    for n in 0..20 {
         assert_eq!(rig.state(&format!("{n}.pdf")), "extracted");
     }
+    // The stub claims no PNG and the real extractor would answer the same.
     assert_eq!(rig.state("later.png"), "unavailable");
-    assert_eq!(stub.calls("later.png"), 0);
 }
 
 #[test]
@@ -382,11 +400,15 @@ fn a_deferred_asset_stays_pending_backs_off_and_is_given_up_for_the_session() {
 }
 
 #[test]
-fn off_stops_the_queue_and_says_why() {
+fn off_sets_aside_the_row_and_the_queue_serves_the_rest() {
     let rig = Rig::new();
     let stub = Stub::new(1);
     stub.answer("0.pdf", Answer::Off);
+    stub.answer("1.pdf", Answer::Off);
     rig.put("0.pdf", 0);
+    rig.put("1.pdf", 1);
+    // Stands for a row the cache answers.
+    rig.put("cached.pdf", 2);
     let told = Arc::new(AtomicUsize::new(0));
     let count = Arc::clone(&told);
     let queue = rig.start_with(
@@ -399,15 +421,85 @@ fn off_stops_the_queue_and_says_why() {
             ..QueueOptions::default()
         },
     );
-    until("off", || told.load(Ordering::SeqCst) == 1);
-    assert_eq!(queue.off(), Some(OffReason::ConfinementUnavailable));
     until("idle", || queue.is_idle());
-    let calls = stub.calls.lock().expect("calls").len();
-    rig.put("after.pdf", 1);
-    std::thread::sleep(Duration::from_millis(100));
-    assert_eq!(stub.calls.lock().expect("calls").len(), calls);
+    assert_eq!(queue.off(), Some(OffReason::ConfinementUnavailable));
+    assert_eq!(told.load(Ordering::SeqCst), 1);
+    assert_eq!(rig.state("cached.pdf"), "extracted");
+    assert_eq!((stub.calls("0.pdf"), stub.calls("1.pdf")), (1, 1));
     assert_eq!(rig.state("0.pdf"), "pending");
-    assert_eq!(rig.state("after.pdf"), "pending");
+
+    // A row that arrives later is still asked about, and the set-aside ones are not.
+    rig.put("after.pdf", 3);
+    until("later", || rig.state("after.pdf") == "extracted");
+    assert_eq!((stub.calls("0.pdf"), stub.calls("1.pdf")), (1, 1));
+}
+
+#[test]
+fn an_off_queue_is_not_idle_until_every_row_has_been_offered_to_the_cache() {
+    let rig = Rig::new();
+    let stub = Stub::new(1);
+    stub.answer("0.pdf", Answer::Off);
+    stub.hold(true);
+    rig.put("0.pdf", 0);
+    rig.put("1.pdf", 1);
+    rig.put("2.pdf", 2);
+    let queue = ExtractionQueue::start(
+        rig.handle.index_dir(),
+        rig.handle.writer(),
+        Arc::clone(&stub) as Arc<dyn AssetExtractor>,
+        QueueOptions {
+            workers: 1,
+            ..QueueOptions::default()
+        },
+    )
+    .expect("queue");
+    until("off, and on the next row", || {
+        queue.off().is_some() && stub.calls("1.pdf") == 1
+    });
+    assert!(!queue.is_idle());
+    assert_eq!(stub.calls("2.pdf"), 0);
+    stub.hold(false);
+    until("idle", || queue.is_idle());
+    assert_eq!(rig.state("1.pdf"), "extracted");
+    assert_eq!(rig.state("2.pdf"), "extracted");
+}
+
+#[test]
+fn a_panicking_extractor_costs_bounded_attempts_and_one_pending_row() {
+    let rig = Rig::new();
+    let stub = Stub::new(1);
+    stub.answer("a.pdf", Answer::Panic);
+    rig.put("a.pdf", 1);
+    rig.put("b.pdf", 2);
+    let queue = rig.start(&stub);
+    until("given up", || queue.is_idle());
+    assert_eq!(stub.calls("a.pdf"), MAX_ATTEMPTS as usize);
+    assert_eq!(queue.in_flight(), 0);
+    assert_eq!(rig.state("a.pdf"), "pending");
+    assert_eq!(rig.state("b.pdf"), "extracted");
+    // The threads that caught it still work.
+    rig.put("c.pdf", 3);
+    until("still running", || rig.state("c.pdf") == "extracted");
+}
+
+#[test]
+fn text_leaves_and_arrives_in_bounded_groups() {
+    let rig = Rig::new();
+    let stub = Stub::new(1);
+    let count = GROUP_BLOCKS * 3;
+    stub.answer("long.pdf", Answer::Blocks(count));
+    rig.put("long.pdf", 1);
+    let queue = rig.start(&stub);
+    until("first", || queue.is_idle());
+    queue.shutdown();
+    // A new version: the old rows go, over several writes, before the new ones.
+    let newer = Stub::new(2);
+    newer.answer("long.pdf", Answer::Blocks(3));
+    let queue = rig.start(&newer);
+    until("second", || {
+        rig.row("long.pdf").1 == Some(2) && queue.is_idle()
+    });
+    assert_eq!((rig.hits("v1"), rig.hits("v2")), (0, 3));
 }
 
 #[test]

@@ -40,6 +40,11 @@ pub const MAX_IN_FLIGHT: usize = 4;
 /// The most blocks in one write (decision 4 item 4).
 pub const GROUP_BLOCKS: usize = 500;
 
+/// The most text in one write. A save waits behind one group, and the writer's time
+/// for a group follows its text far more than its rows. A block longer than this goes
+/// alone: it has one locator and is not split.
+pub const GROUP_BYTES: usize = 16 * 1024;
+
 /// How many times one asset is tried in a session while it keeps being deferred. After
 /// that it stays `pending` until the next open.
 pub const MAX_ATTEMPTS: u32 = 4;
@@ -47,7 +52,8 @@ pub const MAX_ATTEMPTS: u32 = 4;
 /// The delay after the first deferral. Each further one is four times the last.
 const RETRY_AFTER: Duration = Duration::from_secs(2);
 
-/// Why the queue has stopped for the session.
+/// Why no new extraction is made for the rest of the session. The queue keeps running:
+/// what the cache answers is still served (ADR-0024 Amendment 3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OffReason {
     /// The operating system cannot confine a worker here (NFR-SEC-03). Rows stay
@@ -55,7 +61,7 @@ pub enum OffReason {
     ConfinementUnavailable,
 }
 
-/// Called once, from a worker thread, when the queue turns itself off.
+/// Called once, from a worker thread, when extraction is first found to be off.
 pub type OnOff = Box<dyn Fn(OffReason) + Send + Sync>;
 
 /// How a queue is started.
@@ -64,7 +70,7 @@ pub struct QueueOptions {
     pub workers: usize,
     /// The first back-off of a deferred asset.
     pub retry_after: Duration,
-    /// Told when the queue turns itself off.
+    /// Told when extraction is found to be off.
     pub on_off: Option<OnOff>,
 }
 
@@ -113,6 +119,9 @@ pub(crate) struct Summary {
 pub(crate) enum Write {
     /// Put rows back to `pending`: (note id, `notes.hash`).
     Requeue(Vec<(i64, String)>),
+    /// Delete one group's worth of the rows an earlier run left. Answers `false`
+    /// when there were none.
+    Clear(Key),
     /// No extractor claims the file.
     Unavailable(Key),
     /// A failure that belongs to the file.
@@ -122,8 +131,8 @@ pub(crate) enum Write {
         extracted_at: i64,
         error: String,
     },
-    /// Some of a document's blocks. `ord` is the first one's; at 0 the rows left by an
-    /// earlier run go first. `done` makes the row `extracted`.
+    /// Some of a document's blocks. `ord` is the first one's. `done` makes the row
+    /// `extracted`.
     Blocks {
         key: Key,
         ord: u32,
@@ -271,7 +280,8 @@ impl ExtractionQueue {
         Ok(queue)
     }
 
-    /// Why the queue is off, or `None` while it runs.
+    /// Why new extraction is off, or `None`. Known only once a file has needed a
+    /// worker.
     #[must_use]
     pub fn off(&self) -> Option<OffReason> {
         *lock(&self.shared.off)
@@ -284,18 +294,14 @@ impl ExtractionQueue {
     }
 
     /// Whether nothing is claimed and nothing is left that this session will try,
-    /// which is when the cache may be cleaned (decision 2). An off queue is idle once
-    /// nothing is claimed. An index that cannot be read is not idle.
+    /// which is when the cache may be cleaned (decision 2). A row set aside because
+    /// extraction is off counts as not to be tried. An index that cannot be read is not
+    /// idle.
     #[must_use]
     pub fn is_idle(&self) -> bool {
         let claims = lock(&self.shared.claims);
-        if !claims.claimed.is_empty() {
-            return false;
-        }
-        if self.off().is_some() {
-            return true;
-        }
-        claims.reconciled
+        claims.claimed.is_empty()
+            && claims.reconciled
             && matches!(
                 self.shared.find(&claims),
                 Ok((None, None)) | Err(IndexError::WriterStopped)
@@ -326,7 +332,7 @@ impl Drop for ExtractionQueue {
 
 impl Shared {
     fn stopped(&self) -> bool {
-        self.stop.load(Ordering::SeqCst) || lock(&self.off).is_some()
+        self.stop.load(Ordering::SeqCst)
     }
 
     fn run(&self) {
@@ -480,12 +486,22 @@ impl Shared {
 
     fn extract(&self, job: Job) {
         let Job { key, path, hash } = job;
-        let outcome = if self.extractor.claims(&key.mime).is_some() {
-            self.extractor.extract(&path, hash)
-        } else {
-            ExtractionOutcome::Unavailable
-        };
+        // Asked whether or not a worker claims the type: the cache answers first, and
+        // needs none (Amendment 3).
+        let outcome = self.extractor.extract(&path, hash);
         let retry = (key.note_id, key.hash.clone());
+        // Before any result: the old rows leave in groups too, so that no one write
+        // holds the writer for a whole document.
+        if !matches!(
+            outcome,
+            ExtractionOutcome::Deferred { .. } | ExtractionOutcome::Off
+        ) {
+            match self.clear(&key) {
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(error) => return self.failed_write(retry, error),
+            }
+        }
         let written = match outcome {
             ExtractionOutcome::Unavailable => self.write(Write::Unavailable(key)),
             ExtractionOutcome::Failed {
@@ -524,6 +540,14 @@ impl Shared {
                 return;
             }
             ExtractionOutcome::Off => {
+                // This row needs a worker. It is not tried again this session.
+                lock(&self.claims).deferred.insert(
+                    retry,
+                    Retry {
+                        attempts: MAX_ATTEMPTS,
+                        at: Instant::now(),
+                    },
+                );
                 self.turn_off(OffReason::ConfinementUnavailable);
                 return;
             }
@@ -532,12 +556,27 @@ impl Shared {
             Ok(()) => {
                 lock(&self.claims).deferred.remove(&retry);
             }
-            Err(IndexError::WriterStopped) => {
-                self.stop.store(true, Ordering::SeqCst);
-                self.wake.wake();
-            }
-            Err(error) => self.defer(retry, &error.to_string()),
+            Err(error) => self.failed_write(retry, error),
         }
+    }
+
+    fn failed_write(&self, key: (i64, String), error: IndexError) {
+        if matches!(error, IndexError::WriterStopped) {
+            self.stop.store(true, Ordering::SeqCst);
+            self.wake.wake();
+        } else {
+            self.defer(key, &error.to_string());
+        }
+    }
+
+    /// Delete the rows an earlier run left. `false` if the queue is stopping first.
+    fn clear(&self, key: &Key) -> Result<bool, IndexError> {
+        while self.write_applied(Write::Clear(key.clone()))? {
+            if self.stop.load(Ordering::SeqCst) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Whether the row was still the one the write was made for.
@@ -562,12 +601,19 @@ impl Shared {
         let mut ahead = blocks.next();
         loop {
             let mut group = Vec::new();
+            let mut bytes = 0;
             while group.len() < GROUP_BLOCKS
                 && let Some(block) = ahead.take()
             {
-                group.push(block.map_err(|e| IndexError::Corrupt {
+                let block = block.map_err(|e| IndexError::Corrupt {
                     message: format!("the cache entry could not be read: {e}"),
-                })?);
+                })?;
+                if !group.is_empty() && bytes + block.text.len() > GROUP_BYTES {
+                    ahead = Some(Ok(block));
+                    break;
+                }
+                bytes += block.text.len();
+                group.push(block);
                 ahead = blocks.next();
             }
             let sent = u32::try_from(group.len()).unwrap_or(u32::MAX);
@@ -608,7 +654,6 @@ impl Shared {
 
     fn turn_off(&self, reason: OffReason) {
         let first = lock(&self.off).replace(reason).is_none();
-        self.wake.wake();
         if first && let Some(on_off) = &self.on_off {
             on_off(reason);
         }

@@ -45,6 +45,15 @@ fn test_child() -> &'static Path {
     CHILD.get_or_init(|| worker_binary("serat-extract-spike"))
 }
 
+/// On tmpfs where there is one, as serat-app's `test_temp_dir` has it
+/// (`docs/05-testing/sigbus-105.md`). Exclusive locking is no alternative, because the
+/// queue reads over connections of its own.
+fn temp_dir() -> tempfile::TempDir {
+    tempfile::tempdir_in("/dev/shm")
+        .or_else(|_| tempfile::tempdir())
+        .expect("temp")
+}
+
 struct Rig {
     dir: tempfile::TempDir,
     vault: Arc<Vault>,
@@ -52,7 +61,7 @@ struct Rig {
 
 impl Rig {
     fn new(files: &[(&str, &str)]) -> Self {
-        let dir = tempfile::tempdir().expect("temp");
+        let dir = temp_dir();
         let root = dir.path().join("vault");
         std::fs::create_dir(&root).expect("vault");
         for (name, text) in files {
@@ -190,10 +199,14 @@ fn a_child_that_dies_or_is_killed_leaves_what_the_contract_says() {
     queue.shutdown();
     assert!(all(&rig, "pending"), "{:?}", rig.states());
 
-    // Killed by the queue's shutdown with a block already sent: nothing is kept.
+    // Killed by the queue's shutdown while the worker hangs mid-answer: nothing is
+    // kept.
     let queue = rig.queue(&handle, "half");
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(queue.in_flight(), 2);
+    let started = Instant::now();
+    while queue.in_flight() != 2 {
+        assert!(started.elapsed() < Duration::from_secs(60), "not claimed");
+        std::thread::sleep(Duration::from_millis(5));
+    }
     queue.shutdown();
     assert!(all(&rig, "pending"), "{:?}", rig.states());
     assert!(rig.texts().is_empty());
@@ -210,6 +223,7 @@ fn a_crash_on_the_file_costs_that_row_and_an_unconfinable_worker_turns_the_queue
     let queue = rig.queue(&handle, "unconfinable");
     idle(&queue);
     assert_eq!(queue.off(), Some(OffReason::ConfinementUnavailable));
+    assert_eq!(queue.in_flight(), 0);
     queue.shutdown();
     assert!(all(&rig, "pending"), "{:?}", rig.states());
 
@@ -262,4 +276,49 @@ fn a_pdf_becomes_searchable_page_by_page() {
         )
         .expect("a hit");
     assert_eq!(locator, "p:1");
+}
+
+/// ADR-0024 Amendment 3: after a rebuild, cached text needs no worker.
+#[test]
+fn cached_text_is_served_with_the_worker_absent() {
+    let rig = Rig::new(FILES);
+    let handle = rig.index();
+    let queue = rig.queue(&handle, "ok");
+    idle(&queue);
+    queue.shutdown();
+    let first = rig.texts();
+    handle.close().expect("close");
+
+    std::fs::remove_file(serat_index::index_path(&rig.serat())).expect("delete the index");
+    let handle = rig.index();
+    let none = rig.dir.path().join("no-workers");
+    std::fs::create_dir(&none).expect("dir");
+    let queue = rig.queue_over(&handle, none);
+    idle(&queue);
+    assert!(all(&rig, "extracted"), "{:?}", rig.states());
+    assert_eq!(rig.texts(), first);
+}
+
+/// ADR-0024 Amendment 3: an uncached row that returns `Off` does not take the cached
+/// one after it with it.
+#[test]
+fn cached_text_is_served_while_extraction_is_off() {
+    let rig = Rig::new(&[("b.csv", "one\ntwo\n")]);
+    let handle = rig.index();
+    let queue = rig.queue(&handle, "ok");
+    idle(&queue);
+    queue.shutdown();
+    let first = rig.texts();
+    handle.close().expect("close");
+
+    // Ahead of the cached one in the rebuilt index.
+    std::fs::write(rig.vault.root().join("a.pdf"), "new\n").expect("asset");
+    std::fs::remove_file(serat_index::index_path(&rig.serat())).expect("delete the index");
+    let handle = rig.index();
+    let queue = rig.queue(&handle, "unconfinable");
+    idle(&queue);
+    assert_eq!(queue.off(), Some(OffReason::ConfinementUnavailable));
+    let states: Vec<_> = rig.states().into_iter().map(|(_, s, _)| s).collect();
+    assert_eq!(states, ["pending", "extracted"]);
+    assert_eq!(rig.texts(), first);
 }
