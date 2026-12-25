@@ -44,6 +44,12 @@ export class RowWindow {
   private height: number;
   private measured: boolean;
   private frame = 0;
+  /** The height of the box and of the header, read once when laid out and again only when they resize: a
+   * scroll frame reads no layout but the scroll position. 0: not known. */
+  private box = 0;
+  private head = 0;
+  /** False while a chunked draw is filling the window. */
+  private whole = false;
 
   constructor(
     private readonly wrap: HTMLElement,
@@ -71,15 +77,54 @@ export class RowWindow {
       },
       { passive: true },
     );
+    if (typeof ResizeObserver !== "undefined") {
+      const observer = new ResizeObserver(() => this.resized());
+      observer.observe(wrap);
+      // A header cell is one line high, so it changes with the text size.
+      const header = table.tHead?.rows[0]?.cells[0];
+      if (header) observer.observe(header);
+    }
     this.range();
     this.sync();
+  }
+
+  private measureBox(): void {
+    if (!this.wrap.isConnected) return;
+    this.box ||= this.wrap.clientHeight;
+    this.head ||= this.table.tHead?.offsetHeight ?? 0;
+  }
+
+  /** The height the lines have to show in. */
+  private room(): number {
+    this.measureBox();
+    return this.box > this.head ? this.box - this.head : LINES_GUESS * this.height;
+  }
+
+  /** The box or the header changed size. A header of another height is another text size, so the row
+   * height is taken again. */
+  private resized(): void {
+    if (!this.wrap.isConnected) return;
+    const box = this.wrap.clientHeight;
+    const head = this.table.tHead?.offsetHeight ?? 0;
+    if (!box || (box === this.box && head === this.head)) return;
+    const text = this.head !== 0 && head !== this.head;
+    this.box = box;
+    this.head = head;
+    if (text && this.measured) {
+      this.measured = false;
+      delete this.memory.rowHeight;
+      this.table.style.removeProperty("--query-row"); // rows take their own height until measured
+    }
+    this.range();
+    if (this.whole) this.fill();
+    else this.sync();
+    this.measure();
   }
 
   /** The lines in view now, with the overscan. */
   private range(): void {
     const top = this.wrap.isConnected ? this.wrap.scrollTop : (this.memory.scroll ?? 0);
-    const room = this.wrap.clientHeight - (this.table.tHead?.offsetHeight ?? 0);
-    const view = room > 0 ? room : LINES_GUESS * this.height;
+    const view = this.room();
     const first = Math.min(Math.floor(top / this.height), Math.max(this.count - Math.ceil(view / this.height), 0));
     this.start = Math.max(first - OVERSCAN, 0);
     this.end = Math.min(first + Math.ceil(view / this.height) + 1 + OVERSCAN, this.count);
@@ -140,13 +185,20 @@ export class RowWindow {
   /** Puts the reader's place back, once the table is laid out. With `whole`, the window is then filled;
    * without, a chunked draw is filling it and nothing is built here. */
   attach(whole: boolean): void {
+    this.whole = whole;
+    let placed = false;
     const place = (): void => {
-      if (!this.wrap.isConnected) return;
+      if (!this.wrap.isConnected || placed) return;
+      placed = true;
       if (this.memory.scroll) this.wrap.scrollTop = this.memory.scroll;
-      if (whole) this.update();
     };
     place();
-    requestAnimationFrame(place);
+    if (whole && placed) this.update();
+    requestAnimationFrame(() => {
+      // Placed only now if the table was not laid out before, and not over a scroll made since.
+      if (!placed && this.wrap.scrollTop === 0) place();
+      if (whole && this.wrap.isConnected) this.update();
+    });
   }
 
   /** The line's row, when it is in the DOM. */
@@ -168,8 +220,7 @@ export class RowWindow {
 
   /** Scrolls `line` into view below the header, and draws what is there. */
   reveal(line: number): void {
-    const head = this.table.tHead?.offsetHeight ?? 0;
-    const room = this.wrap.clientHeight - head || LINES_GUESS * this.height;
+    const room = this.room();
     const top = line * this.height;
     if (top < this.wrap.scrollTop) this.wrap.scrollTop = top;
     else if (top + this.height > this.wrap.scrollTop + room) this.wrap.scrollTop = top + this.height - room;

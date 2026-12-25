@@ -262,4 +262,78 @@ describe("a long query table", () => {
     await scroll(10 * ROW);
     expect(boxes()).toHaveLength(0);
   });
+
+  it("fills the window at the next frame when scrolled during a chunked draw, with no gap", async () => {
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => (now += 3));
+    const resolve: { now?: (value: QueryAnswer) => void } = {};
+    const { block, rows, lines, wrap } = await open(new Promise<QueryAnswer>((done) => (resolve.now = done)));
+    resolve.now!(answer(500));
+    await vi.advanceTimersByTimeAsync(0);
+    vi.advanceTimersToNextFrame();
+    vi.advanceTimersByTime(1);
+    expect(rows()).toHaveLength(CHUNK_BATCH);
+    wrap().scrollTop = 100 * ROW;
+    wrap().dispatchEvent(new Event("scroll"));
+    vi.advanceTimersToNextFrame();
+    expect(lines()).toEqual(range(94, 125));
+    expect(room(block())).toBe(500);
+    vi.restoreAllMocks();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(lines()).toEqual(range(94, 125));
+    expect(wrap().scrollTop).toBe(100 * ROW);
+  });
+
+  it("does not undo a scroll made in the frame after a redraw", async () => {
+    const { block, wrap, lines, scroll } = await open(answer(500));
+    await scroll(100 * ROW);
+    block().querySelectorAll<HTMLButtonElement>(".serat-query-sort")[1].click();
+    // To the swap of the redrawn table, and no further.
+    const first = wrap();
+    while (wrap() === first) vi.advanceTimersToNextTimer();
+    wrap().scrollTop = 110 * ROW;
+    wrap().dispatchEvent(new Event("scroll"));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(wrap().scrollTop).toBe(110 * ROW);
+    expect(lines()).toContain(110);
+  });
+
+  it("reads the box once, and takes the row height again when the text size changes", async () => {
+    const observers: Array<() => void> = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: () => void) {
+          observers.push(callback);
+        }
+        observe(): void {}
+        unobserve(): void {}
+        disconnect(): void {}
+      },
+    );
+    const size = { row: 23, box: 432 };
+    const heights = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return this.tagName === "THEAD" || this.tagName === "TR" ? size.row : 0;
+    });
+    let reads = 0;
+    const boxes = vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: Element) {
+      if (!this.classList.contains("serat-query-windowed")) return 0;
+      reads++;
+      return size.box;
+    });
+    const { block, scroll } = await open(answer(500));
+    const height = () => block().querySelector("table")!.style.getPropertyValue("--query-row");
+    observers.at(-1)!();
+    expect(height()).toBe("23px");
+    reads = 0;
+    await scroll(50 * ROW);
+    expect(reads).toBe(0);
+    size.row = 30;
+    observers.at(-1)!();
+    expect(height()).toBe("30px");
+    expect(room(block()) * ROW).toBeGreaterThan(500 * ROW);
+    vi.unstubAllGlobals();
+    heights.mockRestore();
+    boxes.mockRestore();
+  });
 });

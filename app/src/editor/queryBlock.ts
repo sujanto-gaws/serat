@@ -505,7 +505,10 @@ const queryTheme = EditorView.baseTheme({
   },
   ".serat-query-windowed tr[data-line]": { height: "var(--query-row, auto)" },
   ".serat-query .serat-query-windowed .serat-query-spacer td": { padding: "0", border: "0" },
-  ".serat-query-sizer": { visibility: "collapse" },
+  // The column-width row: no height, not seen. Not `visibility: collapse`, which engines treat differently,
+  // nor `display: none`, which would take its widths away.
+  ".serat-query .serat-query-sizer td": { paddingTop: "0", paddingBottom: "0", border: "0", lineHeight: "0", visibility: "hidden" },
+  ".serat-query-sizer .serat-query-cut": { height: "0", paddingTop: "0", paddingBottom: "0", marginTop: "0", marginBottom: "0" },
   ".serat-query-uncoerced": { color: "var(--serat-text-secondary)", textDecoration: "underline dotted" },
   ".serat-query-code": { fontFamily: "var(--serat-font-mono)" },
   ".serat-query th.serat-query-num, .serat-query td.serat-query-num": { textAlign: "right", fontVariantNumeric: "tabular-nums" },
