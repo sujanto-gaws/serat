@@ -3,7 +3,7 @@
 **Status:** proposed (task #235; review by rust-core-dev, tauri-app-dev and test-engineer owed; the supervisor is implemented by #256 and the queue of decision 4 by #260, architecture §7.5) · **Date:** 2026-12-25 · **Serves:** FR-BIN-04, FR-BIN-05, FR-BIN-06, FR-BIN-07, FR-BIN-08, FR-BIN-09, FR-BIN-10, FR-BIN-19, FR-NAV-08, NFR-SEC-03, NFR-REL-03, NFR-PRF-09, US-20, US-21, US-22, US-23
 **Honours:** C-02, C-06, ADR-0001 (one writer), ADR-0002 (rebuild, not migrate), ADR-0004 (a child process), ADR-0005 (sidecars), ADR-0011 (which producer may block), ADR-0018 (online-only files)
 **Defines:** `contracts/extractor.rs`; amends architecture §2.1, §4.6 and §7
-**Amended:** 2026-12-25, Amendment 1 (task #255): the file reaches the worker as bytes on stdin, and a sandbox kill has its own failure kind. It replaces what decisions 5 and 6 say about the worker opening a file. · 2026-12-25, Amendment 2 (task #284): document metadata, block locators per format, the caching of `Encrypted`, and when a version is bumped. · 2026-12-25, Amendment 3 (task #295): cached text is served without a worker and while extraction is off. · 2026-12-25, Amendment 4 (task #311): DOCX sections, heading levels, caps and zip entry names. · 2026-12-25, Amendment 5 (task #316): XLSX ceilings, the budget over all sheets, and time-only and East Asian number formats. · 2026-12-25, Amendment 6 (task #321): PPTX hidden slides, blocks and notes, what is not read, and ceilings.
+**Amended:** 2026-12-25, Amendment 1 (task #255): the file reaches the worker as bytes on stdin, and a sandbox kill has its own failure kind. It replaces what decisions 5 and 6 say about the worker opening a file. · 2026-12-25, Amendment 2 (task #284): document metadata, block locators per format, the caching of `Encrypted`, and when a version is bumped. · 2026-12-25, Amendment 3 (task #295): cached text is served without a worker and while extraction is off. · 2026-12-25, Amendment 4 (task #311): DOCX sections, heading levels, caps and zip entry names. · 2026-12-25, Amendment 5 (task #316): XLSX ceilings, the budget over all sheets, and time-only and East Asian number formats. · 2026-12-25, Amendment 6 (task #321): PPTX hidden slides, blocks and notes, what is not read, and ceilings. · 2026-12-25, Amendment 7 (task #325): EPUB locators, damaged and skipped spine items, what is not read, and ceilings.
 
 ## Context
 
@@ -495,3 +495,60 @@ None. rust-core-dev has not been asked about ruling 1, which reverses the worker
 
 - **The worker's source and tests** at 989fe4e, by reading. They cover the order of blocks, groups, notes and dropped placeholders (`a_deck_is_a_title_and_a_block_for_each_slide`, which also pins the skip that ruling 1 reverses) and the ceilings (`bombs_stop_at_the_caps`, `ten_thousand_slides_are_read_and_no_more`).
 - **Not tested:** nothing was run for this amendment, and no deck from a real program was read.
+
+## Amendment 7 (2026-12-25, task #325): EPUB locators, damaged and skipped spine items, what is not read, and ceilings
+
+**Status:** proposed, with the ADR it amends · **Serves:** FR-BIN-05, FR-BIN-06, NFR-SEC-03 · **Honours:** C-02, ADR-0004
+**Source:** the open questions of the EPUB worker (task #323). Ruling 6 and one point of ruling 5 change what that worker does; the others ratify it. Changing any of them after release bumps the EPUB entry of `EXTRACTOR_VERSIONS` (Amendment 2 §4).
+
+1. **The locator stays `sec:n`, the item's position in the spine from 1.** Amendment 2 §2 already says so. The number is a heading in DOCX and a file in EPUB, but no consumer can mix them up: a locator is read with its file's format, as `Locator::is_valid_for` does, and `heading_path` gives the name to show. A form of its own would change the contract and tell a viewer nothing new. *Binds:* the doc comment of `Locator::Section`, which now says that the headings in an item are not counted; and whoever words a citation, since "section 3" is wrong for an EPUB.
+
+2. **A `linear="no"` item is read like any other, and keeps its number.** It is in the book and a reader can open it, often as notes or answers. Leaving it out unflagged would make a failed search look like an absence, as with hidden slides (Amendment 6, ruling 1). *Binds:* the worker.
+
+3. **A spine item that is encrypted, not XHTML, or missing is skipped, keeps its number and sets `truncated`.** The spine says that it is part of the text, so its absence must show. Nothing is decrypted, and manifest fallbacks are not followed. *Binds:* the worker.
+
+4. **Footnotes, asides, nested sections and fixed-layout pages are read as plain flow, where they stand in the file.** `epub:type` is optional and unevenly used, and the contract has no field for it. The cost is that a note is in the same block as the text around it, and that a fixed-layout page is in file order, which may not be the order seen. *Binds:* the worker.
+
+5. **SVG, MathML and `nav` elements inside an item are not read, and `truncated` is not set for them.** The flag says that text of a kind the worker reads is missing from this file; a kind that it never reads is named in `extraction-sandbox.md` instead, as with SmartArt (Amendment 6, ruling 5). A `nav` repeats the headings. MathML and SVG text are a real loss: a formula or a label is not found. But MathML joined as plain text turns x² into `x2`, and a flag on every book with a formula would say little. **The navigation document is not skipped as a whole when the spine lists it:** it is read like any other item, without its `nav` elements. It may be an ordinary page, and in a book of one file it may be all of the text, which the worker would lose with no flag. *Binds:* the worker, and `extraction-sandbox.md` §EPUB.
+
+6. **A damaged spine item costs that item and not the book.** The worker failed the whole file. An EPUB holds many separate XHTML files, often edited by hand, and one stray `&` should not hide the other chapters.
+   - **What counts as damage:** XML that does not parse, an internal DTD subset, an entity that is neither XML's nor HTML's, nesting past the XML depth, UTF-16, and an entry that cannot be inflated. Reading that item stops there. The text before that point is kept, as at a ceiling, `truncated` is set, and the next item is read.
+   - **An internal DTD subset is never processed,** so its entities can neither expand nor fetch anything. It comes before the text, so such an item gives none.
+   - **An item that fails spends what it inflated from the 256 MiB of ruling 9.** The reader does not charge the budget when it returns an error. That was harmless while an error ended the file. Now a spine that names one broken 4 MiB item 10,000 times would inflate 40 GB.
+   - **A book that gives no block at all because of its items is a failure.** It is `Encrypted` if any item was encrypted, so that a book under DRM is not shown as read and empty; or else it has the kind of its first damaged item. A book with neither, such as one of pictures only, is extracted with no blocks.
+   - **The container, the package document and `encryption.xml` still fail the file.** Without the first two there is no spine, and without the third the worker cannot tell text from ciphertext.
+   - **An external DOCTYPE is passed over and never fetched, and HTML's named entities are decoded.** Both are ordinary in EPUB 2, and the entity table is fixed in the worker, so neither lets a file expand anything.
+
+   *Binds:* the worker, and `extraction-sandbox.md` §EPUB. DOCX, XLSX and PPTX keep their own rule, by which a broken part fails the file.
+
+7. **`dc:language` and `dc:identifier` are not sent, and `page_count` is `None`.** No requirement reads a language or an ISBN, and Amendment 2 §1 takes no field without one. A count of spine items would be shown as pages, which it is not. Adding an optional field later bumps the EPUB version and not the protocol; the cost is that EPUB files are then extracted again. *Binds:* nothing new: the contract and its generated types do not change.
+
+8. **An item gives a `heading` block for each heading and a `para` block for the text up to the next one, all at the item's `sec:n`.** This is the shape of DOCX and PPTX. One block for each item would lose `heading_path`, which matters more here because one item can hold several chapters. In an item with no heading, the item's `<title>` is the path and not a block. *Binds:* the worker.
+
+9. **The ceilings are ratified, as constants of the worker.** They bound time and memory inside the sandbox (NFR-SEC-03) and are not in `Limits`, so **changing one bumps the EPUB version**. EPUB also adopts Amendment 4's ruling 5 on entry names, and its `heading_path` cut.
+
+   | Ceiling | Value | When it is passed |
+   |---|---|---|
+   | Spine items | 10,000 | `truncated`; later items are not read |
+   | One XHTML item, inflated | 4 MiB | `truncated`; what was read is kept |
+   | All items, inflated | 256 MiB together | `truncated`; later items give nothing |
+   | Container, package document and `encryption.xml`, inflated | 4 MiB each | `truncated` |
+   | XML depth | 256 | In an item, damage under ruling 6; in the other three, `Malformed` |
+
+   An item has 4 MiB where a DOCX part has 64, because a book is split into many files. The ceiling over all items is there for the reason in Amendment 5, ruling 2. *Binds:* the worker.
+
+### Consequences of the amendment
+
+- **#323** owes, in the worker: ruling 6, with the budget charged on every way out of the XML reader, and the navigation document of ruling 5.
+- It owes these tests: a damaged item between two good ones, for each kind of damage; a broken item named many times, which stops at the budget; a book whose items are all encrypted; and a navigation document with text outside its `nav`. The case `<html><body>cut short` in `a_binary_or_broken_item_is_malformed` now gives its text, `truncated`.
+- It owes, in `extraction-sandbox.md` §EPUB, which exists only on its branch: under **Skipped**, the `nav` element alone and not the navigation document; under **Failures**, the item's damage apart from the file's, and the book with no block. The EPUB version stays 1, because no build has shipped it.
+- The contract changes in one doc comment, and no type changes.
+
+### Objections recorded for the amendment
+
+None. rust-core-dev has not been asked about rulings 5 and 6, which reverse the worker's choices, and should answer for them in #323.
+
+### Amendment tested against
+
+- **The worker's source and tests** at 4d70ef0, by reading. They cover the skipped items and the order of blocks (`a_book_is_read_in_spine_order`), the ceilings (`bombs_stop_at_the_caps`, `ten_thousand_items_are_read_and_no_more`) and the whole-file failures that ruling 6 replaces (`a_declared_or_unknown_entity_is_malformed`, `a_binary_or_broken_item_is_malformed`).
+- **Not tested:** nothing was run for this amendment, and no book from a real publisher was read.
