@@ -356,7 +356,7 @@ test-engineer runs the four real-machine tests on Windows with OneDrive, and by 
 - **Keep** `not_local_list`, `hydrate`, `hydrate_cancel`, the event, its pacing, the cancel when the vault closes, and the three grants. `not_local_list`'s pages replace the refused-names cap of item 11.
 - **Delete** `Hydrated::local`. It is always `true`, including on Linux where locality is unknown, which C7 forbids claiming.
 - **Add** the queueing in point 2, with a test: cancel while the read is blocked, let it finish, and the row becomes local.
-- **Correct** the cited IDs: progress and cancel serve FR-VLT-12, not NFR-USE-03, which is the light and dark themes. Update the command counts under T-08 in the threat model: with the three commands, 34 are registered and 33 granted (31 and 30 before).
+- **Correct** the cited IDs: progress and cancel serve FR-VLT-12, not NFR-USE-03, which is the light and dark themes. Update the command counts under T-08 in the threat model: with the three commands, 34 are registered and 33 granted (31 and 30 before), and 35 and 34 with `query` (#285) counted.
 
 **Consequences for #296.**
 - **Open** is `hydrate`, then the ordinary `read_file` or `asset_info` without `hydrate: true`. If that answers `NotLocal`, the pane returns to "Stored online only". `hydrate`'s answer decides the outcome, never the event's `done`.

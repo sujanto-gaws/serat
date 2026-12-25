@@ -38,6 +38,8 @@ import type { FolderCreated } from "./generated/FolderCreated";
 import type { GitignoreAppended } from "./generated/GitignoreAppended";
 import type { GitignoreOffer } from "./generated/GitignoreOffer";
 import type { IndexRead } from "./generated/IndexRead";
+import type { QueryAnswer } from "./generated/QueryAnswer";
+import type { QueryArgs } from "./generated/QueryArgs";
 import type { LinkResolution } from "./generated/LinkResolution";
 import type { NoteAnchors } from "./generated/NoteAnchors";
 import type { NotePathArgs } from "./generated/NotePathArgs";
@@ -411,4 +413,9 @@ export function noteAnchors(args: NotePathArgs): Promise<IndexRead<NoteAnchors>>
  */
 export function onIndexChanged(handler: (changed: IndexChanged) => void): Promise<UnlistenFn> {
   return listen<IndexChanged>(INDEX_CHANGED_EVENT, (event) => handler(event.payload));
+}
+
+/** One SQ statement. Rejects with an `IpcError`; run it again on `index://changed`. */
+export function query(args: QueryArgs): Promise<QueryAnswer> {
+  return invoke("query", { args });
 }

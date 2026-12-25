@@ -53,6 +53,8 @@ tauri-plugin-opener = "2.5.5"
 # permission is granted to the webview).
 tauri-plugin-dialog = "2"
 filepath = "0.2.0"
+# The user's local date for SQ's `today` (lowering.md §2: never UTC).
+chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 
 # Task #37: WebKitGTK's own `context-menu` signal is how the default
 # right-click menu is cancelled in release builds (nav_guard.rs); Tauri's

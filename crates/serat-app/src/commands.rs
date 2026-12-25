@@ -19,10 +19,11 @@ use crate::ipc::{
     AssetArgs, AssetInfo, Backlink, CreateFolderArgs, ExternalChange, FileContents, FileWritten,
     FlushAckArgs, FolderCreated, GitignoreAppended, GitignoreOffer, HydrateArgs, Hydrated,
     IndexRead, IndexStatus, IpcError, LinkResolution, MarkTreeArgs, NotLocalList, NotLocalListArgs,
-    NoteAnchors, NoteBufferArgs, NotePathArgs, OpenVaultArgs, Patch, ReadAssetRangeArgs,
-    ReadFileArgs, RebaseBufferArgs, RefusedName, ResolveLinksArgs, SavePatchArgs, SearchArgs,
-    SearchOutcome, SetKeybindingArgs, SetLivePreviewArgs, SetUiThemeArgs, SwitcherQueryArgs,
-    SwitcherResults, TreeMessage, UiSettings, VaultOpened, WriteFileArgs,
+    NoteAnchors, NoteBufferArgs, NotePathArgs, OpenVaultArgs, Patch, QueryAnswer, QueryArgs,
+    ReadAssetRangeArgs, ReadFileArgs, RebaseBufferArgs, RefusedName, ResolveLinksArgs,
+    SavePatchArgs, SearchArgs, SearchOutcome, SetKeybindingArgs, SetLivePreviewArgs,
+    SetUiThemeArgs, SwitcherQueryArgs, SwitcherResults, TreeMessage, UiSettings, VaultOpened,
+    WriteFileArgs,
 };
 use crate::offload;
 use crate::startup;
@@ -248,6 +249,21 @@ pub async fn backlinks(
     args: NotePathArgs,
 ) -> Result<IndexRead<Vec<Backlink>>, IpcError> {
     state.backlinks_off_thread(args).await
+}
+
+/// `query(args) -> Result<QueryAnswer, IpcError>`
+///
+/// Never waits for the index. Off the webview thread and off a Tauri async worker.
+///
+/// # Errors
+///
+/// As [`AppState::query`].
+#[tauri::command]
+pub async fn query(
+    state: State<'_, Arc<AppState>>,
+    args: QueryArgs,
+) -> Result<QueryAnswer, IpcError> {
+    state.query_off_thread(args).await
 }
 
 /// `resolve_links(args) -> Result<Vec<LinkResolution>, IpcError>`
