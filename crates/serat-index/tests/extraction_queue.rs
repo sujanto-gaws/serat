@@ -477,7 +477,7 @@ fn the_idle_gate_gives_every_assets_hash_and_holds_off_claims() {
     until("idle", || queue.is_idle());
 
     let mut live = None;
-    let ran = gate.run_if_idle(|hashes| {
+    let ran = gate.run_if_idle(|hashes, _| {
         live = Some(hashes.clone());
         rig.put("late.pdf", 4);
         std::thread::sleep(Duration::from_millis(100));
@@ -491,9 +491,35 @@ fn the_idle_gate_gives_every_assets_hash_and_holds_off_claims() {
     stub.hold(true);
     rig.put("busy.pdf", 5);
     until("running", || stub.calls("busy.pdf") == 1);
-    assert_eq!(gate.run_if_idle(|_| panic!("not idle")), Some(false));
+    assert_eq!(gate.run_if_idle(|_, _| panic!("not idle")), Some(false));
     queue.shutdown();
-    assert_eq!(gate.run_if_idle(|_| panic!("stopped")), None);
+    assert_eq!(gate.run_if_idle(|_, _| panic!("stopped")), None);
+}
+
+#[test]
+fn an_interrupt_and_a_shutdown_end_long_idle_work() {
+    for interrupt in [true, false] {
+        let rig = Rig::new();
+        let queue = rig.start(&Stub::new(1));
+        let gate = queue.idle_gate();
+        until("idle", || queue.is_idle());
+        let (started, running) = std::sync::mpsc::channel();
+        let work = std::thread::spawn(move || {
+            gate.run_if_idle(|_, ended| {
+                started.send(()).expect("test");
+                until("to be told to end", ended);
+            })
+        });
+        running.recv().expect("work");
+        if interrupt {
+            queue.interrupt_idle_work();
+            assert_eq!(work.join().expect("work"), Some(true));
+            queue.shutdown();
+        } else {
+            queue.shutdown();
+            assert_eq!(work.join().expect("work"), Some(true));
+        }
+    }
 }
 
 #[test]

@@ -4073,6 +4073,33 @@ mod tests {
     }
 
     #[test]
+    fn a_close_during_a_long_clean_up_does_not_wait_for_it() {
+        let dir = fixture("close-in-clean-up");
+        let state = gateless(&dir);
+        let extraction = {
+            let open = state.open_lock();
+            Arc::clone(&open.as_ref().expect("open").extraction)
+        };
+        wait_until("the queue", || extraction.is_running());
+        let gate = extraction.idle_gate().expect("running");
+        let (started, running) = std::sync::mpsc::channel();
+        // Stands for a clean-up with a great many entries: it ends only when told.
+        let work = std::thread::spawn(move || {
+            let long = |_: &_, end: &dyn Fn() -> bool| {
+                started.send(()).expect("test");
+                wait_until("to be told to end", end);
+            };
+            while gate.run_if_idle(long) == Some(false) {}
+        });
+        running.recv().expect("work");
+        let closing = Instant::now();
+        state.close_vault();
+        let took = closing.elapsed();
+        assert!(took < CLOSE_DEADLINE - Duration::from_secs(1), "{took:?}");
+        work.join().expect("work");
+    }
+
+    #[test]
     fn reads_with_no_vault_open_are_refused_by_name() {
         let bare = AppState::with_settings(
             Arc::new(Startup::begin()),

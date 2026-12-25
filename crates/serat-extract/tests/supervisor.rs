@@ -582,6 +582,12 @@ fn a_crash_mid_write_leaves_no_partial_entry() {
     let extractor = rig.extractor("ok");
     assert!(!extractor.is_current("application/pdf", hash));
     assert_eq!(texts(extractor.extract(&path, hash)).len(), 3);
+    let left = rig.cache_files();
+    extractor
+        .clean_up_until(&|_| true, &|| true)
+        .expect("ended at once");
+    assert_eq!(rig.cache_files(), left);
+    assert!(!extractor.cleaned_within(Duration::from_secs(60)));
     extractor.clean_up(&|_| true).expect("clean up");
     assert_eq!(rig.cache_files().len(), 1, "the temporary file is gone");
     // The stamp says when, for the once-a-day clean-up at open.

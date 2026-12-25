@@ -129,8 +129,24 @@ impl Extractor {
     ///
     /// The cache directory could not be read, or a file in it not removed.
     pub fn clean_up(&self, live: &dyn Fn(ContentHash) -> bool) -> io::Result<()> {
-        self.cache.clean_up(live, ORPHAN_GRACE)?;
-        self.cache.stamp_cleaned()
+        self.clean_up_until(live, &|| false)
+    }
+
+    /// [`Extractor::clean_up`], ended early once `end` answers `true`. A clean-up cut
+    /// short is not recorded as one.
+    ///
+    /// # Errors
+    ///
+    /// As [`Extractor::clean_up`].
+    pub fn clean_up_until(
+        &self,
+        live: &dyn Fn(ContentHash) -> bool,
+        end: &dyn Fn() -> bool,
+    ) -> io::Result<()> {
+        if self.cache.clean_up(live, ORPHAN_GRACE, end)? {
+            self.cache.stamp_cleaned()?;
+        }
+        Ok(())
     }
 
     /// Whether [`Extractor::clean_up`] succeeded less than `age` ago.

@@ -211,15 +211,17 @@ impl Cache {
     /// Delete what no longer serves anything (ADR-0024 decision 2): entries of
     /// superseded versions, entries whose content `live` denies and that are older than
     /// `grace`, and temporary files a crash left. Call it only when no extraction is
-    /// running.
+    /// running. Asks `end` before each file and stops, answering `false`, once it is
+    /// `true`.
     pub(crate) fn clean_up(
         &self,
         live: &dyn Fn(ContentHash) -> bool,
         grace: Duration,
-    ) -> io::Result<()> {
+        end: &dyn Fn() -> bool,
+    ) -> io::Result<bool> {
         let root = match self.path(&format!("v{CACHE_RECORD_VERSION}"), false) {
             Ok(root) => root,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(true),
             Err(e) => return Err(e),
         };
         for (version_dir, name) in directories(&root)? {
@@ -228,6 +230,9 @@ impl Cache {
             });
             for (shard, _) in directories(&version_dir)? {
                 for entry in fs::read_dir(&shard)? {
+                    if end() {
+                        return Ok(false);
+                    }
                     let entry = entry?;
                     let meta = entry.metadata()?;
                     if !meta.is_file() {
@@ -253,7 +258,7 @@ impl Cache {
             }
             let _ = fs::remove_dir(&version_dir);
         }
-        Ok(())
+        Ok(true)
     }
 }
 

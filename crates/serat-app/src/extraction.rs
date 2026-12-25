@@ -72,7 +72,7 @@ pub(crate) struct CleanUp {
 
 impl CleanUp {
     pub(crate) fn run(self) {
-        clean_up(&self.extractor, &self.live);
+        clean_up(&self.extractor, &self.live, &|| false);
     }
 }
 
@@ -218,6 +218,11 @@ impl Extraction {
     }
 
     #[cfg(test)]
+    pub(crate) fn idle_gate(&self) -> Option<IdleGate> {
+        self.lock().running.as_ref().map(|r| r.queue.idle_gate())
+    }
+
+    #[cfg(test)]
     pub(crate) fn is_running(&self) -> bool {
         self.lock().running.is_some()
     }
@@ -249,13 +254,15 @@ impl Extraction {
             inner.running.take()
         };
         let Running { extractor, queue } = running?;
+        // A clean-up at open may hold the gate the next step waits at.
+        queue.interrupt_idle_work();
         let (done, stopped) = mpsc::channel::<Option<CleanUp>>();
         let spawned = std::thread::Builder::new()
             .name("serat-extract-stop".to_owned())
             .spawn(move || {
                 // Asked first: a stopped queue's claims say nothing.
                 let mut owed = None;
-                queue.idle_gate().run_if_idle(|live| {
+                queue.idle_gate().run_if_idle(|live, _| {
                     owed = Some(CleanUp {
                         extractor,
                         live: live.clone(),
@@ -279,8 +286,8 @@ impl Extraction {
     }
 }
 
-fn clean_up(extractor: &Extractor, live: &HashSet<ContentHash>) {
-    if let Err(err) = extractor.clean_up(&|hash| live.contains(&hash)) {
+fn clean_up(extractor: &Extractor, live: &HashSet<ContentHash>, end: &dyn Fn() -> bool) {
+    if let Err(err) = extractor.clean_up_until(&|hash| live.contains(&hash), end) {
         eprintln!("serat: the extraction cache was not cleaned: {err}");
     }
 }
@@ -289,7 +296,7 @@ fn clean_up(extractor: &Extractor, live: &HashSet<ContentHash>) {
 /// queue claims nothing while it runs, because it deletes every temporary file and an
 /// entry being written is one. Ends without cleaning if the queue is stopped first.
 fn clean_up_when_idle(gate: &IdleGate, extractor: &Extractor) {
-    while gate.run_if_idle(|live| clean_up(extractor, live)) == Some(false) {
+    while gate.run_if_idle(|live, end| clean_up(extractor, live, end)) == Some(false) {
         std::thread::sleep(IDLE_POLL);
     }
 }

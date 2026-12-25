@@ -198,6 +198,8 @@ struct Shared {
     retry_after: Duration,
     on_off: Option<OnOff>,
     stop: AtomicBool,
+    /// The idle work in progress, and any later one, is to end early.
+    interrupt: AtomicBool,
     off: Mutex<Option<OffReason>>,
     claims: Mutex<Claims>,
     wake: Arc<Wake>,
@@ -231,9 +233,15 @@ impl IdleGate {
     /// If the queue is idle, run `work` with the content hash of every asset the index
     /// holds, and claim nothing until it returns: no extraction runs beside it.
     ///
+    /// A close and a stop wait for `work`, so it has to ask the function it is given
+    /// between steps and return once that answers `true`.
+    ///
     /// `None` once the queue is stopping, `Some(false)` if `work` was not run because
     /// the queue was busy or the index could not be read, which is not an empty set.
-    pub fn run_if_idle(&self, work: impl FnOnce(&HashSet<ContentHash>)) -> Option<bool> {
+    pub fn run_if_idle(
+        &self,
+        work: impl FnOnce(&HashSet<ContentHash>, &dyn Fn() -> bool),
+    ) -> Option<bool> {
         let claims = lock(&self.0.claims);
         if self.0.stopped() {
             return None;
@@ -243,7 +251,9 @@ impl IdleGate {
         }
         match self.0.asset_hashes() {
             Ok(hashes) => {
-                work(&hashes);
+                work(&hashes, &|| {
+                    self.0.stopped() || self.0.interrupt.load(Ordering::SeqCst)
+                });
                 Some(true)
             }
             Err(error) => {
@@ -295,6 +305,7 @@ impl ExtractionQueue {
             retry_after: options.retry_after,
             on_off: options.on_off,
             stop: AtomicBool::new(false),
+            interrupt: AtomicBool::new(false),
             off: Mutex::new(None),
             claims: Mutex::default(),
             wake,
@@ -343,6 +354,12 @@ impl ExtractionQueue {
     #[must_use]
     pub fn idle_gate(&self) -> IdleGate {
         IdleGate(Arc::clone(&self.shared))
+    }
+
+    /// Tell the work [`IdleGate::run_if_idle`] is running to end early, for a close.
+    /// It takes no lock and does not wait. Stopping the queue says the same.
+    pub fn interrupt_idle_work(&self) {
+        self.shared.interrupt.store(true, Ordering::SeqCst);
     }
 
     /// Stop the extractor's workers and the queue's threads, and wait for them. What
