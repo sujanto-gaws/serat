@@ -10,7 +10,8 @@
 //! three-page fixture, CSV (#292) over 20,000 generated rows, DOCX (#307) over a
 //! generated document of some 200 pages, XLSX (#314) over a generated workbook of
 //! 50,000 cells, PPTX (#320) over a generated deck of 300 slides, EPUB (#323) over a
-//! generated book of 200 chapters.
+//! generated book of 200 chapters, EML
+//! (#324) over a generated message of 20 parts and about 2 MiB.
 //!
 //! Arms: cold (empty cache) one asset at a time; warm (full cache, "cache read
 //! time"); cold again with four supervising threads. PNG and JPEG have no extractor.
@@ -316,6 +317,54 @@ fn epub() -> Result<Vec<u8>, String> {
         .map(|(name, content)| (name.as_str(), content.clone()))
         .collect();
     package(&parts)
+}
+
+/// A message of 20 parts, about 2 MiB: five plain and HTML alternatives and four
+/// attachments under one mixed container.
+fn eml() -> Vec<u8> {
+    let mut text = String::from(
+        "From: a@example.org\r\nTo: b@example.org\r\nSubject: =?utf-8?Q?Quarterly_figures?=\r\n\
+         Date: Fri, 25 Dec 2026 16:05:09 +0700\r\nContent-Type: multipart/mixed; boundary=out\r\n\r\n",
+    );
+    for n in 0..5 {
+        let _ = write!(
+            text,
+            "--out\r\nContent-Type: multipart/alternative; boundary=alt\r\n\r\n\
+             --alt\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n"
+        );
+        for line in 0..1_500 {
+            let _ = write!(
+                text,
+                "{}=\r\n {}\r\n",
+                prose(n * 10_000 + line, 40),
+                prose(line, 30)
+            );
+        }
+        text.push_str("--alt\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<html><body>\r\n");
+        for line in 0..1_500 {
+            let _ = write!(
+                text,
+                "<p>{} &amp; <b>{}</b></p>\r\n",
+                prose(n * 10_000 + line, 40),
+                prose(line, 30)
+            );
+        }
+        text.push_str("</body></html>\r\n--alt--\r\n");
+    }
+    for n in 0..4 {
+        let _ = write!(
+            text,
+            "--out\r\nContent-Type: application/pdf; name=\"report-{n}.pdf\"\r\n\
+             Content-Disposition: attachment\r\nContent-Transfer-Encoding: base64\r\n\r\n"
+        );
+        for _ in 0..2_800 {
+            text.push_str(
+                "JVBERi0xLjcKc2VjcmV0c2VjcmV0c2VjcmV0c2VjcmV0c2VjcmV0c2VjcmV0c2VjcmV0c2Vj\r\n",
+            );
+        }
+    }
+    text.push_str("--out--\r\n");
+    text.into_bytes()
 }
 
 /// A deflated zip of these parts.
@@ -715,6 +764,7 @@ fn run() -> Result<(), String> {
     worker_arm(&scratch, Format::Xlsx, &xlsx()?)?;
     worker_arm(&scratch, Format::Pptx, &pptx()?)?;
     worker_arm(&scratch, Format::Epub, &epub()?)?;
+    worker_arm(&scratch, Format::Eml, &eml())?;
     let index = scratch.join("index");
     queued("cold", &index, extractor("queue")?, &assets)?;
     queued("warm", &index, extractor("queue")?, &assets)?;
