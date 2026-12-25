@@ -36,10 +36,11 @@ impl AppState {
             .map(Self::vault_path)
             .transpose()?;
         let (root, state, service) = self.query_context()?;
-        let today = args
-            .today
-            .clone()
-            .unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%d").to_string());
+        let today = match &args.today {
+            Some(today) if is_day(today) => today.clone(),
+            Some(_) => return Err(bad_today()),
+            None => chrono::Local::now().format("%Y-%m-%d").to_string(),
+        };
         let request = QueryRequest {
             text: &args.text,
             today: &today,
@@ -64,6 +65,25 @@ impl AppState {
     ) -> Result<QueryAnswer, IpcError> {
         let state = Arc::clone(self);
         offload::blocking(move || state.query(&args)).await
+    }
+}
+
+/// A calendar day written `YYYY-MM-DD`, and nothing chrono merely tolerates.
+fn is_day(text: &str) -> bool {
+    chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d")
+        .is_ok_and(|day| day.format("%Y-%m-%d").to_string() == text)
+}
+
+/// The override is not in the query text, so the range is empty.
+fn bad_today() -> IpcError {
+    IpcError::SqCompile {
+        diagnostics: vec![QueryDiagnostic {
+            code: Code::BadDate.as_str().to_owned(),
+            message: "`today` is not a date written YYYY-MM-DD".to_owned(),
+            byte_start: 0,
+            byte_end: 0,
+            span: Span { start: 0, end: 0 },
+        }],
     }
 }
 

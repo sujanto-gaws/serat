@@ -10,7 +10,9 @@ export type CellAnchor = {
  */
 note_id: number, 
 /**
- * That note's hash when the row was read, lowercase hex (FR-VIW-07).
+ * That note's hash as the index held it when the row was read, lowercase hex
+ * (FR-VIW-07). Not a fresh hash of the file on disk, which may be newer: a
+ * write compares the two.
  */
 base_hash: string, 
 /**

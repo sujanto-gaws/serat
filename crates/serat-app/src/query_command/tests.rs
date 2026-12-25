@@ -201,6 +201,15 @@ fn an_expensive_query_warns_with_its_estimate_until_the_next_commit_recounts() {
     wait_until("a recount", || {
         open.query("from notes").expect("runs").warnings.is_empty()
     });
+    let answer = open.query("from notes").expect("runs");
+    assert!(
+        answer
+            .rows
+            .iter()
+            .any(|row| row.source.as_ref().is_some_and(|s| s.path == "c.md")),
+        "{:?}",
+        answer.rows
+    );
 }
 
 #[test]
@@ -253,4 +262,41 @@ fn an_index_that_is_not_ready_and_no_vault_are_errors() {
         open.query("from notes"),
         Err(IpcError::VaultNotFound { .. })
     ));
+}
+
+fn ask(open: &Open, text: &str, this_path: &str, today: &str) -> Result<QueryAnswer, IpcError> {
+    open.state.query(&QueryArgs {
+        text: text.to_owned(),
+        this_path: Some(this_path.to_owned()),
+        today: Some(today.to_owned()),
+    })
+}
+
+#[test]
+fn this_is_the_note_at_this_path_and_a_path_outside_the_vault_is_refused() {
+    let open = Open::new();
+    let query = "from type:project where status = this.status";
+    let answer = ask(&open, query, "b.md", "2026-03-01").expect("runs");
+    let paths: Vec<_> = answer
+        .rows
+        .iter()
+        .map(|row| row.source.as_ref().expect("source").path.as_str())
+        .collect();
+    assert_eq!(paths, ["b.md"]);
+    assert!(matches!(
+        ask(&open, query, "../x.md", "2026-03-01"),
+        Err(IpcError::PathEscapesVault { .. })
+    ));
+}
+
+#[test]
+fn a_today_that_is_not_a_day_is_refused() {
+    let open = Open::new();
+    for today in ["", "tomorrow", "2026-3-1", "2026-02-30", "2026-03-01T00:00"] {
+        let Err(IpcError::SqCompile { diagnostics }) = ask(&open, "from notes", "a.md", today)
+        else {
+            panic!("{today:?} was accepted");
+        };
+        assert_eq!(diagnostics[0].code, "bad-date", "{today:?}");
+    }
 }
