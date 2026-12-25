@@ -1015,11 +1015,12 @@ function insertAtCursor(text: string): boolean {
 }
 
 /** Puts the cursor at `offset` (a document offset) and scrolls it into view (jump-to-block). */
-/** `focus: false` for a jump nobody is waiting on at the keyboard (a finished download). */
-function revealOffset(offset: number, focus = true): void {
+/** `focus: false` for a jump nobody is waiting on at the keyboard (a finished download). `scrollTo` is what
+ * to bring into view when it is not the cursor's own line (a block named from the line after it). */
+function revealOffset(offset: number, focus = true, scrollTo = offset): void {
   if (!view) return;
-  const at = Math.max(0, Math.min(offset, view.state.doc.length));
-  view.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: "center" }) });
+  const clamp = (pos: number): number => Math.max(0, Math.min(pos, view!.state.doc.length));
+  view.dispatch({ selection: { anchor: clamp(offset) }, effects: EditorView.scrollIntoView(clamp(scrollTo), { y: "center" }) });
   if (focus) view.focus();
 }
 

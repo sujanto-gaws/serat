@@ -1,3 +1,4 @@
+import type { EditorView } from "@codemirror/view";
 import { enableAutoUnmount, mount } from "@vue/test-utils";
 import { createPinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -44,6 +45,7 @@ vi.mock("@/startup", () => ({
 }));
 
 const { default: App } = await import("./App.vue");
+const { default: CodeMirrorEditor } = await import("./editor/CodeMirrorEditor.vue");
 
 // A leaked mount keeps its window keydown listener, and a handler that already preventDefault()ed
 // the chord makes the next one stand down (as it must for the editor keymap).
@@ -261,5 +263,23 @@ describe("App", () => {
         vi.mocked(invoke).mockImplementation(impl);
       }
     });
+  });
+});
+
+describe("a #^id link target from a query result (#308)", () => {
+  it("opens the note, puts the caret on the id's line and hands the editor the keyboard", async () => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const before = vi.mocked(invoke).getMockImplementation()!;
+    const text = "intro\n\n```sq\nfrom a\n```\n^tbl\n";
+    vi.mocked(invoke).mockImplementation((cmd, args) =>
+      cmd === "read_file" ? Promise.resolve({ path: "b.md", text, hash: "h2" }) : before(cmd, args),
+    );
+    const wrapper = mount(App, { global: { plugins: [createPinia()] }, attachTo: document.body });
+    const editor = wrapper.findComponent(CodeMirrorEditor);
+    editor.vm.$emit("open-note", "b.md", "^tbl");
+    const view = (editor.vm as unknown as { getView(): EditorView }).getView();
+    await vi.waitFor(() => expect(view.state.selection.main.head).toBe(text.indexOf("^tbl")));
+    expect(view.hasFocus).toBe(true);
+    vi.mocked(invoke).mockImplementation(before);
   });
 });

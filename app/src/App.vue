@@ -44,7 +44,7 @@ import { onHydrating } from "@/ipc/client";
 import ExtractionNotice from "@/extraction/ExtractionNotice.vue";
 import { registerTreeInsertLink, TREE_INSERT_LINK_ID } from "@/tree/insertLinkCommand";
 import { detectPlatform } from "@/editor/codemirrorSetup";
-import { headingDocOffset, headingOffsetByName } from "@/overlays/headingTarget";
+import { blockOffsetsById, headingDocOffset, headingOffsetByName } from "@/overlays/headingTarget";
 import CommandPalette from "@/overlays/CommandPalette.vue";
 import QuickSwitcher from "@/overlays/QuickSwitcher.vue";
 import { getUiSettings, setLivePreview } from "@/ipc/client";
@@ -385,8 +385,11 @@ async function onQueryOpen(path: string, subpath: string | null = null): Promise
   const text = open ? open.getText() : await openNote(path);
   if (text === null) return;
   await nextTick();
-  const at = subpath !== null && store.openNote === path ? headingOffsetByName(text, subpath) : null;
-  if (at !== null) editorRef.value?.revealOffset(at);
+  const named = subpath !== null && store.openNote === path ? subpath : null;
+  const block = named === null ? null : blockOffsetsById(text, named);
+  const at = named === null ? null : headingOffsetByName(text, named);
+  if (block) editorRef.value?.revealOffset(block.caret, true, block.top);
+  else if (at !== null) editorRef.value?.revealOffset(at);
   else editorRef.value?.focus();
 }
 
