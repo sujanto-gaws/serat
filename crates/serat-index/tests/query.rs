@@ -170,7 +170,7 @@ fn a_folder_or_link_source_is_priced_by_its_own_rows() {
         },
     )];
     // A sum over the links' notes, sorted on: 57 lookups a row at these sizes.
-    let price = |source_rows: SourceRows| {
+    let price_in = |source_rows: SourceRows, sizes: &TableSizes| {
         let plan = Plan {
             source: SourceKind::Mixed,
             source_rows,
@@ -207,11 +207,12 @@ fn a_folder_or_link_source_is_priced_by_its_own_rows() {
                         plan: &plan,
                         deps: &Deps::default(),
                     },
-                    &sizes,
+                    sizes,
                 )
             })
             .expect("price")
     };
+    let price = |source_rows: SourceRows| price_in(source_rows, &sizes);
     let folder = || SourceRows::Folder {
         from: "small/".to_owned(),
         to: "small0".to_owned(),
@@ -231,4 +232,16 @@ fn a_folder_or_link_source_is_priced_by_its_own_rows() {
         price(SourceRows::Or(vec![folder(), SourceRows::All])),
         whole
     );
+
+    // Many sides: an `and` keeps its smallest once the counting budget is spent, and
+    // an `or` stops at every note.
+    let many = |of: SourceRows| vec![of; 190];
+    assert_eq!(price(SourceRows::And(many(folder()))), 10 * each);
+    let few = TableSizes {
+        notes: 15,
+        links: 165,
+        ..sizes.clone()
+    };
+    assert_eq!(price_in(SourceRows::Or(many(folder())), &few), 15 * each);
+    assert_eq!(price_in(SourceRows::And(many(folder())), &few), 10 * each);
 }
