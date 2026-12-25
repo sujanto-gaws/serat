@@ -366,7 +366,12 @@ impl Strings {
                         out.truncate();
                         return false;
                     }
-                    strings.text.push_str(&clean(&item));
+                    // White space alone is an empty cell, and is kept as nothing,
+                    // so that referring to it costs no copy.
+                    let shared = clean(&item);
+                    if !shared.trim().is_empty() {
+                        strings.text.push_str(&shared);
+                    }
                     strings.ends.push(strings.text.len());
                 }
                 Node::Text(text) if in_text => {
@@ -573,6 +578,11 @@ impl Sheet<'_> {
             self.out.truncate();
             return;
         }
+        // Before a string is copied for it.
+        if open.column > LAST_COL || self.cells.len() == LAST_COL as usize {
+            self.out.truncate();
+            return;
+        }
         let stored = open.value.as_str();
         let text = |text: String| Some((Cell::Text(text.clone()), text));
         // What the row can still take.
@@ -624,7 +634,7 @@ impl Sheet<'_> {
         let Some((cell, shown)) = found.filter(|(_, shown)| !shown.trim().is_empty()) else {
             return;
         };
-        if open.column > LAST_COL || self.cells.len() == LAST_COL as usize || shown.len() > room {
+        if shown.len() > room {
             self.out.truncate();
             return;
         }

@@ -122,8 +122,17 @@ fn extracted(bytes: &[u8], limits: Limits) -> (u32, Vec<ExtractedBlock>, bool) {
     }
 }
 
+/// The limits with a clock that a debug worker on a busy machine stays inside: what
+/// is checked here is the caps.
+fn patient() -> Limits {
+    Limits {
+        wall_clock_ms: 600_000,
+        ..Limits::default()
+    }
+}
+
 fn read(bytes: &[u8]) -> (Vec<ExtractedBlock>, bool) {
-    let (_, blocks, truncated) = extracted(bytes, Limits::default());
+    let (_, blocks, truncated) = extracted(bytes, patient());
     (blocks, truncated)
 }
 
@@ -389,13 +398,13 @@ fn bombs_stop_at_the_caps() {
         "",
         &[("xl/workbook.xml", book.as_bytes())],
     );
-    let (sheets, blocks, truncated) = extracted(&file, Limits::default());
+    let (sheets, blocks, truncated) = extracted(&file, patient());
     assert_eq!((sheets, truncated), (2000, true));
     assert!((1..=13).contains(&blocks.len()), "{}", blocks.len());
 
     let little = Limits {
         max_text_bytes: 4000,
-        ..Limits::default()
+        ..patient()
     };
     let (_, blocks, truncated) = extracted(&sheet(&rows), little);
     assert!(truncated && blocks.iter().map(|b| b.text.len()).sum::<usize>() <= 4000);
@@ -481,9 +490,21 @@ fn booleans_and_dates_are_taken_only_whole() {
 fn a_string_referred_to_very_often_is_not_copied_for_every_cell() {
     let strings = format!("<si><t>{}</t></si>", "a".repeat(128 * 1024));
     let row = format!("<row>{}</row>", "<c t=\"s\"><v>0</v></c>".repeat(16_000));
-    // A copy for every cell would be some 100 GB, and the worker would time out.
-    let (blocks, truncated) = read(&workbook(&[("R", &row.repeat(100))], &strings, &[]));
+    // A copy for every cell would be some 100 GB: the clock here is the real one.
+    let real = |file: Vec<u8>| {
+        let (_, blocks, truncated) = extracted(&file, Limits::default());
+        (blocks, truncated)
+    };
+    let (blocks, truncated) = real(workbook(&[("R", &row.repeat(100))], &strings, &[]));
     assert!(truncated && !blocks.is_empty());
+    // White space takes none of a row's room, so only its being kept as nothing stops
+    // the copies.
+    let blank = format!(
+        "<si><t xml:space=\"preserve\">{}</t></si>",
+        " ".repeat(128 * 1024)
+    );
+    let (blocks, truncated) = real(workbook(&[("R", &row.repeat(40))], &blank, &[]));
+    assert!(blocks.is_empty() && !truncated);
 }
 
 #[test]
