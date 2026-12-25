@@ -531,3 +531,17 @@ fn a_parents_fields_after_its_children_keep_their_owner() {
         ]
     );
 }
+
+#[test]
+fn long_titles_and_many_definitions_are_stripped_whole() {
+    for title in ["\"a\nb\nc\nd\ne\"", "'a\\'\nb\nc\nd'", "(\na\nb\nc\n)"] {
+        let note = parse(&format!("[r]: u {title}\n[s]: u\nsee [t][r] `[k:: v]`\n"));
+        assert!(note.fields.is_empty(), "{title:?}: {:?}", note.fields);
+        assert_eq!(note.blocks[0].text, "see t [k:: v]", "{title:?}");
+        assert_eq!(note.links.len(), 1, "{title:?}");
+    }
+    let many: String = (0..4_000).map(|i| format!("[r{i}]: u\n")).collect();
+    let note = parse(&format!("{many}[r1] `[k:: v]`\n"));
+    assert!(note.fields.is_empty());
+    assert_eq!(note.blocks[0].text, "r1 [k:: v]");
+}

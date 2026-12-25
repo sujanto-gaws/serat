@@ -8,7 +8,9 @@
 //! * one 5,000-line note with a field on every line, as the save path would meet it at
 //!   its worst;
 //! * one item with 5,000 child items followed by 5,000 field lines of its own, where
-//!   finding a field's innermost block must not walk the children again.
+//!   finding a field's innermost block must not walk the children again;
+//! * 4,000 link reference definitions with text directly after them, which are found
+//!   one at a time and must not be re-read for each.
 //!
 //! ```text
 //! cargo run --release -p budget --bin p2-inline-fields
@@ -109,6 +111,20 @@ fn run() -> Result<(), String> {
     println!(
         "parse, 5,000 children then 5,000 parent fields: median {:.1} ms (n=20)",
         one.median(),
+    );
+    let definitions: String = (0..4_000)
+        .map(|i| format!("[r{i}]: u\n"))
+        .chain(["text\n".to_owned()])
+        .collect();
+    let started = Instant::now();
+    black_box(
+        parser
+            .parse(&path, definitions.as_bytes())
+            .map_err(|e| e.to_string())?,
+    );
+    println!(
+        "parse, 4,000 definitions then text: {:.1} ms (n=1)",
+        started.elapsed().as_secs_f64() * 1e3
     );
     Ok(())
 }

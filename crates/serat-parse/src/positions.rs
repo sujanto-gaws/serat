@@ -48,7 +48,8 @@ pub(crate) fn parse<'a>(arena: &'a Arena<'a>, text: &str) -> Node<'a> {
                 _ => line.trim_start_matches([' ', '\t', '>']),
             })
             .collect();
-        let stripped = stripped_lines(&body);
+        let lengths = definitions_at_top(&body);
+        let stripped: usize = lengths.iter().sum();
         if stripped == 0 {
             continue;
         }
@@ -67,7 +68,11 @@ pub(crate) fn parse<'a>(arena: &'a Arena<'a>, text: &str) -> Node<'a> {
                 .collect();
             filled[start.line - 1 + at] = format!("{}{filler}", &line[..prefix]);
         }
-        definitions.push(body[..stripped].concat());
+        let mut at = 0;
+        for length in lengths {
+            definitions.push(body[at..at + length].concat());
+            at += length;
+        }
         affected.push((start.line, stripped));
     }
     if affected.is_empty() {
@@ -98,29 +103,80 @@ pub(crate) fn parse<'a>(arena: &'a Arena<'a>, text: &str) -> Node<'a> {
     root
 }
 
-/// How many of a paragraph's lines comrak stripped as definitions: the longest prefix
-/// that parses to nothing. A definition is at most three lines, and definitions are
-/// independent, so this walks forward from the last complete one.
-fn stripped_lines(body: &[&str]) -> usize {
-    if !body.first().is_some_and(|line| line.starts_with('[')) {
-        return 0;
+/// How many lines each definition comrak stripped from the top of a paragraph takes.
+/// Definitions are independent and contiguous, so this goes from one to the next and
+/// stops at the first line that does not start one: the cost is the definitions'.
+fn definitions_at_top(body: &[&str]) -> Vec<usize> {
+    let mut found = Vec::new();
+    let mut done = 0;
+    while let Some(lines) = definition_lines(&body[done..]) {
+        found.push(lines);
+        done += lines;
     }
-    let empty = |chunk: &str| {
+    found
+}
+
+/// The lines of the definition `rest` starts with, or `None`. comrak says whether a
+/// chunk is one: it parses to nothing. The candidates are the line that closes a title,
+/// however long, and then the shortest of one to three lines, for a definition without
+/// a title, so that a chunk holds one definition.
+/// The last line is never stripped from a block that survived.
+fn definition_lines(rest: &[&str]) -> Option<usize> {
+    if !rest.first().is_some_and(|line| line.starts_with('[')) {
+        return None;
+    }
+    let empty = |lines: usize| {
         let arena = Arena::new();
-        parse_document(&arena, chunk, &Options::default())
+        parse_document(&arena, &rest[..lines].concat(), &Options::default())
             .first_child()
             .is_none()
     };
-    let mut done = 0;
-    let mut end = 1;
-    // The last line is never stripped from a block that survived.
-    while end < body.len() && end - done <= 3 {
-        if empty(&body[done..end].concat()) {
-            done = end;
+    title_end(rest)
+        .into_iter()
+        .chain([1, 2, 3])
+        .find(|&lines| lines < rest.len() && empty(lines))
+}
+
+/// The number of lines through the delimiter that closes the title of the definition
+/// `rest` starts with, if it has the shape of one with a title.
+fn title_end(rest: &[&str]) -> Option<usize> {
+    let mut chars = rest
+        .iter()
+        .enumerate()
+        .flat_map(|(line, text)| text.chars().map(move |c| (line, c)))
+        .peekable();
+    let mut previous = ' ';
+    // The label.
+    loop {
+        let (_, c) = chars.next()?;
+        if c == ']' && previous != '\\' {
+            break;
         }
-        end += 1;
+        previous = c;
     }
-    done
+    chars.next_if(|&(_, c)| c == ':')?;
+    while chars.next_if(|(_, c)| c.is_whitespace()).is_some() {}
+    // The destination.
+    if chars.next_if(|&(_, c)| c == '<').is_some() {
+        chars.find(|&(_, c)| c == '>')?;
+    } else {
+        while chars.next_if(|(_, c)| !c.is_whitespace()).is_some() {}
+    }
+    while chars.next_if(|(_, c)| c.is_whitespace()).is_some() {}
+    let close = match chars.next()?.1 {
+        '"' => '"',
+        '\'' => '\'',
+        '(' => ')',
+        _ => return None,
+    };
+    let mut escaped = false;
+    for (line, c) in chars {
+        if c == close && !escaped {
+            return Some(line + 1);
+        }
+        escaped = c == '\\' && !escaped;
+    }
+    None
 }
 
 /// The reference definitions among `candidates`, as a callback that resolves them in a
@@ -130,27 +186,22 @@ pub(crate) fn references<'c>(
     candidates: impl Iterator<Item = &'c str>,
 ) -> Arc<dyn BrokenLinkCallback> {
     let mut found = HashMap::new();
+    // Each candidate holds at most one definition.
     for chunk in candidates {
-        // A chunk may hold several, one to a label.
-        for (at, _) in chunk.match_indices('[') {
-            let Some(label) = chunk[at + 1..].split_once("]:").map(|(label, _)| label) else {
-                continue;
-            };
-            if label.contains(['[', ']']) || (at > 0 && !chunk[..at].ends_with('\n')) {
-                continue;
-            }
-            let arena = Arena::new();
-            let probe = format!("{}\n\n[{label}]\n", &chunk[at..]);
-            let root = parse_document(&arena, &probe, &Options::default());
-            for node in root.descendants() {
-                if let NodeValue::Link(ref link) = node.data().value {
-                    found
-                        .entry(normalise(label))
-                        .or_insert_with(|| ResolvedReference {
-                            url: link.url.clone(),
-                            title: link.title.clone(),
-                        });
-                }
+        let Some((label, _)) = chunk.strip_prefix('[').and_then(|c| c.split_once("]:")) else {
+            continue;
+        };
+        let arena = Arena::new();
+        let probe = format!("{chunk}\n\n[{label}]\n");
+        let root = parse_document(&arena, &probe, &Options::default());
+        for node in root.descendants() {
+            if let NodeValue::Link(ref link) = node.data().value {
+                found
+                    .entry(normalise(label))
+                    .or_insert_with(|| ResolvedReference {
+                        url: link.url.clone(),
+                        title: link.title.clone(),
+                    });
             }
         }
     }
