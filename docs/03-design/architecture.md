@@ -395,6 +395,8 @@ P1 needs five reads and has no SQ (C-03, ADR-0010: SQ is P2). Each read is a **f
 
 **Status: specified by task #232, applied by task #240.** Until #240 merges, `schema/001_init.sql` is at version 13 and is the correct description of the index. #240 makes these changes to that file in place and sets `PRAGMA user_version = 14` and `INDEX_VERSION = 14` in the same commit. There is no migration: every index is rebuilt on first open (ADR-0002, §4.3). The type-note format, the coercion rules and the reload rule are ADR-0021.
 
+15 (#251): derivation only, one `links` row per nested Markdown link
+
 **`types`: one row per type note** (FR-STR-01, FR-STR-02). It is a cache of declarations whose source is the notes (C-02).
 
 ```sql

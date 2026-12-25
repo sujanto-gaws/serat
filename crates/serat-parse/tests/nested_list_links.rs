@@ -55,3 +55,15 @@ fn nested_tasks_and_loose_items_yield_one_link_per_occurrence() {
         .collect();
     assert_eq!(targets, vec!["a.md", "b.md", "c.md", "d.md"]);
 }
+
+#[test]
+fn a_repeated_identical_link_keeps_each_occurrence_and_its_range() {
+    let text = "- a\n  - [s](s.md) [s](s.md)\n";
+    let mut ranges: Vec<(usize, usize)> = parse(text)
+        .links
+        .iter()
+        .map(|link| (link.range.start, link.range.end))
+        .collect();
+    ranges.sort_unstable();
+    assert_eq!(ranges, vec![(8, 17), (18, 27)]);
+}
