@@ -1,4 +1,4 @@
-// The two themes as styles/tokens.css declares them (#249; NFR-USE-03): one value per property per theme,
+// The themes as styles/tokens.css declares them (#249; NFR-USE-03): one value per property per theme,
 // by the cascade. Not imported by the app.
 
 export type Declarations = Map<string, string>;
@@ -15,6 +15,23 @@ function rules(css: string): Array<{ media: string; selector: string; body: stri
 
 export function declarations(body: string): Declarations {
   return new Map([...body.matchAll(/([a-z0-9-]+)\s*:\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
+}
+
+/** Every theme block present, each laid over the unconditional `:root` blocks, keyed `[@media ]selector`
+ * (`light` for the base). A block that sets only motion durations is not a theme. */
+export function everyTheme(css: string): Map<string, Declarations> {
+  const byKey = new Map<string, Declarations>();
+  for (const r of rules(css)) {
+    const key = [r.media, r.selector].filter(Boolean).join(" ");
+    byKey.set(key, new Map([...(byKey.get(key) ?? []), ...declarations(r.body)]));
+  }
+  const light = byKey.get(":root") ?? new Map<string, string>();
+  const out = new Map([["light", light]]);
+  for (const [key, block] of byKey) {
+    if (key === ":root" || [...block.keys()].every((p) => p.startsWith("--serat-duration-"))) continue;
+    out.set(key, new Map([...light, ...block]));
+  }
+  return out;
 }
 
 export function themes(css: string) {

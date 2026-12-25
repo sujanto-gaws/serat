@@ -1,0 +1,19 @@
+{
+  "colour": [
+    {
+      "file": "style.css",
+      "matches": [
+        "--indigo",
+        "--serat-brand-indigo",
+        "--brass",
+        "--serat-brand-brass",
+        "--ink",
+        "--serat-brand-ink",
+        "--paper",
+        "--serat-brand-paper"
+      ],
+      "reason": "pre-existing, task 7: the P0 shell aliases of the brand tokens; nothing reads them"
+    }
+  ],
+  "runtimeProperties": []
+}
