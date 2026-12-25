@@ -28,6 +28,8 @@ serat-index = { path = "../serat-index" }
 # The only production NoteParser (task I3): open_or_rebuild (task #65) needs one to
 # drive a rebuild, and serat-app owns no parsing logic of its own.
 serat-parse = { path = "../serat-parse" }
+# SQ: compiled here against the live schema, run by serat-index (query.rs, task #276).
+serat-sq = { path = "../serat-sq" }
 
 serde = { workspace = true }
 serde_json = { workspace = true }

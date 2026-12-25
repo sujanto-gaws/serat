@@ -1,7 +1,8 @@
 //! What a compiled query is made of: the statement's parameters, its columns, its
-//! cost shape and what it depends on. serat-index runs it; nothing here does.
+//! cost shape and what it depends on. serat-sq produces it and serat-index runs it;
+//! neither depends on the other (architecture §2.1), so the shape lives here.
 
-use serat_core::ByteRange;
+use crate::ByteRange;
 
 /// A value to bind. The name includes the colon.
 #[derive(Debug, Clone, PartialEq)]
@@ -160,4 +161,21 @@ pub struct Deps {
     pub every_type: bool,
     /// Those fields, with the kind found; `None` for undeclared or conflicting.
     pub fields: Vec<(String, Option<ColumnKind>)>,
+}
+
+/// One compiled statement, borrowed from its compiler's result.
+#[derive(Debug, Clone, Copy)]
+pub struct Statement<'a> {
+    /// One `WITH ... SELECT` statement.
+    pub sql: &'a str,
+    /// Every parameter the statement names, and no other.
+    pub params: &'a [(String, Param)],
+    /// The selected columns.
+    pub columns: &'a [Column],
+    /// How to show them, and which extra columns the statement returns for that.
+    pub view: View,
+    /// What it costs.
+    pub plan: &'a Plan,
+    /// What it depends on.
+    pub deps: &'a Deps,
 }

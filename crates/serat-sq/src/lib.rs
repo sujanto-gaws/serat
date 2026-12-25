@@ -16,12 +16,28 @@ mod ir;
 mod lexer;
 mod limits;
 mod parser;
-mod plan;
 
 use serat_core::{ByteRange, SchemaProvider};
 
 pub use diag::{Code, Diagnostic};
-pub use plan::{Column, ColumnKind, Deps, Param, Plan, RollupPlan, SourceKind, View, ViewKind};
+pub use serat_core::query::{
+    Column, ColumnKind, Deps, Param, Plan, RollupPlan, SourceKind, Statement, View, ViewKind,
+};
+
+impl Compiled {
+    /// The part an executor needs.
+    #[must_use]
+    pub fn statement(&self) -> Statement<'_> {
+        Statement {
+            sql: &self.sql,
+            params: &self.params,
+            columns: &self.columns,
+            view: self.view,
+            plan: &self.plan,
+            deps: &self.deps,
+        }
+    }
+}
 
 /// What a query is compiled against.
 pub struct Context<'a> {

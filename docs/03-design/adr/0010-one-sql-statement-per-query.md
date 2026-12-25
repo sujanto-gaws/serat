@@ -14,6 +14,8 @@ Every SQ query compiles to exactly one statement; the grammar forbids anything t
 ## Consequences
 The planner sees the whole query, cost is inspectable, and the query inspector can show a user the real statement. Costs expressiveness: two-hop traversals and recursive queries are simply not sayable, which is the intended trade.
 
+**Implemented by (tasks #267, #276).** `serat-sq` emits the statement, `serat_index::query` runs exactly that text in one read snapshot after pricing it from its plan, and `crates/serat-app/tests/query.rs` runs the conformance cases of `grammar/conformance.md` through both.
+
 ## Objections recorded
 None recorded at baseline.
 

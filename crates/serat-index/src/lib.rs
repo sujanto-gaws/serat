@@ -26,6 +26,7 @@ pub mod identity;
 pub mod incremental;
 pub mod lock;
 pub mod open;
+pub mod query;
 pub mod read;
 pub mod rebuild;
 mod registry;

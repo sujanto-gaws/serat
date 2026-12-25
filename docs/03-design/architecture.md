@@ -67,16 +67,20 @@ This is not architectural decoration. It is what lets serat-sq typecheck a query
 
 | Crate         | Owns                                                                           | Notably does not own                                              |
 |---------------|--------------------------------------------------------------------------------|-------------------------------------------------------------------|
-| serat-core    | Domain types, trait definitions, error taxonomy                                | Any I/O whatsoever                                                |
+| serat-core    | Domain types, trait definitions, error taxonomy, the compiled-statement shape | Any I/O whatsoever                                                |
 | serat-vault   | Watching, reading, atomic writes, ignore rules, path canonicalisation          | Knowledge of Markdown                                             |
 | serat-parse   | Markdown to blocks, fields, links, tasks; custom syntax extensions             | Any file access — it takes bytes and returns structures           |
-| serat-index   | SQLite schema, the single-writer actor, incremental upsert, FTS, vectors, and the pipelines that fill them | Query language semantics; any knowledge of Markdown or of the filesystem |
+| serat-index   | SQLite schema, the single-writer actor, incremental upsert, FTS, vectors, the pipelines that fill them, and running a compiled statement | Query language semantics; any knowledge of Markdown or of the filesystem |
 | serat-sq      | Lexer, parser, typechecker, SQL codegen                                        | Execution — it emits a statement and a plan, nothing more         |
 | serat-extract | Extractor registry, cache, child-process supervision                           | The parsing of any specific binary format                         |
 | serat-extract-worker | One child binary per format, the parsers they hold, and the confinement they share (ADR-0024) | The registry, the cache and any database; no crate depends on it |
 | serat-ai      | Chunking, embedding, retrieval fusion, provider clients, proposal construction | Applying a proposal — only the app can, and only on a user action |
 | serat-mcp     | Tool schemas and transport over the same query API the UI uses                 | A second implementation of anything                               |
-| serat-app     | Tauri commands and events, wiring, the review queue                            | Domain logic of any kind                                          |
+| serat-app     | Tauri commands and events, wiring (serat-sq to serat-index included), the review queue| Domain logic of any kind                                          |
+
+Where a query is executed (task #276)
+
+serat-index may not depend on serat-sq, and a crate holding both would break the same rule, so the executor is split along it. **serat-core** holds the shape of a compiled statement (`serat_core::query`: SQL, parameters, columns, view, plan, dependencies). **serat-sq** produces it and links no database. **serat-index** runs it (`serat_index::query`): one read transaction on a read-only pool connection, link binding by the backlinks resolver, the staleness check, the estimate of lowering.md §8 before anything runs, and the rows with their provenance. It knows nothing of the language. **serat-app** (`query.rs`) joins the two: compile against the registry and `types_stale` of the snapshot that then runs the statement, so no recompile race exists. An estimate over `WARN_WORK` (200,000 lookups) warns `expensive`; over `REFUSE_WORK` (5,000,000) the statement is not run, so no query's cost is found out by waiting for it (goal 4). `bench/budget`'s `p2-query` reports TC-036 and composes the two itself.
 
 Where the rebuild lives, and why the rule is not bent to put it there
 
@@ -1944,5 +1948,5 @@ Recorded rather than resolved, because resolving them now would mean guessing. E
 | How do a view write and its undo reach a note open in two panes (FR-EDT-08, FR-EDT-09)? ADR-0008 Amendment 1 §5 assumes one editor history per note. FR-EDT-08 needs one undo step shared by both panes and never applied twice. | A design by the architect with vue-frontend-dev, **before the cell-editing task starts**: one shared document and history per note, or a rule for telling the second editor. |
 | Does §3.2's redundant index contend with P2's write-back submits?     | A P2 measurement of writer-queue depth while patching under load. Reasoning settles the correctness half — a redundant index touches no vault byte — and settles nothing about backpressure (ADR-11). |
 | Which Dataview constructs does the owner's vault use that SQ does not have? conformance.md §5.2 names the gaps; `flatten`, `file-mtime`, `file-day` and `inline-position` are the likeliest to matter. | The corpus intake (#237, D2). Each query becomes a case or is filed under a named gap, and the owner accepts any gap that remains in writing (P2 plan §6). Closing a gap that needs a clause amends ADR-0022. |
-| Should a query whose estimated cost is far over NFR-PRF-05 be refused? **Interim default: it warns and runs** (lowering.md §8). Sorting by a rollup over all 20,000 notes took about 0.7 s on a synthetic index (not a gate number). | Product-analyst, by milestone M2, with TC-036's figures from the benchmark vault (#242) for the threshold. |
+| Should a query whose estimated cost is far over NFR-PRF-05 be refused? **Interim default: it warns and runs** (lowering.md §8), and task #276 refuses only above 5,000,000 estimated lookups (§2.1, "Where a query is executed"). Sorting by a rollup over all 20,000 notes took about 0.3 s p50 on the benchmark vault (707,000 estimated; report-only, not a gate number). | Product-analyst, by milestone M2, with TC-036's figures from the benchmark vault (#242) for the threshold. |
 | Are rollups and `from tasks` executed in P2? FR-STR-12 and FR-LNS-06 are P3, while Dataview's `TASK` and `length(file.inlinks)` fall under the P2 gate. The grammar has both. | The corpus (#237), then product-analyst. |

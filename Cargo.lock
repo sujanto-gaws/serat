@@ -346,6 +346,7 @@ dependencies = [
  "serat-extract",
  "serat-index",
  "serat-parse",
+ "serat-sq",
  "serat-vault",
  "vaultgen",
 ]
@@ -3270,6 +3271,7 @@ dependencies = [
  "serat-core",
  "serat-index",
  "serat-parse",
+ "serat-sq",
  "serat-vault",
  "serde",
  "serde_json",

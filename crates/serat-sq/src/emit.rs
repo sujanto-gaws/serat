@@ -11,8 +11,8 @@ use crate::check::{Checker, Cx, Let, Scope, column_kind};
 use crate::diag::{Code, Diagnostic};
 use crate::ir::{Kind, Node, T, Ty};
 use crate::limits;
-use crate::plan::{Column, ColumnKind, Param, Plan, SourceKind, View, ViewKind};
 use crate::{Compiled, Context};
+use serat_core::query::{Column, ColumnKind, Param, Plan, SourceKind, View, ViewKind};
 
 /// Where an expression is being written.
 pub(crate) enum Mode<'a> {

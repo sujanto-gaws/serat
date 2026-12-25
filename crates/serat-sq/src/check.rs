@@ -13,7 +13,7 @@ use crate::diag::{Code, Diagnostic};
 use crate::emit::{self, Mode};
 use crate::ir::{FieldUse, Kind, Node, T, Ty};
 use crate::limits;
-use crate::plan::{ColumnKind, Deps, Param, RollupPlan, SourceKind};
+use serat_core::query::{ColumnKind, Deps, Param, RollupPlan, SourceKind};
 
 /// The rows an expression is read over: the query's own, or a rollup's linked rows.
 #[derive(Debug)]
