@@ -78,7 +78,7 @@ Text with a footnote reference[^1], which this parser does not resolve.\n\
 /// Pinned hash of `CommonMarkParser`'s output for [`CORPUS`]. Update it, in the same
 /// commit that bumps `INDEX_VERSION`, whenever a deliberate change to this parser's
 /// output makes this test fail — never as a change on its own.
-const CORPUS_DIGEST: &str = "ca99d394070625e0be765de086382d0779872f79ff5467e3e17e9002fb13945f";
+const CORPUS_DIGEST: &str = "e7ca40c04ad497a09160cfa6ab3d8aaea79e1ea836b8d9d0a208bdb4aec58261";
 
 #[test]
 fn the_corpus_digest_matches_what_this_parser_currently_produces() {

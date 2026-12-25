@@ -3,7 +3,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    block::Block, field::Field, hash::ContentHash, link::Link, path::VaultPath, task::Task,
+    block::Block, field::Field, hash::ContentHash, link::Link, path::VaultPath,
+    schema::Declaration, task::Task,
 };
 
 /// Whether a vault file is parsed or extracted.
@@ -60,6 +61,8 @@ pub struct ParsedNote {
     pub links: Vec<Link>,
     /// Tasks.
     pub tasks: Vec<Task>,
+    /// What the note declares, if it is a type note (ADR-0021).
+    pub declaration: Option<Box<Declaration>>,
 }
 
 /// One unit of work for the index writer.

@@ -19,7 +19,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
+use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, TrySendError, sync_channel};
 use std::thread::JoinHandle;
 
 use rusqlite::Connection;
@@ -27,6 +27,7 @@ use serat_core::{IndexError, IndexOp, IndexWriter};
 
 use crate::apply;
 use crate::checkpoint::{Bounds, Checkpointer, WalHealth, WalObserver, WriterHook, tune_writer};
+use crate::registry::{self, Registry, Step};
 use crate::schema::{self, sqlite};
 
 /// How many operations may wait for the writer.
@@ -100,7 +101,8 @@ pub struct CommittedBatch {
 
 /// Called by the writer after each non-bulk batch has committed (ADR-0020 decision 3).
 ///
-/// Called once per committed batch that applied at least one [`IndexOp`], outside a
+/// Called once per committed batch that applied at least one [`IndexOp`], and once when
+/// a type has been re-coerced (naming its type note), outside a
 /// `begin_bulk_load` .. `end_bulk_load` bracket, **after** SQLite's `COMMIT` returned,
 /// so a read connection opened inside the call sees the batch. Never called for a
 /// barrier-only turn, a bulk-load batch or a batch that failed and was left in hand
@@ -149,6 +151,10 @@ fn report(observer: &CommitObserver, pending: &[IndexOp]) {
         ops: pending.len(),
         paths,
     };
+    announce(observer, batch);
+}
+
+fn announce(observer: &CommitObserver, batch: CommittedBatch) {
     // The writer must survive its observer (ADR-0001: no poisoned writer).
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (observer.0)(batch)));
 }
@@ -683,25 +689,37 @@ fn run(
     health: &Arc<WalHealth>,
 ) {
     let mut pending: Vec<IndexOp> = Vec::with_capacity(BATCH_SIZE);
-    let mut since_analyze = 0usize;
+    let mut session = Session {
+        stale: true,
+        ..Session::default()
+    };
     // Whether the blocks_fts triggers are currently off, which is the writer's only
     // signal that it is inside a rebuild rather than serving saves. Set by
     // BeginBulkLoad and cleared by EndBulkLoad, so a writer that never sees either --
     // the incremental path -- keeps the opportunistic ANALYZE it was designed for.
     let mut bulk_load = false;
-    // Set once the session has been closed cleanly (clean_close = 1 is durable). Any
-    // commit after that clears it again, durably, in the same transaction: an op
-    // submitted by a handle clone between CloseClean and the writer stopping would
-    // otherwise commit at synchronous = NORMAL under a marker saying nothing is owed,
-    // and a power cut would lose it for good.
-    let mut closed = false;
     // A command taken off the channel while draining a batch that cannot be folded
     // into it. Held here rather than pushed back, because a channel has no way to
     // un-receive and dropping it would lose a caller's barrier.
     let mut deferred: Option<Command> = None;
 
     loop {
-        let next = match deferred.take() {
+        // Between commands, one re-coercion transaction at a time, so a save waits
+        // for at most the one in progress (ADR-0021 Amendment 1 §4).
+        let waiting = match deferred.take() {
+            Some(command) => Some(command),
+            None if session.stale && !session.closed && !bulk_load => match rx.try_recv() {
+                Ok(command) => Some(command),
+                Err(TryRecvError::Disconnected) => None,
+                Err(TryRecvError::Empty) => {
+                    let _busy = health.writer_turn_guard();
+                    recoercion_turn(&conn, &mut session, fault, hooks);
+                    continue;
+                }
+            },
+            None => None,
+        };
+        let next = match waiting {
             Some(command) => command,
             None => match rx.recv() {
                 Ok(command) => command,
@@ -714,15 +732,7 @@ fn run(
                     // Nobody is waiting on this commit, whatever the last turn's
                     // `continue` arm left `answering` as.
                     fault.set_answering(false);
-                    let _ = commit(
-                        &conn,
-                        &mut pending,
-                        &mut since_analyze,
-                        bulk_load,
-                        fault,
-                        &mut closed,
-                        hooks,
-                    );
+                    let _ = commit(&conn, &mut pending, &mut session, bulk_load, fault, hooks);
                     return;
                 }
             },
@@ -776,16 +786,8 @@ fn run(
             // about all paths; a test claims less and is therefore safe to get partly
             // wrong. FaultInjector is the seam that makes the real route testable.
             Command::BeginBulkLoad(reply) => {
-                let result = commit(
-                    &conn,
-                    &mut pending,
-                    &mut since_analyze,
-                    bulk_load,
-                    fault,
-                    &mut closed,
-                    hooks,
-                )
-                .and_then(|()| begin_bulk_load(&conn));
+                let result = commit(&conn, &mut pending, &mut session, bulk_load, fault, hooks)
+                    .and_then(|()| begin_bulk_load(&conn));
                 // Only once the triggers are actually off. Setting it before would
                 // suppress ANALYZE for a bulk load that failed to start.
                 bulk_load = result.is_ok();
@@ -793,16 +795,9 @@ fn run(
                 continue;
             }
             Command::EndBulkLoad(triggers, reply) => {
-                let result = commit(
-                    &conn,
-                    &mut pending,
-                    &mut since_analyze,
-                    bulk_load,
-                    fault,
-                    &mut closed,
-                    hooks,
-                )
-                .and_then(|()| end_bulk_load(&conn, &triggers));
+                let result = commit(&conn, &mut pending, &mut session, bulk_load, fault, hooks)
+                    .and_then(|()| end_bulk_load(&conn, &triggers))
+                    .and_then(|()| coerce_after_load(&conn, &mut session));
                 // Cleared either way: a failed end_bulk_load leaves the index without
                 // its triggers and the caller must not mark it ready, but the writer
                 // is no longer bulk loading and must not keep suppressing ANALYZE.
@@ -811,18 +806,10 @@ fn run(
                 continue;
             }
             Command::CloseClean(reply) => {
-                let result = commit(
-                    &conn,
-                    &mut pending,
-                    &mut since_analyze,
-                    bulk_load,
-                    fault,
-                    &mut closed,
-                    hooks,
-                )
-                .and_then(|()| schema::end_session(&conn));
+                let result = commit(&conn, &mut pending, &mut session, bulk_load, fault, hooks)
+                    .and_then(|()| schema::end_session(&conn));
                 if matches!(result, Ok(true)) {
-                    closed = true;
+                    session.closed = true;
                 }
                 let _ = reply.send(result);
                 continue;
@@ -831,29 +818,13 @@ fn run(
             // re-open the clean marker the way a commit after a clean close does. Nothing
             // calls them after `close_clean` today; one that did would need the same latch.
             Command::ResolveLinks(reply) => {
-                let result = commit(
-                    &conn,
-                    &mut pending,
-                    &mut since_analyze,
-                    bulk_load,
-                    fault,
-                    &mut closed,
-                    hooks,
-                )
-                .and_then(|()| resolve_links(&conn));
+                let result = commit(&conn, &mut pending, &mut session, bulk_load, fault, hooks)
+                    .and_then(|()| resolve_links(&conn));
                 let _ = reply.send(result);
                 continue;
             }
             Command::Stop => {
-                let _ = commit(
-                    &conn,
-                    &mut pending,
-                    &mut since_analyze,
-                    bulk_load,
-                    fault,
-                    &mut closed,
-                    hooks,
-                );
+                let _ = commit(&conn, &mut pending, &mut session, bulk_load, fault, hooks);
                 return;
             }
         }
@@ -871,15 +842,7 @@ fn run(
                     barrier = Some((reply, Barrier::CaughtUp(from)));
                 }
                 Ok(Command::Stop) => {
-                    let _ = commit(
-                        &conn,
-                        &mut pending,
-                        &mut since_analyze,
-                        bulk_load,
-                        fault,
-                        &mut closed,
-                        hooks,
-                    );
+                    let _ = commit(&conn, &mut pending, &mut session, bulk_load, fault, hooks);
                     return;
                 }
                 Ok(other) => {
@@ -891,22 +854,23 @@ fn run(
         }
 
         fault.set_answering(barrier.is_some());
-        let mut result = commit(
-            &conn,
-            &mut pending,
-            &mut since_analyze,
-            bulk_load,
-            fault,
-            &mut closed,
-            hooks,
-        );
+        let mut result = commit(&conn, &mut pending, &mut session, bulk_load, fault, hooks);
         fault.set_answering(false);
 
+        // A save stream must not starve the re-coercion.
+        if barrier.is_none() && session.stale && !bulk_load && result.is_ok() {
+            recoercion_turn(&conn, &mut session, fault, hooks);
+        }
+
         if let Some((reply, extra)) = barrier {
+            // A barrier answers for a settled index.
+            while result.is_ok() && session.stale && !bulk_load {
+                result = recoercion_step(&conn, &mut session, fault, hooks).map(|_| ());
+            }
             if result.is_ok() {
                 result = match &extra {
                     Barrier::None => Ok(()),
-                    Barrier::Analyze => analyze(&conn, &mut since_analyze),
+                    Barrier::Analyze => analyze(&conn, &mut session.since_analyze),
                     Barrier::MarkReady(root, from) => mark_ready(&conn, root, *from),
                     Barrier::CaughtUp(from) => conn
                         .execute(
@@ -1108,6 +1072,13 @@ struct FaultState {
     /// [`FaultInjector::fail_inside_transaction`].
     #[cfg(test)]
     in_tx: std::sync::atomic::AtomicBool,
+    /// [`FaultInjector::fail_next_inside_transaction`].
+    #[cfg(test)]
+    in_tx_once: std::sync::atomic::AtomicBool,
+    /// [`FaultInjector::stop_recoercion_after`]: one more than the steps still
+    /// allowed, or 0 for no limit.
+    #[cfg(test)]
+    steps: std::sync::atomic::AtomicUsize,
     /// [`FaultInjector::hold`]: the writer thread waits here, at the top of a turn,
     /// while this is true.
     #[cfg(test)]
@@ -1176,11 +1147,47 @@ impl FaultInjector {
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// [`FaultInjector::fail_inside_transaction`], for one commit.
+    #[cfg(test)]
+    pub(crate) fn fail_next_inside_transaction(&self) {
+        self.0
+            .in_tx_once
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Let `steps` more re-coercion transactions run and no others, as a process that
+    /// died between two of them would.
+    #[cfg(test)]
+    pub(crate) fn stop_recoercion_after(&self, steps: usize) {
+        self.0
+            .steps
+            .store(steps + 1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Writer thread: whether a re-coercion transaction may run. True in production.
+    fn take_step(&self) -> bool {
+        #[cfg(test)]
+        {
+            use std::sync::atomic::Ordering::SeqCst;
+            match self.0.steps.load(SeqCst) {
+                0 => true,
+                1 => false,
+                left => {
+                    self.0.steps.store(left - 1, SeqCst);
+                    true
+                }
+            }
+        }
+        #[cfg(not(test))]
+        true
+    }
+
     /// Writer thread: whether to fail inside the open transaction. False in production.
     fn take_in_tx(&self) -> bool {
         #[cfg(test)]
         {
-            self.0.in_tx.load(std::sync::atomic::Ordering::SeqCst)
+            use std::sync::atomic::Ordering::SeqCst;
+            self.0.in_tx_once.swap(false, SeqCst) || self.0.in_tx.load(SeqCst)
         }
         #[cfg(not(test))]
         false
@@ -1254,13 +1261,97 @@ impl FaultInjector {
     }
 }
 
+/// What the writer carries from one commit to the next.
+#[derive(Default)]
+struct Session {
+    since_analyze: usize,
+    /// Set once the session has been closed cleanly (clean_close = 1 is durable). Any
+    /// commit after that clears it again, durably, in the same transaction: an op
+    /// submitted by a handle clone between CloseClean and the writer stopping would
+    /// otherwise commit at synchronous = NORMAL under a marker saying nothing is owed,
+    /// and a power cut would lose it for good.
+    closed: bool,
+    /// The writer's copy of the schema registry (ADR-0021 decision 2). Loaded by the
+    /// first commit; replaced only by a transaction that commits.
+    types: Option<Registry>,
+    /// `types_stale` may hold a mark: true for a new writer, which finishes what an
+    /// earlier one left, and after a commit that marked a type.
+    stale: bool,
+}
+
+/// One re-coercion transaction, and the announcement when a type is done. Clears
+/// `session.stale` when nothing is marked.
+fn recoercion_step(
+    conn: &Connection,
+    session: &mut Session,
+    fault: &FaultInjector,
+    hooks: &CommitHooks,
+) -> Result<Step, IndexError> {
+    if !fault.take_step() {
+        session.stale = false;
+        return Ok(Step::Idle);
+    }
+    let tx = conn.unchecked_transaction().map_err(sqlite)?;
+    if session.types.is_none() {
+        session.types = Some(Registry::load(&tx)?);
+    }
+    let step = match &session.types {
+        Some(types) => registry::step(&tx, types)?,
+        None => Step::Idle,
+    };
+    tx.commit().map_err(sqlite)?;
+    match &step {
+        Step::Idle => session.stale = false,
+        Step::More => {}
+        // Views asked while the type was marked were refused: tell them again.
+        Step::Finished(name) => {
+            if let Some(observer) = &hooks.observer
+                && let Some(path) = registry::active_path(conn, name)?
+                && let Ok(path) = serat_core::VaultPath::new(&path)
+            {
+                announce(
+                    observer,
+                    CommittedBatch {
+                        ops: 1,
+                        paths: vec![path],
+                    },
+                );
+            }
+        }
+    }
+    Ok(step)
+}
+
+/// [`recoercion_step`] with no caller to answer. A failure is reported and the work
+/// stays marked; the next barrier or writer takes it up again.
+fn recoercion_turn(
+    conn: &Connection,
+    session: &mut Session,
+    fault: &FaultInjector,
+    hooks: &CommitHooks,
+) {
+    if let Err(error) = recoercion_step(conn, session, fault, hooks) {
+        eprintln!("serat: index: re-coercion failed: {error}");
+        session.stale = false;
+    }
+}
+
+/// The coercion pass of a rebuild, after the load and with the `fields` indexes back.
+fn coerce_after_load(conn: &Connection, session: &mut Session) -> Result<(), IndexError> {
+    let tx = conn.unchecked_transaction().map_err(sqlite)?;
+    let types = Registry::load(&tx)?;
+    types.coerce_all(&tx)?;
+    tx.commit().map_err(sqlite)?;
+    session.types = Some(types);
+    Ok(())
+}
+
 fn commit(
     conn: &Connection,
     pending: &mut Vec<IndexOp>,
-    since_analyze: &mut usize,
+    session: &mut Session,
     bulk_load: bool,
     fault: &FaultInjector,
-    closed: &mut bool,
     hooks: &CommitHooks,
 ) -> Result<(), IndexError> {
     if pending.is_empty() {
@@ -1275,16 +1366,21 @@ fn commit(
 
     // The first commit after a clean close re-opens the session: clear the marker in
     // this transaction and make the commit durable (see `closed` in `run`).
-    let reopen = *closed;
+    let reopen = session.closed;
     if reopen {
         conn.pragma_update(None, "synchronous", schema::SYNCHRONOUS_FULL)
             .map_err(sqlite)?;
     }
-    let committed = (|| -> Result<usize, IndexError> {
+    let committed = (|| -> Result<(usize, Registry), IndexError> {
         let tx = conn.unchecked_transaction().map_err(sqlite)?;
         let mut touched = 0usize;
+        // A working copy, dropped with the transaction if it does not commit.
+        let mut types = match &session.types {
+            Some(types) => types.clone(),
+            None => Registry::load(&tx)?,
+        };
         for op in pending.iter() {
-            let applied = apply::apply(&tx, op, bulk_load)?;
+            let applied = apply::apply(&tx, op, bulk_load, &mut types)?;
             touched += applied.notes + applied.removed;
         }
         apply::sync_note_count(&tx)?;
@@ -1300,16 +1396,18 @@ fn commit(
         // Test seam: hold the batch between its statements and its COMMIT.
         hooks.gate.wait_before_commit();
         tx.commit().map_err(sqlite)?;
-        Ok(touched)
+        Ok((touched, types))
     })();
     if reopen {
         let restored = conn.pragma_update(None, "synchronous", schema::SYNCHRONOUS_NORMAL);
         if committed.is_ok() {
-            *closed = false;
+            session.closed = false;
         }
         restored.map_err(sqlite)?;
     }
-    let touched = committed?;
+    let (touched, mut types) = committed?;
+    session.stale |= std::mem::take(&mut types.marked);
+    session.types = Some(types);
 
     // After COMMIT has returned (ADR-0020 decision 3), outside a bulk-load bracket, and
     // before the ANALYZE below so an announcement does not wait on statistics. The
@@ -1320,7 +1418,7 @@ fn commit(
     }
 
     pending.clear();
-    *since_analyze += touched;
+    session.since_analyze += touched;
 
     // §3.1 step 5 and §4.3: re-run ANALYZE after a batch touching more than 5% of
     // notes, because stale statistics are what make a typed query a full scan.
@@ -1338,8 +1436,8 @@ fn commit(
         let total: i64 = conn
             .query_row("SELECT count(*) FROM notes", [], |row| row.get(0))
             .map_err(sqlite)?;
-        if total > 0 && (*since_analyze as f64) > (total as f64) * ANALYZE_FRACTION {
-            analyze(conn, since_analyze)?;
+        if total > 0 && (session.since_analyze as f64) > (total as f64) * ANALYZE_FRACTION {
+            analyze(conn, &mut session.since_analyze)?;
         }
     }
 

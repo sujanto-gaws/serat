@@ -15,18 +15,15 @@
 -- SCOPE. This is the P0 subset: notes, blocks, fields, links, tasks, the
 -- full-text index, and the index's own stamp. Deliberately absent, with the
 -- phase that adds them:
---   P2  the extraction columns of assets: page_count, extractor, extractor_ver,
---       content_hash, extracted_at, needs_ocr        — FR-BIN-04..
 --   (assets(note_id, mime, bytes) is the P1 slice and exists since user_version 8,
---   task #17; sidecar_path has been written since the same version.)
+--   task #17; sidecar_path has been written since the same version. The extraction
+--   columns exist since user_version 14; nothing writes them until FR-BIN-04.)
 --   Withdrawn from this list by architecture §4.5 (task #4), reasons kept
 --   because a reason for an absence is the one a remover reads:
 --       ix_links_dst_path — shipped as the partial ix_links_unresolved; a full
 --         index on links(dst_path) would cost the rebuild once per link (F-373)
 --       ix_blocks_ref — UNIQUE(note_id, ord) already indexes note_id, so a
 --         block reference scans one note's dozen blocks
---   (types and types_stale exist since user_version 14, task #240; nothing writes
---   them until the schema registry does.)
 --   P4  chunks(id, note_id, block_lo, block_hi, text) and the sqlite-vec
 --       virtual table chunk_vec(chunk_id, embedding FLOAT[384])
 --                                                   — FR-AIX-01, ADR-0009
@@ -239,9 +236,23 @@ CREATE TABLE notes (
 -- under ADR-0002 costs a rebuild and nothing else. note_id is the rowid, so no
 -- further index is needed, and the cascade is a rowid lookup.
 CREATE TABLE assets (
-    note_id INTEGER PRIMARY KEY REFERENCES notes(id) ON DELETE CASCADE,
-    mime    TEXT    NOT NULL,
-    bytes   INTEGER NOT NULL
+    note_id       INTEGER PRIMARY KEY REFERENCES notes(id) ON DELETE CASCADE,
+    mime          TEXT    NOT NULL,
+    bytes         INTEGER NOT NULL,
+    extract_state TEXT    NOT NULL DEFAULT 'pending'
+                  CHECK (extract_state IN ('pending','extracted','failed','unavailable')),
+    content_hash  TEXT,                    -- blake3 of the bytes the outcome describes; half of the cache key
+    extractor     TEXT,
+    extractor_ver INTEGER,                 -- the other half of the cache key
+    extracted_at  INTEGER,                 -- unix seconds, copied from the cache entry
+    extract_error TEXT,
+    page_count    INTEGER,                 -- pages, slides or sheets
+    needs_ocr     INTEGER CHECK (needs_ocr IS NULL OR needs_ocr IN (0,1)),
+    truncated     INTEGER CHECK (truncated IS NULL OR truncated IN (0,1)),
+                                           -- a limit was reached; the text is incomplete (ADR-0024)
+    CHECK (extract_state NOT IN ('extracted','failed')
+           OR (content_hash IS NOT NULL AND extractor IS NOT NULL AND extractor_ver IS NOT NULL)),
+    CHECK ((extract_state = 'failed') = (extract_error IS NOT NULL))
 );
 
 -- ----------------------------------------------------------------------------
@@ -339,9 +350,10 @@ CREATE TABLE types (
 -- At most one declaration in force per name: the lowest path among the valid ones.
 CREATE UNIQUE INDEX ux_types_active ON types(name) WHERE active = 1;
 
--- Which types are still being re-coerced (ADR-0021 Amendment 1 §4). Empty unless the
--- short-transaction fallback is used; the executor refuses a query that consulted a
--- type listed here.
+-- Which types are still being re-coerced (ADR-0021 Amendment 1 §4). Written by the
+-- commit that changes a declaration, removed by the last of the writer's short
+-- re-coercion transactions; the executor refuses a query that consulted a type listed
+-- here.
 CREATE TABLE types_stale (
     name       TEXT    PRIMARY KEY,         -- a type name, declared or no longer declared
     after_note INTEGER NOT NULL DEFAULT 0   -- notes of this type up to this id are done

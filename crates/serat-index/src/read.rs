@@ -35,7 +35,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use rusqlite::{Connection, ErrorCode, InterruptHandle, OpenFlags, named_params};
-use serat_core::IndexError;
+use serat_core::{IndexError, Violation};
+
+use crate::registry::{self, Registry, Staleness, TypeNote};
 
 use crate::schema::sqlite;
 
@@ -712,6 +714,48 @@ impl Reader {
             });
         }
         Ok(hits)
+    }
+
+    /// The declared types as this connection sees them now (ADR-0021 decision 2).
+    ///
+    /// # Errors
+    ///
+    /// Whatever SQLite says.
+    pub fn types(&self) -> Result<Registry, IndexError> {
+        Registry::load(&self.conn)
+    }
+
+    /// What the note's type says is wrong with it (FR-STR-01).
+    ///
+    /// # Errors
+    ///
+    /// Whatever SQLite says.
+    pub fn violations(&self, path: &str) -> Result<Vec<Violation>, IndexError> {
+        registry::violations(&self.conn, path)
+    }
+
+    /// Every type note with its problems (ADR-0021 decision 1).
+    ///
+    /// # Errors
+    ///
+    /// Whatever SQLite says.
+    pub fn type_notes(&self) -> Result<Vec<TypeNote>, IndexError> {
+        registry::type_notes(&self.conn)
+    }
+
+    /// Whether a compiled query may still run (ADR-0021 decision 5). The executor
+    /// calls this in the snapshot it then reads from; `every_type` for an untyped
+    /// source.
+    ///
+    /// # Errors
+    ///
+    /// Whatever SQLite says.
+    pub fn check_types(
+        &self,
+        consulted: &[(String, Option<String>)],
+        every_type: bool,
+    ) -> Result<Staleness, IndexError> {
+        registry::check(&self.conn, consulted, every_type)
     }
 
     /// Every attachment in the vault, by path, with the link that inserts it
