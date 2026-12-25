@@ -71,3 +71,28 @@ export function headingDocOffset(raw: string, byteStart: number, text: string): 
   }
   return 0;
 }
+
+/** Editor-document offset of the heading a `#Heading` link names (the last part of `#A#B`), ASCII case
+ * folded as targets are; null when the note has none, and for a `^block` subpath. */
+export function headingOffsetByName(raw: string, subpath: string): number | null {
+  if (subpath.startsWith("^")) return null;
+  const fold = (text: string): string => text.replace(/[A-Z]/g, (c) => c.toLowerCase());
+  const want = fold(plainHeadingText(subpath.split("#").pop() ?? ""));
+  if (want === "") return null;
+  const lines = linesOf(raw);
+  let fence: string | null = null; // a `#` line inside a code fence is not a heading
+  for (let i = bodyStart(lines); i < lines.length; i++) {
+    const mark = /^ {0,3}(`{3,}|~{3,})/.exec(lines[i].text)?.[1];
+    if (fence !== null) {
+      if (mark?.startsWith(fence)) fence = null;
+      continue;
+    }
+    if (mark) {
+      fence = mark;
+      continue;
+    }
+    const heading = headingOf(lines[i].text, lines[i + 1]?.text);
+    if (heading !== null && fold(heading) === want) return rawIndexToDocOffset(raw, lines[i].start);
+  }
+  return null;
+}

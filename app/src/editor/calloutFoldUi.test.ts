@@ -188,7 +188,7 @@ describe("5. keyboard and command", () => {
   });
 
   it("the Toggle callout fold command exists with no default chord, toggles the callout at the caret, and refuses elsewhere", () => {
-    const registry = createEditorCommandRegistry({ save: () => true, toggleLivePreview: () => undefined, followLink: () => true } as never);
+    const registry = createEditorCommandRegistry({ save: () => true, toggleLivePreview: () => undefined, followLink: () => true, focusQuery: () => true } as never);
     const command = registry.list().find((c) => c.id === "editor.toggle-callout-fold");
     expect(command?.name).toBe("Toggle callout fold");
     expect(command?.defaultBinding).toBeUndefined();

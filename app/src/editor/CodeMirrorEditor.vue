@@ -45,8 +45,9 @@ import type { AppClosing } from "@/ipc/generated/AppClosing";
 import type { ExternalChange } from "@/ipc/generated/ExternalChange";
 import { LinkResolver } from "@/editor/linkResolver";
 import { linkExtensions, linkNodeAt } from "@/editor/links";
-import { refreshLinks } from "@/editor/linkState";
-import { queryHost, type QueryHost } from "@/editor/queryBlock";
+import { parseLinkInner, refreshLinks } from "@/editor/linkState";
+import { focusQueryResult, queryHost, type QueryHost } from "@/editor/queryBlock";
+import { chordMatches } from "@/editor/commands";
 import { QueryRunner } from "@/editor/queryRunner";
 import { defaultQueryIpc, type QueryIpcAdapter } from "@/ipc/queryAdapter";
 import { revealMarkersPlugin } from "@/editor/reveal";
@@ -98,8 +99,8 @@ const emit = defineEmits<{
   "toggle-live-preview": [];
   "wikilink-click": [target: string];
   "external-link-click": [url: string];
-  /** A link in a query result was activated: the host opens the file. */
-  "open-note": [path: string];
+  /** A link in a query result was activated: the host opens the file, at `subpath` (`Heading`) if set. */
+  "open-note": [path: string, subpath: string | null];
   /** Follow-link command (FR-EDT-03): the host navigates. `path` is null when unresolved (offer to create). */
   "follow-link": [target: FollowLinkTarget];
   /** *Compare* on an external-change conflict: the host opens a diff of the two texts. */
@@ -589,13 +590,19 @@ const queries = new QueryRunner(props.queryIpc);
 const queryBlocks: QueryHost = {
   runner: queries,
   getPath: () => buffer?.path ?? null,
+  isFocusChord: (event) => {
+    const binding = registry.effectiveBinding("query.focus");
+    return binding !== null && chordMatches(binding, event, registry.platform === "mac");
+  },
   actions: {
-    openPath: (path) => emit("open-note", path),
+    resolveLinks: (fromPath, targets) => resolver.resolve(fromPath, targets),
+    openPath: (path) => emit("open-note", path, null),
     openLink: (target, fromPath) => {
       void (async () => {
         const [answer] = fromPath ? await resolver.resolve(fromPath, [target]) : [];
-        if (answer?.path) emit("open-note", answer.path);
-        else emit("follow-link", { target, subpath: null, path: null, subpathFound: null, isEmbed: false });
+        const { subpath } = parseLinkInner(target);
+        if (answer?.path) emit("open-note", answer.path, subpath);
+        else emit("follow-link", { target, subpath, path: null, subpathFound: null, isEmbed: false });
       })();
     },
   },
@@ -658,6 +665,7 @@ const registry = createEditorCommandRegistry(
     return true;
   },
   followLink: (v) => followLinkUnderCursor(v),
+  focusQuery: (v) => focusQueryResult(v),
   },
   undefined,
   props.commands,
@@ -976,11 +984,12 @@ function insertAtCursor(text: string): boolean {
 }
 
 /** Puts the cursor at `offset` (a document offset) and scrolls it into view (jump-to-block). */
-function revealOffset(offset: number): void {
+/** `focus: false` for a jump nobody is waiting on at the keyboard (a finished download). */
+function revealOffset(offset: number, focus = true): void {
   if (!view) return;
   const at = Math.max(0, Math.min(offset, view.state.doc.length));
   view.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: "center" }) });
-  view.focus();
+  if (focus) view.focus();
 }
 
 async function triggerSave(): Promise<SaveOutcome | null> {

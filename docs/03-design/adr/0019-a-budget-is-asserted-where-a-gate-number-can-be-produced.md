@@ -218,3 +218,11 @@ The 0.90 was set by the #207 ruling before any hosted array existed, and it is k
 **Risk.** The list is a place to park budgets. Conditions 2 and 3 and the phase-gate rule are the defence, and code-reviewer refuses an entry without its figures.
 
 **Objections recorded.** None yet. test-engineer owns the job and has not been asked whether splitting it costs too much runner time. C-06 is the lead's to read, and the lead asked for this ruling.
+
+## Note 2026-12-25 (task #242, test-engineer): eligibility of the two P2 jobs
+
+No decision changes. **Serves:** NFR-PRF-05, NFR-PRF-09.
+
+**`prf05-query-shapes` is `Always` on ubuntu-latest and windows-latest.** Entry into the report-only class needs all of point 2's conditions from recorded hosted runs, and this job has none. (a) is on record for hosted windows-latest (scanner off). It is false on ubuntu-latest, which `Environment::gate_eligible()` rates eligible, so report-only is not available there. (b) and (c) are shown for neither runner. A red first windows run is judged under point 2 on its own figures. No row is owed: every asserted shape, p95-only misses included, is in `prf05-query-shapes`.
+
+**`prf09-extraction` asserts nothing because there is no limit to assert**, not because it is in the report-only class. It fails when a measurement cannot be taken. It gains an assertion when the PRD states a threshold. It runs on ubuntu-latest only, the one platform where a worker can be confined.

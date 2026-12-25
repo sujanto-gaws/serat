@@ -113,6 +113,8 @@ body {
 }
 
 .statusbar {
+  /* a grid item: without this a long nowrap fact widens the whole window instead of ellipsising */
+  min-width: 0;
   display: flex;
   gap: 1rem;
   padding: 0.35rem 0.9rem;
@@ -130,11 +132,13 @@ body {
   min-width: 0;
 }
 
-/* The strip stays one line; only the index state and the marks give way (index-state-copy.md, Narrow windows). */
+/* The strip stays one line; the index state, the marks and the extraction line (ExtractionNotice.vue) give way
+   by ellipsising (index-state-copy.md, Narrow windows). */
 .statusbar .index-check,
 .statusbar .updated-externally,
 .statusbar .refused-names,
 .statusbar .settings-notice,
+.statusbar .not-local,
 .statusbar .save-blocked,
 .statusbar .theme-switch {
   flex-shrink: 0;

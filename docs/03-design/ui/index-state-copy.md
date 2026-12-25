@@ -72,7 +72,7 @@ Until #96, `Opening` lasted only the open check, 5–8 ms on a warm index, so "i
 
 ## Extraction off or unavailable (#294, renderer #261)
 
-`IndexStatus.extraction` is `{ state: "on" | "off" | "unavailable", reason? }`. It is absent until the index is `Ready` and caught up, and with no vault open. For `on` and for an absent field the strip shows nothing. The other two are **one quiet fact** beside the index state, neutral colour, no modal and no action. Text already extracted stays searchable in both (ADR-0024 Amendment 3).
+`IndexStatus.extraction` is `{ state: "on" | "off" | "unavailable", reason? }`. It is absent until the index is `Ready` and caught up, and with no vault open. For `on` and for an absent field the strip shows nothing. The other two are **one quiet fact** beside the index state, neutral colour, no modal. Its one action hides it (below); nothing starts, retries or configures extraction from here. Text already extracted stays searchable in both (ADR-0024 Amendment 3).
 
 | Wire value | Visible text | Tooltip / accessible description |
 |---|---|---|
@@ -81,7 +81,14 @@ Until #96, `Opening` lasted only the open check, 5–8 ms on a warm index, so "i
 | `unavailable`, `start_failed` | `Extraction off: it could not start; cached documents stay searchable` | `Serat could not start reading documents. Opening the vault again tries again. Your notes and files are not changed. You can keep editing.` |
 | any other reason | `Extraction off; cached documents stay searchable` | `Serat is not reading new documents. Your notes and files are not changed. You can keep editing.` |
 
-**Announcement.** Once, politely, when the fact appears or its reason changes. Nothing when it goes.
+**Announcement.** Once, politely, when the fact appears or its reason changes. Nothing when it goes, and nothing for a hidden fact.
+
+**Panel.** The fact is a disclosure button (`aria-expanded`) opening a non-modal panel with the whole line, the description and the button `Hide until Serat closes`. `Esc`, focus leaving or a press outside closes it.
+
+**Hide until Serat closes** (ratified, #306). The fact can stay for a whole session with nothing the user can do about it, on a system with no sandbox for instance, and the strip is one line. The action hides the fact for that state and reason only, until Serat closes, also across a vault re-open; a different reason shows again. Nothing is stored. If focus was on the fact, it goes where it goes when the refused-names count disappears, never to `<body>`.
+
+**Panel position below `layout.breakpoint-compact`.** The panel spans the window with its bottom edge 36px above the window's: the 30px strip and the same 6px gap as on wide windows. 28px overlaps the strip by 2px. This holds for every strip panel, the refused-names panel included.
+
 
 ## What the front end must not do
 
@@ -116,10 +123,11 @@ Left to right, which is also the DOM and Tab order:
 | Order | Item | Alignment |
 |---|---|---|
 | 1 | Index state, then `Index check found problems` when present | Left |
-| 2 | Refused-names count, when present | Left |
-| 3 | `Updated externally` and `Not saved — file changed on disk` with `Compare`, when present | Left |
-| 4 | Transient messages (the marks span) | Pushed right |
-| 5 | Theme control | Right edge |
+| 2 | Extraction off or unavailable, when present and not hidden | Left |
+| 3 | Refused-names count, when present | Left |
+| 4 | `Updated externally` and `Not saved — file changed on disk` with `Compare`, when present | Left |
+| 5 | Transient messages (the marks span) | Pushed right |
+| 6 | Theme control | Right edge |
 
 The control comes after the marks so that it stays in one place while messages appear and change. The strip aligns from the start with its existing gap, and the marks span takes the free space with `margin-left: auto`; `space-between` is removed, since it moves every item whenever one appears. A strip fact added later goes in the left group.
 
@@ -152,7 +160,7 @@ All pairs are in `theme-matrix.md` and pass in both themes. No transition. The h
 The strip stays one line. It gives way in this order:
 
 1. Below `layout.breakpoint-compact` (720px) the parenthesis goes: `Theme: System`. The accessible name and tooltip keep it.
-2. Then the index state and the marks ellipsise (`min-width: 0`), each with its full text in `title`. The marks can hold a save failure, so they are not hidden outright.
+2. Then the index state, the extraction line and the marks ellipsise (`min-width: 0`). The index state and the marks have their full text in `title`; the extraction line's is in its panel. The marks can hold a save failure, so they are not hidden outright.
 3. The refused-names count, the save-blocked notice and the theme control never shrink or hide.
 
 ### Keyboard and accessibility

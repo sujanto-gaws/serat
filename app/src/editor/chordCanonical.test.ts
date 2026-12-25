@@ -31,7 +31,7 @@ const TABLE: Group[] = [
 ];
 
 const noop = () => undefined;
-const handlers = { save: noop, toggleLivePreview: noop, followLink: noop } as never;
+const handlers = { save: noop, toggleLivePreview: noop, followLink: noop, focusQuery: noop } as never;
 const keyEvent = (init: Group["event"]) => ({ ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, ...init }) as unknown as KeyboardEvent;
 
 describe.each(TABLE.map((g) => [`${g.platform}: ${g.spellings[0]}`, g] as const))("%s", (_name, group) => {
