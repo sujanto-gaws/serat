@@ -19,17 +19,30 @@ export interface EmbedHost {
   resized?(): void;
 }
 
-/** One `asset_info` without `hydrate`: record the file as online only, or forget an idle record. */
-export async function probeEmbed(host: EmbedHost, path: string): Promise<void> {
-  const generation = host.store.generation;
-  try {
-    const info = await assetInfo({ path });
-    if (generation !== host.store.generation) return;
-    if (info.local === false) host.store.learn(path, info.bytes);
-    else host.store.found(path);
-  } catch {
-    /* missing or refused: the ordinary placeholder stands */
-  }
+/**
+ * One `asset_info` without `hydrate`: record the file as online only, or forget an idle record. Asked once
+ * per path until the index changes (split preview redraws on every typing pause, NFR-PRF-02), and not at
+ * all once the platform has shown it gives no signal. `again`: an `<img>` has just failed, so ask anew.
+ */
+export function probeEmbed(host: EmbedHost, path: string, again = false): Promise<void> {
+  const { store } = host;
+  if (store.noSignal) return Promise.resolve();
+  const before = store.asked.get(path);
+  if (before && !again) return before;
+  const generation = store.generation;
+  const asked = assetInfo({ path }).then(
+    (info) => {
+      if (generation !== store.generation) return;
+      if (info.local === false) store.learn(path, info.bytes);
+      else {
+        if (info.local === undefined) store.noSignal = true;
+        store.found(path);
+      }
+    },
+    () => undefined, // missing or refused: the ordinary placeholder stands
+  );
+  store.asked.set(path, asked);
+  return asked;
 }
 
 export interface EmbedSpec {
@@ -120,7 +133,7 @@ export function mountEmbed(spec: EmbedSpec, host: EmbedHost): MountedEmbed {
       "error",
       () => {
         img.replaceWith(imageNotLoaded(spec.label));
-        if (!destroyed) void probeEmbed(host, spec.path);
+        if (!destroyed) void probeEmbed(host, spec.path, true);
       },
       { once: true },
     );

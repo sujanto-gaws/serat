@@ -35,7 +35,7 @@ import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, typ
 import type { SyntaxNode } from "@lezer/common";
 
 import { assetUrl } from "@/editor/assetUrl";
-import { hasResolutionEffect, innerOfLinkNode, linkKey, parseLinkInner, refreshLinks, resolutionsField } from "@/editor/linkState";
+import { hasResolutionEffect, innerOfLinkNode, linkKey, parseLinkInner, resolutionsField } from "@/editor/linkState";
 import { linkNodeAt } from "@/editor/links";
 import { queryBlockExtension, queryFence, queryHost, QueryWidget } from "@/editor/queryBlock";
 import { selectedLineNumbers, type Span } from "@/editor/reveal";
@@ -931,13 +931,11 @@ function updateBlockWidgets(value: BlockWidgetState, tr: Transaction): BlockWidg
 /** How long after the last change the visible non-image embeds are asked about. */
 const EMBED_PROBE_DEBOUNCE_MS = 200;
 
-/** Asks, once per path and off the input path, whether the visible non-image embeds are online only (an
- * image says so by failing to load). Downloads nothing. `refreshLinks` (the index changed) asks again. */
+/** Asks, once per path (`probeEmbed`) and off the input path, whether the visible non-image embeds are online only (an
+ * image says so by failing to load). Downloads nothing. */
 export const embedProbePlugin = ViewPlugin.fromClass(
   class {
     private timer: ReturnType<typeof setTimeout> | null = null;
-    private asked = new Set<string>();
-
     constructor(private readonly view: EditorView) {
       this.schedule();
     }
@@ -946,7 +944,6 @@ export const embedProbePlugin = ViewPlugin.fromClass(
       let resolved = false;
       for (const tr of update.transactions) {
         if (tr.effects.length === 0) continue; // every keystroke: nothing to read
-        if (tr.effects.some((e) => e.is(refreshLinks))) this.asked.clear();
         resolved ||= hasResolutionEffect(tr.effects);
       }
       if (update.docChanged || update.viewportChanged || resolved) this.schedule();
@@ -973,8 +970,7 @@ export const embedProbePlugin = ViewPlugin.fromClass(
             const inner = innerOfLinkNode(state.sliceDoc(node.from, node.to));
             if (inner === null) return;
             const path = resolutions.get(linkKey(parseLinkInner(inner).target))?.path;
-            if (!path || isImageTarget(path) || this.asked.has(path)) return;
-            this.asked.add(path);
+            if (!path || isImageTarget(path)) return;
             void probeEmbed(host, path);
           },
         });

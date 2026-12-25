@@ -15,6 +15,8 @@ const away = new Set<string>();
 const pending = new Map<string, { resolve: (v: unknown) => void; reject: (e: unknown) => void }>();
 let tree: ((m: unknown) => void) | null = null;
 let note = "";
+/** Linux: `asset_info` answers carry no `local`. */
+let noSignal = false;
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn((cmd: string, raw: Record<string, unknown> = {}) => {
@@ -41,7 +43,7 @@ vi.mock("@tauri-apps/api/core", () => ({
           bytes: 2048,
           viewable: true,
           sidecar_path: null,
-          ...(away.has(path) ? { local: false } : {}),
+          ...(noSignal ? {} : { local: !away.has(path) }),
         });
       case "hydrate":
         return new Promise((resolve, reject) => pending.set(path, { resolve, reject }));
@@ -125,6 +127,7 @@ beforeEach(() => {
   calls.length = 0;
   away.clear();
   pending.clear();
+  noSignal = false;
   vi.stubGlobal("requestAnimationFrame", () => 0);
 });
 afterEach(() => {
@@ -215,6 +218,22 @@ describe("online-only embeds", () => {
     expect(wrapper.find('[data-testid="online-only-text"]').text()).toBe("Downloading…");
   });
 
+  it("a binary with no viewer offers Download in place and opens nothing", async () => {
+    await openHost("![[data.zip]]", "data.zip");
+    await until(() => expect(box()).toBeDefined());
+    expect(one('[data-testid="online-embed-chip"]')).toBeUndefined();
+    box().querySelector<HTMLElement>(".serat-online-embed-name")!.click(); // outside the button: nothing
+    expect(of("hydrate")).toHaveLength(0);
+    button().click();
+    await flushPromises();
+    expect(of("hydrate").map((c) => c.args)).toEqual([{ path: "data.zip" }]);
+    expect(wrapper.find('[data-testid="online-only"]').exists()).toBe(false);
+    await arrive("data.zip");
+    await until(() => expect(box()).toBeUndefined());
+    expect(wrapper.find('[data-testid="viewer-host"]').exists()).toBe(false);
+    expect(of("read_file").map((c) => c.args.path)).toEqual(["host.md"]);
+  });
+
   it("a transclusion offers Download in place; on arrival the source shows again and nothing is read", async () => {
     await openHost("![[away#Part]]", "away.md");
     await until(() => expect(box()).toBeDefined());
@@ -240,6 +259,42 @@ describe("online-only embeds", () => {
     await arrive("away.md");
     expect(document.querySelector('.serat-preview [data-testid="online-embed"]')).toBeNull();
     expect(document.querySelector(".serat-preview")!.textContent).toContain("[[embed: away]]");
+  });
+
+  /** Types at the end and waits for split preview to draw it. */
+  async function typeInSplit(word: string): Promise<void> {
+    const view = editor().getView();
+    view.dispatch({ changes: { from: view.state.doc.toString().length, insert: `\n${word}\n` } });
+    await until(() => expect(document.querySelector(".serat-preview")!.textContent).toContain(word));
+    await flushPromises();
+  }
+
+  it("split preview asks about each embed once until the index changes, however often it redraws", async () => {
+    await openHost("![[here]]\n\n![[away]]", "away.md");
+    await registry().execute("editor.toggle-live-preview", null);
+    const marker = () => document.querySelectorAll('.serat-preview [data-testid="online-embed"]').length;
+    await until(() => expect(marker()).toBe(1));
+    calls.length = 0;
+    for (const word of ["one", "two", "three", "four"]) {
+      await typeInSplit(word);
+      await until(() => expect(marker()).toBe(1));
+    }
+    expect(of("asset_info")).toHaveLength(0);
+    emit("index://changed", { vault_id: "v1" });
+    await typeInSplit("five");
+    await typeInSplit("six");
+    expect(of("asset_info").map((c) => c.args.path).sort()).toEqual(["away.md", "here.md"]);
+  });
+
+  it("an answer without `local` (Linux) ends the probing, also after the index changes", async () => {
+    noSignal = true;
+    await openHost("![[here]]");
+    await until(() => expect(of("asset_info")).toHaveLength(1));
+    await registry().execute("editor.toggle-live-preview", null);
+    emit("index://changed", { vault_id: "v1" });
+    await typeInSplit("one");
+    await typeInSplit("two");
+    expect(of("asset_info")).toHaveLength(1);
   });
 
   it("revealing the source destroys the widget and cancels nothing; the palette reaches the download", async () => {
@@ -289,6 +344,7 @@ describe("online-only embeds", () => {
   });
 
   it("no locality signal (Linux): a failed picture and a transclusion look as they always have", async () => {
+    noSignal = true;
     await openHost("![[pic.png]]\n\n![[away]]");
     await until(() => expect(one("img.serat-embed-widget")).toBeDefined());
     one("img.serat-embed-widget").dispatchEvent(new Event("error"));

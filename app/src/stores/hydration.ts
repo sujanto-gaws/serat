@@ -45,6 +45,10 @@ export const useHydrationStore = defineStore("hydration", {
     embeds: {} as Record<string, EmbedDownload>,
     /** The `hydrate` calls pending and not cancelled. */
     inflight: markRaw(new Map<string, Promise<Hydrated>>()),
+    /** `asset_info` asked of embeds, by path; cleared when the index changes or the host note goes. */
+    asked: markRaw(new Map<string, Promise<void>>()),
+    /** An answer carried no `local`: this platform gives no signal (Linux), so nothing more is asked. */
+    noSignal: false,
     /** Bumped when the vault closes: an answer asked for before then records nothing. */
     generation: 0,
   }),
@@ -158,11 +162,14 @@ export const useHydrationStore = defineStore("hydration", {
         if (record.phase === "downloading" && path !== awaited) this.cancelPath(path);
       }
       this.embeds = {};
+      this.asked.clear();
     },
     /** The vault closed, which cancels on the Rust side. */
     resetVault() {
       this.generation += 1;
       this.inflight.clear();
+      this.asked.clear();
+      this.noSignal = false;
       this.embeds = {};
       this.reset();
     },

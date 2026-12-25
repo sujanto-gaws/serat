@@ -799,6 +799,7 @@ onMounted(() => {
     .onIndexChanged(() => {
       resolver.invalidate();
       queries.invalidate();
+      embeds?.store.asked.clear(); // a file may have been freed or fetched since it was asked about
       view?.dispatch({ effects: refreshLinks.of(null) });
     })
     .then((unlisten) => {
