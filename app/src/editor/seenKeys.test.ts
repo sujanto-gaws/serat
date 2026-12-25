@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { createEditorCommandRegistry, normaliseChord, type EditorPlatform } from "@/editor/codemirrorSetup";
 import expected from "@/editor/__fixtures__/editorCommandIds.json";
 
-const handlers = { save: () => undefined, toggleLivePreview: () => undefined, followLink: () => undefined } as never;
+const handlers = { save: () => undefined, toggleLivePreview: () => undefined, followLink: () => undefined, focusQuery: () => undefined } as never;
 
 const snapshot = (platform: EditorPlatform, named?: Record<string, string>) =>
   createEditorCommandRegistry(handlers, platform, undefined, named)
@@ -75,11 +75,11 @@ describe("derived seenKeys", () => {
     expect(ids).toContain("Shift-Ctrl-a");
   });
 
-  it.each(["mac", "win", "linux"] as const)("%s: the named set is exactly the 13 bound named defaults (Toggle callout fold has no chord), and no passthrough shares a chord with one", (platform) => {
+  it.each(["mac", "win", "linux"] as const)("%s: the named set is exactly the 14 bound named defaults (Toggle callout fold has no chord), and no passthrough shares a chord with one", (platform) => {
     const list = createEditorCommandRegistry(handlers, platform).list();
     const named = list.filter((c) => !c.id.startsWith("editor.cm"));
     expect(named.map((c) => c.defaultBinding).filter((b) => b !== undefined).sort()).toEqual(
-      ["Mod-s", "Mod-Shift-m", "Mod-Enter", "Mod-z", "Mod-y", "Enter", "Backspace", "ArrowDown", "ArrowUp", "PageDown", "PageUp", "Escape", "Ctrl-Space"].sort(),
+      ["Mod-s", "Mod-Shift-m", "Mod-Enter", "Mod-Shift-Enter", "Mod-z", "Mod-y", "Enter", "Backspace", "ArrowDown", "ArrowUp", "PageDown", "PageUp", "Escape", "Ctrl-Space"].sort(),
     );
     const folded = new Set(named.map((c) => normaliseChord(c.defaultBinding ?? "", platform)));
     for (const c of list.filter((x) => x.id.startsWith("editor.cm"))) {

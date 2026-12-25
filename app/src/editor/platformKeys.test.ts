@@ -12,7 +12,7 @@ const yes = () => true;
 
 const keysFor = (platform: "mac" | "win" | "linux") =>
   new Map(
-    createEditorCommandRegistry({ save: yes, toggleLivePreview: yes, followLink: yes }, platform)
+    createEditorCommandRegistry({ save: yes, toggleLivePreview: yes, followLink: yes , focusQuery: () => true}, platform)
       .buildKeymap()
       .map((b) => [b.key, b] as const),
   );
