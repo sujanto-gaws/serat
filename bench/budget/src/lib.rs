@@ -457,6 +457,12 @@ impl Samples {
         self.values.is_empty()
     }
 
+    /// Whether every sample fell on one side of `limit_ms`: a series that straddles it
+    /// observed both answers.
+    pub fn determinate(&self, limit_ms: f64) -> bool {
+        self.max() <= limit_ms || self.min() > limit_ms
+    }
+
     /// The raw values, in collection order.
     pub fn values(&self) -> &[f64] {
         &self.values
@@ -743,7 +749,7 @@ impl Outcome {
     #[must_use]
     pub fn determinate(&self) -> bool {
         let limit = self.limit_ms();
-        self.samples.max() <= limit || self.samples.min() > limit || self.excusal().is_some()
+        self.samples.determinate(limit) || self.excusal().is_some()
     }
 
     /// ADR-0019 amendment 2026-11-26 (task #205): the one checkpoint-overlapped outlier
@@ -3574,6 +3580,10 @@ mod tests {
             "p1-tree-path",
             "p1-external-change",
             "p1-switcher",
+            "prf05-range-scan",
+            "prf05-query-shapes",
+            "prf09-extraction",
+            "sq-lowering-diff",
             "every-budget-has-a-job",
         ] {
             assert!(
