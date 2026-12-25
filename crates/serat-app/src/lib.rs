@@ -478,6 +478,7 @@ fn run_save_benchmark(
         let read = state
             .read_file(ipc::ReadFileArgs {
                 path: (*path).to_owned(),
+                hydrate: false,
             })
             .map_err(|err| {
                 format!("--bench-save-list: reading {path} before saving it: {err:?}")

@@ -185,6 +185,21 @@ impl TreePaths {
     }
 }
 
+/// The last snapshot's online-only paths and who wants them.
+#[derive(Default)]
+struct Marks {
+    latest: Option<Vec<String>>,
+    observer: Option<NotLocalObserver>,
+}
+
+type NotLocalObserver = Box<dyn Fn(&[String]) + Send + Sync>;
+
+impl std::fmt::Debug for Marks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Marks")
+    }
+}
+
 #[derive(Default)]
 struct Work {
     rebuild_at: Option<Instant>,
@@ -216,6 +231,7 @@ struct Shared {
     /// lower `seq` arriving after a higher one supersedes nothing and is not superseded.
     inflight: Mutex<Vec<Inflight>>,
     builds: AtomicU64,
+    marks: Mutex<Marks>,
 }
 
 struct Inflight {
@@ -286,6 +302,7 @@ impl Switcher {
             arrivals: AtomicU64::new(0),
             inflight: Mutex::new(Vec::new()),
             builds: AtomicU64::new(0),
+            marks: Mutex::new(Marks::default()),
         });
         let thread = Arc::clone(&shared);
         let worker = std::thread::Builder::new()
@@ -347,6 +364,16 @@ impl Switcher {
     #[must_use]
     pub fn tree_resolver(&self) -> Arc<PathResolver> {
         self.shared.tree.resolver()
+    }
+
+    /// Call `f` with the online-only paths of every index snapshot, and at once with the
+    /// latest if there is one. One observer.
+    pub fn on_not_local(&self, f: impl Fn(&[String]) + Send + Sync + 'static) {
+        let mut marks = self.shared.marks();
+        if let Some(paths) = marks.latest.as_deref() {
+            f(paths);
+        }
+        marks.observer = Some(Box::new(f));
     }
 
     /// Snapshots built from the index so far. Tests.
@@ -436,6 +463,10 @@ impl Shared {
         self.work.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn marks(&self) -> std::sync::MutexGuard<'_, Marks> {
+        self.marks.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn schedule_rebuild(&self, delay: Duration) {
         self.work().rebuild_at = Some(Instant::now() + delay);
         self.wake.notify_all();
@@ -475,6 +506,12 @@ impl Shared {
             self.builds.fetch_add(1, Ordering::SeqCst);
             // Dropped if the index stopped being ready while this ran.
             if self.ready.load(Ordering::SeqCst) {
+                let mut marks = self.marks();
+                marks.latest = Some(corpus.not_local().to_vec());
+                if let Some(observer) = marks.observer.as_ref() {
+                    observer(corpus.not_local());
+                }
+                drop(marks);
                 *self
                     .index_corpus
                     .write()
@@ -566,6 +603,7 @@ fn item(hit: Hit) -> SwitcherItem {
             .heading
             .map(|(text, byte_start)| HeadingRef { text, byte_start }),
         link_text: hit.link_text,
+        local: hit.local,
     }
 }
 
@@ -579,6 +617,7 @@ mod tests {
             name: name.to_owned(),
             kind,
             sidecar: false,
+            local: None,
         }
     }
 

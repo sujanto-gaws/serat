@@ -35,4 +35,9 @@ heading: HeadingRef | null,
  * The shortest link text that resolves back to this note (§9.3), without
  * brackets — what link completion inserts.
  */
-link_text: string, };
+link_text: string, 
+/**
+ * `false`: the note is stored online only (from the index; ADR-0018 C7). `true`
+ * otherwise, and for a tree-corpus answer, which cannot know: only `false` is shown.
+ */
+local: boolean, };
