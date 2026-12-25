@@ -3,12 +3,14 @@
 //! act succeeds without the filter, so a pass is the filter's doing.
 #![cfg(target_os = "linux")]
 
+mod parent;
+
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
 
+use parent::{ExtractError, run};
 use serat_extract_worker::contract::{FailureKind, Limits};
-use serat_extract_worker::sandbox::{ExtractError, run};
 
 const CHILD: &str = env!("CARGO_BIN_EXE_serat-extract-spike");
 const INPUT_BYTES: usize = 300_000;

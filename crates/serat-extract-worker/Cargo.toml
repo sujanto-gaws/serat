@@ -2,7 +2,8 @@
 # written once. Task #244 is the sandbox spike; no parser lives here yet.
 #
 # No crate depends on this one (ADR-0024 decision 1). Its only permitted internal
-# dependency is serat-core, which the spike does not need yet.
+# dependency is serat-core, which the spike does not need yet. It takes
+# serat-extract's version list as a file, with #[path].
 [package]
 name = "serat-extract-worker"
 description = "Sandboxed extraction child processes, one binary per format."
@@ -16,6 +17,9 @@ publish = false
 [dependencies]
 # For contracts/extractor.rs, taken as a module with #[path].
 serde = { workspace = true }
+serde_json = { workspace = true }
+# A worker hashes the bytes it parses. Already in the tree; CC0-1.0 or Apache-2.0.
+blake3 = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Builds the seccomp BPF program behind a safe API (the workspace forbids `unsafe`).

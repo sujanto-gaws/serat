@@ -1,6 +1,6 @@
 # Serat workspace.
 #
-# Members are the crates that exist today. serat-extract, serat-ai and
+# Members are the crates that exist today. serat-ai and
 # serat-mcp are deliberately absent: P0 is a spike, and an empty crate for a later
 # phase is noise. serat-app arrived with task S1 and is a member from its first
 # commit: an untracked or non-compiling member breaks cargo metadata in every
@@ -17,6 +17,7 @@ members = [
     "crates/serat-parse",
     "crates/serat-index",
     "crates/serat-sq",
+    "crates/serat-extract",
     "crates/serat-extract-worker",
     "crates/serat-app",
     "bench/vaultgen",

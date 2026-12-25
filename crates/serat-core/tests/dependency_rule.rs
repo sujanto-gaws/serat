@@ -106,6 +106,7 @@ const POLICY: &[(&str, &[&str])] = &[
 /// on either of them (`nothing_in_the_product_depends_on_a_bench_crate`).
 const BUDGET_MAY_LINK: &[&str] = &[
     "serat-core",
+    "serat-extract",
     "serat-vault",
     "serat-parse",
     "serat-index",

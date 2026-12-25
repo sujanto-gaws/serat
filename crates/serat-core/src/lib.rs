@@ -16,12 +16,13 @@
 //!
 //! P0 only (`docs/01-planning/tasks-p0-spike.md`). These are the structures
 //! `serat-parse` produces and `serat-index` consumes, plus the two traits that keep
-//! those crates from depending on each other. Schema registry types, SQ types and
-//! extraction types arrive in P2 with the phases that need them.
+//! those crates from depending on each other. Schema registry and
+//! extraction types arrived in P2; SQ types arrive with the phase that needs them.
 
 pub mod block;
 pub mod coerce;
 pub mod error;
+pub mod extract;
 pub mod field;
 pub mod fold;
 pub mod hash;
@@ -41,6 +42,10 @@ pub mod verbatim;
 pub use block::{Block, BlockKind};
 pub use coerce::ScalarKind;
 pub use error::{IndexError, ParseError, SeratError, VaultError};
+pub use extract::{
+    AssetExtractor, AssetLocator, ExtractedBlock, ExtractedBlocks, ExtractionOutcome,
+    ExtractorVersion,
+};
 pub use field::{Field, FieldKind, FieldOwner, FieldSource, FieldValue};
 pub use fold::fold_case;
 pub use hash::ContentHash;

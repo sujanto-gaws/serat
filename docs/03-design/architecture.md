@@ -1393,7 +1393,7 @@ An AST round-trip would be simpler to write and would lose the author's formatti
 
 ### Binary extraction
 
-The full contract is `contracts/extractor.rs`: the messages, limits, locators, failure kinds and cache record. ADR-0024 holds the decisions behind it. **Nothing speaks the contract yet.** `serat-extract-worker` holds the Linux sandbox of the #244 spike and no parser (`extraction-sandbox.md`); `serat-extract` arrives with #256. An extractor turns a binary into the same block rows a Markdown parser emits, which is why search, backlinks, embeddings and citations work on a PDF with no parallel code path.
+The full contract is `contracts/extractor.rs`: the messages, limits, locators, failure kinds and cache record. ADR-0024 holds the decisions behind it. **Status (task #256):** `serat-extract` speaks the supervisor's side: registry, cache, spawning and limits, behind the `AssetExtractor` and `AssetLocator` traits now in serat-core. Only Linux runs a worker. No format has a parser yet: the only worker is the test child in `serat-extract-worker` (`extraction-sandbox.md`), PDF is #257, and the queue that calls the extractor is #260. An extractor turns a binary into the same block rows a Markdown parser emits, which is why search, backlinks, embeddings and citations work on a PDF with no parallel code path.
 
 #### 7.1 Isolation
 

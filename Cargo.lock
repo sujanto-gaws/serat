@@ -339,9 +339,11 @@ dependencies = [
 name = "budget"
 version = "0.0.0"
 dependencies = [
+ "blake3",
  "reporoot",
  "rusqlite",
  "serat-core",
+ "serat-extract",
  "serat-index",
  "serat-parse",
  "serat-vault",
@@ -3300,13 +3302,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "serat-extract"
+version = "0.0.0"
+dependencies = [
+ "blake3",
+ "rustix",
+ "serat-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "serat-extract-worker"
 version = "0.0.0"
 dependencies = [
+ "blake3",
  "libc",
  "rustix",
  "seccompiler",
  "serde",
+ "serde_json",
  "tempfile",
 ]
 

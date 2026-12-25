@@ -1,29 +1,21 @@
-//! Linux: a seccomp allow-list, `RLIMIT_AS`, and a parent that kills on the clock.
+//! Linux: a seccomp allow-list and `RLIMIT_AS`. The parent's half, the memory limit
+//! from outside and the clock, is `serat-extract`'s.
 
 use std::collections::BTreeMap;
-use std::fs::File;
-use std::io::{self, Read};
-use std::os::unix::process::ExitStatusExt;
-use std::path::Path;
-use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::mpsc;
-use std::thread;
-use std::time::{Duration, Instant};
 
 use rustix::process::{
-    DumpableBehavior, Pid, Resource, Rlimit, Signal, getpid, getrlimit, prlimit,
-    set_dumpable_behavior, set_parent_process_death_signal, setrlimit,
+    DumpableBehavior, Resource, Rlimit, Signal, getpid, getrlimit, set_dumpable_behavior,
+    set_parent_process_death_signal, setrlimit,
 };
 use seccompiler::{
     BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
     SeccompRule, apply_filter_all_threads,
 };
 
-use super::ExtractError;
-use crate::contract::{EXIT_FAILED, Limits};
+use super::Unconfined;
 
-pub(super) fn confine(memory_bytes: u64) -> Result<(), ExtractError> {
-    apply(memory_bytes).map_err(|_| ExtractError::ConfinementUnavailable)
+pub(super) fn confine(memory_bytes: u64) -> Result<(), Unconfined> {
+    apply(memory_bytes).map_err(|_| Unconfined)
 }
 
 fn apply(memory_bytes: u64) -> Result<(), Box<dyn std::error::Error>> {
@@ -68,6 +60,7 @@ fn masked(mask: i32) -> SeccompCmpOp {
     SeccompCmpOp::MaskedEq(mask as u64)
 }
 
+// allow-list: begin (pinned by the test below)
 /// Every system call a worker may make. Everything else, `openat`, `socket`,
 /// `connect`, `io_uring_setup`, `execve` and `clone` among them, kills the process.
 fn allow_list() -> Result<BTreeMap<i64, Vec<SeccompRule>>, seccompiler::BackendError> {
@@ -131,89 +124,45 @@ fn allow_list() -> Result<BTreeMap<i64, Vec<SeccompRule>>, seccompiler::BackendE
     }
     Ok(rules)
 }
+// allow-list: end
 
-pub(super) fn run(
-    worker: &Path,
-    args: &[&str],
-    mut input: File,
-    limits: &Limits,
-) -> Result<Vec<u8>, ExtractError> {
-    let deadline = Instant::now() + Duration::from_millis(limits.wall_clock_ms);
-    let mut child = Command::new(worker)
-        .args(args)
-        .env_clear()
-        .current_dir("/")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(ExtractError::Io)?;
+/// The supervisor's version list, for the pin below.
+#[cfg(test)]
+#[path = "../../../serat-extract/src/versions.rs"]
+mod versions;
 
-    // The memory limit is on the child before a byte of the input reaches it. A hard
-    // limit cannot be raised, and the child's is the one it inherited from us.
-    let memory = getrlimit(Resource::As)
-        .maximum
-        .map_or(limits.memory_bytes, |hard| hard.min(limits.memory_bytes));
-    let limited = i32::try_from(child.id())
-        .ok()
-        .and_then(Pid::from_raw)
-        .map(|pid| prlimit(Some(pid), Resource::As, both(memory)));
-    if !matches!(limited, Some(Ok(_))) {
-        stop(&mut child);
-        return Err(ExtractError::ConfinementUnavailable);
-    }
+#[cfg(test)]
+mod tests {
+    use super::versions;
 
-    let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-        stop(&mut child);
-        return Err(ExtractError::Io(io::ErrorKind::BrokenPipe.into()));
-    };
-    // A child that dies early breaks the pipe; its exit status says why.
-    let feeder = thread::spawn(move || drop(io::copy(&mut input, &mut stdin)));
-    let max = limits.max_stream_bytes;
-    let (send, receive) = mpsc::channel();
-    let reader = thread::spawn(move || {
-        let mut out = Vec::new();
-        let read = stdout.take(max.saturating_add(1)).read_to_end(&mut out);
-        let _ = send.send(read.map(|_| out));
-    });
-
-    let outcome = match receive.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-        Ok(Ok(out)) if out.len() as u64 > max => Err(ExtractError::StreamTooLong),
-        Ok(Ok(out)) => wait_until(&mut child, deadline).and_then(|status| judge(status, out)),
-        Ok(Err(e)) => Err(ExtractError::Io(e)),
-        Err(_) => Err(ExtractError::TimedOut),
-    };
-    // Harmless on a child already reaped. After it both pipes are closed.
-    stop(&mut child);
-    let _ = (feeder.join(), reader.join());
-    outcome
-}
-
-fn stop(child: &mut Child) {
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-/// A child can close stdout and keep running, so the clock covers the exit too.
-fn wait_until(child: &mut Child, deadline: Instant) -> Result<ExitStatus, ExtractError> {
-    loop {
-        if let Some(status) = child.try_wait().map_err(ExtractError::Io)? {
-            return Ok(status);
-        }
-        if Instant::now() >= deadline {
-            return Err(ExtractError::TimedOut);
-        }
-        thread::sleep(Duration::from_micros(50));
-    }
-}
-
-fn judge(status: ExitStatus, out: Vec<u8>) -> Result<Vec<u8>, ExtractError> {
-    match (status.code(), status.signal()) {
-        (Some(0), _) => Ok(out),
-        // Spike only: its child exits 2 for this and nothing else. A real worker
-        // exits 2 after any `Failed` message, whose kind the supervisor must read.
-        (Some(EXIT_FAILED), _) => Err(ExtractError::ConfinementUnavailable),
-        (_, Some(libc::SIGSYS)) => Err(ExtractError::SandboxViolation),
-        (_, signal) => Err(ExtractError::Crashed { signal }),
+    /// ADR-0024 Amendment 1 §2: `SandboxViolation` is cached under the extractor's
+    /// version, so a changed list needs those versions looked at. When this fails,
+    /// bump each version in `versions.rs` whose worker the change can affect, then
+    /// pin the new pair here. The digest is of the list's source, comments and
+    /// spacing left out, so it is the same on every architecture.
+    #[test]
+    fn a_changed_allow_list_requires_a_look_at_every_extractor_version() {
+        let source = include_str!("linux.rs");
+        let list: String = source
+            .split_once("// allow-list: begin")
+            .and_then(|(_, rest)| rest.split_once("\n// allow-list: end"))
+            .expect("the markers")
+            .0
+            .lines()
+            .skip(1)
+            .map(str::trim)
+            .filter(|line| !line.starts_with("//"))
+            .collect();
+        let pinned = (
+            [1, 1, 1, 1, 1, 1, 1],
+            "e8ebb9982e60074a611c10e3b73ebf1b5da0036e2965d605009864b16cf37bdd",
+        );
+        assert_eq!(
+            (
+                versions::EXTRACTOR_VERSIONS,
+                &*blake3::hash(list.as_bytes()).to_hex()
+            ),
+            pinned
+        );
     }
 }
