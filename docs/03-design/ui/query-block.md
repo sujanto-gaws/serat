@@ -1,6 +1,6 @@
 # Screen: Query block, the rendered `sq` fence
 
-Serves: FR-VIW-01, FR-VIW-02, FR-VIW-03, FR-VIW-04, FR-STR-06, FR-STR-07, FR-STR-08, FR-STR-09, FR-STR-10, NFR-USE-02, NFR-USE-03, NFR-PRF-02, NFR-PRF-05 · US-11, US-12, US-13
+Serves: FR-VIW-01, FR-VIW-02, FR-VIW-03, FR-VIW-04, FR-STR-06, FR-STR-07, FR-STR-08, FR-STR-09, FR-STR-10, NFR-USE-02, NFR-USE-03, NFR-PRF-02, NFR-PRF-05 · US-11, US-12, US-13, US-28
 Design basis: ADR-0022 Amendment 1 (estimate shown with `expensive`), ADR-0021 Amendment 1 §4 (types updating), `grammar/lowering.md` §3, §4, §6 and §8, `contracts/ipc.rs` `QueryAnswer` and `IpcError` (task #285), constraints C-03 and C-04, components.md §8. Copy: `index-state-copy.md`, section *Query blocks*. Built so far: task #288. This spec is written as a diff from it; the list at the end is the work of #291.
 
 P2 requires the table (FR-VIW-01) and the embedded block (FR-STR-10). Board, calendar, list and gallery are P3 in the PRD (FR-VIW-02 to FR-VIW-04); their rules are set here so that each is built once.
@@ -43,7 +43,7 @@ Order from the top: refusal, warnings, the view, the truncation line. Text is `-
 | Index unavailable | `index_unavailable` | One refusal line per index state | None |
 | Failed | Any other rejection | `The query could not be run.` | None |
 
-A re-run keeps the old rows on screen until the new answer arrives, and an identical answer redraws nothing. An answer over 100 rows that is already cached is drawn after the current task (NFR-PRF-02). The contract caps a result at 500 rows and returns it in one piece, so architecture §9.1's "first page immediately" is met by drawing those rows off the update cycle; nothing streams.
+A re-run keeps the old rows on screen until the new answer arrives, and an identical answer redraws nothing. A cached answer of more than 500 cells (rows times columns) is drawn after the current task (NFR-PRF-02); task #290 measures that bound. The contract caps a result at 500 rows and returns it in one piece, so architecture §9.1's "first page immediately" is met by drawing those rows off the update cycle; nothing streams.
 
 **Warning band.** One line per warning: `accent-secondary-bg` fill, 3px left rule in `accent-secondary`, `text-primary`. It sits above the view, because a note under 500 rows is not seen.
 
@@ -72,7 +72,7 @@ Shared by every view kind. Values are text nodes, never markup.
 | Value | Shown as | Alignment |
 |---|---|---|
 | Text | As written; wraps | Left |
-| Number (kind `num`, or a number under `any`) | As written, no digit grouping (a year must not read `2,026`), tabular figures | Right |
+| Number (kind `num`, or a numeric string under `any`, below) | As written, no digit grouping (a year must not read `2,026`), tabular figures | Right |
 | Date | As written, in `<time>`; a time keeps its `T` | Left |
 | Bool | A glyph pair: check mark `✓` (U+2713) for true, ballot cross `✗` (U+2717) for false, both `text-primary`, each with hidden text `true` or `false`. Not a checkbox: nothing here can be ticked | Left |
 | Link (`[[…]]` in any kind) | A wikilink as components.md §3 draws it, showing the label or target; unresolved links are rust with a dotted underline | Left |
@@ -80,7 +80,9 @@ Shared by every view kind. Values are text nodes, never markup.
 | Missing (`null`) | Blank. Never `false`, `0` or a dash (FR-STR-10) | |
 | Did not coerce (`value` null, `anchor.raw` present) | The raw text in `text-secondary` with a dotted underline, and `title` and hidden text `not a number`, `not a date` or `not true or false` | By column kind |
 
-Unresolved links are found with one `resolve_links` call for all link values of a draw, the resolver live preview already uses. Cells are read-only in this spec; editing (FR-VIW-05) is a later one.
+**Numbers under `any`.** An undeclared field arrives as a string (`grammar/conformance.md`, `undeclared-field`). It counts as a number, for alignment and for sorting, only if the whole string is a finite decimal as `number` in `crates/serat-core/src/coerce.rs` accepts it: it matches `^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$` and its value is finite. Never bare `Number()`, which takes an empty string and `0x10`. A quoted value that the index holds as text is indistinguishable here and is read as a number.
+
+Unresolved links are found with the `resolve_links` resolver live preview already uses: the link values of a draw are de-duplicated and sent in batches of at most 1,000 targets, the most one call answers. Cells are read-only in this spec; editing (FR-VIW-05) is a later one.
 
 **The link to the row's note.** The naming column is the first selected column named `title`, `text`, `file.name` or `file.path`. Its value is the link to the row's note, or the file name if the value is missing. When no such column is selected, or its value is itself a wikilink, the row gets a leading column of its own holding the file name as the link, with the hidden header `Note`. A status or a date is never made into the note link. Rows of a folded query (`source` null) have no link. A task row's link opens the note.
 
@@ -100,7 +102,7 @@ Unresolved links are found with one `resolve_links` call for all link values of 
 | `num` | Numeric | The same |
 | `text` | Case ignored for ASCII letters, as SQ sorts | The same |
 | `bool` | false, then true | The same |
-| `any` | Numbers first, then text | The same |
+| `any` | Numbers first (the parse rule under *Cells*), then text | The same |
 | `list` | Not sortable: plain header, no button | None |
 | Link values (no kind of their own) | By the label shown | As their column |
 
@@ -130,7 +132,7 @@ The caret is a CSS chevron in `currentColor`, up for ascending and down for desc
 
 - A grid of cards, `repeat(auto-fill, minmax(12em, 1fr))`, gap `--serat-space-3`. A card is a hairline box with `radius.md`: a 4:3 cover, then the list-item content.
 - **The cover image** is the first cell, in column order, holding a link that resolves to an image asset (the first such item of a list cell). If there is none and the row's own `source.path` is an image, that is the cover.
-- **Fallback:** the row's note title (the naming value) set large in `--serat-font-prose` on `surface-sunken`. Used when no cover is found, when the image fails to load, and for online-only files that are not downloaded (ADR-0018): drawing a gallery never downloads one.
+- **Fallback:** the row's note title (the naming value) set large in `--serat-font-prose` on `surface-sunken`. Used when no cover is found, when the image fails to load, and for online-only files. Drawing a gallery must never download one. That depends on the asset scheme answering 404 for a file that is not local (ADR-0018 item 9, brief B, task #274); the block has no check of its own, so image covers ship only once that has landed.
 - Images are a plain `<img>` through `assetUrl` (components.md §4), `loading="lazy"`, `object-fit: contain` so that a page or diagram is not cropped, `alt` empty because the title follows.
 - A view `group by` puts a group heading above each group's grid.
 
@@ -149,7 +151,7 @@ The result is one Tab stop (two or three with calendar buttons), so a long table
 
 | Action | Binding |
 |---|---|
-| Move from the editor into the result at or after the caret; from a result, put the caret in its source | `⌘` `⇧` `↵` (command `Focus query result`, `query.focus`) |
+| Move from the editor into the result at or after the caret; from a result, put the caret in its source | `⌘` `⇧` `↵` (command `Focus query result`, `query.focus`). `Ctrl` `Shift` `Enter` on Windows and Linux |
 | Move between cells (table), days (calendar), cards (board, gallery), items (list) | `↑` `↓` `←` `→` |
 | First or last cell in the row; first or last cell of the result | `Home` `End`; `⌘` `Home`, `⌘` `End` |
 | Open the link in the focused cell or card | `↵` |
@@ -174,7 +176,7 @@ Only `--serat-*` custom properties; no literal colour, in the stylesheet or in s
 
 1. **Ratified:** fence detection (closed, non-empty `sq` fences), rendered outside the selection and raw inside it, and the diagnostic marks in the source.
 2. **Ratified:** `QueryRunner` as built: 200ms settle, cache per path and text, re-run on `index://changed` and on ready, rows kept only through `types_updating`.
-3. **Ratified:** `Running query…`, the deferred draw over 100 rows, no redraw of an identical state, text nodes only, `Esc` back to the editor.
+3. **Ratified:** `Running query…`, the deferred draw over 500 cells (measured by #290), no redraw of an identical state, text nodes only, `Esc` back to the editor.
 4. **Ratified:** blank for missing values, dates in `<time>`, numbers right-aligned, list joining, group labels with counts, `No value`.
 5. **Changed:** warnings move above the view; the truncation line stays below.
 6. **Changed:** warning, refusal, empty and truncation wording, per `index-state-copy.md`; estimates are rounded to two significant figures; unresolved targets gain `[[ ]]` and stop at three.
@@ -185,9 +187,12 @@ Only `--serat-*` custom properties; no literal colour, in the stylesheet or in s
 11. **Changed:** link cells show unresolved styling.
 12. **Changed:** a note-link column is added when no naming column is selected or it holds a wikilink; the fallback to the first column goes.
 13. **Changed:** table headers sort; the vertical cell borders go.
-14. **Changed (bug):** the calendar accepts dates with a time; today they fall into the undated list.
+14. **Changed (bug):** the calendar accepts dates with a time; today they fall into the undated list. Test with `2026-03-04T09:00`.
 15. **Changed:** the calendar gains today, the 3-row day limit and the narrow agenda; its buttons are renamed `Earlier` and `Later`.
 16. **Changed:** gallery is drawn; the table fallback and its note go.
 17. **Changed:** cells, cards and items take roving focus, with `query.focus`; `ignoreEvent` covers their key events.
-18. **Changed:** the announcement includes warnings and is skipped when unchanged.
+18. **Changed:** the announcement, which already says the expensive and unresolved-link warnings, also says compiler warnings, and is skipped when unchanged.
 19. **Changed:** the board stacks below 32em.
+20. **Ratified:** the calendar month is kept across re-runs. **Changed:** it is also kept when the caret enters and leaves the block, held with the sort.
+21. **Ratified:** wikilinks in a result are resolved and opened relative to the note that holds the query.
+22. **Changed:** group labels go from weight 600 to `--serat-type-ui-medium-weight` (500).
