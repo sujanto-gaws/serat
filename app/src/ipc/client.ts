@@ -42,6 +42,7 @@ import type { SearchArgs } from "./generated/SearchArgs";
 import type { SearchOutcome } from "./generated/SearchOutcome";
 import type { SetKeybindingArgs } from "./generated/SetKeybindingArgs";
 import type { SetLivePreviewArgs } from "./generated/SetLivePreviewArgs";
+import type { SetUiThemeArgs } from "./generated/SetUiThemeArgs";
 import type { UiSettings } from "./generated/UiSettings";
 import type { FileContents } from "./generated/FileContents";
 import type { FileWritten } from "./generated/FileWritten";
@@ -123,6 +124,11 @@ export function getUiSettings(): Promise<UiSettings> {
 /** `set_live_preview`: `false` selects split preview (FR-EDT-10). */
 export function setLivePreview(args: SetLivePreviewArgs): Promise<void> {
   return invoke("set_live_preview", { args });
+}
+
+/** `set_ui_theme`: store System/Light/Dark and set the native window theme (NFR-USE-03, US-38). */
+export function setUiTheme(args: SetUiThemeArgs): Promise<void> {
+  return invoke("set_ui_theme", { args });
 }
 
 /** `set_keybinding`: set, unbind or reset one command's binding (FR-PLT-05). */

@@ -41,8 +41,8 @@ use crate::ipc::{
     LinkResolution, MarkTreeArgs, NoteAnchors, NoteBufferArgs, NotePathArgs, OpenVaultArgs, Patch,
     REFUSED_NAMES_CAP, ReadAssetRangeArgs, ReadFileArgs, RebaseBufferArgs, RefusedName,
     ResolveLinksArgs, SavePatchArgs, SearchArgs, SearchOutcome, SetKeybindingArgs,
-    SetLivePreviewArgs, SwitcherQueryArgs, SwitcherResults, TreeStatus, UiSettings, VaultOpened,
-    WriteFileArgs,
+    SetLivePreviewArgs, SetUiThemeArgs, SwitcherQueryArgs, SwitcherResults, ThemeSetting,
+    TreeStatus, UiSettings, VaultOpened, WriteFileArgs,
 };
 use crate::settings::{MAX_BINDING_TEXT, Settings};
 use crate::startup::{self, PaintEvidenceRejected, Startup, WatcherOutcome};
@@ -591,6 +591,8 @@ pub struct AppState {
     pub boot: Boot,
     settings: Mutex<Settings>,
     settings_path: Option<PathBuf>,
+    /// Held by [`AppState::apply_ui_theme`].
+    theme_apply: Mutex<()>,
     /// How long the tree walk and the vault thread wait for the first paint.
     walk_gate: std::time::Duration,
     hooks: OpenHooks,
@@ -717,6 +719,7 @@ impl AppState {
             boot,
             settings: Mutex::new(loaded.settings),
             settings_path: loaded.path,
+            theme_apply: Mutex::new(()),
             walk_gate: WALK_GATE_TIMEOUT,
             hooks: OpenHooks::default(),
             detached: Arc::default(),
@@ -754,6 +757,7 @@ impl AppState {
             boot,
             settings: Mutex::new(settings),
             settings_path: None,
+            theme_apply: Mutex::new(()),
             walk_gate: WALK_GATE_TIMEOUT,
             hooks: OpenHooks::default(),
             detached: Arc::default(),
@@ -1556,6 +1560,7 @@ impl AppState {
     pub fn get_ui_settings(&self) -> UiSettings {
         let settings = self.lock_settings();
         UiSettings {
+            theme: settings.ui.theme,
             live_preview: settings.editor.live_preview,
             keybindings: settings
                 .keybindings
@@ -1576,6 +1581,37 @@ impl AppState {
     pub fn set_live_preview(&self, args: SetLivePreviewArgs) -> Result<(), IpcError> {
         self.update_settings(|settings| {
             settings.editor.live_preview = args.enabled;
+            Ok(())
+        })
+    }
+
+    /// The stored theme: what the window is built with.
+    #[must_use]
+    pub fn ui_theme(&self) -> ThemeSetting {
+        self.lock_settings().ui.theme
+    }
+
+    /// Run `apply` with the stored theme, one caller at a time, so that concurrent
+    /// `set_ui_theme` calls cannot leave the window on an older value than the file.
+    ///
+    /// Not the settings lock: `apply` waits on the main thread, which takes that lock.
+    /// Call it off the main thread.
+    pub fn apply_ui_theme(&self, apply: impl FnOnce(ThemeSetting)) {
+        let _turn = self
+            .theme_apply
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        apply(self.ui_theme());
+    }
+
+    /// `set_ui_theme`. NFR-USE-03, US-38.
+    ///
+    /// # Errors
+    ///
+    /// [`IpcError::Io`] if the settings file cannot be written; nothing changes then.
+    pub fn set_ui_theme(&self, args: SetUiThemeArgs) -> Result<(), IpcError> {
+        self.update_settings(|settings| {
+            settings.ui.theme = args.theme;
             Ok(())
         })
     }
@@ -4237,6 +4273,24 @@ mod tests {
         let ui = state.get_ui_settings();
         assert!(ui.live_preview);
         assert!(ui.keybindings.is_empty());
+    }
+
+    #[test]
+    fn set_ui_theme_persists_and_the_stored_value_is_what_is_applied() {
+        let (state, path) = settings_state("theme");
+        assert_eq!(state.get_ui_settings().theme, ThemeSetting::System);
+        let dark = || SetUiThemeArgs {
+            theme: ThemeSetting::Dark,
+        };
+        state.set_ui_theme(dark()).expect("set");
+        let mut applied = None;
+        state.apply_ui_theme(|theme| applied = Some(theme));
+        assert_eq!(applied, Some(ThemeSetting::Dark));
+        assert_eq!(state.get_ui_settings().theme, ThemeSetting::Dark);
+        assert_eq!(
+            Settings::load_from(&path).settings.ui.theme,
+            ThemeSetting::Dark
+        );
     }
 
     #[test]

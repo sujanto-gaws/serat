@@ -91,6 +91,8 @@ Two facts about Serat make this simple. First, **the main window is built in cod
 
 Without the API, the webview media query follows the OS on WebView2 and WKWebView by itself. So System mode on those two needs no Tauri call at all; the API earns its place for (a) forced Light or Dark, (b) the native frame, (c) the Linux fallback.
 
+**Linux behaviour as built (task #253; read in tao 0.35.3 source, not run; for task #254).** tao ignores the builder's `theme` on Linux, so serat-app applies a forced theme again after `build`. `set_theme(None)` there means "not dark", so for System serat-app calls it, reads `theme()` (the desktop portal) and sets that value. The desktop portal listener applies every desktop change to GTK whatever the setting, so **a forced Light or Dark is overridden when the desktop theme changes**, until the next `set_ui_theme` or restart. The page must therefore take forced Light or Dark from `data-theme`, not from the media query; the native frame can still differ.
+
 ### 2.3 The flash of the wrong theme at boot
 
 The shipped page (`crates/serat-app/webview/index.html`) is a head with `<script type="module" src="./boot.js">` and `<link rel="stylesheet" href="./shell.css">`, and a body that is exactly `<div id="app"></div>` (task #137, TC-131). A module script is deferred, so the browser may paint **before** `boot.js` runs; #137 pins that the stylesheet cannot paint contentful content, but it can paint a **background colour**, and today that is paper. In a dark system a user would see one paper frame, then the app. The CSP forbids the usual fix (an inline `<script>` that sets `data-theme`: `script-src 'self'`, no hash, and the CSP string is pinned byte for byte by `security_config.rs`).

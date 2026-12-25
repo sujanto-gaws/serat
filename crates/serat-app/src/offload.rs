@@ -36,7 +36,7 @@
 //! # Writers and the settings file
 //!
 //! Every command that writes (`create_folder`, `append_gitignore_entry`,
-//! `decline_gitignore_offer`, `set_live_preview`, `set_keybinding`, the settings write inside
+//! `decline_gitignore_offer`, `set_live_preview`, `set_keybinding`, `set_ui_theme`, the settings write inside
 //! `mark_vault_usable`) goes through [`blocking`] too.
 //!
 //! # Reads routed here on evidence (task #133)
@@ -67,7 +67,7 @@ use crate::ipc::{
     FolderCreated, GitignoreAppended, GitignoreOffer, IndexRead, IpcError, LinkResolution,
     NoteAnchors, NoteBufferArgs, NotePathArgs, OpenVaultArgs, Patch, ReadAssetRangeArgs,
     ReadFileArgs, RebaseBufferArgs, ResolveLinksArgs, SavePatchArgs, SetKeybindingArgs,
-    SetLivePreviewArgs, UiSettings, VaultOpened, WriteFileArgs,
+    SetLivePreviewArgs, SetUiThemeArgs, ThemeSetting, UiSettings, VaultOpened, WriteFileArgs,
 };
 use crate::state::AppState;
 
@@ -238,6 +238,36 @@ impl AppState {
     ) -> Result<(), IpcError> {
         let state = Arc::clone(self);
         blocking(move || state.set_live_preview(args)).await
+    }
+
+    /// [`AppState::set_ui_theme`] on the blocking pool (it writes the settings file).
+    ///
+    /// # Errors
+    ///
+    /// As [`AppState::set_ui_theme`].
+    pub async fn set_ui_theme_off_thread(
+        self: &Arc<Self>,
+        args: SetUiThemeArgs,
+    ) -> Result<(), IpcError> {
+        let state = Arc::clone(self);
+        blocking(move || state.set_ui_theme(args)).await
+    }
+
+    /// [`AppState::apply_ui_theme`] on the blocking pool: it waits on the main thread.
+    ///
+    /// # Errors
+    ///
+    /// Only a panicked job ([`IpcError::Io`]).
+    pub async fn apply_ui_theme_off_thread(
+        self: &Arc<Self>,
+        apply: impl FnOnce(ThemeSetting) + Send + 'static,
+    ) -> Result<(), IpcError> {
+        let state = Arc::clone(self);
+        blocking(move || {
+            state.apply_ui_theme(apply);
+            Ok(())
+        })
+        .await
     }
 
     /// [`AppState::set_keybinding`] on the blocking pool (it writes the settings file).
