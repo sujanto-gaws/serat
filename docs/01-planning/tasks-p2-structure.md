@@ -63,8 +63,6 @@ owner: lead
 | 268 | `[P2/impl] FR-VLT-12 brief A: VaultError::NotLocal, path-only rows, indexing never hydrates` (ADR-0018; #241 part 2) | rust-core-dev | 270 | **merged** c44a127 (Windows case cfg-gated, unrun) |
 | 269 | `[P2/lead] Status refresh 3 and task list at 22e5f25` | lead | — | **merged** c4bffea |
 | 270 | `[P2/design] ADR-0018 item 6 DDL (`local` with CHECKs on notes), INDEX_VERSION 15` | architect | 252 | **merged** e67dc7d (INDEX_VERSION 16) |
-
-B.2 (#267) and A.4 (#266) are open; B.3 waits on the D2 export (#237); B.4/B.5 open when #267 merges; C.2 onward waits for the P1 week (D1); D.2 onward (#256–#261) opens when #255 merges.
 | 271 | `[P2/req] PRD v1.18: extractor input cap under FR-BIN-05, allow-list digest rule under NFR-SEC-03` | product-analyst | 255 | **merged** 45f90c5 |
 | 272 | `[P2/test] FR-STR-05 range-scan bench: a typed range over 10,000 notes is an indexed scan under 100 ms (budgets.yml)` | test-engineer | 267 | approved; at the gate (re-authored task/p2-272-range-scan-bench-r; asserts on ubuntu and Windows; first hosted run owed) |
 | 273 | `[P2/design] SQ grammar gaps from the #267 implementation; ADR-0022 update; ADR-0021 Amendment 2 (tasks.due holds a Date or nothing)` | architect | 267 | **merged** fdc5ad8 (re-authored -r) |
@@ -81,3 +79,5 @@ B.2 (#267) and A.4 (#266) are open; B.3 waits on the D2 export (#237); B.4/B.5 o
 | 284 | `[P2/design] contracts/extractor.rs: metadata fields, block offsets, the Encrypted kind's caching rule` (from the #257 review) | architect | 257 | pending |
 | 285 | `[P2/impl] query Tauri command: QueryService per vault, off-thread run, QueryAnswer with anchors, cost and link warnings` (B.4) | tauri-app-dev | 276 | in progress |
 | 286 | `[P2/lead] Status refresh 4 and task list at ff63299` | lead | — | this change |
+
+B.2 (#267, #276, #280), B.3 (#278), B.4 (#285) and A.4 (#266) are merged or at the gate; B.5 (#288) and the query-block spec (#289) are in review; B.6 waits on the D2 export (#237); C.2 onward waits for the P1 week (D1); D.2 (#256, #257) is merged, #260 and #284/#287 are in review, the CSV worker (#292) follows the D6 order; F.2 brief B (#274) is at its review fixes, brief C (#275) next.
