@@ -132,7 +132,8 @@ body {
   min-width: 0;
 }
 
-/* The strip stays one line; only the index state and the marks give way (index-state-copy.md, Narrow windows). */
+/* The strip stays one line; the index state, the marks and the extraction line (ExtractionNotice.vue) give way
+   by ellipsising (index-state-copy.md, Narrow windows). */
 .statusbar .index-check,
 .statusbar .updated-externally,
 .statusbar .refused-names,

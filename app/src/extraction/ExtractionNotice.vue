@@ -163,7 +163,7 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", onPointerDown,
   }
   .extraction-panel {
     right: 0;
-    bottom: 28px;
+    bottom: 36px;
     width: auto;
   }
 }
