@@ -38,7 +38,11 @@ import { EditorBuffer, type SaveOutcome } from "@/editor/buffer";
 import { seratMarkdown } from "@/editor/markdownLanguage";
 import Preview from "@/editor/Preview.vue";
 import ExternalCompare from "@/editor/ExternalCompare.vue";
-import { blockWidgetsExtension } from "@/editor/blockWidgets";
+import { getActivePinia } from "pinia";
+import { blockWidgetsExtension, embedHost, onlineEmbedAtCaret, refreshEmbeds } from "@/editor/blockWidgets";
+import type { EmbedHost } from "@/hydrate/onlineEmbed";
+import type { PreviewEmbeds } from "@/editor/Preview.vue";
+import { useHydrationStore } from "@/stores/hydration";
 import { minimalReplacement, patchesToChangeSet, planExternal, externalChangeSet } from "@/editor/reconcile";
 import { textFromString } from "@/editor/patches";
 import type { AppClosing } from "@/ipc/generated/AppClosing";
@@ -583,6 +587,31 @@ function scheduleAutosave(): void {
 }
 
 const resolver = new LinkResolver(props.linkIpc);
+// Online-only embeds (FR-VLT-12): without an app-wide store (a bare mount) embeds draw as before.
+const embeds: EmbedHost | null = getActivePinia()
+  ? {
+      store: useHydrationStore(),
+      open: (path) => emit("open-note", path),
+      resized: () => view?.requestMeasure(),
+    }
+  : null;
+const previewEmbeds: PreviewEmbeds | undefined = embeds
+  ? {
+      host: embeds,
+      resolve: async (target) => {
+        const source = buffer?.path;
+        const [answer] = source ? await resolver.resolve(source, [target]) : [];
+        return answer?.path ?? null;
+      },
+    }
+  : undefined;
+// A file learnt to be online only, or one that arrived, changes which widgets stand (never a keystroke).
+if (embeds) {
+  watch(
+    () => Object.keys(embeds.store.embeds).join("\0"),
+    () => view?.dispatch({ effects: refreshEmbeds.of(null) }),
+  );
+}
 let unlistenIndexChanged: (() => void) | null = null;
 let unlistenIndexStatus: (() => void) | null = null;
 const queries = new QueryRunner(props.queryIpc);
@@ -722,6 +751,7 @@ function buildExtensions(livePreview: boolean): Extension[] {
     EditorView.editable.of(!!buffer),
     seratMarkdown(),
     queryHost.of(queryBlocks),
+    embeds ? embedHost.of(embeds) : [],
     darkCompartment.of(EditorView.darkTheme.of(props.dark)),
     revealCompartment.of(livePreview ? liveExtensions : []),
     modeCompartment.of(modeClass(livePreview ? "live" : "source")),
@@ -1006,6 +1036,7 @@ defineExpose({
   conflict,
   /** The live `EditorView`, for running registry commands from the palette. */
   getView: () => view,
+  onlineEmbedAtCaret: () => (view ? onlineEmbedAtCaret(view) : null),
   undo: () => view && undo(view),
   redo: () => view && redo(view),
 });
@@ -1051,6 +1082,7 @@ defineExpose({
       v-if="!livePreview"
       class="serat-editor-split-preview"
       :source="previewSource"
+      :embeds="previewEmbeds"
       @wikilink-click="(t) => emit('wikilink-click', t)"
       @external-link-click="(u) => emit('external-link-click', u)"
     />
