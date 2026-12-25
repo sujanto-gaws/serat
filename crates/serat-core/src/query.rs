@@ -116,6 +116,32 @@ pub enum SourceKind {
     Mixed,
 }
 
+/// What bounds the number of notes a source selects, so the executor can count them
+/// before the statement runs (lowering.md §8).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum SourceRows {
+    /// Nothing counted: every note.
+    #[default]
+    All,
+    /// The notes of a type.
+    Type(String),
+    /// The paths in `from <= path < to`.
+    Folder {
+        /// The first path of the range.
+        from: String,
+        /// The first path past it.
+        to: String,
+    },
+    /// The links to the note this parameter of the statement names.
+    Backlinks(String),
+    /// The links from the note this parameter of the statement names.
+    Outlinks(String),
+    /// At most the smallest of these.
+    And(Vec<SourceRows>),
+    /// At most the sum of these.
+    Or(Vec<SourceRows>),
+}
+
 /// One rollup's share of the cost.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RollupPlan {
@@ -136,6 +162,8 @@ pub struct RollupPlan {
 pub struct Plan {
     /// What rows come from.
     pub source: SourceKind,
+    /// How to count the notes the source selects. Unused for `from tasks`.
+    pub source_rows: SourceRows,
     /// Tables the statement reads.
     pub tables: Vec<&'static str>,
     /// Indexes the statement's shape offers SQLite. The planner makes the choice.

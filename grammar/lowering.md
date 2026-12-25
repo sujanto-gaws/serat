@@ -283,6 +283,7 @@ Design goal 4. The compiler returns these with the statement:
 | Field | Meaning |
 |---|---|
 | `source` | Type, tag, folder, link, tasks, or a scan of all notes |
+| `source_rows` | How to count the notes the source selects (§8 below) |
 | `early_pivots`, `late_pivots` | Field joins before and after the limit (§5 pass 5) |
 | `per_note` | The early joins are made once for each note with tasks |
 | `probes` | `EXISTS`, `len`, per-cell counts and list cells (`file.tags` counts two), E |
@@ -291,7 +292,7 @@ Design goal 4. The compiler returns these with the statement:
 | `row_cap` | The bound of `:cap` |
 | `deps` | What the kinds were taken from (below) |
 
-serat-index adds an estimate from the row counts of its tables, counted once and kept until the next `index.changed`: S, the rows the source selects (the notes of the consulted types for a typed source, the tasks for `from tasks`, else every note), and D, the mean number of links per note. The work is then at most about
+serat-index adds an estimate from the row counts of its tables, counted once and kept until the next `index.changed`: S, the rows the source selects, and D, the mean number of links per note. S is the tasks for `from tasks`. Otherwise it is at most every note: the notes of the type for `type:`; for a folder, one range count on the path index; for `backlinks` or `outlinks`, the links to or from the anchor note, counted on a link index; the smallest of the sides of an `and`, the sum of the sides of an `or`; and every note for a tag, a `not`, `notes` or `assets` (#301). The folder and link counts run in the query's own snapshot, before the statement, at a cost proportional to the rows counted and under 1 ms on the 20k vault. The work is then at most about
 
     S x (1 + E)  +  J x 2P_early  +  Q x 2P_late  +  sum over rollups of R x (1 + D x (3 + 2 x pivots of the rollup + T))
 

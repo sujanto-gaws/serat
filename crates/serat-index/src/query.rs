@@ -14,8 +14,8 @@
 //!
 //! # Cost (design goal 4)
 //!
-//! [`estimate`] applies lowering.md §8 to the statement's [`Plan`] and the table sizes
-//! before anything runs. Above [`WARN_WORK`] the result is marked expensive and still
+//! [`Snapshot::price`] counts the source and applies lowering.md §8 to the statement's
+//! [`Plan`] and the table sizes before anything runs. Above [`WARN_WORK`] the result is marked expensive and still
 //! runs; above [`REFUSE_WORK`] it is refused unrun (lowering.md §8). The estimate counts index lookups, at roughly 0.5 µs each on the prototype's
 //! figures (lowering.md §8 "Measured, indicative only").
 
@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, named_params};
-use serat_core::query::{Column, ColumnKind, Param, Plan, SourceKind, Statement};
+use serat_core::query::{Column, ColumnKind, Param, Plan, SourceKind, SourceRows, Statement};
 use serat_core::{ByteRange, IndexError, fold_case};
 
 use crate::read::Reader;
@@ -58,26 +58,20 @@ pub struct TableSizes {
     pub by_type: BTreeMap<String, u64>,
 }
 
-/// The index lookups a statement needs, at most about (lowering.md §8):
+/// The index lookups a statement needs, at most about (lowering.md §8), where
+/// `source_rows` is the count of the notes the source selects:
 /// `S x (1 + E) + J x 2P_early + Q x 2P_late + sum over rollups of
 /// R x (1 + D x (3 + 2 x pivots + T))`, and `R x (1 + D)` for a rollup that reads links
-/// only. S is an upper bound: the notes of the consulted types for a typed source, the tasks
-/// for `from tasks`, else every note. J is S, or the smaller of S and the notes when
+/// only. S is an upper bound: the tasks for `from tasks`, else
+/// `source_rows`, at most every note. J is S, or the smaller of S and the notes when
 /// the early fields are joined once per note. Q is `row_cap` (at most S). T, the mean number of tasks per note, is counted
 /// only for a rollup that reads tasks.
 #[must_use]
-pub fn estimate(statement: &Statement<'_>, sizes: &TableSizes) -> u64 {
+pub fn estimate(statement: &Statement<'_>, sizes: &TableSizes, source_rows: u64) -> u64 {
     let plan: &Plan = statement.plan;
     let s = match plan.source {
         SourceKind::Tasks => sizes.tasks,
-        SourceKind::Type => statement
-            .deps
-            .types
-            .iter()
-            .filter_map(|(name, _)| sizes.by_type.get(name))
-            .sum::<u64>()
-            .min(sizes.notes),
-        _ => sizes.notes,
+        _ => source_rows.min(sizes.notes),
     };
     let d = sizes.links.div_ceil(sizes.notes.max(1));
     let t = sizes.tasks.div_ceil(sizes.notes.max(1));
@@ -322,6 +316,90 @@ impl Snapshot<'_> {
         })
     }
 
+    /// [`estimate`] for `statement`, with its source counted in this snapshot. A folder
+    /// is one range count on the path index and a link source one count on a link
+    /// index, so this costs in proportion to the rows counted, about 25 ns each, and
+    /// never more than a scan of one index; types come from `sizes`.
+    ///
+    /// # Errors
+    ///
+    /// Whatever SQLite says.
+    pub fn price(&self, statement: &Statement<'_>, sizes: &TableSizes) -> Result<u64, IndexError> {
+        let rows = match statement.plan.source {
+            SourceKind::Tasks => sizes.tasks,
+            _ => self.source_rows(&statement.plan.source_rows, statement, sizes)?,
+        };
+        Ok(estimate(statement, sizes, rows))
+    }
+
+    /// At most how many notes `source` selects.
+    fn source_rows(
+        &self,
+        source: &SourceRows,
+        statement: &Statement<'_>,
+        sizes: &TableSizes,
+    ) -> Result<u64, IndexError> {
+        let rows = match source {
+            SourceRows::All => sizes.notes,
+            SourceRows::Type(name) => sizes.by_type.get(name).copied().unwrap_or(0),
+            SourceRows::Folder { from, to } => self
+                .txn
+                .prepare_cached("SELECT count(*) FROM notes WHERE path >= ?1 AND path < ?2")
+                .map_err(sqlite)?
+                .query_row([from, to], |row| count(row, 0))
+                .map_err(sqlite)?,
+            SourceRows::Backlinks(param) => self.links(
+                "SELECT count(*) FROM links WHERE dst_note IN
+                     (SELECT id FROM notes WHERE id = ?1
+                      UNION SELECT sc.id FROM notes t0
+                        JOIN notes sc ON sc.path = t0.sidecar_path WHERE t0.id = ?1)",
+                self.anchor(statement, param)?,
+            )?,
+            // A tag or an unresolved link leads to no note.
+            SourceRows::Outlinks(param) => self.links(
+                "SELECT count(*) FROM links WHERE dst_note IS NOT NULL AND src_note IN
+                     (SELECT id FROM notes WHERE id = ?1
+                      UNION SELECT sc.id FROM notes t0
+                        JOIN notes sc ON sc.path = t0.sidecar_path WHERE t0.id = ?1)",
+                self.anchor(statement, param)?,
+            )?,
+            SourceRows::And(of) => {
+                let mut least = sizes.notes;
+                for part in of {
+                    least = least.min(self.source_rows(part, statement, sizes)?);
+                }
+                least
+            }
+            SourceRows::Or(of) => {
+                let mut sum = 0_u64;
+                for part in of {
+                    sum = sum.saturating_add(self.source_rows(part, statement, sizes)?);
+                }
+                sum
+            }
+        };
+        Ok(rows.min(sizes.notes))
+    }
+
+    /// The note the parameter `name` of `statement` binds: `this` or a link.
+    fn anchor(&self, statement: &Statement<'_>, name: &str) -> Result<Option<i64>, IndexError> {
+        match statement.params.iter().find(|(have, _)| have == name) {
+            Some((_, Param::Int(id))) => Ok(Some(*id)),
+            Some((_, Param::Link { target, .. })) => self.link_target(target),
+            _ => Err(IndexError::Sqlite {
+                message: format!("the source's parameter {name} names no note"),
+            }),
+        }
+    }
+
+    fn links(&self, sql: &str, anchor: Option<i64>) -> Result<u64, IndexError> {
+        self.txn
+            .prepare_cached(sql)
+            .map_err(sqlite)?
+            .query_row([anchor], |row| count(row, 0))
+            .map_err(sqlite)
+    }
+
     /// Check, price and run `statement`.
     ///
     /// # Errors
@@ -337,7 +415,7 @@ impl Snapshot<'_> {
             Staleness::Updating(name) => return Ok(QueryOutcome::Updating(name)),
             Staleness::Changed(name) => return Ok(QueryOutcome::Changed(name)),
         }
-        let work = estimate(statement, sizes);
+        let work = self.price(statement, sizes)?;
         if work > REFUSE_WORK {
             return Ok(QueryOutcome::Expensive { work });
         }
@@ -557,6 +635,7 @@ mod tests {
         };
         let mut plan = Plan {
             source: SourceKind::Type,
+            source_rows: SourceRows::All,
             tables: Vec::new(),
             indexes: Vec::new(),
             full_scan: false,
@@ -574,11 +653,7 @@ mod tests {
             stages: 1,
             row_cap: 10,
         };
-        let deps = Deps {
-            types: vec![("project".to_owned(), None)],
-            every_type: false,
-            fields: Vec::new(),
-        };
+        let deps = Deps::default();
         let work = |plan: &Plan| {
             estimate(
                 &Statement {
@@ -595,6 +670,7 @@ mod tests {
                     deps: &deps,
                 },
                 &sizes,
+                100,
             )
         };
         // S 100, D 3: 100 x 6 + 10 x (1 + 3 x 5).
@@ -633,6 +709,7 @@ mod tests {
         };
         let mut plan = Plan {
             source: SourceKind::All,
+            source_rows: SourceRows::All,
             tables: Vec::new(),
             indexes: Vec::new(),
             full_scan: true,
@@ -667,6 +744,7 @@ mod tests {
                     deps: &deps,
                 },
                 &sizes,
+                sizes.notes,
             )
         };
         // S 20,200, D 2, T 4.
