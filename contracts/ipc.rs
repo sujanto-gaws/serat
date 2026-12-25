@@ -307,6 +307,38 @@ pub struct FileWritten {
     pub bytes: u64,
 }
 
+/// The extraction queue's state (task #294).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ExtractionStatus {
+    /// Pending files are being extracted.
+    On,
+    /// No new extraction for the rest of the session (NFR-SEC-03).
+    Off {
+        /// Why.
+        reason: ExtractionReason,
+    },
+    /// This installation cannot extract.
+    Unavailable {
+        /// Why.
+        reason: ExtractionReason,
+    },
+}
+
+/// Why extraction is off or unavailable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtractionReason {
+    /// The operating system cannot confine a worker here. Goes with `off`.
+    ConfinementUnavailable,
+    /// No worker program is beside the application. Goes with `unavailable`.
+    WorkersMissing,
+    /// The queue could not be started. Goes with `unavailable`.
+    StartFailed,
+}
+
 /// `index_status() -> IndexStatus`
 ///
 /// Serves NFR-PRF-01, NFR-REL-02. A poll returning the same value the event
@@ -376,6 +408,13 @@ pub struct IndexStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub index_check_problems: Option<u32>,
+    /// Whether text is being extracted from binaries (task #294; FR-BIN-07, FR-BIN-10,
+    /// NFR-USE-03, ADR-0024 Amendment 3). Absent until the extraction queue has been
+    /// started, which is after the index is `Ready` and caught up, and with no vault
+    /// open. Text already cached stays searchable in every state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub extraction: Option<ExtractionStatus>,
 }
 
 /// The most refused names the log holds, the status counts and `refused_names`

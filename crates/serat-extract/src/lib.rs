@@ -129,7 +129,20 @@ impl Extractor {
     ///
     /// The cache directory could not be read, or a file in it not removed.
     pub fn clean_up(&self, live: &dyn Fn(ContentHash) -> bool) -> io::Result<()> {
-        self.cache.clean_up(live, ORPHAN_GRACE)
+        self.cache.clean_up(live, ORPHAN_GRACE)?;
+        self.cache.stamp_cleaned()
+    }
+
+    /// Whether [`Extractor::clean_up`] succeeded less than `age` ago.
+    #[must_use]
+    pub fn cleaned_within(&self, age: Duration) -> bool {
+        self.cache.cleaned_within(age)
+    }
+
+    /// Whether any format's worker is installed.
+    #[must_use]
+    pub fn has_workers(&self) -> bool {
+        Format::ALL.into_iter().any(|format| self.installed(format))
     }
 
     fn worker(&self, format: Format) -> PathBuf {

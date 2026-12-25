@@ -70,6 +70,19 @@ Until #96, `Opening` lasted only the open check, 5–8 ms on a warm index, so "i
 - **Announcement:** once, politely, in the same update that moves the strip to `Rebuilding`, as **one** utterance that replaces the `Rebuilding` announcement that update would otherwise queue: `Index check found problems. Rebuilding the index from your notes. You can keep editing.` Not repeated on progress events; nothing when the fact clears; the `Ready` or `Unavailable` that ends the rebuild is announced once, with its visible text.
 - Neutral colour (`text-secondary`), no icon alarm, no modal, no action: the rebuild is already running and there is nothing for the user to do.
 
+## Extraction off or unavailable (#294, renderer #261)
+
+`IndexStatus.extraction` is `{ state: "on" | "off" | "unavailable", reason? }`. It is absent until the index is `Ready` and caught up, and with no vault open. For `on` and for an absent field the strip shows nothing. The other two are **one quiet fact** beside the index state, neutral colour, no modal and no action. Text already extracted stays searchable in both (ADR-0024 Amendment 3).
+
+| Wire value | Visible text | Tooltip / accessible description |
+|---|---|---|
+| `off`, `confinement_unavailable` | `Extraction off: documents cannot be read safely on this system; cached documents stay searchable` | `Serat reads a document only inside a sandbox, and this system does not provide one. Your notes and files are not changed. You can keep editing.` |
+| `unavailable`, `workers_missing` | `Extraction off: the document readers are not installed; cached documents stay searchable` | `The programs that read documents are not beside Serat. Reinstalling Serat restores them. Your notes and files are not changed. You can keep editing.` |
+| `unavailable`, `start_failed` | `Extraction off: it could not start; cached documents stay searchable` | `Serat could not start reading documents. Opening the vault again tries again. Your notes and files are not changed. You can keep editing.` |
+| any other reason | `Extraction off; cached documents stay searchable` | `Serat is not reading new documents. Your notes and files are not changed. You can keep editing.` |
+
+**Announcement.** Once, politely, when the fact appears or its reason changes. Nothing when it goes.
+
 ## What the front end must not do
 
 - Treat an unknown `reason` as an error. `OpeningReason` may gain members. Render an unknown reason as the plain `Opening index…`.

@@ -308,6 +308,28 @@ impl ExtractionQueue {
             )
     }
 
+    /// The content hash of every asset the index holds: what the cache clean-up must
+    /// keep (decision 2).
+    ///
+    /// # Errors
+    ///
+    /// The index could not be read. That is not an empty set.
+    pub fn asset_hashes(&self) -> Result<HashSet<ContentHash>, IndexError> {
+        let conn = self.shared.read()?;
+        let mut statement = conn
+            .prepare("SELECT n.hash FROM assets a JOIN notes n ON n.id = a.note_id")
+            .map_err(sqlite)?;
+        let mut rows = statement.query([]).map_err(sqlite)?;
+        let mut hashes = HashSet::new();
+        while let Some(row) = rows.next().map_err(sqlite)? {
+            let hex: String = row.get(0).map_err(sqlite)?;
+            if let Ok(hash) = ContentHash::from_hex(&hex) {
+                hashes.insert(hash);
+            }
+        }
+        Ok(hashes)
+    }
+
     /// Stop the extractor's workers and the queue's threads, and wait for them. What
     /// was in flight stays `pending`.
     pub fn shutdown(mut self) {

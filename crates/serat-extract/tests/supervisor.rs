@@ -584,4 +584,7 @@ fn a_crash_mid_write_leaves_no_partial_entry() {
     assert_eq!(texts(extractor.extract(&path, hash)).len(), 3);
     extractor.clean_up(&|_| true).expect("clean up");
     assert_eq!(rig.cache_files().len(), 1, "the temporary file is gone");
+    // The stamp says when, for the once-a-day clean-up at open.
+    assert!(extractor.cleaned_within(Duration::from_secs(60)));
+    assert!(!extractor.cleaned_within(Duration::ZERO));
 }

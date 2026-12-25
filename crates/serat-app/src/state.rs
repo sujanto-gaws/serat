@@ -30,6 +30,7 @@ use crate::cli::Boot;
 use crate::consumer::{ChangeNotifier, Indexer, OpenCatchUp, SETTLE_BOUND, TREE_GRACE};
 use crate::editor::Editor;
 use crate::error::from_vault_error;
+use crate::extraction::Extraction;
 use crate::index::{
     DetachedWriters, IndexActor, IndexHandleSlot, IndexOpen, SeratIndexOpen, StatusPublisher,
     StatusSink, index_dir_for,
@@ -256,6 +257,8 @@ struct OpenVault {
     search: Arc<crate::reads::SearchSlot>,
     /// Serialises the background index check against rebuilds (task #69).
     checks: Arc<crate::quick_check::QuickCheckRunner>,
+    /// The extraction queue over this vault's index (task #294).
+    extraction: Arc<Extraction>,
     /// The file tree's stream and the threads that feed it (ADR-0015).
     tree: Arc<TreeFeed>,
     /// The base registry and the buffer commands (ADR-0016).
@@ -480,6 +483,9 @@ impl OpenVault {
         self.indexer.notifier().close();
         self.indexer.stop();
         self.catch_up.cancel();
+        // Before the writer stops: kills the workers, and cleans the cache if the
+        // queue was idle (task #294).
+        self.extraction.close(CLOSE_DEADLINE);
         self.walk.stop_within(CLOSE_DEADLINE);
         // The tree stream is over: its session releases its sink now (task #68).
         self.tree.close();
@@ -595,6 +601,8 @@ pub struct AppState {
     theme_apply: Mutex<()>,
     /// How long the tree walk and the vault thread wait for the first paint.
     walk_gate: std::time::Duration,
+    /// Where the extraction worker binaries are (`crate::extraction`).
+    worker_dir: PathBuf,
     hooks: OpenHooks,
     /// Index actors detached past their deadline, by `index.db` (task #96).
     detached: Arc<DetachedWriters>,
@@ -721,6 +729,7 @@ impl AppState {
             settings_path: loaded.path,
             theme_apply: Mutex::new(()),
             walk_gate: WALK_GATE_TIMEOUT,
+            worker_dir: crate::extraction::installed_worker_dir(),
             hooks: OpenHooks::default(),
             detached: Arc::default(),
             actor_deadline: CLOSE_DEADLINE,
@@ -759,6 +768,7 @@ impl AppState {
             settings_path: None,
             theme_apply: Mutex::new(()),
             walk_gate: WALK_GATE_TIMEOUT,
+            worker_dir: crate::extraction::installed_worker_dir(),
             hooks: OpenHooks::default(),
             detached: Arc::default(),
             actor_deadline: CLOSE_DEADLINE,
@@ -778,6 +788,15 @@ impl AppState {
     #[must_use]
     pub fn with_walk_gate(mut self, gate: std::time::Duration) -> Self {
         self.walk_gate = gate;
+        self
+    }
+
+    /// Look for the extraction workers in `dir`, an absolute path, instead of beside
+    /// the executable. For tests and harnesses. No command or setting reaches it: what
+    /// it names is run.
+    #[must_use]
+    pub fn with_worker_dir(mut self, dir: PathBuf) -> Self {
+        self.worker_dir = dir;
         self
     }
 
@@ -1000,7 +1019,20 @@ impl AppState {
             message: format!("could not start the switcher thread: {err}"),
         })?;
         let observing = Arc::clone(&switcher);
+        let index_handle: IndexHandleSlot = Arc::new(Mutex::new(None));
+        // Task #294: started once the index is `Ready` and caught up, never during a
+        // rebuild's first pass.
+        let extraction = Extraction::new(
+            Arc::clone(&vault),
+            self.worker_dir.clone(),
+            &publisher,
+            Arc::clone(&index_handle),
+        );
+        let extracting = Arc::downgrade(&extraction);
         publisher.on_publish(move |state| {
+            if let Some(extraction) = extracting.upgrade() {
+                extraction.index_published(state);
+            }
             publishing.index_published(state);
             if !matches!(state, IndexState::Opening { .. }) {
                 settled.mark_index_settled();
@@ -1024,7 +1056,6 @@ impl AppState {
         let epoch = crate::index::HandleEpoch::default();
         #[cfg(test)]
         self.inject(FailAt::IndexActor, &root)?;
-        let index_handle: IndexHandleSlot = Arc::new(Mutex::new(None));
         if let Some(blocker) = blocker {
             let (cell, publisher, slot, epoch, gate) = (
                 Arc::clone(&index_cell),
@@ -1150,10 +1181,15 @@ impl AppState {
             slot: Arc::downgrade(&index_handle),
             search: Arc::downgrade(&search),
             indexer: Arc::downgrade(&indexer),
+            extraction: Arc::downgrade(&extraction),
         };
         let hook_checks = Arc::clone(&checks);
         let timing = self.check_timing;
+        let extracting = Arc::downgrade(&extraction);
         indexer.on_caught_up(move |unclean| {
+            if let Some(extraction) = extracting.upgrade() {
+                extraction.start();
+            }
             if !unclean {
                 return;
             }
@@ -1358,6 +1394,7 @@ impl AppState {
             index_handle,
             search,
             checks,
+            extraction,
             tree,
             editor,
             catch_up: catch_up_gate,
@@ -1553,6 +1590,7 @@ impl AppState {
                 refused_names: None,
                 wal_pinned_bytes: None,
                 index_check_problems: None,
+                extraction: None,
             },
         }
     }
@@ -2470,6 +2508,7 @@ impl AppState {
                 search: Arc::clone(&open.search),
                 indexer: Arc::clone(&open.indexer),
                 checks: Arc::clone(&open.checks),
+                extraction: Arc::clone(&open.extraction),
             }
         };
         rebuild_open_index(&parts, crate::ipc::RebuildReason::UserRequested)
@@ -2650,6 +2689,7 @@ struct RebuildParts {
     search: Arc<crate::reads::SearchSlot>,
     indexer: Arc<Indexer>,
     checks: Arc<crate::quick_check::QuickCheckRunner>,
+    extraction: Arc<Extraction>,
 }
 
 /// `AppState::rebuild_index`'s work, for `reason`. Holds the check runner's guard for its whole
@@ -2675,6 +2715,8 @@ fn rebuild_open_index(
             path: index_dir.display().to_string(),
             message: "there is no open index to rebuild".to_owned(),
         })?;
+    // The queue holds this writer and reads this database: stopped before either goes.
+    parts.extraction.pause();
     publisher.publish(IndexState::Rebuilding {
         reason,
         done: 0,
@@ -2697,6 +2739,8 @@ fn rebuild_open_index(
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(handle);
             search.epoch.fetch_add(1, Ordering::SeqCst);
             search.resume();
+            // `Ready` after `Rebuilding` starts a new queue.
+            parts.extraction.resume();
             publisher.publish(IndexState::Ready { note_count });
             indexer.notifier().changed();
             Ok(())
@@ -2725,6 +2769,7 @@ struct WeakParts {
     slot: std::sync::Weak<Mutex<Option<serat_index::IndexHandle>>>,
     search: std::sync::Weak<crate::reads::SearchSlot>,
     indexer: std::sync::Weak<Indexer>,
+    extraction: std::sync::Weak<Extraction>,
 }
 
 impl WeakParts {
@@ -2736,6 +2781,7 @@ impl WeakParts {
             slot: self.slot.upgrade()?,
             search: self.search.upgrade()?,
             indexer: self.indexer.upgrade()?,
+            extraction: self.extraction.upgrade()?,
             checks: Arc::clone(checks),
         };
         (!parts.indexer.stopped() && !parts.publisher.is_retired()).then_some(parts)

@@ -68,6 +68,7 @@ pub mod commands;
 pub mod consumer;
 pub mod editor;
 pub mod error;
+mod extraction;
 pub mod folder;
 pub mod gitignore;
 pub mod index;

@@ -809,9 +809,11 @@ impl Indexer {
         self.deferred().rescan
     }
 
-    /// Record that the open's catch-up did not run and a rescan is owed.
+    /// Record that the open's catch-up did not run and a rescan is owed. The
+    /// caught-up hook runs after that rescan.
     pub fn owe_rescan(&self) {
         self.deferred().rescan = true;
+        self.hook_owed.store(true, Ordering::SeqCst);
     }
 
     /// The walk that was to feed the catch-up failed or panicked: close the journal
@@ -819,7 +821,7 @@ impl Indexer {
     /// rescan, which is what the catch-up would have been.
     pub fn walk_failed(&self) {
         *self.journal() = None;
-        self.deferred().rescan = true;
+        self.owe_rescan();
     }
 
     /// The open's catch-up (ADR-0015 section 2): `entries` are the tree walk's, sorted.

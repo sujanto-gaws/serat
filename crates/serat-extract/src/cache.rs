@@ -25,6 +25,9 @@ use crate::version_of;
 
 const TEMP_PREFIX: &str = ".tmp-";
 
+/// The file whose modification time is the last clean-up's.
+const STAMP: &str = "cleaned";
+
 /// How much of an entry's end [`Cache::current`] reads for its last line. A terminal
 /// message is far shorter: its detail is at most 512 bytes before JSON escaping.
 const TAIL_BYTES: u64 = 8 * 1024;
@@ -172,6 +175,43 @@ impl Cache {
     /// superseded versions, entries whose content `live` denies and that are older than
     /// `grace`, and temporary files a crash left. Call it only when no extraction is
     /// running.
+    /// Record that a clean-up has just run. A vault with no cache gets no stamp.
+    pub(crate) fn stamp_cleaned(&self) -> io::Result<()> {
+        let path = self.path(STAMP, false).or_else(|e| {
+            if e.kind() == io::ErrorKind::NotFound {
+                // `extract` itself may be there without the stamp.
+                self.path("", false).map(|dir| dir.join(STAMP))
+            } else {
+                Err(e)
+            }
+        });
+        let path = match path {
+            Ok(path) => path,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        match fs::remove_file(&path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        // `create_new` follows no link.
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .map(drop)
+    }
+
+    /// Whether [`Cache::stamp_cleaned`] ran less than `age` ago.
+    pub(crate) fn cleaned_within(&self, age: Duration) -> bool {
+        self.path(STAMP, false)
+            .and_then(fs::symlink_metadata)
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|then| SystemTime::now().duration_since(then).ok())
+            .is_some_and(|since| since < age)
+    }
+
     pub(crate) fn clean_up(
         &self,
         live: &dyn Fn(ContentHash) -> bool,
