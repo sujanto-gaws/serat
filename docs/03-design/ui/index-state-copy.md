@@ -173,8 +173,8 @@ Serves: FR-STR-07, FR-STR-10, NFR-PRF-05, NFR-USE-02 · US-11, US-12, US-13. Bas
 | Empty result | `rows` is empty | `No rows match this query.` |
 | Truncated | `truncated`, N = rows received | `Showing the first N of at least N+1 rows. Narrow the query or add limit to choose which.` |
 | Truncated and sorted by a header | The same, with a local sort | `Showing the first N of at least N+1 rows, sorted among those shown. Add sort to the query to sort them all.` |
-| Costly query | warning `expensive` | ``This query is costly: about E index lookups. It still ran. Narrowing `from:` to a type or folder makes it cheaper.`` |
-| Query not run | error `expensive` | ``Not run: this query would take about E index lookups, which is too many. Narrow `from:` to a type or folder, or stop sorting and filtering by a rollup.`` |
+| Costly query | warning `expensive` | ``This query is costly: about E index lookups. It still ran. Narrowing `from` to a type or folder makes it cheaper.`` |
+| Query not run | error `expensive` | ``Not run: this query would take about E index lookups, which is too many. Narrow `from` to a type or folder, or stop sorting and filtering by a rollup.`` |
 | Unresolved links, up to three | warning `unresolved-link` | `No note or file found for [[a]], [[b]], [[c]], so they matched nothing.` With one target: `so it matched nothing.` |
 | Unresolved links, four or more | The same | `No note or file found for [[a]], [[b]], [[c]] +2, so they matched nothing.` |
 | Compiler warning | warning `compiler` | The diagnostic's message, as written |
@@ -190,6 +190,6 @@ Serves: FR-STR-07, FR-STR-10, NFR-PRF-05, NFR-USE-02 · US-11, US-12, US-13. Bas
 
 The wire `message` of `types_updating` is not shown: it is for a person but not normative, and names one type where several may be stale.
 
-The word in code, `from:`, is set in `--serat-font-mono` in the block.
+The word in code, `from`, is set in `--serat-font-mono` in the block.
 
 **Acceptance (for #291).** No block text contains `ready ·`, a wire value of `IndexState` or `RebuildReason`, or a raw estimate with more than two significant figures. Four unresolved targets show three and `+1`.
