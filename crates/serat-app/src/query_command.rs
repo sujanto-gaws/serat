@@ -10,6 +10,8 @@
 
 use std::sync::Arc;
 
+use jiff::Zoned;
+use jiff::civil::Date;
 use serat_core::query::{ColumnKind, ViewKind};
 use serat_index::query::Value;
 use serat_sq::{Code, Diagnostic};
@@ -39,7 +41,7 @@ impl AppState {
         let today = match &args.today {
             Some(today) if is_day(today) => today.clone(),
             Some(_) => return Err(bad_today()),
-            None => chrono::Local::now().format("%Y-%m-%d").to_string(),
+            None => day_of(&Zoned::now()),
         };
         let request = QueryRequest {
             text: &args.text,
@@ -68,10 +70,15 @@ impl AppState {
     }
 }
 
-/// A calendar day written `YYYY-MM-DD`, and nothing chrono merely tolerates.
+/// The calendar day in `now`'s own time zone, never UTC's (lowering.md §2).
+fn day_of(now: &Zoned) -> String {
+    now.date().to_string()
+}
+
+/// A calendar day written `YYYY-MM-DD`, and none of the other forms jiff parses.
 fn is_day(text: &str) -> bool {
-    chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d")
-        .is_ok_and(|day| day.format("%Y-%m-%d").to_string() == text)
+    text.parse::<Date>()
+        .is_ok_and(|day| day.to_string() == text)
 }
 
 /// The override is not in the query text, so the range is empty.

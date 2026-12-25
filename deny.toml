@@ -21,11 +21,10 @@ targets = [
 # every crate in the graph, not only direct dependencies; yanked is a warning.
 unmaintained = "all"
 yanked = "warn"
-# Each entry below is an UNMAINTAINED notice (no vulnerability). All but chrono (last entry, a
-# direct dependency, task #310) are in a crate reached only through Tauri / wry / zbus, which
-# Serat cannot upgrade (C-07). Each is an explicit, reviewed exception rather than a loosened
-# policy, and is removed once the crate leaves the tree. There is NO ignore for any
-# vulnerability.
+# Each entry below is an UNMAINTAINED notice (no vulnerability) in a crate reached only through
+# Tauri / wry / zbus, which Serat cannot upgrade (C-07). Each is an explicit, reviewed exception
+# rather than a loosened policy, and is removed once the crate leaves the tree. There is NO ignore
+# for any vulnerability.
 ignore = [
   { id = "RUSTSEC-2024-0370", reason = "proc-macro-error via gtk3-macros/glib-macros (tauri, Linux); no safe upgrade" },
   { id = "RUSTSEC-2025-0075", reason = "unic-char-range via urlpattern (tauri-utils); no safe upgrade" },
@@ -36,11 +35,6 @@ ignore = [
   { id = "RUSTSEC-2026-0370", reason = "zvariant via zbus (tauri-plugin-opener, Linux); no safe upgrade" },
   { id = "RUSTSEC-2026-0371", reason = "zbus_names via zbus (tauri-plugin-opener, Linux); no safe upgrade" },
   { id = "RUSTSEC-2026-0372", reason = "zvariant_derive via zbus (tauri-plugin-opener, Linux); no safe upgrade" },
-  # Added 2026-12-25 (task #310), review by 2027-03-25. No version of chrono clears it and the
-  # advisory names no vulnerable code path. Serat's use is in serat-app/src/query_command.rs only:
-  # format today's local date, and parse the `today` override against the fixed "%Y-%m-%d".
-  # Default features are off (`clock` only). Task #313 moves both call sites to `jiff` or `time`.
-  { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, all versions; no vulnerability; date format/parse only; migration to jiff or time is task #313 (two call sites in query_command.rs); review by 2027-03-25" },
 ]
 
 [licenses]
