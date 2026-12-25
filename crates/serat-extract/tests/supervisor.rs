@@ -17,10 +17,22 @@ use support::{Rig, hash_of, texts};
 
 const BYTES: &[u8] = b"Title\nfirst line\nsecond line\n";
 
+/// For a worker that is meant to run out of time, and only for one: the clock is real,
+/// so a worker that ends by itself gets the default. Long enough that a loaded machine
+/// still starts the worker and reads its `Hello` inside it (#317).
 fn short() -> Limits {
     Limits {
-        wall_clock_ms: 400,
+        wall_clock_ms: 5_000,
         ..Limits::default()
+    }
+}
+
+/// The limits under which a worker behaving this way gives `error`.
+fn limits_for(error: &str) -> Limits {
+    if error == "timed_out" {
+        short()
+    } else {
+        Limits::default()
     }
 }
 
@@ -240,7 +252,9 @@ fn a_failure_before_an_accepted_hello_is_not_cached() {
     ] {
         let rig = Rig::new();
         let (path, hash) = rig.write("a.pdf", BYTES);
-        let outcome = rig.with_limits(mode, short()).extract(&path, hash);
+        let outcome = rig
+            .with_limits(mode, limits_for(error))
+            .extract(&path, hash);
         assert_eq!(deferred(&outcome), error, "{mode}");
         assert_eq!(rig.cache_files(), Vec::<PathBuf>::new(), "{mode}");
     }
@@ -298,14 +312,15 @@ fn a_failure_after_hello_is_cached_under_its_kind_and_keeps_no_block() {
     ] {
         let rig = Rig::new();
         let (path, hash) = rig.write("a.pdf", BYTES);
-        let outcome = rig.with_limits(mode, short()).extract(&path, hash);
+        let limits = limits_for(error);
+        let outcome = rig.with_limits(mode, limits).extract(&path, hash);
         assert_eq!(failed(&outcome), error, "{mode}");
         let files = rig.cache_files();
         assert_eq!(files.len(), 1, "{mode}: {files:?}");
         let entry = std::fs::read_to_string(&files[0]).expect("entry");
         assert_eq!(entry.lines().count(), 2, "{mode}: {entry}");
         // Answered from the cache, except a first timeout, which is owed a retry.
-        let cached = rig.with_limits("ok", short());
+        let cached = rig.with_limits("ok", limits);
         assert_eq!(
             cached.is_current("application/pdf", hash),
             error != "timed_out",
@@ -334,9 +349,9 @@ fn a_timeout_has_one_retry() {
     assert!(!hangs.is_current("application/pdf", hash));
     assert_eq!(failed(&hangs.extract(&path, hash)), "timed_out");
     assert!(hangs.is_current("application/pdf", hash));
-    let started = Instant::now();
-    assert_eq!(failed(&hangs.extract(&path, hash)), "timed_out");
-    assert!(started.elapsed() < Duration::from_millis(300), "from cache");
+    // From the cache: a worker run now would be one that succeeds.
+    let succeeds = rig.with_limits("ok", short());
+    assert_eq!(failed(&succeeds.extract(&path, hash)), "timed_out");
 }
 
 #[test]
@@ -473,7 +488,6 @@ fn shutdown_ends_a_running_worker_at_once() {
     let rig = Rig::new();
     let (path, hash) = rig.write("a.pdf", BYTES);
     let extractor = rig.extractor("hang");
-    let started = Instant::now();
     let outcome = std::thread::scope(|scope| {
         scope.spawn(|| {
             std::thread::sleep(Duration::from_millis(300));
@@ -481,8 +495,9 @@ fn shutdown_ends_a_running_worker_at_once() {
         });
         extractor.extract(&path, hash)
     });
-    deferred(&outcome);
-    assert!(started.elapsed() < Duration::from_secs(5));
+    // `io` is the shutdown's answer. Left to the clock, the worker would give
+    // `timed_out`.
+    assert_eq!(deferred(&outcome), "io");
     assert_eq!(rig.cache_files(), Vec::<PathBuf>::new());
 }
 
@@ -512,6 +527,11 @@ fn a_hung_read_of_the_vault_does_not_hold_the_supervisor() {
     let extractor = Extractor::new(rig.workers("ok"), rig.serat(), locator, limits).expect("new");
     for _ in 0..20 {
         assert_eq!(deferred(&extractor.extract(&path, hash)), "io");
+    }
+    // A thread left behind may not have been scheduled yet.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while hangs.0.load(Ordering::Relaxed) < 16 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(hangs.0.load(Ordering::Relaxed), 16, "threads left behind");
 }
