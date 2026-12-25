@@ -176,6 +176,30 @@ const RANGE: &[(&str, &str)] = &[
     ),
 ];
 
+/// The `in` direction of a grouped rollup: two folders, and a source of a few notes, where
+/// a plan that starts from a value index reads far more than it needs (review of #332).
+/// Reported, never asserted. `{few}` is a note that [`FEW`] notes link to.
+const INWARD: &[(&str, &str, usize)] = &[
+    (
+        "range-sum-rollup-meetings-in",
+        "from folder:\"meetings\" let n = rollup(in.est, sum) select title, n sort n desc",
+        500,
+    ),
+    (
+        "range-sum-rollup-inbox-in",
+        "from folder:\"inbox\" let n = rollup(in.est, sum) select title, n sort n desc",
+        500,
+    ),
+    (
+        "range-sum-rollup-backlinks-in",
+        "from backlinks([[{few}]]) let n = rollup(in.est, sum) select title, n sort n desc",
+        FEW,
+    ),
+];
+
+/// The notes that link to the target of the small `in` row.
+const FEW: usize = 5;
+
 /// ADR-0022 Amendment 1 §1 (a), as the note of #298 reads it, and (b). Clause (c) is
 /// the remainder's own gate.
 fn exempt(plan: &Plan, estimate: u64) -> bool {
@@ -323,6 +347,15 @@ fn measure_all(work: &Path, assert: bool) -> Result<(), String> {
             |r| r.get(0),
         )
         .map_err(|e| e.to_string())?;
+    let few: String = conn
+        .query_row(
+            "SELECT substr(n.path, 1, length(n.path) - 3) FROM links l
+               JOIN notes n ON n.id = l.dst_note WHERE n.path LIKE '%.md'
+              GROUP BY n.id HAVING count(DISTINCT l.src_note) = ?1 ORDER BY n.path LIMIT 1",
+            [FEW as i64],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
     drop(conn);
     let reader = Reader::open(&index_path(work)).map_err(|e| e.to_string())?;
     let sizes = reader
@@ -362,6 +395,9 @@ fn measure_all(work: &Path, assert: bool) -> Result<(), String> {
     }
     for (name, text) in RANGE {
         timed(&reader, &sizes, name, text, 500)?;
+    }
+    for (name, text, rows) in INWARD {
+        timed(&reader, &sizes, name, &text.replace("{few}", &few), *rows)?;
     }
 
     let mut gated = 0;

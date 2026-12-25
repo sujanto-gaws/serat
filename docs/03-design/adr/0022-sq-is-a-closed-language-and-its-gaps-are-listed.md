@@ -265,7 +265,7 @@ With real counts the three rows remain exempt, by lowering.md §8 with D = 11 an
 
 ## Amendment 3 (2026-12-25, task #331): rollups that run before the limit are computed in one grouped pass
 
-**Status:** ruled by the architect, not built. **Serves:** NFR-PRF-05, FR-STR-06, FR-STR-12, C-06, design goal 4. **Honours:** C-02, C-03, ADR-0002, ADR-0003, ADR-0010. It takes up Amendment 2's deferred option 3.
+**Status:** ruled by the architect; the grouped pass is built (#332), with the hosted run owed and its two rows reported until then; the price (#333) is not built. **Serves:** NFR-PRF-05, FR-STR-06, FR-STR-12, C-06, design goal 4. **Honours:** C-02, C-03, ADR-0002, ADR-0003, ADR-0010. It takes up Amendment 2's deferred option 3.
 
 **The gap.** Since #301 a sum rollup sorted over a mid-size folder is estimated under the warn tier, so NFR-PRF-05 binds it, and it misses. The review of #301 read 139 and 183 ms p95 over 1,794 and 2,792 notes (PRD v1.21), and a later run 177 and 187.
 
@@ -286,13 +286,12 @@ nb AS MATERIALIZED (            -- each (row, neighbour) once; one per direction
   SELECT DISTINCT s.note_id, <linked note, through sd as in Amendment 2> AS other
   FROM s CROSS JOIN links l ON l.src_note = s.note_id WHERE l.dst_note IS NOT NULL),
 nv AS MATERIALIZED (            -- each distinct neighbour is read once
-  SELECT q.other, f1.val_num AS v
-  FROM (SELECT DISTINCT other FROM nb) q <the joins of pass 3 on q.other>
-  WHERE <filter> AND f1.val_num IS NOT NULL),
+  SELECT q.other, <filter> AS keep, f1.val_num AS v
+  FROM (SELECT DISTINCT other FROM nb) q <the joins of pass 3 on q.other>),
 rv AS MATERIALIZED (
   SELECT nb.note_id, total(nv.v ORDER BY nv.other) AS v
   FROM nb CROSS JOIN nv ON nv.other = nb.other
-  WHERE nb.other <> nb.note_id GROUP BY nb.note_id)
+  WHERE nb.other <> nb.note_id AND nv.keep AND nv.v IS NOT NULL GROUP BY nb.note_id)
 -- the let: ifnull((SELECT v FROM rv WHERE rv.note_id = s.note_id), 0.0)
 ```
 
@@ -300,7 +299,8 @@ rv AS MATERIALIZED (
 - **Tasks** join `tasks` in `nv` on `other`, one row per task, and the aggregate orders by `other`, then the task's id.
 - **`notes` is joined in `nv` only if the filter or field reads an attribute of the note**, and the asset only if it reads one of the asset. Foreign keys make every neighbour a note.
 - **The order inside `total` and `avg` is required.** It adds the values in the order the correlated form does, which answers Amendment 2's objection about last digits.
-- **Over nothing**, `sum` and `count` are 0, and `min`, `max` and `avg` are missing, as now. A neighbour without the value is dropped from `nv`, except under a `count` that names no field.
+- **Over nothing**, `sum` and `count` are 0, and `min`, `max` and `avg` are missing, as now. A neighbour the filter refuses, or without the value, is dropped in `rv`, except that a `count` that names no field needs no value.
+- **`nv` has no `WHERE`** (amended by the review of #332). A condition on a joined field there let SQLite start from a value index and read every row of that key, which made a bound `in` sum slower than the correlated form.
 - **In `from tasks`**, `nb` starts from the distinct notes of the rows.
 
 ### Cost model

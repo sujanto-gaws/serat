@@ -1085,20 +1085,23 @@ fn group_rollups(
         from.push_str(&part.joins);
 
         let mut select = "SELECT t.id AS other".to_owned();
-        let mut wheres: Vec<String> = part.filter.iter().cloned().collect();
+        // `nv` has no `WHERE`: a condition on a joined field would let SQLite start
+        // from a value index and read the whole vault's rows of that key, so both the
+        // filter and the missing value are tested in `rv`.
+        let mut tests = vec!["nb.other <> nb.note_id"];
+        if let Some(filter) = &part.filter {
+            select.push_str(&format!(", {filter} AS keep"));
+            tests.push("nv.keep");
+        }
         if let Some(value) = &part.value {
             select.push_str(&format!(", {value} AS v"));
-            wheres.push(format!("{value} IS NOT NULL"));
+            tests.push("nv.v IS NOT NULL");
         }
         if plan.tasks {
             select.push_str(", tk.id AS task_id");
         }
         let n = at + 1;
-        let mut body = format!("{select} FROM {from}");
-        if !wheres.is_empty() {
-            body.push_str(&format!(" WHERE {}", wheres.join(" AND ")));
-        }
-        ctes.push(format!("nv{n} AS MATERIALIZED ({body})"));
+        ctes.push(format!("nv{n} AS MATERIALIZED ({select} FROM {from})"));
 
         // `total` and `avg` add in the order the correlated form does.
         let order = if plan.tasks {
@@ -1113,8 +1116,9 @@ fn group_rollups(
         };
         ctes.push(format!(
             "rv{n} AS MATERIALIZED (SELECT nb.note_id, {aggregate} AS v FROM {nb} AS nb \
-             CROSS JOIN nv{n} AS nv ON nv.other = nb.other WHERE nb.other <> nb.note_id \
-             GROUP BY nb.note_id)"
+             CROSS JOIN nv{n} AS nv ON nv.other = nb.other WHERE {} \
+             GROUP BY nb.note_id)",
+            tests.join(" AND ")
         ));
 
         let read = format!("(SELECT v FROM rv{n} WHERE rv{n}.note_id = {{0}})");

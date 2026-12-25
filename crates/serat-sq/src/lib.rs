@@ -101,7 +101,8 @@ pub fn compile(text: &str, context: &Context<'_>) -> Result<Compiled, Vec<Diagno
 
 /// [`compile`] without the lowerings of ADR-0022 Amendments 2 and 3: every rollup is
 /// a subquery for each row that reads the linked notes, and fields are joined after
-/// the limit only when none decides the rows. For the differential tests, which run both statements and compare the rows.
+/// the limit only when none decides the rows. For the differential tests, which run
+/// both statements and compare the rows.
 ///
 /// # Errors
 ///

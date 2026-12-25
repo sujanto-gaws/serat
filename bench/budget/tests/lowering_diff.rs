@@ -183,6 +183,20 @@ fn rows(vault: &Vaulted, compiled: &Compiled) -> Vec<Vec<Value>> {
     out
 }
 
+/// The grouped pass reads the neighbours' fields by note: none of these queries has a
+/// condition of its own that a value index could serve (review of #332).
+fn assert_no_value_index(vault: &Vaulted, compiled: &Compiled) {
+    let mut statement = vault
+        .conn
+        .prepare(&format!("EXPLAIN QUERY PLAN {}", compiled.sql))
+        .expect("plan");
+    let mut cursor = statement.raw_query();
+    while let Some(row) = cursor.next().expect("row") {
+        let step: String = row.get(3).expect("detail");
+        assert!(!step.contains("ix_fields_key_"), "{step}: {}", compiled.sql);
+    }
+}
+
 /// Row caps small enough to cut the fixture's results, inside ties too.
 const SMALL_CAPS: [u32; 4] = [1, 2, 3, 7];
 
@@ -355,7 +369,8 @@ fn the_lowered_statement_returns_the_rows_of_the_general_one() {
     );
     for query in generated() {
         let text = fill(&query);
-        same(&built, &text);
+        let (_, lowered) = same(&built, &text);
+        assert_no_value_index(&built, &lowered);
         same_capped(&built, &text, 2);
     }
 
