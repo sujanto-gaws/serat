@@ -15,21 +15,15 @@
 
 use ::csv::{ByteRecord, Reader, ReaderBuilder};
 
-use crate::contract::{
-    Block, BlockKind, Cell, CellRange, DocumentMeta, FailureKind, Locator, MAX_BLOCK_TEXT_BYTES,
-    MAX_ROWS_PER_BLOCK,
-};
-use crate::worker::{Emitter, Failure, Summary, split_block};
+use crate::contract::{Cell, DocumentMeta, FailureKind};
+use crate::grid::{Row, Window, cell_text};
+use crate::worker::{Emitter, Failure, Summary};
 
 /// The delimiters looked for. The first wins a tie.
 const DELIMITERS: [u8; 4] = *b",;\t|";
 
 /// How much of the file is read to find the delimiter.
 const SNIFF_BYTES: usize = 64 * 1024;
-
-/// Most cells in one block. An empty cell costs no text but some 14 bytes of JSON, so
-/// this keeps a block's line under `MAX_LINE_BYTES`.
-const CELLS_PER_BLOCK: usize = 16 * 1024;
 
 fn reader(input: &[u8], delimiter: u8) -> Reader<&[u8]> {
     ReaderBuilder::new()
@@ -96,141 +90,30 @@ fn sniff(input: &[u8]) -> u8 {
     delimiter
 }
 
-/// A cell as text. Control characters ([`char::is_control`]) become spaces, but for
-/// the line breaks and tabs a cell holds; CR LF is one line break.
-fn cell_text(bytes: &[u8], lossy: &mut bool) -> String {
-    let text = String::from_utf8_lossy(bytes);
-    *lossy |= matches!(text, std::borrow::Cow::Owned(_));
-    if !text.chars().any(char::is_control) {
-        return text.into_owned();
-    }
-    text.replace("\r\n", "\n")
-        .chars()
-        .map(|c| match c {
-            '\r' => '\n',
-            '\n' | '\t' => c,
-            c if c.is_control() => ' ',
-            c => c,
-        })
-        .collect()
-}
-
-/// The rows gathered for the next block.
-#[derive(Default)]
-struct Window {
-    first_row: u32,
-    width: u32,
-    rows: Vec<Vec<Cell>>,
-    text: String,
-    cells: usize,
-}
-
-fn locator(first_row: u32, last_row: u32, width: u32) -> Locator {
-    Locator::Cells {
-        sheet: None,
-        range: CellRange {
-            first_col: 1,
-            first_row,
-            last_col: width,
-            last_row,
-        },
-    }
-}
-
-fn table(text: String, locator: Locator, rows: Vec<Vec<Cell>>) -> Block {
-    Block {
-        kind: BlockKind::Table,
-        text,
-        locator,
-        heading_path: Vec::new(),
-        rows,
-    }
-}
-
-impl Window {
-    /// Emit what is gathered, unless it is only white space: its rows are counted and
-    /// there is nothing to find in them. `false` once nothing more will be taken.
-    fn flush(&mut self, out: &mut Emitter) -> bool {
-        let full = std::mem::take(self);
-        if full.text.trim().is_empty() {
-            return true;
-        }
-        let last = full.first_row + (full.rows.len() as u32 - 1);
-        let locator = locator(full.first_row, last, full.width);
-        out.block(table(full.text, locator, full.rows))
-    }
-
-    /// Add row `number`. `false` once nothing more will be taken.
-    fn row(
-        &mut self,
-        number: u32,
-        record: &ByteRecord,
-        lossy: &mut bool,
-        out: &mut Emitter,
-    ) -> bool {
-        let width = u32::try_from(record.len()).unwrap_or(u32::MAX);
-        // Trailing empty cells are left out; the locator still counts them.
-        let used = record
-            .iter()
-            .rposition(|cell| !cell.is_empty())
-            .map_or(0, |last| last + 1);
-        let mut cells = Vec::new();
-        let mut line = String::new();
-        for (column, bytes) in record.iter().take(used).enumerate() {
-            let cell = cell_text(bytes, lossy);
-            if column > 0 {
-                line.push('\t');
-            }
-            line.extend(cell.chars().map(|c| match c {
-                '\n' | '\t' => ' ',
-                c => c,
-            }));
-            if used <= CELLS_PER_BLOCK && line.len() <= MAX_BLOCK_TEXT_BYTES {
-                cells.push(if cell.is_empty() {
-                    Cell::Empty
-                } else {
-                    Cell::Text(cell)
-                });
-            }
-        }
-
-        // A record no block can hold: its text alone, in as many blocks as it takes.
-        if used > CELLS_PER_BLOCK || line.len() > MAX_BLOCK_TEXT_BYTES {
-            if !self.flush(out) {
-                return false;
-            }
-            let locator = locator(number, number, width);
-            let mut text = line.as_str();
-            while !text.is_empty() {
-                let (head, tail) = split_block(text);
-                if !head.trim().is_empty()
-                    && !out.block(table(head.to_owned(), locator.clone(), Vec::new()))
-                {
-                    return false;
-                }
-                text = tail;
-            }
-            return true;
-        }
-
-        if (self.rows.len() == MAX_ROWS_PER_BLOCK
-            || self.text.len() + 1 + line.len() > MAX_BLOCK_TEXT_BYTES
-            || self.cells + used > CELLS_PER_BLOCK)
-            && !self.flush(out)
-        {
-            return false;
-        }
-        if self.rows.is_empty() {
-            self.first_row = number;
+/// Record `number` as a row. Its trailing empty cells are left out; the locator still
+/// counts them.
+fn row(
+    number: u32,
+    record: &ByteRecord,
+    lossy: &mut bool,
+    window: &mut Window,
+    out: &mut Emitter,
+) -> bool {
+    let width = u32::try_from(record.len()).unwrap_or(u32::MAX);
+    let used = record
+        .iter()
+        .rposition(|cell| !cell.is_empty())
+        .map_or(0, |last| last + 1);
+    let mut row = Row::default();
+    for bytes in record.iter().take(used) {
+        let text = cell_text(bytes, lossy);
+        if text.is_empty() {
+            row.push(Cell::Empty, "");
         } else {
-            self.text.push('\n');
+            row.push(Cell::Text(text.clone()), &text);
         }
-        self.text.push_str(&line);
-        self.width = self.width.max(width);
-        self.cells += used;
-        self.rows.push(cells);
-        true
     }
+    window.row(number, width, row, out)
 }
 
 /// Read a whole CSV or TSV file.
@@ -253,7 +136,7 @@ pub fn extract(input: &[u8], out: &mut Emitter) -> Result<Summary, Failure> {
         .map_err(|_| Failure(FailureKind::Malformed, "not readable as CSV"))?
     {
         number = number.saturating_add(1);
-        if !window.row(number, &record, &mut lossy, out) {
+        if !row(number, &record, &mut lossy, &mut window, out) {
             break;
         }
     }
@@ -292,17 +175,5 @@ mod tests {
         ] {
             assert_eq!(sniff(text.as_bytes()), delimiter, "{text:?}");
         }
-    }
-
-    #[test]
-    fn a_cell_has_no_control_character_but_line_breaks_and_tabs() {
-        let mut lossy = false;
-        assert_eq!(
-            cell_text(b"a\r\nb\rc\td\x00e\xc2\x9bf", &mut lossy),
-            "a\nb\nc\td e f"
-        );
-        assert!(!lossy);
-        assert_eq!(cell_text(b"caf\xe9", &mut lossy), "caf\u{fffd}");
-        assert!(lossy);
     }
 }
