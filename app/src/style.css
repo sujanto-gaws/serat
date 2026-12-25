@@ -113,6 +113,8 @@ body {
 }
 
 .statusbar {
+  /* a grid item: without this a long nowrap fact widens the whole window instead of ellipsising */
+  min-width: 0;
   display: flex;
   gap: 1rem;
   padding: 0.35rem 0.9rem;
