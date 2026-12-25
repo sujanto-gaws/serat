@@ -441,7 +441,7 @@ defineExpose({ open: openPanel, close: () => closePanel(false), isOpen: () => op
   .refused-panel {
     left: 0;
     right: 0;
-    bottom: 28px;
+    bottom: 36px;
     width: auto;
     max-height: 60vh;
     border-radius: var(--serat-radius-md) var(--serat-radius-md) 0 0;
