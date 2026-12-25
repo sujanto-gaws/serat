@@ -160,3 +160,21 @@ The control shows the mode the page paints. Forced Light or Dark comes from `dat
 - The control is the last element in the strip and the last Tab stop there.
 - One user change makes one announcement; hydration and OS changes make none.
 - Below 720px the visible text has no parenthesis and the accessible name still has it.
+
+## Settings problems (#263)
+
+Serves: NFR-USE-03, NFR-REL-02, FR-PLT-05. Source: `BootInfo::settings_problems` (`contracts/ipc.rs`), read once at launch. Absent or empty renders nothing.
+
+| Case | Visible text |
+|---|---|
+| One value replaced | `Settings: 1 value was invalid and replaced` |
+| N values replaced | `Settings: N values were invalid and replaced` |
+| Whole file unusable (`key` is empty) | `Settings: the file could not be used, so defaults are in effect` |
+
+- **The line** is a text button in the strip's left group, after the refused-names count. It toggles an anchored, non-modal list, one row each: `<key> → <replaced_with>` (the whole-file row reads `settings file → the defaults`). `found` is the row's tooltip.
+- **Under the list:** `Changing a setting or opening another vault rewrites the settings file with the values in use.`
+- **Dismiss:** a `×` button (accessible name `Dismiss settings notice`) removes the notice until Serat closes. Focus then goes where the refused-names panel sends it when its button is gone.
+- **Keyboard:** native buttons in the strip's Tab order; `Escape` closes the list and returns focus to the line.
+- **Announcement:** the visible line, once, politely, after launch.
+- **Untrusted text:** keys and values come from a hand-edited file and are rendered as text, with control and bidi characters shown as escapes.
+- **Appearance:** the refused-names count's treatment: `text-secondary` at rest, `text-primary` and underline on hover and focus; the list uses `surface-overlay`, `border-hairline`, `radius.md`, `elevation.overlay`. No alarm colour and no motion.
