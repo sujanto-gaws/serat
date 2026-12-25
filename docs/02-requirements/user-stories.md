@@ -163,7 +163,9 @@ As a note-taker, I want fields inline in the body, so that I do not have to hois
 - Given `key:: value` at the start of a line or list item, when I query that key, then the note is returned.
 - Given `[key:: value]` or `(key:: value)` in the middle of a paragraph, when I query that key, then the note is returned.
 - Given a bare `key:: value` in the middle of a sentence, then it stays prose and no field is created.
-- Given any of these inside a code span or code fence, then no field is created.
+- Given any of these inside a code span, code block or HTML block, then no field is created.
+- Given a field on a task line, then it belongs to the task and not the note; given one on a plain child bullet under a task, then the note has it.
+- Given `due:: "2026-01-09"`, then the value is stored without the quotes, as text.
 
 ### US-11 — Query in a language I can trust  (serves FR-STR-06, FR-STR-08, FR-STR-09, NFR-PRF-05, FR-STR-05)
 **Phase:** P2 · **Size:** XL
