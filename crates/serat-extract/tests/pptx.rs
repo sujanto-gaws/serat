@@ -251,13 +251,32 @@ fn a_deck_is_a_title_and_a_block_for_each_slide() {
                 "s:1",
                 "First point\nSecond & third\nName\tOwner\n\tAyu\ngrouped\nnested\n\nSay hello\nThen stop"
             ),
+            ("heading", "s:2", "Secret"),
+            ("para", "s:2", "secret note"),
             ("para", "s:3", "up\ndown\nonce"),
             ("heading", "s:4", "End"),
         ]
     );
     assert_eq!(blocks[0].heading_level, Some(1));
     assert_eq!(blocks[1].heading_path, ["Plan 2027"]);
-    assert!(blocks[2].heading_path.is_empty());
+    assert_eq!(blocks[3].heading_path, ["Secret"]);
+    assert!(blocks[4].heading_path.is_empty());
+}
+
+/// Grouping is layout: any depth of it is read, up to the XML ceiling of 256.
+#[test]
+fn groups_nested_too_deeply_are_malformed() {
+    let grouped = |depth: usize| {
+        one(&format!(
+            "{}{}{}",
+            "<p:grpSp>".repeat(depth),
+            shape(None, &["deep"]),
+            "</p:grpSp>".repeat(depth)
+        ))
+    };
+    let (blocks, truncated) = read(&grouped(200));
+    assert_eq!((blocks[0].text.as_str(), truncated), ("deep", false));
+    fails(&grouped(256), "malformed");
 }
 
 #[test]

@@ -1,6 +1,7 @@
 //! PPTX slides: for each slide of the presentation's list, in its order, the title as
 //! a level-1 heading and then one block of everything else, both located by the slide
-//! (`s:n`, ADR-0024 Amendment 2 §2). Slides are counted from 1, hidden ones included.
+//! (`s:n`, ADR-0024 Amendment 2 §2). Slides are counted from 1, and a hidden one is read
+//! like any other (Amendment 6).
 //!
 //! A slide's block is the text of its shapes in the order the part lists them, groups
 //! included: paragraphs one to a line, table rows one to a line with cells tab-joined,
@@ -8,12 +9,10 @@
 //!
 //! Read: `ppt/presentation.xml` (or the part the package names), its relationships,
 //! the slides it lists with their relationships and notes slides, and
-//! `docProps/core.xml` for `Done::meta`. A hidden slide (`show="0"`) gives no text,
-//! its notes included, and keeps its number. Not read: slides the presentation does
-//! not list, masters and layouts, the slide number, date, header and footer
-//! placeholders, charts, SmartArt (diagram parts), embedded objects, pictures and
-//! other media, alternative text and comments. `page_count` is the number of slides
-//! listed.
+//! `docProps/core.xml` for `Done::meta`. Not read: slides the presentation does not
+//! list, masters and layouts, the slide number, date, header and footer placeholders,
+//! charts, SmartArt (diagram parts), embedded objects, pictures and other media,
+//! alternative text and comments. `page_count` is the number of slides listed.
 //!
 //! The package and its XML are read by [`crate::ooxml`] under the caps of ADR-0024
 //! Amendment 4 §4 and §5; the ceilings below set `truncated`. A change to any of them
@@ -95,8 +94,6 @@ enum Shape {
 struct Part<'a> {
     text: &'a mut Text,
     notes: bool,
-    hidden: bool,
-    root: bool,
     /// Elements open inside one whose content is not read.
     skipped: usize,
     shape: Shape,
@@ -114,8 +111,6 @@ impl<'a> Part<'a> {
         Self {
             text,
             notes,
-            hidden: false,
-            root: false,
             skipped: 0,
             shape: Shape::Other,
             in_text: false,
@@ -128,11 +123,6 @@ impl<'a> Part<'a> {
     }
 
     fn open(&mut self, name: &[u8], start: &BytesStart<'_>) {
-        if !self.root {
-            self.root = true;
-            self.hidden = !self.notes
-                && value(start, b"show").is_some_and(|show| show == "0" || show == "false");
-        }
         // A fallback repeats its choice.
         if self.skipped > 0 || name == b"Fallback" {
             self.skipped += 1;
@@ -273,14 +263,14 @@ impl<'a> Part<'a> {
 }
 
 /// Read one slide or notes part into `text`. `None` if there is no such part;
-/// otherwise whether it is hidden and whether it was cut.
+/// otherwise whether it was cut.
 fn part(
     archive: &mut Archive<'_>,
     path: &str,
     notes: bool,
     budget: &mut u64,
     text: &mut Text,
-) -> Result<Option<(bool, bool)>, Failure> {
+) -> Result<Option<bool>, Failure> {
     let mut part = Part::new(text, notes);
     let cut = walk_within(archive, path, PART_BYTES, budget, |node| {
         match node {
@@ -289,11 +279,10 @@ fn part(
             Node::Text(text) if part.in_text && part.skipped == 0 => part.push(text),
             Node::Text(_) => {}
         }
-        // A hidden slide is known by its first element.
-        !(part.hidden || part.text.cut && part.text.room == 0)
+        !(part.text.cut && part.text.room == 0)
     })?;
     part.finish();
-    Ok(cut.map(|cut| (part.hidden, cut)))
+    Ok(cut)
 }
 
 /// Emit `text` at `locator`, split if longer than a block may be. `false` once nothing
@@ -423,14 +412,10 @@ pub fn extract(input: &[u8], out: &mut Emitter) -> Result<Summary, Failure> {
             room: SLIDE_BYTES,
             cut: false,
         };
-        let Some((hidden, cut)) = part(&mut archive, &slide.path, false, &mut budget, &mut text)?
-        else {
+        let Some(cut) = part(&mut archive, &slide.path, false, &mut budget, &mut text)? else {
             out.truncate();
             continue;
         };
-        if hidden {
-            continue;
-        }
         if cut {
             out.truncate();
         }
@@ -440,8 +425,7 @@ pub fn extract(input: &[u8], out: &mut Emitter) -> Result<Summary, Failure> {
         }
         if let Some(notes) = own.iter().find(|r| r.kind.ends_with("/notesSlide")) {
             // Cut short, or named and not there.
-            if part(&mut archive, &notes.path, true, &mut budget, &mut text)?
-                .is_none_or(|(_, cut)| cut)
+            if part(&mut archive, &notes.path, true, &mut budget, &mut text)?.is_none_or(|cut| cut)
             {
                 out.truncate();
             }
