@@ -209,4 +209,57 @@ describe("a long query table", () => {
     Object.defineProperty(press, "target", { value: wrap() });
     expect(new QueryWidget(host, "", null).ignoreEvent(press)).toBe(true);
   });
+
+  it("says how many rows there are, unless the result was cut and already says it", async () => {
+    const notes = (block: HTMLElement) => [...block.querySelectorAll(".serat-query-note")].map((n) => n.textContent);
+    const whole = await open(answer(500));
+    expect(notes(whole.block())).toEqual(["500 rows"]);
+    expect(whole.wrap().nextElementSibling!.textContent).toBe("500 rows");
+    const cut = await open({ ...answer(500), truncated: true });
+    expect(notes(cut.block())).toHaveLength(1);
+    expect(notes(cut.block())[0]).toContain("Showing the first 500");
+    expect(notes((await open(answer(3))).block())).toEqual([]);
+  });
+
+  /** jsdom lays nothing out: says which contents are wider than their box. */
+  const widths = (cut: (content: HTMLElement) => boolean) => {
+    vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("serat-query-cut") && cut(this) ? 900 : 0;
+    });
+  };
+
+  it("cuts body cells and the column-width row alike, and gives only a cut cell a title", async () => {
+    const { block } = await open(answer(500));
+    widths((content) => content.textContent === "t0");
+    expect([...block().querySelectorAll("tbody td")].filter((td) => !td.parentElement!.matches(".serat-query-spacer")).every((td) => td.firstElementChild!.classList.contains("serat-query-cut"))).toBe(true);
+    const [first, second] = block().querySelectorAll<HTMLElement>("tbody tr[data-line] td:first-child");
+    for (const td of [first, second]) td.querySelector("a")!.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    expect(first.title).toBe("t0");
+    expect(second.hasAttribute("title")).toBe(false);
+  });
+
+  it("shows a focused cut cell in full, until Escape, a move or a scroll", async () => {
+    const { view, block, scroll } = await open(answer(500));
+    widths((content) => content.closest("td")!.cellIndex === 0);
+    const boxes = () => [...block().querySelectorAll(".serat-query-full")];
+    const focus = async (line: number) => {
+      block().querySelector<HTMLElement>(`tbody tr[data-line='${line}'] td`)!.focus();
+      await vi.advanceTimersByTimeAsync(50);
+    };
+    await focus(1);
+    expect(boxes().map((box) => [box.textContent, box.getAttribute("aria-hidden")])).toEqual([["t1", "true"]]);
+    press("Escape"); // shuts the box only
+    expect(boxes()).toHaveLength(0);
+    expect(document.activeElement!.textContent).toBe("t1");
+    press("Escape"); // leaves the result
+    expect(document.activeElement).toBe(view.contentDOM);
+    await focus(2);
+    press("ArrowRight"); // a cell that is not cut
+    await vi.advanceTimersByTimeAsync(50);
+    expect(boxes()).toHaveLength(0);
+    await focus(3);
+    expect(boxes()).toHaveLength(1);
+    await scroll(10 * ROW);
+    expect(boxes()).toHaveLength(0);
+  });
 });

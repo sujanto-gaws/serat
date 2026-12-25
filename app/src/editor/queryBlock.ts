@@ -8,6 +8,7 @@ import { type EditorState, Facet, type Range, StateEffect } from "@codemirror/st
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 
+import { cellFullText } from "@/editor/queryCellBox";
 import { type DrawStep, drawInChunks } from "@/editor/queryDraw";
 import { decorateLinks, type Resolved, styleLinks } from "@/editor/queryLinks";
 import { linkTargets, type QueryActions, type RenderContext, renderQueryState } from "@/editor/queryRender";
@@ -185,6 +186,7 @@ export class QueryWidget extends WidgetType {
     root.append(status, body);
 
     const focus = new ResultFocus(body);
+    const fullText = cellFullText(root);
     const toSource = (offset = 0): void => {
       const fence = fenceOfBlock(view, root);
       if (!fence) return;
@@ -196,6 +198,10 @@ export class QueryWidget extends WidgetType {
         event.preventDefault();
         event.stopPropagation();
         toSource();
+      } else if (event.key === "Escape" && fullText.close()) {
+        // The first Escape shuts a cell's full text; the next one is the result's.
+        event.preventDefault();
+        event.stopPropagation();
       } else if (focus.key(event)) {
         event.preventDefault();
         event.stopPropagation();
@@ -259,6 +265,7 @@ export class QueryWidget extends WidgetType {
     const render = (): void => {
       if (!current) return;
       stop();
+      fullText.close();
       const answer = current.answer;
       const cells = (answer?.rows.length ?? 0) * Math.max(answer?.columns.length ?? 0, 1);
       const steps: DrawStep[] = [];
@@ -442,6 +449,7 @@ const queryTheme = EditorView.baseTheme({
     lineHeight: "var(--serat-type-ui-line)",
     color: "var(--serat-text-primary)",
     whiteSpace: "normal",
+    position: "relative", // holds a cell's full-text box
     containerType: "inline-size",
   },
   ".serat-query-status, .serat-query-hidden": { position: "absolute", width: "1px", height: "1px", overflow: "hidden", clip: "rect(0 0 0 0)", whiteSpace: "nowrap" },
@@ -470,6 +478,30 @@ const queryTheme = EditorView.baseTheme({
     zIndex: "1",
     background: "var(--serat-surface)",
     boxShadow: "inset 0 -1px 0 var(--serat-border-strong)", // a collapsed border does not move with it
+  },
+  // Padding and as much negative margin: the cut leaves room for a link's focus ring.
+  ".serat-query-cut": {
+    maxWidth: "32em",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    padding: "var(--serat-space-1) var(--serat-space-2)",
+    margin: "calc(-1 * var(--serat-space-1)) calc(-1 * var(--serat-space-2))",
+  },
+  ".serat-query-full": {
+    position: "absolute",
+    zIndex: "2",
+    boxSizing: "border-box",
+    width: "max-content",
+    maxWidth: "min(32em, 100%)",
+    maxHeight: "calc(var(--serat-type-ui-line) * 12)",
+    overflow: "hidden",
+    overflowWrap: "anywhere",
+    padding: "var(--serat-space-1) var(--serat-space-2)",
+    background: "var(--serat-surface-overlay)",
+    boxShadow: "var(--serat-elevation-overlay)",
+    border: "1px solid var(--serat-border-hairline)",
+    borderRadius: "var(--serat-radius-md)",
   },
   ".serat-query-windowed tr[data-line]": { height: "var(--query-row, auto)" },
   ".serat-query .serat-query-windowed .serat-query-spacer td": { padding: "0", border: "0" },

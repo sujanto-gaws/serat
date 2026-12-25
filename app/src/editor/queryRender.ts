@@ -272,6 +272,7 @@ function table(answer: QueryAnswer, ctx: RenderContext): HTMLElement {
   answer.columns.forEach((_, index) => head.append(header(answer, index, numeric(index), ctx)));
   const sections = answer.view.grouped ? groups(answer.rows) : [{ label: null, rows: answer.rows }];
   const columns = Math.max(answer.columns.length + (noteColumn ? 1 : 0), 1);
+  let windowed = false;
   const tableRow = (row: QueryRow): HTMLTableRowElement => {
     const tr = el("tr");
     if (noteColumn) {
@@ -285,6 +286,7 @@ function table(answer: QueryAnswer, ctx: RenderContext): HTMLElement {
       appendCell(td, answer, row, index, ctx);
       tr.append(td);
     });
+    if (windowed) for (const td of tr.cells) cut(td);
     return tr;
   };
   const groupRow = (label: string): HTMLTableRowElement => {
@@ -320,6 +322,7 @@ function table(answer: QueryAnswer, ctx: RenderContext): HTMLElement {
     }
     return wrap;
   }
+  windowed = true;
   wrap.classList.add("serat-query-windowed");
   out.setAttribute("aria-rowcount", String(total + 1));
   head.setAttribute("aria-rowindex", "1");
@@ -328,6 +331,14 @@ function table(answer: QueryAnswer, ctx: RenderContext): HTMLElement {
   if (ctx.later) for (const line of view.initial()) ctx.later.push(() => view.step(line));
   else view.fill();
   return wrap;
+}
+
+/** A windowed table's cells are one line, cut at a width: the cut is on a box inside the cell, since a
+ * table cell takes no maximum width. */
+function cut(td: HTMLTableCellElement): void {
+  const content = el("div", "serat-query-cut");
+  content.append(...td.childNodes);
+  td.append(content);
 }
 
 /** The longest text a value can show, in characters. */
@@ -367,6 +378,7 @@ function sizer(answer: QueryAnswer, noteColumn: boolean, ctx: RenderContext): HT
     appendCell(built, answer, widest, index, ctx);
     tr.insertCell().textContent = built.textContent;
   });
+  for (const td of tr.cells) cut(td);
   return body;
 }
 
@@ -698,6 +710,8 @@ export function renderQueryState(state: QueryState, ctx: RenderContext): { body:
   if (answer) {
     for (const warning of answer.warnings) body.push(line("serat-query-warning", warningText(warning), warning.code === "expensive"));
     body.push((shown = view(answer, ctx)));
+    // A windowed table can end between two rows with no scrollbar in sight, so it says how many there are.
+    if (shown.classList.contains("serat-query-windowed") && !answer.truncated) body.push(el("div", "serat-query-note", rowsText(answer.rows.length)));
     if (answer.truncated) {
       const n = answer.rows.length;
       const rest = isSorted(answer, ctx) ? ", sorted among those shown. Add sort to the query to sort them all." : ". Narrow the query or add limit to choose which.";
