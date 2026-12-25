@@ -339,6 +339,20 @@ function focusDocument(): void {
   else editorRef.value?.focus();
 }
 
+// The host note was closed or replaced: nothing waits in its placeholders any more.
+watch(
+  () => store.openNote,
+  () => hydration.releaseEmbeds(),
+);
+
+/** The embed the palette's download commands act on, when no pane stands in the editor's place. */
+function embedTarget(): { path: string; phase: string } | null {
+  if (hydration.pane || viewing.value !== null) return null;
+  const path = editorRef.value?.onlineEmbedAtCaret() ?? null;
+  const record = path === null ? undefined : hydration.embeds[path];
+  return path !== null && record ? { path, phase: record.phase } : null;
+}
+
 // Before the DOM changes: a pane appearing where focus was about to be hidden (the editor or viewer), or
 // after an open that left focus nowhere, takes it. Restoring at launch (`openSeq` 0) takes nothing.
 // A download's arrival moves no focus at all.
@@ -486,7 +500,7 @@ const noVault = computed(() => bootRead.value && (store.vaultRoot === null || !s
 /** #80's rule: the editor closes any buffer of the previous vault BEFORE the new id is adopted. */
 function resetForNewVault(): void {
   ++openSeq;
-  hydration.reset(); // closing the vault cancels its downloads in the backend
+  hydration.resetVault(); // closing the vault cancels its downloads in the backend
   editorRef.value?.closeNote();
   editorRef.value?.thaw(); // frozen since the closing ack; the new vault starts editable
   store.setOpenBuffer(null, null);
@@ -574,17 +588,26 @@ function registerCommands(): Array<() => void> {
     commands.register({
       id: "file.download",
       name: "Download online-only file",
-      unavailable: () =>
-        hydration.pane && ["online", "failed", "error"].includes(hydration.pane.phase) ? null : "No online-only file here",
+      unavailable: () => {
+        const phase = hydration.pane?.phase ?? embedTarget()?.phase;
+        return phase === "online" || phase === "failed" || (hydration.pane && phase === "error") ? null : "No online-only file here";
+      },
       exec: () => {
+        const embed = embedTarget();
         if (hydration.pane) void startDownload(hydration.pane.path);
+        else if (embed) hydration.downloadEmbed(embed.path);
       },
     }),
     commands.register({
       id: "file.download-cancel",
       name: "Cancel download",
-      unavailable: () => (hydration.pane?.phase === "downloading" ? null : "No download is running here"),
-      exec: () => hydration.cancel(),
+      unavailable: () =>
+        (hydration.pane?.phase ?? embedTarget()?.phase) === "downloading" ? null : "No download is running here",
+      exec: () => {
+        const embed = embedTarget();
+        if (embed) hydration.cancelPath(embed.path);
+        else hydration.cancel();
+      },
     }),
     commands.register({ id: "backlinks.focus", name: "Focus backlinks", defaultBinding: "Mod-3", exec: () => backlinksRef.value?.focus() }),
   ];
@@ -753,6 +776,7 @@ onUnmounted(() => {
   unlistenVaultOpened?.();
   disposed = true;
   unlistenHydrating?.();
+  hydration.releaseEmbeds();
   hydration.close();
   if (updatedTimer) clearTimeout(updatedTimer);
 });

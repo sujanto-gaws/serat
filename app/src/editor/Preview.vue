@@ -17,11 +17,25 @@
   capability, or the wikilink router) can — this file has no opinion on
   either.
 -->
+<script lang="ts">
+import type { EmbedHost } from "@/hydrate/onlineEmbed";
+
+/** What split preview needs to stand a placeholder where an online-only embed is (FR-VLT-12). */
+export interface PreviewEmbeds {
+  host: EmbedHost;
+  /** Vault path of an embed target as written, or null. */
+  resolve(target: string): Promise<string | null>;
+}
+</script>
+
 <script setup lang="ts">
+import "@/hydrate/onlineEmbed.css";
+
 import type { Text } from "@codemirror/state";
 import { onBeforeUnmount, ref, watch } from "vue";
 
 import { chunkMarkdownSource, renderMarkdownToFragment } from "@/editor/preview";
+import { mountEmbed, probeEmbed, type MountedEmbed } from "@/hydrate/onlineEmbed";
 
 const props = defineProps<{
   /**
@@ -33,6 +47,7 @@ const props = defineProps<{
   source: string | Text;
   /** ms after the last change before a re-render starts (§9.3: 150ms). */
   debounceMs?: number;
+  embeds?: PreviewEmbeds;
 }>();
 
 const emit = defineEmits<{
@@ -43,6 +58,34 @@ const emit = defineEmits<{
 const container = ref<HTMLDivElement | null>(null);
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 let renderToken = 0;
+
+let mounted: MountedEmbed[] = [];
+
+function releaseEmbeds(): void {
+  for (const embed of mounted) embed.destroy();
+  mounted = [];
+}
+
+/** Stands the placeholder in an embed's span if its file is online only. Downloads nothing. */
+async function decorateEmbed(span: HTMLElement, token: number): Promise<void> {
+  const embeds = props.embeds;
+  if (!embeds) return;
+  const target = span.getAttribute("data-embed-placeholder") ?? "";
+  const path = await embeds.resolve(target);
+  if (!path || token !== renderToken) return;
+  if (!embeds.host.store.embeds[path]) await probeEmbed(embeds.host, path);
+  if (token !== renderToken || !embeds.host.store.embeds[path]) return;
+  const original = Array.from(span.childNodes, (node) => node.cloneNode(true));
+  const content = (): Node => {
+    const fragment = document.createDocumentFragment();
+    fragment.append(...original.map((node) => node.cloneNode(true)));
+    return fragment;
+  };
+  const kind = path.toLowerCase().endsWith(".pdf") ? "pdf" : "file";
+  const embed = mountEmbed({ path, label: target, kind, content }, embeds.host);
+  mounted.push(embed);
+  span.replaceChildren(embed.dom);
+}
 
 const idleSchedule: (cb: () => void) => void =
   typeof requestIdleCallback === "function" ? (cb) => requestIdleCallback(cb) : (cb) => setTimeout(cb, 0);
@@ -58,12 +101,15 @@ async function renderNow(input: string | Text): Promise<void> {
   if (token !== renderToken || !container.value) {
     return; // superseded by a later render, or unmounted mid-flight
   }
+  releaseEmbeds();
   host.innerHTML = "";
   let index = 0;
   const appendNext = (): void => {
     if (token !== renderToken || !container.value) return;
     if (index >= rendered.length) return;
+    const spans = Array.from(rendered[index].querySelectorAll<HTMLElement>("[data-embed-placeholder]"));
     container.value.appendChild(rendered[index]);
+    for (const span of spans) void decorateEmbed(span, token);
     index += 1;
     if (index < rendered.length) {
       idleSchedule(appendNext);
@@ -88,6 +134,7 @@ watch(
 onBeforeUnmount(() => {
   if (debounceTimer) clearTimeout(debounceTimer);
   renderToken += 1; // invalidate any in-flight render
+  releaseEmbeds();
 });
 
 function onContainerClick(event: MouseEvent): void {

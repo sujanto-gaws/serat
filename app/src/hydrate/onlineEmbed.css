@@ -1,0 +1,46 @@
+/* The embed placeholder (online-only-files.md, "Embeds, transclusions and previews"): the dashed outline is
+   the tree's sign for "not here yet". Adopted into the editor's shadow root and imported for split preview. */
+.serat-online-embed {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  box-sizing: border-box;
+  vertical-align: middle;
+  padding: 2px 8px;
+  border: 1px dashed var(--serat-border-hairline);
+  border-radius: var(--serat-radius-sm);
+  background: transparent;
+  color: var(--serat-text-primary);
+  font-family: var(--serat-font-ui);
+  font-size: var(--serat-type-small-size);
+}
+.serat-online-embed .serat-cloud {
+  display: inline-flex;
+  flex: none;
+  color: var(--serat-text-secondary);
+}
+.serat-online-embed-name {
+  overflow-wrap: anywhere;
+}
+.serat-online-embed-text {
+  color: var(--serat-text-secondary);
+}
+.serat-online-embed-amount:empty {
+  display: none;
+}
+.serat-online-embed-button {
+  min-height: 24px;
+  border: 1px solid var(--serat-border-hairline);
+  border-radius: var(--serat-radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 0 0.6rem;
+  cursor: pointer;
+}
+.serat-online-embed-chip {
+  min-height: 24px;
+  cursor: pointer;
+}

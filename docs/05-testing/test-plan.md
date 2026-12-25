@@ -242,6 +242,10 @@ Four things in `ci.yml` are deliberate:
 
 One job, `definition of done`, is green only when every leg is, so a branch protection rule has a single thing to point at.
 
+### Dependency hygiene (NFR-SEC-07, TC-129)
+
+- 2026-12-25, task #310: bumped rustix 1.1.4 to 1.1.7 (RUSTSEC-2026-0486) and serde_json 1.0.151 to 1.0.157 (RUSTSEC-2026-0649, -0650, -0659), with libc 0.2.189 to 0.2.192 as rustix requires; ignored RUSTSEC-2026-0543 (chrono unmaintained, no fixed version) in `deny.toml`, review by 2027-03-25.
+
 ## P1 coverage (task #27)
 
 Every requirement in scope for P1 (`docs/01-planning/tasks-p1-editor.md`: 32 requirements, 15 stories; the file says 31 and 12, its own list has 32 and 15), with the tests that verify it, as file and test name on the tree at the head of the task #27 branch. Method: every `.rs`, `*.test.ts` and `*.spec.ts` under `crates/`, `app/src/` and `bench/` was searched for the ID; the tests named below were then read to confirm they exercise the requirement. A bare file name means the file cites the ID at module level and every test in it serves it. **Status:** COVERED (the requirement's acceptance criterion has a test that fails if it breaks), PARTIAL (a test covers part of the criterion; the gap is named), MISSING (nothing verifies it; reason and task given). `TC-nnn` is allocated only to rows that need a procedure beyond the named test.
