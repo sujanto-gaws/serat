@@ -32,7 +32,7 @@ status: in progress — 2026-12-25 (refresh 2, main 7a53c3b, #248) — M1 design
 | M2 SQ reads | started: #240 PR A on a branch; PR B (type notes, registry, SchemaProvider) next; the executor task opens after B |
 | M3 cells write | not started (waits for the P1 week, D1) |
 | M4 binaries | not started |
-| M5 gate | protocol #238 approved, in the gate; D2 export owed; owner questions in the protocol (inline DQL queries; non-trust Obsidian reaches) block GO |
+| M5 gate | protocol #238 merged; D2 export owed; owner questions in the protocol (inline DQL queries; non-trust Obsidian reaches) block GO |
 
 ## Owner-side items carried from P1
 
@@ -53,3 +53,4 @@ The week in the vault, the RM-1 scanner-on runs and the C-06 reading on NFR-PRF-
 | 236 | ff9757b | PRD v1.16 P2 rulings; FR-BIN-20 new |
 | 241 | 0e00f92 | ADR-0018 accepted pending role objections; FR-VLT-12 briefs (part 1) |
 | 245 | 7a53c3b | ADR-0021 Amendment 1; ADR-0008 A1 narrowed for views; conformance 59 cases |
+| 238 | 7cf7d77 | P2 gate protocol: DQL population, evidence per clause, GO/NO-GO; vitest CI job named (#247) |

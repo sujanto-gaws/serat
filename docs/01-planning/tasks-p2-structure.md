@@ -30,7 +30,7 @@ owner: lead
 | 235 | `[P2/design] contracts/extractor.rs, cache layout, format-parser placement, orchestrator ruling, format order` (D.1) | architect | — | **merged** 8626075 (ADR-0024; rebased as task/p2-235-extractor-contract-r2) |
 | 236 | `[P2/req] FR-STR-01 kinds and coercion-failure criterion; US-09/US-10 checked` (A.2) | product-analyst | 232 | **merged** ff9757b (PRD v1.16) |
 | 237 | `[P2/test] Dataview corpus intake and the conformance runner skeleton` (B.6, B.3) | test-engineer | D2 export, 233 | pending (D2 export still owed) |
-| 238 | `[P2/test] P2 gate protocol` (§6) | test-engineer | 233, 234 | approved, in the gate (task/p2-238-gate-protocol-r) |
+| 238 | `[P2/test] P2 gate protocol` (§6) | test-engineer | 233, 234 | **merged** 7cf7d77 |
 | 239 | `[P2/design] Dark token set and theme-matrix contrast table` (theming task 1) | frontend-designer | — | **merged** 318b8c5 |
 | 240 | `[P2/impl] Type registry, inline-field indexing with the fence exclusion, typed coercion, schema additions, INDEX_VERSION 14` (A.3) | rust-core-dev | 232, 236, 245 | in progress: PR A `task/p2-240a-inline-fields` (parser fixes, positions, literals, schema 14); PR B type notes and registry next; A and B land together under INDEX_VERSION 14 |
 | 241 | `[P2/design+impl] Review and accept ADR-0018, then FR-VLT-12 online-only files` (F.2) | architect, then rust-core-dev, tauri-app-dev and vue-frontend-dev (each records its ADR-0018 objections first) | D7: after M1 | part 1 **merged** 0e00f92 (ADR-0018 accepted pending role objections; briefs A/B/C); part 2 after M1 |
