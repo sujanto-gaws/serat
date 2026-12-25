@@ -202,7 +202,7 @@ As a project manager, I want to change a status directly in the table, so that k
 
 - Given I change a cell, when I read the source file, then only that field's bytes changed.
 - Given the file changed externally since I read the row, then my write is refused and the view refreshes.
-- Given I press undo, then the file returns to its previous bytes.
+- Given no other edit since, when I press undo, then the file returns to its previous bytes; other edits are never discarded to undo a cell.
 - Given a value spread over several lines, such as a block list, then the cell tells me it cannot be edited there and nothing changes.
 - Given the note is open in two panes, when I change its cell, then both show the new value, and one undo reverses it in both.
 
