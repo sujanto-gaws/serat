@@ -116,6 +116,11 @@ export class RowWindow {
       delete this.memory.rowHeight;
       this.table.style.removeProperty("--query-row"); // rows take their own height until measured
     }
+    const { start, end } = this;
+    this.range();
+    // The first report, and any other that moves nothing, must not touch the table: it arrives in the
+    // frame that first paints it.
+    if (!text && start === this.start && end === this.end) return;
     this.settle();
     this.measure();
     if (!text) return;
