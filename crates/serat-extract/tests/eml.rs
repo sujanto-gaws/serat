@@ -428,6 +428,182 @@ fn many_tags_and_unclosed_ones_are_read() {
 }
 
 #[test]
+fn a_named_part_is_listed_even_when_its_text_is_read() {
+    let mixed = multipart(
+        "mixed",
+        "b",
+        &[
+            part(
+                "Content-Type: text/plain; name=notes.txt\r\nContent-Disposition: inline",
+                "the notes",
+            ),
+            part(
+                "Content-Type: message/rfc822; name=old.eml\r\nContent-Disposition: attachment",
+                "Subject: old\r\n\r\nwords",
+            ),
+        ],
+    );
+    let (blocks, truncated) = read(&message(&mixed, ""));
+    assert!(!truncated);
+    assert_eq!(
+        bodies(&blocks),
+        [
+            ("sec:2", "Attachment: notes.txt (text/plain, 9 bytes)"),
+            ("sec:2", "the notes"),
+            ("sec:3", "Attachment: old.eml (message/rfc822, 21 bytes)"),
+            ("sec:3", "words"),
+        ]
+    );
+}
+
+#[test]
+fn blankness_is_judged_on_the_decoded_text() {
+    for (transfer, plain) in [
+        ("base64", "DQo="),
+        ("quoted-printable", "=20=0D=0A=C2=A0"),
+        ("8bit", "\u{a0}\u{200b}"),
+    ] {
+        let headers = format!(
+            "Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: {transfer}"
+        );
+        let alternative = multipart(
+            "alternative",
+            "b",
+            &[
+                part(&headers, plain),
+                part("Content-Type: text/html", "<p>the words</p>"),
+            ],
+        );
+        let (blocks, truncated) = read(&message(&alternative, ""));
+        assert!(!truncated);
+        assert_eq!(bodies(&blocks), [("sec:3", "the words")], "{transfer}");
+    }
+}
+
+#[test]
+fn utf_7_and_utf_32_are_flagged() {
+    for charset in ["UTF-7", "unicode-1-1-utf-7", "utf-32le"] {
+        let headers = format!("Content-Type: text/plain; charset={charset}\r\n");
+        let (blocks, truncated) = read(&message(&headers, "caf+AOk-"));
+        assert!(truncated, "{charset}");
+        assert_eq!(bodies(&blocks), [("sec:1", "caf+AOk-")]);
+    }
+}
+
+#[test]
+fn an_attached_message_spends_only_what_its_parts_decode() {
+    let line = "d29yZCB3b3JkIHdvcmQgd29yZCB3b3JkIHdvcmQgd29yZCA=\r\n";
+    let large = part(
+        "Content-Type: application/pdf; name=big.pdf\r\nContent-Transfer-Encoding: base64",
+        &line.repeat(17 * MIB / line.len()),
+    );
+    let inner = multipart(
+        "mixed",
+        "i",
+        &[
+            large,
+            part("Content-Type: text/plain", "after the large one"),
+        ],
+    );
+    let forward = part(
+        "Content-Type: message/rfc822",
+        &format!("Subject: f\r\n{inner}"),
+    );
+    let mut parts = vec![forward; 5];
+    parts.push(part("Content-Type: text/plain", "the last words"));
+    let (blocks, truncated) = read(&message(&multipart("mixed", "o", &parts), ""));
+    assert!(!truncated);
+    let bodies = bodies(&blocks);
+    let after = bodies
+        .iter()
+        .filter(|b| b.1 == "after the large one")
+        .count();
+    assert_eq!(after, 5);
+    assert_eq!(bodies.last(), Some(&("sec:7", "the last words")));
+}
+
+#[test]
+fn an_attached_message_in_an_unknown_encoding_is_skipped() {
+    let headers = "Content-Type: message/rfc822\r\nContent-Transfer-Encoding: x-uuencode\r\n";
+    let (blocks, truncated) = read(&message(headers, "Subject: hidden\r\n\r\nwords"));
+    assert!(truncated);
+    assert_eq!(bodies(&blocks), []);
+    assert_eq!(blocks.len(), 2);
+}
+
+#[test]
+fn a_cut_name_or_parameter_list_is_flagged() {
+    let name = format!(
+        "Content-Type: application/pdf\r\nContent-Disposition: attachment; filename*=utf-8''{}\r\n",
+        "x".repeat(2000)
+    );
+    let parameters = format!("Content-Type: text/plain{}\r\n", "; a=b".repeat(70));
+    for headers in [name, parameters] {
+        assert!(read(&message(&headers, "body")).1, "{headers}");
+    }
+}
+
+#[test]
+fn a_cut_body_keeps_its_charset() {
+    let text = format!("a{}", "\u{e9}".repeat(9 * MIB));
+    let (blocks, truncated) = read(&message("Content-Type: text/plain\r\n", &text));
+    assert!(truncated);
+    let bodies = bodies(&blocks);
+    assert!(bodies[0].1.starts_with("a\u{e9}"));
+    assert!(bodies.iter().all(|b| !b.1.contains('\u{c3}')));
+}
+
+#[test]
+fn html_that_never_closes_is_bounded_and_flagged() {
+    let html = |body: &str| read(&message("Content-Type: text/html\r\n", body));
+    for body in ["a<!-->b", "a<!--->b", "a<!-- x -->b"] {
+        let (blocks, truncated) = html(body);
+        assert!(!truncated, "{body}");
+        assert_eq!(bodies(&blocks), [("sec:1", "ab")], "{body}");
+    }
+    for body in [
+        "a<!-- x>b",
+        "a<![CDATA[ x>b",
+        "a<!DOCTYPE [ x>b",
+        "a<i title=\"x>b",
+        "a<i title='x>b",
+    ] {
+        let (blocks, truncated) = html(body);
+        assert!(truncated, "{body}");
+        assert_eq!(bodies(&blocks), [("sec:1", "ab")], "{body}");
+    }
+    for body in ["a<script>b", "a<i b", "a<!x b"] {
+        let (blocks, truncated) = html(body);
+        assert!(truncated, "{body}");
+        assert_eq!(bodies(&blocks), [("sec:1", "a")], "{body}");
+    }
+    // Many openers with no closer are not searched for one each.
+    let started = Instant::now();
+    for opener in ["<!-- >", "<![ >"] {
+        assert!(html(&opener.repeat(200_000)).1, "{opener}");
+    }
+    assert!(started.elapsed().as_secs() < 30);
+}
+
+/// A container at the depth ceiling is not opened, so what is in it takes no number.
+#[test]
+fn a_container_at_the_depth_ceiling_is_not_opened() {
+    let mut deep = part("Content-Type: text/plain", "too deep");
+    for n in 0..8 {
+        deep = multipart("mixed", &format!("b{n}"), &[deep]);
+    }
+    let outer = multipart(
+        "mixed",
+        "o",
+        &[deep, part("Content-Type: text/plain", "after")],
+    );
+    let (blocks, truncated) = read(&message(&outer, ""));
+    assert!(truncated);
+    // The message and seven containers inside it, the last one closed.
+    assert_eq!(bodies(&blocks), [("sec:9", "after")]);
+}
+
+#[test]
 fn what_is_not_a_message_is_malformed() {
     for bytes in [&b""[..], b"just some text\n", b"\x00\x01\x02\x03"] {
         let rig = Rig::new();

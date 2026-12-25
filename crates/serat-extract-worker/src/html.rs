@@ -8,6 +8,10 @@
 //! resolved are numeric ones and the fixed WHATWG names ([`crate::entities`]). The
 //! content of `script`, `style` and `title` is dropped, and so is every attribute.
 //!
+//! What never ends is bounded and reported: a comment, a declaration, a CDATA section
+//! or a tag with an unclosed quote then ends at its first `>`. A tag with no `>`, and a
+//! `script`, `style` or `title` with no end tag, take the rest of the text.
+//!
 //! Serves: FR-BIN-05, NFR-SEC-03; threat-model.md T-06.
 
 use crate::entities;
@@ -163,8 +167,9 @@ fn reference(after: &str) -> Option<(String, usize)> {
 }
 
 /// Where the tag that starts `rest` ends, after its `>`; and whether it closed itself.
-/// `None` if the text ends inside it.
-fn tag_end(rest: &[u8]) -> Option<(usize, bool)> {
+/// `None` if the text ends inside it, or a quote opens that nothing closes: `last`
+/// holds how far from the end of the text the last `"` and `\'` stand.
+fn tag_end(rest: &[u8], last: [usize; 2]) -> Option<(usize, bool)> {
     let mut quote = None;
     // The last byte was an `=`, but for white space: a quote here opens a value.
     let mut value = false;
@@ -175,6 +180,9 @@ fn tag_end(rest: &[u8]) -> Option<(usize, bool)> {
             None => match b {
                 b'>' => return Some((at + 1, at > 0 && rest[at - 1] == b'/')),
                 b'"' | b'\'' if value => {
+                    if rest.len() - at <= last[usize::from(b == b'\'')] {
+                        return None;
+                    }
                     quote = Some(b);
                     value = false;
                 }
@@ -196,9 +204,15 @@ fn end_tag_at(text: &str, name: &[u8]) -> Option<usize> {
     })
 }
 
-/// Read `html` into the text pass. A tag, comment or raw element that never ends takes
-/// the rest of the text with it, as in a browser.
-pub(crate) fn document(html: &str) -> Document {
+/// Read `html` into the text pass, and say whether any of it was passed over for never
+/// ending.
+pub(crate) fn document(html: &str) -> (Document, bool) {
+    let mut cut = false;
+    // How far from the end each closer last stands: looked for once, so that openers
+    // without one cost no search each.
+    let from_end = |closer: &str| html.rfind(closer).map_or(0, |at| html.len() - at);
+    let quotes = [from_end("\""), from_end("'")];
+    let (comment_end, section_end) = (from_end("-->"), from_end("]>"));
     let mut tree = Tree {
         document: Document::default(),
         open: Vec::new(),
@@ -218,22 +232,43 @@ pub(crate) fn document(html: &str) -> Document {
                 .find(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>')
                 .unwrap_or(named.len());
             let name: Vec<u8> = named.as_bytes()[..length.min(NAME_BYTES)].to_ascii_lowercase();
-            let Some((end, closed)) = tag_end(&named.as_bytes()[length..]) else {
-                rest = "";
-                break;
+            let tag = &named.as_bytes()[length..];
+            let (end, closed) = match tag_end(tag, quotes) {
+                Some(end) => end,
+                None => {
+                    cut = true;
+                    let Some(end) = tag.iter().position(|&b| b == b'>') else {
+                        rest = "";
+                        break;
+                    };
+                    (end + 1, false)
+                }
             };
             rest = &named[length + end..];
             if closing {
                 tree.end(&name);
             } else if matches!(name.as_slice(), b"script" | b"style" | b"title") {
                 // Its end tag is then a stray one.
-                rest = end_tag_at(rest, &name).map_or("", |at| &rest[at..]);
+                let found = end_tag_at(rest, &name);
+                cut |= found.is_none();
+                rest = found.map_or("", |at| &rest[at..]);
             } else {
                 tree.start(name, closed);
             }
         } else if let Some(comment) = after.strip_prefix("!--") {
             tree.text(&rest[..at]);
-            rest = comment.find("-->").map_or("", |end| &comment[end + 3..]);
+            // `<!-->` and `<!--->` are whole comments.
+            let empty = [">", "->"].iter().find_map(|e| comment.strip_prefix(e));
+            let closed = || {
+                // Searched for only if a closer stands somewhere after here.
+                let ahead = comment_end > 0 && comment.len() >= comment_end;
+                let end = ahead.then(|| comment.find("-->")).flatten()?;
+                Some(&comment[end + 3..])
+            };
+            rest = empty.or_else(closed).unwrap_or_else(|| {
+                cut = true;
+                comment.find('>').map_or("", |end| &comment[end + 1..])
+            });
         } else if closing || after.starts_with(['!', '?']) {
             tree.text(&rest[..at]);
             let mut end = after.find('>').map(|end| end + 1);
@@ -242,8 +277,13 @@ pub(crate) fn document(html: &str) -> Document {
                 && after.starts_with('!')
                 && after[..first].contains('[')
             {
-                end = after.find("]>").map(|end| end + 2);
+                if section_end > 0 && after.len() >= section_end {
+                    end = after.find("]>").map(|end| end + 2);
+                } else {
+                    cut = true;
+                }
             }
+            cut |= end.is_none();
             rest = end.map_or("", |end| &after[end..]);
         } else {
             // A `<` that opens nothing is text.
@@ -257,5 +297,5 @@ pub(crate) fn document(html: &str) -> Document {
     tree.document.close(b"body");
     tree.document.close(b"html");
     tree.document.finish();
-    tree.document
+    (tree.document, cut)
 }

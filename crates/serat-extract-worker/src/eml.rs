@@ -10,7 +10,8 @@
 //! other container is read in order. A message attached to the message is read with
 //! its header; one attached to that is not, and sets `truncated`.
 //!
-//! An attachment is never decoded: one line names it, with its type and size. Not
+//! An attachment is never decoded: one line names it, with its type and size, and so
+//! does every other part that has a name. Not
 //! read: other headers (`Bcc` among them), preambles and epilogues, parts that are
 //! neither plain text nor HTML, and unnamed inline parts. Nothing is decrypted and no
 //! signature is checked.
@@ -177,19 +178,105 @@ fn unlabelled(bytes: &[u8]) -> Cow<'_, str> {
     }
 }
 
-/// `bytes` in the charset `label` names. An unknown one is read as UTF-8. What cannot
-/// be decoded is replaced, and then the result is `truncated`.
-fn decoded<'a>(bytes: &'a [u8], label: &str, out: &mut Emitter) -> Cow<'a, str> {
+/// `bytes` in the charset `label` names, and whether any of it is lost. An unknown one
+/// is read as UTF-8.
+fn charset_decoded<'a>(bytes: &'a [u8], label: &str) -> (Cow<'a, str>, bool) {
     // Mail that says ASCII often is not.
     if label.is_empty() || label.eq_ignore_ascii_case("us-ascii") {
-        return unlabelled(bytes);
+        return (unlabelled(bytes), false);
     }
+    // UTF-7 and UTF-32 are not decoded, and read as UTF-8 they are wrong with no byte
+    // that shows it.
+    let label = label.to_ascii_lowercase();
+    let never = ["utf-7", "utf7", "utf-32", "utf32"]
+        .iter()
+        .any(|name| label.contains(name));
     let encoding = Encoding::for_label(label.as_bytes()).unwrap_or(UTF_8);
     let (text, _, replaced) = encoding.decode(bytes);
-    if replaced {
+    (text, replaced || never)
+}
+
+/// [`charset_decoded`], with a loss setting `truncated`.
+fn decoded<'a>(bytes: &'a [u8], label: &str, out: &mut Emitter) -> Cow<'a, str> {
+    let (text, lost) = charset_decoded(bytes, label);
+    if lost {
         out.truncate();
     }
     text
+}
+
+/// How many of `bytes` are left without a UTF-8 character that a cut split.
+fn whole_characters(bytes: &[u8]) -> usize {
+    // Only the end matters: a character is at most four bytes.
+    let from = bytes.len().saturating_sub(4);
+    let tail = &bytes[from..];
+    let start = tail.iter().rposition(|&b| !(0x80..0xc0).contains(&b));
+    match start.map(|at| (at, std::str::from_utf8(&tail[at..]))) {
+        Some((at, Err(error))) if error.error_len().is_none() => from + at,
+        _ => bytes.len(),
+    }
+}
+
+fn is_identity(transfer: &str) -> bool {
+    matches!(transfer, "" | "7bit" | "8bit" | "binary")
+}
+
+fn is_read(transfer: &str) -> bool {
+    is_identity(transfer) || matches!(transfer, "base64" | "quoted-printable")
+}
+
+/// A body with its transfer encoding undone, at most `cap` bytes of it, and whether
+/// there was more. `None` if the encoding is not one that is read.
+fn transfer_decoded<'a>(
+    body: &'a [u8],
+    transfer: &str,
+    cap: usize,
+) -> Option<(Cow<'a, [u8]>, bool)> {
+    let (mut bytes, cut) = match transfer {
+        "base64" => {
+            let (bytes, cut) = base64(body, cap);
+            (Cow::Owned(bytes), cut)
+        }
+        "quoted-printable" => {
+            let (bytes, cut) = quoted_printable(body, cap);
+            (Cow::Owned(bytes), cut)
+        }
+        _ if is_identity(transfer) => (
+            Cow::Borrowed(&body[..body.len().min(cap)]),
+            body.len() > cap,
+        ),
+        _ => return None,
+    };
+    if cut {
+        let whole = whole_characters(&bytes);
+        match &mut bytes {
+            Cow::Borrowed(slice) => *slice = &slice[..whole],
+            Cow::Owned(vec) => vec.truncate(whole),
+        }
+    }
+    Some((bytes, cut))
+}
+
+/// How much of a body is looked at first to see whether it is blank.
+const GLANCE_BYTES: usize = 64 * 1024;
+
+/// Whether a text part says nothing once decoded. Nothing is charged or flagged here:
+/// that is for the reading.
+fn blank(body: &[u8], transfer: &str, charset: &str) -> bool {
+    let nothing = |cap| {
+        transfer_decoded(body, transfer, cap).is_none_or(|(bytes, _)| {
+            charset_decoded(&bytes, charset)
+                .0
+                .chars()
+                // Zero-width spaces and joiners, and the byte-order mark, show nothing.
+                .all(|c| {
+                    c.is_whitespace()
+                        || c.is_control()
+                        || matches!(c, '\u{200b}'..='\u{200d}' | '\u{feff}')
+                })
+        })
+    };
+    nothing(GLANCE_BYTES) && (body.len() <= GLANCE_BYTES || nothing(PART_BYTES))
 }
 
 fn hex(byte: Option<&u8>) -> Option<u8> {
@@ -299,6 +386,7 @@ fn field(raw: &[u8], out: &mut Emitter) -> (String, Vec<(String, String)>) {
             }
             b';' if !quoted => {
                 if pieces.len() > PARAMETERS {
+                    out.truncate();
                     break;
                 }
                 pieces.push(Vec::new());
@@ -507,7 +595,12 @@ impl Kind {
             .or_else(|| parameter(&parameters, "name"))
             .map(one_line)
             .filter(|name| !name.is_empty())
-            .map(|name| prefix(&name, NAME_BYTES).to_owned());
+            .map(|name| {
+                if name.len() > NAME_BYTES {
+                    out.truncate();
+                }
+                prefix(&name, NAME_BYTES).to_owned()
+            });
         Self {
             mime: mime.unwrap_or_else(|| default.to_owned()),
             parameters,
@@ -537,12 +630,17 @@ fn rank(entity: &[u8], depth: usize, out: &mut Emitter) -> u8 {
             .map(|child| rank(child, depth + 1, out))
             .max()
             .unwrap_or(0)
-    } else if !kind.is_body() || body.trim_ascii().is_empty() {
+    } else if !kind.is_body() {
         0
-    } else if kind.mime == "text/plain" {
-        2
+    } else if kind.mime == "text/html" {
+        u8::from(!body.trim_ascii().is_empty())
     } else {
-        1
+        let charset = parameter(&kind.parameters, "charset").unwrap_or_default();
+        if blank(body, &kind.transfer, charset) {
+            0
+        } else {
+            2
+        }
     }
 }
 
@@ -614,45 +712,34 @@ impl Walk<'_> {
         self.block(BlockKind::Para, section, path, &lines);
     }
 
-    /// A body with its transfer encoding undone, within the ceilings.
-    fn body<'a>(&mut self, body: &'a [u8], transfer: &str) -> Cow<'a, [u8]> {
-        let cap = PART_BYTES.min(self.budget);
-        let (bytes, cut) = match transfer {
-            "base64" => {
-                let (bytes, cut) = base64(body, cap);
-                (Cow::Owned(bytes), cut)
-            }
-            "quoted-printable" => {
-                let (bytes, cut) = quoted_printable(body, cap);
-                (Cow::Owned(bytes), cut)
-            }
-            _ => (
-                Cow::Borrowed(&body[..body.len().min(cap)]),
-                body.len() > cap,
-            ),
+    /// A body with its transfer encoding undone, within the ceilings. `None`, and
+    /// `truncated`, if the encoding is not read.
+    fn body<'a>(&mut self, body: &'a [u8], transfer: &str) -> Option<Cow<'a, [u8]>> {
+        let decoded = transfer_decoded(body, transfer, PART_BYTES.min(self.budget));
+        let Some((bytes, cut)) = decoded else {
+            // Such as `x-uuencode`: not read as if it were text.
+            self.out.truncate();
+            return None;
         };
         if cut {
             self.out.truncate();
         }
-        self.budget -= bytes.len();
-        bytes
+        self.budget = self.budget.saturating_sub(bytes.len());
+        Some(bytes)
     }
 
     fn text(&mut self, kind: &Kind, body: &[u8], section: u32, path: &[String]) {
-        if !matches!(
-            kind.transfer.as_str(),
-            "" | "7bit" | "8bit" | "binary" | "base64" | "quoted-printable"
-        ) {
-            // Such as `x-uuencode`: not read as if it were text.
-            self.out.truncate();
+        let Some(bytes) = self.body(body, &kind.transfer) else {
             return;
-        }
-        let bytes = self.body(body, &kind.transfer);
+        };
         let charset = parameter(&kind.parameters, "charset").unwrap_or_default();
         let text = decoded(&bytes, charset, self.out);
         if kind.mime == "text/html" {
             if !self.done {
-                let document = html::document(&text);
+                let (document, cut) = html::document(&text);
+                if cut {
+                    self.out.truncate();
+                }
                 self.done = !epub::emit(self.out, section, document, path);
             }
         } else {
@@ -672,6 +759,17 @@ impl Walk<'_> {
                 text.trim_matches('\n').trim_end(),
             );
         }
+    }
+
+    /// The line that names an attachment. Its body is not decoded.
+    fn attachment(&mut self, kind: &Kind, body: &[u8], section: u32, path: &[String]) {
+        let name = kind.name.as_deref().unwrap_or("(no name)");
+        let line = format!(
+            "Attachment: {name} ({}, {} bytes)",
+            prefix(&one_line(&kind.mime), NAME_BYTES),
+            size(body, &kind.transfer)
+        );
+        self.block(BlockKind::Para, section, path, &line);
     }
 
     fn children(&mut self, kind: &Kind, body: &[u8], place: &Place) {
@@ -694,8 +792,9 @@ impl Walk<'_> {
         if locked {
             self.out.truncate();
         }
-        // The last of the best, as RFC 2046 orders them.
-        let chosen = (kind.mime == "multipart/alternative").then(|| {
+        // The last of the best, as RFC 2046 orders them. With none, all are read: there
+        // is nothing to double, and what cannot be read is then flagged.
+        let chosen = if kind.mime == "multipart/alternative" {
             children
                 .iter()
                 .enumerate()
@@ -703,7 +802,9 @@ impl Walk<'_> {
                 .max()
                 .filter(|&(rank, _)| rank > 0)
                 .map(|(_, at)| at)
-        });
+        } else {
+            None
+        };
         let default = if kind.mime == "multipart/digest" {
             "message/rfc822"
         } else {
@@ -712,7 +813,7 @@ impl Walk<'_> {
         for (at, child) in children.into_iter().enumerate() {
             let inner = Place {
                 depth: place.depth + 1,
-                read: place.read && !locked && chosen.is_none_or(|chosen| chosen == Some(at)),
+                read: place.read && !locked && chosen.is_none_or(|chosen| chosen == at),
                 ..place.clone()
             };
             self.entity(child, default, inner);
@@ -742,15 +843,30 @@ impl Walk<'_> {
 
     fn part(&mut self, headers: &Headers, body: &[u8], default: &str, section: u32, place: Place) {
         let kind = Kind::of(headers, default, self.out);
-        if kind.mime.starts_with("multipart/") {
+        let container = kind.mime.starts_with("multipart/");
+        let message = kind.mime == "message/rfc822";
+        // Attached or inline, a message is read.
+        let opened = message
+            && place.read
+            && place.messages < MESSAGES
+            && place.depth < DEPTH
+            && is_read(&kind.transfer);
+        // Every named part is listed, whether or not its text is read; and so is what
+        // is attached without a name and not opened.
+        if kind.name.is_some() || (kind.attached && !container && !opened) {
+            self.attachment(&kind, body, section, &place.path);
+        }
+        if container {
             self.children(&kind, body, &place);
-        } else if kind.mime == "message/rfc822" && place.read {
-            // Attached or inline, a message is read.
-            if place.messages >= MESSAGES || place.depth >= DEPTH {
-                self.out.truncate();
-                return;
-            }
-            let bytes = self.body(body, &kind.transfer);
+        } else if opened {
+            // Nothing is decoded to open a message that is not encoded, so only its
+            // parts spend from the body ceilings.
+            let bytes = if is_identity(&kind.transfer) {
+                Some(Cow::Borrowed(body))
+            } else {
+                self.body(body, &kind.transfer)
+            };
+            let Some(bytes) = bytes else { return };
             let (headers, body) = Headers::read(&bytes, self.out);
             let mut inner = Place {
                 depth: place.depth + 1,
@@ -762,29 +878,31 @@ impl Walk<'_> {
             if self.count(inner.within).is_some() {
                 self.part(&headers, body, "text/plain", section, inner);
             }
+        } else if message {
+            if place.read {
+                self.out.truncate();
+            }
         } else if kind.is_body() {
             if place.read {
                 self.text(&kind, body, section, &place.path);
             }
-        } else {
+        } else if matches!(
+            kind.mime.as_str(),
+            "application/pkcs7-mime" | "application/x-pkcs7-mime"
+        ) {
             // What an S/MIME envelope holds cannot be read here.
-            if matches!(
-                kind.mime.as_str(),
-                "application/pkcs7-mime" | "application/x-pkcs7-mime"
-            ) {
-                self.out.truncate();
-            }
-            if kind.attached || kind.name.is_some() {
-                let name = kind.name.as_deref().unwrap_or("(no name)");
-                let line = format!(
-                    "Attachment: {name} ({}, {} bytes)",
-                    prefix(&one_line(&kind.mime), NAME_BYTES),
-                    size(body, &kind.transfer)
-                );
-                self.block(BlockKind::Para, section, &place.path, &line);
-            }
+            self.out.truncate();
         }
     }
+}
+
+/// `+hhmm` as the contract writes an offset.
+fn numeric_zone(zone: &str) -> Option<String> {
+    let sign = zone.get(..1).filter(|s| matches!(*s, "+" | "-"))?;
+    let digits = zone
+        .get(1..)
+        .filter(|d| d.len() == 4 && d.bytes().all(|b| b.is_ascii_digit()))?;
+    Some(format!("{sign}{}:{}", &digits[..2], &digits[2..]))
 }
 
 /// An RFC 5322 date as the contract's: with no known offset it is the day alone.
@@ -825,6 +943,9 @@ fn date(text: &str) -> Option<String> {
     ];
     let month = months.iter().position(|&m| m == month)? + 1;
     let year = words.next()?;
+    if year.len() < 2 {
+        return None;
+    }
     let year = number(year)?
         + match year.len() {
             2 if year < "50" => 2000,
@@ -841,18 +962,17 @@ fn date(text: &str) -> Option<String> {
         let offset = match zone.to_ascii_uppercase().as_str() {
             // "No zone is known" (RFC 5322 §3.3).
             "-0000" => return None,
-            "GMT" | "UT" | "UTC" | "Z" => "Z".to_owned(),
+            // Some write `GMT +0700`: the offset is what is meant.
+            "GMT" | "UT" | "UTC" | "Z" => words
+                .next()
+                .and_then(numeric_zone)
+                .unwrap_or_else(|| "Z".to_owned()),
             "EDT" => "-04:00".to_owned(),
             "EST" | "CDT" => "-05:00".to_owned(),
             "CST" | "MDT" => "-06:00".to_owned(),
             "MST" | "PDT" => "-07:00".to_owned(),
             "PST" => "-08:00".to_owned(),
-            _ => {
-                let digits = zone.get(1..).filter(|d| d.len() == 4)?;
-                number(digits)?;
-                let sign = zone.get(..1).filter(|s| matches!(*s, "+" | "-"))?;
-                format!("{sign}{}:{}", &digits[..2], &digits[2..])
-            }
+            _ => numeric_zone(zone)?,
         };
         Some(format!("{day}T{hour:02}:{minute:02}:{second:02}{offset}"))
     });
@@ -928,6 +1048,7 @@ mod tests {
             ("Fri, 25 Dec 2026 16:05:09", "2026-12-25"),
             ("25 December 2026", "2026-12-25"),
             ("25 Dec 2026 99:00:00 +0000", "2026-12-25"),
+            ("25 Dec 2026 16:05 GMT +0700", "2026-12-25T16:05:00+07:00"),
         ] {
             assert_eq!(date(written).as_deref(), Some(sent), "{written}");
         }
@@ -938,6 +1059,7 @@ mod tests {
             "25 Foo 2026",
             "25 Dec",
             "é é é é",
+            "25 Dec 5",
         ] {
             assert_eq!(date(bad), None, "{bad}");
         }
@@ -954,5 +1076,11 @@ mod tests {
         assert_eq!(quoted_printable(text, 99), (b"a=b c\nd=ZZ".to_vec(), false));
         assert_eq!(quoted_printable(text, 3), (b"a=b".to_vec(), true));
         assert_eq!(size(b"aGVs\r\nbG8=", "base64"), 5);
+        // A cut does not leave half a character.
+        for (text, kept) in [("a\u{e9}", 3), ("a", 1), ("", 0)] {
+            assert_eq!(whole_characters(text.as_bytes()), kept);
+        }
+        assert_eq!(whole_characters(b"a\xf0\x9f\x98"), 1);
+        assert_eq!(whole_characters(b"caf\xe9 "), 5);
     }
 }
