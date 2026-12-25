@@ -2,13 +2,13 @@
 
 **Status:** spike result (task #244). Linux is implemented and tested; Windows and macOS are designed from their documentation and **nothing on either has been run**.
 **Serves:** NFR-SEC-03, NFR-REL-03, FR-BIN-07, NFR-PRF-09. **Honours:** ADR-0004, ADR-0024, C-02. **Threats:** T-03, T-06.
-**Code:** `crates/serat-extract-worker` (`sandbox`, the `serat-extract-spike` child, `tests/sandbox.rs`).
+**Code:** the child's confinement in `crates/serat-extract-worker` (`sandbox`, the `serat-extract-spike` child, `tests/sandbox.rs`); the parent in `crates/serat-extract` (`child`, task #256).
 
 ## What the spike shows
 
 The child confines itself, reads one inherited descriptor (fd 0) to its end and writes stdout. The parent puts the memory limit on it before sending any input, and kills it on the clock. The tests show that `openat`, `socket`, `connect` and a read of any other descriptor each kill the child, and that the same calls succeed in an unconfined control arm.
 
-`run` and `ExtractError` in the spike are a stand-in for the supervisor, which belongs to `serat-extract` (ADR-0024). The spike does not speak the protocol of `contracts/extractor.rs`, and no format is parsed.
+The supervisor is `serat-extract` (ADR-0024, task #256). It speaks `contracts/extractor.rs`, puts the memory limit on the child, keeps the clock and spawns every worker from one thread that outlives them, which `PR_SET_PDEATHSIG` needs. `run` and `ExtractError` are now test support only (`crates/serat-extract-worker/tests/parent/mod.rs`), for the sandbox's own tests. Run through a link named `serat-extract-<format>`, the spike child speaks the protocol and stands in for a worker in the supervisor's tests; no format is parsed. The allow-list is pinned beside the extractor versions (`a_changed_allow_list_requires_a_look_at_every_extractor_version`, ADR-0024 Amendment 1 §2). On Linux the supervisor also runs each worker at niceness 10 (ADR-0024 decision 4 item 2). No worker runs on Windows or macOS yet, and the lowered priority there is owed with their confinement (#258, #259).
 
 ## Three operating systems
 
@@ -77,7 +77,7 @@ To repeat: `cargo test --release -p serat-extract-worker --test spawn_cost -- --
 | # | Task | Owner | Serves |
 |---|---|---|---|
 | #255 | Amend `contracts/extractor.rs` for findings 1 and 2 (done: ADR-0024 Amendment 1) | architect | NFR-SEC-03 |
-| #256 | `[P2/impl]` `serat-extract`: supervisor and cache on this sandbox | rust-core-dev | FR-BIN-07, FR-BIN-08, NFR-REL-03 |
+| #256 | `[P2/impl]` `serat-extract`: supervisor and cache on this sandbox (done) | rust-core-dev | FR-BIN-07, FR-BIN-08, NFR-REL-03 |
 | #257 | `[P2/impl]` PDF worker, then one task per format in D6's order | rust-core-dev | FR-BIN-05, FR-BIN-06 |
 | #258 | `[P2/impl]` Windows confinement: AppContainer and job object | rust-core-dev | NFR-SEC-03 |
 | #259 | `[P2/impl]` macOS confinement, including a memory limit | rust-core-dev | NFR-SEC-03 |

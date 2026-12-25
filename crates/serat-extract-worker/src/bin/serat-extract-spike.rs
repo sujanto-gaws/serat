@@ -1,6 +1,13 @@
-//! The spike's child (task #244): confines itself, then does what its first argument
-//! says, so the tests can watch the sandbox stop it. It extracts nothing and is not
-//! shipped.
+//! The test child (tasks #244 and #256): it extracts nothing and is not shipped.
+//!
+//! Run under its own name it is the sandbox spike: it confines itself, then does what
+//! its first argument says, so the tests can watch the sandbox stop it. Run through a
+//! link called `serat-extract-<format>` it speaks `contracts/extractor.rs` to the
+//! supervisor, well or badly as the name of the link's directory says (the supervisor
+//! passes no argument and no environment). The PDF worker (#257) replaces this.
+
+#[path = "spike/protocol.rs"]
+mod protocol;
 
 use std::io::{self, Read, Write};
 use std::process::ExitCode;
@@ -9,6 +16,9 @@ use serat_extract_worker::contract::{EXIT_FAILED, Limits};
 use serat_extract_worker::sandbox::confine;
 
 fn main() -> ExitCode {
+    if let Some(code) = protocol::run_if_linked() {
+        return code;
+    }
     let mut args = std::env::args().skip(1);
     let mode = args.next().unwrap_or_default();
     let memory = args

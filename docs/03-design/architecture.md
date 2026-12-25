@@ -1393,7 +1393,7 @@ An AST round-trip would be simpler to write and would lose the author's formatti
 
 ### Binary extraction
 
-The full contract is `contracts/extractor.rs`: the messages, limits, locators, failure kinds and cache record. ADR-0024 holds the decisions behind it. **Nothing speaks the contract yet.** `serat-extract-worker` holds the Linux sandbox of the #244 spike and no parser (`extraction-sandbox.md`); `serat-extract` arrives with #256. An extractor turns a binary into the same block rows a Markdown parser emits, which is why search, backlinks, embeddings and citations work on a PDF with no parallel code path.
+The full contract is `contracts/extractor.rs`: the messages, limits, locators, failure kinds and cache record. ADR-0024 holds the decisions behind it. **Status (task #256):** `serat-extract` speaks the supervisor's side: registry, cache, spawning and limits, behind the `AssetExtractor` and `AssetLocator` traits now in serat-core. Only Linux runs a worker. No format has a parser yet: the only worker is the test child in `serat-extract-worker` (`extraction-sandbox.md`), PDF is #257, and the queue that calls the extractor is #260. An extractor turns a binary into the same block rows a Markdown parser emits, which is why search, backlinks, embeddings and citations work on a PDF with no parallel code path.
 
 #### 7.1 Isolation
 
@@ -1885,7 +1885,7 @@ A path in the Where column marked *(planned)* names a repo-ready file **that is 
 | Conformance suite                       | grammar/conformance.md (the cases exist; the runner is #237) | FR-STR-06, FR-STR-07, FR-STR-08, FR-STR-10, P2 gate |
 | Write-back patcher, view undo, view-write echo | §6, §3.2, ADR-0008 Amendment 1, narrowed for views by #245 | FR-VIW-05, FR-VIW-06, FR-VIW-07, FR-VIW-08, FR-EDT-08, FR-VLT-06, NFR-MNT-03 |
 | Undo of a view write shared by two panes: **not designed** (§Open design questions) | ADR-0008, *Amendment 1, narrowed for views* | FR-EDT-08, FR-EDT-09, US-14 |
-| Extractor contract and worker protocol, with the file sent as bytes on stdin (contract written, not implemented) | §7, contracts/extractor.rs, ADR-0024 with Amendment 1 | FR-BIN-05..10, FR-BIN-16, FR-BIN-19, FR-NAV-08, NFR-SEC-03, NFR-REL-03 |
+| Extractor contract and worker protocol, with the file sent as bytes on stdin (supervisor and cache implemented, task #256; no parser yet, #257) | §7, contracts/extractor.rs, ADR-0024 with Amendment 1 | FR-BIN-05..10, FR-BIN-16, FR-BIN-19, FR-NAV-08, NFR-SEC-03, NFR-REL-03 |
 | Extraction cache: `.serat/extract/`, by content hash and extractor version | §7.2, ADR-0024 | FR-BIN-08, C-02 |
 | Assets are ordinary rows: sidecars, and no second query path | §7, §7.3, ADR-05 | FR-BIN-02, FR-BIN-04                                              |
 | P1 assets: `assets` table (MIME by extension, size), sidecar pairing by name, paired tree entry, attachment links, viewer bytes via `serat-asset` | §7.4, ADR-0005, ADR-0017, threat-model.md T-10 | FR-BIN-01, FR-BIN-02, FR-BIN-03, FR-BIN-11, FR-BIN-12, FR-VLT-08, NFR-SEC-01, NFR-SEC-06 |

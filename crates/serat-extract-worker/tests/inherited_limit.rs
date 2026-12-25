@@ -6,12 +6,14 @@
 //! can fail here.
 #![cfg(target_os = "linux")]
 
+mod parent;
+
 use std::fs::File;
 use std::path::Path;
 
+use parent::run;
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use serat_extract_worker::contract::Limits;
-use serat_extract_worker::sandbox::run;
 
 #[test]
 fn a_lower_inherited_hard_limit_is_kept_not_raised() {

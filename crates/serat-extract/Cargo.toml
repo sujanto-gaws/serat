@@ -1,0 +1,29 @@
+# The extraction supervisor and cache (ADR-0004, ADR-0024). It parses no format: the
+# parsers are in serat-extract-worker, which it knows only as files to run.
+[package]
+name = "serat-extract"
+description = "Extractor registry, extraction cache and child-process supervision."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+serat-core = { workspace = true }
+# For contracts/extractor.rs, taken as a module with #[path].
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Safe prlimit (the workspace forbids `unsafe`). Already in the tree through tempfile
+# and serat-extract-worker; MIT or Apache-2.0.
+rustix = { version = "1.1.4", features = ["process"] }
+
+[dev-dependencies]
+blake3 = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

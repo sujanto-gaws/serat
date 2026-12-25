@@ -6,12 +6,14 @@
 //! ```
 #![cfg(target_os = "linux")]
 
+mod parent;
+
 use std::fs::File;
 use std::path::Path;
 use std::time::Instant;
 
+use parent::run;
 use serat_extract_worker::contract::Limits;
-use serat_extract_worker::sandbox::run;
 
 #[test]
 #[ignore = "a measurement, run by hand with --release"]
