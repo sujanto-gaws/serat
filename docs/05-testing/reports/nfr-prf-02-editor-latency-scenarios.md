@@ -147,18 +147,16 @@ In these "after" runs the harness drew the cached table 30 times before the scor
 
 Serves NFR-PRF-02, FR-STR-10, US-13. A table of more than 30 lines now draws only the lines in view, six beyond each edge and the line that holds the tab stop (`app/src/editor/queryWindow.ts`); the chunked draw of #309 fills that window and no more. In the harness, "all rows painted" now means the window is filled.
 
-**Basis.** 2026-12-25, the same shared container (4 CPUs), headless Chromium 159.0.8154.112, R = 16.70 ms, not gate-eligible. Other work was running, and the load average is given with each figure. Figures are strict / swept.
+**Basis.** 2026-12-25, a shared container (4 CPUs) with other work running, headless Chromium 159.0.8154.112, R = 16.70 ms, not gate-eligible. Figures are strict / swept; the load average is the one each scenario prints at its end. "Final" is this change after review. "Reviewed" is `214900b`, the head the code review read, run alternately with it in the same session. "Reviewer" is the code review's own run of `214900b`.
 
-| | #319 | Load average |
-|---|---|---|
-| Cached 100 rows: key leaving the fence, on time | 99.4% / 99.4%, PASS / INDETERMINATE | 2.8/3.4/3.9 |
-| The same, an earlier run | 97.0% / 97.2%, INDETERMINATE | 6.5/5.4/5.8 |
-| Cached 100 rows: the #309 base, run after | 97.2% / 95.2%, INDETERMINATE | 6.3/5.4/4.5 |
-| Cached 100 rows: the #309 base, another run | 100.0% / 99.8%, PASS | 2.0/2.8/4.1 |
-| Fresh 500 rows: key at a random moment of the draw, on time (n=50) | 96.0% / 96.0%, INDETERMINATE (p95 frames 1) | 2.1/4.1/5.2 |
-| Fresh 500 rows: answer to the window filled, p50/p95 | 66/101 and 61/89 ms | 2.1/4.1/5.2 |
-| Key sent as the answer arrives, on time | 86.0% / 98.0% | 2.1/4.1/5.2 |
-| Typing, one redraw a second, on time | 99.2% / 99.8%, PASS | 2.1/4.1/5.2 |
-| Typing, same place, no redraw | 99.0% / 100.0%, PASS | 2.1/4.1/5.2 |
+| On time unless said | Final | Reviewed | Reviewer |
+|---|---|---|---|
+| Cached 100 rows: key leaving the fence | 99.8% / 99.8%, PASS (load 2.0) | 99.6% / 99.8%, PASS (load 2.5) | 98.0% / 97.2%, INDETERMINATE (load 3.6) |
+| Fresh 500 rows: key at a random moment of the draw (n=50) | 90.0% / 92.0% (load 3.6) | 82.0% / 94.0% (load 4.1) | 80% / 90% (load 4.2) |
+| Typing, one redraw a second | 98.6% / 97.4% (load 3.6) | 92.8% / 99.8% (load 4.1) | 98.2% / 96.8%, INDETERMINATE |
+| Typing, same place, no redraw | 99.4% / 94.4% (load 3.6) | 94.0% / 97.6% (load 4.1) | not given |
+| Key sent as the answer arrives | 94.0% / 96.0% (load 3.6) | 70.0% / 82.0% (load 4.1) | not given |
 
-The load average is the one printed at the end of each scenario. The cached-100 verdict follows the load on this container, for the base as for this change, so no difference between the two is shown. The mid-draw key meets the 95% share but not the harness's PASS verdict, which also needs 95% with the deadline 4 ms earlier. A quiet or hosted sitting decides (ADR-0019).
+Earlier runs on this branch show the spread: cached 100 rows 94.2% / 94.4% at load 6.1; mid-draw key 96.0% / 96.0% at load 2.1 to 5.2, and 92.0% / 72.0% at load 3.8 to 5.7. That 96% did not reproduce.
+
+**What is left. NFR-PRF-02 stays open.** The mid-draw key is not reliably at 95% on this container, and the figures move with its load. A quiet or hosted sitting decides (ADR-0019).
