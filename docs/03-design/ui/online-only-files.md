@@ -15,7 +15,7 @@ A cloud outline, the shape the sync clients already use for this, so it needs no
 |---|---|
 | Drawing | Outline only, no fill, stroke 1.3 on a 16-unit box, `currentColor` |
 | Colour | `--serat-text-secondary`, also on hovered and selected rows |
-| Size | 16px square in tree rows, switcher rows and the pane; 14px in the status strip and embed placeholders |
+| Size | 16px square everywhere (the `tokens.json` iconography size): tree and switcher rows, pane, status strip and embed placeholders |
 | Tree row | Last item, pushed to the right end (`margin-inline-start: auto`, 8px minimum gap). The name truncates first; the mark never shrinks. A paired asset row follows the asset. Folders are never marked |
 | Switcher row | Directly after the title, before alias and folder |
 | Accessible name | The SVG is `aria-hidden`. The row or option name ends `, online only` |
@@ -39,7 +39,7 @@ It takes the editor's place for the one file the user is opening. The editor and
                  still finish the download.
 ```
 
-Centred column, 2rem padding, at most 360px of text. File name in `ui` 600, everything else `--serat-text-secondary`. The bar is a native `<progress>`, `min(320px, 100%)` wide, `accent-color: --serat-accent-interactive`. Buttons are secondary (components.md §6), at least 24px high.
+Centred column, `space.8` (32px) padding, at most 360px of text. The 360px and the bar's 320px are this pane's own dimensions; no token holds them. File name in `ui` 600, everything else `--serat-text-secondary`. The bar is a native `<progress>`, `min(320px, 100%)` wide, `accent-color: --serat-accent-interactive`. Buttons are secondary (components.md §6), at least 24px high.
 
 ### States
 
@@ -53,7 +53,7 @@ Centred column, 2rem padding, at most 360px of text. File name in `ui` 600, ever
 
 ### The progress line
 
-The progress line is in the pane, not in the strip. Progress belongs to the file, and there is never a download without its pane, because replacing the pane cancels it.
+The progress line is in the pane, not in the strip. Progress belongs to the file, and a pane's download never outlives its pane, because replacing the pane cancels it. An embed's download shows its progress in its placeholder (below).
 
 | Bytes read | Size known | Bar | Amount line |
 |---|---|---|---|
@@ -95,10 +95,10 @@ The dashed outline is the tree's existing sign for "not here yet". `ui` family, 
 | Image embed, live preview and split preview | Only after the `<img>` fails: one `asset_info` without `hydrate`; `local === false` gives this placeholder, anything else the existing one |
 | `![[note]]`, `![[note#…]]` transclusion | `read_file` answers `NotLocal` |
 | Hover and link previews | The same answer. These are not built; when they are, closing the card cancels its download |
-| PDF or other binary embed chip | The chip carries the mark. Activating it opens the viewer, which is an explicit open and downloads |
+| PDF or other binary embed chip | The chip carries the mark, from `AssetInfo::local` of the asset's path (`asset_info` without `hydrate`, which opens nothing). Activating it opens the viewer, which is an explicit open and downloads |
 
 - `Download` makes one `hydrate` call for one path. There is no "download all", also when a note embeds many online-only files.
-- Download state is kept by path, outside the widget. CodeMirror destroys widgets on scroll and reveal, and that must not cancel. Closing or replacing the host note cancels, unless the user is now opening that same file, in which case the pane takes over the call in flight.
+- Download state is kept by path, outside the widget. CodeMirror destroys widgets on scroll and reveal, and that must not cancel. A download is cancelled only when the last surface waiting for that path goes: closing or replacing a host note does not cancel while another placeholder or the pane awaits the same file. If the user opens that file, the pane takes over the call in flight.
 - A click on the button does not move the caret or reveal the source. A click elsewhere on the placeholder behaves as on any widget.
 - When the download ends the widget must request the image again, so its identity includes a counter that the download advances.
 
@@ -109,12 +109,12 @@ No new default chord.
 | Where | Keys |
 |---|---|
 | Opening a file from the tree, switcher, link, search or backlinks | As for any file. If the pane appears where focus would have gone to the editor, the pane takes it |
-| `⌘2` | Focuses the pane while it stands in for the editor |
+| `⌘2` (`Ctrl+2`) | Command `Focus editor pane` (`editor.focus`, `Mod-2`). It focuses the pane while the pane stands in for the editor, otherwise the editor. Nothing registers it yet |
 | Pane | `Tab` reaches `Download`, `Cancel` or `Retry`. `↵` and `Space` activate. `Esc`, with focus inside the pane, is `Cancel` while downloading |
 | After `Cancel` | Focus moves to `Download` |
-| Download ends with focus inside the pane | Focus moves to the editor or viewer. With focus elsewhere, it stays there |
+| Download ends | Serat moves no focus (ADR-0018 Amendment 1), also when focus was inside the pane. `⌘2` (`Ctrl+2`) reaches the editor |
 | Embed placeholder | Its button is in the Tab order |
-| Palette | `Show files online only` (`vault.online-only`), `Download online-only file` (`file.download`: the pane's file, or the embed the cursor is in), `Cancel download` (`file.download-cancel`: the same target). Unavailable rows stay listed with their reason |
+| Palette | `Focus editor pane` (`editor.focus`), `Show files online only` (`vault.online-only`), `Download online-only file` (`file.download`: the pane's file, or the embed the cursor is in), `Cancel download` (`file.download-cancel`: the same target). Unavailable rows stay listed with their reason |
 | List | `Esc` closes and returns focus to the strip button; `Tab` reaches the rows and each `Open` |
 
 The two palette commands make the actions reachable while the cursor's line shows embed source instead of the placeholder.
@@ -124,7 +124,7 @@ The two palette commands make the actions reachable while the cursor's line show
 | Width | Behaviour |
 |---|---|
 | Below `layout.breakpoint-narrow` | No change to the pane |
-| Below `layout.breakpoint-compact` | Pane padding 1rem, long names break anywhere. The list spans the window above the strip. The mark stays in the tree flyover |
+| Below `layout.breakpoint-compact` | Pane padding `space.5` (16px), long names break anywhere. The list spans the window above the strip. The mark stays in the tree flyover |
 
 ## Accessibility
 
@@ -140,11 +140,11 @@ The two palette commands make the actions reachable while the cursor's line show
 
 ## Changes to the #296 build
 
-1. `CloudGlyph`: fixed 16px (14px in the strip), not `1em`; wrapper with `title="Stored online only"`.
+1. `CloudGlyph`: fixed 16px everywhere, not `1em`; wrapper with `title="Stored online only"`.
 2. Tree row: the mark is the last item, at the right end.
 3. Pane: at zero bytes with a known size, show `12.0 MiB to download` and keep the bar indeterminate, also on the first event.
-4. Pane: `Esc` cancels; focus goes to `Download` after cancel and to the editor or viewer after completion when it was inside the pane; `⌘2` focuses the pane.
-5. Pane: labelled by the file name; buttons at least 24px high; 1rem padding below 720px.
+4. Pane: `Esc` cancels; focus goes to `Download` after cancel; completion moves no focus. Register `Focus editor pane` (`editor.focus`, `Mod-2`, `Ctrl+2` on Windows and Linux) in the `CommandRegistry`, focusing the pane when it stands in for the editor.
+5. Pane: labelled by the file name; buttons at least 24px high; `space.5` padding below 720px.
 6. Palette: add `file.download` and `file.download-cancel`.
 7. Copy: the two "nothing to show" strings in `index-state-copy.md`.
 8. Merge: this branch's components.md paragraph and `index-state-copy.md` section replace the provisional ones.
