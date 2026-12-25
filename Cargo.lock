@@ -3332,6 +3332,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "serat-sq"
+version = "0.0.0"
+dependencies = [
+ "serat-core",
+]
+
+[[package]]
 name = "serat-vault"
 version = "0.0.0"
 dependencies = [

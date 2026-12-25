@@ -1,0 +1,17 @@
+[package]
+name = "serat-sq"
+description = "SQ: lexer, parser, typechecker and lowering to exactly one SQL statement. Executes nothing."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+# serat-core only (architecture §2.1). No database: tests/dependency_rule.rs forbids
+# rusqlite here.
+[dependencies]
+serat-core = { workspace = true }
+
+[lints]
+workspace = true
