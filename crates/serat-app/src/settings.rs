@@ -205,13 +205,25 @@ pub struct Loaded {
     pub problems: Vec<SettingsProblem>,
 }
 
+/// Copies a file with a value that cannot be used to `<name>.toml.bad` (one,
+/// overwritten), before any save can replace what the user wrote. Returns what
+/// happened, for the log.
+fn keep_bad_copy(path: &Path) -> String {
+    let bad = path.with_extension("toml.bad");
+    match std::fs::copy(path, &bad) {
+        Ok(_) => format!("a copy is kept at {}", bad.display()),
+        Err(err) => format!("no copy could be kept at {}: {err}", bad.display()),
+    }
+}
+
 impl Loaded {
     /// Defaults, because the whole of `path` could not be used.
     fn unusable(path: &Path, why: &str, detail: &str) -> Self {
+        let kept = keep_bad_copy(path);
         Self {
             settings: Settings::default(),
             path: Some(path.to_path_buf()),
-            problem: Some(format!("{} {why}: {detail}", path.display())),
+            problem: Some(format!("{} {why}: {detail}; {kept}", path.display())),
             problems: vec![SettingsProblem {
                 key: String::new(),
                 found: clip(detail.lines().next().unwrap_or_default()),
@@ -266,8 +278,7 @@ impl Settings {
             Err(err) => return Loaded::unusable(path, "could not be read", &err.to_string()),
         };
 
-        let invalid =
-            "is not valid settings, so defaults are in use and the file is left untouched";
+        let invalid = "is not valid settings, so defaults are in use";
         let mut table = match toml::from_str::<toml::Table>(&text) {
             Ok(table) => table,
             Err(err) => return Loaded::unusable(path, invalid, &err.to_string()),
@@ -283,7 +294,12 @@ impl Settings {
                             format!("{} is {}, so {} is in use", p.key, p.found, p.replaced_with)
                         })
                         .collect();
-                    format!("{}: {}", path.display(), list.join("; "))
+                    format!(
+                        "{}: {}; {}",
+                        path.display(),
+                        list.join("; "),
+                        keep_bad_copy(path)
+                    )
                 }),
                 problems,
                 ..defaults()
@@ -376,11 +392,14 @@ mod tests {
         let loaded = Settings::load_from(&path);
         assert_eq!(loaded.settings, Settings::default());
         let problem = loaded.problem.expect("a malformed file is reported");
-        assert!(problem.contains("left untouched"), "{problem}");
+        assert!(problem.contains("settings.toml.bad"), "{problem}");
 
-        // And the bad file is still there: a parse failure must not delete the user's
-        // settings on its way past.
-        assert!(path.exists());
+        // Loading does not touch the file, and the copy survives the save that does.
+        let original = "last_vault = [ this is not toml";
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), original);
+        loaded.settings.save_to(&path).expect("save");
+        let bad = dir.join("settings.toml.bad");
+        assert_eq!(std::fs::read_to_string(&bad).expect("copy"), original);
     }
 
     #[test]
@@ -507,6 +526,22 @@ mod tests {
         assert_eq!(loaded.problems.len(), 1);
         assert_eq!(loaded.problems[0].key, "", "empty key: the whole file");
         assert!(!loaded.problems[0].found.is_empty());
+    }
+
+    #[test]
+    fn a_bad_value_or_bad_encoding_is_copied_and_a_good_file_is_not() {
+        let dir = temp_dir("bad-copy");
+        let path = dir.join("settings.toml");
+        let bad = dir.join("settings.toml.bad");
+        std::fs::write(&path, "[editor]\nlive_preview = true\n").expect("write");
+        let _ = Settings::load_from(&path);
+        assert!(!bad.exists());
+
+        for bytes in [&b"# mine\n[ui]\ntheme = 3\n"[..], &b"\xff\xfe"[..]] {
+            std::fs::write(&path, bytes).expect("write");
+            assert_eq!(Settings::load_from(&path).problems.len(), 1);
+            assert_eq!(std::fs::read(&bad).expect("copy"), bytes, "overwritten");
+        }
     }
 
     #[test]

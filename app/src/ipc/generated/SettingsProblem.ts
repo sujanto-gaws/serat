@@ -2,7 +2,7 @@
 
 /**
  * One settings value that could not be used, and what is in use instead
- * (task #263; NFR-USE-03, NFR-REL-02). Both strings come from a hand-edited
+ * (task #263; NFR-USE-03, US-29, US-38). Both strings come from a hand-edited
  * file: the front end renders them as text only.
  */
 export type SettingsProblem = { 
