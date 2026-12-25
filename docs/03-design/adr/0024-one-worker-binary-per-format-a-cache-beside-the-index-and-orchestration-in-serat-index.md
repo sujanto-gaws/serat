@@ -250,10 +250,10 @@ pub struct DocumentMeta { title, author, created, modified }
 **Rules for the worker**
 
 - It reports what the file says and guesses nothing. A date-time with no offset is sent as its day alone, because an assumed offset would be invented. A date that is not at least a whole day is left out.
-- White space and control characters become single spaces, the ends are trimmed, and an over-long text is cut at a character boundary. An empty field is left out, and so is a `meta` with no field.
+- Runs of white space and control characters become one space. A control character is one for which `char::is_control` holds, here and in the supervisor's check, so that an honest file cannot become a cached `ProtocolViolation`. After that, the ends are trimmed, and an over-long text is cut at a character boundary. An empty field is left out, and so is a `meta` with no field.
 - Metadata that is missing, unreadable or cut never fails the extraction and never sets `truncated`. That flag is about the text, and it would make the entry a miss when the limits change.
 
-**Rules for the supervisor.** `DocumentMeta::check` refuses an empty field, a control character, a field over its ceiling and a date not in one of the two forms. It runs where `Block::check` does: on the stream, where a failure is a `ProtocolViolation`, and on a cache entry read back, where it is damage (NFR-SEC-03).
+**Rules for the supervisor.** `DocumentMeta::check` refuses an empty field, a control character (`char::is_control`), a field over its ceiling and a date not in one of the two forms. It runs where `Block::check` does: on the stream, where a failure is a `ProtocolViolation`, and on a cache entry read back, where it is damage (NFR-SEC-03).
 
 **Why the ceilings are this low.** They are constants, not `Limits`, and it is the terminal line that sets them. `cache.rs` reads only the last 8 KiB of an entry to find that line (`TAIL_BYTES`), and the worker keeps 4 KiB of the stream for `Hello` and it (`STREAM_RESERVE`). With control characters refused, JSON at most doubles a text. So the largest line is about 2 x 1,536 + 50 + 160 bytes, or 3.3 KB, and fits both. The cache header does not carry metadata.
 
@@ -283,7 +283,7 @@ It is collected now because a format that starts later must bump its version, an
 | PPTX | `s:7` | Slides from 1 in presentation order, hidden ones included. Speaker notes carry their slide's locator |
 | DOCX | `sec:3` | Heading paragraphs in body order; 0 is what comes before the first |
 | EPUB | `sec:3` | Spine items from 1, non-linear and unreadable ones included |
-| EML | `sec:1` | MIME parts from 1, depth first. The whole message is part 1, multipart containers count, and so do parts that are not read |
+| EML | `sec:1` | MIME parts from 1, depth first. The whole message is part 1, multipart containers count, and so do parts that are not read. An attached message (`message/rfc822`) is one part; its inner parts are not counted |
 
 - **What cannot be read still counts**, so a number does not move when a later version reads more.
 - **DOCX has no page or paragraph number.** Pages exist only once something lays the file out, and a paragraph number tells a reader nothing. `heading_path` gives the section its name.
@@ -303,9 +303,9 @@ It stays as `FailureKind::is_cacheable` has it. The same bytes and the same extr
 | `TooLarge` | Always | Yes |
 | `ContentChanged`, `Io`, `ConfinementUnavailable` | Never | Not applicable |
 
-So `Encrypted` is tried again when the bytes change, when the extractor's version changes or when the user asks, and **not** when the limits change. Removing the password changes the bytes, so that file is extracted without any special rule. A file that opens with an empty password is not `Encrypted`: it is read.
+So `Encrypted` is tried again when the bytes change or when the extractor's version changes, and **not** when the limits change. **A retry at the user's request, which decision 5 also allows, is not built in P2:** no requirement asks for it, and `AssetExtractor::extract` answers from a cached failure for as long as it serves (`CacheHeader::serves`). Removing the password changes the bytes, so that file is extracted without any special rule. A file that opens with an empty password is not `Encrypted`: it is read.
 
-**Supplying a password is not designed and has no requirement.** Caching does not close it off, because a request that carries a password is the user asking. It does need its own decision first: the text of a protected document would lie in plain form in the cache and the index.
+**Supplying a password is not designed and has no requirement.** Caching does not close it off, but it needs a way past the cached failure, and its own decision first: the text of a protected document would lie in plain form in the cache and the index.
 
 ### 4. What bumps which version
 
