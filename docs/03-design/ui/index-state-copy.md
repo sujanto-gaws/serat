@@ -161,6 +161,25 @@ The control shows the mode the page paints. Forced Light or Dark comes from `dat
 - One user change makes one announcement; hydration and OS changes make none.
 - Below 720px the visible text has no parenthesis and the accessible name still has it.
 
+## Settings problems (#263)
+
+Serves: NFR-USE-03, FR-PLT-05 · US-29, US-38. Source: `BootInfo::settings_problems` (`contracts/ipc.rs`), read once at launch. Absent or empty renders nothing.
+
+| Case | Visible text |
+|---|---|
+| One value replaced | `Settings: 1 value was invalid and replaced` |
+| N values replaced | `Settings: N values were invalid and replaced` |
+| Whole file unusable (`key` is empty) | `Settings: the file could not be used, so defaults are in effect` |
+
+- **The line** is a text button in the strip's left group, after the refused-names count. It toggles an anchored, non-modal list, one row each: `<key>: <found> → <replaced_with>` (the whole-file row reads `settings file: <reason> → the defaults`). `found` is in the row, not a tooltip, so it is reachable without a pointer.
+- **Under the list:** `Changing a setting, opening another vault or starting on a different note rewrites the settings file with the values in use. Serat keeps a copy of the old file beside it, as settings.toml.bad, when it can read it.`
+- **The file:** restoring the remembered vault and note writes nothing. At load, a file with any problem is copied to `settings.toml.bad` (one, overwritten).
+- **Dismiss:** a `×` button (accessible name `Dismiss settings notice`) removes the notice until Serat closes. Focus then goes where the refused-names panel sends it when its button is gone.
+- **Keyboard:** native buttons in the strip's Tab order; `Escape` closes the list and returns focus to the line.
+- **Announcement:** the visible line, once, politely, after launch.
+- **Untrusted text:** keys and values come from a hand-edited file and are rendered as text, with control and bidi characters shown as escapes.
+- **Appearance:** the refused-names count's treatment: `text-secondary` at rest, `text-primary` and underline on hover and focus; the list uses `surface-overlay`, `border-hairline`, `radius.md`, `elevation.overlay`. No alarm colour and no motion.
+
 ## Query blocks (#289)
 
 Serves: FR-STR-07, FR-STR-10, NFR-PRF-05, NFR-USE-02 · US-11, US-12, US-13. Basis: `query-block.md`, ADR-0022 Amendment 1, ADR-0021 Amendment 1 §4, `contracts/ipc.rs` `QueryWarning` and `IpcError` (task #285). The words are shown in the block, not in the status strip. The rules above on internal words and fake progress apply here too.

@@ -636,7 +636,7 @@ pub(crate) fn apply_window_theme<R: tauri::Runtime>(
 ///
 /// Tauri's, or a start that was asked to be benchmarked and could not be.
 pub fn run(startup: Arc<Startup>, boot: Boot) -> Result<ExitCode, Box<dyn std::error::Error>> {
-    let (state, settings_problem) = AppState::new(startup, boot);
+    let (state, settings_problem, settings_problems) = AppState::new(startup, boot);
     if let Some(problem) = settings_problem {
         eprintln!("serat: {problem}");
     }
@@ -873,6 +873,7 @@ pub fn run(startup: Arc<Startup>, boot: Boot) -> Result<ExitCode, Box<dyn std::e
                 vault_id,
                 open: note,
                 exit_after_ready: state.boot.exit_after_ready,
+                settings_problems,
             })?;
 
             // Our work on the main thread ends here; everything after it until the
@@ -1718,12 +1719,18 @@ mod tests {
             vault_id: Some("v1".into()),
             open: Some("a.md".into()),
             exit_after_ready: true,
+            settings_problems: vec![ipc::SettingsProblem {
+                key: "ui.theme".into(),
+                found: "3".into(),
+                replaced_with: "system".into(),
+            }],
         })
         .expect("serialise");
         assert!(json.contains("\"vault\":\"D:/vault\""), "{json}");
         assert!(json.contains("\"vault_id\":\"v1\""), "{json}");
         assert!(json.contains("\"open\":\"a.md\""), "{json}");
         assert!(json.contains("\"exit_after_ready\":true"), "{json}");
+        assert!(json.contains("\"key\":\"ui.theme\""), "{json}");
     }
 
     #[test]
