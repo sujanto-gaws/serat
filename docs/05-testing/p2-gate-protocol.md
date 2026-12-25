@@ -100,6 +100,7 @@ The report uses ADR-0019 §8's two columns and never merges them.
 | NFR-PRF-05: 500 rows over 20,000 notes, under 100 ms p95 (TC-036) | Every query shape in the suite over the benchmark vault; the worst shape gates | Job green on the gate head on a gate-eligible runner (ubuntu-latest), runner named | Determinate, gate-eligible `--profile reference` run on RM-1, scanner on |
 | NFR-PRF-09: extraction throughput (TC-035) | Per format, MiB/s and pages/s, empty and full cache as separate arms (ADR-0024 §4). Never counted against NFR-PRF-04 | As above | As above |
 
+- **FR-STR-05's range scan** (TC-036-RANGE, `bench/budget/tests/range_scan.rs`, job `prf05-range-scan` on ubuntu-latest and windows-latest, both asserting) is one sub-case of the NFR-PRF-05 row. A green cell for it does not fill that row.
 - **A budget is enforced for the gate only with its RM-1 gate figure.** A Linux or report-only result does not substitute. With no gate figure the row reads "owed" and the gate is not GO.
 - **ubuntu-latest asserts.** Any Windows job for either budget starts `Always`, and is classed `WhenGateEligible` only once ADR-0019 §2's three conditions are recorded from its runs. Plan §4 F.4 (and task #242's wording) give it a report-only Windows job from the start; plan F.4 to be corrected.
 - **NFR-PRF-09 has no threshold yet.** The first runs propose one, and product-analyst records it in the PRD before the gate run. A budget without a limit cannot pass.
