@@ -34,6 +34,7 @@ It is pure Rust with one dependency (`libc`), maintained by the rust-vmm project
 | Format | Read | Not read |
 |---|---|---|
 | PDF | The text operators of each page and of the form XObjects it draws, mapped to Unicode by the font's `ToUnicode` map or encoding. One `para` block per page that has text, located `p:n` (a page past 64 KiB of text is split under one locator); the page count; `needs_ocr` when no page has text; the title, author and dates of the information dictionary, in `Done::meta` (ADR-0024 Amendment 2 §1; kept in the cache only; over-long text is cut, and a date that cannot be read is left out). An invisible (OCR) text layer is read like any other. A file encrypted with an empty user password is read | Text in a font with no mapping to Unicode, above all a composite (`Type0`) font, Identity-H/V or a CJK CMap such as `90ms-RKSJ-H`, with no usable `ToUnicode` map: it is left out and the result is `truncated`, so it is not read as absent; so is a code that a partial map does not cover. Images (no OCR); form fields; annotations; the outline; XMP, and the rest of the information dictionary; byte or character offsets, which the contract's locators do not carry. Word and line breaks are inferred from the text operators, not measured from glyph widths, and follow content-stream order |
+| CSV, TSV | RFC 4180 records, UTF-8, a byte-order mark stripped, CRLF or LF. The delimiter (comma, semicolon, tab or pipe) is found from the first 64 KiB, never from the file name. One `table` block per run of at most 50 records, fewer where the text would pass 64 KiB or the cells 16,384, located `A1:D50`; record 1 is in the first block, header or not. Cells are text, in `rows` and, tab-joined, in the block text; a control character becomes a space. A record too large for one block is split into text-only blocks under its own locator, with no `rows`. An unterminated quote takes the rest of the file as its cell | Other encodings: a UTF-16 file is `unsupported`, and bytes that are not UTF-8 are replaced and the result is `truncated`. No `Done::meta`, no page count |
 
 PDF failures: a file that needs a password is `encrypted`; a security handler that is not read, and an object or cross-reference stream that expands past 64 MiB, are `unsupported`; a file with no readable page, and a parser panic, are `malformed`. A page whose content, or a form, passes a bound (64 MiB of content for a page, forms 4 deep, 4096 forms for a page) is left out in whole or part and the result is `truncated`, as is text in an unmapped font. A refused allocation aborts and is `crashed`, and so is one known parser flaw: `lopdf` resolves a chain of indirect stream lengths by unbounded recursion, so a crafted chain of some thousands overflows the stack. The process boundary holds it to that file.
 
@@ -44,8 +45,9 @@ Third-party parsers in the worker (NFR-SEC-07). The supervisor links none of the
 | Crate | For | Licence | Maintenance (read 2026-12-25) | Transitive |
 |---|---|---|---|---|
 | `lopdf` 0.48, default features off | PDF | MIT | J-F-Liu/lopdf, on crates.io since 2016; eight releases from June to December 2026 | 55 crates on Linux, 25 of them new to `Cargo.lock`; all permissive and on the `deny.toml` list. Pure Rust: no `links` key and no C build (`miniz_oxide`) |
+| `csv` 1.4 | CSV, TSV | Unlicense OR MIT | BurntSushi/rust-csv | `csv-core`, `itoa`, `ryu`, `serde_core`, `memchr`; all on the `deny.toml` list. Pure Rust |
 
-Default features are off because `rayon` starts threads, which the allow-list kills. The encryption crates (`aes`, `md-5`, `sha2` and their like) cannot be switched off.
+Default features are off (`lopdf`) because `rayon` starts threads, which the allow-list kills. The encryption crates (`aes`, `md-5`, `sha2` and their like) cannot be switched off.
 
 Rejected: `pdf-extract` (built on `lopdf`, and prints to stdout, which is the protocol's); `hayro-interpret` (a renderer: text would be rebuilt glyph by glyph, with image and font codecs in the process that are not needed for text).
 
@@ -98,7 +100,7 @@ To repeat: `cargo test --release -p serat-extract-worker --test spawn_cost -- --
 |---|---|---|---|
 | #255 | Amend `contracts/extractor.rs` for findings 1 and 2 (done: ADR-0024 Amendment 1) | architect | NFR-SEC-03 |
 | #256 | `[P2/impl]` `serat-extract`: supervisor and cache on this sandbox (done) | rust-core-dev | FR-BIN-07, FR-BIN-08, NFR-REL-03 |
-| #257 | `[P2/impl]` PDF worker (done), then one task per format in D6's order | rust-core-dev | FR-BIN-05, FR-BIN-06 |
+| #257 | `[P2/impl]` PDF worker (done), CSV worker (#292, done), then one task per format in D6's order | rust-core-dev | FR-BIN-05, FR-BIN-06 |
 | #258 | `[P2/impl]` Windows confinement: AppContainer and job object | rust-core-dev | NFR-SEC-03 |
 | #259 | `[P2/impl]` macOS confinement, including a memory limit | rust-core-dev | NFR-SEC-03 |
 | #260 | `[P2/impl]` the extraction queue in `serat-index` (ADR-0024 decision 4) | rust-core-dev | FR-BIN-09 |
