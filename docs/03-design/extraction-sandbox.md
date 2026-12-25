@@ -72,13 +72,13 @@ To repeat: `cargo test --release -p serat-extract-worker --test spawn_cost -- --
 
 ## Follow-up tasks
 
-| Task | Owner | Serves |
-|---|---|---|
-| Amend `contracts/extractor.rs` for findings 1 and 2 | architect | NFR-SEC-03 |
-| `[P2/impl]` `serat-extract`: supervisor and cache on this sandbox | rust-core-dev | FR-BIN-07, FR-BIN-08, NFR-REL-03 |
-| `[P2/impl]` PDF worker, then one task per format in D6's order | rust-core-dev | FR-BIN-05, FR-BIN-06 |
-| `[P2/impl]` Windows confinement: AppContainer and job object | rust-core-dev | NFR-SEC-03 |
-| `[P2/impl]` macOS confinement, including a memory limit | rust-core-dev | NFR-SEC-03 |
-| `[P2/impl]` the extraction queue in `serat-index` (ADR-0024 decision 4) | rust-core-dev | FR-BIN-09 |
-| Index status: extraction off, and why | tauri-app-dev | FR-BIN-10 |
-| Ship and sign the worker binaries with the app | release-engineer | NFR-SEC-03 |
+| # | Task | Owner | Serves |
+|---|---|---|---|
+| #255 | Amend `contracts/extractor.rs` for findings 1 and 2 | architect | NFR-SEC-03 |
+| #256 | `[P2/impl]` `serat-extract`: supervisor and cache on this sandbox | rust-core-dev | FR-BIN-07, FR-BIN-08, NFR-REL-03 |
+| #257 | `[P2/impl]` PDF worker, then one task per format in D6's order | rust-core-dev | FR-BIN-05, FR-BIN-06 |
+| #258 | `[P2/impl]` Windows confinement: AppContainer and job object | rust-core-dev | NFR-SEC-03 |
+| #259 | `[P2/impl]` macOS confinement, including a memory limit | rust-core-dev | NFR-SEC-03 |
+| #260 | `[P2/impl]` the extraction queue in `serat-index` (ADR-0024 decision 4) | rust-core-dev | FR-BIN-09 |
+| #261 | Index status: extraction off, and why | tauri-app-dev | FR-BIN-10 |
+| #262 | Ship and sign the worker binaries with the app | release-engineer | NFR-SEC-03 |

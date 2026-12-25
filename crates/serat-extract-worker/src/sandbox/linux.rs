@@ -27,7 +27,9 @@ pub(super) fn confine(memory_bytes: u64) -> Result<(), ExtractError> {
 }
 
 fn apply(memory_bytes: u64) -> Result<(), Box<dyn std::error::Error>> {
-    // The app can die without killing us.
+    // The app can die without killing us. The signal fires when the *thread* that
+    // spawned this process exits, not the app: a supervisor must keep that thread
+    // alive for as long as the child.
     set_parent_process_death_signal(Some(Signal::KILL))?;
     // A dump of this process holds the document's text. RLIMIT_CORE alone does not
     // stop a `core_pattern` pipe handler; being non-dumpable does.
@@ -147,11 +149,15 @@ pub(super) fn run(
         .spawn()
         .map_err(ExtractError::Io)?;
 
-    // The memory limit is on the child before a byte of the input reaches it.
+    // The memory limit is on the child before a byte of the input reaches it. A hard
+    // limit cannot be raised, and the child's is the one it inherited from us.
+    let memory = getrlimit(Resource::As)
+        .maximum
+        .map_or(limits.memory_bytes, |hard| hard.min(limits.memory_bytes));
     let limited = i32::try_from(child.id())
         .ok()
         .and_then(Pid::from_raw)
-        .map(|pid| prlimit(Some(pid), Resource::As, both(limits.memory_bytes)));
+        .map(|pid| prlimit(Some(pid), Resource::As, both(memory)));
     if !matches!(limited, Some(Ok(_))) {
         stop(&mut child);
         return Err(ExtractError::ConfinementUnavailable);
@@ -204,6 +210,8 @@ fn wait_until(child: &mut Child, deadline: Instant) -> Result<ExitStatus, Extrac
 fn judge(status: ExitStatus, out: Vec<u8>) -> Result<Vec<u8>, ExtractError> {
     match (status.code(), status.signal()) {
         (Some(0), _) => Ok(out),
+        // Spike only: its child exits 2 for this and nothing else. A real worker
+        // exits 2 after any `Failed` message, whose kind the supervisor must read.
         (Some(EXIT_FAILED), _) => Err(ExtractError::ConfinementUnavailable),
         (_, Some(libc::SIGSYS)) => Err(ExtractError::SandboxViolation),
         (_, signal) => Err(ExtractError::Crashed { signal }),
