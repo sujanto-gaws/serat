@@ -3563,6 +3563,7 @@ version = "0.0.0"
 dependencies = [
  "blake3",
  "csv",
+ "encoding_rs",
  "flate2",
  "libc",
  "lopdf",
