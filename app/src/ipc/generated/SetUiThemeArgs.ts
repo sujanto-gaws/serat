@@ -6,7 +6,7 @@ import type { ThemeSetting } from "./ThemeSetting";
  *
  * `set_ui_theme(args: SetUiThemeArgs) -> Result<(), IpcError>`
  *
- * Writes the settings file and, if the value changed, sets the native window theme.
+ * Writes the settings file and sets the native window theme (every call).
  * No event is emitted: the caller is the only window and already has the value.
  */
 export type SetUiThemeArgs = { 

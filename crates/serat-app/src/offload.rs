@@ -67,7 +67,7 @@ use crate::ipc::{
     FolderCreated, GitignoreAppended, GitignoreOffer, IndexRead, IpcError, LinkResolution,
     NoteAnchors, NoteBufferArgs, NotePathArgs, OpenVaultArgs, Patch, ReadAssetRangeArgs,
     ReadFileArgs, RebaseBufferArgs, ResolveLinksArgs, SavePatchArgs, SetKeybindingArgs,
-    SetLivePreviewArgs, SetUiThemeArgs, UiSettings, VaultOpened, WriteFileArgs,
+    SetLivePreviewArgs, SetUiThemeArgs, ThemeSetting, UiSettings, VaultOpened, WriteFileArgs,
 };
 use crate::state::AppState;
 
@@ -248,9 +248,26 @@ impl AppState {
     pub async fn set_ui_theme_off_thread(
         self: &Arc<Self>,
         args: SetUiThemeArgs,
-    ) -> Result<bool, IpcError> {
+    ) -> Result<(), IpcError> {
         let state = Arc::clone(self);
         blocking(move || state.set_ui_theme(args)).await
+    }
+
+    /// [`AppState::apply_ui_theme`] on the blocking pool: it waits on the main thread.
+    ///
+    /// # Errors
+    ///
+    /// Only a panicked job ([`IpcError::Io`]).
+    pub async fn apply_ui_theme_off_thread(
+        self: &Arc<Self>,
+        apply: impl FnOnce(ThemeSetting) + Send + 'static,
+    ) -> Result<(), IpcError> {
+        let state = Arc::clone(self);
+        blocking(move || {
+            state.apply_ui_theme(apply);
+            Ok(())
+        })
+        .await
     }
 
     /// [`AppState::set_keybinding`] on the blocking pool (it writes the settings file).

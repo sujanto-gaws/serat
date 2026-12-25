@@ -92,7 +92,7 @@ fn theme_problem(path: &Path, text: &str) -> Option<String> {
     let value = table.get("ui")?.get("theme")?;
     ThemeSetting::deserialize(value.clone()).err().map(|_| {
         format!(
-            "{}: ui.theme is {value}, not \"system\", \"light\" or \"dark\", so \"system\" is in use",
+            "{}: ui.theme is {value}, not \"system\", \"light\" or \"dark\", so \"system\" is in use and will be replaced at the next save",
             path.display()
         )
     })
