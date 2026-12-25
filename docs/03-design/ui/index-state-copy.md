@@ -193,3 +193,38 @@ The wire `message` of `types_updating` is not shown: it is for a person but not 
 The word in code, `from`, is set in `--serat-font-mono` in the block.
 
 **Acceptance (for #291).** No block text contains `ready ·`, a wire value of `IndexState` or `RebuildReason`, or a raw estimate with more than two significant figures. Four unresolved targets show three and `+1`.
+
+## Online-only files
+
+Serves: FR-VLT-12, NFR-USE-01 · US-43. Basis: ADR-0018 item 11, brief C and Amendment 1; `online-only-files.md`, components.md §1. Renderer: vue-frontend-dev. Ratified by task #304.
+
+Nothing here appears where the platform gives no signal (Linux): the count is absent or zero and no file is marked. No string claims that a file is stored on this computer.
+
+| Where | When | Copy |
+|---|---|---|
+| Tree row and switcher result | `local === false` | A cloud mark; the accessible name ends `, online only`; tooltip `Stored online only` |
+| Status strip, beside names not shown | `not_local` above 0 | `1 file online only` / `N files online only` |
+| Palette | Always listed | `Show files online only`; unavailable: `No online-only files to show` |
+| List title | Panel open | `Files online only` |
+| List sentence | Loaded | `1 file in your vault is stored online only. Serat downloads one only when you open it.` (`N files in your vault are …`); none: `No online-only files to show.` |
+| List row | Per file | Path, size, `Open` |
+| List pages | More than 500 | `Showing 1–500 of N`, `Previous`, `Next` |
+| List, index not ready | `not_ready` | `The list is available when the index is ready.` and `Retry` |
+| List, failed | Command error | `Couldn't load the list.` and `Retry` |
+| Pane, waiting for the user | Restored note, cancelled, or still not local | `Stored online only` and `Download` |
+| Pane, downloading | `hydrate` pending | `Downloading…`, a progress bar, `Cancel`, and `Cancel stops Serat waiting. Your sync app may still finish the download.` |
+| Pane, size before bytes | Zero bytes, size known | `12.0 MiB to download` |
+| Pane, amount | Bytes above 0 | `3.0 MiB of 12.0 MiB`, or `3.0 MiB downloaded` when the size is unknown |
+| Pane, `io` | Download failed | `Couldn't download this file. Check your connection, then try again.` and `Retry` |
+| Pane, `not_found` | File gone | `This file is no longer on disk.` |
+| Pane, other error | Anything else | `This file couldn't be opened.` and `Retry` |
+| Embed placeholder | Online only | `Stored online only` and `Download` |
+| Embed placeholder, downloading | `hydrate` pending | `Downloading…`, the amount, `Cancel` |
+| Embed placeholder, failed | Download failed | `Couldn't download.` and `Retry` |
+| Embed button, accessible name | Per file | `Download NAME`, `Cancel download of NAME`, `Retry download of NAME` |
+| Palette | Always listed | `Download online-only file`; unavailable: `No online-only file here` |
+| Palette | Always listed | `Cancel download`; unavailable: `No download is running here` |
+
+- The pane takes the editor's place. It is not a modal, and a finished download takes no focus.
+- The bar is indeterminate while the byte count is zero or the size is unknown (`online-only-files.md`, *The progress line*).
+- There is no "download all".
