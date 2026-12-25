@@ -34,6 +34,9 @@ export interface BlockMemory {
   openDays: Set<string>;
   /** The view's height when last drawn in chunks, reserved while it is drawn again. */
   drawn?: { rows: number; height: number };
+  /** Where a windowed table was scrolled to, and the height of its rows (queryWindow.ts). */
+  scroll?: number;
+  rowHeight?: number;
 }
 
 export type QueryListener = (state: QueryState) => void;

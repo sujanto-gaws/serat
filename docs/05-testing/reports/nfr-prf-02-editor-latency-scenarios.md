@@ -143,3 +143,20 @@ In these "after" runs the harness drew the cached table 30 times before the scor
 
 **What is left.** A 500-row table takes about 0.6 s to fill, because each chunk lays out the whole table so far (at 400 rows one batch of five is a whole chunk). A key that meets the draw is not reliably at 95% on the swept cadence, and typing with that table merely in view is itself at 95 to 98% here. A quiet or hosted sitting decides (ADR-0019); if it still fails, virtualising the rows is the next step.
 
+### After row windowing (task #319)
+
+Serves NFR-PRF-02, FR-STR-10, US-13. A table of more than 30 lines now draws only the lines in view, six beyond each edge and the line that holds the tab stop (`app/src/editor/queryWindow.ts`); the chunked draw of #309 fills that window and no more. In the harness, "all rows painted" now means the window is filled.
+
+**Basis.** 2026-12-25, a shared container (4 CPUs) with other work running, headless Chromium 159.0.8154.112, R = 16.70 ms, not gate-eligible. Figures are strict / swept; the load average is the one each scenario prints at its end. "Final" is this change after review. "Reviewed" is `214900b`, the head the code review read, run alternately with it in the same session. "Reviewer" is the code review's own run of `214900b`.
+
+| On time unless said | Final | Reviewed | Reviewer |
+|---|---|---|---|
+| Cached 100 rows: key leaving the fence | 99.8% / 99.8%, PASS (load 2.0) | 99.6% / 99.8%, PASS (load 2.5) | 98.0% / 97.2%, INDETERMINATE (load 3.6) |
+| Fresh 500 rows: key at a random moment of the draw (n=50) | 90.0% / 92.0% (load 3.6) | 82.0% / 94.0% (load 4.1) | 80% / 90% (load 4.2) |
+| Typing, one redraw a second | 98.6% / 97.4% (load 3.6) | 92.8% / 99.8% (load 4.1) | 98.2% / 96.8%, INDETERMINATE |
+| Typing, same place, no redraw | 99.4% / 94.4% (load 3.6) | 94.0% / 97.6% (load 4.1) | not given |
+| Key sent as the answer arrives | 94.0% / 96.0% (load 3.6) | 70.0% / 82.0% (load 4.1) | not given |
+
+Earlier runs on this branch show the spread: cached 100 rows 94.2% / 94.4% at load 6.1; mid-draw key 96.0% / 96.0% at load 2.1 to 5.2, and 92.0% / 72.0% at load 3.8 to 5.7. That 96% did not reproduce.
+
+**What is left. NFR-PRF-02 stays open.** The mid-draw key is not reliably at 95% on this container, and the figures move with its load. A quiet or hosted sitting decides (ADR-0019).

@@ -37,23 +37,34 @@ function showCover(cover: HTMLElement, path: string | null): void {
   cover.replaceChildren(img);
 }
 
-export function decorateLinks(body: HTMLElement, fromPath: string | null, actions: QueryActions, changed: () => void): void {
-  const anchors = [...body.querySelectorAll<HTMLAnchorElement>("a[data-target]")];
+/** What `resolve_links` said, by link key: the path, or null for unresolved. */
+export type Resolved = Map<string, string | null>;
+
+/** Styles the unresolved links of `root` from what is known; asks nothing. */
+export function styleLinks(root: HTMLElement, found: Resolved): void {
+  for (const a of root.querySelectorAll<HTMLAnchorElement>("a[data-target]")) {
+    const target = a.dataset.target!;
+    if (!found.has(linkKey(target))) continue; // not answered: no styling, never a guess
+    const missing = found.get(linkKey(target)) === null;
+    a.classList.toggle("serat-query-unresolved", missing);
+    if (missing) a.title = `No note or file named \u201C${target}\u201D`;
+    else a.removeAttribute("title");
+  }
+}
+
+/** Resolves the links of `body`, and `more` targets that are not drawn yet; what is learnt is kept in
+ * `known`, for the rows a windowed table draws later. */
+export function decorateLinks(body: HTMLElement, fromPath: string | null, actions: QueryActions, changed: () => void, known: Resolved = new Map(), more: string[] = []): void {
   const covers = [...body.querySelectorAll<HTMLElement>(".serat-query-cover")];
   const candidates = covers.map((cover) => JSON.parse(cover.dataset.candidates ?? "[]") as string[]);
   const wanted = new Map<string, string>(); // key -> first spelling
-  for (const target of [...anchors.map((a) => a.dataset.target!), ...candidates.flat()]) {
+  const anchors = [...body.querySelectorAll<HTMLAnchorElement>("a[data-target]")].map((a) => a.dataset.target!);
+  for (const target of [...anchors, ...candidates.flat(), ...more]) {
     if (!wanted.has(linkKey(target))) wanted.set(linkKey(target), target);
   }
-  const apply = (found: Map<string, string | null>): void => {
-    for (const a of anchors) {
-      const target = a.dataset.target!;
-      if (!found.has(linkKey(target))) continue; // not answered: no styling, never a guess
-      const missing = found.get(linkKey(target)) === null;
-      a.classList.toggle("serat-query-unresolved", missing);
-      if (missing) a.title = `No note or file named \u201C${target}\u201D`;
-      else a.removeAttribute("title");
-    }
+  const apply = (found: Resolved): void => {
+    for (const [key, path] of found) known.set(key, path);
+    styleLinks(body, found); // the anchors there now
     covers.forEach((cover, i) => {
       const source = cover.dataset.source ?? "";
       const image = candidates[i].map((target) => found.get(linkKey(target))).find((path) => path != null && isImageTarget(path));

@@ -7,6 +7,7 @@ import type { DrawStep } from "@/editor/queryDraw";
 import { parseLinkInner } from "@/editor/linkState";
 import type { BlockMemory, QueryState } from "@/editor/queryRunner";
 import { numericValue, sortRows } from "@/editor/querySort";
+import { RowWindow, type Section, WINDOW_AFTER_LINES } from "@/editor/queryWindow";
 import type { IndexState } from "@/ipc/generated/IndexState";
 import type { QueryAnswer } from "@/ipc/generated/QueryAnswer";
 import type { QueryCell } from "@/ipc/generated/QueryCell";
@@ -116,6 +117,11 @@ function appendValue(parent: HTMLElement, value: QueryValue, kind: QueryColumnKi
   } else {
     parent.append(text);
   }
+}
+
+/** Every wikilink target an answer holds, drawn or not. */
+export function linkTargets(answer: QueryAnswer): string[] {
+  return answer.rows.flatMap(coverCandidates);
 }
 
 /** The column that names the row and links to its note, or -1. */
@@ -265,36 +271,115 @@ function table(answer: QueryAnswer, ctx: RenderContext): HTMLElement {
   }
   answer.columns.forEach((_, index) => head.append(header(answer, index, numeric(index), ctx)));
   const sections = answer.view.grouped ? groups(answer.rows) : [{ label: null, rows: answer.rows }];
-  for (const section of sections) {
-    const body = el("tbody");
+  const columns = Math.max(answer.columns.length + (noteColumn ? 1 : 0), 1);
+  let windowed = false;
+  const tableRow = (row: QueryRow): HTMLTableRowElement => {
+    const tr = el("tr");
+    if (noteColumn) {
+      const td = tr.insertCell();
+      if (row.source && needsNoteLink(answer, row)) td.append(noteLink(row.source.path, ctx));
+    }
+    answer.columns.forEach((column, index) => {
+      const value = row.cells[index]?.value ?? null;
+      const isNumber = typeof value === "number" || (column.kind === "any" && numericValue(value) !== null);
+      const td = el("td", isNumber ? "serat-query-num" : numeric(index));
+      appendCell(td, answer, row, index, ctx);
+      tr.append(td);
+    });
+    if (windowed) for (const td of tr.cells) cut(td);
+    return tr;
+  };
+  const groupRow = (label: string): HTMLTableRowElement => {
+    const tr = el("tr");
+    const th = el("th", "serat-query-group", label);
+    th.scope = "rowgroup";
+    th.colSpan = columns;
+    tr.append(th);
+    return tr;
+  };
+  const bodies: Section[] = sections.map((section) => {
+    const tbody = el("tbody");
+    const lines: Section["lines"] = [];
     if (section.label !== null) {
-      const th = el("th", "serat-query-group", `${section.label} (${count(section.rows.length)})`);
-      th.scope = "rowgroup";
-      th.colSpan = Math.max(answer.columns.length + (noteColumn ? 1 : 0), 1);
-      body.insertRow().append(th);
+      const label = `${section.label} (${count(section.rows.length)})`;
+      tbody.setAttribute("aria-label", label);
+      lines.push({ header: true, build: () => groupRow(label) });
     }
-    const tableRow = (row: QueryRow): HTMLTableRowElement => {
-      const tr = el("tr");
-      if (noteColumn) {
-        const td = tr.insertCell();
-        if (row.source && needsNoteLink(answer, row)) td.append(noteLink(row.source.path, ctx));
-      }
-      answer.columns.forEach((column, index) => {
-        const value = row.cells[index]?.value ?? null;
-        const isNumber = typeof value === "number" || (column.kind === "any" && numericValue(value) !== null);
-        const td = el("td", isNumber ? "serat-query-num" : numeric(index));
-        appendCell(td, answer, row, index, ctx);
-        tr.append(td);
-      });
-      return tr;
-    };
-    for (const row of isSorted(answer, ctx) ? sortRows(section.rows, answer, ctx.memory.sort!) : section.rows) {
-      addRow(ctx, body, () => tableRow(row));
-    }
-    out.append(body);
-  }
+    const rows = isSorted(answer, ctx) ? sortRows(section.rows, answer, ctx.memory.sort!) : section.rows;
+    for (const row of rows) lines.push({ header: false, build: () => tableRow(row) });
+    return { tbody, lines };
+  });
+  const total = bodies.reduce((sum, body) => sum + body.lines.length, 0);
   wrap.append(out);
+  if (total <= WINDOW_AFTER_LINES) {
+    for (const { tbody, lines } of bodies) {
+      // A group's heading is there at once; only rows wait for their chunk.
+      for (const line of lines) {
+        if (line.header) tbody.append(line.build());
+        else addRow(ctx, tbody, line.build);
+      }
+      out.append(tbody);
+    }
+    return wrap;
+  }
+  windowed = true;
+  wrap.classList.add("serat-query-windowed");
+  out.setAttribute("aria-rowcount", String(total + 1));
+  head.setAttribute("aria-rowindex", "1");
+  out.append(sizer(answer, noteColumn, ctx), ...bodies.map((body) => body.tbody));
+  const view = new RowWindow(wrap, out, bodies, columns, ctx.memory);
+  if (ctx.later) for (const line of view.initial()) ctx.later.push(() => view.step(line));
+  else view.fill();
   return wrap;
+}
+
+/** A windowed table's cells are one line, cut at a width: the cut is on a box inside the cell, since a
+ * table cell takes no maximum width. */
+function cut(td: HTMLTableCellElement): void {
+  const content = el("div", "serat-query-cut");
+  content.append(...td.childNodes);
+  td.append(content);
+}
+
+/** The longest text a value can show, in characters. */
+function textLength(value: QueryValue): number {
+  if (value === null) return 0;
+  if (Array.isArray(value)) return value.reduce<number>((sum, item) => sum + textLength(item) + 2, 0);
+  const text = String(value);
+  const wiki = WIKILINK.exec(text);
+  if (!wiki) return text.length;
+  const parsed = parseLinkInner(wiki[1]);
+  return (parsed.display ?? parsed.target).length;
+}
+
+/** A collapsed row holding each column's longest text, so that columns do not change width as rows come
+ * and go: it takes part in the width, not in the height, and nothing reads it. */
+function sizer(answer: QueryAnswer, noteColumn: boolean, ctx: RenderContext): HTMLTableSectionElement {
+  const body = el("tbody", "serat-query-sizer");
+  body.setAttribute("aria-hidden", "true");
+  const tr = body.insertRow();
+  if (noteColumn) {
+    let longest = "";
+    for (const row of answer.rows) {
+      const name = row.source && needsNoteLink(answer, row) ? fileName(row.source.path) : "";
+      if (name.length > longest.length) longest = name;
+    }
+    tr.insertCell().textContent = longest;
+  }
+  answer.columns.forEach((column, index) => {
+    let widest = answer.rows[0];
+    let length = 0;
+    for (const row of answer.rows) {
+      const cell = row.cells[index];
+      const found = textLength(cell?.value ?? null) || (uncoerced(cell, column.kind)?.raw.length ?? 0);
+      if (found > length) [widest, length] = [row, found];
+    }
+    const built = document.createElement("td");
+    appendCell(built, answer, widest, index, ctx);
+    tr.insertCell().textContent = built.textContent;
+  });
+  for (const td of tr.cells) cut(td);
+  return body;
 }
 
 function items(answer: QueryAnswer, rows: QueryRow[], ctx: RenderContext): HTMLUListElement {
@@ -625,6 +710,8 @@ export function renderQueryState(state: QueryState, ctx: RenderContext): { body:
   if (answer) {
     for (const warning of answer.warnings) body.push(line("serat-query-warning", warningText(warning), warning.code === "expensive"));
     body.push((shown = view(answer, ctx)));
+    // A windowed table can end between two rows with no scrollbar in sight, so it says how many there are.
+    if (shown.classList.contains("serat-query-windowed") && !answer.truncated) body.push(el("div", "serat-query-note", rowsText(answer.rows.length)));
     if (answer.truncated) {
       const n = answer.rows.length;
       const rest = isSorted(answer, ctx) ? ", sorted among those shown. Add sort to the query to sort them all." : ". Narrow the query or add limit to choose which.";
