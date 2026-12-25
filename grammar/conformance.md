@@ -1187,7 +1187,7 @@ The target is the Dataview query language. `dataviewjs` blocks and inline `$=` e
 | `default(a, b)`, `choice(c, a, b)` | `coalesce(a, b)`, `if(c, a, b)` |
 | `lower`, `upper`, `round(n)`, `startswith`, `endswith`, `length(text)` | `lower`, `upper`, `round`, `starts_with`, `ends_with`, `length` |
 | `"a" + b` | `concat("a", b)` |
-| tasks: `completed`, `status`, `text`, `due` | `done`, `marker`, `text`, `due` |
+| tasks: `completed`, `status`, `text`, `due` | `done`, `marker`, `text`, `coalesce(due, note.due)` (see the `TASK WHERE due < d` row: tasks inherit page fields) |
 
 **Open: task fields and `note.`.** The governing row of a field (ADR-0021) can be an inline field written on a task line. In a note with no frontmatter `due`, `note.due` is therefore the first task's own `due::`, and `coalesce(due, note.due)` gives it to every undated task. Whether a field on a task line should also belong to the note is for #236 and #240. No case pins it.
 
