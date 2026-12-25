@@ -59,10 +59,11 @@ pub struct TableSizes {
 }
 
 /// The index lookups a statement needs, at most about (lowering.md §8):
-/// `S x (1 + E) + Q x 2P + sum over rollups of R x (1 + D x (3 + 2 x pivots + T))`.
-/// S is an upper bound: the notes of the consulted types for a typed source, the tasks
-/// for `from tasks`, else every note. Q is `row_cap` (at most S) when the fields are
-/// joined after the limit, else S. T, the mean number of tasks per note, is counted
+/// `S x (1 + E) + J x 2P_early + Q x 2P_late + sum over rollups of
+/// R x (1 + D x (3 + 2 x pivots + T))`, and `R x (1 + D)` for a rollup that reads links
+/// only. S is an upper bound: the notes of the consulted types for a typed source, the tasks
+/// for `from tasks`, else every note. J is S, or the smaller of S and the notes when
+/// the early fields are joined once per note. Q is `row_cap` (at most S). T, the mean number of tasks per note, is counted
 /// only for a rollup that reads tasks.
 #[must_use]
 pub fn estimate(statement: &Statement<'_>, sizes: &TableSizes) -> u64 {
@@ -81,14 +82,20 @@ pub fn estimate(statement: &Statement<'_>, sizes: &TableSizes) -> u64 {
     let d = sizes.links.div_ceil(sizes.notes.max(1));
     let t = sizes.tasks.div_ceil(sizes.notes.max(1));
     let shown = s.min(plan.row_cap);
-    let joined = if plan.paged_pivot { shown } else { s };
+    let joined = if plan.per_note { s.min(sizes.notes) } else { s };
     let main = s
         .saturating_mul(1 + plan.probes as u64)
-        .saturating_add(joined.saturating_mul(2 * plan.pivots as u64));
+        .saturating_add(joined.saturating_mul(2 * plan.early_pivots as u64))
+        .saturating_add(shown.saturating_mul(2 * plan.late_pivots as u64));
     plan.rollups.iter().fold(main, |work, rollup| {
         let rows = if rollup.after_limit { shown } else { s };
         let tasks = if rollup.tasks { t } else { 0 };
-        let each = 1 + d.saturating_mul(3 + 2 * rollup.pivots as u64 + tasks);
+        let per_link = if rollup.links_only {
+            1
+        } else {
+            3 + 2 * rollup.pivots as u64 + tasks
+        };
+        let each = 1 + d.saturating_mul(per_link);
         work.saturating_add(rows.saturating_mul(each))
     })
 }
@@ -553,13 +560,15 @@ mod tests {
             tables: Vec::new(),
             indexes: Vec::new(),
             full_scan: false,
-            pivots: 2,
+            early_pivots: 2,
+            late_pivots: 0,
+            per_note: false,
             probes: 1,
-            paged_pivot: false,
             rollups: vec![RollupPlan {
                 out: true,
                 tasks: false,
                 pivots: 1,
+                links_only: false,
                 after_limit: true,
             }],
             stages: 1,
@@ -596,8 +605,19 @@ mod tests {
         assert_eq!(work(&plan), 300 + 800);
         // The two joins of the ten rows shown, instead of all hundred.
         plan.source = SourceKind::Type;
-        plan.paged_pivot = true;
+        (plan.early_pivots, plan.late_pivots) = (0, 2);
         assert_eq!(work(&plan), 200 + 40 + 1_600);
+        // One join early for all hundred, one late for the ten.
+        (plan.early_pivots, plan.late_pivots) = (1, 1);
+        assert_eq!(work(&plan), 200 + 200 + 20 + 1_600);
+        // A link count reads each link once.
+        plan.rollups[0].links_only = true;
+        assert_eq!(work(&plan), 200 + 200 + 20 + 400);
+        // 50 tasks of 1,000 notes: once per note is no more than once per task.
+        plan.rollups.clear();
+        plan.source = SourceKind::Tasks;
+        plan.per_note = true;
+        assert_eq!(work(&plan), 100 + 100 + 20);
     }
 
     /// A rollup over tasks costs the linked notes' tasks too: in a sparsely linked
@@ -616,13 +636,15 @@ mod tests {
             tables: Vec::new(),
             indexes: Vec::new(),
             full_scan: true,
-            pivots: 0,
+            early_pivots: 0,
+            late_pivots: 0,
+            per_note: false,
             probes: 0,
-            paged_pivot: false,
             rollups: vec![RollupPlan {
                 out: true,
                 tasks: false,
                 pivots: 0,
+                links_only: false,
                 after_limit: false,
             }],
             stages: 1,
