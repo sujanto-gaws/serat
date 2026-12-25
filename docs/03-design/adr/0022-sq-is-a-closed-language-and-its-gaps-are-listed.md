@@ -152,3 +152,90 @@ Options 2 and 3 may each need an `INDEX_VERSION` bump, which costs a rebuild and
 ### Objections recorded
 
 None yet; no teammate was consulted beyond the review evidence above. The review of this amendment (task #281) found that any early rollup exempted a query; decision 1 (b) and (c) answer it. To confirm: rust-core-dev the fan-out arithmetic, test-engineer that decision 1 can be read from the plan and its remainder built, product-analyst the wording.
+
+## Amendment 2 (2026-12-25, task #297): the lowering for rollup-sorted and field-sorted bound shapes
+
+**Status:** proposed; implemented by #297. **Serves:** NFR-PRF-05, NFR-PRF-03, FR-NAV-04, FR-STR-08, FR-STR-12, C-06. **Honours:** C-02, C-03, ADR-0002, ADR-0003, ADR-0010. Follows Amendment 1's reopened option 3.
+
+### Why these shapes are slow
+
+The links table is not scanned per note: `ix_links_src` and `ix_links_dst` exist and are used. The cost is per link, for every row of the source, before the sort:
+
+- **Row visits.** Neither index holds the other end, so every link costs a visit to its `links` row. For `out` those rows lie together. For `in` they are scattered over 15 MB: the 797 projects have 43,706 inbound links.
+- **Joins a count does not need.** Each neighbour is looked up in `notes` (twice for `out`, and again for its sidecar) and joined to `ta`, although a plain count reads none of them.
+- **The source is not small.** `folder:"notes"` holds 9,371 of the 20,200 notes, so its index narrows little.
+- **Fields.** `from notes ... sort due` joins all three shown fields for every note, though only `due` decides the order. Open tasks sorted by `note.status` make the same join again for each task of a note.
+
+### Decision
+
+1. **`links(dst_note, src_note)` replaces `links(dst_note)`** under the same name, `ix_links_dst`. `INDEX_VERSION` becomes 18, which costs one rebuild (ADR-0002). `ix_links_src` stays as it is.
+2. **An unfiltered `count` over `in` or `out` is lowered to a count over `links` alone.** One statement, built-in functions only. The rows are the same because the dropped joins to `notes` could neither remove nor repeat a neighbour. `src_note` and a non-NULL `dst_note` always name an existing note: both are foreign keys, enforced on every connection, and deleting a target sets `dst_note` to NULL. Unresolved links and tags are NULL and are excluded in both forms. A sidecar belongs to one asset, since its path is the asset's path plus `.md`. `rollup(out.f, count)`, any filter and any other aggregate keep the general form.
+
+   ```sql
+   -- in: b1 is the row, b2 its asset or NULL
+   (SELECT count(DISTINCT l.src_note) FROM links l
+     WHERE l.dst_note IN (s.b1, s.b2) AND l.src_note <> s.b1)
+   -- out: sd is a first CTE, the assets that have a sidecar
+   sd AS MATERIALIZED (SELECT d.id AS asset, sc.id AS sidecar
+     FROM notes d JOIN notes sc ON sc.path = d.sidecar_path WHERE d.sidecar_path IS NOT NULL)
+   (SELECT count(DISTINCT coalesce((SELECT sd.sidecar FROM sd WHERE sd.asset = l.dst_note), l.dst_note))
+      FROM links l WHERE l.src_note = s.b1 AND l.dst_note IS NOT NULL
+       AND coalesce((SELECT sd.sidecar FROM sd WHERE sd.asset = l.dst_note), l.dst_note) <> s.b1)
+   ```
+3. **Only fields that decide the rows are joined before the limit.** This extends #280 from "no deciding field" to "each field by itself": a field read by `where`, `sort`, `on` or a view's `group by`, directly or through a let, is joined early; a field only shown is joined on the page. The early CTE carries the deciding values, the ids and the path, and the rest is read by id afterwards. In `from tasks`, early fields of the note are joined once per note, not once per task.
+4. **Every other rollup keeps its lowering and stays bound** (*What this does not fix*).
+
+### Measured, indicative only
+
+Benchmark vault (20,200 notes, 220,367 links), SQLite 3.55.0 through the Python driver, reader's 2 MB cache, container at load 12 to 15. p50 in ms, range over repeated sittings. The rewritten statements returned the same rows. The counts were also compared over every row of the source with 5,000 paired assets added, linked together with their sidecars and from them.
+
+| Query | Before | After |
+|---|---|---|
+| `folder:"notes"`, sort by `rollup(out, count)` | 231 | 65 to 85 |
+| `folder:"notes"`, sort by `rollup(in, count)` | 316 | 39 to 65 |
+| `type:project`, sort by `rollup(in, count)` | 143 | 6 to 10 |
+| `from notes`, three fields, `sort due` | 105 to 171 | 57 |
+| open tasks, `sort note.status` | 92 to 159 | 67 to 79 |
+
+The `out` count over a folder has the thinnest margin: its slowest runs were 95 to 121 ms at this load. TC-036 on the hosted runners decides. If it misses there, that is a finding for this ADR.
+
+**Write cost.** Setting and re-resolving the 679 inbound links of the hub note wrote 645 WAL frames with today's indexes and 646 with decision 1; the time did not rise. Resolving every link, the rebuild's step, did not slow either (2.1 s and 1.8 s).
+
+### Options considered
+
+1. **Widen `ix_links_src` as well.** Rejected. It takes the `out` count to about 50 ms, but `dst_note` changes when a link is re-resolved, so a hub save would touch that index at every linking note: 1,105 WAL frames instead of 645 and 29 ms instead of 19, against NFR-PRF-03's 50 ms.
+2. **In and out counts as columns of `notes`, kept by the writer.** Allowed: they are derivable from the files (C-02) and are not the per-field totals that Amendment 1 rejected. Not chosen. They serve exactly the queries that decision 2 serves, and every save would have to correct the counts of the notes it links to, with the sidecar and repeated-link rules written a second time in the writer. This is the fallback if decision 2 misses.
+3. **One grouped pass over the linked notes' values, for the general rollup.** Deferred. It took the slow cases below from about 370 to 670 ms down to 160 to 290, still over the limit, and slowed the filtered count over `in` from 41 to 111 ms. It also adds floating-point values in another order, which changed the last digits of some sums.
+4. **A larger reader cache.** Rejected: 16 MB instead of 2 gave no consistent gain.
+
+### What this does not fix
+
+**A rollup with a field, a filter or tasks, sorted on over a large folder, still misses, and no lowering tried here brings it under 100 ms.** Over `folder:"notes"`, with both link indexes widened, which is more than decision 1 gives: `rollup(out.est, sum)` 673 ms p50, `rollup(out.tasks[status != "done"].est, sum)` 369, `rollup(out[type = "meeting"], count)` 147; the same count over `in` took 41. Over `type:project` the task sum took 64. Amendment 1 binds these because a folder has an index, but an index that returns half the vault does not bound the work.
+
+They stay bound, and they are owed rows of TC-036 **owned by #298**, in which product-analyst rules NFR-PRF-05 for these shapes: a lower class with its own bound, estimate and warn only, or a Should. **The phase gate is NO-GO until #298 closes** (p2-gate-protocol.md §2.4). If the ruling is estimate and warn only, suggested wording, replacing "one that visits every note or task without an index to narrow it, must compute a rollup for each":
+
+> one that must compute a rollup for each note or task it visits, where it either has no index to narrow it or the rollup reads more than the number of links,
+
+The warn tier and the remainder conditions stay. An unfiltered `count` over a type, a folder or a link then remains bound. It would need the estimate to use the folder's real row count, because today S is every note for a folder and the warn condition would be met by a folder of ten notes.
+
+### Consequences
+
+- **Estimate** (lowering.md §8). A link count costs `R x (1 + D)`. Early and late fields are counted apart: `S x (1 + E) + J x 2P_early + Q x 2P_late`, where J is S, or for `from tasks` the smaller of S and the number of notes. At 20k, `sort due` falls from 202,000 to 123,200 and `sort note.status` from 232,590 to 117,930, both under the warn tier.
+- **The exempt query stays exempt:** all notes sorted by a link count is estimated at 262,600, still above 200,000. It is also faster.
+- **`folder:` sorted by a link count still warns `expensive`**, at the same 262,600, though it is fast. The warning is pessimistic until S is counted for a folder.
+- `schema/001_init.sql`, `grammar/lowering.md` §5 and §8 and architecture §4.4 change in #297's own PR, with the code, so that no commit holds a schema that differs from its version.
+
+### Task text for #297 (rust-core-dev)
+
+> **[P2/impl] #297 Lower link counts without joining notes, and join only deciding fields before the limit**
+> Serves NFR-PRF-05, NFR-PRF-03, FR-NAV-04, FR-STR-08, FR-STR-12. Honours ADR-0022 Amendment 2, ADR-0010, ADR-0003, ADR-0002, C-03. Blocked by #280 and #242. Two PRs; each moves the TC-036 rows it turns green from the owed list to the gated one (p2-gate-protocol.md §2.4).
+>
+> **PR 1, link counts (serat-index, serat-sq, serat-core).** `ix_links_dst` becomes `links(dst_note, src_note)`; `user_version` and `INDEX_VERSION` 18, with the version note in `001_init.sql`. Lower `rollup(in, count)` and `rollup(out, count)` with no field, filter or tasks as in decision 2; emit `sd` once, and only when an `out` count is used. `RollupPlan` says that a rollup reads links only; `estimate` charges it `R x (1 + D)`. Update lowering.md §5 pass 4 and §8, and architecture §4.4. Tests: conformance cases for a note linked twice, a self-link, a link to an asset with a sidecar, to both the asset and its sidecar, to an asset without one, an unresolved link and a tag; **a differential test** that runs the general form and the link count, for `in` and for `out`, over every row of a generated vault and requires equal counts, with these targets present: an unresolved link (`dst_note` NULL), a target deleted after it was linked (set to NULL), and an online-only note (`local = 0`, which has a row and so counts); a plan test that `in` uses `ix_links_dst` as a covering index; R2's plan test unchanged. Rows: `folder` by `out` and by `in`, `type:project` by `in`.
+>
+> **PR 2, deciding fields (serat-sq, serat-core, serat-index).** Decision 3. `Plan` counts early and late pivots in place of `paged_pivot`; `estimate` as under *Consequences*; lowering.md §5 pass 5 and §8. A folded query is unchanged. Tests: the same rows and order as the statement that joins first, for a field that is sorted and shown, one read through a let, a view's `group by`, ties, missing values, and several tasks in one note; provenance columns unchanged. Rows: `from notes ... sort due`, open tasks `sort note.status`.
+>
+> **Done when** the rows pass on ubuntu-latest and windows-latest, `prf03-save-to-index` and `prf04-full-rebuild` show no regression in a same-session A/B with the 679-link note in the save set, and `cargo test --workspace` and clippy pass. A row that still misses returns to the architect with its figures; it is not re-listed by the PR that failed to fix it.
+
+### Objections recorded
+
+None yet; no teammate was consulted beyond the review of #242, which found the shapes. To confirm: rust-core-dev the lowering and the WAL figures through the real writer, product-analyst the ruling in #298.

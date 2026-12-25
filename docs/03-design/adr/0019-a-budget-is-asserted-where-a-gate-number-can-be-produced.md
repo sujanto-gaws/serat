@@ -191,3 +191,30 @@ The 0.90 was set by the #207 ruling before any hosted array existed, and it is k
 - **test-engineer**, in #207's recommendation, proposed sync plus rename and read "`write` carrying it" as the scanner, so as support for (c). Not adopted, for two reasons: the scanner was OFF on these runs, and 455 is carried by `sync`, not `write`. Not yet put to test-engineer: #213 is that exchange. If test-engineer objects, the fallback is sync plus rename, at the cost that 455's shape stays INDETERMINATE.
 - **rust-core-dev** owns serat-vault, where the fsync pin lives. Its review of the pin is part of #213.
 - RISK-017's impact text ("INDETERMINATE when ... the outlier is unflagged") becomes partly stale when #213 lands. That text is product-analyst's and the lead's to change.
+
+## Amendment 2026-12-25 (task #297, architect): a budget row that is red for a breach already on main
+
+**Serves:** C-06, NFR-PRF-08, NFR-PRF-05. **Honours:** ADR-0013.
+
+**The question.** A new job can show that code already on `main` breaches a budget. The job adds a measurement and causes nothing. Wired into the gate, it blocks every merge until the fix lands, including unrelated ones. Left out, nothing guards the rows that pass.
+
+**Decision.** The unit is the **row** (one asserted shape or scenario), not the job. A job's passing rows assert inside `gate.needs` from its first merge. A row may assert in a second job outside `gate.needs`, its **owed list**, only while all of these hold:
+
+1. **The breach is already on `main`** and the PR that adds the row changes no product code.
+2. **It is not noise:** the row's median is over the limit in two separate sittings, both recorded with their conditions, and **at least one is a hosted run or a run the harness calls determinate**. Two sittings on a loaded machine can agree and both be the load. Until it has that sitting a row is a **candidate**: it is listed with whoever is to measure it. It asserts in the owed job **on the branch that adds it**, and its first hosted sitting there settles it before that branch merges: median over the limit, it is owed; otherwise it goes to the gated job. No candidate reaches `main`. A row that misses only at p95 stays gated and is judged by point 2.
+3. **A live task owns it**, either to fix it or to rule on the requirement. The list is a closed constant in the bench code, and each entry names its task and its figures.
+4. **It still asserts.** The owed job fails while a row misses. It has no `continue-on-error` and never prints `REPORT-ONLY`: this is not point 2's class, whose reason is the runner. Here the reason is the product.
+
+**How it ends.** The owning task's PR moves the row back into the gated job and must be green there. Where the owner is a ruling, the row then follows the PRD's new text. Every gate report lists the owed rows as red, and **no phase gate is GO while the list has an entry.** If the owning task closes without the fix, a new owner is named in the same change, or the rows go back to the gated job.
+
+**ADR-0013 is unchanged, condition 4 included.** It governs a change to the product. This rule covers only a change that adds a measurement.
+- A row that was green can never be listed. The change that turned it red is judged by ADR-0013, all five conditions.
+- An unrelated PR is not blocked by an owed row. A PR that changes code on an owed row's measured interval shows by a same-session A/B that the row is no slower. If it is slower, ADR-0013 applies in full, so a feature waits.
+
+**Rejected.**
+- **Wire every row at once.** It is C-06's letter, but it stops unrelated correctness fixes for a breach they did not cause, which is ADR-0013's rejected option 2. It also rewards leaving a slow shape out of the job.
+- **Keep the whole job outside the gate until the fix.** Simpler, and first proposed. It would leave every passing shape unguarded for as long as one is slow.
+
+**Risk.** The list is a place to park budgets. Conditions 2 and 3 and the phase-gate rule are the defence, and code-reviewer refuses an entry without its figures.
+
+**Objections recorded.** None yet. test-engineer owns the job and has not been asked whether splitting it costs too much runner time. C-06 is the lead's to read, and the lead asked for this ruling.
