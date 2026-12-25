@@ -90,3 +90,59 @@ No decision changes. **Serves:** FR-STR-06..10. Where the grammar was silent, th
 - **`exists` and the other field functions refuse attributes and lets**, a task's `due`, `owner` and `est` included (§4). A comparison replaces it.
 - **A value can be missing; a condition cannot.** A let changes neither (§4, *Missing values*). This qualifies *Options considered*, "a missing value makes a comparison false and `!=` true": that holds when **one** side is missing. When both are, `=` is true and `!=` is false.
 - **A missing Bool field is a blank cell**, not a false one, because the note does not say false (§4, *Bool cells*).
+
+## Amendment 1 (2026-12-25, task #281): which query shapes NFR-PRF-05 binds, and what a sort by a rollup costs
+
+**Status:** proposed. It narrows a requirement, so it takes effect when product-analyst puts the wording under *Consequences* below into the PRD (#279). Until then NFR-PRF-05 binds every shape and the rollup sort is recorded as a miss. **Serves:** NFR-PRF-05, FR-STR-08, FR-STR-12, C-06, design goal 4. **Honours:** ADR-0003, ADR-0010, ADR-0019.
+
+**Evidence.** Review of #276: 20k benchmark vault, 500 rows, machine load about 10. Report-only, not gate figures.
+
+| Query | p50 ms | p95 ms | Estimated lookups |
+|---|---|---|---|
+| Typed filter | 6.5 | 7.0 | not recorded |
+| Untyped, all notes, three fields | 79 | 128 | 202,000 |
+| All notes, sorted by a rollup | 283 | 369 | 707,000 |
+
+The second misses at p95 because every note is pivoted before the limit; #280 pages first. The third misses at p50, so load does not explain it, and paging cannot help: the sort needs the rollup of every note.
+
+### Decision
+
+1. **A query is outside the 100 ms only if its plan has both `full_scan` and a rollup with `after_limit = false`.** Every other shape is bound, whatever its sort key. The reason for the line: elsewhere the work per row is fixed by the query text, and here it is also multiplied by the links of every note in the vault.
+   - `full_scan` is true for all notes and also for a tag, because no index narrows either. A `where` on a field does not change it: the plan cannot say how many rows the condition leaves.
+   - A rollup that is only shown runs after the limit, so it is bound. So is a sort by a rollup over a type, a folder or a link.
+   - The rollup may be needed by `sort`, `where`, `on` or `group by`; the rule is the same.
+2. **The warning `expensive` is not an exemption.** The untyped query above is estimated just over the warn tier and is still bound. If the warning exempted, raising an estimate would turn a red budget green.
+3. **An exempt query is reported, never dropped.** TC-036 prints its p50, p95 and estimate, and fails if it did not carry the warning on the benchmark vault. A bound shape that misses is a finding for this ADR, not a candidate for the exemption.
+4. **For P2, estimate and warn is the final answer for this shape.** No materialised rollup is added.
+5. **The estimate must grow with the number of notes, and it does.** It charges a rollup that runs before the limit once per source row (lowering.md §8). For `from notes let n = rollup(out, count) select title, n sort n desc` that is 35 lookups for each of about 20,200 notes, or 707,000: 3.5 times the warn tier and a seventh of the refuse tier. At 283 ms this is about 0.4 µs a lookup, the same rate as the untyped query, so this shape is not under-estimated. Over a full scan the mean number of links is also exact, because the rows add up to the whole `links` table; a hub note does not hide.
+
+### Options considered for making it fast
+
+1. **A derived table of count and sum per (note, field).** Rejected.
+   - It serves few rollups. A filter such as `out.tasks[status != "done"].est`, the reference query's, cannot be answered from an unfiltered total, and `min`, `max` and `avg` need more than a sum.
+   - It is not a per-note write. For `out` rollups, changing a field in one note changes the total of every note that links to it. For the 679-inbound hub of architecture §3.1.1 that is up to 679 more rows per changed key. If those rows lie on different pages, that is up to 679 more WAL frames on a save that already writes about 682, roughly doubling it, on the path NFR-PRF-03 budgets at 50 ms. This is arithmetic from measured counts, not a measurement.
+   - Creating, renaming or deleting a note re-resolves links, so those writes would fan out too, and the rebuild (NFR-PRF-04) would have to fill the table.
+2. **Link counts only: outgoing and incoming, per note.** Deferred. It serves only an unfiltered `count`, which is the query measured above. A save that changes no link writes nothing; otherwise the cost is the note's own row and one row per link added or removed. The counts must follow the lowering's rules (each neighbour once, never the row itself, an asset through its sidecar).
+3. **A cheaper statement: an index on `links` that holds both ends, or one grouped pass over `links` in place of a subquery per note.** Deferred, and to be tried first. It serves every rollup, stays one statement (ADR-0010) and adds no derived state. Its gain is not measured.
+
+Options 2 and 3 may each need an `INDEX_VERSION` bump, which costs a rebuild and nothing else (ADR-0002). **Reopen when** the owner's corpus (#237) has a query of this shape. Try option 3, then 2, with the save benchmark run beside the query benchmark.
+
+### Consequences
+
+**For the PRD (product-analyst, #279).** Suggested wording for NFR-PRF-05:
+
+> A query returning 500 rows over a 20,000-note vault shall complete within 100 ms at p95. This binds every query except one that both visits every note without an index to narrow it and must compute a rollup for each note before it can filter, group, sort or limit. Such a query is outside the 100 ms. It shall show its estimated cost and the `expensive` warning when that estimate exceeds the warning threshold, shall not block typing, and shall be refused above the refusal threshold. Its measured time is reported beside the budget. The `expensive` warning alone does not exempt a query.
+
+- **A user can still write a query that takes about 0.3 s at 20,000 notes, and longer in a larger vault.** They are told so, and can narrow the source or show the rollup without sorting by it.
+- An exempt query over a sparsely linked vault may not warn: at two links a note the example is estimated at about 160,000. At the rate above that is about 65 ms, so nothing slow goes unannounced.
+- A scan that sorts or filters on many fields is bound and may miss. At 0.4 µs a lookup, about five such fields fill 100 ms even after #280. ADR-0003 already asks for a many-field query in the benchmark.
+
+**Follow-ups, none done here:**
+
+- **#280 (rust-core-dev):** when fields that are only shown are pivoted after the limit, the plan must count them apart and the estimate charge them for `row_cap` rows. Otherwise the untyped query keeps warning after it is fast.
+- **Estimate of a rollup over tasks (rust-core-dev):** `estimate` never reads `RollupPlan::tasks`, so `out.tasks` is priced as if each linked note had no tasks. Add the mean number of tasks per note, T: `R x (1 + D x (3 + 2 x pivots + T))` when the rollup reads tasks. lowering.md §8 changes with it.
+- **#242 (test-engineer):** TC-036 asserts the worst **bound** shape, classified by decision 1 from the plan and not from a list of queries. `p2-gate-protocol.md` §2.4 still says that the worst shape of all gates. The untyped query stays red until #280.
+
+### Objections recorded
+
+None yet; no teammate was consulted beyond the review evidence above. To confirm: rust-core-dev the fan-out arithmetic, test-engineer that decision 1 can be read from the plan, product-analyst the wording.
