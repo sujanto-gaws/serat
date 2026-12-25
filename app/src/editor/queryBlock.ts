@@ -220,10 +220,6 @@ const queryTheme = EditorView.baseTheme({
   ".serat-query .serat-query-today .serat-query-day": { borderTop: "2px solid var(--serat-accent-interactive)" },
   ".serat-query-uncoerced": { color: "var(--serat-text-secondary)", textDecoration: "underline dotted" },
   ".serat-query-code": { fontFamily: "var(--serat-font-mono)" },
-  "@container (max-width: 31.99em)": {
-    ".serat-query-board": { flexDirection: "column", alignItems: "stretch" },
-    ".serat-query-column": { flex: "0 0 auto" },
-  },
   ".serat-query th.serat-query-num, .serat-query td.serat-query-num": { textAlign: "right", fontVariantNumeric: "tabular-nums" },
   ".serat-query-list": { margin: "0", paddingLeft: "var(--serat-space-5)" },
   ".serat-query-field": { marginLeft: "var(--serat-space-2)" },
@@ -260,6 +256,11 @@ const queryTheme = EditorView.baseTheme({
   ".serat-query-refusal": { borderLeftColor: "var(--serat-accent-error)", background: "var(--serat-accent-error-bg)" },
   ".serat-query-diagnostic": { textDecoration: "underline wavy var(--serat-accent-error)" },
   ".serat-query-diagnostic-warning": { textDecorationColor: "var(--serat-accent-secondary)" },
+  // Last: a container rule adds no specificity, so it wins only by coming after the rules it overrides.
+  "@container (max-width: 31.99em)": {
+    ".serat-query-board": { flexDirection: "column", alignItems: "stretch" },
+    ".serat-query-column": { flex: "0 0 auto" },
+  },
 });
 
 export function queryBlockExtension(): [typeof queryDiagnosticsPlugin, typeof queryTheme] {

@@ -128,6 +128,27 @@ describe("rendering an answer", () => {
     expect(week[6].textContent).toBe("4Mar");
   });
 
+  it("marks today in the calendar", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2001, 2, 4, 12));
+    const { root } = render({ answer: answer([["title", "text"]], [row(["T"], { date: "2001-03-09" })], { view: { kind: "calendar", grouped: false, dated: true } }) });
+    const today = root.querySelectorAll("[aria-current=date]");
+    expect(today).toHaveLength(1);
+    expect(today[0].textContent).toBe("4");
+    expect(today[0].className).toBe("serat-query-today");
+    vi.useRealTimers();
+  });
+
+  it("shows uncoerced and bool values in list items", () => {
+    const bad = row(["Alpha", null, true]);
+    bad.cells[1].anchor = { note_id: 1, base_hash: "h", field_id: 1, raw: "soon", count: 1 };
+    const { root } = render({
+      answer: answer([["title", "text"], ["due", "date"], ["done", "bool"]], [bad], { view: { kind: "list", grouped: false, dated: false } }),
+    });
+    expect(texts(root, "li .serat-query-field")).toEqual(["due: soon (not a date)", "done: \u2713true"]);
+    expect(root.querySelector("li .serat-query-uncoerced")!.getAttribute("title")).toBe("not a date");
+  });
+
   it("says when rows were cut, and when there are none", () => {
     expect(render({ answer: { ...PROJECTS, truncated: true } }).root.textContent).toContain("Showing the first 2 of at least 3 rows. Narrow the query or add limit to choose which.");
     expect(render({ answer: answer([["title", "text"]], []) }).root.textContent).toBe("No rows match this query.");
@@ -385,6 +406,20 @@ describe("in the editor state", () => {
     refuse({ kind: "sq_compile", diagnostics: [diagnostic] });
     await vi.advanceTimersByTimeAsync(0);
     expect(view.dom.querySelector(".serat-query-diagnostic-error")!.textContent).toBe("from");
+  });
+
+  it("stacks a narrow board: the container rules come after the rules they override", () => {
+    open(vi.fn());
+    // jsdom applies no container query, so the order in the mounted sheet is what is checked.
+    const css = [...document.querySelectorAll("style")].map((s) => s.textContent).join("\n");
+    const narrow = css.indexOf("@container (max-width: 31.99em)");
+    expect(narrow).toBeGreaterThan(-1);
+    for (const selector of [".serat-query-board {", ".serat-query-column {"]) {
+      const base = css.indexOf(selector);
+      expect(base).toBeGreaterThan(-1);
+      expect(base).toBeLessThan(narrow);
+      expect(css.lastIndexOf(selector)).toBeGreaterThan(narrow);
+    }
   });
 
   it("leaves unclosed, empty and other-language fences raw", () => {
