@@ -20,7 +20,7 @@ The rows and the shape described here are normative. The exact SQL text and the 
 | Parameter | Bound to |
 |---|---|
 | `:p1`, `:p2`, ... | Literals and names from the query. Equal values share one parameter |
-| `:today` | The user's **local** date, from the caller. `date('now')` is not used: it is UTC, and it would make tests depend on the clock |
+| `:today` | The user's **local** date, from the caller. `date('now')` is not used: it is UTC, and it would make tests depend on the clock. Where the system's time zone cannot be read (on Windows, a zone with no IANA mapping), the app uses the UTC day and logs it once |
 | `:this` | The id of the note that holds the query. Without one, `this` is the error `no-this` |
 | `:link1`, ... | The id a `[[link]]` resolves to, found by serat-index's own resolver in the same read snapshot, so SQ and backlinks cannot disagree. NULL if unresolved: the query returns no rows for it and warns |
 | `:cap` | The row limit: the smaller of the query's `limit` and the engine's cap plus one. The extra row tells the view that the result was cut |

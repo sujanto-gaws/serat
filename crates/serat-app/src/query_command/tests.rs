@@ -327,7 +327,14 @@ fn a_today_is_a_leap_day_only_in_a_leap_year() {
     for day in ["2000-02-29", "2028-02-29"] {
         assert!(super::is_day(day), "{day:?} was refused");
     }
-    for day in ["2026-02-29", "2100-02-29", "20280229", "+002028-02-29"] {
+    for day in [
+        "2026-02-29",
+        "2100-02-29",
+        "20280229",
+        "+002028-02-29",
+        "-002026-03-01",
+        "-000001-01-01",
+    ] {
         assert!(!super::is_day(day), "{day:?} was accepted");
     }
 }
