@@ -4,7 +4,8 @@
 
 import { describeIndexState, describeRebuildReason } from "@/stores/vault";
 import { parseLinkInner } from "@/editor/linkState";
-import type { QueryState } from "@/editor/queryRunner";
+import type { BlockMemory, QueryState } from "@/editor/queryRunner";
+import { numericValue, sortRows } from "@/editor/querySort";
 import type { IndexState } from "@/ipc/generated/IndexState";
 import type { QueryAnswer } from "@/ipc/generated/QueryAnswer";
 import type { QueryCell } from "@/ipc/generated/QueryCell";
@@ -12,28 +13,40 @@ import type { QueryColumnKind } from "@/ipc/generated/QueryColumnKind";
 import type { QueryRow } from "@/ipc/generated/QueryRow";
 import type { QueryValue } from "@/ipc/generated/QueryValue";
 import type { QueryWarning } from "@/ipc/generated/QueryWarning";
+import type { LinkResolution } from "@/ipc/generated/LinkResolution";
+import type { QueryDiagnostic } from "@/ipc/generated/QueryDiagnostic";
 
 export interface QueryActions {
   openPath(path: string): void;
   /** A wikilink value, resolved against `fromPath`, the note that holds the query. */
   openLink(target: string, fromPath: string | null): void;
+  /** How link values resolve, for unresolved styling and gallery covers. Absent: neither. */
+  resolveLinks?(fromPath: string, targets: string[]): Promise<LinkResolution[]>;
 }
 
 export interface RenderContext {
   actions: QueryActions;
   /** The note that holds the query. */
   fromPath: string | null;
-  /** The calendar month shown, `YYYY-MM`; kept on the block so a re-run does not move it. */
-  month: { value: string | null };
+  /** The block's source, which compile errors quote. */
+  text: string;
+  /** What the reader chose in this block (month, sort, opened days). Held in memory, never written. */
+  memory: BlockMemory;
+  /** Draws the block again after the reader changed `memory`. */
+  redraw(): void;
+  /** Says that a header sorted the rows, or with null that none does any more. */
+  sorted?(message: string | null): void;
+  /** Puts the caret at `offset` of the block's source. */
+  editQuery?(offset: number): void;
 }
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 /** Columns that name the row, in order of preference, for the link to the row's note. */
 const NAMING_COLUMNS = ["title", "text", "file.name", "file.path"];
-const WIKILINK = /^!?\[\[([^[\]\n]+)\]\]$/;
-/** What `coerce.rs` accepts as a number: an undeclared field arrives as a string. */
-const NUMERIC = /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/;
+export const WIKILINK = /^!?\[\[([^[\]\n]+)\]\]$/;
+/** Rows a calendar day shows before `+N more`. */
+const DAY_ROWS = 3;
 /** A literal that did not coerce, by the column's kind. */
 const UNCOERCED: Partial<Record<QueryColumnKind, string>> = { num: "not a number", date: "not a date", bool: "not true or false" };
 
@@ -79,7 +92,9 @@ function appendValue(parent: HTMLElement, value: QueryValue, kind: QueryColumnKi
   const wiki = typeof value === "string" ? WIKILINK.exec(value) : null;
   if (wiki) {
     const parsed = parseLinkInner(wiki[1]);
-    parent.append(link(parsed.display ?? parsed.target, () => ctx.actions.openLink(parsed.target, ctx.fromPath)));
+    const a = link(parsed.display ?? parsed.target, () => ctx.actions.openLink(parsed.target, ctx.fromPath));
+    a.dataset.target = parsed.target;
+    parent.append(a);
   } else if (kind === "date") {
     const time = el("time", "", text);
     time.dateTime = text;
@@ -180,14 +195,51 @@ function groups(rows: QueryRow[]): Array<{ label: string; rows: QueryRow[] }> {
   return [...found.values()];
 }
 
-function isNumber(value: QueryValue, kind: QueryColumnKind): boolean {
-  if (typeof value === "number") return true;
-  return kind === "any" && typeof value === "string" && NUMERIC.test(value) && Number.isFinite(Number(value));
+/** A button of the block that keeps the editor's focus when clicked. */
+function button(className: string, label: string, press: () => void): HTMLButtonElement {
+  const out = el("button", className, label);
+  out.type = "button";
+  out.addEventListener("mousedown", (event) => event.preventDefault());
+  out.addEventListener("click", press);
+  return out;
+}
+
+/** The header of a column, a sort button unless the column holds lists. The sort cycles ascending,
+ * descending, then the query's own order. */
+function header(answer: QueryAnswer, index: number, className: string, ctx: RenderContext): HTMLTableCellElement {
+  const { name, kind } = answer.columns[index];
+  const th = el("th", className);
+  th.scope = "col";
+  if (kind === "list") {
+    th.textContent = name;
+    return th;
+  }
+  const direction = ctx.memory.sort?.column === index ? ctx.memory.sort.direction : null;
+  if (direction) th.setAttribute("aria-sort", direction);
+  const sort = button("serat-query-sort", name, () => {
+    const next = direction === null ? "ascending" : direction === "ascending" ? "descending" : null;
+    ctx.memory.sort = next ? { column: index, direction: next } : null;
+    ctx.redraw();
+    ctx.sorted?.(next && `Sorted by ${name}, ${next}.`); // null: back to what the block said before
+  });
+  const chevron = el("span", "serat-query-chevron");
+  chevron.setAttribute("aria-hidden", "true");
+  sort.append(chevron);
+  th.append(sort);
+  return th;
+}
+
+/** Whether a header sorts the table shown. */
+function isSorted(answer: QueryAnswer, ctx: RenderContext): boolean {
+  const column = ctx.memory.sort ? answer.columns[ctx.memory.sort.column] : undefined;
+  return !!column && column.kind !== "list" && answer.view.kind === "table";
 }
 
 function table(answer: QueryAnswer, ctx: RenderContext): HTMLElement {
   const wrap = el("div", "serat-query-scroll");
+  wrap.dataset.roving = "table";
   const out = el("table", "serat-query-table");
+  out.setAttribute("role", "grid");
   const numeric = (index: number) => (answer.columns[index].kind === "num" ? "serat-query-num" : "");
   const noteColumn = answer.rows.some((row) => needsNoteLink(answer, row));
   const head = out.createTHead().insertRow();
@@ -197,11 +249,7 @@ function table(answer: QueryAnswer, ctx: RenderContext): HTMLElement {
     th.append(el("span", "serat-query-hidden", "Note"));
     head.append(th);
   }
-  answer.columns.forEach((column, index) => {
-    const th = el("th", numeric(index), column.name);
-    th.scope = "col";
-    head.append(th);
-  });
+  answer.columns.forEach((_, index) => head.append(header(answer, index, numeric(index), ctx)));
   const sections = answer.view.grouped ? groups(answer.rows) : [{ label: null, rows: answer.rows }];
   for (const section of sections) {
     const body = el("tbody");
@@ -211,14 +259,16 @@ function table(answer: QueryAnswer, ctx: RenderContext): HTMLElement {
       th.colSpan = Math.max(answer.columns.length + (noteColumn ? 1 : 0), 1);
       body.insertRow().append(th);
     }
-    for (const row of section.rows) {
+    for (const row of isSorted(answer, ctx) ? sortRows(section.rows, answer, ctx.memory.sort!) : section.rows) {
       const tr = body.insertRow();
       if (noteColumn) {
         const td = tr.insertCell();
         if (row.source && needsNoteLink(answer, row)) td.append(noteLink(row.source.path, ctx));
       }
       answer.columns.forEach((column, index) => {
-        const td = el("td", isNumber(row.cells[index]?.value ?? null, column.kind) ? "serat-query-num" : numeric(index));
+        const value = row.cells[index]?.value ?? null;
+        const isNumber = typeof value === "number" || (column.kind === "any" && numericValue(value) !== null);
+        const td = el("td", isNumber ? "serat-query-num" : numeric(index));
         appendCell(td, answer, row, index, ctx);
         tr.append(td);
       });
@@ -240,20 +290,29 @@ function items(answer: QueryAnswer, rows: QueryRow[], ctx: RenderContext): HTMLU
 }
 
 function list(answer: QueryAnswer, ctx: RenderContext): HTMLElement {
-  if (!answer.view.grouped) return items(answer, answer.rows, ctx);
   const out = el("div");
+  out.dataset.roving = "list";
+  if (!answer.view.grouped) {
+    out.append(items(answer, answer.rows, ctx));
+    return out;
+  }
   for (const group of groups(answer.rows)) {
-    out.append(el("div", "serat-query-group", `${group.label} (${count(group.rows.length)})`), items(answer, group.rows, ctx));
+    const name = `${group.label} (${count(group.rows.length)})`;
+    const ul = items(answer, group.rows, ctx);
+    ul.setAttribute("aria-label", name);
+    out.append(el("div", "serat-query-group", name), ul);
   }
   return out;
 }
 
 function board(answer: QueryAnswer, ctx: RenderContext): HTMLElement {
   const out = el("div", "serat-query-board serat-query-scroll");
+  out.dataset.roving = "board";
   for (const group of groups(answer.rows)) {
     const column = el("section", "serat-query-column");
-    column.setAttribute("aria-label", group.label);
-    column.append(el("div", "serat-query-group", `${group.label} (${count(group.rows.length)})`), items(answer, group.rows, ctx));
+    const name = `${group.label} (${count(group.rows.length)})`;
+    column.setAttribute("aria-label", name);
+    column.append(el("div", "serat-query-group", name), items(answer, group.rows, ctx));
     out.append(column);
   }
   return out;
@@ -264,10 +323,27 @@ function isoDay(value: QueryValue): string | null {
   return typeof value === "string" && /^\d{4}-(0[1-9]|1[0-2])-\d{2}($|T)/.test(value) ? value.slice(0, 10) : null;
 }
 
+/** The rows of one day: the first few, then a button that shows the rest in place. */
+function dayRows(answer: QueryAnswer, rows: QueryRow[], date: string, ctx: RenderContext): Node[] {
+  const open = ctx.memory.openDays.has(date);
+  const out: Node[] = [items(answer, open ? rows : rows.slice(0, DAY_ROWS), ctx)];
+  if (rows.length > DAY_ROWS) {
+    out.push(
+      button("serat-query-more", open ? "Show fewer" : `+${count(rows.length - DAY_ROWS)} more`, () => {
+        if (open) ctx.memory.openDays.delete(date);
+        else ctx.memory.openDays.add(date);
+        ctx.redraw();
+      }),
+    );
+  }
+  return out;
+}
+
 /** A month grid, Monday first. Shows one month with rows at a time; the first shown is the current month
- * or the next one that has rows, else the last. */
+ * or the next one that has rows, else the last. Narrow, the same cells read as an agenda (stylesheet). */
 function calendar(answer: QueryAnswer, ctx: RenderContext): HTMLElement {
   const out = el("div", "serat-query-calendar");
+  out.dataset.roving = "calendar";
   const byDay = new Map<string, QueryRow[]>();
   const undated: QueryRow[] = [];
   for (const row of answer.rows) {
@@ -276,14 +352,32 @@ function calendar(answer: QueryAnswer, ctx: RenderContext): HTMLElement {
     else byDay.set(day, [...(byDay.get(day) ?? []), row]);
   }
   const months = [...new Set([...byDay.keys()].map((day) => day.slice(0, 7)))].sort();
-  const grid = el("div");
   const now = new Date();
   const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-  const draw = (): void => {
-    const month = ctx.month.value;
-    if (month === null) return;
+  if (months.length > 0) {
+    let month = ctx.memory.month;
+    if (month === null || !months.includes(month)) {
+      month = ctx.memory.month = months.find((m) => m >= today.slice(0, 7)) ?? months[months.length - 1];
+    }
+    const at = months.indexOf(month);
+    if (months.length > 1) {
+      const nav = el("div", "serat-query-nav");
+      for (const [label, step] of [["Earlier", -1], ["Later", 1]] as const) {
+        const next = months[at + step];
+        const move = button("", label, () => {
+          if (next === undefined) return;
+          ctx.memory.month = next;
+          ctx.redraw();
+        });
+        // aria-disabled, not disabled: a disabled button would drop the keyboard focus it holds.
+        move.setAttribute("aria-disabled", String(next === undefined));
+        nav.append(move);
+      }
+      out.append(nav);
+    }
     const [year, m] = month.split("-").map(Number);
     const tbl = el("table", "serat-query-month");
+    tbl.setAttribute("role", "grid");
     tbl.createCaption().textContent = `${MONTHS[m - 1]} ${year}`;
     const head = tbl.createTHead().insertRow();
     for (const name of WEEKDAYS) {
@@ -299,55 +393,79 @@ function calendar(answer: QueryAnswer, ctx: RenderContext): HTMLElement {
     for (let day = 1; day <= days; day++) {
       if ((lead + day - 1) % 7 === 0 && day > 1) tr = body.insertRow();
       const td = tr.insertCell();
-      td.append(el("div", "serat-query-day", String(day)));
       const date = `${month}-${String(day).padStart(2, "0")}`;
+      td.dataset.date = date;
+      td.setAttribute("role", "gridcell");
+      const number = el("div", "serat-query-day");
+      const short = el("span", "serat-query-day-number", String(day));
+      short.setAttribute("aria-hidden", "true");
+      number.append(short, el("span", "serat-query-day-full", `${day} ${MONTHS[m - 1]} ${year}`));
+      td.append(number);
       if (date === today) {
         td.className = "serat-query-today";
         td.setAttribute("aria-current", "date");
       }
       const rows = byDay.get(date);
-      if (rows) td.append(items(answer, rows, ctx));
+      if (rows) td.append(...dayRows(answer, rows, date, ctx));
     }
     while (tr.cells.length < 7) tr.insertCell();
-    grid.replaceChildren(tbl);
-  };
-  if (months.length > 0) {
-    if (ctx.month.value === null || !months.includes(ctx.month.value)) {
-      ctx.month.value = months.find((month) => month >= today.slice(0, 7)) ?? months[months.length - 1];
-    }
-    if (months.length > 1) {
-      const nav = el("div", "serat-query-nav");
-      const buttons = ([
-        ["Earlier", -1],
-        ["Later", 1],
-      ] as const).map(([label, step]) => {
-        const button = el("button", "", label);
-        button.type = "button";
-        button.addEventListener("mousedown", (event) => event.preventDefault());
-        button.addEventListener("click", () => {
-          const next = months[months.indexOf(ctx.month.value ?? "") + step];
-          if (next === undefined) return;
-          ctx.month.value = next;
-          draw();
-          enable();
-        });
-        nav.append(button);
-        return button;
-      });
-      const enable = (): void => {
-        const at = months.indexOf(ctx.month.value ?? "");
-        // aria-disabled, not disabled: a disabled button would drop the keyboard focus it holds.
-        buttons[0].setAttribute("aria-disabled", String(at <= 0));
-        buttons[1].setAttribute("aria-disabled", String(at >= months.length - 1));
-      };
-      enable();
-      out.append(nav);
-    }
-    draw();
-    out.append(grid);
+    out.append(tbl);
   }
   if (undated.length > 0) {
-    out.append(el("div", "serat-query-note", `${rowsText(undated.length)} without a date`), items(answer, undated, ctx));
+    const list = items(answer, undated, ctx);
+    list.classList.add("serat-query-undated");
+    out.append(el("div", "serat-query-note", `${rowsText(undated.length)} without a date`), list);
+  }
+  return out;
+}
+
+/** The text a card's cover falls back to: the row's naming value, else its file name. */
+function title(answer: QueryAnswer, row: QueryRow): string {
+  const value = row.cells[namingColumn(answer)]?.value ?? null;
+  if (value === null) return row.source ? fileName(row.source.path) : "";
+  const text = Array.isArray(value) ? value.join(", ") : String(value);
+  const wiki = WIKILINK.exec(text);
+  return wiki ? (parseLinkInner(wiki[1]).display ?? parseLinkInner(wiki[1]).target) : text;
+}
+
+/** The link targets that could be a card's cover, in column order. */
+function coverCandidates(row: QueryRow): string[] {
+  return row.cells.flatMap((cell) =>
+    (Array.isArray(cell.value) ? cell.value : [cell.value]).flatMap((item) => {
+      const wiki = typeof item === "string" ? WIKILINK.exec(item) : null;
+      return wiki ? [parseLinkInner(wiki[1]).target] : [];
+    }),
+  );
+}
+
+function cards(answer: QueryAnswer, rows: QueryRow[], ctx: RenderContext): HTMLUListElement {
+  const ul = el("ul", "serat-query-gallery");
+  for (const row of rows) {
+    const li = el("li", "serat-query-card");
+    const cover = el("div", "serat-query-cover");
+    // Filled once the links are resolved (queryLinks.ts).
+    cover.dataset.candidates = JSON.stringify(coverCandidates(row));
+    cover.dataset.source = row.source?.path ?? "";
+    const fallback = el("span", "serat-query-cover-title", title(answer, row));
+    fallback.setAttribute("aria-hidden", "true");
+    cover.append(fallback);
+    li.append(cover, summary(answer, row, ctx));
+    ul.append(li);
+  }
+  return ul;
+}
+
+function gallery(answer: QueryAnswer, ctx: RenderContext): HTMLElement {
+  const out = el("div");
+  out.dataset.roving = "gallery";
+  if (!answer.view.grouped) out.append(cards(answer, answer.rows, ctx));
+  else {
+    for (const group of groups(answer.rows)) {
+      const name = `${group.label} (${count(group.rows.length)})`;
+      const ul = cards(answer, group.rows, ctx);
+      ul.setAttribute("aria-label", name);
+      out.append(el("div", "serat-query-group", name), ul);
+    }
   }
   return out;
 }
@@ -361,14 +479,36 @@ function view(answer: QueryAnswer, ctx: RenderContext): HTMLElement {
       return board(answer, ctx);
     case "calendar":
       return calendar(answer, ctx);
-    case "gallery": {
-      const out = el("div");
-      out.append(el("div", "serat-query-note", "Gallery view is not available yet. Shown as a table."), table(answer, ctx));
-      return out;
-    }
+    case "gallery":
+      return gallery(answer, ctx);
     default:
       return table(answer, ctx);
   }
+}
+
+/** The line of the block that holds the diagnostic, with its span underlined. `span` is in UTF-16 units. */
+function excerpt(text: string, diagnostic: QueryDiagnostic): Node[] {
+  const start = Math.min(diagnostic.span.start, text.length);
+  const from = text.lastIndexOf("\n", start - 1) + 1;
+  const newline = text.indexOf("\n", start);
+  const to = newline < 0 ? text.length : newline;
+  const end = Math.min(Math.max(diagnostic.span.end, start + 1), to);
+  const line = start === 0 ? 1 : text.slice(0, start).split("\n").length;
+  const column = [...text.slice(start === 0 ? 0 : from, start)].length + 1;
+  const quoted = el("pre", "serat-query-excerpt");
+  const head = start === 0 ? 0 : from;
+  // Nothing to underline at the end of a line or of the input: one blank carries the mark.
+  quoted.append(text.slice(head, start), el("span", "serat-query-underline", text.slice(start, end) || " "), text.slice(Math.max(end, start), to));
+  return [el("div", "serat-query-note", `Line ${line}, column ${column}`), quoted];
+}
+
+function compileError(heading: string, diagnostics: QueryDiagnostic[], ctx: RenderContext): HTMLElement {
+  const out = el("div", "serat-query-refusal");
+  out.append(el("div", "", heading));
+  for (const diagnostic of diagnostics) out.append(el("div", "", diagnostic.message), ...excerpt(ctx.text, diagnostic));
+  const first = diagnostics[0];
+  if (first) out.append(button("serat-query-edit", "Edit query", () => ctx.editQuery?.(first.span.start)));
+  return out;
 }
 
 function warningText(warning: QueryWarning): string {
@@ -445,14 +585,16 @@ export function renderQueryState(state: QueryState, ctx: RenderContext): { body:
   const error = state.error;
   const problems = refusal(state);
   const costly = error !== null && error !== "failed" && error.kind === "expensive";
-  for (const problem of problems) body.push(line("serat-query-refusal", problem, costly));
+  if (error !== null && error !== "failed" && error.kind === "sq_compile") body.push(compileError(problems[0], error.diagnostics, ctx));
+  else for (const problem of problems) body.push(line("serat-query-refusal", problem, costly));
   const answer = state.answer;
   if (answer) {
     for (const warning of answer.warnings) body.push(line("serat-query-warning", warningText(warning), warning.code === "expensive"));
     body.push(view(answer, ctx));
     if (answer.truncated) {
       const n = answer.rows.length;
-      body.push(el("div", "serat-query-note", `Showing the first ${count(n)} of at least ${rowsText(n + 1)}. Narrow the query or add limit to choose which.`));
+      const rest = isSorted(answer, ctx) ? ", sorted among those shown. Add sort to the query to sort them all." : ". Narrow the query or add limit to choose which.";
+      body.push(el("div", "serat-query-note", `Showing the first ${count(n)} of at least ${rowsText(n + 1)}${rest}`));
     }
   }
   const said =

@@ -1,6 +1,6 @@
 //! The extraction path over the 20k vault's assets (tasks #256, #260; NFR-PRF-09,
-//! FR-BIN-08). Reports, gates nothing: the threshold arrives with the first real
-//! workers (#257, #242).
+//! FR-BIN-08; TC-035, the job `prf09-extraction`, #242). Reports, gates nothing: the
+//! PRD states no threshold yet (p2-gate-protocol.md §2.4).
 //!
 //! Over the vault the worker is the test child, which parses nothing: it confines
 //! itself, reads and hashes the file and answers with one block for each line. So
@@ -83,6 +83,9 @@ const CSV_ROWS: usize = 20_000;
 
 /// Runs of each real worker's arm, each with an empty cache.
 const WORKER_RUNS: usize = 100;
+
+/// Pages of the PDF fixture.
+const PDF_PAGES: f64 = 3.0;
 
 /// A worker binary, built in release like this binary.
 fn worker(name: &str) -> Result<PathBuf, String> {
@@ -251,6 +254,18 @@ fn worker_arm(scratch: &Path, format: Format, content: &[u8]) -> Result<(), Stri
             asset.bytes,
             samples.median(),
             samples.statistic(Statistic::P95),
+        );
+        // NFR-PRF-09 is stated per format in MiB/s and pages/s (p2-gate-protocol §2.4).
+        // Only the PDF fixture has pages.
+        let seconds: f64 = samples.values().iter().sum::<f64>() / 1e3;
+        let runs = WORKER_RUNS as f64;
+        let pages = match format {
+            Format::Pdf => format!("{:.1} pages/s, ", runs * PDF_PAGES / seconds),
+            _ => String::new(),
+        };
+        println!(
+            "{format_name} worker, {arm}: {pages}{:.3} MiB/s",
+            runs * asset.bytes as f64 / (1024.0 * 1024.0) / seconds,
         );
     }
     Ok(())

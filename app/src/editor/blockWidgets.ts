@@ -34,7 +34,8 @@ import { EditorState, MapMode, RangeSetBuilder, StateEffect, StateField, Text, t
 import { Decoration, EditorView, WidgetType, type DecorationSet } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 
-import { assetUrl } from "@/editor/assetUrl";
+import { assetUrl, isImageTarget } from "@/editor/assetUrl";
+export { isImageTarget };
 import { hasResolutionEffect, innerOfLinkNode, linkKey, parseLinkInner, resolutionsField } from "@/editor/linkState";
 import { queryBlockExtension, queryFence, queryHost, QueryWidget } from "@/editor/queryBlock";
 import { selectedLineNumbers, type Span } from "@/editor/reveal";
@@ -43,18 +44,6 @@ import { selectedLineNumbers, type Span } from "@/editor/reveal";
 // Pure helpers — unit tested directly (blockWidgets.test.ts), independent of
 // any mounted EditorView.
 // ---------------------------------------------------------------------------
-
-const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "svg"]);
-
-/** Whether a wikilink-embed target names an image, by extension — the only
- * signal available in P1 without an index lookup (matches ADR-0017's own
- * extension-table approach for `serat-asset:`). */
-export function isImageTarget(target: string): boolean {
-  const clean = target.split(/[|#]/, 1)[0]?.trim() ?? "";
-  const dot = clean.lastIndexOf(".");
-  if (dot < 0) return false;
-  return IMAGE_EXTENSIONS.has(clean.slice(dot + 1).toLowerCase());
-}
 
 export interface CalloutHeader {
   type: string;
@@ -461,6 +450,9 @@ export function toggleCalloutFoldAtCaret(view: EditorView): boolean {
 // Node -> decoration
 // ---------------------------------------------------------------------------
 
+/** What may precede a nested fence on its first line: indentation, quote markers and list markers. */
+const NESTING_PREFIX = /^(?:\s|>|[-*+](?=\s)|\d+[.)](?=\s))*$/;
+
 interface BlockDecoration {
   from: number;
   to: number;
@@ -514,10 +506,11 @@ function decorationForNode(state: EditorState, node: SyntaxNode): BlockDecoratio
     const host = state.facet(queryHost);
     const fence = host ? queryFence(state, node) : null;
     if (!host || !fence) return null;
+    const from = state.doc.lineAt(node.from).from;
     return {
-      from: node.from,
+      from,
       to: node.to,
-      decoration: Decoration.replace({ widget: new QueryWidget(host, fence.text, host.getPath()), block: true }),
+      decoration: Decoration.replace({ widget: new QueryWidget(host, fence.text, host.getPath(), from !== node.from), block: true }),
     };
   }
   return null;
@@ -540,8 +533,12 @@ function decorationsInRange(state: EditorState, from: number, to: number, select
       // A block widget replaces whole lines. A table or callout nested in a
       // list item or an outer blockquote starts after a marker, mid-line;
       // it stays raw source rather than getting a block replace that cuts a line.
+      // An `sq` fence is the exception: inside a list or quote its whole lines, markers included, are
+      // replaced.
       if (node.type.name !== "SeratEmbed" && (node.from !== startLine.from || node.to !== endLine.to)) {
-        return undefined;
+        const nestedQuery =
+          node.type.name === "FencedCode" && node.to === endLine.to && NESTING_PREFIX.test(state.sliceDoc(startLine.from, node.from)) && queryFence(state, node.node) !== null;
+        if (!nestedQuery) return undefined;
       }
       const lineFrom = startLine.number;
       const lineTo = endLine.number;

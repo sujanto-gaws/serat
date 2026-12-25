@@ -318,6 +318,7 @@ export const EDITOR_PRIMARY_ACTION_IDS: readonly CommandId[] = [
   "editor.save",
   "editor.toggle-live-preview",
   "editor.follow-link",
+  "query.focus",
   "editor.undo",
   "editor.redo",
 ];

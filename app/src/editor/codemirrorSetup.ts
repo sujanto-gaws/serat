@@ -28,6 +28,7 @@ export interface EditorCommandHandlers {
   save: (view: EditorView) => boolean;
   toggleLivePreview: () => boolean;
   followLink: (view: EditorView) => boolean;
+  focusQuery: (view: EditorView) => boolean;
 }
 
 /** Readable names for CodeMirror's own commands, keyed by the key they resolve to on a platform.
@@ -253,6 +254,13 @@ export function createEditorCommandRegistry(
     defaultBinding: bind("editor.follow-link", "Mod-Enter"),
     when: "editor",
     run: handlers.followLink,
+  });
+  registry.register({
+    id: "query.focus",
+    name: "Focus query result",
+    defaultBinding: bind("query.focus", "Mod-Shift-Enter"),
+    when: "editor",
+    run: handlers.focusQuery,
   });
   // No default chord (#159, components.md §7): a user can bind one (FR-NAV-06). View state only.
   registry.register({

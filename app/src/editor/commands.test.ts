@@ -24,7 +24,7 @@ function buildDefaultRegistry(): CommandRegistry {
   return createEditorCommandRegistry({
     save: noopHandler,
     toggleLivePreview: noopHandler,
-    followLink: noopHandler,
+    followLink: noopHandler, focusQuery: () => true,
   });
 }
 
@@ -319,7 +319,7 @@ describe("rebinding editor commands (NFR-USE-01)", () => {
 
   it("toggle live preview is global: it has an exec, so it runs without editor focus and from the palette", async () => {
     const toggled = vi.fn(() => true);
-    const registry = createEditorCommandRegistry({ save: noopHandler, toggleLivePreview: toggled, followLink: noopHandler });
+    const registry = createEditorCommandRegistry({ save: noopHandler, toggleLivePreview: toggled, followLink: noopHandler , focusQuery: () => true});
     expect(await registry.execute("editor.toggle-live-preview", null)).toBeNull();
     expect(toggled).toHaveBeenCalledTimes(1);
     expect(registry.matchGlobal(new KeyboardEvent("keydown", { key: "M", ctrlKey: true, shiftKey: true }), false)?.id).toBe(
@@ -331,7 +331,7 @@ describe("rebinding editor commands (NFR-USE-01)", () => {
 describe("readable names for CodeMirror's own commands", () => {
   for (const platform of ["mac", "win", "linux"] as const) {
     it(`no passthrough command is named after its key (${platform})`, () => {
-      const registry = createEditorCommandRegistry({ save: noopHandler, toggleLivePreview: noopHandler, followLink: noopHandler }, platform);
+      const registry = createEditorCommandRegistry({ save: noopHandler, toggleLivePreview: noopHandler, followLink: noopHandler , focusQuery: () => true}, platform);
       const generic = registry.list().filter((c) => /^Editor command \(|^Editor: /.test(c.name));
       expect(generic.map((c) => c.defaultBinding)).toEqual([]);
     });
