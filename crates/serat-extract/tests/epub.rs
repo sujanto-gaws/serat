@@ -180,7 +180,10 @@ fn fixture() -> Vec<u8> {
         "<h2>Moorings</h2><pre>line one\nline two</pre><ol><li>bow</li></ol>",
     );
     let note = page("Aside", "<p>Off the reading order.</p>");
-    let nav = page("Contents", "<nav><ol><li>The Tides</li></ol></nav><p>x</p>");
+    let nav = page(
+        "Contents",
+        "<p>Start here.</p><nav><ol><li>The Tides</li></ol></nav><p>Thanks.</p>",
+    );
     let encryption = r#"<encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container" xmlns:enc="http://www.w3.org/2001/04/xmlenc#"><enc:EncryptedData><enc:EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#aes256-cbc"/><enc:CipherData><enc:CipherReference URI="OEBPS/text/locked.xhtml"/></enc:CipherData></enc:EncryptedData><enc:EncryptedData><enc:EncryptionMethod Algorithm="http://www.idpf.org/2008/embedding"/><enc:CipherData><enc:CipherReference URI="OEBPS/font.otf"/></enc:CipherData></enc:EncryptedData></encryption>"#;
     archive(&[
         ("mimetype", b"application/epub+zip"),
@@ -208,6 +211,8 @@ fn a_book_is_read_in_spine_order() {
         shapes(&blocks),
         [
             ("para", "sec:1", "The Harbour Book\nby Ayu"),
+            // The navigation document is in the spine: read, but for its `nav`.
+            ("para", "sec:2", "Start here.\nThanks."),
             ("para", "sec:3", "Before the heading."),
             ("heading", "sec:3", "The Tides Part\u{a0}one"),
             (
@@ -227,16 +232,17 @@ fn a_book_is_read_in_spine_order() {
         ]
     );
     assert_eq!(blocks[0].heading_path, ["Title page"]);
-    assert!(blocks[1].heading_path.is_empty());
-    assert_eq!(blocks[2].heading_level, Some(1));
+    assert_eq!(blocks[1].heading_path, ["Contents"]);
     assert!(blocks[2].heading_path.is_empty());
-    assert_eq!(blocks[3].heading_path, ["The Tides Part\u{a0}one"]);
-    assert_eq!(blocks[4].heading_level, Some(2));
+    assert_eq!(blocks[3].heading_level, Some(1));
+    assert!(blocks[3].heading_path.is_empty());
     assert_eq!(blocks[4].heading_path, ["The Tides Part\u{a0}one"]);
-    assert_eq!(blocks[5].heading_path, ["The Tides Part\u{a0}one", "Table"]);
+    assert_eq!(blocks[5].heading_level, Some(2));
+    assert_eq!(blocks[5].heading_path, ["The Tides Part\u{a0}one"]);
+    assert_eq!(blocks[6].heading_path, ["The Tides Part\u{a0}one", "Table"]);
     // Each item starts anew.
-    assert!(blocks[6].heading_path.is_empty());
-    assert_eq!(blocks[7].heading_path, ["Moorings"]);
+    assert!(blocks[7].heading_path.is_empty());
+    assert_eq!(blocks[8].heading_path, ["Moorings"]);
 }
 
 #[test]
@@ -460,10 +466,15 @@ fn a_binary_or_broken_item_is_malformed() {
     for data in [
         &b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\xff\xfe"[..],
         b"<html><body><p></body></html>",
-        b"<html><body>cut short",
     ] {
         fails(&book(&[""], &[("OEBPS/c1.xhtml", data)]), "malformed");
     }
+    // What came before the damage is kept.
+    let (blocks, truncated) = read(&book(
+        &[""],
+        &[("OEBPS/c1.xhtml", b"<html><body>cut short")],
+    ));
+    assert_eq!((blocks[0].text.as_str(), truncated), ("cut short", true));
     // Text that is no web page.
     let (blocks, truncated) = read(&book(&[""], &[("OEBPS/c1.xhtml", b"plain words")]));
     assert!(truncated && blocks.is_empty());
@@ -513,4 +524,121 @@ fn a_file_over_the_input_cap_is_too_large() {
     let mut bytes = book(&[""], &[]);
     bytes.resize(128 * MIB + 1, 0);
     fails(&bytes, "too_large");
+}
+
+/// Where the data of the entry `name` starts, from its local header.
+fn data_of(bytes: &[u8], name: &str) -> usize {
+    let at = bytes
+        .windows(name.len())
+        .position(|w| w == name.as_bytes())
+        .expect("the entry");
+    let header = at - 30;
+    assert_eq!(&bytes[header..header + 4], b"PK\x03\x04");
+    let extra = u16::from_le_bytes([bytes[header + 28], bytes[header + 29]]);
+    at + name.len() + usize::from(extra)
+}
+
+/// A damaged item costs that item and not the book (ADR-0024 Amendment 7 ruling 6).
+#[test]
+fn a_damaged_item_stops_and_the_book_goes_on() {
+    let around = |item: &[u8]| {
+        book(
+            &["<p>one</p>", "", "<p>three</p>"],
+            &[("OEBPS/c2.xhtml", item)],
+        )
+    };
+    let deep = format!("<html><body><p>before</p>{}lost", "<div>".repeat(300));
+    let utf16: Vec<u8> = "\u{feff}<html><body><p>lost</p></body></html>"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    for (damaged, kept) in [
+        (
+            &b"<html><body><p>before</p><p></b></body></html>"[..],
+            Some("before"),
+        ),
+        (
+            b"<html><body><p>before</p><p>a &nope; b</p></body></html>",
+            Some("before\na"),
+        ),
+        (
+            br#"<!DOCTYPE html [<!ENTITY x SYSTEM "file:///etc/passwd">]><html><body><p>lost</p></body></html>"#,
+            None,
+        ),
+        (deep.as_bytes(), Some("before")),
+        (b"<html><body><p>before</p>\xff\xfe\x00</body></html>", Some("before")),
+        (&utf16, None),
+    ] {
+        let (blocks, truncated) = read(&around(damaged));
+        let mut expected = vec![("para", "sec:1", "one")];
+        expected.extend(kept.map(|text| ("para", "sec:2", text)));
+        expected.push(("para", "sec:3", "three"));
+        assert_eq!(shapes(&blocks), expected, "{damaged:?}");
+        assert!(truncated);
+    }
+
+    // An entry that does not inflate: a block type that deflate does not have.
+    let mut bytes = around(b"<html/>");
+    let data = data_of(&bytes, "OEBPS/c2.xhtml");
+    bytes[data] = 0x07;
+    let (blocks, truncated) = read(&bytes);
+    assert_eq!(
+        shapes(&blocks),
+        [("para", "sec:1", "one"), ("para", "sec:3", "three")]
+    );
+    assert!(truncated);
+}
+
+/// An item that fails has spent what it inflated, so naming it again is not free.
+#[test]
+fn a_broken_item_named_many_times_stops_at_the_budget() {
+    let broken = format!("<html><body><p>x</p><!--{}--></b>", "a".repeat(3 * MIB));
+    let opf = package("", &item("c1", "c1.xhtml"), &vec!["c1"; 2000]);
+    let (blocks, truncated) = read(&with_package(
+        &opf,
+        &[("OEBPS/c1.xhtml", broken.as_bytes())],
+    ));
+    assert!(truncated);
+    assert!((85..=86).contains(&blocks.len()), "{}", blocks.len());
+}
+
+/// No block, and items are the reason: the book is not shown as read and empty.
+#[test]
+fn a_book_with_nothing_to_give_says_why() {
+    let listing = |parts: &[&str]| {
+        let entries: String = parts
+            .iter()
+            .map(|p| format!(r#"<CipherReference URI="{p}"/>"#))
+            .collect();
+        format!("<encryption>{entries}</encryption>")
+    };
+    let all = listing(&["OEBPS/c1.xhtml", "OEBPS/c2.xhtml"]);
+    fails(
+        &book(
+            &["<p>a</p>", "<p>b</p>"],
+            &[("META-INF/encryption.xml", all.as_bytes())],
+        ),
+        "encrypted",
+    );
+    // Encryption outranks an earlier damaged item.
+    let second = listing(&["OEBPS/c2.xhtml"]);
+    fails(
+        &book(
+            &["", "<p>b</p>"],
+            &[
+                ("OEBPS/c1.xhtml", b"<html></b>"),
+                ("META-INF/encryption.xml", second.as_bytes()),
+            ],
+        ),
+        "encrypted",
+    );
+    // Otherwise the first damaged item names it.
+    let utf16 = b"\xff\xfe<\x00";
+    let parts: [(&str, &[u8]); 2] = [("OEBPS/c1.xhtml", utf16), ("OEBPS/c2.xhtml", b"<html></b>")];
+    fails(&book(&["", ""], &parts), "unsupported");
+
+    // Pictures only is neither.
+    let pictures = r#"<item id="p" href="p.jpg" media-type="image/jpeg"/>"#;
+    let (blocks, truncated) = read(&with_package(&package("", pictures, &["p"]), &[]));
+    assert!(truncated && blocks.is_empty());
 }

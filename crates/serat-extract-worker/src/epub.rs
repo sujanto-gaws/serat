@@ -7,10 +7,14 @@
 //! tab-joined. `heading_path` starts anew in each item. In an item with no heading it
 //! is the item's `<title>`.
 //!
+//! A damaged item costs that item and not the book (Amendment 7 ruling 6): its text
+//! before the damage is kept, `truncated` is set and the next one is read. A book that
+//! gives no block because of its items is a failure.
+//!
 //! Read: `META-INF/container.xml`, the package document it names,
 //! `META-INF/encryption.xml`, and the XHTML items of the spine. Not read: `head` but
-//! for the title, `script`, `style`, `nav` (the element and the navigation document),
-//! the NCX, `svg`, `math`, attributes such as `alt`, fonts, images, audio, and items
+//! for the title, `script`, `style`, `nav` elements (a navigation document in the spine
+//! is read without them), the NCX, `svg`, `math`, attributes such as `alt`, fonts, images, audio, and items
 //! the spine does not list. An item that is encrypted, missing or not XHTML sets
 //! `truncated`; nothing is ever decrypted.
 //!
@@ -120,8 +124,6 @@ fn encrypted(archive: &mut Archive<'_>, out: &mut Emitter) -> Result<HashSet<Str
 struct Item {
     href: String,
     media_type: String,
-    /// The navigation document.
-    nav: bool,
 }
 
 #[derive(Default)]
@@ -175,17 +177,8 @@ fn package(archive: &mut Archive<'_>, path: &str, out: &mut Emitter) -> Result<P
                     (b"manifest", b"item") => {
                         if let (Some(id), Some(href)) = (value(start, b"id"), value(start, b"href"))
                         {
-                            let nav = value(start, b"properties")
-                                .is_some_and(|p| p.split_ascii_whitespace().any(|p| p == "nav"));
                             let media_type = value(start, b"media-type").unwrap_or_default();
-                            found.items.insert(
-                                id,
-                                Item {
-                                    href,
-                                    media_type,
-                                    nav,
-                                },
-                            );
+                            found.items.insert(id, Item { href, media_type });
                         }
                     }
                     (b"spine", b"itemref") => {
@@ -570,7 +563,8 @@ fn emit(out: &mut Emitter, section: u32, mut document: Document) -> bool {
 ///
 /// # Errors
 ///
-/// It is not an EPUB this reads: `Encrypted`, `Unsupported` or `Malformed`.
+/// It is not an EPUB this reads: `Encrypted`, `Unsupported` or `Malformed`. Or no item
+/// of it gives a block and one of them is encrypted or damaged.
 pub fn extract(input: &[u8], out: &mut Emitter) -> Result<Summary, Failure> {
     let mut archive = ZipArchive::new(Cursor::new(input)).map_err(|e| zip_failure(&e))?;
     let path = package_path(&mut archive)?;
@@ -581,16 +575,18 @@ pub fn extract(input: &[u8], out: &mut Emitter) -> Result<Summary, Failure> {
     let book = package(&mut archive, &path, out)?;
     let directory = &path[..path.rfind('/').map_or(0, |at| at + 1)];
     let mut budget = BOOK_BYTES;
+    // What becomes of a book that gives nothing.
+    let mut locked = false;
+    let mut damage = None;
     for (section, id) in (1u32..).zip(&book.spine) {
         let Some(item) = book.items.get(id) else {
             out.truncate();
             continue;
         };
-        if item.nav {
-            continue;
-        }
         let name = entry(directory, &item.href);
-        if item.media_type != XHTML || encrypted.contains(&name) {
+        let listed = encrypted.contains(&name);
+        locked |= listed;
+        if item.media_type != XHTML || listed {
             out.truncate();
             continue;
         }
@@ -599,21 +595,39 @@ pub fn extract(input: &[u8], out: &mut Emitter) -> Result<Summary, Failure> {
             break;
         }
         let mut document = Document::default();
-        let cut = walk_xhtml(&mut archive, &name, ITEM_BYTES, &mut budget, |node| {
+        let read = walk_xhtml(&mut archive, &name, ITEM_BYTES, &mut budget, |node| {
             match node {
                 Node::Open(name, _) => document.open(name),
                 Node::Close(name) => document.close(name),
                 Node::Text(text) => document.text(text),
             }
             true
-        })?;
-        // Cut, not there, or not a web page at all.
-        if cut != Some(false) || !document.html {
-            out.truncate();
+        });
+        match read {
+            // Cut, not there, or not a web page at all.
+            Ok(cut) => {
+                if cut != Some(false) || !document.html {
+                    out.truncate();
+                }
+            }
+            // Damaged: what came before is kept.
+            Err(failure) => {
+                out.truncate();
+                locked |= failure.0 == FailureKind::Encrypted;
+                damage.get_or_insert(failure);
+            }
         }
         document.finish();
         if !emit(out, section, document) {
             break;
+        }
+    }
+    if out.blocks() == 0 {
+        if locked {
+            return Err(Failure(FailureKind::Encrypted, "no item can be read"));
+        }
+        if let Some(failure) = damage {
+            return Err(failure);
         }
     }
     Ok(Summary {

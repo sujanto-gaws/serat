@@ -51,14 +51,16 @@ pub(crate) enum Node<'a> {
     Text(&'a str),
 }
 
-/// At most `left` bytes of `inner`, noting whether there was more.
-struct Capped<R> {
+/// At most `left` bytes of `inner`, noting whether there was more. What is read is
+/// taken from `budget` as it is read, so a part that fails has spent it too.
+struct Capped<'a, R> {
     inner: R,
     left: u64,
+    budget: &'a mut u64,
     cut: bool,
 }
 
-impl<R: Read> Read for Capped<R> {
+impl<R: Read> Read for Capped<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if self.left == 0 {
             self.cut = self.cut || self.inner.read(&mut [0])? > 0;
@@ -69,6 +71,7 @@ impl<R: Read> Read for Capped<R> {
             .min(usize::try_from(self.left).unwrap_or(usize::MAX));
         let read = self.inner.read(&mut buf[..most])?;
         self.left -= read as u64;
+        *self.budget -= read as u64;
         Ok(read)
     }
 }
@@ -86,7 +89,8 @@ pub(crate) fn walk<R: Read + Seek>(
 }
 
 /// [`walk`], for parts that also share a `budget`: what this one inflates is taken
-/// from it, and the part is cut where the budget ends.
+/// from it, whether or not the reading ends in an error, and the part is cut where the
+/// budget ends.
 pub(crate) fn walk_within<R: Read + Seek>(
     archive: &mut ZipArchive<R>,
     name: &str,
@@ -127,9 +131,9 @@ fn parse<R: Read + Seek>(
     let capped = Capped {
         inner: part,
         left: cap.min(*budget),
+        budget,
         cut: false,
     };
-    let had = capped.left;
     let mut part = BufReader::new(capped);
     // OOXML allows UTF-16, which is not read.
     let start = part.fill_buf().map_err(|_| BROKEN_XML)?;
@@ -145,10 +149,7 @@ fn parse<R: Read + Seek>(
         let event = match xml.read_event_into(&mut buf) {
             Ok(event) => event,
             // The cap can fall inside a tag.
-            Err(_) if xml.get_ref().get_ref().cut => {
-                *budget -= had;
-                return Ok(Some(true));
-            }
+            Err(_) if xml.get_ref().get_ref().cut => return Ok(Some(true)),
             Err(_) => return Err(BROKEN_XML),
         };
         let go = match event {
@@ -189,13 +190,11 @@ fn parse<R: Read + Seek>(
                 if depth > 0 && !cut {
                     return Err(BROKEN_XML);
                 }
-                *budget -= had - xml.get_ref().get_ref().left;
                 return Ok(Some(cut));
             }
             _ => true,
         };
         if !go {
-            *budget -= had - xml.get_ref().get_ref().left;
             return Ok(Some(false));
         }
     }
@@ -402,14 +401,17 @@ mod tests {
     #[test]
     fn a_capped_reader_says_that_there_was_more() {
         for (cap, cut) in [(3, true), (6, false), (9, false)] {
+            let mut budget = 100;
             let mut capped = Capped {
                 inner: &b"abcdef"[..],
                 left: cap,
+                budget: &mut budget,
                 cut: false,
             };
             let mut read = Vec::new();
             capped.read_to_end(&mut read).expect("read");
             assert_eq!(capped.cut, cut, "{cap}");
+            assert_eq!(budget, 100 - read.len() as u64);
         }
     }
 }
