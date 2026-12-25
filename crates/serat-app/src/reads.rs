@@ -26,8 +26,8 @@ use serat_index::{index_path, read};
 
 use crate::index::{HandleEpoch, index_dir_for};
 use crate::ipc::{
-    Backlink, BlockLocation, IndexRead, IndexState, LinkResolution, NoteAnchors, SearchHit,
-    SearchOutcome, SwitcherCorpus, TreeEntryKind,
+    Backlink, BlockLocation, IndexRead, IndexState, LinkResolution, NotLocalEntry, NotLocalList,
+    NoteAnchors, SearchHit, SearchOutcome, SwitcherCorpus, TreeEntryKind,
 };
 
 /// A read-only connection to the index of the vault rooted at `root`.
@@ -184,6 +184,28 @@ pub fn read_when_ready<T>(
                 })
             }
         },
+    }
+}
+
+/// The index's online-only page in the contract's terms. A row whose path is not a
+/// vault path is left out: nothing may hand the webview one to send back.
+pub fn map_not_local(page: serat_index::read::NotLocalPage) -> NotLocalList {
+    NotLocalList {
+        total: page.total,
+        entries: page
+            .files
+            .into_iter()
+            .filter(|file| serat_core::VaultPath::new(&file.path).is_ok())
+            .map(|file| NotLocalEntry {
+                path: file.path,
+                size: file.size,
+                kind: if file.asset {
+                    TreeEntryKind::Asset
+                } else {
+                    TreeEntryKind::Note
+                },
+            })
+            .collect(),
     }
 }
 

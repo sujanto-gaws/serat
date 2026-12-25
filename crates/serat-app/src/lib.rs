@@ -74,6 +74,7 @@ pub mod error;
 mod extraction;
 pub mod folder;
 pub mod gitignore;
+mod hydrate;
 pub mod index;
 mod nav_guard;
 pub mod offload;
@@ -722,6 +723,9 @@ pub fn run(startup: Arc<Startup>, boot: Boot) -> Result<ExitCode, Box<dyn std::e
             commands::flush_ack,
             commands::asset_info,
             commands::read_asset_range,
+            commands::not_local_list,
+            commands::hydrate,
+            commands::hydrate_cancel,
         ])
         // ADR-0017: the one read-only path vault bytes take into the webview.
         // Runs on the blocking pool (never the main thread, design goal 2); the
@@ -793,6 +797,17 @@ pub fn run(startup: Arc<Startup>, boot: Boot) -> Result<ExitCode, Box<dyn std::e
                     eprintln!(
                         "serat: {} could not be emitted: {err}",
                         ipc::INDEX_CHANGED_EVENT
+                    );
+                }
+            });
+
+            // 1f. And vault://hydrating: a download the user asked for, already paced.
+            let hydrating = handle.clone();
+            state.events.install_hydrating(move |progress| {
+                if let Err(err) = hydrating.emit(ipc::HYDRATING_EVENT, progress) {
+                    eprintln!(
+                        "serat: {} could not be emitted: {err}",
+                        ipc::HYDRATING_EVENT
                     );
                 }
             });

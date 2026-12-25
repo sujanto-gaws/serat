@@ -60,6 +60,9 @@ fn main() {
             "flush_ack",
             "asset_info",
             "read_asset_range",
+            "not_local_list",
+            "hydrate",
+            "hydrate_cancel",
         ]),
     ))
     .expect(

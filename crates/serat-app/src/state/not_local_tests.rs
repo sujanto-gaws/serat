@@ -17,7 +17,7 @@ use crate::ipc::{
 use crate::settings::Settings;
 use crate::startup::Startup;
 
-fn wait_until(what: &str, mut ok: impl FnMut() -> bool) {
+pub(super) fn wait_until(what: &str, mut ok: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !ok() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
@@ -27,13 +27,17 @@ fn wait_until(what: &str, mut ok: impl FnMut() -> bool) {
 
 /// A vault with a repository, a `.gitignore`, a note and a PDF, the last three of them
 /// online-only while `freed` holds.
-struct Cloud {
-    dir: crate::TestDir,
-    state: AppState,
-    freed: Arc<AtomicBool>,
+pub(super) struct Cloud {
+    pub(super) dir: crate::TestDir,
+    pub(super) state: AppState,
+    pub(super) freed: Arc<AtomicBool>,
 }
 
-fn cloud(name: &str) -> Cloud {
+pub(super) fn cloud(name: &str) -> Cloud {
+    cloud_with(name, |_| {})
+}
+
+pub(super) fn cloud_with(name: &str, adjust: impl FnOnce(&mut OpenHooks)) -> Cloud {
     let dir = crate::test_temp_dir().join(format!("serat-cloud-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join(".git")).expect("fixture");
@@ -45,13 +49,14 @@ fn cloud(name: &str) -> Cloud {
     let freed = Arc::new(AtomicBool::new(true));
     let marked = Arc::clone(&freed);
     let landed = Arc::clone(&freed);
-    let hooks = OpenHooks {
+    let mut hooks = OpenHooks {
         not_local: Some(Arc::new(move |rel| {
             marked.load(Ordering::SeqCst) && rel != "warm.md"
         })),
         after_download: Some(Arc::new(move || landed.store(false, Ordering::SeqCst))),
         ..OpenHooks::default()
     };
+    adjust(&mut hooks);
     let state = AppState::with_settings(
         Arc::new(Startup::begin()),
         Boot::default(),
@@ -80,7 +85,7 @@ fn cloud(name: &str) -> Cloud {
     cloud
 }
 
-fn opens(state: &AppState) -> usize {
+pub(super) fn opens(state: &AppState) -> usize {
     state.vault().expect("vault").byte_opens()
 }
 
@@ -97,7 +102,7 @@ fn not_local(path: &str) -> IpcError {
     }
 }
 
-fn local_in_index(cloud: &Cloud, path: &str) -> Option<bool> {
+pub(super) fn local_in_index(cloud: &Cloud, path: &str) -> Option<bool> {
     let conn = rusqlite::Connection::open(cloud.dir.join(".serat").join("index.db")).ok()?;
     conn.query_row("SELECT local FROM notes WHERE path = ?1", [path], |row| {
         row.get(0)

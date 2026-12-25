@@ -51,6 +51,7 @@
 //! or waits on a lock that is held across any:
 //!
 //! * `note_closed`: one `Buffers` map operation under its leaf mutex (no I/O, no other lock).
+//! * `hydrate_cancel`: flags the flights under their leaf mutex and sends on a channel.
 //! * `refused_names`: clones at most 1,000 entries from the refusal log under its leaf mutex.
 //! * `open_tree`: takes short leaf mutexes (feed state, marks) and spawns the `serat-tree`
 //!   thread; the walk and every send happen on that thread, never in the command.
@@ -64,10 +65,11 @@ use std::sync::Arc;
 
 use crate::ipc::{
     AssetArgs, AssetInfo, Backlink, CreateFolderArgs, ExternalChange, FileContents, FileWritten,
-    FolderCreated, GitignoreAppended, GitignoreOffer, IndexRead, IpcError, LinkResolution,
-    NoteAnchors, NoteBufferArgs, NotePathArgs, OpenVaultArgs, Patch, ReadAssetRangeArgs,
-    ReadFileArgs, RebaseBufferArgs, ResolveLinksArgs, SavePatchArgs, SetKeybindingArgs,
-    SetLivePreviewArgs, SetUiThemeArgs, ThemeSetting, UiSettings, VaultOpened, WriteFileArgs,
+    FolderCreated, GitignoreAppended, GitignoreOffer, HydrateArgs, Hydrated, IndexRead, IpcError,
+    LinkResolution, NotLocalList, NotLocalListArgs, NoteAnchors, NoteBufferArgs, NotePathArgs,
+    OpenVaultArgs, Patch, ReadAssetRangeArgs, ReadFileArgs, RebaseBufferArgs, ResolveLinksArgs,
+    SavePatchArgs, SetKeybindingArgs, SetLivePreviewArgs, SetUiThemeArgs, ThemeSetting, UiSettings,
+    VaultOpened, WriteFileArgs,
 };
 use crate::state::AppState;
 
@@ -358,6 +360,32 @@ impl AppState {
     ) -> Result<AssetInfo, IpcError> {
         let state = Arc::clone(self);
         blocking(move || state.asset_info(args)).await
+    }
+
+    /// [`AppState::not_local_list`] on the blocking pool (it reads the index).
+    ///
+    /// # Errors
+    ///
+    /// As [`AppState::not_local_list`].
+    pub async fn not_local_list_off_thread(
+        self: &Arc<Self>,
+        args: NotLocalListArgs,
+    ) -> Result<IndexRead<NotLocalList>, IpcError> {
+        let state = Arc::clone(self);
+        blocking(move || state.not_local_list(args)).await
+    }
+
+    /// [`AppState::hydrate`] on the blocking pool: it waits for a download.
+    ///
+    /// # Errors
+    ///
+    /// As [`AppState::hydrate`].
+    pub async fn hydrate_off_thread(
+        self: &Arc<Self>,
+        args: HydrateArgs,
+    ) -> Result<Hydrated, IpcError> {
+        let state = Arc::clone(self);
+        blocking(move || state.hydrate(args)).await
     }
 
     /// [`AppState::read_asset_range`] on the blocking pool.

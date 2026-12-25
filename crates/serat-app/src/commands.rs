@@ -17,12 +17,13 @@ use tauri::ipc::Channel;
 
 use crate::ipc::{
     AssetArgs, AssetInfo, Backlink, CreateFolderArgs, ExternalChange, FileContents, FileWritten,
-    FlushAckArgs, FolderCreated, GitignoreAppended, GitignoreOffer, IndexRead, IndexStatus,
-    IpcError, LinkResolution, MarkTreeArgs, NoteAnchors, NoteBufferArgs, NotePathArgs,
-    OpenVaultArgs, Patch, QueryAnswer, QueryArgs, ReadAssetRangeArgs, ReadFileArgs,
-    RebaseBufferArgs, RefusedName, ResolveLinksArgs, SavePatchArgs, SearchArgs, SearchOutcome,
-    SetKeybindingArgs, SetLivePreviewArgs, SetUiThemeArgs, SwitcherQueryArgs, SwitcherResults,
-    TreeMessage, UiSettings, VaultOpened, WriteFileArgs,
+    FlushAckArgs, FolderCreated, GitignoreAppended, GitignoreOffer, HydrateArgs, Hydrated,
+    IndexRead, IndexStatus, IpcError, LinkResolution, MarkTreeArgs, NotLocalList, NotLocalListArgs,
+    NoteAnchors, NoteBufferArgs, NotePathArgs, OpenVaultArgs, Patch, QueryAnswer, QueryArgs,
+    ReadAssetRangeArgs, ReadFileArgs, RebaseBufferArgs, RefusedName, ResolveLinksArgs,
+    SavePatchArgs, SearchArgs, SearchOutcome, SetKeybindingArgs, SetLivePreviewArgs,
+    SetUiThemeArgs, SwitcherQueryArgs, SwitcherResults, TreeMessage, UiSettings, VaultOpened,
+    WriteFileArgs,
 };
 use crate::offload;
 use crate::startup;
@@ -503,6 +504,42 @@ pub async fn asset_info(
     args: AssetArgs,
 ) -> Result<AssetInfo, IpcError> {
     state.asset_info_off_thread(args).await
+}
+
+/// `not_local_list(args) -> Result<IndexRead<NotLocalList>, IpcError>`
+///
+/// # Errors
+///
+/// As [`AppState::not_local_list`].
+#[tauri::command]
+pub async fn not_local_list(
+    state: State<'_, Arc<AppState>>,
+    args: NotLocalListArgs,
+) -> Result<IndexRead<NotLocalList>, IpcError> {
+    state.not_local_list_off_thread(args).await
+}
+
+/// `hydrate(args) -> Result<Hydrated, IpcError>`
+///
+/// # Errors
+///
+/// As [`AppState::hydrate`].
+#[tauri::command]
+pub async fn hydrate(
+    state: State<'_, Arc<AppState>>,
+    args: HydrateArgs,
+) -> Result<Hydrated, IpcError> {
+    state.hydrate_off_thread(args).await
+}
+
+/// `hydrate_cancel(args) -> Result<(), IpcError>`
+///
+/// # Errors
+///
+/// As [`AppState::hydrate_cancel`].
+#[tauri::command(async)]
+pub fn hydrate_cancel(state: State<'_, Arc<AppState>>, args: HydrateArgs) -> Result<(), IpcError> {
+    state.hydrate_cancel(args)
 }
 
 /// `read_asset_range(args) -> Result<ArrayBuffer, IpcError>`: raw bytes, not JSON.
