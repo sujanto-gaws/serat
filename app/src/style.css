@@ -131,6 +131,8 @@ body {
 }
 
 /* The strip stays one line; only the index state and the marks give way (index-state-copy.md, Narrow windows). */
+.statusbar .index-check,
+.statusbar .updated-externally,
 .statusbar .refused-names,
 .statusbar .save-blocked,
 .statusbar .theme-switch {

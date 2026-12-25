@@ -298,13 +298,19 @@ const THEME_NOT_SAVED = "theme not saved: it applies until Serat closes";
 /** System, Light, Dark, in turn (NFR-USE-03, US-38). The choice applies even when it cannot be stored. */
 async function cycleTheme(): Promise<void> {
   const write = theme.cycle(); // the mode has changed when this returns
-  themeAnnouncement.value = themeText.value;
-  try {
-    await write;
-  } catch {
-    store.setMark(THEME_NOT_SAVED);
-    return;
+  const change = ++themeChange;
+  // Light and Dark are known now. System's parenthesis is not until the native theme is lifted (below).
+  if (theme.mode !== "system") themeAnnouncement.value = themeText.value;
+  const saved = await write.then(
+    () => true,
+    () => false,
+  );
+  if (!saved) store.setMark(THEME_NOT_SAVED);
+  if (theme.mode === "system" && change === themeChange) {
+    await theme.systemSettled();
+    if (change === themeChange) themeAnnouncement.value = themeText.value;
   }
+  if (!saved) return;
   // A later save stored the current choice, so the earlier notice no longer holds.
   if (store.marksText.includes(THEME_NOT_SAVED)) {
     store.setMark(store.marksText.split(" · ").filter((mark) => mark !== THEME_NOT_SAVED).join(" · "));
@@ -320,6 +326,8 @@ const themeText = computed(
 const themeName = computed(() => `${themeText.value}. Switch to ${THEME_LABELS[NEXT_THEME[theme.mode]]}`);
 /** Written only by a user's change, never by hydration or the OS. */
 const themeAnnouncement = ref("");
+/** Counts the user's changes, so a superseded one is not announced late. */
+let themeChange = 0;
 
 /** True once the launch vault (or its absence) has been read, so the empty state never flashes at launch. */
 const bootRead = ref(false);

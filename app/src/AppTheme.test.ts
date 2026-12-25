@@ -139,6 +139,7 @@ describe("theme mode switch", () => {
     for (let i = 0; i < 3; i++) {
       await button.trigger("click");
       await flushPromises();
+      if (i === 2) await vi.waitFor(() => expect(live()).not.toBe("Theme: Dark"));
       after.push([button.attributes("aria-label")!, live()]);
     }
     expect(after).toEqual([
@@ -146,6 +147,18 @@ describe("theme mode switch", () => {
       ["Theme: Dark. Switch to System", "Theme: Dark"],
       ["Theme: System (dark). Switch to Light", "Theme: System (dark)"],
     ]);
+  });
+
+  it("announces System only once the lifted native theme has left the media query", async () => {
+    const media = stubMedia(true); // the forced Dark still drives the query, on a light OS
+    const { wrapper, button } = await open("dark");
+    const live = () => wrapper.get('[data-testid="theme-live"]').text();
+    await button.trigger("click");
+    await flushPromises();
+    expect(live()).toBe("");
+    media.flip(false);
+    await flushPromises();
+    expect(live()).toBe("Theme: System (light)");
   });
 
   it("keeps a choice made before the settings answer", async () => {

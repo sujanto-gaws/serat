@@ -18,6 +18,9 @@ import type { ThemeSetting } from "@/ipc/generated/ThemeSetting";
 
 export const THEME_LABELS: Record<ThemeSetting, string> = { system: "System", light: "Light", dark: "Dark" };
 
+/** How long to wait for the media query to move after a switch to System before taking it as it is. */
+const SETTLE_MS = 250;
+
 export const NEXT_THEME: Record<ThemeSetting, ThemeSetting> = { system: "light", light: "dark", dark: "system" };
 
 function applyAttribute(mode: ThemeSetting): void {
@@ -64,5 +67,24 @@ export const useThemeStore = defineStore("theme", () => {
     return () => query.removeEventListener("change", onChange);
   }
 
-  return { mode, dark, hydrate, setMode, cycle, watchSystem };
+  /**
+   * Resolves once the media query can be trusted after a switch to System: while a forced native theme is
+   * being lifted it still reports that theme. The next `change`, or `SETTLE_MS` when none is due.
+   * Call after `watchSystem`, so its listener has run first.
+   */
+  function systemSettled(): Promise<void> {
+    const query = window.matchMedia?.("(prefers-color-scheme: dark)");
+    if (!query) return Promise.resolve();
+    return new Promise((resolve) => {
+      const done = (): void => {
+        clearTimeout(timer);
+        query.removeEventListener("change", done);
+        resolve();
+      };
+      const timer = setTimeout(done, SETTLE_MS);
+      query.addEventListener("change", done);
+    });
+  }
+
+  return { mode, dark, hydrate, setMode, cycle, watchSystem, systemSettled };
 });
