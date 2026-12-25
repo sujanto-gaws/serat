@@ -1,5 +1,5 @@
 # ADR-0018: Online-only files are listed, and only an explicit open downloads one
-**Status:** proposed — the rule is **P2, Must**, with a **P1 interim** (§P1 interim). The owner has confirmed that the P1 gate vault is local only, so the rule stays in P2. That answer covers the primary machine. A synced replica of the real vault under OneDrive or iCloud (p1-gate-protocol.md counts any replica as the real vault) would reopen the P1 question; that is RISK-015's trigger. It stays proposed until rust-core-dev, tauri-app-dev, vue-frontend-dev and test-engineer have reviewed it (§Objections recorded) · **Date:** 2026-11-12 · **Serves:** FR-VLT-12, FR-VLT-01, FR-VLT-02, FR-VLT-04, NFR-CMP-01, NFR-PRF-01, NFR-PRF-04, NFR-SEC-02, NFR-SEC-06
+**Status:** accepted pending role objections, 2026-12-25 (task #241, §Acceptance review 2026-12-25) — the rule is **P2, Must**, with a **P1 interim** (§P1 interim). The owner has confirmed that the P1 gate vault is local only, so the rule stays in P2. That answer covers the primary machine. A synced replica of the real vault under OneDrive or iCloud (p1-gate-protocol.md counts any replica as the real vault) would reopen the P1 question; that is RISK-015's trigger. The reviews by rust-core-dev, tauri-app-dev, vue-frontend-dev and test-engineer (§Objections recorded) are still owed, and the acceptance is final only when all four are recorded · **Date:** 2026-11-12 · **Serves:** FR-VLT-12, FR-VLT-01, FR-VLT-02, FR-VLT-04, NFR-CMP-01, NFR-PRF-01, NFR-PRF-04, NFR-SEC-02, NFR-SEC-06
 **Honours:** ADR-0002 (rebuild, not migrate), ADR-0011 (the watcher path), ADR-0015 (the tree as complete directory listings; §2's catch-up is amended here), ADR-0016 (saves are patches against a base), ADR-0017 (the asset scheme); threat model T-07; assumption A-03 (sync is external)
 **Round 4:** the full clippy list in serat-vault and serat-app, vault-root ignore files ruled, `write_atomic`'s expect check classified. **Round 3:** one byte-reading gate enforced by clippy (B-4), no download on the webview main thread (B-5), chunked `hydrate` for assets, classified editor arms, and RISK-015's replica trigger. **Round 2 (task #134 review):** the P2/P1 split; demote on free (B-2); locality tested before catch-up candidacy (B-3); no stat added to FR-VLT-01's no-index arm (B-1); the explicit-open table; `NotLocal` arms; the benches to re-run; legacy `.icloud` stubs moved to the exclusions.
 
@@ -61,9 +61,9 @@ Two pieces ship in P1 because they cost little and stop the worst outcome:
    - **`walk_tree` without metadata** (the no-index arm, `crates/serat-vault/src/tree.rs` around lines 220–230) takes no stat; it uses the directory entry's type only. That is FR-VLT-01's timed arm. **Ruled: `TreeEntry.local` is `None` ("not yet known") on that arm on every platform.** It is filled by a tree update when the rebuild's `Vault::walk` reaches the file. Paying an `lstat` per file on macOS to fill it early was rejected, because it moves FR-VLT-01's no-index number. Windows could fill it for free, but one rule on every platform is one test.
    - **`Vault::resolve` returns the final component's metadata** alongside the path. It already takes an `lstat` of every component (`crates/serat-vault/src/lib.rs` around line 298), so `read`, `stat` and the scheme reuse that result instead of taking another.
 3. **Not-local directories** are a `RECALL_ON_OPEN` directory on Windows or a dataless directory on macOS. `read_dir` on one makes the sync client fetch the listing over the network, inside the timed walk. **Ruled: the predicate applies to files only.** Directories are listed as today, because not descending would hide every note beneath them and break links (option 2's failure). The cost (a walk that is network-bound on such a vault, so FR-VLT-01's number does not hold there) is part of RISK-015 and is measured on the #77 runner.
-4. **Reading.** `Vault::read` refuses a not-local file with `VaultError::NotLocal { path }`. It tests the metadata `resolve` returned **before** opening. On Windows it tests **again on the opened handle's metadata, before reading any byte**: `read_hooked` already calls `file.metadata()` after the open (`crates/serat-vault/src/lib.rs` around line 415). Opening a `RECALL_ON_DATA_ACCESS` file does not download it; the first read does. So the second test closes the race for those files. A `RECALL_ON_OPEN` file downloads on open, so for it the race between `resolve` and `open` remains. Losing it costs one download.
+4. **Reading.** `Vault::read` refuses a not-local file with `VaultError::NotLocal { path }` *(amended by C4: it also carries the file's kind, size and mtime)*. It tests the metadata `resolve` returned **before** opening. On Windows it tests **again on the opened handle's metadata, before reading any byte**: `read_hooked` already calls `file.metadata()` after the open (`crates/serat-vault/src/lib.rs` around line 415). Opening a `RECALL_ON_DATA_ACCESS` file does not download it; the first read does. So the second test closes the race for those files. A `RECALL_ON_OPEN` file downloads on open, so for it the race between `resolve` and `open` remains. Losing it costs one download.
 
-   **One private gate for every byte serat-vault reads (B-4).** "Who downloads" can only be a grep if nothing else reads. Today serat-vault reads bytes directly at these sites:
+   **One private gate for every byte serat-vault reads (B-4).** "Who downloads" can only be a grep if nothing else reads. Today serat-vault reads bytes directly at these sites *(amended by C1: the list is not complete)*:
    - `crates/serat-vault/src/lib.rs`: `reload_ignore_file` (around line 174), `write_atomic`'s expect check (around 571), `write_patch`'s base read (around 717), its re-read (around 757), `diff_against_disk` (around 805) and `read_hooked` (around 415);
    - `crates/serat-vault/src/gitignore.rs` around line 240;
    - and outside the crate, the asset scheme's `open_verified` and `read_span` in `crates/serat-app/src/asset.rs`.
@@ -117,7 +117,7 @@ Two pieces ship in P1 because they cost little and stop the worst outcome:
    The watcher's hash check (architecture §3.1.2 step 3) takes the same stat first. ADR-0015 §2, architecture §3.1.1 item 6 and §3.1.2 steps 1 and 3 carry "Amended by ADR-0018", and so does `CatchUp::PathsAndMtime`'s doc comment.
 8. **Every `Vault::read` consumer has an explicit `NotLocal` arm (SF-5).** Today any read error other than `NotFound` becomes `Step::Gone { not_found: false }`, "unreadable, row kept" (`crates/serat-index/src/external.rs` around lines 200–204 and 412). Under that, a rebuild would skip a not-local file instead of writing its path-only row. So:
    - `submit` (the rebuild and the watcher) maps `NotLocal` to the path-only row or the demotion of item 6;
-   - `note_opened` (`crates/serat-app/src/editor.rs` around line 219) uses `Hydrate::No`. A pane restored at launch on a not-local file is accepted, **registers no base and reads nothing**, and shows item 5's "Stored online only" state. The pane registers its base when the user downloads the file.
+   - `note_opened` (`crates/serat-app/src/editor.rs` around line 219) uses `Hydrate::No`. A pane restored at launch on a not-local file is accepted *(amended by C8: the command returns `NotLocal`)*, **registers no base and reads nothing**, and shows item 5's "Stored online only" state. The pane registers its base when the user downloads the file.
    - `stale_against_disk` (around line 324) uses `Hydrate::No`, and `NotLocal` maps to `IpcError::NotLocal`. A stale-hash answer must not download a file to report a hash.
    - `rebase_buffer` (around line 392, "Keep mine") is explicit, so it uses `Hydrate::Yes`.
    - The editor's save, through `write_patch`'s base read (`lib.rs` around line 717) and its re-read (around 757), is explicit (item 5), so it uses `Hydrate::Yes`.
@@ -132,7 +132,7 @@ Two pieces ship in P1 because they cost little and stop the worst outcome:
     - No separate download command exists.
     - **Nothing downloads on the webview main thread (B-5, goal 2).** `read_file` is today a sync `#[tauri::command]` (`crates/serat-app/src/commands.rs` around lines 52–53), so it runs on the main thread. Task #49 makes it async through `offload::blocking` (on #49's branch, `task/p1-49-io-off-main`; merging now), as `asset_info` already is through `blocking` (commands.rs around lines 389–411). `ReadFileArgs::hydrate` must not land before #49. Hydrating work inside `save_patch` and `request_external_diff` runs on the blocking pool too, as commands.rs requires around lines 149–152.
     - `IpcError::NotLocal { path }`.
-    - `local: Option<bool>` on `TreeEntry` (`None` on the no-index arm, item 2) and `local: bool` on `AssetInfo` and the switcher's entries.
+    - `local: Option<bool>` on `TreeEntry` (`None` on the no-index arm, item 2) and `local: bool` on `AssetInfo` and the switcher's entries. *(Amended by C7: `Option<bool>` on `AssetInfo`.)*
     - `IndexStatus::not_local: Option<u32>`, a count under the same rules as `refused_names`.
     - No ACL change, because both commands are already granted.
 
@@ -210,7 +210,7 @@ Their objections are recorded here when given.
 - `serat-app`: `a_save_whose_base_read_fails_writes_nothing`, which checks that the note's bytes are unchanged.
 - On the #77 runner (ignored in CI): `an_offline_placeholder_read_is_an_error_not_an_empty_note`.
 
-**P2 tests**, in CI through a `#[cfg(test)]` locality override in serat-vault that marks chosen paths not local, so they run on Linux:
+**P2 tests**, in CI through a `#[cfg(test)]` locality override in serat-vault that marks chosen paths not local, so they run on Linux *(amended by C9: the override is under the `test-hooks` feature)*:
 - `serat-vault`:
   - `a_not_local_file_is_listed_by_the_walk_and_refused_by_read`;
   - `read_hydrating_is_the_only_read_that_accepts_a_not_local_file`;
@@ -237,3 +237,97 @@ Their objections are recorded here when given.
   - `read_hydrating_downloads_that_file_and_no_other`.
   - `a_rebuild_of_a_placeholder_vault_downloads_nothing`.
 - **On a real Mac with iCloud Drive** and "Optimize Mac Storage": the same four, run manually with `SERAT_ICLOUD_DATALESS_VAULT`.
+
+## Acceptance review 2026-12-25
+
+Task #241 part 1, by the architect. Owner decision D7 puts FR-VLT-12 early in P2, after M1, with this review first. It set the timing and waived no review. **Accepted pending role objections**, with the corrections C1 to C10 below. Where a correction and the text above differ, the correction holds.
+
+**What this review is.** The ADR read against the shipped code. No test was run for it, and nothing has run on a real placeholder: the two OneDrive tests in `crates/serat-app/tests/windows_vault.rs` are still ignored. So "confirmed" below means "the code has the shape the decision relies on".
+
+**What it is not.** The four role reviews this ADR asked for have not been given, and they remain its condition: the acceptance is final when all four are recorded. Each implementing role reads this section before starting its half and records its objection, or "none", under §Objections recorded. An objection to a decision point reopens that point, not the whole ADR.
+
+### Decision points
+
+| Point | Does P1 confirm it? | What P2 must still build |
+|---|---|---|
+| P1 piece 1: a failed read is an error, never zero bytes | **Yes.** `Vault::read_via` returns `Io` for a read that fails part-way, and `write_patch_core` writes nothing when its base read fails. Both have tests in `crates/serat-vault/src/write_race_tests.rs`. The save test is there, not in serat-app as §Tested against says. | `an_offline_placeholder_read_is_an_error_not_an_empty_note` was never written. |
+| P1 piece 2 and item 1: detection | **Yes, as pure functions.** `serat_core::locality` matches the amended text. That real clients set these bits is unproven here, and disguise mode is unmeasured. | Callers. The owed `Some(true)` test on Windows and macOS. |
+| Item 1: `None` on Linux | **Yes**: `linux_has_no_signal`. | The caller rules (C7). |
+| Item 2: no path pays a new stat | **Yes.** `Vault::walk` and the metadata arm of `walk_tree` already stat. The no-index arm does not. `resolve_segments` takes an `lstat` per component and discards it. | `SourceEntry.local`, `resolve` returning metadata, and the counted no-stat test. |
+| Item 3: directories are not judged | Not testable without a real client. | Nothing to build. Measure on the #77 runner. |
+| Item 4: refuse in `read`, one gate | **The need is confirmed, the site list is not complete** (C1). `NotLocal`, `open_bytes`, `read_hydrating` and `hydrate` do not exist. | All of it. |
+| Item 5: what an explicit open is | A rule, not a fact P1 could test. P2 has since added cell edits and extraction (C2, C3). | The front end's classification. |
+| Item 6: path-only rows and demotion | **Nothing exists.** `notes` has no `local` column, and `ContentHash` cannot be empty, so today's `UpsertNote` and `UpsertAsset` cannot carry such a row (C4). | Column, operation, both writers. |
+| Item 7: locality before candidacy | **The hazard is confirmed.** `Reconciler::compare` makes every file in the racy window a candidate, and `submit` reads it. | The rule itself. |
+| Item 8: explicit `NotLocal` arms | **The hazard is confirmed and wider than listed** (C5). | An arm at each consumer. |
+| Item 9: the scheme answers 404 | Not built. `open_verified` follows placeholders on purpose. | The check on both sides of the open. |
+| Item 10: the boundary | **The precondition is met.** #49 has landed: `read_file`, `save_patch`, `request_external_diff`, `rebase_buffer` and `asset_info` are all async and run off the webview thread. | The contract fields. |
+| Item 11: the user is told | The refused-names count and panel exist to copy. | Glyph, count, list, pane state. |
+| Exclusion: `.icloud` stubs | **Yes.** They are dotfiles, which the ignore rules skip. | Nothing. |
+
+### Corrections
+
+- **C1. More places read vault bytes than item 4 lists.** `crates/serat-app/src/gitignore.rs` reads the vault's `.gitignore` directly in `status`, and maps any failure to "offer". It goes through the gate, and `NotLocal` makes the offer unavailable. The allow list gains two reads that are not of user files: that module's read of `.serat/prefs.json`, and `sync_dir` in `crates/serat-vault/src/atomic.rs`, which opens a directory. Test code is allowed at module level. The gate keeps the asset scheme's `O_NOFOLLOW` and `O_NONBLOCK` flags and its check of the handle's real path (T-07).
+- **C2. A cell edit never downloads.** ADR-0008 Amendment 1's `write_field` reads with `Hydrate::No` and refuses with `NotLocal`, nothing written. A demoted note has no fields, so this is only the race where a file is freed after the view was drawn. The user did not open that note, and one gesture may edit many.
+- **C3. Extraction never downloads.** `AssetLocator::locate` refuses (ADR-0024). **A row with `local = 0` is not in the extraction queue's pending set**, or the queue would retry a refusal for ever. Demoting an asset drops its extracted blocks. When the file is local again its hash is read, and the cache answers for that hash.
+- **C4. A new index operation carries a path-only row:** `IndexOp::UpsertNotLocal { path, kind, size, mtime_ms }`. It covers assets as well as notes; an asset keeps its `assets` row with MIME and size. It is not submitted when the row already has `local = 0` and the same mtime, size and kind. **Where its values come from:**
+  - **The rebuild, the catch-up and the directory reconciliation** take them from the walk's `SourceEntry`.
+  - **`index_paths` and `apply`** have only a path, so the refusal carries them: `VaultError::NotLocal { path, note_kind, size, mtime_ms }`. The gate fills it from the metadata it refused on: `resolve`'s `lstat`, or the opened handle's when the second test refuses. No path takes a new stat, and the existing row is never the source, because it may be stale or absent. The values use the walk's own functions, `is_note_file` and `mtime_ms`, so the row equals a rebuild's. The field is `note_kind` because `VaultError` is serialised with `kind` as its tag.
+  - `apply` submits the operation without blocking, as it does any other, and records no echo.
+  - `IpcError::NotLocal` keeps only the path.
+- **C5. Two more consumers swallow the error.** `index_one` in `crates/serat-index/src/rebuild.rs` turns any failed load into a skipped file, so a rebuild would drop the note from the index. `apply` in `crates/serat-index/src/incremental.rs` returns `Ok` and does nothing. The rebuild and the catch-up decide from `SourceEntry.local` and **do not call `load` at all**; a refusal from `load` after that is the race, and gives the same row. A not-local file is not counted as skipped or unreadable, and does not hold back `caught_up_from_ms`.
+- **C6. Serat does not wait for a watcher event after its own download.** Whether clients raise one is unmeasured. After a successful `read_hydrating` or `hydrate`, serat-app puts the path on the watcher's queue itself. The open question now covers only downloads made outside Serat.
+- **C7. `AssetInfo::local` is `Option<bool>`, not `bool`.** On Linux a `bool` would have to claim "local", which item 1 forbids. The switcher's `local` stays a `bool` because it comes from the index, where `false` is the only value the front end may show.
+- **C8. `note_opened` on a not-local file returns `IpcError::NotLocal` and registers no base.** Item 8 says such a pane is "accepted". But the command needs the hash of bytes the pane has read, and a restored pane has none. So a restored pane does not call it until the user downloads the file.
+- **C9. The test seam cannot be `#[cfg(test)]`.** That is invisible to other crates' tests. serat-vault's override goes under its existing `test-hooks` feature, which serat-app's release guard already keeps out of shipped builds. serat-index needs no seam: a `NoteSource` wrapper is enough.
+- **C10. The schema version is the next free one when the branch merges.** #240 owns 14. If it merges first, this is 15. The two never share a number.
+
+**Accepted consequence, not seen before:** freeing a type note withdraws its type declaration (ADR-0021), because the index holds what a rebuild could read. The count of online-only files is what explains it.
+
+### Linux
+
+`is_local` is `None`, so P2 changes nothing a Linux user sees. Files are read as today, rows have `local = 1`, no glyph and no count appear, and a FUSE client may download (A-09). FR-VLT-12 is not claimed there. CI still runs the rule's logic on Linux, through the seam in C9.
+
+## Implementation brief for #241 part 2
+
+Serves FR-VLT-12 and US-43; closes RISK-015 when verified. Honours C-02, C-04, C-06, ADR-0001, ADR-0002, ADR-0008, ADR-0015, ADR-0016, ADR-0017, ADR-0024. Order: A, then B, then C.
+
+### A. rust-core-dev: serat-core, serat-vault, serat-index
+
+IDs: FR-VLT-12, FR-VLT-01, FR-VLT-02, FR-VLT-04, NFR-PRF-04, NFR-REL-01, NFR-SEC-06. Two changes, in this order:
+
+1. **serat-core and serat-vault:** `VaultError::NotLocal` with its kind, size and mtime, `SourceEntry.local: Option<bool>`, `resolve` with metadata, the gate and its wrappers, the clippy entries, the ignore-file and `write_atomic` rules, the seam (items 2 and 4; C1, C2, C4, C9).
+2. **serat-index:** the `local` column and version, `UpsertNotLocal`, the rebuild, catch-up, watcher and `apply` arms, the pending-set filter if extraction has landed, and the count (items 6 to 8; C3 to C5, C10).
+
+**Hostile test, required to merge: indexing never triggers a read that downloads.** `indexing_never_loads_a_not_local_file`, in serat-index, on every platform. A `NoteSource` wrapper marks files not local and records every `load`. Run a rebuild, a catch-up with those files inside the racy window, `index_paths`, a directory reconciliation and `apply`.
+- The rebuild, the catch-up and the directory reconciliation make **zero** `load` calls for a marked file.
+- `index_paths` and `apply` have only a path. They may call `load`, which must refuse; the wrapper supplies no bytes for a marked file, and its refusal carries kind, size and mtime.
+- Every marked file ends as one path-only row, equal to a rebuild's in every column but the id. For `index_paths` and `apply` this is checked from two starts: no row, and a row with an older size and mtime.
+
+Its partner in serat-vault, through the seam, counts bytes read at the gate and requires zero for `Hydrate::No`. Two mutants must turn these red: the locality test moved after candidacy, and `Vault::read` using `Hydrate::Yes`. The rest of §Tested against's P2 list also applies.
+
+**Benches:**
+- **NFR-PRF-04, `prf04-full-rebuild`, unchanged vault:** within 30 s, and compared with the parent commit on the same machine. This shows what the new branch and column cost.
+- **NFR-PRF-04, a new arm with 90% of notes marked not local,** by the same kind of wrapper in `bench/budget`. It fails if any marked file is loaded or any row is missing, and its median must not exceed the unchanged arm's. The existing resolved-links check does not fit this arm, because unread notes have no links; it needs its own expected count.
+- **FR-VLT-01, `p1-tree-path`, both arms,** and **FR-VLT-04, `p1-external-change`.**
+- **`p1-catch-up`** (reported, not gated), compared with the parent commit. It times the compare loop that item 7 changes, on an unchanged vault.
+
+### B. tauri-app-dev: serat-app and the contract
+
+Named because C cannot start without it. IDs: FR-VLT-12, NFR-SEC-06. Items 8 to 10 and C1, C6 to C8: the `hydrate` arguments, `IpcError::NotLocal`, the `local` fields, `IndexStatus::not_local`, the scheme's 404, a stat before `diff_against_disk`, the re-queue after a download, `clippy.toml`, and regenerated types. Tests: the serat-app list in §Tested against. No new budget; all hydrating work stays off the webview thread.
+
+### C. vue-frontend-dev: `app/`
+
+IDs: FR-VLT-12, US-43, NFR-USE-02. Copy and glyph come from frontend-designer.
+
+- **Marker:** a glyph with a text equivalent on tree rows and switcher items, only for `local === false`. `null` and an absent field show nothing.
+- **Count:** "N files online only" in the status strip, with its list, beside "names not shown". Hidden when absent or zero.
+- **Opening:** `hydrate: true` is sent only for item 5's "Yes" rows. It is set where the user acts, never as a default in the IPC client or in the shared function that fills a buffer. While waiting, the pane shows a non-blocking "Downloading" state; offline, the message with Retry.
+- **Not opening:** restored panes, transclusions, embeds and previews show "Stored online only" with **Download**.
+- **Budget:** NFR-PRF-02. A download never blocks typing in another pane. No new bench unless the editor's update path changes.
+
+**Hostile test:** restore a session of several not-local tabs, render a note that embeds and transcludes others, and deliver an index change. The mocked IPC must see no call with `hydrate: true`. Then click one **Download** and see exactly one call, for that path. Also test that `null` draws no glyph.
+
+### Closing RISK-015
+
+test-engineer runs the four real-machine tests on Windows with OneDrive, and by hand on a Mac with iCloud. Until then FR-VLT-12 is implemented but not verified, RISK-015 stays open, and the owner's week stays on a local vault.
