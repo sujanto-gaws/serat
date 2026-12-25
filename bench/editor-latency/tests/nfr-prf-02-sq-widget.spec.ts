@@ -183,6 +183,28 @@ test.describe("sq block widget", () => {
         await expect(page.locator(WIDGET)).toHaveCount(0);
         await page.keyboard.press("ArrowLeft");
         await expect(page.locator(`${WIDGET} tbody tr`)).toHaveCount(rows);
+        await new Promise((r) => setTimeout(r, 600));
+        const calls = await page.evaluate(() => (window as unknown as Win).__mock.calls);
+        await watchToPaint(page, "ArrowLeft");
+        const keys0 = await page.evaluate(() => (window as any).__seratCapture.keydowns.length as number);
+        const frames0 = await frameCount(page);
+        const next = cadence.kind === "swept" ? mulberry32(cadence.seed) : () => 0;
+        for (let i = 0; i < SUBJECT_KEYS; i++) {
+          for (const key of ["ArrowRight", "ArrowLeft"]) {
+            await page.keyboard.press(key);
+            await new Promise((r) => setTimeout(r, 100 + next() * R));
+          }
+        }
+        await new Promise((r) => setTimeout(r, 500));
+        const longest = await longestFrameSince(page, frames0);
+        const leave = await scoreKeys(page, keys0, 1, 2);
+        const reveal = await scoreKeys(page, keys0, 0, 2);
+        const toPaint = await page.evaluate(() => (window as unknown as Win).__toPaint);
+        expect(leave.scores.length).toBe(SUBJECT_KEYS);
+        expect(toPaint.length).toBe(SUBJECT_KEYS);
+        expect(await page.evaluate(() => (window as unknown as Win).__mock.calls), "no query ran: every draw came from the cache").toBe(calls);
+        await expect(page.locator(`${WIDGET} tbody tr`)).toHaveCount(rows);
+        // After the scored keys, so that they start cold (no warm-up).
         const complete: number[] = [];
         for (let i = 0; i < 30; i++) {
           await page.keyboard.press("ArrowRight");
@@ -205,27 +227,6 @@ test.describe("sq block widget", () => {
           complete.push(await page.evaluate(() => (window as any).__complete));
         }
         console.log(`COMPLETE ${SUBJECT_LABEL} [sq-cached-100] ${label}: key to all rows painted ${ms(complete)}`);
-        await new Promise((r) => setTimeout(r, 600));
-        const calls = await page.evaluate(() => (window as unknown as Win).__mock.calls);
-        await watchToPaint(page, "ArrowLeft");
-        const keys0 = await page.evaluate(() => (window as any).__seratCapture.keydowns.length as number);
-        const frames0 = await frameCount(page);
-        const next = cadence.kind === "swept" ? mulberry32(cadence.seed) : () => 0;
-        for (let i = 0; i < SUBJECT_KEYS; i++) {
-          for (const key of ["ArrowRight", "ArrowLeft"]) {
-            await page.keyboard.press(key);
-            await new Promise((r) => setTimeout(r, 100 + next() * R));
-          }
-        }
-        await new Promise((r) => setTimeout(r, 500));
-        const longest = await longestFrameSince(page, frames0);
-        const leave = await scoreKeys(page, keys0, 1, 2);
-        const reveal = await scoreKeys(page, keys0, 0, 2);
-        const toPaint = await page.evaluate(() => (window as unknown as Win).__toPaint);
-        expect(leave.scores.length).toBe(SUBJECT_KEYS);
-        expect(toPaint.length).toBe(SUBJECT_KEYS);
-        expect(await page.evaluate(() => (window as unknown as Win).__mock.calls), "no query ran: every draw came from the cache").toBe(calls);
-        await expect(page.locator(`${WIDGET} tbody tr`)).toHaveCount(rows);
         verdicts.push(leave.summary.verdict);
         lines.push(`${label}: leave+draw ${e0(leave.scores, leave.summary)}; ${keyMs(leave.scores)}; to paint ${ms(toPaint)}; longest frame ${longest.toFixed(1)} ms; reveal (no table) ${pct(percentOnTime(reveal.scores))} on time, ${keyMs(reveal.scores)}`);
       }
@@ -275,7 +276,6 @@ test.describe("sq block widget", () => {
           longestFirst = Math.max(longestFirst, await longestFrameSince(page, released));
           releases.push(got.at);
           paints.push(got.ms);
-          const t0 = Date.now();
           await expect(page.locator(`${WIDGET} tbody tr`)).toHaveCount(rows);
           await page.waitForFunction(() => (window as any).__mock.completeMs !== null);
           completes.push(await page.evaluate(() => (window as any).__mock.completeMs));
@@ -302,7 +302,7 @@ test.describe("sq block widget", () => {
           await new Promise((r) => setTimeout(r, 200));
         }
         const mid = await scoreKeys(page, mid0, 0, 1);
-        console.log(`COMPLETE ${SUBJECT_LABEL} [sq-fresh-500] ${label}: answer to all rows painted ${ms(completes)}; key mid-draw ${keyMs(mid.scores)}, ${pct(percentOnTime(mid.scores))} on time (n=${mid.scores.length})`);
+        console.log(`COMPLETE ${SUBJECT_LABEL} [sq-fresh-500] ${label}: answer to all rows painted ${ms(completes)}; key mid-draw ${keyMs(mid.scores)}; ${e0(mid.scores, mid.summary)} (n=${mid.scores.length})`);
 
         // (2) Typing above the table while the index changes under it.
         await page.evaluate(() => { (window as unknown as Win).__mock.gated = false; });

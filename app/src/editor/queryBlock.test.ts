@@ -470,6 +470,52 @@ describe("in the editor state", () => {
     }
   });
 
+  it("finishes the draw under way, then draws the latest answer, however fast answers come", async () => {
+    let n = 0;
+    const query = vi.fn(async () => rowsOf(40, `r${n++}-`));
+    const view = open(query);
+    await vi.advanceTimersByTimeAsync(QUERY_SETTLE_MS);
+    slowClock();
+    const host = view.state.facet(queryHost)!;
+    chunk();
+    // Three more answers while the first is still being drawn: none restarts it.
+    for (let i = 0; i < 3; i++) {
+      host.runner.invalidate();
+      await vi.advanceTimersByTimeAsync(QUERY_SETTLE_MS);
+    }
+    expect(query).toHaveBeenCalledTimes(4);
+    await finish();
+    expect(drawn(view)).toEqual(prefix(40, "r3-"));
+    expect(busy(view)).toBeNull();
+  });
+
+  it("stops a draw when the editor is destroyed", async () => {
+    slowClock();
+    const view = open(vi.fn().mockResolvedValue(rowsOf(40)));
+    await vi.advanceTimersByTimeAsync(QUERY_SETTLE_MS);
+    chunk();
+    const old = block(view)!;
+    const partial = old.querySelectorAll("tbody tr").length;
+    view.destroy();
+    await finish();
+    expect(old.querySelectorAll("tbody tr")).toHaveLength(partial);
+    expect(partial).toBeLessThan(40);
+  });
+
+  it("holds room on the first draw of a board, a gallery and a calendar", async () => {
+    for (const kind of ["board", "gallery", "calendar", "list"] as const) {
+      const rows = Array.from({ length: 40 }, (_, i) => row([`t${i}`, i], { group: `g${i % 2}`, date: "2001-03-04" }));
+      const view = open(vi.fn().mockResolvedValue(answer([["title", "text"], ["n", "num"]], rows, { view: { kind, grouped: kind === "board", dated: kind === "calendar" } })));
+      await vi.advanceTimersByTimeAsync(QUERY_SETTLE_MS);
+      const held = () => block(view)!.querySelector<HTMLElement>("[data-roving]")!.style.minHeight;
+      expect(busy(view), kind).toBe("true");
+      expect(held(), kind).toContain("calc(");
+      await finish();
+      expect(held(), kind).toBe("");
+      view.destroy();
+    }
+  });
+
   it("keeps the old rows, and the focus, until a redraw is whole", async () => {
     let n = 0;
     const view = open(vi.fn(async () => rowsOf(40, `r${n++}-`)));

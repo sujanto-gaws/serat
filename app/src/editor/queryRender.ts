@@ -66,6 +66,11 @@ function addRow(ctx: RenderContext, parent: Node, build: () => Node): void {
   else parent.appendChild(build());
 }
 
+/** A view whose rows do not stack one to a line says what height to hold for a chunked draw. */
+function holds(view: HTMLElement, lines: number): void {
+  view.dataset.reserve = `calc(var(--serat-type-ui-line) * ${lines})`;
+}
+
 const count = (n: number): string => n.toLocaleString("en-US");
 const rowsText = (n: number): string => `${count(n)} ${n === 1 ? "row" : "rows"}`;
 const rounded = new Intl.NumberFormat("en-US", { maximumSignificantDigits: 2 });
@@ -307,6 +312,7 @@ function items(answer: QueryAnswer, rows: QueryRow[], ctx: RenderContext): HTMLU
 function list(answer: QueryAnswer, ctx: RenderContext): HTMLElement {
   const out = el("div");
   out.dataset.roving = "list";
+  holds(out, answer.rows.length);
   if (!answer.view.grouped) {
     out.append(items(answer, answer.rows, ctx));
     return out;
@@ -323,7 +329,9 @@ function list(answer: QueryAnswer, ctx: RenderContext): HTMLElement {
 function board(answer: QueryAnswer, ctx: RenderContext): HTMLElement {
   const out = el("div", "serat-query-board serat-query-scroll");
   out.dataset.roving = "board";
-  for (const group of groups(answer.rows)) {
+  const columns = groups(answer.rows);
+  holds(out, Math.max(...columns.map((group) => group.rows.length)) + 1); // the tallest column and its name
+  for (const group of columns) {
     const column = el("section", "serat-query-column");
     const name = `${group.label} (${count(group.rows.length)})`;
     column.setAttribute("aria-label", name);
@@ -424,6 +432,13 @@ function calendar(answer: QueryAnswer, ctx: RenderContext): HTMLElement {
       if (rows) td.append(...dayRows(answer, rows, date, ctx));
     }
     while (tr.cells.length < 7) tr.insertCell();
+    // Each week is as tall as its fullest day (its number, its rows, `more`); then what is undated.
+    let lines = undated.length + 3;
+    for (const week of body.rows) {
+      const busiest = Math.max(...[...week.cells].map((cell) => (ctx.memory.openDays.has(cell.dataset.date ?? "") ? byDay.get(cell.dataset.date!)!.length : Math.min(byDay.get(cell.dataset.date ?? "")?.length ?? 0, DAY_ROWS + 1))));
+      lines += 1 + busiest;
+    }
+    holds(out, lines);
     out.append(tbl);
   }
   if (undated.length > 0) {
@@ -474,6 +489,8 @@ function cards(answer: QueryAnswer, rows: QueryRow[], ctx: RenderContext): HTMLU
 function gallery(answer: QueryAnswer, ctx: RenderContext): HTMLElement {
   const out = el("div");
   out.dataset.roving = "gallery";
+  // A first guess, three 4:3 cards to a line; queryBlock.ts measures the cards once some are drawn.
+  out.dataset.reserve = `calc((9em + 3 * var(--serat-type-ui-line)) * ${Math.ceil(answer.rows.length / 3)})`;
   if (!answer.view.grouped) out.append(cards(answer, answer.rows, ctx));
   else {
     for (const group of groups(answer.rows)) {

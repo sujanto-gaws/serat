@@ -132,12 +132,18 @@ export function focusQueryResult(view: EditorView): boolean {
 }
 
 /** Holds the room the rows will take, so that nothing below the block moves while they are appended: the
- * height of the last draw, else an estimate of one line per row. */
-function reserve(view: HTMLElement, kind: string, rows: number, remembered: number | null): void {
-  const line = "var(--serat-type-ui-line)";
-  if (remembered !== null) view.style.minHeight = `${remembered}px`;
-  else if (kind === "table") view.style.minHeight = `calc((${line} + 2 * var(--serat-space-1) + 1px) * ${rows + 1})`;
-  else if (kind === "list") view.style.minHeight = `calc(${line} * ${rows})`;
+ * height of the last draw, else the view's own estimate (queryRender.ts), else one table row per row. */
+function reserve(view: HTMLElement, rows: number, remembered: number | null): void {
+  const row = "(var(--serat-type-ui-line) + 2 * var(--serat-space-1) + 1px)";
+  view.style.minHeight = remembered !== null ? `${remembered}px` : (view.dataset.reserve ?? `calc(${row} * ${rows + 1})`);
+}
+
+/** A gallery's estimate, made again from the cards drawn: how many share a line, and how tall one is. */
+function refineCards(view: HTMLElement, rows: number): void {
+  const cards = [...view.querySelectorAll<HTMLElement>(".serat-query-card")];
+  if (!cards[0]?.offsetHeight) return;
+  const across = cards.filter((card) => card.offsetTop === cards[0].offsetTop).length;
+  view.style.minHeight = `${Math.ceil(rows / across) * cards[0].offsetHeight}px`;
 }
 
 const unsubscribers = new WeakMap<HTMLElement, () => void>();
@@ -206,6 +212,9 @@ export class QueryWidget extends WidgetType {
     let shown = "";
     /** Cancels the chunked draw under way. */
     let cancel: (() => void) | null = null;
+    /** The latest answer that arrived during it, drawn when it ends: answers that come faster than a draw
+     * takes must not keep restarting it. */
+    let waiting: QueryState | null = null;
     let alive = true;
     const links = (): void => decorateLinks(body, this.path, this.host.actions, () => alive && view.requestMeasure());
     const context: RenderContext = {
@@ -259,7 +268,7 @@ export class QueryWidget extends WidgetType {
       } else {
         const kept = focus.save();
         body.replaceChildren(drawing);
-        reserve(shownView, answer!.view.kind, steps.length, remembered);
+        reserve(shownView, steps.length, remembered);
         focus.restore(kept);
         view.requestMeasure();
       }
@@ -273,7 +282,7 @@ export class QueryWidget extends WidgetType {
           if (!behind && remembered === null && table) {
             const last = table.rows[table.rows.length - 1];
             shownView.style.minHeight = `${table.offsetHeight + (steps.length - done) * last.offsetHeight}px`;
-          }
+          } else if (!behind && remembered === null) refineCards(shownView, steps.length);
         },
         () => {
           cancel = null;
@@ -286,6 +295,11 @@ export class QueryWidget extends WidgetType {
           shownView.style.minHeight = "";
           context.memory.drawn = { rows: steps.length, height: shownView.offsetHeight };
           settled(kept);
+          if (waiting) {
+            current = waiting;
+            waiting = null;
+            render();
+          }
         },
       );
     };
@@ -298,6 +312,10 @@ export class QueryWidget extends WidgetType {
         return;
       }
       shown = signature;
+      if (cancel) {
+        waiting = state;
+        return;
+      }
       current = state;
       render();
     };

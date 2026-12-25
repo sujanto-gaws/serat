@@ -139,5 +139,7 @@ Serves NFR-PRF-02, FR-STR-10, US-13. A result over 50 cells (`DRAW_INLINE_CELLS`
 | Typing, one redraw a second, on time | 90.8% / 75.4%, FAIL | 97.4% / 91.4%, INDETERMINATE |
 | Typing, same place, no redraw (comparison) | 92.0% / 82.0% | 98.2% / 94.8% |
 
+In these "after" runs the harness drew the cached table 30 times before the scored keys (for the time to the last row), so that arm was warmed; the harness now takes those draws after the scored keys, and prints the E0 verdict for the mid-draw key. The figures above predate both changes.
+
 **What is left.** A 500-row table takes about 0.6 s to fill, because each chunk lays out the whole table so far (at 400 rows one batch of five is a whole chunk). A key that meets the draw is not reliably at 95% on the swept cadence, and typing with that table merely in view is itself at 95 to 98% here. A quiet or hosted sitting decides (ADR-0019); if it still fails, virtualising the rows is the next step.
 
