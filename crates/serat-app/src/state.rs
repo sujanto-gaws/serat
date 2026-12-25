@@ -36,10 +36,11 @@ use crate::index::{
 };
 use crate::ipc::{
     AppClosing, AssetArgs, AssetInfo, Backlink, CreateFolderArgs, ExternalChange, FileContents,
-    FileWritten, FlushAckArgs, FolderCreated, GitignoreAppended, GitignoreOffer, IndexChanged,
-    IndexRead, IndexState, IndexStatus, IpcError, KeybindingChange, KeybindingOverride,
-    LinkResolution, MarkTreeArgs, NoteAnchors, NoteBufferArgs, NotePathArgs, OpenVaultArgs, Patch,
-    REFUSED_NAMES_CAP, ReadAssetRangeArgs, ReadFileArgs, RebaseBufferArgs, RefusedName,
+    FileWritten, FlushAckArgs, FolderCreated, GitignoreAppended, GitignoreOffer, HydrateArgs,
+    Hydrated, HydrationProgress, IndexChanged, IndexRead, IndexState, IndexStatus, IpcError,
+    KeybindingChange, KeybindingOverride, LinkResolution, MarkTreeArgs, NOT_LOCAL_LIST_MAX,
+    NotLocalList, NotLocalListArgs, NoteAnchors, NoteBufferArgs, NotePathArgs, OpenVaultArgs,
+    Patch, REFUSED_NAMES_CAP, ReadAssetRangeArgs, ReadFileArgs, RebaseBufferArgs, RefusedName,
     ResolveLinksArgs, SavePatchArgs, SearchArgs, SearchOutcome, SetKeybindingArgs,
     SetLivePreviewArgs, SetUiThemeArgs, SwitcherQueryArgs, SwitcherResults, ThemeSetting,
     TreeStatus, UiSettings, VaultOpened, WriteFileArgs,
@@ -65,6 +66,7 @@ pub struct Events {
     external: RwLock<Option<ExternalFn>>,
     tree_status: RwLock<Option<TreeStatusFn>>,
     changed: RwLock<Option<ChangedFn>>,
+    hydrating: std::sync::RwLock<Option<HydratingFn>>,
     closing: RwLock<Option<ClosingFn>>,
     opened: RwLock<Option<OpenedFn>>,
 }
@@ -74,6 +76,9 @@ type OpenedFn = Box<dyn Fn(&VaultOpened) + Send + Sync>;
 
 /// The installed `app://closing` sink.
 type ClosingFn = Box<dyn Fn(&AppClosing) + Send + Sync>;
+
+/// The installed `vault://hydrating` sink.
+type HydratingFn = Box<dyn Fn(&HydrationProgress) + Send + Sync>;
 
 /// The installed `index://changed` sink.
 type ChangedFn = Box<dyn Fn(&IndexChanged) + Send + Sync>;
@@ -145,6 +150,26 @@ impl Events {
             .as_ref()
         {
             sink(change);
+        }
+    }
+
+    /// Direct every future `vault://hydrating` at `sink`.
+    pub fn install_hydrating(&self, sink: impl Fn(&HydrationProgress) + Send + Sync + 'static) {
+        *self
+            .hydrating
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(sink));
+    }
+
+    /// Report a download. Paced by [`crate::hydrate`]; a no-op until a sink is installed.
+    pub fn emit_hydrating(&self, progress: &HydrationProgress) {
+        if let Some(sink) = self
+            .hydrating
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            sink(progress);
         }
     }
 
@@ -262,6 +287,8 @@ struct OpenVault {
     editor: Arc<Editor>,
     /// Decides once whether the open's catch-up runs and which walk feeds it.
     catch_up: Arc<OpenCatchUp>,
+    /// The downloads in flight, cancelled when the vault closes.
+    hydrations: Arc<crate::hydrate::Hydrations>,
     /// Dropping this stops the watcher and the consumer.
     walk: VaultThread,
 }
@@ -452,6 +479,9 @@ pub(crate) struct OpenHooks {
     /// Paths the opened vault treats as online-only (ADR-0018 C9).
     #[cfg(test)]
     pub(crate) not_local: Option<Marked>,
+    /// Runs on a download's thread before each chunk, with the bytes read so far.
+    #[cfg(test)]
+    pub(crate) hydrate_chunk: Option<crate::hydrate::ChunkHook>,
     /// Runs between a download and the re-queue.
     #[cfg(test)]
     pub(crate) after_download: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -487,6 +517,7 @@ impl OpenVault {
         // Before the slot is looked in: an actor that fills it afterwards sees the
         // retirement and closes the handle itself (task #96).
         self.publisher.retire();
+        self.hydrations.cancel_all();
         self.indexer.notifier().close();
         self.indexer.stop();
         self.catch_up.cancel();
@@ -1390,6 +1421,7 @@ impl AppState {
             tree,
             editor,
             catch_up: catch_up_gate,
+            hydrations: Arc::default(),
             walk,
         });
         // The vault that was open is closed cleanly, outside the lock.
@@ -1506,6 +1538,109 @@ impl AppState {
             queue.push(path.clone());
         }
         Ok(done)
+    }
+
+    /// `not_local_list`. FR-VLT-12. An index read; `limit` is cut to
+    /// [`NOT_LOCAL_LIST_MAX`].
+    ///
+    /// # Errors
+    ///
+    /// [`IpcError::VaultNotFound`] with no vault open.
+    pub fn not_local_list(
+        &self,
+        args: NotLocalListArgs,
+    ) -> Result<IndexRead<NotLocalList>, IpcError> {
+        let (root, state, _, _) = self.read_context()?;
+        let limit = args.limit.min(NOT_LOCAL_LIST_MAX);
+        Ok(crate::reads::read_when_ready(
+            state,
+            &root,
+            None,
+            |reader| {
+                reader
+                    .not_local_page(args.offset, limit)
+                    .map(crate::reads::map_not_local)
+            },
+        ))
+    }
+
+    /// `hydrate`: download one online-only file (ADR-0018 brief C). Blocks until the
+    /// download ends or is cancelled, so it belongs on the blocking pool.
+    ///
+    /// # Errors
+    ///
+    /// As [`crate::ipc::HydrateArgs`] lists.
+    pub fn hydrate(&self, args: HydrateArgs) -> Result<Hydrated, IpcError> {
+        let path = Self::vault_path(&args.path)?;
+        let (vault, queue, hydrations, vault_id) = {
+            let guard = self.open_lock();
+            let open = guard.as_ref().ok_or_else(Self::not_open)?;
+            (
+                Arc::clone(&open.vault),
+                open.walk.queue(),
+                Arc::clone(&open.hydrations),
+                open.publisher.vault_id().to_owned(),
+            )
+        };
+        let not_found = || IpcError::NotFound {
+            path: path.to_string(),
+        };
+        if path
+            .parent()
+            .is_some_and(|p| vault.ignore_rules().is_ignored_dir_chain(p))
+        {
+            return Err(not_found());
+        }
+        let absolute = vault.resolve(&path).map_err(from_vault_error)?;
+        if !std::fs::symlink_metadata(absolute).is_ok_and(|meta| meta.is_file()) {
+            return Err(not_found());
+        }
+        let locality = vault.locality(&path).map_err(from_vault_error)?;
+        if locality == Some(false) {
+            #[cfg(test)]
+            let hook = self.hooks.hydrate_chunk.clone();
+            #[cfg(not(test))]
+            let hook = None;
+            let events = Arc::clone(&self.events);
+            hydrations.run(&vault, &path, hook, |bytes_so_far, done| {
+                events.emit_hydrating(&HydrationProgress {
+                    vault_id: vault_id.clone(),
+                    path: path.to_string(),
+                    bytes_so_far: Some(bytes_so_far),
+                    done,
+                });
+            })?;
+            #[cfg(test)]
+            if let Some(hook) = &self.hooks.after_download {
+                hook();
+            }
+            if vault.locality(&path).map_err(from_vault_error)? == Some(false) {
+                return Err(IpcError::NotLocal {
+                    path: path.to_string(),
+                });
+            }
+        }
+        let (_, size) = vault.stat(&path).map_err(from_vault_error)?;
+        // Queued, never indexed here (C6). A file found local already is queued too, in
+        // case its row has not caught up; without a signal there is no such row.
+        if locality.is_some() {
+            queue.push(path);
+        }
+        Ok(Hydrated { local: true, size })
+    }
+
+    /// `hydrate_cancel`: stop waiting for the downloads of one path. Best effort.
+    ///
+    /// # Errors
+    ///
+    /// [`IpcError::PathEscapesVault`] for a bad path; [`IpcError::VaultNotFound`] with
+    /// no vault open.
+    pub fn hydrate_cancel(&self, args: HydrateArgs) -> Result<(), IpcError> {
+        let path = Self::vault_path(&args.path)?;
+        let guard = self.open_lock();
+        let open = guard.as_ref().ok_or_else(Self::not_open)?;
+        open.hydrations.cancel(&path);
+        Ok(())
     }
 
     /// `read_asset_range`, ADR-0017 section Fallback. Raw bytes, at most 1,000 KiB.
@@ -8056,5 +8191,7 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod hydrate_tests;
 #[cfg(test)]
 mod not_local_tests;

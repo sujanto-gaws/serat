@@ -59,6 +59,7 @@ pub mod watch;
 mod write_race_tests;
 
 use std::fs;
+use std::ops::ControlFlow;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -90,6 +91,9 @@ pub(crate) enum Hydrate {
     /// Read it, downloading if need be: an explicit open of this one file.
     Yes,
 }
+
+/// How much [`Vault::hydrate_with`] reads between two calls of its callback.
+const HYDRATE_CHUNK: usize = 64 * 1024;
 
 /// Which vault-relative paths a test treats as online-only.
 #[cfg(any(test, feature = "test-hooks"))]
@@ -680,13 +684,43 @@ impl Vault {
     ///
     /// As [`Vault::read_hydrating`].
     pub fn hydrate(&self, path: &VaultPath) -> Result<(), VaultError> {
+        self.hydrate_with(path, |_| ControlFlow::Continue(()))
+    }
+
+    /// [`Vault::hydrate`] in chunks, calling `on_chunk` with the bytes read so far
+    /// before each read. [`ControlFlow::Break`] abandons the download there; the call
+    /// still answers `Ok`, so the caller remembers that it broke off. A read already
+    /// blocked in the sync client cannot be interrupted.
+    ///
+    /// # Errors
+    ///
+    /// As [`Vault::read_hydrating`].
+    pub fn hydrate_with(
+        &self,
+        path: &VaultPath,
+        mut on_chunk: impl FnMut(u64) -> ControlFlow<()>,
+    ) -> Result<(), VaultError> {
         refuse_index_dir(path)?;
         let (absolute, meta) = self.resolve_meta(path)?;
+        // Asked before the open, which alone downloads a `RECALL_ON_OPEN` file.
+        if on_chunk(0).is_break() {
+            return Ok(());
+        }
         let (mut file, _) =
             self.open_bytes(&absolute, path.as_str(), meta.as_ref(), Hydrate::Yes)?;
-        std::io::copy(&mut file, &mut std::io::sink())
-            .map_err(|err| VaultError::io(path.as_str(), &err))?;
-        Ok(())
+        let mut chunk = vec![0; HYDRATE_CHUNK];
+        let mut done = 0u64;
+        loop {
+            match std::io::Read::read(&mut file, &mut chunk) {
+                Ok(0) => return Ok(()),
+                Ok(n) => done += n as u64,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(VaultError::io(path.as_str(), &err)),
+            }
+            if on_chunk(done).is_break() {
+                return Ok(());
+            }
+        }
     }
 
     /// The file's mtime and size without reading it: `(mtime_ms, size)`.
