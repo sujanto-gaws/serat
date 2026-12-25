@@ -286,8 +286,9 @@ nb AS MATERIALIZED (            -- each (row, neighbour) once; one per direction
   SELECT DISTINCT s.note_id, <linked note, through sd as in Amendment 2> AS other
   FROM s CROSS JOIN links l ON l.src_note = s.note_id WHERE l.dst_note IS NOT NULL),
 nv AS MATERIALIZED (            -- each distinct neighbour is read once
-  SELECT q.other, <filter> AS keep, f1.val_num AS v
-  FROM (SELECT DISTINCT other FROM nb) q <the joins of pass 3 on q.other>),
+  SELECT q.other, <conditions on joined fields> AS keep, f1.val_num AS v
+  FROM (SELECT DISTINCT other FROM nb) q <the joins of pass 3 on q.other>
+  WHERE <the other conditions>),
 rv AS MATERIALIZED (
   SELECT nb.note_id, total(nv.v ORDER BY nv.other) AS v
   FROM nb CROSS JOIN nv ON nv.other = nb.other
@@ -300,7 +301,7 @@ rv AS MATERIALIZED (
 - **`notes` is joined in `nv` only if the filter or field reads an attribute of the note**, and the asset only if it reads one of the asset. Foreign keys make every neighbour a note.
 - **The order inside `total` and `avg` is required.** It adds the values in the order the correlated form does, which answers Amendment 2's objection about last digits.
 - **Over nothing**, `sum` and `count` are 0, and `min`, `max` and `avg` are missing, as now. A neighbour the filter refuses, or without the value, is dropped in `rv`, except that a `count` that names no field needs no value.
-- **`nv` has no `WHERE`** (amended by the review of #332). A condition on a joined field there let SQLite start from a value index and read every row of that key, which made a bound `in` sum slower than the correlated form.
+- **The filter is split** (amended by the review of #332). Conditions that read no joined field go in `nv`'s `WHERE`. A condition on a joined field does not: there it let SQLite start from a value index and read every row of that key, which made a bound `in` sum slower than the correlated form.
 - **In `from tasks`**, `nb` starts from the distinct notes of the rows.
 
 ### Cost model

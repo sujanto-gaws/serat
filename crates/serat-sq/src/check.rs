@@ -171,7 +171,11 @@ pub(crate) struct Grouped {
     pub function: String,
     /// The field; `None` for a count that names none.
     pub value: Option<String>,
-    pub filter: Option<String>,
+    /// The filter's conjuncts that read no joined field: of the note, the asset or
+    /// the task, or by a subquery of their own. They narrow `nv` before the joins.
+    pub narrow: Vec<String>,
+    /// The conjuncts that read a joined field, tested after the neighbours are read.
+    pub keep: Vec<String>,
     /// The joins of pass 3 onto `t.id`.
     pub joins: String,
 }
@@ -1513,6 +1517,17 @@ impl<'a> Checker<'a> {
         } else {
             let mut emitter = emit::Emitter::new(&mut self.scope);
             let value = field.map(|f| emitter.emit(&f, &mut Mode::Direct, false));
+            let (mut narrow, mut keep) = (Vec::new(), Vec::new());
+            for t in filter.iter().flat_map(conjuncts) {
+                let mut joined = BTreeSet::new();
+                emit::fields_of(t, emitter.scope(), &mut joined);
+                let sql = emitter.emit(t, &mut Mode::Direct, true);
+                if joined.is_empty() {
+                    narrow.push(sql);
+                } else {
+                    keep.push(sql);
+                }
+            }
             let filter = filter.map(|f| emitter.emit(&f, &mut Mode::Direct, true));
             let overflow = emitter.overflow;
             let function = match r.agg.as_str() {
@@ -1558,7 +1573,8 @@ impl<'a> Checker<'a> {
             self.grouped.push(Grouped {
                 function: function.to_owned(),
                 value: value.clone(),
-                filter: filter.clone(),
+                narrow,
+                keep,
                 joins: joins.clone(),
             });
             let value = value.unwrap_or_else(|| "*".to_owned());
@@ -1604,6 +1620,14 @@ fn binary(sql: &str, a: T, b: T, kind: Kind, span: ByteRange) -> T {
         Ty::Known(kind),
         span,
     )
+}
+
+/// The conditions that `t` is the `and` of.
+fn conjuncts(t: &T) -> Vec<&T> {
+    match &t.node {
+        Node::Chain(" AND ", of) => of.iter().flat_map(conjuncts).collect(),
+        _ => vec![t],
+    }
 }
 
 /// The type named by a top-level `type = "x"` of a rollup's filter.

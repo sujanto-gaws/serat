@@ -37,6 +37,7 @@ const ROLLUPS: &[&str] = &[
     "rollup({d}[title != \"x\"].est, sum)",
     "rollup({d}[file.kind = \"asset\"], count)",
     "rollup({d}[file.tags has #t], count)",
+    "rollup({d}[type = \"project\" and status = \"active\"].est, sum)",
     "rollup({d}.tasks, count)",
     "rollup({d}.tasks.est, sum)",
     "rollup({d}.tasks.est, avg)",

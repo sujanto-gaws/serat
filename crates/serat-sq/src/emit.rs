@@ -42,6 +42,11 @@ impl<'a> Emitter<'a> {
         }
     }
 
+    /// The row source being written over.
+    pub(crate) fn scope(&self) -> &Scope {
+        self.scope
+    }
+
     /// The SQL of `t`. `positive` marks a condition reached through `and` and `or`
     /// alone, where NULL and false cannot be told apart (lowering.md §4).
     pub(crate) fn emit(&mut self, t: &T, mode: &mut Mode<'_>, positive: bool) -> String {
@@ -203,7 +208,7 @@ fn levels(deps: &[Vec<usize>], include: impl Fn(usize) -> bool) -> Vec<usize> {
 }
 
 /// The field joins the columns `t` reads need. Lets are not followed.
-fn fields_of(t: &T, scope: &Scope, out: &mut BTreeSet<usize>) {
+pub(crate) fn fields_of(t: &T, scope: &Scope, out: &mut BTreeSet<usize>) {
     if let Node::Col(at) = t.node {
         out.extend(scope.cols[at].1);
     }
@@ -1062,12 +1067,11 @@ fn group_rollups(
         }
 
         // `notes` and the asset are joined only for an attribute that needs them.
-        let text = [
-            part.value.as_deref(),
-            part.filter.as_deref(),
-            Some(&part.joins),
-        ];
-        let text = || text.iter().flatten().copied();
+        let text = || {
+            let filters = part.narrow.iter().chain(&part.keep);
+            let rest = part.value.iter().chain([&part.joins]);
+            filters.chain(rest).map(String::as_str)
+        };
         let of_asset = text().any(|sql| reads(sql, "ta", None));
         let of_note = of_asset || text().any(|sql| reads(sql, "t", Some("id")));
         let mut from = format!("(SELECT DISTINCT other AS id FROM {nb})");
@@ -1085,12 +1089,12 @@ fn group_rollups(
         from.push_str(&part.joins);
 
         let mut select = "SELECT t.id AS other".to_owned();
-        // `nv` has no `WHERE`: a condition on a joined field would let SQLite start
-        // from a value index and read the whole vault's rows of that key, so both the
-        // filter and the missing value are tested in `rv`.
+        // No condition on a joined field goes in `nv`'s `WHERE`: it would let SQLite
+        // start from a value index and read the whole vault's rows of that key. The
+        // other conditions do, so that only the rows they keep are joined.
         let mut tests = vec!["nb.other <> nb.note_id"];
-        if let Some(filter) = &part.filter {
-            select.push_str(&format!(", {filter} AS keep"));
+        if !part.keep.is_empty() {
+            select.push_str(&format!(", ({}) AS keep", part.keep.join(" AND ")));
             tests.push("nv.keep");
         }
         if let Some(value) = &part.value {
@@ -1101,7 +1105,11 @@ fn group_rollups(
             select.push_str(", tk.id AS task_id");
         }
         let n = at + 1;
-        ctes.push(format!("nv{n} AS MATERIALIZED ({select} FROM {from})"));
+        let mut body = format!("{select} FROM {from}");
+        if !part.narrow.is_empty() {
+            body.push_str(&format!(" WHERE {}", part.narrow.join(" AND ")));
+        }
+        ctes.push(format!("nv{n} AS MATERIALIZED ({body})"));
 
         // `total` and `avg` add in the order the correlated form does.
         let order = if plan.tasks {

@@ -178,7 +178,7 @@ const RANGE: &[(&str, &str)] = &[
 
 /// The `in` direction of a grouped rollup: two folders, and a source of a few notes, where
 /// a plan that starts from a value index reads far more than it needs (review of #332).
-/// Reported, never asserted. `{few}` is a note that [`FEW`] notes link to.
+/// Bound, so asserted (ADR-0019 §2). `{few}` is a note that [`FEW`] notes link to.
 const INWARD: &[(&str, &str, usize)] = &[
     (
         "range-sum-rollup-meetings-in",
@@ -396,9 +396,6 @@ fn measure_all(work: &Path, assert: bool) -> Result<(), String> {
     for (name, text) in RANGE {
         timed(&reader, &sizes, name, text, 500)?;
     }
-    for (name, text, rows) in INWARD {
-        timed(&reader, &sizes, name, &text.replace("{few}", &few), *rows)?;
-    }
 
     let mut gated = 0;
     let mut misses = Vec::new();
@@ -408,6 +405,14 @@ fn measure_all(work: &Path, assert: bool) -> Result<(), String> {
             misses.push(format!("{name} p95 {p95:.1} ms"));
         }
     };
+    for (name, text, rows) in INWARD {
+        let text = text.replace("{few}", &few);
+        let (p95, exempt) = timed(&reader, &sizes, name, &text, *rows)?;
+        if exempt {
+            return Err(format!("{name} is exempt, so nothing gates it"));
+        }
+        judge((*name).to_owned(), p95);
+    }
     for shape in SHAPES {
         let text = shape
             .text

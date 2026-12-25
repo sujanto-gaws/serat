@@ -176,10 +176,10 @@ nbo AS MATERIALIZED (              -- each (row, neighbour) once; one per direct
          coalesce((SELECT sd.sidecar FROM sd WHERE sd.asset = l.dst_note), l.dst_note) AS other
   FROM base AS s CROSS JOIN links l ON l.src_note = s.note_id WHERE l.dst_note IS NOT NULL),
 nv1 AS MATERIALIZED (              -- each distinct neighbour is read once
-  SELECT t.id AS other, <filter> AS keep, r1f1.val_num AS v
+  SELECT t.id AS other, <conditions on joined fields> AS keep, r1f1.val_num AS v
   FROM (SELECT DISTINCT other AS id FROM nbo) AS t
   LEFT JOIN fields r1f1 ON ...     -- the joins of pass 3 on t.id
-  ),                               -- no WHERE: see below
+  WHERE <the other conditions>),   -- see below
 rv1 AS MATERIALIZED (
   SELECT nb.note_id, total(nv.v ORDER BY nv.other) AS v
   FROM nbo AS nb CROSS JOIN nv1 AS nv ON nv.other = nb.other
@@ -192,7 +192,8 @@ rv1 AS MATERIALIZED (
 - `notes` is joined in `nv` only where the field or filter reads an attribute of the note, and the asset only where it reads one of the asset.
 - `total` and `avg` add in the order the subquery does, so their last digits are the same.
 - A neighbour that the filter refuses, or that lacks the field, is left out in `rv`; a `count` that names no field keeps every neighbour with a true filter and counts rows.
-- **`nv` has no `WHERE`.** A condition on a joined field there lets SQLite start from a value index and read every row of that key in the vault. That made a bound `in` sum slower than the subquery: 92 to 164 ms p50 over one folder, 0.5 to 42 ms over a five-note source.
+- **The filter is split at its top-level `and`.** A condition that reads no joined field (on the note, the asset or the task, or by a subquery of its own) goes in `nv`'s `WHERE`, so that only the neighbours it keeps are joined. Without this a selective `in` sum read 56 ms p50 over one folder against 24 correlated.
+- **A condition on a joined field never goes there.** It lets SQLite start from a value index and read every row of that key in the vault. That made a bound `in` sum slower than the subquery: 92 to 164 ms p50 over one folder, 0.5 to 42 ms over a five-note source.
 - Over nothing, the let reads 0 for `sum` and `count` and is missing for `min`, `max` and `avg`.
 - In `from tasks`, `nb` starts from the distinct notes of the rows.
 

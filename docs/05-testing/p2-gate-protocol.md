@@ -116,6 +116,15 @@ The report uses ADR-0019 §8's two columns and never merges them.
   | open tasks, `sort note.status` | 103 / 152 | 103 / 161 | 81 / 118; 71 / 106 | 73 / 84 | owed | owed |
 
   All five are gated rows of `prf05-query-shapes`. The local sittings were on a shared container, the first two at load of about 12 to 15 and the later ones at about 5 to 8; none is a gate figure. ADR-0022 Amendment 2 is done only when these rows pass on ubuntu-latest and windows-latest: **the two hosted figures of each are still to be taken.** A row that misses there returns to the architect with its figures. The `tag` shape's median is within the limit, so it stays gated.
+
+  The `in` direction of the grouped pass (#332, ADR-0022 Amendment 3) is bound and asserted in the gated job:
+
+  | Row (NFR-PRF-05), #332 | p95 ms, container | Hosted ubuntu-latest | Hosted windows-latest |
+  |---|---|---|---|
+  | `range-sum-rollup-meetings-in`: `folder:"meetings"`, sort by `rollup(in.est, sum)` | 25 | owed | owed |
+  | `range-sum-rollup-inbox-in`: `folder:"inbox"`, sort by `rollup(in.est, sum)` | 55 | owed | owed |
+  | `range-sum-rollup-backlinks-in`: a five-note `backlinks` source, sort by `rollup(in.est, sum)` | 1 | owed | owed |
+
 - **NFR-PRF-09 has no threshold yet.** The first runs propose one, and product-analyst records it in the PRD before the gate run. A budget without a limit cannot pass.
 - **The other budgets stay binding:** NFR-PRF-01, 02, 03, 04, 06 and FR-VLT-04 are read again on the gate head by the same two columns. The RM-1 figure is required for each (for NFR-PRF-02, the WebView2 run). A green CI cell is required only where a job asserts the limit: NFR-PRF-01's Serat term has none (ADR-0019 amendment 2026-11-25) and NFR-PRF-02 is report-only, and their cells read so. NFR-PRF-07 is P4 and is not read. NFR-PRF-02's scenarios include a note with an `sq` block and a table.
 - Reports carry the `tree_digest_sha256`, `VAULT_FORMAT_VERSION`, `INDEX_VERSION` and environment stamp.
