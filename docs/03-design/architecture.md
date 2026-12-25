@@ -708,7 +708,7 @@ Serves **FR-VLT-12** (Must, P2) and US-43. FR-VLT-13 (Won't) excludes legacy iCl
 
 Cloud clients leave files on disk without their bytes: OneDrive placeholders (`RECALL_ON_DATA_ACCESS`), File Provider dataless files on macOS (`SF_DATALESS`) and legacy `.<name>.icloud` stubs. Reading one makes the operating system download it.
 
-**Status: ADR-0018 accepted 2026-12-25 (task #241); the P2 rule is not implemented yet.** Its §Acceptance review corrects the decision in ten places (C1 to C10), and its implementation brief divides the work.
+**Status: ADR-0018 accepted pending role objections, 2026-12-25 (task #241); the P2 rule is not implemented yet.** The reviews by rust-core-dev, tauri-app-dev, vue-frontend-dev and test-engineer are still owed. Its §Acceptance review corrects the decision in ten places (C1 to C10), and its implementation brief divides the work.
 
 **P1 is an interim.** Background work may download, and RISK-015 records the consequences: a rebuild over an online-only vault is network-bound, and the watcher can re-download a file the user has freed. Two pieces ship in P1:
 - a failed or interrupted read is an error, never zero bytes;
@@ -720,7 +720,7 @@ Cloud clients leave files on disk without their bytes: OneDrive placeholders (`R
 - **A not-local note is a path-only row** (`local = 0`, `hash = ''`). Freeing space or a remote edit demotes the row and reads nothing, so the index stays exactly what a rebuild would produce (FR-VLT-02, C-02).
 - **Locality is tested before catch-up candidacy**, so a not-local file inside ADR-0015 §2's racy window is demoted, never hashed. A file becoming local is re-read.
 - **The asset scheme answers 404** for a not-local file. That is not a security control.
-- **The indexer rule: indexing never causes a download.** The rebuild and the catch-up decide from the walk's own stat (`SourceEntry.local`) and do not call `load` for a not-local file. The watcher path and `apply` have only a path, so there `load` refuses. Every one of them writes the same path-only row, through `IndexOp::UpsertNotLocal`. Extraction leaves such rows out of its queue. A not-local file is not counted as skipped or unreadable. NFR-PRF-04 is measured both on the unchanged vault and with most notes marked not local.
+- **The indexer rule: indexing never causes a download.** The rebuild and the catch-up decide from the walk's own stat (`SourceEntry.local`) and do not call `load` for a not-local file. The watcher path and `apply` have only a path, so there `load` refuses, and the refusal carries the file's kind, size and mtime. Every one of them writes the same path-only row, through `IndexOp::UpsertNotLocal`. Extraction leaves such rows out of its queue. A not-local file is not counted as skipped or unreadable. NFR-PRF-04 is measured both on the unchanged vault and with most notes marked not local.
 - **After its own download Serat queues the path for indexing itself**, and does not wait for a watcher event.
 - **Legacy `.icloud` stubs are excluded** and stay ignored dotfiles.
 - **Linux FUSE clients cannot be detected.** `is_local` is `None`, files are read and indexed as today, and nothing is marked in the UI (A-09).
@@ -1774,7 +1774,7 @@ Security enforcement mechanisms are also recorded in `threat-model.md`.
 - ADR-0015 — The file tree arrives as complete directory listings, on a clock that starts at the painted window (serves FR-VLT-01, NFR-PRF-01, NFR-CMP-03, FR-VLT-04)
 - ADR-0016 — Editor saves are patches against a base, and external changes arrive in the same coordinates (serves FR-VLT-03, FR-VLT-05, NFR-REL-01, NFR-CMP-01, C-04)
 - ADR-0017 — Vault bytes reach the webview through one read-only custom scheme (serves FR-BIN-11, FR-BIN-12, NFR-SEC-06, NFR-SEC-01)
-- ADR-0018 — Online-only files are listed, and only an explicit open downloads one; accepted 2026-12-25; P2 rule not yet implemented, P1 interim in force (serves FR-VLT-12, FR-VLT-01, FR-VLT-02, FR-VLT-04, NFR-CMP-01, NFR-PRF-01, NFR-PRF-04, NFR-SEC-02, NFR-SEC-06)
+- ADR-0018 — Online-only files are listed, and only an explicit open downloads one; accepted pending role objections, 2026-12-25, four role reviews owed; P2 rule not yet implemented, P1 interim in force (serves FR-VLT-12, FR-VLT-01, FR-VLT-02, FR-VLT-04, NFR-CMP-01, NFR-PRF-01, NFR-PRF-04, NFR-SEC-02, NFR-SEC-06)
 - ADR-0019 — A budget is asserted where a gate number can be produced (serves C-06, NFR-PRF-08, NFR-PRF-04, FR-VLT-04, NFR-PRF-01, NFR-PRF-03)
 - ADR-0020 — The save path parses before the command returns, and announces the index change after the commit (serves NFR-PRF-03, FR-VLT-04, US-01)
 - ADR-0021 — Type notes are ordinary notes; the registry is a cache; proposed (serves FR-STR-01, FR-STR-02, FR-STR-04, FR-STR-05, FR-STR-07, US-09, US-10)
