@@ -55,6 +55,7 @@
   --serat-surface-pending-stripe: var(--serat-neutral-100);
   --serat-border-hairline: var(--serat-neutral-200);
   --serat-border-strong: var(--serat-neutral-300);
+  --serat-border-input: var(--serat-neutral-400);
   --serat-border-focus: var(--serat-indigo-600);
   --serat-text-primary: var(--serat-neutral-900);
   --serat-text-secondary: var(--serat-neutral-600);

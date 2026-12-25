@@ -336,19 +336,19 @@ defineExpose({ open: openPanel, close: () => closePanel(false), isOpen: () => op
   background: none;
   padding: 0;
   font: inherit;
-  color: color-mix(in srgb, var(--ink) 70%, transparent);
+  color: var(--serat-text-secondary);
   cursor: pointer;
 }
 .refused-count:hover,
 .refused-count:focus-visible {
-  color: var(--ink);
+  color: var(--serat-text-primary);
   text-decoration: underline;
 }
 .refused-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--rust, #a8452f);
+  background: var(--serat-accent-error);
 }
 .refused-panel {
   position: absolute;
@@ -360,11 +360,11 @@ defineExpose({ open: openPanel, close: () => closePanel(false), isOpen: () => op
   display: flex;
   flex-direction: column;
   padding: 10px 12px;
-  background: var(--paper);
-  color: var(--ink);
-  border: 1px solid color-mix(in srgb, var(--ink) 15%, transparent);
+  background: var(--serat-surface-overlay);
+  color: var(--serat-text-primary);
+  border: 1px solid var(--serat-border-hairline);
   border-radius: 8px;
-  box-shadow: 0 12px 32px color-mix(in srgb, var(--ink) 22%, transparent);
+  box-shadow: var(--serat-elevation-overlay);
 }
 .refused-head {
   display: flex;
@@ -388,7 +388,7 @@ defineExpose({ open: openPanel, close: () => closePanel(false), isOpen: () => op
 }
 .refused-secondary {
   margin: 6px 0;
-  color: color-mix(in srgb, var(--ink) 70%, transparent);
+  color: var(--serat-text-secondary);
 }
 .refused-list {
   list-style: none;
@@ -403,7 +403,7 @@ defineExpose({ open: openPanel, close: () => closePanel(false), isOpen: () => op
   flex-direction: column;
   gap: 2px;
   padding: 6px 0;
-  border-top: 1px solid color-mix(in srgb, var(--ink) 15%, transparent);
+  border-top: 1px solid var(--serat-border-hairline);
   content-visibility: auto;
 }
 .refused-mono,

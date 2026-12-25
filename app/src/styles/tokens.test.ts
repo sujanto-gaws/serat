@@ -66,6 +66,22 @@ describe("token coverage", () => {
     expect(missing).toEqual([]);
   });
 
+  // #230 (theming-study §1.3 A and C): app code reads roles, so a theme is one reassignment of them.
+  it("no colour literal under src/ outside styles/tokens.css", () => {
+    // Hex (3, 4, 6 or 8 digits, after a `:`, space, `(`, `,` or quote; `#123` task numbers are not colours in
+    // code once comments are stripped) and the colour functions.
+    const literal = /(?<=[:\s(,"'])#(?:[0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3,4})(?![\w-])|\b(?:rgba?|hsla?)\(/gi;
+    const found: string[] = [];
+    for (const file of sourceFiles(SRC)) {
+      if (file === join(__dirname, "tokens.css")) continue;
+      const code = readFileSync(file, "utf8")
+        .replace(/\/\*[\s\S]*?\*\/|<!--[\s\S]*?-->/g, "")
+        .replace(/(^|\s)\/\/.*$/gm, "");
+      for (const m of code.matchAll(literal)) found.push(`${file.slice(SRC.length + 1)}: ${m[0]}`);
+    }
+    expect(found).toEqual([]);
+  });
+
   it("the P0 shell variables are aliases of the brand tokens, not copies", () => {
     const style = readFileSync(join(SRC, "style.css"), "utf8");
     for (const name of ["indigo", "brass", "ink", "paper"]) {

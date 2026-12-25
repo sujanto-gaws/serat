@@ -81,7 +81,7 @@ const hot = (side: "a" | "b", i: number): boolean => {
   z-index: 3;
   display: flex;
   flex-direction: column;
-  background: var(--serat-surface, #fff);
+  background: var(--serat-surface);
   outline: none;
 }
 .serat-compare-header {
@@ -89,7 +89,7 @@ const hot = (side: "a" | "b", i: number): boolean => {
   gap: 0.5em;
   align-items: center;
   padding: 4px 10px;
-  border-bottom: 1px solid var(--serat-border-hairline, #ddd);
+  border-bottom: 1px solid var(--serat-border-hairline);
 }
 .serat-compare-columns {
   display: flex;
@@ -100,7 +100,7 @@ const hot = (side: "a" | "b", i: number): boolean => {
   flex: 1 1 50%;
   min-width: 0;
   overflow: auto;
-  border-right: 1px solid var(--serat-border-hairline, #ddd);
+  border-right: 1px solid var(--serat-border-hairline);
 }
 .serat-compare-col h3 {
   margin: 0;
@@ -117,6 +117,6 @@ const hot = (side: "a" | "b", i: number): boolean => {
   display: block;
 }
 .ln.hot {
-  background: var(--serat-accent-secondary-bg, #f3e3b8);
+  background: var(--serat-accent-secondary-bg);
 }
 </style>

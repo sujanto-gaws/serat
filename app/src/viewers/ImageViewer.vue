@@ -170,22 +170,22 @@ defineExpose({ setScale, fit });
 
 <style scoped>
 .image { display: flex; flex-direction: column; height: 100%; min-height: 0; outline: none; }
-.toolbar { display: flex; align-items: center; gap: 0.4rem; padding: 0.3rem 0.6rem; border-bottom: 1px solid #0002; }
-.toolbar button { border: 1px solid #0003; background: transparent; border-radius: 3px; padding: 0.1rem 0.5rem; cursor: pointer; }
-.toolbar button[aria-pressed="true"] { background: var(--indigo); color: var(--paper); }
+.toolbar { display: flex; align-items: center; gap: 0.4rem; padding: 0.3rem 0.6rem; border-bottom: 1px solid var(--serat-border-hairline); }
+.toolbar button { border: 1px solid var(--serat-border-hairline); background: transparent; border-radius: 3px; padding: 0.1rem 0.5rem; cursor: pointer; }
+.toolbar button[aria-pressed="true"] { background: var(--serat-accent-interactive); color: var(--serat-text-on-indigo); }
 .mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
-.micro { font-size: 0.75rem; color: #0009; }
-.zoomfield input { width: 3.5rem; text-align: right; border: 1px solid #0003; border-radius: 3px; padding: 0.1rem 0.3rem; }
+.micro { font-size: 0.75rem; color: var(--serat-text-secondary); }
+.zoomfield input { width: 3.5rem; text-align: right; border: 1px solid var(--serat-border-input); background: var(--serat-surface); color: var(--serat-text-primary); border-radius: 3px; padding: 0.1rem 0.3rem; }
 .spacer { flex: 1; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 .stage {
   flex: 1; min-height: 0; overflow: auto; display: grid; place-items: center; padding: 1rem;
   /* the one textured background in the system: it is information (transparency) */
-  background: repeating-conic-gradient(#0000000d 0% 25%, transparent 0% 50%) 50% / 16px 16px;
+  background: repeating-conic-gradient(var(--serat-surface-sunken) 0% 25%, transparent 0% 50%) 50% / 16px 16px;
 }
 .stage.zoomed { cursor: grab; place-items: start; }
 .stage.zoomed:active { cursor: grabbing; }
 .stage img { max-width: none; image-rendering: auto; }
-.skeleton { width: 12rem; height: 9rem; background: #0000000d; }
-.message { text-align: center; background: var(--paper); padding: 1rem 1.5rem; }
+.skeleton { width: 12rem; height: 9rem; background: var(--serat-surface-sunken); }
+.message { text-align: center; background: var(--serat-surface-app); padding: 1rem 1.5rem; }
 </style>

@@ -749,7 +749,7 @@ defineExpose({
   flex-wrap: wrap;
   gap: 4px;
   padding: 4px 6px;
-  border-bottom: 1px solid var(--serat-border-hairline, rgba(22, 25, 27, 0.12));
+  border-bottom: 1px solid var(--serat-border-hairline);
 }
 .serat-tree-filter {
   flex: 1 1 100%;
@@ -760,11 +760,11 @@ defineExpose({
   flex-direction: column;
   gap: 4px;
   padding: 6px;
-  border-bottom: 1px solid var(--serat-border-hairline, rgba(22, 25, 27, 0.12));
+  border-bottom: 1px solid var(--serat-border-hairline);
 }
 .serat-tree-prompt-error {
   margin: 0;
-  color: var(--serat-rust, #b7410e);
+  color: var(--serat-accent-error);
 }
 .serat-tree-prompt-actions {
   display: flex;
@@ -775,8 +775,8 @@ defineExpose({
 }
 .serat-tree-live-on {
   padding: 0.5rem 0.75rem;
-  color: var(--serat-text-secondary, #6b7075);
-  border-bottom: 1px solid var(--serat-border-hairline, #bbb);
+  color: var(--serat-text-secondary);
+  border-bottom: 1px solid var(--serat-border-hairline);
 }
 .serat-tree {
   flex: 1 1 auto;
@@ -797,14 +797,14 @@ defineExpose({
   border-left: 2px solid transparent;
 }
 .serat-tree-selected {
-  border-left-color: var(--indigo, #24457e);
+  border-left-color: var(--serat-accent-interactive);
 }
 .serat-tree-name {
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .serat-tree-match {
-  color: var(--indigo, #24457e);
+  color: var(--serat-accent-interactive);
   font-weight: 700;
 }
 .serat-tree-chevron {
@@ -815,23 +815,23 @@ defineExpose({
   flex: none;
   width: 1.1em;
   text-align: center;
-  color: var(--serat-text-secondary, #6b7075);
+  color: var(--serat-text-secondary);
 }
 .serat-tree-state-pending {
-  color: var(--serat-text-secondary, #6b7075);
+  color: var(--serat-text-secondary);
 }
 .serat-tree-state-pending .serat-tree-glyph {
-  outline: 1px dashed var(--serat-border-hairline, #bbb);
+  outline: 1px dashed var(--serat-border-hairline);
 }
 .serat-tree-state-pending .serat-tree-name {
   outline: none;
 }
 .serat-tree-dot {
-  color: var(--brass, #c08a47);
+  color: var(--serat-unsaved-dot);
   font-size: 0.7em;
 }
 .serat-tree-empty {
   padding: 0.75rem;
-  color: var(--serat-text-secondary, #6b7075);
+  color: var(--serat-text-secondary);
 }
 </style>

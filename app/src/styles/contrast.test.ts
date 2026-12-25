@@ -38,6 +38,10 @@ describe("editor text contrast (>= 4.5:1)", () => {
     ["--serat-text-marker", "--serat-surface-sunken"],
     ["--serat-text-link", "--serat-surface"],
     ["--serat-unresolved-link", "--serat-surface"],
+    // Pane, status-strip and overlay text (#230, theming-study §4.2).
+    ["--serat-text-secondary", "--serat-surface-app"],
+    ["--serat-text-secondary", "--serat-surface-selected"],
+    ["--serat-text-primary", "--serat-accent-secondary-bg"],
   ];
   for (const [fg, bg] of pairs) {
     it(`${fg} on ${bg}`, () => {
@@ -54,6 +58,9 @@ describe("editor text contrast (>= 4.5:1)", () => {
 });
 
 describe("non-text contrast (>= 3:1), measured on surface", () => {
+  it("the input boundary (#230, WCAG 1.4.11)", () => {
+    expect(ratio(hex("--serat-border-input"), hex("--serat-surface"))).toBeGreaterThanOrEqual(3);
+  });
   it("the quote rule", () => {
     expect(ratio(hex("--serat-rule-quote"), hex("--serat-surface"))).toBeGreaterThanOrEqual(3);
   });

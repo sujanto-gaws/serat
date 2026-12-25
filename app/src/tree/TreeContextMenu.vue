@@ -115,9 +115,9 @@ onBeforeUnmount(() => document.removeEventListener("mousedown", onOutside, true)
   min-width: 12rem;
   padding: 4px 0;
   outline: none;
-  background: var(--serat-surface-overlay, #fff);
-  box-shadow: var(--serat-elevation-overlay, none);
-  border: 1px solid var(--serat-border-hairline, #bbb);
+  background: var(--serat-surface-overlay);
+  box-shadow: var(--serat-elevation-overlay);
+  border: 1px solid var(--serat-border-hairline);
 }
 .serat-tree-menu-item {
   display: flex;
@@ -127,7 +127,7 @@ onBeforeUnmount(() => document.removeEventListener("mousedown", onOutside, true)
   cursor: pointer;
 }
 .serat-tree-menu-accel {
-  color: var(--serat-text-secondary, #6b7075);
+  color: var(--serat-text-secondary);
 }
 .serat-tree-menu-spoken {
   position: absolute;
@@ -138,10 +138,10 @@ onBeforeUnmount(() => document.removeEventListener("mousedown", onOutside, true)
   white-space: nowrap;
 }
 .serat-tree-menu-item.active {
-  background: var(--serat-surface-selected, rgba(36, 69, 126, 0.12));
+  background: var(--serat-surface-selected);
 }
 .serat-tree-menu-item.disabled {
-  color: var(--serat-text-secondary, #6b7075);
+  color: var(--serat-text-secondary);
   cursor: default;
 }
 </style>

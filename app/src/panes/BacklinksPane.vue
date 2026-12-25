@@ -253,17 +253,17 @@ const total = (): number => (state.value.kind === "ready" ? state.value.count : 
   font-size: 13px;
 }
 .serat-backlink-focused {
-  background: rgba(36, 69, 126, 0.12);
+  background: var(--serat-surface-selected);
 }
 .serat-backlink-frontmatter {
   font-family: ui-monospace, monospace;
   font-size: 11px;
-  color: var(--serat-text-tertiary, #8a8f94);
+  color: var(--serat-text-secondary);
 }
 .serat-backlinks-source {
   margin: 0.5rem 0 0;
   font-size: 12px;
-  color: var(--serat-text-tertiary, #8a8f94);
+  color: var(--serat-text-secondary);
 }
 .serat-skeleton-row {
   height: 32px;
@@ -272,6 +272,6 @@ const total = (): number => (state.value.kind === "ready" ? state.value.count : 
   background: currentColor;
 }
 .serat-backlinks-note {
-  color: var(--serat-text-secondary, #6b7075);
+  color: var(--serat-text-secondary);
 }
 </style>

@@ -198,19 +198,19 @@ defineExpose({ goTo });
 
 <style scoped>
 .pdf { display: flex; flex-direction: column; height: 100%; min-height: 0; outline: none; }
-.toolbar { display: flex; align-items: center; gap: 0.4rem; padding: 0.3rem 0.6rem; border-bottom: 1px solid #0002; }
-.toolbar button { border: 1px solid #0003; background: transparent; border-radius: 3px; padding: 0.1rem 0.5rem; cursor: pointer; }
-.toolbar button[aria-pressed="true"] { background: var(--indigo); color: var(--paper); }
+.toolbar { display: flex; align-items: center; gap: 0.4rem; padding: 0.3rem 0.6rem; border-bottom: 1px solid var(--serat-border-hairline); }
+.toolbar button { border: 1px solid var(--serat-border-hairline); background: transparent; border-radius: 3px; padding: 0.1rem 0.5rem; cursor: pointer; }
+.toolbar button[aria-pressed="true"] { background: var(--serat-accent-interactive); color: var(--serat-text-on-indigo); }
 .toolbar button:disabled { opacity: 0.4; cursor: default; }
 .mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
-.pagefield input { width: 3.5rem; text-align: right; border: 1px solid #0003; border-radius: 3px; padding: 0.1rem 0.3rem; }
-.pagefield input.flash { outline: 2px solid #a3472f; }
-.count, .pct { color: #0009; }
+.pagefield input { width: 3.5rem; text-align: right; border: 1px solid var(--serat-border-input); background: var(--serat-surface); color: var(--serat-text-primary); border-radius: 3px; padding: 0.1rem 0.3rem; }
+.pagefield input.flash { outline: 2px solid var(--serat-accent-error); }
+.count, .pct { color: var(--serat-text-secondary); }
 .spacer { flex: 1; }
 .segmented { display: inline-flex; gap: 0; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
-.stage { flex: 1; min-height: 0; overflow: auto; background: #0000000d; display: flex; justify-content: center; padding: 1rem; }
-.sheet { position: relative; margin: 0 auto; box-shadow: 0 0 0 1px #0002; background: #fff; align-self: flex-start; }
+.stage { flex: 1; min-height: 0; overflow: auto; background: var(--serat-surface-sunken); display: flex; justify-content: center; padding: 1rem; }
+.sheet { position: relative; margin: 0 auto; box-shadow: 0 0 0 1px var(--serat-border-hairline); background: var(--serat-surface); align-self: flex-start; }
 .sheet canvas { display: block; }
 .textLayer { --scale-round-x: 1px; --scale-round-y: 1px; position: absolute; inset: 0; overflow: clip; line-height: 1; text-size-adjust: none; transform-origin: 0 0; }
 /* Ported from pdfjs-dist/web/pdf_viewer.css: glyph size/shear come from per-span custom properties. */
@@ -221,6 +221,6 @@ defineExpose({ goTo });
   transform: rotate(var(--rotate)) scaleX(var(--scale-x));
 }
 .textLayer :deep(.markedContent) { display: contents; }
-.skeleton { width: min(40rem, 90%); aspect-ratio: 1 / 1.414; background: #0000000d; align-self: flex-start; }
+.skeleton { width: min(40rem, 90%); aspect-ratio: 1 / 1.414; background: var(--serat-surface); align-self: flex-start; }
 .message { align-self: center; }
 </style>

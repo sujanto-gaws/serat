@@ -189,14 +189,14 @@ async function editMetadata(): Promise<void> {
 
 <style scoped>
 .viewer-host { display: flex; flex-direction: column; height: 100%; min-height: 0; }
-.meta { display: flex; align-items: baseline; gap: 0.75rem; padding: 0.35rem 0.75rem; border-bottom: 1px solid #0002; }
+.meta { display: flex; align-items: baseline; gap: 0.75rem; padding: 0.35rem 0.75rem; border-bottom: 1px solid var(--serat-border-hairline); }
 .name { font-weight: 600; }
-.info, .hint, .micro { color: #0009; font-size: 0.8rem; }
+.info, .hint, .micro { color: var(--serat-text-secondary); font-size: 0.8rem; }
 .mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 .spacer { flex: 1; }
-.sidecar { display: flex; align-items: center; gap: 0.75rem; padding: 0.3rem 0.75rem; border-bottom: 1px solid #0002; }
-.notice { margin: 0; padding: 0.25rem 0.75rem; color: #0009; font-size: 0.85rem; }
+.sidecar { display: flex; align-items: center; gap: 0.75rem; padding: 0.3rem 0.75rem; border-bottom: 1px solid var(--serat-border-hairline); }
+.notice { margin: 0; padding: 0.25rem 0.75rem; color: var(--serat-text-secondary); font-size: 0.85rem; }
 .body { flex: 1; min-height: 0; }
-.status { padding: 2rem; text-align: center; color: #0009; }
-button { border: 1px solid #0003; background: transparent; border-radius: 3px; padding: 0.1rem 0.6rem; cursor: pointer; }
+.status { padding: 2rem; text-align: center; color: var(--serat-text-secondary); }
+button { border: 1px solid var(--serat-border-hairline); background: transparent; border-radius: 3px; padding: 0.1rem 0.6rem; cursor: pointer; }
 </style>

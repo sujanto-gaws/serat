@@ -161,9 +161,9 @@ function makeLinksPlugin(deps: LinkExtensionDeps) {
 }
 
 const linkTheme = EditorView.baseTheme({
-  ".serat-link-resolved": { color: "var(--serat-link, #3b6ea5)" },
+  ".serat-link-resolved": { color: "var(--serat-text-link)" },
   ".serat-link-unresolved": {
-    color: "var(--serat-rust, #b7410e)",
+    color: "var(--serat-unresolved-link)",
     textDecoration: "underline dotted",
   },
   ".serat-link-subpath-missing": { textDecoration: "underline dotted" },
