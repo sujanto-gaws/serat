@@ -3,10 +3,12 @@
 //! commit to the index, which arrives with the queue (#260), and its threshold with
 //! the first real workers (#257, #242).
 //!
-//! The worker is the test child, which parses nothing: it confines itself, reads and
-//! hashes the file and answers with one block for each line. So these figures are the
-//! supervisor's floor (spawn, confinement, the pipe, checking, the cache write), not
-//! a parser's cost.
+//! Over the vault the worker is the test child, which parses nothing: it confines
+//! itself, reads and hashes the file and answers with one block for each line. So
+//! those figures are the supervisor's floor (spawn, confinement, the pipe, checking,
+//! the cache write), not a parser's cost. The generated assets are not real documents,
+//! so the real PDF worker (#257) has an arm of its own, over a three-page fixture,
+//! cold and warm.
 //!
 //! Arms: cold (empty cache) one asset at a time; warm (full cache, "cache read
 //! time"); cold again with four supervising threads. PNG and JPEG have no extractor.
@@ -66,19 +68,25 @@ fn assets_under(root: &Path, dir: &Path, out: &mut Vec<Asset>) -> Result<(), Str
     Ok(())
 }
 
-/// The test child, built in release like this binary.
-fn test_child() -> Result<PathBuf, String> {
+const PDF: &[u8] =
+    include_bytes!("../../../../crates/serat-extract-worker/tests/fixtures/three-pages.pdf");
+
+/// Runs of the PDF arm, each with an empty cache.
+const PDF_RUNS: usize = 100;
+
+/// A worker binary, built in release like this binary.
+fn worker(name: &str) -> Result<PathBuf, String> {
     let status = Command::new(env!("CARGO"))
         .args(["build", "--release", "-p", "serat-extract-worker", "--bin"])
-        .arg("serat-extract-spike")
+        .arg(name)
         .status()
         .map_err(|e| e.to_string())?;
     if !status.success() {
-        return Err("the test child did not build".to_owned());
+        return Err(format!("{name} did not build"));
     }
     // Beside this binary, in the same profile's directory.
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
-    let child = me.with_file_name("serat-extract-spike");
+    let child = me.with_file_name(name);
     child
         .is_file()
         .then_some(child)
@@ -142,11 +150,49 @@ fn serial(arm: &str, extractor: &Extractor, assets: &[Asset]) -> Result<(), Stri
     Ok(())
 }
 
+/// The real PDF worker over the fixture: spawn to cache entry, then the entry read.
+fn pdf_arm(scratch: &Path) -> Result<(), String> {
+    let io = |e: std::io::Error| e.to_string();
+    let binary = worker("serat-extract-pdf")?;
+    let workers = binary.parent().ok_or("no directory")?.to_path_buf();
+    let vault = scratch.join("pdf-vault");
+    std::fs::create_dir_all(&vault).map_err(io)?;
+    std::fs::write(vault.join("three.pdf"), PDF).map_err(io)?;
+    let asset = Asset {
+        path: VaultPath::new("three.pdf").map_err(|e| e.to_string())?,
+        hash: ContentHash::from_bytes(*blake3::hash(PDF).as_bytes()),
+        bytes: PDF.len() as u64,
+    };
+    let (mut cold, mut warm) = (Samples::new(), Samples::new());
+    for run in 0..PDF_RUNS {
+        let extractor = Extractor::new(
+            workers.clone(),
+            scratch.join(format!("pdf-{run}")),
+            Arc::new(Root(vault.clone())),
+            Limits::default(),
+        )
+        .map_err(io)?;
+        for samples in [&mut cold, &mut warm] {
+            let ms = one(&extractor, &asset)?.ok_or("the PDF worker is not claimed")?;
+            samples.push(std::time::Duration::from_secs_f64(ms / 1e3));
+        }
+    }
+    for (arm, samples) in [("cold", &cold), ("warm", &warm)] {
+        println!(
+            "pdf worker, {arm}: 3 pages, {} bytes, {PDF_RUNS} runs, p50 {:.2} ms, p95 {:.2} ms",
+            asset.bytes,
+            samples.median(),
+            samples.statistic(Statistic::P95),
+        );
+    }
+    Ok(())
+}
+
 fn run() -> Result<(), String> {
     let vault = ensure_vault("20k")?;
     let mut assets = Vec::new();
     assets_under(&vault.path, &vault.path.join("assets"), &mut assets)?;
-    let child = test_child()?;
+    let child = worker("serat-extract-spike")?;
 
     // Outside the vault, so a run leaves it as it found it.
     let scratch = std::env::temp_dir().join(format!("serat-p2-extraction-{}", std::process::id()));
@@ -192,6 +238,7 @@ fn run() -> Result<(), String> {
         assets.len(),
         started.elapsed().as_secs_f64() * 1e3
     );
+    pdf_arm(&scratch)?;
     std::fs::remove_dir_all(&scratch).map_err(|e| e.to_string())
 }
 

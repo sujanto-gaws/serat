@@ -1,7 +1,7 @@
 # Extraction sandbox
 
 **Status:** spike result (task #244). Linux is implemented and tested; Windows and macOS are designed from their documentation and **nothing on either has been run**.
-**Serves:** NFR-SEC-03, NFR-REL-03, FR-BIN-07, NFR-PRF-09. **Honours:** ADR-0004, ADR-0024, C-02. **Threats:** T-03, T-06.
+**Serves:** NFR-SEC-03, NFR-REL-03, FR-BIN-05, FR-BIN-06, FR-BIN-07, NFR-PRF-09. **Honours:** ADR-0004, ADR-0024, C-02. **Threats:** T-03, T-06.
 **Code:** the PDF parser in `crates/serat-extract-worker` (`pdf`, the protocol loop `worker`, the `serat-extract-pdf` binary, `tests/pdf.rs`; task #257); the child's confinement in `crates/serat-extract-worker` (`sandbox`, the `serat-extract-spike` child, `tests/sandbox.rs`); the parent in `crates/serat-extract` (`child`, task #256).
 
 ## What the spike shows
@@ -33,9 +33,9 @@ It is pure Rust with one dependency (`libc`), maintained by the rust-vmm project
 
 | Format | Read | Not read |
 |---|---|---|
-| PDF | The text operators of each page and of the form XObjects it draws, mapped to Unicode by the font's `ToUnicode` map or encoding. One `para` block per page that has text, located `p:n` (a page past 64 KiB of text is split under one locator); the page count; `needs_ocr` when no page has text. An invisible (OCR) text layer is read like any other. A file encrypted with an empty user password is read | Images (no OCR); form fields; annotations; the outline; the information dictionary (title, author, dates) and XMP, **for which `contracts/extractor.rs` has no field**; byte or character offsets, which the contract's locators do not carry. Word and line breaks are inferred from the text operators, not measured from glyph widths, and follow content-stream order |
+| PDF | The text operators of each page and of the form XObjects it draws, mapped to Unicode by the font's `ToUnicode` map or encoding. One `para` block per page that has text, located `p:n` (a page past 64 KiB of text is split under one locator); the page count; `needs_ocr` when no page has text. An invisible (OCR) text layer is read like any other. A file encrypted with an empty user password is read | Text in a font with no mapping to Unicode, above all a composite (`Type0`) font, Identity-H/V or a CJK CMap such as `90ms-RKSJ-H`, with no usable `ToUnicode` map: it is left out and the result is `truncated`, so it is not read as absent. Images (no OCR); form fields; annotations; the outline; the information dictionary (title, author, dates) and XMP, **for which `contracts/extractor.rs` has no field**; byte or character offsets, which the contract's locators do not carry. Word and line breaks are inferred from the text operators, not measured from glyph widths, and follow content-stream order |
 
-PDF failures: a file that needs a password is `encrypted`; a security handler that is not read, and an object or cross-reference stream that expands past 64 MiB, are `unsupported`; a file with no readable page, and a parser panic, are `malformed`. A page whose content, or a form, passes a bound (64 MiB of content for a page, forms 4 deep, 4096 forms for a page) is left out in whole or part and the result is `truncated`. A refused allocation aborts and is `crashed`, and so is one known parser flaw: `lopdf` resolves a chain of indirect stream lengths by unbounded recursion, so a crafted chain of some thousands overflows the stack. The process boundary holds it to that file.
+PDF failures: a file that needs a password is `encrypted`; a security handler that is not read, and an object or cross-reference stream that expands past 64 MiB, are `unsupported`; a file with no readable page, and a parser panic, are `malformed`. A page whose content, or a form, passes a bound (64 MiB of content for a page, forms 4 deep, 4096 forms for a page) is left out in whole or part and the result is `truncated`, as is text in an unmapped font. A refused allocation aborts and is `crashed`, and so is one known parser flaw: `lopdf` resolves a chain of indirect stream lengths by unbounded recursion, so a crafted chain of some thousands overflows the stack. The process boundary holds it to that file.
 
 ## Dependencies
 
@@ -43,7 +43,7 @@ Third-party parsers in the worker (NFR-SEC-07). The supervisor links none of the
 
 | Crate | For | Licence | Maintenance (read 2026-12-25) | Transitive |
 |---|---|---|---|---|
-| `lopdf` 0.48, default features off | PDF | MIT | J-F-Liu/lopdf, on crates.io since 2016; eight releases from June to December 2026 | 53 crates, 25 of them new to `Cargo.lock`; all permissive and on the `deny.toml` list. Pure Rust: no `links` key and no C build (`zlib-rs`, `miniz_oxide`) |
+| `lopdf` 0.48, default features off | PDF | MIT | J-F-Liu/lopdf, on crates.io since 2016; eight releases from June to December 2026 | 55 crates on Linux, 25 of them new to `Cargo.lock`; all permissive and on the `deny.toml` list. Pure Rust: no `links` key and no C build (`miniz_oxide`) |
 
 Default features are off because `rayon` starts threads, which the allow-list kills. The encryption crates (`aes`, `md-5`, `sha2` and their like) cannot be switched off.
 

@@ -1,7 +1,10 @@
 //! PDF text, one paragraph block per page, located by the physical page (`p:n`).
 //!
 //! Read: the text operators of each page's content streams and of the form XObjects
-//! they draw, mapped to Unicode by the font's `ToUnicode` map or encoding. Not read:
+//! they draw, mapped to Unicode by the font's `ToUnicode` map or encoding. Text in a
+//! font that maps to no Unicode, a composite (`Type0`) font with neither a usable
+//! `ToUnicode` map nor a predefined Unicode CMap above all, is left out and the result
+//! says so (`truncated`): its codes are glyph numbers, not characters. Not read:
 //! images (no OCR), form fields, annotations, the outline and the document
 //! information dictionary, for which the contract has no field.
 //!
@@ -31,6 +34,9 @@ const FORM_DEPTH: u8 = 4;
 
 /// Most forms drawn for one page, so that forms drawing each other run out.
 const FORMS_PER_PAGE: u32 = 4096;
+
+/// Most `q` saves of the font that are kept; real pages nest a few deep.
+const SAVED_FONTS: usize = 256;
 
 /// A move along the line wider than this, in thousandths of the text size, inside a
 /// `TJ` array is a space between words.
@@ -90,7 +96,7 @@ pub fn extract(input: &[u8], out: &mut Emitter) -> Result<Summary, Failure> {
         {
             page.append(stream, &mut content);
         }
-        page.interpret(&content, &resources, 0);
+        page.interpret(&content, &resources, None, 0);
         if page.cut {
             out.truncate();
         }
@@ -100,7 +106,7 @@ pub fn extract(input: &[u8], out: &mut Emitter) -> Result<Summary, Failure> {
     }
     Ok(Summary {
         page_count: Some(count),
-        // A cut page is not known to have no text.
+        // A page with something left out is not known to have no text.
         needs_ocr: out.blocks() == 0 && !out.truncated(),
     })
 }
@@ -178,15 +184,31 @@ impl<'a> Page<'a, '_> {
         let doc = self.doc;
         let cut = &mut self.cut;
         self.fonts.entry(key).or_insert_with(|| {
-            font.get_font_encoding_with_limit(doc, STREAM_BYTES)
+            let encoding = font
+                .get_font_encoding_with_limit(doc, STREAM_BYTES)
                 .inspect_err(|_| *cut = true)
-                .ok()
+                .ok()?;
+            // For a composite font lopdf falls back to a one-byte encoding when the
+            // `ToUnicode` map is missing or unreadable, which gives wrong characters.
+            let composite = matches!(font.get(b"Subtype").and_then(Object::as_name), Ok(b"Type0"));
+            let one_byte = matches!(
+                encoding,
+                Encoding::OneByteEncoding(_) | Encoding::Differences(_)
+            );
+            (!(composite && one_byte)).then_some(encoding)
         });
         Some(key)
     }
 
-    fn interpret(&mut self, content: &[u8], resources: &[&'a Dictionary], depth: u8) {
-        let mut font = None;
+    /// `font` is the one in force where the content starts, which a form inherits.
+    fn interpret(
+        &mut self,
+        content: &[u8],
+        resources: &[&'a Dictionary],
+        mut font: Option<usize>,
+        depth: u8,
+    ) {
+        let mut saved = Vec::new();
         // Operations after one that does not parse are lost, as to any viewer.
         let operations: ContentOperations = <Content>::decode_iter(content);
         for operation in operations.map_while(Result::ok) {
@@ -202,6 +224,9 @@ impl<'a> Page<'a, '_> {
                     .filter(|n: &f32| n.is_finite())
             };
             match operation.operator.as_str() {
+                // The font is part of the graphics state.
+                "q" if saved.len() < SAVED_FONTS => saved.push(font),
+                "Q" => font = saved.pop().unwrap_or(font),
                 "BT" => {
                     (self.line_y, self.scale) = (0.0, 1.0);
                     self.moved = true;
@@ -229,7 +254,7 @@ impl<'a> Page<'a, '_> {
                 }
                 "Do" => {
                     if let Some(name) = operands.first().and_then(|o| o.as_name().ok()) {
-                        self.form(resources, name, depth);
+                        self.form(resources, name, font, depth);
                     }
                 }
                 _ => {}
@@ -240,6 +265,7 @@ impl<'a> Page<'a, '_> {
     fn show(&mut self, font: Option<usize>, operand: Option<&Object>) {
         let Some(operand) = operand else { return };
         let Some(Some(encoding)) = font.and_then(|key| self.fonts.get(&key)) else {
+            self.cut = true;
             return;
         };
         if !self.text.is_empty() && !self.text.ends_with(char::is_whitespace) {
@@ -260,9 +286,11 @@ impl<'a> Page<'a, '_> {
                 return;
             }
             match part {
-                // A code the font cannot map is left out.
+                // An encoding lopdf does not read fails here.
                 Object::String(bytes, _) => {
-                    let _ = encoding.write_to_string(bytes, &mut self.text);
+                    if encoding.write_to_string(bytes, &mut self.text).is_err() {
+                        self.cut = true;
+                    }
                 }
                 other => {
                     if other.as_float().is_ok_and(|n| n < -SPACE_KERN) {
@@ -274,7 +302,7 @@ impl<'a> Page<'a, '_> {
     }
 
     /// Draw a form XObject: its own content, with its own resources if it has them.
-    fn form(&mut self, resources: &[&'a Dictionary], name: &[u8], depth: u8) {
+    fn form(&mut self, resources: &[&'a Dictionary], name: &[u8], font: Option<usize>, depth: u8) {
         let Some(Ok(form)) = self
             .resource(resources, b"XObject", name)
             .map(Object::as_stream)
@@ -302,8 +330,8 @@ impl<'a> Page<'a, '_> {
         self.append(form, &mut content);
         self.broke = true;
         match own {
-            Some(own) => self.interpret(&content, &[own], depth + 1),
-            None => self.interpret(&content, resources, depth + 1),
+            Some(own) => self.interpret(&content, &[own], font, depth + 1),
+            None => self.interpret(&content, resources, font, depth + 1),
         }
         self.broke = true;
     }
