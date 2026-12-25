@@ -16,7 +16,12 @@ pub struct Pair {
     pub inside: String,
     /// Refused with `too-large`.
     pub outside: String,
+    /// For the emitted-SQL limit: the query one level below `inside`.
+    pub below: Option<String>,
 }
+
+/// lowering.md §8: emitted SQL, 256 KiB.
+const SQL_CAP: usize = 256 * 1024;
 
 fn repeat(n: usize, part: &str, separator: &str) -> String {
     vec![part; n].join(separator)
@@ -63,6 +68,7 @@ pub fn pairs(fixture: &Fixture) -> Result<Vec<Pair>, String> {
         name,
         inside: query(last),
         outside: query(last + 1),
+        below: None,
     };
     let nested = |open: &'static str, close: &'static str| {
         move |n: usize| {
@@ -160,7 +166,10 @@ pub fn pairs(fixture: &Fixture) -> Result<Vec<Pair>, String> {
             200,
         ),
         pair("tree depth, 400", &depth_query, 199),
-        pair("emitted SQL, 256 KiB", &sql_query, levels - 1),
+        Pair {
+            below: Some(sql_query(levels - 2)),
+            ..pair("emitted SQL, 256 KiB", &sql_query, levels - 1)
+        },
     ])
 }
 
@@ -179,6 +188,20 @@ pub fn run(fixture: &Fixture, pair: &Pair) -> Result<(), String> {
     })?;
     exec::one_statement(&fixture.conn, &compiled.sql).map_err(|e| format!("inside: {e:.200}"))?;
     exec::run(fixture, &compiled).map_err(|e| format!("inside: {e}"))?;
+    if let Some(below) = &pair.below {
+        // No query hits a byte limit exactly, and the pair was found by asking the
+        // compiler. So check the size: each level doubles the SQL, so the next
+        // one is predicted from the last two, and the cap must lie between.
+        let below =
+            exec::compiled(fixture, below, None, &[]).map_err(|_| "below: refused".to_owned())?;
+        let (under, at) = (below.sql.len(), compiled.sql.len());
+        let next = at + 2 * at.saturating_sub(under);
+        if at > SQL_CAP || next <= SQL_CAP {
+            return Err(format!(
+                "the SQL limit is not 256 KiB: {at} bytes accepted, about {next} refused"
+            ));
+        }
+    }
     match exec::compiled(fixture, &pair.outside, None, &[]) {
         Ok(_) => Err("outside: compiled".to_owned()),
         Err(e) if e.iter().all(|d| d.code == Code::TooLarge) => Ok(()),

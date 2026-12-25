@@ -122,13 +122,17 @@ pub struct Row {
 }
 
 impl Row {
-    /// The raw cell `name`; NULL if the statement has no such column.
-    #[must_use]
-    pub fn get(&self, name: &str) -> Sql {
+    /// The raw cell `name`.
+    ///
+    /// # Errors
+    ///
+    /// The statement has no such column, which is not the same as NULL.
+    pub fn get(&self, name: &str) -> Result<Sql, String> {
         self.cells
             .iter()
             .find(|(n, _)| n == name)
-            .map_or(Sql::Null, |(_, v)| v.clone())
+            .map(|(_, v)| v.clone())
+            .ok_or_else(|| format!("the statement has no column `{name}`"))
     }
 }
 
@@ -237,12 +241,14 @@ pub fn cell(value: &Sql, kind: Option<ColumnKind>) -> Value {
 }
 
 /// The selected cells of one row.
-#[must_use]
-pub fn selected(row: &Row, columns: &[Column]) -> Value {
-    Value::Array(
-        columns
-            .iter()
-            .map(|c| cell(&row.get(&c.name), Some(c.kind)))
-            .collect(),
-    )
+///
+/// # Errors
+///
+/// A column the statement does not return.
+pub fn selected(row: &Row, columns: &[Column]) -> Result<Value, String> {
+    columns
+        .iter()
+        .map(|c| Ok(cell(&row.get(&c.name)?, Some(c.kind))))
+        .collect::<Result<_, String>>()
+        .map(Value::Array)
 }

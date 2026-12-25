@@ -34,8 +34,8 @@ fn belongs_to(fixture: &Fixture, row: &Row, path: &str) -> Result<(), String> {
         Sql::Text(t) => t == hash.to_hex().as_str(),
         _ => false,
     };
-    check(is_int(&row.get("note_id"), id), "note_id")?;
-    check(row.get("base_hash") == indexed, "base_hash")?;
+    check(is_int(&row.get("note_id")?, id), "note_id")?;
+    check(row.get("base_hash")? == indexed, "base_hash")?;
     check(of_file, "notes.hash is not the file's")
 }
 
@@ -59,10 +59,10 @@ pub fn run(fixture: &Fixture, name: &str, query: &str) -> Result<(), String> {
         "anchor-present" => {
             let row = one()?;
             check(anchored, "no anchor")?;
-            check(is_int(&row.get("patchable"), 1), "patchable")?;
+            check(is_int(&row.get("patchable")?, 1), "patchable")?;
             belongs_to(fixture, row, "projects/borealis.md")?;
-            check(is_int(&row.get("c1_n"), 1), "c1_n")?;
-            let Sql::Integer(fid) = row.get("c1_fid") else {
+            check(is_int(&row.get("c1_n")?, 1), "c1_n")?;
+            let Sql::Integer(fid) = row.get("c1_fid")? else {
                 return Err("c1_fid is NULL".to_owned());
             };
             let (note, start, end): (i64, u32, u32) = fixture
@@ -73,7 +73,7 @@ pub fn run(fixture: &Fixture, name: &str, query: &str) -> Result<(), String> {
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .map_err(|e| e.to_string())?;
-            check(row.get("note_id") == Sql::Integer(note), "c1_fid's note")?;
+            check(row.get("note_id")? == Sql::Integer(note), "c1_fid's note")?;
             let bytes = std::fs::read(fixture.vault.path().join("projects/borealis.md"))
                 .map_err(|e| e.to_string())?;
             check(
@@ -85,40 +85,40 @@ pub fn run(fixture: &Fixture, name: &str, query: &str) -> Result<(), String> {
             let row = one()?;
             check(anchored, "no anchor")?;
             check(
-                is_text(&row.get("path"), "projects/cygnus.md"),
+                is_text(&row.get("path")?, "projects/cygnus.md"),
                 "not Cygnus",
             )?;
-            check(row.get("c1_fid") == Sql::Null, "c1_fid")?;
-            check(is_int(&row.get("c1_n"), 0), "c1_n")
+            check(row.get("c1_fid")? == Sql::Null, "c1_fid")?;
+            check(is_int(&row.get("c1_n")?, 0), "c1_n")
         }
         "anchor-repeated" => {
             let row = one()?;
-            check(is_text(&row.get("c1"), "active"), "c1")?;
-            check(is_int(&row.get("c1_n"), 2), "c1_n")
+            check(is_text(&row.get("c1")?, "active"), "c1")?;
+            check(is_int(&row.get("c1_n")?, 2), "c1_n")
         }
         "anchor-task-rows" => {
             let row = one()?;
             check(
-                exec::cell(&row.get("c1"), None) == exec::number(5.0),
+                exec::cell(&row.get("c1")?, None) == exec::number(5.0),
                 "c1 is not 5",
             )?;
-            check(is_int(&row.get("c1_n"), 1), "c1_n")
+            check(is_int(&row.get("c1_n")?, 1), "c1_n")
         }
         "anchor-uncoerced" => {
             let row = one()?;
-            check(row.get("c1") == Sql::Null, "c1")?;
-            check(is_text(&row.get("c1_raw"), "soon"), "c1_raw")?;
-            check(row.get("c1_fid") != Sql::Null, "c1_fid")
+            check(row.get("c1")? == Sql::Null, "c1")?;
+            check(is_text(&row.get("c1_raw")?, "soon"), "c1_raw")?;
+            check(row.get("c1_fid")? != Sql::Null, "c1_fid")
         }
         "anchor-sidecar" => {
             let row = one()?;
-            check(is_text(&row.get("path"), "files/lease.pdf"), "path")?;
+            check(is_text(&row.get("path")?, "files/lease.pdf"), "path")?;
             belongs_to(fixture, row, "files/lease.pdf.md")
         }
         "anchor-bare-asset" => {
             let row = one()?;
-            check(is_text(&row.get("path"), "files/photo.png"), "path")?;
-            check(is_int(&row.get("patchable"), 0), "patchable")
+            check(is_text(&row.get("path")?, "files/photo.png"), "path")?;
+            check(is_int(&row.get("patchable")?, 0), "patchable")
         }
         "anchor-none" => {
             first()?;
@@ -132,7 +132,7 @@ pub fn run(fixture: &Fixture, name: &str, query: &str) -> Result<(), String> {
             first()?;
             check(
                 rows.iter()
-                    .all(|r| matches!(r.get("task_id"), Sql::Integer(_))),
+                    .all(|r| matches!(r.get("task_id"), Ok(Sql::Integer(_)))),
                 "task_id",
             )
         }

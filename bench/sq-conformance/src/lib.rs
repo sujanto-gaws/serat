@@ -19,18 +19,33 @@ use fixture::Fixture;
 
 pub use report::{Outcome, Report, Section, Verdict};
 
+/// What differed from an `expect` block. An owed case excuses the rows and nothing
+/// else.
+#[derive(Default)]
+struct Differences {
+    shape: Vec<String>,
+    rows: Option<String>,
+}
+
 /// Headings, kinds, warnings and grouping, then the rows in order.
-fn expectations(case: &Runs, compiled: &Compiled, output: &exec::Output) -> Result<(), String> {
-    let mut failures = Vec::new();
+fn expectations(
+    case: &Runs,
+    compiled: &Compiled,
+    output: &exec::Output,
+) -> Result<Differences, String> {
+    let mut differences = Differences::default();
     let mut compare = |what: &str, want: Value, got: Value| {
         if want != got {
-            failures.push(format!("{what}: want {want}, got {got}"));
+            differences
+                .shape
+                .push(format!("{what}: want {want}, got {got}"));
         }
     };
     let mut warnings = Vec::new();
     let mut rows = Vec::new();
     let (mut columns, mut kinds) = (None, None);
     let (mut grouped, mut dated) = (false, false);
+    let mut empty = false;
     for line in &case.expect {
         let bad = || format!("unreadable expect line `{line}`");
         let array = |text: &str| serde_json::from_str::<Value>(text.trim()).map_err(|_| bad());
@@ -61,9 +76,14 @@ fn expectations(case: &Runs, compiled: &Compiled, output: &exec::Output) -> Resu
             let (head, token) = rest.split_once(" \"").ok_or_else(bad)?;
             let token = token.strip_suffix('"').ok_or_else(bad)?;
             warnings.push(format!("{head} {token:?}"));
-        } else if line != "no rows" {
+        } else if line == "no rows" {
+            empty = true;
+        } else {
             return Err(bad());
         }
+    }
+    if empty != rows.is_empty() {
+        return Err("an expect block has either rows or `no rows`".to_owned());
     }
     warnings.sort();
     let headings: Vec<&str> = compiled
@@ -91,23 +111,30 @@ fn expectations(case: &Runs, compiled: &Compiled, output: &exec::Output) -> Resu
             json!([compiled.view.grouped, compiled.view.dated]),
         );
     }
+    // The view's extra columns may be absent only when the view has none.
     let got_rows: Vec<Value> = output
         .rows
         .iter()
         .map(|row| {
-            json!([
-                exec::cell(&row.get("grp"), None),
-                exec::cell(&row.get("on_date"), None),
-                exec::selected(row, &compiled.columns)
-            ])
+            let extra = |has: bool, name: &str| {
+                if has {
+                    row.get(name).map(|v| exec::cell(&v, None))
+                } else {
+                    Ok(Value::Null)
+                }
+            };
+            Ok(json!([
+                extra(compiled.view.grouped, "grp")?,
+                extra(compiled.view.dated, "on_date")?,
+                exec::selected(row, &compiled.columns)?
+            ]))
         })
-        .collect();
-    compare("rows [group, date, cells]", json!(rows), json!(got_rows));
-    if failures.is_empty() {
-        Ok(())
-    } else {
-        Err(failures.join("; "))
+        .collect::<Result<_, String>>()?;
+    let (want, got) = (json!(rows), json!(got_rows));
+    if want != got {
+        differences.rows = Some(format!("rows [group, date, cells]: want {want}, got {got}"));
     }
+    Ok(differences)
 }
 
 /// Numbers as [`exec::number`] writes them.
@@ -122,7 +149,7 @@ fn normalised(value: Value) -> Value {
 /// A case of §3.1. A failure before the rows (refused, two statements) fails it
 /// even when the rows are owed: an owed case compiles today.
 fn run_case(document: &Doc, shared: &Fixture, case: &Runs) -> Verdict {
-    let attempt = || -> Result<Result<(), String>, String> {
+    let attempt = || -> Result<Differences, String> {
         let own;
         let fixture = match &case.extra {
             Some(extra) => {
@@ -140,15 +167,26 @@ fn run_case(document: &Doc, shared: &Fixture, case: &Runs) -> Verdict {
             .map_err(|e| format!("refused: {:?}", described(&case.query, &e)))?;
         one_statement(&fixture.conn, &compiled.sql)?;
         let output = exec::run(fixture, &compiled)?;
-        Ok(expectations(case, &compiled, &output))
+        expectations(case, &compiled, &output)
     };
-    match (attempt(), &case.owed) {
-        (Ok(Ok(())), None) => Verdict::Pass,
-        (Ok(Ok(())), Some(task)) => Verdict::Fail(format!(
+    let differences = match attempt() {
+        Ok(differences) => differences,
+        Err(why) => return Verdict::Fail(why),
+    };
+    let Differences { mut shape, rows } = differences;
+    match (&case.owed, rows) {
+        (Some(task), Some(rows)) if shape.is_empty() => Verdict::Owed(format!("{task}: {rows}")),
+        (Some(task), None) if shape.is_empty() => Verdict::Fail(format!(
             "owed to {task} but passes: remove the mark from conformance.md"
         )),
-        (Ok(Err(why)), Some(task)) => Verdict::Owed(format!("{task}: {why}")),
-        (Ok(Err(why)) | Err(why), _) => Verdict::Fail(why),
+        (_, rows) => {
+            shape.extend(rows);
+            if shape.is_empty() {
+                Verdict::Pass
+            } else {
+                Verdict::Fail(shape.join("; "))
+            }
+        }
     }
 }
 

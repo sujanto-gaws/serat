@@ -306,17 +306,14 @@ jobs:
   # Task #278 (FR-STR-06..09, NFR-MNT-01, C-03; ADR-0010, ADR-0022): grammar/conformance.md run
   # against serat-sq on an index serat-index builds from the file's fixture, then the evidence
   # table of docs/05-testing/p2-gate-protocol.md §2.1 in the job summary. It is a correctness
-  # suite, not a budget: no timing. ubuntu asserts; Windows is report-only, as ADR-0019 has a new
-  # leg start. TZ=UTC is conformance.md §1. The `workspace` and `crate` jobs also run the crate's
-  # tests, so on Windows the `workspace` leg still gates them.
+  # suite, not a budget: no timing, and both legs gate. TZ=UTC is conformance.md §1.
   sq-conformance:
-    name: SQ conformance (${{ matrix.os }}${{ matrix.os == 'windows-latest' && ', report-only' || '' }})
+    name: SQ conformance (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.os == 'windows-latest' }}
     timeout-minutes: 30
     env:
       TZ: UTC

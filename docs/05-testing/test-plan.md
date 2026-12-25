@@ -367,7 +367,7 @@ Requirements with P2 tests on the tree. Rows are added as the work lands.
 
 ### SQ conformance cases (task #278)
 
-All in `bench/sq-conformance`, CI job `sq-conformance` (ubuntu asserts, Windows report-only). The statement is run through rusqlite on an index serat-index built, not through an executor (#276), so `types_stale` and `spec_hash` at execution and the `unresolved-link` and `expensive` warnings are not covered.
+All in `bench/sq-conformance`, CI job `sq-conformance` (gates on ubuntu and Windows). The statement is run through rusqlite on an index serat-index built, not through an executor (#276), so `types_stale` and `spec_hash` at execution and the `unresolved-link` and `expensive` warnings are not covered.
 
 | Test ID | Verifies | Where |
 |---|---|---|

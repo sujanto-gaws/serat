@@ -89,18 +89,22 @@ fn unquote(cell: &str) -> &str {
         .unwrap_or(cell)
 }
 
-/// The body rows of a table: the lines after its `|---|` line.
-fn table(text: &str) -> Vec<Vec<&str>> {
-    text.lines()
-        .skip_while(|l| !l.starts_with("|---"))
-        .skip(1)
-        .take_while(|l| l.starts_with('|'))
-        .map(|l| l.trim_start_matches('|').split(" | ").collect())
+/// The body rows of a table: the lines after its `|---|` line, up to a blank one.
+/// Any other line there is a row that would be silently lost.
+fn table(text: &str) -> Result<Vec<Vec<&str>>, String> {
+    let mut lines = text.lines().skip_while(|l| !l.starts_with("|---")).skip(1);
+    lines
+        .by_ref()
+        .map_while(|l| match l.strip_prefix('|') {
+            Some(row) => Some(Ok(row.split(" | ").collect())),
+            None if l.trim().is_empty() => None,
+            None => Some(Err(format!("not a table row: `{l}`"))),
+        })
         .collect()
 }
 
 fn diagnostics(text: &str) -> Result<Vec<Diag>, String> {
-    table(text)
+    table(text)?
         .into_iter()
         .map(|cells| {
             let bad = || format!("bad row: {cells:?}");
@@ -123,7 +127,7 @@ fn diagnostics(text: &str) -> Result<Vec<Diag>, String> {
 }
 
 fn types(text: &str) -> Result<Vec<TypeSpec>, String> {
-    table(text)
+    table(text)?
         .into_iter()
         .map(|cells| {
             let name = cells[0].trim().trim_matches('`').to_owned();
@@ -251,7 +255,7 @@ impl Doc {
                 .and_then(|(_, rest)| rest.split('`').next())
                 .ok_or("§3.3: no unresolved-link query")?
                 .to_owned(),
-            provenance: table(section(&text, "## 4. Provenance cases", "\n## 5.")?)
+            provenance: table(section(&text, "## 4. Provenance cases", "\n## 5.")?)?
                 .into_iter()
                 .map(|c| {
                     (
@@ -264,6 +268,8 @@ impl Doc {
         for (title, got) in [
             ("### 3.1 Queries that run", doc.runs.len()),
             ("### 3.2 Queries that are refused", doc.refused.len()),
+            ("### 3.3 Queries that warn and run", doc.warnings.len()),
+            ("## 4. Provenance cases", doc.provenance.len()),
         ] {
             let want = promised(&text, title)?;
             if want != got {

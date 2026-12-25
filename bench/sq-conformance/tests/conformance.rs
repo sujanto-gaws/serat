@@ -83,6 +83,39 @@ fn tc_189_an_unimplemented_provenance_case_fails() {
     assert_eq!(failed(&run(&renamed)), ["anchor-new"]);
 }
 
+/// TC-189: a table row that lost its leading `|`, or a blank line that cuts a
+/// table short, is an error and not fewer cases.
+#[test]
+fn tc_189_a_broken_table_is_not_read_as_a_shorter_one() {
+    let text = document().expect("conformance.md").replace("\r\n", "\n");
+    for (row, broken) in [
+        ("\n| anchor-absent |", "\n anchor-absent |"),
+        ("\n| undeclared-field |", "\n undeclared-field |"),
+        ("\n| anchor-absent |", "\n\n| anchor-absent |"),
+        ("\n| undeclared-field |", "\n\n| undeclared-field |"),
+    ] {
+        assert!(text.contains(row), "{row}");
+        assert!(run_all(&text.replacen(row, broken, 1)).is_err(), "{broken}");
+    }
+}
+
+/// TC-189: an empty expectation is not an empty result, and an owed mark excuses
+/// the rows alone.
+#[test]
+fn tc_189_expect_blocks_and_owed_marks_are_strict() {
+    let text = document().expect("conformance.md").replace("\r\n", "\n");
+    // `injection` returns nothing, so without `no rows` it would pass as empty.
+    let wrong = mutated(&text, "#### injection\n", "no rows\n", "");
+    // Rows are owed; a wrong heading in the same case is not.
+    let wrong = mutated(
+        &wrong,
+        "#### task-due-only-dates",
+        "\"has due\"]",
+        "\"due?\"]",
+    );
+    assert_eq!(failed(&run(&wrong)), ["injection", "task-due-only-dates"]);
+}
+
 /// TC-190: the depth pair of lowering.md §8 is among the limit pairs, which pass.
 #[test]
 fn tc_190_the_depth_cap_pair() {
