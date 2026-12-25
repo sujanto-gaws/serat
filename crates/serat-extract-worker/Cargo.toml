@@ -1,5 +1,5 @@
 # The extraction worker (ADR-0004, ADR-0024): one binary per format, one confinement
-# written once. Task #244 is the sandbox spike; no parser lives here yet.
+# written once. Task #244 is the sandbox spike; task #257 the first parser (PDF).
 #
 # No crate depends on this one (ADR-0024 decision 1). Its only permitted internal
 # dependency is serat-core, which the spike does not need yet. It takes
@@ -20,6 +20,9 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 # A worker hashes the bytes it parses. Already in the tree; CC0-1.0 or Apache-2.0.
 blake3 = { workspace = true }
+# The PDF parser (#257; extraction-sandbox.md §Dependencies). Pure Rust, MIT. No
+# default features: `rayon` would start threads, which the sandbox kills for.
+lopdf = { version = "0.48.0", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Builds the seccomp BPF program behind a safe API (the workspace forbids `unsafe`).
