@@ -519,6 +519,32 @@ pub struct Reader {
     search: Option<Arc<SearchConn>>,
 }
 
+/// How many files are listed by path only (ADR-0018 item 10).
+const NOT_LOCAL_COUNT: &str = "SELECT count(*) FROM notes WHERE local = 0";
+/// One page of them.
+const NOT_LOCAL_PAGE: &str =
+    "SELECT path, size, kind FROM notes WHERE local = 0 ORDER BY path LIMIT ?1 OFFSET ?2";
+
+/// An online-only file, as the index lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotLocalFile {
+    /// Vault-relative path.
+    pub path: String,
+    /// Size from the file's stat.
+    pub size: u64,
+    /// An asset rather than a note.
+    pub asset: bool,
+}
+
+/// [`Reader::not_local_page`]'s answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotLocalPage {
+    /// Every online-only file, not only this page's.
+    pub total: u32,
+    /// This page, by path.
+    pub files: Vec<NotLocalFile>,
+}
+
 /// How every read connection of the index is opened: read-only, no per-connection mutex.
 /// Shared by [`Reader`], the search connection and [`crate::check::quick_check`], so the
 /// three cannot drift apart.
@@ -797,6 +823,35 @@ impl Reader {
             });
         }
         Ok(out)
+    }
+
+    /// One page of the online-only files, by path, and how many there are in all
+    /// (FR-VLT-12, ADR-0018 item 11). Both come from one read transaction, so the
+    /// total belongs to the page.
+    ///
+    /// # Errors
+    ///
+    /// [`IndexError::Sqlite`] if a statement fails.
+    pub fn not_local_page(&self, offset: u32, limit: u32) -> Result<NotLocalPage, IndexError> {
+        let txn = self.conn.unchecked_transaction().map_err(sqlite)?;
+        let total: i64 = txn
+            .query_row(NOT_LOCAL_COUNT, [], |row| row.get(0))
+            .map_err(sqlite)?;
+        let mut stmt = txn.prepare_cached(NOT_LOCAL_PAGE).map_err(sqlite)?;
+        let files = stmt
+            .query_map([limit, offset], |row| {
+                Ok(NotLocalFile {
+                    path: row.get(0)?,
+                    size: row.get::<_, i64>(1)?.max(0) as u64,
+                    asset: row.get::<_, String>(2)? == "asset",
+                })
+            })
+            .and_then(Iterator::collect)
+            .map_err(sqlite)?;
+        Ok(NotLocalPage {
+            total: u32::try_from(total).unwrap_or(u32::MAX),
+            files,
+        })
     }
 
     /// R6: the path each folded target resolves to, in request order; `None` is a miss.

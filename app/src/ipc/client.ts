@@ -13,6 +13,11 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { assetUrl as buildAssetUrl } from "../editor/assetUrl";
 import type { AssetArgs } from "./generated/AssetArgs";
 import type { AssetInfo } from "./generated/AssetInfo";
+import type { HydrateArgs } from "./generated/HydrateArgs";
+import type { Hydrated } from "./generated/Hydrated";
+import type { HydrationProgress } from "./generated/HydrationProgress";
+import type { NotLocalList } from "./generated/NotLocalList";
+import type { NotLocalListArgs } from "./generated/NotLocalListArgs";
 import type { ReadAssetRangeArgs } from "./generated/ReadAssetRangeArgs";
 import type { Backlink } from "./generated/Backlink";
 import type { ExternalChange } from "./generated/ExternalChange";
@@ -171,6 +176,26 @@ export function assetInfo(args: AssetArgs): Promise<AssetInfo> {
  */
 export function readAssetRange(args: ReadAssetRangeArgs): Promise<ArrayBuffer> {
   return invoke("read_asset_range", { args });
+}
+
+/** `not_local_list`: the files behind `IndexStatus.not_local` (FR-VLT-12). */
+export function notLocalList(args: NotLocalListArgs): Promise<IndexRead<NotLocalList>> {
+  return invoke("not_local_list", { args });
+}
+
+/** `hydrate`: download one online-only file (ADR-0018). Progress: `onHydrating`. */
+export function hydrate(args: HydrateArgs): Promise<Hydrated> {
+  return invoke("hydrate", { args });
+}
+
+/** `hydrate_cancel`: best effort; the pending `hydrate` rejects with `not_local`. */
+export function hydrateCancel(args: HydrateArgs): Promise<void> {
+  return invoke("hydrate_cancel", { args });
+}
+
+/** `vault://hydrating`: progress of the downloads `hydrate` runs. */
+export function onHydrating(handler: (progress: HydrationProgress) => void): Promise<UnlistenFn> {
+  return listen<HydrationProgress>("vault://hydrating", (event) => handler(event.payload));
 }
 
 /**

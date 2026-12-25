@@ -73,6 +73,7 @@
 //! | Links in the editor | `resolve_links` (batched per viewport), `note_anchors` | §9.3 |
 //! | Assets | `asset_info`; bytes via the `serat-asset` scheme (not a command); fallback `read_asset_range` (raw bytes) | §7.4, ADR-0017 |
 //! | Settings, command registry | `get_ui_settings`, `set_live_preview`, `set_keybinding`, `set_ui_theme` | §9.3, FR-PLT-05, NFR-USE-03 |
+//! | Online-only files | `not_local_list`, `hydrate`, `hydrate_cancel`, event `vault://hydrating` | ADR-0018, FR-VLT-12 |
 //! | Names the vault cannot show | `refused_names`; the count rides on `IndexStatus::refused_names` | FR-VLT-01, task #34 |
 //! | `.serat/` ignore offer | `gitignore_offer_status`, `append_gitignore_entry`, `decline_gitignore_offer` | NFR-CMP-04, T-06 |
 //! | Which vault is open | `BootInfo` (`window.__SERAT_BOOT__`, launch), event `vault://opened` (every later open) | §3.4, task #79 |
@@ -1272,6 +1273,112 @@ pub const EXTERNAL_CHANGE_EVENT: &str = "note://external-change";
 // ---------------------------------------------------------------------------
 // Invalidation (§3.1 step 6)
 // ---------------------------------------------------------------------------
+
+// ============================================================================
+// Online-only files (ADR-0018 brief C; FR-VLT-12, US-43)
+// ============================================================================
+
+/// The most entries one `not_local_list` page holds; a larger `limit` is cut to it.
+pub const NOT_LOCAL_LIST_MAX: u32 = 500;
+
+/// `not_local_list(args: NotLocalListArgs) -> Result<IndexRead<NotLocalList>, IpcError>`
+///
+/// Serves FR-VLT-12, NFR-USE-03. The list behind `IndexStatus::not_local`: the files
+/// the index holds by path only, ordered by path in byte order. An index read, so it
+/// answers `NotReady` until the index is `Ready`. Empty where the platform gives no
+/// signal (Linux, A-09). Downloads nothing.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct NotLocalListArgs {
+    /// Entries to skip.
+    pub offset: u32,
+    /// Entries wanted, at most [`NOT_LOCAL_LIST_MAX`].
+    pub limit: u32,
+}
+
+/// One online-only file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct NotLocalEntry {
+    /// Vault-relative path.
+    pub path: String,
+    /// Size from the file's stat.
+    #[ts(type = "number")]
+    pub size: u64,
+    /// `note` or `asset`, never `dir`.
+    pub kind: TreeEntryKind,
+}
+
+/// A page of the online-only files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct NotLocalList {
+    /// Every online-only file, the number `IndexStatus::not_local` settles on. The
+    /// status follows the index by a short delay, so the two can differ for that long.
+    pub total: u32,
+    /// The page asked for.
+    pub entries: Vec<NotLocalEntry>,
+}
+
+/// `hydrate(args: HydrateArgs) -> Result<Hydrated, IpcError>` and
+/// `hydrate_cancel(args: HydrateArgs) -> Result<(), IpcError>`
+///
+/// Serves FR-VLT-12, NFR-PRF-02. An explicit download of one file (ADR-0018 item 5):
+/// Serat reads it, and the operating system's sync client fetches the bytes. Serat
+/// opens no connection of its own (ADR-0017). Runs on the blocking pool and reports
+/// on [`HYDRATING_EVENT`]. The path is then queued for the watcher's consumer, which
+/// indexes it (C6): `index://changed` follows the answer, and may not precede it.
+///
+/// A file that is already local is not read: the answer is immediate, with no event.
+/// That includes every file where the platform gives no signal (Linux, A-09).
+///
+/// Errors: `PathEscapesVault`; `NotFound` (missing, a directory, or in an ignored
+/// folder); `Io` (the download failed, for instance offline); `NotLocal` (still not
+/// local after the read, or cancelled).
+///
+/// `hydrate_cancel` is best effort: every `hydrate` of that path in flight answers
+/// `NotLocal` at once, its read stops at the next chunk, and nothing is queued, so
+/// the row stays not-local. A read already blocked in the sync client runs on until
+/// that client returns, and the file may still arrive. Nothing in flight is `Ok`.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct HydrateArgs {
+    /// Vault-relative path.
+    pub path: String,
+}
+
+/// `hydrate`'s answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Hydrated {
+    /// Always `true`: anything else is `IpcError::NotLocal`. Where the platform gives
+    /// no signal it means "nothing to download", not proof.
+    pub local: bool,
+    /// The file's size.
+    #[ts(type = "number")]
+    pub size: u64,
+}
+
+/// Event [`HYDRATING_EVENT`]: a download `hydrate` is running. One at the start, then
+/// at most one every 100 ms, then one with `done`, which is not held back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct HydrationProgress {
+    /// Session scope.
+    pub vault_id: String,
+    /// Vault-relative path.
+    pub path: String,
+    /// Bytes Serat has read. It can stay at zero while the sync client fetches the
+    /// whole file before the first read returns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub bytes_so_far: Option<u64>,
+    /// This download is over, however it ended; `hydrate`'s answer says how.
+    pub done: bool,
+}
+
+/// The download progress event name.
+pub const HYDRATING_EVENT: &str = "vault://hydrating";
 
 /// Event `index://changed`: something in the index changed. Throttled to ten
 /// per second and coalesced. **Invalidation only**: open views, link caches and
