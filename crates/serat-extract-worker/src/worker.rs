@@ -2,7 +2,7 @@
 //! request, confine, say `Hello`, read and check the file, then let the format emit its
 //! blocks inside the request's limits.
 //!
-//! Serves: FR-BIN-05, FR-BIN-07, NFR-SEC-03, NFR-REL-03.
+//! Serves: FR-BIN-05, FR-BIN-06, FR-BIN-07, NFR-SEC-03, NFR-REL-03.
 
 use std::io::{self, BufRead, Read, Write};
 use std::panic::{self, AssertUnwindSafe};

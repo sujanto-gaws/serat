@@ -90,6 +90,54 @@ fn a_worker_out_of_memory_is_a_cached_failure() {
     );
 }
 
+/// `lopdf` follows a chain of stream lengths, each in the next object, by recursion
+/// with no bound: the worker's stack overflows and it aborts. The process boundary
+/// makes that one file's cached `crashed`.
+#[test]
+fn a_parser_that_overflows_its_stack_is_a_cached_crash() {
+    const LINKS: usize = 100_000;
+    let mut file = b"%PDF-1.5\n".to_vec();
+    let mut offsets = Vec::new();
+    let mut object = |file: &mut Vec<u8>, body: String| {
+        offsets.push(file.len());
+        file.extend(format!("{} 0 obj\n{body}\nendobj\n", offsets.len()).bytes());
+    };
+    object(&mut file, "<< /Type /Catalog /Pages 2 0 R >>".to_owned());
+    object(&mut file, "<< /Type /Pages /Kids [] /Count 0 >>".to_owned());
+    for number in 3..3 + LINKS {
+        let next = number + 1;
+        object(
+            &mut file,
+            format!("<< /Length {next} 0 R >>\nstream\nx\nendstream"),
+        );
+    }
+    object(&mut file, "1".to_owned());
+    let xref = file.len();
+    let size = offsets.len() + 1;
+    file.extend(format!("xref\n0 {size}\n0000000000 65535 f \n").bytes());
+    for offset in offsets {
+        file.extend(format!("{offset:010} 00000 n \n").bytes());
+    }
+    file.extend(
+        format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").bytes(),
+    );
+
+    let rig = Rig::new();
+    let (path, hash) = rig.write("chain.pdf", &file);
+    let crashed = |outcome: ExtractionOutcome| {
+        assert!(
+            matches!(&outcome, ExtractionOutcome::Failed { error, .. } if error == "crashed"),
+            "{outcome:?}"
+        );
+    };
+    let extractor = extractor(&rig, Limits::default());
+    crashed(extractor.extract(&path, hash));
+    assert!(extractor.is_current("application/pdf", hash));
+    // From the cache: there is no worker left to crash.
+    std::fs::remove_file(rig.dir.path().join("installed/serat-extract-pdf")).expect("uninstall");
+    crashed(extractor.extract(&path, hash));
+}
+
 /// NFR-PRF-09's input for a real parser, below the queue: spawn to cache entry.
 /// `cargo test --release -p serat-extract --test pdf -- --ignored --nocapture`.
 #[test]

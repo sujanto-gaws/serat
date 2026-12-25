@@ -403,6 +403,70 @@ fn reference_and_object_stream_loops_end() {
     assert_eq!((done.truncated, done.needs_ocr), (true, false));
 }
 
+/// A one-page document whose only font is `font`, with `content`.
+fn with_font(font: lopdf::Dictionary, content: &[u8]) -> Vec<u8> {
+    let mut doc = document(&[content.to_vec()]);
+    let font = doc.add_object(font);
+    let tree = doc
+        .catalog()
+        .and_then(|c| c.get(b"Pages")?.as_reference())
+        .expect("tree");
+    doc.get_dictionary_mut(tree).expect("tree").set(
+        "Resources",
+        dictionary! { "Font" => dictionary! { "F1" => font } },
+    );
+    saved(doc)
+}
+
+/// Glyph numbers are not characters: no `ToUnicode` map, no text, and said so.
+#[test]
+fn a_composite_font_without_a_unicode_map_is_left_out_and_said_to_be() {
+    // "Hello" as the glyph numbers of an Identity font, and a CMap lopdf does not read.
+    for (encoding, content) in [
+        ("Identity-H", "<002B0048004F004F0052>"),
+        ("Identity-V", "<002B0048004F004F0052>"),
+        ("90ms-RKSJ-H", "<82A082A2>"),
+    ] {
+        let font = dictionary! {
+            "Type" => "Font", "Subtype" => "Type0", "BaseFont" => "Subset",
+            "Encoding" => encoding,
+        };
+        let content = format!("BT /F1 12 Tf {content} Tj ET");
+        let run = run(&with_font(font, content.as_bytes()), Limits::default());
+        let done = done(&run);
+        assert_eq!(
+            (done.blocks, done.truncated, done.needs_ocr),
+            (0, true, false),
+            "{encoding}: {run:?}"
+        );
+    }
+}
+
+#[test]
+fn restoring_the_graphics_state_restores_the_font() {
+    let unread = dictionary! {
+        "Type" => "Font", "Subtype" => "Type0", "Encoding" => "Identity-H",
+    };
+    let mut doc = document(&[
+        b"BT /F1 12 Tf (before) Tj ET q BT /F2 12 Tf <0001> Tj ET Q BT 0 -20 Td (after) Tj ET"
+            .to_vec(),
+    ]);
+    let unread = doc.add_object(unread);
+    let tree = doc
+        .catalog()
+        .and_then(|c| c.get(b"Pages")?.as_reference())
+        .expect("tree");
+    let fonts = doc
+        .get_dictionary_mut(tree)
+        .and_then(|tree| tree.get_mut(b"Resources")?.as_dict_mut())
+        .and_then(|resources| resources.get_mut(b"Font")?.as_dict_mut())
+        .expect("fonts");
+    fonts.set("F2", unread);
+    let run = run(&saved(doc), Limits::default());
+    assert!(done(&run).truncated);
+    assert_eq!(run.blocks, [("p:1".to_owned(), "before\nafter".to_owned())]);
+}
+
 /// Past the 64 MiB one stream may expand to.
 fn bomb() -> Vec<u8> {
     vec![b' '; 70 * 1024 * 1024]
