@@ -10,5 +10,6 @@
 /// The versions, in [`Format::ALL`](crate::contract::Format::ALL) order: PDF, CSV,
 /// DOCX, XLSX, PPTX, EPUB, EML. PDF 1 is `lopdf` 0.48 (#257); 2 sends
 /// `Done::meta` (#287). CSV 1 is the `csv` 1.4 reader (#292).
-/// XLSX 1 is `zip` 9.10 and `quick-xml` 0.41 (#314).
+/// XLSX 1 is `zip` 9.10 and `quick-xml` 0.41 (#314),
+/// as are PPTX 1 (#320) and EPUB 1 (#323).
 pub const EXTRACTOR_VERSIONS: [u32; 7] = [2, 1, 1, 1, 1, 1, 1];
