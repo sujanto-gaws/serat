@@ -269,6 +269,40 @@ jobs:
             exit 1
           fi
 
+  # Task #247 (NFR-MNT-01, NFR-PRF-08, C-06; FR-EDT-08, US-14: TC-033's front-end undo cases;
+  # NFR-USE-03, US-38: the contrast tests in app/src/styles): type-check and vitest on both OSes.
+  # ubuntu asserts: a failure there fails this job and `definition of done`.
+  # Windows is report-only until its first hosted runs are recorded: `continue-on-error` on that
+  # leg alone, so it shows red on its own check without failing the job's result. ADR-0019 §2 is
+  # written for budgets: report-only is earned on three recorded conditions, never the default.
+  # None is recorded for this leg (no hosted run yet), so this is task #247's provisional state,
+  # not a class it has earned. Until it gates, the P2 gate reads the Windows leg's own result.
+  vitest:
+    name: vitest and vue-tsc, app/ (${{ matrix.os }}${{ matrix.os == 'windows-latest' && ', report-only' || '' }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.os == 'windows-latest' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.23"
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Install exactly what the lockfile says
+        run: npm ci
+        working-directory: app
+      - name: Type-check
+        run: npx vue-tsc --noEmit
+        working-directory: app
+      - name: Run vitest
+        run: npx vitest run
+        working-directory: app
+
   # The member list, read from cargo rather than typed out, so the matrix below
   # cannot drift away from the workspace.
   members:
@@ -367,7 +401,7 @@ jobs:
   # `needs` result.
   gate:
     name: definition of done
-    needs: [fmt, clippy, workspace, crate, location-independence, deny, ipc-types, npm-deny, frontend-bundle, windows-compile]
+    needs: [fmt, clippy, workspace, crate, location-independence, deny, ipc-types, npm-deny, frontend-bundle, windows-compile, vitest]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -385,7 +419,8 @@ jobs:
           npm_result="${{ needs['npm-deny'].result }}"
           bundle_result="${{ needs['frontend-bundle'].result }}"
           winc_result="${{ needs['windows-compile'].result }}"
-          results="$fmt_result $clippy_result $workspace_result $crate_result $li_result $deny_result $ipc_result $npm_result $bundle_result $winc_result"
+          vitest_result='${{ needs.vitest.result }}'
+          results="$fmt_result $clippy_result $workspace_result $crate_result $li_result $deny_result $ipc_result $npm_result $bundle_result $winc_result $vitest_result"
           echo "upstream results: ${results}"
           for r in $results; do
             if [ "$r" != "success" ]; then
