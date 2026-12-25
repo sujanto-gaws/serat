@@ -1,5 +1,5 @@
 # ADR-0018: Online-only files are listed, and only an explicit open downloads one
-**Status:** accepted pending role objections, 2026-12-25 (task #241, §Acceptance review 2026-12-25); schema ruled (task #270), implemented brief A (#268); brief B implemented (#274) — the rule is **P2, Must**, with a **P1 interim** (§P1 interim). The owner has confirmed that the P1 gate vault is local only, so the rule stays in P2. That answer covers the primary machine. A synced replica of the real vault under OneDrive or iCloud (p1-gate-protocol.md counts any replica as the real vault) would reopen the P1 question; that is RISK-015's trigger. The reviews by rust-core-dev, tauri-app-dev, vue-frontend-dev and test-engineer (§Objections recorded) are still owed, and the acceptance is final only when all four are recorded · **Date:** 2026-11-12 · **Serves:** FR-VLT-12, FR-VLT-01, FR-VLT-02, FR-VLT-04, NFR-CMP-01, NFR-PRF-01, NFR-PRF-04, NFR-SEC-02, NFR-SEC-06
+**Status:** accepted pending role objections, 2026-12-25 (task #241, §Acceptance review 2026-12-25); schema ruled (task #270), implemented brief A (#268); brief B implemented (#274); brief C, IPC half, implemented (#275) — the rule is **P2, Must**, with a **P1 interim** (§P1 interim). The owner has confirmed that the P1 gate vault is local only, so the rule stays in P2. That answer covers the primary machine. A synced replica of the real vault under OneDrive or iCloud (p1-gate-protocol.md counts any replica as the real vault) would reopen the P1 question; that is RISK-015's trigger. The reviews by rust-core-dev, tauri-app-dev, vue-frontend-dev and test-engineer (§Objections recorded) are still owed, and the acceptance is final only when all four are recorded · **Date:** 2026-11-12 · **Serves:** FR-VLT-12, FR-VLT-01, FR-VLT-02, FR-VLT-04, NFR-CMP-01, NFR-PRF-01, NFR-PRF-04, NFR-SEC-02, NFR-SEC-06
 **Honours:** ADR-0002 (rebuild, not migrate), ADR-0011 (the watcher path), ADR-0015 (the tree as complete directory listings; §2's catch-up is amended here), ADR-0016 (saves are patches against a base), ADR-0017 (the asset scheme); threat model T-07; assumption A-03 (sync is external)
 **Round 4:** the full clippy list in serat-vault and serat-app, vault-root ignore files ruled, `write_atomic`'s expect check classified. **Round 3:** one byte-reading gate enforced by clippy (B-4), no download on the webview main thread (B-5), chunked `hydrate` for assets, classified editor arms, and RISK-015's replica trigger. **Round 2 (task #134 review):** the P2/P1 split; demote on free (B-2); locality tested before catch-up candidacy (B-3); no stat added to FR-VLT-01's no-index arm (B-1); the explicit-open table; `NotLocal` arms; the benches to re-run; legacy `.icloud` stubs moved to the exclusions.
 
@@ -92,6 +92,7 @@ Two pieces ship in P1 because they cost little and stop the worst outcome:
    |---|---|
    | Open a note from the tree, the switcher, a followed link, a search result or a backlink, focused or not (including open in a new tab without focus) | Yes |
    | Open a PDF or image in a viewer | Yes |
+   | Open a file from the online-only list, one row at a time (Amendment 1) | Yes |
    | Click **Download** on a not-local embed, transclusion or preview | Yes |
    | Save a note open in a pane whose file was freed meanwhile (ADR-0016's base check) | Yes. The pane is an explicit open. |
    | Reconcile a remote edit to a note open in a pane | Yes, **only when mtime or size changed**. `request_external_diff` first takes a stat (locality, mtime, size) against the pane's base, **before** `diff_against_disk`, which reads the file itself (`lib.rs` around line 805) ahead of the `editor.rs` read around line 344. A file freed with mtime and size unchanged has nothing to reconcile and is not read. |
@@ -137,7 +138,7 @@ Two pieces ship in P1 because they cost little and stop the worst outcome:
     - ~~No ACL change, because both commands are already granted.~~ *(Amended by Amendment 1: three grants are added, `not_local_list`, `hydrate` and `hydrate_cancel`.)*
 
     The front end classifies actions by item 5. A pane shows "Downloading from OneDrive…" (or iCloud or Dropbox) as a non-blocking state, never a modal. Offline, it shows "This file is stored online only and could not be downloaded" with Retry.
-11. **The user is told.** The status strip shows "N files online only" beside "names not shown", with a list behind it, using the refused-names panel's pattern and cap. Tree rows carry a cloud glyph. frontend-designer writes the copy and the glyph.
+11. **The user is told.** The status strip shows "N files online only" beside "names not shown", with a list behind it, using the refused-names panel's pattern and cap. *(Amended by Amendment 1: `not_local_list`'s pages of at most 500 replace the cap.)* Tree rows carry a cloud glyph. frontend-designer writes the copy and the glyph.
 
 **Excluded: legacy iCloud `.icloud` stubs.** They are hidden dotfiles and stay ignored, as today (FR-VLT-07). Serat does not list `<name>` from a stub, because that would put a phantom path in the tree and the index, and it does not download them. P2 may count them ("N files iCloud has not downloaded") and nothing more.
 
@@ -355,7 +356,7 @@ test-engineer runs the four real-machine tests on Windows with OneDrive, and by 
 - **Keep** `not_local_list`, `hydrate`, `hydrate_cancel`, the event, its pacing, the cancel when the vault closes, and the three grants. `not_local_list`'s pages replace the refused-names cap of item 11.
 - **Delete** `Hydrated::local`. It is always `true`, including on Linux where locality is unknown, which C7 forbids claiming.
 - **Add** the queueing in point 2, with a test: cancel while the read is blocked, let it finish, and the row becomes local.
-- **Correct** the cited IDs: progress and cancel serve FR-VLT-12, not NFR-USE-03, which is the light and dark themes. Update the command counts under T-08 in the threat model.
+- **Correct** the cited IDs: progress and cancel serve FR-VLT-12, not NFR-USE-03, which is the light and dark themes. Update the command counts under T-08 in the threat model: with the three commands, 34 are registered and 33 granted (31 and 30 before), and 35 and 34 with `query` (#285) counted.
 
 **Consequences for #296.**
 - **Open** is `hydrate`, then the ordinary `read_file` or `asset_info` without `hydrate: true`. If that answers `NotLocal`, the pane returns to "Stored online only". `hydrate`'s answer decides the outcome, never the event's `done`.
