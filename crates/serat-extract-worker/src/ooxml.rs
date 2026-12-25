@@ -1,9 +1,10 @@
-//! What the Office formats share (DOCX #307, XLSX #314, PPTX #320): the zip package, its XML
-//! parts read under a cap, and the core properties.
+//! What the zipped formats share (DOCX #307, XLSX #314, PPTX #320, EPUB #323): the zip
+//! package, its XML parts read under a cap, and the Office core properties.
 //!
 //! A part is inflated as it is parsed, and no further than its cap. A package has no
 //! document type declaration (OPC forbids one), so one is `Malformed`, and no entity
-//! but XML's own five and character references is ever expanded.
+//! but XML's own five and character references is ever expanded. An EPUB's XHTML is the
+//! one dialect apart ([`walk_xhtml`]).
 //!
 //! Serves: FR-BIN-05, FR-BIN-07, NFR-SEC-03; ADR-0024 Amendment 4; threat-model.md T-06.
 
@@ -13,9 +14,11 @@ use std::io::{self, BufRead, BufReader, Cursor, Read, Seek};
 use ::zip::ZipArchive;
 use ::zip::result::ZipError;
 use quick_xml::Reader;
+use quick_xml::escape::resolve_xml_entity;
 use quick_xml::events::{BytesStart, Event};
 
 use crate::contract::{DocumentMeta, FailureKind, is_date};
+use crate::entities;
 use crate::worker::Failure;
 
 /// Most bytes a main part (a document, a sheet, a slide, the shared strings) may
@@ -49,14 +52,16 @@ pub(crate) enum Node<'a> {
     Text(&'a str),
 }
 
-/// At most `left` bytes of `inner`, noting whether there was more.
-struct Capped<R> {
+/// At most `left` bytes of `inner`, noting whether there was more. What is read is
+/// taken from `budget` as it is read, so a part that fails has spent it too.
+struct Capped<'a, R> {
     inner: R,
     left: u64,
+    budget: &'a mut u64,
     cut: bool,
 }
 
-impl<R: Read> Read for Capped<R> {
+impl<R: Read> Read for Capped<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if self.left == 0 {
             self.cut = self.cut || self.inner.read(&mut [0])? > 0;
@@ -67,6 +72,7 @@ impl<R: Read> Read for Capped<R> {
             .min(usize::try_from(self.left).unwrap_or(usize::MAX));
         let read = self.inner.read(&mut buf[..most])?;
         self.left -= read as u64;
+        *self.budget -= read as u64;
         Ok(read)
     }
 }
@@ -84,12 +90,38 @@ pub(crate) fn walk<R: Read + Seek>(
 }
 
 /// [`walk`], for parts that also share a `budget`: what this one inflates is taken
-/// from it, and the part is cut where the budget ends.
+/// from it, whether or not the reading ends in an error, and the part is cut where the
+/// budget ends.
 pub(crate) fn walk_within<R: Read + Seek>(
     archive: &mut ZipArchive<R>,
     name: &str,
     cap: u64,
     budget: &mut u64,
+    on: impl FnMut(Node<'_>) -> bool,
+) -> Result<Option<bool>, Failure> {
+    parse(archive, name, cap, budget, false, on)
+}
+
+/// [`walk_within`] for an EPUB content document. XHTML may open with a document type
+/// declaration, which is passed over and never fetched; one with an internal subset,
+/// where entities are declared, is `Malformed` all the same. HTML's named entities are
+/// known without any declaration.
+pub(crate) fn walk_xhtml<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    name: &str,
+    cap: u64,
+    budget: &mut u64,
+    on: impl FnMut(Node<'_>) -> bool,
+) -> Result<Option<bool>, Failure> {
+    parse(archive, name, cap, budget, true, on)
+}
+
+fn parse<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    name: &str,
+    cap: u64,
+    budget: &mut u64,
+    xhtml: bool,
     mut on: impl FnMut(Node<'_>) -> bool,
 ) -> Result<Option<bool>, Failure> {
     let part = match archive.by_name(name) {
@@ -100,9 +132,9 @@ pub(crate) fn walk_within<R: Read + Seek>(
     let capped = Capped {
         inner: part,
         left: cap.min(*budget),
+        budget,
         cut: false,
     };
-    let had = capped.left;
     let mut part = BufReader::new(capped);
     // OOXML allows UTF-16, which is not read.
     let start = part.fill_buf().map_err(|_| BROKEN_XML)?;
@@ -118,10 +150,7 @@ pub(crate) fn walk_within<R: Read + Seek>(
         let event = match xml.read_event_into(&mut buf) {
             Ok(event) => event,
             // The cap can fall inside a tag.
-            Err(_) if xml.get_ref().get_ref().cut => {
-                *budget -= had;
-                return Ok(Some(true));
-            }
+            Err(_) if xml.get_ref().get_ref().cut => return Ok(Some(true)),
             Err(_) => return Err(BROKEN_XML),
         };
         let go = match event {
@@ -139,33 +168,34 @@ pub(crate) fn walk_within<R: Read + Seek>(
             Event::Text(text) => on(Node::Text(&text.xml10_content().map_err(|_| BROKEN_XML)?)),
             Event::CData(text) => on(Node::Text(&text.xml10_content().map_err(|_| BROKEN_XML)?)),
             Event::GeneralRef(entity) => {
-                let c = match entity.resolve_char_ref().map_err(|_| BROKEN_XML)? {
-                    Some(c) => c,
-                    None => match &*entity.decode().map_err(|_| BROKEN_XML)? {
-                        "amp" => '&',
-                        "lt" => '<',
-                        "gt" => '>',
-                        "apos" => '\'',
-                        "quot" => '"',
-                        _ => return Err(Failure(FailureKind::Malformed, "an undeclared entity")),
-                    },
-                };
-                on(Node::Text(c.encode_utf8(&mut [0; 4])))
+                match entity.resolve_char_ref().map_err(|_| BROKEN_XML)? {
+                    Some(c) => on(Node::Text(c.encode_utf8(&mut [0; 4]))),
+                    None => {
+                        let name = entity.decode().map_err(|_| BROKEN_XML)?;
+                        let known = if xhtml {
+                            entities::named(&name)
+                        } else {
+                            resolve_xml_entity(&name)
+                        };
+                        on(Node::Text(known.ok_or(Failure(
+                            FailureKind::Malformed,
+                            "an undeclared entity",
+                        ))?))
+                    }
+                }
             }
-            Event::DocType(_) => return Err(DOCTYPE),
+            Event::DocType(doctype) if !xhtml || doctype.contains(&b'[') => return Err(DOCTYPE),
             Event::Eof => {
                 let cut = xml.get_ref().get_ref().cut;
                 // A part that stops with elements open was cut short.
                 if depth > 0 && !cut {
                     return Err(BROKEN_XML);
                 }
-                *budget -= had - xml.get_ref().get_ref().left;
                 return Ok(Some(cut));
             }
             _ => true,
         };
         if !go {
-            *budget -= had - xml.get_ref().get_ref().left;
             return Ok(Some(false));
         }
     }
@@ -248,7 +278,7 @@ pub(crate) struct Relationship {
 
 /// `target` as an entry name: from the package's root, or beside the part whose
 /// directory is `directory`, `.` and `..` resolved. It is only ever looked up.
-fn resolve(directory: &str, target: &str) -> String {
+pub(crate) fn resolve(directory: &str, target: &str) -> String {
     let base = if target.starts_with('/') {
         ""
     } else {
@@ -294,7 +324,7 @@ pub(crate) fn relationships(
 
 /// A W3CDTF date as the contract's: with no offset it is the day alone, and fractions
 /// of a second are dropped. `None` for less than a whole day.
-fn date(text: &str) -> Option<String> {
+pub(crate) fn date(text: &str) -> Option<String> {
     let text = text.trim();
     let whole = match text.split_once('.') {
         Some((start, rest)) => {
@@ -371,14 +401,17 @@ mod tests {
     #[test]
     fn a_capped_reader_says_that_there_was_more() {
         for (cap, cut) in [(3, true), (6, false), (9, false)] {
+            let mut budget = 100;
             let mut capped = Capped {
                 inner: &b"abcdef"[..],
                 left: cap,
+                budget: &mut budget,
                 cut: false,
             };
             let mut read = Vec::new();
             capped.read_to_end(&mut read).expect("read");
             assert_eq!(capped.cut, cut, "{cap}");
+            assert_eq!(budget, 100 - read.len() as u64);
         }
     }
 }

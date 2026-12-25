@@ -3,7 +3,7 @@
 **Status:** proposed (task #235; review by rust-core-dev, tauri-app-dev and test-engineer owed; the supervisor is implemented by #256 and the queue of decision 4 by #260, architecture §7.5) · **Date:** 2026-12-25 · **Serves:** FR-BIN-04, FR-BIN-05, FR-BIN-06, FR-BIN-07, FR-BIN-08, FR-BIN-09, FR-BIN-10, FR-BIN-19, FR-NAV-08, NFR-SEC-03, NFR-REL-03, NFR-PRF-09, US-20, US-21, US-22, US-23
 **Honours:** C-02, C-06, ADR-0001 (one writer), ADR-0002 (rebuild, not migrate), ADR-0004 (a child process), ADR-0005 (sidecars), ADR-0011 (which producer may block), ADR-0018 (online-only files)
 **Defines:** `contracts/extractor.rs`; amends architecture §2.1, §4.6 and §7
-**Amended:** 2026-12-25, Amendment 1 (task #255): the file reaches the worker as bytes on stdin, and a sandbox kill has its own failure kind. It replaces what decisions 5 and 6 say about the worker opening a file. · 2026-12-25, Amendment 2 (task #284): document metadata, block locators per format, the caching of `Encrypted`, and when a version is bumped. · 2026-12-25, Amendment 3 (task #295): cached text is served without a worker and while extraction is off. · 2026-12-25, Amendment 4 (task #311): DOCX sections, heading levels, caps and zip entry names. · 2026-12-25, Amendment 5 (task #316): XLSX ceilings, the budget over all sheets, and time-only and East Asian number formats. · 2026-12-25, Amendment 6 (task #321): PPTX hidden slides, blocks and notes, what is not read, and ceilings. · 2026-12-25, Amendment 7 (task #325): EPUB locators, damaged and skipped spine items, what is not read, and ceilings.
+**Amended:** 2026-12-25, Amendment 1 (task #255): the file reaches the worker as bytes on stdin, and a sandbox kill has its own failure kind. It replaces what decisions 5 and 6 say about the worker opening a file. · 2026-12-25, Amendment 2 (task #284): document metadata, block locators per format, the caching of `Encrypted`, and when a version is bumped. · 2026-12-25, Amendment 3 (task #295): cached text is served without a worker and while extraction is off. · 2026-12-25, Amendment 4 (task #311): DOCX sections, heading levels, caps and zip entry names. · 2026-12-25, Amendment 5 (task #316): XLSX ceilings, the budget over all sheets, and time-only and East Asian number formats. · 2026-12-25, Amendment 6 (task #321): PPTX hidden slides, blocks and notes, what is not read, and ceilings. · 2026-12-25, Amendment 7 (task #325): EPUB locators, damaged and skipped spine items, what is not read, and ceilings. · 2026-12-25, Amendment 8 (task #327): EML part numbers, attachments, charsets, what is not read, and ceilings.
 
 ## Context
 
@@ -552,3 +552,68 @@ None. rust-core-dev has not been asked about rulings 5 and 6, which reverse the 
 
 - **The worker's source and tests** at 4d70ef0, by reading. They cover the skipped items and the order of blocks (`a_book_is_read_in_spine_order`), the ceilings (`bombs_stop_at_the_caps`, `ten_thousand_items_are_read_and_no_more`) and the whole-file failures that ruling 6 replaces (`a_declared_or_unknown_entity_is_malformed`, `a_binary_or_broken_item_is_malformed`).
 - **Not tested:** nothing was run for this amendment, and no book from a real publisher was read.
+
+## Amendment 8 (2026-12-25, task #327): EML part numbers, attachments, charsets, what is not read, and ceilings
+
+**Status:** proposed, with the ADR it amends · **Serves:** FR-BIN-05, FR-BIN-06, NFR-SEC-03 · **Honours:** C-02, ADR-0004
+**Source:** the open questions of the EML worker (task #324). Rulings 3, 7, 9 and 10 each change something that worker does; the others ratify it. Changing any of them after release bumps the EML entry of `EXTRACTOR_VERSIONS` (Amendment 2 §4).
+
+1. **The locator is `sec:n`, the MIME part in document order, depth first, from 1.** Amendment 2 §2 already says so. The message is part 1, and containers and parts that are not read take numbers too. An attached message is one part: whatever is inside it, its own attachments included, is located at that part's number. An attachment's block takes no number of its own; it is at the number of the part it names. *Binds:* the doc comment of `Locator::Section`, which now says this; and whoever words a citation, since "section 3" is wrong for an email.
+
+2. **One level of attached message is read; a message attached to that one is skipped and sets `truncated`.** The flag keeps the loss visible, and every deeper level would share one locator, so a hit there would say less and less about where it is. Reading a second level needs only a version bump, if a need is shown. *Binds:* the worker.
+
+3. **Each attachment gives a `para` block of its own at its part's number, and is never decoded.** Decoding would put a second format's parser in this worker, against decision 1.
+   - **The text is `Attachment: <name> (<type>, <n> bytes)`.** The name is as decoded, on one line, or `(no name)`. The index's tokenizer splits at punctuation, so `plan_q3.pdf` is found by the whole name or by any word of it. The size is reckoned from the encoded body, so it is approximate. A name is text and never a path.
+   - **Every part that has a name gives this block, even when its text is read,** before that text. The worker omits it for a named inline text part and for an attached message that it reads, and some mailers send an attached `notes.txt` inline. The text would be found and the file name would not. A message skipped under ruling 2 gives the block too if it is named or marked as an attachment.
+   - Attachments are listed even in a form of the message that is not itself read (ruling 7).
+
+   *Binds:* the worker, and `extraction-sandbox.md` §EML.
+
+4. **`Subject`, `From` and `Date` are the title, author and creation date; `To`, `Cc` and `Message-ID` are text only.** That text, with `From` and `Date`, is the block after the subject at `sec:1`, so recipients are searchable without a new field, and no requirement reads one (Amendment 2 §1). `Message-ID` stays because it is the one exact handle on a message. `Bcc` is left out: it is in the sender's copy alone, and a snippet or citation could disclose it; the cost is that searching for such a recipient finds nothing. `author` is `From` as written: several senders stay separated by commas and not by `; `, because splitting them needs an address parser. *Binds:* the worker. The contract does not grow.
+
+5. **Signed content is read and the signature is not checked; encrypted content is not read and sets `truncated`.** This covers `multipart/signed`, `multipart/encrypted` and `application/pkcs7-mime`. The last can also hold content that is signed and not encrypted. It is skipped and flagged alike, because reading it needs an ASN.1 parser. Such a message is still extracted and not `Encrypted`, since its header is readable. PGP armour inside a plain-text body is read as the text it is. *Binds:* the worker.
+
+6. **`text/calendar` parts and unnamed inline images are not read, and `truncated` is not set for them.** They are kinds the worker never reads, so the document names them and no flag does (Amendment 7, ruling 5). An invitation usually repeats its summary in the subject and the body, and `DTSTART` is a form nobody searches for. The cost is that a message that is only a calendar part is found by its header alone. A named one is listed under ruling 3. *Binds:* the worker, and `extraction-sandbox.md` §EML, which names them.
+
+7. **Of a `multipart/alternative` the plain text is read, or the HTML if the plain text is blank.** Both are meant to say the same, and reading both would double every hit. **Blank is judged on the decoded text.** The worker judges the encoded body, so a base64 part that holds only a line break counts as text, and the HTML is lost with no flag. The remaining cost is a plain part that says only "view this in HTML": the HTML is then not found, and telling such a stub from a short message would be a guess. *Binds:* the worker.
+
+8. **Quoted replies are kept in full.** The index wants the words, and the quoted message may be nowhere else in the vault. Where a quote starts depends on the mailer and its language, so a trim would sometimes remove the author's own text, with no flag. The cost is that a phrase from a long thread matches each saved reply. *Binds:* the worker.
+
+9. **Bytes that cannot be decoded become replacement characters and set `truncated`; an unknown charset alone does not.** An unknown charset is read as UTF-8. If every byte decodes, nothing is known to be lost, and a flag on a wrong label would say little. **UTF-7 is never decoded, and its label always sets `truncated`.** The worker treats it as any unknown charset, but UTF-7 is all ASCII, so accented words come out as `+AOk-` with no error to notice. Its plain ASCII words are still read. Text with no label, or labelled `us-ascii`, is UTF-8 or else windows-1252, with no flag. *Binds:* the worker, and `extraction-sandbox.md` §EML.
+
+10. **The ceilings are ratified, as constants of the worker.** They bound time and memory inside the sandbox (NFR-SEC-03) and are not in `Limits`, so **changing one bumps the EML version**.
+
+    | Ceiling | Value | When it is passed |
+    |---|---|---|
+    | Parts, those of an attached message included | 1,000 | `truncated`; later parts are not read |
+    | One part's body, decoded | 16 MiB | `truncated`; what was decoded is kept |
+    | All bodies, decoded | 64 MiB together | `truncated`; later bodies give nothing |
+    | One header block | 1 MiB | `truncated`; later lines are dropped |
+    | One header line | 64 KiB | `truncated`; the line is cut |
+    | Parameters of one header field | 64 | `truncated`; later ones are dropped |
+    | An attachment's name | 1,024 bytes | `truncated`; cut at a character boundary |
+    | MIME depth, the message being 1 | 8 | `truncated`; a container at that depth is not opened |
+    | `heading_path` entry | 256 bytes | Nothing is set (Amendment 4, ruling 4) |
+
+    - **Body lines have no ceiling.** They are slices of an input already in memory, which `Limits::max_input_bytes` holds to 128 MiB.
+    - **An attached message that is not transfer-encoded does not spend from the two body ceilings; its parts do.** Nothing is decoded to open it. The worker cuts it at 16 MiB, so a forwarded message with a 20 MiB PDF loses every part after the PDF. One in base64 or quoted-printable, which RFC 2046 forbids and some mailers send, is decoded and does spend. One in any other encoding is skipped with `truncated`, as a text part is.
+    - The two rows on parameters and names are new: the worker cuts there without setting the flag.
+
+    *Binds:* the worker, and `extraction-sandbox.md` §EML.
+
+### Consequences of the amendment
+
+- **#324** owes, in the worker: the attachment block for every named part (ruling 3); blankness judged after decoding (7); the flag for UTF-7 (9); the attached message outside the body ceilings, its unknown encodings skipped, and the flag for cut names and parameters (10).
+- It owes a test for each of these: a named inline text part and a named attached message; a blank plain part in base64 beside HTML; a UTF-7 body; an attached message over 16 MiB with a part after its large one; and an attached message in an unknown encoding.
+- It owes the same points in `extraction-sandbox.md` §EML, which exists only on its branch. The EML version stays 1, because no build has shipped it.
+- The contract changes in one doc comment, and no type changes.
+
+### Objections recorded for the amendment
+
+None. rust-core-dev has not been asked about rulings 3, 7, 9 and 10, which change the worker, and should answer for them in #324.
+
+### Amendment tested against
+
+- **The worker's source and tests** at fc1d5b2, by reading. They cover the numbering (`the_fixture_is_read_part_by_part`), signed and encrypted parts, the unknown charset, and the ceilings on parts, nesting, headers and decoded bodies. The gaps in rulings 3, 7, 9 and 10 were found in the source, and no test there covers them.
+- **The index's tokenizer** in `schema/001_init.sql` (`unicode61`), for the file names of ruling 3, by reading.
+- **Not tested:** nothing was run for this amendment, and no message from a real mailer was read.

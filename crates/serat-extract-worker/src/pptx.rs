@@ -44,10 +44,10 @@ const SLIDE_BYTES: usize = 1024 * 1024;
 const SLIDES_BYTES: u64 = 4 * PART_BYTES;
 
 /// Longest title carried in the body block's `heading_path`, as DOCX cuts its own.
-const PATH_BYTES: usize = 256;
+pub(crate) const PATH_BYTES: usize = 256;
 
 /// The longest start of `text` of at most `ceiling` bytes.
-fn prefix(text: &str, ceiling: usize) -> &str {
+pub(crate) fn prefix(text: &str, ceiling: usize) -> &str {
     let mut end = text.len().min(ceiling);
     while !text.is_char_boundary(end) {
         end -= 1;
