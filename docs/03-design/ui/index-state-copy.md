@@ -161,6 +161,25 @@ The control shows the mode the page paints. Forced Light or Dark comes from `dat
 - One user change makes one announcement; hydration and OS changes make none.
 - Below 720px the visible text has no parenthesis and the accessible name still has it.
 
+## Settings problems (#263)
+
+Serves: NFR-USE-03, FR-PLT-05 · US-29, US-38. Source: `BootInfo::settings_problems` (`contracts/ipc.rs`), read once at launch. Absent or empty renders nothing.
+
+| Case | Visible text |
+|---|---|
+| One value replaced | `Settings: 1 value was invalid and replaced` |
+| N values replaced | `Settings: N values were invalid and replaced` |
+| Whole file unusable (`key` is empty) | `Settings: the file could not be used, so defaults are in effect` |
+
+- **The line** is a text button in the strip's left group, after the refused-names count. It toggles an anchored, non-modal list, one row each: `<key>: <found> → <replaced_with>` (the whole-file row reads `settings file: <reason> → the defaults`). `found` is in the row, not a tooltip, so it is reachable without a pointer.
+- **Under the list:** `Changing a setting, opening another vault or starting on a different note rewrites the settings file with the values in use. Serat keeps a copy of the old file beside it, as settings.toml.bad, when it can read it.`
+- **The file:** restoring the remembered vault and note writes nothing. At load, a file with any problem is copied to `settings.toml.bad` (one, overwritten).
+- **Dismiss:** a `×` button (accessible name `Dismiss settings notice`) removes the notice until Serat closes. Focus then goes where the refused-names panel sends it when its button is gone.
+- **Keyboard:** native buttons in the strip's Tab order; `Escape` closes the list and returns focus to the line.
+- **Announcement:** the visible line, once, politely, after launch.
+- **Untrusted text:** keys and values come from a hand-edited file and are rendered as text, with control and bidi characters shown as escapes.
+- **Appearance:** the refused-names count's treatment: `text-secondary` at rest, `text-primary` and underline on hover and focus; the list uses `surface-overlay`, `border-hairline`, `radius.md`, `elevation.overlay`. No alarm colour and no motion.
+
 ## Query blocks (#289)
 
 Serves: FR-STR-07, FR-STR-10, NFR-PRF-05, NFR-USE-02 · US-11, US-12, US-13. Basis: `query-block.md`, ADR-0022 Amendment 1, ADR-0021 Amendment 1 §4, `contracts/ipc.rs` `QueryWarning` and `IpcError` (task #285). The words are shown in the block, not in the status strip. The rules above on internal words and fake progress apply here too.
@@ -193,3 +212,38 @@ The wire `message` of `types_updating` is not shown: it is for a person but not 
 The word in code, `from`, is set in `--serat-font-mono` in the block.
 
 **Acceptance (for #291).** No block text contains `ready ·`, a wire value of `IndexState` or `RebuildReason`, or a raw estimate with more than two significant figures. Four unresolved targets show three and `+1`.
+
+## Online-only files
+
+Serves: FR-VLT-12, NFR-USE-01 · US-43. Basis: ADR-0018 item 11, brief C and Amendment 1; `online-only-files.md`, components.md §1. Renderer: vue-frontend-dev. Ratified by task #304.
+
+Nothing here appears where the platform gives no signal (Linux): the count is absent or zero and no file is marked. No string claims that a file is stored on this computer.
+
+| Where | When | Copy |
+|---|---|---|
+| Tree row and switcher result | `local === false` | A cloud mark; the accessible name ends `, online only`; tooltip `Stored online only` |
+| Status strip, beside names not shown | `not_local` above 0 | `1 file online only` / `N files online only` |
+| Palette | Always listed | `Show files online only`; unavailable: `No online-only files to show` |
+| List title | Panel open | `Files online only` |
+| List sentence | Loaded | `1 file in your vault is stored online only. Serat downloads one only when you open it.` (`N files in your vault are …`); none: `No online-only files to show.` |
+| List row | Per file | Path, size, `Open` |
+| List pages | More than 500 | `Showing 1–500 of N`, `Previous`, `Next` |
+| List, index not ready | `not_ready` | `The list is available when the index is ready.` and `Retry` |
+| List, failed | Command error | `Couldn't load the list.` and `Retry` |
+| Pane, waiting for the user | Restored note, cancelled, or still not local | `Stored online only` and `Download` |
+| Pane, downloading | `hydrate` pending | `Downloading…`, a progress bar, `Cancel`, and `Cancel stops Serat waiting. Your sync app may still finish the download.` |
+| Pane, size before bytes | Zero bytes, size known | `12.0 MiB to download` |
+| Pane, amount | Bytes above 0 | `3.0 MiB of 12.0 MiB`, or `3.0 MiB downloaded` when the size is unknown |
+| Pane, `io` | Download failed | `Couldn't download this file. Check your connection, then try again.` and `Retry` |
+| Pane, `not_found` | File gone | `This file is no longer on disk.` |
+| Pane, other error | Anything else | `This file couldn't be opened.` and `Retry` |
+| Embed placeholder | Online only | `Stored online only` and `Download` |
+| Embed placeholder, downloading | `hydrate` pending | `Downloading…`, the amount, `Cancel` |
+| Embed placeholder, failed | Download failed | `Couldn't download.` and `Retry` |
+| Embed button, accessible name | Per file | `Download NAME`, `Cancel download of NAME`, `Retry download of NAME` |
+| Palette | Always listed | `Download online-only file`; unavailable: `No online-only file here` |
+| Palette | Always listed | `Cancel download`; unavailable: `No download is running here` |
+
+- The pane takes the editor's place. It is not a modal, and a finished download takes no focus.
+- The bar is indeterminate while the byte count is zero or the size is unknown (`online-only-files.md`, *The progress line*).
+- There is no "download all".

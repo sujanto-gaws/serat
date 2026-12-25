@@ -1,6 +1,6 @@
 # ADR-0018 item 4: vault bytes are read only through serat-vault's gate, or an online-only
-# file is downloaded behind the user's back. There are three production `#[allow]`s, all on
-# files that are not vault content: the app settings (`settings.rs`), `.serat/prefs.json`
+# file is downloaded behind the user's back. There are four production `#[allow]`s, all on
+# files that are not vault content: the app settings (`settings.rs`, read and `.bad` copy), `.serat/prefs.json`
 # (`gitignore.rs`) and the `--bench-save-list` file (`lib.rs`).
 disallowed-methods = [
     { path = "std::fs::read", reason = "read through serat-vault (ADR-0018)" },
