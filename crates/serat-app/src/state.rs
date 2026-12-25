@@ -1629,9 +1629,12 @@ impl AppState {
             return Err(not_found());
         }
         let absolute = vault.resolve(&path).map_err(from_vault_error)?;
-        if !std::fs::symlink_metadata(absolute).is_ok_and(|meta| meta.is_file()) {
-            return Err(not_found());
-        }
+        let meta = std::fs::symlink_metadata(absolute)
+            .ok()
+            .filter(std::fs::Metadata::is_file)
+            .ok_or_else(not_found)?;
+        // A placeholder's metadata holds the whole file's size; 0 claims none.
+        let total_bytes = Some(meta.len()).filter(|&size| size > 0);
         let locality = vault.locality(&path).map_err(from_vault_error)?;
         if locality == Some(false) {
             #[cfg(test)]
@@ -1660,6 +1663,7 @@ impl AppState {
                     vault_id: vault_id.clone(),
                     path: path.to_string(),
                     bytes_so_far: Some(bytes_so_far),
+                    total_bytes,
                     done,
                 });
             })?;

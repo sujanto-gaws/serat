@@ -17,6 +17,8 @@ let tree: ((m: unknown) => void) | null = null;
 let note = "";
 /** Linux: `asset_info` answers carry no `local`. */
 let noSignal = false;
+/** What `asset_info` says the size is. */
+let size = 2048;
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn((cmd: string, raw: Record<string, unknown> = {}) => {
@@ -40,7 +42,7 @@ vi.mock("@tauri-apps/api/core", () => ({
         return Promise.resolve({
           path,
           mime: "image/png",
-          bytes: 2048,
+          bytes: size,
           viewable: true,
           sidecar_path: null,
           ...(noSignal ? {} : { local: !away.has(path) }),
@@ -128,6 +130,7 @@ beforeEach(() => {
   away.clear();
   pending.clear();
   noSignal = false;
+  size = 2048;
   vi.stubGlobal("requestAnimationFrame", () => 0);
 });
 afterEach(() => {
@@ -162,6 +165,18 @@ describe("online-only embeds", () => {
     expect(document.activeElement).toBe(focused);
     expect(of("hydrate")).toHaveLength(1);
     expect(of("read_file")).toHaveLength(1); // the host note only
+  });
+
+  it("total_bytes on the event sizes the line; without any size it shows bytes only", async () => {
+    size = 0;
+    await imagePlaceholder();
+    button().click();
+    await flushPromises();
+    expect(words()).toEqual(["Downloading…", ""]);
+    emit("vault://hydrating", { vault_id: "v1", path: "pic.png", bytes_so_far: 1024, done: false });
+    expect(words()).toEqual(["Downloading…", "1.0 KiB downloaded"]);
+    emit("vault://hydrating", { vault_id: "v1", path: "pic.png", bytes_so_far: 1024, total_bytes: 4096, done: false });
+    expect(words()).toEqual(["Downloading…", "1.0 KiB of 4.0 KiB"]);
   });
 
   it("completion moves no focus when the placeholder's button had it", async () => {
