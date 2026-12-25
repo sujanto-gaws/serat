@@ -382,6 +382,31 @@ describe("App: online-only files", () => {
     expect(find("online-only-progress").attributes("value")).toBeUndefined();
   });
 
+  it("pressing a focused Download keeps focus in the pane, so Esc cancels", async () => {
+    await start("restored.md");
+    const download = find("online-only-download");
+    (download.element as HTMLElement).focus();
+    await download.trigger("click");
+    await flushPromises();
+    expect(document.activeElement).toBe(find("online-only").element);
+    await find("online-only").trigger("keydown", { key: "Escape" });
+    await flushPromises();
+    expect(of("hydrate_cancel")).toHaveLength(1);
+  });
+
+  it.each([null, "p0.md"])("Open in the list leaves focus on the pane (waiting already: %s)", async (restored) => {
+    await start(restored);
+    status({ not_local: 1 });
+    await flushPromises();
+    await find("not-local-count").trigger("click");
+    await flushPromises();
+    const open = find("not-local-open");
+    (open.element as HTMLElement).focus();
+    await open.trigger("click");
+    await flushPromises();
+    expect(document.activeElement).toBe(find("online-only").element);
+  });
+
   it("the count is hidden when absent or zero", async () => {
     await start();
     status({ not_local: 1 });

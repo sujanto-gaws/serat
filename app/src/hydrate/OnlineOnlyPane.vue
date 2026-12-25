@@ -53,10 +53,17 @@ function onEscape(event: KeyboardEvent): void {
 watch(
   () => props.state.phase,
   async (phase, before) => {
+    // Download or Retry pressed: its button goes, so the pane takes focus and Esc can cancel.
+    if (phase === "downloading") {
+      if (!root.value?.contains(document.activeElement)) return;
+      await nextTick();
+      root.value?.focus();
+      return;
+    }
     if (before !== "downloading") return;
     const keep = !!root.value?.contains(document.activeElement) || (cancelled && document.activeElement === document.body);
     cancelled = false;
-    if (!keep || phase === "downloading") return;
+    if (!keep) return;
     await nextTick();
     (action.value ?? root.value)?.focus();
   },

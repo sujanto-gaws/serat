@@ -313,6 +313,8 @@ function onViewerNotLocal(path: string, bytes: number, restart: boolean): void {
 
 /** A row of the online-only list: the same explicit open as anywhere else. */
 function openListed(path: string, size: number): void {
+  // The panel has closed under the focused button. A new pane is focused by the watcher below.
+  if (hydration.pane?.path === path || path === store.openNote) void nextTick(focusDocument);
   if (hydration.pane?.path === path && hydration.pane.phase === "downloading") return;
   // The editor already holds it: re-reading would replace the buffer and its undo history.
   if (path === store.openNote) {
@@ -344,7 +346,8 @@ watch(
   async (path) => {
     if (path === undefined) return;
     const at = document.activeElement;
-    const hidden = !!at?.closest(".editor-column") || (at === document.body && openSeq > 0);
+    // The list panel closes on Open, so a focused row button is about to go too.
+    const hidden = !!at?.closest(".editor-column, .not-local-panel") || (at === document.body && openSeq > 0);
     if (!hidden) return;
     await nextTick();
     onlineOnlyRef.value?.focus();
