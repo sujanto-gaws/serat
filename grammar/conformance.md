@@ -1309,7 +1309,7 @@ row: ["Send survey", true, true, true, true]
 
 #### task-due-only-dates
 
-Covers: only a date gives a task a `due` (ADR-0021 Amendment 2). **Owed: #277.** Until then every row but the last also shows its text as `due`, with `true`.
+Covers: only a date gives a task a `due` (ADR-0021 Amendment 2).
 
 Extra file: `extra/dues.md`
 

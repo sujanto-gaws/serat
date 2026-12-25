@@ -101,6 +101,8 @@ fn snapshot(index: &Path) -> Vec<Vec<Value>> {
         "SELECT n.path, f.key, f.val_text, f.lit_kind, f.val_num, f.val_date, f.val_bool,
                 f.source, f.on_task
            FROM fields f JOIN notes n ON n.id = f.note_id ORDER BY n.path, f.id",
+        "SELECT n.path, t.due, t.owner, t.est
+           FROM tasks t JOIN notes n ON n.id = t.note_id ORDER BY n.path, t.byte_start",
     ] {
         let mut stmt = conn.prepare(sql).expect("prepare");
         let columns = stmt.column_count();
@@ -426,7 +428,7 @@ fn any_history_of_type_edits_equals_a_rebuild() {
             }
             _ => {
                 let note = format!(
-                    "---\ntype: {}\nk0: {}\nk1: {}\n---\nk2:: {}\nk0:: {}\n- [ ] t [k1:: {}]\n",
+                    "---\ntype: {}\nk0: {}\nk1: {}\n---\nk2:: {}\nk0:: {}\n- [ ] t [due:: {}]\n",
                     ["p", "q"][below(2)],
                     LITERALS[below(LITERALS.len())],
                     LITERALS[below(LITERALS.len())],
