@@ -26,11 +26,15 @@
 mod frontmatter;
 mod inline_fields;
 mod line_index;
+mod positions;
 mod text;
 mod wikilinks;
 
 use comrak::nodes::{Node, NodeValue};
 use comrak::{Arena, Options, parse_document};
+use std::sync::Arc;
+
+use comrak::options::BrokenLinkCallback;
 use serat_core::{
     Block, BlockKind, ByteRange, Link, LinkKind, LinkTarget, NoteParser, ParseError, ParsedNote,
     Task, VaultPath,
@@ -65,7 +69,7 @@ impl NoteParser for CommonMarkParser {
 
         let lines = LineIndex::new(bytes);
         let arena = Arena::new();
-        let root = parse_document(&arena, text, &options());
+        let root = positions::parse(&arena, text);
 
         let mut walker = Walker {
             bytes,
@@ -145,8 +149,9 @@ impl NoteParser for CommonMarkParser {
                 links: &Ranges::new(&body_links),
             },
         );
+        let mut references = None;
         for (task, content) in walker.tasks.iter_mut().zip(&walker.task_content) {
-            if let Some(display) = task_text(text, *content, &inline) {
+            if let Some(display) = task_text(text, content, &inline, &mut references) {
                 task.text = display;
             }
         }
@@ -272,8 +277,7 @@ impl Regions {
 /// ends with the next run of that length.
 ///
 /// comrak's end position is short by the stripped indentation when a span closes on
-/// an indented continuation line, and its positions are lines early in a paragraph
-/// that follows a link reference definition, so neither is taken on trust.
+/// an indented continuation line, so it is not taken on trust.
 fn code_span(bytes: &[u8], from: usize, ticks: usize) -> Option<ByteRange> {
     let mut runs = bytes
         .get(from..)?
@@ -290,28 +294,52 @@ fn code_span(bytes: &[u8], from: usize, ticks: usize) -> Option<ByteRange> {
 }
 
 /// A task's display text with the fields the scan found taken out, or `None` if it
-/// holds none. `content` is the item's source after its checkbox, up to any nested
-/// list; what is left of it once the fields' bytes are cut is flattened by comrak,
-/// so no second pattern decides what a field is.
-fn task_text(text: &str, content: ByteRange, fields: &[serat_core::Field]) -> Option<String> {
-    let first = fields.partition_point(|field| field.range.start < content.start);
-    let mut inside = fields[first..]
-        .iter()
-        .take_while(|field| field.range.end <= content.end)
-        .peekable();
-    inside.peek()?;
+/// holds none. `content` is the source of each of the item's own blocks, the first one
+/// after its checkbox: every child but a nested list. What is left of them once the
+/// fields' bytes are cut is flattened by comrak, so no second pattern decides what a
+/// field is.
+fn task_text(
+    text: &str,
+    content: &[ByteRange],
+    fields: &[serat_core::Field],
+    references: &mut Option<Arc<dyn BrokenLinkCallback>>,
+) -> Option<String> {
     // The leading word keeps what is left a paragraph, whatever it now starts with.
     let mut rest = String::from("x ");
-    let mut at = content.start;
-    for field in inside {
-        rest.push_str(&text[at..field.range.start]);
-        at = field.range.end;
+    let mut cut = false;
+    for (index, segment) in content.iter().enumerate() {
+        if index > 0 {
+            rest.push_str("\n\n");
+        }
+        let first = fields.partition_point(|field| field.range.start < segment.start);
+        let mut at = segment.start;
+        for field in fields[first..]
+            .iter()
+            .take_while(|field| field.range.end <= segment.end)
+        {
+            rest.push_str(&text[at..field.range.start]);
+            at = field.range.end;
+            cut = true;
+        }
+        rest.push_str(&text[at..segment.end]);
     }
-    rest.push_str(&text[at..content.end]);
+    if !cut {
+        return None;
+    }
 
+    // The definitions are elsewhere in the note: `[text][label]` stays a link.
+    let references = references.get_or_insert_with(|| {
+        positions::references(
+            text.lines()
+                .map(|line| line.trim_start_matches([' ', '\t', '>']))
+                .filter(|line| line.starts_with('[') && line.contains("]:")),
+        )
+    });
+    let mut options = options();
+    options.parse.broken_link_callback = Some(Arc::clone(references));
     let arena = Arena::new();
     let mut out = String::new();
-    for child in parse_document(&arena, &rest, &options()).children() {
+    for child in parse_document(&arena, &rest, &options).children() {
         if !matches!(node_kind(child).0, NodeValue::List(_)) {
             text::collect_into(child, &mut out);
             out.push(' ');
@@ -329,8 +357,8 @@ struct Walker<'b> {
     blocks: Vec<Block>,
     markdown_links: Vec<Link>,
     tasks: Vec<Task>,
-    /// For each of `tasks`, the source between its checkbox and its first nested list.
-    task_content: Vec<ByteRange>,
+    /// For each of `tasks`, the source of its own blocks, past the checkbox.
+    task_content: Vec<Vec<ByteRange>>,
     /// Level and text of every open heading, outermost first — popped down to the
     /// level of a new heading before it is pushed, which is what turns a flat
     /// sequence of headings into a path.
@@ -445,16 +473,17 @@ impl<'b> Walker<'b> {
                     range,
                     marker_range,
                 });
-                let content_end = node
-                    .children()
-                    .find(|child| matches!(node_kind(child).0, NodeValue::List(_)))
-                    .map_or(range.end, |list| {
-                        self.lines.range(self.bytes, node_kind(list).1).start
-                    });
                 // Past the marker and its `]`.
-                let content_start = (marker_range.end + 1).min(content_end);
-                self.task_content
-                    .push(ByteRange::new(content_start, content_end));
+                let past_marker = marker_range.end + 1;
+                let content = node
+                    .children()
+                    .filter(|child| !matches!(node_kind(child).0, NodeValue::List(_)))
+                    .map(|child| {
+                        let own = self.lines.range(self.bytes, node_kind(child).1);
+                        ByteRange::new(own.start.max(past_marker).min(own.end), own.end)
+                    })
+                    .collect();
+                self.task_content.push(content);
                 self.walk_nested_lists(node, depth);
             }
             // No BlockKind exists for these (module doc): dropped along with

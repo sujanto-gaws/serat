@@ -49,6 +49,9 @@ struct Found<'l> {
 /// byte order.
 pub(crate) fn scan(text: &str, from: usize, context: &Context<'_>) -> Vec<Field> {
     let mut fields = Vec::new();
+    // Occurrences come in byte order, so one sweep over each nesting serves them all.
+    let mut blocks = Enclosing::new(context.blocks, |block: &Block| block.range);
+    let mut items = Enclosing::new(context.items, |item: &Item| item.range);
     let mut line_start = 0;
     for raw in text.split_inclusive('\n') {
         let start = line_start;
@@ -61,7 +64,7 @@ pub(crate) fn scan(text: &str, from: usize, context: &Context<'_>) -> Vec<Field>
         let bracketed = bracketed_fields(line, start, context);
         let line_field = line_field(line, start, &bracketed, context);
         for found in line_field.into_iter().chain(bracketed) {
-            fields.extend(to_field(&found, start, context));
+            fields.extend(to_field(&found, start, &mut blocks, &mut items));
         }
     }
     fields
@@ -240,33 +243,65 @@ fn line_field<'l>(
     })
 }
 
+/// The innermost of a set of properly nested ranges, sorted by start, that contains a
+/// range, for queries whose starts never decrease: the open ones are a stack, so the
+/// many closed siblings before a parent's own lines are not walked again.
+struct Enclosing<'a, T> {
+    rest: &'a [T],
+    open: Vec<&'a T>,
+    range: fn(&T) -> ByteRange,
+}
+
+impl<'a, T> Enclosing<'a, T> {
+    fn new(all: &'a [T], range: fn(&T) -> ByteRange) -> Self {
+        Self {
+            rest: all,
+            open: Vec::new(),
+            range,
+        }
+    }
+
+    fn close_before(&mut self, at: usize) {
+        while self.open.last().is_some_and(|&t| (self.range)(t).end <= at) {
+            self.open.pop();
+        }
+    }
+
+    fn innermost(&mut self, range: ByteRange) -> Option<&'a T> {
+        while let Some((next, rest)) = self.rest.split_first()
+            && (self.range)(next).start <= range.start
+        {
+            self.close_before((self.range)(next).start);
+            self.open.push(next);
+            self.rest = rest;
+        }
+        self.close_before(range.start);
+        self.open
+            .iter()
+            .rev()
+            .find(|&&t| (self.range)(t).contains(range))
+            .copied()
+    }
+}
+
 /// Attach an occurrence to its innermost block and decide whose it is. `None` when
 /// that block gets no row in the index, or there is no block at all (a dropped
 /// construct such as a footnote definition).
-fn to_field(found: &Found<'_>, line_start: usize, context: &Context<'_>) -> Option<Field> {
+fn to_field(
+    found: &Found<'_>,
+    line_start: usize,
+    blocks: &mut Enclosing<'_, Block>,
+    items: &mut Enclosing<'_, Item>,
+) -> Option<Field> {
     let range = ByteRange::new(line_start + found.start, line_start + found.end);
-    // Both lists are sorted by start and properly nested, so the innermost one that
-    // contains `range` is the last that does.
-    let before = context
-        .blocks
-        .partition_point(|block| block.range.start <= range.start);
-    let block = context.blocks[..before]
-        .iter()
-        .rev()
-        .find(|block| block.range.contains(range))?;
+    let block = blocks.innermost(range)?;
     if matches!(
         block.kind,
         BlockKind::Html | BlockKind::Rule | BlockKind::Frontmatter
     ) {
         return None;
     }
-    let before = context
-        .items
-        .partition_point(|item| item.range.start <= range.start);
-    let item = context.items[..before]
-        .iter()
-        .rev()
-        .find(|item| item.range.contains(range));
+    let item = items.innermost(range);
     let owner = match item {
         Some(item) if item.task => {
             if matches!(block.kind, BlockKind::Task { .. }) && block.range == item.range {
