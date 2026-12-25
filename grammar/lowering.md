@@ -47,6 +47,8 @@ A field's kind decides which column holds its value, so it must be known when co
 | declared with several kinds | undeclared, warning `kind-conflict` | the same |
 | not declared | **error `unknown-field`** | undeclared, warning `undeclared-field` |
 
+**A note's fields do not include those on its task lines.** A field written on a checkbox item has `fields.on_task = 1` and belongs to the task (FR-STR-04, ADR-0021 Amendment 1). **Every read of `fields` for a note carries `on_task = 0`**, in the main query and in rollups: the pivot, `EXISTS`, `len`, list cells and the count `cN_n`. The condition is a constant of the compiler. In a task's scope, `due`, `owner` and `est` come from the `tasks` columns, and `note.due` is the note's own `due` or missing, never a task's.
+
 **An undeclared field has a value in the column its own literal chose at index time.** The compiler never guesses which. The query says so, in one of these ways:
 
 - A comparison takes the kind of its other side: `rating >= 4` reads `val_num`, so a note with `rating: high` does not match.
@@ -65,8 +67,8 @@ A comparison between different kinds is `kind-mismatch`. A Text field compared w
 | `a < b` and the like, `in` | the operator | Missing on either side is false |
 | the same under `not`, or as a value | `ifnull(..., 0)` | So `not (due < x)` keeps undated notes, and a Bool cell is never blank |
 | a Bool field alone | `val_bool`, wrapped as above | Missing is not true |
-| `list has v` | `EXISTS` on `fields` | A join would multiply the row. On an undeclared field it looks at every occurrence |
-| `file.tags has #t`, `from #t` | `EXISTS` on body tags or the `tags` field; equal to `t`, or from `t/` up to `t0` | `0` is the character after `/`, so the range is exactly the subtags |
+| `list has v` | `EXISTS` on `fields`, with `on_task = 0` | A join would multiply the row. On an undeclared field it looks at every occurrence outside task lines |
+| `file.tags has #t`, `from #t` | `EXISTS` on body tags or the note's own `tags` field (`on_task = 0`); equal to `t`, or from `t/` up to `t0` | `0` is the character after `/`, so the range is exactly the subtags |
 | `folder:"f"` | `path >= 'f/' AND path < 'f0'` | The same device, on the path index. Case-sensitive |
 | `date + 7d` | `date(x, '+7 day')` | The modifier is built from the parsed number and bound |
 | `date + 1mo`, `1y` | the same with `'floor'` | 31 January plus a month is 28 February. **Needs SQLite 3.46 or later** |
@@ -100,10 +102,11 @@ None of them loops over anything but the query's own text.
 
 ```sql
 LEFT JOIN fields f1 ON f1.note_id = n.id AND f1.key = :p1
-  AND f1.id = (SELECT min(x.id) FROM fields x WHERE x.note_id = n.id AND x.key = :p1)
+  AND f1.id = (SELECT min(x.id) FROM fields x
+               WHERE x.note_id = n.id AND x.key = :p1 AND x.on_task = 0)
 ```
 
-**The last line is required.** A scalar key can occur twice in a note, in frontmatter and again in the body, and joining on the key alone would return the note twice. The lowest `fields.id` governs (ADR-0021): rows are inserted frontmatter first, then in body order. The key is repeated in the join so that SQLite may start from `ix_fields_key_date`, `_num` or `_text` when a condition is selective. A `List` field is never joined.
+**The last condition is required.** A scalar key can occur twice in a note, in frontmatter and again in the body, and joining on the key alone would return the note twice. The lowest `fields.id` with `on_task = 0` governs (ADR-0021): rows are inserted frontmatter first, then in body order. `on_task` is tested inside the subquery; tested outside, a task's row that came first would hide the note's own. The key is repeated in the join so that SQLite may start from `ix_fields_key_date`, `_num` or `_text` when a condition is selective. A `List` field is never joined.
 
 **4. Lower rollups to correlated scalar subqueries.** `out` reads `links` by `src_note`, and maps a linked asset to its sidecar. `in` reads by `dst_note`, for the row or its asset.
 
@@ -149,7 +152,7 @@ And for each selected column that is a scalar field:
 | `cN` | The value |
 | `cN_fid` | `fields.id` of the governing row; NULL if the note does not have the field |
 | `cN_raw` | `val_text`, the literal as written. If `cN` is NULL and `cN_fid` is not, the value did not coerce, and the view shows this text |
-| `cN_n` | How many rows the key has in this note |
+| `cN_n` | How many rows the key has in this note, with `on_task = 0` |
 
 A cell's anchor is (`note_id`, `cN_fid`, `base_hash`). The column description says whether a column has one, so a view need not infer it:
 
@@ -159,6 +162,7 @@ A cell's anchor is (`note_id`, `cN_fid`, `base_hash`). The column description sa
 | Field with `cN_n` = 0 | Only by creating it (FR-VIW-08), if the row's type declares it |
 | Field with `cN_n` > 1 | No. Editing the first of several would be a guess |
 | List, attribute, let, rollup, or anything after a `group by` clause | No anchor |
+| A task's `due`, `owner` or `est` | No anchor |
 
 `base_hash` belongs to the note and is therefore the same for every cell of a row. The cells of a grouped result have no single source.
 
@@ -174,7 +178,7 @@ sort slipping desc, due asc
 as board group by status
 ```
 
-It compiles to the following, which was run on the fixture and returns the rows in conformance.md §3.1, case `reference`. Aliases are renumbered and repeated columns are cut for reading.
+It compiles to the following. It was run on the fixture, before the `on_task` conditions were added (task #245), and returns the rows in conformance.md §3.1, case `reference`. Aliases are renumbered and repeated columns are cut for reading.
 
 ```sql
 WITH base AS MATERIALIZED (
@@ -186,14 +190,16 @@ WITH base AS MATERIALIZED (
   FROM notes n
   LEFT JOIN notes a ON a.sidecar_path = n.path
   LEFT JOIN fields f1 ON f1.note_id = n.id AND f1.key = :p2
-    AND f1.id = (SELECT min(x.id) FROM fields x WHERE x.note_id = n.id AND x.key = :p2)
+    AND f1.id = (SELECT min(x.id) FROM fields x
+                 WHERE x.note_id = n.id AND x.key = :p2 AND x.on_task = 0)
   LEFT JOIN fields f2 ON ...
   LEFT JOIN fields f3 ON ...
   WHERE n.type = :p1
     AND NOT (n.kind = 'asset' AND n.sidecar_path IS NOT NULL)
     AND f1.val_text IS NOT :p3
     AND EXISTS (SELECT 1 FROM fields x
-                WHERE x.note_id = n.id AND x.key = :p4 AND x.val_text = :p5)
+                WHERE x.note_id = n.id AND x.key = :p4 AND x.val_text = :p5
+                  AND x.on_task = 0)
 ), l1 AS MATERIALIZED (
   SELECT base.*,
          (SELECT total(tk.est) FROM notes t JOIN tasks tk ON tk.note_id = t.id
@@ -211,7 +217,8 @@ WITH base AS MATERIALIZED (
 SELECT note_id, base_hash, patchable, path, f1_text AS grp,
        n_title AS c1,
        f1_text AS c2, f1_id AS c2_fid, f1_text AS c2_raw,
-       (SELECT count(*) FROM fields x WHERE x.note_id = l2.note_id AND x.key = :p2) AS c2_n,
+       (SELECT count(*) FROM fields x
+        WHERE x.note_id = l2.note_id AND x.key = :p2 AND x.on_task = 0) AS c2_n,
        ...                                                                -- owner, due
        v1 AS c5, v2 AS c6
 FROM l2
@@ -241,9 +248,9 @@ serat-index adds an estimate from `sqlite_stat1`: S, the rows the source selects
 
 index lookups, where R is S for a rollup that runs before the limit and `row_cap` for one that runs after. Nothing in it depends on the data except S and D, because the grammar has no recursion and a rollup is one hop. It is an estimate and not a promise: D is a mean, and a hub note exceeds it. The inspector shows the plan, the estimate and the real statement. Queries run on the read-only pool, never on the writer or the editor's path (ADR-0001, design goal 2).
 
-**`deps`.** ADR-0021 has the executor compare the `spec_hash` of each type the query consulted. An untyped source consults every type: a new type that declares `rating` changes the kind of `rating`. So `deps` also lists each field looked up on an untyped source, with the kind found (or undeclared, or conflicting), and the executor compares those too.
+**`deps`.** ADR-0021 has the executor compare the `spec_hash` of each type the query consulted. An untyped source consults every type: a new type that declares `rating` changes the kind of `rating`. So `deps` also lists each field looked up on an untyped source, with the kind found (or undeclared, or conflicting), and the executor compares those too. It also refuses a query that consulted a type listed in `types_stale`, whose rows are still being re-coerced; on an untyped source, any row there refuses it (ADR-0021 Amendment 1 §4).
 
-**Over budget: warn, for now.** When the estimate is over a threshold, serat-index adds the warning `expensive` and the query still runs. This is the interim default. Whether it should be refused instead is a product decision: product-analyst rules it in #236, by milestone M2. TC-036 (#242) supplies the threshold.
+**Over budget: warn, for now.** When the estimate is over a threshold, serat-index adds the warning `expensive` and the query still runs. This is the interim default. Whether it should be refused instead is a product decision: product-analyst rules it by milestone M2. TC-036 (#242) supplies the threshold.
 
 **Limits.** Beyond any of these the query is refused with `too-large`, so a user never meets SQLite's own error:
 
