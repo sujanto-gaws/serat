@@ -155,7 +155,7 @@ None yet; no teammate was consulted beyond the review evidence above. The review
 
 ## Amendment 2 (2026-12-25, task #297): the lowering for rollup-sorted and field-sorted bound shapes
 
-**Status:** proposed; implemented by #297. **Serves:** NFR-PRF-05, NFR-PRF-03, FR-NAV-04, FR-STR-08, FR-STR-12, C-06. **Honours:** C-02, C-03, ADR-0002, ADR-0003, ADR-0010. Follows Amendment 1's reopened option 3.
+**Status:** proposed; implemented by #297. PR 1 landed: decision 1 (`INDEX_VERSION` 18, with a partial index on online-only notes). Decisions 2 and 3, the lowering, follow in PR 2. The `prf03-save-to-index` and `prf04-full-rebuild` A/B for the wider index is deferred to PR 2: it was not run for PR 1, and its baseline is the commit before PR 1, not PR 2's base. **Serves:** NFR-PRF-05, NFR-PRF-03, FR-NAV-04, FR-STR-08, FR-STR-12, C-06. **Honours:** C-02, C-03, ADR-0002, ADR-0003, ADR-0010. Follows Amendment 1's reopened option 3.
 
 ### Why these shapes are slow
 
@@ -223,18 +223,22 @@ The warn tier and the remainder conditions stay. An unfiltered `count` over a ty
 - **Estimate** (lowering.md §8). A link count costs `R x (1 + D)`. Early and late fields are counted apart: `S x (1 + E) + J x 2P_early + Q x 2P_late`, where J is S, or for `from tasks` the smaller of S and the number of notes. At 20k, `sort due` falls from 202,000 to 123,200 and `sort note.status` from 232,590 to 117,930, both under the warn tier.
 - **The exempt query stays exempt:** all notes sorted by a link count is estimated at 262,600, still above 200,000. It is also faster.
 - **`folder:` sorted by a link count still warns `expensive`**, at the same 262,600, though it is fast. The warning is pessimistic until S is counted for a folder.
-- `schema/001_init.sql`, `grammar/lowering.md` §5 and §8 and architecture §4.4 change in #297's own PR, with the code, so that no commit holds a schema that differs from its version.
+- `schema/001_init.sql`, `grammar/lowering.md` §5 and §8 and architecture §4.4 change in #297's own PRs, each with its code, so that no commit holds a schema that differs from its version.
 
 ### Task text for #297 (rust-core-dev)
 
 > **[P2/impl] #297 Lower link counts without joining notes, and join only deciding fields before the limit**
 > Serves NFR-PRF-05, NFR-PRF-03, FR-NAV-04, FR-STR-08, FR-STR-12. Honours ADR-0022 Amendment 2, ADR-0010, ADR-0003, ADR-0002, C-03. Blocked by #280 and #242. Two PRs; each moves the TC-036 rows it turns green from the owed list to the gated one (p2-gate-protocol.md §2.4).
 >
-> **PR 1, link counts (serat-index, serat-sq, serat-core).** `ix_links_dst` becomes `links(dst_note, src_note)`; `user_version` and `INDEX_VERSION` 18, with the version note in `001_init.sql`. Lower `rollup(in, count)` and `rollup(out, count)` with no field, filter or tasks as in decision 2; emit `sd` once, and only when an `out` count is used. `RollupPlan` says that a rollup reads links only; `estimate` charges it `R x (1 + D)`. Update lowering.md §5 pass 4 and §8, and architecture §4.4. Tests: conformance cases for a note linked twice, a self-link, a link to an asset with a sidecar, to both the asset and its sidecar, to an asset without one, an unresolved link and a tag; **a differential test** that runs the general form and the link count, for `in` and for `out`, over every row of a generated vault and requires equal counts, with these targets present: an unresolved link (`dst_note` NULL), a target deleted after it was linked (set to NULL), and an online-only note (`local = 0`, which has a row and so counts); a plan test that `in` uses `ix_links_dst` as a covering index; R2's plan test unchanged. Rows: `folder` by `out` and by `in`, `type:project` by `in`.
+> **PR 1, the index (serat-index).** `ix_links_dst` becomes `links(dst_note, src_note)`; `user_version` and `INDEX_VERSION` 18, with the version note in `001_init.sql`, and the partial `ix_notes_not_local`. Tests: the index columns, the rebuild from 17, and plan pins that `in` uses `ix_links_dst` as a covering index; R2's plan test unchanged.
 >
-> **PR 2, deciding fields (serat-sq, serat-core, serat-index).** Decision 3. `Plan` counts early and late pivots in place of `paged_pivot`; `estimate` as under *Consequences*; lowering.md §5 pass 5 and §8. A folded query is unchanged. Tests: the same rows and order as the statement that joins first, for a field that is sorted and shown, one read through a let, a view's `group by`, ties, missing values, and several tasks in one note; provenance columns unchanged. Rows: `from notes ... sort due`, open tasks `sort note.status`.
+> **PR 2, the lowering (serat-sq, serat-core, serat-index).** Decisions 2 and 3.
 >
-> **Done when** the rows pass on ubuntu-latest and windows-latest, `prf03-save-to-index` and `prf04-full-rebuild` show no regression in a same-session A/B with the 679-link note in the save set, and `cargo test --workspace` and clippy pass. A row that still misses returns to the architect with its figures; it is not re-listed by the PR that failed to fix it.
+> *Link counts.* Lower `rollup(in, count)` and `rollup(out, count)` with no field, filter or tasks as in decision 2; emit `sd` once, and only when an `out` count is used. `RollupPlan` says that a rollup reads links only; `estimate` charges it `R x (1 + D)`. Update lowering.md §5 pass 4 and §8, and architecture §4.4. Tests: conformance cases for a note linked twice, a self-link, a link to an asset with a sidecar, to both the asset and its sidecar, to an asset without one, an unresolved link and a tag; **a differential test** that runs the general form and the link count, for `in` and for `out`, over every row of a generated vault and requires equal counts, with these targets present: an unresolved link (`dst_note` NULL), a target deleted after it was linked (set to NULL), and an online-only note (`local = 0`, which has a row and so counts). Rows: `folder` by `out` and by `in`, `type:project` by `in`.
+>
+> *Deciding fields.* `Plan` counts early and late pivots in place of `paged_pivot`; `estimate` as under *Consequences*; lowering.md §5 pass 5 and §8. A folded query is unchanged. Tests: the same rows and order as the statement that joins first, for a field that is sorted and shown, one read through a let, a view's `group by`, ties, missing values, and several tasks in one note; provenance columns unchanged. Rows: `from notes ... sort due`, open tasks `sort note.status`.
+>
+> **Done when** the rows pass on ubuntu-latest and windows-latest, `prf03-save-to-index` and `prf04-full-rebuild` show no regression in a same-session A/B against the commit before PR 1, with the 679-link note in the save set, and `cargo test --workspace` and clippy pass. A row that still misses returns to the architect with its figures; it is not re-listed by the PR that failed to fix it.
 
 ### Objections recorded
 
