@@ -9,5 +9,5 @@
 
 /// The versions, in [`Format::ALL`](crate::contract::Format::ALL) order: PDF, CSV,
 /// DOCX, XLSX, PPTX, EPUB, EML. PDF 1 is `lopdf` 0.48 (#257); 2 sends
-/// `Done::meta` (#287).
+/// `Done::meta` (#287). CSV 1 is the `csv` 1.4 reader (#292).
 pub const EXTRACTOR_VERSIONS: [u32; 7] = [2, 1, 1, 1, 1, 1, 1];
