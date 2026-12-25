@@ -8,6 +8,7 @@ import { type EditorState, Facet, type Range, StateEffect } from "@codemirror/st
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 
+import { type DrawStep, drawInChunks } from "@/editor/queryDraw";
 import { decorateLinks } from "@/editor/queryLinks";
 import { type QueryActions, type RenderContext, renderQueryState } from "@/editor/queryRender";
 import { ResultFocus } from "@/editor/queryRoving";
@@ -25,10 +26,10 @@ export interface QueryHost {
 /** Absent (an editor with no query support): `sq` fences stay raw source. */
 export const queryHost = Facet.define<QueryHost, QueryHost | null>({ combine: (values) => values[0] ?? null });
 
-/** Above this many cells (rows times columns) a cached answer is drawn after the current task, not inside
- * the view update that may be handling a key press (NFR-PRF-02). The bound is not yet measured: task #290
- * measures it in bench/editor-latency. */
-export const DRAW_INLINE_CELLS = 500;
+/** Above this many cells (rows times columns) a result's rows are drawn in chunks after the next paint
+ * (queryDraw.ts), not in the task at hand, which may be the view update handling a key press (NFR-PRF-02).
+ * The #290 harness measured 100 and 500 cells in one task as late. */
+export const DRAW_INLINE_CELLS = 50;
 
 export interface QueryFence {
   /** The statement: the code of the fence without any list or quote prefix. */
@@ -130,6 +131,21 @@ export function focusQueryResult(view: EditorView): boolean {
   return true;
 }
 
+/** Holds the room the rows will take, so that nothing below the block moves while they are appended: the
+ * height of the last draw, else the view's own estimate (queryRender.ts), else one table row per row. */
+function reserve(view: HTMLElement, rows: number, remembered: number | null): void {
+  const row = "(var(--serat-type-ui-line) + 2 * var(--serat-space-1) + 1px)";
+  view.style.minHeight = remembered !== null ? `${remembered}px` : (view.dataset.reserve ?? `calc(${row} * ${rows + 1})`);
+}
+
+/** A gallery's estimate, made again from the cards drawn: how many share a line, and how tall one is. */
+function refineCards(view: HTMLElement, rows: number): void {
+  const cards = [...view.querySelectorAll<HTMLElement>(".serat-query-card")];
+  if (!cards[0]?.offsetHeight) return;
+  const across = cards.filter((card) => card.offsetTop === cards[0].offsetTop).length;
+  view.style.minHeight = `${Math.ceil(rows / across) * cards[0].offsetHeight}px`;
+}
+
 const unsubscribers = new WeakMap<HTMLElement, () => void>();
 const focusers = new WeakMap<HTMLElement, () => void>();
 
@@ -194,7 +210,11 @@ export class QueryWidget extends WidgetType {
 
     let current: QueryState | null = null;
     let shown = "";
-    let pending: ReturnType<typeof setTimeout> | null = null;
+    /** Cancels the chunked draw under way. */
+    let cancel: (() => void) | null = null;
+    /** The latest answer that arrived during it, drawn when it ends: answers that come faster than a draw
+     * takes must not keep restarting it. */
+    let waiting: QueryState | null = null;
     let alive = true;
     const links = (): void => decorateLinks(body, this.path, this.host.actions, () => alive && view.requestMeasure());
     const context: RenderContext = {
@@ -208,38 +228,101 @@ export class QueryWidget extends WidgetType {
       },
       editQuery: (offset) => toSource(offset),
     };
-    const render = (): void => {
-      if (!current) return;
-      const kept = focus.save();
-      const rendered = renderQueryState(current, context);
-      body.replaceChildren(...rendered.body);
+    const stop = (): void => {
+      cancel?.();
+      cancel = null;
+      body.removeAttribute("aria-busy");
+      body.querySelector(":scope > .serat-query-pending")?.remove();
+    };
+    /** After the rows are all there: the tab stop, the links, the editor's measure. */
+    const settled = (kept: ReturnType<ResultFocus["save"]>): void => {
       focus.restore(kept);
       links();
+      view.requestMeasure();
+    };
+    const render = (): void => {
+      if (!current) return;
+      stop();
+      const answer = current.answer;
+      const cells = (answer?.rows.length ?? 0) * Math.max(answer?.columns.length ?? 0, 1);
+      const steps: DrawStep[] = [];
+      context.later = cells > DRAW_INLINE_CELLS ? steps : undefined;
+      const rendered = renderQueryState(current, context);
       // Speaks only when the words change.
       if (status.dataset.said !== rendered.announcement) status.textContent = status.dataset.said = rendered.announcement;
-      view.requestMeasure();
+      const drawing = document.createElement("div");
+      drawing.append(...rendered.body);
+      if (steps.length === 0) {
+        const kept = focus.save();
+        body.replaceChildren(drawing);
+        return settled(kept);
+      }
+      // Over a result already shown, the new one is built out of sight and swapped in whole: the old rows
+      // stay until then. A first draw shows its header and a placeholder, and fills in.
+      const behind = body.querySelector("[data-roving]") !== null;
+      const shownView = rendered.view!;
+      const remembered = context.memory.drawn?.rows === steps.length ? context.memory.drawn.height : null;
+      if (behind) {
+        drawing.className = "serat-query-pending";
+        body.append(drawing);
+      } else {
+        const kept = focus.save();
+        body.replaceChildren(drawing);
+        reserve(shownView, steps.length, remembered);
+        focus.restore(kept);
+        view.requestMeasure();
+      }
+      body.setAttribute("aria-busy", "true");
+      cancel = drawInChunks(
+        steps,
+        drawing,
+        (done) => {
+          const table = shownView.querySelector<HTMLTableElement>(":scope > .serat-query-table");
+          // What is there, plus the rows to come at the last row's height: steady when rows are alike.
+          if (!behind && remembered === null && table) {
+            const last = table.rows[table.rows.length - 1];
+            shownView.style.minHeight = `${table.offsetHeight + (steps.length - done) * last.offsetHeight}px`;
+          } else if (!behind && remembered === null) refineCards(shownView, steps.length);
+        },
+        () => {
+          cancel = null;
+          body.removeAttribute("aria-busy");
+          const kept = focus.save();
+          if (behind) {
+            body.firstElementChild!.remove();
+            drawing.className = "";
+          }
+          shownView.style.minHeight = "";
+          context.memory.drawn = { rows: steps.length, height: shownView.offsetHeight };
+          settled(kept);
+          if (waiting) {
+            current = waiting;
+            waiting = null;
+            render();
+          }
+        },
+      );
     };
     const draw = (state: QueryState): void => {
       const signature = JSON.stringify(state);
       // A re-run with the same result: no flicker, nothing re-announced. The links may resolve
-      // differently now.
-      if (signature === shown) return links();
+      // differently now (a draw under way resolves them when it ends).
+      if (signature === shown) {
+        if (!cancel) links();
+        return;
+      }
       shown = signature;
+      if (cancel) {
+        waiting = state;
+        return;
+      }
       current = state;
       render();
     };
-    let subscribing = true;
-    const unsubscribe = this.host.runner.subscribe(this.text, this.path, (state) => {
-      if (pending !== null) clearTimeout(pending);
-      pending = null;
-      const cells = (state.answer?.rows.length ?? 0) * Math.max(state.answer?.columns.length ?? 0, 1);
-      if (subscribing && cells > DRAW_INLINE_CELLS) pending = setTimeout(() => draw(state), 0);
-      else draw(state);
-    });
-    subscribing = false;
+    const unsubscribe = this.host.runner.subscribe(this.text, this.path, draw);
     unsubscribers.set(root, () => {
       alive = false;
-      if (pending !== null) clearTimeout(pending);
+      stop();
       unsubscribe();
     });
     return root;
@@ -341,6 +424,9 @@ const queryTheme = EditorView.baseTheme({
   },
   ".serat-query-status, .serat-query-hidden": { position: "absolute", width: "1px", height: "1px", overflow: "hidden", clip: "rect(0 0 0 0)", whiteSpace: "nowrap" },
   ".serat-query-scroll": { overflowX: "auto" },
+  // A redraw being built behind the result shown: laid out at the block's width, neither seen nor read.
+  ".serat-query-body": { position: "relative" },
+  ".serat-query-pending": { position: "absolute", top: "0", left: "0", right: "0", height: "0", overflow: "hidden", visibility: "hidden" },
   ".serat-query table": { borderCollapse: "collapse" },
   ".serat-query th, .serat-query td": {
     border: "1px solid var(--serat-border-hairline)",
