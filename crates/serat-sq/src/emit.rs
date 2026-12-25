@@ -202,6 +202,12 @@ fn levels(deps: &[Vec<usize>], include: impl Fn(usize) -> bool) -> Vec<usize> {
     level
 }
 
+/// Whether `t` reads a column that needs a field join. Lets are not followed.
+fn reads_field(t: &T, scope: &Scope) -> bool {
+    matches!(t.node, Node::Col(at) if scope.cols[at].1.is_some())
+        || t.children().into_iter().any(|c| reads_field(c, scope))
+}
+
 fn lets_of(t: &T) -> Vec<usize> {
     let mut out = Vec::new();
     t.lets(&mut out);
@@ -248,7 +254,8 @@ pub(crate) fn lower(
                 if c.name_in_use(name) || c.let_names[..c.lets.len()].contains(name) {
                     c.error(Code::DuplicateName, *span, "the name is in use");
                 }
-                let rollups = c.rollups.len();
+                let (rollups, probes) = (c.rollups.len(), c.probes);
+                let tables = std::mem::take(&mut c.tables);
                 let value = match value {
                     LetValue::Rollup(r) => c.rollup(r),
                     LetValue::Expr(e) => {
@@ -263,7 +270,15 @@ pub(crate) fn lower(
                     }
                 };
                 let rollup = (c.rollups.len() > rollups).then_some(rollups);
-                c.lets.push(Let { value, rollup });
+                let probes_of_let = c.probes - probes;
+                c.probes = probes;
+                let tables = std::mem::replace(&mut c.tables, tables);
+                c.lets.push(Let {
+                    value,
+                    rollup,
+                    probes: probes_of_let,
+                    tables,
+                });
             }
         }
     }
@@ -469,41 +484,78 @@ fn assemble(
         .min(u64::from(context.row_cap) + 1);
     let cap_param = c.named(":cap", Param::Int(i64::try_from(cap).unwrap_or(i64::MAX)));
 
-    // Which lets decide which rows come back, directly or through another let. The
-    // rest are computed after the limit.
+    // Which lets decide which rows come back, directly or through another let: in a
+    // folded query also what is selected or grouped on. The other lets a clause reads
+    // are computed after the limit, and a let no clause reads is not computed at all.
     let deps: Vec<Vec<usize>> = c.lets.iter().map(|l| lets_of(&l.value)).collect();
-    let mut needed: BTreeSet<usize> = if grouped {
-        (0..c.lets.len()).collect()
-    } else {
-        conditions
-            .iter()
-            .chain(order.iter().map(|o| &o.t))
-            .chain(&group_column)
-            .chain(&date_column)
-            .flat_map(lets_of)
-            .collect()
-    };
-    for i in (0..c.lets.len()).rev() {
-        if needed.contains(&i) {
-            needed.extend(deps[i].iter().copied());
+    let reaches = |from: BTreeSet<usize>| {
+        let mut all = from;
+        for i in (0..deps.len()).rev() {
+            if all.contains(&i) {
+                all.extend(deps[i].iter().copied());
+            }
         }
-    }
+        all
+    };
+    let deciding: Vec<&T> = conditions
+        .iter()
+        .chain(order.iter().map(|o| &o.t))
+        .chain(&group_column)
+        .chain(&date_column)
+        .collect();
+    let shown: Vec<&T> = selected.iter().map(|(t, ..)| t).chain(&keys).collect();
+    let used = reaches(
+        deciding
+            .iter()
+            .chain(&shown)
+            .flat_map(|t| lets_of(t))
+            .collect(),
+    );
+    let needed = if grouped {
+        used.clone()
+    } else {
+        reaches(deciding.iter().flat_map(|t| lets_of(t)).collect())
+    };
     let early = levels(&deps, |i| needed.contains(&i));
+    let is_late = |i: usize| used.contains(&i) && !needed.contains(&i);
     let late = {
         // Early lets are already there for a late one, so they count as level 0.
         let deps: Vec<Vec<usize>> = deps
             .iter()
             .map(|d| d.iter().copied().filter(|i| !needed.contains(i)).collect())
             .collect();
-        levels(&deps, |i| !needed.contains(&i))
+        levels(&deps, is_late)
     };
     let stages = early.iter().copied().max().unwrap_or(0);
     let late_stages = late.iter().copied().max().unwrap_or(0);
+    // Fields are joined after the limit when nothing that decides the rows reads one.
+    let field = |t: &T| reads_field(t, &c.scope);
+    let values_of = |of: &dyn Fn(usize) -> bool| {
+        c.lets
+            .iter()
+            .enumerate()
+            .any(|(i, l)| of(i) && field(&l.value))
+    };
+    let paged = !grouped
+        && !deciding.iter().any(|t| field(t))
+        && !values_of(&|i| needed.contains(&i))
+        && (shown.iter().any(|t| field(t)) || values_of(&is_late));
     for (i, l) in c.lets.iter().enumerate() {
+        if used.contains(&i) {
+            c.probes += l.probes;
+            c.tables.extend(&l.tables);
+        }
         if let Some(r) = l.rollup {
             c.rollups[r].after_limit = !needed.contains(&i);
         }
     }
+    let rollups: Vec<_> = c
+        .lets
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| used.contains(i))
+        .filter_map(|(_, l)| l.rollup.map(|r| c.rollups[r].clone()))
+        .collect();
     let condition_levels: Vec<usize> = conditions
         .iter()
         .map(|t| lets_of(t).iter().map(|&i| early[i]).max().unwrap_or(0))
@@ -627,6 +679,8 @@ fn assemble(
     };
 
     // Passes 6 and 7.
+    let staged = paged || late_stages > 0;
+    let mut pivot_at = None;
     let mut columns = Vec::new();
     let statement = if grouped {
         let mut arguments = Vec::new();
@@ -713,7 +767,7 @@ fn assemble(
         let mut final_order = order_by(&computed);
         let mut final_limit = format!(" LIMIT {cap_param}");
         let mut final_filter = last_filter.clone();
-        if late_stages > 0 {
+        if staged {
             let mut keep = vec!["s.*".to_owned()];
             keep.extend(extra.iter().map(|(sql, name)| format!("{sql} AS {name}")));
             let body = format!(
@@ -721,6 +775,11 @@ fn assemble(
                 keep.join(", ")
             );
             stage(&mut ctes, &mut previous, "pg".to_owned(), body);
+            if paged {
+                // Written once the later stages have said which fields they read.
+                pivot_at = Some(ctes.len());
+                previous = "pv".to_owned();
+            }
             for at in 1..=late_stages {
                 let_stage(
                     &mut e,
@@ -748,7 +807,7 @@ fn assemble(
         }
         for (sql, name) in &extra {
             if name == "grp" || name == "on_date" {
-                let sql = if late_stages > 0 {
+                let sql = if staged {
                     format!("s.{name}")
                 } else {
                     sql.clone()
@@ -791,7 +850,8 @@ fn assemble(
     let mut overflow = e.overflow;
 
     // Pass 3, last because only now is it known which columns are read.
-    let (joins, pivots) = c.scope.joins();
+    let id = if paged { "s.note_id" } else { "n.id" };
+    let (joins, pivots) = c.scope.joins(id);
     if pivots > limits::KEYS {
         return Err(vec![Diagnostic::new(
             Code::TooLarge,
@@ -799,9 +859,17 @@ fn assemble(
             "more than 40 different fields",
         )]);
     }
+    let mut pivoted = vec!["s.*".to_owned()];
     for &at in &c.scope.used {
-        fixed.push(format!("{} AS b{}", c.scope.cols[at].0, at + 1));
+        let (sql, pivot) = &c.scope.cols[at];
+        let stage = if paged && pivot.is_some() {
+            &mut pivoted
+        } else {
+            &mut fixed
+        };
+        stage.push(format!("{sql} AS b{}", at + 1));
     }
+    let base_joins = if paged { "" } else { joins.as_str() };
     let from = if tasks {
         "tasks k JOIN notes n ON n.id = k.note_id LEFT JOIN notes a ON a.sidecar_path = n.path"
     } else {
@@ -816,9 +884,16 @@ fn assemble(
         wheres.push(source.sql.clone());
     }
     wheres.extend(base_where);
-    let mut base = format!("SELECT {} FROM {from}{joins}", fixed.join(", "));
+    let mut base = format!("SELECT {} FROM {from}{base_joins}", fixed.join(", "));
     if !wheres.is_empty() {
         base.push_str(&format!(" WHERE {}", wheres.join(" AND ")));
+    }
+    if let Some(at) = pivot_at {
+        let columns = pivoted.join(", ");
+        ctes.insert(
+            at,
+            format!("pv AS MATERIALIZED (SELECT {columns} FROM pg AS s{joins})"),
+        );
     }
     ctes.insert(0, format!("base AS MATERIALIZED ({base})"));
     let sql = format!("WITH {} {statement}", ctes.join(", "));
@@ -850,7 +925,8 @@ fn assemble(
         full_scan,
         pivots,
         probes: c.probes,
-        rollups: c.rollups,
+        paged_pivot: paged,
+        rollups,
         stages: stages + late_stages,
         row_cap: cap,
     };

@@ -34,6 +34,7 @@ fn a_statement_is_refused_unrun_when_costly_or_out_of_date() {
         indexes: Vec::new(),
         full_scan: true,
         pivots: 0,
+        paged_pivot: false,
         probes: 0,
         rollups: Vec::new(),
         stages: 0,
