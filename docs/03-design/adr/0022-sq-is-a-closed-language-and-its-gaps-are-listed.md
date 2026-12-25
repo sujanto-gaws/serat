@@ -214,11 +214,7 @@ The `out` count over a folder has the thinnest margin: its slowest runs were 95 
 
 **A rollup with a field, a filter or tasks, sorted on over a large folder, still misses, and no lowering tried here brings it under 100 ms.** Over `folder:"notes"`, with both link indexes widened, which is more than decision 1 gives: `rollup(out.est, sum)` 673 ms p50, `rollup(out.tasks[status != "done"].est, sum)` 369, `rollup(out[type = "meeting"], count)` 147; the same count over `in` took 41. Over `type:project` the task sum took 64. Amendment 1 binds these because a folder has an index, but an index that returns half the vault does not bound the work.
 
-*Ruled by #298: see the note at the end.* They stay bound, and they are owed rows of TC-036 **owned by #298**, in which product-analyst rules NFR-PRF-05 for these shapes: a lower class with its own bound, estimate and warn only, or a Should. **The phase gate is NO-GO until #298 closes** (p2-gate-protocol.md §2.4). If the ruling is estimate and warn only, suggested wording, replacing "one that visits every note or task without an index to narrow it, must compute a rollup for each":
-
-> one that must compute a rollup for each note or task it visits, where it either has no index to narrow it or the rollup reads more than the number of links,
-
-The warn tier and the remainder conditions stay. An unfiltered `count` over a type, a folder or a link then remains bound. It would need the estimate to use the folder's real row count, because today S is every note for a folder and the warn condition would be met by a folder of ten notes.
+**Ruled by #298, closed with PRD v1.20:** above the warn tier these shapes are estimate-and-warn, reported by TC-036 and not asserted, and their remainders stay asserted. They no longer hold the phase gate. The note at the end has the conditions and the interim limit until #301. An unfiltered `count` over a type, a folder or a link stays bound.
 
 ### Consequences
 
@@ -244,7 +240,7 @@ The warn tier and the remainder conditions stay. An unfiltered `count` over a ty
 
 ### Objections recorded
 
-None yet; no teammate was consulted beyond the review of #242, which found the shapes. To confirm: rust-core-dev the lowering and the WAL figures through the real writer, product-analyst the ruling in #298.
+None yet; no teammate was consulted beyond the review of #242, which found the shapes. To confirm: rust-core-dev the lowering and the WAL figures through the real writer, product-analyst's ruling is in (#298).
 
 ## Note (2026-12-25, task #298): value, filtered and task rollup sorts are estimate-and-warn
 
