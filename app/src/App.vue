@@ -44,7 +44,7 @@ import { onHydrating } from "@/ipc/client";
 import ExtractionNotice from "@/extraction/ExtractionNotice.vue";
 import { registerTreeInsertLink, TREE_INSERT_LINK_ID } from "@/tree/insertLinkCommand";
 import { detectPlatform } from "@/editor/codemirrorSetup";
-import { headingDocOffset } from "@/overlays/headingTarget";
+import { headingDocOffset, headingOffsetByName } from "@/overlays/headingTarget";
 import CommandPalette from "@/overlays/CommandPalette.vue";
 import QuickSwitcher from "@/overlays/QuickSwitcher.vue";
 import { getUiSettings, setLivePreview } from "@/ipc/client";
@@ -365,11 +365,15 @@ async function openFromPane(hit: { path: string; block: BlockLocation | null }):
 }
 
 /** A link in a query result: open the note and hand it the keyboard. */
-async function onQueryOpen(path: string): Promise<void> {
-  if ((await openNote(path)) !== null) {
-    await nextTick();
-    editorRef.value?.focus();
-  }
+async function onQueryOpen(path: string, subpath: string | null = null): Promise<void> {
+  // A link to the note already in the editor moves the caret there: no reload, the undo history stays.
+  const open = path === store.openNote && viewing.value === null ? editorRef.value : null;
+  const text = open ? open.getText() : await openNote(path);
+  if (text === null) return;
+  await nextTick();
+  const at = subpath !== null && store.openNote === path ? headingOffsetByName(text, subpath) : null;
+  if (at !== null) editorRef.value?.revealOffset(at);
+  else editorRef.value?.focus();
 }
 
 /*

@@ -23,6 +23,17 @@ export interface QueryState {
   error: IpcError | "failed" | null;
 }
 
+/** What the reader chose in a block: kept while the answer is cached, so the caret entering and leaving
+ * the block loses nothing. Never written. */
+export interface BlockMemory {
+  /** The calendar month shown, `YYYY-MM`. */
+  month: string | null;
+  /** The header sort; `column` is a position, since names are not unique. */
+  sort: { column: number; direction: "ascending" | "descending" } | null;
+  /** Calendar days showing all their rows. */
+  openDays: Set<string>;
+}
+
 export type QueryListener = (state: QueryState) => void;
 
 interface Entry {
@@ -34,6 +45,7 @@ interface Entry {
   timer: ReturnType<typeof setTimeout> | null;
   inFlight: boolean;
   listeners: Set<QueryListener>;
+  memory: BlockMemory;
 }
 
 export class QueryRunner {
@@ -46,24 +58,34 @@ export class QueryRunner {
   /** Watches one block. The listener gets the cached state at once, if any; a missing or stale one is
    * run after `QUERY_SETTLE_MS`. Returns the unsubscribe function. */
   subscribe(text: string, path: string | null, listener: QueryListener): () => void {
+    const entry = this.entry(text, path);
+    entry.listeners.add(listener);
+    if (entry.state) listener(entry.state);
+    if (entry.generation < this.generation) this.schedule(entry);
+    return () => {
+      entry.listeners.delete(listener);
+      if (entry.listeners.size === 0 && entry.timer !== null) {
+        clearTimeout(entry.timer);
+        entry.timer = null;
+      }
+    };
+  }
+
+  /** The reader's choices for a block. */
+  memory(text: string, path: string | null): BlockMemory {
+    return this.entry(text, path).memory;
+  }
+
+  private entry(text: string, path: string | null): Entry {
     const key = JSON.stringify([path, text]);
     let entry = this.entries.get(key);
     if (!entry) {
       this.prune();
-      entry = { text, path, state: null, generation: -1, timer: null, inFlight: false, listeners: new Set() };
+      const memory: BlockMemory = { month: null, sort: null, openDays: new Set() };
+      entry = { text, path, state: null, generation: -1, timer: null, inFlight: false, listeners: new Set(), memory };
       this.entries.set(key, entry);
     }
-    const watched = entry;
-    watched.listeners.add(listener);
-    if (watched.state) listener(watched.state);
-    if (watched.generation < this.generation) this.schedule(watched);
-    return () => {
-      watched.listeners.delete(listener);
-      if (watched.listeners.size === 0 && watched.timer !== null) {
-        clearTimeout(watched.timer);
-        watched.timer = null;
-      }
-    };
+    return entry;
   }
 
   /** Told the block text of every reply, whether or not the block is on screen. */

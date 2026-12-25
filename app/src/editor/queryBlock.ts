@@ -8,7 +8,9 @@ import { type EditorState, Facet, type Range, StateEffect } from "@codemirror/st
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 
-import { type QueryActions, renderQueryState } from "@/editor/queryRender";
+import { decorateLinks } from "@/editor/queryLinks";
+import { type QueryActions, type RenderContext, renderQueryState } from "@/editor/queryRender";
+import { ResultFocus } from "@/editor/queryRoving";
 import type { QueryRunner, QueryState } from "@/editor/queryRunner";
 
 export interface QueryHost {
@@ -16,6 +18,8 @@ export interface QueryHost {
   actions: QueryActions;
   /** The note being edited, for `this`. */
   getPath: () => string | null;
+  /** Whether a key press inside a result is the `query.focus` chord, which goes back to the source. */
+  isFocusChord?: (event: KeyboardEvent) => boolean;
 }
 
 /** Absent (an editor with no query support): `sq` fences stay raw source. */
@@ -26,36 +30,130 @@ export const queryHost = Facet.define<QueryHost, QueryHost | null>({ combine: (v
  * measures it in bench/editor-latency. */
 export const DRAW_INLINE_CELLS = 500;
 
-/** The statement of a closed ```` ```sq ```` fence and where it starts, else null. */
-export function queryFence(state: EditorState, node: SyntaxNode): { text: string; from: number } | null {
+export interface QueryFence {
+  /** The statement: the code of the fence without any list or quote prefix. */
+  text: string;
+  /** Where it starts in the document. */
+  from: number;
+  /** The fence's end. */
+  to: number;
+  /** The pieces of the document the statement is read from, in order (one per line inside a quote or
+   * list). */
+  parts: Array<{ from: number; to: number }>;
+}
+
+/** The statement of a closed ```` ```sq ```` fence, else null. */
+export function queryFence(state: EditorState, node: SyntaxNode): QueryFence | null {
   if (node.type.name !== "FencedCode") return null;
   const info = node.getChild("CodeInfo");
   if (!info || state.sliceDoc(info.from, info.to).split(/\s/, 1)[0] !== "sq") return null;
-  const code = node.getChild("CodeText");
-  if (!code || node.getChildren("CodeMark").length < 2) return null; // unclosed or empty: still being typed
-  return { text: state.sliceDoc(code.from, code.to), from: code.from };
+  const parts = node.getChildren("CodeText");
+  if (parts.length === 0 || node.getChildren("CodeMark").length < 2) return null; // unclosed or empty: still being typed
+  return {
+    text: parts.map((part) => state.sliceDoc(part.from, part.to)).join(""),
+    from: parts[0].from,
+    to: node.to,
+    parts: parts.map(({ from, to }) => ({ from, to })),
+  };
+}
+
+/** The document ranges of `start..end` of the statement. */
+function documentRanges(fence: QueryFence, start: number, end: number): Array<[number, number]> {
+  const out: Array<[number, number]> = [];
+  let at = 0;
+  for (const part of fence.parts) {
+    const length = part.to - part.from;
+    const from = Math.max(start - at, 0);
+    const to = Math.min(end - at, length);
+    if (from < to) out.push([part.from + from, part.from + to]);
+    at += length;
+  }
+  return out;
+}
+
+/** The document position of an offset in the statement; the end of the statement for one past it. */
+function documentPosition(fence: QueryFence, offset: number): number {
+  return documentRanges(fence, offset, offset + 1)[0]?.[0] ?? fence.parts[fence.parts.length - 1].to;
+}
+
+/** The first `sq` fence that ends at or after `pos`, searching no further than `to`. */
+function fenceFrom(state: EditorState, pos: number, to = state.doc.length): QueryFence | null {
+  let found: QueryFence | null = null;
+  syntaxTree(state).iterate({
+    from: pos,
+    to,
+    enter: (node) => {
+      if (found) return false;
+      if (node.type.name !== "FencedCode") return undefined;
+      found = node.to >= pos ? queryFence(state, node.node) : null;
+      return false;
+    },
+  });
+  return found;
+}
+
+/** The fence a rendered block stands for. */
+function fenceOfBlock(view: EditorView, root: HTMLElement): QueryFence | null {
+  const line = view.state.doc.lineAt(view.posAtDOM(root));
+  return fenceFrom(view.state, line.from, line.to);
+}
+
+/** `query.focus` from the editor: into the result at or after the caret. A caret in a block's source is
+ * first moved past it, so that the block renders. */
+export function focusQueryResult(view: EditorView): boolean {
+  // The plugin comes with the block widgets: without it (live preview off) no result is drawn to go to.
+  if (!view.state.facet(queryHost) || !view.plugin(queryDiagnosticsPlugin)) return false;
+  const { doc, selection } = view.state;
+  const line = doc.lineAt(selection.main.head);
+  const fence = fenceFrom(view.state, line.from);
+  if (!fence) return false;
+  const first = doc.lineAt(fence.from).number - 1; // the opening fence
+  const last = doc.lineAt(fence.to).number;
+  if (line.number >= first && line.number <= last) {
+    const out = last < doc.lines ? doc.line(last + 1).from : first > 1 ? doc.line(first - 1).from : null;
+    if (out === null) return false;
+    view.dispatch({ selection: { anchor: out } });
+  }
+  const focus = (): boolean => {
+    for (const root of view.dom.querySelectorAll<HTMLElement>(".serat-query")) {
+      if (fenceOfBlock(view, root)?.from !== fence.from) continue;
+      focusers.get(root)?.();
+      return true;
+    }
+    return false;
+  };
+  if (!focus()) {
+    // Outside the rendered viewport: scroll there, then try once more.
+    view.dispatch({ effects: EditorView.scrollIntoView(fence.from, { y: "center" }) });
+    requestAnimationFrame(() => void focus());
+  }
+  return true;
 }
 
 const unsubscribers = new WeakMap<HTMLElement, () => void>();
+const focusers = new WeakMap<HTMLElement, () => void>();
 
 export class QueryWidget extends WidgetType {
   constructor(
     private readonly host: QueryHost,
     private readonly text: string,
     private readonly path: string | null,
+    /** Inside a list or quote. */
+    private readonly nested = false,
   ) {
     super();
   }
 
   eq(other: QueryWidget): boolean {
-    return this.text === other.text && this.path === other.path && this.host === other.host;
+    return this.text === other.text && this.path === other.path && this.host === other.host && this.nested === other.nested;
   }
 
   toDOM(view: EditorView): HTMLElement {
     const root = document.createElement("div");
-    root.className = "serat-query";
+    root.className = this.nested ? "serat-query serat-query-nested" : "serat-query";
     root.setAttribute("role", "group");
     root.setAttribute("aria-label", "Query result");
+    root.tabIndex = -1; // `query.focus` lands here while there is nothing else to focus
     const status = document.createElement("div");
     status.className = "serat-query-status";
     status.setAttribute("role", "status");
@@ -68,29 +166,67 @@ export class QueryWidget extends WidgetType {
     loading.textContent = "Running query\u2026";
     body.append(loading);
     root.append(status, body);
+
+    const focus = new ResultFocus(body);
+    const toSource = (offset = 0): void => {
+      const fence = fenceOfBlock(view, root);
+      if (!fence) return;
+      view.dispatch({ selection: { anchor: documentPosition(fence, offset) }, scrollIntoView: true });
+      view.focus();
+    };
     root.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") {
+      if (this.host.isFocusChord?.(event)) {
+        event.preventDefault();
+        event.stopPropagation();
+        toSource();
+      } else if (focus.key(event)) {
+        event.preventDefault();
+        event.stopPropagation();
+      } else if (event.key === "Escape") {
         event.preventDefault();
         view.focus();
       }
     });
+    root.addEventListener("focusin", (event) => focus.moved(event.target as HTMLElement));
+    focusers.set(root, () => {
+      if (!focus.enter()) root.focus();
+    });
 
-    const month = { value: null as string | null };
+    let current: QueryState | null = null;
     let shown = "";
     let pending: ReturnType<typeof setTimeout> | null = null;
+    let alive = true;
+    const links = (): void => decorateLinks(body, this.path, this.host.actions, () => alive && view.requestMeasure());
+    const context: RenderContext = {
+      actions: this.host.actions,
+      fromPath: this.path,
+      text: this.text,
+      memory: this.host.runner.memory(this.text, this.path),
+      redraw: () => render(),
+      sorted: (message) => {
+        status.textContent = message ?? status.dataset.said ?? "";
+      },
+      editQuery: (offset) => toSource(offset),
+    };
+    const render = (): void => {
+      if (!current) return;
+      const kept = focus.save();
+      const rendered = renderQueryState(current, context);
+      body.replaceChildren(...rendered.body);
+      focus.restore(kept);
+      links();
+      // Speaks only when the words change.
+      if (status.dataset.said !== rendered.announcement) status.textContent = status.dataset.said = rendered.announcement;
+      view.requestMeasure();
+    };
     const draw = (state: QueryState): void => {
       const signature = JSON.stringify(state);
-      if (signature === shown) return; // a re-run with the same result: no flicker, nothing re-announced
+      // A re-run with the same result: no flicker, nothing re-announced. The links may resolve
+      // differently now.
+      if (signature === shown) return links();
       shown = signature;
-      const active = (root.getRootNode() as Document | ShadowRoot).activeElement;
-      const focusable = () => [...body.querySelectorAll<HTMLElement>("a, button")];
-      const focused = active ? focusable().indexOf(active as HTMLElement) : -1;
-      const rendered = renderQueryState(state, { actions: this.host.actions, fromPath: this.path, month });
-      body.replaceChildren(...rendered.body);
-      // Speaks only when the words change.
-      if (status.textContent !== rendered.announcement) status.textContent = rendered.announcement;
-      if (focused >= 0) focusable()[focused]?.focus();
-      view.requestMeasure();
+      current = state;
+      render();
     };
     let subscribing = true;
     const unsubscribe = this.host.runner.subscribe(this.text, this.path, (state) => {
@@ -102,6 +238,7 @@ export class QueryWidget extends WidgetType {
     });
     subscribing = false;
     unsubscribers.set(root, () => {
+      alive = false;
       if (pending !== null) clearTimeout(pending);
       unsubscribe();
     });
@@ -111,19 +248,21 @@ export class QueryWidget extends WidgetType {
   destroy(dom: HTMLElement): void {
     unsubscribers.get(dom)?.();
     unsubscribers.delete(dom);
+    focusers.delete(dom);
   }
 
-  /** Links and buttons are the widget's own (click and Enter); elsewhere a click places the caret and
-   * reveals the source. */
+  /** Keys pressed in the result are its own. A click on a link or button acts; elsewhere it places the
+   * caret and reveals the source. */
   ignoreEvent(event: Event): boolean {
+    if (event instanceof KeyboardEvent) return true;
     const target = event.target instanceof Element ? event.target : null;
     return target?.closest("a, button") != null;
   }
 }
 
 /** The `sq` fences holding a caret. Cost: the caret's ancestors and those blocks' text, never the note. */
-function fencesAtCarets(state: EditorState): Array<{ text: string; from: number }> {
-  const found: Array<{ text: string; from: number }> = [];
+function fencesAtCarets(state: EditorState): QueryFence[] {
+  const found: QueryFence[] = [];
   const seen = new Set<number>();
   for (const range of state.selection.ranges) {
     for (const side of [-1, 1] as const) {
@@ -161,12 +300,8 @@ function diagnosticMarks(view: EditorView): DecorationSet {
       const start = Math.min(diagnostic.span.start, Math.max(length - 1, 0));
       const end = Math.min(Math.max(diagnostic.span.end, start + 1), length);
       if (start >= end) continue;
-      marks.push(
-        Decoration.mark({ class: `serat-query-diagnostic serat-query-diagnostic-${kind}`, attributes: { title: diagnostic.message } }).range(
-          fence.from + start,
-          fence.from + end,
-        ),
-      );
+      const mark = Decoration.mark({ class: `serat-query-diagnostic serat-query-diagnostic-${kind}`, attributes: { title: diagnostic.message } });
+      for (const [from, to] of documentRanges(fence, start, end)) marks.push(mark.range(from, to));
     }
   }
   return Decoration.set(marks, true);
@@ -236,7 +371,7 @@ const queryTheme = EditorView.baseTheme({
   ".serat-query-month": { width: "100%", tableLayout: "fixed" },
   ".serat-query-month td ul": { listStyle: "none", paddingLeft: "0" },
   ".serat-query-nav": { display: "flex", gap: "var(--serat-space-2)" },
-  ".serat-query-nav button": {
+  ".serat-query-nav button, .serat-query-more, .serat-query-edit": {
     font: "inherit",
     color: "var(--serat-text-primary)",
     background: "var(--serat-surface-raised)",
@@ -245,8 +380,66 @@ const queryTheme = EditorView.baseTheme({
     cursor: "pointer",
   },
   '.serat-query-nav button[aria-disabled="true"]': { color: "var(--serat-text-tertiary)", cursor: "default" },
+  ".serat-query-sort": { font: "inherit", color: "inherit", background: "none", border: "0", padding: "0", cursor: "pointer" },
+  ".serat-query-chevron": {
+    display: "inline-block",
+    width: "0.35em",
+    height: "0.35em",
+    marginLeft: "var(--serat-space-2)",
+    borderRight: "1.5px solid currentColor",
+    borderBottom: "1.5px solid currentColor",
+    transform: "rotate(45deg)", // points down
+    visibility: "hidden",
+  },
+  ".serat-query th:hover .serat-query-chevron, .serat-query th:focus-within .serat-query-chevron": {
+    visibility: "visible",
+    color: "var(--serat-text-tertiary)",
+  },
+  ".serat-query th[aria-sort] .serat-query-chevron": { visibility: "visible", color: "inherit" },
+  '.serat-query th[aria-sort="ascending"] .serat-query-chevron': { transform: "rotate(-135deg)" },
+  ".serat-query-day-full": { position: "absolute", width: "1px", height: "1px", overflow: "hidden", clip: "rect(0 0 0 0)", whiteSpace: "nowrap" },
+  ".serat-query-excerpt": {
+    margin: "var(--serat-space-1) 0",
+    padding: "var(--serat-space-1) var(--serat-space-2)",
+    background: "var(--serat-surface-sunken)",
+    fontFamily: "var(--serat-font-mono)",
+    overflowX: "auto",
+    whiteSpace: "pre",
+  },
+  ".serat-query-underline": { textDecoration: "underline wavy var(--serat-accent-error)" },
+  ".serat-query-nested": { paddingLeft: "var(--serat-space-5)" },
+  ".serat-query-gallery": {
+    listStyle: "none",
+    margin: "0",
+    padding: "0",
+    display: "grid",
+    gridTemplateColumns: "repeat(auto-fill, minmax(12em, 1fr))",
+    gap: "var(--serat-space-3)",
+  },
+  ".serat-query-card": {
+    border: "1px solid var(--serat-border-hairline)",
+    borderRadius: "var(--serat-radius-md)",
+    padding: "var(--serat-space-2)",
+    minWidth: "0",
+  },
+  ".serat-query-cover": {
+    aspectRatio: "4 / 3",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    overflow: "hidden",
+    background: "var(--serat-surface-sunken)",
+    marginBottom: "var(--serat-space-2)",
+    textAlign: "center",
+  },
+  ".serat-query-cover img": { width: "100%", height: "100%", objectFit: "contain" },
+  ".serat-query-cover-title": { fontFamily: "var(--serat-font-prose)", fontSize: "1.4em", padding: "var(--serat-space-2)" },
   ".serat-query-link": { color: "var(--serat-text-link)", cursor: "pointer" },
-  ".serat-query a:focus-visible, .serat-query button:focus-visible": { outline: "2px solid var(--serat-border-focus)", outlineOffset: "1px" },
+  ".serat-query .serat-query-link.serat-query-unresolved": { color: "var(--serat-unresolved-link)", textDecoration: "underline dotted" },
+  ".serat-query a:focus-visible, .serat-query button:focus-visible, .serat-query [tabindex]:focus-visible": {
+    outline: "2px solid var(--serat-border-focus)",
+    outlineOffset: "var(--serat-focus-ring-offset)",
+  },
   ".serat-query-warning, .serat-query-refusal": {
     borderLeft: "3px solid var(--serat-accent-secondary)",
     background: "var(--serat-accent-secondary-bg)",
@@ -260,6 +453,13 @@ const queryTheme = EditorView.baseTheme({
   "@container (max-width: 31.99em)": {
     ".serat-query-board": { flexDirection: "column", alignItems: "stretch" },
     ".serat-query-column": { flex: "0 0 auto" },
+    ".serat-query-gallery": { gridTemplateColumns: "1fr" },
+    // The month as an agenda: only days with rows, each a dated heading and its list.
+    ".serat-query-month, .serat-query-month tbody, .serat-query-month tr, .serat-query-month td, .serat-query-month caption": { display: "block" },
+    ".serat-query .serat-query-month thead, .serat-query .serat-query-month td:not(:has(ul))": { display: "none" },
+    ".serat-query .serat-query-month td": { border: "0" },
+    ".serat-query-day-number": { display: "none" },
+    ".serat-query-day-full": { position: "static", width: "auto", height: "auto", overflow: "visible", clip: "auto" },
   },
 });
 
