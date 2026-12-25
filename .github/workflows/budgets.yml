@@ -640,9 +640,10 @@ jobs:
   # in its place. The three TC-036-ROLL rollup sorts are reported the same way (PRD v1.20;
   # by name until #301). BOTH LEGS ASSERT: ADR-0019 point 2 makes report-only earned from recorded
   # hosted runs and there are none yet (p2-gate-protocol.md §2.4). A regression gate; the
-  # gate figure is RM-1's. The rows of the bin's `OWED` list run in the job after this one.
+  # gate figure is RM-1's. No row is owed today
+  # (ADR-0019 amendment of 2026-12-25).
   prf05-query-shapes:
-    name: "NFR-PRF-05 · SQ query shapes not owed, < 100 ms p95 at 20k (${{ matrix.os }})"
+    name: "NFR-PRF-05 · every bound SQ query shape < 100 ms p95 at 20k (${{ matrix.os }})"
     needs: vault
     if: ${{ !inputs.prf01_diagnostic }}
     strategy:
@@ -671,40 +672,22 @@ jobs:
           path: bench/out/prf05-query-shapes*.txt
           if-no-files-found: ignore
 
-  # The owed rows of TC-036 (ADR-0019 amendment of 2026-12-25, task #297): a shape over
-  # 100 ms at the median on main, with its task and figures in the bin's `OWED` list. It
-  # asserts and STAYS RED while a row misses: no `continue-on-error`, never report-only. It
-  # is left out of `budgets-gate` on purpose, so an unrelated PR is not blocked; the phase
-  # gate reads every row here as red. The owning task's PR moves a row back into the job above.
-  prf05-query-shapes-owed:
-    name: "NFR-PRF-05 · owed SQ shapes, task #297 (red while one misses; outside budgets-gate) (${{ matrix.os }})"
+  # ADR-0022 Amendment 2 (task #297; NFR-PRF-05, US-11): the lowered SQL and the general
+  # form return the same rows over the 20k vault. A correctness pin, not a timing, so it
+  # asserts and needs no ADR-0019 sitting. The test is `#[ignore]` in the workspace run
+  # because it builds and indexes the vault; this is where it runs.
+  sq-lowering-diff:
+    name: "NFR-PRF-05 · SQ lowerings return the same rows over the 20k vault"
     needs: vault
     if: ${{ !inputs.prf01_diagnostic }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.92
       - uses: Swatinem/rust-cache@v2
-      - name: Generate the 20k vault and assert its digest
-        run: cargo run --release -p vaultgen -- --preset 20k --force --expect 35fcb867759df4b8737af8914f798d81d77396dfe051f38140139d3779bd393e
-      - name: Measurement environment and gate_eligible
+      - name: Compare the two lowerings
         shell: bash
-        run: |
-          mkdir -p bench/out
-          cargo run --release -p budget --bin environment | tee bench/out/prf05-query-shapes-owed.env.txt || true
-      - name: Measure and assert the owed rows
-        shell: bash
-        run: cargo run --release -p budget --bin p2-query -- --assert --owed | tee bench/out/prf05-query-shapes-owed.txt
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: prf05-query-shapes-owed-${{ matrix.os }}
-          path: bench/out/prf05-query-shapes-owed*.txt
-          if-no-files-found: ignore
+        run: cargo test --release -p budget --test lowering_diff -- --ignored --nocapture
 
   # TC-035 (task #242, NFR-PRF-09): extraction throughput, counted apart from the rebuild.
   # REPORT ONLY because the PRD states no threshold yet (p2-gate-protocol.md §2.4): the first
@@ -944,7 +927,6 @@ jobs:
   # `needs.*` filter is a schema violation). editor-latency* are report-only and excluded.
   # prf04-full-rebuild and p1-external-change ARE included but are report-only jobs on hosted
   # Windows (ADR-0019): green means they measured. Their -linux twins assert (task #168).
-  # prf05-query-shapes-owed is also excluded, deliberately (ADR-0019 amendment, task #297).
   budgets-gate:
     name: "budgets · every gating job succeeded"
     if: always() && !inputs.prf01_diagnostic
@@ -965,6 +947,7 @@ jobs:
       - prf05-range-scan
       - prf05-query-shapes
       - prf09-extraction
+      - sq-lowering-diff
       - every-budget-has-a-job
     runs-on: ubuntu-latest
     steps:
@@ -989,5 +972,6 @@ jobs:
           check prf05-range-scan "${{ needs.prf05-range-scan.result }}"
           check prf05-query-shapes "${{ needs.prf05-query-shapes.result }}"
           check prf09-extraction "${{ needs.prf09-extraction.result }}"
+          check sq-lowering-diff "${{ needs.sq-lowering-diff.result }}"
           check every-budget-has-a-job "${{ needs.every-budget-has-a-job.result }}"
           $ok

@@ -3583,6 +3583,7 @@ mod tests {
             "prf05-range-scan",
             "prf05-query-shapes",
             "prf09-extraction",
+            "sq-lowering-diff",
             "every-budget-has-a-job",
         ] {
             assert!(
@@ -3591,9 +3592,6 @@ mod tests {
             );
             assert!(gate.contains(job), "budgets-gate does not need {job}");
         }
-        // ADR-0019 amendment 2026-12-25: the owed rows stay outside the gate.
-        assert!(!gate.contains("prf05-query-shapes-owed\n"), "{gate}");
-        assert!(!gate.contains("needs.prf05-query-shapes-owed"), "{gate}");
         let build = job_text("build-app");
         assert!(
             build.contains("cargo build --release -p serat-app"),

@@ -16,14 +16,11 @@
 //! estimate above the warn tier; that is read from the `Plan` and the estimate. The
 //! other is the three rows of [`REPORTED_BY_NAME`], exempt by name until #301.
 //!
-//! `--assert` makes a miss fail the run. It takes the shapes the budgets gate waits for;
-//! `--assert --owed` takes the rows of [`OWED`], breaches already on `main`, which fail
-//! in a job outside the gate until their task lands (ADR-0019 amendment of 2026-12-25,
-//! task #297). With neither flag every shape is reported.
+//! `--assert` makes a miss fail the run; without it the figures are reported. No row is
+//! owed (ADR-0019 amendment of 2026-12-25): every asserted shape is in the gated job.
 //!
 //! ```text
 //! cargo run --release -p budget --bin p2-query -- --assert
-//! cargo run --release -p budget --bin p2-query -- --assert --owed
 //! ```
 
 use std::path::Path;
@@ -158,33 +155,6 @@ const SHAPES: &[Shape] = &[
     },
 ];
 
-/// A row that is red for a breach already on `main`, or a candidate for one: it asserts
-/// here until a hosted or determinate sitting settles it.
-struct Owed {
-    name: &'static str,
-    /// The task that fixes it or rules on the requirement.
-    task: &'static str,
-    /// p50 / p95 ms of the sittings so far, on a shared container at load 12 to 15. Not
-    /// gate figures.
-    figures: &'static str,
-}
-
-const fn owed(name: &'static str, task: &'static str, figures: &'static str) -> Owed {
-    Owed {
-        name,
-        task,
-        figures,
-    }
-}
-
-/// The closed owed list. The owning task's change takes a row out again; no row that
-/// was ever green may be put in.
-const OWED: &[Owed] = &[owed(
-    "folder-sort-by-rollup",
-    "#297",
-    "#242 review 192/304, #297 probe 174/224, after #297 PR 1: #242 139/194, review 128/144",
-)];
-
 /// TC-036-ROLL-SUM, -TASKS and -FILTER (PRD v1.20, #298): reported, never asserted,
 /// with the remainder asserted in their place. **Interim:** by name, whatever the
 /// estimate, until #301 prices a folder or link source by its real row count. #301
@@ -195,31 +165,6 @@ const REPORTED_BY_NAME: &[&str] = &[
     "folder-sort-by-task-sum-rollup",
     "folder-sort-by-filtered-count",
 ];
-
-fn owed_row(name: &str) -> Option<&'static Owed> {
-    OWED.iter().find(|o| o.name == name)
-}
-
-/// What a run takes.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Mode {
-    /// Every shape, judged by nothing.
-    Report,
-    /// The shapes not in [`OWED`], asserted.
-    Gated,
-    /// The rows of [`OWED`], asserted.
-    Owed,
-}
-
-impl Mode {
-    fn takes(self, name: &str) -> bool {
-        match self {
-            Mode::Report => true,
-            Mode::Gated => owed_row(name).is_none(),
-            Mode::Owed => owed_row(name).is_some(),
-        }
-    }
-}
 
 /// ADR-0022 Amendment 1 §1 (a) and (b). Clause (c) is the remainder's own gate.
 fn exempt(plan: &Plan, estimate: u64) -> bool {
@@ -314,7 +259,7 @@ fn load() -> String {
 }
 
 /// Every shape, then the names that are held to the limit and miss it.
-fn measure_all(work: &Path, mode: Mode) -> Result<(), String> {
+fn measure_all(work: &Path, assert: bool) -> Result<(), String> {
     let conn = schema::open(&index_path(work)).map_err(|e| e.to_string())?;
     let folder: String = conn
         .query_row(
@@ -366,10 +311,7 @@ fn measure_all(work: &Path, mode: Mode) -> Result<(), String> {
             misses.push(format!("{name} p95 {p95:.1} ms"));
         }
     };
-    for shape in SHAPES.iter().filter(|s| mode.takes(s.name)) {
-        if let Some(row) = owed_row(shape.name) {
-            println!("{}: owed, task {} ({})", row.name, row.task, row.figures);
-        }
+    for shape in SHAPES {
         let text = shape
             .text
             .replace("{folder}", &folder)
@@ -400,39 +342,28 @@ fn measure_all(work: &Path, mode: Mode) -> Result<(), String> {
 
     println!("load after the shapes: {}", load());
 
-    let set = match mode {
-        Mode::Owed => "owed",
-        Mode::Report | Mode::Gated => "gated",
-    };
     if misses.is_empty() {
-        println!("NFR-PRF-05: {gated} {set} shapes, every p95 <= {LIMIT_MS} ms");
+        println!("NFR-PRF-05: {gated} gated shapes, every p95 <= {LIMIT_MS} ms");
         return Ok(());
     }
     let report = format!(
-        "NFR-PRF-05: {} of {gated} {set} shapes over {LIMIT_MS} ms: {}",
+        "NFR-PRF-05: {} of {gated} gated shapes over {LIMIT_MS} ms: {}",
         misses.len(),
         misses.join("; ")
     );
-    if mode == Mode::Report {
+    if assert {
+        Err(report)
+    } else {
         println!("{report} (reported, not asserted: no --assert)");
         Ok(())
-    } else {
-        Err(report)
     }
 }
 
 fn run() -> Result<(), String> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let mode = match args.as_slice() {
-        [] => Mode::Report,
-        ["--assert"] => Mode::Gated,
-        ["--assert", "--owed"] => Mode::Owed,
-        other => {
-            return Err(format!(
-                "unknown arguments {other:?}; expected --assert [--owed]"
-            ));
-        }
+    let assert = match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
+        [] => false,
+        [flag] if flag == "--assert" => true,
+        other => return Err(format!("unknown arguments {other:?}; expected --assert")),
     };
     let vault = ensure_vault("20k")?;
     let work = std::env::temp_dir().join(format!("p2-query-{}", std::process::id()));
@@ -440,7 +371,7 @@ fn run() -> Result<(), String> {
     let source = serat_vault::Vault::open(&vault.path).map_err(|e| e.to_string())?;
     rebuild(&source, &CommonMarkParser, &vault.path, &work).map_err(|e| e.to_string())?;
 
-    let measured = measure_all(&work, mode);
+    let measured = measure_all(&work, assert);
     let _ = std::fs::remove_dir_all(&work);
     measured
 }
@@ -505,37 +436,13 @@ mod tests {
         assert!(!exempt(&narrowed, WARN_WORK + 1));
     }
 
-    /// PRD v1.20: a row reported by name has a remainder to assert, and is not owed.
+    /// PRD v1.20: a row reported by name has a remainder to assert.
     #[test]
     fn a_row_reported_by_name_is_gated_through_its_remainder() {
         for name in REPORTED_BY_NAME {
             let found: Vec<_> = SHAPES.iter().filter(|s| s.name == *name).collect();
             assert_eq!(found.len(), 1, "{name}");
             assert!(found[0].remainder.is_some(), "{name}");
-            assert!(Mode::Gated.takes(name), "{name}");
-        }
-    }
-
-    /// ADR-0019 amendment of 2026-12-25: every owed row names a shape and a task, and
-    /// the two asserting runs split the shapes between them.
-    #[test]
-    fn the_owed_list_and_the_gated_set_partition_the_shapes() {
-        for row in OWED {
-            assert_eq!(
-                SHAPES.iter().filter(|s| s.name == row.name).count(),
-                1,
-                "{}",
-                row.name
-            );
-            assert!(row.task.starts_with('#'), "{}", row.name);
-        }
-        for shape in SHAPES {
-            assert!(Mode::Gated.takes(shape.name) != Mode::Owed.takes(shape.name));
-            assert!(
-                shape.remainder.is_none() || Mode::Gated.takes(shape.name),
-                "{}: an exempt shape is not an owed one",
-                shape.name
-            );
         }
     }
 }
