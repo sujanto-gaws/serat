@@ -8,8 +8,11 @@
 //!
 //! [`Reader`]: serat_index::Reader
 
-use std::sync::Arc;
+use std::sync::{Arc, Once};
 
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use jiff::{Timestamp, Zoned};
 use serat_core::query::{ColumnKind, ViewKind};
 use serat_index::query::Value;
 use serat_sq::{Code, Diagnostic};
@@ -39,7 +42,7 @@ impl AppState {
         let today = match &args.today {
             Some(today) if is_day(today) => today.clone(),
             Some(_) => return Err(bad_today()),
-            None => chrono::Local::now().format("%Y-%m-%d").to_string(),
+            None => day_of(&Timestamp::now().to_zoned(system_zone())),
         };
         let request = QueryRequest {
             text: &args.text,
@@ -68,10 +71,28 @@ impl AppState {
     }
 }
 
-/// A calendar day written `YYYY-MM-DD`, and nothing chrono merely tolerates.
+/// The user's time zone, or UTC where the system's cannot be read (lowering.md
+/// §2), which is said once.
+fn system_zone() -> TimeZone {
+    static SAID: Once = Once::new();
+    TimeZone::try_system().unwrap_or_else(|err| {
+        SAID.call_once(|| eprintln!("serat: no local time zone, `today` is UTC's day: {err}"));
+        TimeZone::UTC
+    })
+}
+
+/// The calendar day in `now`'s own time zone, never UTC's (lowering.md §2).
+fn day_of(now: &Zoned) -> String {
+    now.date().to_string()
+}
+
+/// A calendar day written `YYYY-MM-DD`, and none of the other forms jiff parses.
 fn is_day(text: &str) -> bool {
-    chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d")
-        .is_ok_and(|day| day.format("%Y-%m-%d").to_string() == text)
+    // The length refuses jiff's six-digit signed years, which round-trip too.
+    text.len() == 10
+        && text
+            .parse::<Date>()
+            .is_ok_and(|day| day.to_string() == text)
 }
 
 /// The override is not in the query text, so the range is empty.
