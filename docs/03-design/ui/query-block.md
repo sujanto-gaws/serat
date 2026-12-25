@@ -43,7 +43,7 @@ Order from the top: refusal, warnings, the view, the truncation line. Text is `-
 | Index unavailable | `index_unavailable` | One refusal line per index state | None |
 | Failed | Any other rejection | `The query could not be run.` | None |
 
-A re-run keeps the old rows on screen until the new answer arrives, and an identical answer redraws nothing. A cached answer of more than 500 cells (rows times columns) is drawn after the current task (NFR-PRF-02); task #290 measures that bound. The contract caps a result at 500 rows and returns it in one piece, so architecture §9.1's "first page immediately" is met by drawing those rows off the update cycle; nothing streams.
+A re-run keeps the old rows on screen until the new answer arrives, and an identical answer redraws nothing. An answer of more than 50 cells (rows times columns) shows its header and reserved room at once, and its rows are appended in chunks, each after a painted frame (NFR-PRF-02, task #309). Over a result already shown, the new one is built out of sight and replaces it when whole; an answer that arrives meanwhile is drawn after it. The contract caps a result at 500 rows and returns it in one piece, so architecture §9.1's "first page immediately" is met by drawing those rows in chunks off the update cycle; nothing streams from the engine.
 
 **Warning band.** One line per warning: `accent-secondary-bg` fill, 3px left rule in `accent-secondary`, `text-primary`. It sits above the view, because a note under 500 rows is not seen.
 
@@ -178,7 +178,7 @@ Not yet (#308): an `sq` fence inside a callout stays callout text, and a `#^bloc
 
 1. **Ratified:** fence detection (closed, non-empty `sq` fences), rendered outside the selection and raw inside it, and the diagnostic marks in the source.
 2. **Ratified:** `QueryRunner` as built: 200ms settle, cache per path and text, re-run on `index://changed` and on ready, rows kept only through `types_updating`.
-3. **Ratified:** `Running query…`, the deferred draw over 500 cells (measured by #290), no redraw of an identical state, text nodes only, `Esc` back to the editor.
+3. **Ratified:** `Running query…`, the deferred draw of a large answer (measured by #290, chunked by #309), no redraw of an identical state, text nodes only, `Esc` back to the editor.
 4. **Ratified:** blank for missing values, dates in `<time>`, numbers right-aligned, list joining, group labels with counts, `No value`.
 5. **Changed:** warnings move above the view; the truncation line stays below.
 6. **Changed:** warning, refusal, empty and truncation wording, per `index-state-copy.md`; estimates are rounded to two significant figures; unresolved targets gain `[[ ]]` and stop at three.

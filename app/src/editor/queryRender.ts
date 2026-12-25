@@ -3,6 +3,7 @@
 // Display only: every value becomes a text node, never markup.
 
 import { describeIndexState, describeRebuildReason } from "@/stores/vault";
+import type { DrawStep } from "@/editor/queryDraw";
 import { parseLinkInner } from "@/editor/linkState";
 import type { BlockMemory, QueryState } from "@/editor/queryRunner";
 import { numericValue, sortRows } from "@/editor/querySort";
@@ -38,6 +39,8 @@ export interface RenderContext {
   sorted?(message: string | null): void;
   /** Puts the caret at `offset` of the block's source. */
   editQuery?(offset: number): void;
+  /** Present: rows are not appended but queued here, in document order, for a chunked draw (queryDraw.ts). */
+  later?: DrawStep[];
 }
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -55,6 +58,17 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text 
   if (className) node.className = className;
   if (text) node.textContent = text;
   return node;
+}
+
+/** Appends a row, now or in its turn of a chunked draw. */
+function addRow(ctx: RenderContext, parent: Node, build: () => Node): void {
+  if (ctx.later) ctx.later.push(() => parent.appendChild(build()));
+  else parent.appendChild(build());
+}
+
+/** A view whose rows do not stack one to a line says what height to hold for a chunked draw. */
+function holds(view: HTMLElement, lines: number): void {
+  view.dataset.reserve = `calc(var(--serat-type-ui-line) * ${lines})`;
 }
 
 const count = (n: number): string => n.toLocaleString("en-US");
@@ -259,8 +273,8 @@ function table(answer: QueryAnswer, ctx: RenderContext): HTMLElement {
       th.colSpan = Math.max(answer.columns.length + (noteColumn ? 1 : 0), 1);
       body.insertRow().append(th);
     }
-    for (const row of isSorted(answer, ctx) ? sortRows(section.rows, answer, ctx.memory.sort!) : section.rows) {
-      const tr = body.insertRow();
+    const tableRow = (row: QueryRow): HTMLTableRowElement => {
+      const tr = el("tr");
       if (noteColumn) {
         const td = tr.insertCell();
         if (row.source && needsNoteLink(answer, row)) td.append(noteLink(row.source.path, ctx));
@@ -272,6 +286,10 @@ function table(answer: QueryAnswer, ctx: RenderContext): HTMLElement {
         appendCell(td, answer, row, index, ctx);
         tr.append(td);
       });
+      return tr;
+    };
+    for (const row of isSorted(answer, ctx) ? sortRows(section.rows, answer, ctx.memory.sort!) : section.rows) {
+      addRow(ctx, body, () => tableRow(row));
     }
     out.append(body);
   }
@@ -282,9 +300,11 @@ function table(answer: QueryAnswer, ctx: RenderContext): HTMLElement {
 function items(answer: QueryAnswer, rows: QueryRow[], ctx: RenderContext): HTMLUListElement {
   const ul = el("ul", "serat-query-list");
   for (const row of rows) {
-    const li = el("li");
-    li.append(summary(answer, row, ctx));
-    ul.append(li);
+    addRow(ctx, ul, () => {
+      const li = el("li");
+      li.append(summary(answer, row, ctx));
+      return li;
+    });
   }
   return ul;
 }
@@ -292,6 +312,7 @@ function items(answer: QueryAnswer, rows: QueryRow[], ctx: RenderContext): HTMLU
 function list(answer: QueryAnswer, ctx: RenderContext): HTMLElement {
   const out = el("div");
   out.dataset.roving = "list";
+  holds(out, answer.rows.length);
   if (!answer.view.grouped) {
     out.append(items(answer, answer.rows, ctx));
     return out;
@@ -308,7 +329,9 @@ function list(answer: QueryAnswer, ctx: RenderContext): HTMLElement {
 function board(answer: QueryAnswer, ctx: RenderContext): HTMLElement {
   const out = el("div", "serat-query-board serat-query-scroll");
   out.dataset.roving = "board";
-  for (const group of groups(answer.rows)) {
+  const columns = groups(answer.rows);
+  holds(out, Math.max(...columns.map((group) => group.rows.length)) + 1); // the tallest column and its name
+  for (const group of columns) {
     const column = el("section", "serat-query-column");
     const name = `${group.label} (${count(group.rows.length)})`;
     column.setAttribute("aria-label", name);
@@ -409,6 +432,13 @@ function calendar(answer: QueryAnswer, ctx: RenderContext): HTMLElement {
       if (rows) td.append(...dayRows(answer, rows, date, ctx));
     }
     while (tr.cells.length < 7) tr.insertCell();
+    // Each week is as tall as its fullest day (its number, its rows, `more`); then what is undated.
+    let lines = undated.length + 3;
+    for (const week of body.rows) {
+      const busiest = Math.max(...[...week.cells].map((cell) => (ctx.memory.openDays.has(cell.dataset.date ?? "") ? byDay.get(cell.dataset.date!)!.length : Math.min(byDay.get(cell.dataset.date ?? "")?.length ?? 0, DAY_ROWS + 1))));
+      lines += 1 + busiest;
+    }
+    holds(out, lines);
     out.append(tbl);
   }
   if (undated.length > 0) {
@@ -440,7 +470,7 @@ function coverCandidates(row: QueryRow): string[] {
 
 function cards(answer: QueryAnswer, rows: QueryRow[], ctx: RenderContext): HTMLUListElement {
   const ul = el("ul", "serat-query-gallery");
-  for (const row of rows) {
+  const card = (row: QueryRow): HTMLLIElement => {
     const li = el("li", "serat-query-card");
     const cover = el("div", "serat-query-cover");
     // Filled once the links are resolved (queryLinks.ts).
@@ -450,14 +480,17 @@ function cards(answer: QueryAnswer, rows: QueryRow[], ctx: RenderContext): HTMLU
     fallback.setAttribute("aria-hidden", "true");
     cover.append(fallback);
     li.append(cover, summary(answer, row, ctx));
-    ul.append(li);
-  }
+    return li;
+  };
+  for (const row of rows) addRow(ctx, ul, () => card(row));
   return ul;
 }
 
 function gallery(answer: QueryAnswer, ctx: RenderContext): HTMLElement {
   const out = el("div");
   out.dataset.roving = "gallery";
+  // A first guess, three 4:3 cards to a line; queryBlock.ts measures the cards once some are drawn.
+  out.dataset.reserve = `calc((9em + 3 * var(--serat-type-ui-line)) * ${Math.ceil(answer.rows.length / 3)})`;
   if (!answer.view.grouped) out.append(cards(answer, answer.rows, ctx));
   else {
     for (const group of groups(answer.rows)) {
@@ -579,8 +612,8 @@ function line(className: string, text: string, ownWording: boolean): HTMLDivElem
   return out;
 }
 
-/** The block's body and the one line a screen reader hears when it changes. */
-export function renderQueryState(state: QueryState, ctx: RenderContext): { body: Node[]; announcement: string } {
+/** The block's body, the part of it that is the view, and the one line a screen reader hears when it changes. */
+export function renderQueryState(state: QueryState, ctx: RenderContext): { body: Node[]; view: HTMLElement | null; announcement: string } {
   const body: Node[] = [];
   const error = state.error;
   const problems = refusal(state);
@@ -588,9 +621,10 @@ export function renderQueryState(state: QueryState, ctx: RenderContext): { body:
   if (error !== null && error !== "failed" && error.kind === "sq_compile") body.push(compileError(problems[0], error.diagnostics, ctx));
   else for (const problem of problems) body.push(line("serat-query-refusal", problem, costly));
   const answer = state.answer;
+  let shown: HTMLElement | null = null;
   if (answer) {
     for (const warning of answer.warnings) body.push(line("serat-query-warning", warningText(warning), warning.code === "expensive"));
-    body.push(view(answer, ctx));
+    body.push((shown = view(answer, ctx)));
     if (answer.truncated) {
       const n = answer.rows.length;
       const rest = isSorted(answer, ctx) ? ", sorted among those shown. Add sort to the query to sort them all." : ". Narrow the query or add limit to choose which.";
@@ -604,5 +638,5 @@ export function renderQueryState(state: QueryState, ctx: RenderContext): { body:
         ? problems.slice(0, 2)
         : [...problems];
   said.push(...(answer?.warnings ?? []).map(warningText));
-  return { body, announcement: said.join(" ") };
+  return { body, view: shown, announcement: said.join(" ") };
 }
