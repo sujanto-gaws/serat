@@ -4,7 +4,7 @@
 //! its first argument says, so the tests can watch the sandbox stop it. Run through a
 //! link called `serat-extract-<format>` it speaks `contracts/extractor.rs` to the
 //! supervisor, well or badly as the name of the link's directory says (the supervisor
-//! passes no argument and no environment). The PDF worker (#257) replaces this.
+//! passes no argument and no environment). The real workers are the other binaries.
 
 #[path = "spike/protocol.rs"]
 mod protocol;
@@ -64,6 +64,15 @@ fn main() -> ExitCode {
                 let block = vec![1u8; usize::try_from(memory).unwrap_or(usize::MAX)];
                 writeln!(io::stdout(), "{}", std::hint::black_box(&block).len())
             })
+        }
+        // A worker turns a parser's panic into an answer, so unwinding must not
+        // need a call the list lacks.
+        "panic" => {
+            std::panic::set_hook(Box::new(|_| {}));
+            std::panic::catch_unwind(|| panic!("expected"))
+                .err()
+                .map(drop)
+                .ok_or_else(|| io::ErrorKind::Other.into())
         }
         "hang" => loop {
             std::hint::spin_loop();

@@ -2,13 +2,13 @@
 
 **Status:** spike result (task #244). Linux is implemented and tested; Windows and macOS are designed from their documentation and **nothing on either has been run**.
 **Serves:** NFR-SEC-03, NFR-REL-03, FR-BIN-07, NFR-PRF-09. **Honours:** ADR-0004, ADR-0024, C-02. **Threats:** T-03, T-06.
-**Code:** the child's confinement in `crates/serat-extract-worker` (`sandbox`, the `serat-extract-spike` child, `tests/sandbox.rs`); the parent in `crates/serat-extract` (`child`, task #256).
+**Code:** the PDF parser in `crates/serat-extract-worker` (`pdf`, the protocol loop `worker`, the `serat-extract-pdf` binary, `tests/pdf.rs`; task #257); the child's confinement in `crates/serat-extract-worker` (`sandbox`, the `serat-extract-spike` child, `tests/sandbox.rs`); the parent in `crates/serat-extract` (`child`, task #256).
 
 ## What the spike shows
 
 The child confines itself, reads one inherited descriptor (fd 0) to its end and writes stdout. The parent puts the memory limit on it before sending any input, and kills it on the clock. The tests show that `openat`, `socket`, `connect` and a read of any other descriptor each kill the child, and that the same calls succeed in an unconfined control arm.
 
-The supervisor is `serat-extract` (ADR-0024, task #256). It speaks `contracts/extractor.rs`, puts the memory limit on the child, keeps the clock and spawns every worker from one thread that outlives them, which `PR_SET_PDEATHSIG` needs. `run` and `ExtractError` are now test support only (`crates/serat-extract-worker/tests/parent/mod.rs`), for the sandbox's own tests. Run through a link named `serat-extract-<format>`, the spike child speaks the protocol and stands in for a worker in the supervisor's tests; no format is parsed. The allow-list is pinned beside the extractor versions (`a_changed_allow_list_requires_a_look_at_every_extractor_version`, ADR-0024 Amendment 1 §2). On Linux the supervisor also runs each worker at niceness 10 (ADR-0024 decision 4 item 2). No worker runs on Windows or macOS yet, and the lowered priority there is owed with their confinement (#258, #259).
+The supervisor is `serat-extract` (ADR-0024, task #256). It speaks `contracts/extractor.rs`, puts the memory limit on the child, keeps the clock and spawns every worker from one thread that outlives them, which `PR_SET_PDEATHSIG` needs. `run` and `ExtractError` are now test support only (`crates/serat-extract-worker/tests/parent/mod.rs`), for the sandbox's own tests. Run through a link named `serat-extract-<format>`, the spike child speaks the protocol and stands in for a worker in the supervisor's tests; no format is parsed by it; the PDF worker is described in [Formats](#formats). The allow-list is pinned beside the extractor versions (`a_changed_allow_list_requires_a_look_at_every_extractor_version`, ADR-0024 Amendment 1 §2). On Linux the supervisor also runs each worker at niceness 10 (ADR-0024 decision 4 item 2). No worker runs on Windows or macOS yet, and the lowered priority there is owed with their confinement (#258, #259).
 
 ## Three operating systems
 
@@ -28,6 +28,26 @@ The workspace forbids `unsafe`, so each platform needs a maintained crate with a
 ### Why `seccompiler`
 
 It is pure Rust with one dependency (`libc`), maintained by the rust-vmm project for Firecracker, and Apache-2.0 OR BSD-3-Clause. Rejected: `libseccomp` (bindings that need the C library at build and run time), `extrasafe` (a layer of preset rules over `seccompiler`, more than this list needs) and `syscallz` (also over the C library). Landlock restricts paths, which a worker that opens nothing does not need; see the first finding below for when it would.
+
+## Formats
+
+| Format | Read | Not read |
+|---|---|---|
+| PDF | The text operators of each page and of the form XObjects it draws, mapped to Unicode by the font's `ToUnicode` map or encoding. One `para` block per page that has text, located `p:n` (a page past 64 KiB of text is split under one locator); the page count; `needs_ocr` when no page has text. An invisible (OCR) text layer is read like any other. A file encrypted with an empty user password is read | Images (no OCR); form fields; annotations; the outline; the information dictionary (title, author, dates) and XMP, **for which `contracts/extractor.rs` has no field**; byte or character offsets, which the contract's locators do not carry. Word and line breaks are inferred from the text operators, not measured from glyph widths, and follow content-stream order |
+
+PDF failures: a file that needs a password is `encrypted`; a security handler that is not read, and an object or cross-reference stream that expands past 64 MiB, are `unsupported`; a file with no readable page, and a parser panic, are `malformed`. A page whose content, or a form, passes a bound (64 MiB of content for a page, forms 4 deep, 4096 forms for a page) is left out in whole or part and the result is `truncated`. A refused allocation aborts and is `crashed`, and so is one known parser flaw: `lopdf` resolves a chain of indirect stream lengths by unbounded recursion, so a crafted chain of some thousands overflows the stack. The process boundary holds it to that file.
+
+## Dependencies
+
+Third-party parsers in the worker (NFR-SEC-07). The supervisor links none of them.
+
+| Crate | For | Licence | Maintenance (read 2026-12-25) | Transitive |
+|---|---|---|---|---|
+| `lopdf` 0.48, default features off | PDF | MIT | J-F-Liu/lopdf, on crates.io since 2016; eight releases from June to December 2026 | 53 crates, 25 of them new to `Cargo.lock`; all permissive and on the `deny.toml` list. Pure Rust: no `links` key and no C build (`zlib-rs`, `miniz_oxide`) |
+
+Default features are off because `rayon` starts threads, which the allow-list kills. The encryption crates (`aes`, `md-5`, `sha2` and their like) cannot be switched off.
+
+Rejected: `pdf-extract` (built on `lopdf`, and prints to stdout, which is the protocol's); `hayro-interpret` (a renderer: text would be rebuilt glyph by glyph, with image and font codecs in the process that are not needed for text).
 
 ## When the sandbox cannot be set up
 
@@ -69,7 +89,7 @@ To repeat: `cargo test --release -p serat-extract-worker --test spawn_cost -- --
 ## Not verified
 
 - aarch64 Linux: the list was run on x86_64 only, and libc's calls differ by architecture and version. A call missing from the list kills the worker, so each target needs the tests run on it.
-- A real parser under this list. A library that starts a thread, reads the clock through a system call or maps a file will be killed, and the list is then reviewed rather than widened by default.
+- Each real parser under this list. A library that starts a thread, reads the clock through a system call or maps a file will be killed, and the list is then reviewed rather than widened by default. `lopdf` (#257) runs under the list unchanged, on x86_64, in debug and release, over the tests' files; fonts and filters those do not use have not been run.
 - Debug builds allow `fcntl(F_GETFD)`, which std uses there before closing a file. Release builds do not.
 
 ## Follow-up tasks
@@ -78,7 +98,7 @@ To repeat: `cargo test --release -p serat-extract-worker --test spawn_cost -- --
 |---|---|---|---|
 | #255 | Amend `contracts/extractor.rs` for findings 1 and 2 (done: ADR-0024 Amendment 1) | architect | NFR-SEC-03 |
 | #256 | `[P2/impl]` `serat-extract`: supervisor and cache on this sandbox (done) | rust-core-dev | FR-BIN-07, FR-BIN-08, NFR-REL-03 |
-| #257 | `[P2/impl]` PDF worker, then one task per format in D6's order | rust-core-dev | FR-BIN-05, FR-BIN-06 |
+| #257 | `[P2/impl]` PDF worker (done), then one task per format in D6's order | rust-core-dev | FR-BIN-05, FR-BIN-06 |
 | #258 | `[P2/impl]` Windows confinement: AppContainer and job object | rust-core-dev | NFR-SEC-03 |
 | #259 | `[P2/impl]` macOS confinement, including a memory limit | rust-core-dev | NFR-SEC-03 |
 | #260 | `[P2/impl]` the extraction queue in `serat-index` (ADR-0024 decision 4) | rust-core-dev | FR-BIN-09 |
