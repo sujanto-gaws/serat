@@ -443,6 +443,31 @@ fn a_composite_font_without_a_unicode_map_is_left_out_and_said_to_be() {
 }
 
 #[test]
+fn a_code_a_partial_unicode_map_leaves_out_is_dropped_and_said_to_be() {
+    let cmap = b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n\
+        /CMapName /Adobe-Identity-UCS def\n\
+        1 begincodespacerange <0000> <FFFF> endcodespacerange\n\
+        2 beginbfchar <0001> <0048> <0002> <0069> endbfchar\n\
+        endcmap CMapName currentdict /CMap defineresource pop end end\n";
+    let mut doc = document(&[b"BT /F1 12 Tf <000100090002> Tj ET".to_vec()]);
+    let map = doc.add_object(Stream::new(dictionary! {}, cmap.to_vec()));
+    let font = doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type0", "Encoding" => "Identity-H", "ToUnicode" => map,
+    });
+    let tree = doc
+        .catalog()
+        .and_then(|c| c.get(b"Pages")?.as_reference())
+        .expect("tree");
+    doc.get_dictionary_mut(tree).expect("tree").set(
+        "Resources",
+        dictionary! { "Font" => dictionary! { "F1" => font } },
+    );
+    let run = run(&saved(doc), Limits::default());
+    assert!(done(&run).truncated);
+    assert_eq!(run.blocks, [("p:1".to_owned(), "Hi".to_owned())]);
+}
+
+#[test]
 fn restoring_the_graphics_state_restores_the_font() {
     let unread = dictionary! {
         "Type" => "Font", "Subtype" => "Type0", "Encoding" => "Identity-H",
