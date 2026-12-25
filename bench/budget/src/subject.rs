@@ -446,6 +446,101 @@ pub fn full_rebuild(vault: &Path, index_dir: &Path) -> Result<RebuildTiming, Str
     })
 }
 
+/// One rebuild of the vault with nine notes in ten stored online only (ADR-0018 brief A,
+/// NFR-PRF-04's second arm).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NotLocalTiming {
+    /// Entry to `rebuild()` until it returns.
+    pub total: Duration,
+    /// Rows in `notes`.
+    pub rows: usize,
+    /// Files marked not local.
+    pub marked: usize,
+    /// Rows with `local = 0`.
+    pub path_only: usize,
+    /// `load` calls for a marked file.
+    pub marked_loads: usize,
+    /// Blocks and links belonging to a path-only row.
+    pub derived_from_path_only: usize,
+}
+
+/// The vault with every note but each tenth marked not local, counting the loads it
+/// should never see.
+struct MostlyOnline {
+    vault: serat_vault::Vault,
+    marked: std::sync::Mutex<std::collections::HashSet<String>>,
+    loads: std::sync::atomic::AtomicUsize,
+}
+
+impl serat_core::NoteSource for MostlyOnline {
+    fn entries(&self) -> Result<Vec<serat_core::SourceEntry>, serat_core::VaultError> {
+        let mut entries = self.vault.walk()?;
+        let mut marked = self.marked.lock().expect("lock");
+        let notes = entries
+            .iter_mut()
+            .filter(|entry| entry.kind == serat_core::NoteKind::Note);
+        for (i, entry) in notes.enumerate() {
+            if i % 10 != 0 {
+                entry.local = Some(false);
+                marked.insert(entry.path.to_string());
+            }
+        }
+        Ok(entries)
+    }
+
+    fn load(
+        &self,
+        path: &serat_core::VaultPath,
+    ) -> Result<serat_core::LoadedNote, serat_core::VaultError> {
+        if self.marked.lock().expect("lock").contains(path.as_str()) {
+            self.loads
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return Err(serat_core::VaultError::Io {
+                path: path.to_string(),
+                message: "a not-local file was loaded".to_owned(),
+            });
+        }
+        self.vault.load(path)
+    }
+}
+
+/// [`full_rebuild`] over the same vault, mostly not local.
+///
+/// # Errors
+/// The vault cannot be opened, the rebuild fails or the index cannot be read back.
+pub fn not_local_rebuild(vault: &Path, index_dir: &Path) -> Result<NotLocalTiming, String> {
+    let source = MostlyOnline {
+        vault: serat_vault::Vault::open(vault).map_err(|err| err.to_string())?,
+        marked: std::sync::Mutex::default(),
+        loads: std::sync::atomic::AtomicUsize::new(0),
+    };
+    let parser = serat_parse::CommonMarkParser;
+    let started = Instant::now();
+    let report = serat_index::rebuild(&source, &parser, vault, index_dir)
+        .map_err(|err| format!("rebuild failed: {err}"))?;
+    let total = started.elapsed();
+    let conn =
+        serat_index::open(&serat_index::index_path(index_dir)).map_err(|err| err.to_string())?;
+    let count = |sql: &str| -> Result<usize, String> {
+        conn.query_row(sql, [], |row| row.get::<_, i64>(0))
+            .map(|n| n as usize)
+            .map_err(|err| err.to_string())
+    };
+    Ok(NotLocalTiming {
+        total,
+        rows: report.notes,
+        marked: source.marked.lock().expect("lock").len(),
+        path_only: count("SELECT count(*) FROM notes WHERE local = 0")?,
+        marked_loads: source.loads.load(std::sync::atomic::Ordering::Relaxed),
+        derived_from_path_only: count(
+            "SELECT (SELECT count(*) FROM blocks b JOIN notes n ON n.id = b.note_id
+                      WHERE n.local = 0)
+                  + (SELECT count(*) FROM links l JOIN notes n ON n.id = l.src_note
+                      WHERE n.local = 0)",
+        )?,
+    })
+}
+
 /// One `open_or_rebuild` call, timed, and what it found.
 #[derive(Clone, Copy, Debug)]
 pub struct OpenCheckTiming {

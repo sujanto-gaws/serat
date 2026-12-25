@@ -4,7 +4,8 @@
 //! **US-35**. Measured against the 20k benchmark vault, whose digest is checked
 //! against the canonical one before the clock starts.
 //!
-//! The measurement itself is `budget::measure_full_rebuild`, in the library
+//! The measurement itself is `budget::measure_full_rebuild_both_arms` (the second arm
+//! rebuilds with nine notes in ten not local, ADR-0018), in the library
 //! rather than here. P0 finding F-27 was four mutations that no test noticed,
 //! and every one of them was in a job binary that nothing covered — including
 //! deleting the note-count guard, which is the only thing standing between a
@@ -21,9 +22,9 @@
 
 use std::process::ExitCode;
 
-use budget::{PRF04_FULL_REBUILD, measure_full_rebuild, run_job};
+use budget::{PRF04_FULL_REBUILD, measure_full_rebuild_both_arms, run_job};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    run_job(&PRF04_FULL_REBUILD, &args, measure_full_rebuild)
+    run_job(&PRF04_FULL_REBUILD, &args, measure_full_rebuild_both_arms)
 }
