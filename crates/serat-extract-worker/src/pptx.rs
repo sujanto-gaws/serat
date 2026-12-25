@@ -337,22 +337,36 @@ fn presentation(
     let mut found = Presentation::default();
     let mut root = false;
     let mut listed = false;
+    // Sections repeat the list's names further down, in `extLst`: only the
+    // presentation's own child is the slide list.
+    let mut depth = 0usize;
     let cut = walk(archive, main, SIDE_PART_BYTES, |node| {
         match node {
-            Node::Open(b"presentation", _) => root = true,
-            Node::Open(b"sldIdLst", _) => listed = true,
-            Node::Close(b"sldIdLst") => listed = false,
-            Node::Open(b"sldId", start) if listed => {
-                found.count = found.count.saturating_add(1);
-                if found.slides.len() < SLIDES {
-                    found
-                        .slides
-                        .push(relationship_id(start).unwrap_or_default());
-                } else {
-                    out.truncate();
+            Node::Open(name, start) => {
+                depth += 1;
+                match (depth, name) {
+                    (1, b"presentation") => root = true,
+                    (2, b"sldIdLst") => listed = true,
+                    (3, b"sldId") if listed => {
+                        found.count = found.count.saturating_add(1);
+                        if found.slides.len() < SLIDES {
+                            found
+                                .slides
+                                .push(relationship_id(start).unwrap_or_default());
+                        } else {
+                            out.truncate();
+                        }
+                    }
+                    _ => {}
                 }
             }
-            _ => {}
+            Node::Close(_) => {
+                if depth == 2 {
+                    listed = false;
+                }
+                depth = depth.saturating_sub(1);
+            }
+            Node::Text(_) => {}
         }
         true
     })?;

@@ -279,6 +279,49 @@ fn groups_nested_too_deeply_are_malformed() {
     fails(&grouped(256), "malformed");
 }
 
+/// PowerPoint's sections list the slides a second time, inside `extLst`.
+#[test]
+fn sections_do_not_list_slides_again() {
+    let p14 = "http://schemas.microsoft.com/office/powerpoint/2010/main";
+    let listed = presentation(&["rId1".to_owned(), "rId2".to_owned()]).replace(
+        "</p:presentation>",
+        &format!(
+            r#"<p:extLst><p:ext><p14:sectionLst xmlns:p14="{p14}"><p14:section name="s"><p14:sldIdLst><p14:sldId id="256"/><p14:sldId id="257"/></p14:sldIdLst></p14:section></p14:sectionLst></p:ext></p:extLst></p:presentation>"#
+        ),
+    );
+    let (slides, blocks, truncated) = extracted(&deck(
+        &[
+            (slide(&shape(None, &["one"])), None),
+            (slide(&shape(None, &["two"])), None),
+        ],
+        &[("ppt/presentation.xml", listed.as_bytes())],
+    ));
+    assert_eq!((slides, truncated), (2, false));
+    assert_eq!(
+        shapes(&blocks),
+        [("para", "s:1", "one"), ("para", "s:2", "two")]
+    );
+}
+
+#[test]
+fn an_id_that_names_no_slide_is_skipped_and_truncates() {
+    let ids = ["layout", "rId1"].map(str::to_owned);
+    let rels = relationships(&format!(
+        "{}{}",
+        relationship("layout", "slideLayout", "slides/slide1.xml"),
+        relationship("rId1", "slide", "slides/slide1.xml")
+    ));
+    let (slides, blocks, truncated) = extracted(&deck(
+        &[(slide(&shape(None, &["here"])), None)],
+        &[
+            ("ppt/presentation.xml", presentation(&ids).as_bytes()),
+            ("ppt/_rels/presentation.xml.rels", rels.as_bytes()),
+        ],
+    ));
+    assert_eq!((slides, truncated), (2, true));
+    assert_eq!(shapes(&blocks), [("para", "s:2", "here")]);
+}
+
 #[test]
 fn the_slide_list_orders_the_slides() {
     let parts = [
