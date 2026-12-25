@@ -435,7 +435,7 @@ I did not run the uncapped default (three workers) 10 times on vitest 5, so whet
 
 **Fix.** The tests finish the parse before reading the tree or its decorations (`ensureSyntaxTree` followed by an empty update, or `forceParsing` on a view), with a 30 s bound that only a hung parser reaches. 30 of 30 runs of the file passed beside a `cargo check -p serat-app` loop (4 cores, load 43 or more).
 
-**Open (#329).** The same stub fails tests in `blockWidgets.test.ts` and `queryCallout.test.ts`.
+**#329.** `blockWidgets.test.ts` and `queryCallout.test.ts` had the same cause. The wait is now shared (`app/src/test/parse.ts`), and its bound is read from `performance.now`, so a stubbed `Date.now` cannot use it up. The edit sweeps in `blockWidgets.test.ts` finish a partial reparse instead of skipping the edit, so their 1% skip budget is gone. The three files pass with every parse slice of 50 ms or less forced to expire and with the 25 ms stub, and 30 of 30 runs each beside a `cargo check -p serat-app` loop.
 
 ## Reports
 
