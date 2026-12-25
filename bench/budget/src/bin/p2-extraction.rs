@@ -9,7 +9,7 @@
 //! so each real worker has an arm of its own, cold and warm: PDF (#257) over a
 //! three-page fixture, CSV (#292) over 20,000 generated rows, DOCX (#307) over a
 //! generated document of some 200 pages, XLSX (#314) over a generated workbook of
-//! 50,000 cells.
+//! 50,000 cells, PPTX (#320) over a generated deck of 300 slides.
 //!
 //! Arms: cold (empty cache) one asset at a time; warm (full cache, "cache read
 //! time"); cold again with four supervising threads. PNG and JPEG have no extractor.
@@ -180,6 +180,78 @@ fn xlsx() -> Result<Vec<u8>, String> {
             format!("<worksheet {namespace}><sheetData>{rows}</sheetData></worksheet>"),
         ),
     ];
+    package(&parts)
+}
+
+/// Slides of the PPTX fixture.
+const PPTX_SLIDES: u32 = 300;
+
+/// A deck: each slide a title, five points, a table of 4 by 3 and a notes slide.
+fn pptx() -> Result<Vec<u8>, String> {
+    let namespace = "xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"";
+    let types = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let paragraph =
+        |text: String| format!("<a:p><a:r><a:rPr lang=\"en-US\"/><a:t>{text}</a:t></a:r></a:p>");
+    let shape = |kind: &str, paragraphs: String| {
+        format!(
+            "<p:sp><p:nvSpPr><p:cNvPr id=\"2\" name=\"s\"/><p:cNvSpPr/><p:nvPr><p:ph type=\"{kind}\"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/>{paragraphs}</p:txBody></p:sp>"
+        )
+    };
+    let page = |root: &str, shapes: String| {
+        format!("<p:{root} {namespace}><p:cSld><p:spTree>{shapes}</p:spTree></p:cSld></p:{root}>")
+    };
+    let mut parts = Vec::new();
+    let (mut listed, mut rels) = (String::new(), String::new());
+    for n in 1..=PPTX_SLIDES {
+        let seed = n * 100;
+        let points: String = (0..5).map(|p| paragraph(prose(seed + p, 60))).collect();
+        let rows: String = (0..4)
+            .map(|row| {
+                let cells: String = (0..3)
+                    .map(|cell| {
+                        format!(
+                            "<a:tc><a:txBody>{}</a:txBody></a:tc>",
+                            paragraph(prose(seed + 10 + row * 3 + cell, 12))
+                        )
+                    })
+                    .collect();
+                format!("<a:tr h=\"1\">{cells}</a:tr>")
+            })
+            .collect();
+        let shapes = format!(
+            "{}{}<p:graphicFrame><a:graphic><a:graphicData><a:tbl>{rows}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>",
+            shape("title", paragraph(prose(seed + 50, 30))),
+            shape("body", points)
+        );
+        let _ = write!(listed, "<p:sldId id=\"{}\" r:id=\"r{n}\"/>", 255 + n);
+        let _ = write!(
+            rels,
+            "<Relationship Id=\"r{n}\" Type=\"{types}/slide\" Target=\"slides/slide{n}.xml\"/>"
+        );
+        parts.push((format!("ppt/slides/slide{n}.xml"), page("sld", shapes)));
+        parts.push((
+            format!("ppt/slides/_rels/slide{n}.xml.rels"),
+            format!(
+                "<Relationships><Relationship Id=\"r1\" Type=\"{types}/notesSlide\" Target=\"../notesSlides/notesSlide{n}.xml\"/></Relationships>"
+            ),
+        ));
+        parts.push((
+            format!("ppt/notesSlides/notesSlide{n}.xml"),
+            page("notes", shape("body", paragraph(prose(seed + 60, 300)))),
+        ));
+    }
+    parts.push((
+        "ppt/presentation.xml".to_owned(),
+        format!("<p:presentation {namespace}><p:sldIdLst>{listed}</p:sldIdLst></p:presentation>"),
+    ));
+    parts.push((
+        "ppt/_rels/presentation.xml.rels".to_owned(),
+        format!("<Relationships>{rels}</Relationships>"),
+    ));
+    let parts: Vec<(&str, String)> = parts
+        .iter()
+        .map(|(name, content)| (name.as_str(), content.clone()))
+        .collect();
     package(&parts)
 }
 
@@ -371,11 +443,12 @@ fn worker_arm(scratch: &Path, format: Format, content: &[u8]) -> Result<(), Stri
             samples.statistic(Statistic::P95),
         );
         // NFR-PRF-09 is stated per format in MiB/s and pages/s (p2-gate-protocol §2.4).
-        // Only the PDF fixture has pages.
+        // The PDF and PPTX fixtures have pages.
         let seconds: f64 = samples.values().iter().sum::<f64>() / 1e3;
         let runs = WORKER_RUNS as f64;
         let pages = match format {
             Format::Pdf => format!("{:.1} pages/s, ", runs * PDF_PAGES / seconds),
+            Format::Pptx => format!("{:.0} pages/s, ", runs * f64::from(PPTX_SLIDES) / seconds),
             _ => String::new(),
         };
         println!(
@@ -577,6 +650,7 @@ fn run() -> Result<(), String> {
     worker_arm(&scratch, Format::Csv, csv.as_bytes())?;
     worker_arm(&scratch, Format::Docx, &docx()?)?;
     worker_arm(&scratch, Format::Xlsx, &xlsx()?)?;
+    worker_arm(&scratch, Format::Pptx, &pptx()?)?;
     let index = scratch.join("index");
     queued("cold", &index, extractor("queue")?, &assets)?;
     queued("warm", &index, extractor("queue")?, &assets)?;
