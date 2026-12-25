@@ -5,6 +5,10 @@
 //! which counts the fields and code decoys it wrote into the benchmark vault, and the
 //! fixture of `grammar/conformance.md`, read from that file.
 //!
+//! TC-031 is checked both ways: the index holds exactly as many inline rows as the
+//! generator declared, and no row sits in code. The second is read from the files
+//! themselves, so a decoy indexed in place of a dropped field cannot cancel out.
+//!
 //! Here rather than in serat-index because this is the one place allowed to link the
 //! parser and the index together.
 
@@ -43,6 +47,60 @@ fn index_of(work: &TempDir, vault: &Path) -> Connection {
     schema::open(&index_path(&index)).expect("open index")
 }
 
+/// Where a generated note is code: inside a ``` or ~~~ fence, or between the backticks
+/// of a span. This reads only the shapes `vaultgen` writes (fences at column 0, spans
+/// that close on their line); it is an oracle for that vault, not a Markdown parser.
+fn code_ranges(text: &[u8]) -> Vec<std::ops::Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut fence: Option<&[u8]> = None;
+    let mut at = 0;
+    for line in text.split_inclusive(|b| *b == b'\n') {
+        let marker = [&b"```"[..], b"~~~"]
+            .into_iter()
+            .find(|m| line.starts_with(m));
+        if let Some(open) = fence {
+            ranges.push(at..at + line.len());
+            if marker == Some(open) {
+                fence = None;
+            }
+        } else if marker.is_some() {
+            fence = marker;
+        } else {
+            let mut open = None;
+            for (i, _) in line.iter().enumerate().filter(|(_, b)| **b == b'`') {
+                match open.take() {
+                    Some(from) => ranges.push(from..at + i),
+                    None => open = Some(at + i),
+                }
+            }
+        }
+        at += line.len();
+    }
+    ranges
+}
+
+/// `key:: ` occurrences that sit in code: what FR-STR-04 says must give no field.
+fn decoys_in(dir: &Path) -> u32 {
+    let mut found = 0;
+    for entry in std::fs::read_dir(dir).expect("read_dir") {
+        let path = entry.expect("entry").path();
+        let name = path.file_name().expect("name").to_string_lossy();
+        if name.starts_with('.') {
+            continue;
+        }
+        if path.is_dir() {
+            found += decoys_in(&path);
+        } else if name.ends_with(".md") {
+            let text = std::fs::read(&path).expect("read");
+            for range in code_ranges(&text) {
+                let hits = text[range].windows(3).filter(|w| w == b":: ").count();
+                found += u32::try_from(hits).expect("count");
+            }
+        }
+    }
+    found
+}
+
 fn inline_rows_equal_the_manifest(preset_name: &str) {
     let p = preset(preset_name).expect("preset");
     let work = TempDir::new(preset_name);
@@ -58,18 +116,53 @@ fn inline_rows_equal_the_manifest(preset_name: &str) {
         quiet: true,
     })
     .expect("generate");
-    assert!(manifest.content.decoy_fields > 0);
+    let decoys = manifest.content.decoy_fields;
+    assert!(decoys > 0);
+    assert_eq!(decoys_in(&vault), decoys, "the oracle sees every decoy");
 
-    let rows: i64 = index_of(&work, &vault)
-        .query_row(
-            "SELECT count(*) FROM fields WHERE source = 'inline'",
-            [],
-            |r| r.get(0),
+    let conn = index_of(&work, &vault);
+    let mut stmt = conn
+        .prepare(
+            "SELECT n.path, f.byte_start, f.byte_end, f.val_text, f.on_task
+               FROM fields f JOIN notes n ON n.id = f.note_id
+              WHERE f.source = 'inline' ORDER BY n.path, f.byte_start",
         )
-        .expect("count");
+        .expect("prepare");
+    let mut rows = stmt.query([]).expect("query");
+    let (mut count, mut on_task) = (0u32, 0u32);
+    let mut note = (String::new(), Vec::new(), Vec::new());
+    let mut previous = (String::new(), 0);
+    while let Some(row) = rows.next().expect("row") {
+        let path: String = row.get(0).expect("path");
+        let start = usize::try_from(row.get::<_, i64>(1).expect("start")).expect("offset");
+        let end = usize::try_from(row.get::<_, i64>(2).expect("end")).expect("offset");
+        let value: String = row.get(3).expect("value");
+        if note.0 != path {
+            let text = std::fs::read(vault.join(&path)).expect("read");
+            let code = code_ranges(&text);
+            note = (path.clone(), text, code);
+        }
+        let (_, text, code) = &note;
+        assert!(
+            !code.iter().any(|r| r.contains(&start)),
+            "{path}: a field from code at byte {start}: {value}"
+        );
+        assert_eq!(&text[start..end], value.as_bytes(), "{path} at {start}");
+        assert_ne!(previous, (path.clone(), start), "one row per field");
+        let line = text[..start].rsplit(|b| *b == b'\n').next().expect("line");
+        let task = line.starts_with(b"- [");
+        assert_eq!(
+            row.get::<_, bool>(4).expect("on_task"),
+            task,
+            "{path} at {start}"
+        );
+        previous = (path, start);
+        count += 1;
+        on_task += u32::from(task);
+    }
+    assert!(on_task > 0 && on_task < count);
     assert_eq!(
-        rows,
-        i64::from(manifest.content.inline_fields),
+        count, manifest.content.inline_fields,
         "inline rows in the index vs inline fields the generator wrote"
     );
 }
@@ -79,8 +172,9 @@ fn smoke_vault_inline_rows_equal_the_generators_count() {
     inline_rows_equal_the_manifest("smoke");
 }
 
+/// TC-031 on the benchmark vault.
 #[test]
-fn the_20k_vault_inline_rows_equal_the_generators_count() {
+fn tc_031_the_20k_vaults_decoys_give_no_field_and_its_fields_are_all_indexed() {
     inline_rows_equal_the_manifest("20k");
 }
 
