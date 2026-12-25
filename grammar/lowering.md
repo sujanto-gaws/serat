@@ -290,7 +290,7 @@ index lookups, where Q is `row_cap` (at most S) if `paged_pivot` and S otherwise
 | Limit | Value | Why |
 |---|---|---|
 | Query text | 16 KiB | Chosen |
-| Distinct field keys in one row source | 40 | SQLite joins at most 64 tables; 63 keys failed |
+| Distinct field keys in one row source | 40 | SQLite joins at most 64 tables; 63 keys failed. In the main query only the fields the statement reads count, so not those of a let no clause reads (§5 pass 5). A rollup's fields count whether or not its let is read |
 | Columns in `select` | 100 | Each takes up to four result columns, and SQLite allows 2,000; 510 failed |
 | Keys in `group by`, keys in `sort` | 16 each | Chosen |
 | Rollups; lets | 8; 32 | Chosen |

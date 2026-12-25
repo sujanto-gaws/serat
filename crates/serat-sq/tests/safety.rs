@@ -313,6 +313,7 @@ fn fields_are_joined_after_the_limit_only_when_nothing_deciding_the_rows_reads_o
         "from notes where title != \"x\" select title, status sort file.name",
         "from notes let n = rollup(out, count) select title, status, n sort n",
         "from notes let s = status select title, s",
+        "from notes let n = rollup(out, count) let s = concat(status, \"-\", owner) select title, n, s",
         "from tasks where not done select text, note.status",
     ] {
         let c = compiled(q);
