@@ -17,7 +17,7 @@ export interface OnlineOnlyState {
   phase: HydrationPhase;
   /** Bytes read so far; 0 while the sync client has not returned anything. */
   bytes: number;
-  /** The file's size, when the caller knew it (the progress event carries none). */
+  /** The file's size, from the caller or the progress event; `null` when neither has it. */
   total: number | null;
 }
 
@@ -177,9 +177,13 @@ export const useHydrationStore = defineStore("hydration", {
       // `done` decides nothing: `hydrate`'s answer does.
       const bytes = event.bytes_so_far;
       if (bytes === undefined || bytes === null) return;
-      if (this.pane?.phase === "downloading" && this.pane.path === event.path) this.pane.bytes = bytes;
-      const record = this.embeds[event.path];
-      if (record?.phase === "downloading") record.bytes = bytes;
+      const total = event.total_bytes;
+      const waiting = [this.pane?.path === event.path ? this.pane : null, this.embeds[event.path]];
+      for (const record of waiting) {
+        if (record?.phase !== "downloading") continue;
+        record.bytes = bytes;
+        if (total !== undefined) record.total = total;
+      }
     },
   },
 });

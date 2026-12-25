@@ -8,7 +8,8 @@
 //! the cache write), not a parser's cost. The generated assets are not real documents,
 //! so each real worker has an arm of its own, cold and warm: PDF (#257) over a
 //! three-page fixture, CSV (#292) over 20,000 generated rows, DOCX (#307) over a
-//! generated document of some 200 pages.
+//! generated document of some 200 pages, XLSX (#314) over a generated workbook of
+//! 50,000 cells.
 //!
 //! Arms: cold (empty cache) one asset at a time; warm (full cache, "cache read
 //! time"); cold again with four supervising threads. PNG and JPEG have no extractor.
@@ -116,12 +117,82 @@ fn docx() -> Result<Vec<u8>, String> {
     let xml = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?><w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>{body}</w:body></w:document>"
     );
+    package(&[("word/document.xml", xml)])
+}
+
+/// Rows of the XLSX arm's sheet, ten cells each.
+const XLSX_ROWS: u32 = 5_000;
+
+/// A workbook as Excel writes one: shared strings, numbers and dates by their format.
+fn xlsx() -> Result<Vec<u8>, String> {
+    const STRINGS: u32 = 2_000;
+    let namespace = "xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"";
+    let types = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let mut rows = String::new();
+    for row in 1..=XLSX_ROWS {
+        let _ = write!(rows, "<row r=\"{row}\">");
+        for (at, column) in ('A'..='J').enumerate() {
+            let n = row * 10 + at as u32;
+            let _ = match at {
+                0 => write!(
+                    rows,
+                    "<c r=\"{column}{row}\" s=\"1\"><v>{}</v></c>",
+                    45_000 + row % 700
+                ),
+                1..=4 => write!(
+                    rows,
+                    "<c r=\"{column}{row}\" t=\"s\"><v>{}</v></c>",
+                    n % STRINGS
+                ),
+                _ => write!(rows, "<c r=\"{column}{row}\"><v>{}.25</v></c>", n % 9_973),
+            };
+        }
+        rows.push_str("</row>");
+    }
+    let strings: String = (0..STRINGS)
+        .map(|n| format!("<si><t>{}</t></si>", prose(n, 16)))
+        .collect();
+    let parts = [
+        (
+            "xl/workbook.xml",
+            format!(
+                "<workbook {namespace}><sheets><sheet name=\"Ledger\" sheetId=\"1\" r:id=\"r1\"/></sheets></workbook>"
+            ),
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            format!(
+                "<Relationships><Relationship Id=\"r1\" Type=\"{types}/worksheet\" Target=\"worksheets/sheet1.xml\"/><Relationship Id=\"r2\" Type=\"{types}/sharedStrings\" Target=\"sharedStrings.xml\"/><Relationship Id=\"r3\" Type=\"{types}/styles\" Target=\"styles.xml\"/></Relationships>"
+            ),
+        ),
+        (
+            "xl/styles.xml",
+            format!(
+                "<styleSheet {namespace}><cellXfs><xf numFmtId=\"0\"/><xf numFmtId=\"14\"/></cellXfs></styleSheet>"
+            ),
+        ),
+        (
+            "xl/sharedStrings.xml",
+            format!("<sst {namespace}>{strings}</sst>"),
+        ),
+        (
+            "xl/worksheets/sheet1.xml",
+            format!("<worksheet {namespace}><sheetData>{rows}</sheetData></worksheet>"),
+        ),
+    ];
+    package(&parts)
+}
+
+/// A deflated zip of these parts.
+fn package(parts: &[(&str, String)]) -> Result<Vec<u8>, String> {
     let text = |e: zip::result::ZipError| e.to_string();
     let mut file = ZipWriter::new(Cursor::new(Vec::new()));
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-    file.start_file("word/document.xml", options)
-        .map_err(text)?;
-    file.write_all(xml.as_bytes()).map_err(|e| e.to_string())?;
+    for (name, content) in parts {
+        file.start_file(*name, options).map_err(text)?;
+        file.write_all(content.as_bytes())
+            .map_err(|e| e.to_string())?;
+    }
     Ok(file.finish().map_err(text)?.into_inner())
 }
 
@@ -505,6 +576,7 @@ fn run() -> Result<(), String> {
     let csv = "2026-01-02,a description of a purchase,42.50,paid\n".repeat(CSV_ROWS);
     worker_arm(&scratch, Format::Csv, csv.as_bytes())?;
     worker_arm(&scratch, Format::Docx, &docx()?)?;
+    worker_arm(&scratch, Format::Xlsx, &xlsx()?)?;
     let index = scratch.join("index");
     queued("cold", &index, extractor("queue")?, &assets)?;
     queued("warm", &index, extractor("queue")?, &assets)?;

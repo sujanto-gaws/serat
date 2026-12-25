@@ -197,6 +197,30 @@ fn hydrate_downloads_answers_and_leaves_indexing_to_the_watcher_queue() {
     assert_eq!((first.done, first.bytes_so_far), (false, Some(0)));
     assert_eq!((last.done, last.bytes_so_far), (true, Some(7)));
     assert_eq!(last.path, "cold.md");
+    assert!(
+        events.iter().all(|(_, e)| e.total_bytes == Some(7)),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn a_metadata_size_of_zero_leaves_total_bytes_off_the_event() {
+    let cloud = cloud("no-size");
+    std::fs::write(cloud.dir.join("empty.pdf"), "").expect("fixture");
+    let events = progress(&cloud.state);
+
+    assert_eq!(
+        cloud.state.hydrate(file("empty.pdf")),
+        Ok(Hydrated { size: 0 })
+    );
+
+    let events = events.lock().expect("log");
+    assert!(!events.is_empty());
+    for (_, event) in events.iter() {
+        assert_eq!(event.total_bytes, None, "{events:?}");
+        let wire = serde_json::to_value(event).expect("json");
+        assert!(wire.get("total_bytes").is_none(), "{wire}");
+    }
 }
 
 #[test]
@@ -260,7 +284,12 @@ fn cancel_answers_while_the_read_is_blocked_and_leaves_the_row_not_local() {
     );
     assert_eq!(queue.stats().accepted, queued);
     assert_eq!(local_in_index(&cloud, "cold.md"), Some(false));
-    assert!(events.lock().expect("log").last().expect("an end").1.done);
+    let events = events.lock().expect("log");
+    assert!(events.last().expect("an end").1.done);
+    // The size was on the first event, sent while no byte had been read.
+    let first = &events.first().expect("a start").1;
+    assert_eq!((first.bytes_so_far, first.total_bytes), (Some(0), Some(7)));
+    drop(events);
     // Abandoned before the open: the released reader opens nothing.
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(opens(state), before);
