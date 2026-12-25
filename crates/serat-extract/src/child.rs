@@ -587,6 +587,11 @@ impl Stream<'_, '_> {
                 }
             }
             terminal @ (Message::Done(_) | Message::Failed { .. }) => {
+                if let Message::Done(done) = &terminal
+                    && done.check().is_err()
+                {
+                    return Err(violation);
+                }
                 self.terminal = Some(terminal);
             }
         }

@@ -9,8 +9,9 @@ use std::panic::{self, AssertUnwindSafe};
 use std::process::ExitCode;
 
 use crate::contract::{
-    Block, BlockKind, Confinement, Done, EXIT_DONE, EXIT_FAILED, Enforcement, ExtractorId,
-    FailureKind, Format, Locator, MAX_BLOCK_TEXT_BYTES, Message, PROTOCOL_VERSION, Request,
+    Block, BlockKind, Confinement, DocumentMeta, Done, EXIT_DONE, EXIT_FAILED, Enforcement,
+    ExtractorId, FailureKind, Format, Locator, MAX_AUTHOR_BYTES, MAX_BLOCK_TEXT_BYTES,
+    MAX_TITLE_BYTES, Message, PROTOCOL_VERSION, Request, is_date,
 };
 use crate::sandbox::confine;
 use crate::versions::EXTRACTOR_VERSIONS;
@@ -26,12 +27,52 @@ const STREAM_RESERVE: u64 = 4 * 1024;
 pub struct Failure(pub FailureKind, pub &'static str);
 
 /// What a format says about a document it read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Summary {
     /// Pages, slides or sheets.
     pub page_count: Option<u32>,
     /// It has pages and no text layer.
     pub needs_ocr: bool,
+    /// The file's own metadata, as it says it. [`serve`] cleans and cuts it.
+    pub meta: DocumentMeta,
+}
+
+/// `text` as one line of at most `ceiling` bytes: each run of white space and control
+/// characters is one space, the ends are trimmed. `None` if nothing is left.
+fn one_line(text: &str, ceiling: usize) -> Option<String> {
+    let mut line = String::new();
+    let words = text
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|word| !word.is_empty());
+    for word in words {
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word);
+        if line.len() > ceiling {
+            let mut end = ceiling;
+            while !line.is_char_boundary(end) {
+                end -= 1;
+            }
+            line.truncate(end);
+            line.truncate(line.trim_end().len());
+            break;
+        }
+    }
+    (!line.is_empty()).then_some(line)
+}
+
+/// What of a format's metadata may be sent: it passes [`DocumentMeta::check`], so an
+/// honest file cannot become a `ProtocolViolation`.
+fn clean(meta: DocumentMeta) -> Option<DocumentMeta> {
+    let line = |field: Option<String>, ceiling| field.and_then(|f| one_line(&f, ceiling));
+    let meta = DocumentMeta {
+        title: line(meta.title, MAX_TITLE_BYTES),
+        author: line(meta.author, MAX_AUTHOR_BYTES),
+        created: meta.created.filter(|date| is_date(date)),
+        modified: meta.modified.filter(|date| is_date(date)),
+    };
+    (meta != DocumentMeta::default()).then_some(meta)
 }
 
 /// Writes blocks to stdout, and stops at the request's limits (`Done::truncated`).
@@ -239,6 +280,7 @@ fn run(format: Format, extract: Extract) -> io::Result<ExitCode> {
                 page_count: summary.page_count,
                 needs_ocr: summary.needs_ocr,
                 truncated: emitter.truncated,
+                meta: clean(summary.meta),
             }))?;
             Ok(ExitCode::from(EXIT_DONE as u8))
         }
@@ -261,5 +303,57 @@ mod tests {
         let (head, tail) = split_block(&solid);
         assert!(head.len() <= MAX_BLOCK_TEXT_BYTES);
         assert_eq!(format!("{head}{tail}"), solid);
+    }
+
+    #[test]
+    fn metadata_is_cleaned_to_what_the_supervisor_accepts() {
+        let meta = clean(DocumentMeta {
+            title: Some(format!(
+                "\u{0} A\r\n\t\u{9b}title\u{a0}{}",
+                "é".repeat(5000)
+            )),
+            author: Some(" \u{7f} ".to_owned()),
+            created: Some("2026-02-30".to_owned()),
+            modified: Some("2028-02-29".to_owned()),
+        })
+        .expect("something");
+        meta.check().expect("acceptable");
+        let title = meta.title.expect("a title");
+        assert!(title.starts_with("A title é"), "{title:?}");
+        // Cut at a character boundary.
+        assert!((MAX_TITLE_BYTES - 1..=MAX_TITLE_BYTES).contains(&title.len()));
+        assert_eq!((meta.author, meta.created), (None, None));
+        assert_eq!(meta.modified.as_deref(), Some("2028-02-29"));
+        assert_eq!(clean(DocumentMeta::default()), None);
+    }
+
+    /// JSON at most doubles a text with no control character, so the largest `Hello`
+    /// and `Done` fit what the stream keeps for them.
+    #[test]
+    fn the_largest_terminal_message_fits_the_reserve() {
+        let done = Message::Done(Done {
+            blocks: u32::MAX,
+            page_count: Some(u32::MAX),
+            needs_ocr: false,
+            truncated: false,
+            meta: clean(DocumentMeta {
+                title: Some("\"".repeat(MAX_TITLE_BYTES)),
+                author: Some("\\".repeat(MAX_AUTHOR_BYTES)),
+                created: Some("2026-12-31T23:59:59+23:59".to_owned()),
+                modified: Some("2026-12-31T23:59:59-23:59".to_owned()),
+            }),
+        });
+        let hello = Message::Hello {
+            protocol: PROTOCOL_VERSION,
+            extractor: ExtractorId {
+                format: Format::Docx,
+                version: u32::MAX,
+            },
+            confinement: Confinement {
+                network: Enforcement::LinkOnly,
+            },
+        };
+        let bytes = encode(&done).expect("done").len() + encode(&hello).expect("hello").len();
+        assert!(bytes as u64 <= STREAM_RESERVE, "{bytes}");
     }
 }

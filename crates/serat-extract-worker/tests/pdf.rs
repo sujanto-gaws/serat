@@ -11,7 +11,8 @@ use lopdf::{
     Document, EncryptionState, EncryptionVersion, Object, Permissions, Stream, dictionary,
 };
 use serat_extract_worker::contract::{
-    Done, EXIT_DONE, EXIT_FAILED, FailureKind, Format, Limits, Message, PROTOCOL_VERSION, Request,
+    DocumentMeta, Done, EXIT_DONE, EXIT_FAILED, FailureKind, Format, Limits, MAX_TITLE_BYTES,
+    Message, PROTOCOL_VERSION, Request,
 };
 
 const WORKER: &str = env!("CARGO_BIN_EXE_serat-extract-pdf");
@@ -51,7 +52,7 @@ fn run_as(input: &[u8], limits: Limits, hash: &str) -> Run {
     let Ok(Message::Hello { extractor, .. }) = serde_json::from_str(&hello) else {
         panic!("not a Hello: {hello}");
     };
-    assert_eq!((extractor.format, extractor.version), (Format::Pdf, 1));
+    assert_eq!((extractor.format, extractor.version), (Format::Pdf, 2));
 
     let mut out = Vec::new();
     std::thread::scope(|scope| {
@@ -85,9 +86,10 @@ fn run(input: &[u8], limits: Limits) -> Run {
 fn done(run: &Run) -> Done {
     assert_eq!((run.code, run.signal), (Some(EXIT_DONE), None), "{run:?}");
     match run.terminal {
-        Some(Message::Done(done)) => {
+        Some(Message::Done(ref done)) => {
             assert_eq!(done.blocks as usize, run.blocks.len());
-            done
+            done.check().expect("good metadata");
+            done.clone()
         }
         ref other => panic!("not Done: {other:?}"),
     }
@@ -133,6 +135,11 @@ fn document(pages: &[Vec<u8>]) -> Document {
     doc
 }
 
+fn set_info(doc: &mut Document, info: lopdf::Dictionary) {
+    let info = doc.add_object(info);
+    doc.trailer.set("Info", info);
+}
+
 fn saved(mut doc: Document) -> Vec<u8> {
     let mut bytes = Vec::new();
     doc.save_to(&mut bytes).expect("save");
@@ -150,6 +157,15 @@ fn the_fixture_gives_one_block_a_page() {
     assert_eq!(
         (done.page_count, done.needs_ocr, done.truncated),
         (Some(3), false, false)
+    );
+    assert_eq!(
+        done.meta,
+        Some(DocumentMeta {
+            title: Some("Three pages".to_owned()),
+            author: Some("Serat tests".to_owned()),
+            created: Some("2026-01-02T03:04:05Z".to_owned()),
+            modified: None,
+        })
     );
     let blocks: Vec<(&str, &str)> = run
         .blocks
@@ -183,6 +199,10 @@ fn a_page_with_no_text_needs_ocr() {
 fn a_password_fails_and_permissions_alone_do_not() {
     for (user_password, readable) in [("secret", false), ("", true)] {
         let mut doc = document(&[text_of("sealed words")]);
+        set_info(
+            &mut doc,
+            dictionary! { "Title" => Object::string_literal("sealed title") },
+        );
         doc.trailer.set(
             "ID",
             vec![
@@ -203,6 +223,8 @@ fn a_password_fails_and_permissions_alone_do_not() {
         if readable {
             done(&run);
             assert_eq!(run.blocks[0].1, "sealed words");
+            let title = done(&run).meta.and_then(|meta| meta.title);
+            assert_eq!(title.as_deref(), Some("sealed title"));
         } else {
             assert_eq!(failed(&run), FailureKind::Encrypted);
         }
@@ -592,4 +614,47 @@ fn past_the_memory_cap_the_worker_aborts() {
     let run = run(&vec![b' '; 64 * 1024 * 1024], limits);
     assert_eq!(run.signal, Some(6), "{run:?}");
     assert!(run.terminal.is_none());
+}
+
+/// Metadata is the file's to claim: over-long text is cut, control characters go, what
+/// cannot be read is left out, and the text is extracted whatever it says.
+#[test]
+fn hostile_metadata_is_cut_or_left_out_and_never_fails_the_file() {
+    let with = |info: lopdf::Dictionary| {
+        let mut doc = document(&[text_of("body")]);
+        set_info(&mut doc, info);
+        let run = run(&saved(doc), Limits::default());
+        let done = done(&run);
+        assert_eq!((done.blocks, done.truncated), (1, false));
+        done.meta
+    };
+
+    let mut utf16 = vec![0xfe, 0xff];
+    for unit in "Zo\u{eb}\u{0}\nB".encode_utf16() {
+        utf16.extend(unit.to_be_bytes());
+    }
+    let meta = with(dictionary! {
+        "Title" => Object::string_literal("T".repeat(10 * 1024)),
+        "Author" => Object::String(utf16, lopdf::StringFormat::Hexadecimal),
+        "CreationDate" => Object::string_literal("yesterday"),
+        "ModDate" => Object::string_literal("D:20260102030405+01'00'"),
+    })
+    .expect("metadata");
+    assert_eq!(meta.title, Some("T".repeat(MAX_TITLE_BYTES)));
+    assert_eq!(meta.author.as_deref(), Some("Zo\u{eb} B"));
+    assert_eq!(meta.created, None);
+    assert_eq!(meta.modified.as_deref(), Some("2026-01-02T03:04:05+01:00"));
+
+    assert_eq!(
+        with(dictionary! {
+            "Title" => 7,
+            "Author" => Object::Reference((999, 0)),
+            "CreationDate" => Object::string_literal(""),
+        }),
+        None
+    );
+
+    let mut doc = document(&[text_of("body")]);
+    doc.trailer.set("Info", Object::Reference((999, 0)));
+    assert_eq!(done(&run(&saved(doc), Limits::default())).meta, None);
 }

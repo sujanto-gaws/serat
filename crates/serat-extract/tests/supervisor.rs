@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use serat_core::{AssetExtractor, AssetLocator, ExtractionOutcome, VaultError, VaultPath};
 use serat_extract::Extractor;
-use serat_extract::contract::Limits;
+use serat_extract::contract::{Limits, MAX_TITLE_BYTES, Message};
 use support::{Rig, hash_of, texts};
 
 const BYTES: &[u8] = b"Title\nfirst line\nsecond line\n";
@@ -44,7 +44,7 @@ fn blocks_come_back_with_their_locators() {
     let (path, hash) = rig.write("a.pdf", BYTES);
     let extractor = rig.extractor("ok");
     let claimed = extractor.claims("application/pdf").expect("claimed");
-    assert_eq!((claimed.name, claimed.version), ("pdf", 1));
+    assert_eq!((claimed.name, claimed.version), ("pdf", 2));
     let ExtractionOutcome::Extracted {
         page_count,
         truncated,
@@ -139,6 +139,49 @@ fn an_entry_past_the_ceiling_is_a_miss_whatever_its_header_says() {
     for (block, count) in [(lines[2], 100_001), (long.as_str(), 1_200)] {
         forge(block, count);
         assert_eq!(texts(extractor.extract(&path, hash)), first, "{count}");
+    }
+}
+
+/// The terminal line of the only entry.
+fn cached_title(rig: &Rig) -> Option<String> {
+    let entry = rig.cache_files().pop().expect("an entry");
+    let text = std::fs::read_to_string(entry).expect("read");
+    match serde_json::from_str(text.lines().last().expect("a line")) {
+        Ok(Message::Done(done)) => done.meta.and_then(|meta| meta.title),
+        other => panic!("not Done: {other:?}"),
+    }
+}
+
+#[test]
+fn metadata_is_cached_and_a_forged_one_is_a_miss() {
+    let rig = Rig::new();
+    let (path, hash) = rig.write("a.pdf", BYTES);
+    let extractor = rig.extractor("meta");
+    let first = texts(extractor.extract(&path, hash));
+    assert_eq!(cached_title(&rig).as_deref(), Some("A title"));
+    assert!(extractor.is_current("application/pdf", hash));
+
+    let entry = rig.cache_files().pop().expect("an entry");
+    let good = std::fs::read_to_string(&entry).expect("read");
+    for forged in [
+        "x".repeat(MAX_TITLE_BYTES + 1),
+        "two\\nlines".to_owned(),
+        String::new(),
+    ] {
+        std::fs::write(&entry, good.replace("A title", &forged)).expect("forge");
+        assert!(!extractor.is_current("application/pdf", hash), "{forged}");
+        assert_eq!(texts(extractor.extract(&path, hash)), first);
+        assert_eq!(cached_title(&rig).as_deref(), Some("A title"));
+    }
+}
+
+#[test]
+fn metadata_a_worker_may_not_send_is_a_protocol_violation() {
+    for mode in ["long-title", "control-title"] {
+        let rig = Rig::new();
+        let (path, hash) = rig.write("a.pdf", BYTES);
+        let outcome = rig.extractor(mode).extract(&path, hash);
+        assert_eq!(failed(&outcome), "protocol_violation", "{mode}");
     }
 }
 
@@ -472,7 +515,7 @@ fn a_hung_read_of_the_vault_does_not_hold_the_supervisor() {
 
 #[test]
 fn a_link_in_the_cache_path_is_not_followed() {
-    for linked in [".serat", ".serat/extract", ".serat/extract/v1/pdf-1"] {
+    for linked in [".serat", ".serat/extract", ".serat/extract/v1/pdf-2"] {
         let rig = Rig::new();
         let (path, hash) = rig.write("a.pdf", BYTES);
         let outside = rig.dir.path().join("outside");
