@@ -7,12 +7,12 @@ use std::collections::BTreeSet;
 use serat_core::ByteRange;
 
 use crate::ast::{Clause, Expr, LetValue, Query};
-use crate::check::{Checker, Cx, Let, Scope, column_kind};
+use crate::check::{Checker, Cx, Grouped, Let, Scope, column_kind};
 use crate::diag::{Code, Diagnostic};
 use crate::ir::{Kind, Node, T, Ty};
 use crate::limits;
 use crate::{Compiled, Context};
-use serat_core::query::{Column, ColumnKind, Param, Plan, SourceKind, View, ViewKind};
+use serat_core::query::{Column, ColumnKind, Param, Plan, RollupPlan, SourceKind, View, ViewKind};
 
 /// Where an expression is being written.
 pub(crate) enum Mode<'a> {
@@ -556,7 +556,10 @@ fn assemble(
             c.tables.extend(&l.tables);
         }
         if let Some(r) = l.rollup {
-            c.rollups[r].after_limit = !needed.contains(&i);
+            let rollup = &mut c.rollups[r];
+            rollup.after_limit = !needed.contains(&i);
+            rollup.grouped =
+                !c.general && used.contains(&i) && needed.contains(&i) && !rollup.links_only;
         }
     }
     let rollups: Vec<_> = c
@@ -575,7 +578,7 @@ fn assemble(
         .iter()
         .zip(&condition_levels)
         .any(|(t, level)| *level == 0 && asks_open(t, &c.scope));
-    let lets = std::mem::take(&mut c.lets);
+    let mut lets = std::mem::take(&mut c.lets);
     let tasks = query.tasks;
     // Fixed columns of the first stage.
     let mut fixed = vec![
@@ -625,6 +628,10 @@ fn assemble(
         }
     }
 
+    // Every rollup that decides the rows and reads more than links is computed in one
+    // grouped pass, over `base`: a rollup reads no let, so it is of level 1.
+    let grouped_ctes = group_rollups(&mut lets, &c.grouped, &c.rollups, &mut c.scope, tasks);
+
     let tables = &mut c.tables;
     tables.insert("notes");
     if tasks {
@@ -634,7 +641,7 @@ fn assemble(
     let mut order_tail = Vec::new();
 
     // Pass 5: the lets, level by level.
-    let mut ctes: Vec<String> = Vec::new();
+    let mut ctes = grouped_ctes;
     let mut previous = "base".to_owned();
     let stage = |ctes: &mut Vec<String>, previous: &mut String, name: String, body: String| {
         ctes.push(format!("{name} AS MATERIALIZED ({body})"));
@@ -940,7 +947,7 @@ fn assemble(
             ),
         );
     }
-    if rollups.iter().any(|r| r.out && r.links_only) {
+    if rollups.iter().any(|r| r.out && (r.links_only || r.grouped)) {
         ctes.insert(0, crate::check::SIDECARS.to_owned());
     }
     let sql = format!("WITH {} {statement}", ctes.join(", "));
@@ -992,6 +999,145 @@ fn assemble(
         warnings: c.warnings,
         plan,
         deps: c.deps,
+    })
+}
+
+/// The CTEs of the grouped pass (ADR-0022 Amendment 3), and in place of each grouped
+/// rollup the read of its row. `nbo` and `nbi` hold each (row, neighbour) once, one
+/// for each direction; `nvN` reads each distinct neighbour once; `rvN` aggregates.
+fn group_rollups(
+    lets: &mut [Let],
+    parts: &[Grouped],
+    rollups: &[RollupPlan],
+    scope: &mut Scope,
+    tasks: bool,
+) -> Vec<String> {
+    let mut ctes = Vec::new();
+    let mut directions = BTreeSet::new();
+    for l in lets {
+        let Some(at) = l.rollup.filter(|&r| rollups[r].grouped) else {
+            continue;
+        };
+        let (plan, part) = (&rollups[at], &parts[at]);
+        let Node::Call(_, args) = &l.value.node else {
+            continue;
+        };
+        // The row and its asset, as `base` names them.
+        let columns: Vec<usize> = args
+            .iter()
+            .filter_map(|a| match a.node {
+                Node::Col(at) => Some(at),
+                _ => None,
+            })
+            .collect();
+        let (row, asset) = (columns[0], columns[1]);
+        scope.used.insert(row);
+
+        let nb = if plan.out { "nbo" } else { "nbi" };
+        if !plan.out {
+            scope.used.insert(asset);
+        }
+        if directions.insert(plan.out) {
+            // A task's note is one row here, however many of its tasks are.
+            let rows = match (tasks, plan.out) {
+                (false, _) => "base".to_owned(),
+                (true, true) => "(SELECT DISTINCT note_id FROM base)".to_owned(),
+                (true, false) => format!("(SELECT DISTINCT note_id, b{} FROM base)", asset + 1),
+            };
+            let pairs = if plan.out {
+                "SELECT DISTINCT s.note_id, coalesce((SELECT sd.sidecar FROM sd \
+                 WHERE sd.asset = l.dst_note), l.dst_note) AS other"
+                    .to_owned()
+            } else {
+                "SELECT DISTINCT s.note_id, l.src_note AS other".to_owned()
+            };
+            let link = if plan.out {
+                "l.src_note = s.note_id WHERE l.dst_note IS NOT NULL".to_owned()
+            } else {
+                format!("l.dst_note IN (s.note_id, s.b{})", asset + 1)
+            };
+            ctes.push(format!(
+                "{nb} AS MATERIALIZED ({pairs} FROM {rows} AS s CROSS JOIN links l ON {link})"
+            ));
+        }
+
+        // `notes` and the asset are joined only for an attribute that needs them.
+        let text = [
+            part.value.as_deref(),
+            part.filter.as_deref(),
+            Some(&part.joins),
+        ];
+        let text = || text.iter().flatten().copied();
+        let of_asset = text().any(|sql| reads(sql, "ta", None));
+        let of_note = of_asset || text().any(|sql| reads(sql, "t", Some("id")));
+        let mut from = format!("(SELECT DISTINCT other AS id FROM {nb})");
+        if of_note {
+            from.push_str(" AS q CROSS JOIN notes t ON t.id = q.id");
+        } else {
+            from.push_str(" AS t");
+        }
+        if of_asset {
+            from.push_str(" LEFT JOIN notes ta ON ta.sidecar_path = t.path");
+        }
+        if plan.tasks {
+            from.push_str(" CROSS JOIN tasks tk ON tk.note_id = t.id");
+        }
+        from.push_str(&part.joins);
+
+        let mut select = "SELECT t.id AS other".to_owned();
+        let mut wheres: Vec<String> = part.filter.iter().cloned().collect();
+        if let Some(value) = &part.value {
+            select.push_str(&format!(", {value} AS v"));
+            wheres.push(format!("{value} IS NOT NULL"));
+        }
+        if plan.tasks {
+            select.push_str(", tk.id AS task_id");
+        }
+        let n = at + 1;
+        let mut body = format!("{select} FROM {from}");
+        if !wheres.is_empty() {
+            body.push_str(&format!(" WHERE {}", wheres.join(" AND ")));
+        }
+        ctes.push(format!("nv{n} AS MATERIALIZED ({body})"));
+
+        // `total` and `avg` add in the order the correlated form does.
+        let order = if plan.tasks {
+            "nv.other, nv.task_id"
+        } else {
+            "nv.other"
+        };
+        let aggregate = match (part.function.as_str(), &part.value) {
+            (f @ ("total" | "avg"), Some(_)) => format!("{f}(nv.v ORDER BY {order})"),
+            (f, Some(_)) => format!("{f}(nv.v)"),
+            (f, None) => format!("{f}(*)"),
+        };
+        ctes.push(format!(
+            "rv{n} AS MATERIALIZED (SELECT nb.note_id, {aggregate} AS v FROM {nb} AS nb \
+             CROSS JOIN nv{n} AS nv ON nv.other = nb.other WHERE nb.other <> nb.note_id \
+             GROUP BY nb.note_id)"
+        ));
+
+        let read = format!("(SELECT v FROM rv{n} WHERE rv{n}.note_id = {{0}})");
+        // Over nothing a sum and a count are 0; the others are missing.
+        let read = match part.function.as_str() {
+            "total" => format!("ifnull({read}, 0.0)"),
+            "count" => format!("ifnull({read}, 0)"),
+            _ => read,
+        };
+        let row = args[0].clone();
+        l.value.node = Node::Call(read, vec![row]);
+    }
+    ctes
+}
+
+/// Whether `sql`, a fragment of the compiler's own, names a column of `alias` other
+/// than `but`. The query's literals are parameters, so none can be mistaken for one.
+fn reads(sql: &str, alias: &str, but: Option<&str>) -> bool {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let named = format!("{alias}.");
+    sql.match_indices(&named).any(|(at, _)| {
+        let column = sql[at + named.len()..].split(|c| !word(c)).next();
+        !sql[..at].ends_with(word) && column != but
     })
 }
 

@@ -15,8 +15,9 @@
 //! in its place. It has a rollup that runs before the limit, either a full scan or a
 //! rollup that reads more than links, and an estimate above the warn tier; that is read
 //! from the `Plan` and the estimate. The [`RANGE`] rows are reported too: PRD v1.20
-//! binds them, they measured over the limit, and they await a ruling on ADR-0022
-//! Amendment 2 option 3.
+//! binds them, and ADR-0022 Amendment 3 (task #332) computes them in one grouped pass.
+//! They are asserted only after a hosted run of both rows on ubuntu-latest and
+//! windows-latest; until then they count as misses at the gate.
 //!
 //! The estimate's own cost (task #301: one count for a folder or link source) is
 //! reported for those sources and is part of every shape's figure.
@@ -162,7 +163,8 @@ const SHAPES: &[Shape] = &[
 
 /// A sorted sum rollup over folders of about 1,800 and 2,800 notes: under the warn
 /// tier, so bound (PRD v1.20), and measured over the limit in review of #301. Reported,
-/// not asserted, so that ADR-0022 option 3 can be ruled on figures.
+/// not asserted, until a hosted run of the grouped pass is on record (ADR-0022
+/// Amendment 3, *Budget it must meet*).
 const RANGE: &[(&str, &str)] = &[
     (
         "range-sum-rollup-meetings",

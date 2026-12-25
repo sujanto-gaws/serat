@@ -14,7 +14,7 @@ publish = false
 serat-core = { workspace = true }
 
 [features]
-# Exposes `compile_general`, the statement without ADR-0022 Amendment 2's lowerings, to
+# Exposes `compile_general`, the statement without ADR-0022 Amendments 2 and 3, to
 # the differential tests under bench/. Never enabled by the product.
 test-hooks = []
 

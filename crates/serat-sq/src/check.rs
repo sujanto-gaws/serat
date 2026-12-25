@@ -121,9 +121,11 @@ pub(crate) struct Checker<'a> {
     pub let_names: Vec<String>,
     pub lets: Vec<Let>,
     pub rollups: Vec<RollupPlan>,
+    /// For each rollup, what the grouped pass is written from.
+    pub grouped: Vec<Grouped>,
     pub probes: usize,
     pub tables: BTreeSet<&'static str>,
-    /// Lower without ADR-0022 Amendment 2, for the differential tests.
+    /// Lower without ADR-0022 Amendments 2 and 3, for the differential tests.
     pub general: bool,
     /// Where to point if a consulted type turns out to be stale.
     stale_at: Vec<(Option<String>, ByteRange)>,
@@ -159,6 +161,19 @@ pub(crate) fn column_kind(ty: Ty) -> ColumnKind {
         Ty::List(_) => ColumnKind::List,
         Ty::Open | Ty::Error => ColumnKind::Any,
     }
+}
+
+/// One rollup as the grouped pass reads it (ADR-0022 Amendment 3). The fragments are
+/// those of the correlated form, over `t`, `ta`, `tk` and the field joins.
+#[derive(Debug, Default)]
+pub(crate) struct Grouped {
+    /// `total`, `count`, `avg`, `min` or `max`.
+    pub function: String,
+    /// The field; `None` for a count that names none.
+    pub value: Option<String>,
+    pub filter: Option<String>,
+    /// The joins of pass 3 onto `t.id`.
+    pub joins: String,
 }
 
 /// `rollup(in, count)` over `links` alone: `{0}` is the row, `{1}` its asset or NULL.
@@ -197,6 +212,7 @@ impl<'a> Checker<'a> {
             let_names: Vec::new(),
             lets: Vec::new(),
             rollups: Vec::new(),
+            grouped: Vec::new(),
             probes: 0,
             tables: BTreeSet::new(),
             general: false,
@@ -1537,6 +1553,13 @@ impl<'a> Checker<'a> {
                 pivots,
                 links_only,
                 after_limit: false,
+                grouped: false,
+            });
+            self.grouped.push(Grouped {
+                function: function.to_owned(),
+                value: value.clone(),
+                filter: filter.clone(),
+                joins: joins.clone(),
             });
             let value = value.unwrap_or_else(|| "*".to_owned());
             let filter = filter.map_or_else(String::new, |f| format!(" AND {f}"));

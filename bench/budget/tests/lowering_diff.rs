@@ -1,7 +1,8 @@
-//! ADR-0022 Amendment 2, task #297: the lowered statement and the one without it
-//! return the same rows, every column, in the same order (NFR-PRF-05, US-11,
-//! ADR-0010). The two lowerings are the link count over `links` alone and the split of
-//! field joins into early and late.
+//! ADR-0022 Amendments 2 and 3, tasks #297 and #332: the lowered statement and the one
+//! without the lowerings return the same rows, every column, in the same order, reals
+//! bit for bit (NFR-PRF-05, US-11, ADR-0010). The lowerings are the link count over
+//! `links` alone, the split of field joins into early and late, and the grouped pass
+//! for rollups that run before the limit.
 //!
 //! The small fixture runs with the workspace tests. The benchmark vault runs on demand:
 //!
@@ -18,7 +19,89 @@ use serat_index::{Registry, index_path, rebuild, schema};
 use serat_parse::CommonMarkParser;
 use serat_sq::{Compiled, Context, Param, compile, compile_general};
 
-/// Every shape the two lowerings touch. `{folder}`, `{hub}` and `{type}` are filled per
+/// Every aggregate, filter and attribute a grouped rollup can read; `{d}` is `out`
+/// and `in`.
+const ROLLUPS: &[&str] = &[
+    "rollup({d}.est, sum)",
+    "rollup({d}.est, avg)",
+    "rollup({d}.est, min)",
+    "rollup({d}.est, max)",
+    "rollup({d}.est, count)",
+    "rollup({d}.status, count)",
+    "rollup({d}.status, max)",
+    "rollup({d}.title, min)",
+    "rollup({d}.file.path, max)",
+    "rollup({d}.file.size, sum)",
+    "rollup({d}[status = \"active\"], count)",
+    "rollup({d}[type = \"project\"].est, sum)",
+    "rollup({d}[title != \"x\"].est, sum)",
+    "rollup({d}[file.kind = \"asset\"], count)",
+    "rollup({d}[file.tags has #t], count)",
+    "rollup({d}.tasks, count)",
+    "rollup({d}.tasks.est, sum)",
+    "rollup({d}.tasks.est, avg)",
+    "rollup({d}.tasks.est, min)",
+    "rollup({d}.tasks.est, max)",
+    "rollup({d}.tasks[status != \"done\"].est, sum)",
+    "rollup({d}.tasks[note.status = \"active\"].est, sum)",
+];
+
+/// The sources each of [`ROLLUPS`] is sorted over: the text before the let and after.
+const SOURCES: &[(&str, &str)] = &[
+    ("from notes", "select title, r sort r desc"),
+    ("from folder:\"{folder}\"", "select title, r sort r"),
+    ("from type:{type}", "where r = r select title, r"),
+    ("from backlinks([[{hub}]])", "select title, r sort r desc"),
+    ("from assets", "select title, r sort r desc"),
+    ("from tasks where not done", "select text, r sort r desc"),
+];
+
+/// Shapes with more than one rollup, a fold, a let over a rollup or a view.
+const GROUPED: &[&str] = &[
+    "from notes let a = rollup(out.est, sum) let b = rollup(in.est, avg) select title, a, b \
+     sort a desc, b",
+    "from notes let a = rollup(out.est, sum) let b = rollup(out.tasks.est, max) \
+     let c = rollup(out, count) where a > 0 select title, a, b, c sort c desc, a",
+    "from notes let a = rollup(out.est, sum) let twice = a + a where twice >= 0 \
+     select title, a, twice sort twice desc",
+    "from notes let a = rollup(out.est, sum) let shown = rollup(in.est, sum) \
+     select title, a, shown sort a desc",
+    "from notes let a = rollup(out.est, sum) group by status select status, sum(a), count()",
+    "from notes let a = rollup(in.est, sum) let b = rollup(out.tasks, count) group by status \
+     select status, max(a), sum(b)",
+    "from tasks let a = rollup(out.est, sum) let b = rollup(in.est, sum) \
+     select text, a, b sort b desc",
+    "from tasks let a = rollup(in.tasks.est, sum) group by note.status \
+     select note.status, sum(a)",
+    "from type:{type} let a = rollup(out.est, sum) select title, a sort title \
+     as board group by a",
+];
+
+/// [`ROLLUPS`] over [`SOURCES`] in both directions, then [`GROUPED`].
+fn generated() -> Vec<String> {
+    let mut queries = Vec::new();
+    for rollup in ROLLUPS {
+        for direction in ["out", "in"] {
+            let rollup = rollup.replace("{d}", direction);
+            for (from, rest) in SOURCES {
+                queries.push(format!("{from} let r = {rollup} {rest}"));
+            }
+        }
+    }
+    queries.extend(GROUPED.iter().map(|q| (*q).to_owned()));
+    queries
+}
+
+/// Equality of cells in which two reals are the same only bit for bit.
+fn same_cells(a: &[Value], b: &[Value]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(a, b)| match (a, b) {
+            (Value::Real(a), Value::Real(b)) => a.to_bits() == b.to_bits(),
+            _ => a == b,
+        })
+}
+
+/// Every shape the lowerings of Amendment 2 touch. `{folder}`, `{hub}` and `{type}` are filled per
 /// vault.
 const QUERIES: &[&str] = &[
     // Link counts.
@@ -79,6 +162,7 @@ fn rows(vault: &Vaulted, compiled: &Compiled) -> Vec<Vec<Value>> {
             Param::Text(text) => Value::Text(text.clone()),
             Param::Num(number) => Value::Real(*number),
             Param::Int(number) => Value::Integer(*number),
+            // A target a conformance query names need not be in this vault.
             Param::Link { target, .. } => vault
                 .conn
                 .query_row(
@@ -86,8 +170,7 @@ fn rows(vault: &Vaulted, compiled: &Compiled) -> Vec<Vec<Value>> {
                     [target],
                     |r| r.get(0),
                 )
-                .map(Value::Integer)
-                .expect("the hub"),
+                .map_or(Value::Null, Value::Integer),
         };
         statement.raw_bind_parameter(at, value).expect("bind");
     }
@@ -118,12 +201,28 @@ fn same_capped(vault: &Vaulted, text: &str, row_cap: u32) -> (Vec<Vec<Value>>, C
     };
     let lowered = compile(text, &context).unwrap_or_else(|e| panic!("{text}: {e:?}"));
     let general = compile_general(text, &context).unwrap_or_else(|e| panic!("{text}: {e:?}"));
-    assert!(general.plan.rollups.iter().all(|r| !r.links_only), "{text}");
+    assert!(
+        general
+            .plan
+            .rollups
+            .iter()
+            .all(|r| !r.links_only && !r.grouped),
+        "{text}"
+    );
+    // Before the limit a rollup is a link count or a part of the grouped pass.
+    assert!(
+        lowered
+            .plan
+            .rollups
+            .iter()
+            .all(|r| r.grouped == (!r.after_limit && !r.links_only)),
+        "{text}"
+    );
     assert!(!general.plan.per_note, "{text}");
     assert_eq!(lowered.columns, general.columns, "{text}");
     let (new, old) = (rows(vault, &lowered), rows(vault, &general));
     assert_eq!(new.len(), old.len(), "{text}");
-    if let Some(at) = (0..new.len()).find(|&i| new[i] != old[i]) {
+    if let Some(at) = (0..new.len()).find(|&i| !same_cells(&new[i], &old[i])) {
         panic!("{text}: row {at}\n new {:?}\n old {:?}", new[at], old[at]);
     }
     (new, lowered)
@@ -175,24 +274,29 @@ fn the_lowered_statement_returns_the_rows_of_the_general_one() {
         // a note that does not exist, and carries a tag.
         (
             "f/a.md",
-            "---\ntype: project\nstatus: active\ndue: 2026-01-02\nowner: Ada\n---\n\
+            "---\ntype: project\nstatus: active\ndue: 2026-01-02\nowner: Ada\nest: 0.1\n---\n\
              [[f/b]] [[f/b]] [[f/a]] [[paired.pdf]] [[paired.pdf.md]] [[lone.pdf]] \
-             [[Nobody]] #t\n- [ ] one\n- [ ] two\n- [x] three\n",
+             [[Nobody]] #t\n- [ ] one [est:: 0.1]\n- [ ] two [est:: 0.2]\n- [x] three [est:: 0.3]\n",
         ),
         (
             "f/b.md",
-            "---\ntype: project\nstatus: Active\nowner: ada\n---\n[[f/a]] [[paired.pdf]]\n\
-             - [ ] four\n",
+            "---\ntype: project\nstatus: Active\nowner: ada\nest: 0.2\n---\n[[f/a]] [[paired.pdf]]\n\
+             - [ ] four [est:: 0.7]\n",
         ),
         (
             "f/c.md",
-            "status:: done\npriority:: 2\n[[f/a]] [[f/b]]\n- [x] five\n",
+            "status:: done\npriority:: 2\nest:: 0.3\n[[f/a]] [[f/b]]\n- [x] five [est:: 0.4]\n",
         ),
         ("f/d.md", "[[paired.pdf.md]] [[f/c]]\n- [ ] six\n"),
         ("paired.pdf", "%PDF"),
         (
             "paired.pdf.md",
-            "---\nstatus: active\n---\n[[f/a]] [[paired.pdf]]\n",
+            "---\nstatus: active\nest: 0.7\n---\n[[f/a]] [[paired.pdf]]\n",
+        ),
+        // No link to or from it.
+        (
+            "g/e.md",
+            "---\ntype: project\nstatus: active\n---\n- [ ] alone\n",
         ),
         ("lone.pdf", "%PDF"),
     ];
@@ -240,6 +344,20 @@ fn the_lowered_statement_returns_the_rows_of_the_general_one() {
         }
     }
     assert!(cut > QUERIES.len(), "the small caps cut only {cut} results");
+    // The sums add something, so that equal results say something.
+    let (sums, _) = same(
+        &built,
+        "from notes let r = rollup(out.tasks.est, sum) select title, r sort r desc",
+    );
+    assert!(
+        matches!(sums[0].last(), Some(Value::Real(_))) && sums[0].last() != Some(&Value::Real(0.0)),
+        "{sums:?}"
+    );
+    for query in generated() {
+        let text = fill(&query);
+        same(&built, &text);
+        same_capped(&built, &text, 2);
+    }
 
     // An online-only note keeps its row and counts. A deleted target does not.
     built
@@ -252,9 +370,38 @@ fn the_lowered_statement_returns_the_rows_of_the_general_one() {
         .execute_batch("DELETE FROM notes WHERE path = 'lone.pdf'")
         .expect("delete");
     assert_eq!(count(out)[0].1, 2);
-    for query in QUERIES {
-        same(&built, &fill(query));
+    for query in QUERIES.iter().map(|q| (*q).to_owned()).chain(generated()) {
+        same(&built, &fill(&query));
     }
+}
+
+/// The queries of grammar/conformance.md with a grouped rollup that this vault's types
+/// accept. All of them run over their own fixture in sq-conformance.
+fn conformance(vault: &Vaulted) -> Vec<String> {
+    let compiled = reporoot::compiled_root(env!("CARGO_MANIFEST_DIR"));
+    let root = reporoot::from_process(&compiled).expect("root");
+    let text = std::fs::read_to_string(root.path.join("grammar/conformance.md"))
+        .expect("conformance.md")
+        .replace("\r\n", "\n");
+    // Its `sq` blocks are the queries that run.
+    let queries: Vec<&str> = text
+        .split("\n```sq\n")
+        .skip(1)
+        .filter_map(|block| block.split_once("\n```").map(|(query, _)| query))
+        .collect();
+    assert!(queries.len() > 50, "{} queries read", queries.len());
+    let context = Context {
+        schema: &vault.registry,
+        stale: &[],
+        today: "2026-03-01",
+        this_note: None,
+        row_cap: EVERY_ROW,
+    };
+    queries
+        .into_iter()
+        .filter(|q| compile(q, &context).is_ok_and(|c| c.plan.rollups.iter().any(|r| r.grouped)))
+        .map(str::to_owned)
+        .collect()
 }
 
 #[test]
@@ -280,10 +427,19 @@ fn the_two_statements_agree_over_the_benchmark_vault() {
         if disturbed {
             disturb(&built.conn);
         }
-        for query in QUERIES {
-            let text = filled(query, &folder, &hub, "project");
-            let (rows, _) = same(&built, &text);
+        let queries = QUERIES
+            .iter()
+            .map(|q| (*q).to_owned())
+            .chain(generated())
+            .chain(conformance(&built));
+        let (mut compared, mut early) = (0, 0);
+        for query in queries {
+            let text = filled(&query, &folder, &hub, "project");
+            let (rows, lowered) = same(&built, &text);
+            compared += 1;
+            early += usize::from(lowered.plan.rollups.iter().any(|r| r.grouped));
             println!("{:6} rows  disturbed {disturbed}  {text}", rows.len());
         }
+        println!("disturbed {disturbed}: {compared} queries, {early} with a grouped pass");
     }
 }

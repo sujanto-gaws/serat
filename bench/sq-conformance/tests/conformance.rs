@@ -1,7 +1,10 @@
 //! FR-STR-06..09, NFR-MNT-01 (TC-187..TC-190): grammar/conformance.md holds, and
 //! the runner can tell when it does not.
 
-use sq_conformance::exec::{one_statement, statements};
+use serat_sq::{Compiled, Context, compile, compile_general};
+use sq_conformance::doc::Doc;
+use sq_conformance::exec::{TODAY, one_statement, run as run_sql, statements};
+use sq_conformance::fixture::Fixture;
 use sq_conformance::{Report, Section, document, run_all};
 
 fn run(text: &str) -> Report {
@@ -129,4 +132,47 @@ fn tc_190_the_depth_cap_pair() {
         .expect("the pair");
     assert_eq!(depth.verdict, sq_conformance::Verdict::Pass);
     assert_eq!(report.counts(Section::Limits).1, 0);
+}
+
+/// ADR-0022 Amendment 3, task #332: every case with a rollup that runs before the
+/// limit returns the same rows, in the same order, as the statement that reads it once
+/// for each row. Reals are compared bit for bit.
+#[test]
+fn the_grouped_pass_returns_the_rows_of_the_correlated_form() {
+    let doc = Doc::parse(&document().expect("conformance.md")).expect("the document");
+    let mut compared = 0;
+    for case in &doc.runs {
+        let fixture = Fixture::build(&doc, case.extra.as_ref()).expect("fixture");
+        let this_note = case.this.as_ref().map(|path| {
+            fixture
+                .conn
+                .query_row("SELECT id FROM notes WHERE path = ?1", [path], |r| r.get(0))
+                .expect("this")
+        });
+        let context = Context {
+            schema: &fixture.registry,
+            stale: &[],
+            today: TODAY,
+            this_note,
+            row_cap: 500,
+        };
+        let lowered = compile(&case.query, &context).expect("compiles");
+        if !lowered.plan.rollups.iter().any(|r| r.grouped) {
+            continue;
+        }
+        let general = compile_general(&case.query, &context).expect("compiles");
+        let cells = |compiled: &Compiled| -> Vec<Vec<String>> {
+            run_sql(&fixture, compiled)
+                .expect("runs")
+                .rows
+                .iter()
+                // `Debug` writes a real with every digit that tells it from another.
+                .map(|row| row.cells.iter().map(|c| format!("{c:?}")).collect())
+                .collect()
+        };
+        assert_eq!(cells(&lowered), cells(&general), "{}", case.name);
+        compared += 1;
+    }
+    println!("{compared} conformance queries have a grouped pass");
+    assert!(compared > 0);
 }

@@ -136,7 +136,15 @@ LEFT JOIN fields f1 ON f1.note_id = n.id AND f1.key = :p1
 
 **The last condition is required.** A scalar key can occur twice in a note, in frontmatter and again in the body, and joining on the key alone would return the note twice. The lowest `fields.id` with `on_task = 0` governs (ADR-0021): rows are inserted frontmatter first, then in body order. `on_task` is tested inside the subquery; tested outside, a task's row that came first would hide the note's own. The key is repeated in the join so that SQLite may start from `ix_fields_key_date`, `_num` or `_text` when a condition is selective. A `List` field is never joined.
 
-**4. Lower rollups to correlated scalar subqueries.** `out` reads `links` by `src_note`, and maps a linked asset to its sidecar. `in` reads by `dst_note`, for the row or its asset.
+**4. Lower rollups.** `out` reads `links` by `src_note`, and maps a linked asset to its sidecar. `in` reads by `dst_note`, for the row or its asset. There are three forms, and pass 5 says which rollups run before the limit:
+
+| Rollup | Form |
+|---|---|
+| An unfiltered `count`, before or after the limit | A count over `links` alone |
+| Any other, before the limit | The grouped pass |
+| Any other, after the limit | A correlated scalar subquery |
+
+The correlated subquery is the meaning of a rollup. The other two forms return its rows, in its order, and the differential tests hold them to it, reals bit for bit.
 
 ```sql
 (SELECT total(...) FROM notes t [JOIN tasks tk ON tk.note_id = t.id] [the joins of pass 3 for t]
@@ -152,13 +160,42 @@ LEFT JOIN fields f1 ON f1.note_id = n.id AND f1.key = :p1
 -- in: b1 is the row, b2 its asset or NULL
 (SELECT count(DISTINCT l.src_note) FROM links l
   WHERE l.dst_note IN (s.b1, s.b2) AND l.src_note <> s.b1)
--- out: sd is the first CTE, written once, and only if such a count is read
+-- out: sd is the first CTE, written once, and only if such a count or a grouped `out` rollup is read
 sd AS MATERIALIZED (SELECT d.id AS asset, sc.id AS sidecar
   FROM notes d JOIN notes sc ON sc.path = d.sidecar_path WHERE d.sidecar_path IS NOT NULL)
 (SELECT count(DISTINCT coalesce((SELECT sd.sidecar FROM sd WHERE sd.asset = l.dst_note), l.dst_note))
    FROM links l WHERE l.src_note = s.b1 AND l.dst_note IS NOT NULL
     AND coalesce((SELECT sd.sidecar FROM sd WHERE sd.asset = l.dst_note), l.dst_note) <> s.b1)
 ```
+
+**A rollup that decides the rows is computed in one grouped pass** (ADR-0022 Amendment 3). It reads each linked note once, where the subquery reads it once for each link. A rollup reads no let, so these all run over `base`, in CTEs ahead of the lets:
+
+```sql
+nbo AS MATERIALIZED (              -- each (row, neighbour) once; one per direction, shared
+  SELECT DISTINCT s.note_id,
+         coalesce((SELECT sd.sidecar FROM sd WHERE sd.asset = l.dst_note), l.dst_note) AS other
+  FROM base AS s CROSS JOIN links l ON l.src_note = s.note_id WHERE l.dst_note IS NOT NULL),
+nv1 AS MATERIALIZED (              -- each distinct neighbour is read once
+  SELECT t.id AS other, r1f1.val_num AS v
+  FROM (SELECT DISTINCT other AS id FROM nbo) AS t
+  LEFT JOIN fields r1f1 ON ...     -- the joins of pass 3 on t.id
+  WHERE <filter> AND r1f1.val_num IS NOT NULL),
+rv1 AS MATERIALIZED (
+  SELECT nb.note_id, total(nv.v ORDER BY nv.other) AS v
+  FROM nbo AS nb CROSS JOIN nv1 AS nv ON nv.other = nb.other
+  WHERE nb.other <> nb.note_id GROUP BY nb.note_id)
+-- the let, in l1: ifnull((SELECT v FROM rv1 WHERE rv1.note_id = s.note_id), 0.0)
+```
+
+- `nbi` is the `in` side: `links l ON l.dst_note IN (s.note_id, <the row's asset>)`, taking `l.src_note`.
+- A rollup over tasks joins `tasks` in `nv`, one row for each task, and orders by `other`, then the task's id.
+- `notes` is joined in `nv` only where the field or filter reads an attribute of the note, and the asset only where it reads one of the asset.
+- `total` and `avg` add in the order the subquery does, so their last digits are the same.
+- A neighbour without the field is left out of `nv`; a `count` that names no field keeps every neighbour and counts rows.
+- Over nothing, the let reads 0 for `sum` and `count` and is missing for `min`, `max` and `avg`.
+- In `from tasks`, `nb` starts from the distinct notes of the rows.
+
+It is still one statement (ADR-0010), and the query's text alone decides its shape.
 
 **5. Bind lets in CTEs.** `base` holds the source, the pivots and every `where` that uses no let. A let that uses only fields goes in `l1`; one that uses a let of `l1` goes in `l2`, and so on, so each is computed once. A condition on a let applies at the next level up. So a rollup runs only for rows that passed the plain conditions.
 
@@ -287,7 +324,7 @@ Design goal 4. The compiler returns these with the statement:
 | `early_pivots`, `late_pivots` | Field joins before and after the limit (§5 pass 5) |
 | `per_note` | The early joins are made once for each note with tasks |
 | `probes` | `EXISTS`, `len`, per-cell counts and list cells (`file.tags` counts two), E |
-| `rollups` | For each: direction, whether it reads tasks, its own pivots, whether it reads `links` alone (§5 pass 4), and whether it runs before or after the limit |
+| `rollups` | For each: direction, whether it reads tasks, its own pivots, which of the three forms of §5 pass 4 it takes (`links_only`, `grouped`), and whether it runs before or after the limit |
 | `stages` | Let levels |
 | `row_cap` | The bound of `:cap` |
 | `deps` | What the kinds were taken from (below) |
@@ -296,7 +333,7 @@ serat-index adds an estimate from the row counts of its tables, counted once and
 
     S x (1 + E)  +  J x 2P_early  +  Q x 2P_late  +  sum over rollups of R x (1 + D x (3 + 2 x pivots of the rollup + T))
 
-index lookups, where Q is `row_cap` (at most S), J is S, or with `per_note` the smaller of S and the number of notes, and R is S for a rollup that runs before the limit and `row_cap` for one that runs after. T is the mean number of tasks per note, rounded up as D is, and counts only for a rollup that reads tasks. A rollup that reads `links` alone costs `R x (1 + D)`. E stays at S even in a paged statement, where the per-cell counts and list cells run only for the page: an upper bound. Nothing in it depends on the data except S, D and T, because the grammar has no recursion and a rollup is one hop. It is an estimate and not a promise: D is a mean, and a hub note exceeds it. The inspector shows the plan, the estimate and the real statement. Queries run on the read-only pool, never on the writer or the editor's path (ADR-0001, design goal 2).
+index lookups, where Q is `row_cap` (at most S), J is S, or with `per_note` the smaller of S and the number of notes, and R is S for a rollup that runs before the limit and `row_cap` for one that runs after. T is the mean number of tasks per note, rounded up as D is, and counts only for a rollup that reads tasks. A rollup that reads `links` alone costs `R x (1 + D)`. A grouped rollup is priced as the correlated form, though it reads each linked note once: ADR-0022 Amendment 3 keeps the price, so that the exemption line does not move with the lowering, and task #333 replaces `S x D` by the source's real links. E stays at S even in a paged statement, where the per-cell counts and list cells run only for the page: an upper bound. Nothing in it depends on the data except S, D and T, because the grammar has no recursion and a rollup is one hop. It is an estimate and not a promise: D is a mean, and a hub note exceeds it. The inspector shows the plan, the estimate and the real statement. Queries run on the read-only pool, never on the writer or the editor's path (ADR-0001, design goal 2).
 
 **`deps`.** ADR-0021 has the executor compare the `spec_hash` of each type the query consulted. An untyped source consults every type: a new type that declares `rating` changes the kind of `rating`. So `deps` also lists each field looked up on an untyped source, with the kind found (or undeclared, or conflicting), and the executor compares those too. It also refuses a query that consulted a type listed in `types_stale`, whose rows are still being re-coerced; on an untyped source, any row there refuses it (ADR-0021 Amendment 1 §4).
 

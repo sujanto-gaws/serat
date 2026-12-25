@@ -187,6 +187,7 @@ fn a_folder_or_link_source_is_priced_by_its_own_rows() {
                 pivots: 1,
                 links_only: false,
                 after_limit: false,
+                grouped: false,
             }],
             stages: 1,
             row_cap: 501,

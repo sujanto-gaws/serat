@@ -155,6 +155,9 @@ pub struct RollupPlan {
     pub links_only: bool,
     /// Runs only for the rows shown.
     pub after_limit: bool,
+    /// Computed for every row in one grouped pass over the linked notes, not once per
+    /// row (ADR-0022 Amendment 3).
+    pub grouped: bool,
 }
 
 /// The cost of a query before it runs (design goal 4, lowering.md §8).

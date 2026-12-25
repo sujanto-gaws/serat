@@ -39,3 +39,5 @@ workspace = true
 
 [dev-dependencies]
 rusqlite = { workspace = true }
+# compile_general, for the differential test of the grouped pass (task #332).
+serat-sq = { path = "../../crates/serat-sq", features = ["test-hooks"] }
