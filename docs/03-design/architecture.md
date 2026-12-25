@@ -393,13 +393,14 @@ P1 needs five reads and has no SQ (C-03, ADR-0010: SQ is P2). Each read is a **f
 
 #### 4.6 P2 additions: declared types, extraction state (`INDEX_VERSION` 14), online-only files (16)
 
-**Status: shipped by task #240 as `INDEX_VERSION` 14**, with `types`, `types_stale`, the two `fields` columns and the extraction columns of `assets`. `schema/001_init.sql` is the correct copy of the DDL below, and is now at version 16. The versions since 13:
+**Status: shipped by task #240 as `INDEX_VERSION` 14**, with `types`, `types_stale`, the two `fields` columns and the extraction columns of `assets`. `schema/001_init.sql` is the correct copy of the DDL below, and is now at version 17. The versions since 13:
 
 | `INDEX_VERSION` | Task | What changed |
 |---|---|---|
 | 14 | #240 | Declared types, typed coercion, task-line ownership, the extraction columns |
 | 15 | #251 | Derivation only, one `links` row per nested Markdown link |
 | 16 | #270 | DDL only, `notes.local` for online-only files (end of this section) |
+| 17 | #277 | Derivation only, `tasks.due` holds a Date or nothing |
 
 There is no migration: every index of an earlier version is rebuilt on first open (ADR-0002, §4.3). **The extraction columns exist and nothing fills them yet:** `upsert_asset` writes `mime` and `bytes`, so every asset row is `pending` until the extraction queue ships (#260). The type-note format, the coercion rules and the reload rule are ADR-0021; what the implementation settled is its Amendment 1 §6.
 

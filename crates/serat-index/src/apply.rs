@@ -808,8 +808,10 @@ fn insert_task(
 /// Only fields that are the task's own: a plain child bullet's are the note's, and a
 /// checkbox in a quote has no task row (ADR-0021 Amendment 1 §1). The first
 /// occurrence of a key in the file decides, as for the governing row, even when it
-/// yields nothing (a list, or an `est` that is not a number). These keys do not
-/// follow declarations (ADR-0021 decision 4).
+/// yields nothing (a list, a `due` that is not a date, or an `est` that is not a
+/// number). `due` takes only an inferred date, so a quoted one is text and does not
+/// count (ADR-0021 Amendment 2). These keys do not follow declarations (ADR-0021
+/// decision 4).
 fn task_rollup(fields: &[Field], block_ord: u32) -> (Option<String>, Option<String>, Option<f64>) {
     let first = |key: &str| {
         fields
@@ -819,7 +821,10 @@ fn task_rollup(fields: &[Field], block_ord: u32) -> (Option<String>, Option<Stri
             .map(|f| &f.value)
     };
     (
-        first("due").and_then(inferred_text),
+        match first("due") {
+            Some(FieldValue::Date(date)) => Some(date.clone()),
+            _ => None,
+        },
         first("owner").and_then(inferred_text),
         match first("est") {
             Some(FieldValue::Num(number)) => Some(*number),
@@ -1217,6 +1222,77 @@ mod tests {
             })
             .expect("row");
         assert_eq!((due.as_str(), est), ("2024-01-01", None));
+    }
+
+    #[test]
+    fn a_task_due_that_is_not_a_date_is_null() {
+        let conn = open_in_memory().expect("open");
+        bootstrap(&conn).expect("bootstrap");
+        let tx = conn.unchecked_transaction().expect("tx");
+
+        // Each inner slice is one task's `due` values, in file order.
+        let inferred = serat_core::coerce::infer;
+        let cases = [
+            vec![inferred("soon")],
+            vec![inferred("true")],
+            vec![inferred("2026")],
+            // `"2026-01-09"`: the parser drops the quotes and keeps it text.
+            vec![FieldValue::Text("2026-01-09".to_owned())],
+            vec![FieldValue::List(vec![inferred("2026-01-09")])],
+            vec![inferred("soon"), inferred("2026-01-09")],
+            vec![inferred("2026-01-09")],
+            vec![inferred("2026-01-09 10:00")],
+        ];
+        let mut fields = Vec::new();
+        let mut tasks = Vec::new();
+        for (ord, values) in (0..).zip(&cases) {
+            for value in values {
+                let literals = match value {
+                    FieldValue::List(items) => items.iter().filter_map(inferred_text).collect(),
+                    scalar => inferred_text(scalar).into_iter().collect(),
+                };
+                fields.push(Field {
+                    literals,
+                    value: value.clone(),
+                    ..field("due", FieldValue::Bool(false), ord)
+                });
+            }
+            tasks.push(task(ord, ByteRange::new(6, 7)));
+        }
+        let (meta, parsed) = note_with_blocks(8, fields, tasks);
+        upsert_note(&tx, &meta, &parsed, false, &mut Registry::default()).expect("upsert");
+
+        let texts = |sql: &str| -> Vec<Option<String>> {
+            tx.prepare(sql)
+                .expect("prepare")
+                .query_map([], |row| row.get(0))
+                .expect("query")
+                .collect::<Result<_, _>>()
+                .expect("rows")
+        };
+        let dated = |text: &str| Some(text.to_owned());
+        assert_eq!(
+            texts("SELECT due FROM tasks ORDER BY id"),
+            [
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                dated("2026-01-09"),
+                dated("2026-01-09T10:00"),
+            ]
+        );
+        // The column compares by text, which is what made `soon` come after today.
+        assert_eq!(
+            texts("SELECT due FROM tasks WHERE due > '2026-01-09' ORDER BY id"),
+            [dated("2026-01-09T10:00")]
+        );
+        assert_eq!(
+            texts("SELECT due FROM tasks WHERE due < '2026-03-01' ORDER BY id"),
+            [dated("2026-01-09"), dated("2026-01-09T10:00")]
+        );
     }
 
     #[test]
