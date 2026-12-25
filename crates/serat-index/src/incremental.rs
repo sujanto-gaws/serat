@@ -217,6 +217,22 @@ impl IndexHandle {
         &self.index_dir
     }
 
+    /// How many files are listed but not stored locally (`notes.local = 0`), for
+    /// `IndexStatus::not_local` (ADR-0018 item 10).
+    ///
+    /// # Errors
+    ///
+    /// [`IndexError::Sqlite`] if the database cannot be read.
+    pub fn not_local_count(&self) -> Result<u32, IndexError> {
+        let conn = schema::open(&crate::index_path(&self.index_dir))?;
+        let count: i64 = conn
+            .query_row("SELECT count(*) FROM notes WHERE local = 0", [], |row| {
+                row.get(0)
+            })
+            .map_err(schema::sqlite)?;
+        Ok(u32::try_from(count).unwrap_or(u32::MAX))
+    }
+
     /// How many rows `notes` holds — the count `IndexState::Ready`'s own invariant
     /// already trusts, not one recomputed here.
     ///
@@ -445,6 +461,21 @@ pub fn apply(
         Err(serat_core::VaultError::NotFound { .. }) => {
             (IndexOp::Remove { path: path.clone() }, None)
         }
+        // Not stored locally: the path-only row, and no echo (ADR-0018 C4, C5).
+        Err(serat_core::VaultError::NotLocal {
+            note_kind,
+            size,
+            mtime_ms,
+            ..
+        }) => (
+            IndexOp::UpsertNotLocal {
+                path: path.clone(),
+                kind: note_kind,
+                size,
+                mtime_ms,
+            },
+            None,
+        ),
         Err(_) => return Ok(()),
         Ok(loaded) => {
             let hash = loaded.meta.hash;

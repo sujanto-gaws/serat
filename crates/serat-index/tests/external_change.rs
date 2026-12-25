@@ -1174,6 +1174,7 @@ fn a_catch_up_counts_a_file_that_exists_but_cannot_be_read() {
         kind: serat_core::NoteKind::Note,
         size: 0,
         mtime_ms: mtime_of(&f.index, "a.md") + 1,
+        local: None,
     }];
     let outcome = Reconciler::new(&handle)
         .catch_up(

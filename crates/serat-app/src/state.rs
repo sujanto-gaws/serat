@@ -1392,7 +1392,9 @@ impl AppState {
         let vault = self.vault()?;
         #[cfg(test)]
         self.slow_read_seam(path.as_str());
-        let loaded = vault.read(&path).map_err(from_vault_error)?;
+        // An explicit open, so it may download (ADR-0018 item 5), until the contract
+        // carries `hydrate` and restored panes can ask not to.
+        let loaded = vault.read_hydrating(&path).map_err(from_vault_error)?;
 
         let text = String::from_utf8(loaded.bytes).map_err(|_| IpcError::NotUtf8 {
             path: path.to_string(),

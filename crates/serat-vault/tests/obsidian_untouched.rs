@@ -12,6 +12,9 @@
 //! 3. every file the session wrote is valid UTF-8 with no byte the caller did not give
 //!    it: no wrapper, header or sidecar format (C-01).
 
+// Test code reads its own fixtures (ADR-0018 C1).
+#![allow(clippy::disallowed_methods)]
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;

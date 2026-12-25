@@ -139,6 +139,7 @@ fn scan(vault: &Vault, start: PathBuf, start_rel: &str) -> Result<Vec<SourceEntr
                 },
                 size: stat.len(),
                 mtime_ms: mtime_ms(&stat),
+                local: vault.locality_of(path.as_str(), &stat),
                 path,
             });
         }

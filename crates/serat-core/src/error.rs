@@ -13,6 +13,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::note::NoteKind;
+
 /// Failures from the filesystem layer: walking, reading, watching, writing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -45,6 +47,24 @@ pub enum VaultError {
     NotFound {
         /// Vault-relative path.
         path: String,
+    },
+
+    /// The file is there but its bytes are not on this machine (an online-only cloud
+    /// placeholder), and the caller did not ask for a download (ADR-0018; FR-VLT-12).
+    ///
+    /// Carries what a path-only index row needs, taken from the metadata the refusal
+    /// was made on, so no caller stats again (ADR-0018 C4). The kind is `note_kind`
+    /// because `kind` is this enum's serde tag.
+    #[error("{path} is stored online only and was not downloaded")]
+    NotLocal {
+        /// Vault-relative path.
+        path: String,
+        /// Note or asset, by the walk's own rule.
+        note_kind: NoteKind,
+        /// Size in bytes.
+        size: u64,
+        /// Modification time, milliseconds since the Unix epoch.
+        mtime_ms: i64,
     },
 
     /// An underlying I/O failure, flattened at the call site.

@@ -7,6 +7,9 @@
 //! building a UTF-16 vector, so an error in `LineIndex` is not repeated by the
 //! oracle.
 
+// Test code reads its own fixtures (ADR-0018 C1).
+#![allow(clippy::disallowed_methods)]
+
 use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 

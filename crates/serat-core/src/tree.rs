@@ -58,6 +58,9 @@ pub struct RawEntry {
     /// Modification time, milliseconds since the Unix epoch, under the same condition;
     /// 0 otherwise.
     pub mtime_ms: i64,
+    /// Whether the file's bytes are on this machine, under the same condition; `None`
+    /// otherwise, and where the platform gives no signal (ADR-0018 item 2).
+    pub local: Option<bool>,
 }
 
 impl RawEntry {
@@ -69,6 +72,7 @@ impl RawEntry {
             kind,
             size: 0,
             mtime_ms: 0,
+            local: None,
         }
     }
 
@@ -77,6 +81,13 @@ impl RawEntry {
     pub fn with_metadata(mut self, size: u64, mtime_ms: i64) -> Self {
         self.size = size;
         self.mtime_ms = mtime_ms;
+        self
+    }
+
+    /// The same entry carrying the locality read from that metadata.
+    #[must_use]
+    pub fn with_local(mut self, local: Option<bool>) -> Self {
+        self.local = local;
         self
     }
 }
@@ -110,6 +121,7 @@ pub fn source_entries(dir: &str, entries: &[RawEntry]) -> Vec<SourceEntry> {
                 kind,
                 size: entry.size,
                 mtime_ms: entry.mtime_ms,
+                local: entry.local,
             })
         })
         .collect()

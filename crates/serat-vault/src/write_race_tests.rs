@@ -2,6 +2,9 @@
 //! ADR-0008, ADR-0016 §2): a planted symlink at a temp name, and two in-process writers
 //! racing on one path.
 
+// Test code reads its own fixtures (ADR-0018 C1).
+#![allow(clippy::disallowed_methods)]
+
 use std::fs;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -428,7 +431,12 @@ fn a_failed_or_interrupted_read_is_an_error_never_zero_bytes() {
             std::io::ErrorKind::ConnectionReset,
             std::io::ErrorKind::Other,
         ] {
-            let result = vault.read_via(&path, || {}, |inner| FailsAfter { inner, good, kind });
+            let result = vault.read_via(
+                &path,
+                crate::Hydrate::No,
+                || {},
+                |inner| FailsAfter { inner, good, kind },
+            );
             assert!(
                 matches!(result, Err(VaultError::Io { .. })),
                 "{good} good bytes then {kind:?}: {:?}",
@@ -440,6 +448,7 @@ fn a_failed_or_interrupted_read_is_an_error_never_zero_bytes() {
     let ok = vault
         .read_via(
             &path,
+            crate::Hydrate::No,
             || {},
             |inner| FailsAfter {
                 inner,

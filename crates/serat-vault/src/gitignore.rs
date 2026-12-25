@@ -20,7 +20,7 @@ use std::path::Path;
 
 use serat_core::VaultError;
 
-use crate::{Vault, atomic};
+use crate::{Hydrate, Vault, atomic};
 
 /// The line the offer adds.
 const ENTRY: &str = "/.serat/";
@@ -198,7 +198,7 @@ impl Vault {
         let _held = lock.hold();
 
         for attempt in 0..2 {
-            let existing = read_current(target, label)?;
+            let existing = self.read_current(target, label)?;
             let Some(bytes) = build(existing.as_deref()) else {
                 return Ok(Outcome::Nothing);
             };
@@ -210,7 +210,7 @@ impl Vault {
                 .map_err(|e| failed(e.to_string()))?;
             before_check(attempt);
 
-            if matches!(read_current(target, label), Ok(ref now) if *now == existing) {
+            if matches!(self.read_current(target, label), Ok(ref now) if *now == existing) {
                 atomic::commit(&temp, target).map_err(|e| failed(e.to_string()))?;
                 return Ok(if existing.is_none() {
                     Outcome::Created
@@ -225,26 +225,35 @@ impl Vault {
              not modified; try again"
         )))
     }
-}
 
-/// The file's bytes, `None` if absent. A symlink is refused, never followed.
-fn read_current(path: &Path, label: &str) -> Result<Option<Vec<u8>>, VaultError> {
-    let failed = |message: String| VaultError::AtomicWriteFailed {
-        path: label.to_owned(),
-        message,
-    };
-    match fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => Err(failed(format!(
-            "{label} is a symbolic link, so it was not modified"
-        ))),
-        Ok(_) => fs::read(path).map(Some).map_err(|e| failed(e.to_string())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(failed(e.to_string())),
+    /// The file's bytes, `None` if absent. A symlink is refused, never followed.
+    fn read_current(&self, path: &Path, label: &str) -> Result<Option<Vec<u8>>, VaultError> {
+        let failed = |message: String| VaultError::AtomicWriteFailed {
+            path: label.to_owned(),
+            message,
+        };
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.file_type().is_symlink() => Err(failed(format!(
+                "{label} is a symbolic link, so it was not modified"
+            ))),
+            // An online-only file is refused as `NotLocal`, never read as absent: that
+            // would write a fresh file over the user's real one (ADR-0018 SF-12).
+            Ok(meta) => match self.read_bytes(path, label, Some(&meta), Hydrate::No) {
+                Ok(bytes) => Ok(Some(bytes)),
+                Err(err @ VaultError::NotLocal { .. }) => Err(err),
+                Err(err) => Err(failed(err.to_string())),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(failed(e.to_string())),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    // Test code reads its own fixtures (ADR-0018 C1).
+    #![allow(clippy::disallowed_methods)]
+
     use super::*;
 
     fn vault() -> (tempfile::TempDir, Vault) {

@@ -222,7 +222,9 @@ impl Vault {
                     // Not even a stat on the plain walk (FR-VLT-01, NFR-PRF-01).
                     entries.push(if metadata {
                         match entry.metadata() {
-                            Ok(stat) => raw.with_metadata(stat.len(), crate::walk::mtime_ms(&stat)),
+                            Ok(stat) => raw
+                                .with_metadata(stat.len(), crate::walk::mtime_ms(&stat))
+                                .with_local(self.locality_of(child.as_str(), &stat)),
                             Err(_) => raw,
                         }
                     } else {

@@ -33,6 +33,8 @@ fn temp_name(parent: &Path, file_name: &str) -> PathBuf {
 /// durably. Fails with `AlreadyExists` if anything, a symlink included, is at that name.
 /// Returns the mtime (unix ms) of the open handle after the final sync: the mtime these
 /// bytes carry, which a rename preserves (ADR-0015 section 2).
+// Write-only, on a file this call creates: nothing of the vault is read (ADR-0018).
+#[allow(clippy::disallowed_methods)]
 pub(crate) fn write_exclusive(temp: &Path, bytes: &[u8]) -> std::io::Result<i64> {
     let mut file = fs::OpenOptions::new()
         .write(true)
@@ -113,6 +115,8 @@ fn sync_all(file: &fs::File, what: crate::save_phases::Fsync) -> std::io::Result
 /// fsync the directory so the rename itself survives a power cut. Best effort: the
 /// rename has happened and is visible, so a failure here is not a failed write, and
 /// Windows has no directory handle to sync.
+// Opens a directory and reads no bytes (ADR-0018 C1).
+#[allow(clippy::disallowed_methods)]
 fn sync_dir(dir: &Path) {
     #[cfg(unix)]
     if let Ok(handle) = fs::File::open(dir) {
@@ -192,6 +196,9 @@ impl Drop for PathLock<'_> {
 
 #[cfg(test)]
 mod tests {
+    // Test code reads its own fixtures (ADR-0018 C1).
+    #![allow(clippy::disallowed_methods)]
+
     use crate::VaultPath;
     use crate::save_phases::{Event, Fsync, SavePhase, drain_log};
 
@@ -229,8 +236,9 @@ mod tests {
     }
 
     /// Test files that are `#[cfg(test)]` modules in their entirety (declared so in lib.rs).
-    const TEST_ONLY_FILES: [&str; 3] = [
+    const TEST_ONLY_FILES: [&str; 4] = [
         "ignore_file_tests.rs",
+        "not_local_tests.rs",
         "patch_props.rs",
         "write_race_tests.rs",
     ];
