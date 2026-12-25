@@ -210,6 +210,8 @@ pub struct Loaded {
 /// happened, for the log.
 fn keep_bad_copy(path: &Path) -> String {
     let bad = path.with_extension("toml.bad");
+    // Serat's own settings, outside the vault (ADR-0018 item 4).
+    #[allow(clippy::disallowed_methods)]
     match std::fs::copy(path, &bad) {
         Ok(_) => format!("a copy is kept at {}", bad.display()),
         Err(err) => format!("no copy could be kept at {}: {err}", bad.display()),
