@@ -1200,13 +1200,13 @@ Editing a source note by changing a value in a view is the highest-risk mechanis
 
 The rules and their reasons are in ADR-0008 Amendment 1 (task #234). The steps:
 
-1.  The cell carries an anchor: path, field key, field id, and the file hash at the time the row was read. The index resolves it to a byte range in one statement that matches all four, because a field id can be reused after a reindex.
+1.  The cell carries an anchor: path, field key, field id, and the file hash at the time the row was read. The index resolves it to a byte range in one statement that matches all four, because a field id can be reused after a reindex. If nothing matches, serat-app reads and hashes the file: a different hash is Refused{StaleHash} with that hash, and the same hash is Refused{RangeMoved}, because the note was reindexed and its ids changed.
 2.  Under the per-path lock, the core re-reads the file and verifies the hash. A mismatch refuses the write and returns Refused{StaleHash} with the current hash — an expected outcome, not an error.
 3.  It verifies, by parsing those bytes, that the recorded range still contains the field it claims to. A mismatch returns Refused{RangeMoved}.
 4.  It replaces exactly those bytes with the new value, encoded as one scalar or one flow list. Nothing else in the file is touched — no reflow, no key reordering, no re-serialisation. The result is parsed and compared before anything is written: the target reads back as the value asked for, and every other field is unchanged.
 5.  It keeps a copy of the previous bytes in `.serat/prewrite/` (RISK-001), then writes to a temporary file, re-hashes the target and renames. The write records no echo (§3.2).
 6.  The file is loaded, parsed and submitted by the same `apply` as any save, and its hash is recorded for echo suppression only once that submit has succeeded; the watcher's event is then dropped, the note is reindexed alone, and the view refreshes on `index.changed`. If the submit is refused, nothing was recorded and the watcher indexes the note instead — one path or the other, never neither.
-7.  After Refused{StaleHash} or Refused{RangeMoved} the path is submitted to the index as well, so that the refresh reads what is on disk even if the watcher missed it.
+7.  After Refused{StaleHash} or Refused{RangeMoved} the view re-runs its query, and the path is submitted to the index as well, so that the refresh reads what is on disk even if the watcher missed it. The submit is skipped when step 1 found nothing but the index already holds the disk's hash.
 
 #### 6.2 Invariants
 
@@ -1243,6 +1243,7 @@ An AST round-trip would be simpler to write and would lose the author's formatti
     // serat-index: fixed read statements, not SQ
     fn resolve_field_anchor(reader, path, base_hash, key, field_id) -> Option<(FieldSource, ByteRange)>;
     fn resolve_task_anchor(reader, path, base_hash, task_id) -> Option<ByteRange>;
+    // None: serat-app hashes the file through Vault::read and answers StaleHash or RangeMoved (§6.1 step 1)
 
     // serat-vault: the only writer of field ranges
     impl Vault {
@@ -1266,7 +1267,8 @@ An AST round-trip would be simpler to write and would lose the author's formatti
     CellRefusal       = StaleHash { current_hash } | RangeMoved | NotEditable { message } |
                         InvalidValue { message } | IndexNotReady { state: IndexState }
 
-- Refusals are outcomes. `IpcError` keeps the failures: `NotFound`, `NotUtf8`, `NotWritable`, `PathEscapesVault`, `MalformedHash`, `LineEndingsWouldFuse`, `Io`.
+- Refusals are outcomes. `IpcError` keeps the failures: `NotFound`, `NotUtf8`, `NotWritable`, `PathEscapesVault`, `MalformedHash`, `LineEndingsWouldFuse`, `Io`. When the pre-write copy fails, `Io`'s `path` is the copy's path under `.serat/prewrite/`.
+- `current_hash` is always read from the disk for this call: by `write_field` under the lock, or by serat-app when the anchor lookup finds nothing.
 - `declared_order` never crosses the boundary: serat-app reads it from the type registry, and checks the value against the declared kind and enumeration before the write.
 - `field_id` and `task_id` carry `#[ts(type = "number")]`, like every 64-bit field.
 - The command runs on the blocking pool and holds the open-vault lock shared across the write and the submit, as `save_patch` does (§3.1.1). On success it advances the editor's registered base for an open note before it submits.
