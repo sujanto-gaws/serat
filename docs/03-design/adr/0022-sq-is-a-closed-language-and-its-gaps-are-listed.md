@@ -107,6 +107,8 @@ The second misses at p95 because every note is pivoted before the limit; #280 pa
 
 ### Decision
 
+*Condition (a) and the third bullet below are replaced for rollups that read more than links: see the note of task #298 at the end.*
+
 1. **A query is outside the 100 ms only if all three hold.** Every other shape is bound, whatever its sort key.
    - (a) Its plan has both `full_scan` and a rollup with `after_limit = false`.
    - (b) Its estimate is above the warn tier.
@@ -212,7 +214,7 @@ The `out` count over a folder has the thinnest margin: its slowest runs were 95 
 
 **A rollup with a field, a filter or tasks, sorted on over a large folder, still misses, and no lowering tried here brings it under 100 ms.** Over `folder:"notes"`, with both link indexes widened, which is more than decision 1 gives: `rollup(out.est, sum)` 673 ms p50, `rollup(out.tasks[status != "done"].est, sum)` 369, `rollup(out[type = "meeting"], count)` 147; the same count over `in` took 41. Over `type:project` the task sum took 64. Amendment 1 binds these because a folder has an index, but an index that returns half the vault does not bound the work.
 
-They stay bound, and they are owed rows of TC-036 **owned by #298**, in which product-analyst rules NFR-PRF-05 for these shapes: a lower class with its own bound, estimate and warn only, or a Should. **The phase gate is NO-GO until #298 closes** (p2-gate-protocol.md §2.4). If the ruling is estimate and warn only, suggested wording, replacing "one that visits every note or task without an index to narrow it, must compute a rollup for each":
+*Ruled by #298: see the note at the end.* They stay bound, and they are owed rows of TC-036 **owned by #298**, in which product-analyst rules NFR-PRF-05 for these shapes: a lower class with its own bound, estimate and warn only, or a Should. **The phase gate is NO-GO until #298 closes** (p2-gate-protocol.md §2.4). If the ruling is estimate and warn only, suggested wording, replacing "one that visits every note or task without an index to narrow it, must compute a rollup for each":
 
 > one that must compute a rollup for each note or task it visits, where it either has no index to narrow it or the rollup reads more than the number of links,
 
@@ -239,3 +241,24 @@ The warn tier and the remainder conditions stay. An unfiltered `count` over a ty
 ### Objections recorded
 
 None yet; no teammate was consulted beyond the review of #242, which found the shapes. To confirm: rust-core-dev the lowering and the WAL figures through the real writer, product-analyst the ruling in #298.
+
+## Note (2026-12-25, task #298): value, filtered and task rollup sorts are estimate-and-warn
+
+**Serves:** NFR-PRF-05, FR-STR-06, FR-STR-12, C-06. Product-analyst ruled Amendment 2's open item in PRD v1.20, and this note takes effect when that version is merged. It closes *What this does not fix*. The lowering decisions do not change.
+
+**The ruling.** A rollup that names a field, has a filter or reads tasks, and that must run before the limit, puts its query outside the 100 ms **when the estimate is above the warn tier**, whatever the source. The query runs, shows its estimate and `expensive`, and is reported by TC-036, not asserted.
+
+- **Amendment 1 decision 1 (a) now reads:** the plan has a rollup with `after_limit = false`, and either `full_scan` holds or that rollup reads more than links. Conditions (b) and (c) stand: the estimate must be above the warn tier, and the remainder is still asserted.
+- **An unfiltered `count` over a type, a folder or a link stays bound and asserted**, whatever its estimate (#297).
+
+**Precondition: #301.** `estimate()` takes S as every note for a folder or a link, so a folder of ten notes is priced like the whole vault and would be exempt. #301 prices both sources by their real row count. **Until it lands, only the three named rows are exempt, by shape:** TC-036-ROLL-SUM, TC-036-ROLL-TASKS and TC-036-ROLL-FILTER. Any other such query over a folder or a link stays bound.
+
+With real counts the three rows remain exempt, by lowering.md §8 with D = 11 and T = 4:
+
+| Row, over `folder:"notes"` (9,371 notes) | Lookups per note | Estimate | Crosses the warn tier at |
+|---|---|---|---|
+| TC-036-ROLL-SUM | 57 | 534,147 | about 3,500 notes |
+| TC-036-ROLL-TASKS | 79 | 740,309 | about 2,500 notes |
+| TC-036-ROLL-FILTER | 35 | 327,985 | about 5,700 notes |
+
+**Below the tier such a query is bound, and it may miss.** Scaled from the loaded 673 ms, a sum over 3,500 notes would take about 250 ms; no quiet figure exists. #297's PR 2 helps only with fields of the query's own rows that are shown and do not decide the order. It does not change the work inside a rollup, so it is not a full remedy. A measured miss there comes back to this ADR, and the first lever to try is Amendment 2's option 3, the grouped pass.
