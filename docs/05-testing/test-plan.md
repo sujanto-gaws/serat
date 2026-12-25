@@ -244,7 +244,7 @@ One job, `definition of done`, is green only when every leg is, so a branch prot
 
 ### Dependency hygiene (NFR-SEC-07, TC-129)
 
-- 2026-12-25, task #310: bumped rustix 1.1.4 to 1.1.7 (RUSTSEC-2026-0486) and serde_json 1.0.151 to 1.0.157 (RUSTSEC-2026-0649, -0650, -0659), with libc 0.2.189 to 0.2.192 as rustix requires; ignored RUSTSEC-2026-0543 (chrono unmaintained, no fixed version) in `deny.toml`, review by 2027-03-25.
+- 2026-12-25, task #310: bumped rustix 1.1.4 to 1.1.7 (RUSTSEC-2026-0486) and serde_json 1.0.151 to 1.0.157 (RUSTSEC-2026-0649, -0650, -0659), with libc 0.2.189 to 0.2.192 as rustix requires; ignored RUSTSEC-2026-0543 (chrono unmaintained, no fixed version) in `deny.toml`, review by 2027-03-25; that ignore was removed the same day by task #313, which replaced chrono with jiff in serat-app.
 
 ## P1 coverage (task #27)
 

@@ -11,8 +11,8 @@ use serat_core::VaultPath;
 use super::{AppState, OpenHooks};
 use crate::cli::Boot;
 use crate::ipc::{
-    AssetArgs, IndexState, IpcError, NoteBufferArgs, OpenVaultArgs, ReadAssetRangeArgs,
-    ReadFileArgs, SwitcherCorpus, SwitcherQueryArgs, TreeMessage,
+    AssetArgs, HydrateArgs, IndexState, IpcError, NoteBufferArgs, OpenVaultArgs,
+    ReadAssetRangeArgs, ReadFileArgs, SwitcherCorpus, SwitcherQueryArgs, TreeMessage,
 };
 use crate::settings::Settings;
 use crate::startup::Startup;
@@ -89,10 +89,9 @@ pub(super) fn opens(state: &AppState) -> usize {
     state.vault().expect("vault").byte_opens()
 }
 
-fn read(path: &str, hydrate: bool) -> ReadFileArgs {
+fn read(path: &str) -> ReadFileArgs {
     ReadFileArgs {
         path: path.to_owned(),
-        hydrate,
     }
 }
 
@@ -121,7 +120,7 @@ fn no_command_opens_an_online_only_file_unless_told_to() {
     };
 
     assert_eq!(
-        state.read_file(read("cold.md", false)).map(|f| f.text),
+        state.read_file(read("cold.md")).map(|f| f.text),
         Err(not_local("cold.md"))
     );
     assert_eq!(
@@ -135,7 +134,6 @@ fn no_command_opens_an_online_only_file_unless_told_to() {
     let info = state
         .asset_info(AssetArgs {
             path: "cold.pdf".to_owned(),
-            hydrate: false,
         })
         .expect("info without opening");
     assert_eq!((info.local, info.etag, info.bytes), (Some(false), None, 4));
@@ -153,49 +151,26 @@ fn no_command_opens_an_online_only_file_unless_told_to() {
 }
 
 #[test]
-fn an_explicit_read_downloads_that_file_and_queues_it_for_indexing() {
-    let cloud = cloud("hydrate");
-    assert_eq!(local_in_index(&cloud, "cold.md"), Some(false));
-    wait_until("count 2", || {
-        cloud.state.index_status().not_local == Some(2)
-    });
+fn a_download_behind_an_external_diff_queues_that_file_for_indexing() {
+    let cloud = cloud("diff");
+    let state = &cloud.state;
+    cloud.freed.store(false, Ordering::SeqCst);
+    let file = state.read_file(read("cold.md")).expect("read");
+    let buffer = NoteBufferArgs {
+        path: "cold.md".to_owned(),
+        base_hash: file.hash,
+    };
+    state.note_opened(&buffer).expect("opened");
+    // Changed remotely and freed, while the note is open (ADR-0018 item 8).
+    std::fs::write(cloud.dir.join("cold.md"), "# Cold, changed\n").expect("fixture");
+    cloud.freed.store(true, Ordering::SeqCst);
+    let queue = state.open_lock().as_ref().expect("open").walk.queue();
+    let queued = queue.stats().accepted;
 
-    let file = cloud.state.read_file(read("cold.md", true)).expect("read");
+    state.request_external_diff(&buffer).expect("diff");
 
-    assert_eq!(file.text, "# Cold\n");
     assert!(!cloud.freed.load(Ordering::SeqCst), "the re-queue ran");
-    wait_until("the row becomes local", || {
-        local_in_index(&cloud, "cold.md") == Some(true)
-    });
-    wait_until("count 1", || {
-        cloud.state.index_status().not_local == Some(1)
-    });
-}
-
-#[test]
-fn asset_info_with_hydrate_downloads_the_asset() {
-    let cloud = cloud("asset");
-    let before = opens(&cloud.state);
-    let info = cloud
-        .state
-        .asset_info(AssetArgs {
-            path: "cold.pdf".to_owned(),
-            hydrate: true,
-        })
-        .expect("info");
-    assert!(opens(&cloud.state) > before);
-    // A local file is not read through: one open, `asset_info`'s own.
-    let before = opens(&cloud.state);
-    cloud
-        .state
-        .asset_info(AssetArgs {
-            path: "warm.md".to_owned(),
-            hydrate: true,
-        })
-        .expect("info");
-    assert_eq!(opens(&cloud.state), before + 1);
-    assert!(info.etag.is_some());
-    assert_ne!(info.local, Some(false));
+    assert!(queue.stats().accepted > queued);
 }
 
 #[test]
@@ -241,6 +216,10 @@ fn the_tree_and_the_switcher_mark_online_only_files() {
     });
 
     // Downloaded: the mark goes.
-    state.read_file(read("cold.md", true)).expect("read");
+    state
+        .hydrate(HydrateArgs {
+            path: "cold.md".to_owned(),
+        })
+        .expect("hydrate");
     wait_until("the mark to go", || shown("cold.md") == Some(None));
 }

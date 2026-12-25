@@ -31,7 +31,6 @@ fn open_state(files: &[(&str, &str)]) -> (Arc<AppState>, tempfile::TempDir) {
 fn read(path: &str) -> ReadFileArgs {
     ReadFileArgs {
         path: path.to_string(),
-        hydrate: false,
     }
 }
 
@@ -69,7 +68,6 @@ fn a_slow_read_of_one_note_does_not_hold_the_caller_or_delay_an_unrelated_comman
     assert_eq!(fast.text, "fast\n");
     let info = tauri::async_runtime::block_on(state.asset_info_off_thread(AssetArgs {
         path: "fast.md".to_string(),
-        hydrate: false,
     }));
     assert!(info.is_ok(), "{info:?}");
     assert!(

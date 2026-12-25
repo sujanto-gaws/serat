@@ -3501,9 +3501,9 @@ dependencies = [
 name = "serat-app"
 version = "0.0.0"
 dependencies = [
- "chrono",
  "dirs",
  "filepath",
+ "jiff",
  "libc",
  "nix 0.29.0",
  "rusqlite",

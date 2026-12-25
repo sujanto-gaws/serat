@@ -1506,14 +1506,8 @@ impl AppState {
         let vault = self.vault()?;
         #[cfg(test)]
         self.slow_read_seam(path.as_str());
-        // Only an explicit open downloads (ADR-0018 item 5).
-        let loaded = if args.hydrate {
-            self.downloading(&path, || {
-                vault.read_hydrating(&path).map_err(from_vault_error)
-            })?
-        } else {
-            vault.read(&path).map_err(from_vault_error)?
-        };
+        // Never downloads: `hydrate` does that (ADR-0018 item 10).
+        let loaded = vault.read(&path).map_err(from_vault_error)?;
 
         let text = String::from_utf8(loaded.bytes).map_err(|_| IpcError::NotUtf8 {
             path: path.to_string(),
@@ -1553,16 +1547,6 @@ impl AppState {
     pub fn asset_info(&self, args: AssetArgs) -> Result<AssetInfo, IpcError> {
         let path = Self::vault_path(&args.path)?;
         let vault = self.vault()?;
-        if args.hydrate
-            && !path
-                .parent()
-                .is_some_and(|p| vault.ignore_rules().is_ignored_dir_chain(p))
-            // A local file has nothing to download, so it is not read through.
-            && vault.locality(&path).ok().flatten() == Some(false)
-        {
-            // In chunks, so a large PDF is never held in memory to be downloaded.
-            self.downloading(&path, || vault.hydrate(&path).map_err(from_vault_error))?;
-        }
         crate::asset::info(&vault, &path)
     }
 
@@ -3353,7 +3337,6 @@ mod tests {
         let file = state
             .read_file(ReadFileArgs {
                 path: "10-projects/serat.md".into(),
-                hydrate: false,
             })
             .expect("read");
 
@@ -3380,7 +3363,6 @@ mod tests {
         let err = state
             .read_file(ReadFileArgs {
                 path: "broken.md".into(),
-                hydrate: false,
             })
             .expect_err("must refuse");
         assert!(matches!(err, IpcError::NotUtf8 { .. }), "{err:?}");
@@ -3398,10 +3380,7 @@ mod tests {
             "a/../../b.md",
         ] {
             let err = state
-                .read_file(ReadFileArgs {
-                    path: bad.into(),
-                    hydrate: false,
-                })
+                .read_file(ReadFileArgs { path: bad.into() })
                 .expect_err("must refuse {bad}");
             assert!(
                 matches!(err, IpcError::PathEscapesVault { .. }),
@@ -3454,7 +3433,6 @@ mod tests {
         let file = state
             .read_file(ReadFileArgs {
                 path: "10-projects/serat.md".into(),
-                hydrate: false,
             })
             .expect("read");
 
@@ -3554,7 +3532,6 @@ mod tests {
         assert!(matches!(
             state.read_file(ReadFileArgs {
                 path: "a.md".into(),
-                hydrate: false
             }),
             Err(IpcError::VaultNotFound { .. })
         ));
@@ -3852,7 +3829,6 @@ mod tests {
                 let state = state(&dir);
                 let result = state.read_file(ReadFileArgs {
                     path: "escape.md".into(),
-                    hydrate: false,
                 });
                 assert!(
                     matches!(result, Err(IpcError::PathEscapesVault { .. })),
@@ -3998,7 +3974,6 @@ mod tests {
         let read = state
             .read_file(ReadFileArgs {
                 path: "10-projects/serat.md".into(),
-                hydrate: false,
             })
             .expect("read the fixture note");
 
@@ -4173,7 +4148,6 @@ mod tests {
         let read = state
             .read_file(ReadFileArgs {
                 path: "10-projects/serat.md".into(),
-                hydrate: false,
             })
             .expect("read");
         state
@@ -5107,7 +5081,6 @@ mod tests {
         let read = state
             .read_file(ReadFileArgs {
                 path: "10-projects/serat.md".into(),
-                hydrate: false,
             })
             .expect("read");
         let buffer = NoteBufferArgs {
@@ -5159,7 +5132,6 @@ mod tests {
         let read = state
             .read_file(ReadFileArgs {
                 path: "10-projects/serat.md".into(),
-                hydrate: false,
             })
             .expect("read");
         state
@@ -5315,7 +5287,6 @@ mod tests {
         let read = state
             .read_file(ReadFileArgs {
                 path: "10-projects/serat.md".into(),
-                hydrate: false,
             })
             .expect("read");
         state
@@ -5539,7 +5510,6 @@ mod tests {
         let read = state
             .read_file(ReadFileArgs {
                 path: "10-projects/serat.md".into(),
-                hydrate: false,
             })
             .expect("read");
         state
@@ -5580,7 +5550,6 @@ mod tests {
             let read = state
                 .read_file(ReadFileArgs {
                     path: "10-projects/serat.md".into(),
-                    hydrate: false,
                 })
                 .expect("read");
             state
@@ -5669,7 +5638,6 @@ mod tests {
                 let mut base = state
                     .read_file(ReadFileArgs {
                         path: "10-projects/serat.md".into(),
-                        hydrate: false,
                     })
                     .expect("read")
                     .hash;
@@ -6114,7 +6082,6 @@ mod tests {
         let read = state
             .read_file(ReadFileArgs {
                 path: "beta.md".into(),
-                hydrate: false,
             })
             .expect("read");
         let before = state.save_path_outcomes();
@@ -6260,7 +6227,6 @@ mod tests {
         let read = state
             .read_file(ReadFileArgs {
                 path: "notes.md".into(),
-                hydrate: false,
             })
             .expect("read");
         state
@@ -6311,7 +6277,6 @@ mod tests {
         let read = state
             .read_file(ReadFileArgs {
                 path: "10-projects/serat.md".into(),
-                hydrate: false,
             })
             .expect("read");
         state
@@ -6326,7 +6291,6 @@ mod tests {
         let read = state
             .read_file(ReadFileArgs {
                 path: "10-projects/serat.md".into(),
-                hydrate: false,
             })
             .expect("read");
         SavePatchArgs {
@@ -7644,7 +7608,6 @@ mod tests {
         let read = state
             .read_file(ReadFileArgs {
                 path: "10-projects/serat.md".into(),
-                hydrate: false,
             })
             .expect("read");
         state
@@ -8130,7 +8093,6 @@ mod tests {
             let read = second
                 .read_file(ReadFileArgs {
                     path: "second.md".into(),
-                    hydrate: false,
                 })
                 .expect("read");
             second
@@ -8329,7 +8291,6 @@ mod tests {
                     base_hash: opened
                         .read_file(ReadFileArgs {
                             path: "other.md".into(),
-                            hydrate: false,
                         })
                         .expect("read")
                         .hash,
