@@ -148,7 +148,10 @@ As a systems analyst, I want to define the shape of a note type, so that structu
 
 **Acceptance criteria**
 
-- Given a type note declaring required fields, when a note of that type omits one, then it appears in the violations view.
+- Given a type note declaring required fields, when a note of that type omits one and I open it, then a warning names the note and the missing field.
+- Given a type note declaring due as a date, when a note of that type sets due to "soon", then the warning names the field, and "soon" is still in the note and searchable.
+
+The standing violations view is not part of this story in P2; it is FR-STR-13 (P4, US-16).
 
 ### US-10 — Put data where the prose is  (serves FR-STR-04, FR-EDT-05)
 **Phase:** P2 · **Size:** M
@@ -157,8 +160,10 @@ As a note-taker, I want fields inline in the body, so that I do not have to hois
 
 **Acceptance criteria**
 
-- Given key:: value mid-paragraph, when I query that key, then the note is returned.
-- Given the same text inside a code fence, then no field is created.
+- Given `key:: value` at the start of a line or list item, when I query that key, then the note is returned.
+- Given `[key:: value]` or `(key:: value)` in the middle of a paragraph, when I query that key, then the note is returned.
+- Given a bare `key:: value` in the middle of a sentence, then it stays prose and no field is created.
+- Given any of these inside a code span or code fence, then no field is created.
 
 ### US-11 — Query in a language I can trust  (serves FR-STR-06, FR-STR-08, FR-STR-09, NFR-PRF-05, FR-STR-05)
 **Phase:** P2 · **Size:** XL
@@ -197,7 +202,9 @@ As a project manager, I want to change a status directly in the table, so that k
 
 - Given I change a cell, when I read the source file, then only that field's bytes changed.
 - Given the file changed externally since I read the row, then my write is refused and the view refreshes.
-- Given I press undo, then the file returns to its previous bytes.
+- Given no other edit since, when I press undo, then the file returns to its previous bytes; other edits are never discarded to undo a cell.
+- Given a value spread over several lines, such as a block list, then the cell tells me it cannot be edited there and nothing changes.
+- Given the note is open in two panes, when I change its cell, then both show the new value, and one undo reverses it in both.
 
 ### US-15 — Roll up from linked notes  (serves FR-STR-12)
 **Phase:** P3 · **Size:** M
@@ -259,14 +266,14 @@ As a researcher, I want the search box to look inside PDFs and decks, so that mo
 
 - Given a phrase on page 12 of a PDF, when I search it, then the result names the page and opens there.
 
-### US-21 — Query a spreadsheet beside my notes  (serves FR-BIN-14, FR-BIN-04)
+### US-21 — Query a spreadsheet beside my notes  (serves FR-BIN-14, FR-BIN-04, FR-BIN-20)
 **Phase:** P2 · **Size:** L
 
 As an analyst, I want a sheet to be queryable data, so that a budget export can join against my project notes.
 
 **Acceptance criteria**
 
-- Given an XLSX with a header row, when I query that sheet, then rows are returned as typed records.
+- Given an XLSX or CSV with a header row, when I query that sheet, then each data row is returned as a record with fields named by the headers, numbers and dates comparing as such (FR-BIN-20).
 
 ### US-22 — Not be taken down by a bad file  (serves FR-BIN-07, FR-BIN-10, NFR-REL-03, NFR-SEC-03, FR-BIN-09, NFR-PRF-09)
 **Phase:** P2 · **Size:** L
