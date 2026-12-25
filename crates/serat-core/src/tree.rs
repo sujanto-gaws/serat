@@ -406,18 +406,24 @@ impl TreeModel {
         if self.removed_since(snapshot, dir) {
             return Vec::new();
         }
-        let mut state = DirState::from_raw(raw.clone());
-        // A read that did not look keeps what was already known.
-        for entry in raw.iter().filter(|e| e.local.is_none()) {
-            let known = self.not_local.contains(&join(dir, &entry.name))
-                || self
-                    .dirs
-                    .get(dir)
-                    .is_some_and(|old| old.cold.contains(&entry.name));
-            if known {
-                state.cold.insert(entry.name.clone());
-            }
-        }
+        // A read that did not look keeps what was already known. With nothing known to be
+        // online-only, the usual case, no entry is looked at twice (FR-VLT-01).
+        let was_cold = self.dirs.get(dir).map(|old| &old.cold);
+        let keep: Vec<String> =
+            if self.not_local.is_empty() && was_cold.is_none_or(HashSet::is_empty) {
+                Vec::new()
+            } else {
+                raw.iter()
+                    .filter(|e| e.local.is_none())
+                    .filter(|e| {
+                        was_cold.is_some_and(|cold| cold.contains(&e.name))
+                            || self.not_local.contains(&join(dir, &e.name))
+                    })
+                    .map(|e| e.name.clone())
+                    .collect()
+            };
+        let mut state = DirState::from_raw(raw);
+        state.cold.extend(keep);
         let mut added_dirs = Vec::new();
         for ((d, name), (generation, kind)) in &self.overlay {
             if d == dir && *generation > snapshot.0 {
@@ -475,7 +481,10 @@ impl TreeModel {
         let RawEntry {
             name, kind, local, ..
         } = entry;
-        let local = local.or_else(|| self.not_local.contains(&join(dir, &name)).then_some(false));
+        let local = local.or_else(|| {
+            (!self.not_local.is_empty() && self.not_local.contains(&join(dir, &name)))
+                .then_some(false)
+        });
         let Some(previous) = self.dirs.get(dir).map(|s| s.names.get(&name).copied()) else {
             return Vec::new();
         };
