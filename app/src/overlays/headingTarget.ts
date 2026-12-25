@@ -96,3 +96,44 @@ export function headingOffsetByName(raw: string, subpath: string): number | null
   }
   return null;
 }
+
+/** Editor-document offsets for a `#^id` subpath: `caret` is the line that carries the id, `top` the start of
+ * the block it names (the block before, for an id on a line of its own). Null when the note has no such id.
+ * The index lists a note's ids (`note_anchors`) but not where they are, so they are read from the text, as
+ * headings are; a trailing `^id` counts as it does to the parser, and not inside a code fence. */
+export function blockOffsetsById(raw: string, subpath: string): { caret: number; top: number } | null {
+  if (!subpath.startsWith("^")) return null;
+  const id = subpath.slice(1);
+  const lines = linesOf(raw);
+  let fence: string | null = null;
+  let block: number | null = null; // where the latest block starts
+  let fresh = true; // the next line with words starts a block
+  for (let i = bodyStart(lines); i < lines.length; i++) {
+    const unquoted = lines[i].text.replace(/\r$/, "").replace(/^(?:[ \t]*>)*[ \t]*/, "");
+    const content = unquoted.replace(/^(?:[-*+]|\d+[.)])[ \t]+/, "");
+    const mark = /^(`{3,}|~{3,})(.*)$/.exec(content);
+    if (fence !== null) {
+      if (mark && mark[1].startsWith(fence) && mark[2].trim() === "") {
+        fence = null;
+        fresh = true;
+      }
+      continue;
+    }
+    if (content === "") {
+      fresh = true;
+      continue;
+    }
+    const found = /(?:^|\s)\^([A-Za-z0-9_-]+)\s*$/.exec(content)?.[1];
+    const alone = found !== undefined && content.trim() === `^${found}`;
+    if (!alone) {
+      if (fresh || mark || content !== unquoted || ATX.test(content)) block = lines[i].start;
+      fresh = mark !== null || ATX.test(content);
+      if (mark) fence = mark[1];
+    }
+    if (found === id) {
+      const caret = rawIndexToDocOffset(raw, lines[i].start);
+      return { caret, top: block === null ? caret : rawIndexToDocOffset(raw, block) };
+    }
+  }
+  return null;
+}

@@ -38,7 +38,16 @@ import { assetUrl, isImageTarget } from "@/editor/assetUrl";
 export { isImageTarget };
 import { hasResolutionEffect, innerOfLinkNode, linkKey, parseLinkInner, resolutionsField } from "@/editor/linkState";
 import { linkNodeAt } from "@/editor/links";
-import { queryBlockExtension, queryFence, queryHost, QueryWidget } from "@/editor/queryBlock";
+import {
+  calloutFences,
+  calloutSlots,
+  queryBlockExtension,
+  queryFence,
+  type QueryHost,
+  queryHost,
+  queryIgnores,
+  QueryWidget,
+} from "@/editor/queryBlock";
 import { selectedLineNumbers, type Span } from "@/editor/reveal";
 import { imageNotLoaded, mountEmbed, probeEmbed, type EmbedHost, type MountedEmbed } from "@/hydrate/onlineEmbed";
 
@@ -327,6 +336,27 @@ export function countBodyLines(body: string): number {
 
 const GLYPH_CLASS = "serat-callout-glyph";
 
+/** The `sq` fences of one callout: what to run, and the body lines (0-based) each takes the place of. */
+export interface CalloutQueries {
+  host: QueryHost;
+  path: string | null;
+  fences: Array<{ text: string; first: number; last: number }>;
+}
+
+/** The query blocks drawn inside a callout's DOM, to be destroyed with it. */
+const calloutBlocks = new WeakMap<HTMLElement, Array<[QueryWidget, HTMLElement]>>();
+
+/** Text nodes and <br>, no HTML parsing at all: full inline-Markdown rendering inside a callout body is
+ * split-preview's job for now, the same trade-off `readTableModel` documents for table cells. */
+function appendLines(body: HTMLElement, lines: string[]): void {
+  const text = lines.join("\n").trim();
+  if (text === "") return;
+  text.split("\n").forEach((line, index) => {
+    if (index > 0) body.appendChild(document.createElement("br"));
+    body.appendChild(document.createTextNode(line));
+  });
+}
+
 class CalloutWidget extends WidgetType {
   /** Foldable = has a `-`/`+` marker AND a non-empty body (editor.md). */
   private readonly lines: number;
@@ -339,6 +369,7 @@ class CalloutWidget extends WidgetType {
     private readonly fold: CalloutFold | null,
     /** The block start at build time: only seeds a stable DOM id (not part of `eq`). */
     private readonly from: number = 0,
+    private readonly queries: CalloutQueries | null = null,
   ) {
     super();
     this.lines = countBodyLines(bodyText);
@@ -351,7 +382,8 @@ class CalloutWidget extends WidgetType {
       this.header.title === other.header.title &&
       this.header.fold === other.header.fold &&
       this.foldState() === other.foldState() &&
-      this.bodyText === other.bodyText
+      this.queries?.host === other.queries?.host &&
+      this.signature() === other.signature()
     );
   }
 
@@ -362,14 +394,37 @@ class CalloutWidget extends WidgetType {
   /** Everything except the fold state: if it differs the DOM is rebuilt, if not it is patched in place so the
    * glyph's turn can transition. */
   private signature(): string {
-    return JSON.stringify([this.header.type, this.header.title, this.header.fold, this.bodyText]);
+    return JSON.stringify([this.header.type, this.header.title, this.header.fold, this.bodyText, this.queries?.path, this.queries?.fences]);
   }
 
   private countText(): string {
     return `${this.lines} ${this.lines === 1 ? "line" : "lines"} hidden`;
   }
 
-  private applyFold(dom: HTMLElement): void {
+  /** A query inside a collapsed callout does not run, and is drawn only once there is room to measure it. */
+  private drawQueries(dom: HTMLElement, view: EditorView | undefined): void {
+    const queries = this.queries;
+    if (!view || !queries || calloutBlocks.has(dom) || this.foldState() === "collapsed") return;
+    const slots = dom.querySelectorAll<HTMLElement>(".serat-callout-query");
+    calloutBlocks.set(
+      dom,
+      queries.fences.map((fence, index) => {
+        const widget = new QueryWidget(queries.host, fence.text, queries.path);
+        const root = widget.toDOM(view);
+        calloutSlots.set(root, index);
+        slots[index].append(root);
+        return [widget, root];
+      }),
+    );
+  }
+
+  destroy(dom: HTMLElement): void {
+    for (const [widget, root] of calloutBlocks.get(dom) ?? []) widget.destroy(root);
+    calloutBlocks.delete(dom);
+  }
+
+  private applyFold(dom: HTMLElement, view?: EditorView): void {
+    this.drawQueries(dom, view);
     const state = this.foldState();
     if (state === null) return;
     const collapsed = state === "collapsed";
@@ -403,16 +458,16 @@ class CalloutWidget extends WidgetType {
       let id = `serat-callout-body-${this.from}`;
       for (let n = 2; document.getElementById(id); n++) id = `serat-callout-body-${this.from}-${n}`;
       body.id = id;
-      // Text nodes and <br>, no HTML parsing at all: full inline-Markdown
-      // rendering inside a callout body is split-preview's job for now, the
-      // same trade-off `readTableModel` documents for table cells.
-      this.bodyText
-        .trim()
-        .split("\n")
-        .forEach((line, index) => {
-          if (index > 0) body!.appendChild(document.createElement("br"));
-          body!.appendChild(document.createTextNode(line));
-        });
+      const lines = this.bodyText.split("\n");
+      let next = 0;
+      for (const fence of this.queries?.fences ?? []) {
+        appendLines(body, lines.slice(next, fence.first));
+        const slot = document.createElement("div");
+        slot.className = "serat-callout-query";
+        body.appendChild(slot);
+        next = fence.last + 1;
+      }
+      appendLines(body, lines.slice(next));
     }
 
     if (this.foldable && body) {
@@ -467,19 +522,20 @@ class CalloutWidget extends WidgetType {
     }
     container.appendChild(title);
     if (body) container.appendChild(body);
-    this.applyFold(container);
+    this.applyFold(container, view);
     return container;
   }
 
-  updateDOM(dom: HTMLElement): boolean {
+  updateDOM(dom: HTMLElement, view?: EditorView): boolean {
     if (dom.getAttribute("data-sig") !== this.signature()) return false;
-    this.applyFold(dom);
+    this.applyFold(dom, view);
     return true;
   }
 
   ignoreEvent(event: Event): boolean {
     const target = event.target instanceof Element ? event.target : null;
     if (!target) return false;
+    if (target.closest(".serat-query")) return queryIgnores(event);
     // Inside the glyph box the widget owns the event; everywhere else the caret lands in the block and the
     // source is revealed (FR-EDT-02).
     if (target.closest(`.${GLYPH_CLASS}`)) return true;
@@ -571,10 +627,26 @@ function decorationForNode(state: EditorState, node: SyntaxNode): BlockDecoratio
     if (!header) return null;
     const rest = source.slice(firstLine.length).replace(/^\n/, "");
     const body = stripBlockquoteMarkers(rest);
+    const host = state.facet(queryHost);
+    const fences = host ? calloutFences(state, node) : [];
+    const bodyStart = doc.lineAt(node.from).number + 1;
+    const queries: CalloutQueries | null =
+      host && fences.length > 0
+        ? {
+            host,
+            path: host.getPath(),
+            fences: fences.map((fence) => ({
+              text: fence.text,
+              first: doc.lineAt(fence.open).number - bodyStart,
+              last: doc.lineAt(fence.to).number - bodyStart,
+            })),
+          }
+        : null;
+    const fold = state.field(calloutFoldField, false)?.get(node.from) ?? null;
     return {
       from: node.from,
       to: node.to,
-      decoration: Decoration.replace({ widget: new CalloutWidget(header, body, state.field(calloutFoldField, false)?.get(node.from) ?? null, node.from), block: true }),
+      decoration: Decoration.replace({ widget: new CalloutWidget(header, body, fold, node.from, queries), block: true }),
     };
   }
   if (node.type.name === "FencedCode") {

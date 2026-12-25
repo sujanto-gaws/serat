@@ -60,6 +60,34 @@ export function queryFence(state: EditorState, node: SyntaxNode): QueryFence | n
   };
 }
 
+/** The `sq` fences of a callout, each with where its opening fence starts. The parser has taken the `>`
+ * prefixes off, so a fence only partly inside the callout is not closed there and is not found. A quote
+ * inside the callout stays text, as a nested callout does, and so do its fences. */
+export function calloutFences(state: EditorState, quote: SyntaxNode): Array<QueryFence & { open: number }> {
+  const out: Array<QueryFence & { open: number }> = [];
+  const walk = (node: SyntaxNode): void => {
+    for (let child = node.firstChild; child; child = child.nextSibling) {
+      if (child.type.name === "Blockquote") continue;
+      const fence = queryFence(state, child);
+      if (fence) out.push({ ...fence, open: child.from });
+      else walk(child);
+    }
+  };
+  walk(quote);
+  return out;
+}
+
+/** The top-level callout holding `pos`, else null. */
+function calloutAt(state: EditorState, pos: number): SyntaxNode | null {
+  let node: SyntaxNode | null = syntaxTree(state).resolveInner(pos, 1);
+  while (node?.parent && node.parent.type.name !== "Document") node = node.parent;
+  if (node?.type.name !== "Blockquote") return null;
+  return /^>\s?\[![\w-]+\]/.test(state.doc.lineAt(node.from).text) ? node : null;
+}
+
+/** For a block drawn inside a callout's widget: which of the callout's fences it stands for. */
+export const calloutSlots = new WeakMap<HTMLElement, number>();
+
 /** The document ranges of `start..end` of the statement. */
 function documentRanges(fence: QueryFence, start: number, end: number): Array<[number, number]> {
   const out: Array<[number, number]> = [];
@@ -97,6 +125,12 @@ function fenceFrom(state: EditorState, pos: number, to = state.doc.length): Quer
 
 /** The fence a rendered block stands for. */
 function fenceOfBlock(view: EditorView, root: HTMLElement): QueryFence | null {
+  const slot = calloutSlots.get(root);
+  if (slot !== undefined) {
+    const box = root.closest<HTMLElement>(".serat-callout");
+    const callout = box ? calloutAt(view.state, view.posAtDOM(box)) : null;
+    return callout ? (calloutFences(view.state, callout)[slot] ?? null) : null;
+  }
   const line = view.state.doc.lineAt(view.posAtDOM(root));
   return fenceFrom(view.state, line.from, line.to);
 }
@@ -110,8 +144,9 @@ export function focusQueryResult(view: EditorView): boolean {
   const line = doc.lineAt(selection.main.head);
   const fence = fenceFrom(view.state, line.from);
   if (!fence) return false;
-  const first = doc.lineAt(fence.from).number - 1; // the opening fence
-  const last = doc.lineAt(fence.to).number;
+  const callout = calloutAt(view.state, fence.from); // its whole source shows while the caret is in it
+  const first = callout ? doc.lineAt(callout.from).number : doc.lineAt(fence.from).number - 1; // the opening fence
+  const last = doc.lineAt(callout ? callout.to : fence.to).number;
   if (line.number >= first && line.number <= last) {
     const out = last < doc.lines ? doc.line(last + 1).from : first > 1 ? doc.line(first - 1).from : null;
     if (out === null) return false;
@@ -361,15 +396,19 @@ export class QueryWidget extends WidgetType {
     focusers.delete(dom);
   }
 
-  /** Keys pressed in the result are its own. A click on a link or button acts; elsewhere it places the
-   * caret and reveals the source. */
   ignoreEvent(event: Event): boolean {
-    if (event instanceof KeyboardEvent) return true;
-    const target = event.target instanceof Element ? event.target : null;
-    // A press on the scrollbar of a windowed table lands on its box, and must not reveal the source.
-    if (target?.classList.contains("serat-query-windowed")) return true;
-    return target?.closest("a, button") != null;
+    return queryIgnores(event);
   }
+}
+
+/** Keys pressed in a result are its own. A click on a link or button acts; elsewhere it places the caret
+ * and reveals the source. */
+export function queryIgnores(event: Event): boolean {
+  if (event instanceof KeyboardEvent) return true;
+  const target = event.target instanceof Element ? event.target : null;
+  // A press on the scrollbar of a windowed table lands on its box, and must not reveal the source.
+  if (target?.classList.contains("serat-query-windowed")) return true;
+  return target?.closest("a, button") != null;
 }
 
 /** The `sq` fences holding a caret. Cost: the caret's ancestors and those blocks' text, never the note. */
