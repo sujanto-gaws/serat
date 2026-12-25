@@ -380,6 +380,12 @@ All in `bench/sq-conformance`, CI job `sq-conformance` (gates on ubuntu and Wind
 | TC-189 | NFR-MNT-01 — a wrong row, position or owed mark, or a §4 case with no assertion, fails its case (the guard seen to fail) | `...::tc_189_a_wrong_expectation_fails_its_case`, `...::tc_189_an_unimplemented_provenance_case_fails` |
 | TC-190 | FR-STR-08, design goal 4 — the depth cap's pair: 400 deep runs, 401 is `too-large` | `...::tc_190_the_depth_cap_pair` |
 
+### The `sq` block widget's draw cost (task #290)
+
+| Test ID | Verifies | Level | Where | Status |
+|---|---|---|---|---|
+| TC-191 | NFR-PRF-02, FR-STR-10, US-11..13, C-06, ADR-0019, ADR-0010, task #290: the fenced `sq` block widget's draw with a mocked `query`: cached 100 rows x 5 columns drawn in the view update; 500 rows x 5 columns arriving. 2026-12-25, shared container (load 6.4-9.0), controls pass: cached draw 53.6% / 59.6% on time (FAIL); key meeting the 500-row draw 6.0% / 0.0% on time; widget unchanged | bench (report-only) | `bench/editor-latency/tests/nfr-prf-02-sq-widget.spec.ts`, `docs/05-testing/reports/nfr-prf-02-editor-latency-scenarios.md` | breach on this container; finding to vue-frontend-dev; hosted sitting owed |
+
 ## Flake log
 
 ### 2026-11-12, task #131: `npm test` in `app/` exits 1 with `[vitest-worker]: Timeout calling "onTaskUpdate"` (NFR-MNT-01, NFR-PRF-08)

@@ -763,7 +763,7 @@ jobs:
     runs-on: ubuntu-latest
     if: ${{ !inputs.prf01_diagnostic }}
     continue-on-error: true
-    timeout-minutes: 60
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -797,15 +797,17 @@ jobs:
           set -o pipefail
           mkdir -p out/dumps
           npx playwright test --project=subject --workers=1 2>&1 | tee out/run.log
-      - name: Other scenarios and CRLF/BOM variants (task #61; report only, about 35 minutes)
+      - name: Other scenarios and CRLF/BOM variants (task #61; report only, about 26 minutes)
         # Table cell, link-dense paragraph, Enter mid-note, Backspace across a bold delimiter, split-preview
         # typing, and the fixture loaded as CRLF and as BOM+CRLF (architecture 9.3 "Scenarios"). Same controls
         # gate it (it depends on them). `|| true`: a FAIL here is a finding, never a red PR (headless is not
         # gate-eligible); the verdicts are in the log and the artifact.
-        # Task #221: step timeout 45 min (normal 17; run 465 hung 56 min and the JOB timeout cancelled it, which marks
+        # Task #221: step timeout 45 min (normal about 26; run 465 hung 56 min and the JOB timeout cancelled it, which marks
         # the run cancelled even under continue-on-error). A step timeout fails the step instead; `if: always()` on
         # the summary and upload still run and continue-on-error keeps the run green. Playwright's own globalTimeout
         # (40 min, playwright.config.ts) fires first and prints the running tests; this is the backstop.
+        # Task #290: the step also runs the sq block widget scenarios (about 9 min more, estimated; 17 before them), report-only (ADR-0019,
+        # a hosted sitting is owed), so the job's timeout is 75.
         timeout-minutes: 45
         working-directory: bench/editor-latency
         env:
