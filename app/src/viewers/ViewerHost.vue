@@ -18,7 +18,12 @@ import { IMAGE_SERVE_CAP, openKind, sidecarPathFor } from "./assetKind";
 import type { PdfLoader } from "./pdfEngine";
 
 const props = defineProps<{ path: string; pdfLoader?: PdfLoader }>();
-const emit = defineEmits<{ (e: "open-note", path: string): void; (e: "reveal", path: string): void }>();
+const emit = defineEmits<{
+  (e: "open-note", path: string): void;
+  (e: "reveal", path: string): void;
+  /** The file is online only. `restart`: it was freed under an open viewer, which is not an open (ADR-0018). */
+  (e: "not-local", path: string, bytes: number, restart: boolean): void;
+}>();
 
 type State = "loading" | "ready" | "missing" | "unsupported" | "too-large" | "error";
 const state = ref<State>("loading");
@@ -59,6 +64,10 @@ async function load(path: string, restart = false): Promise<void> {
     return;
   }
   if (props.path !== path) return; // a later open superseded this one
+  if (result.local === false) {
+    emit("not-local", path, result.bytes, restart);
+    return;
+  }
   info.value = result;
   // A restart with nothing different on disk would just fail again: say so instead of looping.
   // With validators, "different" is the etag (a same-size rewrite after `asset_changed` has a new
@@ -102,6 +111,9 @@ onBeforeUnmount(() => {
 
 watch(() => props.path, (p) => void load(p), { immediate: true });
 
+const root = ref<HTMLElement | null>(null);
+defineExpose({ focus: () => root.value?.focus() });
+
 /** FR-BIN-02: open the sidecar as a normal note; create it (empty frontmatter) when absent. */
 async function editMetadata(): Promise<void> {
   const sidecar = info.value?.sidecar_path ?? null;
@@ -124,7 +136,7 @@ async function editMetadata(): Promise<void> {
 </script>
 
 <template>
-  <section class="viewer-host" data-testid="viewer-host">
+  <section ref="root" class="viewer-host" tabindex="-1" data-testid="viewer-host">
     <header class="meta" data-testid="viewer-header">
       <span class="name" data-testid="viewer-name">{{ name }}</span>
       <span v-if="info" class="mono info" data-testid="viewer-info"

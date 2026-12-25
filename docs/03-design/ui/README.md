@@ -7,4 +7,5 @@
 - theming-study.md — study: light/dark/system modes, token architecture, contrast audit, Obsidian theme options, P2 task breakdown (task #227)
 - tokens-themes.css — dark and System theme blocks plus light corrections; appended to tokens.css by theming-study task 6 (#239)
 - theme-matrix.md — WCAG ratio for every text and component pair, light and dark (#239)
+- online-only-files.md — spec of online-only files: cloud mark, download pane, list, embed placeholder (#304)
 - query-block.md — spec of the rendered `sq` fence: states, view kinds, keyboard, and the diff from task #288 (#289)
