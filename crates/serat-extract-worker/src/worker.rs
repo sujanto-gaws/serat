@@ -131,7 +131,8 @@ impl Emitter {
         true
     }
 
-    fn block(&mut self, block: Block) -> bool {
+    /// Emit one block as it is. `false` once nothing more will be taken.
+    pub(crate) fn block(&mut self, block: Block) -> bool {
         let text = self.text.saturating_add(block.text_bytes());
         if self.broken || self.blocks >= self.max_blocks || text > self.max_text {
             self.truncated = true;
@@ -159,7 +160,7 @@ impl Emitter {
 
 /// The first block's worth of `text`, cut at a line or word end where there is one, and
 /// the rest.
-fn split_block(text: &str) -> (&str, &str) {
+pub(crate) fn split_block(text: &str) -> (&str, &str) {
     if text.len() <= MAX_BLOCK_TEXT_BYTES {
         return (text, "");
     }
