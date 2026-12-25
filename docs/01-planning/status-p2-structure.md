@@ -3,7 +3,7 @@ project: Serat
 artifact: P2 status
 phase: 01-planning
 owner: lead
-status: in progress — 2026-12-25 (refresh 2, main 7a53c3b, #248) — M1 design ready reached on the design side (#232–#236, #245 merged; D2 export owed); #240 PR A, #238 and #246 in flight
+status: in progress — 2026-12-25 (refresh 2, main 7a53c3b, #248) — M1 design ready reached on the design side (#232–#236, #245 merged; D2 export owed); #240 PR A and #247 in flight
 ---
 
 # P2 — Structure: types, SQ, writable tables — Status
@@ -28,7 +28,7 @@ status: in progress — 2026-12-25 (refresh 2, main 7a53c3b, #248) — M1 design
 
 | Milestone | State |
 |---|---|
-| M1 design ready | design side done: ADR-0021 (+Amendment 1), ADR-0022, ADR-0008 Amendment 1, ADR-0024 merged, PRD v1.16 merged and v1.17 queued; the D2 export (owner) is the one open item |
+| M1 design ready | design side done: ADR-0021 (+Amendment 1), ADR-0022, ADR-0008 Amendment 1, ADR-0024 merged, PRD v1.16 and v1.17 merged; the D2 export (owner) is the one open item |
 | M2 SQ reads | started: #240 PR A on a branch; PR B (type notes, registry, SchemaProvider) next; the executor task opens after B |
 | M3 cells write | not started (waits for the P1 week, D1) |
 | M4 binaries | not started |
@@ -54,3 +54,4 @@ The week in the vault, the RM-1 scanner-on runs and the C-06 reading on NFR-PRF-
 | 241 | 0e00f92 | ADR-0018 accepted pending role objections; FR-VLT-12 briefs (part 1) |
 | 245 | 7a53c3b | ADR-0021 Amendment 1; ADR-0008 A1 narrowed for views; conformance 59 cases |
 | 238 | 7cf7d77 | P2 gate protocol: DQL population, evidence per clause, GO/NO-GO; vitest CI job named (#247) |
+| 246 | 9166b56 | PRD v1.17: exclusions, quoted scalars, fields.on_task, Dataview claims corrected, cell-edit write path blocked on two-pane undo |
