@@ -155,7 +155,7 @@ None yet; no teammate was consulted beyond the review evidence above. The review
 
 ## Amendment 2 (2026-12-25, task #297): the lowering for rollup-sorted and field-sorted bound shapes
 
-**Status:** proposed; implemented by #297. **Serves:** NFR-PRF-05, NFR-PRF-03, FR-NAV-04, FR-STR-08, FR-STR-12, C-06. **Honours:** C-02, C-03, ADR-0002, ADR-0003, ADR-0010. Follows Amendment 1's reopened option 3.
+**Status:** proposed; implemented by #297. PR 1 landed: decision 1 (`INDEX_VERSION` 18, with a partial index on online-only notes). Decisions 2 and 3, the lowering, follow in PR 2. **Serves:** NFR-PRF-05, NFR-PRF-03, FR-NAV-04, FR-STR-08, FR-STR-12, C-06. **Honours:** C-02, C-03, ADR-0002, ADR-0003, ADR-0010. Follows Amendment 1's reopened option 3.
 
 ### Why these shapes are slow
 

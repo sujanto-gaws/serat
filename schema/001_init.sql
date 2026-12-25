@@ -120,7 +120,10 @@ PRAGMA synchronous = NORMAL;
 -- attributes on disk, never from .serat/ (C-02).
 -- user_version 17 (task #277; FR-STR-05, FR-LNS-05; ADR-0021 Amendment 2): derivation only.
 -- tasks.due holds a date or NULL.
-PRAGMA user_version = 17;
+-- user_version 18 (task #297; NFR-PRF-05, FR-STR-06, FR-VLT-12; ADR-0022 Amendment 2):
+-- ix_links_dst is (dst_note, src_note), and the partial ix_notes_not_local. No derivation
+-- change.
+PRAGMA user_version = 18;
 
 -- ============================================================================
 -- Tables
@@ -490,6 +493,11 @@ CREATE INDEX ix_notes_file_name ON notes(file_name_fold) WHERE file_name_fold IS
 -- index stays binary and keeps its own job. 20,000 entries, not the 217,000 links.
 CREATE INDEX ix_notes_path_fold ON notes(path_fold);
 
+-- The online-only files, in path order (FR-VLT-12; user_version 18): the count, and a
+-- page of the list without a scan of notes or a sort. Partial, so a vault with every
+-- file local has an empty index.
+CREATE INDEX ix_notes_not_local ON notes(path) WHERE local = 0;
+
 -- R3's sidecar-to-asset join (architecture §4.5, FR-BIN-02): "which asset has this
 -- note as its sidecar". At most one entry per asset (200 in the benchmark vault).
 -- Declared with R3, the first reader of it, although the writer that fills
@@ -525,9 +533,11 @@ CREATE INDEX ix_fields_key_date ON fields(key, val_date) WHERE val_date IS NOT N
 CREATE INDEX ix_fields_key_num  ON fields(key, val_num)  WHERE val_num  IS NOT NULL;
 CREATE INDEX ix_fields_key_text ON fields(key, val_text) WHERE val_text IS NOT NULL;
 
--- Rollups read src; the backlinks pane reads dst (FR-NAV-04).
+-- Rollups read src; the backlinks pane reads dst (FR-NAV-04). The dst index also holds
+-- src_note (user_version 18, ADR-0022 Amendment 2), so the sources of a note's inbound
+-- links are read from the index without visiting its `links` rows.
 CREATE INDEX ix_links_src ON links(src_note);
-CREATE INDEX ix_links_dst ON links(dst_note);
+CREATE INDEX ix_links_dst ON links(dst_note, src_note);
 
 -- What the re-resolution pass reads (task #13): scoped by dst_fold when a note is
 -- saved, so it can find every link that might now name it without a table scan, and
