@@ -37,8 +37,10 @@ There is no unconfined fallback and no setting that creates one.
 
 ## Findings for the contract and the ADR
 
-1. **Send the bytes, not the path.** `contracts/extractor.rs` has the worker confine itself and then open `Request::path`. That needs `openat` on the allow-list, which lets a subverted parser read any file of the user's unless Landlock (kernel 5.13 or later) is added. The spike instead streams the file to stdin after the parent has opened it. Proposed: the `Request` line, then the file's bytes, then EOF. The hash check stays. The same design serves all three platforms.
-2. **No kind for a sandbox violation.** It maps to `FailureKind::Crashed`. A `SandboxViolation` kind, cacheable and not limit-caused, would keep a hostile file apart from a bug.
+**Findings 1 and 2 are settled by ADR-0024 Amendment 1 (task #255).** The contract now sends the bytes and has `SandboxViolation`. It adds one rule the spike does not follow: the file is sent only after the worker's `Hello`.
+
+1. **Send the bytes, not the path.** `contracts/extractor.rs` had the worker confine itself and then open `Request::path`. That needs `openat` on the allow-list, which lets a subverted parser read any file of the user's unless Landlock (kernel 5.13 or later) is added. The spike instead streams the file to stdin after the parent has opened it. Proposed: the `Request` line, then the file's bytes, then EOF. The hash check stays. The same design serves all three platforms.
+2. **No kind for a sandbox violation.** It mapped to `FailureKind::Crashed`. A `SandboxViolation` kind, cacheable and not limit-caused, keeps a hostile file apart from a bug.
 3. **The child runs before the parent's limit lands.** It must not allocate from input until input arrives, which a worker that reads its request first satisfies.
 4. **A refused allocation aborts** (`SIGABRT`), so it reads as `Crashed`, as the contract already allows.
 
@@ -74,7 +76,7 @@ To repeat: `cargo test --release -p serat-extract-worker --test spawn_cost -- --
 
 | # | Task | Owner | Serves |
 |---|---|---|---|
-| #255 | Amend `contracts/extractor.rs` for findings 1 and 2 | architect | NFR-SEC-03 |
+| #255 | Amend `contracts/extractor.rs` for findings 1 and 2 (done: ADR-0024 Amendment 1) | architect | NFR-SEC-03 |
 | #256 | `[P2/impl]` `serat-extract`: supervisor and cache on this sandbox | rust-core-dev | FR-BIN-07, FR-BIN-08, NFR-REL-03 |
 | #257 | `[P2/impl]` PDF worker, then one task per format in D6's order | rust-core-dev | FR-BIN-05, FR-BIN-06 |
 | #258 | `[P2/impl]` Windows confinement: AppContainer and job object | rust-core-dev | NFR-SEC-03 |

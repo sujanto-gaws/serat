@@ -39,7 +39,7 @@ fn a_forbidden_system_call_kills_the_child() {
             matches!(error, ExtractError::SandboxViolation),
             "{mode}: {error:?}"
         );
-        assert_eq!(error.failure_kind(), FailureKind::Crashed);
+        assert_eq!(error.failure_kind(), FailureKind::SandboxViolation);
         child(&format!("{mode}-unconfined"), &Limits::default())
             .unwrap_or_else(|e| panic!("control arm {mode}: {e}"));
     }
