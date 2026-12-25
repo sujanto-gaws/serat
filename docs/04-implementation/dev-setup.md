@@ -129,7 +129,7 @@ schema/ grammar/ contracts/   repo-ready design files (architect)
 docs/                   SDLC artifacts by phase
 ```
 
-`serat-sq`, `serat-extract`, `serat-ai` and `serat-mcp` are named in the
+`serat-extract`, `serat-ai` and `serat-mcp` are named in the
 architecture but deliberately not scaffolded: P0 is a spike, and an empty crate for
 a P2 capability is noise. `serat-app` is added with task S1.
 

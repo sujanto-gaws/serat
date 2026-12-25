@@ -78,6 +78,8 @@ A comparison between different kinds is `kind-mismatch`. A Text field compared w
 
 A positive place is a `where` condition reached through `and` and `or` alone. There, SQL cannot tell unknown from false, so the wrapper would change nothing except to hide the index.
 
+A let that is a field alone keeps the field's value, missing included, and is wrapped where it is used as the field itself would be: `let a = archived where a = false` keeps the same rows as `where archived = false`. A comparison, `has`, `in` or a Bool function as a let is a value, and so is never missing.
+
 **A Date may carry a time.** `val_date` holds `2026-03-10` or `2026-03-10T09:00` (ADR-0021), and comparison is by that text. The rule this gives: **a bare day is the start of the day.** So for a value of `2026-03-10T09:00`:
 
 | Condition | Result |
@@ -236,7 +238,7 @@ Design goal 4. The compiler returns these with the statement:
 |---|---|
 | `source` | Type, tag, folder, link, tasks, or a scan of all notes |
 | `pivots` | Field joins, P |
-| `probes` | `EXISTS`, `len` and per-cell counts, E |
+| `probes` | `EXISTS`, `len`, per-cell counts and list cells (`file.tags` counts two), E |
 | `rollups` | For each: direction, whether it reads tasks, its own pivots, and whether it runs before or after the limit |
 | `stages` | Let levels |
 | `row_cap` | The bound of `:cap` |
@@ -263,6 +265,7 @@ index lookups, where R is S for a rollup that runs before the limit and `row_cap
 | Rollups; lets | 8; 32 | Chosen |
 | Nesting of calls, parentheses, `not` and unary `-` | 64 | A level can become five in SQL |
 | Operands in one flat chain | 200 | SQLite's expression depth is 1,000, and a chain of n operands is n deep; 1,000 failed. Applies to `and`, `or`, `+ -`, `* /` and `concat`. The source and all `where` conditions count together, because they become one `AND` |
+| Depth of the parsed tree, a flat chain counting each operand | 400 | Long chains nested in one another stay inside each limit above; this bounds every later pass and SQLite's own depth |
 | Emitted SQL | 256 KiB, checked while it is built | `starts_with` and `ends_with` repeat their arguments, so nesting them multiplies: 20 levels gave 3.3 MiB |
 
 The failures were observed on SQLite 3.55.0 with default limits; queries of 200 operands, 100 columns and 64 levels ran.
@@ -306,5 +309,6 @@ Each has a code, a byte range in the query text and a message. An error stops th
 | `empty-source` | An `and` in the source joins types that exclude each other. It points at the `type:` that conflicts with what stands before it |
 | `no-this` | `this` where no note holds the query |
 | `too-large` | §8 |
+| `types-updating` | A type the query consulted is listed in `types_stale` (§8, `deps`). It points at the `type:`, or at the first field looked up on an untyped source. Retryable |
 
 Warnings: `undeclared-field`, `kind-conflict`, `unknown-value`, and, from serat-index, `unresolved-link` and `expensive`.

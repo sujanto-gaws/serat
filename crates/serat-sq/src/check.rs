@@ -463,7 +463,12 @@ impl<'a> Checker<'a> {
     pub(crate) fn condition(&mut self, t: T) -> T {
         let t = self.want(t, Kind::Bool);
         match t.node {
-            Node::Compare(..) | Node::In(..) | Node::Chain(..) | Node::Not(_) | Node::Invalid => t,
+            Node::Compare(..)
+            | Node::In(..)
+            | Node::Chain(..)
+            | Node::Not(_)
+            | Node::Nullable(_)
+            | Node::Invalid => t,
             _ => {
                 let span = t.span;
                 T::new(Node::Nullable(Box::new(t)), Ty::Known(Kind::Bool), span)
@@ -1068,7 +1073,8 @@ impl<'a> Checker<'a> {
                     "starts_with" => "(substr(lower({0}), 1, length({1})) = lower({1}))",
                     _ => "(substr(lower({0}), length({0}) - length({1}) + 1) = lower({1}))",
                 };
-                done(sql, t, Kind::Bool)
+                let call = done(sql, t, Kind::Bool);
+                T::new(Node::Nullable(Box::new(call)), Ty::Known(Kind::Bool), span)
             }
             "concat" => {
                 let t: Vec<T> = t.into_iter().map(|a| self.want(a, Kind::Text)).collect();
@@ -1151,20 +1157,6 @@ impl<'a> Checker<'a> {
     /// The functions that act on a field itself.
     fn on_field(&mut self, name: &str, arg: T, span: ByteRange) -> T {
         let Some(used) = arg.field.clone().filter(|u| u.key != "file.tags") else {
-            // A task's own due, owner and est may be asked for too.
-            if name == "exists"
-                && let Node::Col(at) = arg.node
-                && self.scope.tasks
-                && ["due", "owner", "est"]
-                    .iter()
-                    .any(|a| self.scope.cols[at].0 == format!("{}.{a}", self.scope.task))
-            {
-                return T::new(
-                    Node::Call("({0} IS NOT NULL)".to_owned(), vec![arg]),
-                    Ty::Known(Kind::Bool),
-                    span,
-                );
-            }
             return self.mismatch(&arg, "a field is needed");
         };
         let (key, through_this) = (used.param.clone(), used.this);
@@ -1252,13 +1244,17 @@ impl<'a> Checker<'a> {
 
     // ----- from -----
 
-    /// The condition of a source, over the aliases `n` and `a`; whether an index can
+    /// The condition of a source, over the aliases `n` and `a`; the indexes that can
     /// drive it; and the types its rows can have.
     pub(crate) fn source(&mut self, source: &Source, positive: bool) -> Sourced {
-        let plain = |sql: String, kind: SourceKind, indexed: bool| Sourced {
+        let plain = |sql: String, kind: SourceKind, indexes: &[&'static str]| Sourced {
             sql,
             kind,
-            indexed: indexed && positive,
+            indexes: if positive {
+                indexes.to_vec()
+            } else {
+                Vec::new()
+            },
             types: None,
             type_span: None,
         };
@@ -1276,33 +1272,37 @@ impl<'a> Checker<'a> {
                 let param = self.string(name);
                 // `IS` under `not`, so that untyped notes are not dropped.
                 let op = if positive { "=" } else { "IS" };
-                let mut out = plain(format!("n.type {op} {param}"), SourceKind::Type, true);
+                let mut out = plain(
+                    format!("n.type {op} {param}"),
+                    SourceKind::Type,
+                    &["ix_notes_type"],
+                );
                 out.types = declared.then(|| BTreeSet::from([name.clone()]));
                 out.type_span = Some(*span);
                 out
             }
             Source::Tag(tag) => {
                 let sql = self.tagged(tag, "n.id");
-                plain(sql, SourceKind::Tag, false)
+                plain(sql, SourceKind::Tag, &[])
             }
             Source::Folder(folder) => {
                 let folder = folder.trim_end_matches('/');
                 if folder.is_empty() {
-                    return plain("1".to_owned(), SourceKind::All, false);
+                    return plain("1".to_owned(), SourceKind::All, &[]);
                 }
                 let from = self.string(&format!("{folder}/"));
                 let to = self.string(&format!("{folder}0"));
                 plain(
                     format!("(n.path >= {from} AND n.path < {to})"),
                     SourceKind::Folder,
-                    true,
+                    &["notes(path)"],
                 )
             }
-            Source::Notes => plain("n.kind = 'note'".to_owned(), SourceKind::All, false),
+            Source::Notes => plain("n.kind = 'note'".to_owned(), SourceKind::All, &[]),
             Source::Assets => plain(
                 "(n.kind = 'asset' OR a.id IS NOT NULL)".to_owned(),
                 SourceKind::All,
-                false,
+                &[],
             ),
             Source::Backlinks(target) => {
                 let id = self.target(target);
@@ -1313,7 +1313,7 @@ impl<'a> Checker<'a> {
                         target_ids(&id)
                     ),
                     SourceKind::Link,
-                    true,
+                    &["ix_links_dst"],
                 )
             }
             Source::Outlinks(target) => {
@@ -1328,25 +1328,32 @@ impl<'a> Checker<'a> {
                         target_ids(&id)
                     ),
                     SourceKind::Link,
-                    true,
+                    &["ix_links_src"],
                 )
             }
             Source::Not(inner) => {
                 let inner = self.source(inner, !positive);
-                plain(format!("NOT ({})", inner.sql), SourceKind::Mixed, false)
+                plain(format!("NOT ({})", inner.sql), SourceKind::Mixed, &[])
             }
             Source::And(of) | Source::Or(of) => {
                 let and = matches!(source, Source::And(_));
                 let mut sql = Vec::new();
-                let mut indexed = !and;
+                let mut indexes = Vec::new();
+                // An `or` is driven by indexes only if every side is.
+                let mut every = true;
                 let mut types: Option<BTreeSet<String>> = None;
                 let mut type_span = None;
                 for (i, part) in of.iter().enumerate() {
                     let part = self.source(part, positive);
                     sql.push(part.sql);
                     type_span = type_span.or(part.type_span);
+                    every &= !part.indexes.is_empty();
+                    for index in part.indexes {
+                        if !indexes.contains(&index) {
+                            indexes.push(index);
+                        }
+                    }
                     if and {
-                        indexed |= part.indexed;
                         types = match (types, part.types) {
                             (Some(a), Some(b)) => {
                                 let both: BTreeSet<String> = a.intersection(&b).cloned().collect();
@@ -1365,7 +1372,6 @@ impl<'a> Checker<'a> {
                             (a, b) => a.or(b),
                         };
                     } else {
-                        indexed &= part.indexed;
                         types = match (types, part.types) {
                             (Some(mut a), Some(b)) => {
                                 a.extend(b);
@@ -1376,10 +1382,13 @@ impl<'a> Checker<'a> {
                         };
                     }
                 }
+                if !and && !every {
+                    indexes.clear();
+                }
                 Sourced {
                     sql: format!("({})", sql.join(if and { " AND " } else { " OR " })),
                     kind: SourceKind::Mixed,
-                    indexed,
+                    indexes,
                     types: types.filter(|_| positive),
                     type_span,
                 }
@@ -1417,7 +1426,6 @@ impl<'a> Checker<'a> {
             let t = self.reference(f, cx);
             match (r.agg.as_str(), t.ty) {
                 ("count", Ty::Open) => self.pick(t, Kind::Text),
-                ("sum" | "avg", Ty::Open) => self.pick(t, Kind::Num),
                 (_, Ty::Open) => self.kind_needed(&t),
                 (_, Ty::List(_)) => self.mismatch(&t, "a single value is needed"),
                 ("sum" | "avg", _) => self.want(t, Kind::Num),
@@ -1487,7 +1495,8 @@ impl<'a> Checker<'a> {
 pub(crate) struct Sourced {
     pub sql: String,
     pub kind: SourceKind,
-    pub indexed: bool,
+    /// The indexes that can drive it; empty if it is a scan.
+    pub indexes: Vec<&'static str>,
     pub types: Option<BTreeSet<String>>,
     /// The first `type:` in it.
     pub type_span: Option<ByteRange>,

@@ -277,6 +277,24 @@ fn the_plan_says_what_a_query_costs() {
     assert!(!plan("from type:project and #x").full_scan);
     assert!(!plan("from tasks where not done").full_scan);
     assert!(plan("from tasks where done").full_scan);
+    for (query, indexes) in [
+        ("from type:project and #x", vec!["ix_notes_type"]),
+        (
+            "from type:project or folder:\"f\"",
+            vec!["ix_notes_type", "notes(path)"],
+        ),
+        (
+            "from tasks where not done and due < 2026-01-01",
+            vec!["ix_tasks_open"],
+        ),
+    ] {
+        let p = plan(query);
+        assert!(!p.full_scan, "{query}");
+        for index in indexes {
+            assert!(p.indexes.contains(&index), "{query}: {:?}", p.indexes);
+        }
+    }
+    assert_eq!(plan("from type:project select lens, file.tags").probes, 3);
     let rolled = plan(
         "from type:project let a = rollup(out, count) let b = rollup(in, count) \
          select a, b sort a limit 3",

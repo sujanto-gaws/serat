@@ -160,7 +160,12 @@ fn every_refused_query_is_refused_at_its_token() {
             "{} {}..{} {:?}",
             case.code, case.start, case.end, case.token
         )];
-        let got = match compile(&case.query, &context(&schema)) {
+        let stale = ["project".to_owned()];
+        let mut ctx = context(&schema);
+        if case.name == "types-updating" {
+            ctx.stale = &stale;
+        }
+        let got = match compile(&case.query, &ctx) {
             Ok(_) => vec!["compiled".to_owned()],
             Err(errors) => described(&case.query, &errors),
         };
