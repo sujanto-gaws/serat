@@ -93,13 +93,13 @@ name = "p2-type-registry"
 path = "src/bin/p2-type-registry.rs"
 
 # Tasks #256, #260: the extraction supervisor, cache and queue over the 20k vault's assets
-# (NFR-PRF-09). Reports, does not gate.
+# (NFR-PRF-09, TC-035). Reports: the PRD states no threshold yet.
 [[bin]]
 name = "p2-extraction"
 path = "src/bin/p2-extraction.rs"
 
-# Task #276, TC-036: SQ queries of up to 500 rows on the 20k vault (NFR-PRF-05).
-# Reports, does not gate.
+# Tasks #276 and #242, TC-036: queries for each SQ shape class on the 20k vault
+# (NFR-PRF-05). --assert is the gate.
 [[bin]]
 name = "p2-query"
 path = "src/bin/p2-query.rs"
