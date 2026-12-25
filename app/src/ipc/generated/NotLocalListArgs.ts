@@ -3,7 +3,8 @@
 /**
  * `not_local_list(args: NotLocalListArgs) -> Result<IndexRead<NotLocalList>, IpcError>`
  *
- * Serves FR-VLT-12, NFR-USE-03. The list behind `IndexStatus::not_local`: the files
+ * Serves FR-VLT-12 (its criterion that each online-only file is listed and counted)
+ * and US-43. The list behind `IndexStatus::not_local`: the files
  * the index holds by path only, ordered by path in byte order. An index read, so it
  * answers `NotReady` until the index is `Ready`. Empty where the platform gives no
  * signal (Linux, A-09). Downloads nothing.

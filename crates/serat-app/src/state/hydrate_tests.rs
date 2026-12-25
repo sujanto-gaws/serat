@@ -4,6 +4,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use serat_core::VaultPath;
+
 use super::not_local_tests::{cloud, cloud_with, local_in_index, opens, wait_until};
 use super::{AppState, OpenHooks};
 use crate::cli::Boot;
@@ -72,6 +74,86 @@ fn the_list_holds_the_online_only_rows_and_agrees_with_the_status() {
 }
 
 #[test]
+fn a_page_holds_at_most_500_entries() {
+    let cloud = cloud("cap");
+    let paths: Vec<VaultPath> = (0..501)
+        .map(|i| {
+            let name = format!("n{i:03}.md");
+            std::fs::write(cloud.dir.join(&name), "x").expect("fixture");
+            VaultPath::new(&name).expect("path")
+        })
+        .collect();
+    let indexer = Arc::clone(&cloud.state.open_lock().as_ref().expect("open").indexer);
+    indexer.index_paths(&paths);
+    wait_until("503 rows", || list(&cloud.state, 0, 0).total == 503);
+
+    assert_eq!(list(&cloud.state, 0, u32::MAX).entries.len(), 500);
+    assert_eq!(list(&cloud.state, 0, 501).entries.len(), 500);
+    assert_eq!(list(&cloud.state, 500, 500).entries.len(), 3);
+}
+
+#[test]
+fn a_file_that_arrives_after_a_cancel_is_queued_and_indexed() {
+    let release = Arc::new(AtomicBool::new(false));
+    let blocked = Arc::new(AtomicBool::new(false));
+    let (go, reached) = (Arc::clone(&release), Arc::clone(&blocked));
+    let cloud = cloud_with("late", move |hooks| {
+        hooks.after_download = None;
+        // Blocked with bytes already read: the file is open and arriving.
+        hooks.hydrate_chunk = Some(Arc::new(move |bytes| {
+            if bytes > 0 {
+                reached.store(true, Ordering::SeqCst);
+                while !go.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        }));
+    });
+    let state = &cloud.state;
+    let queue = state.open_lock().as_ref().expect("open").walk.queue();
+    let queued = queue.stats().accepted;
+
+    let answer = std::thread::scope(|scope| {
+        let download = scope.spawn(|| state.hydrate(file("cold.md")));
+        wait_until("the read", || blocked.load(Ordering::SeqCst));
+        state.hydrate_cancel(file("cold.md")).expect("cancel");
+        download.join().expect("join")
+    });
+    assert!(
+        matches!(answer, Err(IpcError::NotLocal { .. })),
+        "{answer:?}"
+    );
+    assert_eq!(queue.stats().accepted, queued);
+
+    // The sync client delivers, then the blocked read returns.
+    cloud.freed.store(false, Ordering::SeqCst);
+    release.store(true, Ordering::SeqCst);
+
+    wait_until("queued", || queue.stats().accepted == queued + 1);
+    wait_until("a local row", || {
+        local_in_index(&cloud, "cold.md") == Some(true)
+    });
+}
+
+#[test]
+fn a_hydrate_that_registers_after_the_close_cancelled_downloads_nothing() {
+    let cloud = cloud("closing");
+    let state = &cloud.state;
+    let hydrations = Arc::clone(&state.open_lock().as_ref().expect("open").hydrations);
+    let before = opens(state);
+    // What the close does, between a command's look-up of the vault and its download.
+    hydrations.cancel_all();
+
+    assert_eq!(
+        state.hydrate(file("cold.md")),
+        Err(IpcError::NotLocal {
+            path: "cold.md".to_owned()
+        })
+    );
+    assert_eq!(opens(state), before);
+}
+
+#[test]
 fn hydrate_downloads_answers_and_leaves_indexing_to_the_watcher_queue() {
     let cloud = cloud("command");
     let state = &cloud.state;
@@ -97,13 +179,7 @@ fn hydrate_downloads_answers_and_leaves_indexing_to_the_watcher_queue() {
 
     let answer = state.hydrate(file("cold.md"));
 
-    assert_eq!(
-        answer,
-        Ok(Hydrated {
-            local: true,
-            size: 7
-        })
-    );
+    assert_eq!(answer, Ok(Hydrated { size: 7 }));
     assert_eq!(queue.stats().accepted, queued + 1);
     assert_eq!(local_in_index(&cloud, "cold.md"), Some(false));
     changed.store(false, Ordering::SeqCst);
@@ -154,6 +230,7 @@ fn cancel_answers_while_the_read_is_blocked_and_leaves_the_row_not_local() {
     let blocked = Arc::new(AtomicBool::new(false));
     let (go, reached) = (Arc::clone(&release), Arc::clone(&blocked));
     let cloud = cloud_with("cancel", move |hooks| {
+        hooks.after_download = None;
         hooks.hydrate_chunk = Some(Arc::new(move |_| {
             reached.store(true, Ordering::SeqCst);
             while !go.load(Ordering::SeqCst) {
@@ -259,13 +336,7 @@ fn without_a_signal_hydrate_does_nothing_and_the_list_is_empty() {
     let queue = state.open_lock().as_ref().expect("open").walk.queue();
     let (queued, before) = (queue.stats().accepted, opens(&state));
 
-    assert_eq!(
-        state.hydrate(file("warm.md")),
-        Ok(Hydrated {
-            local: true,
-            size: 7
-        })
-    );
+    assert_eq!(state.hydrate(file("warm.md")), Ok(Hydrated { size: 7 }));
     assert_eq!((queue.stats().accepted, opens(&state)), (queued, before));
     assert!(events.lock().expect("log").is_empty());
     let page = list(&state, 0, 500);

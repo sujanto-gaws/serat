@@ -4,7 +4,7 @@
  * `hydrate(args: HydrateArgs) -> Result<Hydrated, IpcError>` and
  * `hydrate_cancel(args: HydrateArgs) -> Result<(), IpcError>`
  *
- * Serves FR-VLT-12, NFR-PRF-02. An explicit download of one file (ADR-0018 item 5):
+ * Serves FR-VLT-12, US-43, NFR-PRF-02. An explicit download of one file (ADR-0018 item 5):
  * Serat reads it, and the operating system's sync client fetches the bytes. Serat
  * opens no connection of its own (ADR-0017). Runs on the blocking pool and reports
  * on [`HYDRATING_EVENT`]. The path is then queued for the watcher's consumer, which
@@ -18,9 +18,10 @@
  * local after the read, or cancelled).
  *
  * `hydrate_cancel` is best effort: every `hydrate` of that path in flight answers
- * `NotLocal` at once, its read stops at the next chunk, and nothing is queued, so
- * the row stays not-local. A read already blocked in the sync client runs on until
- * that client returns, and the file may still arrive. Nothing in flight is `Ok`.
+ * `NotLocal` at once and its read stops at the next chunk. A read already blocked in
+ * the sync client runs on until that client returns. If the file is local when the
+ * read ends, the path is queued for indexing; otherwise the row stays not-local.
+ * Nothing in flight is `Ok`. Closing the vault cancels the same way.
  */
 export type HydrateArgs = { 
 /**

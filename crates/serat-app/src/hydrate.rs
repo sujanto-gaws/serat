@@ -42,9 +42,16 @@ impl Flight {
     }
 }
 
+#[derive(Default)]
+struct Registry {
+    /// Set by the close: a download registering after it would outlive the vault.
+    closed: bool,
+    flights: Vec<Arc<Flight>>,
+}
+
 /// One open vault's downloads in flight.
 #[derive(Default)]
-pub(crate) struct Hydrations(Mutex<Vec<Arc<Flight>>>);
+pub(crate) struct Hydrations(Mutex<Registry>);
 
 impl std::fmt::Debug for Hydrations {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -53,34 +60,40 @@ impl std::fmt::Debug for Hydrations {
 }
 
 impl Hydrations {
-    fn flights(&self) -> std::sync::MutexGuard<'_, Vec<Arc<Flight>>> {
+    fn registry(&self) -> std::sync::MutexGuard<'_, Registry> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Give up on every download of `path`.
     pub(crate) fn cancel(&self, path: &VaultPath) {
-        self.flights()
+        self.registry()
+            .flights
             .iter()
             .filter(|flight| flight.path == *path)
             .for_each(|flight| flight.cancel());
     }
 
-    /// Give up on everything: the vault is closing.
+    /// Give up on everything, now and from now on: the vault is closing.
     pub(crate) fn cancel_all(&self) {
-        self.flights().iter().for_each(|flight| flight.cancel());
+        let mut registry = self.registry();
+        registry.closed = true;
+        registry.flights.iter().for_each(|flight| flight.cancel());
     }
 
     /// Download `path` and wait. `report(bytes_so_far, done)` is called at the start,
-    /// then at most every [`PROGRESS_EVERY`], then once with `done`.
+    /// then at most every [`PROGRESS_EVERY`], then once with `done`. `ended` runs on
+    /// the reading thread when the read is over, cancelled or not: a cancelled read
+    /// may end long after this has returned.
     ///
     /// # Errors
     ///
-    /// The read's failure, or [`IpcError::NotLocal`] if cancelled.
+    /// The read's failure, or [`IpcError::NotLocal`] if cancelled or closing.
     pub(crate) fn run(
         &self,
         vault: &Arc<Vault>,
         path: &VaultPath,
         hook: Option<ChunkHook>,
+        ended: impl FnOnce() + Send + 'static,
         report: impl Fn(u64, bool),
     ) -> Result<(), IpcError> {
         let (signal, signals) = mpsc::channel();
@@ -90,10 +103,20 @@ impl Hydrations {
             bytes: AtomicU64::new(0),
             signal,
         });
-        self.flights().push(Arc::clone(&flight));
+        {
+            let mut registry = self.registry();
+            if registry.closed {
+                return Err(IpcError::NotLocal {
+                    path: path.to_string(),
+                });
+            }
+            registry.flights.push(Arc::clone(&flight));
+        }
         report(0, false);
-        let outcome = wait(vault, &flight, &signals, hook, &report);
-        self.flights().retain(|other| !Arc::ptr_eq(other, &flight));
+        let outcome = wait(vault, &flight, &signals, hook, ended, &report);
+        self.registry()
+            .flights
+            .retain(|other| !Arc::ptr_eq(other, &flight));
         report(flight.bytes.load(Ordering::SeqCst), true);
         outcome
     }
@@ -104,6 +127,7 @@ fn wait(
     flight: &Arc<Flight>,
     signals: &mpsc::Receiver<Signal>,
     hook: Option<ChunkHook>,
+    ended: impl FnOnce() + Send + 'static,
     report: &impl Fn(u64, bool),
 ) -> Result<(), IpcError> {
     let failed = |message: String| IpcError::Io {
@@ -125,6 +149,8 @@ fn wait(
                     ControlFlow::Continue(())
                 }
             });
+            // Before the answer, so a command that succeeds has its path queued.
+            ended();
             let _ = reading
                 .signal
                 .send(Signal::Read(read.map_err(from_vault_error)));
