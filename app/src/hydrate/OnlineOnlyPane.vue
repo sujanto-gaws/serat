@@ -9,7 +9,7 @@ import { computed, nextTick, ref, watch } from "vue";
 import { escapeUntrusted } from "@/refused/refusedText";
 import type { OnlineOnlyState } from "@/stores/hydration";
 import CloudGlyph from "./CloudGlyph.vue";
-import { formatBytes } from "./notLocalText";
+import { amountText } from "./notLocalText";
 
 const props = defineProps<{ state: OnlineOnlyState }>();
 const emit = defineEmits<{ download: [path: string]; cancel: [] }>();
@@ -27,11 +27,7 @@ const name = computed(() => escapeUntrusted(props.state.path.slice(props.state.p
 const value = computed(() =>
   props.state.bytes > 0 && props.state.total ? Math.min(props.state.bytes, props.state.total) : undefined,
 );
-const amount = computed(() => {
-  const { bytes, total } = props.state;
-  if (bytes <= 0) return total ? `${formatBytes(total)} to download` : "";
-  return total ? `${formatBytes(bytes)} of ${formatBytes(total)}` : `${formatBytes(bytes)} downloaded`;
-});
+const amount = computed(() => amountText(props.state.bytes, props.state.total));
 
 const root = ref<HTMLElement | null>(null);
 const action = ref<HTMLButtonElement | null>(null);
