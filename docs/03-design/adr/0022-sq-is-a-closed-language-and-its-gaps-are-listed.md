@@ -275,7 +275,7 @@ With real counts the three rows remain exempt, by lowering.md §8 with D = 11 an
 2. **Option 3 is built in P2; the class is not scoped out.** Every rollup that runs before the limit and reads more than links is lowered to the grouped pass below. A rollup that runs after the limit keeps the correlated form, and an unfiltered `count` keeps Amendment 2's. Scoping the class out would exempt a query for being slow when a faster statement exists, which Amendment 1 rules out.
 3. **It is still one statement** (ADR-0010, C-03). The pass is three more CTEs in the same `WITH ... SELECT`, with built-in functions only. The query's text alone decides its shape. No index, table or `INDEX_VERSION` changes.
 4. **The estimate counts the source's real links** in place of `S x D`, for the same rollups (below). This is the correction for hub notes.
-5. **`from tasks` is priced as every task.** Accepted: it is an upper bound, so it can warn too early but never too late. A rollup in such a query keeps the mean D, for the same reason of cost.
+5. **`from tasks` is priced as every task.** Accepted: the row count is never too low, so a query that keeps few tasks can warn early. The price as a whole is not an upper bound: a rollup in such a query keeps the means D and T, so where the notes with many tasks also have many links it can still be too low and warn late.
 
 ### The grouped pass
 
@@ -312,7 +312,7 @@ Let L be the links of the source's notes in the rollup's direction, and U the di
 | Correlated | `S + L x (3 + 2 x pivots + T)` |
 | Grouped | `S + L + U x (1 + 2 x pivots + T)`, plus about 2L probes of temporary tables |
 
-**The estimate** becomes `R + L x (3 + 2 x pivots + T)` for these rollups. It is kept as an upper bound and is not lowered to the grouped count: a cheaper price would move the exemption line in the same change that makes the query faster.
+**The estimate** becomes `R + L x (3 + 2 x pivots + T)` for these rollups. It is deliberately not lowered to the grouped count: a cheaper price would move the exemption line in the same change that makes the query faster. It is an estimate, not a bound: L is counted, but T is still a mean, so a rollup over tasks is under-priced when the linked notes hold more tasks than most.
 
 **Counting L** is one more read of a link index in the query's snapshot, before the statement, as #301 counts S. It is made only for such a rollup over a narrowed source. `and` takes the smallest side and `or` the sum; a source with no index uses the size of `links`. Counting stops once the estimate passes the refuse tier. It took 0.3 to 1.3 ms for the sources of up to 2,792 notes below, and 4.4 ms at most for 9,371. The rows still come from one statement.
 
@@ -320,7 +320,7 @@ Let L be the links of the source's notes in the rollup's direction, and U the di
 
 ### Measured, indicative only
 
-A copy of the 20k benchmark index (`INDEX_VERSION` 18), hand-written SQL on SQLite 3.55.0 through the Python driver, 2 MB cache, load about 5, 25 runs (9 for `folder:"notes"`). p50/p95 in ms. Both forms returned the same rows and order, unlimited, in every case. **Not gate figures.** *Filtered sum* is `rollup(out[status != "done"].est, sum)`.
+A copy of the 20k benchmark index (`INDEX_VERSION` 18), hand-written SQL on SQLite 3.55.0 through the Python driver, 2 MB cache, load about 5, 25 runs (9 for `folder:"notes"`). p50/p95 in ms. Both forms returned the same rows and order, unlimited, in every case. **Not gate figures.** *Filtered sum* is `rollup(out[status != "done"].est, sum)`; *filtered count* is `rollup(in[type = "meeting"], count)`; *open-task sum* is the sum of `tasks[status != "done"].est`, in the direction given.
 
 | Source, direction | L | Rollup | Correlated | Grouped | Estimate with L |
 |---|---|---|---|---|---|
@@ -340,7 +340,18 @@ A copy of the 20k benchmark index (`INDEX_VERSION` 18), hand-written SQL on SQLi
 
 ### Budget it must meet
 
-`range-sum-rollup-meetings` and `range-sum-rollup-inbox` become **asserted at 100 ms p95** in `prf05-query-shapes`, on ubuntu-latest and windows-latest. The inbox row has the thinnest margin. A third row, a sum rollup over a source priced between 180,000 and 200,000, is reported. A miss in any of the three comes back here with its figures, and the PR does not re-list the row. Next levers: fewer reads in `nv`, then a lower warn tier, which is a PRD change.
+Three rows, all bound, so none may be report-only (ADR-0019 §2). **A miss in any of them blocks the phase GO.**
+
+- **`range-sum-rollup-meetings` and `range-sum-rollup-inbox`** are asserted at 100 ms p95 in `prf05-query-shapes`, on ubuntu-latest and windows-latest. The figures above are a prototype's and the inbox margin is 3 ms, so **#332's branch first records a hosted run of both rows on both runners**, and its PR quotes it. Without that run the PR waits.
+- **The near-tier row** is a sum rollup over a source priced between 180,000 and 200,000. #333 changes the price, so a PR that changes only the bench adds this row after #333, on the same terms. It may well miss: the prototype read up to 131 ms.
+
+| Hosted result | Status of the row |
+|---|---|
+| p95 within 100 ms on both runners | Asserted in `prf05-query-shapes` |
+| Median over 100 ms | Owed: it asserts, red, in `prf05-query-shapes-owed`, if it meets every condition of ADR-0019's amendment of task #297. That needs a second recorded sitting, a live owning task and a PR that changes no product code, so #332 cannot list its own rows |
+| Only p95 over 100 ms | Not owed, by the same amendment. It belongs in the gated job, so the PR that adds the assertion does not merge while it is red |
+
+Every miss comes back here with its figures. Next levers: fewer reads in `nv`, then a lower warn tier, which is a PRD change.
 
 ### Options considered
 
@@ -351,10 +362,10 @@ A copy of the 20k benchmark index (`INDEX_VERSION` 18), hand-written SQL on SQLi
 
 ### Task text (rust-core-dev), two PRs in this order
 
-> **[P2/impl] Compute early rollups in one grouped pass.** Serves NFR-PRF-05, FR-STR-12, C-06. Honours ADR-0022 Amendment 3, ADR-0010, C-03. Crate serat-sq; rows in `bench/budget`. Lower as in *The grouped pass*; keep the correlated form in `compile_general` for the differential test. Update lowering.md §5 pass 4, and p2-gate-protocol.md and test-plan.md for the two asserted rows. Tests: `lowering_diff.rs` compares both forms, unlimited and in order, for every aggregate, `in` and `out`, tasks, filters on fields and on attributes, two rollups in one query, a folded query and `from tasks`; with a repeated link, a self-link, an asset with and without a sidecar, an unresolved link, and a row with no neighbours; sums compared bit for bit. **Done when** *Budget it must meet* holds and no gated row regresses.
+> **[P2/impl] #332 Compute early rollups in one grouped pass.** Serves NFR-PRF-05, FR-STR-12, C-06. Honours ADR-0022 Amendment 3, ADR-0010, C-03. Crate serat-sq; rows in `bench/budget`. Lower as in *The grouped pass*; keep the correlated form in `compile_general` for the differential test. Update lowering.md §5 pass 4, and p2-gate-protocol.md and test-plan.md for the two asserted rows. Tests: `lowering_diff.rs` compares both forms, unlimited and in order, for every aggregate, `in` and `out`, tasks, filters on fields and on attributes, two rollups in one query, a folded query and `from tasks`; with a repeated link, a self-link, an asset with and without a sidecar, an unresolved link, and a row with no neighbours; sums compared bit for bit. **Done when** the hosted run is quoted, both rows are asserted and green under *Budget it must meet*, and no gated row regresses.
 
-> **[P2/impl] Price an early rollup by its source's real links.** Serves NFR-PRF-05, FR-STR-06, design goal 4. Honours ADR-0022 Amendment 3 decision 4. Blocked by the first. Crates serat-index and serat-core. Update lowering.md §8. Tests: the project query above is estimated above the warn tier; a ten-note folder stays bound; `and`, `or`, `backlinks` and `outlinks` sources; an unnarrowed source is not counted. Report the estimate's own cost, and add the project query as a row, classified by plan and estimate.
+> **[P2/impl] #333 Price an early rollup by its source's real links.** Serves NFR-PRF-05, FR-STR-06, design goal 4. Honours ADR-0022 Amendment 3 decision 4. Blocked by #332. Crates serat-index and serat-core. Update lowering.md §8. Tests: the project query above is estimated above the warn tier; a ten-note folder stays bound; `and`, `or`, `backlinks` and `outlinks` sources; an unnarrowed source is not counted. Report the estimate's own cost, and add the project query as a row, classified by plan and estimate.
 
 ### Objections recorded
 
-None yet; no teammate was consulted. To confirm: rust-core-dev the figures through the compiler and the bundled SQLite (the ordered aggregate needs 3.44 or later), test-engineer the reported row near the tier, product-analyst that decision 4 moves some hub-heavy queries above the tier with no change to the PRD's wording.
+None yet; no teammate was consulted. To confirm: rust-core-dev the figures through the compiler and the bundled SQLite (the ordered aggregate needs 3.44 or later), test-engineer the row near the tier and who adds it, product-analyst that decision 4 moves some hub-heavy queries above the tier with no change to the PRD's wording. The PRD's open question *Bound rollup sorts over mid-size folders miss 100ms* stays open until #333 lands; #334 closes it, citing this amendment.
