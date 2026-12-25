@@ -1,7 +1,7 @@
 # The extraction worker (ADR-0004, ADR-0024): one binary per format, one confinement
 # written once. Task #244 is the sandbox spike; task #257 the first parser (PDF), #292
 # the second (CSV), #307 the third (DOCX),
-# #314 the fourth (XLSX).
+# #314 the fourth (XLSX), #320 the fifth (PPTX), #323 the sixth (EPUB).
 #
 # No crate depends on this one (ADR-0024 decision 1). Its only permitted internal
 # dependency is serat-core, which the spike does not need yet. It takes
@@ -28,7 +28,7 @@ lopdf = { version = "0.48.0", default-features = false }
 # The RFC 4180 reader for CSV (#292; extraction-sandbox.md §Dependencies). Pure Rust,
 # Unlicense OR MIT.
 csv = "1.4.0"
-# DOCX and XLSX (#307, #314; extraction-sandbox.md §Dependencies): the zip container
+# The zipped formats (#307, #314, #320, #323; extraction-sandbox.md §Dependencies): the zip container
 # and its XML. Pure
 # Rust, MIT both. zip has no default features: they add codecs, encryption and a clock,
 # none of which an Office package needs.
