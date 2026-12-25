@@ -1,5 +1,5 @@
 // #249 (NFR-USE-02, NFR-USE-03): the completion popup takes the theme's roles. CodeMirror's own tooltip ground is
-// light in both themes while the text inherits the theme's, so the override must match the popup it builds.
+// not a theme role, so the override must match the popup it builds.
 
 import { autocompletion, startCompletion } from "@codemirror/autocomplete";
 import { EditorState } from "@codemirror/state";

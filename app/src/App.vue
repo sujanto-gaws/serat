@@ -30,6 +30,7 @@ import { describeCreateError, noteFileName, type CreateRequest } from "@/tree/cr
 import { childPath } from "@/tree/treeModel";
 import { hydrateBuffer, schedulePaintMark } from "@/startup";
 import { describeIndexCheckDetail, INDEX_CHECK_TEXT, useVaultStore } from "@/stores/vault";
+import { NEXT_THEME, THEME_LABELS, useThemeStore } from "@/stores/theme";
 import { CommandRegistry, COMMANDS_KEY } from "@/editor/commands";
 import RefusedNames from "@/refused/RefusedNames.vue";
 import { registerTreeInsertLink, TREE_INSERT_LINK_ID } from "@/tree/insertLinkCommand";
@@ -40,6 +41,7 @@ import QuickSwitcher from "@/overlays/QuickSwitcher.vue";
 import { getUiSettings, setLivePreview } from "@/ipc/client";
 
 const store = useVaultStore();
+const theme = useThemeStore();
 const editorRef = ref<InstanceType<typeof CodeMirrorEditor> | null>(null);
 let unlistenIndexStatus: UnlistenFn | null = null;
 let unlistenVaultOpened: UnlistenFn | null = null;
@@ -291,6 +293,42 @@ function toggleLivePreview(): void {
   void setLivePreview({ enabled: livePreview.value }).catch(() => undefined);
 }
 
+const THEME_NOT_SAVED = "theme not saved: it applies until Serat closes";
+
+/** System, Light, Dark, in turn (NFR-USE-03, US-38). The choice applies even when it cannot be stored. */
+async function cycleTheme(): Promise<void> {
+  const write = theme.cycle(); // the mode has changed when this returns
+  const change = ++themeChange;
+  // Light and Dark are known now. System's parenthesis is not until the native theme is lifted (below).
+  if (theme.mode !== "system") themeAnnouncement.value = themeText.value;
+  const saved = await write.then(
+    () => true,
+    () => false,
+  );
+  if (!saved) store.setMark(THEME_NOT_SAVED);
+  if (theme.mode === "system" && change === themeChange) {
+    await theme.systemSettled();
+    if (change === themeChange) themeAnnouncement.value = themeText.value;
+  }
+  if (!saved) return;
+  // A later save stored the current choice, so the earlier notice no longer holds.
+  if (store.marksText.includes(THEME_NOT_SAVED)) {
+    store.setMark(store.marksText.split(" · ").filter((mark) => mark !== THEME_NOT_SAVED).join(" · "));
+  }
+}
+
+/* The theme control's copy (index-state-copy.md, "The theme control"). */
+/** What System resolved to; `null` for Light and Dark, which need no parenthesis. */
+const themeResolved = computed(() => (theme.mode === "system" ? (theme.dark ? "dark" : "light") : null));
+const themeText = computed(
+  () => `Theme: ${THEME_LABELS[theme.mode]}${themeResolved.value ? ` (${themeResolved.value})` : ""}`,
+);
+const themeName = computed(() => `${themeText.value}. Switch to ${THEME_LABELS[NEXT_THEME[theme.mode]]}`);
+/** Written only by a user's change, never by hydration or the OS. */
+const themeAnnouncement = ref("");
+/** Counts the user's changes, so a superseded one is not announced late. */
+let themeChange = 0;
+
 /** True once the launch vault (or its absence) has been read, so the empty state never flashes at launch. */
 const bootRead = ref(false);
 /** US-01: no vault is open (launch without one, or after a failed open, #103). */
@@ -366,6 +404,8 @@ function registerCommands(): Array<() => void> {
     commands.register({ id: "tree.newNote", name: "New note", defaultBinding: "Mod-n", exec: () => startCreate("note") }),
     commands.register({ id: "tree.newFolder", name: "New folder", defaultBinding: "Mod-Shift-n", exec: () => startCreate("folder") }),
     registerTreeInsertLink(commands, () => treeRef.value),
+    // No default chord (theming study task 5): the palette and the status strip.
+    commands.register({ id: "theme.cycle", name: "Theme: System / Light / Dark", exec: () => cycleTheme() }),
     // No default chord (§9.3, components.md §7): reachable from the strip button and the palette.
     commands.register({
       id: "vault.refused-names",
@@ -464,6 +504,7 @@ onMounted(async () => {
   // concurrently with the rAF pair above, not before it: nothing here can delay a
   // mark that was already scheduled on the line above.
   window.addEventListener("keydown", onGlobalKeydown);
+  stopWatchingSystemTheme = theme.watchSystem();
 
   // `editor.live_preview` and the user's `[keybindings]` (FR-PLT-05, NFR-USE-01). Until the
   // answer arrives the defaults hold (live preview on, default bindings), so nothing here
@@ -472,6 +513,7 @@ onMounted(async () => {
     .then((settings) => {
       if (!settings) return; // the bench stub answers null
       if (!toggledByUser) livePreview.value = settings.live_preview;
+      theme.hydrate(settings.theme); // sets `data-theme` (ordering: stores/theme.ts)
       const refused = commands.setOverrides(settings.keybindings ?? []);
       if (refused.length > 0) {
         store.setMark(`keybinding ignored (already used by another command): ${refused.join(", ")}`);
@@ -512,12 +554,15 @@ onMounted(async () => {
   }
 });
 
+let stopWatchingSystemTheme: (() => void) | null = null;
+
 // Native webview menu: suppressed everywhere except text fields and the editor (nativeMenu.ts).
 const removeNativeMenuPolicy = installNativeMenuPolicy();
 
 onUnmounted(() => {
   removeNativeMenuPolicy();
   unsubscribeBindings();
+  stopWatchingSystemTheme?.();
   window.removeEventListener("keydown", onGlobalKeydown);
   for (const dispose of disposeCommands.splice(0)) dispose();
   unlistenIndexStatus?.();
@@ -617,6 +662,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         :vault-id="store.vaultId"
         :vault-open="store.vaultOpen"
         :live-preview="livePreview"
+        :dark="theme.dark"
         :commands="commands"
         placeholder="No note open."
         @toggle-live-preview="toggleLivePreview"
@@ -668,12 +714,23 @@ function onSaveOutcome(outcome: SaveOutcome): void {
     </template>
     <!-- One-shot snapshot on entering and on leaving the waiting state (index-state-copy.md: announced once). -->
     <span class="sr-only" role="status" aria-live="polite" data-testid="index-live">{{ store.indexAnnouncement }}</span>
+    <span class="sr-only" role="status" aria-atomic="true" data-testid="theme-live">{{ themeAnnouncement }}</span>
     <RefusedNames ref="refusedRef" :count="store.refusedNames" @focus-fallback="focusAfterRefused" />
     <span v-if="updatedExternally" class="updated-externally" data-testid="updated-externally">Updated externally</span>
     <span v-if="saveBlocked" class="save-blocked" data-testid="save-blocked">
       Not saved — file changed on disk
       <button type="button" data-testid="blocked-compare" @click="editorRef?.compareWithDisk()">Compare</button>
     </span>
-    <span class="marks">{{ store.marksText }}</span>
+    <span class="marks" :title="store.marksText">{{ store.marksText }}</span>
+    <button
+      type="button"
+      class="theme-switch"
+      :title="themeName"
+      :aria-label="themeName"
+      data-testid="theme-switch"
+      @click="cycleTheme()"
+    >
+      Theme: {{ THEME_LABELS[theme.mode] }}<span v-if="themeResolved" class="theme-resolved"> ({{ themeResolved }})</span>
+    </button>
   </footer>
 </template>
