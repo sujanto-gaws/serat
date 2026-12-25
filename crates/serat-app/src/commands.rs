@@ -21,8 +21,8 @@ use crate::ipc::{
     IpcError, LinkResolution, MarkTreeArgs, NoteAnchors, NoteBufferArgs, NotePathArgs,
     OpenVaultArgs, Patch, ReadAssetRangeArgs, ReadFileArgs, RebaseBufferArgs, RefusedName,
     ResolveLinksArgs, SavePatchArgs, SearchArgs, SearchOutcome, SetKeybindingArgs,
-    SetLivePreviewArgs, SwitcherQueryArgs, SwitcherResults, TreeMessage, UiSettings, VaultOpened,
-    WriteFileArgs,
+    SetLivePreviewArgs, SetUiThemeArgs, SwitcherQueryArgs, SwitcherResults, TreeMessage,
+    UiSettings, VaultOpened, WriteFileArgs,
 };
 use crate::offload;
 use crate::startup;
@@ -166,6 +166,27 @@ pub async fn set_live_preview(
     args: SetLivePreviewArgs,
 ) -> Result<(), IpcError> {
     state.set_live_preview_off_thread(args).await
+}
+
+/// `set_ui_theme(args) -> Result<(), IpcError>`
+///
+/// The native window theme is set here, in Rust, so the webview needs no
+/// `core:window` permission. See [`crate::apply_window_theme`].
+///
+/// # Errors
+///
+/// As [`AppState::set_ui_theme`].
+#[tauri::command]
+pub async fn set_ui_theme<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    state: State<'_, Arc<AppState>>,
+    args: SetUiThemeArgs,
+) -> Result<(), IpcError> {
+    let theme = args.theme;
+    if state.set_ui_theme_off_thread(args).await? {
+        crate::apply_window_theme(&window, theme);
+    }
+    Ok(())
 }
 
 /// `set_keybinding(args) -> Result<(), IpcError>`

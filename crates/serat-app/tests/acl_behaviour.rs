@@ -112,6 +112,7 @@ fn open_vault_is_refused_and_the_five_granted_commands_are_not() {
             commands::get_ui_settings,
             commands::set_live_preview,
             commands::set_keybinding,
+            commands::set_ui_theme,
             commands::search,
             commands::backlinks,
             commands::resolve_links,
@@ -255,6 +256,7 @@ fn open_vault_is_refused_and_the_five_granted_commands_are_not() {
     for (cmd, body) in [
         ("refused_names", json!({})),
         ("get_ui_settings", json!({})),
+        ("set_ui_theme", json!({ "args": { "theme": "dark" } })),
         ("gitignore_offer_status", json!({})),
         (
             "search",

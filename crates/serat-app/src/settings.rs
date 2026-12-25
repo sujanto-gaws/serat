@@ -14,7 +14,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+
+use crate::ipc::ThemeSetting;
 
 /// Directory name under the platform config root.
 const DIR: &str = "Serat";
@@ -46,6 +48,9 @@ pub struct Settings {
     /// `[editor]`.
     pub editor: EditorSettings,
 
+    /// `[ui]`.
+    pub ui: UiPreferences,
+
     /// User rebindings, `[keybindings]`: registry command id to CodeMirror key
     /// notation. An **empty string** means deliberately unbound (TOML has no null); a
     /// command with no entry uses the registry default (FR-PLT-05).
@@ -64,6 +69,33 @@ impl Default for EditorSettings {
     fn default() -> Self {
         Self { live_preview: true }
     }
+}
+
+/// `[ui]`. Per machine, so it is here and never in the vault (C-02).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiPreferences {
+    /// The colour theme (NFR-USE-03, US-38). A value that is not one of the three
+    /// reads as `system` without discarding the rest of the file.
+    #[serde(deserialize_with = "theme_or_system")]
+    pub theme: ThemeSetting,
+}
+
+fn theme_or_system<'de, D: Deserializer<'de>>(de: D) -> Result<ThemeSetting, D::Error> {
+    let value = toml::Value::deserialize(de)?;
+    Ok(ThemeSetting::deserialize(value).unwrap_or_default())
+}
+
+/// The problem to report for a `ui.theme` that [`theme_or_system`] replaced.
+fn theme_problem(path: &Path, text: &str) -> Option<String> {
+    let table: toml::Table = toml::from_str(text).ok()?;
+    let value = table.get("ui")?.get("theme")?;
+    ThemeSetting::deserialize(value.clone()).err().map(|_| {
+        format!(
+            "{}: ui.theme is {value}, not \"system\", \"light\" or \"dark\", so \"system\" is in use",
+            path.display()
+        )
+    })
 }
 
 /// The longest command id or key notation accepted. Settings are hand-editable; this
@@ -152,7 +184,7 @@ impl Settings {
             Ok(settings) => Loaded {
                 settings,
                 path: Some(path.to_path_buf()),
-                problem: None,
+                problem: theme_problem(path, &text),
             },
             Err(err) => defaults(Some(format!(
                 "{} is not valid settings, so defaults are in use and the file is left untouched: {err}",
@@ -250,6 +282,48 @@ mod tests {
         // And the bad file is still there: a parse failure must not delete the user's
         // settings on its way past.
         assert!(path.exists());
+    }
+
+    #[test]
+    fn the_theme_defaults_to_system_and_round_trips() {
+        let dir = temp_dir("theme");
+        let path = dir.join("settings.toml");
+        // A file from before the setting existed.
+        std::fs::write(&path, "[editor]\nlive_preview = false\n").expect("write");
+        let loaded = Settings::load_from(&path);
+        assert!(loaded.problem.is_none(), "{:?}", loaded.problem);
+        assert_eq!(loaded.settings.ui.theme, ThemeSetting::System);
+
+        for (theme, line) in [
+            (ThemeSetting::System, "theme = \"system\""),
+            (ThemeSetting::Light, "theme = \"light\""),
+            (ThemeSetting::Dark, "theme = \"dark\""),
+        ] {
+            let mut settings = Settings::default();
+            settings.ui.theme = theme;
+            settings.save_to(&path).expect("save");
+            let text = std::fs::read_to_string(&path).expect("read");
+            assert!(text.contains("[ui]") && text.contains(line), "{text}");
+            let loaded = Settings::load_from(&path);
+            assert!(loaded.problem.is_none(), "{:?}", loaded.problem);
+            assert_eq!(loaded.settings.ui.theme, theme);
+        }
+    }
+
+    #[test]
+    fn a_malformed_theme_is_system_and_reported_and_the_rest_of_the_file_holds() {
+        let dir = temp_dir("theme-bad");
+        let path = dir.join("settings.toml");
+        for bad in ["\"sepia\"", "\"Dark\"", "3", "[\"dark\"]"] {
+            let text = format!("last_vault = \"/v\"\n[ui]\ntheme = {bad}\n");
+            std::fs::write(&path, &text).expect("write");
+            let loaded = Settings::load_from(&path);
+            assert_eq!(loaded.settings.ui.theme, ThemeSetting::System, "{bad}");
+            assert_eq!(loaded.settings.last_vault.as_deref(), Some("/v"), "{bad}");
+            let problem = loaded.problem.expect("reported");
+            assert!(problem.contains("ui.theme"), "{problem}");
+            assert_eq!(std::fs::read_to_string(&path).expect("read"), text);
+        }
     }
 
     #[test]

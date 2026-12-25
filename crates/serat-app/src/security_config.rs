@@ -268,6 +268,7 @@ mod tests {
             "allow-get-ui-settings",
             "allow-set-keybinding",
             "allow-set-live-preview",
+            "allow-set-ui-theme",
             "allow-create-folder",
             "allow-asset-info",
             "allow-choose-vault",
