@@ -55,6 +55,7 @@ An entry is `v1/<format>-<version>/<first two hex digits>/<hash>.ndjson`, as `ca
 - **It survives an index rebuild** (FR-BIN-08, US-23). Deleting the whole `.serat/` folder deletes it too, and the files are then extracted again. The glossary defines the index as the database in `.serat/`, so this reading meets FR-BIN-08; the open question below asks product-analyst to confirm it.
 - **Writing is atomic:** a temporary file in the same directory, then a rename. An entry that does not parse, does not end in a terminal message or does not name its own key is a miss, is deleted, and is extracted again.
 - **A failure that belongs to the file is cached** (`FailureKind::is_cacheable`). Otherwise every rebuild would wait out the time limit again on a file that hangs. A failure that belongs to the moment, such as a file that could not be opened, is not cached.
+- **An entry records the limits it was made under, and a result shaped by a limit is a miss once the limits differ** (`CacheHeader::serves`). The limits are not in the key: a complete result stays valid when they change, so raising one re-extracts only the files it stopped. **A timeout gets one later retry under the same limits**, because the clock measures the machine as well as the file. The second timeout stands.
 - **The version is the extractor's, not the crate's.** It is bumped whenever output could change, including by a library upgrade. Only that format is extracted again.
 - **A change of record format ships a reader for the old one.** This is ADR-0002's exception: the cache is migrated.
 - **Clean-up runs after a completed catch-up with the queue empty.** It deletes entries of superseded versions, and entries that match no asset and are older than 7 days. The delay covers a file moved or a branch switched. It also means that the text of a deleted document can remain for that long (threat-model.md, Assets).
@@ -76,6 +77,9 @@ pub trait AssetExtractor: Send + Sync {
     /// blocks out a group at a time from the finished cache entry, so a large document
     /// is not held in the app's memory (NFR-PRF-07).
     fn extract(&self, path: &VaultPath, hash: ContentHash) -> ExtractionOutcome;
+    /// Whether the cache still answers for these bytes as it did. Reads one entry's
+    /// first and last lines. Asked at open for failed and truncated rows only.
+    fn is_current(&self, mime: &str, hash: ContentHash) -> bool;
 }
 
 /// Implemented by serat_vault::Vault; used by serat-extract to find the file.
@@ -94,7 +98,7 @@ pub trait AssetLocator: Send + Sync {
 
 1. `upsert_asset` writes the row as `pending` and does not wait. Neither the rebuild nor the watcher path calls the extractor.
 2. The queue starts only once the index is `Ready` and the catch-up is complete. It runs min(cores − 1, 4) supervising threads, and at least one. Workers run at lowered priority.
-3. **The pending set is the index's own.** There is no second list to lose. At open, a row whose state disagrees with the registry returns to `pending`: a format that has gained an extractor, or one with a newer version. So do rows that failed for a reason that is not cacheable.
+3. **The pending set is the index's own.** There is no second list to lose. At open, a row whose state disagrees with the registry returns to `pending`: a format that has gained an extractor, or one with a newer version. So do failed and truncated rows for which `is_current` is false: the failure was not cacheable, the limits have changed, or a timeout is owed its one retry. A complete row is never asked about, so a deleted cache does not empty the index.
 4. Results are applied in groups of at most 500 blocks, and the queue waits for each group to commit before sending the next. A save therefore waits behind one group at most, not behind a 900-page PDF (NFR-PRF-03). The figure is provisional until measured.
 5. The first group deletes blocks left by an interrupted run. The state becomes `extracted` with the last group, in the same transaction. A crash in between leaves `pending`.
 6. **Every group carries the content hash and applies only while `notes.hash` equals it.** A late result for changed bytes is discarded.
@@ -104,14 +108,20 @@ pub trait AssetLocator: Send + Sync {
 
 ### 5. One bad file costs one row (NFR-REL-03, NFR-SEC-03)
 
-The supervisor enforces every limit and kills the child when one is passed. No blocks are used unless the message stream is complete. The failure is stored on the row and shown on that file. It is not retried until the content or the extractor version changes, or the user asks.
+The supervisor enforces every limit and kills the child when one is passed. No blocks are used unless the message stream is complete **and every block passes `Block::check`**. That check covers what well-formed JSON can still get wrong: page 0, an inverted range, a heading level the `blocks` table refuses, too much text or too many rows. The supervisor also counts the text and the raw stream itself. The failure is stored on the row and shown on that file. It is not retried until the content, the extractor version or a limit that caused it changes, or the user asks; a timeout has its one retry (decision 2).
 
 **Linking no HTTP client does not by itself satisfy NFR-SEC-03**, and architecture §10.2 said it did. The requirement's criterion is that network system calls are unavailable to the child. Memory corruption in a parser can make a system call with no client library present. So the worker states in `Hello` whether the operating system enforces the block:
 
 - **Linux:** a system-call allow-list, applied before the file is opened. It leaves out socket creation, and also `io_uring`, which can open a socket without the socket call. If it cannot be applied, the worker reads nothing.
-- **Windows and macOS:** not designed here. The workspace forbids `unsafe`, and whether a safe wrapper gives a no-network child on each is unverified. **`link_only` is not accepted for the P2 gate.** An early spike settles it, because the owner's PDF demonstration may run on Windows.
+- **Windows and macOS:** not designed here. The workspace forbids `unsafe`, and whether a safe wrapper gives a no-network child on each is unverified. **`link_only` is not accepted for the P2 gate.** The spike below settles it early, because the owner's PDF demonstration may run on Windows.
 
-The memory cap has the same shape. The worker limits itself before reading, and the supervisor holds the outer limit by whatever each platform offers.
+**The memory limit is the supervisor's to set, on every platform.** It applies the limit after spawning the child and before writing the request, so the worker holds no path until the limit is in force. The worker then lowers its own as the second barrier.
+
+- **Linux:** `RLIMIT_AS`, soft and hard, set on the child with `prlimit`. The kernel enforces it, and an unprivileged process cannot raise a hard limit again. A cgroup was not chosen, because a desktop app cannot count on having one delegated to it.
+- **Windows:** a job object with a memory limit that also ends the child when the app dies.
+- **macOS:** no mechanism is named yet.
+
+**All of this is unproven until task #244** (`[P2/impl] extractor sandbox spike: Linux syscall filter and memory cap, Windows job object, macOS sandbox; NFR-SEC-03`; owner rust-core-dev). For each platform it must show a child that tries to open a socket and to pass the memory limit, and is refused both, without `unsafe` in the workspace. Where that is impossible, an ADR rules on the exception. No worker is accepted on a platform before the spike has passed there.
 
 ### 6. A binary is never written to (FR-BIN-19)
 
@@ -127,7 +137,7 @@ PDF, CSV, DOCX, XLSX, PPTX, EPUB, EML (RISK-009; owner decision D6). Each is one
 
 **Negative.** Up to seven more executables to build, sign and notarise for each platform. `serat-index` gains a queue and threads. The cache holds document text in plain form, as the index does.
 
-**Risks.** The confinement on Windows and macOS is unproven. The default limits are guesses until measured. A file over 128 MiB is not extracted. A worker reads its file whole, so four at the memory cap use 2 GiB outside the app's own process.
+**Risks.** The confinement on Windows and macOS is unproven. The Linux mechanisms are chosen but not yet run. The default limits are guesses until measured. A file over 128 MiB is not extracted. A worker reads its file whole, so four at the memory cap use 2 GiB outside the app's own process.
 
 ## Objections recorded
 
