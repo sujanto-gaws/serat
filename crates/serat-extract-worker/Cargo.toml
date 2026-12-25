@@ -36,8 +36,7 @@ csv = "1.4.0"
 zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2"] }
 # zip picks no inflate backend of its own: flate2's default is the pure-Rust one.
 flate2 = "1.1.10"
-# `escape-html` is the table of HTML's named entities, which EPUB content uses (#323).
-quick-xml = { version = "0.41.0", features = ["escape-html"] }
+quick-xml = "0.41.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Builds the seccomp BPF program behind a safe API (the workspace forbids `unsafe`).

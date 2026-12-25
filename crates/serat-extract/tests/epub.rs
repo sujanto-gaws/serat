@@ -642,3 +642,43 @@ fn a_book_with_nothing_to_give_says_why() {
     let (blocks, truncated) = read(&with_package(&package("", pictures, &["p"]), &[]));
     assert!(truncated && blocks.is_empty());
 }
+
+#[test]
+fn named_entities_soft_hyphens_and_ruby_leave_words_whole() {
+    let body = "<p>c&oelig;ur &alpha;&omega; &Scaron;koda hy&shy;phen so\u{ad}ft <ruby>\u{6f22}<rp>(</rp><rt>kan</rt><rp>)</rp>\u{5b57}<rt>ji</rt></ruby></p><center>One</center><hgroup>Two</hgroup><fieldset><legend>Three</legend>Four</fieldset>";
+    let (blocks, truncated) = read(&book(&[body], &[]));
+    assert!(!truncated);
+    assert_eq!(
+        blocks[0].text,
+        "c\u{153}ur \u{3b1}\u{3c9} \u{160}koda hyphen soft \u{6f22}\u{5b57}\nOne\nTwo\nThree\nFour"
+    );
+}
+
+/// An item's reference is resolved once, and a very long one names nothing.
+#[test]
+fn a_long_reference_named_many_times_is_cheap() {
+    let manifest = [
+        item("long", &"a/".repeat(3 * MIB / 2)),
+        item("c1", "c1.xhtml"),
+    ]
+    .concat();
+    let mut spine = vec!["long"; 9_999];
+    spine.push("c1");
+    let (blocks, truncated) = read(&with_package(&package("", &manifest, &spine), &[]));
+    assert!(truncated);
+    assert_eq!(shapes(&blocks), [("para", "sec:10000", "one")]);
+}
+
+#[test]
+fn a_cut_container_is_said_to_be() {
+    let padded = CONTAINER.replace(
+        "</container>",
+        &format!("<!--{}--></container>", "a".repeat(5 * MIB)),
+    );
+    let (blocks, truncated) = read(&book(
+        &["<p>one</p>"],
+        &[("META-INF/container.xml", padded.as_bytes())],
+    ));
+    assert!(truncated);
+    assert_eq!(blocks[0].text, "one");
+}

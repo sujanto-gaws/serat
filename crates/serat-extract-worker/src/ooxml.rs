@@ -14,10 +14,11 @@ use std::io::{self, BufRead, BufReader, Cursor, Read, Seek};
 use ::zip::ZipArchive;
 use ::zip::result::ZipError;
 use quick_xml::Reader;
-use quick_xml::escape::{resolve_html5_entity, resolve_xml_entity};
+use quick_xml::escape::resolve_xml_entity;
 use quick_xml::events::{BytesStart, Event};
 
 use crate::contract::{DocumentMeta, FailureKind, is_date};
+use crate::entities;
 use crate::worker::Failure;
 
 /// Most bytes a main part (a document, a sheet, a slide, the shared strings) may
@@ -172,7 +173,7 @@ fn parse<R: Read + Seek>(
                     None => {
                         let name = entity.decode().map_err(|_| BROKEN_XML)?;
                         let known = if xhtml {
-                            resolve_html5_entity(&name)
+                            entities::named(&name)
                         } else {
                             resolve_xml_entity(&name)
                         };
@@ -261,8 +262,7 @@ pub(crate) fn tidy(text: &str) -> String {
 /// The attribute with this local name, its character references resolved.
 pub(crate) fn value(start: &BytesStart<'_>, name: &[u8]) -> Option<String> {
     attribute(start, name).map(|raw| {
-        // XML's own only, whatever features quick-xml is built with.
-        quick_xml::escape::unescape_with(&raw, resolve_xml_entity)
+        quick_xml::escape::unescape(&raw)
             .map(Cow::into_owned)
             .unwrap_or(raw)
     })

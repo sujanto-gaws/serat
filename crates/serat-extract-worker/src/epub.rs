@@ -14,7 +14,7 @@
 //! Read: `META-INF/container.xml`, the package document it names,
 //! `META-INF/encryption.xml`, and the XHTML items of the spine. Not read: `head` but
 //! for the title, `script`, `style`, `nav` elements (a navigation document in the spine
-//! is read without them), the NCX, `svg`, `math`, attributes such as `alt`, fonts, images, audio, and items
+//! is read without them), ruby's `rt` and `rp`, soft hyphens, the NCX, `svg`, `math`, attributes such as `alt`, fonts, images, audio, and items
 //! the spine does not list. An item that is encrypted, missing or not XHTML sets
 //! `truncated`; nothing is ever decrypted.
 //!
@@ -45,6 +45,10 @@ const ITEM_BYTES: u64 = 4 * 1024 * 1024;
 /// Most bytes all items together may inflate to: a spine may name one item many times.
 const BOOK_BYTES: u64 = 64 * ITEM_BYTES;
 
+/// Longest reference looked up, and so longest path of the package document. A
+/// longer one names nothing.
+const HREF_BYTES: usize = 4 * 1024;
+
 const XHTML: &str = "application/xhtml+xml";
 
 /// `%xx` escapes undone. Anything else stands for itself.
@@ -69,31 +73,35 @@ fn percent_decoded(text: &str) -> String {
 
 /// The entry a URL reference in the package names, relative to `directory`. It is only
 /// ever looked up, so one that climbs out of the archive or names another host finds
-/// nothing of the machine's.
-fn entry(directory: &str, href: &str) -> String {
+/// nothing of the machine's. `None` past [`HREF_BYTES`].
+fn entry(directory: &str, href: &str) -> Option<String> {
     let path = href.split(['#', '?']).next().unwrap_or_default();
-    resolve(directory, &percent_decoded(path))
+    (href.len() <= HREF_BYTES).then(|| resolve(directory, &percent_decoded(path)))
 }
 
 /// Where the package document is, as the container says.
-fn package_path(archive: &mut Archive<'_>) -> Result<String, Failure> {
+fn package_path(archive: &mut Archive<'_>, out: &mut Emitter) -> Result<String, Failure> {
     let mut first = None;
     let mut typed = None;
-    walk(archive, "META-INF/container.xml", SIDE_PART_BYTES, |node| {
+    let cut = walk(archive, "META-INF/container.xml", SIDE_PART_BYTES, |node| {
         if let Node::Open(b"rootfile", start) = node
             && let Some(path) = value(start, b"full-path")
         {
             if value(start, b"media-type").as_deref() == Some("application/oebps-package+xml") {
-                typed = Some(path);
-            } else if first.is_none() {
-                first = Some(path);
+                typed.get_or_insert(path);
+            } else {
+                first.get_or_insert(path);
             }
         }
-        typed.is_none()
+        // To the end, so that a cut is seen.
+        true
     })?;
+    if cut == Some(true) {
+        out.truncate();
+    }
     typed
         .or(first)
-        .map(|path| entry("", &path))
+        .and_then(|path| entry("", &path))
         .ok_or(Failure(FailureKind::Unsupported, "not an EPUB"))
 }
 
@@ -108,9 +116,10 @@ fn encrypted(archive: &mut Archive<'_>, out: &mut Emitter) -> Result<HashSet<Str
         |node| {
             if let Node::Open(b"CipherReference", start) = node
                 && let Some(uri) = value(start, b"URI")
-            {
                 // Relative to the container's root.
-                listed.insert(entry("", &uri));
+                && let Some(name) = entry("", &uri)
+            {
+                listed.insert(name);
             }
             true
         },
@@ -122,7 +131,8 @@ fn encrypted(archive: &mut Archive<'_>, out: &mut Emitter) -> Result<HashSet<Str
 }
 
 struct Item {
-    href: String,
+    /// The entry its `href` names, resolved once; `None` if that is too long.
+    name: Option<String>,
     media_type: String,
 }
 
@@ -144,6 +154,7 @@ enum Field {
 }
 
 fn package(archive: &mut Archive<'_>, path: &str, out: &mut Emitter) -> Result<Package, Failure> {
+    let directory = &path[..path.rfind('/').map_or(0, |at| at + 1)];
     let mut found = Package::default();
     let mut root = false;
     let mut depth = 0usize;
@@ -178,7 +189,8 @@ fn package(archive: &mut Archive<'_>, path: &str, out: &mut Emitter) -> Result<P
                         if let (Some(id), Some(href)) = (value(start, b"id"), value(start, b"href"))
                         {
                             let media_type = value(start, b"media-type").unwrap_or_default();
-                            found.items.insert(id, Item { href, media_type });
+                            let name = entry(directory, &href);
+                            found.items.insert(id, Item { name, media_type });
                         }
                     }
                     (b"spine", b"itemref") => {
@@ -220,8 +232,8 @@ fn package(archive: &mut Archive<'_>, path: &str, out: &mut Emitter) -> Result<P
         return Err(Failure(FailureKind::Unsupported, "not an EPUB"));
     }
     found.meta = DocumentMeta {
-        title,
-        author: Some(creators.join("; ")),
+        title: title.map(|t| t.replace('\u{ad}', "")),
+        author: Some(creators.join("; ").replace('\u{ad}', "")),
         created,
         modified,
     };
@@ -238,6 +250,7 @@ fn is_block(name: &[u8]) -> bool {
             | b"blockquote"
             | b"body"
             | b"caption"
+            | b"center"
             | b"dd"
             | b"details"
             | b"dialog"
@@ -250,7 +263,9 @@ fn is_block(name: &[u8]) -> bool {
             | b"footer"
             | b"form"
             | b"header"
+            | b"hgroup"
             | b"hr"
+            | b"legend"
             | b"li"
             | b"main"
             | b"ol"
@@ -279,7 +294,8 @@ struct Line {
 
 impl Line {
     fn push(&mut self, more: &str) {
-        for c in more.chars() {
+        // A soft hyphen is where a word may break, and would break a search for it.
+        for c in more.chars().filter(|&c| c != '\u{ad}') {
             if c.is_ascii_whitespace() || c.is_control() {
                 self.space = true;
             } else {
@@ -343,7 +359,12 @@ struct Document {
 impl Document {
     fn open(&mut self, name: &[u8]) {
         self.depth += 1;
-        if self.skipped > 0 || matches!(name, b"script" | b"style" | b"nav" | b"svg" | b"math") {
+        if self.skipped > 0
+            || matches!(
+                name,
+                b"script" | b"style" | b"nav" | b"svg" | b"math" | b"rt" | b"rp"
+            )
+        {
             self.skipped += 1;
             return;
         }
@@ -567,13 +588,12 @@ fn emit(out: &mut Emitter, section: u32, mut document: Document) -> bool {
 /// of it gives a block and one of them is encrypted or damaged.
 pub fn extract(input: &[u8], out: &mut Emitter) -> Result<Summary, Failure> {
     let mut archive = ZipArchive::new(Cursor::new(input)).map_err(|e| zip_failure(&e))?;
-    let path = package_path(&mut archive)?;
+    let path = package_path(&mut archive, out)?;
     let encrypted = encrypted(&mut archive, out)?;
     if encrypted.contains(&path) {
         return Err(Failure(FailureKind::Encrypted, "the package is encrypted"));
     }
     let book = package(&mut archive, &path, out)?;
-    let directory = &path[..path.rfind('/').map_or(0, |at| at + 1)];
     let mut budget = BOOK_BYTES;
     // What becomes of a book that gives nothing.
     let mut locked = false;
@@ -583,8 +603,11 @@ pub fn extract(input: &[u8], out: &mut Emitter) -> Result<Summary, Failure> {
             out.truncate();
             continue;
         };
-        let name = entry(directory, &item.href);
-        let listed = encrypted.contains(&name);
+        let Some(name) = &item.name else {
+            out.truncate();
+            continue;
+        };
+        let listed = encrypted.contains(name);
         locked |= listed;
         if item.media_type != XHTML || listed {
             out.truncate();
@@ -595,7 +618,7 @@ pub fn extract(input: &[u8], out: &mut Emitter) -> Result<Summary, Failure> {
             break;
         }
         let mut document = Document::default();
-        let read = walk_xhtml(&mut archive, &name, ITEM_BYTES, &mut budget, |node| {
+        let read = walk_xhtml(&mut archive, name, ITEM_BYTES, &mut budget, |node| {
             match node {
                 Node::Open(name, _) => document.open(name),
                 Node::Close(name) => document.close(name),

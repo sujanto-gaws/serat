@@ -10,6 +10,7 @@ pub mod contract;
 
 pub mod csv;
 pub mod docx;
+mod entities;
 pub mod epub;
 mod grid;
 mod ooxml;
