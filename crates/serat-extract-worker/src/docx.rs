@@ -18,7 +18,7 @@
 //! Serves: FR-BIN-05, FR-BIN-06, FR-BIN-07; threat-model.md T-06.
 
 use std::collections::HashMap;
-use std::io::{self, BufReader, Cursor, Read, Seek};
+use std::io::{self, BufRead, BufReader, Cursor, Read, Seek};
 
 use ::zip::ZipArchive;
 use ::zip::result::ZipError;
@@ -56,6 +56,8 @@ const META_BYTES: usize = 64 * 1024;
 
 /// The start of an OLE compound file, which is what a password-protected DOCX is.
 const OLE: &[u8] = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1";
+
+const DOCTYPE: Failure = Failure(FailureKind::Malformed, "a document type declaration");
 
 const BROKEN_XML: Failure = Failure(FailureKind::Malformed, "not readable XML");
 
@@ -110,7 +112,13 @@ fn walk<R: Read + Seek>(
         left: cap,
         cut: false,
     };
-    let mut xml = Reader::from_reader(BufReader::new(capped));
+    let mut part = BufReader::new(capped);
+    // OOXML allows UTF-16, which is not read.
+    let start = part.fill_buf().map_err(|_| BROKEN_XML)?;
+    if start.starts_with(b"\xff\xfe") || start.starts_with(b"\xfe\xff") {
+        return Err(Failure(FailureKind::Unsupported, "UTF-16 is not read"));
+    }
+    let mut xml = Reader::from_reader(part);
     xml.config_mut().expand_empty_elements = true;
     let mut buf = Vec::new();
     let mut depth = 0usize;
@@ -150,12 +158,7 @@ fn walk<R: Read + Seek>(
                 };
                 on(Node::Text(c.encode_utf8(&mut [0; 4])))
             }
-            Event::DocType(_) => {
-                return Err(Failure(
-                    FailureKind::Malformed,
-                    "a document type declaration",
-                ));
-            }
+            Event::DocType(_) => return Err(DOCTYPE),
             Event::Eof => {
                 let cut = xml.get_ref().get_ref().cut;
                 // A part that stops with elements open was cut short.
@@ -194,21 +197,27 @@ fn attribute(start: &BytesStart<'_>, name: &[u8]) -> Option<String> {
 }
 
 /// The package's main document: the target of its `officeDocument` relationship, or
-/// where Word puts it.
-fn main_part(archive: &mut Archive<'_>) -> Result<String, Failure> {
+/// where Word puts it; and whether the relationships were past their cap, so that the
+/// name may have been missed.
+fn main_part(archive: &mut Archive<'_>) -> Result<(String, bool), Failure> {
     let mut target = None;
-    walk(archive, "_rels/.rels", SIDE_PART_BYTES, |node| {
+    let cut = walk(archive, "_rels/.rels", SIDE_PART_BYTES, |node| {
         if let Node::Open(b"Relationship", start) = node
             && attribute(start, b"Type").is_some_and(|t| t.ends_with("/officeDocument"))
         {
             target = attribute(start, b"Target");
         }
         target.is_none()
-    })?;
-    Ok(target.map_or_else(
-        || "word/document.xml".to_owned(),
-        |t| t.trim_start_matches('/').to_owned(),
-    ))
+    })? == Some(true);
+    let Some(target) = target else {
+        return Ok(("word/document.xml".to_owned(), cut));
+    };
+    // Relative to the package's root, however that is written.
+    let mut path = target.as_str();
+    while let Some(rest) = path.strip_prefix('/').or_else(|| path.strip_prefix("./")) {
+        path = rest;
+    }
+    Ok((path.to_owned(), cut))
 }
 
 /// An outline level as the file writes it (0 to 8) as a heading level (1 to 6). 9 is
@@ -241,12 +250,15 @@ struct Style {
 struct Styles(HashMap<String, Style>);
 
 impl Styles {
-    /// The styles beside the main document. None, if it has none.
-    fn read(archive: &mut Archive<'_>, main: &str) -> Result<Self, Failure> {
+    /// The styles beside the main document, none if it has none, and whether some
+    /// could not be had: the part is past its cap or holds more than [`STYLES`], or it
+    /// cannot be read at all. A heading may then be taken for a paragraph.
+    fn read(archive: &mut Archive<'_>, main: &str) -> Result<(Self, bool), Failure> {
         let directory = main.rfind('/').map_or("", |at| &main[..=at]);
         let mut styles = Self::default();
         let mut current: Option<(String, Style)> = None;
-        walk(
+        let mut over = false;
+        let read = walk(
             archive,
             &format!("{directory}styles.xml"),
             SIDE_PART_BYTES,
@@ -268,15 +280,27 @@ impl Styles {
                     }
                     Node::Close(b"style") => {
                         if let Some((id, style)) = current.take() {
-                            styles.0.insert(id, style);
+                            over = styles.0.len() == STYLES;
+                            if !over {
+                                styles.0.insert(id, style);
+                            }
                         }
                     }
                     _ => {}
                 }
-                styles.0.len() < STYLES
+                !over
             },
-        )?;
-        Ok(styles)
+        );
+        match read {
+            Ok(cut) => Ok((styles, over || cut == Some(true))),
+            Err(failure)
+                if failure != DOCTYPE
+                    && matches!(failure.0, FailureKind::Malformed | FailureKind::Unsupported) =>
+            {
+                Ok((Self::default(), true))
+            }
+            Err(failure) => Err(failure),
+        }
     }
 
     /// The heading level of a paragraph of this style.
@@ -334,9 +358,10 @@ struct Body<'a> {
     /// Elements open inside one whose content is not read.
     skipped: usize,
     paragraphs: Vec<Paragraph>,
-    /// Inside `pPr`, `r` and `t`.
+    /// Inside `pPr` and `t`.
     in_properties: bool,
-    in_run: bool,
+    /// Runs open: a text box puts runs inside a run.
+    runs: usize,
     in_text: bool,
     text_boxes: usize,
     tables: usize,
@@ -467,12 +492,12 @@ impl Body<'_> {
                     }
                 }
             }
-            b"r" => self.in_run = true,
+            b"r" => self.runs += 1,
             b"t" => self.in_text = true,
             // `tab` is also a tab stop in the properties, outside any run.
-            b"tab" if self.in_run => self.push("\t"),
-            b"br" | b"cr" if self.in_run => self.push("\n"),
-            b"noBreakHyphen" if self.in_run => self.push("-"),
+            b"tab" | b"ptab" if self.runs > 0 => self.push("\t"),
+            b"br" | b"cr" if self.runs > 0 => self.push("\n"),
+            b"noBreakHyphen" if self.runs > 0 => self.push("-"),
             b"txbxContent" => self.text_boxes += 1,
             b"tbl" => {
                 if self.tables == 0 {
@@ -496,7 +521,7 @@ impl Body<'_> {
                 }
             }
             b"pPr" => self.in_properties = false,
-            b"r" => self.in_run = false,
+            b"r" => self.runs = self.runs.saturating_sub(1),
             b"t" => self.in_text = false,
             b"txbxContent" => self.text_boxes = self.text_boxes.saturating_sub(1),
             // A nested table is text of the cell it is in.
@@ -568,15 +593,18 @@ pub fn extract(input: &[u8], out: &mut Emitter) -> Result<Summary, Failure> {
         ));
     }
     let mut archive = ZipArchive::new(Cursor::new(input)).map_err(|e| zip_failure(&e))?;
-    let main = main_part(&mut archive)?;
-    let styles = Styles::read(&mut archive, &main)?;
+    let (main, rels_cut) = main_part(&mut archive)?;
+    let (styles, styles_cut) = Styles::read(&mut archive, &main)?;
+    if rels_cut || styles_cut {
+        out.truncate();
+    }
     let mut body = Body {
         styles,
         out,
         skipped: 0,
         paragraphs: Vec::new(),
         in_properties: false,
-        in_run: false,
+        runs: 0,
         in_text: false,
         text_boxes: 0,
         tables: 0,

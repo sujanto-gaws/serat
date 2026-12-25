@@ -140,8 +140,12 @@ fn headings_paragraphs_and_tables_are_blocks_in_their_sections() {
         ),
         // A heading with no text is counted and makes no block.
         styled("Judul", ""),
-        "<w:sdt><w:sdtContent>".to_owned() + &p("inside a control") + "</w:sdtContent></w:sdt>",
-        styled("Heading2", "Undefined style"),
+        "<w:sdt><w:sdtContent>".to_owned()
+            + &p("inside a control")
+            + &styled("Judul", "In a control")
+            + "</w:sdtContent></w:sdt>",
+        // A level past 6, on a style the package does not define.
+        styled("Heading9", "Undefined style"),
     ]
     .concat();
     let file = archive(&[
@@ -161,11 +165,13 @@ fn headings_paragraphs_and_tables_are_blocks_in_their_sections() {
             ("table", "sec:2", s("One/Two"), "name\tqty\napple\t3"),
             ("para", "sec:2", s("One/Two"), "boxed\naround"),
             ("para", "sec:3", s(""), "inside a control"),
-            ("heading", "sec:4", s(""), "Undefined style"),
+            ("heading", "sec:4", s(""), "In a control"),
+            ("heading", "sec:5", s("In a control"), "Undefined style"),
         ]
     );
     assert_eq!(blocks[1].heading_level, Some(1));
     assert_eq!(blocks[3].heading_level, Some(2));
+    assert_eq!(blocks[8].heading_level, Some(6));
     assert!(!truncated);
 }
 
@@ -344,6 +350,125 @@ fn a_zip_bomb_stops_at_the_part_cap() {
     );
     assert!(truncated);
     println!("bombs: {:?}", started.elapsed());
+}
+
+/// Styles that cannot all be had leave the text, and the result says that a heading
+/// may be missing from it.
+#[test]
+fn styles_that_cannot_be_had_truncate() {
+    let body = document(&(styled("Judul", "One") + &p("text")));
+    let judul = r#"<w:style w:styleId="Judul"><w:name w:val="heading 1"/></w:style>"#;
+    let styles = |before: &str| format!("<w:styles {NS}>{before}{judul}</w:styles>").into_bytes();
+    let with = |part: &[u8]| {
+        read(&archive(&[
+            ("word/document.xml", body.as_bytes()),
+            ("word/styles.xml", part),
+        ]))
+    };
+    let (blocks, truncated) = with(&styles(""));
+    assert_eq!((blocks[0].kind, truncated), ("heading", false));
+
+    let long = format!("<!--{}-->", "a".repeat(5 * 1024 * 1024));
+    let many: String = (0..16 * 1024)
+        .map(|n| format!("<w:style w:styleId=\"s{n}\"/>"))
+        .collect();
+    let utf16: Vec<u8> = std::iter::once(0xfeff)
+        .chain(String::from_utf8(styles("")).expect("text").encode_utf16())
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    for part in [
+        styles(&long),
+        styles(&many),
+        utf16,
+        b"<w:styles></w:p>".to_vec(),
+    ] {
+        let (blocks, truncated) = with(&part);
+        assert_eq!(
+            shape(&blocks),
+            [("para", "sec:0", String::new(), "One\ntext")]
+        );
+        assert!(truncated);
+    }
+}
+
+/// The relationships past their cap may hide the main part's name; the core properties
+/// past theirs cost only the metadata.
+#[test]
+fn a_cut_in_the_relationships_truncates_and_one_in_the_core_properties_does_not() {
+    let body = document(&p("text"));
+    let long = "a".repeat(5 * 1024 * 1024);
+    let rels = format!("<Relationships><!--{long}--></Relationships>");
+    let (blocks, truncated) = read(&archive(&[
+        ("_rels/.rels", rels.as_bytes()),
+        ("word/document.xml", body.as_bytes()),
+    ]));
+    assert_eq!((blocks.len(), truncated), (1, true));
+
+    let core = format!("<coreProperties><!--{long}--><title>t</title></coreProperties>");
+    let (blocks, truncated) = read(&archive(&[
+        ("docProps/core.xml", core.as_bytes()),
+        ("word/document.xml", body.as_bytes()),
+    ]));
+    assert_eq!((blocks.len(), truncated), (1, false));
+}
+
+/// Entry names are looked up and never made into paths (ADR-0024 Amendment 4 §5): of
+/// two with one name the last in the central directory is read, and an absolute one or
+/// one with `..` is a name nothing asks for.
+#[test]
+fn of_two_entries_with_one_name_the_last_wins() {
+    let (first, last) = (document(&p("first")), document(&p("last")));
+    let mut bytes = archive(&[
+        ("word/document.xml", first.as_bytes()),
+        ("word/documenu.xml", last.as_bytes()),
+        ("/word/document.xml", b"absolute"),
+        ("../word/document.xml", b"parent"),
+    ]);
+    // The writer refuses a second entry of one name, so it is renamed afterwards, in
+    // its own header and in the central directory.
+    let mut renamed = 0;
+    for at in 0..bytes.len() - 17 {
+        if &bytes[at..at + 17] == b"word/documenu.xml" {
+            bytes[at..at + 17].copy_from_slice(b"word/document.xml");
+            renamed += 1;
+        }
+    }
+    assert_eq!(renamed, 2);
+    let (blocks, truncated) = read(&bytes);
+    assert_eq!((blocks[0].text.as_str(), truncated), ("last", false));
+}
+
+#[test]
+fn a_utf_16_document_is_unsupported() {
+    let xml: Vec<u8> = std::iter::once(0xfeff)
+        .chain(document(&p("a")).encode_utf16())
+        .flat_map(u16::to_be_bytes)
+        .collect();
+    fails(&archive(&[("word/document.xml", &xml)]), "unsupported");
+}
+
+#[test]
+fn tabs_after_a_text_box_and_positioned_tabs_separate_words() {
+    let body = format!(
+        "<w:p><w:r><w:txbxContent>{}</w:txbxContent><w:tab/><w:t>a</w:t><w:ptab/><w:t>b</w:t></w:r><w:r><w:t>c</w:t></w:r></w:p><w:p><w:r><w:t>d</w:t><w:ptab/><w:t>e</w:t></w:r></w:p>",
+        p("box")
+    );
+    assert_eq!(read(&docx(&body)).0[0].text, "box\na\tbc\nd\te");
+}
+
+#[test]
+fn a_target_may_be_written_from_the_root() {
+    let body = document(&p("found"));
+    for target in ["./word/other.xml", "/word/other.xml", "word/other.xml"] {
+        let rels = format!(
+            r#"<Relationships><Relationship Type="x/officeDocument" Target="{target}"/></Relationships>"#
+        );
+        let file = archive(&[
+            ("_rels/.rels", rels.as_bytes()),
+            ("word/other.xml", body.as_bytes()),
+        ]);
+        assert_eq!(read(&file).0[0].text, "found", "{target}");
+    }
 }
 
 #[test]
