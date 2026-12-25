@@ -665,9 +665,9 @@ impl Vault {
         self.read_hooked(path, || {})
     }
 
-    /// [`Vault::read`] for an explicit open of this one file by the user (ADR-0018
-    /// item 5): the only public read that downloads. A failed download is an `Err`,
-    /// never a prefix.
+    /// [`Vault::read`] that may download, for the diff and the rebase of a note open in
+    /// a pane (ADR-0018 item 8). An explicit open downloads through
+    /// [`Vault::hydrate_with`] instead. A failed download is an `Err`, never a prefix.
     ///
     /// # Errors
     ///
@@ -677,17 +677,8 @@ impl Vault {
         self.read_via(path, Hydrate::Yes, || {}, |file| file)
     }
 
-    /// Download a file without holding it in memory, for an asset the user opened
-    /// (ADR-0018 SF-8).
-    ///
-    /// # Errors
-    ///
-    /// As [`Vault::read_hydrating`].
-    pub fn hydrate(&self, path: &VaultPath) -> Result<(), VaultError> {
-        self.hydrate_with(path, |_| ControlFlow::Continue(()))
-    }
-
-    /// [`Vault::hydrate`] in chunks, calling `on_chunk` with the bytes read so far
+    /// Download a file the user explicitly opened (ADR-0018 item 5), without holding it
+    /// in memory (SF-8): read in chunks, calling `on_chunk` with the bytes read so far
     /// before each read. [`ControlFlow::Break`] abandons the download there; the call
     /// still answers `Ok`, so the caller remembers that it broke off. A read already
     /// blocked in the sync client cannot be interrupted.
