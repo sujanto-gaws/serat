@@ -3,7 +3,7 @@
 **Status:** proposed (task #235; review by rust-core-dev, tauri-app-dev and test-engineer owed; the supervisor is implemented by #256 and the queue of decision 4 by #260, architecture §7.5) · **Date:** 2026-12-25 · **Serves:** FR-BIN-04, FR-BIN-05, FR-BIN-06, FR-BIN-07, FR-BIN-08, FR-BIN-09, FR-BIN-10, FR-BIN-19, FR-NAV-08, NFR-SEC-03, NFR-REL-03, NFR-PRF-09, US-20, US-21, US-22, US-23
 **Honours:** C-02, C-06, ADR-0001 (one writer), ADR-0002 (rebuild, not migrate), ADR-0004 (a child process), ADR-0005 (sidecars), ADR-0011 (which producer may block), ADR-0018 (online-only files)
 **Defines:** `contracts/extractor.rs`; amends architecture §2.1, §4.6 and §7
-**Amended:** 2026-12-25, Amendment 1 (task #255): the file reaches the worker as bytes on stdin, and a sandbox kill has its own failure kind. It replaces what decisions 5 and 6 say about the worker opening a file. · 2026-12-25, Amendment 2 (task #284): document metadata, block locators per format, the caching of `Encrypted`, and when a version is bumped. · 2026-12-25, Amendment 3 (task #295): cached text is served without a worker and while extraction is off. · 2026-12-25, Amendment 4 (task #311): DOCX sections, heading levels, caps and zip entry names. · 2026-12-25, Amendment 5 (task #316): XLSX ceilings, the budget over all sheets, and time-only and East Asian number formats.
+**Amended:** 2026-12-25, Amendment 1 (task #255): the file reaches the worker as bytes on stdin, and a sandbox kill has its own failure kind. It replaces what decisions 5 and 6 say about the worker opening a file. · 2026-12-25, Amendment 2 (task #284): document metadata, block locators per format, the caching of `Encrypted`, and when a version is bumped. · 2026-12-25, Amendment 3 (task #295): cached text is served without a worker and while extraction is off. · 2026-12-25, Amendment 4 (task #311): DOCX sections, heading levels, caps and zip entry names. · 2026-12-25, Amendment 5 (task #316): XLSX ceilings, the budget over all sheets, and time-only and East Asian number formats. · 2026-12-25, Amendment 6 (task #321): PPTX hidden slides, blocks and notes, what is not read, and ceilings.
 
 ## Context
 
@@ -449,3 +449,49 @@ None. code-reviewer proposed rulings 1 to 3 and 5 as they stand, and held that 4
 
 - **The worker's source and tests** at the reviewed commit (760f58c), by reading. They cover the budget (`bombs_stop_at_the_caps`) and both sides of the one-day rule (`a_serial_number_is_the_date_excel_shows`).
 - **Not tested:** nothing was run for this amendment, and no workbook from a real program was read, East Asian ones included.
+
+## Amendment 6 (2026-12-25, task #321): PPTX hidden slides, blocks and notes, what is not read, and ceilings
+
+**Status:** proposed, with the ADR it amends · **Serves:** FR-BIN-05, FR-BIN-06, NFR-SEC-03 · **Honours:** C-02, ADR-0004
+**Source:** the open questions of the PPTX worker (task #320). Ruling 1 changes what that worker does; the others ratify it. Changing any of them after release bumps the PPTX entry of `EXTRACTOR_VERSIONS` (Amendment 2 §4).
+
+1. **A hidden slide is read like any other, and keeps its number.** The worker skipped it. But its author sees it in the editor, XLSX already reads hidden sheets, and a skip that sets no flag would make a failed search look like proof that the phrase is absent. `s:n` is the slide's position in the presentation's list, so hiding a slide moves no locator. It is PowerPoint's own number unless the deck starts its numbering elsewhere (`firstSlideNum`), which is not applied, just as PDF counts pages and not their labels. *Binds:* the worker, and `extraction-sandbox.md` §Formats. Nothing marks the block as hidden, because the contract has no field for it.
+
+2. **A slide gives a title block and a body block, both at `s:n`.** The title is a level-1 `heading`, as the contract's `BlockKind` already says, and it is the body's `heading_path`, so a hit in the body can name its slide. One block would lose that and make no locator finer: a citation leads to the slide either way (FR-BIN-06). A table stays in the body as tab-joined lines, with no `rows` and no row limit of its own; the only split is at 64 KiB. *Binds:* the worker.
+
+3. **Notes end the slide's body block, after a blank line.** A block of their own would need a marker to be of use, and the contract has none: a new block kind bumps `PROTOCOL_VERSION`, and no P2 requirement reads it. The cost is that a hit does not say that the phrase is in the notes and not on the slide. *Binds:* the worker.
+
+4. **Grouped shapes are read, in the slide's own order, and the nesting ceiling is the XML depth of 256** (Amendment 4, ruling 4). Grouping is layout, not meaning. The parser keeps a count and does not recurse, so a second ceiling for groups would protect nothing. Past it the file is `Malformed`, as with DOCX. *Binds:* the worker.
+
+5. **SmartArt, charts, masters, layouts and comments are not read, and `truncated` is not set for them.** The text of masters and layouts is mostly prompts and boilerplate, and would repeat on every slide. Comments are about the deck and not in it, and DOCX leaves them out too. SmartArt and charts do hold text that the reader sees, but in parts of their own, each needing its own reader, order and ceilings; they wait for a later amendment, if a need is shown. Until then a phrase that is only in a diagram is not found. *Binds:* the worker, and `extraction-sandbox.md`, which must name them, since no flag does.
+
+6. **Slide number, date, header and footer placeholders are dropped, on slides and on notes.** They repeat on every slide, so one word in a footer would make the whole deck match. The cost is that text found only in a footer is not found. The same text in an ordinary shape is read. *Binds:* the worker.
+
+7. **The ceilings are ratified, as constants of the worker.** They bound time and memory inside the sandbox (NFR-SEC-03) and are not in `Limits`, so changing one bumps the PPTX version. PPTX also adopts Amendment 4's rulings 4 and 5 where they concern the package: XML depth, the 4 MiB parts, the `heading_path` cut, and entry names.
+
+   | Ceiling | Value | When it is passed |
+   |---|---|---|
+   | Slides | 10,000 | `truncated`; `page_count` still counts them all |
+   | Text of one slide: title, body and notes | 1 MiB | `truncated`; the text is cut at a character boundary |
+   | `ppt/presentation.xml`, and each relationships part, inflated | 4 MiB each | `truncated` |
+   | One slide or notes part, inflated | 64 MiB | `truncated`; what was read is kept |
+   | All slides, their relationships and notes, inflated | 256 MiB together | `truncated`; later slides give nothing |
+   | Core properties, inflated | 4 MiB | Nothing is set: metadata never sets the flag (Amendment 2 §1) |
+
+   The ceiling over all slides is there for the reason in Amendment 5, ruling 2: a deck may name one part as many slides. Hidden slides now spend from it like the rest. *Binds:* the worker.
+
+8. **Metadata is that of DOCX.** Title, author and dates come from the core properties, under the forms and ceilings of Amendment 2 §1, and `page_count` is the number of slides listed, hidden ones included. *Binds:* nothing new.
+
+### Consequences of the amendment
+
+- **#320** owes: hidden slides read, notes included, with its test and the module's comment changed to match; a test that groups nested past the XML depth are `Malformed`; and in `extraction-sandbox.md`, the hidden slide moved from what is not read to what is. The PPTX version stays 1, because no build has shipped it.
+- The contract does not change.
+
+### Objections recorded for the amendment
+
+None. rust-core-dev has not been asked about ruling 1, which reverses the worker's choice, and should answer for it in #320.
+
+### Amendment tested against
+
+- **The worker's source and tests** at 989fe4e, by reading. They cover the order of blocks, groups, notes and dropped placeholders (`a_deck_is_a_title_and_a_block_for_each_slide`, which also pins the skip that ruling 1 reverses) and the ceilings (`bombs_stop_at_the_caps`, `ten_thousand_slides_are_read_and_no_more`).
+- **Not tested:** nothing was run for this amendment, and no deck from a real program was read.
