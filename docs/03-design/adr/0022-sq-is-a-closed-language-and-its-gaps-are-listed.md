@@ -88,5 +88,5 @@ No decision changes. **Serves:** FR-STR-06..10. Where the grammar was silent, th
 - **`group by` without `select` is `not-grouped`.** Returning the keys would be a second default projection (lowering.md §5).
 - **A rollup's `sum`, `avg`, `min` or `max` over a field with no declared kind is `kind-needed`.** Reading the number column would total only the values that are numbers and not say so (§3). The gap is listed as `rollup-undeclared`.
 - **`exists` and the other field functions refuse attributes and lets**, a task's `due`, `owner` and `est` included (§4). A comparison replaces it.
-- **A value can be missing; a condition cannot.** A let changes neither (§4, *Missing values*).
+- **A value can be missing; a condition cannot.** A let changes neither (§4, *Missing values*). This qualifies *Options considered*, "a missing value makes a comparison false and `!=` true": that holds when **one** side is missing. When both are, `=` is true and `!=` is false.
 - **A missing Bool field is a blank cell**, not a false one, because the note does not say false (§4, *Bool cells*).

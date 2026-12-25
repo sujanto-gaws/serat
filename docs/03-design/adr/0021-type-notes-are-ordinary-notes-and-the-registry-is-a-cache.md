@@ -115,7 +115,7 @@ Violations are derived at read time from `types` and `fields`; there is no viola
 
 For *several values* the governing row is the one with the lowest `fields.id` **among the rows that belong to the note**; a field on a task line does not (Amendment 1 §1). Rows are inserted frontmatter first, then in body order. The SQ lowering must join that row only, or the pivot of ADR-0003 multiplies the note (obligation on #233). Fields a type does not declare are inferred and are not violations.
 
-**`tasks.due`, `tasks.owner` and `tasks.est` do not follow declarations.** They stay a fixed roll-up of the task block's inline fields, computed from the inferred value as `task_rollup` (`crates/serat-index/src/apply.rs`) does today, and re-coercion never updates them. A task query spans notes of every type, and `ix_tasks_open` needs `due` to mean one thing across the vault. A type that declares `due` as `text` therefore changes that note's `fields` rows and not its tasks. Because the roll-up does not depend on the registry, a type edit cannot leave it stale. This answers the question the `tasks` comment in `schema/001_init.sql` left to P2; #240 updates that comment.
+**`tasks.due`, `tasks.owner` and `tasks.est` do not follow declarations.** They stay a fixed roll-up of the task block's inline fields, computed from the inferred value as `task_rollup` (`crates/serat-index/src/apply.rs`) does today, and re-coercion never updates them. A task query spans notes of every type, and `ix_tasks_open` needs `due` to mean one thing across the vault. A type that declares `due` as `text` therefore changes that note's `fields` rows and not its tasks. Because the roll-up does not depend on the registry, a type edit cannot leave it stale. **Amendment 2 narrows `due` to dates.** This answers the question the `tasks` comment in `schema/001_init.sql` left to P2; #240 updates that comment.
 
 **Which body positions count as an inline field** is ruled by FR-STR-04 (PRD v1.16). The exact grammar is in Amendment 1 §2.
 
@@ -327,3 +327,28 @@ The text above left these open. They are recorded as implemented, in `crates/ser
 - **The two new conformance cases for task fields**, by hand-written SQL in the shape of lowering.md §5 over rows typed in from the fixture, not through a parser or compiler.
 - **The table in §2**, except its two quoted rows, by a throwaway Python scanner. Its link and code ranges were found by pattern, not by comrak, so the rows that depend on them need the parser tests above.
 - **Not tested:** a real vault's inline fields. The corpus (#237) is the case that would test this.
+
+## Amendment 2 (2026-12-25, task #273): `tasks.due` holds a date or nothing
+
+**Serves:** FR-LNS-05, FR-STR-05, FR-STR-07. **Honours:** C-02, ADR-0002, ADR-0022.
+
+**What was wrong.** Decision 4 fills `tasks.due` from the inferred value, whatever its kind. `task_rollup` therefore stores `soon`, `true` or `2026` there. SQ treats the column as a Date and compares by text, so in review `due > today()` returned the tasks with `due:: soon` and `due:: true`, and `due < today()` the one with `due:: 2026`. These are the plausible wrong rows that design goal 3 forbids.
+
+**Ruling.**
+
+- **`tasks.due` is set only when the inferred value is a date** (`FieldValue::Date`), with or without a time. Otherwise it is NULL. `est` already works this way for numbers. `owner` is unchanged, because any scalar is readable as a name.
+- **A quoted date does not count.** `due:: "2026-01-09"` is inferred as text (Amendment 1 §2), and only a declaration can make a date of it. The roll-up follows no declaration, so the task has no `due`. This agrees with `date(mood)` in the conformance case `inline-quoted`, which is missing for the same reason.
+- **The first occurrence still decides**, even when it is not a date. A later date does not replace it (Amendment 1 §1).
+- **The text is not lost.** The row in `fields` keeps the literal in `val_text`, with `on_task = 1`, and search finds it.
+- **It is not reported as a violation today.** Violations leave out task-line fields (Amendment 1 §1, FR-STR-01), and the roll-up has no declaration to violate. Telling the user that a task's `due` was not understood needs a requirement first; that is a question for product-analyst.
+
+**Alternatives.** Filtering in the compiler was rejected: every reader of the column would have to repeat it, and `ix_tasks_open` would still hold the text. Accepting quoted dates here alone was rejected, because one literal would then have two kinds.
+
+**What #277 owes** (rust-core-dev):
+
+- The change in `task_rollup`, and `INDEX_VERSION` 17. No column changes, but the stored values do, so an index built before it must be rebuilt (ADR-0002).
+- The comment on `tasks.due` in `schema/001_init.sql`: a date, or NULL.
+- `a_task_due_that_is_not_a_date_is_null`, for a word, a boolean, a number, a list and a quoted date, and for a non-date followed by a date.
+- Removing the *Owed* mark from the conformance case `task-due-only-dates`, and the interim sentence from `grammar/lowering.md` §4.
+
+**Objections recorded.** None from a consulted teammate. code-reviewer reproduced the wrong rows. The likeliest objection is that a user who quotes every date loses `due` on tasks without being told; it is the reason for the product question above.

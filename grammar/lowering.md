@@ -84,7 +84,7 @@ A positive place is a `where` condition reached through `and` and `or` alone. Th
 
 Two questions, with separate answers: what a **value** is, and which **rows** a condition keeps.
 
-**The value.** A field the note does not have, or whose text did not coerce, is missing. So is a division by zero, and arithmetic or a function on a missing value, except where the grammar says otherwise (`concat`, and the functions that return a Bool). `coalesce` and `if` return whatever they pick, missing or not. A missing value shows as a blank cell and sorts last.
+**The value.** A field the note does not have, or whose text did not coerce, is missing. So is a division by zero, and arithmetic or a function on a missing value, except where the grammar says otherwise (`concat`, and the functions that return a Bool). `coalesce` and `if` return whatever they pick, missing or not. A missing value shows as a blank cell and sorts last. As a `group by` key, in a fold or in a view, all missing values form one group.
 
 **The rows.** A condition is true or false, and only true keeps the row:
 
@@ -102,7 +102,7 @@ Two questions, with separate answers: what a **value** is, and which **rows** a 
 
 **Bool cells.** A Bool cell is blank exactly when its value is missing. Comparisons, `has`, `in`, `and`, `or`, `not`, `exists`, `links_to` and the text predicates are conditions and are never blank, and neither is a task's `done`. **A Bool field is exempt**: `select archived` is blank where the note has no `archived`, as are `boolean(f)`, a let of either, and `coalesce`, `if`, `min` or `max` when that is what they return. It is not rendered as false (FR-STR-10), because the note does not say `false`: the cell stands for a field that is not there, with `cN_n` = 0 and no `cN_fid` (§6), and a write to it creates the field rather than changing one. A query that wants a false writes `coalesce(archived, false)` or `archived = true`.
 
-**`exists`, `len`, `links_to` and the selectors take a field**, not an attribute or a let. A task's `due`, `owner` and `est` are attributes, so `exists(due)` in a task's scope is `kind-mismatch`. The index stores them as single columns, where an `est` that is not a number is the same as no `est`, so `exists` could not keep its meaning of "has the field, even if unreadable". A comparison that is false on a missing value asks the question that can be answered: `due >= 0001-01-01`, `owner >= ""`, `abs(est) >= 0`. Allowing attributes later would change no query that runs today; the corpus (#237) is what would justify it.
+**`exists`, `len`, `links_to` and the selectors take a field**, not an attribute or a let. A task's `due`, `owner` and `est` are attributes, so `exists(due)` in a task's scope is `kind-mismatch`. The index stores them as single columns, where a `due` that is not a date, or an `est` that is not a number, is the same as none, so `exists` could not keep its meaning of "has the field, even if unreadable". A comparison that is false on a missing value asks the question that can be answered: `due >= 0001-01-01`, `owner >= ""`, `abs(est) >= 0`. The first is true for a date and for nothing else: `due:: soon`, `due:: true` and `due:: 2026` give the task no `due` (ADR-0021 Amendment 2). **Until #277 ships the index keeps their text in `tasks.due`**, and any comparison on it can return them. Allowing attributes later would change no query that runs today; the corpus (#237) is what would justify it.
 
 ### Dates and text
 
