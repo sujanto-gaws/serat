@@ -418,7 +418,7 @@ describe("in the editor state", () => {
 
   it("appends the rows in order, a batch to a chunk, none before a frame", async () => {
     slowClock();
-    const view = open(vi.fn().mockResolvedValue(rowsOf(40)));
+    const view = open(vi.fn().mockResolvedValue(rowsOf(30)));
     await vi.advanceTimersByTimeAsync(QUERY_SETTLE_MS);
     let seen = drawn(view).length;
     expect(seen).toBe(0);
@@ -429,12 +429,12 @@ describe("in the editor state", () => {
       expect(now.length - seen).toBeLessThanOrEqual(CHUNK_BATCH);
       seen = now.length;
     }
-    expect(seen).toBe(40);
+    expect(seen).toBe(30);
   });
 
   it("moves no caret and no text while drawing, and holds the rows' room until they are all there", async () => {
     slowClock();
-    const view = open(vi.fn().mockResolvedValue(rowsOf(40)));
+    const view = open(vi.fn().mockResolvedValue(rowsOf(30)));
     await vi.advanceTimersByTimeAsync(QUERY_SETTLE_MS);
     const selection = view.state.selection;
     const room = () => block(view)!.querySelector<HTMLElement>(".serat-query-scroll")!.style.minHeight;
@@ -455,13 +455,13 @@ describe("in the editor state", () => {
       (view: EditorView) => view.dispatch({ changes: { from: DOC.indexOf("title, due"), insert: "n, " } }),
       (view: EditorView) => move(view, INSIDE),
     ]) {
-      const view = open(vi.fn().mockResolvedValue(rowsOf(40)));
+      const view = open(vi.fn().mockResolvedValue(rowsOf(30)));
       await vi.advanceTimersByTimeAsync(QUERY_SETTLE_MS);
       chunk();
       const old = block(view)!;
       const partial = old.querySelectorAll("tbody tr").length;
       expect(partial).toBeGreaterThan(0);
-      expect(partial).toBeLessThan(40);
+      expect(partial).toBeLessThan(30);
       interrupt(view);
       expect(old.isConnected).toBe(false);
       chunk();
@@ -472,7 +472,7 @@ describe("in the editor state", () => {
 
   it("finishes the draw under way, then draws the latest answer, however fast answers come", async () => {
     let n = 0;
-    const query = vi.fn(async () => rowsOf(40, `r${n++}-`));
+    const query = vi.fn(async () => rowsOf(30, `r${n++}-`));
     const view = open(query);
     await vi.advanceTimersByTimeAsync(QUERY_SETTLE_MS);
     slowClock();
@@ -485,13 +485,13 @@ describe("in the editor state", () => {
     }
     expect(query).toHaveBeenCalledTimes(4);
     await finish();
-    expect(drawn(view)).toEqual(prefix(40, "r3-"));
+    expect(drawn(view)).toEqual(prefix(30, "r3-"));
     expect(busy(view)).toBeNull();
   });
 
   it("stops a draw when the editor is destroyed", async () => {
     slowClock();
-    const view = open(vi.fn().mockResolvedValue(rowsOf(40)));
+    const view = open(vi.fn().mockResolvedValue(rowsOf(30)));
     await vi.advanceTimersByTimeAsync(QUERY_SETTLE_MS);
     chunk();
     const old = block(view)!;
@@ -499,7 +499,7 @@ describe("in the editor state", () => {
     view.destroy();
     await finish();
     expect(old.querySelectorAll("tbody tr")).toHaveLength(partial);
-    expect(partial).toBeLessThan(40);
+    expect(partial).toBeLessThan(30);
   });
 
   it("holds room on the first draw of a board, a gallery and a calendar", async () => {
@@ -518,7 +518,7 @@ describe("in the editor state", () => {
 
   it("keeps the old rows, and the focus, until a redraw is whole", async () => {
     let n = 0;
-    const view = open(vi.fn(async () => rowsOf(40, `r${n++}-`)));
+    const view = open(vi.fn(async () => rowsOf(30, `r${n++}-`)));
     await vi.advanceTimersByTimeAsync(QUERY_SETTLE_MS);
     await finish();
     slowClock();
@@ -538,7 +538,7 @@ describe("in the editor state", () => {
     sort().click();
     await finish();
     expect(block(view)!.querySelectorAll("table")).toHaveLength(1);
-    expect(drawn(view)).toHaveLength(40);
+    expect(drawn(view)).toHaveLength(30);
   });
 
   it("marks a diagnostic that arrives after the caret entered the fence", async () => {

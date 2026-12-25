@@ -9,9 +9,10 @@ import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate
 import type { SyntaxNode } from "@lezer/common";
 
 import { type DrawStep, drawInChunks } from "@/editor/queryDraw";
-import { decorateLinks } from "@/editor/queryLinks";
-import { type QueryActions, type RenderContext, renderQueryState } from "@/editor/queryRender";
+import { decorateLinks, type Resolved, styleLinks } from "@/editor/queryLinks";
+import { linkTargets, type QueryActions, type RenderContext, renderQueryState } from "@/editor/queryRender";
 import { ResultFocus } from "@/editor/queryRoving";
+import { rowWindows } from "@/editor/queryWindow";
 import type { QueryRunner, QueryState } from "@/editor/queryRunner";
 
 export interface QueryHost {
@@ -216,7 +217,21 @@ export class QueryWidget extends WidgetType {
      * takes must not keep restarting it. */
     let waiting: QueryState | null = null;
     let alive = true;
-    const links = (): void => decorateLinks(body, this.path, this.host.actions, () => alive && view.requestMeasure());
+    /** What links resolved to, for the rows a windowed table draws later. */
+    const known: Resolved = new Map();
+    const measure = (): void => void (alive && view.requestMeasure());
+    const links = (): void => {
+      const shownView = body.querySelector<HTMLElement>(":scope > div > [data-roving]");
+      const more = shownView && rowWindows.has(shownView) && current?.answer ? linkTargets(current.answer) : [];
+      decorateLinks(body, this.path, this.host.actions, measure, known, more);
+    };
+    const windowed = (whole: boolean): void => {
+      const shownView = body.querySelector<HTMLElement>(":scope > div > [data-roving]");
+      const rows = shownView ? rowWindows.get(shownView) : undefined;
+      if (!rows) return;
+      rows.onInsert = (row) => styleLinks(row, known);
+      rows.attach(whole);
+    };
     const context: RenderContext = {
       actions: this.host.actions,
       fromPath: this.path,
@@ -236,6 +251,7 @@ export class QueryWidget extends WidgetType {
     };
     /** After the rows are all there: the tab stop, the links, the editor's measure. */
     const settled = (kept: ReturnType<ResultFocus["save"]>): void => {
+      windowed(true);
       focus.restore(kept);
       links();
       view.requestMeasure();
@@ -261,6 +277,8 @@ export class QueryWidget extends WidgetType {
       // stay until then. A first draw shows its header and a placeholder, and fills in.
       const behind = body.querySelector("[data-roving]") !== null;
       const shownView = rendered.view!;
+      // A windowed table holds its own room: its box has a fixed height and spacers for what is not drawn.
+      const window = rowWindows.get(shownView);
       const remembered = context.memory.drawn?.rows === steps.length ? context.memory.drawn.height : null;
       if (behind) {
         drawing.className = "serat-query-pending";
@@ -268,7 +286,8 @@ export class QueryWidget extends WidgetType {
       } else {
         const kept = focus.save();
         body.replaceChildren(drawing);
-        reserve(shownView, steps.length, remembered);
+        if (!window) reserve(shownView, steps.length, remembered);
+        windowed(false);
         focus.restore(kept);
         view.requestMeasure();
       }
@@ -277,6 +296,7 @@ export class QueryWidget extends WidgetType {
         steps,
         drawing,
         (done) => {
+          if (window) return;
           const table = shownView.querySelector<HTMLTableElement>(":scope > .serat-query-table");
           // What is there, plus the rows to come at the last row's height: steady when rows are alike.
           if (!behind && remembered === null && table) {
@@ -293,7 +313,7 @@ export class QueryWidget extends WidgetType {
             drawing.className = "";
           }
           shownView.style.minHeight = "";
-          context.memory.drawn = { rows: steps.length, height: shownView.offsetHeight };
+          if (!window) context.memory.drawn = { rows: steps.length, height: shownView.offsetHeight };
           settled(kept);
           if (waiting) {
             current = waiting;
@@ -339,6 +359,8 @@ export class QueryWidget extends WidgetType {
   ignoreEvent(event: Event): boolean {
     if (event instanceof KeyboardEvent) return true;
     const target = event.target instanceof Element ? event.target : null;
+    // A press on the scrollbar of a windowed table lands on its box, and must not reveal the source.
+    if (target?.classList.contains("serat-query-windowed")) return true;
     return target?.closest("a, button") != null;
   }
 }
@@ -439,6 +461,19 @@ const queryTheme = EditorView.baseTheme({
   ".serat-query .serat-query-table th, .serat-query .serat-query-table td": { border: "0", borderBottom: "1px solid var(--serat-border-hairline)" },
   ".serat-query .serat-query-table thead th": { borderBottomColor: "var(--serat-border-strong)" },
   ".serat-query .serat-query-today .serat-query-day": { borderTop: "2px solid var(--serat-accent-interactive)" },
+  // A long table (queryWindow.ts): its own scroll box, one row to a line, the header held at the top.
+  ".serat-query .serat-query-windowed": { height: "calc(var(--serat-type-ui-line) * 24)", overflow: "auto", overflowAnchor: "none" },
+  ".serat-query .serat-query-windowed th, .serat-query .serat-query-windowed td": { whiteSpace: "nowrap" },
+  ".serat-query .serat-query-windowed thead th": {
+    position: "sticky",
+    top: "0",
+    zIndex: "1",
+    background: "var(--serat-surface)",
+    boxShadow: "inset 0 -1px 0 var(--serat-border-strong)", // a collapsed border does not move with it
+  },
+  ".serat-query-windowed tr[data-line]": { height: "var(--query-row, auto)" },
+  ".serat-query .serat-query-windowed .serat-query-spacer td": { padding: "0", border: "0" },
+  ".serat-query-sizer": { visibility: "collapse" },
   ".serat-query-uncoerced": { color: "var(--serat-text-secondary)", textDecoration: "underline dotted" },
   ".serat-query-code": { fontFamily: "var(--serat-font-mono)" },
   ".serat-query th.serat-query-num, .serat-query td.serat-query-num": { textAlign: "right", fontVariantNumeric: "tabular-nums" },
