@@ -241,7 +241,7 @@ fn package(archive: &mut Archive<'_>, path: &str, out: &mut Emitter) -> Result<P
 }
 
 /// Whether an element starts a line of its own.
-fn is_block(name: &[u8]) -> bool {
+pub(crate) fn is_block(name: &[u8]) -> bool {
     matches!(
         name,
         b"address"
@@ -335,7 +335,7 @@ struct Segment {
 
 /// One content document as it is read.
 #[derive(Default)]
-struct Document {
+pub(crate) struct Document {
     segments: Vec<Segment>,
     title: Line,
     line: Line,
@@ -357,7 +357,7 @@ struct Document {
 }
 
 impl Document {
-    fn open(&mut self, name: &[u8]) {
+    pub(crate) fn open(&mut self, name: &[u8]) {
         self.depth += 1;
         if self.skipped > 0
             || matches!(
@@ -401,7 +401,7 @@ impl Document {
         }
     }
 
-    fn close(&mut self, name: &[u8]) {
+    pub(crate) fn close(&mut self, name: &[u8]) {
         self.depth = self.depth.saturating_sub(1);
         if self.skipped > 0 {
             self.skipped -= 1;
@@ -442,7 +442,7 @@ impl Document {
         }
     }
 
-    fn text(&mut self, text: &str) {
+    pub(crate) fn text(&mut self, text: &str) {
         if self.skipped > 0 {
         } else if self.in_title {
             self.title.push(text);
@@ -526,7 +526,7 @@ impl Document {
     }
 
     /// What was open when the reading stopped.
-    fn finish(&mut self) {
+    pub(crate) fn finish(&mut self) {
         if self.heading.is_some() {
             self.end_heading();
         }
@@ -537,8 +537,14 @@ impl Document {
     }
 }
 
-/// Emit one item's blocks. `false` once nothing more will be taken.
-fn emit(out: &mut Emitter, section: u32, mut document: Document) -> bool {
+/// Emit one item's blocks, its headings below those of `outer`. `false` once nothing
+/// more will be taken.
+pub(crate) fn emit(
+    out: &mut Emitter,
+    section: u32,
+    mut document: Document,
+    outer: &[String],
+) -> bool {
     let title = document.title.take();
     let untitled = document.segments.iter().all(|s| s.level.is_none());
     let mut headings: Vec<(u8, String)> = Vec::new();
@@ -550,11 +556,12 @@ fn emit(out: &mut Emitter, section: u32, mut document: Document) -> bool {
             }
             None => BlockKind::Para,
         };
-        let path: Vec<String> = if untitled && !title.is_empty() {
-            vec![prefix(&title, PATH_BYTES).to_owned()]
+        let mut path = outer.to_vec();
+        if untitled && !title.is_empty() {
+            path.push(prefix(&title, PATH_BYTES).to_owned());
         } else {
-            headings.iter().map(|(_, text)| text.clone()).collect()
-        };
+            path.extend(headings.iter().map(|(_, text)| text.clone()));
+        }
         let mut text = segment.text.as_str();
         while !text.is_empty() {
             let (head, tail) = split_block(text);
@@ -641,7 +648,7 @@ pub fn extract(input: &[u8], out: &mut Emitter) -> Result<Summary, Failure> {
             }
         }
         document.finish();
-        if !emit(out, section, document) {
+        if !emit(out, section, document, &[]) {
             break;
         }
     }
