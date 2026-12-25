@@ -13,4 +13,4 @@ pub mod worker;
 
 /// The supervisor's version list, so a worker's `Hello` cannot drift from it.
 #[path = "../../serat-extract/src/versions.rs"]
-mod versions;
+pub mod versions;

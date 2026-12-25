@@ -1424,6 +1424,8 @@ The index is disposable by principle. Re-OCRing four hundred scanned PDFs is not
 
 The cache is `.serat/extract/`, one file per content hash under a directory named for the format and version (ADR-0024 decision 2). A rebuild deletes the three database files by name and leaves it alone. Deleting the whole `.serat/` folder removes it, which costs a new extraction and no information (C-02). Failures that belong to the file are cached too, so a rebuild does not wait out the same time limit again.
 
+An entry also holds what the document says about itself (title, author, dates: `Done::meta`, ADR-0024 Amendment 2); in P2 nothing copies it into the index.
+
 #### 7.3 Degradation is a supported state
 
 When no extractor claims a file, the asset still indexes with its sidecar and stays typed, linkable and queryable — only full-text search over its contents is unavailable. ExtractionState::Unavailable is a normal value in the IPC contract, not an error, and the UI shows it as a fact about the file rather than as a failure.

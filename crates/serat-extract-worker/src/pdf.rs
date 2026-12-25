@@ -5,8 +5,8 @@
 //! font that maps to no Unicode, a composite (`Type0`) font with neither a usable
 //! `ToUnicode` map nor a predefined Unicode CMap above all, is left out and the result
 //! says so (`truncated`): its codes are glyph numbers, not characters. Not read:
-//! images (no OCR), form fields, annotations, the outline and the document
-//! information dictionary, for which the contract has no field.
+//! images (no OCR), form fields, annotations, the outline and XMP. The title, author
+//! and dates are those of the document information dictionary (`Done::meta`).
 //!
 //! Words and lines are inferred from the text operators, not measured from glyph
 //! widths, and follow the order of the content stream.
@@ -20,9 +20,12 @@
 use std::collections::HashMap;
 
 use lopdf::content::{Content, ContentOperations};
-use lopdf::{Dictionary, Document, Encoding, Error, LoadOptions, Object, Stream};
+use lopdf::{
+    Dictionary, Document, Encoding, Error, LoadOptions, Object, Stream, StringFormat,
+    decode_text_string,
+};
 
-use crate::contract::{FailureKind, Locator};
+use crate::contract::{DocumentMeta, FailureKind, Locator, is_date};
 use crate::worker::{Emitter, Failure, Summary};
 
 /// Most bytes one compressed stream may expand to, and most content read for one page.
@@ -41,6 +44,9 @@ const SAVED_FONTS: usize = 256;
 /// A move along the line wider than this, in thousandths of the text size, inside a
 /// `TJ` array is a space between words.
 const SPACE_KERN: f32 = 100.0;
+
+/// Most bytes of one metadata string that are decoded. Far over every ceiling.
+const INFO_BYTES: usize = 64 * 1024;
 
 /// Read a whole PDF.
 ///
@@ -108,6 +114,84 @@ pub fn extract(input: &[u8], out: &mut Emitter) -> Result<Summary, Failure> {
         page_count: Some(count),
         // A page with something left out is not known to have no text.
         needs_ocr: out.blocks() == 0 && !out.truncated(),
+        meta: metadata(&doc),
+    })
+}
+
+/// The information dictionary. What is missing or unreadable is left out.
+fn metadata(doc: &Document) -> DocumentMeta {
+    let resolve = |object| doc.dereference(object).ok().map(|(_, object)| object);
+    let info = doc
+        .trailer
+        .get(b"Info")
+        .ok()
+        .and_then(resolve)
+        .and_then(|info| info.as_dict().ok());
+    let text = |key: &[u8]| {
+        info.and_then(|info| info.get(key).ok())
+            .and_then(resolve)
+            .and_then(|value| value.as_str().ok())
+            .and_then(text_string)
+    };
+    DocumentMeta {
+        title: text(b"Title"),
+        author: text(b"Author"),
+        created: text(b"CreationDate").and_then(|d| date(&d)),
+        modified: text(b"ModDate").and_then(|d| date(&d)),
+    }
+}
+
+/// A PDF text string, or the start of an over-long one.
+fn text_string(bytes: &[u8]) -> Option<String> {
+    let end = bytes.len().min(INFO_BYTES);
+    // A cut can split a character, by at most three bytes.
+    let tries = if end < bytes.len() { 4 } else { 1 };
+    (0..tries).find_map(|back| {
+        let part = Object::String(bytes[..end - back].to_vec(), StringFormat::Literal);
+        decode_text_string(&part).ok()
+    })
+}
+
+/// `D:YYYYMMDDHHmmSSOHH'mm'` as RFC 3339. With no offset it is the day alone, because
+/// an assumed offset would be invented. `None` for less than a whole day, and for what
+/// is not a date.
+fn date(text: &str) -> Option<String> {
+    let text = text.trim_matches(|c: char| c.is_whitespace() || c == '\0');
+    let text = text.strip_prefix("D:").unwrap_or(text);
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    if !matches!(digits, 8 | 10 | 12 | 14) {
+        return None;
+    }
+    let (digits, offset) = text.split_at(digits);
+    // What a date leaves out of its time is zero.
+    let mut time = digits[8..].to_owned();
+    time.extend(std::iter::repeat_n('0', 6 - time.len()));
+    let day = format!("{}-{}-{}", &digits[..4], &digits[4..6], &digits[6..8]);
+    let full = format!("{day}T{}:{}:{}", &time[..2], &time[2..4], &time[4..]);
+    let offset = if offset.is_empty() {
+        None
+    } else if let Some(rest) = offset.strip_prefix('Z') {
+        rest.chars()
+            .all(|c| c == '0' || c == '\'')
+            .then(|| Some("Z".to_owned()))?
+    } else {
+        let sign = offset.chars().next().filter(|&c| c == '+' || c == '-')?;
+        let rest = &offset[1..];
+        let rest = rest.strip_suffix('\'').unwrap_or(rest);
+        let (hours, minutes) = rest.split_at_checked(2)?;
+        let minutes = minutes.strip_prefix('\'').unwrap_or(minutes);
+        let minutes = if minutes.is_empty() { "00" } else { minutes };
+        Some(format!("{sign}{hours}:{minutes}"))
+    };
+    let stamp = format!("{full}{}", offset.as_deref().unwrap_or("Z"));
+    if !is_date(&stamp) {
+        return None;
+    }
+    // A day with no time is a day, whatever follows it.
+    Some(if offset.is_none() || digits.len() == 8 {
+        day
+    } else {
+        stamp
     })
 }
 
@@ -362,4 +446,67 @@ fn tidy(text: &str) -> String {
         }
     }
     tidy
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pdf_date_is_rfc_3339_or_nothing() {
+        for (pdf, rfc) in [
+            ("D:20260102030405Z", "2026-01-02T03:04:05Z"),
+            ("D:20260102030405Z00'00'", "2026-01-02T03:04:05Z"),
+            ("D:20260102030405+01'30'", "2026-01-02T03:04:05+01:30"),
+            ("D:20260102030405-0800", "2026-01-02T03:04:05-08:00"),
+            ("20260102030405+05'", "2026-01-02T03:04:05+05:00"),
+            ("D:2026010203+01'00", "2026-01-02T03:00:00+01:00"),
+            // No offset, or no time: the day alone.
+            ("D:20260102030405", "2026-01-02"),
+            ("D:20260102", "2026-01-02"),
+            ("D:20260102Z", "2026-01-02"),
+        ] {
+            assert_eq!(date(pdf).as_deref(), Some(rfc), "{pdf}");
+        }
+        for bad in [
+            "",
+            "D:",
+            "D:2026",
+            "D:202601",
+            "D:2026010",
+            "D:20261301",
+            "D:20260230",
+            "D:20260102250000",
+            "D:20260102030405X",
+            "D:20260102030405+",
+            "D:20260102030405+1",
+            "D:20260102030405+99'00'",
+            "D:20260102030405+é",
+            "D:20260102030405é",
+            "2 January 2026",
+        ] {
+            assert_eq!(date(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn an_over_long_string_is_decoded_from_its_start() {
+        // UTF-16 with a surrogate pair across the cut, and UTF-8 with a character there.
+        let mut utf16 = vec![0xfe, 0xff];
+        for unit in "a"
+            .repeat(INFO_BYTES / 2 - 2)
+            .encode_utf16()
+            .chain("😀".repeat(9).encode_utf16())
+        {
+            utf16.extend(unit.to_be_bytes());
+        }
+        let utf8 = [
+            b"\xef\xbb\xbf".as_slice(),
+            "€".repeat(INFO_BYTES).as_bytes(),
+        ]
+        .concat();
+        for bytes in [utf16, utf8] {
+            assert!(text_string(&bytes).expect("decoded").len() > 1024);
+        }
+    }
 }

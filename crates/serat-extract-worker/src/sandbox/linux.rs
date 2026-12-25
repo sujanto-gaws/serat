@@ -149,7 +149,7 @@ mod tests {
             .filter(|line| !line.starts_with("//"))
             .collect();
         let pinned = (
-            [1, 1, 1, 1, 1, 1, 1],
+            [2, 1, 1, 1, 1, 1, 1],
             "e8ebb9982e60074a611c10e3b73ebf1b5da0036e2965d605009864b16cf37bdd",
         );
         assert_eq!(
