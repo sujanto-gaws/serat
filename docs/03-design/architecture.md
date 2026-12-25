@@ -393,7 +393,7 @@ P1 needs five reads and has no SQ (C-03, ADR-0010: SQ is P2). Each read is a **f
 
 #### 4.6 P2 additions: declared types, extraction state, `INDEX_VERSION` 14
 
-**Status: specified by task #232, applied by task #240.** Until #240 merges, `schema/001_init.sql` is at version 13 and is the correct description of the index. One column is already in it, unused: `fields.on_task` (task #245). #240 makes the other changes to that file in place and sets `PRAGMA user_version = 14` and `INDEX_VERSION = 14` in the same commit. There is no migration: every index is rebuilt on first open (ADR-0002, §4.3). The type-note format, the coercion rules and the reload rule are ADR-0021.
+**Status: specified by task #232, applied by task #240.** Until #240 merges, `schema/001_init.sql` is at version 13 and is the correct description of the index. #240 makes these changes to that file in place and sets `PRAGMA user_version = 14` and `INDEX_VERSION = 14` in the same commit. There is no migration: every index is rebuilt on first open (ADR-0002, §4.3). The type-note format, the coercion rules and the reload rule are ADR-0021.
 
 **`types`: one row per type note** (FR-STR-01, FR-STR-02). It is a cache of declarations whose source is the notes (C-02).
 
@@ -431,7 +431,7 @@ CREATE TABLE types_stale (
     -- in CREATE TABLE fields, after val_text
     lit_kind   TEXT    NOT NULL CHECK (lit_kind IN ('text','num','date','bool')),
                                            -- the kind serat-parse inferred, before any declaration
-    -- after source; #240 removes the DEFAULT 0 that 001_init.sql carries until then
+    -- after source; no DEFAULT, so a writer that forgets it fails
     on_task    INTEGER NOT NULL CHECK (on_task IN (0,1)),
                                            -- 1: written on a checkbox item, so the task's and not the note's
     -- with the table's other checks

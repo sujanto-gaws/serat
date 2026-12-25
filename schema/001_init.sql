@@ -287,15 +287,6 @@ CREATE TABLE blocks (
 --
 -- id is load-bearing: it is the __fid every editable view cell carries back to
 -- the write-back patcher (§5.2, §6.1). Do not make this table WITHOUT ROWID.
---
--- on_task (FR-STR-04, ADR-0021 Amendment 1 §1): 1 when the innermost list item that
--- holds the field is a checkbox item. The field then belongs to the task and gives the
--- note no value. Every read of a note's own value says on_task = 0: the pivot, the
--- repeated-key count, list membership, violations and re-coercion. The tasks roll-up
--- and full-text search still see it.
--- NOT YET WRITTEN. The column is here ahead of its writer (task #245) and nothing
--- reads it, so user_version stays 13: an index built without the column behaves the
--- same. Task #240 writes it, removes the DEFAULT, and sets user_version = 14.
 CREATE TABLE fields (
     id         INTEGER PRIMARY KEY,
     note_id    INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
@@ -306,13 +297,11 @@ CREATE TABLE fields (
     val_date   TEXT,                       -- ISO-8601, so lexical order is chronological
     val_bool   INTEGER CHECK (val_bool IS NULL OR val_bool IN (0,1)),
     source     TEXT    NOT NULL CHECK (source IN ('frontmatter','inline')),
-    on_task    INTEGER NOT NULL DEFAULT 0 CHECK (on_task IN (0,1)),
     byte_start INTEGER,                    -- start of the VALUE's bytes: the patch target
     byte_end   INTEGER,
     -- Frontmatter fields belong to the note, inline fields to the block they were
     -- written in. FR-STR-03 indexes both identically; their provenance differs.
     CHECK ((source = 'frontmatter') = (block_id IS NULL)),
-    CHECK (on_task = 0 OR source = 'inline'),
     CHECK ((byte_start IS NULL) = (byte_end IS NULL)),
     CHECK (byte_start IS NULL OR byte_end >= byte_start)
 );
