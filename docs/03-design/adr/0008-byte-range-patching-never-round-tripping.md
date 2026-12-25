@@ -34,7 +34,11 @@ A cell sends an **anchor** and a **value**.
 - **The anchor** is the vault path, the `base_hash` of the row as it was read, the field key, and the `fields.id` that produced the cell. The id is absent when the note has no such field. A task marker is anchored by its `tasks.id` in the same way (FR-VIW-06 covers both).
 - **The value** is what the user typed, or the list of items, or *clear*. The front end never sends encoded YAML or byte offsets.
 
-**An id alone is never trusted.** `upsert_note` deletes and re-inserts, and `fields.id` is a plain `INTEGER PRIMARY KEY`, so SQLite may give a freed id to another field. The index therefore resolves the anchor in one statement that requires the id, the key, the path and `notes.hash = base_hash` together. No row means the index has moved on, and the write is refused as stale.
+**An id alone is never trusted.** `upsert_note` deletes and re-inserts, and `fields.id` is a plain `INTEGER PRIMARY KEY`, so SQLite may give a freed id to another field. The index therefore resolves the anchor in one statement that requires the id, the key, the path and `notes.hash = base_hash` together. No row means the anchor no longer names a field, and the write is refused. The lookup itself cannot say why, so **serat-app then reads the file through the vault and hashes it**:
+
+- **The disk hash differs from `base_hash`:** `StaleHash`, carrying the hash just read.
+- **The disk hash equals `base_hash`:** `RangeMoved`. The note has not changed, but it was reindexed and its ids are new (a rebuild, or the redundant reindex of architecture §3.2). The refreshed row carries the new ids and the same edit then succeeds.
+- **The file is gone:** the `NotFound` error.
 
 The resolved byte range is a claim about the bytes whose hash is `base_hash`. The write path checks both halves: the hash, and then the range.
 
@@ -65,13 +69,19 @@ The resolved byte range is a claim about the bytes whose hash is `base_hash`. Th
 
 **Values that are not what the index says are refused, never half-written.** The parser records only the first line of `note: one` followed by an indented continuation, and records `|` as the value of a block scalar (checked on 2026-12-25). The planner refuses a value that starts with `|`, `>`, `&`, `*`, `!` or `{`, that opens a flow list it does not close, or that is followed by a continuation line.
 
-**Prerequisite, found while writing this.** The parser includes a trailing YAML comment in a frontmatter scalar: `status: active # why` is indexed with the value and the range `active # why` (checked on 2026-12-25). A cell write would delete the user's comment, and the property test over byte ranges would pass, because the comment is inside the range. serat-parse must end the value before the comment before any cell write ships. That changes what is derived from unchanged files, so it goes under the `INDEX_VERSION` 14 bump of #232.
+**Two parser defects must be fixed before any cell write ships.** Both are in shipped code, in `crates/serat-parse/src/frontmatter.rs`.
+
+*A trailing comment is inside the range.* The parser includes a trailing YAML comment in a frontmatter scalar: `status: active # why` is indexed with the value and the range `active # why` (checked on 2026-12-25). A cell write would delete the user's comment, and the property test over byte ranges would pass, because the comment is inside the range. serat-parse must end the value before the comment.
+
+*A space before the colon shifts the range* (found by code-reviewer-234). The value's offset is computed from the trimmed key's length, so `status : active` gives the range ` activ`, one byte early for each space. `RangeMoved` cannot catch this, because the planner uses the same parser and finds the same wrong range. The verify step does: the byte left behind makes the value read back wrong, so nothing is written. Until the parser is fixed, such a cell is refused every time and no refresh helps.
+
+Both fixes change what is derived from unchanged files, so they go under the `INDEX_VERSION` 14 bump that #240 applies.
 
 ### 3. Refusal, and the refresh that must follow it (FR-VIW-07)
 
 Refusals are outcomes, not errors: `StaleHash`, `RangeMoved`, `NotEditable`, `InvalidValue`, and `IndexNotReady` while the index is opening or rebuilding. The file is untouched in every one. The cell keeps the text the user typed, and says in place why it was refused. There is no modal and no automatic retry.
 
-**After `StaleHash` or `RangeMoved`, serat-app submits the path to the index through the ordinary `apply`.** Without that the refresh might not converge: if the watcher missed the change, re-running the query returns the same stale row and every retry is refused. This submit is not a save, so it has its own counter and does not enter the `save_submitted` census. The view refreshes on the `index://changed` that follows the commit (ADR-0020 decision 3).
+**After `StaleHash` or `RangeMoved` the front end re-runs the query, and serat-app submits the path to the index through the ordinary `apply`.** The one exception is an anchor lookup that failed while the index already holds the disk's hash: the index is right, and reindexing would only change the ids again. Without the submit the refresh might not converge: if the watcher missed the change, re-running the query returns the same stale row and every retry is refused. This submit is not a save, so it has its own counter and does not enter the `save_submitted` census. The view refreshes again on the `index://changed` that follows the commit (ADR-0020 decision 3).
 
 **A second edit to a row whose write is not yet indexed is held, not refused.** Its anchor is out of date by our own hand. The front end holds it until the row re-reads with `base_hash` equal to the hash the first write returned, then sends it with the new anchor. If the row returns with any other hash, another program wrote, and the held edit is treated as refused.
 
@@ -133,12 +143,22 @@ The register asks for a git auto-commit before any view-originated write in firs
 | The recovery journal | **Not a substitute.** It holds unsaved editor buffers, and is cleared on clean shutdown. |
 | A pre-write copy | **Adopted.** It works in every vault, touches one file, and is taken from the bytes the hash check has just accepted. |
 
-**The rule.** Before `write_field` writes the temporary file, it writes the note's current bytes, unchanged, to `.serat/prewrite/<UTC time>-<note name, shortened>-<first 16 hex digits of base_hash>.md`, through the same temporary-file, fsync and rename path and with the note's permissions.
+Against the hostile cases, the copy is equal to a git commit or better:
 
-- **If the copy cannot be made, the write is refused** with `Io`. Goal 1 outranks the edit.
+| Case | Git auto-commit | Pre-write copy |
+|---|---|---|
+| TC-032, concurrent external edit | The commit may hold bytes other than those the write was checked against. | Holds exactly the bytes the hash check accepted, under the path lock. |
+| TC-033, undo and redo | Holds the previous bytes, at the cost of a commit in the user's history. | Holds the previous bytes, with no trace in the user's history. |
+| TC-034, crash mid-write | A crash during the commit can leave git's own lock file for the user to clear. | A crash leaves the note intact, with at most one spare copy or temporary file. |
+
+**Neither covers one case:** an external write that lands between the re-hash and the rename is lost under both, because both are taken before it. That is the window ADR-0016 §2 states.
+
+**The rule.** Before `write_field` writes the temporary file, it writes the note's current bytes, unchanged, to `.serat/prewrite/<the note's folder>/<UTC time>-<note name, shortened>-<first 16 hex digits of base_hash>.md`, through the same temporary-file, fsync and rename path and with the note's permissions. The vault's folders are mirrored under `prewrite/`, so the copy's place says which note it came from when two notes share a name. Pruning removes folders it empties.
+
+- **If the copy cannot be made, the write is refused** with `Io`. Goal 1 outranks the edit. A `.serat/` that is read-only, or is a symbolic link, therefore blocks **every** cell edit in the vault until it is repaired; editor saves are unaffected. The error's `path` is the copy's path, not the note's, and its message says that the safety copy could not be written and the note was not changed, so it does not read as a fault in the note.
 - **Retention:** 30 days or 64 MiB in total, whichever is reached first, oldest removed first, never the copy just made. Pruning runs after a vault opens and after a write. Both numbers are choices, not measurements.
 - **Nothing reads the copies** except the user, by hand. Deleting `.serat/` loses the safety net and nothing else, so C-02 holds. A rebuild does not touch them.
-- **Undo is not copied.** It returns to bytes that a copy already held when the write was made. Editor saves are not copied either: the user has that file open. The fsync count that ADR-0019 pins for a save is therefore unchanged.
+- **Undo and redo are not copied.** Both go through `save_patch`. Undo returns to bytes that were copied when the write was made, and redo starts from those same bytes. Editor saves are not copied either: the user has that file open. The fsync count that ADR-0019 pins for a save is therefore unchanged.
 - **Privacy:** a copy can outlive the note it came from, and leaves the machine if `.serat/` is synced or committed. The threat model records this.
 
 **When it may be removed.** Only by a further amendment, once the P2 gate has passed with TC-030 and TC-032 to TC-034 green and the owner's use of writable tables has produced no wrong-range write.
@@ -149,13 +169,21 @@ The register asks for a git auto-commit before any view-originated write in firs
 
 **Negative.** A cell write parses the note twice before writing and once more to index it, and adds a file copy with its fsync. On a 5,000-line note a parse is about 31 ms (ADR-0020), so three are about 93 ms. This runs off the webview's thread and no keystroke waits for it. No budget covers it. The implementation adds a report-only benchmark (working agreement 4). Block lists stay read-only.
 
-**Risks.** The verify step uses the same parser as the plan, so a parser that misreads YAML consistently passes it. The guard against that is TC-030's corpus, which must include trailing comments, empty keys, continuation lines, quoted values, CRLF, mixed endings and BOMs.
+**Risks.** The verify step uses the same parser as the plan, so a parser that misreads YAML consistently passes it. The guard against that is TC-030's corpus, which must include trailing comments, spaces before the colon, empty keys, continuation lines, quoted values, CRLF, mixed endings and BOMs.
+
+### Open questions
+
+All three go to the product-analyst with #236, and are listed in architecture §Open design questions:
+
+- May block lists, block scalars and multi-line scalars stay read-only in a view in P2 (FR-VIW-05)?
+- Does FR-VLT-06's "exactly one incremental reindex" need rewording (§6)?
+- How do a view write and its undo reach a note open in two panes (FR-EDT-09)?
 
 ### Implementation tasks
 
 To be opened when this merges. Work that changes the editor or the write path waits for the owner's week in the vault (P2 plan §8, D1).
 
-- **`[P2/impl] End a frontmatter value before its trailing comment`**: rust-core-dev, serat-parse. Serves FR-STR-03, FR-VIW-06. Lands with `INDEX_VERSION` 14 (#240).
+- **`[P2/impl] Correct frontmatter value ranges: end before a trailing comment, and allow for spaces before the colon`**: rust-core-dev, serat-parse. Serves FR-STR-03, FR-VIW-06, NFR-MNT-03. Lands with `INDEX_VERSION` 14 (#240).
 - **`[P2/impl] Keep one echo entry per path`**: rust-core-dev, serat-vault. Serves FR-VLT-06, FR-VLT-04.
 - **`[P2/impl] Field planner, write_field, anchor resolution and the pre-write copy`**: rust-core-dev, serat-core, serat-parse, serat-vault, serat-index. Serves FR-VIW-06, FR-VIW-07, FR-VIW-08, NFR-MNT-03 (TC-030).
 - **`[P2/impl] write_field command, base advance and refusal resubmit`**: tauri-app-dev, serat-app and `contracts/ipc.rs`. Serves FR-VIW-05, FR-VIW-07, FR-VLT-06.
@@ -173,5 +201,6 @@ To be opened when this merges. Work that changes the editor or the write path wa
 ### Tested against
 
 1. **The shipped parser**, run on 2026-12-25 over nine short frontmatter samples. It found the trailing-comment defect and the continuation-line case, and confirmed that an empty key produces no row and that BOM and CRLF frontmatter is read.
-2. **The shipped suppressor and reconciler**, read rather than run: the leftover-entry sequence in §6 follows from `EchoSuppressor::take_echo` and the order of checks in `Reconciler::submit`. The test in §6 is what would demonstrate it.
-3. **Not yet tested:** a real vault. TC-030's corpus is the case that would, and test-engineer owns it.
+2. **The key-offset arithmetic** in the same file, read by code-reviewer-234 and checked again by hand: `status : active` yields ` activ`.
+3. **The shipped suppressor and reconciler**, read rather than run: the leftover-entry sequence in §6 follows from `EchoSuppressor::take_echo` and the order of checks in `Reconciler::submit`. The test in §6 is what would demonstrate it.
+4. **Not yet tested:** a real vault. TC-030's corpus is the case that would, and test-engineer owns it.
