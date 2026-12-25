@@ -2,6 +2,9 @@
 //! written to disk, indexed by serat-vault, serat-parse and serat-index, and every
 //! case of §3 and §4 run through [`QueryService`] as the application runs it.
 
+// Test code reads its own fixtures (ADR-0018 C1).
+#![allow(clippy::disallowed_methods)]
+
 #[path = "../../serat-sq/tests/support/mod.rs"]
 mod support;
 

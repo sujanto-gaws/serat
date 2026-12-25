@@ -268,7 +268,9 @@ impl Vault {
 
     /// Whether `meta`'s file, at vault-relative `rel`, is on this machine
     /// ([`serat_core::locality::is_local`]; `None`: no signal). Opens nothing.
-    pub(crate) fn locality_of(&self, rel: &str, meta: &fs::Metadata) -> Option<bool> {
+    /// For a caller that already holds the stat; [`Vault::locality`] takes its own.
+    #[must_use]
+    pub fn locality_of(&self, rel: &str, meta: &fs::Metadata) -> Option<bool> {
         #[cfg(any(test, feature = "test-hooks"))]
         if self
             .seam
@@ -303,13 +305,17 @@ impl Vault {
 
     /// The only place this crate opens a vault file to read its bytes (ADR-0018 item 4;
     /// clippy's `disallowed-methods` holds the rest of the crate to it).
-    fn open_file(&self, absolute: &Path) -> std::io::Result<fs::File> {
+    fn open_counted(
+        &self,
+        absolute: &Path,
+        options: &fs::OpenOptions,
+    ) -> std::io::Result<fs::File> {
         #[cfg(any(test, feature = "test-hooks"))]
         self.seam
             .opens
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         #[allow(clippy::disallowed_methods)]
-        fs::File::open(absolute)
+        options.open(absolute)
     }
 
     /// The gate. With [`Hydrate::No`], refuses on `before` (a stat the caller already
@@ -324,8 +330,19 @@ impl Vault {
         if let (Hydrate::No, Some(meta)) = (hydrate, before) {
             self.refuse_not_local(rel, meta)?;
         }
+        self.open_tested(absolute, rel, fs::OpenOptions::new().read(true), hydrate)
+    }
+
+    /// The body of the gate: open, then test the handle before any byte is read.
+    fn open_tested(
+        &self,
+        absolute: &Path,
+        rel: &str,
+        options: &fs::OpenOptions,
+        hydrate: Hydrate,
+    ) -> Result<(fs::File, fs::Metadata), VaultError> {
         let io = |err: std::io::Error| VaultError::io(rel, &err);
-        let file = self.open_file(absolute).map_err(io)?;
+        let file = self.open_counted(absolute, options).map_err(io)?;
         let stat = file.metadata().map_err(io)?;
         if hydrate == Hydrate::No {
             self.refuse_not_local(rel, &stat)?;
@@ -472,6 +489,47 @@ impl Vault {
         path: &VaultPath,
     ) -> Result<(PathBuf, Option<fs::Metadata>), VaultError> {
         self.resolve_segments_meta(path.as_str().split('/'), path.as_str())
+    }
+
+    /// [`Vault::resolve`] that refuses an online-only file from the `lstat` the walk down
+    /// already took, so the caller never opens it (ADR-0018 item 9).
+    ///
+    /// # Errors
+    ///
+    /// As [`Vault::resolve`], and [`VaultError::NotLocal`].
+    pub fn resolve_cold(&self, path: &VaultPath) -> Result<PathBuf, VaultError> {
+        let (absolute, meta) = self.resolve_meta(path)?;
+        if let Some(meta) = meta {
+            self.refuse_not_local(path.as_str(), &meta)?;
+        }
+        Ok(absolute)
+    }
+
+    /// The gate for a caller that streams the file itself (the asset scheme): opens
+    /// read-only and **never downloads**. The handle's metadata is tested before the
+    /// caller can read a byte. Call [`Vault::resolve_cold`] first, which refuses without
+    /// opening; containment stays with the caller.
+    ///
+    /// `custom_flags` are extra `open(2)` flags on Unix (`O_NOFOLLOW`, `O_NONBLOCK`), and
+    /// are ignored elsewhere.
+    ///
+    /// # Errors
+    ///
+    /// [`VaultError::NotLocal`], or [`VaultError::Io`].
+    pub fn open_cold(
+        &self,
+        absolute: &Path,
+        rel: &str,
+        custom_flags: i32,
+    ) -> Result<fs::File, VaultError> {
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, custom_flags);
+        #[cfg(not(unix))]
+        let _ = custom_flags;
+        self.open_tested(absolute, rel, &options, Hydrate::No)
+            .map(|(file, _)| file)
     }
 
     /// Whether the file's bytes are on this machine, without reading it (ADR-0018 item
@@ -1920,6 +1978,85 @@ impl serat_core::NoteSource for Vault {
             });
         }
         self.read(path)
+    }
+}
+
+/// Where `serat-extract` finds an asset (ADR-0024 decision 3). It opens nothing: the
+/// containment check of [`Vault::resolve`] (T-07), and an online-only file is refused
+/// so that extraction never downloads one (ADR-0018).
+impl serat_core::AssetLocator for Vault {
+    fn locate(&self, path: &VaultPath) -> Result<PathBuf, VaultError> {
+        refuse_index_dir(path)?;
+        let (absolute, meta) = self.resolve_meta(path)?;
+        let meta = meta
+            .filter(|meta| meta.is_file() && !self.ignore.user_ignores_path(path.as_str()))
+            .ok_or_else(|| VaultError::NotFound {
+                path: path.as_str().to_owned(),
+            })?;
+        self.refuse_not_local(path.as_str(), &meta)?;
+        Ok(absolute)
+    }
+}
+
+#[cfg(test)]
+mod locator_tests {
+    // Test code writes its own fixtures (ADR-0018 C1).
+    #![allow(clippy::disallowed_methods)]
+
+    use super::*;
+    use serat_core::AssetLocator as _;
+
+    fn path(text: &str) -> VaultPath {
+        VaultPath::new(text).expect("path")
+    }
+
+    #[test]
+    fn a_file_is_located_and_opened_by_nothing() {
+        let dir = tempfile::tempdir().expect("temp");
+        fs::write(dir.path().join("a.pdf"), b"x").expect("write");
+        let vault = Vault::open(dir.path()).expect("open");
+        let found = vault.locate(&path("a.pdf")).expect("located");
+        assert_eq!(found, vault.root().join("a.pdf"));
+        assert_eq!(vault.byte_opens(), 0);
+        assert!(matches!(
+            vault.locate(&path("gone.pdf")),
+            Err(VaultError::NotFound { .. })
+        ));
+    }
+
+    #[test]
+    fn an_online_only_file_and_the_index_directory_are_refused() {
+        let dir = tempfile::tempdir().expect("temp");
+        fs::write(dir.path().join("cloud.pdf"), b"x").expect("write");
+        fs::create_dir(dir.path().join(".serat")).expect("dir");
+        fs::write(dir.path().join(".serat/a.pdf"), b"x").expect("write");
+        let vault = Vault::open(dir.path())
+            .expect("open")
+            .with_not_local(|rel| rel == "cloud.pdf");
+        assert!(matches!(
+            vault.locate(&path("cloud.pdf")),
+            Err(VaultError::NotLocal { .. })
+        ));
+        assert!(matches!(
+            vault.locate(&path(".serat/a.pdf")),
+            Err(VaultError::PathEscapesVault { .. })
+        ));
+        assert_eq!(vault.byte_opens(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_is_refused() {
+        let dir = tempfile::tempdir().expect("temp");
+        let outside = tempfile::tempdir().expect("temp");
+        fs::write(outside.path().join("a.pdf"), b"x").expect("write");
+        std::os::unix::fs::symlink(outside.path().join("a.pdf"), dir.path().join("a.pdf"))
+            .expect("link");
+        let vault = Vault::open(dir.path()).expect("open");
+        assert!(matches!(
+            vault.locate(&path("a.pdf")),
+            Err(VaultError::PathEscapesVault { .. })
+        ));
     }
 }
 

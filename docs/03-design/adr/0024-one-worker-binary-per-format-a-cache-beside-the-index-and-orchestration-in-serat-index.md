@@ -1,9 +1,9 @@
 # ADR-0024: Extraction runs one worker binary per format, caches beside the index, and is orchestrated in serat-index
 
-**Status:** proposed (task #235; review by rust-core-dev, tauri-app-dev and test-engineer owed) · **Date:** 2026-12-25 · **Serves:** FR-BIN-04, FR-BIN-05, FR-BIN-06, FR-BIN-07, FR-BIN-08, FR-BIN-09, FR-BIN-10, FR-BIN-19, FR-NAV-08, NFR-SEC-03, NFR-REL-03, NFR-PRF-09, US-20, US-21, US-22, US-23
+**Status:** proposed (task #235; review by rust-core-dev, tauri-app-dev and test-engineer owed; the supervisor is implemented by #256 and the queue of decision 4 by #260, architecture §7.5) · **Date:** 2026-12-25 · **Serves:** FR-BIN-04, FR-BIN-05, FR-BIN-06, FR-BIN-07, FR-BIN-08, FR-BIN-09, FR-BIN-10, FR-BIN-19, FR-NAV-08, NFR-SEC-03, NFR-REL-03, NFR-PRF-09, US-20, US-21, US-22, US-23
 **Honours:** C-02, C-06, ADR-0001 (one writer), ADR-0002 (rebuild, not migrate), ADR-0004 (a child process), ADR-0005 (sidecars), ADR-0011 (which producer may block), ADR-0018 (online-only files)
 **Defines:** `contracts/extractor.rs`; amends architecture §2.1, §4.6 and §7
-**Amended:** 2026-12-25, Amendment 1 (task #255): the file reaches the worker as bytes on stdin, and a sandbox kill has its own failure kind. It replaces what decisions 5 and 6 say about the worker opening a file.
+**Amended:** 2026-12-25, Amendment 1 (task #255): the file reaches the worker as bytes on stdin, and a sandbox kill has its own failure kind. It replaces what decisions 5 and 6 say about the worker opening a file. · 2026-12-25, Amendment 2 (task #284): document metadata, block locators per format, the caching of `Encrypted`, and when a version is bumped. · 2026-12-25, Amendment 3 (task #295): cached text is served without a worker and while extraction is off.
 
 ## Context
 
@@ -46,7 +46,7 @@ What the code already gives:
 
 The first implementation task adds the crate to `POLICY` in `crates/serat-core/tests/dependency_rule.rs` with a forbid-list: no HTTP client, no `tokio`, no `rusqlite`, no `comrak`. `serat-extract` keeps its own list.
 
-A worker that is not installed means its format has no extractor. That is the `unavailable` state (FR-BIN-10), not an error.
+A worker that is not installed means its format has no extractor. That is the `unavailable` state (FR-BIN-10), not an error. A file the cache already answers for is still served (Amendment 3).
 
 ### 2. The cache is `.serat/extract/`, keyed by content hash and extractor version
 
@@ -100,7 +100,7 @@ pub trait AssetLocator: Send + Sync {
 1. `upsert_asset` writes the row as `pending` and does not wait. Neither the rebuild nor the watcher path calls the extractor.
 2. The queue starts only once the index is `Ready` and the catch-up is complete. It runs min(cores − 1, 4) supervising threads, and at least one. Workers run at lowered priority.
 3. **The pending set is the index's own.** There is no second list to lose. At open, a row whose state disagrees with the registry returns to `pending`: a format that has gained an extractor, or one with a newer version. So do failed and truncated rows for which `is_current` is false: the failure was not cacheable, the limits have changed, or a timeout is owed its one retry. A complete row is never asked about, so a deleted cache does not empty the index.
-4. Results are applied in groups of at most 500 blocks, and the queue waits for each group to commit before sending the next. A save therefore waits behind one group at most, not behind a 900-page PDF (NFR-PRF-03). The figure is provisional until measured.
+4. Results are applied in groups of at most 500 blocks, and the queue waits for each group to commit before sending the next. A save therefore waits behind one group at most, not behind a 900-page PDF (NFR-PRF-03). **Amended by measurement (task #260):** a group also carries at most 16 KiB of text, and the rows of an earlier run are deleted in groups of the same size. A row count alone did not hold NFR-PRF-03: with four 1,500-block documents being written, 500 blocks of 3 KB each took a save to 504 ms p95 (review of #260). `bench/budget`'s `p2-extraction` reports the figure.
 5. The first group deletes blocks left by an interrupted run. The state becomes `extracted` with the last group, in the same transaction. A crash in between leaves `pending`.
 6. **Every group carries the content hash and applies only while `notes.hash` equals it.** A late result for changed bytes is discarded.
 7. Closing or switching a vault kills the workers. Their rows are still `pending`.
@@ -212,3 +212,156 @@ None yet. rust-core-dev proposed both changes in the spike's findings. It has no
 
 - **The spike's `read` mode**, which takes its input on stdin under the full allow-list, for the timing above.
 - **Not tested:** the order in steps 2 to 4. The spike sends the input without waiting for a `Hello`, and speaks no protocol.
+
+## Amendment 2 (2026-12-25, task #284): document metadata, block locators, `Encrypted`, and versions
+
+**Status:** proposed, with the ADR it amends · **Serves:** FR-BIN-05, FR-BIN-06, FR-BIN-07, FR-BIN-08, FR-NAV-08, NFR-SEC-03, NFR-REL-03 · **Honours:** ADR-0002, ADR-0005, C-01, C-02
+**Source:** the review of the PDF worker (task #257). The task cited FR-LNS-05 for "a phrase inside a PDF"; that ID is task parsing, and the requirement meant is FR-NAV-08.
+
+**`contracts/extractor.rs` does not have the `meta` field yet.** `Done` is written out field by field in `serat-extract-worker`, so adding a field to it does not compile there, even an optional one. Section 1 is the specification for the code task named at the end. Sections 2 and 3 describe what the contract already does, and section 4 is a rule for whoever changes it.
+
+### 1. Document metadata: an optional `meta` on `Done`
+
+```rust
+// In Done, which stops being Copy:
+#[serde(default, skip_serializing_if = "Option::is_none")]
+pub meta: Option<DocumentMeta>,
+
+// Every field is Option<String>, with the same serde attributes.
+pub struct DocumentMeta { title, author, created, modified }
+```
+
+| Field | Form | Ceiling, UTF-8 bytes |
+|---|---|---|
+| `title` | One line of text | 1,024 |
+| `author` | One line of text; several authors joined by `; ` | 512 |
+| `created`, `modified` | RFC 3339: `YYYY-MM-DD`, or a date-time in whole seconds with its offset | 25 each |
+
+`page_count` stays where it is, on `Done`. No other field is taken: no requirement reads keywords, subject or producer.
+
+| Format | `title` | `author` | `created` | `modified` |
+|---|---|---|---|---|
+| PDF | Information dictionary `Title` | `Author` | `CreationDate` | `ModDate` |
+| DOCX, XLSX, PPTX | `dc:title` in the core properties | `dc:creator` | `dcterms:created` | `dcterms:modified` |
+| EPUB | First `dc:title` of the package | `dc:creator` | `dc:date` | `dcterms:modified` |
+| EML | `Subject` | `From` | `Date` | none |
+| CSV | none | none | none | none |
+
+**Rules for the worker**
+
+- It reports what the file says and guesses nothing. A date-time with no offset is sent as its day alone, because an assumed offset would be invented. A date that is not at least a whole day is left out.
+- Runs of white space and control characters become one space. A control character is one for which `char::is_control` holds, here and in the supervisor's check, so that an honest file cannot become a cached `ProtocolViolation`. After that, the ends are trimmed, and an over-long text is cut at a character boundary. An empty field is left out, and so is a `meta` with no field.
+- Metadata that is missing, unreadable or cut never fails the extraction and never sets `truncated`. That flag is about the text, and it would make the entry a miss when the limits change.
+
+**Rules for the supervisor.** `DocumentMeta::check` refuses an empty field, a control character (`char::is_control`), a field over its ceiling and a date not in one of the two forms. It runs where `Block::check` does: on the stream, where a failure is a `ProtocolViolation`, and on a cache entry read back, where it is damage (NFR-SEC-03).
+
+**Why the ceilings are this low.** They are constants, not `Limits`, and it is the terminal line that sets them. `cache.rs` reads only the last 8 KiB of an entry to find that line (`TAIL_BYTES`), and the worker keeps 4 KiB of the stream for `Hello` and it (`STREAM_RESERVE`). With control characters refused, JSON at most doubles a text. So the largest line is about 2 x 1,536 + 50 + 160 bytes, or 3.3 KB, and fits both. The cache header does not carry metadata.
+
+**Where it goes: the cache, and in P2 no further.**
+
+- **No index column yet.** No P2 requirement reads a document's own title, author or dates. Because the cache survives a rebuild, adding them later costs a rebuild and no extraction. When a requirement reads them, they go in nullable columns of `assets` (`doc_title`, `doc_author`, `doc_created`, `doc_modified`).
+- **Never in `notes.title`, never in `fields`, never in the sidecar.** The sidecar holds what the user says about a file (ADR-0005). What the file says about itself must not overwrite it or pass for it.
+- **The title is not searchable in P2.** FR-NAV-08 asks for extracted text with a locator, and a title in a file's properties has no position a viewer can open. It is also often left over from a template. A title printed on the page is found as page text. Whether users need more is for product-analyst (architecture.md, Open design questions).
+
+It is collected now because a format that starts later must bump its version, and every file of that format is then extracted again.
+
+### 2. Provenance: a locator on every block, and no offsets
+
+**Offsets are ruled out for P2.** FR-NAV-08 needs the document, a snippet and a locator, and FR-BIN-06 opens the viewer at the page. Neither needs an offset.
+
+- An offset into the extracted text is already known to the index, which holds that text. The viewer can find the phrase on the page by searching it.
+- An offset into the file means nothing in a compressed stream, and invites a write that FR-BIN-19 forbids.
+- Either would change with the extractor version, so nothing may be anchored to it. FR-BIN-15 (P3) needs a more precise anchor and designs its own.
+
+**One grammar, already in the contract** (`Locator`, its `Display` and `FromStr`). A format task implements its row and adds no form:
+
+| Format | Text | What is counted |
+|---|---|---|
+| PDF | `p:12` | Physical pages from 1, not printed labels |
+| CSV | `A1:D50` | Row n is the nth record, header included. A line break inside quotes does not start a row; an empty line is not a record |
+| XLSX | `Sales!A1:D50` | The sheet's own rows and columns, empty ones included. The last `!` ends the sheet name |
+| PPTX | `s:7` | Slides from 1 in presentation order, hidden ones included. Speaker notes carry their slide's locator |
+| DOCX | `sec:3` | Heading paragraphs in body order; 0 is what comes before the first |
+| EPUB | `sec:3` | Spine items from 1, non-linear and unreadable ones included |
+| EML | `sec:1` | MIME parts from 1, depth first. The whole message is part 1, multipart containers count, and so do parts that are not read. An attached message (`message/rfc822`) is one part; its inner parts are not counted |
+
+- **What cannot be read still counts**, so a number does not move when a later version reads more.
+- **DOCX has no page or paragraph number.** Pages exist only once something lays the file out, and a paragraph number tells a reader nothing. `heading_path` gives the section its name.
+- **EPUB is not located by chapter:** a chapter can span several spine items or share one, and the spine is what a reader navigates.
+- **EML header text** (subject, sender, recipients, date) is in blocks at `sec:1`. A body is at its own part, which is also `sec:1` when the message has only one.
+- Several blocks may share a locator, as a long page does. `blocks.ord` keeps their order.
+
+### 3. `Encrypted` is cached as a failure
+
+It stays as `FailureKind::is_cacheable` has it. The same bytes and the same extractor always need a password, so trying again gives the same answer, and an uncached failure would start a worker for each such file at every open. The whole table:
+
+| Kind | Cached | A miss when the limits change |
+|---|---|---|
+| `Malformed`, `Encrypted`, `Unsupported`, `SandboxViolation`, `ProtocolViolation` | After an accepted `Hello` | No |
+| `Crashed`, `MemoryExceeded` | After an accepted `Hello` | Yes |
+| `TimedOut` | After an accepted `Hello` | Yes, and once more under the same limits |
+| `TooLarge` | Always | Yes |
+| `ContentChanged`, `Io`, `ConfinementUnavailable` | Never | Not applicable |
+
+So `Encrypted` is tried again when the bytes change or when the extractor's version changes, and **not** when the limits change. **A retry at the user's request, which decision 5 also allows, is not built in P2:** no requirement asks for it, and `AssetExtractor::extract` answers from a cached failure for as long as it serves (`CacheHeader::serves`). Removing the password changes the bytes, so that file is extracted without any special rule. A file that opens with an empty password is not `Encrypted`: it is read.
+
+**Supplying a password is not designed and has no requirement.** Caching does not close it off, but it needs a way past the cached failure, and its own decision first: the text of a protected document would lie in plain form in the cache and the index.
+
+### 4. What bumps which version
+
+There are three numbers, and no separate "reader version". The supervisor and the workers are built and shipped together, so `PROTOCOL_VERSION` only has to catch a broken installation.
+
+| Change | `PROTOCOL_VERSION` | `CACHE_RECORD_VERSION` | `EXTRACTOR_VERSIONS` |
+|---|---|---|---|
+| A new optional field that a reader may ignore without being wrong (`meta`) | No | No: an old entry reads as `None` | No |
+| A worker starts to fill that field, or any input could give other output | No | No | **That format only** |
+| A new message, enum value or required field; one removed or renamed; a new meaning or order | Yes | Only if entries already written would be refused or misread; then a reader for them ships too | Only formats whose output changes |
+| The sandbox's allow-list | No | No | Every format it could affect (Amendment 1 §2) |
+| A default in `Limits` | No | No | No: `CacheHeader::serves` handles it |
+
+- "Optional" means `Option` with `#[serde(default)]`, and no `deny_unknown_fields` on a message.
+- **For the formats still to come:** each starts at 1 and fills `meta` from its first version, so it bumps nothing. A bump of one format never touches another.
+- **PDF goes from 1 to 2** when it starts to send `meta`, because #257 gave version 1 without it.
+
+### Consequences of the amendment
+
+- The code task owed, for the lead to number: **`[P2/impl] Done::meta: DocumentMeta and its check in contracts/extractor.rs, the worker's Summary and the PDF information dictionary; PDF extractor version 2`**, owner rust-core-dev, after #257 and before the CSV worker. It changes `contracts/extractor.rs`, every place that builds a `Done`, the supervisor, the cache reader and `versions.rs`. `serat-core` and the schema do not change.
+- It owes these tests: an entry written without `meta` still serves; each ceiling and form that `check` refuses is a `ProtocolViolation` from a worker and a miss from the cache; a terminal line with every field at its ceiling and made of quotes fits `STREAM_RESERVE` and `TAIL_BYTES`; metadata that cannot be read still gives the text.
+- The cache holds a little more personal data than the text, an author's name above all. It is under the same clean-up.
+
+### Objections recorded for the amendment
+
+None yet. rust-core-dev should answer for the ceilings and the counting rules, and vue-frontend-dev for finding a phrase on a page without an offset.
+
+### Amendment tested against
+
+- **The compiler.** An optional `meta` was added to `Done` and the two crates checked: `serat-extract-worker` failed with a missing field, which is why the contract is unchanged here.
+- **A cache written before the change.** Its `Done` has no `meta`, reads as `None` and still serves.
+- **Not tested:** the metadata sources and counting rules for any format, against real files.
+
+## Amendment 3 (2026-12-25, task #295): cached text is served without a worker
+
+**Status:** proposed, with the ADR it amends · **Serves:** FR-BIN-07, FR-BIN-08, FR-BIN-10, NFR-REL-03 · **Honours:** C-02, design goal 5
+**Source:** the review of the extraction queue (task #260). The queue asked whether a worker was installed before it asked the cache, and `Off` stopped it with rows still `pending`. After a rebuild, text the user could search before was then missing, although the cache held it.
+
+**Ruling: the cache is asked first, always.** Only a new extraction needs a worker and its confinement. Reading an entry starts no process and parses no document, and it passes the same checks as any cache hit. An entry with text in it was made by a worker that had reported its confinement (Amendment 1).
+
+| Cache | Worker | Result for a `pending` row |
+|---|---|---|
+| Entry serves | Any: installed, absent, or extraction `Off` | **Served, not extracted again.** The row becomes `extracted`, or `failed` for a cached failure |
+| Miss | Installed, confinement works | Extracted |
+| Miss | Absent, or no extractor for the type | `unavailable` (decision 1) |
+| Miss | Installed, extraction `Off` | Stays `pending`, and is not tried again this session |
+
+- **"Serves" is `CacheHeader::serves`, unchanged**, for this build's extractor version. An entry of an older version, or one shaped by other limits, is a miss with or without a worker.
+- **`Off` belongs to new extraction, not to the queue.** The queue still takes every pending row, and rows that arrive later, to the cache. It starts no worker after the first `Off`, and reports `Off` once.
+- **Rejected: treat a missing worker as "no text".** It is simpler, but a rebuild would then lose searchable text because of a fault in the installation. C-02 says a rebuild loses nothing.
+
+### Consequences of the amendment
+
+- **#260:** the queue calls `extract` without checking `claims` first, and `ExtractionOutcome::Off` sets that one row aside instead of stopping the queue. The comment on `Off` in `serat-core` and architecture §7.5 say "stop the queue" and change with it. `Extractor::extract` already asks the cache first. `is_idle` returns true as soon as the queue is `Off`; it must wait until every pending row has been offered to the cache, because the cache clean-up runs on it (decision 2). Tests owed: after a rebuild, a cached row is served with the worker absent, and also when an uncached row before it has returned `Off`.
+- **#294 and #261:** the status copy is "extraction off; cached documents still searchable". `Off` is known only once a file has needed a worker, so a vault served wholly from the cache does not report it.
+
+### Objections recorded for the amendment
+
+None yet. rust-core-dev should answer for the queue change in #260.

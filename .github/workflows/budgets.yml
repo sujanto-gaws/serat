@@ -637,7 +637,8 @@ jobs:
   # included. Every shape is held to 100 ms
   # p95 except one the plan and estimate mark exempt (full scan, a rollup before the limit,
   # above the warn tier); that one is reported and the same query without the rollup is held
-  # in its place. BOTH LEGS ASSERT: ADR-0019 point 2 makes report-only earned from recorded
+  # in its place. The three TC-036-ROLL rollup sorts are reported the same way (PRD v1.20;
+  # by name until #301). BOTH LEGS ASSERT: ADR-0019 point 2 makes report-only earned from recorded
   # hosted runs and there are none yet (p2-gate-protocol.md §2.4). A regression gate; the
   # gate figure is RM-1's. The rows of the bin's `OWED` list run in the job after this one.
   prf05-query-shapes:
@@ -670,13 +671,13 @@ jobs:
           path: bench/out/prf05-query-shapes*.txt
           if-no-files-found: ignore
 
-  # The owed rows of TC-036 (ADR-0019 amendment of 2026-12-25, tasks #297 and #298): shapes
+  # The owed rows of TC-036 (ADR-0019 amendment of 2026-12-25, task #297): shapes
   # over 100 ms on main, or candidates, each with its task and figures in the bin's `OWED`
   # list. It asserts and STAYS RED while a row misses: no `continue-on-error`, never report-only. It is left out
   # of `budgets-gate` on purpose, so an unrelated PR is not blocked; the phase gate reads
   # every row here as red. The owning task's PR moves a row back into the job above.
   prf05-query-shapes-owed:
-    name: "NFR-PRF-05 · owed SQ shapes, tasks #297 and #298 (red while one misses; outside budgets-gate) (${{ matrix.os }})"
+    name: "NFR-PRF-05 · owed SQ shapes, task #297 (red while one misses; outside budgets-gate) (${{ matrix.os }})"
     needs: vault
     if: ${{ !inputs.prf01_diagnostic }}
     strategy:
@@ -709,7 +710,7 @@ jobs:
   # REPORT ONLY because the PRD states no threshold yet (p2-gate-protocol.md §2.4): the first
   # runs propose one. It fails when a measurement cannot be taken. Linux only: a worker can
   # only be confined there, and the bin skips elsewhere, so a Windows job would measure
-  # nothing. It times the extractor, not the queue through to the index commit (#260).
+  # nothing. It times the extractor alone and through the queue to the index commit (#260).
   prf09-extraction:
     name: "NFR-PRF-09 · extraction throughput over the vault's assets (report only: no threshold in the PRD yet)"
     needs: vault
@@ -943,7 +944,7 @@ jobs:
   # `needs.*` filter is a schema violation). editor-latency* are report-only and excluded.
   # prf04-full-rebuild and p1-external-change ARE included but are report-only jobs on hosted
   # Windows (ADR-0019): green means they measured. Their -linux twins assert (task #168).
-  # prf05-query-shapes-owed is also excluded, deliberately (ADR-0019 amendment, tasks #297, #298).
+  # prf05-query-shapes-owed is also excluded, deliberately (ADR-0019 amendment, task #297).
   budgets-gate:
     name: "budgets · every gating job succeeded"
     if: always() && !inputs.prf01_diagnostic

@@ -1,7 +1,6 @@
-//! The extraction path below the queue, over the 20k vault's assets (task #256;
-//! NFR-PRF-09, FR-BIN-08; TC-035, the job `prf09-extraction`, #242). Reports, gates
-//! nothing: the PRD states no threshold yet (p2-gate-protocol.md §2.4), and the unit of
-//! NFR-PRF-09 ends at the commit to the index, which arrives with the queue (#260).
+//! The extraction path over the 20k vault's assets (tasks #256, #260; NFR-PRF-09,
+//! FR-BIN-08; TC-035, the job `prf09-extraction`, #242). Reports, gates nothing: the
+//! PRD states no threshold yet (p2-gate-protocol.md §2.4).
 //!
 //! Over the vault the worker is the test child, which parses nothing: it confines
 //! itself, reads and hashes the file and answers with one block for each line. So
@@ -12,23 +11,31 @@
 //!
 //! Arms: cold (empty cache) one asset at a time; warm (full cache, "cache read
 //! time"); cold again with four supervising threads. PNG and JPEG have no extractor.
+//! Then the same assets through the queue of serat-index, to the commit of the last
+//! block, with an empty cache and with a full one (a new index, the cache kept).
+//! Last, NFR-PRF-03 under extraction: a note's save-to-commit time while the queue
+//! writes four long documents from a stub extractor.
 //!
 //! ```text
 //! cargo run --release -p budget --bin p2-extraction
 //! ```
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use budget::{Samples, Statistic, ensure_vault};
 use serat_core::{
-    AssetExtractor, AssetLocator, ContentHash, ExtractionOutcome, VaultError, VaultPath,
+    AssetExtractor, AssetLocator, ContentHash, ExtractedBlock, ExtractionOutcome, ExtractorVersion,
+    IndexError, IndexOp, IndexWriter, NoteKind, NoteMeta, NoteParser, VaultError, VaultPath,
 };
 use serat_extract::Extractor;
 use serat_extract::contract::{Format, Limits};
+use serat_index::{ExtractionQueue, IndexHandle, QueueOptions, WriterHandle};
+use serat_parse::CommonMarkParser;
 
 struct Root(PathBuf);
 
@@ -119,7 +126,7 @@ fn serial(arm: &str, extractor: &Extractor, assets: &[Asset]) -> Result<(), Stri
             .filter(|a| a.path.as_str().ends_with(&format!(".{}", format.as_str())))
         {
             if let Some(ms) = one(extractor, asset)? {
-                samples.push(std::time::Duration::from_secs_f64(ms / 1e3));
+                samples.push(Duration::from_secs_f64(ms / 1e3));
                 bytes += asset.bytes;
                 millis += ms;
                 count += 1;
@@ -148,6 +155,62 @@ fn serial(arm: &str, extractor: &Extractor, assets: &[Asset]) -> Result<(), Stri
         total.as_secs_f64() * 1e3
     );
     Ok(())
+}
+
+/// Every asset's row in a new index, then the queue until it is idle.
+fn queued(arm: &str, dir: &Path, extractor: Extractor, assets: &[Asset]) -> Result<(), String> {
+    let text = |e: IndexError| e.to_string();
+    let _ = std::fs::remove_dir_all(dir);
+    let handle = IndexHandle::open(dir).map_err(text)?;
+    let writer = handle.writer();
+    for asset in assets {
+        writer
+            .submit(IndexOp::UpsertAsset {
+                meta: NoteMeta {
+                    path: asset.path.clone(),
+                    hash: asset.hash,
+                    kind: NoteKind::Asset,
+                    size: asset.bytes,
+                    mtime_ms: 0,
+                },
+            })
+            .map_err(text)?;
+    }
+    writer.flush().map_err(text)?;
+    let started = Instant::now();
+    let queue = ExtractionQueue::start(
+        dir,
+        writer,
+        Arc::new(extractor),
+        QueueOptions {
+            workers: 4,
+            ..QueueOptions::default()
+        },
+    )
+    .map_err(text)?;
+    while !queue.is_idle() {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let ms = started.elapsed().as_secs_f64() * 1e3;
+    queue.shutdown();
+    let conn =
+        rusqlite::Connection::open(serat_index::index_path(dir)).map_err(|e| e.to_string())?;
+    let (extracted, unavailable, blocks): (u32, u32, u32) = conn
+        .query_row(
+            "SELECT count(*) FILTER (WHERE extract_state = 'extracted'),
+                    count(*) FILTER (WHERE extract_state = 'unavailable'),
+                    (SELECT count(*) FROM blocks)
+               FROM assets",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .map_err(|e| e.to_string())?;
+    println!(
+        "queue, {arm}: {} assets, {extracted} extracted, {unavailable} unavailable, \
+         {blocks} blocks, {ms:.0} ms",
+        assets.len()
+    );
+    handle.close().map_err(text)
 }
 
 /// The real PDF worker over the fixture: spawn to cache entry, then the entry read.
@@ -193,6 +256,142 @@ fn pdf_arm(scratch: &Path) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+/// An extractor that answers at once, so that the writer alone is under load.
+struct Documents {
+    block_bytes: usize,
+}
+
+const BLOCKS: u32 = 1_500;
+const DOCUMENTS: u8 = 4;
+
+/// Text of many different words, `bytes` long.
+fn prose(seed: u32, bytes: usize) -> String {
+    let mut text = String::with_capacity(bytes + 16);
+    let mut n = seed;
+    while text.len() < bytes {
+        n = n.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        let _ = write!(text, "w{} ", (n >> 8) % 20_000);
+    }
+    text.truncate(bytes);
+    text
+}
+
+impl AssetExtractor for Documents {
+    fn claims(&self, _: &str) -> Option<ExtractorVersion> {
+        Some(ExtractorVersion {
+            name: "pdf",
+            version: 1,
+        })
+    }
+
+    fn extract(&self, _: &VaultPath, hash: ContentHash) -> ExtractionOutcome {
+        let bytes = self.block_bytes;
+        let first = u32::from(hash.as_bytes()[0]) * BLOCKS;
+        ExtractionOutcome::Extracted {
+            extractor: ExtractorVersion {
+                name: "pdf",
+                version: 1,
+            },
+            extracted_at: 0,
+            page_count: Some(BLOCKS),
+            needs_ocr: false,
+            truncated: false,
+            blocks: Box::new((0..BLOCKS).map(move |n| {
+                Ok(ExtractedBlock {
+                    kind: "para",
+                    heading_level: None,
+                    text: prose(first + n, bytes),
+                    locator: format!("p:{}", n + 1),
+                    heading_path: Vec::new(),
+                })
+            })),
+        }
+    }
+
+    fn is_current(&self, _: &str, _: ContentHash) -> bool {
+        true
+    }
+}
+
+/// Save one note and wait for its commit.
+fn save(writer: &WriterHandle, n: u32) -> Result<Duration, String> {
+    let path = VaultPath::new("note.md").map_err(|e| e.to_string())?;
+    let body = format!("# Note\n\nedit {n} {}\n", prose(n, 4_000));
+    let parsed = CommonMarkParser
+        .parse(&path, body.as_bytes())
+        .map_err(|e| e.to_string())?;
+    let op = IndexOp::UpsertNote {
+        meta: NoteMeta {
+            path,
+            hash: ContentHash::from_bytes(*blake3::hash(body.as_bytes()).as_bytes()),
+            kind: NoteKind::Note,
+            size: body.len() as u64,
+            mtime_ms: i64::from(n),
+        },
+        parsed: Box::new(parsed),
+    };
+    let started = Instant::now();
+    writer.submit(op).map_err(|e| e.to_string())?;
+    writer.flush().map_err(|e| e.to_string())?;
+    Ok(started.elapsed())
+}
+
+/// A note saved again and again while four documents are being written (NFR-PRF-03).
+fn saves(dir: &Path, block_bytes: usize) -> Result<(), String> {
+    let text = |e: IndexError| e.to_string();
+    let _ = std::fs::remove_dir_all(dir);
+    let handle = IndexHandle::open(dir).map_err(text)?;
+    let writer = handle.writer();
+    let mut alone = Samples::new();
+    for n in 0..100 {
+        alone.push(save(&writer, n)?);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for n in 1..=DOCUMENTS {
+        writer
+            .submit(IndexOp::UpsertAsset {
+                meta: NoteMeta {
+                    path: VaultPath::new(format!("{n}.pdf")).map_err(|e| e.to_string())?,
+                    hash: ContentHash::from_bytes([n; 32]),
+                    kind: NoteKind::Asset,
+                    size: 1,
+                    mtime_ms: 0,
+                },
+            })
+            .map_err(text)?;
+    }
+    writer.flush().map_err(text)?;
+    let started = Instant::now();
+    let queue = ExtractionQueue::start(
+        dir,
+        handle.writer(),
+        Arc::new(Documents { block_bytes }),
+        QueueOptions {
+            workers: 4,
+            ..QueueOptions::default()
+        },
+    )
+    .map_err(text)?;
+    let mut during = Samples::new();
+    let mut n = 100;
+    while !queue.is_idle() {
+        during.push(save(&writer, n)?);
+        n += 1;
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let seconds = started.elapsed().as_secs_f64();
+    queue.shutdown();
+    println!(
+        "save while {DOCUMENTS} x {BLOCKS} blocks of {block_bytes} B are written: p95 {:.1} ms, \
+         max {:.1} ms over {} saves ({:.1} ms p95 alone); extraction took {seconds:.1} s",
+        during.statistic(Statistic::P95),
+        during.max(),
+        during.len(),
+        alone.statistic(Statistic::P95),
+    );
+    handle.close().map_err(text)
 }
 
 fn run() -> Result<(), String> {
@@ -246,6 +445,12 @@ fn run() -> Result<(), String> {
         started.elapsed().as_secs_f64() * 1e3
     );
     pdf_arm(&scratch)?;
+    let index = scratch.join("index");
+    queued("cold", &index, extractor("queue")?, &assets)?;
+    queued("warm", &index, extractor("queue")?, &assets)?;
+    for block_bytes in [500, 3_000] {
+        saves(&scratch.join("save-index"), block_bytes)?;
+    }
     std::fs::remove_dir_all(&scratch).map_err(|e| e.to_string())
 }
 

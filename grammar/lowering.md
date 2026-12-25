@@ -283,7 +283,7 @@ index lookups, where Q is `row_cap` (at most S) if `paged_pivot` and S otherwise
 
 **`deps`.** ADR-0021 has the executor compare the `spec_hash` of each type the query consulted. An untyped source consults every type: a new type that declares `rating` changes the kind of `rating`. So `deps` also lists each field looked up on an untyped source, with the kind found (or undeclared, or conflicting), and the executor compares those too. It also refuses a query that consulted a type listed in `types_stale`, whose rows are still being re-coerced; on an untyped source, any row there refuses it (ADR-0021 Amendment 1 §4).
 
-**Over budget: warn, then refuse.** Above 200,000 estimated lookups, about the 100 ms of NFR-PRF-05, serat-index adds the warning `expensive` and the query still runs. Above 5,000,000 it does not run the query, and the answer is `expensive` with the estimate: several seconds is not something to find out by waiting (design goal 4). Both figures are constants of serat-index (`WARN_WORK`, `REFUSE_WORK`). product-analyst records the two tiers in the PRD (#279).
+**Over budget: warn, then refuse.** Above 200,000 estimated lookups, about the 100 ms of NFR-PRF-05, serat-index adds the warning `expensive` and the query still runs. Above 5,000,000 it does not run the query, and the answer is `expensive` with the estimate: several seconds is not something to find out by waiting (design goal 4). The estimate accompanies both the warning and the refusal. Both figures are constants of serat-index (`WARN_WORK`, `REFUSE_WORK`). product-analyst records the two tiers in the PRD (#279).
 
 **Limits.** Beyond any of these the query is refused with `too-large`, so a user never meets SQLite's own error:
 

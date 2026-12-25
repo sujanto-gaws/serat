@@ -24,6 +24,9 @@
 //! downloaded on a clean runner. The trees are therefore run without `--offline` (with
 //! `--locked`, so the lockfile still decides what is resolved).
 
+// Test code reads its own fixtures (ADR-0018 C1).
+#![allow(clippy::disallowed_methods)]
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 

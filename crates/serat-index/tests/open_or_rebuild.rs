@@ -221,6 +221,45 @@ fn a_schema_version_that_does_not_match_rebuilds_rather_than_migrates() {
 }
 
 #[test]
+fn a_version_17_index_is_rebuilt_with_the_version_18_indexes() {
+    // ADR-0022 Amendment 2 (task #297): 18 widens ix_links_dst and adds the partial
+    // ix_notes_not_local. The file is put back to 17's shape, so only a rebuild can give
+    // it the new one.
+    let dir = tempfile::tempdir().expect("temp");
+    seed(dir.path());
+    let path = serat_index::index_path(dir.path());
+    {
+        let conn = schema::open(&path).expect("open");
+        conn.execute_batch(
+            "DROP INDEX ix_notes_not_local;
+             DROP INDEX ix_links_dst;
+             CREATE INDEX ix_links_dst ON links(dst_note);
+             PRAGMA user_version = 17;",
+        )
+        .expect("17");
+    }
+
+    let recorder = Recorder::default();
+    let notes = open(dir.path(), &recorder).expect("open");
+    assert_eq!(notes, Some(3));
+    assert!(recorder.seen().contains(&IndexStatus::Rebuilding {
+        reason: RebuildReason::SchemaChanged
+    }));
+
+    let conn = schema::open(&path).expect("open");
+    let value = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).expect(sql) };
+    assert_eq!(value("PRAGMA user_version"), 18);
+    assert_eq!(
+        value("SELECT count(*) FROM pragma_index_info('ix_links_dst')"),
+        2
+    );
+    assert_eq!(
+        value("SELECT count(*) FROM sqlite_master WHERE name = 'ix_notes_not_local'"),
+        1
+    );
+}
+
+#[test]
 fn an_interrupted_rebuild_is_finished_on_the_next_open() {
     // The property that makes a crash mid-rebuild recoverable: state stays 'building'
     // until the last step, so an index whose process died is rebuilt rather than

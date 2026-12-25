@@ -92,7 +92,7 @@ path = "src/bin/p2-inline-fields.rs"
 name = "p2-type-registry"
 path = "src/bin/p2-type-registry.rs"
 
-# Task #256: the extraction supervisor and cache over the 20k vault's assets
+# Tasks #256, #260: the extraction supervisor, cache and queue over the 20k vault's assets
 # (NFR-PRF-09, TC-035). Reports: the PRD states no threshold yet.
 [[bin]]
 name = "p2-extraction"
@@ -121,6 +121,9 @@ serat-index = { path = "../../crates/serat-index", features = ["test-hooks"] }
 serat-parse = { path = "../../crates/serat-parse" }
 serat-sq = { path = "../../crates/serat-sq" }
 serat-vault = { path = "../../crates/serat-vault" }
+
+[dev-dependencies]
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

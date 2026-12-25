@@ -28,6 +28,7 @@ use serat_core::{IndexError, IndexOp, IndexWriter};
 
 use crate::apply;
 use crate::checkpoint::{Bounds, Checkpointer, WalHealth, WalObserver, WriterHook, tune_writer};
+use crate::extraction::{Wake, Write};
 use crate::registry::{self, Registry, Step};
 use crate::schema::{self, sqlite};
 
@@ -75,6 +76,11 @@ enum Command {
     EndBulkLoad(Vec<String>, SyncSender<Result<(), IndexError>>),
     /// Resolve every link whose target is now present.
     ResolveLinks(SyncSender<Result<usize, IndexError>>),
+    /// One transaction for the extraction queue (ADR-0024 decision 4), after anything
+    /// in hand. Answers whether the row was still the one it was made for.
+    Extraction(Box<Write>, SyncSender<Result<bool, IndexError>>),
+    /// Wake the extraction queue after each commit that may have left a row `pending`.
+    WatchAssets(Arc<Wake>),
     /// Commit anything in hand, checkpoint, and mark the index as cleanly closed.
     CloseClean(SyncSender<Result<bool, IndexError>>),
     /// Apply anything in hand and end the loop.
@@ -102,8 +108,9 @@ pub struct CommittedBatch {
 
 /// Called by the writer after each non-bulk batch has committed (ADR-0020 decision 3).
 ///
-/// Called once per committed batch that applied at least one [`IndexOp`], and once when
-/// a type has been re-coerced (naming its type note), outside a
+/// Called once per committed batch that applied at least one [`IndexOp`], once when
+/// a type has been re-coerced (naming its type note), and once when an asset's
+/// extraction state changes (naming the asset), outside a
 /// `begin_bulk_load` .. `end_bulk_load` bracket, **after** SQLite's `COMMIT` returned,
 /// so a read connection opened inside the call sees the batch. Never called for a
 /// barrier-only turn, a bulk-load batch or a batch that failed and was left in hand
@@ -395,6 +402,22 @@ impl WriterHandle {
             .send(Command::CloseClean(reply))
             .map_err(|_| IndexError::WriterStopped)?;
         answer.recv().map_err(|_| IndexError::WriterStopped)?
+    }
+
+    /// Make one of the extraction queue's writes and wait for its commit.
+    pub(crate) fn write_extraction(&self, write: Write) -> Result<bool, IndexError> {
+        let (reply, answer) = sync_channel(1);
+        self.tx
+            .send(Command::Extraction(Box::new(write), reply))
+            .map_err(|_| IndexError::WriterStopped)?;
+        answer.recv().map_err(|_| IndexError::WriterStopped)?
+    }
+
+    /// Have `wake` told of new assets.
+    pub(crate) fn watch_assets(&self, wake: Arc<Wake>) -> Result<(), IndexError> {
+        self.tx
+            .send(Command::WatchAssets(wake))
+            .map_err(|_| IndexError::WriterStopped)
     }
 
     /// Run `ANALYZE` and wait for it.
@@ -827,6 +850,23 @@ fn run(
                 let result = commit(&conn, &mut pending, &mut session, bulk_load, fault, hooks)
                     .and_then(|()| resolve_links(&conn));
                 let _ = reply.send(result);
+                continue;
+            }
+            // In its own transaction, never folded into a batch of notes: a failure is
+            // the queue's alone.
+            Command::Extraction(write, reply) => {
+                let result = commit(&conn, &mut pending, &mut session, bulk_load, fault, hooks)
+                    .and_then(|()| {
+                        if session.closed || bulk_load {
+                            return Err(IndexError::WriterStopped);
+                        }
+                        write_extraction(&conn, &write, hooks)
+                    });
+                let _ = reply.send(result);
+                continue;
+            }
+            Command::WatchAssets(wake) => {
+                session.assets = Some(wake);
                 continue;
             }
             Command::Stop => {
@@ -1308,6 +1348,8 @@ struct Session {
     /// A re-coercion transaction failed: the next one without a caller waits until
     /// then.
     retry_at: Option<Instant>,
+    /// The extraction queue's wake-up, once one has started.
+    assets: Option<Arc<Wake>>,
 }
 
 /// How long the writer leaves a failed re-coercion before trying again by itself. A
@@ -1456,6 +1498,21 @@ fn commit(
         report(observer, pending);
     }
 
+    // An asset upsert leaves a `pending` row, and so can a rename to another type.
+    if !bulk_load
+        && let Some(queue) = &session.assets
+        && pending.iter().any(|op| {
+            matches!(
+                op,
+                IndexOp::UpsertAsset { .. }
+                    | IndexOp::UpsertNotLocal { .. }
+                    | IndexOp::Rename { .. }
+            )
+        })
+    {
+        queue.wake();
+    }
+
     pending.clear();
     session.since_analyze += touched;
 
@@ -1481,6 +1538,28 @@ fn commit(
     }
 
     Ok(())
+}
+
+/// One extraction write, announced once it has committed if it changed what a reader
+/// sees of the file.
+fn write_extraction(
+    conn: &Connection,
+    write: &Write,
+    hooks: &CommitHooks,
+) -> Result<bool, IndexError> {
+    let tx = conn.unchecked_transaction().map_err(sqlite)?;
+    let (applied, changed) = apply::extraction(&tx, write)?;
+    tx.commit().map_err(sqlite)?;
+    if let (Some(path), Some(observer)) = (changed, &hooks.observer) {
+        announce(
+            observer,
+            CommittedBatch {
+                ops: 1,
+                paths: vec![path],
+            },
+        );
+    }
+    Ok(applied)
 }
 
 fn analyze(conn: &Connection, since_analyze: &mut usize) -> Result<(), IndexError> {

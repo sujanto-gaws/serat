@@ -98,9 +98,9 @@
 //! a user-initiated open is `choose_vault`, whose only input is the user's choice
 //! in a native dialog.
 //!
-//! P2 adds the query surface — `run_query`, streamed rows, cell anchors and
-//! write-back; P4 the proposal queue. None of them changes a type below. They
-//! are added beside them.
+//! P2 adds the query surface — `query` (rows capped at 500, so one answer and no
+//! stream), cell anchors and write-back; P4 the proposal queue. None of them
+//! changes a type below. They are added beside them.
 //!
 //! # Five rules that hold for every command here
 //!
@@ -225,6 +225,12 @@ pub struct VaultOpened {
 pub struct ReadFileArgs {
     /// Vault-relative, `/`-separated.
     pub path: String,
+    /// The user is explicitly opening this one file, so an online-only file is
+    /// downloaded (ADR-0018 item 5). Absent means `false`: the command answers
+    /// `IpcError::NotLocal` and reads nothing.
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub hydrate: bool,
 }
 
 /// A file, as read from disk.
@@ -376,6 +382,12 @@ pub struct IndexStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub index_check_problems: Option<u32>,
+    /// How many files the index lists by path only because they are stored online only
+    /// (ADR-0018 item 10). Absent until the index has been read, and with no vault open;
+    /// it then means "not counting", never zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub not_local: Option<u32>,
 }
 
 /// The most refused names the log holds, the status counts and `refused_names`
@@ -682,9 +694,11 @@ pub enum RebuildReason {
 
 /// The only error type that crosses the boundary.
 ///
-/// Note what is absent: there is no index error. A broken index is a *state* —
-/// `IndexState::Rebuilding` or `IndexState::Unavailable` — and not a failed
-/// command, because no command in this file depends on the index (rule 1).
+/// A broken index is a *state* — `IndexState::Rebuilding` or
+/// `IndexState::Unavailable` — and not a failed command: the P0 and P1 commands
+/// report it as [`IndexRead::NotReady`]. The exception is `query`, whose refusals
+/// are all errors, `IpcError::IndexUnavailable` among them (it carries the state).
+/// The variants from `SqCompile` on are `query`'s alone.
 ///
 /// `serat-app` builds these from `serat_core::VaultError` by an exhaustive
 /// match. The mapping is total and is part of the contract:
@@ -723,6 +737,14 @@ pub enum IpcError {
     /// root. Refused before any filesystem call (rule 2).
     PathEscapesVault {
         /// The offending path, as given.
+        path: String,
+    },
+
+    /// The file is stored online only and was not downloaded (ADR-0018). Only a
+    /// command told to (`hydrate`), a save, or a reconciliation of an open note that
+    /// changed remotely downloads.
+    NotLocal {
+        /// Vault-relative path.
         path: String,
     },
 
@@ -818,6 +840,259 @@ pub enum IpcError {
         /// compared for equality only.
         validator: String,
     },
+
+    // -- `query` (task #285) ---------------------------------------------------
+    /// The query did not compile; nothing ran (FR-STR-07).
+    SqCompile {
+        /// Every error found, at least one.
+        diagnostics: Vec<QueryDiagnostic>,
+    },
+
+    /// A type the query consulted is still being re-coerced (ADR-0021 Amendment 1
+    /// §4). Nothing ran. Run it again at the next `index://changed`.
+    TypesUpdating {
+        /// For a person; not normative.
+        message: String,
+    },
+
+    /// Not run: the estimate of its work is over the engine's refusal tier, 5
+    /// million index lookups (ADR-0022, lowering.md §8).
+    Expensive {
+        /// The estimate, in index lookups.
+        #[ts(type = "number")]
+        estimate: u64,
+    },
+
+    /// The index cannot answer: it is not `Ready`, or reading it failed.
+    IndexUnavailable {
+        /// What the index is doing.
+        state: IndexState,
+    },
+}
+
+// ============================================================================
+// P2: the query command (task #285)
+// ============================================================================
+
+/// Arguments to `query`.
+///
+/// `query(args: QueryArgs) -> Result<QueryAnswer, IpcError>`
+///
+/// Serves FR-STR-06..09, FR-VIW-01 (read path), NFR-PRF-05, US-11, US-12. One SQ
+/// statement, compiled and run in one read snapshot off the webview thread
+/// (ADR-0010, C-03). The answer is not refreshed by Rust: a view runs it again on
+/// `index://changed`. Errors: `SqCompile`, `TypesUpdating`, `Expensive`,
+/// `IndexUnavailable`, plus `PathEscapesVault` (a bad `this_path`) and
+/// `VaultNotFound` (no vault open).
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct QueryArgs {
+    /// The SQ text.
+    pub text: String,
+    /// The note that holds the query, for `this`. `null` where no note does.
+    pub this_path: Option<String>,
+    /// The date `today` stands for, `YYYY-MM-DD`, for tests. Absent is the
+    /// user's local date. Anything else is `SqCompile` with code `bad-date` and
+    /// an empty range.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub today: Option<String>,
+}
+
+/// The rows of a query that ran.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct QueryAnswer {
+    /// The selected columns, in order.
+    pub columns: Vec<QueryColumn>,
+    /// At most 500 rows.
+    pub rows: Vec<QueryRow>,
+    /// How the query asks to be shown.
+    pub view: QueryView,
+    /// The engine's cap cut the result.
+    pub truncated: bool,
+    /// The rows are good; the user should be told these too.
+    pub warnings: Vec<QueryWarning>,
+}
+
+/// One selected column.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct QueryColumn {
+    /// The text after `as`, or the expression as written. Not unique.
+    pub name: String,
+    /// What the values are.
+    pub kind: QueryColumnKind,
+}
+
+/// The kind of a column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum QueryColumnKind {
+    /// Text.
+    Text,
+    /// Number.
+    Num,
+    /// A date as written, possibly with a time.
+    Date,
+    /// Boolean.
+    Bool,
+    /// A list in one cell.
+    List,
+    /// An undeclared field: the literal as written.
+    Any,
+}
+
+/// How the rows are to be shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct QueryView {
+    /// `as table` (the default), `list`, `board`, `calendar` or `gallery`.
+    pub kind: QueryViewKind,
+    /// Each row's `group` holds its group key.
+    pub grouped: bool,
+    /// Each row's `date` holds its calendar date.
+    pub dated: bool,
+}
+
+/// The view a query names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum QueryViewKind {
+    /// The default.
+    Table,
+    /// `as list`.
+    List,
+    /// `as board`.
+    Board,
+    /// `as calendar`.
+    Calendar,
+    /// `as gallery`.
+    Gallery,
+}
+
+/// One row.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct QueryRow {
+    /// The note the row comes from. `null` after a `group by` clause.
+    pub source: Option<QueryRowSource>,
+    /// On task rows only.
+    #[ts(type = "number | null")]
+    pub task_id: Option<i64>,
+    /// The view's group key; `null` when `view.grouped` is false or the row has no value.
+    pub group: QueryValue,
+    /// The calendar date; `null` when `view.dated` is false or the row has none.
+    pub date: QueryValue,
+    /// One per column.
+    pub cells: Vec<QueryCell>,
+}
+
+/// The note a row comes from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct QueryRowSource {
+    /// Vault-relative path to show and open: the asset's own, where there is one.
+    pub path: String,
+    /// False for an asset with no sidecar, which is never written (FR-BIN-19).
+    pub patchable: bool,
+}
+
+/// One cell.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct QueryCell {
+    /// The value, of the column's kind. `null` is missing.
+    pub value: QueryValue,
+    /// What a write-back would name (lowering.md §6). `null` for a cell with no
+    /// single field behind it: a list, attribute, let, rollup, a task's `due`,
+    /// `owner` or `est`, or anything after a `group by`.
+    pub anchor: Option<CellAnchor>,
+}
+
+/// A value. JSON `null`, a string, a number, a boolean or an array of these.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(untagged)]
+#[ts(export)]
+pub enum QueryValue {
+    /// Missing.
+    Null,
+    /// Text, or a date as written.
+    Text(String),
+    /// A number.
+    Num(f64),
+    /// A boolean.
+    Bool(bool),
+    /// A list cell.
+    List(Vec<QueryValue>),
+}
+
+/// The anchor of an editable cell: (note id, field id, base hash). The cell is
+/// read-only if `count` is above 1 or the row's source is not `patchable`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CellAnchor {
+    /// The note whose bytes a write would change: the sidecar, for an asset.
+    #[ts(type = "number")]
+    pub note_id: i64,
+    /// That note's hash as the index held it when the row was read, lowercase hex
+    /// (FR-VIW-07). Not a fresh hash of the file on disk, which may be newer: a
+    /// write compares the two.
+    pub base_hash: String,
+    /// The field's row; `null` if the note does not have the field.
+    #[ts(type = "number | null")]
+    pub field_id: Option<i64>,
+    /// The literal as written. Show it when `value` is `null` and this is not: the
+    /// value did not coerce.
+    pub raw: Option<String>,
+    /// How often the note has the key outside task lines.
+    pub count: u32,
+}
+
+/// Something to tell the user about a query that ran.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "code")]
+#[ts(export)]
+pub enum QueryWarning {
+    /// The estimate is over the warning tier; the query ran. The view shows the
+    /// estimate (ADR-0022 Amendment 1).
+    #[serde(rename = "expensive")]
+    Expensive {
+        /// The estimate, in index lookups.
+        #[ts(type = "number")]
+        estimate: u64,
+    },
+    /// These `[[link]]` targets name no note, so they matched nothing.
+    #[serde(rename = "unresolved-link")]
+    UnresolvedLink {
+        /// The targets as written.
+        targets: Vec<String>,
+    },
+    /// A warning of the compiler: `undeclared-field`, `kind-conflict`,
+    /// `unknown-value`.
+    #[serde(rename = "compiler")]
+    Compiler {
+        /// Its code, place and message.
+        diagnostic: QueryDiagnostic,
+    },
+}
+
+/// One compiler error or warning (FR-STR-07).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct QueryDiagnostic {
+    /// serat-sq's code, as the grammar files spell it: `syntax-error`, ...
+    pub code: String,
+    /// For a person; not normative.
+    pub message: String,
+    /// Start of the offending text, in UTF-8 bytes of `QueryArgs::text`.
+    pub byte_start: u32,
+    /// End of it (exclusive), in bytes.
+    pub byte_end: u32,
+    /// The same range in UTF-16 code units, for the editor to mark.
+    pub span: Span,
 }
 
 // ============================================================================
@@ -1050,6 +1325,11 @@ pub struct TreeEntry {
     /// is folded into this entry and not listed separately (FR-BIN-03). Always
     /// `false` for notes and directories.
     pub sidecar: bool,
+    /// `Some(false)`: a file stored online only. Absent otherwise, including before
+    /// anything has looked (ADR-0018 items 2 and 10); absent draws nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub local: Option<bool>,
 }
 
 /// Kind of a tree entry.
@@ -1379,6 +1659,9 @@ pub struct SwitcherItem {
     /// The shortest link text that resolves back to this note (§9.3), without
     /// brackets — what link completion inserts.
     pub link_text: String,
+    /// `false`: the note is stored online only (from the index; ADR-0018 C7). `true`
+    /// otherwise, and for a tree-corpus answer, which cannot know: only `false` is shown.
+    pub local: bool,
 }
 
 /// Which candidate of a note matched.
@@ -1664,7 +1947,7 @@ pub struct LinkResolution {
 /// false`). GET/HEAD only, PDF and images only, spans capped at 1,000 KiB.
 pub const ASSET_SCHEME: &str = "serat-asset";
 
-/// Arguments to `asset_info` and `read_asset_range`'s path.
+/// Arguments to `asset_info`.
 ///
 /// `asset_info(args: AssetArgs) -> Result<AssetInfo, IpcError>`
 ///
@@ -1676,6 +1959,11 @@ pub const ASSET_SCHEME: &str = "serat-asset";
 pub struct AssetArgs {
     /// Vault-relative path.
     pub path: String,
+    /// Download an online-only asset first, without loading it whole (ADR-0018 item
+    /// 10). Absent means `false`: nothing is opened and `AssetInfo::local` says so.
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub hydrate: bool,
 }
 
 /// An asset's metadata.
@@ -1703,6 +1991,12 @@ pub struct AssetInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub etag: Option<String>,
+    /// `Some(false)`: the file is stored online only and was not opened, so there is
+    /// no `etag` and the scheme answers 404. Absent where the platform gives no
+    /// signal; never claim "stored locally" from that (ADR-0018 C7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub local: Option<bool>,
 }
 
 /// Arguments to `read_asset_range`: the PDF transport on every platform
@@ -1854,6 +2148,9 @@ pub enum GitignoreOffer {
     Declined,
     /// Show the offer.
     Offer,
+    /// The ignore file cannot be read without downloading it, or at all, so no offer is
+    /// made this time (ADR-0018 C1).
+    Unavailable,
 }
 
 /// `append_gitignore_entry() -> Result<GitignoreAppended, IpcError>`

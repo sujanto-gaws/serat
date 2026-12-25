@@ -87,6 +87,7 @@ fn map_entry(entry: TreeEntry) -> ipc::TreeEntry {
         name: entry.name,
         kind: map_kind(entry.kind),
         sidecar: entry.sidecar,
+        local: entry.local,
     }
 }
 
@@ -444,6 +445,8 @@ pub struct TreeFeed {
     populating: AtomicU32,
     /// `on_stopped` has fired for this `open`.
     stopped: AtomicBool,
+    /// The index's online-only paths, kept for a session that starts later.
+    not_local: Mutex<std::collections::HashSet<String>>,
 }
 
 impl std::fmt::Debug for FeedConfig {
@@ -479,6 +482,7 @@ impl TreeFeed {
             marks: Mutex::new(TreeMarks::default()),
             populating: AtomicU32::new(0),
             stopped: AtomicBool::new(false),
+            not_local: Mutex::default(),
         })
     }
 
@@ -577,6 +581,7 @@ impl TreeFeed {
             paths.apply(&out);
             sink.push(out);
         }));
+        session.set_not_local(self.not_local().clone());
         {
             let mut state = self.state();
             if let Some(old) = state.active.take() {
@@ -737,13 +742,34 @@ impl TreeFeed {
                 } else {
                     TreeKind::Asset
                 };
+                // From the stat above: a watcher event pays for no second one.
+                let local = (!meta.is_dir())
+                    .then(|| vault.locality_of(path.as_str(), &meta))
+                    .flatten();
                 // The unconditional rescan after a created directory.
-                let _ = session.created(path.as_str(), kind).run(&session, vault);
+                let _ = session
+                    .created_with_local(path.as_str(), kind, local)
+                    .run(&session, vault);
             }
             None => session.deleted(path.as_str()),
         }));
         if outcome.is_err() || session.is_poisoned() {
             self.restart_if_poisoned();
+        }
+    }
+
+    fn not_local(&self) -> std::sync::MutexGuard<'_, std::collections::HashSet<String>> {
+        self.not_local
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The index's online-only paths: the entries shown differently are sent again.
+    pub fn set_not_local(self: &Arc<Self>, paths: &[String]) {
+        let paths: std::collections::HashSet<String> = paths.iter().cloned().collect();
+        self.not_local().clone_from(&paths);
+        if let Some(session) = self.session() {
+            session.set_not_local(paths);
         }
     }
 
@@ -1269,6 +1295,7 @@ mod tests {
                         name: format!("note-with-a-longish-name-{i:05}.md"),
                         kind: TreeKind::Note,
                         sidecar: false,
+                        local: None,
                     })
                     .collect(),
             })

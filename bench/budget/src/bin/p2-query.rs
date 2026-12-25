@@ -113,20 +113,26 @@ const SHAPES: &[Shape] = &[
         "folder-sort-by-in-rollup",
         "from folder:\"{folder}\" let n = rollup(in, count) select title, n sort n desc",
     ),
-    shape(
-        "folder-sort-by-sum-rollup",
-        "from folder:\"{folder}\" let n = rollup(out.est, sum) select title, n sort n desc",
-    ),
-    shape(
-        "folder-sort-by-task-sum-rollup",
-        "from folder:\"{folder}\" let n = rollup(out.tasks[status != \"done\"].est, sum) \
+    Shape {
+        name: "folder-sort-by-sum-rollup",
+        text: "from folder:\"{folder}\" let n = rollup(out.est, sum) select title, n sort n desc",
+        rows: 500,
+        remainder: Some("from folder:\"{folder}\" select title"),
+    },
+    Shape {
+        name: "folder-sort-by-task-sum-rollup",
+        text: "from folder:\"{folder}\" let n = rollup(out.tasks[status != \"done\"].est, sum) \
          select title, n sort n desc",
-    ),
-    shape(
-        "folder-sort-by-filtered-count",
-        "from folder:\"{folder}\" let n = rollup(out[type = \"meeting\"], count) \
+        rows: 500,
+        remainder: Some("from folder:\"{folder}\" select title"),
+    },
+    Shape {
+        name: "folder-sort-by-filtered-count",
+        text: "from folder:\"{folder}\" let n = rollup(out[type = \"meeting\"], count) \
          select title, n sort n desc",
-    ),
+        rows: 500,
+        remainder: Some("from folder:\"{folder}\" select title"),
+    },
     shape(
         "typed-sort-by-in-rollup",
         "from type:project let n = rollup(in, count) select title, n sort n desc",
@@ -199,21 +205,17 @@ const OWED: &[Owed] = &[
         "#297",
         "#242 review 103/152, #297 probe 103/161",
     ),
-    owed(
-        "folder-sort-by-sum-rollup",
-        "#298",
-        "#297 probe 649 p50 (lowered SQL, script), #242 561/1014",
-    ),
-    owed(
-        "folder-sort-by-task-sum-rollup",
-        "#298",
-        "#297 probe 553 p50 (lowered SQL, script), #242 378/502",
-    ),
-    owed(
-        "folder-sort-by-filtered-count",
-        "#298",
-        "#297 probe 167 p50 (lowered SQL, script), #242 145/165",
-    ),
+];
+
+/// TC-036-ROLL-SUM, -TASKS and -FILTER (PRD v1.20, #298): reported, never asserted,
+/// with the remainder asserted in their place. **Interim:** by name, whatever the
+/// estimate, until #301 prices a folder or link source by its real row count. #301
+/// removes this list; from then such a shape is exempt only above the warn tier, by
+/// what its `Plan` says its rollup reads.
+const REPORTED_BY_NAME: &[&str] = &[
+    "folder-sort-by-sum-rollup",
+    "folder-sort-by-task-sum-rollup",
+    "folder-sort-by-filtered-count",
 ];
 
 fn owed_row(name: &str) -> Option<&'static Owed> {
@@ -388,14 +390,20 @@ fn measure_all(work: &Path, mode: Mode) -> Result<(), String> {
             .text
             .replace("{folder}", &folder)
             .replace("{hub}", &hub);
-        let (p95, exempt) = timed(&reader, &sizes, shape.name, &text, shape.rows)?;
+        let (p95, by_plan) = timed(&reader, &sizes, shape.name, &text, shape.rows)?;
+        let by_name = REPORTED_BY_NAME.contains(&shape.name);
+        if by_name {
+            println!("{}: reported by name until #301 (PRD v1.20)", shape.name);
+        }
+        let exempt = by_plan || by_name;
         if !exempt {
             judge(shape.name.to_owned(), p95);
         }
         match shape.remainder {
             Some(rest) => {
+                let rest = rest.replace("{folder}", &folder);
                 let name = format!("{}-remainder", shape.name);
-                let (p95, still) = timed(&reader, &sizes, &name, rest, shape.rows)?;
+                let (p95, still) = timed(&reader, &sizes, &name, &rest, shape.rows)?;
                 if still {
                     return Err(format!("{name} is itself exempt, so nothing gates it"));
                 }
@@ -516,6 +524,17 @@ mod tests {
         let narrowed =
             plan("from folder:\"a\" let n = rollup(out, count) select title, n sort n desc");
         assert!(!exempt(&narrowed, WARN_WORK + 1));
+    }
+
+    /// PRD v1.20: a row reported by name has a remainder to assert, and is not owed.
+    #[test]
+    fn a_row_reported_by_name_is_gated_through_its_remainder() {
+        for name in REPORTED_BY_NAME {
+            let found: Vec<_> = SHAPES.iter().filter(|s| s.name == *name).collect();
+            assert_eq!(found.len(), 1, "{name}");
+            assert!(found[0].remainder.is_some(), "{name}");
+            assert!(Mode::Gated.takes(name), "{name}");
+        }
     }
 
     /// ADR-0019 amendment of 2026-12-25: every owed row names a shape and a task, and

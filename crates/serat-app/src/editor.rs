@@ -55,6 +55,9 @@ pub struct Base {
     pub hash: ContentHash,
     /// Its text. Shared, so keeping several costs the notes' size once each.
     pub text: Arc<str>,
+    /// The file's mtime when it held this text: with the length, what says an
+    /// online-only file has not changed without reading it (ADR-0018 item 5).
+    pub mtime_ms: i64,
 }
 
 #[derive(Debug, Default)]
@@ -216,7 +219,9 @@ impl Editor {
     pub fn note_opened(&self, args: &NoteBufferArgs) -> Result<(), IpcError> {
         let path = markdown(&args.path)?;
         let hash = parse_hash(&args.base_hash)?;
-        let loaded = self.vault.read_hydrating(&path).map_err(from_vault_error)?;
+        // Never a download: a restored pane registers its base once the user has
+        // opened the file (ADR-0018 C8).
+        let loaded = self.vault.read(&path).map_err(from_vault_error)?;
         if loaded.meta.hash != hash {
             return Err(IpcError::StaleHash {
                 path: path.to_string(),
@@ -231,6 +236,7 @@ impl Editor {
             Base {
                 hash,
                 text: text.into(),
+                mtime_ms: loaded.meta.mtime_ms,
             },
         );
         Ok(())
@@ -291,6 +297,7 @@ impl Editor {
                         Base {
                             hash: new_hash,
                             text: text.into(),
+                            mtime_ms: wrote.mtime_ms,
                         },
                     );
                 }
@@ -345,6 +352,15 @@ impl Editor {
         path: &VaultPath,
         base: &Base,
     ) -> Result<Option<ExternalChange>, IpcError> {
+        // The stat before the read (ADR-0018 item 5): an online-only file that was freed
+        // and not changed has nothing to reconcile, and is not downloaded to prove it.
+        if self.vault.locality(path).ok().flatten() == Some(false)
+            && self.vault.stat(path).is_ok_and(|(mtime_ms, size)| {
+                mtime_ms == base.mtime_ms && size == base.text.len() as u64
+            })
+        {
+            return Ok(None);
+        }
         for _ in 0..DIFF_ATTEMPTS {
             match self.vault.diff_against_disk(path, base.hash, &base.text) {
                 Ok(None) => return Ok(None),
@@ -363,6 +379,7 @@ impl Editor {
                         Base {
                             hash: new_hash,
                             text: text.into(),
+                            mtime_ms: loaded.meta.mtime_ms,
                         },
                     );
                     return Ok(Some(ExternalChange::Changed {
@@ -413,6 +430,7 @@ impl Editor {
             Base {
                 hash: disk_hash,
                 text: disk.into(),
+                mtime_ms: loaded.meta.mtime_ms,
             },
         );
         Ok(script.edits.into_iter().map(to_patch).collect())
@@ -775,6 +793,7 @@ mod tests {
         let base = |n: u8| Base {
             hash: serat_vault::hash_bytes(&[n]),
             text: String::from("t").into(),
+            mtime_ms: 0,
         };
         buffers.opened(&path, base(0));
         for n in 1..=5 {
@@ -870,5 +889,40 @@ mod tests {
             ))
             .expect("saved again");
         assert!(phases::finish().is_empty());
+    }
+
+    /// A pane on `a.md`, then the file marked online-only.
+    fn freed(text: &[u8]) -> (Fixture, NoteBufferArgs) {
+        let fx = fixture(&[("a.md", text)]);
+        let args = NoteBufferArgs {
+            path: "a.md".to_owned(),
+            base_hash: hash_bytes(text).to_hex(),
+        };
+        fx.editor.note_opened(&args).expect("opened");
+        let vault = Vault::open(fx.dir.path())
+            .expect("open")
+            .with_not_local(|_| true);
+        let base = fx.editor.buffers.newest(&markdown("a.md").expect("path"));
+        let editor = Editor::new(Arc::new(vault), "v1".to_owned(), Arc::default());
+        editor
+            .buffers
+            .opened(&markdown("a.md").expect("path"), base.expect("base"));
+        (Fixture { editor, ..fx }, args)
+    }
+
+    #[test]
+    fn a_freed_unchanged_note_is_reconciled_without_being_read() {
+        let (fx, args) = freed(b"one\n");
+        assert_eq!(fx.editor.request_external_diff(&args), Ok(None));
+        assert_eq!(fx.editor.vault.byte_opens(), 0);
+    }
+
+    #[test]
+    fn a_remote_edit_to_a_freed_note_is_downloaded_and_announced() {
+        let (fx, args) = freed(b"one\n");
+        fs::write(fx.dir.path().join("a.md"), "one\ntwo\n").expect("remote edit");
+        let change = fx.editor.request_external_diff(&args).expect("diff");
+        assert!(matches!(change, Some(ExternalChange::Changed { .. })));
+        assert!(fx.editor.vault.byte_opens() > 0);
     }
 }
