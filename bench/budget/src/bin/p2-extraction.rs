@@ -9,7 +9,8 @@
 //! so each real worker has an arm of its own, cold and warm: PDF (#257) over a
 //! three-page fixture, CSV (#292) over 20,000 generated rows, DOCX (#307) over a
 //! generated document of some 200 pages, XLSX (#314) over a generated workbook of
-//! 50,000 cells, PPTX (#320) over a generated deck of 300 slides.
+//! 50,000 cells, PPTX (#320) over a generated deck of 300 slides, EPUB (#323) over a
+//! generated book of 200 chapters.
 //!
 //! Arms: cold (empty cache) one asset at a time; warm (full cache, "cache read
 //! time"); cold again with four supervising threads. PNG and JPEG have no extractor.
@@ -247,6 +248,68 @@ fn pptx() -> Result<Vec<u8>, String> {
     parts.push((
         "ppt/_rels/presentation.xml.rels".to_owned(),
         format!("<Relationships>{rels}</Relationships>"),
+    ));
+    let parts: Vec<(&str, String)> = parts
+        .iter()
+        .map(|(name, content)| (name.as_str(), content.clone()))
+        .collect();
+    package(&parts)
+}
+
+/// Chapters of the EPUB fixture.
+const EPUB_CHAPTERS: u32 = 200;
+
+/// A book: each chapter a heading, two sections of four paragraphs, a list and on every
+/// fifth a table.
+fn epub() -> Result<Vec<u8>, String> {
+    let xhtml = "xmlns=\"http://www.w3.org/1999/xhtml\"";
+    let mut parts = Vec::new();
+    let (mut manifest, mut spine) = (String::new(), String::new());
+    for chapter in 1..=EPUB_CHAPTERS {
+        let seed = chapter * 100;
+        let mut body = format!("<h1>Chapter {chapter}</h1>");
+        for section in 0..2 {
+            let _ = write!(body, "<h2>Section {section}</h2>");
+            for n in 0..4 {
+                let _ = write!(body, "<p>{}</p>", prose(seed + section * 4 + n, 500));
+            }
+        }
+        body.push_str("<ul>");
+        for n in 0..5 {
+            let _ = write!(body, "<li>{}</li>", prose(seed + 20 + n, 60));
+        }
+        body.push_str("</ul>");
+        if chapter % 5 == 0 {
+            body.push_str("<table>");
+            for row in 0..10 {
+                body.push_str("<tr>");
+                for column in 0..4 {
+                    let _ = write!(body, "<td>{}</td>", prose(row * 4 + column, 12));
+                }
+                body.push_str("</tr>");
+            }
+            body.push_str("</table>");
+        }
+        parts.push((
+            format!("OEBPS/c{chapter}.xhtml"),
+            format!(
+                "<!DOCTYPE html><html {xhtml}><head><title>{chapter}</title></head><body>{body}</body></html>"
+            ),
+        ));
+        let _ = write!(
+            manifest,
+            "<item id=\"c{chapter}\" href=\"c{chapter}.xhtml\" media-type=\"application/xhtml+xml\"/>"
+        );
+        let _ = write!(spine, "<itemref idref=\"c{chapter}\"/>");
+    }
+    parts.push((
+        "META-INF/container.xml".to_owned(),
+        "<container><rootfiles><rootfile full-path=\"OEBPS/book.opf\"/></rootfiles></container>"
+            .to_owned(),
+    ));
+    parts.push((
+        "OEBPS/book.opf".to_owned(),
+        format!("<package><manifest>{manifest}</manifest><spine>{spine}</spine></package>"),
     ));
     let parts: Vec<(&str, String)> = parts
         .iter()
@@ -651,6 +714,7 @@ fn run() -> Result<(), String> {
     worker_arm(&scratch, Format::Docx, &docx()?)?;
     worker_arm(&scratch, Format::Xlsx, &xlsx()?)?;
     worker_arm(&scratch, Format::Pptx, &pptx()?)?;
+    worker_arm(&scratch, Format::Epub, &epub()?)?;
     let index = scratch.join("index");
     queued("cold", &index, extractor("queue")?, &assets)?;
     queued("warm", &index, extractor("queue")?, &assets)?;
