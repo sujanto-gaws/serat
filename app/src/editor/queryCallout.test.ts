@@ -1,7 +1,6 @@
 // Task #308 (FR-STR-10, US-13, block targets): `sq` fences inside callouts render as query blocks, and `#^id`
 // link targets find their block. The document is never touched (C-01, C-04).
 
-import { ensureSyntaxTree } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { flushPromises } from "@vue/test-utils";
@@ -13,6 +12,7 @@ import { focusQueryResult, queryHost, type QueryHost } from "@/editor/queryBlock
 import { QUERY_SETTLE_MS, QueryRunner } from "@/editor/queryRunner";
 import type { QueryAnswer } from "@/ipc/generated/QueryAnswer";
 import { blockOffsetsById } from "@/overlays/headingTarget";
+import { parsed } from "@/test/parse";
 
 const ANSWER: QueryAnswer = {
   columns: [{ name: "title", kind: "text" }],
@@ -34,8 +34,7 @@ async function open(doc: string, answer: (args: { text: string }) => Promise<Que
   const query = vi.fn(answer);
   const host: QueryHost = { runner: new QueryRunner({ query }), actions: { openPath: vi.fn(), openLink: vi.fn() }, getPath: () => "q.md" };
   const state = EditorState.create({ doc, selection: { anchor: doc.length }, extensions: [seratMarkdown(), queryHost.of(host), blockWidgetsExtension()] });
-  ensureSyntaxTree(state, state.doc.length, 5000);
-  const view = new EditorView({ state, parent: document.body });
+  const view = new EditorView({ state: parsed(state), parent: document.body });
   views.push(view);
   await vi.advanceTimersByTimeAsync(QUERY_SETTLE_MS);
   await flushPromises();
