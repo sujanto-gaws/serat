@@ -55,6 +55,7 @@
   --serat-surface-pending-stripe: var(--serat-neutral-100);
   --serat-border-hairline: var(--serat-neutral-200);
   --serat-border-strong: var(--serat-neutral-300);
+  --serat-border-input: var(--serat-neutral-500);
   --serat-border-focus: var(--serat-indigo-600);
   --serat-text-primary: var(--serat-neutral-900);
   --serat-text-secondary: var(--serat-neutral-600);
@@ -223,14 +224,6 @@
   --serat-lp-quote-rule-width: 2px;
   --serat-lp-quote-indent: var(--serat-space-5);
   --serat-lp-link-underline-alpha: 60%;
-
-  /* Aliases for names app/src already references (blockWidgets.ts, links.ts,
-     CodeMirrorEditor.vue, overlay.css). They are not new roles. Retire each
-     alias when its caller moves to the canonical name above. */
-  --serat-accent: var(--serat-accent-interactive);
-  --serat-link: var(--serat-text-link);
-  --serat-rust: var(--serat-accent-error);
-
 }
 
 @media (prefers-reduced-motion: reduce) {

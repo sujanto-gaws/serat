@@ -842,28 +842,28 @@ function updateBlockWidgets(value: BlockWidgetState, tr: Transaction): BlockWidg
   }
 }
 
-/** Minimal widget styling (serat-identity.md tokens, with fallbacks). Injected
+/** Minimal widget styling (serat-identity.md tokens). Injected
  * by CodeMirror into the editor's shadow root, so it needs no CSP exception. */
 const widgetTheme = EditorView.baseTheme({
   ".serat-table-widget": { borderCollapse: "collapse", margin: "0.4em 0" },
   ".serat-table-widget th, .serat-table-widget td": {
-    border: "1px solid var(--serat-border-hairline, #ddd)",
+    border: "1px solid var(--serat-border-hairline)",
     padding: "2px 8px",
     textAlign: "left",
   },
   ".serat-table-widget th": { fontWeight: "600" },
   ".serat-embed-widget": { maxWidth: "100%", verticalAlign: "middle" },
   ".serat-callout": {
-    borderLeft: "3px solid var(--serat-accent, #4a6fa5)",
-    background: "var(--serat-surface-raised, rgba(0,0,0,0.04))",
+    borderLeft: "3px solid var(--serat-accent-interactive)",
+    background: "var(--serat-surface-raised)",
     padding: "4px 10px",
     margin: "0.4em 0",
   },
   ".serat-callout-title": { fontWeight: "600" },
-  // Fold glyph, count, focus (editor.md "Callouts and the fold marker"): tokens with fallbacks.
+  // Fold glyph, count, focus (editor.md "Callouts and the fold marker").
   ".serat-callout-foldable .serat-callout-title": { display: "flex", alignItems: "center", cursor: "default" },
   ".serat-callout-foldable .serat-callout-title:focus-visible": {
-    outline: "2px solid var(--serat-border-focus, #24457e)",
+    outline: "2px solid var(--serat-border-focus)",
     outlineOffset: "1px",
   },
   ".serat-callout-glyph": {
@@ -876,13 +876,13 @@ const widgetTheme = EditorView.baseTheme({
     alignItems: "center",
     justifyContent: "center",
     cursor: "pointer",
-    color: "var(--serat-text-secondary, rgba(22, 25, 27, 0.7))",
+    color: "var(--serat-text-secondary)",
     borderRadius: "var(--serat-radius-sm, 3px)",
   },
   ".serat-callout-glyph:hover, .serat-callout-title:focus-visible .serat-callout-glyph": {
-    color: "var(--serat-accent-interactive, #24457e)",
+    color: "var(--serat-accent-interactive)",
   },
-  ".serat-callout-glyph:hover": { background: "var(--serat-surface-sunken, rgba(22, 25, 27, 0.06))" },
+  ".serat-callout-glyph:hover": { background: "var(--serat-surface-sunken)" },
   ".serat-callout-chevron": {
     display: "block",
     width: "7px",
@@ -898,7 +898,7 @@ const widgetTheme = EditorView.baseTheme({
     paddingLeft: "12px",
     fontSize: "12px",
     fontWeight: "400",
-    color: "var(--serat-text-secondary, rgba(22, 25, 27, 0.7))",
+    color: "var(--serat-text-secondary)",
   },
   ".serat-callout-sep": {
     position: "absolute",

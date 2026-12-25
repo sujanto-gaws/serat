@@ -1017,9 +1017,9 @@ defineExpose({
   gap: 0.5em;
   align-items: center;
   padding: 4px 10px;
-  border: 1px solid var(--serat-border-hairline, #ddd);
-  background: var(--serat-surface-overlay, #fff);
-  box-shadow: var(--serat-elevation-overlay, none);
+  border: 1px solid var(--serat-border-hairline);
+  background: var(--serat-surface-overlay);
+  box-shadow: var(--serat-elevation-overlay);
   font-size: 0.9em;
 }
 .serat-external-dot {
@@ -1032,7 +1032,7 @@ defineExpose({
   padding: 0;
   border: 0;
   border-radius: 50%;
-  background: var(--serat-accent-secondary, #b08d2f);
+  background: var(--serat-accent-secondary);
   cursor: pointer;
 }
 .serat-editor-surface {
@@ -1054,6 +1054,6 @@ defineExpose({
    * rendered descendants, so strict containment is safe and keeps hit-test/layout/paint of the editor keystroke
    * from walking the preview subtree. Its own scrolling is unaffected (overflow:auto clips to the same box). */
   contain: strict;
-  border-left: 1px solid var(--serat-border-hairline, #ddd);
+  border-left: 1px solid var(--serat-border-hairline);
 }
 </style>

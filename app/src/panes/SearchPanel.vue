@@ -368,35 +368,38 @@ defineExpose({ input, run, focus });
 }
 .serat-search-chip {
   font-family: ui-monospace, monospace;
-  color: var(--brass, #c08a47);
+  color: var(--serat-text-primary);
+  background: var(--serat-accent-secondary-bg);
+  border: 1px solid var(--serat-accent-secondary);
+  border-radius: var(--serat-radius-chip);
 }
 .serat-search-hint,
 .serat-search-note {
-  color: var(--serat-text-secondary, #6b7075);
+  color: var(--serat-text-secondary);
 }
 .serat-hit {
   cursor: pointer;
   padding: 4px 6px;
 }
 .serat-hit-focused {
-  background: rgba(36, 69, 126, 0.12);
+  background: var(--serat-surface-selected);
 }
 .serat-hit-folder,
 .serat-hit-kind {
   margin-left: 0.5em;
   font-size: 11px;
-  color: var(--serat-text-tertiary, #8a8f94);
+  color: var(--serat-text-secondary);
 }
 .serat-hit-approx {
   font-size: 11px;
-  color: var(--serat-text-secondary, #6b7075);
+  color: var(--serat-text-secondary);
 }
 .serat-hit-snippet {
   font-family: Georgia, serif;
   font-size: 13px;
 }
 .serat-hit-snippet b {
-  color: var(--indigo, #24457e);
+  color: var(--serat-accent-interactive);
 }
 .serat-hit-field {
   font-family: ui-monospace, monospace;
