@@ -51,6 +51,7 @@ fn a_statement_is_refused_unrun_when_costly_or_out_of_date() {
                         view: View {
                             kind: ViewKind::Table,
                             grouped: false,
+                            group_kind: None,
                             dated: false,
                         },
                         plan: &plan,
@@ -75,6 +76,30 @@ fn a_statement_is_refused_unrun_when_costly_or_out_of_date() {
         }
         other => panic!("{other:?}"),
     }
+
+    // A statement that would write is refused, whoever hands it over.
+    let writes = reader.snapshot(|snapshot| {
+        snapshot.run(
+            &Statement {
+                sql: "DELETE FROM notes",
+                params: &[],
+                columns: &[],
+                view: View {
+                    kind: ViewKind::Table,
+                    grouped: false,
+                    group_kind: None,
+                    dated: false,
+                },
+                plan: &plan,
+                deps: &current,
+            },
+            &sizes,
+        )
+    });
+    assert!(
+        matches!(&writes, Err(e) if e.to_string().contains("would write")),
+        "{writes:?}"
+    );
 
     // Not run: the text is not even SQL.
     let huge = TableSizes {

@@ -7,7 +7,7 @@
 //! caller's.
 //!
 //! Everything happens in one [`Snapshot`], a read transaction on a read-only
-//! connection, never the writer's (ADR-0001, ADR-0002): the declared types and stale
+//! connection, never the writer's (ADR-0001): the declared types and stale
 //! marks the query is compiled against, the link targets it binds and the rows it
 //! returns cannot disagree. The transaction ends with [`Reader::snapshot`], so no
 //! reader pins the WAL (architecture §2.2).
@@ -16,8 +16,7 @@
 //!
 //! [`estimate`] applies lowering.md §8 to the statement's [`Plan`] and the table sizes
 //! before anything runs. Above [`WARN_WORK`] the result is marked expensive and still
-//! runs, which is lowering.md §8's interim default; above [`REFUSE_WORK`] it is refused
-//! unrun. The estimate counts index lookups, at roughly 0.5 µs each on the prototype's
+//! runs; above [`REFUSE_WORK`] it is refused unrun (lowering.md §8). The estimate counts index lookups, at roughly 0.5 µs each on the prototype's
 //! figures (lowering.md §8 "Measured, indicative only").
 
 use std::collections::BTreeMap;
@@ -39,7 +38,8 @@ pub const ROW_CAP: u32 = 500;
 pub const WARN_WORK: u64 = 200_000;
 
 /// Estimated index lookups above which a query is not run: several seconds, and far
-/// beyond a rollup over every note of the 20k vault (about 1.2 million), which warns.
+/// beyond a sort by a rollup over every note of the 20k vault (estimated at 707,000,
+/// about 0.3 s), which warns.
 pub const REFUSE_WORK: u64 = 5_000_000;
 
 /// Row counts the estimate is made from. Counting them scans an index of each table,
@@ -335,6 +335,11 @@ impl Snapshot<'_> {
 
         // Not cached: the text is the user's, and would push the fixed reads out.
         let mut stmt = self.txn.prepare(statement.sql).map_err(sqlite)?;
+        if !stmt.readonly() {
+            return Err(IndexError::Sqlite {
+                message: "the statement would write".to_owned(),
+            });
+        }
         let mut unresolved = Vec::new();
         for (name, param) in statement.params {
             let index =
@@ -370,7 +375,7 @@ impl Snapshot<'_> {
                 truncated = true;
                 break;
             }
-            rows.push(layout.read(row, statement.columns).map_err(sqlite)?);
+            rows.push(layout.read(row, statement).map_err(sqlite)?);
         }
         Ok(QueryOutcome::Rows {
             rows: QueryRows {
@@ -448,7 +453,8 @@ impl Layout {
         })
     }
 
-    fn read(&self, row: &Row<'_>, columns: &[Column]) -> rusqlite::Result<QueryRow> {
+    fn read(&self, row: &Row<'_>, statement: &Statement<'_>) -> rusqlite::Result<QueryRow> {
+        let (columns, view) = (statement.columns, statement.view);
         let source = match (self.note_id, self.base_hash, self.patchable, self.path) {
             (Some(note_id), Some(base_hash), Some(patchable), Some(path)) => Some(RowSource {
                 note_id: row.get(note_id)?,
@@ -477,12 +483,14 @@ impl Layout {
                 })
             })
             .collect::<rusqlite::Result<_>>()?;
-        let extra = |at: Option<usize>| at.map(|at| value(row.get_ref(at)?, None)).transpose();
+        let extra = |at: Option<usize>, kind: Option<ColumnKind>| {
+            at.map(|at| value(row.get_ref(at)?, kind)).transpose()
+        };
         Ok(QueryRow {
             source,
             task_id: self.task_id.map(|at| row.get(at)).transpose()?,
-            group: extra(self.group)?,
-            date: extra(self.date)?,
+            group: extra(self.group, view.group_kind)?,
+            date: extra(self.date, Some(ColumnKind::Date))?,
             cells,
         })
     }
@@ -568,6 +576,7 @@ mod tests {
                     view: serat_core::query::View {
                         kind: serat_core::query::ViewKind::Table,
                         grouped: false,
+                        group_kind: None,
                         dated: false,
                     },
                     plan,

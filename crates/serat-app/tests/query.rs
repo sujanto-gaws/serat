@@ -11,7 +11,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use rusqlite::Connection;
 use serat_app::query::{QueryAnswer, QueryRequest, QueryService, Ran};
-use serat_index::query::{QueryRow, Value};
+use serat_index::query::{QueryRow, TableSizes, Value, WARN_WORK};
 use serat_index::{CommitObserver, IndexHandle, Reader, index_path, rebuild};
 use serat_parse::CommonMarkParser;
 use serde_json::Value as Json;
@@ -93,11 +93,18 @@ fn vault_files(doc: &str, root: &Path) {
 
 impl Fixture {
     fn new() -> Self {
+        Self::with(None)
+    }
+
+    fn with(extra: Option<(&str, &str)>) -> Self {
         let doc = support::repo("grammar/conformance.md");
         let vault = tempfile::tempdir().expect("temp");
         let index = tempfile::tempdir().expect("temp");
         type_notes(&doc, vault.path());
         vault_files(&doc, vault.path());
+        if let Some((path, body)) = extra {
+            write(vault.path(), path, body.as_bytes());
+        }
         let source = serat_vault::Vault::open(vault.path()).expect("vault");
         rebuild(&source, &CommonMarkParser, vault.path(), index.path()).expect("rebuild");
         Self {
@@ -171,6 +178,23 @@ fn line(row: &QueryRow) -> (String, Json) {
     (head, normal(cells))
 }
 
+/// What the text of a case says beyond its query and rows (conformance.md §1): an
+/// extra file, run on a second index, and the task that still owes its rows.
+fn notes_of<'a>(doc: &'a str, name: &str) -> (Option<(&'a str, &'a str)>, bool) {
+    let case = doc
+        .split("\n#### ")
+        .skip(1)
+        .find(|case| case.lines().next().map(str::trim) == Some(name))
+        .expect("case");
+    let case = case.split("\n### ").next().expect("body");
+    let extra = case.split_once("Extra file: `").map(|(_, rest)| {
+        let (path, rest) = rest.split_once('`').expect("path");
+        let (_, body) = rest.split_once("```markdown\n").expect("block");
+        (path, body.split_once("```").expect("end").0)
+    });
+    (extra, case.contains("**Owed:"))
+}
+
 #[test]
 fn every_case_that_runs_returns_its_rows() {
     let fixture = Fixture::new();
@@ -181,7 +205,10 @@ fn every_case_that_runs_returns_its_rows() {
     );
     let mut failures = Vec::new();
     for case in cases {
-        let ran = match fixture.answer(&case.query, case.this.as_deref()) {
+        let (extra, owed) = notes_of(&fixture.doc, &case.name);
+        let second = extra.map(|(path, body)| Fixture::with(Some((path, body))));
+        let run_on = second.as_ref().unwrap_or(&fixture);
+        let ran = match run_on.answer(&case.query, case.this.as_deref()) {
             QueryAnswer::Ran(ran) => ran,
             other => {
                 failures.push(format!("{}: {other:?}", case.name));
@@ -199,8 +226,9 @@ fn every_case_that_runs_returns_its_rows() {
             })
             .collect();
         let got: Vec<(String, Json)> = ran.rows.rows.iter().map(line).collect();
-        if want != got {
-            failures.push(format!("{}: want {want:?}, got {got:?}", case.name));
+        if (want == got) == owed {
+            let owing = if owed { "owed, yet passes: " } else { "" };
+            failures.push(format!("{}: {owing}want {want:?}, got {got:?}", case.name));
         }
         assert!(
             !ran.rows.truncated && ran.rows.unresolved.is_empty(),
@@ -398,4 +426,33 @@ fn the_row_cap_cuts_and_says_so() {
     assert_eq!(ran.rows.rows.len(), 500);
     assert!(ran.rows.truncated);
     assert!(!fixture.ran("from folder:\"many\" limit 500").rows.truncated);
+}
+
+#[test]
+fn a_views_group_key_is_of_its_kind() {
+    let fixture = Fixture::new();
+    let ran = fixture.ran("from tasks select text, done as table group by done");
+    assert!(!ran.rows.rows.is_empty());
+    for row in &ran.rows.rows {
+        assert!(matches!(row.group, Some(Value::Bool(_))), "{row:?}");
+        assert_eq!(row.group.as_ref(), Some(&row.cells[1].value));
+    }
+}
+
+#[test]
+fn a_query_over_the_warning_estimate_runs_and_says_so() {
+    let fixture = Fixture::new();
+    // No joins and no probes: the estimate is the number of notes.
+    for (notes, expensive) in [(WARN_WORK, false), (WARN_WORK + 1, true)] {
+        fixture.service.seed_sizes(TableSizes {
+            notes,
+            ..TableSizes::default()
+        });
+        let ran = fixture.ran("from notes");
+        assert_eq!((ran.work, ran.expensive), (notes, expensive));
+        assert!(!ran.rows.rows.is_empty());
+    }
+    // The next `index.changed` counts again.
+    fixture.service.index_changed();
+    assert!(!fixture.ran("from notes").expensive);
 }

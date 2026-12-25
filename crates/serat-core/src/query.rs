@@ -91,6 +91,8 @@ pub struct View {
     pub kind: ViewKind,
     /// The statement has a column `grp`, its first sort key.
     pub grouped: bool,
+    /// What `grp` holds, when there is one.
+    pub group_kind: Option<ColumnKind>,
     /// The statement has a column `on_date`.
     pub dated: bool,
 }

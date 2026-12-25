@@ -357,6 +357,7 @@ pub(crate) fn lower(
     let mut view = View {
         kind: ViewKind::Table,
         grouped: false,
+        group_kind: None,
         dated: false,
     };
     let (mut group_column, mut date_column) = (None, None);
@@ -390,6 +391,7 @@ pub(crate) fn lower(
         }
     }
     view.grouped = group_column.is_some();
+    view.group_kind = group_column.as_ref().map(|t| column_kind(t.ty));
     view.dated = date_column.is_some();
 
     if grouped {

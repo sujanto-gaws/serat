@@ -8,7 +8,7 @@
 //! against are the types its rows were read under. Call it off the webview thread
 //! (`offload`), with a pool [`Reader`], never the writer.
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serat_core::IndexError;
 use serat_index::Reader;
@@ -67,13 +67,32 @@ pub struct Ran {
 /// Runs queries against one vault's index, keeping the table sizes between them.
 #[derive(Debug, Default)]
 pub struct QueryService {
-    sizes: Mutex<Option<TableSizes>>,
+    cache: Mutex<SizeCache>,
+}
+
+#[derive(Debug, Default)]
+struct SizeCache {
+    /// How many `index.changed` there have been.
+    generation: u64,
+    sizes: Option<TableSizes>,
 }
 
 impl QueryService {
     /// Call on every `index.changed`: the next query counts the tables again.
     pub fn index_changed(&self) {
-        *self.sizes.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        let mut cache = self.cache();
+        cache.generation += 1;
+        cache.sizes = None;
+    }
+
+    /// Put `sizes` in the cache, so a test can price a query of a small vault.
+    #[doc(hidden)]
+    pub fn seed_sizes(&self, sizes: TableSizes) {
+        self.cache().sizes = Some(sizes);
+    }
+
+    fn cache(&self) -> MutexGuard<'_, SizeCache> {
+        self.cache.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Compile `request` against the index `reader` sees and run it.
@@ -86,6 +105,9 @@ impl QueryService {
         reader: &Reader,
         request: &QueryRequest<'_>,
     ) -> Result<QueryAnswer, IndexError> {
+        // Read before the snapshot: sizes counted in a snapshot that an
+        // `index.changed` has overtaken are used once and not kept.
+        let generation = self.cache().generation;
         reader.snapshot(|snapshot| {
             let schema = snapshot.types()?;
             let stale = snapshot.stale_types()?;
@@ -104,17 +126,15 @@ impl QueryService {
                 Ok(compiled) => compiled,
                 Err(diagnostics) => return Ok(QueryAnswer::Refused(diagnostics)),
             };
-            let cached = self
-                .sizes
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone();
+            let cached = self.cache().sizes.clone();
             let sizes = match cached {
                 Some(sizes) => sizes,
                 None => {
                     let sizes = snapshot.table_sizes()?;
-                    *self.sizes.lock().unwrap_or_else(PoisonError::into_inner) =
-                        Some(sizes.clone());
+                    let mut cache = self.cache();
+                    if cache.generation == generation {
+                        cache.sizes = Some(sizes.clone());
+                    }
                     sizes
                 }
             };

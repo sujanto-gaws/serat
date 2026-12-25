@@ -270,7 +270,7 @@ Design goal 4. The compiler returns these with the statement:
 | `row_cap` | The bound of `:cap` |
 | `deps` | What the kinds were taken from (below) |
 
-serat-index adds an estimate from `sqlite_stat1`: S, the rows the source selects, and D, the mean number of links per note. The work is then at most about
+serat-index adds an estimate from the row counts of its tables, counted once and kept until the next `index.changed`: S, the rows the source selects (the notes of the consulted types for a typed source, the tasks for `from tasks`, else every note), and D, the mean number of links per note. The work is then at most about
 
     S x (1 + 2P + E)  +  sum over rollups of R x (1 + D x (3 + 2 x pivots of the rollup))
 
@@ -278,7 +278,7 @@ index lookups, where R is S for a rollup that runs before the limit and `row_cap
 
 **`deps`.** ADR-0021 has the executor compare the `spec_hash` of each type the query consulted. An untyped source consults every type: a new type that declares `rating` changes the kind of `rating`. So `deps` also lists each field looked up on an untyped source, with the kind found (or undeclared, or conflicting), and the executor compares those too. It also refuses a query that consulted a type listed in `types_stale`, whose rows are still being re-coerced; on an untyped source, any row there refuses it (ADR-0021 Amendment 1 §4).
 
-**Over budget: warn, for now.** When the estimate is over a threshold, serat-index adds the warning `expensive` and the query still runs. This is the interim default. Whether it should be refused instead is a product decision: product-analyst rules it by milestone M2. TC-036 (#242) supplies the threshold.
+**Over budget: warn, then refuse.** Above 200,000 estimated lookups, about the 100 ms of NFR-PRF-05, serat-index adds the warning `expensive` and the query still runs. Above 5,000,000 it does not run the query, and the answer is `expensive` with the estimate: several seconds is not something to find out by waiting (design goal 4). Both figures are constants of serat-index (`WARN_WORK`, `REFUSE_WORK`). product-analyst records the two tiers in the PRD (#279).
 
 **Limits.** Beyond any of these the query is refused with `too-large`, so a user never meets SQLite's own error:
 
