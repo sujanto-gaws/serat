@@ -36,8 +36,9 @@ source_and   = source_not , { "and" , source_not } ;
 source_not   = "not" , source_not | source_atom ;
 source_atom  = "type" , ":" , ( name | string )
              | tag                               (* and its subtags *)
-             | "folder" , ":" , string           (* and its subfolders *)
-             | "notes" | "assets"
+             | "folder" , ":" , string           (* and its subfolders; notes and assets *)
+             | "notes"                           (* every Markdown file, sidecars included *)
+             | "assets"                          (* every binary, with or without a sidecar *)
              | "backlinks" , "(" , target , ")"  (* rows that link to the target *)
              | "outlinks"  , "(" , target , ")"  (* rows the target links to *)
              | "(" , source , ")" ;
@@ -69,7 +70,7 @@ select_clause = "select" , select_item , { "," , select_item } ;
 select_item   = expr , [ "as" , string ] ;       (* the string is the heading *)
 sort_clause   = "sort" , sort_key , { "," , sort_key } ;
 sort_key      = expr , [ "asc" | "desc" ] ;
-limit_clause  = "limit" , integer ;              (* at least 1 *)
+limit_clause  = "limit" , integer ;              (* at least 1. Not in FR-STR-06's list: ADR-0022 *)
 
 
 (* ===== view ===== *)

@@ -13,7 +13,7 @@ The rows and the shape described here are normative. The exact SQL text and the 
 2. **No text from the query enters the SQL.** Strings, numbers, dates, field names, type names, tags and folders are all bound parameters. Result columns are called `c1`, `c2`, ..., and headings travel beside the statement. The only text that varies is chosen from the compiler's own constants (FR-STR-09).
 3. **No SQL function is registered.** Only SQLite built-ins are used, so there is nothing for a query to call into (C-03).
 4. **Every condition is true or false.** A missing value never makes a condition unknown (§4).
-5. **The order of the rows is total.** Every sort ends in `path`, then the task id.
+5. **The order of the rows is total.** Every sort ends in `path`, then the task id. Folded groups have neither, so their sort ends in the group keys, which are unique.
 
 ## 2. Parameters
 
@@ -76,13 +76,23 @@ A comparison between different kinds is `kind-mismatch`. A Text field compared w
 
 A positive place is a `where` condition reached through `and` and `or` alone. There, SQL cannot tell unknown from false, so the wrapper would change nothing except to hide the index.
 
+**A Date may carry a time.** `val_date` holds `2026-03-10` or `2026-03-10T09:00` (ADR-0021), and comparison is by that text. The rule this gives: **a bare day is the start of the day.** So for a value of `2026-03-10T09:00`:
+
+| Condition | Result |
+|---|---|
+| `due <= 2026-03-10`, `due = 2026-03-10` | false |
+| `due < 2026-03-11` | true: the way to include the whole day |
+| `due + 0d = 2026-03-10` | true: date arithmetic drops the time, at the price of the index |
+
+A midnight written out, `2026-03-10T00:00`, sorts just after the bare day and is not equal to it.
+
 Text comparison is exact. `contains`, `starts_with` and `ends_with`, tags in frontmatter and text sorting ignore case for ASCII letters only, because SQLite's own functions do no more and rule 3 forbids adding one. Tags in the body use `dst_fold` and so fold all of Unicode.
 
 ## 5. The seven passes
 
 None of them loops over anything but the query's own text.
 
-**1. Resolve the source.** Rows come from `notes n`, or from `tasks k JOIN notes n`. A sidecar row stands for its asset (ADR-0005): `LEFT JOIN notes a ON a.sidecar_path = n.path` supplies the asset's path, name, size and date, and an asset that has a sidecar is not returned a second time. The fields are the sidecar's, and so are the bytes a write would patch.
+**1. Resolve the source.** Rows come from `notes n`, or from `tasks k JOIN notes n`. A sidecar row stands for its asset (ADR-0005): `LEFT JOIN notes a ON a.sidecar_path = n.path` supplies the asset's path, name, size and date, and an asset that has a sidecar is not returned a second time. `notes` selects every Markdown file, sidecars included; `assets` selects every binary; type, tag, folder and link sources select both, except that only a Markdown file has a type or a tag. The fields are the sidecar's, and so are the bytes a write would patch.
 
 **2. Collect the referenced field keys**, once each, per row source. The main query and each rollup have their own set.
 
@@ -105,7 +115,11 @@ LEFT JOIN fields f1 ON f1.note_id = n.id AND f1.key = :p1
 
 `IN` counts a note linked three times once. The row itself is not its own neighbour. Over nothing, `sum` and `count` are 0, and `min`, `max` and `avg` are missing.
 
-**5. Bind lets in CTEs.** `base` holds the source, the pivots and every `where` that uses no let. A let that uses only fields goes in `l1`; one that uses a let of `l1` goes in `l2`, and so on, so each is computed once. A condition on a let applies at the next level up. So a rollup runs only for rows that passed the plain conditions. The CTEs are `MATERIALIZED`, because otherwise SQLite may copy a rollup into each place that names it.
+**5. Bind lets in CTEs.** `base` holds the source, the pivots and every `where` that uses no let. A let that uses only fields goes in `l1`; one that uses a let of `l1` goes in `l2`, and so on, so each is computed once. A condition on a let applies at the next level up. So a rollup runs only for rows that passed the plain conditions.
+
+**A let used only by `select` is computed after the limit.** If no `where`, `sort`, `on` or `group by` needs it, directly or through another let, it cannot affect which rows are returned. The compiler then sorts and limits in a CTE `pg`, computes these lets over it in `d1`, `d2`, ..., and sorts again. So a rollup that is only shown runs for the rows shown, not for the whole source. In a folded query every let is computed first.
+
+The CTEs are `MATERIALIZED`, because otherwise SQLite may copy a rollup into each place that names it.
 
 **6. Choose the value column** from the kind (§3).
 
@@ -216,20 +230,35 @@ Design goal 4. The compiler returns these with the statement:
 | `source` | Type, tag, folder, link, tasks, or a scan of all notes |
 | `pivots` | Field joins, P |
 | `probes` | `EXISTS`, `len` and per-cell counts, E |
-| `rollups` | For each: direction, whether it reads tasks, and its own pivots |
+| `rollups` | For each: direction, whether it reads tasks, its own pivots, and whether it runs before or after the limit |
 | `stages` | Let levels |
 | `row_cap` | The bound of `:cap` |
 | `deps` | What the kinds were taken from (below) |
 
 serat-index adds an estimate from `sqlite_stat1`: S, the rows the source selects, and D, the mean number of links per note. The work is then at most about
 
-    S x (1 + 2P + E)  +  S x (sum over rollups of 1 + D x (3 + 2 x pivots of the rollup))
+    S x (1 + 2P + E)  +  sum over rollups of R x (1 + D x (3 + 2 x pivots of the rollup))
 
-index lookups. Nothing in it depends on the data except S and D, because the grammar has no recursion and a rollup is one hop. It is an estimate and not a promise: D is a mean, and a hub note exceeds it. The inspector shows the plan, the estimate and the real statement. Queries run on the read-only pool, never on the writer or the editor's path (ADR-0001, design goal 2).
+index lookups, where R is S for a rollup that runs before the limit and `row_cap` for one that runs after. Nothing in it depends on the data except S and D, because the grammar has no recursion and a rollup is one hop. It is an estimate and not a promise: D is a mean, and a hub note exceeds it. The inspector shows the plan, the estimate and the real statement. Queries run on the read-only pool, never on the writer or the editor's path (ADR-0001, design goal 2).
 
 **`deps`.** ADR-0021 has the executor compare the `spec_hash` of each type the query consulted. An untyped source consults every type: a new type that declares `rating` changes the kind of `rating`. So `deps` also lists each field looked up on an untyped source, with the kind found (or undeclared, or conflicting), and the executor compares those too.
 
-**Limits.** Beyond any of these the query is refused with `too-large`: 16 KiB of text, 40 distinct keys in one row source, 8 rollups, 32 lets, 64 levels of nesting. SQLite joins at most 64 tables, which fixes the second. The others are chosen, not measured.
+**Over budget: warn, for now.** When the estimate is over a threshold, serat-index adds the warning `expensive` and the query still runs. This is the interim default. Whether it should be refused instead is a product decision: product-analyst rules it in #236, by milestone M2. TC-036 (#242) supplies the threshold.
+
+**Limits.** Beyond any of these the query is refused with `too-large`, so a user never meets SQLite's own error:
+
+| Limit | Value | Why |
+|---|---|---|
+| Query text | 16 KiB | Chosen |
+| Distinct field keys in one row source | 40 | SQLite joins at most 64 tables; 63 keys failed |
+| Columns in `select` | 100 | Each takes up to four result columns, and SQLite allows 2,000; 510 failed |
+| Keys in `group by`, keys in `sort` | 16 each | Chosen |
+| Rollups; lets | 8; 32 | Chosen |
+| Nesting of calls, parentheses, `not` and unary `-` | 64 | A level can become five in SQL |
+| Operands in one flat chain | 200 | SQLite's expression depth is 1,000, and a chain of n operands is n deep; 1,000 failed. Applies to `and`, `or`, `+ -`, `* /` and `concat`. The source and all `where` conditions count together, because they become one `AND` |
+| Emitted SQL | 256 KiB, checked while it is built | `starts_with` and `ends_with` repeat their arguments, so nesting them multiplies: 20 levels gave 3.3 MiB |
+
+The failures were observed on SQLite 3.55.0 with default limits; queries of 200 operands, 100 columns and 64 levels ran.
 
 ### Measured, indicative only
 
@@ -237,20 +266,21 @@ A synthetic index: 20,000 notes (700 projects, 4,000 task notes), 80,000 tasks, 
 
 | Query | Rows | p50 ms | p95 ms |
 |---|---|---|---|
-| reference | 274 | 12.6 | 17.7 |
-| typed, 3 fields, 500 rows | 500 | 5.3 | 7.2 |
-| typed, 20 pivots, 500 rows | 500 | 20.5 | 21.1 |
-| range on typed Date | 492 | 9.5 | 9.8 |
-| untyped, all notes, 3 fields | 500 | 72.6 | 77.1 |
-| tag | 500 | 62.6 | 64.8 |
-| folder | 500 | 3.5 | 4.6 |
-| open tasks | 500 | 37.2 | 37.6 |
-| rollup, 700 projects | 500 | 30.4 | 34.1 |
-| rollup over all notes | 500 | 669.3 | 693.0 |
-| fold | 30 | 35.3 | 37.2 |
+| reference | 274 | 13.6 | 14.9 |
+| typed, 3 fields, 500 rows | 500 | 4.3 | 5.2 |
+| typed, 20 pivots, 500 rows | 500 | 13.1 | 14.9 |
+| range on typed Date | 492 | 9.6 | 10.8 |
+| untyped, all notes, 3 fields | 500 | 72.7 | 78.0 |
+| tag | 500 | 57.9 | 63.7 |
+| folder | 500 | 3.3 | 3.6 |
+| open tasks | 500 | 36.2 | 39.0 |
+| rollup, 700 projects | 500 | 27.2 | 27.7 |
+| rollup over all notes | 500 | 587.9 | 685.4 |
+| rollup over all notes, only shown | 500 | 28.9 | 36.2 |
+| fold | 30 | 30.4 | 38.5 |
 
 - A date range on an untyped source starts from `ix_fields_key_date`, which is FR-STR-05's indexed range scan. With `from type:x`, the planner started from `ix_notes_type` instead.
-- **A rollup over every note is far outside the budget.** It is legal, it is predictable from the plan (S is the whole vault), and it does not block typing. Whether the view should warn, or refuse, above some estimate is for TC-036 to inform. The remedy in the query is a narrower source.
+- **A rollup over every note is far outside the budget.** It is legal, it is predictable from the plan (S is the whole vault), and it does not block typing. It warns, by the rule above. The remedy in the query is a narrower source, or not sorting by the rollup: the same rollup only shown runs after the limit and is within the budget.
 
 ## 9. Diagnostics
 
@@ -266,8 +296,8 @@ Each has a code, a byte range in the query text and a message. An error stops th
 | `wrong-arity` | A function has the wrong number of arguments |
 | `let-before-definition`, `duplicate-name` | A let is used above its line, or takes a name in use |
 | `not-grouped` | A plain field after `group by`, or an aggregate without one |
-| `empty-source` | The source can select no row |
+| `empty-source` | An `and` in the source joins types that exclude each other. It points at the `type:` that conflicts with what stands before it |
 | `no-this` | `this` where no note holds the query |
 | `too-large` | §8 |
 
-Warnings: `undeclared-field`, `kind-conflict`, `unknown-value`, and `unresolved-link` when parameters are bound.
+Warnings: `undeclared-field`, `kind-conflict`, `unknown-value`, and, from serat-index, `unresolved-link` and `expensive`.
