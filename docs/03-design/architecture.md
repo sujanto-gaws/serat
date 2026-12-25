@@ -447,7 +447,7 @@ The cost is a read and a hash inside NFR-PRF-03's window, and it is now **a meas
 
 The watcher sees the event and, if step 4 has already happened, drops it (§3.2) — which is the whole of the interaction between the two paths, and is an optimisation rather than a load-bearing step. If the watcher gets there first it matches nothing, the event proceeds, and the note is indexed a second time from disk: wasteful and correct. Nothing is coalesced because there is nothing to coalesce: one save is one write is one set of rows.
 
-Two consequences, stated because each looks like a bug otherwise. If another process modifies the file between our rename and our load, we index **their** bytes and record **their** hash as our echo — so the watcher event carrying those bytes is suppressed, correctly, because the index already holds exactly what is on disk. Under the in-memory variant the same race indexes *our* bytes and the watcher then corrects it, one reindex later. **Re-reading is the better half of that trade and it was not the reason the read was chosen**, which is worth saying so nobody removes it for performance without noticing what else goes. And the save path must never call `flush()`: waiting for the writer to drain would put the index back on the keystroke path, which design goal 2 forbids. The UI reports "saved" when the rename completes and learns "indexed" from `index.changed`. Those are two different facts and the interface should not pretend otherwise (§2.2).
+Two consequences, stated because each looks like a bug otherwise. If another process modifies the file between our rename and our load, we index **their** bytes and record **their** hash as our echo — so the watcher event carrying those bytes is suppressed, correctly, because the index already holds exactly what is on disk. Under the in-memory variant the same race indexes *our* bytes and the watcher then corrects it, one reindex later. **Re-reading is the better half of that trade and it was not the reason the read was chosen**, which is worth saying so nobody removes it for performance without noticing what else goes. And the save path must never call `flush()`: waiting for the writer to drain would put the index back on the keystroke path, which design goal 2 forbids. The UI reports "saved" when the rename completes and learns "indexed" from `index.changed`. Those are two different facts and the interface should not pretend otherwise (§2.2). **Both consequences hold for a view's field write** (ADR-0008 Amendment 1 §6): the row shows the other program's value and undo of our write is refused as stale, and the cell reports *written* when the command returns, never *indexed*.
 
 **Where the parse runs, and what the command waits for (task #173, ADR-0020).** Task #172 found that on a 5,000-line note 87.5% of the release `save_patch` command (42.7 of 48.8 ms p50) is steps 2 and 3, about 31 ms of it the parse, on the command thread. ADR-0020 keeps it there in P1: nothing the command returns depends on it, the command already runs off the webview's thread, moving it would not shorten NFR-PRF-03's interval, and the close guarantee rests on the submit happening inside the command, and the ordering against the watcher (a timing bound, not a guarantee: see §Open design questions) would only widen with a worker. It narrows the slot mutex so the parse no longer holds it, and makes the writer's commit observer the one producer of `index.changed` outside a rebuild, so every announcement follows its commit. The phase table below keeps its meaning: read, parse and submit run in the command; wake, statements, `COMMIT`, checkpoint and post-commit run on the writer after the command has returned.
 
@@ -694,6 +694,10 @@ This section said *"keyed by hash rather than by path"*, and P0 built it that wa
 - **What does not change:** late recording (below), capacity-bounded eviction, consume-on-match, and the capacity rule (at least the work queue's). An entry grows from 32 bytes by its path; at 8,192 entries that is still well under a megabyte.
 - **A save whose own event is consumed elsewhere is no longer possible**, so the old by-product, where A's own event went unsuppressed because B ate its entry, also goes. That was redundant work, not a loss.
 - **Delivery:** serat-vault's `EchoSuppressor` and the `record_echo` trait method in serat-core change their signature; serat-index's `apply` passes the path it submitted and `Reconciler::index_paths` passes the path it is reading. It is one follow-up task for rust-core-dev, and it needs no schema change.
+
+##### Ruling (task #234): at most one entry per path *(P2, not yet implemented)*
+
+An entry is removed today only by an event carrying its own hash. Two writes to one path inside a coalescing window (a cell edit and its undo) produce one event, so the first write's entry stays. If another program later restores those bytes, the event matches the leftover entry and is dropped, and the index keeps the wrong content. The claim below that a late suppression is always correct holds only while the index still has what the entry says. **The rule:** recording replaces any entry for the path, and an event for the path removes its entry whether or not it matches. The cost is at most one redundant reindex. View writes use this same suppressor through the same `apply` (FR-VLT-06). See ADR-0008 Amendment 1 §6 for the test.
 
 ##### The set is bounded by size, not by time
 
@@ -1194,12 +1198,15 @@ Editing a source note by changing a value in a view is the highest-risk mechanis
 
 #### 6.1 The algorithm
 
-1.  The cell carries an anchor: note id, field id, and the file hash at the time the row was read.
-2.  The core re-reads the file and verifies the hash. A mismatch refuses the write and returns Refused{StaleHash} with the current hash — an expected outcome, not an error.
-3.  It verifies that the recorded byte range still contains the field it claims to. A mismatch returns Refused{RangeMoved}.
-4.  It replaces exactly those bytes with the serialised new value. Nothing else in the file is touched — no reflow, no key reordering, no re-serialisation.
-5.  It writes to a temporary file and renames. The write records nothing (§3.2).
-6.  The patched bytes are parsed and submitted, and the new hash is recorded for echo suppression only once that submit has succeeded; the watcher's event is then dropped, the note is reindexed alone, and the affected row refreshes without re-running the query. If the submit is refused, nothing was recorded and the watcher indexes the note instead — one path or the other, never neither.
+The rules and their reasons are in ADR-0008 Amendment 1 (task #234). The steps:
+
+1.  The cell carries an anchor: path, field key, field id, and the file hash at the time the row was read. The index resolves it to a byte range in one statement that matches all four, because a field id can be reused after a reindex.
+2.  Under the per-path lock, the core re-reads the file and verifies the hash. A mismatch refuses the write and returns Refused{StaleHash} with the current hash — an expected outcome, not an error.
+3.  It verifies, by parsing those bytes, that the recorded range still contains the field it claims to. A mismatch returns Refused{RangeMoved}.
+4.  It replaces exactly those bytes with the new value, encoded as one scalar or one flow list. Nothing else in the file is touched — no reflow, no key reordering, no re-serialisation. The result is parsed and compared before anything is written: the target reads back as the value asked for, and every other field is unchanged.
+5.  It keeps a copy of the previous bytes in `.serat/prewrite/` (RISK-001), then writes to a temporary file, re-hashes the target and renames. The write records no echo (§3.2).
+6.  The file is loaded, parsed and submitted by the same `apply` as any save, and its hash is recorded for echo suppression only once that submit has succeeded; the watcher's event is then dropped, the note is reindexed alone, and the view refreshes on `index.changed`. If the submit is refused, nothing was recorded and the watcher indexes the note instead — one path or the other, never neither.
+7.  After Refused{StaleHash} or Refused{RangeMoved} the path is submitted to the index as well, so that the refresh reads what is on disk even if the watcher missed it.
 
 #### 6.2 Invariants
 
@@ -1208,12 +1215,63 @@ Editing a source note by changing a value in a view is the highest-risk mechanis
 | No byte outside the field's range changes            | Property test over a corpus of real notes; this is NFR-MNT-03 and the single most important test in the suite. |
 | A concurrent external edit never loses data          | Optimistic lock on the file hash; the write is refused and the view refreshes.                                 |
 | The document is never re-serialised                  | The patcher's only operation is byte-range replacement. It has no serialiser to call.                          |
-| Creating an absent field is the only structural edit | Appended to frontmatter at the position the type declares — which is why FieldSpec carries an order.           |
-| Undo crosses the boundary                            | A view edit enters the editor's undo stack; undo re-patches the file.                                          |
+| Creating an absent field is the only structural edit | Appended to frontmatter at the position the type declares (#232). A key that is present but empty is filled, never duplicated.           |
+| Undo crosses the boundary                            | A write to an open note enters that editor's undo stack; a closed note's undo is the inverse patch, sent through `save_patch` under the same stale guard. |
+| A wrong range can be recovered from                  | The note's previous bytes are copied to `.serat/prewrite/` before the write, and the write is refused if they cannot be (RISK-001, first releases). |
 
 Why this is not solved by parsing and re-emitting
 
 An AST round-trip would be simpler to write and would lose the author's formatting on every save: list markers normalised, table padding rebuilt, YAML key order rearranged. Every save would become a diff, which destroys git history and fights every external tool. Not round-tripping at all is the design, not an approximation of it. See ADR-08.
+
+#### 6.3 The Rust-side types (sketch for rust-core-dev; names may change, the split may not)
+
+    // serat-core: types and one trait, no I/O
+    enum FieldTarget {
+        Value   { key, source: FieldSource, value_range: ByteRange }, // from the index row
+        Missing { key, declared_order: Vec<String> },                 // empty when untyped (#232, #240)
+        Task    { marker_range: ByteRange },
+    }
+    enum FieldInput   { Text(String), List(Vec<String>), Clear }
+    struct FieldPlan  { range: ByteRange, insert: String }   // one replacement; no line break in the range
+    enum FieldRefusal { RangeMoved, NotEditable { reason }, InvalidValue { reason } }
+
+    trait FieldPlanner {                                     // implemented by serat-parse
+        fn plan(&self, bytes, &FieldTarget, &FieldInput) -> Result<FieldPlan, FieldRefusal>;
+        fn verify(&self, before, after, &FieldTarget, &FieldInput) -> Result<(), FieldRefusal>;
+    }
+
+    // serat-index: fixed read statements, not SQ
+    fn resolve_field_anchor(reader, path, base_hash, key, field_id) -> Option<(FieldSource, ByteRange)>;
+    fn resolve_task_anchor(reader, path, base_hash, task_id) -> Option<ByteRange>;
+
+    // serat-vault: the only writer of field ranges
+    impl Vault {
+        fn write_field(&self, path, base_hash, &FieldTarget, &FieldInput, &dyn FieldPlanner)
+            -> Result<FieldWritten, FieldWriteError>;
+    }
+    struct FieldWritten  { written: Written, edits: Vec<Edit>, inverse: Vec<Edit> }
+    enum FieldWriteError { Refused(FieldRefusal), Vault(VaultError) }   // StaleHash is a VaultError
+
+`write_field` holds the same per-path lock as `write_patch`, turns the plan's byte range into one `Edit`, and splices with `apply_edits`. It shares the temporary-file, re-hash and rename steps with `write_patch` rather than copying them. It takes the plan from a trait because serat-vault has no knowledge of Markdown (§2.1).
+
+#### 6.4 The command (shape for tauri-app-dev; `contracts/ipc.rs` is edited by the P2 command tasks)
+
+    write_field(args: WriteFieldArgs) -> Result<FieldWriteOutcome, IpcError>
+
+    WriteFieldArgs    { path, base_hash, target: CellTarget, value: CellInput }
+    CellTarget        = Field { key, field_id } | MissingField { key } | Task { task_id }
+    CellInput         = Text { value } | List { items } | Clear
+    FieldWriteOutcome = Written { file: FileWritten, base_hash, edits: Vec<Patch>, inverse: Vec<Patch> } |
+                        Refused { reason: CellRefusal }
+    CellRefusal       = StaleHash { current_hash } | RangeMoved | NotEditable { message } |
+                        InvalidValue { message } | IndexNotReady { state: IndexState }
+
+- Refusals are outcomes. `IpcError` keeps the failures: `NotFound`, `NotUtf8`, `NotWritable`, `PathEscapesVault`, `MalformedHash`, `LineEndingsWouldFuse`, `Io`.
+- `declared_order` never crosses the boundary: serat-app reads it from the type registry, and checks the value against the declared kind and enumeration before the write.
+- `field_id` and `task_id` carry `#[ts(type = "number")]`, like every 64-bit field.
+- The command runs on the blocking pool and holds the open-vault lock shared across the write and the submit, as `save_patch` does (§3.1.1). On success it advances the editor's registered base for an open note before it submits.
+- Undo has no command of its own. A closed note's undo sends `inverse` through `save_patch` against `file.hash`; an open note's undo is the editor's.
+- The `main` window's capability must grant the command (ADR-0012).
 
 ### Binary extraction
 
@@ -1625,7 +1683,7 @@ Security enforcement mechanisms are also recorded in `threat-model.md`.
 - ADR-0005 — Sidecar notes for asset metadata (serves FR-BIN-02, FR-VLT-02)
 - ADR-0006 — CodeMirror 6 with decorations (serves FR-EDT-02, FR-EDT-10, FR-VLT-05)
 - ADR-0007 — Generated TypeScript from Rust (serves NFR-MNT-01)
-- ADR-0008 — Byte-range patching, never round-tripping (serves FR-VIW-06, FR-VIW-08, NFR-MNT-03)
+- ADR-0008 — Byte-range patching, never round-tripping; Amendment 1 is the field-write contract (serves FR-VIW-05, FR-VIW-06, FR-VIW-07, FR-VIW-08, FR-EDT-08, FR-VLT-06, NFR-MNT-03)
 - ADR-0009 — Brute-force vector search in v1 (serves FR-AIX-03, NFR-PRF-07)
 - ADR-0010 — One SQL statement per query (serves FR-STR-08, FR-STR-09, NFR-PRF-05)
 - ADR-0011 — Which producer the index queue may drop (serves FR-VLT-04, NFR-PRF-03, NFR-REL-01)
@@ -1683,7 +1741,7 @@ A path in the Where column marked *(planned)* names a repo-ready file **that is 
 | SQ grammar and type rules               | §5, grammar/sq.ebnf *(planned)* | FR-STR-06, FR-STR-07, FR-STR-09                                          |
 | Lowering algorithm                      | §5.2, grammar/lowering.md *(planned)* | FR-STR-08, FR-STR-12, NFR-PRF-05                                    |
 | Conformance suite                       | grammar/conformance.md *(planned — the whole of this row)* | FR-STR-06, FR-STR-07, FR-STR-10, P2 gate                |
-| Write-back patcher                      | §6, ADR-08                 | FR-VIW-05, FR-VIW-06, FR-VIW-07, FR-VIW-08, NFR-MNT-03                        |
+| Write-back patcher, view undo, view-write echo | §6, §3.2, ADR-0008 Amendment 1 | FR-VIW-05, FR-VIW-06, FR-VIW-07, FR-VIW-08, FR-EDT-08, FR-VLT-06, NFR-MNT-03 |
 | Extractor trait and worker protocol     | §7, contracts/extractor.rs *(planned)* | FR-BIN-05..10, FR-BIN-16, FR-NAV-08, NFR-SEC-03, NFR-REL-03         |
 | Extraction cache                        | §7.2                       | FR-BIN-08                                                                     |
 | Assets are ordinary rows: sidecars, and no second query path | §7, §7.3, ADR-05 | FR-BIN-02, FR-BIN-04                                              |
@@ -1736,4 +1794,7 @@ Recorded rather than resolved, because resolving them now would mean guessing. E
 | Does the 150ms watcher debounce hold for every sync tool?             | Observation during P1 against git, Syncthing and iCloud, which behave differently. This is the only question that may move `COALESCE_WINDOW`. Headroom on a CI runner that cannot produce a gate number is not a reason to move it (ADR-0019 point 6, task #165). |
 | Can hosted `ubuntu-latest` carry NFR-PRF-04 and FR-VLT-04 as asserting regression jobs (ADR-0019 point 3)? | Their first hosted runs, read against ADR-0019 point 2. Owner: test-engineer, task #168, which adds the jobs. Determinate and inside the limit: they stay `Always`. A spread at least the margin (the #165 triage reproduced FR-VLT-04's tail on 2 contended Linux cores): that runner is classed on the recorded runs, and the gate report says no runner asserts that budget. |
 | Should saved views live in .serat or in the vault as notes?           | Follows from whether a user wants views to sync with their vault. Leaning toward notes, for consistency with types and lenses. |
+| May a block list, block scalar or multi-line scalar stay read-only in a view in P2 (FR-VIW-05)? ADR-0008 Amendment 1 refuses them, because undo of a multi-line value is not byte-exact in a mixed-ending note. | A product-analyst ruling on FR-VIW-05's scope, informed by how many of the columns in the owner's Dataview corpus (#237) are block lists. If they must be editable, the design needs an inverse that carries raw bytes. |
+| Does FR-VLT-06's "exactly one incremental reindex" need rewording? Late recording (§3.2) allows a second, identical reindex when the watcher's event is handled before the submit. | Product-analyst, with test-engineer: either the criterion names the ordinary order, or the ordering is made a guarantee, which is the per-path sequencing question above. |
+| How does a view write reach a note open in two panes (FR-EDT-09)? ADR-0008 Amendment 1 assumes one buffer per note. | The FR-EDT-09 design: one shared document per note, or a rule for telling the second buffer. |
 | Does §3.2's redundant index contend with P2's write-back submits?     | A P2 measurement of writer-queue depth while patching under load. Reasoning settles the correctness half — a redundant index touches no vault byte — and settles nothing about backpressure (ADR-11). |

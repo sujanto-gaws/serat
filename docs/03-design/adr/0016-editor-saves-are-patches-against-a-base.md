@@ -1,6 +1,7 @@
 # ADR-0016: Editor saves are patches against a base, and external changes arrive in the same coordinates
 
 **Status:** accepted — code-reviewer approved task #5 (merged at `d0d5300`); these nits folded in afterwards; §2 step 3, §3 and §4 amended from task #33's implementation on 2026-10-20 and after code-reviewer-2's review · **Date:** 2026-09-24 · **Serves:** FR-VLT-03, FR-VLT-05, NFR-REL-01, NFR-CMP-01, C-04, US-06, US-07
+**Extended by ADR-0008 Amendment 1 (P2, task #234):** a view's field write enters an open buffer as a history-recorded change, and holds an arriving `ExternalChange` as a save in flight does (§2, §4)
 **Honours:** ADR-0006 (the document stays text), ADR-0008 (no serialiser in any write path — extended here from view writes to editor saves), ADR-0007 (the wire types are generated)
 
 ## Context
