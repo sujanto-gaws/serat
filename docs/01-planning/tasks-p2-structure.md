@@ -79,7 +79,6 @@ owner: lead
 | 284 | `[P2/design] contracts/extractor.rs: metadata fields, block offsets, the Encrypted kind's caching rule` (from the #257 review) | architect | 257 | **merged** 9363551 (ADR-0024 Amendment 2) |
 | 285 | `[P2/impl] query Tauri command: QueryService per vault, off-thread run, QueryAnswer with anchors, cost and link warnings` (B.4) | tauri-app-dev | 276 | approved; re-authored task/p2-285-query-command-r, at the gate |
 | 286 | `[P2/lead] Status refresh 4 and task list at ff63299` | lead | — | **merged** a13a180 |
-
 | 287 | `[P2/impl] contracts/extractor.rs Done::meta with ceilings; the PDF worker fills it; the supervisor caches it` (ADR-0024 Amendment 2) | rust-core-dev | 284 | **merged** c48fbbd (re-authored -r) |
 | 288 | `[P2/impl] Fenced sq block widget in the editor: compile and run through query, render per view kind, warnings and refusals inline, re-run on index://changed` (B.5) | vue-frontend-dev | 285, 289 | approved (e311a4e); rebase onto main after #285 lands, then the gate |
 | 289 | `[P2/design] Query-block screen spec and index-state copy` | frontend-designer | 285 | **merged** 186957b (re-authored -r; one vitest flake on the first gate run → #300) |
