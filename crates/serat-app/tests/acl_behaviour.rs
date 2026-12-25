@@ -28,6 +28,8 @@
 //! project's CI -- and deserves recording on its own. Either way it exercises
 //! `write_file`, the one granted command ADR-0012's hand-run probe never touched
 //! (F-347).
+// Test code reads its own fixtures (ADR-0018 C1).
+#![allow(clippy::disallowed_methods)]
 #![cfg(not(windows))]
 
 use std::sync::Arc;
@@ -115,6 +117,7 @@ fn open_vault_is_refused_and_the_five_granted_commands_are_not() {
             commands::set_ui_theme,
             commands::search,
             commands::backlinks,
+            commands::query,
             commands::resolve_links,
             commands::note_anchors,
             commands::open_tree,
@@ -264,6 +267,10 @@ fn open_vault_is_refused_and_the_five_granted_commands_are_not() {
         ),
         ("backlinks", json!({ "args": { "path": "existing.md" } })),
         ("note_anchors", json!({ "args": { "path": "existing.md" } })),
+        (
+            "query",
+            json!({ "args": { "text": "from notes", "this_path": Value::Null } }),
+        ),
         (
             "resolve_links",
             json!({ "args": { "source_path": "existing.md", "targets": ["existing"] } }),

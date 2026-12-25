@@ -730,14 +730,36 @@ impl TreeSession {
     /// every created directory is rescanned, unconditionally (code-reviewer-3's
     /// obligation on #13). For a file it is a no-op.
     pub fn created(&self, path: &str, kind: TreeKind) -> RescanNeeded {
+        self.created_with_local(path, kind, None)
+    }
+
+    /// [`TreeSession::created`] carrying the locality the caller read
+    /// ([`Vault::locality`]); `None` leaves what was shown.
+    pub fn created_with_local(
+        &self,
+        path: &str,
+        kind: TreeKind,
+        local: Option<bool>,
+    ) -> RescanNeeded {
         let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
         self.with(|inner| {
-            let ops = inner.model.upsert(dir, RawEntry::new(name, kind));
+            let ops = inner
+                .model
+                .upsert(dir, RawEntry::new(name, kind).with_local(local));
             inner.emit_all(ops);
         });
         RescanNeeded {
             dir: (kind == TreeKind::Dir).then(|| path.to_owned()),
         }
+    }
+
+    /// The index's online-only paths, whole each time (ADR-0018 item 2): entries shown
+    /// differently are sent again.
+    pub fn set_not_local(&self, paths: std::collections::HashSet<String>) {
+        self.with(|inner| {
+            let ops = inner.model.set_not_local(paths);
+            inner.emit_all(ops);
+        });
     }
 
     /// A file or directory was deleted, or is the old name of a rename.

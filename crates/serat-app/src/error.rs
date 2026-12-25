@@ -30,11 +30,7 @@ pub fn from_vault_error(error: VaultError) -> IpcError {
         // not 64 hex digits down §9.1's re-read-and-offer-the-choice path would show a
         // user a conflict with another writer that never happened.
         VaultError::MalformedHash { value } => IpcError::MalformedHash { value },
-        // The contract has no `not_local` variant yet (ADR-0018 item 10).
-        VaultError::NotLocal { path, .. } => IpcError::Io {
-            path,
-            message: "this file is stored online only and was not downloaded".to_owned(),
-        },
+        VaultError::NotLocal { path, .. } => IpcError::NotLocal { path },
         VaultError::Io { path, message } => IpcError::Io { path, message },
         // An atomic write that failed left the original file intact (§6.1 step 5), so
         // there is nothing for the user to recover — it is an I/O failure with a better
@@ -152,6 +148,17 @@ mod tests {
                 IpcError::Io {
                     path: "a.md".into(),
                     message: "rename failed".into(),
+                },
+            ),
+            (
+                VaultError::NotLocal {
+                    path: "a.md".into(),
+                    note_kind: serat_core::NoteKind::Note,
+                    size: 1,
+                    mtime_ms: 2,
+                },
+                IpcError::NotLocal {
+                    path: "a.md".into(),
                 },
             ),
             (

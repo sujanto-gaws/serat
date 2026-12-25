@@ -1,9 +1,9 @@
 # ADR-0024: Extraction runs one worker binary per format, caches beside the index, and is orchestrated in serat-index
 
-**Status:** proposed (task #235; review by rust-core-dev, tauri-app-dev and test-engineer owed) · **Date:** 2026-12-25 · **Serves:** FR-BIN-04, FR-BIN-05, FR-BIN-06, FR-BIN-07, FR-BIN-08, FR-BIN-09, FR-BIN-10, FR-BIN-19, FR-NAV-08, NFR-SEC-03, NFR-REL-03, NFR-PRF-09, US-20, US-21, US-22, US-23
+**Status:** proposed (task #235; review by rust-core-dev, tauri-app-dev and test-engineer owed; the supervisor is implemented by #256 and the queue of decision 4 by #260, architecture §7.5) · **Date:** 2026-12-25 · **Serves:** FR-BIN-04, FR-BIN-05, FR-BIN-06, FR-BIN-07, FR-BIN-08, FR-BIN-09, FR-BIN-10, FR-BIN-19, FR-NAV-08, NFR-SEC-03, NFR-REL-03, NFR-PRF-09, US-20, US-21, US-22, US-23
 **Honours:** C-02, C-06, ADR-0001 (one writer), ADR-0002 (rebuild, not migrate), ADR-0004 (a child process), ADR-0005 (sidecars), ADR-0011 (which producer may block), ADR-0018 (online-only files)
 **Defines:** `contracts/extractor.rs`; amends architecture §2.1, §4.6 and §7
-**Amended:** 2026-12-25, Amendment 1 (task #255): the file reaches the worker as bytes on stdin, and a sandbox kill has its own failure kind. It replaces what decisions 5 and 6 say about the worker opening a file. · 2026-12-25, Amendment 2 (task #284): document metadata, block locators per format, the caching of `Encrypted`, and when a version is bumped.
+**Amended:** 2026-12-25, Amendment 1 (task #255): the file reaches the worker as bytes on stdin, and a sandbox kill has its own failure kind. It replaces what decisions 5 and 6 say about the worker opening a file. · 2026-12-25, Amendment 2 (task #284): document metadata, block locators per format, the caching of `Encrypted`, and when a version is bumped. · 2026-12-25, Amendment 3 (task #295): cached text is served without a worker and while extraction is off.
 
 ## Context
 
@@ -46,7 +46,7 @@ What the code already gives:
 
 The first implementation task adds the crate to `POLICY` in `crates/serat-core/tests/dependency_rule.rs` with a forbid-list: no HTTP client, no `tokio`, no `rusqlite`, no `comrak`. `serat-extract` keeps its own list.
 
-A worker that is not installed means its format has no extractor. That is the `unavailable` state (FR-BIN-10), not an error.
+A worker that is not installed means its format has no extractor. That is the `unavailable` state (FR-BIN-10), not an error. A file the cache already answers for is still served (Amendment 3).
 
 ### 2. The cache is `.serat/extract/`, keyed by content hash and extractor version
 
@@ -100,7 +100,7 @@ pub trait AssetLocator: Send + Sync {
 1. `upsert_asset` writes the row as `pending` and does not wait. Neither the rebuild nor the watcher path calls the extractor.
 2. The queue starts only once the index is `Ready` and the catch-up is complete. It runs min(cores − 1, 4) supervising threads, and at least one. Workers run at lowered priority.
 3. **The pending set is the index's own.** There is no second list to lose. At open, a row whose state disagrees with the registry returns to `pending`: a format that has gained an extractor, or one with a newer version. So do failed and truncated rows for which `is_current` is false: the failure was not cacheable, the limits have changed, or a timeout is owed its one retry. A complete row is never asked about, so a deleted cache does not empty the index.
-4. Results are applied in groups of at most 500 blocks, and the queue waits for each group to commit before sending the next. A save therefore waits behind one group at most, not behind a 900-page PDF (NFR-PRF-03). The figure is provisional until measured.
+4. Results are applied in groups of at most 500 blocks, and the queue waits for each group to commit before sending the next. A save therefore waits behind one group at most, not behind a 900-page PDF (NFR-PRF-03). **Amended by measurement (task #260):** a group also carries at most 16 KiB of text, and the rows of an earlier run are deleted in groups of the same size. A row count alone did not hold NFR-PRF-03: with four 1,500-block documents being written, 500 blocks of 3 KB each took a save to 504 ms p95 (review of #260). `bench/budget`'s `p2-extraction` reports the figure.
 5. The first group deletes blocks left by an interrupted run. The state becomes `extracted` with the last group, in the same transaction. A crash in between leaves `pending`.
 6. **Every group carries the content hash and applies only while `notes.hash` equals it.** A late result for changed bytes is discarded.
 7. Closing or switching a vault kills the workers. Their rows are still `pending`.
@@ -338,3 +338,30 @@ None yet. rust-core-dev should answer for the ceilings and the counting rules, a
 - **The compiler.** An optional `meta` was added to `Done` and the two crates checked: `serat-extract-worker` failed with a missing field, which is why the contract is unchanged here.
 - **A cache written before the change.** Its `Done` has no `meta`, reads as `None` and still serves.
 - **Not tested:** the metadata sources and counting rules for any format, against real files.
+
+## Amendment 3 (2026-12-25, task #295): cached text is served without a worker
+
+**Status:** proposed, with the ADR it amends · **Serves:** FR-BIN-07, FR-BIN-08, FR-BIN-10, NFR-REL-03 · **Honours:** C-02, design goal 5
+**Source:** the review of the extraction queue (task #260). The queue asked whether a worker was installed before it asked the cache, and `Off` stopped it with rows still `pending`. After a rebuild, text the user could search before was then missing, although the cache held it.
+
+**Ruling: the cache is asked first, always.** Only a new extraction needs a worker and its confinement. Reading an entry starts no process and parses no document, and it passes the same checks as any cache hit. An entry with text in it was made by a worker that had reported its confinement (Amendment 1).
+
+| Cache | Worker | Result for a `pending` row |
+|---|---|---|
+| Entry serves | Any: installed, absent, or extraction `Off` | **Served, not extracted again.** The row becomes `extracted`, or `failed` for a cached failure |
+| Miss | Installed, confinement works | Extracted |
+| Miss | Absent, or no extractor for the type | `unavailable` (decision 1) |
+| Miss | Installed, extraction `Off` | Stays `pending`, and is not tried again this session |
+
+- **"Serves" is `CacheHeader::serves`, unchanged**, for this build's extractor version. An entry of an older version, or one shaped by other limits, is a miss with or without a worker.
+- **`Off` belongs to new extraction, not to the queue.** The queue still takes every pending row, and rows that arrive later, to the cache. It starts no worker after the first `Off`, and reports `Off` once.
+- **Rejected: treat a missing worker as "no text".** It is simpler, but a rebuild would then lose searchable text because of a fault in the installation. C-02 says a rebuild loses nothing.
+
+### Consequences of the amendment
+
+- **#260:** the queue calls `extract` without checking `claims` first, and `ExtractionOutcome::Off` sets that one row aside instead of stopping the queue. The comment on `Off` in `serat-core` and architecture §7.5 say "stop the queue" and change with it. `Extractor::extract` already asks the cache first. `is_idle` returns true as soon as the queue is `Off`; it must wait until every pending row has been offered to the cache, because the cache clean-up runs on it (decision 2). Tests owed: after a rebuild, a cached row is served with the worker absent, and also when an uncached row before it has returned `Off`.
+- **#294 and #261:** the status copy is "extraction off; cached documents still searchable". `Off` is known only once a file has needed a worker, so a vault served wholly from the cache does not report it.
+
+### Objections recorded for the amendment
+
+None yet. rust-core-dev should answer for the queue change in #260.

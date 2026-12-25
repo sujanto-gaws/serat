@@ -377,6 +377,7 @@ dependencies = [
  "serat-parse",
  "serat-sq",
  "serat-vault",
+ "tempfile",
  "vaultgen",
 ]
 
@@ -3475,6 +3476,7 @@ dependencies = [
 name = "serat-app"
 version = "0.0.0"
 dependencies = [
+ "chrono",
  "dirs",
  "filepath",
  "libc",

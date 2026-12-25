@@ -261,6 +261,7 @@ mod tests {
         let mut expected: Vec<String> = vec![
             "allow-append-gitignore-entry",
             "allow-backlinks",
+            "allow-query",
             "allow-resolve-links",
             "allow-note-anchors",
             "allow-decline-gitignore-offer",

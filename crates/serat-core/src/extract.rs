@@ -74,8 +74,9 @@ pub enum ExtractionOutcome {
         /// The failure kind's name, for a log.
         error: String,
     },
-    /// The platform cannot confine a worker, so extraction is off for the session.
-    /// Leave the row `pending`, stop the queue and say so (NFR-SEC-03).
+    /// The file needs a worker and the platform cannot confine one, so no new
+    /// extraction is made this session. Leave the row `pending`, set it aside and say
+    /// so (NFR-SEC-03). Rows the cache answers are still served (ADR-0024 Amendment 3).
     Off,
     /// No extractor claims the file, or its worker is not installed (FR-BIN-10).
     Unavailable,
@@ -109,6 +110,10 @@ pub trait AssetExtractor: Send + Sync {
     /// Whether the cache still answers for these bytes as it did. Reads one entry's
     /// first and last lines. Asked at open for failed and truncated rows only.
     fn is_current(&self, mime: &str, hash: ContentHash) -> bool;
+
+    /// Stop every running worker and run no more, for good: each `extract` in flight
+    /// returns `Deferred` soon after. For closing or switching the vault.
+    fn shutdown(&self) {}
 }
 
 /// Implemented by `serat_vault::Vault`; used by `serat-extract` to find the file.

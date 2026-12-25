@@ -34,6 +34,9 @@
 //! types a second time, into `crates/serat-app/bindings/`. That directory is ignored
 //! and is not the committed copy.
 
+// Test code reads its own fixtures (ADR-0018 C1); production reads stay under clippy.toml.
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
+
 // Feature unification must not smuggle serat-index's test hooks into a release build
 // (task #52): `cargo build --workspace --release` unifies them in via bench/budget.
 //
@@ -74,6 +77,7 @@ pub mod index;
 mod nav_guard;
 pub mod offload;
 pub mod query;
+mod query_command;
 pub mod quick_check;
 pub mod reads;
 mod security_config;
@@ -449,6 +453,8 @@ fn run_save_benchmark(
     state: &AppState,
     list_path: &std::path::Path,
 ) -> Result<SaveBenchmarkResult, String> {
+    // The benchmark's list of paths, a file of the harness, not of the vault.
+    #[allow(clippy::disallowed_methods)]
     let list = std::fs::read_to_string(list_path)
         .map_err(|err| format!("--bench-save-list {}: {err}", list_path.display()))?;
     let paths: Vec<&str> = list
@@ -473,6 +479,7 @@ fn run_save_benchmark(
         let read = state
             .read_file(ipc::ReadFileArgs {
                 path: (*path).to_owned(),
+                hydrate: false,
             })
             .map_err(|err| {
                 format!("--bench-save-list: reading {path} before saving it: {err:?}")
@@ -701,6 +708,7 @@ pub fn run(startup: Arc<Startup>, boot: Boot) -> Result<ExitCode, Box<dyn std::e
             commands::search,
             commands::switcher_query,
             commands::backlinks,
+            commands::query,
             commands::resolve_links,
             commands::note_anchors,
             commands::open_tree,
