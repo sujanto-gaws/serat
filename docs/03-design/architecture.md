@@ -61,7 +61,7 @@ Fig. 1 — Crate dependency graph. Every arrow means “depends on” and every 
 
 ### 2.1 The dependency rule
 
-serat-core contains domain types and trait definitions and performs no I/O. Every other crate depends on serat-core and on nothing else internal. serat-app depends on all of them and nothing depends on serat-app. Cross-crate needs are expressed as traits declared in core and implemented wherever the capability lives, so the graph stays acyclic without anyone having to remember that it should.
+serat-core contains domain types and trait definitions and performs no I/O. Every other crate depends on serat-core and on nothing else internal. serat-app depends on all of them and nothing depends on serat-app. Cross-crate needs are expressed as traits declared in core and implemented wherever the capability lives, so the graph stays acyclic without anyone having to remember that it should. Bench crates (`bench/budget`, and the `sq-conformance` runner of #278) are exempt: they may link the product crates they measure or check, such as serat-sq and serat-index, because nothing in the product may depend on a bench crate. serat-app stays forbidden to them too. `crates/serat-core/tests/dependency_rule.rs` lists the internal crates each may link and enforces both directions; it does not restrict their external dependencies, so they may also use `rusqlite`.
 
 This is not architectural decoration. It is what lets serat-sq typecheck a query against a SchemaProvider without linking a database, serat-mcp serve a QueryApi it does not own, and every crate be tested without a running application — which in turn is what makes the conformance suite and the property tests cheap enough to actually write.
 
@@ -1306,11 +1306,19 @@ Seven passes, none of which can loop: resolve the source, collect referenced fie
 - EXISTS for list membership — a list-valued field is many rows, and joining it would multiply the result set.
 - NULLS LAST — an undated project must not float to the top of a due-date sort.
 - Every value and name from the query is a bound parameter, and so is today's date, in local time. `date('now')` would be UTC.
-- The compiler returns a plan with the statement: joins, probes, rollups and the row cap. serat-index adds row estimates from SQLite's statistics, so the cost is known before the query runs (design goal 4; lowering.md §8).
+- The compiler returns a plan with the statement: joins, probes, rollups and the row cap. serat-index adds an estimate from the row counts of its tables, so the cost is known before the query runs (design goal 4; lowering.md §8).
 
 #### 5.3 The typechecker is load-bearing
 
 Lowering is only sound because types are known. If due were Text, pass six would pivot it to val_text and the date comparison would compare strings, returning plausible and wrong rows in silence. The type rules are not ergonomics; they are what makes the emitted SQL correct. This is also why unknown fields are an error on a typed source rather than a warning. On an untyped source (a folder, a tag) they are a warning: the kind comes from the literal the field is compared with, or from a selector such as `number(rating)`, and nothing is converted at run time (lowering.md §3).
+
+#### 5.4 Which queries the 100 ms binds (ADR-0022 Amendment 1, proposed)
+
+NFR-PRF-05 binds every query shape but one: **a full scan that must compute a rollup before the limit** (`Plan::full_scan`, and a rollup with `after_limit = false`). Sorting all notes by a rollup needs the rollup of every note, so neither an index nor paging first can bound it. Two conditions keep this from being a way out: the estimate must be above the warn tier, and the same query without the rollup must itself meet the budget. The exemption takes effect when the PRD carries it (#279); until then the shape is a recorded miss.
+
+- **It is priced instead.** The estimate charges the rollup once per note, so it grows with the vault: 707,000 lookups on the 20k benchmark vault, over the 200,000 at which a query warns `expensive`. It took 283 ms p50 and 369 ms p95 there (#276 review, loaded machine, report-only).
+- **The warning alone does not exempt.** An untyped query over all notes also warns, at 202,000, and is still bound. It misses at p95 (128 ms) until #280 pages before pivoting.
+- **No materialised rollup.** A total per (note, field) cannot answer a filtered rollup, and saving a hub note would rewrite a row for every note that links to it, on the path NFR-PRF-03 budgets. The amendment names two cheaper levers and what reopens the question.
 
 ### Write-back
 
@@ -1834,7 +1842,7 @@ Security enforcement mechanisms are also recorded in `threat-model.md`.
 - ADR-0019 — A budget is asserted where a gate number can be produced (serves C-06, NFR-PRF-08, NFR-PRF-04, FR-VLT-04, NFR-PRF-01, NFR-PRF-03)
 - ADR-0020 — The save path parses before the command returns, and announces the index change after the commit (serves NFR-PRF-03, FR-VLT-04, US-01)
 - ADR-0021 — Type notes are ordinary notes; the registry is a cache; proposed (serves FR-STR-01, FR-STR-02, FR-STR-04, FR-STR-05, FR-STR-07, US-09, US-10)
-- ADR-0022 — SQ is a closed language, and its gaps are listed; proposed (serves FR-STR-06, FR-STR-07, FR-STR-08, FR-STR-09, FR-STR-12, NFR-PRF-05, US-11, US-12, US-15)
+- ADR-0022 — SQ is a closed language, and its gaps are listed; proposed; Amendment 1 (#281) rules which query shapes NFR-PRF-05 binds (serves FR-STR-06, FR-STR-07, FR-STR-08, FR-STR-09, FR-STR-12, NFR-PRF-05, US-11, US-12, US-15)
 - ADR-0024 — Extraction runs one worker binary per format, caches beside the index, and is orchestrated in serat-index; proposed (serves FR-BIN-04..10, FR-BIN-19, FR-NAV-08, NFR-SEC-03, NFR-REL-03, NFR-PRF-09)
 
 ## Traceability
@@ -1886,6 +1894,7 @@ A path in the Where column marked *(planned)* names a repo-ready file **that is 
 | Extraction state on `assets`, and the queue that fills it | §4.6, §7.3, §7.5, ADR-0024 | FR-BIN-05, FR-BIN-08, FR-BIN-09, FR-BIN-10, NFR-PRF-09 |
 | SQ grammar and type rules               | §5, grammar/sq.ebnf, ADR-0022 | FR-STR-06, FR-STR-07, FR-STR-09 |
 | Lowering algorithm                      | §5.2, grammar/lowering.md | FR-STR-05, FR-STR-08, FR-STR-12, FR-BIN-04, NFR-PRF-05 |
+| Which query shapes the latency budget binds, and the warning for the one it does not | §5.4, ADR-0022 Amendment 1 | NFR-PRF-05, FR-STR-08, FR-STR-12 |
 | SQ compiler: `compile` returns exactly one statement with bound parameters, a cost plan and the types it depended on, or diagnostics at byte ranges; nothing runs. Kinds come from `SchemaProvider` in serat-core; the `types_stale` names are passed in | §2.1, §5, ADR-0010, ADR-0022, crates/serat-sq | FR-STR-06, FR-STR-07, FR-STR-08, FR-STR-09, FR-STR-10, FR-STR-12, FR-BIN-04, NFR-PRF-05, C-03 |
 | Conformance suite                       | grammar/conformance.md (the cases exist; the runner is #278) | FR-STR-06, FR-STR-07, FR-STR-08, FR-STR-10, P2 gate |
 | Write-back patcher, view undo, view-write echo | §6, §3.2, ADR-0008 Amendment 1, narrowed for views by #245 | FR-VIW-05, FR-VIW-06, FR-VIW-07, FR-VIW-08, FR-EDT-08, FR-VLT-06, NFR-MNT-03 |
