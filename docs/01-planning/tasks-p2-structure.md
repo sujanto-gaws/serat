@@ -1,0 +1,40 @@
+---
+project: Serat
+artifact: P2 task list
+phase: 01-planning
+owner: lead
+---
+
+# P2 — Structure: types, SQ, writable tables — Task List
+
+**Gate (charter §Milestones):** every Dataview query (DQL) in the owner's vault expressible in SQ; a cell edit survives the hostile tests (concurrent edit, undo/redo, crash mid-write); a phrase inside a PDF findable from the note search box. Protocol: `docs/05-testing/p2-gate-protocol.md` (task #238, not yet written). Plan: `docs/01-planning/plan-p2-structure.md` (#231).
+
+**Entry decision (owner, 2026-12-25, D1):** P2 design work, theming tasks and #230 start with the P1 gate not yet run; implementation that changes the editor or the write path (workstream C) waits for the owner's week in the vault. Same precedent as P0→P1.
+
+**Decisions in force (owner, 2026-12-25):** D1–D7 as the plan §8 records them; the Dataview export (D2) is owed by the owner before M1 closes.
+
+**Requirements in scope (43):** FR-VLT-06/12 · FR-EDT-04/05/06/08/09 · FR-NAV-03/05/08 · FR-STR-01/02/04/05/06/07/08/09/10 · FR-VIW-01/05/06/07/08 · FR-BIN-04/05/06/07/08/09/10/13/14/19 · FR-LNS-08/09 · FR-PLT-05 · NFR-PRF-05/09 · NFR-SEC-03 · NFR-REL-03 · NFR-USE-03 · NFR-MNT-03.
+**Stories:** US-02, US-03, US-05, US-09..14, US-18..23, US-26, US-29, US-38, US-43. **ADRs:** 0001, 0002, 0003, 0004, 0005, 0008, 0010, 0016, 0017, 0018, 0019, 0020 (+ new ones from #232, #234, #235). Each row's FR/NFR IDs are on the shared task list and in the plan §4; the design tasks' IDs: #232 FR-STR-01/02/04/05, #233 FR-STR-06..10 and NFR-PRF-05, #234 FR-VIW-05..08, FR-EDT-08, FR-VLT-06, NFR-MNT-03, #235 FR-BIN-04..10/19, FR-NAV-08, NFR-SEC-03, NFR-REL-03, NFR-PRF-09, #230 NFR-USE-02/03.
+
+**Working rules:** as P1 (`tasks-p1-editor.md`): one worktree per teammate; branch `task/p2-<nn>-<slug>` from `main`; lead merges only after code-reviewer approval and the full local gate; every gated merge pushes to `main` and `claude/great-mccarthy-jywddn`; nobody commits another teammate's work; numbers continue the permanent scheme (#230 and #231 predate this list).
+
+| # | Subject | Owner | Depends on | Status |
+|---|---|---|---|---|
+| 219 | `[P2/design] Linux cold start: split s_shell with marks, then the webkit2gtk bootstrap and the post-paint tree listing` (RISK-016) | architect (as in the P1 list; implementation tasks open after the ruling) | D5: after M2 | pending |
+| 227 | `[P2/design] Theming study` | frontend-designer | — | **merged** 6636af3 (in the P1 list too) |
+| 230 | `[P2/impl] Move overlays, viewers, status strip and pane chrome onto token roles; fix the three light-theme AA failures` (theming task 2) | vue-frontend-dev | — | in progress, branch task/p2-230-token-roles |
+| 231 | `[P2/lead] P2 plan` | lead | — | **merged** aefca55 |
+| 232 | `[P2/design] Type-note format, registry reload rule, 001_init.sql additions and INDEX_VERSION 14` (A.1) | architect | — | in progress, branch task/p2-232-type-notes |
+| 233 | `[P2/design] grammar/sq.ebnf, grammar/lowering.md, grammar/conformance.md` (B.1) | architect | — | in progress, branch task/p2-233-sq-grammar |
+| 234 | `[P2/design] Field patch contract: range, base hash, stale refusal, append order, view-write echo, unified undo, RISK-001 ruling` (C.1) | architect | — | in progress, branch task/p2-234-patch-contract |
+| 235 | `[P2/design] contracts/extractor.rs, cache layout, format-parser placement, orchestrator ruling, format order` (D.1) | architect | — | in progress, branch task/p2-235-extractor-contract |
+| 236 | `[P2/req] FR-STR-01 kinds and coercion-failure criterion; US-09/US-10 checked` (A.2) | product-analyst | 232 | pending |
+| 237 | `[P2/test] Dataview corpus intake and the conformance runner skeleton` (B.6, B.3) | test-engineer | D2 export, 233 | pending |
+| 238 | `[P2/test] P2 gate protocol` (§6) | test-engineer | 233, 234 | pending |
+| 239 | `[P2/design] Dark token set and theme-matrix contrast table` (theming task 1) | frontend-designer | — | pending |
+| 240 | `[P2/impl] Type registry, inline-field indexing with the fence exclusion, typed coercion, schema additions, INDEX_VERSION 14` (A.3) | rust-core-dev | 232, 236 | pending |
+| 241 | `[P2/design+impl] Review and accept ADR-0018, then FR-VLT-12 online-only files` (F.2) | architect with the four implementing roles' review, then rust-core-dev and tauri-app-dev | D7: after M1 | pending |
+| 242 | `[P2/test] NFR-PRF-05 and NFR-PRF-09 budget jobs (ADR-0019)` (F.4) | test-engineer | 233, 235 | pending |
+| 243 | `[P2/lead] P2 kickoff docs: decisions D1–D7 recorded, this list, the status file, charter gate wording` | lead | 231 | in review, branch task/p2-243-kickoff-docs |
+
+Tasks for B.2 onward, C.2 onward and D.2 onward open when their design task merges (plan §9).

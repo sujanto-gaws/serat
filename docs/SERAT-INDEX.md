@@ -6,6 +6,7 @@ Serat is a local-first, Obsidian-alternative knowledge app (Tauri v2 + Vue 3, pl
 |---|---|---|
 | 01 Planning | Project charter + risk register (restructured from the Serat Blueprint v0.1) | docs/01-planning/project-charter.md, docs/01-planning/risk-register.md |
 | 01 Planning | P2 plan — scope, workstreams, order, gate protocol, budgets, risks, owner decisions, first tasks (task #231) | docs/01-planning/plan-p2-structure.md |
+| 01 Planning | P2 task list and status (task #243) | docs/01-planning/tasks-p2-structure.md, docs/01-planning/status-p2-structure.md |
 | 02 Requirements | PRD (140 FR/NFR, traceability, glossary, assumptions) + user stories (42) — restructured from Requirements Baseline 1.0 | docs/02-requirements/prd.md, docs/02-requirements/user-stories.md |
 | 03 Design | Architecture (SDD 1.0 restructured), threat model, twenty ADRs from the decision register | docs/03-design/architecture.md, docs/03-design/threat-model.md, docs/03-design/adr/0001…0020 |
 | 03 Design / UI | Serat Identity — name, brand colours, typography | docs/03-design/ui/serat-identity.md |

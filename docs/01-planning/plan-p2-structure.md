@@ -3,14 +3,14 @@ project: Serat
 artifact: P2 plan
 phase: 01-planning
 owner: lead
-status: draft for the owner — 2026-12-24 (main 5a5064e, the #229 merge) — P1 gate not yet reached; nothing in P2 has started
+status: adopted — owner "go" 2026-12-25 with D1–D7 decided as recommended (main aefca55) — P1 gate not yet reached; tasks in docs/01-planning/tasks-p2-structure.md
 ---
 
 # P2 — Structure: types, SQ, writable tables — Plan
 
 **Gate (charter §Milestones):** every Dataview query in the owner's vault is expressible in SQ; a cell edit survives the hostile tests (concurrent edit, undo/redo, crash mid-write); a phrase inside a PDF is findable from the note search box. Duration in the charter: 6–8 weeks. Each phase ends on its gate, not a date.
 
-**What this document is.** The lead's plan for P2: the scope as the PRD states it, what already exists for it, the workstreams and their order, how the gate will be evidenced, the budgets that join CI, the risks carried in, the owner decisions the plan needs, and the first tasks. It becomes `tasks-p2-structure.md` and `status-p2-structure.md` on the owner's "go"; until then it is a proposal and binds nothing.
+**What this document is.** The lead's plan for P2: the scope as the PRD states it, what already exists for it, the workstreams and their order, how the gate will be evidenced, the budgets that join CI, the risks carried in, the owner decisions the plan needs, and the first tasks. It became `tasks-p2-structure.md` and `status-p2-structure.md` on the owner's "go" (2026-12-25, #243).
 
 ## 1. Where P2 starts from
 
@@ -137,6 +137,8 @@ Written by test-engineer as `docs/05-testing/p2-gate-protocol.md` before M2, mir
 | New, proposed: **type registry reload races the indexer** | A.3 | reload goes through the single writer (ADR-0001); a query compiled against a stale registry is re-checked at execution and refused with the FR-STR-07 error, never run |
 
 ## 8. Owner decisions the plan needs
+
+**Decided 2026-12-25.** The owner answered "answer D1 to D7" and then "go": every decision below is taken as recommended. D2 remains an owner action (the export). D4 takes the theming study's recommendations for all ten questions (System default; per machine; brand-ink dark ground; PDFs stay white; Obsidian themes (a) nothing; Q6 not applicable; indigo only; no named high-contrast theme, OS contrast and forced colours honoured in the P5 audit as the study places them; UI font size in P5; the Linux constant-script fallback only if the WebKitGTK probe fails, with architect and code-reviewer agreement per study §2). D6: the plan recommended CSV then DOCX; the lead proposed the full order CSV, DOCX, XLSX, PPTX, EPUB, EML on 2026-12-25 and the owner accepted it.
 
 1. **D1 — Start P2 before the P1 gate?** Recommended: yes for design (A.1, B.1, C.1, D.1) and for F.1 and #230 now; implementation that changes the editor or the write path (C) waits for the owner's week to finish, so the week measures P1 as merged. The P0→P1 precedent applies.
 2. **D2 — The Dataview corpus.** Export every Dataview query from the vault (the `dataview` and `dataviewjs` fenced blocks, with the note path) into `bench/compat/dataview/` as plain files. Without it the gate's first clause cannot be evidenced. Needed by M1.
