@@ -47,6 +47,8 @@ const POLICY: &[(&str, &[&str])] = &[
     ("serat-index", &["serat-core"]),
     ("serat-sq", &["serat-core"]),
     ("serat-extract", &["serat-core"]),
+    // ADR-0024: the extraction child. No crate depends on it.
+    ("serat-extract-worker", &["serat-core"]),
     ("serat-ai", &["serat-core"]),
     ("serat-mcp", &["serat-core"]),
     // Tier 2 — the shell. Depends on everything; nothing depends on it.
@@ -170,6 +172,13 @@ const FORBIDDEN_EXTERNAL: &[(&str, &[&str], &str)] = &[
             "reqwest", "hyper", "ureq", "curl", "isahc", "surf", "tokio", "rusqlite", "comrak",
         ],
         "serat-extract runs untrusted binaries, and T-03's mechanism is that the worker links no HTTP client AT ALL — so a network call from an extractor is a link error rather than a policy someone can misconfigure (ADR-0004, NFR-SEC-03). A dependency here is the difference between a boundary and an intention. It also owns no database and no Markdown: it turns a binary into the same block rows a parser emits, and hands them on.",
+    ),
+    (
+        "serat-extract-worker",
+        &[
+            "reqwest", "hyper", "ureq", "curl", "isahc", "surf", "tokio", "rusqlite", "comrak",
+        ],
+        "serat-extract-worker parses hostile binaries in a confined child (ADR-0024 decision 1). It links no HTTP client and no async runtime (T-03, NFR-SEC-03), owns no database, and knows no Markdown.",
     ),
     (
         "serat-ai",

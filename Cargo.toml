@@ -16,6 +16,7 @@ members = [
     "crates/serat-vault",
     "crates/serat-parse",
     "crates/serat-index",
+    "crates/serat-extract-worker",
     "crates/serat-app",
     "bench/vaultgen",
     "bench/budget",

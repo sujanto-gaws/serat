@@ -1,0 +1,33 @@
+# The extraction worker (ADR-0004, ADR-0024): one binary per format, one confinement
+# written once. Task #244 is the sandbox spike; no parser lives here yet.
+#
+# No crate depends on this one (ADR-0024 decision 1). Its only permitted internal
+# dependency is serat-core, which the spike does not need yet.
+[package]
+name = "serat-extract-worker"
+description = "Sandboxed extraction child processes, one binary per format."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+# For contracts/extractor.rs, taken as a module with #[path].
+serde = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Builds the seccomp BPF program behind a safe API (the workspace forbids `unsafe`).
+# Pure Rust, from rust-vmm (Firecracker). Apache-2.0 OR BSD-3-Clause.
+seccompiler = "0.5.0"
+# Safe setrlimit, prlimit and prctl. Already in the tree through tempfile and tauri.
+rustix = { version = "1.1.4", features = ["process"] }
+# Syscall and signal numbers only; no function of it is called.
+libc = "0.2.189"
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

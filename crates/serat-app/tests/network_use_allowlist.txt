@@ -16,3 +16,11 @@ crates/serat-app/examples/editor_ipc_bridge.rs:std::net
 crates/serat-app/examples/editor_ipc_bridge.rs:TcpStream
 crates/serat-app/examples/editor_ipc_bridge.rs:TcpListener
 crates/serat-app/examples/editor_ipc_bridge.rs:net (braced import)
+
+# Task #244: the sandbox spike child tries to open sockets so the tests can watch seccomp kill
+# it (NFR-SEC-03). Its unconfined control arm binds a loopback UDP socket and connects a unix
+# datagram socket to a path that does not exist; nothing leaves the machine. Not shipped.
+crates/serat-extract-worker/src/bin/serat-extract-spike.rs:std::os::unix::net
+crates/serat-extract-worker/src/bin/serat-extract-spike.rs:UnixDatagram
+crates/serat-extract-worker/src/bin/serat-extract-spike.rs:std::net
+crates/serat-extract-worker/src/bin/serat-extract-spike.rs:UdpSocket
