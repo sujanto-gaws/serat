@@ -84,6 +84,9 @@ const CSV_ROWS: usize = 20_000;
 /// Runs of each real worker's arm, each with an empty cache.
 const WORKER_RUNS: usize = 100;
 
+/// Pages of the PDF fixture.
+const PDF_PAGES: f64 = 3.0;
+
 /// A worker binary, built in release like this binary.
 fn worker(name: &str) -> Result<PathBuf, String> {
     let status = Command::new(env!("CARGO"))
@@ -253,11 +256,16 @@ fn worker_arm(scratch: &Path, format: Format, content: &[u8]) -> Result<(), Stri
             samples.statistic(Statistic::P95),
         );
         // NFR-PRF-09 is stated per format in MiB/s and pages/s (p2-gate-protocol §2.4).
+        // Only the PDF fixture has pages.
         let seconds: f64 = samples.values().iter().sum::<f64>() / 1e3;
+        let runs = WORKER_RUNS as f64;
+        let pages = match format {
+            Format::Pdf => format!("{:.1} pages/s, ", runs * PDF_PAGES / seconds),
+            _ => String::new(),
+        };
         println!(
-            "pdf worker, {arm}: {:.1} pages/s, {:.3} MiB/s",
-            (3 * PDF_RUNS) as f64 / seconds,
-            (asset.bytes * PDF_RUNS as u64) as f64 / (1024.0 * 1024.0) / seconds,
+            "{format_name} worker, {arm}: {pages}{:.3} MiB/s",
+            runs * asset.bytes as f64 / (1024.0 * 1024.0) / seconds,
         );
     }
     Ok(())
