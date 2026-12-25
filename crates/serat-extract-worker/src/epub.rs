@@ -131,8 +131,10 @@ fn encrypted(archive: &mut Archive<'_>, out: &mut Emitter) -> Result<HashSet<Str
 }
 
 struct Item {
-    /// The entry its `href` names, resolved once; `None` if that is too long.
-    name: Option<String>,
+    /// As written; `None` past [`HREF_BYTES`]. It is resolved when the spine names
+    /// it: a resolved name carries the package's directory, and there may be very many
+    /// items.
+    href: Option<String>,
     media_type: String,
 }
 
@@ -154,7 +156,6 @@ enum Field {
 }
 
 fn package(archive: &mut Archive<'_>, path: &str, out: &mut Emitter) -> Result<Package, Failure> {
-    let directory = &path[..path.rfind('/').map_or(0, |at| at + 1)];
     let mut found = Package::default();
     let mut root = false;
     let mut depth = 0usize;
@@ -189,8 +190,8 @@ fn package(archive: &mut Archive<'_>, path: &str, out: &mut Emitter) -> Result<P
                         if let (Some(id), Some(href)) = (value(start, b"id"), value(start, b"href"))
                         {
                             let media_type = value(start, b"media-type").unwrap_or_default();
-                            let name = entry(directory, &href);
-                            found.items.insert(id, Item { name, media_type });
+                            let href = Some(href).filter(|href| href.len() <= HREF_BYTES);
+                            found.items.insert(id, Item { href, media_type });
                         }
                     }
                     (b"spine", b"itemref") => {
@@ -601,6 +602,7 @@ pub fn extract(input: &[u8], out: &mut Emitter) -> Result<Summary, Failure> {
         return Err(Failure(FailureKind::Encrypted, "the package is encrypted"));
     }
     let book = package(&mut archive, &path, out)?;
+    let directory = &path[..path.rfind('/').map_or(0, |at| at + 1)];
     let mut budget = BOOK_BYTES;
     // What becomes of a book that gives nothing.
     let mut locked = false;
@@ -610,11 +612,11 @@ pub fn extract(input: &[u8], out: &mut Emitter) -> Result<Summary, Failure> {
             out.truncate();
             continue;
         };
-        let Some(name) = &item.name else {
+        let Some(name) = item.href.as_ref().and_then(|href| entry(directory, href)) else {
             out.truncate();
             continue;
         };
-        let listed = encrypted.contains(name);
+        let listed = encrypted.contains(&name);
         locked |= listed;
         if item.media_type != XHTML || listed {
             out.truncate();
@@ -625,7 +627,7 @@ pub fn extract(input: &[u8], out: &mut Emitter) -> Result<Summary, Failure> {
             break;
         }
         let mut document = Document::default();
-        let read = walk_xhtml(&mut archive, name, ITEM_BYTES, &mut budget, |node| {
+        let read = walk_xhtml(&mut archive, &name, ITEM_BYTES, &mut budget, |node| {
             match node {
                 Node::Open(name, _) => document.open(name),
                 Node::Close(name) => document.close(name),

@@ -682,3 +682,29 @@ fn a_cut_container_is_said_to_be() {
     assert!(truncated);
     assert_eq!(blocks[0].text, "one");
 }
+
+/// Very many items under a long package directory cost what they say, not the
+/// directory each.
+#[test]
+fn very_many_items_under_a_long_directory_stay_bounded() {
+    let directory = "d/".repeat(2000);
+    let manifest: String = (0..125_000)
+        .map(|n| format!(r#"<item id="{n}" href="x"/>"#))
+        .chain([item("c1", "c1.xhtml")])
+        .collect();
+    let opf = package("", &manifest, &["c1"]);
+    assert!(opf.len() < 4 * MIB, "{}", opf.len());
+    let container = CONTAINER.replace("OEBPS/", &directory);
+    let (opf_name, chapter_name) = (
+        format!("{directory}book.opf"),
+        format!("{directory}c1.xhtml"),
+    );
+    let chapter = page("", "<p>one</p>");
+    let (blocks, truncated) = read(&archive(&[
+        ("META-INF/container.xml", container.as_bytes()),
+        (&opf_name, opf.as_bytes()),
+        (&chapter_name, chapter.as_bytes()),
+    ]));
+    assert!(!truncated);
+    assert_eq!(shapes(&blocks), [("para", "sec:1", "one")]);
+}
