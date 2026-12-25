@@ -251,7 +251,7 @@ None yet; no teammate was consulted beyond the review of #242, which found the s
 - **Amendment 1 decision 1 (a) now reads:** the plan has a rollup with `after_limit = false`, and either `full_scan` holds or that rollup reads more than links. Conditions (b) and (c) stand: the estimate must be above the warn tier, and the remainder is still asserted.
 - **An unfiltered `count` over a type, a folder or a link stays bound and asserted**, whatever its estimate (#297).
 
-**Precondition: #301.** `estimate()` takes S as every note for a folder or a link, so a folder of ten notes is priced like the whole vault and would be exempt. #301 prices both sources by their real row count. **Until it lands, only the three named rows are exempt, by shape:** TC-036-ROLL-SUM, TC-036-ROLL-TASKS and TC-036-ROLL-FILTER. Any other such query over a folder or a link stays bound.
+**Precondition: #301.** `estimate()` takes S as every note for a folder or a link, alone or mixed, so a folder of ten notes is priced like the whole vault and would be exempt. #301 prices both sources by their real row count. **Until it lands, only the three named rows are exempt, by shape:** TC-036-ROLL-SUM, TC-036-ROLL-TASKS and TC-036-ROLL-FILTER. Any other such query stays bound, whatever its estimate, where a folder, a link **or a type** narrows the source. A type is already priced by its real count; the PRD holds it to the same interim limit. Sources with no index are unaffected: all notes and tags stay under Amendment 1.
 
 With real counts the three rows remain exempt, by lowering.md §8 with D = 11 and T = 4:
 
