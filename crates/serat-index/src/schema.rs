@@ -33,7 +33,7 @@ pub const DDL: &str = include_str!("../../../schema/001_init.sql");
 /// other value is deleted and rebuilt. It must equal the `PRAGMA user_version` in
 /// [`DDL`], which is asserted by a test rather than remembered by two people — under
 /// ADR-0002 a silent drift costs every user a full reindex.
-pub const INDEX_VERSION: i64 = 15;
+pub const INDEX_VERSION: i64 = 16;
 
 /// What an existing database turned out to be.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -430,6 +430,28 @@ mod tests {
         assert_eq!(applied, INDEX_VERSION);
     }
 
+    /// ADR-0018 item 6 (FR-VLT-12): an online-only row has no hash, and a row with no hash
+    /// cannot claim to be local, which is what leaving `local` out would do.
+    #[test]
+    fn a_row_has_an_empty_hash_exactly_when_it_is_not_local() {
+        let conn = open_in_memory().expect("open");
+        bootstrap(&conn).expect("bootstrap");
+        let insert = |path: &str, columns: &str, values: &str| {
+            conn.execute(
+                &format!(
+                    "INSERT INTO notes (path, kind, mtime, size, {columns})
+                     VALUES ('{path}', 'note', 0, 0, {values})"
+                ),
+                [],
+            )
+        };
+        insert("a.md", "hash", "'h'").expect("local by default");
+        insert("b.md", "hash, local", "'', 0").expect("online-only");
+        assert!(insert("c.md", "hash", "''").is_err());
+        assert!(insert("d.md", "hash, local", "'h', 0").is_err());
+        assert!(insert("e.md", "hash, local", "'', 2").is_err());
+    }
+
     #[test]
     fn the_bundled_sqlite_has_fts5() {
         // FR-NAV-02 (note bodies) and, in P2, FR-NAV-08 (the "phrase inside a PDF
@@ -540,7 +562,7 @@ mod tests {
         bootstrap(&conn).expect("bootstrap");
         conn.execute_batch(
             "INSERT INTO notes (id, path, kind, mtime, size, hash)
-                  VALUES (1, 'a.md', 'note', 0, 0, ''), (2, 'b.md', 'note', 0, 0, '');
+                  VALUES (1, 'a.md', 'note', 0, 0, 'h'), (2, 'b.md', 'note', 0, 0, 'h');
              INSERT INTO types (note_id, name, name_src, spec_json, spec_hash, active)
                   VALUES (1, 'project', 'key', '{}', 'h', 1);
              INSERT INTO types_stale (name) VALUES ('project');",
