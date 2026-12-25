@@ -3,7 +3,7 @@
 **Status:** proposed (task #235; review by rust-core-dev, tauri-app-dev and test-engineer owed; the supervisor is implemented by #256 and the queue of decision 4 by #260, architecture §7.5) · **Date:** 2026-12-25 · **Serves:** FR-BIN-04, FR-BIN-05, FR-BIN-06, FR-BIN-07, FR-BIN-08, FR-BIN-09, FR-BIN-10, FR-BIN-19, FR-NAV-08, NFR-SEC-03, NFR-REL-03, NFR-PRF-09, US-20, US-21, US-22, US-23
 **Honours:** C-02, C-06, ADR-0001 (one writer), ADR-0002 (rebuild, not migrate), ADR-0004 (a child process), ADR-0005 (sidecars), ADR-0011 (which producer may block), ADR-0018 (online-only files)
 **Defines:** `contracts/extractor.rs`; amends architecture §2.1, §4.6 and §7
-**Amended:** 2026-12-25, Amendment 1 (task #255): the file reaches the worker as bytes on stdin, and a sandbox kill has its own failure kind. It replaces what decisions 5 and 6 say about the worker opening a file. · 2026-12-25, Amendment 2 (task #284): document metadata, block locators per format, the caching of `Encrypted`, and when a version is bumped. · 2026-12-25, Amendment 3 (task #295): cached text is served without a worker and while extraction is off.
+**Amended:** 2026-12-25, Amendment 1 (task #255): the file reaches the worker as bytes on stdin, and a sandbox kill has its own failure kind. It replaces what decisions 5 and 6 say about the worker opening a file. · 2026-12-25, Amendment 2 (task #284): document metadata, block locators per format, the caching of `Encrypted`, and when a version is bumped. · 2026-12-25, Amendment 3 (task #295): cached text is served without a worker and while extraction is off. · 2026-12-25, Amendment 4 (task #311): DOCX sections, heading levels, caps and zip entry names.
 
 ## Context
 
@@ -281,7 +281,7 @@ It is collected now because a format that starts later must bump its version, an
 | CSV | `A1:D50` | Row n is the nth record, header included. A line break inside quotes does not start a row; an empty line is not a record |
 | XLSX | `Sales!A1:D50` | The sheet's own rows and columns, empty ones included. The last `!` ends the sheet name |
 | PPTX | `s:7` | Slides from 1 in presentation order, hidden ones included. Speaker notes carry their slide's locator |
-| DOCX | `sec:3` | Heading paragraphs in body order; 0 is what comes before the first |
+| DOCX | `sec:3` | Heading paragraphs in body order, empty ones included, those inside a table or text box not; 0 is what comes before the first (Amendment 4, rulings 1 to 3) |
 | EPUB | `sec:3` | Spine items from 1, non-linear and unreadable ones included |
 | EML | `sec:1` | MIME parts from 1, depth first. The whole message is part 1, multipart containers count, and so do parts that are not read. An attached message (`message/rfc822`) is one part; its inner parts are not counted |
 
@@ -365,3 +365,44 @@ None yet. rust-core-dev should answer for the ceilings and the counting rules, a
 ### Objections recorded for the amendment
 
 None yet. rust-core-dev should answer for the queue change in #260.
+
+## Amendment 4 (2026-12-25, task #311): DOCX sections, heading levels, caps and zip entry names
+
+**Status:** proposed, with the ADR it amends · **Serves:** FR-BIN-05, FR-BIN-06, NFR-SEC-03 · **Honours:** C-02, ADR-0004, ADR-0019
+**Source:** the review of the DOCX worker (task #307), which asked for five points to be ratified. Rulings 1 to 3 together decide what `sec:n` means. Changing any of them later moves locators, so it bumps the DOCX entry of `EXTRACTOR_VERSIONS` (Amendment 2 §4).
+
+1. **The locator is `sec:n`, and an empty heading counts.** Section n begins at the nth heading paragraph, and 0 is what comes before the first. A heading paragraph with no text takes a number, but gets no block and no `heading_path` entry. This is Amendment 2's rule that what cannot be read still counts: a heading that holds only an image must not move its successors if a later version reads images. *Binds:* the worker. The contract already has this form and does not change.
+
+2. **A heading inside a table or a text box begins no section.** Its text stays in the block of that table or box. A table is emitted as rows, which a section cannot start in the middle of, and a text box floats, so its place in the XML is not a place in the reading order. A content control is neither, so a heading inside one does count. Amendment 2 §2 said only "heading paragraphs in body order"; its table row now says this too. *Binds:* the worker, and `extraction-sandbox.md` §Formats, which states it.
+
+3. **Heading levels 7 to 9 become 6, and a style the package does not define is matched by its id.** Word has nine levels; `Block::check` refuses any above 6, as Markdown has no more. Clamping keeps the heading and its section number, where dropping it would lose both. The level is the paragraph's own outline level or else its style's: the style's outline level, then its name (`heading 1` to `heading 9`), then the style it is based on. Some generators write `Heading2` and ship no such style, so an undefined id is read as a name; a defined style is never judged by its id. *Binds:* the worker. The contract's range of 1 to 6 stays.
+
+4. **The caps are constants of the worker, and a cut that can lose text or move a section sets `truncated`.** They bound time and memory inside the sandbox (NFR-SEC-03) and are not in `Limits`, so raising one bumps the DOCX version.
+
+   | Cap | Value | When it is passed |
+   |---|---|---|
+   | Main document part, inflated | 64 MiB | `truncated`; what was read is kept |
+   | Styles and package relationships, inflated | 4 MiB each | `truncated`: headings, or the main part's name, may have been missed |
+   | Styles kept | 16,384 | `truncated`, for the same reason |
+   | Core properties, inflated | 4 MiB | Nothing is set: metadata never sets the flag (Amendment 2 §1) |
+   | XML depth | 256 | `Malformed` |
+   | Paragraphs in a block | 50, as `MAX_ROWS_PER_BLOCK` | A new block starts; nothing is lost |
+   | `heading_path` entry | 256 bytes, cut at a character boundary | Nothing is set: the heading's own block has its full text |
+
+   *Binds:* the worker, which at the reviewed commit ignores a cut in the styles, the relationships and the number of styles; and `extraction-sandbox.md`, whose DOCX failures paragraph says that every part past 4 MiB gives `truncated`. Both are corrected in #307.
+
+5. **Duplicate, absolute and `..` zip entry names are recorded, not rejected.** The worker looks up only the parts it needs, by exact name, in memory. No entry name becomes a path: the sandbox allows no `openat`, and nothing is unpacked. Such a name is therefore a string that no lookup asks for, and refusing the file would lose honest text for no gain in safety. Of two entries with one name, the last in the central directory is read. The cost is that another program may show the other copy, so a crafted file can be indexed with text its reader does not see. That is accepted, because hidden or white text does the same in a valid file; extracted text is untrusted input wherever it is used. *Binds:* the worker, with a test that pins "last wins", so that an update of the zip library cannot change it unseen; and `extraction-sandbox.md`, which states the rule. **Code that writes a zip entry to disk is outside this ruling** and needs its own.
+
+### Consequences of the amendment
+
+- **#307** owes the `truncated` fix of ruling 4 with a test, the duplicate-name test of ruling 5, and the two sentences in `extraction-sandbox.md`. The DOCX version stays 1, because no build has shipped it.
+- XLSX, PPTX and EPUB are zips too. Their tasks may adopt rulings 4 and 5 by citing them; neither applies to them by itself.
+
+### Objections recorded for the amendment
+
+None. code-reviewer accepted rulings 1 to 4 and left 5 open between recording and rejecting. rust-core-dev has not been asked, and should answer for ruling 5 in #307.
+
+### Amendment tested against
+
+- **The worker's source** at the reviewed commit, for rulings 1 to 4, and **the source of `zip` 8.6.0** for "last wins": it collects the central directory into a map by name, where a later entry replaces an earlier one.
+- **Not tested:** nothing was run for this amendment, and no file from a real generator was read.
