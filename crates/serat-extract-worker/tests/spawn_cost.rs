@@ -27,6 +27,8 @@ fn spawn_cost() {
             })
             .collect();
         micros.sort_unstable();
+        let load = std::fs::read_to_string("/proc/loadavg").expect("/proc/loadavg");
+        println!("load average at the end of the run: {}", load.trim());
         println!(
             "{mode}: p50 {} us, p95 {} us, min {} us, max {} us",
             micros[49], micros[94], micros[0], micros[99]
