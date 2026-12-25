@@ -7,10 +7,12 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use serat_extract_worker::contract::{
-    Block, BlockKind, CellRange, Confinement, Done, EXIT_FAILED, Enforcement, ExtractorId,
-    FailureKind, Format, Locator, Message, PROTOCOL_VERSION, Request,
+    Block, BlockKind, CellRange, Confinement, DocumentMeta, Done, EXIT_FAILED, Enforcement,
+    ExtractorId, FailureKind, Format, Locator, MAX_AUTHOR_BYTES, MAX_TITLE_BYTES, Message,
+    PROTOCOL_VERSION, Request,
 };
 use serat_extract_worker::sandbox::confine;
+use serat_extract_worker::versions::EXTRACTOR_VERSIONS;
 
 /// `None` if run under the spike's own name.
 pub fn run_if_linked() -> Option<ExitCode> {
@@ -82,13 +84,35 @@ fn block(format: Format, n: u32, text: String) -> Block {
     }
 }
 
+/// Metadata as a worker may send it, and as it may not.
+fn meta(mode: &str) -> Option<DocumentMeta> {
+    let mut meta = DocumentMeta {
+        title: Some("A title".to_owned()),
+        author: Some("An author".to_owned()),
+        created: Some("2026-01-02".to_owned()),
+        modified: None,
+    };
+    match mode {
+        "meta" => {}
+        "long-title" => meta.title = Some("x".repeat(MAX_TITLE_BYTES + 1)),
+        "control-title" => meta.title = Some("two\nlines".to_owned()),
+        "long-author" => meta.author = Some("x".repeat(MAX_AUTHOR_BYTES + 1)),
+        "bad-date" => meta.created = Some("2026-02-30".to_owned()),
+        _ => return None,
+    }
+    Some(meta)
+}
+
 fn serve(mode: &str, format: Format, dir: &Path) -> io::Result<ExitCode> {
     let mut request = String::new();
     io::stdin().lock().read_line(&mut request)?;
     let request: Request = serde_json::from_str(&request)?;
     let mut hello = Message::Hello {
         protocol: PROTOCOL_VERSION,
-        extractor: ExtractorId { format, version: 1 },
+        extractor: ExtractorId {
+            format,
+            version: EXTRACTOR_VERSIONS[format as usize],
+        },
         confinement: Confinement {
             network: Enforcement::Os,
         },
@@ -182,6 +206,7 @@ fn serve(mode: &str, format: Format, dir: &Path) -> io::Result<ExitCode> {
         page_count: Some(blocks),
         needs_ocr: false,
         truncated: mode == "truncated",
+        meta: meta(mode),
     }))?;
     Ok(ExitCode::SUCCESS)
 }

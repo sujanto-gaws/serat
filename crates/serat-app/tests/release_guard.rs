@@ -17,6 +17,9 @@
 //!
 //! The manifest tests below are fast and always run.
 
+// Test code reads its own fixtures (ADR-0018 C1).
+#![allow(clippy::disallowed_methods)]
+
 use std::process::Command;
 
 const GUARD: &str = "test-hooks must not reach a release build";

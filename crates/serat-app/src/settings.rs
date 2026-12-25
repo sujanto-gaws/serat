@@ -272,6 +272,8 @@ impl Settings {
             problems: Vec::new(),
         };
 
+        // Serat's own settings, outside the vault (ADR-0018 item 4).
+        #[allow(clippy::disallowed_methods)]
         let text = match std::fs::read_to_string(path) {
             Ok(text) => text,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return defaults(),

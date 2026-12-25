@@ -74,4 +74,10 @@ wal_pinned_bytes?: number,
  * ran. There is no command to request a check (none exists in this contract, and this
  * task adds none).
  */
-index_check_problems?: number, };
+index_check_problems?: number, 
+/**
+ * How many files the index lists by path only because they are stored online only
+ * (ADR-0018 item 10). Absent until the index has been read, and with no vault open;
+ * it then means "not counting", never zero.
+ */
+not_local?: number, };

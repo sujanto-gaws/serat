@@ -751,7 +751,7 @@ Serves **FR-VLT-12** (Must, P2) and US-43. FR-VLT-13 (Won't) excludes legacy iCl
 
 Cloud clients leave files on disk without their bytes: OneDrive placeholders (`RECALL_ON_DATA_ACCESS`), File Provider dataless files on macOS (`SF_DATALESS`) and legacy `.<name>.icloud` stubs. Reading one makes the operating system download it.
 
-**Status: ADR-0018 accepted pending role objections, 2026-12-25 (task #241); of the P2 rule, brief A (serat-core, serat-vault, serat-index) is implemented (task #268); briefs B and C are not.** The reviews by rust-core-dev, tauri-app-dev, vue-frontend-dev and test-engineer are still owed. Its §Acceptance review corrects the decision in ten places (C1 to C10), and its implementation brief divides the work.
+**Status: ADR-0018 accepted pending role objections, 2026-12-25 (task #241); of the P2 rule, brief A (serat-core, serat-vault, serat-index) is implemented (task #268), and brief B (serat-app and the contract; task #274). Brief C is not implemented, so the front end sends no `hydrate` and an online-only file cannot yet be opened from the UI.** The reviews by rust-core-dev, tauri-app-dev, vue-frontend-dev and test-engineer are still owed. Its §Acceptance review corrects the decision in ten places (C1 to C10), and its implementation brief divides the work.
 
 **P1 is an interim.** Background work may download, and RISK-015 records the consequences: a rebuild over an online-only vault is network-bound, and the watcher can re-download a file the user has freed. Two pieces ship in P1:
 - a failed or interrupted read is an error, never zero bytes;
@@ -1424,9 +1424,13 @@ The index is disposable by principle. Re-OCRing four hundred scanned PDFs is not
 
 The cache is `.serat/extract/`, one file per content hash under a directory named for the format and version (ADR-0024 decision 2). A rebuild deletes the three database files by name and leaves it alone. Deleting the whole `.serat/` folder removes it, which costs a new extraction and no information (C-02). Failures that belong to the file are cached too, so a rebuild does not wait out the same time limit again.
 
+An entry also holds what the document says about itself (title, author, dates: `Done::meta`, ADR-0024 Amendment 2); in P2 nothing copies it into the index.
+
 #### 7.3 Degradation is a supported state
 
 When no extractor claims a file, the asset still indexes with its sidecar and stays typed, linkable and queryable — only full-text search over its contents is unavailable. ExtractionState::Unavailable is a normal value in the IPC contract, not an error, and the UI shows it as a fact about the file rather than as a failure.
+
+**Text already in the cache needs no worker.** It is served when the worker is missing and when extraction is off, so a rebuild does not lose it (C-02). Only a new extraction needs the worker and its confinement (ADR-0024 Amendment 3).
 
 #### 7.4 P1: assets without extraction (FR-BIN-01/02/03, FR-VLT-08, FR-BIN-11/12)
 
@@ -1505,7 +1509,7 @@ Fig. 6 — Review queue. One queue for every origin, including external agents o
 |------------------------------------------------------------------------|------------------------------------------------------------------------------------------|
 | Every primary action has a keyboard binding and appears in the palette | NFR-USE-01. A vault tool that requires the mouse is a vault tool used less.              |
 | Anything touching more than one file previews first                    | NFR-USE-04. Rename, promote and schema migration all share one preview component.        |
-| Query results stream; the view never blocks on completeness            | A 5,000-row result must render its first page immediately.                               |
+| A query answers whole, in at most 500 rows, and says when it was cut   | One bounded answer needs no stream, and a cut result must not pass for a complete one.   |
 | Extraction state is shown on the file, not in a global progress bar    | The user cares whether this PDF is searchable yet, not about queue depth.                |
 | No modal dialogs on the write path                                     | A refused write resolves in place; a modal would make a routine event feel like a fault. |
 
@@ -1838,7 +1842,7 @@ Security enforcement mechanisms are also recorded in `threat-model.md`.
 - ADR-0015 — The file tree arrives as complete directory listings, on a clock that starts at the painted window (serves FR-VLT-01, NFR-PRF-01, NFR-CMP-03, FR-VLT-04)
 - ADR-0016 — Editor saves are patches against a base, and external changes arrive in the same coordinates (serves FR-VLT-03, FR-VLT-05, NFR-REL-01, NFR-CMP-01, C-04)
 - ADR-0017 — Vault bytes reach the webview through one read-only custom scheme (serves FR-BIN-11, FR-BIN-12, NFR-SEC-06, NFR-SEC-01)
-- ADR-0018 — Online-only files are listed, and only an explicit open downloads one; accepted pending role objections, 2026-12-25, four role reviews owed; P2 brief A implemented (#268), B and C not, so the P1 interim stays in force for app reads (serves FR-VLT-12, FR-VLT-01, FR-VLT-02, FR-VLT-04, NFR-CMP-01, NFR-PRF-01, NFR-PRF-04, NFR-SEC-02, NFR-SEC-06)
+- ADR-0018 — Online-only files are listed, and only an explicit open downloads one; accepted pending role objections, 2026-12-25, four role reviews owed; P2 briefs A (#268) and B (#274) implemented, C not, so RISK-015 stays open until C and verification (serves FR-VLT-12, FR-VLT-01, FR-VLT-02, FR-VLT-04, NFR-CMP-01, NFR-PRF-01, NFR-PRF-04, NFR-SEC-02, NFR-SEC-06)
 - ADR-0019 — A budget is asserted where a gate number can be produced (serves C-06, NFR-PRF-08, NFR-PRF-04, FR-VLT-04, NFR-PRF-01, NFR-PRF-03)
 - ADR-0020 — The save path parses before the command returns, and announces the index change after the commit (serves NFR-PRF-03, FR-VLT-04, US-01)
 - ADR-0021 — Type notes are ordinary notes; the registry is a cache; proposed (serves FR-STR-01, FR-STR-02, FR-STR-04, FR-STR-05, FR-STR-07, US-09, US-10)
@@ -1880,7 +1884,7 @@ A path in the Where column marked *(planned)* names a repo-ready file **that is 
 | The paint mark evidence: what makes `S_shell` non-forgeable, and which of its five properties are enforced, unenforced or demoted | §3.4 *The split*, ADR-0014 *(the four-property table and #106 closure)*, `app/src/startup.ts`, `crates/serat-app/src/startup.rs`, `bench/budget/src/trace.rs` | NFR-PRF-01, NFR-PRF-08, C-06 |
 | File tree: directory listings, two sources, the FR-VLT-01 interval and marks, open-path catch-up | §3.5, ADR-0015 | FR-VLT-01, FR-VLT-04, NFR-PRF-01, NFR-CMP-03 |
 | Index open check and rebuild trigger    | §3.4, schema/001_init.sql (index_meta), ADR-02 | NFR-REL-02                                                |
-| Online-only (cloud placeholder) files. P1: `locality::is_local` and a failed read is never zero bytes (RISK-015 for the interim). P2: `Vault::read` refuses and `read_hydrating` only on an explicit open, path-only rows (`notes.local`), demotion on free, locality before catch-up candidacy, scheme 404, all behind the `open_bytes` gate; the indexer never loads a not-local file (P2, task #241 part 2: brief A implemented, #268; briefs B and C not; US-43) | §3.1.2 *Online-only files*, its bullet *The indexer rule*, ADR-0018 §P2 rule items 6–8 and §Acceptance review | FR-VLT-12, FR-VLT-01, FR-VLT-02, FR-VLT-04, NFR-CMP-01, NFR-PRF-01, NFR-PRF-04, NFR-SEC-02, NFR-SEC-06 |
+| Online-only (cloud placeholder) files. P1: `locality::is_local` and a failed read is never zero bytes (RISK-015 for the interim). P2: `Vault::read` refuses and `read_hydrating` only on an explicit open, path-only rows (`notes.local`), demotion on free, locality before catch-up candidacy, scheme 404, all behind the `open_bytes` gate; the indexer never loads a not-local file (P2, task #241 part 2: briefs A, #268, and B, #274, implemented; brief C not; US-43) | §3.1.2 *Online-only files*, its bullet *The indexer rule*, ADR-0018 §P2 rule items 6–8 and §Acceptance review | FR-VLT-12, FR-VLT-01, FR-VLT-02, FR-VLT-04, NFR-CMP-01, NFR-PRF-01, NFR-PRF-04, NFR-SEC-02, NFR-SEC-06 |
 | One index writer per vault root: the detached-actor registry keyed by `serat_vault::FileIdentity` (#96), and the reason an open waits at `Opening` (`OpeningReason`, task #115; P1 #117) | §3.4 *Why the index can wait at `Opening`*, §3.1.2 *A vault root's identity*, contracts/ipc.rs, docs/03-design/ui/index-state-copy.md | NFR-REL-01, NFR-REL-02, FR-VLT-04, ADR-0001 |
 | Vault identity: what `index_meta.vault_root` compares, and what a mismatch may cost | §3.4 *Ruling (task #120)*, `schema/001_init.sql` (index_meta.vault_root), ADR-02 | FR-VLT-02, NFR-REL-02, NFR-PRF-04, C-02 |
 | Index schema and indexes                | §4, schema/001_init.sql    | FR-STR-03, FR-STR-04, FR-STR-05, FR-BIN-01, FR-BIN-06, FR-NAV-02, FR-NAV-04, FR-NAV-08, NFR-PRF-05 |
@@ -1896,11 +1900,12 @@ A path in the Where column marked *(planned)* names a repo-ready file **that is 
 | Lowering algorithm                      | §5.2, grammar/lowering.md | FR-STR-05, FR-STR-08, FR-STR-12, FR-BIN-04, NFR-PRF-05 |
 | Which query shapes the latency budget binds, and the warning for the one it does not | §5.4, ADR-0022 Amendment 1 | NFR-PRF-05, FR-STR-08, FR-STR-12 |
 | SQ compiler: `compile` returns exactly one statement with bound parameters, a cost plan and the types it depended on, or diagnostics at byte ranges; nothing runs. Kinds come from `SchemaProvider` in serat-core; the `types_stale` names are passed in | §2.1, §5, ADR-0010, ADR-0022, crates/serat-sq | FR-STR-06, FR-STR-07, FR-STR-08, FR-STR-09, FR-STR-10, FR-STR-12, FR-BIN-04, NFR-PRF-05, C-03 |
+| Query block: a fenced `sq` block in a note shows its result in place, read-only (task #288, over the `query` command of #285) | §9.1, §9.3, contracts/ipc.rs | FR-STR-10, FR-VIW-01 (display), US-13, US-28 (the query; ticking a task is P3) |
 | Conformance suite                       | grammar/conformance.md (the cases exist; the runner is #278) | FR-STR-06, FR-STR-07, FR-STR-08, FR-STR-10, P2 gate |
 | Write-back patcher, view undo, view-write echo | §6, §3.2, ADR-0008 Amendment 1, narrowed for views by #245 | FR-VIW-05, FR-VIW-06, FR-VIW-07, FR-VIW-08, FR-EDT-08, FR-VLT-06, NFR-MNT-03 |
 | Undo of a view write shared by two panes: **not designed** (§Open design questions) | ADR-0008, *Amendment 1, narrowed for views* | FR-EDT-08, FR-EDT-09, US-14 |
 | Extractor contract and worker protocol, with the file sent as bytes on stdin (supervisor and cache implemented, task #256; no parser yet, #257) | §7, contracts/extractor.rs, ADR-0024 with Amendment 1 | FR-BIN-05..10, FR-BIN-16, FR-BIN-19, FR-NAV-08, NFR-SEC-03, NFR-REL-03 |
-| Extraction cache: `.serat/extract/`, by content hash and extractor version | §7.2, ADR-0024 | FR-BIN-08, C-02 |
+| Extraction cache: `.serat/extract/`, by content hash and extractor version | §7.2, §7.3, ADR-0024 with Amendment 3 | FR-BIN-08, FR-BIN-10, C-02 |
 | Assets are ordinary rows: sidecars, and no second query path | §7, §7.3, ADR-05 | FR-BIN-02, FR-BIN-04                                              |
 | P1 assets: `assets` table (MIME by extension, size), sidecar pairing by name, paired tree entry, attachment links, viewer bytes via `serat-asset` | §7.4, ADR-0005, ADR-0017, threat-model.md T-10 | FR-BIN-01, FR-BIN-02, FR-BIN-03, FR-BIN-11, FR-BIN-12, FR-VLT-08, NFR-SEC-01, NFR-SEC-06 |
 | Path containment: one rule, two enforcement points | §*A symlink is not a vault file*, threat-model.md T-07 | NFR-SEC-06 |
