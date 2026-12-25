@@ -3,7 +3,7 @@ project: Serat
 artifact: P2 plan
 phase: 01-planning
 owner: lead
-status: draft for the owner — 2026-12-24 (main 5a5064e, the #229 merge) — P1 gate not yet reached; nothing in P2 has started
+status: adopted — owner "go" 2026-12-25 with D1–D7 decided as recommended (main aefca55) — P1 gate not yet reached; tasks in docs/01-planning/tasks-p2-structure.md
 ---
 
 # P2 — Structure: types, SQ, writable tables — Plan
@@ -137,6 +137,8 @@ Written by test-engineer as `docs/05-testing/p2-gate-protocol.md` before M2, mir
 | New, proposed: **type registry reload races the indexer** | A.3 | reload goes through the single writer (ADR-0001); a query compiled against a stale registry is re-checked at execution and refused with the FR-STR-07 error, never run |
 
 ## 8. Owner decisions the plan needs
+
+**Decided 2026-12-25.** The owner answered "answer D1 to D7" and then "go": every decision below is taken as recommended. D2 remains an owner action (the export). D4 takes the theming study's recommendations for all ten questions (System default; per machine; brand-ink dark ground; PDFs stay white; Obsidian themes (a) nothing; Q6 not applicable; indigo only; honour OS contrast and forced colours, no named high-contrast theme; UI font size in P5; Linux constant-script fallback acceptable). D6 order after PDF: CSV, DOCX, XLSX, PPTX, EPUB, EML.
 
 1. **D1 — Start P2 before the P1 gate?** Recommended: yes for design (A.1, B.1, C.1, D.1) and for F.1 and #230 now; implementation that changes the editor or the write path (C) waits for the owner's week to finish, so the week measures P1 as merged. The P0→P1 precedent applies.
 2. **D2 — The Dataview corpus.** Export every Dataview query from the vault (the `dataview` and `dataviewjs` fenced blocks, with the note path) into `bench/compat/dataview/` as plain files. Without it the gate's first clause cannot be evidenced. Needed by M1.
