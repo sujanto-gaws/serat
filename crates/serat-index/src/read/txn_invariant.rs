@@ -115,6 +115,18 @@ fn every_read_type_leaves_no_transaction_open() {
             }),
         ),
         (
+            "SQ snapshot, ended by an error",
+            Box::new(|r| {
+                let ended: Result<(), _> = r.snapshot(|s| {
+                    s.stale_types()?;
+                    Err(serat_core::IndexError::Sqlite {
+                        message: "stop".to_owned(),
+                    })
+                });
+                assert!(ended.is_err());
+            }),
+        ),
+        (
             "R3 (field)",
             Box::new(|r| {
                 assert!(matches!(

@@ -123,6 +123,7 @@ const BUDGET_MAY_LINK: &[&str] = &[
     "serat-vault",
     "serat-parse",
     "serat-index",
+    "serat-sq",
     "vaultgen",
     "reporoot",
 ];

@@ -32,6 +32,7 @@ pub mod locality;
 pub mod mime;
 pub mod note;
 pub mod path;
+pub mod query;
 pub mod schema;
 pub mod span;
 pub mod task;

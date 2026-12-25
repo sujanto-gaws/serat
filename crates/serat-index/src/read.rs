@@ -570,6 +570,10 @@ impl Reader {
         self
     }
 
+    pub(crate) fn connection(&self) -> &Connection {
+        &self.conn
+    }
+
     /// Wrap an existing connection (tests, benches).
     #[must_use]
     pub fn from_connection(conn: Connection) -> Self {
