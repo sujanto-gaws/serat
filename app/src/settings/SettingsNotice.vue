@@ -1,6 +1,6 @@
 <!--
   Settings values replaced at load (index-state-copy.md "Settings problems"; NFR-USE-03,
-  NFR-REL-02, task #263). One strip line, a disclosure listing key -> replacement, and a
+  US-29, US-38, task #263). One strip line, a disclosure listing key, what was found and the replacement, and a
   dismiss button for the session. Keys and values are untrusted: rendered as text.
 -->
 <script setup lang="ts">
@@ -72,12 +72,15 @@ function onFocusout(event: FocusEvent): void {
       </button>
       <div v-if="open" class="settings-panel" data-testid="settings-panel">
         <ul>
-          <li v-for="(problem, i) in problems" :key="i" :title="escapeUntrusted(problem.found)">
-            <code>{{ problem.key === "" ? "settings file" : escapeUntrusted(problem.key) }}</code>
-            → {{ escapeUntrusted(problem.replaced_with) }}
+          <li v-for="(problem, i) in problems" :key="i">
+            <code>{{ problem.key === "" ? "settings file" : escapeUntrusted(problem.key) }}</code
+            >: <code>{{ escapeUntrusted(problem.found) }}</code> → {{ escapeUntrusted(problem.replaced_with) }}
           </li>
         </ul>
-        <p>Changing a setting or opening another vault rewrites the settings file with the values in use.</p>
+        <p>
+          Changing a setting, opening another vault or starting on a different note rewrites the settings file with the
+          values in use. Serat keeps a copy of the old file beside it, as settings.toml.bad, when it can read it.
+        </p>
       </div>
     </template>
   </span>

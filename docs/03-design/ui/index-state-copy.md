@@ -163,7 +163,7 @@ The control shows the mode the page paints. Forced Light or Dark comes from `dat
 
 ## Settings problems (#263)
 
-Serves: NFR-USE-03, NFR-REL-02, FR-PLT-05. Source: `BootInfo::settings_problems` (`contracts/ipc.rs`), read once at launch. Absent or empty renders nothing.
+Serves: NFR-USE-03, FR-PLT-05 · US-29, US-38. Source: `BootInfo::settings_problems` (`contracts/ipc.rs`), read once at launch. Absent or empty renders nothing.
 
 | Case | Visible text |
 |---|---|
@@ -171,8 +171,9 @@ Serves: NFR-USE-03, NFR-REL-02, FR-PLT-05. Source: `BootInfo::settings_problems`
 | N values replaced | `Settings: N values were invalid and replaced` |
 | Whole file unusable (`key` is empty) | `Settings: the file could not be used, so defaults are in effect` |
 
-- **The line** is a text button in the strip's left group, after the refused-names count. It toggles an anchored, non-modal list, one row each: `<key> → <replaced_with>` (the whole-file row reads `settings file → the defaults`). `found` is the row's tooltip.
-- **Under the list:** `Changing a setting or opening another vault rewrites the settings file with the values in use.`
+- **The line** is a text button in the strip's left group, after the refused-names count. It toggles an anchored, non-modal list, one row each: `<key>: <found> → <replaced_with>` (the whole-file row reads `settings file: <reason> → the defaults`). `found` is in the row, not a tooltip, so it is reachable without a pointer.
+- **Under the list:** `Changing a setting, opening another vault or starting on a different note rewrites the settings file with the values in use. Serat keeps a copy of the old file beside it, as settings.toml.bad, when it can read it.`
+- **The file:** restoring the remembered vault and note writes nothing. At load, a file with any problem is copied to `settings.toml.bad` (one, overwritten).
 - **Dismiss:** a `×` button (accessible name `Dismiss settings notice`) removes the notice until Serat closes. Focus then goes where the refused-names panel sends it when its button is gone.
 - **Keyboard:** native buttons in the strip's Tab order; `Escape` closes the list and returns focus to the line.
 - **Announcement:** the visible line, once, politely, after launch.

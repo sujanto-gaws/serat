@@ -75,7 +75,7 @@
 //! | Settings, command registry | `get_ui_settings`, `set_live_preview`, `set_keybinding`, `set_ui_theme` | §9.3, FR-PLT-05, NFR-USE-03 |
 //! | Names the vault cannot show | `refused_names`; the count rides on `IndexStatus::refused_names` | FR-VLT-01, task #34 |
 //! | `.serat/` ignore offer | `gitignore_offer_status`, `append_gitignore_entry`, `decline_gitignore_offer` | NFR-CMP-04, T-06 |
-//! | Settings values replaced at load | `BootInfo::settings_problems` (launch only: settings are read once) | NFR-USE-03, NFR-REL-02, task #263 |
+//! | Settings values replaced at load | `BootInfo::settings_problems` (launch only: settings are read once) | NFR-USE-03, US-29, US-38, task #263 |
 //! | Which vault is open | `BootInfo` (`window.__SERAT_BOOT__`, launch), event `vault://opened` (every later open) | §3.4, task #79 |
 //!
 //! `write_file` stays, and in P1 its **only** job is creating a note: the editor
@@ -450,7 +450,7 @@ pub const REFUSED_NAMES_COMMAND: &str = "refused_names";
 pub const INDEX_STATUS_EVENT: &str = "index://status";
 
 /// One settings value that could not be used, and what is in use instead
-/// (task #263; NFR-USE-03, NFR-REL-02). Both strings come from a hand-edited
+/// (task #263; NFR-USE-03, US-29, US-38). Both strings come from a hand-edited
 /// file: the front end renders them as text only.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]

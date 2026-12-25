@@ -27,7 +27,7 @@ describe("SettingsNotice", () => {
     await line.trigger("click");
     expect(line.attributes("aria-expanded")).toBe("true");
     const rows = wrapper.findAll("li").map((li) => li.text().replace(/\s+/g, " "));
-    expect(rows).toEqual(["ui.theme → system", "window.width → 1280"]);
+    expect(rows).toEqual(['ui.theme: "sepia" → system', 'window.width: "wide" → 1280']);
 
     await line.trigger("keydown", { key: "Escape" });
     expect(wrapper.find(at("settings-panel")).exists()).toBe(false);
@@ -43,6 +43,13 @@ describe("SettingsNotice", () => {
     expect(one.find(at("settings-problems")).text()).toBe("Settings: 1 value was invalid and replaced");
     const whole = mount(SettingsNotice, { props: { problems: [{ key: "", found: "x", replaced_with: "the defaults" }] } });
     expect(whole.find(at("settings-problems")).text()).toBe("Settings: the file could not be used, so defaults are in effect");
+  });
+
+  it("shows the whole-file reason in its row", async () => {
+    const problems = [{ key: "", found: "TOML parse error at line 1", replaced_with: "the defaults" }];
+    const wrapper = mount(SettingsNotice, { props: { problems } });
+    await wrapper.find(at("settings-problems")).trigger("click");
+    expect(wrapper.find("li").text().replace(/\s+/g, " ")).toBe("settings file: TOML parse error at line 1 → the defaults");
   });
 
   it("renders nothing without problems", () => {

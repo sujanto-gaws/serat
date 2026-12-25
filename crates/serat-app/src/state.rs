@@ -2198,7 +2198,9 @@ impl AppState {
             .map(ToOwned::to_owned)
     }
 
-    /// Remember the open note and write the settings file.
+    /// Remember the open note and write the settings file, if that changes anything:
+    /// restoring the remembered note must not rewrite a file whose bad values the
+    /// user has just been told about (task #263).
     ///
     /// Never on the critical path: the shell calls this after the vault is usable, and
     /// on shutdown. A failure is returned for logging and changes nothing.
@@ -2215,7 +2217,11 @@ impl AppState {
                 .settings
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let before = settings.clone();
             settings.remember_open(&root, note);
+            if *settings == before {
+                return Ok(());
+            }
             settings.clone()
         };
         match &self.settings_path {
@@ -4385,6 +4391,39 @@ mod tests {
             Settings::load_from(&path).settings.ui.theme,
             ThemeSetting::Dark
         );
+    }
+
+    #[test]
+    fn a_launch_restore_leaves_a_malformed_settings_file_byte_identical() {
+        let (mut state, path) = settings_state("restore-untouched");
+        let vault = path.with_file_name("vault");
+        std::fs::create_dir_all(&vault).expect("vault");
+        std::fs::write(vault.join("a.md"), "a\n").expect("note");
+        let root = std::fs::canonicalize(&vault)
+            .expect("canonical")
+            .display()
+            .to_string();
+        let quoted = |s: &str| toml::Value::String(s.to_owned()).to_string();
+        let text = format!(
+            "# mine\nlast_vault = {}\n[last_open]\n{} = \"a.md\"\n[ui]\ntheme = \"sepia\"\n",
+            quoted(&root),
+            quoted(&root.replace('\\', "/")),
+        );
+        std::fs::write(&path, &text).expect("write");
+        let loaded = Settings::load_from(&path);
+        assert_eq!(loaded.problems.len(), 1);
+        state.settings = Mutex::new(loaded.settings);
+
+        let remembered = state.launch_last_vault().expect("remembered vault");
+        open_dir_real(&state, &remembered);
+        let note = state.note_to_open().expect("remembered note");
+        state.remember_open(&note).expect("remember");
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), text);
+
+        // A different note is a change, and is written.
+        state.remember_open("b.md").expect("remember");
+        assert_ne!(std::fs::read_to_string(&path).expect("read"), text);
+        state.close_vault();
     }
 
     #[test]
