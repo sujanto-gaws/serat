@@ -7,7 +7,7 @@ derived_from: Serat Design Description 1.0 (design baseline, August 2026) — or
 
 # Architecture Overview — Serat
 
-**Owner:** Sujanto (architect role) · **Version:** 1.0 (design baseline) · **Status:** Baselined, pre-P0 · **Upstream:** `docs/02-requirements/prd.md` (138 requirements at PRD v1.5; 135 at the design baseline) · **Decisions:** 18 ADRs in `adr/` (0001–0010 baseline; 0011–0018 from P0–P2)
+**Owner:** Sujanto (architect role) · **Version:** 1.0 (design baseline) · **Status:** Baselined, pre-P0 · **Upstream:** `docs/02-requirements/prd.md` (138 requirements at PRD v1.5; 135 at the design baseline) · **Decisions:** 21 ADRs in `adr/` (0001–0010 baseline; 0011–0021 from P0–P2)
 
 How the requirements are actually built: the crate graph, the indexing pipeline, the query compiler, the write-back patcher, the extraction sandbox and the ten decisions that would be expensive to reverse. The original document has six figures; they did not survive conversion to Markdown and are referenced below by figure number — open the HTML original to see them.
 
@@ -214,7 +214,7 @@ The queue's other under-specified half — what happens when it is full — is A
 
 The full DDL is schema/001_init.sql and runs as delivered. This section records why it is shaped that way.
 
-The file in the repository is the P0 subset — notes, blocks, fields, links, tasks, the full-text index and the index's own stamp — and it names, in a header comment, the phase that adds each of the tables it omits: assets in P1, types in P2, chunks and the sqlite-vec table in P4. Under ADR-02 there is nothing to gain from stubbing them now, because the upgrade path for a schema change is `rm`.
+The file in the repository is the P0 subset — notes, blocks, fields, links, tasks, the full-text index and the index's own stamp — and it names, in a header comment, the phase that adds each of the tables it omits: assets in P1, types in P2 (specified in §4.6, applied by task #240), chunks and the sqlite-vec table in P4. Under ADR-02 there is nothing to gain from stubbing them now, because the upgrade path for a schema change is `rm`.
 
 One table is in the DDL that is not in the requirements data dictionary. `index_meta` is a single row describing the index itself — schema version, indexer version, the vault root it was built from, a note count and whether the last build committed. It is what makes the open check of §3.4 cost two milliseconds instead of a second. Every column of it describes the index rather than the vault and is re-derived by a rebuild, so it does not breach C-02; nothing about the user's notes may ever be added to it. The data dictionary also names the full-text table `notes_fts`, which the DDL does not have: it is `blocks_fts`, over blocks, per §4.4 — a note-level FTS table cannot answer "which block" and so cannot serve a citation or a locator.
 
@@ -389,6 +389,66 @@ P1 needs five reads and has no SQ (C-03, ADR-0010: SQ is P2). Each read is a **f
 **Why in P1 and not deferred.** The cost is three short text columns and the same number of indexes as the `NOCASE` plan, which it replaces rather than adds to. The `dst_fold` column is the one per-link cost, written once per link and computed in Rust. The rebuild sits at 27.7 s against 30 s (NFR-PRF-04), so #15's benchmark decides whether that fits. **No fallback is designed, and an earlier draft's was withdrawn.** Without `dst_fold`, the bulk `resolve_links` join has no folded column on the links side, so the whole rebuild would degrade to ASCII. It would then need the `NOCASE` indexes on the notes side that this plan removes, which makes it a second plan rather than a fallback (code-reviewer-2). **If #15's benchmark shows the fold columns breach 30 s, the PR does not merge (C-06, ADR-0013), and this ruling comes back here with the measurement.** A non-ASCII vault (French, German or Turkish note titles) would otherwise see links that resolve in Obsidian and not in Serat, which is the NFR-CMP-01 defect a user notices first.
 
 **Not covered by this ruling.** Property values (R3 above) stay ASCII `NOCASE` in P1. Unicode normalisation (NFC against NFD, which macOS file names can carry) is not applied to either side, and it is in §Open design questions.
+
+#### 4.6 P2 additions: declared types, extraction state, `INDEX_VERSION` 14
+
+**Status: specified by task #232, applied by task #240.** Until #240 merges, `schema/001_init.sql` is at version 13 and is the correct description of the index. #240 makes these changes to that file in place and sets `PRAGMA user_version = 14` and `INDEX_VERSION = 14` in the same commit. There is no migration: every index is rebuilt on first open (ADR-0002, §4.3). The type-note format, the coercion rules and the reload rule are ADR-0021.
+
+**`types`: one row per type note** (FR-STR-01, FR-STR-02). It is a cache of declarations whose source is the notes (C-02).
+
+```sql
+CREATE TABLE types (
+    note_id       INTEGER PRIMARY KEY REFERENCES notes(id) ON DELETE CASCADE,
+    name          TEXT    NOT NULL,        -- compared exactly with notes.type
+    name_src      TEXT    NOT NULL CHECK (name_src IN ('key','file')),
+                                           -- 'file': recompute name when the note is renamed
+    spec_json     TEXT,                    -- canonical declaration; NULL if the note declares nothing valid
+    spec_hash     TEXT,                    -- blake3 of spec_json; a compiled query carries it
+    problems_json TEXT    NOT NULL DEFAULT '[]',  -- refused entries, for display
+    active        INTEGER NOT NULL DEFAULT 0 CHECK (active IN (0,1)),
+    CHECK ((spec_json IS NULL) = (spec_hash IS NULL)),
+    CHECK (active = 0 OR spec_json IS NOT NULL)
+);
+-- At most one declaration in force per name: the lowest path among the valid ones.
+CREATE UNIQUE INDEX ux_types_active ON types(name) WHERE active = 1;
+```
+
+The key is `note_id`, not the name: two notes may declare one name, and both must be visible to report the conflict. The path is `notes.path`, so a rename leaves no second copy to update. The writer clears `active` before setting it, because the unique index is checked per statement.
+
+**`fields`: one column more** (FR-STR-05). `val_text` holds the literal as written, for every row. `lit_kind` lets a changed or removed declaration be applied from the index alone, with the same result as a rebuild.
+
+```sql
+    -- in CREATE TABLE fields, after val_text
+    lit_kind   TEXT    NOT NULL CHECK (lit_kind IN ('text','num','date','bool')),
+                                           -- the kind serat-parse inferred, before any declaration
+```
+
+**`assets`: the extraction columns** (FR-BIN-05, FR-BIN-08, FR-BIN-09, FR-BIN-10). This replaces the P1 table.
+
+```sql
+CREATE TABLE assets (
+    note_id       INTEGER PRIMARY KEY REFERENCES notes(id) ON DELETE CASCADE,
+    mime          TEXT    NOT NULL,
+    bytes         INTEGER NOT NULL,
+    extract_state TEXT    NOT NULL DEFAULT 'pending'
+                  CHECK (extract_state IN ('pending','extracted','failed','unavailable')),
+    content_hash  TEXT,                    -- blake3 of the bytes the outcome describes; half of the cache key
+    extractor     TEXT,
+    extractor_ver INTEGER,                 -- the other half of the cache key
+    extracted_at  INTEGER,                 -- unix seconds, copied from the cache entry
+    extract_error TEXT,
+    page_count    INTEGER,                 -- pages, slides or sheets
+    needs_ocr     INTEGER CHECK (needs_ocr IS NULL OR needs_ocr IN (0,1)),
+    CHECK (extract_state NOT IN ('extracted','failed')
+           OR (content_hash IS NOT NULL AND extractor IS NOT NULL AND extractor_ver IS NOT NULL)),
+    CHECK ((extract_state = 'failed') = (extract_error IS NOT NULL))
+);
+```
+
+- **The row is written as `pending` before extraction starts** (FR-BIN-09). `unavailable` means no extractor claims the file, which is a normal state (§7.3).
+- **There is no `running` state.** A crash would leave it behind. What is running is known only to the supervisor's process.
+- **`content_hash` is not a copy of `notes.hash`.** `notes.hash` is the file as last indexed; `content_hash` is the bytes that were extracted. A result whose `content_hash` differs from `notes.hash` is late and is discarded.
+- **The extraction cache is not here.** It is outside the index (§7.2). Its layout and the extractor protocol belong to task #235; if #235 needs a different column, it amends this section before #240 applies it.
 
 ## Key flows
 
@@ -1607,7 +1667,7 @@ The remaining Must-priority requirements have designs that are the obvious ones,
 |--------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | FR-EDT-01, FR-EDT-03, FR-EDT-05, FR-EDT-08 | CodeMirror 6 with custom Lezer nodes for wikilinks, embeds, block refs and inline fields; per ADR-06, §9.3 for the P1 specification (decorations, resolution, embeds, completion) and §3.3 / ADR-0016 for reconciliation and saves. Undo integration is the transaction path already described in §6. |
 | FR-NAV-06, FR-VIW-01                       | Command palette over the same registry the keybinding table uses (§9.3, *The command registry*); TanStack Table over the streamed rows and anchors defined in contracts/ipc.rs.                                                             |
-| FR-STR-01, FR-STR-02                       | The schema registry described in §2.1 as a trait in serat-core, loaded from type notes and invalidated by the same index.changed events views use.                                                           |
+| FR-STR-01, FR-STR-02                       | The `SchemaProvider` trait in serat-core (§2.1), served from the `types` table (§4.6). Type notes are ordinary notes; the commit that indexes one is the reload, announced by the same index.changed events views use (ADR-0021).                                                           |
 | FR-LNS-01, FR-LNS-05, FR-LNS-07            | Lenses, tasks and dashboards are all ordinary notes parsed by ordinary rules; a lens is an SQ predicate, a task is a block, a dashboard is a note with query blocks. No new mechanism.                       |
 | FR-BIN-11, FR-BIN-12                       | Bundled PDF (pdf.js 6, no network, no `'unsafe-eval'` in the CSP, PDF bytes through `read_asset_range`; ADR-0017 Amendment 1) and image viewers in the webview, fed by the read-only `serat-asset` scheme of §7.4 and ADR-0017, opened at the locator a search hit carries. |
 | FR-VLT-03, FR-VLT-08                       | Temp-file-and-rename in serat-vault, described in §6.1 step 5 (editor saves: ADR-0016); assets are listed by the same walk that finds notes, and linked by the shortest resolving form (§7.4). |
@@ -1638,6 +1698,7 @@ Security enforcement mechanisms are also recorded in `threat-model.md`.
 - ADR-0018 — Online-only files are listed, and only an explicit open downloads one; P2 rule, P1 interim (serves FR-VLT-12, FR-VLT-01, FR-VLT-02, FR-VLT-04, NFR-CMP-01, NFR-PRF-01, NFR-PRF-04, NFR-SEC-02, NFR-SEC-06)
 - ADR-0019 — A budget is asserted where a gate number can be produced (serves C-06, NFR-PRF-08, NFR-PRF-04, FR-VLT-04, NFR-PRF-01, NFR-PRF-03)
 - ADR-0020 — The save path parses before the command returns, and announces the index change after the commit (serves NFR-PRF-03, FR-VLT-04, US-01)
+- ADR-0021 — Type notes are ordinary notes; the registry is a cache; proposed (serves FR-STR-01, FR-STR-02, FR-STR-04, FR-STR-05, FR-STR-07, US-09, US-10)
 
 ## Traceability
 
@@ -1680,6 +1741,10 @@ A path in the Where column marked *(planned)* names a repo-ready file **that is 
 | Index schema and indexes                | §4, schema/001_init.sql    | FR-STR-03, FR-STR-04, FR-STR-05, FR-BIN-01, FR-BIN-06, FR-NAV-02, FR-NAV-04, FR-NAV-08, NFR-PRF-05 |
 | P1 read paths: search, backlinks, property lookup (fixed statements, one search syntax, sidecar-as-asset, re-resolution on note create/delete). Latency figures are expectations, not budgets; R1's common-term cost is accepted, and R3 returns 500 rows in one statement (#15's measurement) | §4.5 | FR-NAV-02, FR-NAV-04, FR-STR-03, FR-BIN-02, C-03 (not NFR-PRF-05 or NFR-PRF-06) |
 | Rebuild-not-migrate                     | §4.3, ADR-02               | FR-VLT-02, NFR-REL-02                                                         |
+| Type notes: format, binding by frontmatter `type`, the `types` table, reload as the type note's own commit (specified by #232, implemented by #240) | §4.6, ADR-0021 | FR-STR-01, FR-STR-02, US-09, C-01, C-02 |
+| Typed coercion on the writer from the literal, for frontmatter and inline fields alike; a failure is kept as text and reported (`fields.lit_kind`, INDEX_VERSION 14) | §4.2, §4.6, ADR-0021 | FR-STR-04, FR-STR-05, US-09, US-10, NFR-PRF-05 |
+| Stale-registry check: a compiled query's `spec_hash` values compared in the read snapshot that runs it | ADR-0021 decision 5 | FR-STR-02, FR-STR-07 |
+| Extraction state on `assets` | §4.6, §7.3 | FR-BIN-05, FR-BIN-08, FR-BIN-09, FR-BIN-10 |
 | SQ grammar and type rules               | §5, grammar/sq.ebnf *(planned)* | FR-STR-06, FR-STR-07, FR-STR-09                                          |
 | Lowering algorithm                      | §5.2, grammar/lowering.md *(planned)* | FR-STR-08, FR-STR-12, NFR-PRF-05                                    |
 | Conformance suite                       | grammar/conformance.md *(planned — the whole of this row)* | FR-STR-06, FR-STR-07, FR-STR-10, P2 gate                |
@@ -1735,5 +1800,6 @@ Recorded rather than resolved, because resolving them now would mean guessing. E
 | Do OneDrive and iCloud raise a watcher event when a file is freed or downloaded (ADR-0018 P2 rule items 6–7)? Without one, a download made outside Serat is noticed only by the next open's catch-up. | A run on a OneDrive-synced Windows machine and an iCloud Mac: free one file, download another, and record the `notify` events each produces. Owner: test-engineer, with the Windows runner (#77). |
 | Does the 150ms watcher debounce hold for every sync tool?             | Observation during P1 against git, Syncthing and iCloud, which behave differently. This is the only question that may move `COALESCE_WINDOW`. Headroom on a CI runner that cannot produce a gate number is not a reason to move it (ADR-0019 point 6, task #165). |
 | Can hosted `ubuntu-latest` carry NFR-PRF-04 and FR-VLT-04 as asserting regression jobs (ADR-0019 point 3)? | Their first hosted runs, read against ADR-0019 point 2. Owner: test-engineer, task #168, which adds the jobs. Determinate and inside the limit: they stay `Always`. A spread at least the margin (the #165 triage reproduced FR-VLT-04's tail on 2 contended Linux cores): that runner is classed on the recorded runs, and the gate report says no runner asserts that budget. |
+| Which inline-field positions does FR-STR-04 cover? The PRD says "anywhere in a note body" and US-10 says "mid-paragraph", while serat-parse accepts a field only at the start of a line or after a list marker, and not the bracketed `[due:: 2026-01-01]`. | A ruling by product-analyst in task #236, informed by the Dataview corpus (#237), before #240 indexes inline fields. Changing it later costs an `INDEX_VERSION` bump. |
 | Should saved views live in .serat or in the vault as notes?           | Follows from whether a user wants views to sync with their vault. Leaning toward notes, for consistency with types and lenses. |
 | Does §3.2's redundant index contend with P2's write-back submits?     | A P2 measurement of writer-queue depth while patching under load. Reasoning settles the correctness half — a redundant index touches no vault byte — and settles nothing about backpressure (ADR-11). |
