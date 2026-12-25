@@ -88,7 +88,7 @@ To repeat: `cargo test --release -p serat-extract-worker --test spawn_cost -- --
 
 ## Rules every format follows
 
-ADR-0024 Amendment 2 (task #284) fixes these, so that a format task decides none of them: what each format counts for its locator, with no offsets (§2); the document metadata it sends in `Done::meta`, with the ceilings (§1; the field awaits its code task); `Encrypted` as a cached failure (§3); and which change bumps which version (§4).
+ADR-0024 Amendment 2 (task #284) fixes these, so that a format task decides none of them: what each format counts for its locator, with no offsets (§2); the document metadata it sends in `Done::meta`, with the ceilings (§1; implemented by #287); `Encrypted` as a cached failure (§3); and which change bumps which version (§4).
 
 ## Not verified
 
