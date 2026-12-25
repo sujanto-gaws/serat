@@ -68,7 +68,8 @@ mod extractor_wire {
     use crate::extractor::{
         BadBlock, Block, BlockKind, CACHE_RECORD_VERSION, CacheHeader, Cell, CellRange,
         Confinement, Done, Enforcement, ExtractorId, FailureKind, Format, Limits, Locator,
-        MAX_BLOCK_TEXT_BYTES, MAX_ROWS_PER_BLOCK, Message, PROTOCOL_VERSION, cache_entry_path,
+        MAX_BLOCK_TEXT_BYTES, MAX_ROWS_PER_BLOCK, Message, PROTOCOL_VERSION, Request,
+        cache_entry_path,
     };
 
     fn range(first_col: u32, first_row: u32, last_col: u32, last_row: u32) -> CellRange {
@@ -203,6 +204,27 @@ mod extractor_wire {
         }
     }
 
+    /// The worker is told a length and a hash, never where the file is (NFR-SEC-03).
+    #[test]
+    fn a_request_is_one_line_and_names_no_path() {
+        let request = Request {
+            protocol: PROTOCOL_VERSION,
+            input_bytes: 200,
+            hash: "ab".repeat(32),
+            limits: Limits::default(),
+        };
+        let written = serde_json::to_string(&request).expect("serialises");
+        let json = format!(
+            r#"{{"protocol":1,"input_bytes":200,"hash":"{}","limits":{{"wall_clock_ms":60000,"memory_bytes":536870912,"max_input_bytes":134217728,"max_blocks":100000,"max_text_bytes":67108864,"max_stream_bytes":268435456}}}}"#,
+            request.hash
+        );
+        assert_eq!(written, json);
+        assert_eq!(
+            serde_json::from_str::<Request>(&json).expect("parses"),
+            request
+        );
+    }
+
     #[test]
     fn a_format_has_one_name_on_the_wire_and_in_paths() {
         for format in Format::ALL {
@@ -247,10 +269,17 @@ mod extractor_wire {
             (FailureKind::TimedOut, false, true),
             (FailureKind::MemoryExceeded, false, true),
             (FailureKind::Crashed, false, true),
+            (FailureKind::SandboxViolation, false, true),
             (FailureKind::ProtocolViolation, false, true),
         ] {
             assert_eq!(kind.worker_may_report(), worker, "{kind:?}");
-            assert_eq!(kind.is_cacheable(), cacheable, "{kind:?}");
+            assert_eq!(kind.is_cacheable(true), cacheable, "{kind:?}");
+            // Before an accepted `Hello` only the file's size can be at fault.
+            assert_eq!(
+                kind.is_cacheable(false),
+                kind == FailureKind::TooLarge,
+                "{kind:?}"
+            );
         }
     }
 
@@ -369,6 +398,7 @@ mod extractor_wire {
             (done(true), true, false),
             (failed(FailureKind::Malformed), true, true),
             (failed(FailureKind::ProtocolViolation), true, true),
+            (failed(FailureKind::SandboxViolation), true, true),
             (failed(FailureKind::TooLarge), true, false),
             (failed(FailureKind::MemoryExceeded), true, false),
             (failed(FailureKind::Crashed), true, false),

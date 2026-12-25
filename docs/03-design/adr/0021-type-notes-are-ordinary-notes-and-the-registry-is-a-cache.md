@@ -1,8 +1,8 @@
 # ADR-0021: Type notes are ordinary notes; the registry is a cache
 
-**Status:** proposed (task #232; to be reviewed by rust-core-dev and test-engineer before #240 starts) · **Date:** 2026-12-25 · **Serves:** FR-STR-01, FR-STR-02, FR-STR-04, FR-STR-05, FR-STR-07, US-09, US-10
+**Status:** proposed (task #232; implemented by task #240, whose readings are Amendment 1 §6) · **Date:** 2026-12-25 · **Serves:** FR-STR-01, FR-STR-02, FR-STR-04, FR-STR-05, FR-STR-07, US-09, US-10
 **Honours:** C-01 (plain Markdown), C-02 (the index is disposable), C-03 and ADR-0010 (one statement per query), ADR-0001 (one writer, never a parser), ADR-0002 (rebuild, no migration), ADR-0003 (field pivot), ADR-0020 (the commit observer announces)
-**Source:** P2 plan workstream A.1 (`docs/01-planning/plan-p2-structure.md` §4, §7). The DDL is in architecture.md §4.6; `schema/001_init.sql` receives it in task #240.
+**Source:** P2 plan workstream A.1 (`docs/01-planning/plan-p2-structure.md` §4, §7). The DDL is in architecture.md §4.6; `schema/001_init.sql` has held it since task #240.
 
 ## Context
 
@@ -62,7 +62,7 @@ fields:
 
 | Key | Meaning |
 |---|---|
-| `name` (note level) | The type name, taken verbatim. If absent, the name is `serat_core::fold_case` of the file stem, so `Project.md` declares `project`. `type` is reserved. |
+| `name` (note level) | The type name, taken verbatim. If absent, the name is `serat_core::fold_case` of the file stem, so `Project.md` declares `project`. `type` is reserved: such a note is stored and never active (Amendment 1 §6). |
 | `fields` | Required, may be `[]`. **List order is the field order** used by FR-VIW-08 and by completion; there is no `order` key. |
 | `name` (entry) | Required. Same character set as a frontmatter key. Compared exactly. `type` cannot be declared. A name that is not also an inline key (ASCII letters, digits, `_`, `-`, starting with a letter or `_`) is valid but **frontmatter only**; see below. |
 | `type` (entry) | `text`, `number`, `date`, `boolean` or `list`. Default `text`. |
@@ -72,7 +72,7 @@ fields:
 | `default` | Must coerce, and must be in `values` if that is given. **Used only when Serat creates the field** (FR-VIW-08, FR-LNS-08). It is never written to the index: a note without the field has no value. |
 
 - Entries are flat maps in a block list. `values` and a list's `default` may be a flow or a block list, because Obsidian's property editor rewrites one as the other. serat-parse gets a scanner for this shape alone, used only on notes with `type: type`; no YAML dependency is added.
-- **An entry with anything invalid in it is refused whole and reported; the other entries stand.** An unknown entry key is reported and ignored. A duplicate field name keeps the first entry. If `fields` is missing or is not a list of maps, or the name is reserved, the note declares nothing.
+- **An entry with anything invalid in it is refused whole and reported; the other entries stand.** An unknown entry key is reported and ignored. A duplicate field name keeps the first entry. If `fields` is missing or is not a list of maps, the note declares nothing.
 - **A frontmatter-only field**, such as `échéance`, matches in frontmatter. `échéance:: 2026-01-01` in a body is not an inline field to the parser, so it stays prose: no row, and a required field still counts as missing. The type note carries a notice saying so, and body completion (FR-EDT-05) does not offer the name. Widening the inline key set is part of the question in decision 4.
 - **No last-good declaration is kept.** The files on disk could not reproduce it (C-02), and a rebuild would give a different answer from the running index.
 - If several notes declare one name, the lowest path in byte order is active and the others are reported. The rule depends on the set of notes, not on arrival order.
@@ -98,7 +98,7 @@ Coercion reads the **literal as written**, with quotes removed, never the inferr
 |---|---|---|
 | `text` | Everything | none |
 | `number` | A finite decimal; `nan` and `inf` are refused | `val_num` |
-| `date` | A real calendar date `YYYY-MM-DD`, optionally with `T` or a space and `HH:MM[:SS[.fff]]`; stored with `T` | `val_date` |
+| `date` | A real calendar date `YYYY-MM-DD`, optionally with `T` or a space and `HH:MM[:SS[.fff]]`; stored with `T`. A fraction is **exactly three digits**: `.5` and `.123456` are refused | `val_date` |
 | `boolean` | `true` or `false`, any case | `val_bool` |
 | `list` | Each item by `items`; a scalar is a list of one | per item |
 
@@ -179,7 +179,7 @@ FR-STR-04 rules that such a field gives the note no value. The index must theref
 | On a plain child bullet: `  - due:: 2026-01-09` under a task | **the note**. The bullet is a block of its own and is not a checkbox line |
 | On a child checkbox | the child task only |
 | On a checkbox under a plain bullet | that checkbox's task |
-| On a checkbox inside a quote or callout | no note value. Such a checkbox has no `tasks` row today, so the field is found by search only |
+| On a checkbox inside a quote or callout, including a quote inside a task's own item | no note value. Such a checkbox has no `tasks` row, so the field is found by search only. It does not roll up into the enclosing task either |
 
 **Storage.** serat-parse sets a flag on the field, and the index stores it as `fields.on_task`. Deriving it from `blocks.kind = 'task'` was rejected: it costs a join in every pivot, and it is wrong for the checkbox in a quote.
 
@@ -262,7 +262,7 @@ CREATE TABLE types_stale (
 ) WITHOUT ROWID;
 ```
 
-If the fallback is used:
+**The fallback is used** (§6 gives the measurement):
 
 1. The commit that changes a declaration also inserts the name, or resets `after_note` to 0 if it is there. From that commit on, new writes coerce by the new declaration.
 2. The writer re-coerces notes of that type in id order, in short transactions, and serves waiting saves between them. Each advances `after_note`. The last deletes the row in the same transaction.
@@ -270,13 +270,34 @@ If the fallback is used:
 4. **The executor refuses a query that consulted a marked type**, in the same snapshot check as decision 5. A query with an untyped source consults every type, so any mark refuses it. Compiling again would not help, so this does not use decision 5's retry: the result is *retryable, types updating*, and the view keeps its rows until the next `index.changed`.
 5. Violations of a marked type are not shown. FR-STR-02's second then ends at the commit that removes the mark.
 
-**The table ships in version 14 even if option 1 passes its measurement**, and stays empty. The executor makes the check from the start. Adding either later would cost a rebuild and a second look at every reader.
+The table was specified for version 14 whether or not option 1 passed its measurement, because adding it later would have cost a rebuild and a second look at every reader.
 
 ### 5. An inline field inside an HTML block is not indexed
 
 The index gives an HTML block no `blocks` row today, so such a field has no `block_id`, and the CHECK on `fields` fails the whole batch. Of the two remedies, exclusion is chosen (rule 5 of §2). Wikilinks and tags in HTML are already skipped, and `a::b` in an attribute or a script is not the author's data. **In general, serat-parse emits a field only for a block that gets a row.** The writer must not rely on that alone: an inline field with no block id is skipped and logged, not allowed to fail a batch of up to 512 operations.
 
 FR-STR-04 names code but not HTML among its exclusions. Product-analyst should add it.
+
+### 6. Readings settled by the implementation (task #240)
+
+The text above left these open. They are recorded as implemented, in `crates/serat-core` (`coerce.rs`, `schema.rs`) and `crates/serat-index` (`registry.rs`, `writer.rs`, `apply.rs`).
+
+**Re-coercion runs in short transactions, always.** Done in one transaction, it made a save queued behind a change to every field of the benchmark vault's largest type (6,579 notes) wait 58 ms at the median, over NFR-PRF-03's 50 ms. That was on a shared 4-core container, not the reference machine. Every change to how a field is coerced is therefore marked in `types_stale` and worked off 512 notes at a time. There is no size below which it is done at once.
+
+**A barrier waits for a settled index.** `flush` returns only when no type is marked, so a caller that waits on it never sees rows half re-coerced. `close_clean` and `resolve_links` do not wait: a mark left at close is on disk, and the next writer finishes it. A save does not wait on `flush` (design goal 2). A `flush` does hold the writer until the last step, so a save queued behind one is indexed after the whole re-coercion. During a rebuild's load, `flush` does not wait either: nothing is marked, and the coercion pass runs before the index is marked ready.
+
+**The mark stays until a step succeeds.** A step that fails rolls back and leaves the mark and `after_note` as they were. A waiting `flush` returns the error, and the next one tries again at once. With no caller, the writer retries after one second. Until it succeeds, queries on that type stay refused as *types updating*, which is preferred to answering from rows of two declarations.
+
+**The end is announced.** The transaction that removes the mark calls the commit observer again, also when no note declares the type any more, because a view refused in the meantime is waiting for it.
+
+**`SchemaProvider` has no count of repeated keys.** How often a key occurs is a fact about one note's rows, not about the schema. A query reads it as `cN_n` (ADR-0022, `grammar/lowering.md`), and a write finds it in the bytes it has just read (ADR-0008).
+
+**Renaming a type note is a change of declaration.** A rename carries no parse, so the index works from the stored row:
+
+- With `name_src` `file`, the name is computed again from the new file stem, and `spec_json` and `spec_hash` are rewritten with it. Both the old and the new name then have their active declaration chosen again.
+- With `name_src` `key`, the name stays. It is still chosen again, because the lowest path wins and the path has changed.
+
+**A type named `type` is stored but never active.** `_types/type.md` without a `name` key keeps its `spec_json`, with `active = 0`, and is reported as reserved. Had the declaration been dropped, renaming the file to `project.md` would have left a note that declares nothing until it was next parsed, and the index would have differed from a rebuild (C-02). `any_history_of_type_edits_equals_a_rebuild` (`bench/budget/tests/type_registry.rs`) covers renames to and from `type.md`.
 
 ### What #240 owes because of this amendment
 
@@ -286,8 +307,8 @@ FR-STR-04 names code but not HTML among its exclusions. Product-analyst should a
 - `the_task_rollup_takes_the_first_occurrence`: two `due` on one task line; `tasks.due` is the first.
 - `a_required_field_only_on_a_task_line_is_reported_missing`.
 - `an_inline_field_without_a_block_is_skipped_and_the_batch_commits`: the other operations of the batch are in the index.
-- `a_query_on_a_stale_type_is_refused`: insert the mark by hand; a query on that type and one on an untyped source are refused as retryable, and one on another type runs. Owed even if the fallback is not used.
-- If the fallback is used, `recoercion_resumes_after_a_crash`: stop between two of its transactions and reopen; the rows equal a full rebuild and the mark is gone.
+- `a_query_on_a_stale_type_is_refused`: insert the mark by hand; a query on that type and one on an untyped source are refused as retryable, and one on another type runs.
+- `recoercion_resumes_after_a_crash`: stop between two of its transactions and reopen; the rows equal a full rebuild and the mark is gone.
 - **The frontmatter range fixes of ADR-0008 Amendment 1 §2 must cover `type`, `title` and flow lists**, not only ordinary scalars. `type: project # main` must bind to `project`. `title: Apollo # draft` must give `Apollo`. `lens: [pm, eng] # both` must be a list of two, where today the closing bracket is not last and the value is read as text.
 
 ### Consequences of the amendment

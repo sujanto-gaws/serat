@@ -40,12 +40,12 @@ pub enum ExtractError {
 }
 
 impl ExtractError {
-    /// The contract's kind for this error. It has none for a sandbox violation, so
-    /// that is `Crashed`, its "ended by a signal".
+    /// The contract's kind for this error.
     #[must_use]
     pub const fn failure_kind(&self) -> FailureKind {
         match self {
-            Self::SandboxViolation | Self::Crashed { .. } => FailureKind::Crashed,
+            Self::SandboxViolation => FailureKind::SandboxViolation,
+            Self::Crashed { .. } => FailureKind::Crashed,
             Self::TimedOut => FailureKind::TimedOut,
             Self::StreamTooLong => FailureKind::ProtocolViolation,
             Self::ConfinementUnavailable => FailureKind::ConfinementUnavailable,

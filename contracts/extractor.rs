@@ -1,5 +1,6 @@
 //! Serat extractor contract: the protocol between the extraction supervisor and
-//! its child processes, and the record the extraction cache keeps (task #235).
+//! its child processes, and the record the extraction cache keeps (task #235; input
+//! and `SandboxViolation` amended by task #255).
 //!
 //! Serves:  FR-BIN-05, FR-BIN-06, FR-BIN-07, FR-BIN-08, FR-BIN-09, FR-BIN-10,
 //!          FR-BIN-19, FR-NAV-08, NFR-SEC-03, NFR-REL-03, NFR-PRF-09
@@ -25,16 +26,21 @@
 //!
 //! ```text
 //! supervisor                                   worker
-//!   spawn serat-extract-<format>  ------------>  applies its confinement
-//!   one Request line on stdin, then EOF ------>
+//!   opens the file read-only
+//!   spawn serat-extract-<format>
+//!   puts the memory limit on it
+//!   one Request line on stdin     ------------>  reads that line, applies its
+//!                                                confinement
 //!                                 <------------  Hello
-//!                                                reads the whole file once, hashes
-//!                                                those bytes, compares the hash
+//!   the file's bytes, then EOF    ------------>  reads them all, hashes them,
+//!                                                compares length and hash
 //!                                 <------------  Block, Block, ...
 //!                                 <------------  Done or Failed, then exits
 //! ```
 //!
-//! Every message is one JSON object on one line, UTF-8, ended by `\n`. The stream is
+//! Every message is one JSON object on one line, UTF-8, ended by `\n`. The file's bytes
+//! are the one exception: they follow the `Request` line raw, exactly
+//! [`Request::input_bytes`] of them. The worker's stream is
 //! complete only when a terminal message (`Done`, `Failed`) has arrived, `Done`'s
 //! count equals the blocks received, and the process has exited with the matching
 //! code. **Anything else yields no blocks at all**, so a partial read is never a
@@ -42,16 +48,24 @@
 //!
 //! # Rules a type cannot express
 //!
-//! 1. **The worker applies its confinement before it opens the file.** What it
-//!    achieved is stated in `Hello`. If a control its platform requires cannot be
-//!    applied, it reports `ConfinementUnavailable` and reads nothing.
-//! 2. **The hash check is what makes sending a path safe.** The supervisor's hash
-//!    was computed by `serat-vault` through its containment check (T-07). If the path
-//!    is swapped for a symlink, or the file is rewritten, before the worker opens it,
-//!    the bytes no longer match and the worker reports `ContentChanged`, emitting no
-//!    block. The worker parses the bytes it hashed; it never re-opens the file.
-//! 3. **The file is opened read-only, and the worker creates no file** (FR-BIN-19).
-//!    That includes temporary files: a library that needs one is not usable here.
+//! 1. **The worker is confined before it is sent a byte of the file.** The `Request`
+//!    line, which holds nothing from the vault but a hash and a length, is all it reads
+//!    before that. What it achieved is stated in `Hello`, and **the supervisor sends the
+//!    file only after a `Hello` it accepts**: this protocol, the expected extractor, and
+//!    [`Enforcement::Os`]. If a control its platform requires cannot be applied, the
+//!    worker reports `ConfinementUnavailable`; a `Hello` with
+//!    [`Enforcement::LinkOnly`] is given that verdict by the supervisor. **Until a
+//!    `Hello` is accepted, no failure of the worker is the file's**, so none is cached
+//!    ([`FailureKind::is_cacheable`]).
+//! 2. **The worker never opens a file and is never told a path** (NFR-SEC-03). The
+//!    supervisor opens it and streams it, so the confinement can refuse every open. The
+//!    supervisor's hash was computed by `serat-vault` through its containment check
+//!    (T-07). If the path is swapped for a symlink, or the file is rewritten, before the
+//!    supervisor opens it or while it is read, the bytes no longer match and the worker
+//!    reports `ContentChanged`, emitting no block. The worker parses the bytes it hashed.
+//! 3. **The supervisor opens the file read-only and only if it is a regular file, and
+//!    the worker creates no file** (FR-BIN-19). That includes temporary files: a library
+//!    that needs one is not usable here.
 //! 4. **stdout carries the protocol and nothing else.** A library that prints there
 //!    produces a `ProtocolViolation`. stderr is for a developer: the supervisor drains
 //!    it, keeps at most [`MAX_STDERR_BYTES`], and never stores it, because it can quote
@@ -62,8 +76,9 @@
 //! 6. **The supervisor enforces every limit itself.** The worker's own limits are the
 //!    second barrier: they are set by the process they are meant to contain. The
 //!    supervisor puts the memory limit on the child after spawning it and before it
-//!    writes the `Request`, so no file is open before the limit holds (ADR-0024
-//!    decision 5 names the mechanism per platform).
+//!    writes the `Request`, so the limit holds before any input arrives (ADR-0024
+//!    decision 5 names the mechanism per platform). The worker allocates nothing of
+//!    note until it has read that line.
 //! 7. **Output is deterministic.** The same bytes, extractor version and limits give
 //!    the same messages after `Hello`. The cache depends on it, and it is why a cache
 //!    entry records its limits ([`CacheHeader::serves`]).
@@ -71,16 +86,22 @@
 //!    on each one and counts [`Block::text_bytes`] and the bytes of the stream itself.
 //!    It never trusts the worker's own count, because a worker whose parser was
 //!    subverted writes whatever it likes to stdout.
+//! 9. **The supervisor writes the file and reads stdout at the same time,** and the
+//!    worker sends no `Block` before it has read its input to the end. It sends at most
+//!    `input_bytes`, in pieces, and does not hold the file in the app's memory
+//!    (NFR-PRF-07). A worker that ends early breaks the pipe. That is not a failure of
+//!    its own: the terminal message and the exit status decide. **If the supervisor's
+//!    own read fails, its verdict is `Io`,** whatever the worker makes of the short input.
 
 use std::fmt;
-use std::path::PathBuf;
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
 /// Version of the messages in this file. The supervisor refuses a worker whose
 /// `Hello` names another one. It is not part of the cache key: changing how the two
-/// sides talk does not change what a document says.
+/// sides talk does not change what a document says. It is still 1 after task #255,
+/// because no worker had spoken the earlier form.
 pub const PROTOCOL_VERSION: u32 = 1;
 
 /// Version of the cache record, and the name of the cache's top directory. A bump
@@ -163,7 +184,8 @@ impl Format {
 /// Which extractor, at which version.
 ///
 /// The version is per format and is bumped whenever any input could now give different
-/// output, **including through an upgrade of the parsing library**. It is not the
+/// output, **including through an upgrade of the parsing library or a change to the
+/// sandbox's allow-list**. It is not the
 /// crate version: a release that changes no output must not re-extract a vault.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ExtractorId {
@@ -181,8 +203,8 @@ pub struct Limits {
     pub wall_clock_ms: u64,
     /// Memory the child may use, bytes. It includes the file, which is read whole.
     pub memory_bytes: u64,
-    /// Largest file attempted, bytes. The supervisor checks it before spawning and the
-    /// worker checks it again on the opened file.
+    /// Largest file attempted, bytes. The supervisor checks it on the opened file before
+    /// spawning, and the worker checks [`Request::input_bytes`] against it.
     pub max_input_bytes: u64,
     /// Most blocks. At the limit the worker stops and sets `Done::truncated`.
     pub max_blocks: u32,
@@ -208,14 +230,16 @@ impl Default for Limits {
     }
 }
 
-/// The one line the supervisor writes to the worker's stdin before closing it.
+/// The first line on the worker's stdin. The file's bytes follow it, once the
+/// supervisor has accepted the worker's `Hello`, and then EOF.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
     /// [`PROTOCOL_VERSION`].
     pub protocol: u32,
-    /// Absolute path of the file. A path that is not valid Unicode cannot be sent; the
-    /// supervisor records [`FailureKind::Io`] without spawning.
-    pub path: PathBuf,
+    /// How many bytes of file follow this line: the size of the file the supervisor
+    /// opened. The worker checks it against `max_input_bytes` and allocates its buffer
+    /// once. Fewer bytes before EOF, or more, is [`FailureKind::ContentChanged`].
+    pub input_bytes: u64,
     /// BLAKE3 of the content to extract, 64 lowercase hex digits. This is `notes.hash`
     /// of the asset's row.
     pub hash: String,
@@ -273,7 +297,8 @@ pub enum Message {
 /// Exit code after [`Message::Done`].
 pub const EXIT_DONE: i32 = 0;
 /// Exit code after [`Message::Failed`]. Any other code or signal is a
-/// [`FailureKind::Crashed`], whatever was on stdout.
+/// [`FailureKind::Crashed`], or a [`FailureKind::SandboxViolation`] if it is the
+/// sandbox's own, whatever was on stdout.
 pub const EXIT_FAILED: i32 = 2;
 
 /// Summary of a successful extraction.
@@ -670,7 +695,7 @@ pub enum FailureKind {
     Unsupported,
     /// Larger than `max_input_bytes`.
     TooLarge,
-    /// The bytes read do not have the requested hash.
+    /// The bytes received do not have the requested length or hash.
     ContentChanged,
     /// The file could not be opened or read, or the child could not be spawned.
     Io,
@@ -681,8 +706,16 @@ pub enum FailureKind {
     /// Killed at the memory limit. A child that aborts on a refused allocation can be
     /// seen only as `Crashed`; the two are handled alike.
     MemoryExceeded,
-    /// Ended by a signal or with an unexpected code.
+    /// Ended by a signal or with an unexpected code, other than the sandbox's.
     Crashed,
+    /// Killed by the operating system for a call the sandbox does not allow: `SIGSYS` on
+    /// Linux. Either the file subverted the parser or the parser needs a call the
+    /// allow-list lacks, and the kernel does not say which. A platform whose sandbox
+    /// refuses a call with an error, rather than a kill, never gives this.
+    ///
+    /// It is cached, so **a change to the allow-list bumps the version of every extractor
+    /// it could affect** ([`ExtractorId::version`]); otherwise the old verdict stands.
+    SandboxViolation,
     /// Broke this contract: bad JSON, a line too long, a wrong count, a wrong version,
     /// a message out of order, a block that fails [`Block::check`], or a limit on
     /// blocks, text or the stream ignored.
@@ -706,18 +739,27 @@ impl FailureKind {
         )
     }
 
-    /// Whether the failure is worth remembering against these bytes.
+    /// Whether the failure is worth remembering against these bytes. `hello_accepted`
+    /// is whether the supervisor had accepted the worker's `Hello`, and so begun to send
+    /// the file. It is not a count of bytes: an empty file sends none, and its
+    /// `Malformed` is as much the file's as any other.
+    ///
+    /// Before that the worker cannot have failed because of the file: a crash, a sandbox
+    /// kill, a timeout or a wrong `Hello` is then a broken installation, and caching it
+    /// would mark every asset failed until the extractor's version changed. The exception
+    /// is `TooLarge`, which the supervisor reads from the file's size.
     ///
     /// If so it is cached like a success and answered from there, subject to
     /// [`CacheHeader::serves`]: re-running a file that hangs costs the full wall-clock
     /// limit after every rebuild. If not, it says something about the
     /// moment or the machine; it is not cached, and is tried again at the next open.
     #[must_use]
-    pub const fn is_cacheable(self) -> bool {
-        !matches!(
-            self,
-            Self::ContentChanged | Self::Io | Self::ConfinementUnavailable
-        )
+    pub const fn is_cacheable(self, hello_accepted: bool) -> bool {
+        match self {
+            Self::TooLarge => true,
+            Self::ContentChanged | Self::Io | Self::ConfinementUnavailable => false,
+            _ => hello_accepted,
+        }
     }
 
     /// Whether other [`Limits`] could have changed the outcome. `Crashed` counts,
@@ -770,7 +812,8 @@ impl CacheHeader {
         match terminal {
             Message::Done(done) => !done.truncated || self.limits == *now,
             Message::Failed { kind, .. } => {
-                kind.is_cacheable()
+                // An entry exists only for a failure that was cacheable when it ended.
+                kind.is_cacheable(true)
                     && (!kind.is_limit_caused() || self.limits == *now)
                     && (*kind != FailureKind::TimedOut || self.attempts > 1)
             }
