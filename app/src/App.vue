@@ -8,7 +8,7 @@
   `CodeMirrorEditor.vue` rather than driven from here.
 -->
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, provide, ref } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, provide, ref, watch } from "vue";
 
 import BacklinksPane from "@/panes/BacklinksPane.vue";
 import SearchPanel from "@/panes/SearchPanel.vue";
@@ -18,6 +18,9 @@ import ViewerHost from "@/viewers/ViewerHost.vue";
 import { isViewerPath } from "@/viewers/assetKind";
 import { readFile } from "@/ipc/client";
 import type { BlockLocation } from "@/ipc/generated/BlockLocation";
+
+/** The switcher's heading target, kept across a download. */
+type SwitcherHeading = { text: string; byteStart: number } | null;
 
 import type { UnlistenFn } from "@tauri-apps/api/event";
 
@@ -34,6 +37,11 @@ import { NEXT_THEME, THEME_LABELS, useThemeStore } from "@/stores/theme";
 import { CommandRegistry, COMMANDS_KEY } from "@/editor/commands";
 import RefusedNames from "@/refused/RefusedNames.vue";
 import SettingsNotice from "@/settings/SettingsNotice.vue";
+import NotLocalFiles from "@/hydrate/NotLocalFiles.vue";
+import OnlineOnlyPane from "@/hydrate/OnlineOnlyPane.vue";
+import { useHydrationStore } from "@/stores/hydration";
+import { onHydrating } from "@/ipc/client";
+import ExtractionNotice from "@/extraction/ExtractionNotice.vue";
 import { registerTreeInsertLink, TREE_INSERT_LINK_ID } from "@/tree/insertLinkCommand";
 import { detectPlatform } from "@/editor/codemirrorSetup";
 import { headingDocOffset, headingOffsetByName } from "@/overlays/headingTarget";
@@ -45,6 +53,19 @@ const store = useVaultStore();
 const theme = useThemeStore();
 /** What loading the settings file replaced; known at boot (BootInfo). */
 const settingsProblems = window.__SERAT_BOOT__?.settings_problems ?? [];
+const hydration = useHydrationStore();
+const onlineOnlyRef = ref<InstanceType<typeof OnlineOnlyPane> | null>(null);
+const viewerRef = ref<InstanceType<typeof ViewerHost> | null>(null);
+/** Unmounted: a listener that resolves late is released at once. */
+let disposed = false;
+const notLocalRef = ref<InstanceType<typeof NotLocalFiles> | null>(null);
+let unlistenHydrating: UnlistenFn | null = null;
+/** Bumped by every open: a finished download of a superseded one opens nothing. */
+let openSeq = 0;
+/** Where the file being downloaded was to be opened (backlink, search hit, switcher heading). */
+let pendingTarget: { block: BlockLocation | null; heading: SwitcherHeading } = { block: null, heading: null };
+/** Downloaded for the current open: still not local after that offers Download, it never loops. */
+let downloaded: string | null = null;
 const editorRef = ref<InstanceType<typeof CodeMirrorEditor> | null>(null);
 let unlistenIndexStatus: UnlistenFn | null = null;
 let unlistenVaultOpened: UnlistenFn | null = null;
@@ -101,7 +122,7 @@ async function onTreeOpen(payload: { path: string; newTab: boolean; keepFocus: b
   if (treeFlyover.value && !payload.keepFocus) {
     treeFlyover.value = false;
     await nextTick();
-    editorRef.value?.focus();
+    focusDocument();
   }
 }
 
@@ -176,13 +197,33 @@ function closeSearch(): void {
  * search jump-to-block). The previous note's unsaved edits are flushed first by
  * `loadNote`; if they cannot be saved the note is not replaced.
  */
-async function openNote(path: string, block: BlockLocation | null = null): Promise<string | null> {
+async function openNote(
+  path: string,
+  block: BlockLocation | null = null,
+  heading: SwitcherHeading = null,
+): Promise<string | null> {
+  const waiting = hydration.pane;
+  if (waiting?.path === path && waiting.phase === "downloading") {
+    // Already on its way (or being read on arrival): only where to land changes. Bumping `openSeq` here
+    // would discard that read and leave the pane waiting for ever.
+    pendingTarget = { block, heading };
+    return null;
+  }
+  const seq = ++openSeq;
+  downloaded = null;
+  pendingTarget = { block, heading };
+  if (waiting?.path === path) {
+    // Opening it again is an explicit open: one download, not a second one while it runs.
+    void startDownload(path);
+    return null;
+  }
+  if (waiting) hydration.close();
   if (isViewerPath(path)) {
     // FR-BIN-11/12: a PDF or image opens in the viewer; the editor (and its buffer) stay mounted.
     viewing.value = path;
     return null;
   }
-  if (viewing.value !== null && path === store.openNote) {
+  if ((viewing.value !== null || waiting) && path === store.openNote) {
     // Returning from a viewer to the note still in the editor: its buffer (maybe dirty, with undo
     // history) is already current; re-reading would race the flush and replace it with stale text.
     viewing.value = null;
@@ -198,13 +239,22 @@ async function openNote(path: string, block: BlockLocation | null = null): Promi
     } else {
       void nextTick(() => editorRef.value?.focus());
     }
-    return text; // the buffer's text (not null), so the switcher's heading jump works behind a viewer
+    if (heading) open.revealOffset(headingDocOffset(text, heading.byteStart, heading.text));
+    return text;
   }
+  return readIntoEditor(path, seq);
+}
+
+/** The ordinary open: `read_file` without `hydrate`, then install the buffer at `pendingTarget`. */
+async function readIntoEditor(path: string, seq: number, afterDownload = false): Promise<string | null> {
   const editor = editorRef.value;
   if (!editor) return null;
   try {
     const file = await readFile({ path });
+    if (afterDownload && seq !== openSeq) return null;
     const loaded = await editor.loadNote(file.text, file.path, file.hash);
+    // The wait is over whatever came of it (a superseded download has no pane of its own left).
+    if (seq === openSeq) hydration.reset();
     if (!loaded) {
       store.setMark("not opened: the current note has changes that could not be saved yet");
       return null;
@@ -212,17 +262,105 @@ async function openNote(path: string, block: BlockLocation | null = null): Promi
     store.setOpenBuffer(file.path, file.hash);
     viewing.value = null;
     missingNote.value = null;
+    const { block, heading } = pendingTarget;
     if (block) {
       // Exact while the file still has the hash the block was indexed at; by `ord`
       // (and said so) when it has changed since (architecture.md §4.5).
       const position = locateBlock(file.text, file.hash, block);
-      editor.revealOffset(position.offset);
+      editor.revealOffset(position.offset, !afterDownload);
       if (position.approximate) store.setMark("approximate location \u2014 this note has changed since it was indexed");
+    } else if (heading) {
+      editor.revealOffset(headingDocOffset(file.text, heading.byteStart, heading.text), !afterDownload);
     }
     return file.text;
   } catch (error) {
+    if (isIpcError(error) && error.kind === "not_local") {
+      if (seq !== openSeq) return null;
+      if (afterDownload) hydration.offer(path);
+      else void startDownload(path);
+      return null;
+    }
+    if (afterDownload) {
+      if (seq === openSeq) hydration.fail(path, error); // the pane says why, with Retry
+      return null;
+    }
+    if (seq === openSeq) hydration.reset();
     store.setMark(`could not open ${path}: ${JSON.stringify(error)}`);
     return null;
+  }
+}
+
+/**
+ * One explicit open of an online-only file: `hydrate`, then the ordinary open (ADR-0018 Amendment 1).
+ * Called only from the user's own open, Download or Retry. It takes no focus when it finishes.
+ */
+async function startDownload(path: string, size: number | null = null): Promise<void> {
+  // `true` only while this is still the pane waited on: every other open closes or replaces it.
+  if (!(await hydration.download(path, size))) return;
+  downloaded = path;
+  if (isViewerPath(path)) {
+    viewing.value = path;
+    hydration.reset(); // the viewer mounts afresh and reads `asset_info`
+    return;
+  }
+  await readIntoEditor(path, openSeq, true);
+}
+
+/** `asset_info` said online only. Freed under an open viewer is not an open: offer, do not download. */
+function onViewerNotLocal(path: string, bytes: number, restart: boolean): void {
+  if (restart || downloaded === path) hydration.offer(path, bytes);
+  else void startDownload(path, bytes);
+}
+
+/** A row of the online-only list: the same explicit open as anywhere else. */
+function openListed(path: string, size: number): void {
+  // The panel has closed under the focused button. A new pane is focused by the watcher below.
+  if (hydration.pane?.path === path || path === store.openNote) void nextTick(focusDocument);
+  if (hydration.pane?.path === path && hydration.pane.phase === "downloading") return;
+  // The editor already holds it: re-reading would replace the buffer and its undo history.
+  if (path === store.openNote) {
+    if (viewing.value !== null || hydration.pane) void openNote(path);
+    return;
+  }
+  if (isViewerPath(path)) {
+    void openNote(path);
+    return;
+  }
+  ++openSeq;
+  downloaded = null;
+  pendingTarget = { block: null, heading: null };
+  void startDownload(path, size);
+}
+
+/** The editor, or what stands in for it: the online-only pane or the viewer. */
+function focusDocument(): void {
+  if (hydration.pane) onlineOnlyRef.value?.focus();
+  else if (viewing.value !== null) viewerRef.value?.focus();
+  else editorRef.value?.focus();
+}
+
+// Before the DOM changes: a pane appearing where focus was about to be hidden (the editor or viewer), or
+// after an open that left focus nowhere, takes it. Restoring at launch (`openSeq` 0) takes nothing.
+// A download's arrival moves no focus at all.
+watch(
+  () => hydration.pane?.path,
+  async (path) => {
+    if (path === undefined) return;
+    const at = document.activeElement;
+    // The list panel closes on Open, so a focused row button is about to go too.
+    const hidden = !!at?.closest(".editor-column, .not-local-panel") || (at === document.body && openSeq > 0);
+    if (!hidden) return;
+    await nextTick();
+    onlineOnlyRef.value?.focus();
+  },
+);
+
+/** A backlink or search hit: with a block it would have put the caret in the editor. */
+async function openFromPane(hit: { path: string; block: BlockLocation | null }): Promise<void> {
+  await openNote(hit.path, hit.block);
+  if (hit.block && hydration.pane) {
+    await nextTick();
+    onlineOnlyRef.value?.focus();
   }
 }
 
@@ -284,13 +422,9 @@ async function onSwitcherOpen(payload: {
   heading: { text: string; byteStart: number } | null;
 }): Promise<void> {
   switcherOpen.value = false; // `newTab` is ignored: there are no tabs in P1
-  const text = await openNote(payload.path);
-  const editor = editorRef.value;
-  if (editor && text !== null && payload.heading && store.openNote === payload.path) {
-    editor.revealOffset(headingDocOffset(text, payload.heading.byteStart, payload.heading.text));
-  }
+  await openNote(payload.path, null, payload.heading);
   await nextTick();
-  editor?.focus();
+  focusDocument();
 }
 
 async function onPaletteRun(id: string): Promise<void> {
@@ -351,6 +485,8 @@ const noVault = computed(() => bootRead.value && (store.vaultRoot === null || !s
 
 /** #80's rule: the editor closes any buffer of the previous vault BEFORE the new id is adopted. */
 function resetForNewVault(): void {
+  ++openSeq;
+  hydration.reset(); // closing the vault cancels its downloads in the backend
   editorRef.value?.closeNote();
   editorRef.value?.thaw(); // frozen since the closing ack; the new vault starts editable
   store.setOpenBuffer(null, null);
@@ -427,6 +563,28 @@ function registerCommands(): Array<() => void> {
       name: "Show names not shown",
       unavailable: () => (store.refusedNames === null ? "Open a vault first" : store.refusedNames === 0 ? "Every name can be shown" : null),
       exec: () => void refusedRef.value?.open(),
+    }),
+    commands.register({
+      id: "vault.online-only",
+      name: "Show files online only",
+      unavailable: () => (!store.notLocal ? "No online-only files to show" : null),
+      exec: () => void notLocalRef.value?.open(),
+    }),
+    commands.register({ id: "editor.focus", name: "Focus editor pane", defaultBinding: "Mod-2", exec: () => focusDocument() }),
+    commands.register({
+      id: "file.download",
+      name: "Download online-only file",
+      unavailable: () =>
+        hydration.pane && ["online", "failed", "error"].includes(hydration.pane.phase) ? null : "No online-only file here",
+      exec: () => {
+        if (hydration.pane) void startDownload(hydration.pane.path);
+      },
+    }),
+    commands.register({
+      id: "file.download-cancel",
+      name: "Cancel download",
+      unavailable: () => (hydration.pane?.phase === "downloading" ? null : "No download is running here"),
+      exec: () => hydration.cancel(),
     }),
     commands.register({ id: "backlinks.focus", name: "Focus backlinks", defaultBinding: "Mod-3", exec: () => backlinksRef.value?.focus() }),
   ];
@@ -551,6 +709,15 @@ onMounted(async () => {
   });
 
 
+  void onHydrating((progress) => {
+    if (store.statusBelongsHere(progress.vault_id)) hydration.progress(progress);
+  })
+    .then((unlisten) => {
+      if (disposed) unlisten();
+      else unlistenHydrating = unlisten;
+    })
+    .catch(() => undefined);
+
   // Late subscribers catch up by polling; the contract has both channels for this
   // reason (architecture §3.4).
   indexStatus().then((status) => {
@@ -565,7 +732,9 @@ onMounted(async () => {
     // step, from the bytes that were read (never `getText()`): the editor is
     // read-only until then, so nothing typed can become the base text
     // paired with the on-disk hash (C-04, NFR-REL-01).
-    await hydrateBuffer(store, editorRef.value, paintMark);
+    await hydrateBuffer(store, editorRef.value, paintMark, (path) => {
+      if (openSeq === 0) hydration.offer(path); // the user has not opened anything since launch
+    });
   }
 });
 
@@ -582,6 +751,9 @@ onUnmounted(() => {
   for (const dispose of disposeCommands.splice(0)) dispose();
   unlistenIndexStatus?.();
   unlistenVaultOpened?.();
+  disposed = true;
+  unlistenHydrating?.();
+  hydration.close();
   if (updatedTimer) clearTimeout(updatedTimer);
 });
 
@@ -603,7 +775,7 @@ function refusalMessage(error: unknown): string {
  * until then the host only reports what the link resolved to. */
 function onFollowLink(link: { target: string; path: string | null }): void {
   if (link.path && isViewerPath(link.path)) {
-    viewing.value = link.path;
+    void openNote(link.path);
     return;
   }
   store.setMark(link.path ? `link: ${link.path}` : `no note named \u201C${link.target}\u201D`);
@@ -646,7 +818,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
     <aside class="pane pane-tree" aria-label="File tree">
       <FileTree
         ref="treeRef"
-        :open-path="editorDirty && store.openNote ? store.openNote : (viewing ?? store.openNote)"
+        :open-path="hydration.pane?.path ?? (editorDirty && store.openNote ? store.openNote : (viewing ?? store.openNote))"
         :open-dirty="editorDirty"
         :vault-id="store.vaultId"
         :vault-open="store.vaultOpen"
@@ -665,14 +837,23 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         <p>No vault open</p>
         <button type="button" data-testid="no-vault-open" @click="openVaultDialog()">Open vault…</button>
       </div>
+      <OnlineOnlyPane
+        v-if="hydration.pane"
+        ref="onlineOnlyRef"
+        :state="hydration.pane"
+        @download="(p: string) => startDownload(p)"
+        @cancel="hydration.cancel()"
+      />
       <ViewerHost
-        v-if="viewing !== null"
+        ref="viewerRef"
+        v-if="viewing !== null && !hydration.pane"
         :path="viewing"
+        @not-local="onViewerNotLocal"
         @open-note="(p: string) => openNote(p)"
         @reveal="treeRef?.focusTree()"
       />
       <CodeMirrorEditor
-        v-show="viewing === null && !noVault"
+        v-show="viewing === null && !noVault && !hydration.pane"
         ref="editorRef"
         :vault-id="store.vaultId"
         :vault-open="store.vaultOpen"
@@ -691,12 +872,12 @@ function onSaveOutcome(outcome: SaveOutcome): void {
     </div>
     <aside class="pane pane-context" aria-label="Context">
       <p v-if="pendingListing !== null" class="listing-note" role="status" data-testid="listing-note">Listing…</p>
-      <SearchPanel ref="searchRef" v-if="searchOpen" @open="(p) => openNote(p.path, p.block)" @close="closeSearch" />
+      <SearchPanel ref="searchRef" v-if="searchOpen" @open="openFromPane" @close="closeSearch" />
       <BacklinksPane
         ref="backlinksRef"
         :path="store.openNote"
         :missing="openNoteMissing"
-        @open="(p) => openNote(p.path, p.block)"
+        @open="openFromPane"
       />
     </aside>
   </main>
@@ -728,10 +909,12 @@ function onSaveOutcome(outcome: SaveOutcome): void {
       >
       <span id="index-check-detail" class="sr-only">{{ describeIndexCheckDetail(store.indexCheckProblems) }}</span>
     </template>
+    <ExtractionNotice :status="store.extraction" @focus-fallback="focusAfterRefused" />
     <!-- One-shot snapshot on entering and on leaving the waiting state (index-state-copy.md: announced once). -->
     <span class="sr-only" role="status" aria-live="polite" data-testid="index-live">{{ store.indexAnnouncement }}</span>
     <span class="sr-only" role="status" aria-atomic="true" data-testid="theme-live">{{ themeAnnouncement }}</span>
     <RefusedNames ref="refusedRef" :count="store.refusedNames" @focus-fallback="focusAfterRefused" />
+    <NotLocalFiles ref="notLocalRef" :count="store.notLocal" @open="openListed" @focus-fallback="focusAfterRefused" />
     <SettingsNotice :problems="settingsProblems" @focus-fallback="focusAfterRefused" />
     <span v-if="updatedExternally" class="updated-externally" data-testid="updated-externally">Updated externally</span>
     <span v-if="saveBlocked" class="save-blocked" data-testid="save-blocked">

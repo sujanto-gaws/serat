@@ -45,7 +45,7 @@
 // deserialisation failure that produces no trace and no explanation.
 // See `PaintEvidence` in `src/ipc/client.ts` for the field-by-field reasoning.
 
-import { markFirstPaint, markVaultUsable, readFile } from "@/ipc/client";
+import { isIpcError, markFirstPaint, markVaultUsable, readFile } from "@/ipc/client";
 import type { useVaultStore } from "@/stores/vault";
 
 type VaultStore = ReturnType<typeof useVaultStore>;
@@ -228,6 +228,8 @@ export async function hydrateBuffer(
   store: VaultStore,
   editor: EditorHandle,
   paintMark: Promise<number | null>,
+  /** The restored note is online only: the host offers Download. Restoring never downloads (ADR-0018). */
+  onNotLocal?: (path: string) => void,
 ): Promise<void> {
   const open = window.__SERAT_BOOT__?.open ?? null;
 
@@ -247,7 +249,8 @@ export async function hydrateBuffer(
     await editor.loadNote(file.text, file.path, file.hash);
   } catch (err) {
     // A refused read is an explanation, not a modal (§9.1).
-    editor.setText(`${open} could not be read: ${JSON.stringify(err)}`);
+    if (onNotLocal && isIpcError(err) && err.kind === "not_local") onNotLocal(open);
+    else editor.setText(`${open} could not be read: ${JSON.stringify(err)}`);
   }
 
   await paintMark;

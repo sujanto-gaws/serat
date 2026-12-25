@@ -984,11 +984,12 @@ function insertAtCursor(text: string): boolean {
 }
 
 /** Puts the cursor at `offset` (a document offset) and scrolls it into view (jump-to-block). */
-function revealOffset(offset: number): void {
+/** `focus: false` for a jump nobody is waiting on at the keyboard (a finished download). */
+function revealOffset(offset: number, focus = true): void {
   if (!view) return;
   const at = Math.max(0, Math.min(offset, view.state.doc.length));
   view.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: "center" }) });
-  view.focus();
+  if (focus) view.focus();
 }
 
 async function triggerSave(): Promise<SaveOutcome | null> {
