@@ -55,7 +55,7 @@ An entry is `v1/<format>-<version>/<first two hex digits>/<hash>.ndjson`, as `ca
 - **Losing it costs time and nothing else (C-02).** The same bytes and version give the same output.
 - **It survives an index rebuild** (FR-BIN-08, US-23). Deleting the whole `.serat/` folder deletes it too, and the files are then extracted again. The glossary defines the index as the database in `.serat/`, so this reading meets FR-BIN-08; the open question below asks product-analyst to confirm it.
 - **Writing is atomic:** a temporary file in the same directory, then a rename. An entry that does not parse, does not end in a terminal message or does not name its own key is a miss, is deleted, and is extracted again.
-- **A failure that belongs to the file is cached** (`FailureKind::is_cacheable`). Otherwise every rebuild would wait out the time limit again on a file that hangs. A failure that belongs to the moment, such as a file that could not be opened, is not cached. Nor is one that came before the worker was sent any of the file (Amendment 1 §1).
+- **A failure that belongs to the file is cached** (`FailureKind::is_cacheable`). Otherwise every rebuild would wait out the time limit again on a file that hangs. A failure that belongs to the moment, such as a file that could not be opened, is not cached. Nor is one that came before the supervisor accepted the worker's `Hello` (Amendment 1 §1).
 - **An entry records the limits it was made under, and a result shaped by a limit is a miss once the limits differ** (`CacheHeader::serves`). The limits are not in the key: a complete result stays valid when they change, so raising one re-extracts only the files it stopped. **A timeout gets one later retry under the same limits**, because the clock measures the machine as well as the file. The second timeout stands.
 - **The version is the extractor's, not the crate's.** It is bumped whenever output could change, including by a library upgrade. Only that format is extracted again.
 - **A change of record format ships a reader for the old one.** This is ADR-0002's exception: the cache is migrated.
@@ -180,7 +180,7 @@ The order, in full:
 4. **The supervisor sends the file only after a `Hello` that names the expected extractor and reports `os`.** On anything else it closes stdin, and nothing is extracted. `link_only` gets the verdict `ConfinementUnavailable`. An unconfined worker is thus never given a document, which was a promise of the worker's and is now the supervisor's to keep.
 5. The worker reads to EOF, compares length and hash, and only then parses.
 
-**A failure before the first byte of the file is never cached.** A worker that crashes, is killed by its sandbox, hangs or sends a wrong `Hello` before then has not seen the file, so the fault is the installation's. Cached, one broken worker binary would mark every asset of its format as failed until a version bump. `FailureKind::is_cacheable` therefore takes whether input was sent. `TooLarge` is the one exception: it is read from the file's size in step 1, and it does belong to the file.
+**A failure before an accepted `Hello` is never cached.** A worker that crashes, is killed by its sandbox, hangs or sends a wrong `Hello` before then has not seen the file, so the fault is the installation's. Cached, one broken worker binary would mark every asset of its format as failed until a version bump. `FailureKind::is_cacheable` therefore takes whether the `Hello` was accepted. It does not count bytes sent: an empty file sends none, and its `Malformed` must be cached or it would be tried again at every open. `TooLarge` is the one exception: it is read from the file's size in step 1, and it does belong to the file.
 
 **A file that grows after step 1 is not a failure.** The supervisor sends `input_bytes` and no more. If those bytes match the hash, the result is right for that hash, and the write that added the rest is a change the watcher brings in, whose new hash discards a late result (decision 4 item 6).
 
@@ -191,7 +191,7 @@ The hash check still closes the gap between the containment check and the open (
 A worker killed by the sandbox was `Crashed`, the same as a bug in a parser. It now has its own kind, so a file that may be hostile can be told from one that is only awkward.
 
 - It is the supervisor's verdict, read from the exit status (`SIGSYS` on Linux). A worker that reports it itself has broken the protocol.
-- **It is cached once the file has been sent, and is not limit-caused.** Other limits would not change it.
+- **It is cached if it came after an accepted `Hello`, and is not limit-caused.** Other limits would not change it.
 - **A change to the allow-list bumps the version of every extractor it could affect.** The kind also covers an honest parser that needs a call the list lacks. Without the bump, the cached verdict would outlive the fix. **A test holds this, not the prose:** it pins a digest of the allow-list beside the extractor versions, and fails when the list changes until both have been looked at. Putting the digest in the cache key was rejected, because any change to the list would then extract every file of every format again, the successes included.
 - It does not prove an attack, and the interface must not say so. A sandbox that refuses a call with an error, as is expected on Windows and macOS, never produces it.
 
@@ -201,7 +201,7 @@ A worker killed by the sandbox was `Crashed`, the same as a bug in a parser. It 
 
 - The worker's allow-list needs no file call at all, so the spike's list stands as tested.
 - The supervisor must write and read at once, and a hung read of the vault's file, on a network drive for instance, now hangs a supervising thread and not the worker. Killing the child does not free that thread. #256 must keep it from blocking the close of a vault.
-- #256 owes tests that a worker whose `Hello` is missing, wrong or `link_only` receives no byte of the file, that a failure before the first byte writes no cache entry, that a file that shrinks or is rewritten while it is sent gives `ContentChanged`, and that a failed read by the supervisor gives `Io`.
+- #256 owes tests that a worker whose `Hello` is missing, wrong or `link_only` receives no byte of the file, that a failure before an accepted `Hello` writes no cache entry and an empty file's `Malformed` does, that a file that shrinks or is rewritten while it is sent gives `ContentChanged`, and that a failed read by the supervisor gives `Io`.
 - #257 owes the test that pins the allow-list digest, since it brings the first extractor version: `a_changed_allow_list_requires_a_look_at_every_extractor_version`, in `serat-extract-worker`, over the release list of each target architecture.
 
 ### Objections recorded for the amendment

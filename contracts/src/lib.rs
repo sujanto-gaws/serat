@@ -274,7 +274,7 @@ mod extractor_wire {
         ] {
             assert_eq!(kind.worker_may_report(), worker, "{kind:?}");
             assert_eq!(kind.is_cacheable(true), cacheable, "{kind:?}");
-            // Before the first byte only the file's size can be at fault.
+            // Before an accepted `Hello` only the file's size can be at fault.
             assert_eq!(
                 kind.is_cacheable(false),
                 kind == FailureKind::TooLarge,

@@ -1381,7 +1381,7 @@ There is one worker binary per format, all built from the crate `serat-extract-w
 
 A worker that the sandbox kills is recorded as `sandbox_violation`, apart from `crashed`. It can mean a hostile file or a parser that needs a call the sandbox lacks, so it is shown as a failure of that file and not as an attack.
 
-A malformed file is never retried automatically. It will fail again, and a retry loop on a broken PDF is an indexer that spins forever on a vault the user cannot fix. The failure is recorded in assets.extract_error and the pipeline moves on. It is tried again when the content or the extractor version changes, when a limit that caused it changes, or when the user asks. A timeout is tried once more at a later open, because it can be the machine's fault (ADR-0024 decision 2). A failure that says nothing about the file, such as one that could not be opened or a worker that died before it was sent any of it, is tried again at the next open.
+A malformed file is never retried automatically. It will fail again, and a retry loop on a broken PDF is an indexer that spins forever on a vault the user cannot fix. The failure is recorded in assets.extract_error and the pipeline moves on. It is tried again when the content or the extractor version changes, when a limit that caused it changes, or when the user asks. A timeout is tried once more at a later open, because it can be the machine's fault (ADR-0024 decision 2). A failure that says nothing about the file, such as one that could not be opened or a worker that died before its `Hello` was accepted, is tried again at the next open.
 
 #### 7.2 Two caches, deliberately separated
 

@@ -54,8 +54,8 @@
 //!    file only after a `Hello` it accepts**: this protocol, the expected extractor, and
 //!    [`Enforcement::Os`]. If a control its platform requires cannot be applied, the
 //!    worker reports `ConfinementUnavailable`; a `Hello` with
-//!    [`Enforcement::LinkOnly`] is given that verdict by the supervisor. **Until that
-//!    first byte is sent, no failure of the worker is the file's**, so none is cached
+//!    [`Enforcement::LinkOnly`] is given that verdict by the supervisor. **Until a
+//!    `Hello` is accepted, no failure of the worker is the file's**, so none is cached
 //!    ([`FailureKind::is_cacheable`]).
 //! 2. **The worker never opens a file and is never told a path** (NFR-SEC-03). The
 //!    supervisor opens it and streams it, so the confinement can refuse every open. The
@@ -739,8 +739,10 @@ impl FailureKind {
         )
     }
 
-    /// Whether the failure is worth remembering against these bytes. `input_sent` is
-    /// whether the supervisor had sent the worker any byte of the file.
+    /// Whether the failure is worth remembering against these bytes. `hello_accepted`
+    /// is whether the supervisor had accepted the worker's `Hello`, and so begun to send
+    /// the file. It is not a count of bytes: an empty file sends none, and its
+    /// `Malformed` is as much the file's as any other.
     ///
     /// Before that the worker cannot have failed because of the file: a crash, a sandbox
     /// kill, a timeout or a wrong `Hello` is then a broken installation, and caching it
@@ -752,11 +754,11 @@ impl FailureKind {
     /// limit after every rebuild. If not, it says something about the
     /// moment or the machine; it is not cached, and is tried again at the next open.
     #[must_use]
-    pub const fn is_cacheable(self, input_sent: bool) -> bool {
+    pub const fn is_cacheable(self, hello_accepted: bool) -> bool {
         match self {
             Self::TooLarge => true,
             Self::ContentChanged | Self::Io | Self::ConfinementUnavailable => false,
-            _ => input_sent,
+            _ => hello_accepted,
         }
     }
 
