@@ -52,7 +52,7 @@ US-15 (rollups) maps to FR-STR-12, which is P3. Rollup cases in the suite still 
 
 ### 2.2 Clause 2: the hostile cell edit (FR-VIW-05..08, FR-EDT-08, FR-VLT-06, NFR-MNT-03, ADR-0008 Amendment 1)
 
-All of these run in `ci.yml` on ubuntu-latest and windows-latest (plan §6.2), and are gate-eligible like any test. A flake is a defect (NFR-PRF-08). The Rust cases run in the `cargo test` legs. The front-end undo cases of TC-033 are vitest, run by the `vitest` job of `ci.yml` (task #247: **in CI, first run pending**). The ubuntu leg asserts and is in `gate.needs`. The Windows leg is report-only (`continue-on-error`), so a green `definition of done` says nothing about it: the gate reads that leg's own result on the gate head, and it must be green. A local run does not count for TC-033.
+All of these run in `ci.yml` on ubuntu-latest and windows-latest (plan §6.2), and are gate-eligible like any test. A flake is a defect (NFR-PRF-08). The Rust cases run in the `cargo test` legs. The front-end undo cases of TC-033 are vitest, run by the `vitest` job of `ci.yml` (task #247: **in CI, first run pending**). The ubuntu leg asserts and is in `gate.needs`. The Windows leg is report-only (`continue-on-error`), so a green `definition of done` says nothing about it: the gate reads that leg's own result on the gate head, and it must be green. A local run does not count for TC-033. The job runs the whole suite, so the wall-clock assertion at `app/src/tree/tree.test.ts:484` (under 2000 ms, one sample) now gates on a shared runner; its time from the first hosted run decides whether to loosen it.
 
 | Test | Must show |
 |---|---|
@@ -111,7 +111,7 @@ The report uses ADR-0019 §8's two columns and never merges them.
 Not a clause of the charter gate. It is P2 scope, so the phase exit rule of `test-plan.md` covers it.
 
 - The contrast test covers every pair in `docs/03-design/ui/theme-matrix.md` (text at 4.5:1, components and marks at 3:1) in the light block and in **each** dark block, reading the installed `tokens.css`. Exempt pairs are listed as exempt, never counted as passes. Today `app/src/styles/contrast.test.ts` covers a subset of the light pairs; extending it is theming study task 3.
-- The `vitest` job of 2.2 (#247, in CI, first run pending) asserts the matrix in CI; the gate needs it green on the gate head.
+- The `vitest` job of 2.2 (#247, in CI, first run pending) asserts the pairs `contrast.test.ts` covers; the full matrix awaits theming task 3. The gate needs it green on the gate head.
 - **Demo:** in system mode, changing the OS theme changes the app without a restart.
 - NFR-USE-02 itself is P5 and is not claimed.
 
@@ -188,4 +188,4 @@ Questions 1 and 3 must be answered before GO (section 4, item 10). The numbers a
 1. Are inline DQL expressions (`= this.x`) part of the population? D3 excludes only the JavaScript forms. If yes, the export must include them. (owner)
 3. Should a reach for Obsidian during the P2 week that is not about trust fail the gate? This protocol says no. (owner)
 
-**CI state of vitest (#247):** in CI, first run pending. Neither the theme matrix nor the front-end undo cases count as asserted until a hosted run is green; the Windows leg does not gate.
+**CI state of vitest (#247):** in CI, first run pending. Neither the theme matrix nor the front-end undo cases count as asserted until a hosted run is green; the Windows leg does not gate merges (it must still be green at the P2 gate, section 2.2).
