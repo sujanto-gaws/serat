@@ -61,7 +61,7 @@ Fig. 1 — Crate dependency graph. Every arrow means “depends on” and every 
 
 ### 2.1 The dependency rule
 
-serat-core contains domain types and trait definitions and performs no I/O. Every other crate depends on serat-core and on nothing else internal. serat-app depends on all of them and nothing depends on serat-app. Cross-crate needs are expressed as traits declared in core and implemented wherever the capability lives, so the graph stays acyclic without anyone having to remember that it should. Bench crates (`bench/budget`, and the `sq-conformance` runner of #278) are exempt: they may link the product crates they measure or check, such as serat-sq and serat-index, and `rusqlite`, because nothing in the product may depend on a bench crate; `crates/serat-core/tests/dependency_rule.rs` lists what each may link and enforces both halves.
+serat-core contains domain types and trait definitions and performs no I/O. Every other crate depends on serat-core and on nothing else internal. serat-app depends on all of them and nothing depends on serat-app. Cross-crate needs are expressed as traits declared in core and implemented wherever the capability lives, so the graph stays acyclic without anyone having to remember that it should. Bench crates (`bench/budget`, and the `sq-conformance` runner of #278) are exempt: they may link the product crates they measure or check, such as serat-sq and serat-index, because nothing in the product may depend on a bench crate. serat-app stays forbidden to them too. `crates/serat-core/tests/dependency_rule.rs` lists the internal crates each may link and enforces both directions; it does not restrict their external dependencies, so they may also use `rusqlite`.
 
 This is not architectural decoration. It is what lets serat-sq typecheck a query against a SchemaProvider without linking a database, serat-mcp serve a QueryApi it does not own, and every crate be tested without a running application — which in turn is what makes the conformance suite and the property tests cheap enough to actually write.
 
@@ -1309,10 +1309,10 @@ Lowering is only sound because types are known. If due were Text, pass six would
 
 #### 5.4 Which queries the 100 ms binds (ADR-0022 Amendment 1, proposed)
 
-NFR-PRF-05 binds every query shape but one: **a full scan that must compute a rollup before the limit** (`Plan::full_scan`, and a rollup with `after_limit = false`). Sorting all notes by a rollup needs the rollup of every note, so neither an index nor paging first can bound it. The exemption takes effect when the PRD carries it (#279); until then the shape is a recorded miss.
+NFR-PRF-05 binds every query shape but one: **a full scan that must compute a rollup before the limit** (`Plan::full_scan`, and a rollup with `after_limit = false`). Sorting all notes by a rollup needs the rollup of every note, so neither an index nor paging first can bound it. Two conditions keep this from being a way out: the estimate must be above the warn tier, and the same query without the rollup must itself meet the budget. The exemption takes effect when the PRD carries it (#279); until then the shape is a recorded miss.
 
 - **It is priced instead.** The estimate charges the rollup once per note, so it grows with the vault: 707,000 lookups on the 20k benchmark vault, over the 200,000 at which a query warns `expensive`. It took 283 ms p50 and 369 ms p95 there (#276 review, loaded machine, report-only).
-- **The warning does not exempt.** An untyped query over all notes also warns, at 202,000, and is still bound. It misses at p95 (128 ms) until #280 pages before pivoting.
+- **The warning alone does not exempt.** An untyped query over all notes also warns, at 202,000, and is still bound. It misses at p95 (128 ms) until #280 pages before pivoting.
 - **No materialised rollup.** A total per (note, field) cannot answer a filtered rollup, and saving a hub note would rewrite a row for every note that links to it, on the path NFR-PRF-03 budgets. The amendment names two cheaper levers and what reopens the question.
 
 ### Write-back
