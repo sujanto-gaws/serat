@@ -6,7 +6,7 @@
 import { mount } from "@vue/test-utils";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { forceParsing, syntaxTree } from "@codemirror/language";
+import { ensureSyntaxTree, forceParsing, syntaxTree } from "@codemirror/language";
 import { highlightingFor } from "@codemirror/language";
 import { describe, expect, it, vi } from "vitest";
 
@@ -48,12 +48,29 @@ const linkIpc = {
 
 const DOC = readFileSync(join(__dirname, "__fixtures__/live-preview-all.md"), "utf8");
 
+// Task #300 (NFR-REL): CodeMirror stops a parse after 20 ms of wall time and finishes it later, so on a
+// loaded machine a new state or view can hold a partial tree. Every test that reads the tree, or
+// decorations built from it, finishes the parse first. The deadline only bounds a parser that hangs.
+const PARSE_DEADLINE_MS = 30_000;
+
+/** A copy of `state` whose `syntaxTree` covers the document (`ensureSyntaxTree` alone leaves the field stale). */
+function parsed(state: EditorState): EditorState {
+  expect(ensureSyntaxTree(state, state.doc.length, PARSE_DEADLINE_MS)).not.toBeNull();
+  return state.update({}).state;
+}
+
+/** Finishes the view's parse and dispatches, so that the plugins redecorate. */
+function finishParse(view: EditorView): void {
+  expect(forceParsing(view, view.state.doc.length, PARSE_DEADLINE_MS)).toBe(true);
+}
+
 function mountWith(props: { livePreview: boolean }) {
   const wrapper = mount(CodeMirrorEditor, { props: { ipc, linkIpc, ...props }, attachTo: document.body });
   const host = wrapper.find(".cm-editor-host").element as HTMLElement;
   const content = host.shadowRoot!.querySelector(".cm-content") as HTMLElement;
   const view = EditorView.findFromDOM(content)!;
   (wrapper.vm as unknown as { setText(t: string): void }).setText(DOC);
+  finishParse(view);
   return { wrapper, view, content, editor: view.dom };
 }
 
@@ -64,7 +81,7 @@ const lineOf = (view: EditorView, needle: string): HTMLElement => {
 };
 
 const stateAt = (anchor: number) =>
-  EditorState.create({ doc: DOC, selection: { anchor }, extensions: [seratMarkdown()] });
+  parsed(EditorState.create({ doc: DOC, selection: { anchor }, extensions: [seratMarkdown()] }));
 function scanAt(anchor: number) {
   const st = stateAt(anchor);
   const scan = scanReveal(st, [{ from: 0, to: st.doc.length }], selectedLineNumbers(st.doc, [{ from: anchor, to: anchor }]));
@@ -186,6 +203,7 @@ describe("the mounted editor", () => {
   it("code lines and glyph bullets render (compact note: jsdom has no layout, so the fixture's tail is out of viewport)", () => {
     const { wrapper, view, editor } = mountWith({ livePreview: true });
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "# T\n\n- a\n  - b\n\n1. n\n\n```\ncode\n```\n" }, selection: { anchor: 0 } });
+    finishParse(view);
     expect(editor.querySelectorAll(".cm-line.serat-code-line").length).toBe(3);
     expect(editor.querySelectorAll("span.serat-bullet[aria-hidden]").length).toBe(2);
     expect(lineOf(view, "- b").textContent).toBe("\u2022b"); // indent and the mark's space are gone; the glyph column is CSS
@@ -233,16 +251,15 @@ describe("reveal plugin and the parser", () => {
     const heading = () => view.dom.querySelector(".cm-line.serat-h1");
     if (heading()) return view.destroy(); // jsdom parsed it all in the first slice: nothing to advance
     expect(syntaxTree(view.state).length).toBeLessThan(big.length);
-    forceParsing(view, big.length, 10_000);
-    view.dispatch({}); // let the plugin see the new tree
+    finishParse(view);
     expect(heading()).not.toBeNull();
     view.destroy();
-  });
+  }, PARSE_DEADLINE_MS);
 });
 
 describe("markdown corner cases in the reveal scan", () => {
   const scanDoc = (doc: string, anchor = doc.length) => {
-    const st = EditorState.create({ doc, selection: { anchor }, extensions: [seratMarkdown()] });
+    const st = parsed(EditorState.create({ doc, selection: { anchor }, extensions: [seratMarkdown()] }));
     return { st, scan: scanReveal(st, [{ from: 0, to: st.doc.length }], selectedLineNumbers(st.doc, [{ from: anchor, to: anchor }])) };
   };
 
