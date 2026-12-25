@@ -60,3 +60,9 @@ describe("editor height-bounding contract: CodeMirror half (NFR-PRF-02)", () => 
     expect(editorScrollExtensions()).toHaveLength(3);
   });
 });
+
+describe("status strip stays inside the window (#261, index-state-copy.md, Narrow windows)", () => {
+  it("the strip may shrink below its content, so long facts ellipsise", () => {
+    expect(declarations(".statusbar")).toMatch(/min-width\s*:\s*0/);
+  });
+});
