@@ -328,10 +328,19 @@ impl Vault {
         if let (Hydrate::No, Some(meta)) = (hydrate, before) {
             self.refuse_not_local(rel, meta)?;
         }
+        self.open_tested(absolute, rel, fs::OpenOptions::new().read(true), hydrate)
+    }
+
+    /// The body of the gate: open, then test the handle before any byte is read.
+    fn open_tested(
+        &self,
+        absolute: &Path,
+        rel: &str,
+        options: &fs::OpenOptions,
+        hydrate: Hydrate,
+    ) -> Result<(fs::File, fs::Metadata), VaultError> {
         let io = |err: std::io::Error| VaultError::io(rel, &err);
-        let file = self
-            .open_counted(absolute, fs::OpenOptions::new().read(true))
-            .map_err(io)?;
+        let file = self.open_counted(absolute, options).map_err(io)?;
         let stat = file.metadata().map_err(io)?;
         if hydrate == Hydrate::No {
             self.refuse_not_local(rel, &stat)?;
@@ -517,11 +526,8 @@ impl Vault {
         std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, custom_flags);
         #[cfg(not(unix))]
         let _ = custom_flags;
-        let io = |err: std::io::Error| VaultError::io(rel, &err);
-        let file = self.open_counted(absolute, &options).map_err(io)?;
-        let stat = file.metadata().map_err(io)?;
-        self.refuse_not_local(rel, &stat)?;
-        Ok(file)
+        self.open_tested(absolute, rel, &options, Hydrate::No)
+            .map(|(file, _)| file)
     }
 
     /// Whether the file's bytes are on this machine, without reading it (ADR-0018 item

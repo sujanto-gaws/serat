@@ -49,8 +49,8 @@ const PREFS_FILE: &str = "prefs.json";
 const DECLINED_KEY: &str = "gitignore_offer_declined";
 
 /// Whether to show the offer for `vault`. Never downloads `.gitignore`; when its bytes
-/// cannot be had, the answer is one that shows no offer (the contract has no
-/// "unavailable", so [`GitignoreOffer::NotAGitRepo`] unless the user declined).
+/// cannot be had, the answer is [`GitignoreOffer::Unavailable`], unless the user
+/// declined.
 #[must_use]
 pub fn status(vault: &Vault) -> GitignoreOffer {
     let root = vault.root();
@@ -78,7 +78,7 @@ pub fn status(vault: &Vault) -> GitignoreOffer {
         return GitignoreOffer::Declined;
     }
     if unavailable {
-        return GitignoreOffer::NotAGitRepo;
+        return GitignoreOffer::Unavailable;
     }
     GitignoreOffer::Offer
 }
@@ -289,7 +289,7 @@ mod tests {
         std::fs::create_dir(r.join(".git")).unwrap();
         std::fs::write(r.join(".gitignore"), "target\n").unwrap();
         let cold = vault_of(&r).with_not_local(|rel| rel == ".gitignore");
-        assert_eq!(super::status(&cold), GitignoreOffer::NotAGitRepo);
+        assert_eq!(super::status(&cold), GitignoreOffer::Unavailable);
         assert!(append(&cold).is_err());
         assert_eq!(cold.byte_opens(), 0);
         assert_eq!(std::fs::read(r.join(".gitignore")).unwrap(), b"target\n");

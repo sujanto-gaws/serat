@@ -225,6 +225,12 @@ pub struct VaultOpened {
 pub struct ReadFileArgs {
     /// Vault-relative, `/`-separated.
     pub path: String,
+    /// The user is explicitly opening this one file, so an online-only file is
+    /// downloaded (ADR-0018 item 5). Absent means `false`: the command answers
+    /// `IpcError::NotLocal` and reads nothing.
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub hydrate: bool,
 }
 
 /// A file, as read from disk.
@@ -376,6 +382,12 @@ pub struct IndexStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub index_check_problems: Option<u32>,
+    /// How many files the index lists by path only because they are stored online only
+    /// (ADR-0018 item 10). Absent until the index has been read, and with no vault open;
+    /// it then means "not counting", never zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub not_local: Option<u32>,
 }
 
 /// The most refused names the log holds, the status counts and `refused_names`
@@ -726,6 +738,14 @@ pub enum IpcError {
         path: String,
     },
 
+    /// The file is stored online only and was not downloaded (ADR-0018). Only a
+    /// command told to (`hydrate`), a save, or a reconciliation of an open note that
+    /// changed remotely downloads.
+    NotLocal {
+        /// Vault-relative path.
+        path: String,
+    },
+
     /// No such file in the vault.
     NotFound {
         /// Vault-relative path.
@@ -1050,6 +1070,11 @@ pub struct TreeEntry {
     /// is folded into this entry and not listed separately (FR-BIN-03). Always
     /// `false` for notes and directories.
     pub sidecar: bool,
+    /// `Some(false)`: a file stored online only. Absent otherwise, including before
+    /// anything has looked (ADR-0018 items 2 and 10); absent draws nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub local: Option<bool>,
 }
 
 /// Kind of a tree entry.
@@ -1379,6 +1404,9 @@ pub struct SwitcherItem {
     /// The shortest link text that resolves back to this note (§9.3), without
     /// brackets — what link completion inserts.
     pub link_text: String,
+    /// `false`: the note is stored online only (from the index; ADR-0018 C7). `true`
+    /// otherwise, and for a tree-corpus answer, which cannot know: only `false` is shown.
+    pub local: bool,
 }
 
 /// Which candidate of a note matched.
@@ -1664,7 +1692,7 @@ pub struct LinkResolution {
 /// false`). GET/HEAD only, PDF and images only, spans capped at 1,000 KiB.
 pub const ASSET_SCHEME: &str = "serat-asset";
 
-/// Arguments to `asset_info` and `read_asset_range`'s path.
+/// Arguments to `asset_info`.
 ///
 /// `asset_info(args: AssetArgs) -> Result<AssetInfo, IpcError>`
 ///
@@ -1676,6 +1704,11 @@ pub const ASSET_SCHEME: &str = "serat-asset";
 pub struct AssetArgs {
     /// Vault-relative path.
     pub path: String,
+    /// Download an online-only asset first, without loading it whole (ADR-0018 item
+    /// 10). Absent means `false`: nothing is opened and `AssetInfo::local` says so.
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub hydrate: bool,
 }
 
 /// An asset's metadata.
@@ -1703,6 +1736,12 @@ pub struct AssetInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub etag: Option<String>,
+    /// `Some(false)`: the file is stored online only and was not opened, so there is
+    /// no `etag` and the scheme answers 404. Absent where the platform gives no
+    /// signal; never claim "stored locally" from that (ADR-0018 C7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub local: Option<bool>,
 }
 
 /// Arguments to `read_asset_range`: the PDF transport on every platform
@@ -1854,6 +1893,9 @@ pub enum GitignoreOffer {
     Declined,
     /// Show the offer.
     Offer,
+    /// The ignore file cannot be read without downloading it, or at all, so no offer is
+    /// made this time (ADR-0018 C1).
+    Unavailable,
 }
 
 /// `append_gitignore_entry() -> Result<GitignoreAppended, IpcError>`

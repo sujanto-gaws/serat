@@ -739,7 +739,7 @@ mod unix_only {
         let root = fx.vault.root().to_path_buf();
         let honest = root.join("dir/a.png");
         assert!(
-            open_verified(&honest, &fx.vault).is_some(),
+            open_verified(&honest, &fx.vault).is_ok(),
             "control: an honest path opens"
         );
 
@@ -748,7 +748,7 @@ mod unix_only {
         fs::write(fx.outside().join("a.png"), b"OUTSIDE").unwrap();
         symlink(fx.outside(), root.join("dir")).unwrap();
         assert!(
-            open_verified(&honest, &fx.vault).is_none(),
+            open_verified(&honest, &fx.vault).is_err(),
             "the handle now lives outside the root; step 7 must refuse it"
         );
         // And the full pipeline refuses too (step 6 sees the link).
@@ -764,11 +764,11 @@ mod unix_only {
         fx.put(".serat/x.png", b"INDEX");
         let root = fx.vault.root().to_path_buf();
         let honest = root.join("dir/x.png");
-        assert!(open_verified(&honest, &fx.vault).is_some(), "control");
+        assert!(open_verified(&honest, &fx.vault).is_ok(), "control");
         fs::rename(root.join("dir"), root.join("dir.moved")).unwrap();
         symlink(root.join(".serat"), root.join("dir")).unwrap();
         assert!(
-            open_verified(&honest, &fx.vault).is_none(),
+            open_verified(&honest, &fx.vault).is_err(),
             "the handle lives in .serat/, an ignored directory"
         );
     }
@@ -778,13 +778,13 @@ mod unix_only {
         let fx = Fx::new("toctou-final");
         let root = fx.vault.root().to_path_buf();
         symlink(fx.outside().join("secret.png"), root.join("a.png")).unwrap();
-        assert!(open_verified(&root.join("a.png"), &fx.vault).is_none());
+        assert!(open_verified(&root.join("a.png"), &fx.vault).is_err());
     }
 
     #[test]
     fn a_handle_outside_the_root_is_refused_even_by_an_honest_path() {
         let fx = Fx::new("outside-handle");
-        assert!(open_verified(&fx.outside().join("secret.png"), &fx.vault).is_none());
+        assert!(open_verified(&fx.outside().join("secret.png"), &fx.vault).is_err());
     }
 
     #[test]
@@ -1697,7 +1697,7 @@ fn opening_a_vault_and_painting_its_assets_opens_no_online_only_file() {
     fx.vault.walk().unwrap();
     assert_eq!(
         crate::gitignore::status(&fx.vault),
-        crate::ipc::GitignoreOffer::NotAGitRepo
+        crate::ipc::GitignoreOffer::Unavailable
     );
     for platform in BOTH {
         for method in ["GET", "HEAD"] {
@@ -1722,16 +1722,14 @@ fn opening_a_vault_and_painting_its_assets_opens_no_online_only_file() {
     assert_eq!(reply.status, 404);
 
     let photo = VaultPath::new("photo.png").unwrap();
-    let message = "this file is stored online only and was not downloaded";
-    for refused in [
-        info(&fx.vault, &photo).map(|_| ()),
-        read_range(&fx.vault, &fx.budget, &photo, 0, 4, None).map(|_| ()),
-    ] {
-        assert!(
-            matches!(&refused, Err(IpcError::Io { message: m, .. }) if m == message),
-            "{refused:?}"
-        );
-    }
+    let described = info(&fx.vault, &photo).expect("described without opening");
+    assert_eq!((described.local, described.etag), (Some(false), None));
+    assert_eq!(
+        read_range(&fx.vault, &fx.budget, &photo, 0, 4, None),
+        Err(IpcError::NotLocal {
+            path: "photo.png".to_owned()
+        })
+    );
     assert_eq!(fx.vault.byte_opens(), 0);
 }
 
@@ -1749,6 +1747,10 @@ fn a_file_freed_between_the_stat_and_the_open_is_not_read() {
     let mut fx = cloud_fixture("cloud-race");
     fx.vault = all_online_only(&fx);
     let absolute = fx.vault.root().join("photo.png");
-    assert!(open_verified(&absolute, &fx.vault).is_none());
+    // `NotLocal`, not the bare refusal, so the commands say why.
+    assert!(matches!(
+        open_verified(&absolute, &fx.vault),
+        Err(Refused::NotLocal(_))
+    ));
     assert_eq!(fx.vault.byte_opens(), 1);
 }

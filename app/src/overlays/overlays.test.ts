@@ -22,6 +22,7 @@ const item = (path: string, over: Partial<SwitcherItem> = {}): SwitcherItem => (
   candidate: path.replace(/^.*\//, "").replace(/\.md$/, ""),
   highlight: [],
   heading: null,
+  local: true,
   link_text: path,
   ...over,
 });
