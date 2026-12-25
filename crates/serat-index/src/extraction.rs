@@ -368,6 +368,25 @@ impl ExtractionQueue {
         self.stop();
     }
 
+    /// [`ExtractionQueue::shutdown`] for a close that owes the cache clean-up
+    /// (ADR-0024 decision 2). Returns the content hash of every asset the index holds
+    /// if the stopped queue has nothing left that this session would try, and `None`
+    /// if work is left or the index cannot be read.
+    ///
+    /// Idleness is judged after the threads are joined. A claim outlives the commit of
+    /// its result, so a running queue can look busy with every row already written.
+    #[must_use]
+    pub fn shutdown_for_close(mut self) -> Option<HashSet<ContentHash>> {
+        self.stop();
+        if !self.shared.idle(&lock(&self.shared.claims)) {
+            return None;
+        }
+        self.shared
+            .asset_hashes()
+            .inspect_err(|error| eprintln!("serat: extraction: {error}"))
+            .ok()
+    }
+
     fn stop(&mut self) {
         self.shared.stop.store(true, Ordering::SeqCst);
         self.shared.extractor.shutdown();

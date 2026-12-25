@@ -39,6 +39,8 @@ struct Stub {
     peak: AtomicUsize,
     stale: AtomicBool,
     down: AtomicBool,
+    /// `shutdown` lets a held `extract` finish with its answer instead of deferring.
+    finishes_at_shutdown: AtomicBool,
 }
 
 impl Stub {
@@ -143,7 +145,9 @@ impl AssetExtractor for Stub {
     }
 
     fn shutdown(&self) {
-        self.down.store(true, Ordering::SeqCst);
+        if !self.finishes_at_shutdown.load(Ordering::SeqCst) {
+            self.down.store(true, Ordering::SeqCst);
+        }
         self.hold(false);
     }
 }
@@ -518,6 +522,30 @@ fn an_interrupt_and_a_shutdown_end_long_idle_work() {
         } else {
             queue.shutdown();
             assert_eq!(work.join().expect("work"), Some(true));
+        }
+    }
+}
+
+#[test]
+fn a_close_judges_idleness_after_the_claims_have_settled() {
+    // The extraction held at the close finishes, or is cut short, as the queue stops.
+    for finishes in [true, false] {
+        let rig = Rig::new();
+        rig.put("a.pdf", 1);
+        let stub = Stub::new(1);
+        stub.finishes_at_shutdown.store(finishes, Ordering::SeqCst);
+        stub.hold(true);
+        let queue = rig.start(&stub);
+        until("the claim", || stub.calls("a.pdf") == 1);
+        assert_eq!(queue.in_flight(), 1);
+        let live = queue.shutdown_for_close();
+        if finishes {
+            assert_eq!(rig.state("a.pdf"), "extracted");
+            let live = live.expect("nothing was left");
+            assert!(live.contains(&ContentHash::from_bytes([1; 32])));
+        } else {
+            assert_eq!(rig.state("a.pdf"), "pending");
+            assert_eq!(live, None, "work was left");
         }
     }
 }

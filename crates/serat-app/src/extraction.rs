@@ -244,9 +244,10 @@ impl Extraction {
     }
 
     /// Stop for good, before the writer stops. The workers are killed, and what they
-    /// had stays `pending`. Waits at most `deadline`. If nothing was left to do,
-    /// returns the cache clean-up, which the caller runs after closing the index, so
-    /// that it takes no time from that.
+    /// had stays `pending`. Waits at most `deadline`. If nothing was left to do once
+    /// the queue had stopped, returns the cache clean-up, which the caller runs after
+    /// closing the index, so that it takes no time from that. Otherwise the clean-up
+    /// is left to a later open.
     pub(crate) fn close(&self, deadline: Duration) -> Option<CleanUp> {
         let running = {
             let mut inner = self.lock();
@@ -260,15 +261,9 @@ impl Extraction {
         let spawned = std::thread::Builder::new()
             .name("serat-extract-stop".to_owned())
             .spawn(move || {
-                // Asked first: a stopped queue's claims say nothing.
-                let mut owed = None;
-                queue.idle_gate().run_if_idle(|live, _| {
-                    owed = Some(CleanUp {
-                        extractor,
-                        live: live.clone(),
-                    });
-                });
-                queue.shutdown();
+                let owed = queue
+                    .shutdown_for_close()
+                    .map(|live| CleanUp { extractor, live });
                 let _ = done.send(owed);
             });
         if let Err(err) = spawned {
