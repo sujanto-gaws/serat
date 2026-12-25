@@ -120,3 +120,24 @@ An earlier run the same day (load 6.8 to 7.8, without the no-redraw arm) read fi
 1. **Breach: the 100-row cached draw is late.** At the inline bound (`DRAW_INLINE_CELLS` = 500) the key that leaves the fence misses the first frame about 4 times in 10. `DRAW_INLINE_CELLS` is too high on this container; options are a lower bound, chunking or virtualising. Reproduce: `cd app && npm ci && npm run build:bench`, then `cd ../bench/editor-latency && npm ci && npx playwright test --project=scenarios -g "sq-cached-100"`.
 2. **Breach: the 500-row draw blocks a key that meets it.** It runs outside any key's view update (in the reply's task), but it is one task of about three to five frames. Chunking or virtualising would be needed. Same command with `-g "sq-fresh-500"`.
 3. **Not attributable to the widget:** typing with the table merely in view also reads under or barely over 95% here (96.0% / 88.6%), so the typing-average rows above mix load with draw cost. They need the quiet or hosted re-run.
+
+### After the chunked draw (task #309)
+
+Serves NFR-PRF-02, FR-STR-10, US-13. A result over 50 cells (`DRAW_INLINE_CELLS`) now shows its header and reserved room at once, and its rows are appended in chunks of about 5 ms, each after a painted frame (`app/src/editor/queryDraw.ts`). A redraw over a shown result is built behind it and swapped in whole. Rows are not virtualised.
+
+**Basis.** 2026-12-25, the same container, headless Chromium 159.0.8154.112, R = 16.70 ms, not gate-eligible. "Before" is main `e4f2a65` run by the author of the change in the same session (load 3.5 to 10.4); "after" is this branch (load 3.3 to 6.9). Load differed, so read each pair as a direction, not a ratio. Figures are strict / swept. The harness changed with the widget: the assertion that the 100 rows are there inside the key's own view update now waits for them, and two figures were added (time to the last row; a key at a random moment of the draw).
+
+| | Before | After |
+|---|---|---|
+| Cached 100 rows: key leaving the fence, on time | 25.6% / 74.2%, FAIL | 99.4% / 98.6%, INDETERMINATE (an earlier after run: 99.8% / 99.4%, PASS) |
+| Its latency p95 | 48 / 32 ms | 24 / 24 ms |
+| Cached 100 rows: key to the last row painted, p50 | within the first paint | 65 / 75 ms |
+| Fresh 500 rows: answer to first paint, p50/p95 | 58/92 and 71/102 ms | 18/28 and 18/27 ms |
+| Fresh 500 rows: answer to the last row painted, p50/p95 | within the first paint | 602/703 and 604/750 ms |
+| Key sent as the answer arrives, on time | 0.0% / 2.0% | 100.0% / 96.0% |
+| Key at a random moment of the draw, on time (n=50) | not measured | 94.0% / 78.0% |
+| Typing, one redraw a second, on time | 90.8% / 75.4%, FAIL | 97.4% / 91.4%, INDETERMINATE |
+| Typing, same place, no redraw (comparison) | 92.0% / 82.0% | 98.2% / 94.8% |
+
+**What is left.** A 500-row table takes about 0.6 s to fill, because each chunk lays out the whole table so far (at 400 rows one batch of five is a whole chunk). A key that meets the draw is not reliably at 95% on the swept cadence, and typing with that table merely in view is itself at 95 to 98% here. A quiet or hosted sitting decides (ADR-0019); if it still fails, virtualising the rows is the next step.
+

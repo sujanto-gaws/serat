@@ -268,8 +268,12 @@ export class QueryWidget extends WidgetType {
         steps,
         drawing,
         (done) => {
-          const table = shownView.querySelector<HTMLElement>(":scope > .serat-query-table");
-          if (!behind && remembered === null && table) shownView.style.minHeight = `${(table.offsetHeight * (steps.length + 1)) / (done + 1)}px`;
+          const table = shownView.querySelector<HTMLTableElement>(":scope > .serat-query-table");
+          // What is there, plus the rows to come at the last row's height: steady when rows are alike.
+          if (!behind && remembered === null && table) {
+            const last = table.rows[table.rows.length - 1];
+            shownView.style.minHeight = `${table.offsetHeight + (steps.length - done) * last.offsetHeight}px`;
+          }
         },
         () => {
           cancel = null;
