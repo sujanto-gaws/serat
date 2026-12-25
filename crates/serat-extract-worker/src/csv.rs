@@ -39,37 +39,61 @@ fn reader(input: &[u8], delimiter: u8) -> Reader<&[u8]> {
         .from_reader(input)
 }
 
-/// The delimiter that splits the most records of the sample into one same number of
-/// cells, more than one; then the one that gives more cells. A comma if none splits.
+/// How much of the sample `delimiter` splits into one same number of cells, more than
+/// one, in millionths of its records; and that number. `None` if it splits nothing.
+fn split(sample: &[u8], cut: bool, delimiter: u8) -> Option<(usize, usize)> {
+    let mut widths: Vec<usize> = reader(sample, delimiter)
+        .byte_records()
+        .map_while(Result::ok)
+        .map(|record| record.len())
+        .collect();
+    // The sample's end cuts its last record short.
+    if cut && widths.len() > 1 {
+        widths.pop();
+    }
+    let records = widths.len();
+    widths.sort_unstable();
+    widths
+        .chunk_by(|a, b| a == b)
+        .filter(|run| run[0] > 1)
+        .map(|run| (run.len(), run[0]))
+        .max()
+        .map(|(same, width)| (same * 1_000_000 / records, width))
+}
+
+/// The delimiter that splits the most records of the sample alike; then the one that
+/// gives more cells. A comma if none splits.
+///
+/// But a comma that only ever stands between two digits may be a decimal mark: then
+/// another delimiter that splits at least as many records alike is taken instead.
 fn sniff(input: &[u8]) -> u8 {
     let sample = &input[..input.len().min(SNIFF_BYTES)];
-    let mut best = (DELIMITERS[0], 0, 0);
-    for delimiter in DELIMITERS {
-        let mut widths: Vec<usize> = reader(sample, delimiter)
-            .byte_records()
-            .map_while(Result::ok)
-            .map(|record| record.len())
-            .collect();
-        // The sample's end cuts its last record short.
-        if sample.len() < input.len() && widths.len() > 1 {
-            widths.pop();
-        }
-        let records = widths.len();
-        widths.sort_unstable();
-        let Some((same, width)) = widths
-            .chunk_by(|a, b| a == b)
-            .filter(|run| run[0] > 1)
-            .map(|run| (run.len(), run[0]))
-            .max()
-        else {
-            continue;
-        };
-        let share = same * 1_000_000 / records;
-        if (share, width) > (best.1, best.2) {
-            best = (delimiter, share, width);
+    let splits = DELIMITERS.map(|d| split(sample, sample.len() < input.len(), d));
+    let mut best = (DELIMITERS[0], (0, 0));
+    for (delimiter, found) in DELIMITERS.into_iter().zip(splits) {
+        if let Some(found) = found
+            && found > best.1
+        {
+            best = (delimiter, found);
         }
     }
-    best.0
+    let (delimiter, (share, _)) = best;
+    let decimal = || {
+        sample
+            .windows(3)
+            .all(|w| w[1] != b',' || (w[0].is_ascii_digit() && w[2].is_ascii_digit()))
+    };
+    if delimiter == b',' && decimal() {
+        let other = DELIMITERS
+            .into_iter()
+            .zip(splits)
+            .skip(1)
+            .find(|(_, found)| found.is_some_and(|(other, _)| other >= share));
+        if let Some((other, _)) = other {
+            return other;
+        }
+    }
+    delimiter
 }
 
 /// A cell as text. Control characters ([`char::is_control`]) become spaces, but for
@@ -124,10 +148,11 @@ fn table(text: String, locator: Locator, rows: Vec<Vec<Cell>>) -> Block {
 }
 
 impl Window {
-    /// Emit what is gathered, if anything. `false` once nothing more will be taken.
+    /// Emit what is gathered, unless it is only white space: its rows are counted and
+    /// there is nothing to find in them. `false` once nothing more will be taken.
     fn flush(&mut self, out: &mut Emitter) -> bool {
         let full = std::mem::take(self);
-        if full.rows.is_empty() {
+        if full.text.trim().is_empty() {
             return true;
         }
         let last = full.first_row + (full.rows.len() as u32 - 1);
@@ -178,7 +203,9 @@ impl Window {
             let mut text = line.as_str();
             while !text.is_empty() {
                 let (head, tail) = split_block(text);
-                if !out.block(table(head.to_owned(), locator.clone(), Vec::new())) {
+                if !head.trim().is_empty()
+                    && !out.block(table(head.to_owned(), locator.clone(), Vec::new()))
+                {
                     return false;
                 }
                 text = tail;
@@ -254,6 +281,12 @@ mod tests {
             ("name\tnote\nx\tone, two\ny\tthree\n", b'\t'),
             ("a|b\n1|2\n", b'|'),
             ("a;b\r\n\"x,y,z\";2\r\n", b';'),
+            // Decimal commas with no header.
+            ("kopi;1,50\nteh;2,00\n", b';'),
+            ("1,50;2,00\n3,10;4,20\n", b';'),
+            ("1,50\t2,00\n3,10\t4,20\n", b'\t'),
+            // Numbers separated by commas stay that.
+            ("1,2,3\n4,5,6\n", b','),
             ("one column\nonly\n", b','),
             ("", b','),
         ] {
