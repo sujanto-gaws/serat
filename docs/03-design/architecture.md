@@ -7,11 +7,11 @@ derived_from: Serat Design Description 1.0 (design baseline, August 2026) — or
 
 # Architecture Overview — Serat
 
-**Owner:** Sujanto (architect role) · **Version:** 1.0 (design baseline) · **Status:** Baselined, pre-P0 · **Upstream:** `docs/02-requirements/prd.md` (138 requirements at PRD v1.5; 135 at the design baseline) · **Decisions:** 21 ADRs in `adr/` (0001–0010 baseline; 0011–0021 from P0–P2)
+**Owner:** Sujanto (architect role) · **Version:** 1.0 (design baseline) · **Status:** Baselined, pre-P0 · **Upstream:** `docs/02-requirements/prd.md` (138 requirements at PRD v1.5; 135 at the design baseline) · **Decisions:** ADRs 0001–0010 from the baseline and 0011 onward from P0–P2, all in `adr/`
 
 How the requirements are actually built: the crate graph, the indexing pipeline, the query compiler, the write-back patcher, the extraction sandbox and the ten decisions that would be expensive to reverse. The original document has six figures; they did not survive conversion to Markdown and are referenced below by figure number — open the HTML original to see them.
 
-> The design description names companion repo-ready files — `schema/001_init.sql`, `grammar/sq.ebnf`, `grammar/lowering.md`, `grammar/conformance.md`, `contracts/ipc.rs`, `contracts/extractor.rs`, `contracts/mcp-tools.json` — and states that where this document and those files disagree, the files are correct. `schema/001_init.sql` exists as of P0 and is the correct copy of §4; §4 and §4.4 have been updated where writing and running it contradicted them. The rest arrive with the phase that needs them: `contracts/ipc.rs` in P0 as the four-command subset and extended in P1 with the tree channel, editor buffers, switcher, search, backlinks, assets, settings and the ignore offer (task #7), the `grammar/` files in P2, `contracts/extractor.rs` in P2 and `contracts/mcp-tools.json` in P4.
+> The design description names companion repo-ready files — `schema/001_init.sql`, `grammar/sq.ebnf`, `grammar/lowering.md`, `grammar/conformance.md`, `contracts/ipc.rs`, `contracts/extractor.rs`, `contracts/mcp-tools.json` — and states that where this document and those files disagree, the files are correct. `schema/001_init.sql` exists as of P0 and is the correct copy of §4; §4 and §4.4 have been updated where writing and running it contradicted them. The rest arrive with the phase that needs them: `contracts/ipc.rs` in P0 as the four-command subset and extended in P1 with the tree channel, editor buffers, switcher, search, backlinks, assets, settings and the ignore offer (task #7), the `grammar/` files in P2, `contracts/extractor.rs` in P2 (written, task #235) and `contracts/mcp-tools.json` in P4.
 
 ## Context diagram
 
@@ -53,7 +53,7 @@ The re-baseline this section promised has happened: NFR-PRF-01 is split into a p
 
 ## Components & responsibilities
 
-One Rust workspace of eight crates plus a Vue front end. The decomposition is by capability, not by layer, and the dependency rule is strict enough to be checked mechanically.
+One Rust workspace of eight library crates, the shell and one crate of extraction workers (ADR-0024), plus a Vue front end. The decomposition is by capability, not by layer, and the dependency rule is strict enough to be checked mechanically.
 
 *(figure — see the original in docs/_source/serat-design-description.html)*
 
@@ -73,6 +73,7 @@ This is not architectural decoration. It is what lets serat-sq typecheck a query
 | serat-index   | SQLite schema, the single-writer actor, incremental upsert, FTS, vectors, and the pipelines that fill them | Query language semantics; any knowledge of Markdown or of the filesystem |
 | serat-sq      | Lexer, parser, typechecker, SQL codegen                                        | Execution — it emits a statement and a plan, nothing more         |
 | serat-extract | Extractor registry, cache, child-process supervision                           | The parsing of any specific binary format                         |
+| serat-extract-worker | One child binary per format, the parsers they hold, and the confinement they share (ADR-0024) | The registry, the cache and any database; no crate depends on it |
 | serat-ai      | Chunking, embedding, retrieval fusion, provider clients, proposal construction | Applying a proposal — only the app can, and only on a user action |
 | serat-mcp     | Tool schemas and transport over the same query API the UI uses                 | A second implementation of anything                               |
 | serat-app     | Tauri commands and events, wiring, the review queue                            | Domain logic of any kind                                          |
@@ -91,7 +92,7 @@ The second half needs stating precisely, because the obvious phrasing — *no fi
 
 So the check has two halves and they need different instruments. A forbid-list of external dependencies — `comrak`, `notify` — catches the first at the moment someone adds the dependency, in the same file and the same shape as `CORE_ALLOWED_EXTERNAL`, which already proves serat-core does no I/O. The second is a source scan restricting `std::fs` to the module that owns the index directory's lifecycle: crude, but it fails when someone reaches for the filesystem in the writer or the apply path, which is where the mistake would actually be made.
 
-The trigger to revisit is named so the decision cannot drift indefinitely: **the second orchestrator that must not link SQLite.** Extraction in P2 and embedding in P4 are the candidates. One orchestrator in the crate that owns the sink is a narrow reading of a table row; two, one of which has no business linking a database, is a `serat-pipeline` crate and an ADR amending this rule — and by then it will be written against two real callers instead of one imagined one.
+The trigger to revisit is named so the decision cannot drift indefinitely: **the second orchestrator that must not link SQLite.** Extraction in P2 and embedding in P4 were the candidates. **Extraction has been ruled, and it does not meet the trigger (ADR-0024 decision 3):** the parts that must not link SQLite, the workers and their supervisor, are outside serat-index already, and what remains is a loop that reads pending rows and writes blocks, through the `AssetExtractor` trait in serat-core. Embedding in P4 is judged by the same test. One orchestrator in the crate that owns the sink is a narrow reading of a table row; two, one of which has no business linking a database, is a `serat-pipeline` crate and an ADR amending this rule — and by then it will be written against two real callers instead of one imagined one.
 
 ### 2.2 Threading and ownership
 
@@ -107,7 +108,7 @@ Concurrency is designed by ownership rather than by locking. Each of the four co
 | WAL checkpoints | **One checkpointer per open vault: its own connection and its own thread**, running only `wal_checkpoint(PASSIVE)`, after 250 ms of writer idleness **and at least 2 s after the previous idle checkpoint** (N8), or when the WAL passes 4,000 frames. The writer sets `wal_autocheckpoint = 0` (§3.1.1, #53). **The WAL is bounded by an invariant: no reader holds a read transaction outside one read call (tested).** Past 64 MiB the WAL is reported as pinned, and one idle `RESTART` with a busy timeout of 50 ms or less may be tried. **An idle `PASSIVE` or idle pinned-WAL `RESTART` does not start while the writer is inside a turn or an `index_paths` round (the external-change path; not the bulk catch-up or directory walks) is in flight (`WalHealth::busy_guard`): it is deferred and the idle gate re-arms from now; the size bound is never deferred. (#183, kept; run 439 showed it does not remove the hosted-Windows overlap.) An idle `PASSIVE` also needs, unless the WAL is pinned, 1,000 frames of WAL growth since the last attempt (`IDLE_FLOOR_FRAMES`, #198; kept by #201, §3.1.1 N8).** | Checkpoints were half of every hub save's cost (#53). A `PASSIVE` checkpoint on another connection takes nothing the writer waits for, and it writes no rows, so ADR-0001's single writer of content holds. |
 | Close and vault switch | **One `serat-close` thread per window close, or the async `open_vault` command thread for a switch.** Both run the bounded editor flush of §3.1.1 item 6 (task #63) and then `close_vault`. A `Mutex` + `Condvar` pair in `AppState` holds the wait; the `opening` mutex serialises a close against a switch. | The webview's main thread must never wait on a flush (goal 2), and a close that overlaps a switch must close each vault exactly once. |
 | Parsing      | **Sequential today**, one file at a time on the rebuild's own thread.   | Parsing is pure and CPU-bound, so a pool remains available the moment a measurement asks for one — see below, and §Open design questions.   |
-| Extraction   | Separate processes, supervised, capped at min(cores−1, 4).              | A security boundary and a fault boundary, both of which a thread cannot provide.                                                            |
+| Extraction   | Separate processes, supervised by the extraction queue's own threads: min(cores−1, 4), at least one (§7.5). | A security boundary and a fault boundary, both of which a thread cannot provide.                                                            |
 
 **The search connection is the one read connection behind a lock** (§4.5, code-reviewer-2). It is a `Mutex<Connection>`, which ADR-0001's pool otherwise avoids. Two rules make it safe:
 
@@ -439,6 +440,8 @@ CREATE TABLE assets (
     extract_error TEXT,
     page_count    INTEGER,                 -- pages, slides or sheets
     needs_ocr     INTEGER CHECK (needs_ocr IS NULL OR needs_ocr IN (0,1)),
+    truncated     INTEGER CHECK (truncated IS NULL OR truncated IN (0,1)),
+                                           -- a limit was reached; the text is incomplete (ADR-0024)
     CHECK (extract_state NOT IN ('extracted','failed')
            OR (content_hash IS NOT NULL AND extractor IS NOT NULL AND extractor_ver IS NOT NULL)),
     CHECK ((extract_state = 'failed') = (extract_error IS NOT NULL))
@@ -448,7 +451,7 @@ CREATE TABLE assets (
 - **The row is written as `pending` before extraction starts** (FR-BIN-09). `unavailable` means no extractor claims the file, which is a normal state (§7.3).
 - **There is no `running` state.** A crash would leave it behind. What is running is known only to the supervisor's process.
 - **`content_hash` is not a copy of `notes.hash`.** `notes.hash` is the file as last indexed; `content_hash` is the bytes that were extracted. A result whose `content_hash` differs from `notes.hash` is late and is discarded.
-- **The extraction cache is not here.** It is outside the index (§7.2). Its layout and the extractor protocol belong to task #235; if #235 needs a different column, it amends this section before #240 applies it.
+- **The extraction cache is not here.** It is outside the index (§7.2). Its layout and the extractor protocol are ADR-0024 and `contracts/extractor.rs` (task #235). #235 added one column to this table, `truncated`: without it, a search that finds nothing in a long document would read as proof that the phrase is absent.
 
 ## Key flows
 
@@ -1337,17 +1340,21 @@ An AST round-trip would be simpler to write and would lose the author's formatti
 
 ### Binary extraction
 
-The full contract will be `contracts/extractor.rs`. It is not written yet, so §7.1–§7.3 are the whole of the design until it is — stated in the future tense because the present tense here is what made five absent files read as existing ones (F-239). An extractor turns a binary into the same block rows a Markdown parser emits, which is why search, backlinks, embeddings and citations work on a PDF with no parallel code path.
+The full contract is `contracts/extractor.rs`: the messages, limits, locators, failure kinds and cache record. ADR-0024 holds the decisions behind it. **The contract is written and nothing implements it yet**; `serat-extract` and `serat-extract-worker` arrive with workstream D.2. An extractor turns a binary into the same block rows a Markdown parser emits, which is why search, backlinks, embeddings and citations work on a PDF with no parallel code path.
 
 #### 7.1 Isolation
 
-Extraction runs in a short-lived child process with a wall-clock limit, a memory cap and no network. Parsing untrusted binaries in the main process is how a notes application becomes a CVE, and a thread cannot provide that boundary. The supervisor communicates over newline-delimited JSON on stdout, so a partial read is never a partial block.
+Extraction runs in a short-lived child process with a wall-clock limit, a memory cap and no network. Parsing untrusted binaries in the main process is how a notes application becomes a CVE, and a thread cannot provide that boundary. The worker answers in newline-delimited JSON on stdout, and no block is used until the terminal message has arrived, its count matches and the exit code agrees, so a partial read is never a partial document.
 
-A malformed file is never retried automatically. It will fail again, and a retry loop on a broken PDF is an indexer that spins forever on a vault the user cannot fix. The failure is recorded in assets.extract_error and the pipeline moves on.
+There is one worker binary per format, all built from the crate `serat-extract-worker`, so the confinement is written once and each process carries one parser. The supervisor sends the path and the content hash. The worker reads the file once and refuses it if the hash differs, so a file swapped after the containment check yields nothing (T-07).
+
+A malformed file is never retried automatically. It will fail again, and a retry loop on a broken PDF is an indexer that spins forever on a vault the user cannot fix. The failure is recorded in assets.extract_error and the pipeline moves on. It is tried again when the content or the extractor version changes, or when the user asks. A failure that says nothing about the file, such as one that could not be opened, is tried again at the next open.
 
 #### 7.2 Two caches, deliberately separated
 
 The index is disposable by principle. Re-OCRing four hundred scanned PDFs is not. Extraction output therefore lives outside the index, keyed by content hash and extractor version, and survives an index wipe. Deleting the index stays a seconds-long operation; the expensive artefact is kept separately and is invalidated per format when an extractor improves.
+
+The cache is `.serat/extract/`, one file per content hash under a directory named for the format and version (ADR-0024 decision 2). A rebuild deletes the three database files by name and leaves it alone. Deleting the whole `.serat/` folder removes it, which costs a new extraction and no information (C-02). Failures that belong to the file are cached too, so a rebuild does not wait out the same time limit again.
 
 #### 7.3 Degradation is a supported state
 
@@ -1371,6 +1378,14 @@ P1 indexes, pairs, lists and displays binaries. It does not extract them (P2), s
   - serves images whole up to 64 MiB, because `<img>` sends no `Range`; a larger image gets 404 and "couldn't be displayed";
   - sends `nosniff` and a sandboxing per-response CSP.
   The app CSP gains that one first-party origin in `img-src` and `connect-src`, and nothing else. pdf.js (pdfjs-dist 6.5.438) is bundled. Its cMaps and standard fonts are not shipped yet, a known gap recorded in `binary-viewers.md`'s PDF states, as ADR-0017 Amendment 1 item 6 requires, and closed by P1 #127; when they ship as same-origin files, `connect-src` gains `'self'`, because today's `connect-src` has none and would block them (ADR-0017 Amendment 2). Its worker is attached through `workerPort`, so it never falls back to the main thread. It runs with `enableScripting: false` and `useWasm: false`, under a CSP with no `'unsafe-eval'` (pdf.js 6 has no eval path and no `isEvalSupported` option), and the viewers make no network request (NFR-SEC-01). JPX images are a recorded P1 gap. **Tauri classifies the scheme as local, not remote**, so three controls keep a scheme document from IPC: §9.3's `on_navigation` guard (top-level navigations only; it never sees frames), the script-free `sandbox` CSP on every response, and the app CSP's explicit `frame-src 'none'; object-src 'none'` pin, backed by the sanitiser stripping `iframe`/`object`/`embed`. The CSP also pins `form-action 'none'; base-uri 'none'`, which do not fall back to `default-src` (ADR-0017 Amendment 2, T-09). There is no origin-classification control (ADR-0017, corrected). Downloads are refused, and the default context menu is off in release builds. pdf.js is pinned at ≥ 4.2.67 (CVE-2024-4367). `read_asset_range`, the span-serving command with the same checks, is the PDF transport on every platform. Images fall back to it only on a webview that will not deliver a custom-scheme 206 (ADR-0017 §Fallback, amended).
+
+#### 7.5 The row first, then the text (FR-BIN-09, NFR-PRF-09; ADR-0024 decision 4)
+
+- **Indexing an asset never waits for extraction.** `upsert_asset` writes the row as `pending`. The extraction queue in serat-index starts once the index is `Ready` and the catch-up is complete.
+- **The pending set is the `assets` rows themselves.** At open, a row returns to `pending` if its format has gained an extractor or a newer version, or if it failed for a reason that is not the file's.
+- **Blocks are committed in groups of at most 500**, each waited for before the next is sent, so a save waits behind one group at most. The state becomes `extracted` with the last group.
+- **A result applies only while `notes.hash` still equals the hash that was extracted.**
+- **NFR-PRF-09's unit is one asset**, from leaving the queue to the commit of its last group, per format, with an empty and a full cache as separate arms. The rebuild has ended before the queue starts, so NFR-PRF-04 never includes it.
 
 ### AI retrieval and MCP
 
@@ -1700,7 +1715,7 @@ The security requirements are mostly negative — statements about what must not
 |--------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | NFR-SEC-01 · no telemetry            | There is no analytics dependency in the tree, and CI fails on a deny-list of known telemetry crates. A network capture over a full session is part of the release checklist.         |
 | NFR-SEC-02 · no unconfigured network | All outbound calls go through one client in serat-ai. With no provider configured it is never constructed, and a test asserts the process opens no socket during a scripted session. |
-| NFR-SEC-03 · sandboxed extraction    | Child process with time and memory caps; the worker binary links no HTTP client at all, so a network call is a link error rather than a policy violation.                            |
+| NFR-SEC-03 · sandboxed extraction | Child process with time and memory limits held by the supervisor, linking no HTTP client. **That alone does not meet the requirement:** its criterion is that network system calls are unavailable, and memory corruption in a parser needs no client library. On Linux a system-call filter enforces it; Windows and macOS are an open question below (ADR-0024 decision 5). Nothing is built yet. |
 | NFR-SEC-04 · credentials             | OS keychain via the keyring crate. A filesystem scan after configuring a key is part of the release checklist and must find no key material.                                         |
 | NFR-SEC-05 · local-only services     | The MCP server binds stdio or a unix socket. There is no TCP listener in the codebase.                                                                                               |
 | NFR-SEC-07 · dependency hygiene     | **Rust half:** `deny.toml` (sources: crates.io only, `unknown-registry`/`unknown-git` denied; a licence allow-list; RustSec advisories, each ignore with a written reason; duplicates reported) checked by the `deny` job in `.github/workflows/ci.yml` (tasks #41, #113). **Not yet a gate:** the job fails its own check but is not in `gate.needs` until #113 lands. **npm half: no mechanism yet.** The requirement covers `app/package-lock.json`, and nothing in CI checks its sources, licences or advisories; that is a follow-up for test-engineer, not covered by cargo-deny. Sits beside the CSP pin (T-09, ADR-0017 Amendment 2): both are configuration a test keeps from drifting silently. |
@@ -1759,6 +1774,7 @@ Security enforcement mechanisms are also recorded in `threat-model.md`.
 - ADR-0019 — A budget is asserted where a gate number can be produced (serves C-06, NFR-PRF-08, NFR-PRF-04, FR-VLT-04, NFR-PRF-01, NFR-PRF-03)
 - ADR-0020 — The save path parses before the command returns, and announces the index change after the commit (serves NFR-PRF-03, FR-VLT-04, US-01)
 - ADR-0021 — Type notes are ordinary notes; the registry is a cache; proposed (serves FR-STR-01, FR-STR-02, FR-STR-04, FR-STR-05, FR-STR-07, US-09, US-10)
+- ADR-0024 — Extraction runs one worker binary per format, caches beside the index, and is orchestrated in serat-index; proposed (serves FR-BIN-04..10, FR-BIN-19, FR-NAV-08, NFR-SEC-03, NFR-REL-03, NFR-PRF-09)
 
 ## Traceability
 
@@ -1804,13 +1820,13 @@ A path in the Where column marked *(planned)* names a repo-ready file **that is 
 | Type notes: format, binding by frontmatter `type`, the `types` table, reload as the type note's own commit (specified by #232, implemented by #240) | §4.6, ADR-0021 | FR-STR-01, FR-STR-02, US-09, C-01, C-02 |
 | Typed coercion on the writer from the literal, for frontmatter and inline fields alike; a failure is kept as text and reported (`fields.lit_kind`, INDEX_VERSION 14) | §4.2, §4.6, ADR-0021 | FR-STR-04, FR-STR-05, US-09, US-10, NFR-PRF-05 |
 | Stale-registry check: a compiled query's `spec_hash` values compared in the read snapshot that runs it | ADR-0021 decision 5 | FR-STR-02, FR-STR-07 |
-| Extraction state on `assets` | §4.6, §7.3 | FR-BIN-05, FR-BIN-08, FR-BIN-09, FR-BIN-10 |
+| Extraction state on `assets`, and the queue that fills it | §4.6, §7.3, §7.5, ADR-0024 | FR-BIN-05, FR-BIN-08, FR-BIN-09, FR-BIN-10, NFR-PRF-09 |
 | SQ grammar and type rules               | §5, grammar/sq.ebnf *(planned)* | FR-STR-06, FR-STR-07, FR-STR-09                                          |
 | Lowering algorithm                      | §5.2, grammar/lowering.md *(planned)* | FR-STR-08, FR-STR-12, NFR-PRF-05                                    |
 | Conformance suite                       | grammar/conformance.md *(planned — the whole of this row)* | FR-STR-06, FR-STR-07, FR-STR-10, P2 gate                |
 | Write-back patcher, view undo, view-write echo | §6, §3.2, ADR-0008 Amendment 1 | FR-VIW-05, FR-VIW-06, FR-VIW-07, FR-VIW-08, FR-EDT-08, FR-VLT-06, NFR-MNT-03 |
-| Extractor trait and worker protocol     | §7, contracts/extractor.rs *(planned)* | FR-BIN-05..10, FR-BIN-16, FR-NAV-08, NFR-SEC-03, NFR-REL-03         |
-| Extraction cache                        | §7.2                       | FR-BIN-08                                                                     |
+| Extractor contract and worker protocol (contract written, not implemented) | §7, contracts/extractor.rs, ADR-0024 | FR-BIN-05..10, FR-BIN-16, FR-BIN-19, FR-NAV-08, NFR-SEC-03, NFR-REL-03 |
+| Extraction cache: `.serat/extract/`, by content hash and extractor version | §7.2, ADR-0024 | FR-BIN-08, C-02 |
 | Assets are ordinary rows: sidecars, and no second query path | §7, §7.3, ADR-05 | FR-BIN-02, FR-BIN-04                                              |
 | P1 assets: `assets` table (MIME by extension, size), sidecar pairing by name, paired tree entry, attachment links, viewer bytes via `serat-asset` | §7.4, ADR-0005, ADR-0017, threat-model.md T-10 | FR-BIN-01, FR-BIN-02, FR-BIN-03, FR-BIN-11, FR-BIN-12, FR-VLT-08, NFR-SEC-01, NFR-SEC-06 |
 | Path containment: one rule, two enforcement points | §*A symlink is not a vault file*, threat-model.md T-07 | NFR-SEC-06 |
@@ -1856,6 +1872,9 @@ Recorded rather than resolved, because resolving them now would mean guessing. E
 | Can a save-path op land after a newer watcher op for the same path, leaving the index on older bytes (FR-VLT-04, C-02)? Today the save's load, parse and submit are bounded only by timing: an inversion needs the save's parse to outlast the 150 ms coalescing window after an external write lands between the save's rename and its load. It does in a debug build (324 ms on the 5,000-line note, #172), not in release on the Linux container (43 ms). Nothing schedules a correction if it happens. ADR-0020 keeps the bound and does not widen it. | A release-profile measurement of the save path's load-to-submit interval on the largest note class on the slowest supported machine (test-engineer). If it can reach 150 ms, a ruling on per-path sequencing (for example, the writer refusing an `UpsertNote` read before the row's own read, which needs a per-path read sequence since mtimes are too coarse to order it), which would be an ADR. |
 | Is brute-force vector search fast enough at 200,000 chunks?           | A P4 benchmark on the synthetic vault. ADR-09 is written to be reversed cheaply.                                               |
 | Which PDF extractor gives usable layout fidelity on the real archive? | Blueprint move 5 — spike one extractor against actual contracts and papers before committing to the pillar.                    |
+| How is the extraction worker denied the network by the operating system on Windows and macOS, and what holds its memory limit there, with `unsafe` forbidden in the workspace (NFR-SEC-03, ADR-0024 decision 5)? | A spike by rust-core-dev before the first worker is accepted on either platform: a child that tries to open a socket and to pass the memory limit, and is refused both. If no safe wrapper does it, an ADR rules on an `unsafe` exception. A worker reporting `link_only` does not pass the P2 gate. |
+| How do sheet rows become typed records a query can return (US-21, FR-BIN-14)? The contract carries the cells and the cache keeps them, but the index stores only a text block per group of rows, and SQ has no source for rows inside a file. | A ruling by the architect with #233's grammar, after product-analyst says whether US-21 is a P2 Must through FR-BIN-04, whose own criterion needs only sidecar fields. |
+| Does FR-BIN-08 cover deleting the whole `.serat/` folder, or only the index database in it, as the glossary defines the index? ADR-0024 takes the second reading. | product-analyst, by wording FR-BIN-08 and US-23. The first reading would move the cache out of the vault folder. |
 | How much of Markdown table editing needs a widget?                    | Dogfooding during P1. FR-EDT-07 is deliberately Could-priority until there is evidence.                                        |
 | Do OneDrive and iCloud raise a watcher event when a file is freed or downloaded (ADR-0018 P2 rule items 6–7)? Without one, a download made outside Serat is noticed only by the next open's catch-up. | A run on a OneDrive-synced Windows machine and an iCloud Mac: free one file, download another, and record the `notify` events each produces. Owner: test-engineer, with the Windows runner (#77). |
 | Does the 150ms watcher debounce hold for every sync tool?             | Observation during P1 against git, Syncthing and iCloud, which behave differently. This is the only question that may move `COALESCE_WINDOW`. Headroom on a CI runner that cannot produce a gate number is not a reason to move it (ADR-0019 point 6, task #165). |
