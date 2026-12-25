@@ -214,7 +214,8 @@ The P0 gate is: full index of 20,000 notes < 30 s · save→index < 50 ms p95 ·
 | TC-033 | hostile — undo/redo across a cell write-back | P2 | |
 | TC-034 | hostile — crash mid-write leaves the file intact | P2 | |
 | TC-035 | NFR-PRF-09 — extraction throughput, budgeted separately from the rebuild | P2 | Never counted against NFR-PRF-04. |
-| TC-036 | NFR-PRF-05 — 500-row query over 20,000 notes < 100 ms p95 | P2 | |
+| TC-036 | NFR-PRF-05 — 500-row query over 20,000 notes < 100 ms p95 | P2 | Sub-case TC-036-RANGE only; the suite over every query shape is not written (#242). |
+| TC-036-RANGE | FR-STR-05, NFR-PRF-05 — a typed range over 10,000 notes is an indexed range scan under 100 ms p95 | P2 | `bench/budget/tests/range_scan.rs` (task #272), job `prf05-range-scan`, asserting on ubuntu-latest and windows-latest (ADR-0019); no CI run yet. 12,000 of the 20k notes declare a number and a date; 500 rows. The plan must be a range search on the typed index for `from notes`, and no judged plan may scan `notes` or `fields`. A range on an undeclared text field, itself indexed, is printed, not judged. |
 
 ## Continuous integration
 
@@ -363,7 +364,7 @@ Requirements with P2 tests on the tree. Rows are added as the work lands.
 | FR-STR-07 | COVERED (compiler side) | TC-187: every refused and warning case by code and byte range; TC-189 |
 | FR-STR-08 | COVERED | TC-187, TC-188: one statement in every compiled case and limit pair |
 | FR-STR-09 | COVERED for bound literals and names; the no-execution inspection stays owed | TC-187: the `injection*` cases of conformance.md §3.1; `crates/serat-sq/tests/safety.rs` |
-| FR-STR-05 | COVERED (coercion); range-scan bench owed | `bench/budget/tests/coercion_table.rs` (each kind, frontmatter and inline, type note before and after the note); `crates/serat-core/src/coerce.rs` |
+| FR-STR-05 | COVERED (coercion, range scan); CI run owed | `bench/budget/tests/coercion_table.rs` (each kind, frontmatter and inline, type note before and after the note); `bench/budget/tests/range_scan.rs` (TC-036-RANGE); `crates/serat-core/src/coerce.rs` |
 
 ### SQ conformance cases (task #278)
 
