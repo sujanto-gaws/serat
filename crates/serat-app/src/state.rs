@@ -41,8 +41,8 @@ use crate::ipc::{
     LinkResolution, MarkTreeArgs, NoteAnchors, NoteBufferArgs, NotePathArgs, OpenVaultArgs, Patch,
     REFUSED_NAMES_CAP, ReadAssetRangeArgs, ReadFileArgs, RebaseBufferArgs, RefusedName,
     ResolveLinksArgs, SavePatchArgs, SearchArgs, SearchOutcome, SetKeybindingArgs,
-    SetLivePreviewArgs, SwitcherQueryArgs, SwitcherResults, TreeStatus, UiSettings, VaultOpened,
-    WriteFileArgs,
+    SetLivePreviewArgs, SetUiThemeArgs, SwitcherQueryArgs, SwitcherResults, ThemeSetting,
+    TreeStatus, UiSettings, VaultOpened, WriteFileArgs,
 };
 use crate::settings::{MAX_BINDING_TEXT, Settings};
 use crate::startup::{self, PaintEvidenceRejected, Startup, WatcherOutcome};
@@ -1556,6 +1556,7 @@ impl AppState {
     pub fn get_ui_settings(&self) -> UiSettings {
         let settings = self.lock_settings();
         UiSettings {
+            theme: settings.ui.theme,
             live_preview: settings.editor.live_preview,
             keybindings: settings
                 .keybindings
@@ -1578,6 +1579,27 @@ impl AppState {
             settings.editor.live_preview = args.enabled;
             Ok(())
         })
+    }
+
+    /// The stored theme: what the window is built with.
+    #[must_use]
+    pub fn ui_theme(&self) -> ThemeSetting {
+        self.lock_settings().ui.theme
+    }
+
+    /// `set_ui_theme`. NFR-USE-03, US-38. `true` if the stored value changed.
+    ///
+    /// # Errors
+    ///
+    /// [`IpcError::Io`] if the settings file cannot be written; nothing changes then.
+    pub fn set_ui_theme(&self, args: SetUiThemeArgs) -> Result<bool, IpcError> {
+        let mut changed = false;
+        self.update_settings(|settings| {
+            changed = settings.ui.theme != args.theme;
+            settings.ui.theme = args.theme;
+            Ok(())
+        })?;
+        Ok(changed)
     }
 
     /// `set_keybinding`. FR-PLT-05.
@@ -4237,6 +4259,22 @@ mod tests {
         let ui = state.get_ui_settings();
         assert!(ui.live_preview);
         assert!(ui.keybindings.is_empty());
+    }
+
+    #[test]
+    fn set_ui_theme_persists_and_says_whether_it_changed() {
+        let (state, path) = settings_state("theme");
+        assert_eq!(state.get_ui_settings().theme, ThemeSetting::System);
+        let dark = || SetUiThemeArgs {
+            theme: ThemeSetting::Dark,
+        };
+        assert!(state.set_ui_theme(dark()).expect("set"));
+        assert!(!state.set_ui_theme(dark()).expect("set again"));
+        assert_eq!(state.get_ui_settings().theme, ThemeSetting::Dark);
+        assert_eq!(
+            Settings::load_from(&path).settings.ui.theme,
+            ThemeSetting::Dark
+        );
     }
 
     #[test]

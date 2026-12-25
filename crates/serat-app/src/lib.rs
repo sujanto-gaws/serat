@@ -574,6 +574,25 @@ fn run_save_benchmark(
     })
 }
 
+/// The Tauri window theme for the stored setting; `None` follows the OS.
+fn window_theme(theme: ipc::ThemeSetting) -> Option<tauri::Theme> {
+    match theme {
+        ipc::ThemeSetting::System => None,
+        ipc::ThemeSetting::Light => Some(tauri::Theme::Light),
+        ipc::ThemeSetting::Dark => Some(tauri::Theme::Dark),
+    }
+}
+
+/// Set the native window theme. A failure is logged: the setting is already saved.
+pub(crate) fn apply_window_theme<R: tauri::Runtime>(
+    window: &tauri::WebviewWindow<R>,
+    theme: ipc::ThemeSetting,
+) {
+    if let Err(err) = window.set_theme(window_theme(theme)) {
+        eprintln!("serat: the window theme could not be set: {err}");
+    }
+}
+
 /// Build and run the application. Returns only when the window closes.
 ///
 /// The order here is architecture §3.4's first row, and the order is the point:
@@ -654,6 +673,7 @@ pub fn run(startup: Arc<Startup>, boot: Boot) -> Result<ExitCode, Box<dyn std::e
             commands::get_ui_settings,
             commands::set_live_preview,
             commands::set_keybinding,
+            commands::set_ui_theme,
             commands::gitignore_offer_status,
             commands::append_gitignore_entry,
             commands::decline_gitignore_offer,
@@ -864,6 +884,13 @@ pub fn run(startup: Arc<Startup>, boot: Boot) -> Result<ExitCode, Box<dyn std::e
             // `http://`, so the `https` form must never be selected.
             .use_https_scheme(false)
             .inner_size(geometry.0, geometry.1)
+            // NFR-USE-03: `[ui] theme` from the loaded settings (not
+            // `settings_geometry`, which is deliberately the default), so the native
+            // frame and the first frame's media query match. `None` follows the OS.
+            // WebKitGTK: tao 0.35.3 ignores this builder value on Linux (it sets
+            // GTK's prefer-dark from the desktop portal at creation), so a forced
+            // theme is applied again just after `build`.
+            .theme(window_theme(state.ui_theme()))
             .initialization_script(format!("window.__SERAT_BOOT__ = {boot_info};"))
             // T-09, ADR-0017's correction (task #36): the only control
             // keeping a top-level navigation off the app's own origin --
@@ -896,6 +923,18 @@ pub fn run(startup: Arc<Startup>, boot: Boot) -> Result<ExitCode, Box<dyn std::e
                         data_folder.as_deref()
                     )
                 );
+            }
+
+            // Linux only, see `.theme` above. Best effort: the setting is app-wide
+            // GTK `prefer-dark`, whether WebKitGTK's `prefers-color-scheme` follows
+            // it is unverified, and a desktop portal change overrides it. Nothing is
+            // called for `system`: `set_theme(None)` there would force light.
+            #[cfg(target_os = "linux")]
+            {
+                let theme = state.ui_theme();
+                if theme != ipc::ThemeSetting::System {
+                    apply_window_theme(&window, theme);
+                }
             }
 
             // Task #37, release builds only: the native right-click menu offers

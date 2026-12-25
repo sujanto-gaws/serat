@@ -72,7 +72,7 @@
 //! | Backlinks | `backlinks` | §4.5 R2 |
 //! | Links in the editor | `resolve_links` (batched per viewport), `note_anchors` | §9.3 |
 //! | Assets | `asset_info`; bytes via the `serat-asset` scheme (not a command); fallback `read_asset_range` (raw bytes) | §7.4, ADR-0017 |
-//! | Settings, command registry | `get_ui_settings`, `set_live_preview`, `set_keybinding` | §9.3, FR-PLT-05 |
+//! | Settings, command registry | `get_ui_settings`, `set_live_preview`, `set_keybinding`, `set_ui_theme` | §9.3, FR-PLT-05, NFR-USE-03 |
 //! | Names the vault cannot show | `refused_names`; the count rides on `IndexStatus::refused_names` | FR-VLT-01, task #34 |
 //! | `.serat/` ignore offer | `gitignore_offer_status`, `append_gitignore_entry`, `decline_gitignore_offer` | NFR-CMP-04, T-06 |
 //! | Which vault is open | `BootInfo` (`window.__SERAT_BOOT__`, launch), event `vault://opened` (every later open) | §3.4, task #79 |
@@ -1753,6 +1753,35 @@ pub struct UiSettings {
     pub live_preview: bool,
     /// User rebindings, `[keybindings]` in the TOML.
     pub keybindings: Vec<KeybindingOverride>,
+    /// `ui.theme` (NFR-USE-03, US-38).
+    pub theme: ThemeSetting,
+}
+
+/// The colour theme the user chose, `[ui] theme` in the settings TOML.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export)]
+pub enum ThemeSetting {
+    /// Follow the operating system.
+    #[default]
+    System,
+    /// Always light.
+    Light,
+    /// Always dark.
+    Dark,
+}
+
+/// Arguments to `set_ui_theme`.
+///
+/// `set_ui_theme(args: SetUiThemeArgs) -> Result<(), IpcError>`
+///
+/// Writes the settings file and, if the value changed, sets the native window theme.
+/// No event is emitted: the caller is the only window and already has the value.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SetUiThemeArgs {
+    /// The new value.
+    pub theme: ThemeSetting,
 }
 
 /// One user rebinding.
