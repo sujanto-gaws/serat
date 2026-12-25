@@ -47,7 +47,7 @@ npm test                                  # bare: runs all three projects in the
 
 ```
 SERAT_BENCH_DIST=<checkout>/app/dist-bench SERAT_SUBJECT_LABEL=<name> [SERAT_DUMP_DIR=<dir>] npx playwright test --project=subject
-npx playwright test --project=scenarios          # same environment; about 45 minutes (raise SERAT_GLOBAL_TIMEOUT_MS on a slow machine)
+npx playwright test --project=scenarios          # same environment; about 26 minutes on a hosted runner (estimated), longer on a loaded machine (SERAT_GLOBAL_TIMEOUT_MS)
 cargo build --example editor_ipc_bridge -p serat-app
 SERAT_IPC_BRIDGE=<target>/debug/examples/editor_ipc_bridge npx playwright test --project=real-ipc
 ```
