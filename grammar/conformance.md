@@ -38,7 +38,7 @@ Type notes follow ADR-0021 (task #232). The runner writes one per type, in `_typ
 |---|---|
 | `project` | `status` text, one of active, doing, blocked, done; `owner` text; `due` date; `budget` number; `priority` number; `lens` list of text; `archived` boolean |
 | `task` | `est` number; `due` date; `priority` text |
-| `contract` | `party` text; `amount` number; `expires` date |
+| `contract` | `party` text; `amount` number; `expires` date; `signed` date |
 
 `priority` has two kinds on purpose. `rating` and `project` are declared nowhere.
 
@@ -55,6 +55,7 @@ title: Lease
 party: Acme
 amount: 1200
 expires: 2026-06-30
+signed: 2026-03-10T09:00
 ---
 ```
 
@@ -163,6 +164,7 @@ status:: doing
 type: task
 title: Report
 est: 5
+due: 2026-03-04
 priority: high
 ---
 #deep/work
@@ -193,7 +195,7 @@ owner:: Ben
 
 ## 3. Cases
 
-### 3.1 Queries that run: 47
+### 3.1 Queries that run: 56
 
 #### reference
 
@@ -287,8 +289,38 @@ from notes and not (folder:"projects" or folder:"_types") and not type:task
 ```expect
 columns: ["title"]
 kinds:   ["Text"]
+row: ["Lease"]
 row: ["Saturday"]
 row: ["Sunday"]
+```
+
+#### from-notes-folder
+
+Covers: DQL FROM "folder": Markdown pages only, so not photo.png
+
+```sq
+from notes and folder:"files" select title, file.path
+```
+
+```expect
+columns: ["title", "file.path"]
+kinds:   ["Text", "Text"]
+row: ["Lease", "files/lease.pdf"]
+```
+
+#### from-folder-assets
+
+Covers: folder: alone also returns a bare asset
+
+```sq
+from folder:"files" select title, file.path
+```
+
+```expect
+columns: ["title", "file.path"]
+kinds:   ["Text", "Text"]
+row: ["Lease", "files/lease.pdf"]
+row: ["photo.png", "files/photo.png"]
 ```
 
 #### from-assets
@@ -384,6 +416,24 @@ kinds:   ["Text", "Date", "Text", "Text"]
 row: ["Send survey", "2026-02-20", "Ben", "open"]
 ```
 
+#### tasks-inherit-due
+
+Covers: DQL TASK: a task without a due takes its note's
+
+```sq
+from tasks
+where not done and coalesce(due, note.due) <= 2026-03-04
+select text
+```
+
+```expect
+columns: ["text"]
+kinds:   ["Text"]
+row: ["Draft"]
+row: ["Review"]
+row: ["Send survey"]
+```
+
 #### where-ne-missing
 
 Covers: != keeps a missing field
@@ -430,6 +480,24 @@ columns: ["title", "due"]
 kinds:   ["Text", "Date"]
 row: ["Apollo", "2026-03-05"]
 row: ["Draco", "2026-02-10"]
+```
+
+#### where-datetime
+
+Covers: a bare day is the start of that day
+
+```sq
+from type:contract
+let a = signed <= 2026-03-10
+let b = signed < 2026-03-11
+let c = signed + 0d = 2026-03-10
+select signed, a, b, c
+```
+
+```expect
+columns: ["signed", "a", "b", "c"]
+kinds:   ["Date", "Bool", "Bool", "Bool"]
+row: ["2026-03-10T09:00", false, true, true]
 ```
 
 #### where-num
@@ -737,6 +805,58 @@ row: ["Draco", 5, 1]
 row: ["Eos", 0, 0]
 ```
 
+#### rollup-in-where
+
+Covers: a rollup that decides which rows are kept
+
+```sq
+from type:project
+let e = rollup(out[type = "task"].est, sum)
+let double = e * 2
+where e > 3
+select title, double
+sort e desc
+```
+
+```expect
+columns: ["title", "double"]
+kinds:   ["Text", "Num"]
+row: ["Apollo", 16]
+row: ["Draco", 10]
+```
+
+#### rollup-after-limit
+
+Covers: a rollup that is only shown
+
+```sq
+from type:project let n = rollup(out, count) let m = n + 1 select title, n, m sort title desc limit 2
+```
+
+```expect
+columns: ["title", "n", "m"]
+kinds:   ["Text", "Num", "Num"]
+row: ["Eos", 0, 1]
+row: ["Draco", 1, 2]
+```
+
+#### group-ties
+
+Covers: equal sort keys fall back to the group key
+
+```sq
+from type:project group by owner select owner, count() sort count() desc
+```
+
+```expect
+columns: ["owner", "count()"]
+kinds:   ["Text", "Num"]
+row: ["Ada", 2]
+row: ["Ben", 1]
+row: ["Cy", 1]
+row: [null, 1]
+```
+
 #### rollup-in
 
 Covers: rollup over backlinks
@@ -910,6 +1030,35 @@ kinds:   ["Text"]
 no rows
 ```
 
+#### injection-name
+
+Covers: FR-STR-09: a backquoted name is bound too
+
+```sq
+from folder:"journal" where `x' OR 1=1 --` = 1
+```
+
+```expect
+columns: ["title"]
+kinds:   ["Text"]
+no rows
+warning: undeclared-field 28..42 "`x' OR 1=1 --`"
+```
+
+#### injection-heading
+
+Covers: FR-STR-09: a heading never reaches the SQL
+
+```sq
+from type:contract select party as "c1, (SELECT hash FROM notes) --"
+```
+
+```expect
+columns: ["c1, (SELECT hash FROM notes) --"]
+kinds:   ["Text"]
+row: ["Acme"]
+```
+
 #### comment
 
 Covers: comment
@@ -925,7 +1074,7 @@ kinds:   ["Text"]
 row: ["Lease"]
 ```
 
-### 3.2 Queries that are refused: 26
+### 3.2 Queries that are refused: 28
 
 Nothing executes, and the error names the token (FR-STR-07, US-12). The message text is not normative; the code and the position are.
 
@@ -951,14 +1100,16 @@ Nothing executes, and the error names the token (FR-STR-07, US-12). The message 
 | rollup-outside-let | `from type:project where rollup(out, count) > 1` | `syntax-error` | 24..30 | `rollup` |
 | lambda | `from type:project let s = map(lens, (x) => x)` | `syntax-error` | 41..42 | `>` |
 | not-grouped | `from type:project group by owner select title` | `not-grouped` | 40..45 | `title` |
+| unterminated-string | `from type:project where owner = "Ada` | `lex-error` | 32..33 | `"` |
 | no-this | `from backlinks(this)` | `no-this` | 15..19 | `this` |
 | bad-date | `from type:project where due < 2026-02-30` | `bad-date` | 30..40 | `2026-02-30` |
 | task-status | `from tasks where status = "doing"` | `unknown-value` | 26..33 | `"doing"` |
-| empty-source | `from type:project and type:task` | `empty-source` | 0..4 | `from` |
+| empty-source | `from type:project and type:task` | `empty-source` | 22..31 | `type:task` |
+| empty-source-nested | `from (type:project or type:task) and #pm and type:contract` | `empty-source` | 45..58 | `type:contract` |
 | board-without-group | `from type:project as board` | `syntax-error` | 21..26 | `board` |
 | second-statement | `from type:project; drop table notes` | `lex-error` | 17..18 | `;` |
 
-The codes not reached above are `too-large` (a limit of lowering.md §8) and `lex-error` for an unterminated string. Both need a generated query, so the runner builds them.
+`too-large` needs generated queries, so the runner builds one just inside and one just outside each limit of lowering.md §8. The one inside must also run, which proves that the limit is below SQLite's.
 
 ### 3.3 Queries that warn and run
 
@@ -998,14 +1149,16 @@ The target is the Dataview query language. `dataviewjs` blocks and inline `$=` e
 | `a AS "Heading"` | the same |
 | `LIST` / `LIST a` | `as list` / `select title, a as list` |
 | `TASK` | `from tasks as list`; `TASK FROM x` is `from tasks in x` |
+| `TASK WHERE due < d` | `from tasks where coalesce(due, note.due) < d`. DQL tasks inherit the fields of their page; SQ reads only the task's own `due`, `owner` and `est`, so the same holds for `owner` and `est` |
+| `TASK WHERE project = "x"`, a page field | `from tasks where note.project = "x"` |
 | `CALENDAR due` | `as calendar on due` |
-| `FROM "folder"` | `from folder:"folder"` |
+| `FROM "folder"` | `from notes and folder:"folder"`. DQL returns Markdown pages only; `folder:` alone also returns assets that have no sidecar |
 | `FROM "folder/note"` (one file) | `from notes where file.path = "folder/note.md"` |
 | `FROM #tag` | `from #tag`; subtags match in both |
 | `FROM [[X]]` / `FROM [[]]` | `from backlinks([[X]])` / `from backlinks(this)` |
-| `FROM outgoing([[X]])` | `from outlinks([[X]])` |
+| `FROM outgoing([[X]])` | `from notes and outlinks([[X]])`, for the same reason |
 | `FROM a AND (b OR -c)` | `from a and (b or not c)` |
-| no `FROM` | `from notes` |
+| no `FROM` | `from notes`. A sidecar note is a page in both, but SQ shows it as its asset: `file.path` is `lease.pdf`, not `lease.pdf.md` |
 | `WHERE a = 1 AND !b` | `where a = 1 and not b`; `&` and `\|` are `and` and `or` |
 | `WHERE a` (is set) | `where exists(a)`. For a Bool, `where a` |
 | `WHERE a != "x"` | the same; both keep rows where `a` is missing |
@@ -1018,7 +1171,8 @@ The target is the Dataview query language. `dataviewjs` blocks and inline `$=` e
 | `this.a`, `this.file.name` | `this.a`; `this.title` or `this.file.path` |
 | `file.name`, `file.path`, `file.folder`, `file.size`, `file.mday` | the same names |
 | `file.link` | `title`; views link it to the note |
-| `contains(file.tags, "#x")`, `file.etags` | `file.tags has #x` |
+| `contains(file.tags, "#x")` | `file.tags has #x`, which matches `#x` and its subtags. DQL `contains` matches substrings, so it also finds `#xy`; SQ does not |
+| `econtains(file.etags, "#x")` | `file.tags has #x`, which also finds subtags |
 | `contains(list, "x")` | `list has "x"`. DQL `contains` also matches part of a string item; `has` compares the whole item |
 | `contains(text, "x")` | `contains(text, "x")`. DQL is case-sensitive here; SQ ignores ASCII case, as DQL's `icontains` does |
 | `contains(file.outlinks, [[X]])` | `from backlinks([[X]])` |
@@ -1028,14 +1182,18 @@ The target is the Dataview query language. `dataviewjs` blocks and inline `$=` e
 | `date(sow)`, `date(som)`, `date(soy)` | `week_start(today())`, `month_start(today())`, `year_start(today())` |
 | `date(eow)`, `date(eom)` | `week_start(today()) + 6d`, `month_start(today()) + 1mo - 1d` |
 | `due - date(today)`, `dur(7 days)` | `due - today()` is a number of days; `7d` |
-| `due <= date(today) + dur(1 month)` | `due <= today() + 1mo` |
+| `due <= date(today) + dur(1 month)` | `due <= today() + 1mo`. In both, a bare day is the start of that day, so a `due` with a time on the last day is not matched; write `< today() + 1mo + 1d` to include it |
 | `due.year`, `due.month`, `due.weekday` | `year(due)`, `month(due)`, `weekday(due)` |
 | `default(a, b)`, `choice(c, a, b)` | `coalesce(a, b)`, `if(c, a, b)` |
 | `lower`, `upper`, `round(n)`, `startswith`, `endswith`, `length(text)` | `lower`, `upper`, `round`, `starts_with`, `ends_with`, `length` |
 | `"a" + b` | `concat("a", b)` |
 | tasks: `completed`, `status`, `text`, `due` | `done`, `marker`, `text`, `due` |
 
+**Open: task fields and `note.`.** The governing row of a field (ADR-0021) can be an inline field written on a task line. In a note with no frontmatter `due`, `note.due` is therefore the first task's own `due::`, and `coalesce(due, note.due)` gives it to every undated task. Whether a field on a task line should also belong to the note is for #236 and #240. No case pins it.
+
 ### 5.2 Listed gaps
+
+**The gate reads this list.** Its first clause passes with zero gaps in the owner's corpus, or with every remaining gap accepted by the owner in writing with its reason (P2 plan §6). The likeliest to appear there are `flatten`, `file-mtime`, `file-day` and `inline-position`.
 
 A gap has no SQ form today. Its name is what the corpus intake records against a query. The last column says what closing it would take; *C-03* or *ADR-0010* means it stays closed unless that decision changes.
 
@@ -1049,13 +1207,15 @@ A gap has no SQ form today. Its name is what the corpus intake records against a
 | `link-list` | `file.outlinks` or `file.inlinks` shown as a list | A list aggregate over a rollup |
 | `created-date` | `file.cday`, `file.ctime` | No such column; copies and sync tools change it |
 | `file-day` | `file.day`, a date in the file name | Derive it at index time |
-| `time-of-day` | `date(now)`, `dur(3 hours)`, `file.mtime` | Sub-day durations and a clock parameter |
+| `file-mtime` | `file.mtime`, with its time | An attribute that carries the time. `file.mday` gives the day, which serves most "recently changed" lists |
+| `time-of-day` | `date(now)`, `dur(3 hours)` | Sub-day durations and a clock parameter |
 | `date-format` | `dateformat(...)`, `durationformat(...)` | The view formats dates. A format function would return Text |
 | `regex` | `regexmatch`, `regexreplace` | SQLite has no regex, and registering a function is ruled out (architecture §4.5) |
 | `list-lambda` | `filter(xs, (x) => ...)`, `map`, `any`, `all` | *C-03*: a lambda is user code. A filtered `rollup` covers tasks and linked notes |
 | `text-functions` | `replace`, `split`, `substring`, `join` | Additions to the closed list, one by one |
 | `nested-object` | frontmatter maps, `a.b` | serat-parse refuses nested maps |
 | `inline-position` | `[k:: v]`, `(k:: v)`, or `k:: v` in mid-sentence | serat-parse reads a field only at a line start. FR-STR-04's scope, for #236 |
+| `emoji-dates` | `📅 2026-03-01`, `✅`, `⏳` and the like on tasks (`due`, `completion`, `scheduled`) | serat-parse and the task roll-up would have to read them. Tasks written this way have no `due` in SQ |
 | `key-normalising` | `Due Date::` queried as `due-date` | Keys match exactly. A frontmatter key with a space can be written in backquotes |
 | `repeated-key` | the same key twice read as a list | On an undeclared or scalar field the first value is used and the cell shows the count. Declare the field a list, or use `has` |
 | `task-fields` | a task's own fields other than due, owner and est | A second pivot, on `block_id` |
