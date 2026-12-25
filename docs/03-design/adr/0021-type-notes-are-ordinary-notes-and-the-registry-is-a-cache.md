@@ -33,7 +33,7 @@ P2 needs declared types: the SQ typechecker (FR-STR-07), typed columns (FR-STR-0
 
 1. **Re-coerce the affected rows in the transaction that changes the declaration.** Chosen.
 2. Re-read and re-parse every note of the type. Rejected: it reads files to learn what the index can hold, and readers would see new declarations over old rows while it runs.
-3. Mark the type stale and refuse its queries until a background pass ends. Kept as the fallback if measurement rejects option 1 (*Tested against*).
+3. Mark the type stale and refuse its queries while the writer re-coerces in several short transactions, with saves served between them. Kept as the fallback if measurement rejects option 1 (*Tested against*).
 
 ## Decision
 
@@ -64,7 +64,7 @@ fields:
 |---|---|
 | `name` (note level) | The type name, taken verbatim. If absent, the name is `serat_core::fold_case` of the file stem, so `Project.md` declares `project`. `type` is reserved. |
 | `fields` | Required, may be `[]`. **List order is the field order** used by FR-VIW-08 and by completion; there is no `order` key. |
-| `name` (entry) | Required. Same character set as a frontmatter key. Compared exactly. `type` cannot be declared. |
+| `name` (entry) | Required. Same character set as a frontmatter key. Compared exactly. `type` cannot be declared. A name that is not also an inline key (ASCII letters, digits, `_`, `-`, starting with a letter or `_`) is valid but **frontmatter only**; see below. |
 | `type` (entry) | `text`, `number`, `date`, `boolean` or `list`. Default `text`. |
 | `items` | For `list` only: the scalar kind of each item. Default `text`. |
 | `required` | `true` or `false`. Default `false`. |
@@ -73,6 +73,7 @@ fields:
 
 - Entries are flat maps in a block list. `values` and a list's `default` may be a flow or a block list, because Obsidian's property editor rewrites one as the other. serat-parse gets a scanner for this shape alone, used only on notes with `type: type`; no YAML dependency is added.
 - **An entry with anything invalid in it is refused whole and reported; the other entries stand.** An unknown entry key is reported and ignored. A duplicate field name keeps the first entry. If `fields` is missing or is not a list of maps, or the name is reserved, the note declares nothing.
+- **A frontmatter-only field**, such as `échéance`, matches in frontmatter. `échéance:: 2026-01-01` in a body is not an inline field to the parser, so it stays prose: no row, and a required field still counts as missing. The type note carries a notice saying so, and body completion (FR-EDT-05) does not offer the name. Widening the inline key set is part of the question in decision 4.
 - **No last-good declaration is kept.** The files on disk could not reproduce it (C-02), and a rebuild would give a different answer from the running index.
 - If several notes declare one name, the lowest path in byte order is active and the others are reported. The rule depends on the set of notes, not on arrival order.
 
@@ -83,8 +84,9 @@ A note's type is its frontmatter `type` scalar, compared **exactly** with the ac
 ### 3. The registry is a cache
 
 - serat-parse turns a type note into a declaration (`ParsedNote`). serat-core holds the types, the validation, the coercion function and the `SchemaProvider` trait, all without I/O. serat-index holds the `types` table and the writer's in-memory copy of its active rows.
-- **There is no separate reload.** The commit that indexes a type note is the reload, on the save path and the watcher path alike. In one transaction the writer replaces the `types` row, recomputes which declaration is active for each affected name, and re-coerces the rows of notes of that type for each field whose kind changed. Deleting or renaming a type note takes the same route.
-- The writer changes its in-memory copy only with the commit. After a rollback it reloads the copy from `types`.
+- **There is no separate reload.** The commit that indexes a type note is the reload, on the save path and the watcher path alike. In one transaction the writer replaces the `types` row, recomputes which declaration is active for each affected name, and re-coerces the rows of notes of that type for each field whose coercion changed: its `type`, its `items`, or whether it is declared at all. A change to `required`, `values`, `default` or the order rewrites no field row. Deleting or renaming a type note takes the same route.
+- **Within a batch, later operations see earlier declarations.** One transaction carries up to 512 operations (`BATCH_SIZE`, `crates/serat-index/src/writer.rs`). The writer applies them against a working copy of the registry local to that transaction: an operation that changes a declaration updates the working copy, and every later operation in the batch coerces with it. On commit the working copy becomes the writer's copy; on rollback it is discarded. If the writer's copy were updated only at commit, a note after its type note in one batch would keep the old coercion, and the index would differ from a rebuild (C-02).
+- **#240 owes a same-batch test**, `a_note_after_its_type_note_in_one_batch_uses_the_new_declaration`: hold the writer, queue a type-note change and then a note of that type, commit them as one batch, and compare the rows with a full rebuild. It covers the reverse order too, and a rolled-back batch, after which the next note must coerce with the old declaration.
 - A full rebuild loads all notes with inferred values, then runs one coercion pass before the index is marked ready. The result must equal the incremental one.
 - Readers take the registry from `types` in their own read snapshot. The commit observer's `index.changed` tells views and completion to re-read it (ADR-0020). FR-STR-02's one second runs from the note's change on disk to that commit.
 
@@ -112,6 +114,10 @@ Violations are derived at read time from `types` and `fields`; there is no viola
 - **several values**: a scalar field has more than one row, from a list or from repeated keys.
 
 For *several values* the governing row is the one with the lowest `fields.id`. Rows are inserted frontmatter first, then in body order. The SQ lowering must join that row only, or the pivot of ADR-0003 multiplies the note (obligation on #233). Fields a type does not declare are inferred and are not violations.
+
+**`tasks.due`, `tasks.owner` and `tasks.est` do not follow declarations.** They stay a fixed roll-up of the task block's inline fields, computed from the inferred value as `task_rollup` (`crates/serat-index/src/apply.rs`) does today, and re-coercion never updates them. A task query spans notes of every type, and `ix_tasks_open` needs `due` to mean one thing across the vault. A type that declares `due` as `text` therefore changes that note's `fields` rows and not its tasks. Because the roll-up does not depend on the registry, a type edit cannot leave it stale. This answers the question the `tasks` comment in `schema/001_init.sql` left to P2; #240 updates that comment.
+
+**Open, for #236: which body positions count as an inline field.** FR-STR-04 says "anywhere in a note body" and US-10 says "mid-paragraph". The parser accepts a field only at the start of a line or after a list marker, and not the bracketed `[due:: 2026-01-01]`. The question is recorded in architecture.md §Open design questions and must be ruled before #240 indexes inline fields. Whatever is ruled, the coercion rules above apply unchanged to the fields found.
 
 ### 5. A query compiled against a stale registry never runs
 
@@ -149,5 +155,5 @@ None yet. No teammate was consulted while this was written; it is proposed on th
 
 - **The benchmark vault's twelve type notes, by reading the generator, not by running a parser.** They are valid as they stand, so the vault's bytes do not change. They settled the entry key `type`, the file-stem default and the case fold. Their `kind: schema` line is an ordinary property.
 - **The DDL of architecture §4.6, applied to a copy of `schema/001_init.sql` in SQLite 3.55.0.** It loads, and the constraints refuse a second active declaration, an active refused note and an extraction outcome without its provenance.
-- **Re-coercion cost, indicative only.** A synthetic index of 20,000 notes and 100,000 field rows, Python driver, dev container, 9 runs: 17 ms median for one field over 5,000 notes, 37 ms over 9,000 notes, 166 ms for five fields over 9,000 notes. This is inside FR-STR-02's second, but the last figure is above the 50 ms of NFR-PRF-03 for a save queued behind it. It is not a gate number. #240 measures it in the real writer; if the type edit misses one second, the fallback in *Options considered* applies.
+- **Re-coercion cost, indicative only.** A synthetic index of 20,000 notes and 100,000 field rows, Python driver, dev container, 9 runs: 17 ms median for one field over 5,000 notes, 37 ms over 9,000 notes, 166 ms for five fields over 9,000 notes. This is inside FR-STR-02's second, but the last figure is above the 50 ms of NFR-PRF-03 for a save queued behind it. It is not a gate number. #240 measures it in the real writer on the benchmark vault, for one changed field and for all fields of the largest type. **The fallback in *Options considered* applies if either limit is missed:** the type edit takes more than FR-STR-02's one second, or a save queued directly behind it exceeds NFR-PRF-03's 50 ms. The 166 ms figure suggests that the second limit is the one at risk.
 - **Not tested:** a real user's type notes, and a type note rewritten by Obsidian's property editor. test-engineer should add the second to the compatibility corpus.
