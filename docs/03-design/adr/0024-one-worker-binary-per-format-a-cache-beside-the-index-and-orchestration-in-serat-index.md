@@ -233,7 +233,7 @@ None yet. rust-core-dev proposed both changes in the spike's findings. It has no
 
 ### Consequences of the amendment
 
-- **#260:** the queue calls `extract` without checking `claims` first, and `ExtractionOutcome::Off` sets that one row aside instead of stopping the queue. The comment on `Off` in `serat-core` and architecture §7.5 say "stop the queue" and change with it. `Extractor::extract` already asks the cache first. Tests owed: after a rebuild, a cached row is served with the worker absent, and also when an uncached row before it has returned `Off`.
+- **#260:** the queue calls `extract` without checking `claims` first, and `ExtractionOutcome::Off` sets that one row aside instead of stopping the queue. The comment on `Off` in `serat-core` and architecture §7.5 say "stop the queue" and change with it. `Extractor::extract` already asks the cache first. `is_idle` returns true as soon as the queue is `Off`; it must wait until every pending row has been offered to the cache, because the cache clean-up runs on it (decision 2). Tests owed: after a rebuild, a cached row is served with the worker absent, and also when an uncached row before it has returned `Off`.
 - **#294 and #261:** the status copy is "extraction off; cached documents still searchable". `Off` is known only once a file has needed a worker, so a vault served wholly from the cache does not report it.
 
 ### Objections recorded for the amendment
