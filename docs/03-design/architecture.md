@@ -1881,6 +1881,7 @@ A path in the Where column marked *(planned)* names a repo-ready file **that is 
 | Extraction state on `assets`, and the queue that fills it | §4.6, §7.3, §7.5, ADR-0024 | FR-BIN-05, FR-BIN-08, FR-BIN-09, FR-BIN-10, NFR-PRF-09 |
 | SQ grammar and type rules               | §5, grammar/sq.ebnf, ADR-0022 | FR-STR-06, FR-STR-07, FR-STR-09 |
 | Lowering algorithm                      | §5.2, grammar/lowering.md | FR-STR-05, FR-STR-08, FR-STR-12, FR-BIN-04, NFR-PRF-05 |
+| SQ compiler: `compile` returns exactly one statement with bound parameters, a cost plan and the types it depended on, or diagnostics at byte ranges; nothing runs. Kinds come from `SchemaProvider` in serat-core; the `types_stale` names are passed in | §2.1, §5, ADR-0010, ADR-0022, crates/serat-sq | FR-STR-06, FR-STR-07, FR-STR-08, FR-STR-09, FR-STR-10, FR-STR-12, FR-BIN-04, NFR-PRF-05, C-03 |
 | Conformance suite                       | grammar/conformance.md (the cases exist; the runner is #237) | FR-STR-06, FR-STR-07, FR-STR-08, FR-STR-10, P2 gate |
 | Write-back patcher, view undo, view-write echo | §6, §3.2, ADR-0008 Amendment 1, narrowed for views by #245 | FR-VIW-05, FR-VIW-06, FR-VIW-07, FR-VIW-08, FR-EDT-08, FR-VLT-06, NFR-MNT-03 |
 | Undo of a view write shared by two panes: **not designed** (§Open design questions) | ADR-0008, *Amendment 1, narrowed for views* | FR-EDT-08, FR-EDT-09, US-14 |

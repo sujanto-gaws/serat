@@ -1,0 +1,860 @@
+//! Lowering: the passes of lowering.md §5 over the typed tree, ending in one
+//! `WITH ... SELECT`. Every piece of text here is the compiler's own; the query's
+//! literals and names are parameters.
+
+use std::collections::BTreeSet;
+
+use serat_core::ByteRange;
+
+use crate::ast::{Clause, Expr, LetValue, Query};
+use crate::check::{Checker, Cx, Let, Scope, column_kind};
+use crate::diag::{Code, Diagnostic};
+use crate::ir::{Kind, Node, T, Ty};
+use crate::limits;
+use crate::plan::{Column, ColumnKind, Param, Plan, SourceKind, View, ViewKind};
+use crate::{Compiled, Context};
+
+/// Where an expression is being written.
+pub(crate) enum Mode<'a> {
+    /// Over the tables themselves.
+    Direct,
+    /// Over an earlier stage, aliased `s`.
+    Stage,
+    /// Over the grouped stage: keys and aggregates. Arguments of aggregates are
+    /// collected as columns `a1`, ... of the stage being grouped.
+    Grouped {
+        keys: &'a [T],
+        arguments: &'a mut Vec<String>,
+    },
+}
+
+pub(crate) struct Emitter<'a> {
+    scope: &'a mut Scope,
+    /// The text passed the size limit; it is being discarded.
+    pub overflow: bool,
+}
+
+impl<'a> Emitter<'a> {
+    pub(crate) fn new(scope: &'a mut Scope) -> Self {
+        Self {
+            scope,
+            overflow: false,
+        }
+    }
+
+    /// The SQL of `t`. `positive` marks a condition reached through `and` and `or`
+    /// alone, where NULL and false cannot be told apart (lowering.md §4).
+    pub(crate) fn emit(&mut self, t: &T, mode: &mut Mode<'_>, positive: bool) -> String {
+        if self.overflow {
+            return String::new();
+        }
+        if let Mode::Grouped { keys, .. } = mode
+            && let Some(at) = keys.iter().position(|k| k == t)
+        {
+            return format!("s.k{}", at + 1);
+        }
+        let sql = match &t.node {
+            Node::Lit(param) => param.clone(),
+            Node::Col(at) => {
+                self.scope.used.insert(*at);
+                match mode {
+                    Mode::Direct => self.scope.cols[*at].0.clone(),
+                    _ => format!("s.b{}", at + 1),
+                }
+            }
+            Node::Let(at) => format!("s.v{}", at + 1),
+            Node::Call(template, args) => {
+                let args: Vec<String> = args.iter().map(|a| self.emit(a, mode, false)).collect();
+                self.fill(template, &args)
+            }
+            Node::Chain(op, of) => {
+                let of: Vec<String> = of.iter().map(|c| self.emit(c, mode, positive)).collect();
+                format!("({})", of.join(op))
+            }
+            Node::Not(a) => format!("(NOT {})", self.emit(a, mode, false)),
+            Node::Compare(op, a, b) => {
+                let literal = matches!(a.node, Node::Lit(_)) || matches!(b.node, Node::Lit(_));
+                let (l, r) = (self.emit(a, mode, false), self.emit(b, mode, false));
+                match *op {
+                    "=" if positive && literal => format!("({l} = {r})"),
+                    "=" => format!("({l} IS {r})"),
+                    "!=" => format!("({l} IS NOT {r})"),
+                    op if positive => format!("({l} {op} {r})"),
+                    op => format!("ifnull({l} {op} {r}, 0)"),
+                }
+            }
+            Node::In(a, list) => {
+                let a = self.emit(a, mode, false);
+                let list: Vec<String> = list.iter().map(|v| self.emit(v, mode, false)).collect();
+                let sql = format!("{a} IN ({})", list.join(", "));
+                if positive {
+                    format!("({sql})")
+                } else {
+                    format!("ifnull({sql}, 0)")
+                }
+            }
+            Node::Nullable(a) => {
+                let inner = self.emit(a, mode, positive);
+                if positive {
+                    inner
+                } else {
+                    format!("ifnull({inner}, 0)")
+                }
+            }
+            Node::Agg(function, arg) => match (arg, mode) {
+                (Some(arg), Mode::Grouped { arguments, .. }) => {
+                    let arg = self.emit(arg, &mut Mode::Stage, false);
+                    arguments.push(arg);
+                    format!("{function}(s.a{})", arguments.len())
+                }
+                _ => "count(*)".to_owned(),
+            },
+            // Refused before emission; the statement is never returned.
+            Node::Open { .. } | Node::Invalid => "NULL".to_owned(),
+        };
+        self.bounded(sql)
+    }
+
+    fn bounded(&mut self, sql: String) -> String {
+        if sql.len() > limits::SQL {
+            self.overflow = true;
+            return String::new();
+        }
+        sql
+    }
+
+    /// `{0}`, `{1}`, ... replaced by the arguments, stopping once over the limit.
+    fn fill(&mut self, template: &str, args: &[String]) -> String {
+        let mut out = String::new();
+        let mut rest = template;
+        while let Some(open) = rest.find('{') {
+            let Some(close) = rest[open..].find('}').map(|c| open + c) else {
+                break;
+            };
+            out.push_str(&rest[..open]);
+            if let Some(arg) = rest[open + 1..close]
+                .parse::<usize>()
+                .ok()
+                .and_then(|i| args.get(i))
+            {
+                out.push_str(arg);
+            }
+            rest = &rest[close + 1..];
+            if out.len() > limits::SQL {
+                self.overflow = true;
+                return String::new();
+            }
+        }
+        out.push_str(rest);
+        out
+    }
+}
+
+/// A sort key: the expression and its direction.
+struct Order {
+    t: T,
+    desc: bool,
+}
+
+fn order_term(sql: &str, ty: Ty, desc: bool) -> String {
+    let nocase = if ty == Ty::Known(Kind::Text) {
+        " COLLATE NOCASE"
+    } else {
+        ""
+    };
+    let direction = if desc { "DESC" } else { "ASC" };
+    format!("{sql}{nocase} {direction} NULLS LAST")
+}
+
+/// The first field or let that `t` reads without being a key or inside an aggregate.
+fn ungrouped(t: &T, keys: &[T]) -> Option<ByteRange> {
+    if keys.contains(t) {
+        return None;
+    }
+    match &t.node {
+        Node::Col(_) | Node::Let(_) | Node::Open { .. } => Some(t.span),
+        Node::Agg(..) => None,
+        _ => t.children().into_iter().find_map(|c| ungrouped(c, keys)),
+    }
+}
+
+fn levels(deps: &[Vec<usize>], include: impl Fn(usize) -> bool) -> Vec<usize> {
+    let mut level = vec![0; deps.len()];
+    for i in 0..deps.len() {
+        if include(i) {
+            level[i] = 1 + deps[i].iter().map(|&d| level[d]).max().unwrap_or(0);
+        }
+    }
+    level
+}
+
+fn lets_of(t: &T) -> Vec<usize> {
+    let mut out = Vec::new();
+    t.lets(&mut out);
+    out
+}
+
+pub(crate) fn lower(
+    text: &str,
+    query: &Query,
+    context: &Context<'_>,
+) -> Result<Compiled, Vec<Diagnostic>> {
+    let mut c = Checker::new(context, text, query.tasks);
+    let whole = ByteRange::new(0, text.len());
+
+    // Pass 1: the source.
+    let source = query.source.as_ref().map(|s| c.source(s, true));
+    c.scope.types = source.as_ref().and_then(|s| s.types.clone());
+    c.let_names = query
+        .body
+        .iter()
+        .filter_map(|clause| match clause {
+            Clause::Let { name, .. } => Some(name.clone()),
+            Clause::Where(_) => None,
+        })
+        .collect();
+
+    // Pass 2: types and referenced keys, clause by clause in the order written.
+    let mut conditions: Vec<T> = Vec::new();
+    for clause in &query.body {
+        let cx = Cx {
+            lets: Some(c.lets.len()),
+            aggregates: false,
+        };
+        match clause {
+            Clause::Where(e) => {
+                let t = c.expr(e, cx);
+                conditions.push(c.condition(t));
+            }
+            Clause::Let { name, span, value } => {
+                if c.lets.len() == limits::LETS {
+                    c.error(Code::TooLarge, *span, "too many lets");
+                    break;
+                }
+                if c.name_in_use(name) || c.let_names[..c.lets.len()].contains(name) {
+                    c.error(Code::DuplicateName, *span, "the name is in use");
+                }
+                let rollups = c.rollups.len();
+                let value = match value {
+                    LetValue::Rollup(r) => c.rollup(r),
+                    LetValue::Expr(e) => {
+                        let t = c.expr(e, cx);
+                        match t.ty {
+                            Ty::Known(Kind::Bool) => c.condition(t),
+                            Ty::Open => c.kind_needed(&t),
+                            Ty::List(_) => {
+                                c.error(Code::KindMismatch, t.span, "a let is one value")
+                            }
+                            _ => t,
+                        }
+                    }
+                };
+                let rollup = (c.rollups.len() > rollups).then_some(rollups);
+                c.lets.push(Let { value, rollup });
+            }
+        }
+    }
+    let operands = query.source.as_ref().map_or(0, source_atoms)
+        + conditions
+            .iter()
+            .map(|t| match &t.node {
+                Node::Chain(" AND ", of) => of.len(),
+                _ => 1,
+            })
+            .sum::<usize>();
+    if operands > limits::OPERANDS {
+        c.error(Code::TooLarge, whole, "too many conditions");
+    }
+
+    let visible = Cx {
+        lets: Some(c.lets.len()),
+        aggregates: false,
+    };
+    let grouped = !query.group.is_empty();
+    if query.group.len() > limits::ORDER_KEYS || query.sort.len() > limits::ORDER_KEYS {
+        c.error(Code::TooLarge, whole, "too many keys");
+    }
+    let keys: Vec<T> = query
+        .group
+        .iter()
+        .take(limits::ORDER_KEYS)
+        .map(|e| scalar(&mut c, e, visible))
+        .collect();
+    let folded = Cx {
+        aggregates: grouped,
+        ..visible
+    };
+
+    // The selected columns.
+    let mut selected: Vec<(T, String, bool)> = Vec::new();
+    if query.select.len() > limits::COLUMNS {
+        c.error(Code::TooLarge, whole, "too many columns");
+    }
+    for item in query.select.iter().take(limits::COLUMNS) {
+        let t = c.expr(&item.expr, folded);
+        let heading = item
+            .heading
+            .clone()
+            .unwrap_or_else(|| text[item.expr.span.start..item.expr.span.end].to_owned());
+        let undeclared = t.ty == Ty::Open;
+        let t = c.pick(t, Kind::Text);
+        selected.push((t, heading, undeclared));
+    }
+    if query.select.is_empty() {
+        if grouped {
+            for (key, e) in keys.iter().zip(&query.group) {
+                selected.push((
+                    key.clone(),
+                    text[e.span.start..e.span.end].to_owned(),
+                    false,
+                ));
+            }
+        } else {
+            let name = if query.tasks { "text" } else { "title" };
+            let at = c.scope.column(
+                if query.tasks {
+                    "k.text".to_owned()
+                } else {
+                    "coalesce(n.title, n.file_name)".to_owned()
+                },
+                None,
+            );
+            let t = T::new(Node::Col(at), Ty::Known(Kind::Text), whole);
+            selected.push((t, name.to_owned(), false));
+        }
+    }
+
+    // Sort keys. An undeclared field sorts numbers first, then text.
+    let mut order: Vec<Order> = Vec::new();
+    for key in query.sort.iter().take(limits::ORDER_KEYS) {
+        let t = c.expr(&key.expr, folded);
+        let desc = key.desc;
+        match t.ty {
+            Ty::Open => {
+                let number = c.pick(t.clone(), Kind::Num);
+                let as_text = c.pick(t, Kind::Text);
+                order.push(Order { t: number, desc });
+                order.push(Order { t: as_text, desc });
+            }
+            Ty::List(_) => {
+                c.error(Code::KindMismatch, t.span, "a list has no order");
+            }
+            _ => order.push(Order { t, desc }),
+        }
+    }
+
+    // The view.
+    let mut view = View {
+        kind: ViewKind::Table,
+        grouped: false,
+        dated: false,
+    };
+    let (mut group_column, mut date_column) = (None, None);
+    if let Some(v) = &query.view {
+        view.kind = match v.kind.as_str() {
+            "list" => ViewKind::List,
+            "board" => ViewKind::Board,
+            "calendar" => ViewKind::Calendar,
+            "gallery" => ViewKind::Gallery,
+            _ => ViewKind::Table,
+        };
+        let misplaced = (grouped && (v.on.is_some() || v.group.is_some()))
+            || (v.on.is_some() && view.kind != ViewKind::Calendar)
+            || (view.kind == ViewKind::Board && v.group.is_none())
+            || (view.kind == ViewKind::Calendar && v.on.is_none());
+        if misplaced {
+            c.error(
+                Code::SyntaxError,
+                v.span,
+                "a board needs `group by`, a calendar needs `on`; neither follows a fold",
+            );
+        } else {
+            group_column = v.group.as_ref().map(|e| scalar(&mut c, e, visible));
+            date_column = v.on.as_ref().map(|e| {
+                let t = scalar(&mut c, e, visible);
+                if !matches!(t.ty, Ty::Known(Kind::Date) | Ty::Error) {
+                    return c.error(Code::KindMismatch, t.span, "a calendar is on a date");
+                }
+                t
+            });
+        }
+    }
+    view.grouped = group_column.is_some();
+    view.dated = date_column.is_some();
+
+    if grouped {
+        let bad: Vec<ByteRange> = selected
+            .iter()
+            .map(|(t, ..)| t)
+            .chain(order.iter().map(|o| &o.t))
+            .filter_map(|t| ungrouped(t, &keys))
+            .collect();
+        for span in bad {
+            c.error(
+                Code::NotGrouped,
+                span,
+                "not a `group by` key or an aggregate",
+            );
+        }
+    }
+    c.finish_deps();
+    if !c.errors.is_empty() {
+        return Err(c.errors);
+    }
+    assemble(
+        c,
+        query,
+        context,
+        source,
+        conditions,
+        keys,
+        selected,
+        order,
+        group_column,
+        date_column,
+        view,
+    )
+}
+
+/// A `group by` or `on` expression: one value of a known kind.
+fn scalar(c: &mut Checker<'_>, e: &Expr, cx: Cx) -> T {
+    let t = c.expr(e, cx);
+    match t.ty {
+        Ty::Open => c.kind_needed(&t),
+        Ty::List(_) => c.error(Code::KindMismatch, t.span, "a single value is needed"),
+        _ => t,
+    }
+}
+
+fn source_atoms(source: &crate::ast::Source) -> usize {
+    use crate::ast::Source;
+    match source {
+        Source::And(of) | Source::Or(of) => of.iter().map(source_atoms).sum(),
+        Source::Not(inner) => source_atoms(inner),
+        _ => 1,
+    }
+}
+
+/// Passes 3 to 7: joins, stages, columns, order and limit.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn assemble(
+    mut c: Checker<'_>,
+    query: &Query,
+    context: &Context<'_>,
+    source: Option<crate::check::Sourced>,
+    conditions: Vec<T>,
+    keys: Vec<T>,
+    selected: Vec<(T, String, bool)>,
+    order: Vec<Order>,
+    group_column: Option<T>,
+    date_column: Option<T>,
+    view: View,
+) -> Result<Compiled, Vec<Diagnostic>> {
+    let grouped = !query.group.is_empty();
+    let cap = query
+        .limit
+        .unwrap_or(u64::MAX)
+        .min(u64::from(context.row_cap) + 1);
+    let cap_param = c.named(":cap", Param::Int(i64::try_from(cap).unwrap_or(i64::MAX)));
+
+    // Which lets decide which rows come back, directly or through another let. The
+    // rest are computed after the limit.
+    let deps: Vec<Vec<usize>> = c.lets.iter().map(|l| lets_of(&l.value)).collect();
+    let mut needed: BTreeSet<usize> = if grouped {
+        (0..c.lets.len()).collect()
+    } else {
+        conditions
+            .iter()
+            .chain(order.iter().map(|o| &o.t))
+            .chain(&group_column)
+            .chain(&date_column)
+            .flat_map(lets_of)
+            .collect()
+    };
+    for i in (0..c.lets.len()).rev() {
+        if needed.contains(&i) {
+            needed.extend(deps[i].iter().copied());
+        }
+    }
+    let early = levels(&deps, |i| needed.contains(&i));
+    let late = {
+        // Early lets are already there for a late one, so they count as level 0.
+        let deps: Vec<Vec<usize>> = deps
+            .iter()
+            .map(|d| d.iter().copied().filter(|i| !needed.contains(i)).collect())
+            .collect();
+        levels(&deps, |i| !needed.contains(&i))
+    };
+    let stages = early.iter().copied().max().unwrap_or(0);
+    let late_stages = late.iter().copied().max().unwrap_or(0);
+    for (i, l) in c.lets.iter().enumerate() {
+        if let Some(r) = l.rollup {
+            c.rollups[r].after_limit = !needed.contains(&i);
+        }
+    }
+    let condition_levels: Vec<usize> = conditions
+        .iter()
+        .map(|t| lets_of(t).iter().map(|&i| early[i]).max().unwrap_or(0))
+        .collect();
+
+    let lets = std::mem::take(&mut c.lets);
+    let tasks = query.tasks;
+    // Fixed columns of the first stage.
+    let mut fixed = vec![
+        "n.id AS note_id".to_owned(),
+        "n.hash AS base_hash".to_owned(),
+        "n.kind = 'note' AS patchable".to_owned(),
+        "coalesce(a.path, n.path) AS path".to_owned(),
+    ];
+    if tasks {
+        fixed.push("k.id AS task_id".to_owned());
+    }
+
+    // Cells that can be traced to a field row (lowering.md §6).
+    let anchors: Vec<Option<(usize, usize, String)>> = selected
+        .iter()
+        .map(|(t, ..)| {
+            let used = t.field.as_ref().filter(|u| !u.list && !grouped)?;
+            let Node::Col(at) = t.node else { return None };
+            let pivot = c.scope.cols[at].1?;
+            let alias = c.scope.alias(pivot);
+            let id = c.scope.column(format!("{alias}.id"), Some(pivot));
+            let raw = c.scope.column(format!("{alias}.val_text"), Some(pivot));
+            Some((id, raw, used.param.clone()))
+        })
+        .collect();
+    c.probes += anchors.iter().flatten().count();
+
+    let tables = &mut c.tables;
+    tables.insert("notes");
+    if tasks {
+        tables.insert("tasks");
+    }
+    let mut e = Emitter::new(&mut c.scope);
+    let mut order_tail = Vec::new();
+
+    // Pass 5: the lets, level by level.
+    let mut ctes: Vec<String> = Vec::new();
+    let mut previous = "base".to_owned();
+    let stage = |ctes: &mut Vec<String>, previous: &mut String, name: String, body: String| {
+        ctes.push(format!("{name} AS MATERIALIZED ({body})"));
+        *previous = name;
+    };
+    let mut base_where: Vec<String> = Vec::new();
+    for (t, _) in conditions
+        .iter()
+        .zip(&condition_levels)
+        .filter(|(_, l)| **l == 0)
+    {
+        base_where.push(e.emit(t, &mut Mode::Direct, true));
+    }
+    let let_stage = |e: &mut Emitter<'_>,
+                     ctes: &mut Vec<String>,
+                     previous: &mut String,
+                     name: String,
+                     level: &[usize],
+                     at: usize,
+                     filtered: bool| {
+        let columns: Vec<String> = lets
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| level[*i] == at)
+            .map(|(i, l)| {
+                let sql = e.emit(&l.value, &mut Mode::Stage, false);
+                format!("{sql} AS v{}", i + 1)
+            })
+            .collect();
+        let mut body = format!("SELECT s.*, {} FROM {previous} AS s", columns.join(", "));
+        if filtered {
+            let filter: Vec<String> = conditions
+                .iter()
+                .zip(&condition_levels)
+                .filter(|(_, l)| **l + 1 == at && **l > 0)
+                .map(|(t, _)| e.emit(t, &mut Mode::Stage, true))
+                .collect();
+            if !filter.is_empty() {
+                body.push_str(&format!(" WHERE {}", filter.join(" AND ")));
+            }
+        }
+        stage(ctes, previous, name, body);
+    };
+    for at in 1..=stages {
+        let_stage(
+            &mut e,
+            &mut ctes,
+            &mut previous,
+            format!("l{at}"),
+            &early,
+            at,
+            true,
+        );
+    }
+    let last_filter: Vec<String> = conditions
+        .iter()
+        .zip(&condition_levels)
+        .filter(|(_, l)| **l == stages && stages > 0)
+        .map(|(t, _)| e.emit(t, &mut Mode::Stage, true))
+        .collect();
+    let last_filter = if last_filter.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {}", last_filter.join(" AND "))
+    };
+
+    // Passes 6 and 7.
+    let mut columns = Vec::new();
+    let statement = if grouped {
+        let mut arguments = Vec::new();
+        let mut mode = Mode::Grouped {
+            keys: &keys,
+            arguments: &mut arguments,
+        };
+        let mut out = Vec::new();
+        for (i, (t, heading, _)) in selected.iter().enumerate() {
+            let name = format!("c{}", i + 1);
+            out.push(format!("{} AS {name}", e.emit(t, &mut mode, false)));
+            columns.push(Column {
+                name,
+                heading: heading.clone(),
+                kind: column_kind(t.ty),
+                anchor: false,
+            });
+        }
+        for o in &order {
+            let sql = e.emit(&o.t, &mut mode, false);
+            order_tail.push(order_term(&sql, o.t.ty, o.desc));
+        }
+        let mut inner = Vec::new();
+        let mut by = Vec::new();
+        for (i, key) in keys.iter().enumerate() {
+            let sql = e.emit(key, &mut Mode::Stage, false);
+            inner.push(format!("{sql} AS k{}", i + 1));
+            by.push(format!("s.k{}", i + 1));
+            order_tail.push(order_term(&format!("s.k{}", i + 1), Ty::Error, false));
+        }
+        for (i, sql) in arguments.iter().enumerate() {
+            inner.push(format!("{sql} AS a{}", i + 1));
+        }
+        let body = format!(
+            "SELECT {} FROM {previous} AS s{last_filter}",
+            inner.join(", ")
+        );
+        stage(&mut ctes, &mut previous, "g".to_owned(), body);
+        format!(
+            "SELECT {} FROM g AS s GROUP BY {} ORDER BY {} LIMIT {cap_param}",
+            out.join(", "),
+            by.join(", "),
+            order_tail.join(", ")
+        )
+    } else {
+        // Sort keys, the view's columns and the final tie-breaks.
+        let mut extra = Vec::new();
+        let mut terms: Vec<(String, Ty, bool)> = Vec::new();
+        if let Some(t) = &group_column {
+            let sql = e.emit(t, &mut Mode::Stage, false);
+            extra.push((sql, "grp".to_owned()));
+            terms.push(("grp".to_owned(), t.ty, false));
+        }
+        if let Some(t) = &date_column {
+            let sql = e.emit(t, &mut Mode::Stage, false);
+            extra.push((sql, "on_date".to_owned()));
+        }
+        for (i, o) in order.iter().enumerate() {
+            let sql = e.emit(&o.t, &mut Mode::Stage, false);
+            let name = format!("o{}", i + 1);
+            extra.push((sql, name.clone()));
+            terms.push((name, o.t.ty, o.desc));
+        }
+        let order_by = |of: &dyn Fn(&str) -> String| {
+            let mut all: Vec<String> = terms
+                .iter()
+                .map(|(name, ty, desc)| order_term(&of(name), *ty, *desc))
+                .collect();
+            all.push("s.path ASC".to_owned());
+            if tasks {
+                all.push("s.task_id ASC".to_owned());
+            }
+            all.join(", ")
+        };
+        // The source of a sort key in the stage that computes it.
+        let computed = |name: &str| {
+            extra
+                .iter()
+                .find(|(_, n)| n == name)
+                .map_or_else(String::new, |(sql, _)| sql.clone())
+        };
+        let mut final_order = order_by(&computed);
+        let mut final_limit = format!(" LIMIT {cap_param}");
+        let mut final_filter = last_filter.clone();
+        if late_stages > 0 {
+            let mut keep = vec!["s.*".to_owned()];
+            keep.extend(extra.iter().map(|(sql, name)| format!("{sql} AS {name}")));
+            let body = format!(
+                "SELECT {} FROM {previous} AS s{last_filter} ORDER BY {final_order}{final_limit}",
+                keep.join(", ")
+            );
+            stage(&mut ctes, &mut previous, "pg".to_owned(), body);
+            for at in 1..=late_stages {
+                let_stage(
+                    &mut e,
+                    &mut ctes,
+                    &mut previous,
+                    format!("d{at}"),
+                    &late,
+                    at,
+                    false,
+                );
+            }
+            final_order = order_by(&|name| format!("s.{name}"));
+            final_limit.clear();
+            final_filter.clear();
+        }
+
+        let mut out = vec![
+            "s.note_id".to_owned(),
+            "s.base_hash".to_owned(),
+            "s.patchable".to_owned(),
+            "s.path".to_owned(),
+        ];
+        if tasks {
+            out.push("s.task_id".to_owned());
+        }
+        for (sql, name) in &extra {
+            if name == "grp" || name == "on_date" {
+                let sql = if late_stages > 0 {
+                    format!("s.{name}")
+                } else {
+                    sql.clone()
+                };
+                out.push(format!("{sql} AS {name}"));
+            }
+        }
+        for (i, ((t, heading, undeclared), anchor)) in selected.iter().zip(&anchors).enumerate() {
+            let name = format!("c{}", i + 1);
+            out.push(format!("{} AS {name}", e.emit(t, &mut Mode::Stage, false)));
+            if let Some((id, raw, key)) = anchor {
+                let column = |e: &mut Emitter<'_>, at: usize| {
+                    let t = T::new(Node::Col(at), Ty::Error, t.span);
+                    e.emit(&t, &mut Mode::Stage, false)
+                };
+                out.push(format!("{} AS {name}_fid", column(&mut e, *id)));
+                out.push(format!("{} AS {name}_raw", column(&mut e, *raw)));
+                out.push(format!(
+                    "(SELECT count(*) FROM fields x WHERE x.note_id = s.note_id AND x.key = {key} \
+                     AND x.on_task = 0) AS {name}_n"
+                ));
+            }
+            columns.push(Column {
+                name,
+                heading: heading.clone(),
+                kind: if *undeclared {
+                    ColumnKind::Any
+                } else {
+                    column_kind(t.ty)
+                },
+                anchor: anchor.is_some(),
+            });
+        }
+        format!(
+            "SELECT {} FROM {previous} AS s{final_filter} ORDER BY {final_order}{final_limit}",
+            out.join(", ")
+        )
+    };
+
+    let mut overflow = e.overflow;
+
+    // Pass 3, last because only now is it known which columns are read.
+    let (joins, pivots) = c.scope.joins();
+    if pivots > limits::KEYS {
+        return Err(vec![Diagnostic::new(
+            Code::TooLarge,
+            ByteRange::new(0, c.text.len()),
+            "more than 40 different fields",
+        )]);
+    }
+    for &at in &c.scope.used {
+        fixed.push(format!("{} AS b{}", c.scope.cols[at].0, at + 1));
+    }
+    let from = if tasks {
+        "tasks k JOIN notes n ON n.id = k.note_id LEFT JOIN notes a ON a.sidecar_path = n.path"
+    } else {
+        "notes n LEFT JOIN notes a ON a.sidecar_path = n.path"
+    };
+    let mut wheres = Vec::new();
+    if !tasks {
+        // A sidecar stands for its asset (ADR-0005), which is not returned twice.
+        wheres.push("NOT (n.kind = 'asset' AND n.sidecar_path IS NOT NULL)".to_owned());
+    }
+    let open_tasks = base_where.iter().any(|w| w == "(k.done = 0)");
+    if let Some(source) = &source {
+        wheres.push(source.sql.clone());
+    }
+    wheres.extend(base_where);
+    let mut base = format!("SELECT {} FROM {from}{joins}", fixed.join(", "));
+    if !wheres.is_empty() {
+        base.push_str(&format!(" WHERE {}", wheres.join(" AND ")));
+    }
+    ctes.insert(0, format!("base AS MATERIALIZED ({base})"));
+    let sql = format!("WITH {} {statement}", ctes.join(", "));
+    overflow |= sql.len() > limits::SQL;
+    if overflow {
+        return Err(vec![Diagnostic::new(
+            Code::TooLarge,
+            ByteRange::new(0, c.text.len()),
+            "the query expands to more than 256 KiB of SQL",
+        )]);
+    }
+
+    let mut indexes = Vec::new();
+    let indexed = source.as_ref().is_some_and(|s| s.indexed);
+    if indexed {
+        match source.as_ref().map(|s| s.kind) {
+            Some(SourceKind::Type) => indexes.push("ix_notes_type"),
+            Some(SourceKind::Folder) => indexes.push("notes(path)"),
+            Some(SourceKind::Link) => indexes.extend(["ix_links_dst", "ix_links_src"]),
+            _ => {}
+        }
+    }
+    if open_tasks {
+        indexes.push("ix_tasks_open");
+    }
+    if pivots > 0 {
+        indexes.push("ix_fields_note_key");
+    }
+    let plan = Plan {
+        source: if tasks {
+            SourceKind::Tasks
+        } else {
+            source.as_ref().map_or(SourceKind::All, |s| s.kind)
+        },
+        tables: c.tables.iter().copied().collect(),
+        indexes,
+        full_scan: !indexed && !open_tasks,
+        pivots,
+        probes: c.probes,
+        rollups: c.rollups,
+        stages: stages + late_stages,
+        row_cap: cap,
+    };
+    let params = c
+        .params
+        .into_iter()
+        .filter(|(name, _)| names(&sql, name))
+        .collect();
+    Ok(Compiled {
+        sql,
+        params,
+        columns,
+        view,
+        warnings: c.warnings,
+        plan,
+        deps: c.deps,
+    })
+}
+
+/// Whether `sql` names the parameter, and not only a longer one.
+fn names(sql: &str, name: &str) -> bool {
+    sql.match_indices(name).any(|(at, _)| {
+        !sql[at + name.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+    })
+}
