@@ -64,15 +64,15 @@ impl Scope {
         self.cols.len() - 1
     }
 
-    /// The joins the used columns need, and how many.
-    pub(crate) fn joins(&self) -> (String, usize) {
+    /// The joins the used columns need, onto the note whose id is `id`, and how many.
+    pub(crate) fn joins(&self, id: &str) -> (String, usize) {
         let needed: BTreeSet<usize> = self.used.iter().filter_map(|&c| self.cols[c].1).collect();
         let mut sql = String::new();
         for &at in &needed {
-            let (alias, key, note) = (self.alias(at), &self.pivots[at], self.note);
+            let (alias, key) = (self.alias(at), &self.pivots[at]);
             sql.push_str(&format!(
-                " LEFT JOIN fields {alias} ON {alias}.note_id = {note}.id AND {alias}.key = {key} \
-                 AND {alias}.id = (SELECT min(x.id) FROM fields x WHERE x.note_id = {note}.id \
+                " LEFT JOIN fields {alias} ON {alias}.note_id = {id} AND {alias}.key = {key} \
+                 AND {alias}.id = (SELECT min(x.id) FROM fields x WHERE x.note_id = {id} \
                  AND x.key = {key} AND x.on_task = 0)"
             ));
         }
@@ -98,6 +98,9 @@ pub(crate) struct Let {
     pub value: T,
     /// Index into the rollup plans.
     pub rollup: Option<usize>,
+    /// Its share of the plan's probes and tables, counted only if a clause reads it.
+    pub probes: usize,
+    pub tables: BTreeSet<&'static str>,
 }
 
 pub(crate) struct Checker<'a> {
@@ -1448,7 +1451,7 @@ impl<'a> Checker<'a> {
                 "sum" => "total",
                 other => other,
             };
-            let (joins, pivots) = self.scope.joins();
+            let (joins, pivots) = self.scope.joins(&format!("{}.id", self.scope.note));
             if pivots > limits::KEYS {
                 self.error(Code::TooLarge, r.span, "too many fields");
             }
