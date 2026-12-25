@@ -118,7 +118,9 @@ PRAGMA synchronous = NORMAL;
 -- user_version 16 (task #270; FR-VLT-12, US-43; ADR-0018 item 6 and C10): notes.local, and a
 -- row has an empty hash exactly when its file is not stored locally. Derived from the file's
 -- attributes on disk, never from .serat/ (C-02).
-PRAGMA user_version = 16;
+-- user_version 17 (task #277; FR-STR-05, FR-LNS-05; ADR-0021 Amendment 2): derivation only.
+-- tasks.due holds a date or NULL.
+PRAGMA user_version = 17;
 
 -- ============================================================================
 -- Tables
@@ -423,7 +425,7 @@ CREATE TABLE tasks (
     status     TEXT    NOT NULL,           -- the raw marker: space, x, /, -, > ...
     done       INTEGER NOT NULL CHECK (done IN (0,1)),
     text       TEXT,                       -- task text with inline fields stripped
-    due        TEXT,                       -- from due::   (ISO-8601)
+    due        TEXT,                       -- from due::   (ISO-8601 date, or NULL)
     owner      TEXT,                       -- from owner::
     est        REAL,                       -- from est::   (the usual rollup target)
     byte_start INTEGER,                    -- just the marker byte: the patch target
