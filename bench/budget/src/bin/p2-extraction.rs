@@ -1,7 +1,6 @@
-//! The extraction path below the queue, over the 20k vault's assets (task #256;
-//! NFR-PRF-09, FR-BIN-08). Reports, gates nothing: NFR-PRF-09's unit ends at the
-//! commit to the index, which arrives with the queue (#260), and its threshold with
-//! the first real workers (#257, #242).
+//! The extraction path over the 20k vault's assets (tasks #256, #260; NFR-PRF-09,
+//! FR-BIN-08). Reports, gates nothing: the threshold arrives with the first real
+//! workers (#257, #242).
 //!
 //! The worker is the test child, which parses nothing: it confines itself, reads and
 //! hashes the file and answers with one block for each line. So these figures are the
@@ -10,6 +9,8 @@
 //!
 //! Arms: cold (empty cache) one asset at a time; warm (full cache, "cache read
 //! time"); cold again with four supervising threads. PNG and JPEG have no extractor.
+//! Then the same assets through the queue of serat-index, to the commit of the last
+//! block, with an empty cache and with a full one (a new index, the cache kept).
 //!
 //! ```text
 //! cargo run --release -p budget --bin p2-extraction
@@ -19,14 +20,16 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use budget::{Samples, Statistic, ensure_vault};
 use serat_core::{
-    AssetExtractor, AssetLocator, ContentHash, ExtractionOutcome, VaultError, VaultPath,
+    AssetExtractor, AssetLocator, ContentHash, ExtractionOutcome, IndexError, IndexOp, IndexWriter,
+    NoteKind, NoteMeta, VaultError, VaultPath,
 };
 use serat_extract::Extractor;
 use serat_extract::contract::{Format, Limits};
+use serat_index::{ExtractionQueue, IndexHandle, QueueOptions};
 
 struct Root(PathBuf);
 
@@ -111,7 +114,7 @@ fn serial(arm: &str, extractor: &Extractor, assets: &[Asset]) -> Result<(), Stri
             .filter(|a| a.path.as_str().ends_with(&format!(".{}", format.as_str())))
         {
             if let Some(ms) = one(extractor, asset)? {
-                samples.push(std::time::Duration::from_secs_f64(ms / 1e3));
+                samples.push(Duration::from_secs_f64(ms / 1e3));
                 bytes += asset.bytes;
                 millis += ms;
                 count += 1;
@@ -140,6 +143,62 @@ fn serial(arm: &str, extractor: &Extractor, assets: &[Asset]) -> Result<(), Stri
         total.as_secs_f64() * 1e3
     );
     Ok(())
+}
+
+/// Every asset's row in a new index, then the queue until it is idle.
+fn queued(arm: &str, dir: &Path, extractor: Extractor, assets: &[Asset]) -> Result<(), String> {
+    let text = |e: IndexError| e.to_string();
+    let _ = std::fs::remove_dir_all(dir);
+    let handle = IndexHandle::open(dir).map_err(text)?;
+    let writer = handle.writer();
+    for asset in assets {
+        writer
+            .submit(IndexOp::UpsertAsset {
+                meta: NoteMeta {
+                    path: asset.path.clone(),
+                    hash: asset.hash,
+                    kind: NoteKind::Asset,
+                    size: asset.bytes,
+                    mtime_ms: 0,
+                },
+            })
+            .map_err(text)?;
+    }
+    writer.flush().map_err(text)?;
+    let started = Instant::now();
+    let queue = ExtractionQueue::start(
+        dir,
+        writer,
+        Arc::new(extractor),
+        QueueOptions {
+            workers: 4,
+            ..QueueOptions::default()
+        },
+    )
+    .map_err(text)?;
+    while !queue.is_idle() {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let ms = started.elapsed().as_secs_f64() * 1e3;
+    queue.shutdown();
+    let conn =
+        rusqlite::Connection::open(serat_index::index_path(dir)).map_err(|e| e.to_string())?;
+    let (extracted, unavailable, blocks): (u32, u32, u32) = conn
+        .query_row(
+            "SELECT count(*) FILTER (WHERE extract_state = 'extracted'),
+                    count(*) FILTER (WHERE extract_state = 'unavailable'),
+                    (SELECT count(*) FROM blocks)
+               FROM assets",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .map_err(|e| e.to_string())?;
+    println!(
+        "queue, {arm}: {} assets, {extracted} extracted, {unavailable} unavailable, \
+         {blocks} blocks, {ms:.0} ms",
+        assets.len()
+    );
+    handle.close().map_err(text)
 }
 
 fn run() -> Result<(), String> {
@@ -192,6 +251,9 @@ fn run() -> Result<(), String> {
         assets.len(),
         started.elapsed().as_secs_f64() * 1e3
     );
+    let index = scratch.join("index");
+    queued("cold", &index, extractor("queue")?, &assets)?;
+    queued("warm", &index, extractor("queue")?, &assets)?;
     std::fs::remove_dir_all(&scratch).map_err(|e| e.to_string())
 }
 

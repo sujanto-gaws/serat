@@ -406,7 +406,7 @@ P1 needs five reads and has no SQ (C-03, ADR-0010: SQ is P2). Each read is a **f
 | 16 | #270 | DDL only, `notes.local` for online-only files (end of this section) |
 | 17 | #277 | Derivation only, `tasks.due` holds a Date or nothing |
 
-There is no migration: every index of an earlier version is rebuilt on first open (ADR-0002, §4.3). **The extraction columns exist and nothing fills them yet:** `upsert_asset` writes `mime` and `bytes`, so every asset row is `pending` until the extraction queue ships (#260). The type-note format, the coercion rules and the reload rule are ADR-0021; what the implementation settled is its Amendment 1 §6.
+There is no migration: every index of an earlier version is rebuilt on first open (ADR-0002, §4.3). `upsert_asset` writes `mime` and `bytes`, so every asset row starts `pending`; the extraction queue fills the other columns (#260, §7.5). The type-note format, the coercion rules and the reload rule are ADR-0021; what the implementation settled is its Amendment 1 §6.
 
 **`types`: one row per type note** (FR-STR-01, FR-STR-02). It is a cache of declarations whose source is the notes (C-02).
 
@@ -1406,7 +1406,7 @@ An AST round-trip would be simpler to write and would lose the author's formatti
 
 ### Binary extraction
 
-The full contract is `contracts/extractor.rs`: the messages, limits, locators, failure kinds and cache record. ADR-0024 holds the decisions behind it. **Status (task #256):** `serat-extract` speaks the supervisor's side: registry, cache, spawning and limits, behind the `AssetExtractor` and `AssetLocator` traits now in serat-core. Only Linux runs a worker. No format has a parser yet: the only worker is the test child in `serat-extract-worker` (`extraction-sandbox.md`), PDF is #257, and the queue that calls the extractor is #260. An extractor turns a binary into the same block rows a Markdown parser emits, which is why search, backlinks, embeddings and citations work on a PDF with no parallel code path.
+The full contract is `contracts/extractor.rs`: the messages, limits, locators, failure kinds and cache record. ADR-0024 holds the decisions behind it. **Status (task #256):** `serat-extract` speaks the supervisor's side: registry, cache, spawning and limits, behind the `AssetExtractor` and `AssetLocator` traits now in serat-core. Only Linux runs a worker. No format has a parser yet: the only worker is the test child in `serat-extract-worker` (`extraction-sandbox.md`), PDF is #257. The queue that calls the extractor is `serat_index::extraction` (task #260, §7.5); nothing in serat-app starts it yet. An extractor turns a binary into the same block rows a Markdown parser emits, which is why search, backlinks, embeddings and citations work on a PDF with no parallel code path.
 
 #### 7.1 Isolation
 
@@ -1449,11 +1449,18 @@ P1 indexes, pairs, lists and displays binaries. It does not extract them (P2), s
 
 #### 7.5 The row first, then the text (FR-BIN-09, NFR-PRF-09; ADR-0024 decision 4)
 
-- **Indexing an asset never waits for extraction.** `upsert_asset` writes the row as `pending`. The extraction queue in serat-index starts once the index is `Ready` and the catch-up is complete.
-- **The pending set is the `assets` rows themselves.** At open, a row returns to `pending` if its format has gained an extractor or a newer version, or if it failed or was cut short and the cache entry no longer answers for it (`CacheHeader::serves`).
-- **Blocks are committed in groups of at most 500**, each waited for before the next is sent, so a save waits behind one group at most. The state becomes `extracted` with the last group.
-- **A result applies only while `notes.hash` still equals the hash that was extracted.**
-- **NFR-PRF-09's unit is one asset**, from leaving the queue to the commit of its last group, per format, with an empty and a full cache as separate arms. The rebuild has ended before the queue starts, so NFR-PRF-04 never includes it.
+Implemented by task #260 as `serat_index::ExtractionQueue`. It takes the writer's handle and an `AssetExtractor`, so serat-index gains no dependency. `serat_vault::Vault` implements `AssetLocator`: the containment check, and a refusal of online-only files, without opening anything.
+
+- **Indexing an asset never waits for extraction.** `upsert_asset` writes the row as `pending`. The queue is started once the index is `Ready` and the catch-up is complete, and shut down before the index is closed or rebuilt. **The caller that does both, serat-app, does not exist yet.**
+- **The pending set is the `assets` rows themselves,** claimed in note id order, at most four at a time (min(cores−1, 4) threads, and `extract` runs on the caller's thread). The writer wakes the queue after a commit that upserted or renamed a file. A rename that changes an asset's MIME type drops its text and returns it to `pending`.
+- **At start, a row returns to `pending`** if it is `unavailable` and its format now has an extractor, if its extractor or version differs, or if it failed or was cut short and `is_current` is false. A complete row is never asked about.
+- **Blocks are committed in groups of at most 500**, each waited for before the next is sent. **One group at a time is in the writer's queue**, whatever is in flight, so a save waits behind one group at most. Each is its own transaction, never folded into a batch of notes. The state becomes `extracted` with the last group.
+- **A result applies only while the row is still `pending` with the same `notes.hash` and MIME type.**
+- **`Deferred` leaves the row `pending`** and tries it again after 2, 8 and 32 s. After the fourth deferral it waits for the next open. A new hash starts afresh.
+- **`Off` stops the queue for the session.** `ExtractionQueue::off` gives the reason, and a callback is told once, for the index status (#261). A missing worker is not `Off`: its format's rows become `unavailable` (ADR-0024 decision 1).
+- **A rebuild makes every row `pending` again, and the cache answers** for what it holds, so no worker runs for those (C-02, FR-BIN-08).
+- **`is_idle` says the queue is empty.** The cache clean-up (ADR-0024 decision 2) runs after that; calling it is serat-app's, with the start.
+- **NFR-PRF-09's unit is one asset**, from leaving the queue to the commit of its last group, per format, with an empty and a full cache as separate arms. The rebuild has ended before the queue starts, so NFR-PRF-04 never includes it. `bench/budget`'s `p2-extraction` reports the whole set through the queue with the test child, which parses nothing: 200 assets took 1.09 s with an empty cache and 0.45 s with a full one on a shared 4-core container, not the reference machine.
 
 ### AI retrieval and MCP
 
@@ -1891,7 +1898,7 @@ A path in the Where column marked *(planned)* names a repo-ready file **that is 
 | Inline-field grammar: line form and bracketed form, no overlap, nothing in code or HTML (specified by #245, implemented by #240) | ADR-0021 Amendment 1 §2 and §5 | FR-STR-04, US-10, C-01, C-04 |
 | Fields on task lines belong to the task: `fields.on_task`, excluded from every read of a note's own value | §4.6, §5.2, ADR-0021 Amendment 1 §1, grammar/lowering.md §3 | FR-STR-04, FR-STR-05, US-10 |
 | Stale-registry check: a compiled query's `spec_hash` values compared in the read snapshot that runs it; and `types_stale` for a type still being re-coerced | §4.6, ADR-0021 decision 5 and Amendment 1 §4 | FR-STR-02, FR-STR-07 |
-| Extraction state on `assets`, and the queue that fills it | §4.6, §7.3, §7.5, ADR-0024 | FR-BIN-05, FR-BIN-08, FR-BIN-09, FR-BIN-10, NFR-PRF-09 |
+| Extraction state on `assets`, and the queue that fills it (implemented, task #260) | §4.6, §7.3, §7.5, ADR-0024 | FR-BIN-05, FR-BIN-08, FR-BIN-09, FR-BIN-10, NFR-PRF-09 |
 | SQ grammar and type rules               | §5, grammar/sq.ebnf, ADR-0022 | FR-STR-06, FR-STR-07, FR-STR-09 |
 | Lowering algorithm                      | §5.2, grammar/lowering.md | FR-STR-05, FR-STR-08, FR-STR-12, FR-BIN-04, NFR-PRF-05 |
 | Which query shapes the latency budget binds, and the warning for the one it does not | §5.4, ADR-0022 Amendment 1 | NFR-PRF-05, FR-STR-08, FR-STR-12 |

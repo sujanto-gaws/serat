@@ -1,6 +1,6 @@
 # ADR-0024: Extraction runs one worker binary per format, caches beside the index, and is orchestrated in serat-index
 
-**Status:** proposed (task #235; review by rust-core-dev, tauri-app-dev and test-engineer owed) · **Date:** 2026-12-25 · **Serves:** FR-BIN-04, FR-BIN-05, FR-BIN-06, FR-BIN-07, FR-BIN-08, FR-BIN-09, FR-BIN-10, FR-BIN-19, FR-NAV-08, NFR-SEC-03, NFR-REL-03, NFR-PRF-09, US-20, US-21, US-22, US-23
+**Status:** proposed (task #235; review by rust-core-dev, tauri-app-dev and test-engineer owed; the supervisor is implemented by #256 and the queue of decision 4 by #260, architecture §7.5) · **Date:** 2026-12-25 · **Serves:** FR-BIN-04, FR-BIN-05, FR-BIN-06, FR-BIN-07, FR-BIN-08, FR-BIN-09, FR-BIN-10, FR-BIN-19, FR-NAV-08, NFR-SEC-03, NFR-REL-03, NFR-PRF-09, US-20, US-21, US-22, US-23
 **Honours:** C-02, C-06, ADR-0001 (one writer), ADR-0002 (rebuild, not migrate), ADR-0004 (a child process), ADR-0005 (sidecars), ADR-0011 (which producer may block), ADR-0018 (online-only files)
 **Defines:** `contracts/extractor.rs`; amends architecture §2.1, §4.6 and §7
 **Amended:** 2026-12-25, Amendment 1 (task #255): the file reaches the worker as bytes on stdin, and a sandbox kill has its own failure kind. It replaces what decisions 5 and 6 say about the worker opening a file.

@@ -109,6 +109,10 @@ pub trait AssetExtractor: Send + Sync {
     /// Whether the cache still answers for these bytes as it did. Reads one entry's
     /// first and last lines. Asked at open for failed and truncated rows only.
     fn is_current(&self, mime: &str, hash: ContentHash) -> bool;
+
+    /// Stop every running worker and run no more, for good: each `extract` in flight
+    /// returns `Deferred` soon after. For closing or switching the vault.
+    fn shutdown(&self) {}
 }
 
 /// Implemented by `serat_vault::Vault`; used by `serat-extract` to find the file.

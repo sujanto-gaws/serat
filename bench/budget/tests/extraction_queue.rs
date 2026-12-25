@@ -1,0 +1,216 @@
+//! The extraction queue end to end (task #260): a real vault, the real supervisor and
+//! cache, and the confined test child, which parses nothing. It lives here because a
+//! product crate may not link both serat-index and serat-extract (architecture §2.1).
+//! FR-BIN-07, FR-BIN-08, FR-BIN-09, NFR-REL-03, NFR-SEC-03, C-02.
+#![cfg(target_os = "linux")]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+use rusqlite::Connection;
+use serat_extract::Extractor;
+use serat_extract::contract::{Format, Limits};
+use serat_index::{ExtractionQueue, IndexHandle, OffReason, QueueOptions};
+use serat_parse::CommonMarkParser;
+use serat_vault::Vault;
+
+fn test_child() -> &'static Path {
+    static CHILD: OnceLock<PathBuf> = OnceLock::new();
+    CHILD.get_or_init(|| {
+        let out = Command::new(env!("CARGO"))
+            .args(["build", "-p", "serat-extract-worker", "--bin"])
+            .args(["serat-extract-spike", "--message-format=json"])
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .output()
+            .expect("cargo runs");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter(|line| line.contains("\"name\":\"serat-extract-spike\""))
+            .find_map(|line| {
+                let (_, after) = line.split_once("\"executable\":\"")?;
+                Some(PathBuf::from(after.split('"').next()?))
+            })
+            .expect("the child's path")
+    })
+}
+
+struct Rig {
+    dir: tempfile::TempDir,
+    vault: Arc<Vault>,
+}
+
+impl Rig {
+    fn new(files: &[(&str, &str)]) -> Self {
+        let dir = tempfile::tempdir().expect("temp");
+        let root = dir.path().join("vault");
+        std::fs::create_dir(&root).expect("vault");
+        for (name, text) in files {
+            std::fs::write(root.join(name), text).expect("asset");
+        }
+        let vault = Arc::new(Vault::open(&root).expect("open"));
+        Self { dir, vault }
+    }
+
+    fn serat(&self) -> PathBuf {
+        self.vault.root().join(".serat")
+    }
+
+    /// Open the index, rebuilding it if it is not there.
+    fn index(&self) -> IndexHandle {
+        serat_index::open_or_rebuild(
+            self.vault.root(),
+            &self.serat(),
+            &*self.vault,
+            &CommonMarkParser,
+            &|_| {},
+        )
+        .expect("index")
+        .0
+    }
+
+    /// A queue over workers that all behave as `mode`.
+    fn queue(&self, handle: &IndexHandle, mode: &str) -> ExtractionQueue {
+        let workers = self.dir.path().join("workers").join(mode);
+        if !workers.exists() {
+            std::fs::create_dir_all(&workers).expect("workers");
+            for format in Format::ALL {
+                std::os::unix::fs::symlink(test_child(), workers.join(format.worker_name()))
+                    .expect("link");
+            }
+        }
+        let extractor = Extractor::new(
+            workers,
+            self.serat(),
+            Arc::clone(&self.vault) as _,
+            Limits::default(),
+        )
+        .expect("extractor");
+        ExtractionQueue::start(
+            handle.index_dir(),
+            handle.writer(),
+            Arc::new(extractor),
+            QueueOptions {
+                retry_after: Duration::from_millis(5),
+                ..QueueOptions::default()
+            },
+        )
+        .expect("queue")
+    }
+
+    fn states(&self) -> Vec<(String, String, Option<String>)> {
+        let conn = Connection::open(serat_index::index_path(&self.serat())).expect("open");
+        let mut statement = conn
+            .prepare(
+                "SELECT n.path, a.extract_state, a.extract_error
+                   FROM assets a JOIN notes n ON n.id = a.note_id ORDER BY n.path",
+            )
+            .expect("prepare");
+        statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .expect("query")
+            .map(|row| row.expect("row"))
+            .collect()
+    }
+
+    fn texts(&self) -> Vec<String> {
+        let conn = Connection::open(serat_index::index_path(&self.serat())).expect("open");
+        let mut statement = conn
+            .prepare(
+                "SELECT n.path || ' ' || b.locator || ' ' || b.text
+                   FROM blocks b JOIN notes n ON n.id = b.note_id ORDER BY n.path, b.ord",
+            )
+            .expect("prepare");
+        statement
+            .query_map([], |row| row.get(0))
+            .expect("query")
+            .map(|row| row.expect("row"))
+            .collect()
+    }
+}
+
+fn idle(queue: &ExtractionQueue) {
+    let started = Instant::now();
+    while !queue.is_idle() {
+        assert!(started.elapsed() < Duration::from_secs(60), "not idle");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn all(rig: &Rig, state: &str) -> bool {
+    rig.states().iter().all(|(_, s, _)| s == state)
+}
+
+const FILES: &[(&str, &str)] = &[("a.pdf", "Title\nfirst line\n"), ("b.csv", "one\ntwo\n")];
+
+#[test]
+fn a_rebuild_takes_its_text_from_the_cache() {
+    let rig = Rig::new(FILES);
+    let handle = rig.index();
+    let queue = rig.queue(&handle, "ok");
+    idle(&queue);
+    queue.shutdown();
+    assert!(all(&rig, "extracted"), "{:?}", rig.states());
+    let first = rig.texts();
+    assert_eq!(first.len(), 4);
+    handle.close().expect("close");
+
+    std::fs::remove_file(serat_index::index_path(&rig.serat())).expect("delete the index");
+    let handle = rig.index();
+    assert!(all(&rig, "pending"));
+    // A worker that would crash is never run.
+    let queue = rig.queue(&handle, "crash");
+    idle(&queue);
+    assert!(all(&rig, "extracted"), "{:?}", rig.states());
+    assert_eq!(rig.texts(), first);
+}
+
+#[test]
+fn a_child_that_dies_or_is_killed_leaves_what_the_contract_says() {
+    let rig = Rig::new(FILES);
+    let handle = rig.index();
+
+    // Dead before it saw the file: the installation's fault, so the rows wait.
+    let queue = rig.queue(&handle, "crash-early");
+    idle(&queue);
+    queue.shutdown();
+    assert!(all(&rig, "pending"), "{:?}", rig.states());
+
+    // Killed by the queue's shutdown with a block already sent: nothing is kept.
+    let queue = rig.queue(&handle, "half");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(queue.in_flight(), 2);
+    queue.shutdown();
+    assert!(all(&rig, "pending"), "{:?}", rig.states());
+    assert!(rig.texts().is_empty());
+
+    let queue = rig.queue(&handle, "ok");
+    idle(&queue);
+    assert!(all(&rig, "extracted"), "{:?}", rig.states());
+}
+
+#[test]
+fn a_crash_on_the_file_costs_that_row_and_an_unconfinable_worker_turns_the_queue_off() {
+    let rig = Rig::new(FILES);
+    let handle = rig.index();
+    let queue = rig.queue(&handle, "unconfinable");
+    idle(&queue);
+    assert_eq!(queue.off(), Some(OffReason::ConfinementUnavailable));
+    queue.shutdown();
+    assert!(all(&rig, "pending"), "{:?}", rig.states());
+
+    let queue = rig.queue(&handle, "crash");
+    idle(&queue);
+    assert!(all(&rig, "failed"), "{:?}", rig.states());
+    assert!(
+        rig.states()
+            .iter()
+            .all(|(_, _, error)| error.as_deref() == Some("crashed"))
+    );
+}

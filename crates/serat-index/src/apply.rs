@@ -24,6 +24,7 @@ use serat_core::{
     Link, LinkKind, NoteKind, NoteMeta, ParsedNote, ScalarKind, Task, VaultPath, fold_case,
 };
 
+use crate::extraction::{Key, Write};
 use crate::registry::{self, Registry};
 use crate::resolve;
 use crate::schema::sqlite;
@@ -547,10 +548,21 @@ fn rename(
     .map_err(sqlite)?
     .execute(params![id, to.as_str()])
     .map_err(sqlite)?;
-    tx.prepare_cached("UPDATE assets SET mime = ?2 WHERE note_id = ?1")
+    // Text read as one type is not the text of another: an asset whose type changes is
+    // extracted again.
+    let retyped = tx
+        .prepare_cached(
+            "UPDATE assets SET mime = ?2, extract_state = 'pending', content_hash = NULL,
+                    extractor = NULL, extractor_ver = NULL, extracted_at = NULL,
+                    extract_error = NULL, page_count = NULL, needs_ocr = NULL, truncated = NULL
+              WHERE note_id = ?1 AND mime <> ?2",
+        )
         .map_err(sqlite)?
         .execute(params![id, serat_core::mime_for_path(to.as_str())])
         .map_err(sqlite)?;
+    if retyped > 0 {
+        delete_blocks(tx, id)?;
+    }
     // A type note's name may come from its file, and which of two notes of one name
     // is in force goes by path.
     for name in registry::rename(tx, id, to.stem())? {
@@ -571,6 +583,157 @@ fn rename(
     Ok(())
 }
 
+fn delete_blocks(tx: &Transaction<'_>, note_id: i64) -> Result<(), IndexError> {
+    tx.prepare_cached("DELETE FROM blocks WHERE note_id = ?1")
+        .map_err(sqlite)?
+        .execute(params![note_id])
+        .map_err(sqlite)?;
+    Ok(())
+}
+
+/// The path of the asset a write is for, while its row is still `pending` with the
+/// same bytes and type. `None` discards the write (ADR-0024 decision 4 item 6).
+fn pending_asset(tx: &Transaction<'_>, key: &Key) -> Result<Option<VaultPath>, IndexError> {
+    let path: Option<String> = tx
+        .prepare_cached(
+            "SELECT n.path FROM notes n JOIN assets a ON a.note_id = n.id
+              WHERE n.id = ?1 AND n.hash = ?2 AND a.mime = ?3 AND a.extract_state = 'pending'",
+        )
+        .map_err(sqlite)?
+        .query_row(params![key.note_id, key.hash, key.mime], |row| row.get(0))
+        .optional()
+        .map_err(sqlite)?;
+    Ok(path.and_then(|path| VaultPath::new(&path).ok()))
+}
+
+/// Apply one of the extraction queue's writes. Returns whether it applied, and the
+/// asset whose state it changed.
+pub(crate) fn extraction(
+    tx: &Transaction<'_>,
+    write: &Write,
+) -> Result<(bool, Option<VaultPath>), IndexError> {
+    match write {
+        Write::Requeue(rows) => {
+            let mut requeue = tx
+                .prepare_cached(
+                    "UPDATE assets SET extract_state = 'pending', extract_error = NULL
+                      WHERE note_id = ?1
+                        AND EXISTS (SELECT 1 FROM notes WHERE id = ?1 AND hash = ?2)",
+                )
+                .map_err(sqlite)?;
+            for (note_id, hash) in rows {
+                requeue.execute(params![note_id, hash]).map_err(sqlite)?;
+            }
+            Ok((true, None))
+        }
+        Write::Unavailable(key) => {
+            let Some(path) = pending_asset(tx, key)? else {
+                return Ok((false, None));
+            };
+            delete_blocks(tx, key.note_id)?;
+            tx.prepare_cached(
+                "UPDATE assets SET extract_state = 'unavailable', content_hash = NULL,
+                        extractor = NULL, extractor_ver = NULL, extracted_at = NULL,
+                        extract_error = NULL, page_count = NULL, needs_ocr = NULL,
+                        truncated = NULL
+                  WHERE note_id = ?1",
+            )
+            .map_err(sqlite)?
+            .execute(params![key.note_id])
+            .map_err(sqlite)?;
+            Ok((true, Some(path)))
+        }
+        Write::Failed {
+            key,
+            extractor,
+            extracted_at,
+            error,
+        } => {
+            let Some(path) = pending_asset(tx, key)? else {
+                return Ok((false, None));
+            };
+            delete_blocks(tx, key.note_id)?;
+            tx.prepare_cached(
+                "UPDATE assets SET extract_state = 'failed', content_hash = ?2, extractor = ?3,
+                        extractor_ver = ?4, extracted_at = ?5, extract_error = ?6,
+                        page_count = NULL, needs_ocr = NULL, truncated = NULL
+                  WHERE note_id = ?1",
+            )
+            .map_err(sqlite)?
+            .execute(params![
+                key.note_id,
+                key.hash,
+                extractor.name,
+                extractor.version,
+                extracted_at,
+                error
+            ])
+            .map_err(sqlite)?;
+            Ok((true, Some(path)))
+        }
+        Write::Blocks {
+            key,
+            ord,
+            blocks,
+            done,
+        } => {
+            let Some(path) = pending_asset(tx, key)? else {
+                return Ok((false, None));
+            };
+            if *ord == 0 {
+                delete_blocks(tx, key.note_id)?;
+            }
+            let mut insert = tx
+                .prepare_cached(
+                    "INSERT INTO blocks (note_id, ord, kind, heading_path, text, heading_level,
+                                         locator)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                )
+                .map_err(sqlite)?;
+            for (ord, block) in (*ord..).zip(blocks) {
+                insert
+                    .execute(params![
+                        key.note_id,
+                        ord,
+                        block.kind,
+                        joined(&block.heading_path),
+                        block.text,
+                        block.heading_level,
+                        block.locator,
+                    ])
+                    .map_err(sqlite)?;
+            }
+            let Some(done) = done else {
+                return Ok((true, None));
+            };
+            tx.prepare_cached(
+                "UPDATE assets SET extract_state = 'extracted', content_hash = ?2,
+                        extractor = ?3, extractor_ver = ?4, extracted_at = ?5,
+                        extract_error = NULL, page_count = ?6, needs_ocr = ?7, truncated = ?8
+                  WHERE note_id = ?1",
+            )
+            .map_err(sqlite)?
+            .execute(params![
+                key.note_id,
+                key.hash,
+                done.extractor.name,
+                done.extractor.version,
+                done.extracted_at,
+                done.page_count,
+                done.needs_ocr,
+                done.truncated,
+            ])
+            .map_err(sqlite)?;
+            Ok((true, Some(path)))
+        }
+    }
+}
+
+/// `blocks.heading_path`.
+fn joined(headings: &[String]) -> Option<String> {
+    (!headings.is_empty()).then(|| headings.join(" › "))
+}
+
 fn insert_block(
     tx: &Transaction<'_>,
     note_id: i64,
@@ -582,11 +745,7 @@ fn insert_block(
         return Ok(None);
     };
 
-    let heading_path = if block.heading_path.is_empty() {
-        None
-    } else {
-        Some(block.heading_path.join(" › "))
-    };
+    let heading_path = joined(&block.heading_path);
 
     let heading_level = match &block.kind {
         BlockKind::Heading { level } => Some(i64::from(*level)),

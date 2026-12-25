@@ -1923,6 +1923,85 @@ impl serat_core::NoteSource for Vault {
     }
 }
 
+/// Where `serat-extract` finds an asset (ADR-0024 decision 3). It opens nothing: the
+/// containment check of [`Vault::resolve`] (T-07), and an online-only file is refused
+/// so that extraction never downloads one (ADR-0018).
+impl serat_core::AssetLocator for Vault {
+    fn locate(&self, path: &VaultPath) -> Result<PathBuf, VaultError> {
+        refuse_index_dir(path)?;
+        let (absolute, meta) = self.resolve_meta(path)?;
+        let meta = meta
+            .filter(|meta| meta.is_file() && !self.ignore.user_ignores_path(path.as_str()))
+            .ok_or_else(|| VaultError::NotFound {
+                path: path.as_str().to_owned(),
+            })?;
+        self.refuse_not_local(path.as_str(), &meta)?;
+        Ok(absolute)
+    }
+}
+
+#[cfg(test)]
+mod locator_tests {
+    // Test code writes its own fixtures (ADR-0018 C1).
+    #![allow(clippy::disallowed_methods)]
+
+    use super::*;
+    use serat_core::AssetLocator as _;
+
+    fn path(text: &str) -> VaultPath {
+        VaultPath::new(text).expect("path")
+    }
+
+    #[test]
+    fn a_file_is_located_and_opened_by_nothing() {
+        let dir = tempfile::tempdir().expect("temp");
+        fs::write(dir.path().join("a.pdf"), b"x").expect("write");
+        let vault = Vault::open(dir.path()).expect("open");
+        let found = vault.locate(&path("a.pdf")).expect("located");
+        assert_eq!(found, vault.root().join("a.pdf"));
+        assert_eq!(vault.byte_opens(), 0);
+        assert!(matches!(
+            vault.locate(&path("gone.pdf")),
+            Err(VaultError::NotFound { .. })
+        ));
+    }
+
+    #[test]
+    fn an_online_only_file_and_the_index_directory_are_refused() {
+        let dir = tempfile::tempdir().expect("temp");
+        fs::write(dir.path().join("cloud.pdf"), b"x").expect("write");
+        fs::create_dir(dir.path().join(".serat")).expect("dir");
+        fs::write(dir.path().join(".serat/a.pdf"), b"x").expect("write");
+        let vault = Vault::open(dir.path())
+            .expect("open")
+            .with_not_local(|rel| rel == "cloud.pdf");
+        assert!(matches!(
+            vault.locate(&path("cloud.pdf")),
+            Err(VaultError::NotLocal { .. })
+        ));
+        assert!(matches!(
+            vault.locate(&path(".serat/a.pdf")),
+            Err(VaultError::PathEscapesVault { .. })
+        ));
+        assert_eq!(vault.byte_opens(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_is_refused() {
+        let dir = tempfile::tempdir().expect("temp");
+        let outside = tempfile::tempdir().expect("temp");
+        fs::write(outside.path().join("a.pdf"), b"x").expect("write");
+        std::os::unix::fs::symlink(outside.path().join("a.pdf"), dir.path().join("a.pdf"))
+            .expect("link");
+        let vault = Vault::open(dir.path()).expect("open");
+        assert!(matches!(
+            vault.locate(&path("a.pdf")),
+            Err(VaultError::PathEscapesVault { .. })
+        ));
+    }
+}
+
 #[cfg(test)]
 mod source_tests {
     // Test code reads its own fixtures (ADR-0018 C1).

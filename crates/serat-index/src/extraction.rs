@@ -1,0 +1,616 @@
+//! The extraction queue (ADR-0024 decision 4, architecture §7.5): fills the extraction
+//! state of `assets` rows, off the writer thread, through [`AssetExtractor`].
+//!
+//! Serves: FR-BIN-07, FR-BIN-08, FR-BIN-09, FR-BIN-10, NFR-PRF-09, NFR-REL-03.
+//!
+//! **There is no list of work.** The pending set is the `assets` rows themselves, so
+//! the queue is bounded by construction: it holds at most [`MAX_IN_FLIGHT`] claims,
+//! and what is in memory beside them is the rows it was told to try later.
+//!
+//! **One writer (ADR-0001).** Each worker thread reads over its own short-lived
+//! read-only connection and sends what it extracted to the writer in groups of at most
+//! [`GROUP_BLOCKS`] blocks, waiting for each to commit. One gate lets a single group
+//! into the writer's queue at a time, so a save waits behind one group at most,
+//! however many assets are in flight.
+//!
+//! It opens no vault file and knows no format (§2.1): the extractor does both.
+
+use std::collections::{HashMap, HashSet};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use rusqlite::{Connection, OpenFlags};
+use serat_core::{
+    AssetExtractor, ContentHash, ExtractedBlock, ExtractedBlocks, ExtractionOutcome,
+    ExtractorVersion, IndexError, VaultPath,
+};
+
+use crate::read::READ_PRAGMAS;
+use crate::schema::sqlite;
+use crate::writer::WriterHandle;
+
+/// The most assets in flight at once (ADR-0024 decision 4 item 2). `extract` runs on
+/// the caller's thread, so this is also the most workers that run.
+pub const MAX_IN_FLIGHT: usize = 4;
+
+/// The most blocks in one write (decision 4 item 4).
+pub const GROUP_BLOCKS: usize = 500;
+
+/// How many times one asset is tried in a session while it keeps being deferred. After
+/// that it stays `pending` until the next open.
+pub const MAX_ATTEMPTS: u32 = 4;
+
+/// The delay after the first deferral. Each further one is four times the last.
+const RETRY_AFTER: Duration = Duration::from_secs(2);
+
+/// Why the queue has stopped for the session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OffReason {
+    /// The operating system cannot confine a worker here (NFR-SEC-03). Rows stay
+    /// `pending`.
+    ConfinementUnavailable,
+}
+
+/// Called once, from a worker thread, when the queue turns itself off.
+pub type OnOff = Box<dyn Fn(OffReason) + Send + Sync>;
+
+/// How a queue is started.
+pub struct QueueOptions {
+    /// Supervising threads, clamped to 1..=[`MAX_IN_FLIGHT`].
+    pub workers: usize,
+    /// The first back-off of a deferred asset.
+    pub retry_after: Duration,
+    /// Told when the queue turns itself off.
+    pub on_off: Option<OnOff>,
+}
+
+impl std::fmt::Debug for QueueOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("QueueOptions")
+            .field("workers", &self.workers)
+            .field("retry_after", &self.retry_after)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for QueueOptions {
+    /// min(cores − 1, 4), at least one (architecture §2.2).
+    fn default() -> Self {
+        Self {
+            workers: crate::incremental::parse_pool_threads().min(MAX_IN_FLIGHT),
+            retry_after: RETRY_AFTER,
+            on_off: None,
+        }
+    }
+}
+
+/// Which row a write is for. It applies only while the row is still `pending` with this
+/// content and MIME type (decision 4 item 6), so a late result is discarded.
+#[derive(Debug, Clone)]
+pub(crate) struct Key {
+    pub note_id: i64,
+    /// `notes.hash` as claimed.
+    pub hash: String,
+    pub mime: String,
+}
+
+/// The last group's facts.
+#[derive(Debug)]
+pub(crate) struct Summary {
+    pub extractor: ExtractorVersion,
+    pub extracted_at: i64,
+    pub page_count: Option<u32>,
+    pub needs_ocr: bool,
+    pub truncated: bool,
+}
+
+/// One transaction the writer makes for the queue.
+#[derive(Debug)]
+pub(crate) enum Write {
+    /// Put rows back to `pending`: (note id, `notes.hash`).
+    Requeue(Vec<(i64, String)>),
+    /// No extractor claims the file.
+    Unavailable(Key),
+    /// A failure that belongs to the file.
+    Failed {
+        key: Key,
+        extractor: ExtractorVersion,
+        extracted_at: i64,
+        error: String,
+    },
+    /// Some of a document's blocks. `ord` is the first one's; at 0 the rows left by an
+    /// earlier run go first. `done` makes the row `extracted`.
+    Blocks {
+        key: Key,
+        ord: u32,
+        blocks: Vec<ExtractedBlock>,
+        done: Option<Summary>,
+    },
+}
+
+/// How the writer tells the queue that there may be new rows. Its lock is held only to
+/// read or bump a number, so the writer never waits for a claim.
+#[derive(Debug, Default)]
+pub(crate) struct Wake {
+    epoch: Mutex<u64>,
+    changed: Condvar,
+}
+
+impl Wake {
+    pub(crate) fn wake(&self) {
+        *lock(&self.epoch) += 1;
+        self.changed.notify_all();
+    }
+
+    fn epoch(&self) -> u64 {
+        *lock(&self.epoch)
+    }
+
+    /// Wait until woken since `seen`, or for `timeout`.
+    fn wait(&self, seen: u64, timeout: Option<Duration>) {
+        let epoch = lock(&self.epoch);
+        match timeout {
+            None => drop(self.changed.wait_while(epoch, |now| *now == seen)),
+            Some(timeout) => drop(
+                self.changed
+                    .wait_timeout_while(epoch, timeout, |now| *now == seen),
+            ),
+        }
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[derive(Debug)]
+struct Retry {
+    attempts: u32,
+    at: Instant,
+}
+
+#[derive(Debug, Default)]
+struct Claims {
+    /// Whether the rows the registry disagrees with have been requeued.
+    reconciled: bool,
+    claimed: HashSet<i64>,
+    /// By note id and hash: new bytes start afresh.
+    deferred: HashMap<(i64, String), Retry>,
+}
+
+struct Shared {
+    index: PathBuf,
+    writer: WriterHandle,
+    extractor: Arc<dyn AssetExtractor>,
+    retry_after: Duration,
+    on_off: Option<OnOff>,
+    stop: AtomicBool,
+    off: Mutex<Option<OffReason>>,
+    claims: Mutex<Claims>,
+    wake: Arc<Wake>,
+    /// One group in the writer's queue at a time. Guards no data.
+    gate: Mutex<()>,
+}
+
+struct Job {
+    key: Key,
+    path: VaultPath,
+    hash: ContentHash,
+}
+
+enum Next {
+    Run(Job),
+    /// Nothing to claim until woken, or until this much time has passed.
+    Wait(Option<Duration>),
+    Exit,
+}
+
+/// The queue of one open index.
+pub struct ExtractionQueue {
+    shared: Arc<Shared>,
+    threads: Vec<JoinHandle<()>>,
+}
+
+impl std::fmt::Debug for ExtractionQueue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExtractionQueue")
+            .field("workers", &self.threads.len())
+            .field("off", &self.off())
+            .finish_non_exhaustive()
+    }
+}
+
+impl ExtractionQueue {
+    /// Start the queue over the index in `index_dir`. It returns at once.
+    ///
+    /// **Start it only when the index is `Ready` and the catch-up is complete**
+    /// (decision 4 item 2). `writer` is that index's. Shut the queue down before the
+    /// index is closed or rebuilt, and start another, with a new extractor, afterwards.
+    ///
+    /// # Errors
+    ///
+    /// [`IndexError::WriterStopped`] if the writer has gone, or no thread could be
+    /// started.
+    pub fn start(
+        index_dir: &std::path::Path,
+        writer: WriterHandle,
+        extractor: Arc<dyn AssetExtractor>,
+        options: QueueOptions,
+    ) -> Result<Self, IndexError> {
+        let wake = Arc::new(Wake::default());
+        writer.watch_assets(Arc::clone(&wake))?;
+        let shared = Arc::new(Shared {
+            index: crate::index_path(index_dir),
+            writer,
+            extractor,
+            retry_after: options.retry_after,
+            on_off: options.on_off,
+            stop: AtomicBool::new(false),
+            off: Mutex::new(None),
+            claims: Mutex::default(),
+            wake,
+            gate: Mutex::new(()),
+        });
+        let mut queue = Self {
+            shared,
+            threads: Vec::new(),
+        };
+        for n in 0..options.workers.clamp(1, MAX_IN_FLIGHT) {
+            let shared = Arc::clone(&queue.shared);
+            // On failure, dropping `queue` stops the threads already started.
+            let thread = std::thread::Builder::new()
+                .name(format!("serat-extract-queue-{n}"))
+                .spawn(move || shared.run())
+                .map_err(|_| IndexError::WriterStopped)?;
+            queue.threads.push(thread);
+        }
+        Ok(queue)
+    }
+
+    /// Why the queue is off, or `None` while it runs.
+    #[must_use]
+    pub fn off(&self) -> Option<OffReason> {
+        *lock(&self.shared.off)
+    }
+
+    /// How many assets are claimed.
+    #[must_use]
+    pub fn in_flight(&self) -> usize {
+        lock(&self.shared.claims).claimed.len()
+    }
+
+    /// Whether nothing is claimed and nothing is left that this session will try,
+    /// which is when the cache may be cleaned (decision 2). An off queue is idle once
+    /// nothing is claimed. An index that cannot be read is not idle.
+    #[must_use]
+    pub fn is_idle(&self) -> bool {
+        let claims = lock(&self.shared.claims);
+        if !claims.claimed.is_empty() {
+            return false;
+        }
+        if self.off().is_some() {
+            return true;
+        }
+        claims.reconciled
+            && matches!(
+                self.shared.find(&claims),
+                Ok((None, None)) | Err(IndexError::WriterStopped)
+            )
+    }
+
+    /// Stop the extractor's workers and the queue's threads, and wait for them. What
+    /// was in flight stays `pending`.
+    pub fn shutdown(mut self) {
+        self.stop();
+    }
+
+    fn stop(&mut self) {
+        self.shared.stop.store(true, Ordering::SeqCst);
+        self.shared.extractor.shutdown();
+        self.shared.wake.wake();
+        for thread in self.threads.drain(..) {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for ExtractionQueue {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+impl Shared {
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::SeqCst) || lock(&self.off).is_some()
+    }
+
+    fn run(&self) {
+        loop {
+            let seen = self.wake.epoch();
+            match self.next() {
+                Next::Run(job) => {
+                    let id = job.key.note_id;
+                    let key = (id, job.key.hash.clone());
+                    // A panicking extractor costs one row, not a thread and a claim.
+                    if catch_unwind(AssertUnwindSafe(|| self.extract(job))).is_err() {
+                        self.defer(key, "the extractor panicked");
+                    }
+                    lock(&self.claims).claimed.remove(&id);
+                }
+                Next::Wait(timeout) => self.wake.wait(seen, timeout),
+                Next::Exit => return,
+            }
+        }
+    }
+
+    fn next(&self) -> Next {
+        // Held while reading, so two threads cannot claim one row. The writer never
+        // takes it.
+        let mut claims = lock(&self.claims);
+        if self.stopped() {
+            return Next::Exit;
+        }
+        if !claims.reconciled {
+            match self.reconcile() {
+                Ok(()) => claims.reconciled = true,
+                Err(IndexError::WriterStopped) => return Next::Exit,
+                Err(error) => {
+                    eprintln!("serat: extraction: {error}");
+                    return Next::Wait(Some(self.retry_after));
+                }
+            }
+        }
+        match self.find(&claims) {
+            Ok((Some(job), _)) => {
+                claims.claimed.insert(job.key.note_id);
+                Next::Run(job)
+            }
+            Ok((None, due)) => Next::Wait(due),
+            Err(error) => {
+                eprintln!("serat: extraction: {error}");
+                Next::Wait(Some(self.retry_after))
+            }
+        }
+    }
+
+    fn read(&self) -> Result<Connection, IndexError> {
+        let conn = Connection::open_with_flags(
+            &self.index,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(sqlite)?;
+        conn.execute_batch(READ_PRAGMAS).map_err(sqlite)?;
+        Ok(conn)
+    }
+
+    /// The first claimable row in note id order, and how long until a deferred one is
+    /// due.
+    fn find(&self, claims: &Claims) -> Result<(Option<Job>, Option<Duration>), IndexError> {
+        let conn = self.read()?;
+        let mut statement = conn
+            .prepare(
+                "SELECT a.note_id, n.hash, a.mime, n.path
+                   FROM assets a JOIN notes n ON n.id = a.note_id
+                  WHERE a.extract_state = 'pending' AND n.local = 1
+                  ORDER BY a.note_id",
+            )
+            .map_err(sqlite)?;
+        let mut rows = statement.query([]).map_err(sqlite)?;
+        let now = Instant::now();
+        let mut due: Option<Duration> = None;
+        while let Some(row) = rows.next().map_err(sqlite)? {
+            let key = Key {
+                note_id: row.get(0).map_err(sqlite)?,
+                hash: row.get(1).map_err(sqlite)?,
+                mime: row.get(2).map_err(sqlite)?,
+            };
+            if claims.claimed.contains(&key.note_id) {
+                continue;
+            }
+            if let Some(retry) = claims.deferred.get(&(key.note_id, key.hash.clone())) {
+                if retry.attempts >= MAX_ATTEMPTS {
+                    continue;
+                }
+                if retry.at > now {
+                    let wait = retry.at - now;
+                    due = Some(due.map_or(wait, |d| d.min(wait)));
+                    continue;
+                }
+            }
+            let path: String = row.get(3).map_err(sqlite)?;
+            let (Ok(hash), Ok(path)) = (ContentHash::from_hex(&key.hash), VaultPath::new(&path))
+            else {
+                continue;
+            };
+            return Ok((Some(Job { key, path, hash }), due));
+        }
+        Ok((None, due))
+    }
+
+    /// Requeue the rows that disagree with the registry (decision 4 item 3): a format
+    /// that has gained an extractor or a newer version, and a failed or cut-short row
+    /// whose cache entry no longer answers for it. A complete row is never asked about.
+    fn reconcile(&self) -> Result<(), IndexError> {
+        let conn = self.read()?;
+        let mut statement = conn
+            .prepare(
+                "SELECT a.note_id, n.hash, a.mime, a.extract_state, a.extractor,
+                        a.extractor_ver, a.content_hash, a.truncated
+                   FROM assets a JOIN notes n ON n.id = a.note_id
+                  WHERE a.extract_state <> 'pending' AND n.local = 1",
+            )
+            .map_err(sqlite)?;
+        let mut rows = statement.query([]).map_err(sqlite)?;
+        let mut stale = Vec::new();
+        while let Some(row) = rows.next().map_err(sqlite)? {
+            let hash: String = row.get(1).map_err(sqlite)?;
+            let mime: String = row.get(2).map_err(sqlite)?;
+            let Some(current) = self.extractor.claims(&mime) else {
+                continue;
+            };
+            let state: String = row.get(3).map_err(sqlite)?;
+            let outdated = state == "unavailable" || {
+                let name: String = row.get(4).map_err(sqlite)?;
+                let version: u32 = row.get(5).map_err(sqlite)?;
+                let extracted: String = row.get(6).map_err(sqlite)?;
+                let cut = row.get::<_, Option<bool>>(7).map_err(sqlite)? == Some(true);
+                name != current.name
+                    || version != current.version
+                    || extracted != hash
+                    || ((state == "failed" || cut)
+                        && ContentHash::from_hex(&extracted)
+                            .is_ok_and(|hash| !self.extractor.is_current(&mime, hash)))
+            };
+            if outdated {
+                stale.push((row.get(0).map_err(sqlite)?, hash));
+            }
+        }
+        drop(rows);
+        for group in stale.chunks(GROUP_BLOCKS) {
+            self.writer
+                .write_extraction(Write::Requeue(group.to_vec()))?;
+        }
+        Ok(())
+    }
+
+    fn extract(&self, job: Job) {
+        let Job { key, path, hash } = job;
+        let outcome = if self.extractor.claims(&key.mime).is_some() {
+            self.extractor.extract(&path, hash)
+        } else {
+            ExtractionOutcome::Unavailable
+        };
+        let retry = (key.note_id, key.hash.clone());
+        let written = match outcome {
+            ExtractionOutcome::Unavailable => self.write(Write::Unavailable(key)),
+            ExtractionOutcome::Failed {
+                extractor,
+                extracted_at,
+                error,
+            } => self.write(Write::Failed {
+                key,
+                extractor,
+                extracted_at,
+                error,
+            }),
+            ExtractionOutcome::Extracted {
+                extractor,
+                extracted_at,
+                page_count,
+                needs_ocr,
+                truncated,
+                blocks,
+            } => self.write_blocks(
+                &key,
+                blocks,
+                Summary {
+                    extractor,
+                    extracted_at,
+                    page_count,
+                    needs_ocr,
+                    truncated,
+                },
+            ),
+            ExtractionOutcome::Deferred { error } => {
+                // Shutting down is what deferred it: nothing to count.
+                if !self.stop.load(Ordering::SeqCst) {
+                    self.defer(retry, &error);
+                }
+                return;
+            }
+            ExtractionOutcome::Off => {
+                self.turn_off(OffReason::ConfinementUnavailable);
+                return;
+            }
+        };
+        match written {
+            Ok(()) => {
+                lock(&self.claims).deferred.remove(&retry);
+            }
+            Err(IndexError::WriterStopped) => {
+                self.stop.store(true, Ordering::SeqCst);
+                self.wake.wake();
+            }
+            Err(error) => self.defer(retry, &error.to_string()),
+        }
+    }
+
+    /// Whether the row was still the one the write was made for.
+    fn write_applied(&self, write: Write) -> Result<bool, IndexError> {
+        let _one = lock(&self.gate);
+        self.writer.write_extraction(write)
+    }
+
+    fn write(&self, write: Write) -> Result<(), IndexError> {
+        self.write_applied(write).map(|_| ())
+    }
+
+    /// Send the blocks a group at a time. Stops early, leaving the row `pending`, if
+    /// the row has moved on or the queue is stopping.
+    fn write_blocks(
+        &self,
+        key: &Key,
+        mut blocks: ExtractedBlocks,
+        summary: Summary,
+    ) -> Result<(), IndexError> {
+        let mut ord = 0;
+        let mut ahead = blocks.next();
+        loop {
+            let mut group = Vec::new();
+            while group.len() < GROUP_BLOCKS
+                && let Some(block) = ahead.take()
+            {
+                group.push(block.map_err(|e| IndexError::Corrupt {
+                    message: format!("the cache entry could not be read: {e}"),
+                })?);
+                ahead = blocks.next();
+            }
+            let sent = u32::try_from(group.len()).unwrap_or(u32::MAX);
+            let write = |done| Write::Blocks {
+                key: key.clone(),
+                ord,
+                blocks: group,
+                done,
+            };
+            if ahead.is_none() {
+                return self.write(write(Some(summary)));
+            }
+            let applied = self.write_applied(write(None))?;
+            if !applied || self.stop.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            ord = ord.saturating_add(sent);
+        }
+    }
+
+    fn defer(&self, key: (i64, String), why: &str) {
+        let mut claims = lock(&self.claims);
+        let retry = claims.deferred.entry(key).or_insert(Retry {
+            attempts: 0,
+            at: Instant::now(),
+        });
+        retry.attempts += 1;
+        let factor = 4_u32.saturating_pow(retry.attempts - 1);
+        retry.at = Instant::now() + self.retry_after.saturating_mul(factor);
+        eprintln!(
+            "serat: extraction deferred ({why}), attempt {}",
+            retry.attempts
+        );
+        drop(claims);
+        // A sleeping thread has to learn the new due time.
+        self.wake.wake();
+    }
+
+    fn turn_off(&self, reason: OffReason) {
+        let first = lock(&self.off).replace(reason).is_none();
+        self.wake.wake();
+        if first && let Some(on_off) = &self.on_off {
+            on_off(reason);
+        }
+    }
+}

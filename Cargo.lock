@@ -348,6 +348,7 @@ dependencies = [
  "serat-parse",
  "serat-sq",
  "serat-vault",
+ "tempfile",
  "vaultgen",
 ]
 
