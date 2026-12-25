@@ -127,6 +127,21 @@ body {
   white-space: nowrap;
 }
 
+/* The theme mode (#254): a text control in the strip's own colour. */
+.statusbar .theme-switch {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.statusbar .theme-switch:focus-visible {
+  outline: var(--serat-focus-ring);
+  outline-offset: var(--serat-focus-ring-offset);
+}
+
 /* Visually hidden, still read by assistive technology (live-region text, "1000 or more"). */
 .sr-only {
   position: absolute;

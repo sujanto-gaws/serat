@@ -30,6 +30,7 @@ import { describeCreateError, noteFileName, type CreateRequest } from "@/tree/cr
 import { childPath } from "@/tree/treeModel";
 import { hydrateBuffer, schedulePaintMark } from "@/startup";
 import { describeIndexCheckDetail, INDEX_CHECK_TEXT, useVaultStore } from "@/stores/vault";
+import { THEME_LABELS, useThemeStore } from "@/stores/theme";
 import { CommandRegistry, COMMANDS_KEY } from "@/editor/commands";
 import RefusedNames from "@/refused/RefusedNames.vue";
 import { registerTreeInsertLink, TREE_INSERT_LINK_ID } from "@/tree/insertLinkCommand";
@@ -40,6 +41,7 @@ import QuickSwitcher from "@/overlays/QuickSwitcher.vue";
 import { getUiSettings, setLivePreview } from "@/ipc/client";
 
 const store = useVaultStore();
+const theme = useThemeStore();
 const editorRef = ref<InstanceType<typeof CodeMirrorEditor> | null>(null);
 let unlistenIndexStatus: UnlistenFn | null = null;
 let unlistenVaultOpened: UnlistenFn | null = null;
@@ -291,6 +293,11 @@ function toggleLivePreview(): void {
   void setLivePreview({ enabled: livePreview.value }).catch(() => undefined);
 }
 
+/** System, Light, Dark, in turn (NFR-USE-03, US-38). The choice applies even when it cannot be stored. */
+async function cycleTheme(): Promise<void> {
+  await theme.cycle().catch(() => store.setMark("theme not saved: it applies until Serat closes"));
+}
+
 /** True once the launch vault (or its absence) has been read, so the empty state never flashes at launch. */
 const bootRead = ref(false);
 /** US-01: no vault is open (launch without one, or after a failed open, #103). */
@@ -366,6 +373,8 @@ function registerCommands(): Array<() => void> {
     commands.register({ id: "tree.newNote", name: "New note", defaultBinding: "Mod-n", exec: () => startCreate("note") }),
     commands.register({ id: "tree.newFolder", name: "New folder", defaultBinding: "Mod-Shift-n", exec: () => startCreate("folder") }),
     registerTreeInsertLink(commands, () => treeRef.value),
+    // No default chord (theming study task 5): the palette and the status strip.
+    commands.register({ id: "theme.cycle", name: "Theme: System / Light / Dark", exec: () => cycleTheme() }),
     // No default chord (§9.3, components.md §7): reachable from the strip button and the palette.
     commands.register({
       id: "vault.refused-names",
@@ -464,6 +473,7 @@ onMounted(async () => {
   // concurrently with the rAF pair above, not before it: nothing here can delay a
   // mark that was already scheduled on the line above.
   window.addEventListener("keydown", onGlobalKeydown);
+  stopWatchingSystemTheme = theme.watchSystem();
 
   // `editor.live_preview` and the user's `[keybindings]` (FR-PLT-05, NFR-USE-01). Until the
   // answer arrives the defaults hold (live preview on, default bindings), so nothing here
@@ -472,6 +482,7 @@ onMounted(async () => {
     .then((settings) => {
       if (!settings) return; // the bench stub answers null
       if (!toggledByUser) livePreview.value = settings.live_preview;
+      theme.hydrate(settings.theme); // sets `data-theme` (ordering: stores/theme.ts)
       const refused = commands.setOverrides(settings.keybindings ?? []);
       if (refused.length > 0) {
         store.setMark(`keybinding ignored (already used by another command): ${refused.join(", ")}`);
@@ -512,12 +523,15 @@ onMounted(async () => {
   }
 });
 
+let stopWatchingSystemTheme: (() => void) | null = null;
+
 // Native webview menu: suppressed everywhere except text fields and the editor (nativeMenu.ts).
 const removeNativeMenuPolicy = installNativeMenuPolicy();
 
 onUnmounted(() => {
   removeNativeMenuPolicy();
   unsubscribeBindings();
+  stopWatchingSystemTheme?.();
   window.removeEventListener("keydown", onGlobalKeydown);
   for (const dispose of disposeCommands.splice(0)) dispose();
   unlistenIndexStatus?.();
@@ -617,6 +631,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         :vault-id="store.vaultId"
         :vault-open="store.vaultOpen"
         :live-preview="livePreview"
+        :dark="theme.dark"
         :commands="commands"
         placeholder="No note open."
         @toggle-live-preview="toggleLivePreview"
@@ -674,6 +689,15 @@ function onSaveOutcome(outcome: SaveOutcome): void {
       Not saved — file changed on disk
       <button type="button" data-testid="blocked-compare" @click="editorRef?.compareWithDisk()">Compare</button>
     </span>
+    <button
+      type="button"
+      class="theme-switch"
+      title="Switch theme: System, Light, Dark"
+      data-testid="theme-switch"
+      @click="cycleTheme()"
+    >
+      Theme: {{ THEME_LABELS[theme.mode] }}
+    </button>
     <span class="marks">{{ store.marksText }}</span>
   </footer>
 </template>

@@ -68,6 +68,8 @@ const props = withDefaults(
      * (FR-EDT-10). Reactive: toggling it at runtime reconfigures the live
      * editor without losing the document, selection or undo history. */
     livePreview?: boolean;
+    /** The effective theme is dark: CodeMirror's `darkTheme` facet, which picks its base theme's chrome. */
+    dark?: boolean;
     ipc?: EditorIpcAdapter;
     /** `resolve_links` / `note_anchors` / `switcher_query` / `index://changed`. */
     linkIpc?: LinkIpcAdapter;
@@ -82,7 +84,7 @@ const props = withDefaults(
      * it for as long as it is mounted, so the palette lists them; a private one when absent. */
     commands?: CommandRegistry;
   }>(),
-  { livePreview: true, vaultId: null, vaultOpen: true, ipc: () => defaultEditorIpc, linkIpc: () => defaultLinkIpc },
+  { livePreview: true, dark: false, vaultId: null, vaultOpen: true, ipc: () => defaultEditorIpc, linkIpc: () => defaultLinkIpc },
 );
 
 const emit = defineEmits<{
@@ -652,6 +654,7 @@ const unsubscribeRegistry = registry.subscribe(() => {
  * have happened): typing then would be lost with the buffer (#151). */
 let frozen = false;
 const freezeCompartment = new Compartment();
+const darkCompartment = new Compartment();
 const FROZEN_EXTENSIONS: Extension = Prec.highest([EditorState.readOnly.of(true), EditorView.editable.of(false)]);
 
 /** Read-only until `thaw` or the buffer is closed. */
@@ -695,6 +698,7 @@ function buildExtensions(livePreview: boolean): Extension[] {
     EditorState.readOnly.of(!buffer),
     EditorView.editable.of(!!buffer),
     seratMarkdown(),
+    darkCompartment.of(EditorView.darkTheme.of(props.dark)),
     revealCompartment.of(livePreview ? liveExtensions : []),
     modeCompartment.of(modeClass(livePreview ? "live" : "source")),
     ...typographyExtensions(),
@@ -803,6 +807,11 @@ watch(
       ],
     });
   },
+);
+
+watch(
+  () => props.dark,
+  (dark) => view?.dispatch({ effects: darkCompartment.reconfigure(EditorView.darkTheme.of(dark)) }),
 );
 
 /** Latest `loadNote` call; a load superseded while it awaited the flush must
