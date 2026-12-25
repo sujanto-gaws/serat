@@ -595,6 +595,43 @@ jobs:
           path: bench/out/p1-switcher*.txt
           if-no-files-found: ignore
 
+  # FR-STR-05's range scan, a sub-case of TC-036 (task #272, NFR-PRF-05, C-06, ADR-0019):
+  # a typed range over 12,000 of the 20k notes, compiled by serat-sq, must be a range search
+  # on the typed column's index and under 100 ms p95. It is not the NFR-PRF-05 suite (TC-036,
+  # #242) and not a gate figure, which is RM-1's. The test generates its own vault, so no
+  # digest step is needed. BOTH LEGS ASSERT: ADR-0019 point 2 makes report-only earned per
+  # budget from recorded runs, never a default (p2-gate-protocol.md §2.4).
+  # `SERAT_BUDGET_ASSERT` is what makes the 100 ms fail the build; the plan is always asserted.
+  prf05-range-scan:
+    name: "NFR-PRF-05 · FR-STR-05 typed range over 10k notes is an indexed scan < 100 ms p95 (${{ matrix.os }})"
+    needs: vault
+    if: ${{ !inputs.prf01_diagnostic }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.92
+      - uses: Swatinem/rust-cache@v2
+      - name: Measurement environment and gate_eligible
+        shell: bash
+        run: |
+          mkdir -p bench/out
+          cargo run --release -p budget --bin environment | tee bench/out/prf05-range-scan.env.txt || true
+      - name: Measure and assert
+        shell: bash
+        env:
+          SERAT_BUDGET_ASSERT: "1"
+        run: cargo test --release -p budget --test range_scan -- --nocapture | tee bench/out/prf05-range-scan.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: prf05-range-scan-${{ matrix.os }}
+          path: bench/out/prf05-range-scan*.txt
+          if-no-files-found: ignore
+
   # NFR-PRF-08's acceptance criterion is Inspect: "CI configuration review
   # confirms each budget has an asserting job". This job is that review, run
   # automatically, so a budget added to the PRD without a job fails the build
@@ -819,6 +856,7 @@ jobs:
       - p1-external-change
       - p1-external-change-linux
       - p1-switcher
+      - prf05-range-scan
       - every-budget-has-a-job
     runs-on: ubuntu-latest
     steps:
@@ -840,5 +878,6 @@ jobs:
           check p1-external-change "${{ needs.p1-external-change.result }}"
           check p1-external-change-linux "${{ needs.p1-external-change-linux.result }}"
           check p1-switcher "${{ needs.p1-switcher.result }}"
+          check prf05-range-scan "${{ needs.prf05-range-scan.result }}"
           check every-budget-has-a-job "${{ needs.every-budget-has-a-job.result }}"
           $ok
