@@ -3,14 +3,14 @@ project: Serat
 artifact: P2 status
 phase: 01-planning
 owner: lead
-status: in progress — 2026-12-25 (refresh 5, main 186957b, #302) — M1 reached (D2 export owed); M2 nearly complete (query command #285, paging #280 and the CSV worker at the gate; block widget #288 approved; NFR-PRF-05 rollup-sort breach ruled by #297/#298); FR-VLT-12 brief B merged, brief C IPC at the gate and UI in review; M4: PDF worker, metadata, extraction queue and its app wiring merged or at the gate
+status: in progress — 2026-12-25 (refresh 6, main 0989dfa, #315) — M1 reached (D2 export owed); M2 complete to the gate: query command, paging, block widget and its follow-ups merged, the NFR-PRF-05 rollup-sort breach ruled and lowered, the widget's draw breaches NFR-PRF-02 (#309 open); FR-VLT-12 briefs A–C merged with their spec; M4: PDF and CSV workers, queue, app wiring and strip state merged, DOCX worker at the gate; cargo-deny clean again
 ---
 
 # P2 — Structure: types, SQ, writable tables — Status
 
 **Gate (charter §Milestones):** every Dataview query (DQL) in the owner's vault expressible in SQ; a cell edit survives the hostile tests; a phrase inside a PDF findable from the note search box. Protocol: `docs/05-testing/p2-gate-protocol.md` (#238, not yet written). Plan and milestones M1–M5: `docs/01-planning/plan-p2-structure.md`.
 
-**Where P2 stands.** Started 2026-12-25 on the owner's "go" with the P1 gate not yet run (P1 status: `status-p1-editor.md`, refresh 17). Fifty-one P2 merges so far. The M1 design set, the type registry and inline fields (#240; INDEX_VERSION 14 → 17 through #251, #270, #277; 18 reserved by #297 PR 1), theming tasks 1–6, the gate protocol (#238) and the vitest job (#247) are merged. M2: the `serat-sq` compiler (#267), the executor with cost tiers (#276), the conformance runner (#278), the rulings (#273, #281), PRD v1.19 (#279) and the query-block spec (#289) are merged; the `query` command (#285) and the paging lowering with the estimate fixes (#280, #282, #283) are at the gate; the fenced `sq` block widget (#288) is approved and waits for #285. The NFR-PRF-05 rollup-sort breach found by #242 is ruled: ADR-0022 Amendment 2 (#297: the gate exception is per row; the links-index lever, PR 1 at the gate, PR 2 after #280) and PRD v1.20 (#298: value, filtered and task rollup sorts are estimate-and-warn, with #301 as the precondition for an estimate-based exemption). F.4 (#242) holds for the first hosted budgets run. FR-VLT-12 (D7): brief A (#268) and brief B (#274, with the serat-app rule that no raw file read bypasses serat-vault) merged; ADR-0018 is amended (#275: one explicit per-file `hydrate` with progress and cancel); brief C's IPC half (#275) is at the gate and its UI half (#296) is in review. M4: the PDF worker (#257), document metadata (#284, #287), ADR-0024 Amendment 3 (#295) and the extraction queue (#260) are merged; the app wiring (#294) and the CSV worker (#292) are at the gate; the strip's extraction state (#261) is in progress. Settings problems reach the strip (#263, at the gate). The owner's "go" items are listed under owner-side items.
+**Where P2 stands.** Started 2026-12-25 on the owner's "go" with the P1 gate not yet run (P1 status: `status-p1-editor.md`, refresh 17). Seventy-two P2 merges so far. The M1 design set, the type registry and inline fields (#240; INDEX_VERSION 14 → 18 through #251, #270, #277 and #297 PR 1), theming tasks 1–6, the gate protocol (#238) and the vitest job (#247) are merged. M2: the `serat-sq` compiler (#267), the executor with cost tiers (#276), the conformance runner (#278), the rulings (#273, #281), PRD v1.19 (#279), the query-block spec (#289), the `query` command (#285), the paging lowering with the estimate fixes (#280, #282, #283), the fenced `sq` block widget (#288) and its follow-ups (#291: sortable headers by kind, gallery, `#heading` targets, fences in lists and quotes, roving focus) are merged; callout fences and `#^block` targets are #308. The NFR-PRF-05 rollup-sort breach found by #242 is ruled and lowered: ADR-0022 Amendment 2 (#297, accepted; PR 1 links index, PR 2 lowering: p95 folder-out 147→53 ms, folder-in 207→37, type-in 146→6) and PRD v1.20 (#298: value, filtered and task rollup sorts are estimate-and-warn, #301 the precondition for an estimate-based exemption); F.4 (#242) is merged with 22 gated rows and no owed row, the first hosted dispatch and the Windows figures owed. The widget's own draw breaches NFR-PRF-02 on the #290 harness (100-row cached draw p50/p95 24/32 ms; 500-row first paint up to 133 ms; the draw, not load): #309 (chunked or virtualised draw) is in progress and blocks the P2 gate until the scenarios pass. FR-VLT-12 (D7): briefs A, B and C (#268, #274, #275, #296) are merged under ADR-0018 as amended (one explicit per-file `hydrate` with progress and cancel), with the online-only spec (#304) and its rulings (#312); the embed marker (#303) is at the gate and the flag retirement (#299) follows it; #305 (total_bytes) is pending. M4: the PDF worker (#257), document metadata (#284, #287), ADR-0024 Amendments 3 and 4 (#295, #311), the extraction queue (#260), its app wiring (#294), the strip's extraction state (#261, with the #306 placement rule) and the CSV worker (#292) are merged; the DOCX worker (#307) is at the gate; XLSX is next in the D6 order. Settings problems reach the strip (#263). cargo-deny is clean on main again (#310; chrono's unmaintained notice ignored pending #313). The owner's "go" items are listed under owner-side items.
 
 `main` == integration branch `claude/great-mccarthy-jywddn` == **186957b**. Every merge goes through the P1 gate script first (fmt, clippy `--all-targets -D warnings`, `cargo test --workspace`, the five doclint bins, the generated-TypeScript drift check, `vue-tsc`, `vitest`, the webview bundle rebuild) and pushes to both branches. The gate runs as a serialised chain since the 2026-12-25 container restart; a branch is pushed only after its own VERIFIED line, and a failed gate is re-run only after the cause is read (two this refresh: a vitest flake under load, #300, and a new clippy rule from #274 hitting #263's `.bad` copy).
 
@@ -29,10 +29,10 @@ status: in progress — 2026-12-25 (refresh 5, main 186957b, #302) — M1 reache
 | Milestone | State |
 |---|---|
 | M1 design ready | **reached** 22e5f25: ADR-0021 (+Amendment 1), ADR-0022, ADR-0008 Amendment 1, ADR-0024 merged, PRD v1.16 and v1.17 merged, A.3 (#240) merged; the D2 export (owner) is the one open item |
-| M2 SQ reads | nearly complete: #266, #267, #276, #278, #273, #277, #281, #279, #289 merged; #285 (`query` command), #280/#282/#283 at the gate; B.5 block widget (#288) approved, waits for #285; the rollup-sort breach ruled (#297 Amendment 2, #298 PRD v1.20), PR 1 at the gate, PR 2 and #301 next; F.4 (#242) holds for the first hosted run |
+| M2 SQ reads | complete to the gate: #266, #267, #276, #278, #273, #277, #281, #279, #289, #285, #280/#282/#283, #288, #291 merged; #297 PR 1 + PR 2 and PRD v1.20 (#298) rule and lower the rollup-sort shapes; the widget draw budget (#290 → #309) is the open NFR-PRF-02 item; B.6 waits on D2 |
 | M3 cells write | not started (waits for the P1 week, D1) |
-| M4 binaries | PDF path complete to the index: #244, #255, #256, #257, #284, #287, #295, #260 merged; #294 (app wiring) and #292 (CSV worker) at the gate; #261 (strip state) in progress; #258/#259 (Windows, macOS confinement) and #262 (shipping the workers) open |
-| M5 gate | protocol #238 merged, §2.4 per-row exception (#297); D2 export owed; owner questions in the protocol block GO; the first hosted budgets run for #242 is owed before its rows count |
+| M4 binaries | PDF and CSV paths complete to the index and the strip: #244, #255, #256, #257, #284, #287, #295, #260, #294, #292, #261 (+#306) merged; DOCX (#307) at the gate under ADR-0024 Amendment 4 (#311); XLSX, PPTX, EPUB, EML to come (D6); Windows/macOS confinement (#258, #259) wait for runs |
+| M5 gate | protocol #238 merged, §2.4 per-row exception (#297) and PRD v1.20 (#298) applied by #242 (merged, 22 gated rows); D2 export owed; owner questions in the protocol block GO; the first hosted budgets run and the Windows figures owed; #309 must pass NFR-PRF-02 before GO |
 
 ## Owner-side items carried from P1
 
@@ -90,3 +90,24 @@ The week in the vault, the RM-1 scanner-on runs and the C-06 reading on NFR-PRF-
 | 260 | d3e465d | extraction queue in serat-index: bounded groups (16 KiB / 500 blocks), single writer, cache first |
 | 275a | 2418aed | ADR-0018 amendment: one explicit per-file hydrate with progress and cancel; three grants; no bulk download |
 | 289 | 186957b | query-block screen spec, view-kind rules, index-state copy for queries |
+| 285 | 4928d6c | `query` Tauri command: QueryService per vault, off-thread run, QueryAnswer with anchors, cost and link warnings |
+| 280 | 23ad002 | paging lowering before pivoting; estimate prices task rollups (#282); unused grouped lets dropped (#283) |
+| 297 | a0508f2 | PR 1: links index widened, ix_notes_not_local, INDEX_VERSION 18 |
+| 298 | e89faa5 | PRD v1.20: value, filtered and task rollup sorts estimate-and-warn; #301 precondition |
+| 302 | 476719b | status refresh 5 |
+| 304 | de6222a | online-only file spec: glyph, copy, hydrate progress and cancel, embed marker |
+| 263 | e604d39 | settings problems reach the status strip; replaced values listed |
+| 294 | 5da659d | serat-app starts and stops the extraction queue, cleans the cache, reports the state |
+| 275 | 35a106b | FR-VLT-12 brief C, IPC half: not_local_list, hydrate with progress and cancel |
+| 288 | f8eae78 | fenced `sq` block widget: query through IPC, four view kinds, warnings and refusals inline |
+| 297 | 10944bc | PR 2: ADR-0022 Amendment 2 lowering for rollup-sorted bound shapes; small-cap arm; differential test |
+| 292 | 7190f31 | serat-extract CSV worker: sniffed delimiter, row-window blocks with range locators, header meta |
+| 261 | 7a05992 | status strip shows extraction off or unavailable with the reason; #306 placement rule and dismiss action |
+| 298 | d6d5503 | ADR-0022 note: Amendment 2 accepted, NO-GO replaced, #301 precondition, decision-4 pointer |
+| 296 | 2acb2ec | FR-VLT-12 brief C, UI half: online-only marks in the tree, not-local list, hydrate with progress and cancel |
+| 242 | 1f10cb6 | NFR-PRF-05 and NFR-PRF-09 budget jobs: 22 gated rows, `sq-lowering-diff` job, §2.4 aligned with PRD v1.20 |
+| 291 | e4f2a65 | query block follow-ups: sortable headers by kind, gallery, `#heading` targets, fences in lists and quotes, roving focus |
+| 311 | 3df6377 | ADR-0024 Amendment 4: DOCX locator, heading, cap and zip-entry rulings |
+| 312 | 9c369b7 | online-only spec rulings: no-viewer binary downloads in place; note embeds probe with asset_info |
+| 290 | 779b9d0 | NFR-PRF-02 scenarios for the sq block widget: the draw breaches the budget (→ #309) |
+| 310 | 0989dfa | cargo-deny clean again: rustix, serde_json, libc bumped; chrono ignored pending #313 |
