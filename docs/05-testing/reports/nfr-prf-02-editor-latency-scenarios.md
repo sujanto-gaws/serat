@@ -143,3 +143,22 @@ In these "after" runs the harness drew the cached table 30 times before the scor
 
 **What is left.** A 500-row table takes about 0.6 s to fill, because each chunk lays out the whole table so far (at 400 rows one batch of five is a whole chunk). A key that meets the draw is not reliably at 95% on the swept cadence, and typing with that table merely in view is itself at 95 to 98% here. A quiet or hosted sitting decides (ADR-0019); if it still fails, virtualising the rows is the next step.
 
+### After row windowing (task #319)
+
+Serves NFR-PRF-02, FR-STR-10, US-13. A table of more than 30 lines now draws only the lines in view, six beyond each edge and the line that holds the tab stop (`app/src/editor/queryWindow.ts`); the chunked draw of #309 fills that window and no more. In the harness, "all rows painted" now means the window is filled.
+
+**Basis.** 2026-12-25, the same shared container (4 CPUs), headless Chromium 159.0.8154.112, R = 16.70 ms, not gate-eligible. Other work was running, and the load average is given with each figure. Figures are strict / swept.
+
+| | #319 | Load average |
+|---|---|---|
+| Cached 100 rows: key leaving the fence, on time | 99.4% / 99.4%, PASS / INDETERMINATE | 2.8/3.4/3.9 |
+| The same, an earlier run | 97.0% / 97.2%, INDETERMINATE | 6.5/5.4/5.8 |
+| Cached 100 rows: the #309 base, run after | 97.2% / 95.2%, INDETERMINATE | 6.3/5.4/4.5 |
+| Cached 100 rows: the #309 base, another run | 100.0% / 99.8%, PASS | 2.0/2.8/4.1 |
+| Fresh 500 rows: key at a random moment of the draw, on time (n=50) | 96.0% / 96.0%, INDETERMINATE (p95 frames 1) | 2.1/4.1/5.2 |
+| Fresh 500 rows: answer to the window filled, p50/p95 | 66/101 and 61/89 ms | 2.1/4.1/5.2 |
+| Key sent as the answer arrives, on time | 86.0% / 98.0% | 2.1/4.1/5.2 |
+| Typing, one redraw a second, on time | 99.2% / 99.8%, PASS | 2.1/4.1/5.2 |
+| Typing, same place, no redraw | 99.0% / 100.0%, PASS | 2.1/4.1/5.2 |
+
+The load average is the one printed at the end of each scenario. The cached-100 verdict follows the load on this container, for the base as for this change, so no difference between the two is shown. The mid-draw key meets the 95% share but not the harness's PASS verdict, which also needs 95% with the deadline 4 ms earlier. A quiet or hosted sitting decides (ADR-0019).
