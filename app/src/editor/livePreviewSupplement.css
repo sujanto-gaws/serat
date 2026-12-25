@@ -68,3 +68,11 @@
   font-family: var(--serat-font-mono);
   font-size: var(--serat-type-micro-size);
 }
+
+/* The `[[` completion popup (#249; NFR-USE-02, NFR-USE-03). CodeMirror's darkTheme facet is not set, so its base
+   theme keeps the light ground under the app's dark text. Three classes, to beat that two-class rule. */
+.cm-editor .cm-tooltip.cm-tooltip-autocomplete {
+  background: var(--serat-surface-overlay);
+  color: var(--serat-text-primary);
+  border: 1px solid var(--serat-border-hairline);
+}

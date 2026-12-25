@@ -188,6 +188,14 @@ describe("tokens.css agrees with tokens.json", () => {
     }
   });
 
+  it("the PDF sheet and its skeleton are the page ground, white in both themes", () => {
+    const viewer = readFileSync(join(SRC, "viewers/PdfViewer.vue"), "utf8");
+    for (const name of ["sheet", "skeleton"]) {
+      const body = new RegExp(`^\\.${name} \\{([^}]*)\\}`, "m").exec(viewer)![1];
+      expect(body, name).toContain("background: var(--serat-surface-page);");
+    }
+  });
+
   it("the shell and page ground read roles", () => {
     const style = readFileSync(join(SRC, "style.css"), "utf8");
     const rule = (selector: string) => declarations(new RegExp(`^${selector} \\{([^}]*)\\}`, "m").exec(style)![1]);
@@ -211,6 +219,7 @@ describe("tokens.css agrees with tokens.json", () => {
       expect(norm(resolved(`--serat-font-${k}`)).replace(/["']/g, ""), k).toBe(norm(v).replace(/["']/g, ""));
     }
     expect(resolved("--serat-measure-editor")).toBe(TOKENS.typography.measure.editor);
+    expect(resolved("--serat-lp-link-underline-alpha")).toBe(TOKENS["live-preview"]["link-underline-alpha"]);
   });
 });
 

@@ -58,8 +58,9 @@ describe.each([
       const bg = ground(row.bg);
       const measured = ratio(ink(row.fg, bg), bg);
       expect(measured).toBeGreaterThanOrEqual(floor);
-      // The printed ratio; 0.06 covers how an alpha composite rounds to 8-bit channels.
-      expect(Math.abs(measured - (theme === "light" ? row.light : row.dark))).toBeLessThan(0.06);
+      // The printed ratio, to its two decimals; an alpha composite also rounds to 8-bit channels.
+      const tolerance = row.fg === "link underline" || / at \d+%$/.test(row.fg) ? 0.06 : 0.006;
+      expect(Math.abs(measured - (theme === "light" ? row.light : row.dark))).toBeLessThan(tolerance);
     });
   });
 });
