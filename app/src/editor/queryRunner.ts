@@ -39,6 +39,7 @@ interface Entry {
 export class QueryRunner {
   private readonly entries = new Map<string, Entry>();
   private generation = 0;
+  private readonly watchers = new Set<(text: string) => void>();
 
   constructor(private readonly ipc: Pick<QueryIpcAdapter, "query">) {}
 
@@ -63,6 +64,12 @@ export class QueryRunner {
         watched.timer = null;
       }
     };
+  }
+
+  /** Told the block text of every reply, whether or not the block is on screen. */
+  watch(watcher: (text: string) => void): () => void {
+    this.watchers.add(watcher);
+    return () => this.watchers.delete(watcher);
   }
 
   /** The cached state of a block, without running it. */
@@ -130,6 +137,7 @@ export class QueryRunner {
     entry.state = state;
     entry.generation = asked;
     for (const listener of entry.listeners) listener(state);
+    for (const watcher of this.watchers) watcher(entry.text);
     if (asked < this.generation && entry.listeners.size > 0) this.schedule(entry);
   }
 }

@@ -4,7 +4,7 @@
 // `QueryRunner`, off the update cycle.
 
 import { syntaxTree } from "@codemirror/language";
-import { type EditorState, Facet, type Range } from "@codemirror/state";
+import { type EditorState, Facet, type Range, StateEffect } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 
@@ -21,9 +21,10 @@ export interface QueryHost {
 /** Absent (an editor with no query support): `sq` fences stay raw source. */
 export const queryHost = Facet.define<QueryHost, QueryHost | null>({ combine: (values) => values[0] ?? null });
 
-/** Above this many rows a cached answer is drawn after the current task, not inside the view update that
- * may be handling a key press (NFR-PRF-02). */
-const DRAW_INLINE_ROWS = 100;
+/** Above this many cells (rows times columns) a cached answer is drawn after the current task, not inside
+ * the view update that may be handling a key press (NFR-PRF-02). The bound is not yet measured: task #290
+ * measures it in bench/editor-latency. */
+export const DRAW_INLINE_CELLS = 500;
 
 /** The statement of a closed ```` ```sq ```` fence and where it starts, else null. */
 export function queryFence(state: EditorState, node: SyntaxNode): { text: string; from: number } | null {
@@ -92,7 +93,8 @@ export class QueryWidget extends WidgetType {
     const unsubscribe = this.host.runner.subscribe(this.text, this.path, (state) => {
       if (pending !== null) clearTimeout(pending);
       pending = null;
-      if (subscribing && (state.answer?.rows.length ?? 0) > DRAW_INLINE_ROWS) pending = setTimeout(() => draw(state), 0);
+      const cells = (state.answer?.rows.length ?? 0) * Math.max(state.answer?.columns.length ?? 0, 1);
+      if (subscribing && cells > DRAW_INLINE_CELLS) pending = setTimeout(() => draw(state), 0);
       else draw(state);
     });
     subscribing = false;
@@ -116,13 +118,9 @@ export class QueryWidget extends WidgetType {
   }
 }
 
-/** Marks the compiler's diagnostics in the raw source of the block(s) holding a caret. Cost: the caret's
- * ancestors and that one block's text, never the note. */
-function diagnosticMarks(view: EditorView): DecorationSet {
-  const { state } = view;
-  const host = state.facet(queryHost);
-  if (!host) return Decoration.none;
-  const marks: Range<Decoration>[] = [];
+/** The `sq` fences holding a caret. Cost: the caret's ancestors and those blocks' text, never the note. */
+function fencesAtCarets(state: EditorState): Array<{ text: string; from: number }> {
+  const found: Array<{ text: string; from: number }> = [];
   const seen = new Set<number>();
   for (const range of state.selection.ranges) {
     for (const side of [-1, 1] as const) {
@@ -131,27 +129,41 @@ function diagnosticMarks(view: EditorView): DecorationSet {
       if (!node || seen.has(node.from)) continue;
       seen.add(node.from);
       const fence = queryFence(state, node);
-      if (!fence) continue;
-      const answered = host.runner.peek(fence.text, host.getPath());
-      if (!answered) continue;
-      const error = answered.error;
-      const found =
-        error && error !== "failed" && error.kind === "sq_compile"
-          ? error.diagnostics.map((diagnostic) => ({ diagnostic, kind: "error" }))
-          : (answered.answer?.warnings ?? []).flatMap((w) => (w.code === "compiler" ? [{ diagnostic: w.diagnostic, kind: "warning" }] : []));
-      for (const { diagnostic, kind } of found) {
-        const length = fence.text.length;
-        // `span` is `byte_start..byte_end` in UTF-16 units. An empty one (end of input) marks its neighbour.
-        const start = Math.min(diagnostic.span.start, Math.max(length - 1, 0));
-        const end = Math.min(Math.max(diagnostic.span.end, start + 1), length);
-        if (start >= end) continue;
-        marks.push(
-          Decoration.mark({ class: `serat-query-diagnostic serat-query-diagnostic-${kind}`, attributes: { title: diagnostic.message } }).range(
-            fence.from + start,
-            fence.from + end,
-          ),
-        );
-      }
+      if (fence) found.push(fence);
+    }
+  }
+  return found;
+}
+
+/** A reply arrived for a block that holds a caret. */
+const queryAnswered = StateEffect.define<null>();
+
+/** Marks the compiler's diagnostics in the raw source of the block(s) holding a caret. */
+function diagnosticMarks(view: EditorView): DecorationSet {
+  const { state } = view;
+  const host = state.facet(queryHost);
+  if (!host) return Decoration.none;
+  const marks: Range<Decoration>[] = [];
+  for (const fence of fencesAtCarets(state)) {
+    const answered = host.runner.peek(fence.text, host.getPath());
+    if (!answered) continue;
+    const error = answered.error;
+    const found =
+      error && error !== "failed" && error.kind === "sq_compile"
+        ? error.diagnostics.map((diagnostic) => ({ diagnostic, kind: "error" }))
+        : (answered.answer?.warnings ?? []).flatMap((w) => (w.code === "compiler" ? [{ diagnostic: w.diagnostic, kind: "warning" }] : []));
+    for (const { diagnostic, kind } of found) {
+      const length = fence.text.length;
+      // `span` is `byte_start..byte_end` in UTF-16 units. An empty one (end of input) marks its neighbour.
+      const start = Math.min(diagnostic.span.start, Math.max(length - 1, 0));
+      const end = Math.min(Math.max(diagnostic.span.end, start + 1), length);
+      if (start >= end) continue;
+      marks.push(
+        Decoration.mark({ class: `serat-query-diagnostic serat-query-diagnostic-${kind}`, attributes: { title: diagnostic.message } }).range(
+          fence.from + start,
+          fence.from + end,
+        ),
+      );
     }
   }
   return Decoration.set(marks, true);
@@ -160,11 +172,20 @@ function diagnosticMarks(view: EditorView): DecorationSet {
 const queryDiagnosticsPlugin = ViewPlugin.fromClass(
   class {
     decorations: DecorationSet;
+    private readonly unwatch: (() => void) | undefined;
     constructor(view: EditorView) {
       this.decorations = diagnosticMarks(view);
+      // The caret can enter a block while its statement is still running: nothing else redraws then.
+      this.unwatch = view.state.facet(queryHost)?.runner.watch((text) => {
+        if (fencesAtCarets(view.state).some((fence) => fence.text === text)) view.dispatch({ effects: queryAnswered.of(null) });
+      });
     }
     update(update: ViewUpdate): void {
-      if (update.docChanged || update.selectionSet) this.decorations = diagnosticMarks(update.view);
+      const answered = update.transactions.some((tr) => tr.effects.some((effect) => effect.is(queryAnswered)));
+      if (update.docChanged || update.selectionSet || answered) this.decorations = diagnosticMarks(update.view);
+    }
+    destroy(): void {
+      this.unwatch?.();
     }
   },
   { decorations: (plugin) => plugin.decorations },

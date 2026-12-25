@@ -52,7 +52,7 @@ function link(label: string, open: () => void): HTMLAnchorElement {
 }
 
 function appendValue(parent: HTMLElement, value: QueryValue, kind: QueryColumnKind, ctx: RenderContext): void {
-  if (value === null) return; // missing is blank, never false or zero (FR-STR-10)
+  if (value === null) return; // missing is blank, never false or zero (grammar/lowering.md section 4)
   if (Array.isArray(value)) {
     value.forEach((item, index) => {
       if (index > 0) parent.append(", ");
@@ -349,6 +349,11 @@ export function renderQueryState(state: QueryState, ctx: RenderContext): { body:
     if (answer.truncated) body.push(el("div", "serat-query-note", `Showing the first ${rowsText(answer.rows.length)}.`));
     for (const warning of answer.warnings) body.push(el("div", "serat-query-warning", warningText(warning)));
   }
-  const announcement = problems.length > 0 ? problems.join(" ") : `Query result: ${answer?.truncated ? "first " : ""}${rowsText(answer?.rows.length ?? 0)}.`;
+  const said = problems.length > 0 ? [...problems] : [`Query result: ${answer?.truncated ? "first " : ""}${rowsText(answer?.rows.length ?? 0)}.`];
+  // The warnings that change what the rows mean are heard too (NFR-PRF-05); compiler notes stay visual.
+  for (const warning of answer?.warnings ?? []) {
+    if (warning.code !== "compiler") said.push(warningText(warning));
+  }
+  const announcement = said.join(" ");
   return { body, announcement };
 }

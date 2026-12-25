@@ -1,4 +1,4 @@
-// Task #288: the fenced `sq` block widget (FR-STR-06..09, FR-VIW-01, US-11/US-12, NFR-PRF-02/05). The
+// Task #288: the fenced `sq` block widget (FR-STR-06..10, FR-VIW-01, US-11/US-12/US-13, NFR-PRF-02/05). The
 // document is never touched and nothing here evaluates a query (C-03, C-04): answers are fixtures.
 
 import { ensureSyntaxTree } from "@codemirror/language";
@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { blockWidgetsExtension } from "@/editor/blockWidgets";
 import CodeMirrorEditor from "@/editor/CodeMirrorEditor.vue";
 import { seratMarkdown } from "@/editor/markdownLanguage";
-import { queryHost, type QueryHost } from "@/editor/queryBlock";
+import { DRAW_INLINE_CELLS, queryHost, type QueryHost } from "@/editor/queryBlock";
 import { type RenderContext, renderQueryState } from "@/editor/queryRender";
 import { QUERY_SETTLE_MS, QueryRunner, type QueryState } from "@/editor/queryRunner";
 import type { EditorIpcAdapter } from "@/ipc/editorAdapter";
@@ -150,6 +150,29 @@ describe("rendering an answer", () => {
       "No note or file found for [[x]], [[y]]. A link that resolves to nothing matches no rows.",
       "no type declares due",
     ]);
+  });
+
+  it("announces the expensive and unresolved-link warnings, not compiler notes", () => {
+    const span = { start: 0, end: 1 };
+    const { announcement } = render({
+      answer: {
+        ...PROJECTS,
+        warnings: [
+          { code: "expensive", estimate: 9000 },
+          { code: "unresolved-link", targets: ["[[x]]"] },
+          { code: "compiler", diagnostic: { code: "undeclared-field", message: "note", byte_start: 0, byte_end: 1, span } },
+        ],
+      },
+    });
+    expect(announcement).toBe(
+      "Query result: 2 rows. Expensive query: about 9,000 index lookups. No note or file found for [[x]]. A link that resolves to nothing matches no rows.",
+    );
+  });
+
+  it("shows a gallery as a table and says so", () => {
+    const { root } = render({ answer: { ...PROJECTS, view: { kind: "gallery", grouped: false, dated: false } } });
+    expect(root.textContent).toContain("Gallery view is not available yet. Shown as a table.");
+    expect(root.querySelectorAll("tbody tr")).toHaveLength(2);
   });
 
   it("renders each refusal as the block's body", () => {
@@ -309,6 +332,32 @@ describe("in the editor state", () => {
     await settle();
     expect(block(view)).toBe(before);
     expect(query).toHaveBeenCalledTimes(1);
+  });
+
+  it("draws a large cached answer after the view update, a small one inside it", async () => {
+    // Two columns: the bound is in cells, so half as many rows reach it.
+    for (const [rows, deferred] of [[DRAW_INLINE_CELLS / 2, false], [DRAW_INLINE_CELLS / 2 + 1, true]] as const) {
+      const big = answer([["title", "text"], ["n", "num"]], Array.from({ length: rows }, (_, i) => row([`t${i}`, i])));
+      const view = open(vi.fn().mockResolvedValue(big));
+      await settle();
+      move(view, INSIDE);
+      move(view, 0);
+      expect(block(view)!.querySelector("table") === null).toBe(deferred);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(block(view)!.querySelectorAll("tbody tr")).toHaveLength(rows);
+    }
+  });
+
+  it("marks a diagnostic that arrives after the caret entered the fence", async () => {
+    let refuse: (error: unknown) => void = () => undefined;
+    const view = open(vi.fn(() => new Promise<QueryAnswer>((_, reject) => (refuse = reject))));
+    await settle();
+    move(view, INSIDE);
+    expect(view.dom.querySelector(".serat-query-diagnostic")).toBeNull();
+    const diagnostic = { code: "syntax-error", message: "late", byte_start: 0, byte_end: 4, span: { start: 0, end: 4 } };
+    refuse({ kind: "sq_compile", diagnostics: [diagnostic] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(view.dom.querySelector(".serat-query-diagnostic-error")!.textContent).toBe("from");
   });
 
   it("leaves unclosed, empty and other-language fences raw", () => {
