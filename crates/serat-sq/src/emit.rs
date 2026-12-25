@@ -967,6 +967,7 @@ fn assemble(
         } else {
             source.as_ref().map_or(SourceKind::All, |s| s.kind)
         },
+        source_rows: source.as_ref().map(|s| s.rows.clone()).unwrap_or_default(),
         tables: c.tables.iter().copied().collect(),
         indexes,
         full_scan,

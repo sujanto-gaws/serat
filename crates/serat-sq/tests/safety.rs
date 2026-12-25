@@ -3,7 +3,7 @@
 
 mod support;
 
-use serat_sq::{Code, Compiled, Context, Diagnostic, Param, compile};
+use serat_sq::{Code, Compiled, Context, Diagnostic, Param, SourceRows, compile};
 use support::{Registry, placeholders, statements};
 
 fn registry() -> Registry {
@@ -309,6 +309,46 @@ fn the_plan_says_what_a_query_costs() {
     let after: Vec<bool> = rolled.rollups.iter().map(|r| r.after_limit).collect();
     assert_eq!(after, [false, true]);
     assert_eq!((rolled.row_cap, rolled.stages), (3, 2));
+}
+
+#[test]
+fn the_plan_says_how_to_count_the_source() {
+    let schema = registry();
+    let rows = |q: &str| run(&schema, &[], q).expect(q).plan.source_rows;
+    let folder = || SourceRows::Folder {
+        from: "a/b/".to_owned(),
+        to: "a/b0".to_owned(),
+    };
+    let kind = || SourceRows::Type("project".to_owned());
+    let link = |name: &str| name.to_owned();
+    assert_eq!(rows("from folder:\"a/b/\""), folder());
+    assert_eq!(rows("from type:project"), kind());
+    assert_eq!(
+        rows("from backlinks([[x]])"),
+        SourceRows::Backlinks(link(":link1"))
+    );
+    assert_eq!(
+        rows("from outlinks([[x]])"),
+        SourceRows::Outlinks(link(":link1"))
+    );
+    assert_eq!(
+        rows("from folder:\"a/b\" and type:project"),
+        SourceRows::And(vec![folder(), kind()])
+    );
+    assert_eq!(
+        rows("from folder:\"a/b\" or #x"),
+        SourceRows::Or(vec![folder(), SourceRows::All])
+    );
+    // What a `not` leaves out is not counted, nor what nothing narrows.
+    for q in [
+        "from not folder:\"a/b\"",
+        "from not (type:project or folder:\"a/b\")",
+        "from notes",
+        "from #x",
+        "from folder:\"/\"",
+    ] {
+        assert_eq!(rows(q), SourceRows::All, "{q}");
+    }
 }
 
 #[test]

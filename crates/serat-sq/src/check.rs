@@ -13,7 +13,7 @@ use crate::diag::{Code, Diagnostic};
 use crate::emit::{self, Mode};
 use crate::ir::{FieldUse, Kind, Node, T, Ty};
 use crate::limits;
-use serat_core::query::{ColumnKind, Deps, Param, RollupPlan, SourceKind};
+use serat_core::query::{ColumnKind, Deps, Param, RollupPlan, SourceKind, SourceRows};
 
 /// The rows an expression is read over: the query's own, or a rollup's linked rows.
 #[derive(Debug)]
@@ -1277,6 +1277,7 @@ impl<'a> Checker<'a> {
         let plain = |sql: String, kind: SourceKind, indexes: &[&'static str]| Sourced {
             sql,
             kind,
+            rows: SourceRows::All,
             indexes: if positive {
                 indexes.to_vec()
             } else {
@@ -1306,6 +1307,10 @@ impl<'a> Checker<'a> {
                 );
                 out.types = declared.then(|| BTreeSet::from([name.clone()]));
                 out.type_span = Some(*span);
+                // Under `not` the count would be of the notes left out.
+                if positive {
+                    out.rows = SourceRows::Type(name.clone());
+                }
                 out
             }
             Source::Tag(tag) => {
@@ -1317,13 +1322,21 @@ impl<'a> Checker<'a> {
                 if folder.is_empty() {
                     return plain("1".to_owned(), SourceKind::All, &[]);
                 }
-                let from = self.string(&format!("{folder}/"));
-                let to = self.string(&format!("{folder}0"));
-                plain(
+                let range = (format!("{folder}/"), format!("{folder}0"));
+                let from = self.string(&range.0);
+                let to = self.string(&range.1);
+                let mut out = plain(
                     format!("(n.path >= {from} AND n.path < {to})"),
                     SourceKind::Folder,
                     &["notes(path)"],
-                )
+                );
+                if positive {
+                    out.rows = SourceRows::Folder {
+                        from: range.0,
+                        to: range.1,
+                    };
+                }
+                out
             }
             Source::Notes => plain("n.kind = 'note'".to_owned(), SourceKind::All, &[]),
             Source::Assets => plain(
@@ -1334,19 +1347,23 @@ impl<'a> Checker<'a> {
             Source::Backlinks(target) => {
                 let id = self.target(target);
                 self.tables.insert("links");
-                plain(
+                let mut out = plain(
                     format!(
                         "n.id IN (SELECT l.src_note FROM links l WHERE l.dst_note IN ({}))",
                         target_ids(&id)
                     ),
                     SourceKind::Link,
                     &["ix_links_dst"],
-                )
+                );
+                if positive {
+                    out.rows = SourceRows::Backlinks(id);
+                }
+                out
             }
             Source::Outlinks(target) => {
                 let id = self.target(target);
                 self.tables.insert("links");
-                plain(
+                let mut out = plain(
                     format!(
                         "n.id IN (SELECT coalesce(sc.id, d.id) FROM links l \
                          JOIN notes d ON d.id = l.dst_note \
@@ -1356,7 +1373,11 @@ impl<'a> Checker<'a> {
                     ),
                     SourceKind::Link,
                     &["ix_links_src"],
-                )
+                );
+                if positive {
+                    out.rows = SourceRows::Outlinks(id);
+                }
+                out
             }
             Source::Not(inner) => {
                 let inner = self.source(inner, !positive);
@@ -1370,9 +1391,11 @@ impl<'a> Checker<'a> {
                 let mut every = true;
                 let mut types: Option<BTreeSet<String>> = None;
                 let mut type_span = None;
+                let mut rows = Vec::new();
                 for (i, part) in of.iter().enumerate() {
                     let part = self.source(part, positive);
                     sql.push(part.sql);
+                    rows.push(part.rows);
                     type_span = type_span.or(part.type_span);
                     every &= !part.indexes.is_empty();
                     for index in part.indexes {
@@ -1418,6 +1441,11 @@ impl<'a> Checker<'a> {
                     indexes,
                     types: types.filter(|_| positive),
                     type_span,
+                    rows: match (positive, and) {
+                        (false, _) => SourceRows::All,
+                        (true, true) => SourceRows::And(rows),
+                        (true, false) => SourceRows::Or(rows),
+                    },
                 }
             }
         }
@@ -1540,6 +1568,8 @@ pub(crate) struct Sourced {
     pub types: Option<BTreeSet<String>>,
     /// The first `type:` in it.
     pub type_span: Option<ByteRange>,
+    /// How to count the notes it selects.
+    pub rows: SourceRows,
 }
 
 fn binary(sql: &str, a: T, b: T, kind: Kind, span: ByteRange) -> T {

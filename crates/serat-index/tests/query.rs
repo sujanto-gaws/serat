@@ -6,10 +6,14 @@ mod support;
 
 use std::path::Path;
 
-use serat_core::query::{Column, ColumnKind, Deps, Plan, SourceKind, Statement, View, ViewKind};
+use serat_core::ByteRange;
+use serat_core::query::{
+    Column, ColumnKind, Deps, Param, Plan, RollupPlan, SourceKind, SourceRows, Statement, View,
+    ViewKind,
+};
 use serat_index::query::{QueryOutcome, REFUSE_WORK, TableSizes, Value, WARN_WORK};
 use serat_index::{Reader, index_path, rebuild};
-use support::{LineParser, vault_fixture};
+use support::{FakeVault, LineParser, vault_fixture};
 
 #[test]
 fn a_statement_is_refused_unrun_when_costly_or_out_of_date() {
@@ -30,6 +34,7 @@ fn a_statement_is_refused_unrun_when_costly_or_out_of_date() {
     }];
     let plan = Plan {
         source: SourceKind::All,
+        source_rows: SourceRows::All,
         tables: vec!["notes"],
         indexes: Vec::new(),
         full_scan: true,
@@ -121,5 +126,109 @@ fn a_statement_is_refused_unrun_when_costly_or_out_of_date() {
     assert_eq!(
         statement("not sql", &changed, &sizes),
         QueryOutcome::Changed("project".to_owned())
+    );
+}
+
+/// The source is priced by the rows it selects, not as every note (task #301). The
+/// sizes are the 20k vault's; the counts come from the index.
+#[test]
+fn a_folder_or_link_source_is_priced_by_its_own_rows() {
+    let mut files: Vec<(String, String)> = (0..10)
+        .map(|i| (format!("small/{i}.md"), "text\n".to_owned()))
+        .collect();
+    // Neighbours of the range on both sides.
+    files.push(("small.md".to_owned(), "text\n".to_owned()));
+    files.push(("small0/a.md".to_owned(), "text\n".to_owned()));
+    files.push(("hub.md".to_owned(), "text\n".to_owned()));
+    for i in 0..3 {
+        files.push((format!("from/{i}.md"), "[[hub]]\n".to_owned()));
+    }
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), t.as_str()))
+        .collect();
+    let dir = tempfile::tempdir().expect("temp");
+    rebuild(
+        &FakeVault::with(&files),
+        &LineParser::default(),
+        Path::new("/vault"),
+        dir.path(),
+    )
+    .expect("rebuild");
+    let reader = Reader::open(&index_path(dir.path())).expect("reader");
+    let sizes = TableSizes {
+        notes: 20_000,
+        links: 220_000,
+        tasks: 80_000,
+        ..TableSizes::default()
+    };
+    let params = [(
+        ":link1".to_owned(),
+        Param::Link {
+            target: "hub".to_owned(),
+            span: ByteRange::empty_at(0),
+        },
+    )];
+    // A sum over the links' notes, sorted on: 57 lookups a row at these sizes.
+    let price = |source_rows: SourceRows| {
+        let plan = Plan {
+            source: SourceKind::Mixed,
+            source_rows,
+            tables: Vec::new(),
+            indexes: Vec::new(),
+            full_scan: false,
+            early_pivots: 0,
+            late_pivots: 0,
+            per_note: false,
+            probes: 0,
+            rollups: vec![RollupPlan {
+                out: true,
+                tasks: false,
+                pivots: 1,
+                links_only: false,
+                after_limit: false,
+            }],
+            stages: 1,
+            row_cap: 501,
+        };
+        reader
+            .snapshot(|snapshot| {
+                snapshot.price(
+                    &Statement {
+                        sql: "",
+                        params: &params,
+                        columns: &[],
+                        view: View {
+                            kind: ViewKind::Table,
+                            grouped: false,
+                            group_kind: None,
+                            dated: false,
+                        },
+                        plan: &plan,
+                        deps: &Deps::default(),
+                    },
+                    &sizes,
+                )
+            })
+            .expect("price")
+    };
+    let folder = || SourceRows::Folder {
+        from: "small/".to_owned(),
+        to: "small0".to_owned(),
+    };
+    let link = || SourceRows::Backlinks(":link1".to_owned());
+    let each = 1 + (1 + 11 * 5);
+
+    let whole = price(SourceRows::All);
+    assert_eq!(whole, 20_000 * each);
+    assert!(whole > WARN_WORK);
+    assert_eq!(price(folder()), 10 * each);
+    assert!(price(folder()) < WARN_WORK);
+    assert_eq!(price(link()), 3 * each);
+    assert_eq!(price(SourceRows::And(vec![folder(), link()])), 3 * each);
+    assert_eq!(price(SourceRows::Or(vec![folder(), link()])), 13 * each);
+    assert_eq!(
+        price(SourceRows::Or(vec![folder(), SourceRows::All])),
+        whole
     );
 }
