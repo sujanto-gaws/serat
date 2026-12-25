@@ -1,4 +1,4 @@
-//! What the Office formats share (DOCX #307, XLSX #314): the zip package, its XML
+//! What the Office formats share (DOCX #307, XLSX #314, PPTX #320): the zip package, its XML
 //! parts read under a cap, and the core properties.
 //!
 //! A part is inflated as it is parsed, and no further than its cap. A package has no
@@ -7,6 +7,7 @@
 //!
 //! Serves: FR-BIN-05, FR-BIN-07, NFR-SEC-03; ADR-0024 Amendment 4; threat-model.md T-06.
 
+use std::borrow::Cow;
 use std::io::{self, BufRead, BufReader, Cursor, Read, Seek};
 
 use ::zip::ZipArchive;
@@ -17,11 +18,12 @@ use quick_xml::events::{BytesStart, Event};
 use crate::contract::{DocumentMeta, FailureKind, is_date};
 use crate::worker::Failure;
 
-/// Most bytes a main part (a document, a sheet, the shared strings) may inflate to. It is parsed as it inflates, so this
-/// bounds time and the longest single piece of XML. A change needs a version bump.
+/// Most bytes a main part (a document, a sheet, a slide, the shared strings) may
+/// inflate to. It is parsed as it inflates, so this bounds time and the longest single piece of XML. A change needs a version bump.
 pub(crate) const PART_BYTES: u64 = 64 * 1024 * 1024;
 
-/// The same for the styles, the relationships, a workbook and the core properties.
+/// The same for the styles, the relationships, a workbook, a presentation and the core
+/// properties.
 pub(crate) const SIDE_PART_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Deepest XML nesting read; a real document nests a few tens.
@@ -212,6 +214,82 @@ pub(crate) fn main_part(archive: &mut Archive<'_>, usual: &str) -> Result<(Strin
         path = rest;
     }
     Ok((path.to_owned(), cut))
+}
+
+/// `text` with no control character but line breaks and tabs, and no white space
+/// around it.
+pub(crate) fn tidy(text: &str) -> String {
+    text.trim()
+        .chars()
+        .map(|c| match c {
+            '\n' | '\t' => c,
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect()
+}
+
+/// The attribute with this local name, its character references resolved.
+pub(crate) fn value(start: &BytesStart<'_>, name: &[u8]) -> Option<String> {
+    attribute(start, name).map(|raw| {
+        quick_xml::escape::unescape(&raw)
+            .map(Cow::into_owned)
+            .unwrap_or(raw)
+    })
+}
+
+/// One entry of a part's relationships.
+pub(crate) struct Relationship {
+    pub(crate) id: String,
+    pub(crate) kind: String,
+    /// The entry it names.
+    pub(crate) path: String,
+}
+
+/// `target` as an entry name: from the package's root, or beside the part whose
+/// directory is `directory`, `.` and `..` resolved. It is only ever looked up.
+fn resolve(directory: &str, target: &str) -> String {
+    let base = if target.starts_with('/') {
+        ""
+    } else {
+        directory
+    };
+    let mut segments = Vec::new();
+    for segment in base.split('/').chain(target.split('/')) {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                segments.pop();
+            }
+            name => segments.push(name),
+        }
+    }
+    segments.join("/")
+}
+
+/// The relationships of the part `of`, those to outside the package left out, and
+/// whether they were cut. What they inflate is taken from `budget`. No part, none.
+pub(crate) fn relationships(
+    archive: &mut Archive<'_>,
+    of: &str,
+    budget: &mut u64,
+) -> Result<(Vec<Relationship>, bool), Failure> {
+    let (directory, file) = of.split_at(of.rfind('/').map_or(0, |at| at + 1));
+    let mut found = Vec::new();
+    let name = format!("{directory}_rels/{file}.rels");
+    let cut = walk_within(archive, &name, SIDE_PART_BYTES, budget, |node| {
+        if let Node::Open(b"Relationship", start) = node
+            && value(start, b"TargetMode").is_none_or(|mode| mode != "External")
+            && let Some(id) = value(start, b"Id")
+            && let Some(kind) = value(start, b"Type")
+            && let Some(target) = value(start, b"Target")
+        {
+            let path = resolve(directory, &target);
+            found.push(Relationship { id, kind, path });
+        }
+        true
+    })?;
+    Ok((found, cut == Some(true)))
 }
 
 /// A W3CDTF date as the contract's: with no offset it is the day alone, and fractions

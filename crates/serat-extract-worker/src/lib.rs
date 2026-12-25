@@ -13,6 +13,7 @@ pub mod docx;
 mod grid;
 mod ooxml;
 pub mod pdf;
+pub mod pptx;
 pub mod sandbox;
 pub mod worker;
 pub mod xlsx;
