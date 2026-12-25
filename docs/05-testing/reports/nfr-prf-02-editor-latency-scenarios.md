@@ -80,3 +80,39 @@ The stub's `save_patch` now returns a fake success (a plausible `FileWritten`) i
 ## Verdict
 
 Harness: GO (all scenarios run, carets asserted, the real saves verified on disk, mutation of the scoring unchanged from #11). **Budget evidence: none from this session.** Figures: informational until a quiet re-run passes the controls.
+
+## The fenced `sq` block widget's draw cost (task #290)
+
+Serves NFR-PRF-02, FR-STR-10, US-11..13, C-06; ADR-0019 (report only, hosted sitting owed), ADR-0010. Widget from task #288 at main `f8eae78`. Spec: `bench/editor-latency/tests/nfr-prf-02-sq-widget.spec.ts`; `query` is mocked in the Tauri stub, so no figure includes the query's run time.
+
+**Basis.** 2026-12-25, this 4-CPU Linux container, shared with other work (load average 6.4 to 9.0), headless Chromium 159.0.8154.112, R = 16.70 ms, not gate-eligible. The bare-contenteditable positive control passed in both runs (99.7 to 100.0% on time). Figures are strict / swept cadence. "To paint" is measured in the page to the task after the next frame; key latency is Event Timing (8 ms steps).
+
+### 100-row cached draw (500 cells, inside the view update), 500 keys per cadence
+
+| | Leaving the fence (draws the table) | Revealing the source (no draw) |
+|---|---|---|
+| On time (bar 95%) | **53.6% / 59.6%, FAIL** | 95.6% / 93.8% |
+| Key latency p50 / p95 / max | 24/32/48 and 24/32/56 ms | 16/24/48 ms, both |
+| To paint p50 / p95 / max | 24.0/32.4/46.7 and 24.4/31.9/41.6 ms | not measured |
+| p95 frames | 2 / 2 | not recorded |
+| Longest frame | 33.4 / 33.4 ms (whole run) | |
+
+### 500-row fresh draw (2500 cells, after the current task)
+
+| | Strict | Swept |
+|---|---|---|
+| First paint, answer to paint p50/p95/max (n=50) | 51.7/74.5/76.1 ms | 70.6/87.3/149.9 ms |
+| Longest frame during the first paints | 66.6 ms | 133.3 ms |
+| Key sent as the answer arrives: landed inside the draw | 47/50 | 49/50 |
+| Its latency p50/p95/max; on time | 48/72/72 ms; 6.0% | 56/80/136 ms; 0.0% |
+| Typing, one redraw a second (56 / 61 redraws, 500 keys) | 94.0% INDETERMINATE | 85.4% FAIL |
+| Its latency p50/p95/max; longest frame | 17/25/64 ms; 50.0 ms | 17/33/120 ms; 116.7 ms |
+| Typing, same place, no redraw (comparison) | 96.0% INDETERMINATE | 88.6% INDETERMINATE |
+
+An earlier run the same day (load 6.8 to 7.8, without the no-redraw arm) read first paint p50/p95 64.5/89.5 and 70.5/95.1 ms (longest frame 83.3 and 183.3 ms), 0.0% on time for the colliding key on both cadences, and typing with redraws 91.8% INDETERMINATE and 84.2% FAIL.
+
+### Findings (owner: vue-frontend-dev; the widget is unchanged by this task)
+
+1. **Breach: the 100-row cached draw is late.** At the inline bound (`DRAW_INLINE_CELLS` = 500) the key that leaves the fence misses the first frame about 4 times in 10. `DRAW_INLINE_CELLS` is too high on this container; options are a lower bound, chunking or virtualising. Reproduce: `cd app && npm ci && npm run build:bench`, then `cd ../bench/editor-latency && npm ci && npx playwright test --project=scenarios -g "sq-cached-100"`.
+2. **Breach: the 500-row draw blocks a key that meets it.** Deferring it keeps it out of the key's view update but it is still one task of about three to five frames. Chunking or virtualising would be needed. Same command with `-g "sq-fresh-500"`.
+3. **Not attributable to the widget:** typing with the table merely in view also reads under or barely over 95% here (96.0% / 88.6%), so the typing-average rows above mix load with draw cost. They need the quiet or hosted re-run.

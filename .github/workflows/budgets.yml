@@ -763,7 +763,7 @@ jobs:
     runs-on: ubuntu-latest
     if: ${{ !inputs.prf01_diagnostic }}
     continue-on-error: true
-    timeout-minutes: 60
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -806,6 +806,8 @@ jobs:
         # the run cancelled even under continue-on-error). A step timeout fails the step instead; `if: always()` on
         # the summary and upload still run and continue-on-error keeps the run green. Playwright's own globalTimeout
         # (40 min, playwright.config.ts) fires first and prints the running tests; this is the backstop.
+        # Task #290: the step also runs the sq block widget scenarios (about 8 min more), report-only (ADR-0019,
+        # a hosted sitting is owed), so the job's timeout is 75.
         timeout-minutes: 45
         working-directory: bench/editor-latency
         env:
