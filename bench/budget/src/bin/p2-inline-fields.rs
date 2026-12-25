@@ -6,7 +6,9 @@
 //!
 //! * every Markdown note of the vault through the parser, as the rebuild's pool does;
 //! * one 5,000-line note with a field on every line, as the save path would meet it at
-//!   its worst.
+//!   its worst;
+//! * one item with 5,000 child items followed by 5,000 field lines of its own, where
+//!   finding a field's innermost block must not walk the children again.
 //!
 //! ```text
 //! cargo run --release -p budget --bin p2-inline-fields
@@ -88,6 +90,25 @@ fn run() -> Result<(), String> {
         "parse, one dense 5,000-line note: median {:.1} ms, p95 {:.1} ms (n=50)",
         one.median(),
         one.percentile(0.95),
+    );
+    let children = format!(
+        "- parent\n{}\n{}",
+        "  - child\n".repeat(5_000),
+        "  k:: v\n".repeat(5_000)
+    );
+    let mut one = Samples::new();
+    for _ in 0..20 {
+        let started = Instant::now();
+        black_box(
+            parser
+                .parse(&path, children.as_bytes())
+                .map_err(|e| e.to_string())?,
+        );
+        one.push(started.elapsed());
+    }
+    println!(
+        "parse, 5,000 children then 5,000 parent fields: median {:.1} ms (n=20)",
+        one.median(),
     );
     Ok(())
 }

@@ -474,3 +474,60 @@ fn every_range_holds_its_literal_and_a_value_edit_moves_nothing_else() {
     }
     assert!(edited > 1_000, "only {edited} cases exercised an edit");
 }
+
+/// comrak reports a paragraph's inline nodes lines early after a link reference
+/// definition: nothing in code, a link or raw HTML may become a field for it.
+#[test]
+fn positions_are_right_after_a_link_reference_definition() {
+    for body in [
+        "see `a` `[k:: v]`\n",
+        "see `a` `b` `[k:: v]`\n",
+        "[a:: b](url)\n",
+        "<b t=\"[k:: v]\">\n",
+        "see [a:: b][r] and\n`[k:: v]`\n",
+    ] {
+        for doc in [
+            format!("[r]: http://x\n{body}"),
+            format!("[r]:\nhttp://x\n\"t\"\n[s]: u\n{body}"),
+            format!("> [r]: http://x\n> {}", body.replace('\n', "\n> ")),
+            format!("- [r]: http://x\n  {}", body.replace('\n', "\n  ")),
+        ] {
+            let note = parse(&doc);
+            assert!(note.fields.is_empty(), "{doc:?}: {:?}", note.fields);
+        }
+    }
+    let note = parse("[r]: http://x\nsee `a` [k:: v] [t][R]\n");
+    assert_eq!(note.fields.len(), 1);
+    assert_eq!(note.fields[0].range.start, 22);
+    assert_eq!(note.blocks[0].text, "see a [k:: v] t");
+    assert_eq!(note.links.len(), 1);
+}
+
+#[test]
+fn a_tasks_text_keeps_reference_links_and_loses_fields_after_a_nested_list() {
+    let note = parse("- [ ] see [text][r] due:: x\n\n[r]: u\n");
+    assert_eq!(note.tasks[0].text, "see text due:: x");
+    let note = parse("- [ ] see [text][r] [due:: x]\n\n[r]: u\n");
+    assert_eq!(note.tasks[0].text, "see text");
+    let note = parse("- [ ] one\n  - x\n\n  due:: later\n");
+    assert_eq!(note.tasks[0].text, "one");
+}
+
+#[test]
+fn a_parents_fields_after_its_children_keep_their_owner() {
+    let note = parse("- [ ] p\n  - a:: 1\n  - [ ] b:: 2\n\n  c:: 3\n\nd:: 4\n");
+    let owners: Vec<_> = note
+        .fields
+        .iter()
+        .map(|f| (f.key.as_str(), f.owner))
+        .collect();
+    assert_eq!(
+        owners,
+        [
+            ("a", FieldOwner::Note),
+            ("b", FieldOwner::Task),
+            ("c", FieldOwner::Task),
+            ("d", FieldOwner::Note),
+        ]
+    );
+}
