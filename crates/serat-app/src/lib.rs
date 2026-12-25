@@ -71,8 +71,10 @@ pub mod commands;
 pub mod consumer;
 pub mod editor;
 pub mod error;
+mod extraction;
 pub mod folder;
 pub mod gitignore;
+mod hydrate;
 pub mod index;
 mod nav_guard;
 pub mod offload;
@@ -636,7 +638,7 @@ pub(crate) fn apply_window_theme<R: tauri::Runtime>(
 ///
 /// Tauri's, or a start that was asked to be benchmarked and could not be.
 pub fn run(startup: Arc<Startup>, boot: Boot) -> Result<ExitCode, Box<dyn std::error::Error>> {
-    let (state, settings_problem) = AppState::new(startup, boot);
+    let (state, settings_problem, settings_problems) = AppState::new(startup, boot);
     if let Some(problem) = settings_problem {
         eprintln!("serat: {problem}");
     }
@@ -721,6 +723,9 @@ pub fn run(startup: Arc<Startup>, boot: Boot) -> Result<ExitCode, Box<dyn std::e
             commands::flush_ack,
             commands::asset_info,
             commands::read_asset_range,
+            commands::not_local_list,
+            commands::hydrate,
+            commands::hydrate_cancel,
         ])
         // ADR-0017: the one read-only path vault bytes take into the webview.
         // Runs on the blocking pool (never the main thread, design goal 2); the
@@ -792,6 +797,17 @@ pub fn run(startup: Arc<Startup>, boot: Boot) -> Result<ExitCode, Box<dyn std::e
                     eprintln!(
                         "serat: {} could not be emitted: {err}",
                         ipc::INDEX_CHANGED_EVENT
+                    );
+                }
+            });
+
+            // 1f. And vault://hydrating: a download the user asked for, already paced.
+            let hydrating = handle.clone();
+            state.events.install_hydrating(move |progress| {
+                if let Err(err) = hydrating.emit(ipc::HYDRATING_EVENT, progress) {
+                    eprintln!(
+                        "serat: {} could not be emitted: {err}",
+                        ipc::HYDRATING_EVENT
                     );
                 }
             });
@@ -873,6 +889,7 @@ pub fn run(startup: Arc<Startup>, boot: Boot) -> Result<ExitCode, Box<dyn std::e
                 vault_id,
                 open: note,
                 exit_after_ready: state.boot.exit_after_ready,
+                settings_problems,
             })?;
 
             // Our work on the main thread ends here; everything after it until the
@@ -1718,12 +1735,18 @@ mod tests {
             vault_id: Some("v1".into()),
             open: Some("a.md".into()),
             exit_after_ready: true,
+            settings_problems: vec![ipc::SettingsProblem {
+                key: "ui.theme".into(),
+                found: "3".into(),
+                replaced_with: "system".into(),
+            }],
         })
         .expect("serialise");
         assert!(json.contains("\"vault\":\"D:/vault\""), "{json}");
         assert!(json.contains("\"vault_id\":\"v1\""), "{json}");
         assert!(json.contains("\"open\":\"a.md\""), "{json}");
         assert!(json.contains("\"exit_after_ready\":true"), "{json}");
+        assert!(json.contains("\"key\":\"ui.theme\""), "{json}");
     }
 
     #[test]

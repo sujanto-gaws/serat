@@ -465,6 +465,64 @@ fn an_off_queue_is_not_idle_until_every_row_has_been_offered_to_the_cache() {
 }
 
 #[test]
+fn the_idle_gate_gives_every_assets_hash_and_holds_off_claims() {
+    let rig = Rig::new();
+    let stub = Stub::new(1);
+    rig.put("a.pdf", 1);
+    rig.put("b.pdf", 2);
+    // Not claimable by the stub, still an asset whose cache entry must be kept.
+    rig.put("c.png", 3);
+    let queue = rig.start(&stub);
+    let gate = queue.idle_gate();
+    until("idle", || queue.is_idle());
+
+    let mut live = None;
+    let ran = gate.run_if_idle(|hashes, _| {
+        live = Some(hashes.clone());
+        rig.put("late.pdf", 4);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(stub.calls("late.pdf"), 0, "claimed beside the work");
+    });
+    assert_eq!(ran, Some(true));
+    let expected = [1, 2, 3].map(|byte| ContentHash::from_bytes([byte; 32]));
+    assert_eq!(live, Some(expected.into_iter().collect()));
+    until("claimed afterwards", || stub.calls("late.pdf") == 1);
+
+    stub.hold(true);
+    rig.put("busy.pdf", 5);
+    until("running", || stub.calls("busy.pdf") == 1);
+    assert_eq!(gate.run_if_idle(|_, _| panic!("not idle")), Some(false));
+    queue.shutdown();
+    assert_eq!(gate.run_if_idle(|_, _| panic!("stopped")), None);
+}
+
+#[test]
+fn an_interrupt_and_a_shutdown_end_long_idle_work() {
+    for interrupt in [true, false] {
+        let rig = Rig::new();
+        let queue = rig.start(&Stub::new(1));
+        let gate = queue.idle_gate();
+        until("idle", || queue.is_idle());
+        let (started, running) = std::sync::mpsc::channel();
+        let work = std::thread::spawn(move || {
+            gate.run_if_idle(|_, ended| {
+                started.send(()).expect("test");
+                until("to be told to end", ended);
+            })
+        });
+        running.recv().expect("work");
+        if interrupt {
+            queue.interrupt_idle_work();
+            assert_eq!(work.join().expect("work"), Some(true));
+            queue.shutdown();
+        } else {
+            queue.shutdown();
+            assert_eq!(work.join().expect("work"), Some(true));
+        }
+    }
+}
+
+#[test]
 fn a_panicking_extractor_costs_bounded_attempts_and_one_pending_row() {
     let rig = Rig::new();
     let stub = Stub::new(1);

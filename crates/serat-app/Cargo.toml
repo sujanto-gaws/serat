@@ -30,6 +30,8 @@ serat-index = { path = "../serat-index" }
 serat-parse = { path = "../serat-parse" }
 # SQ: compiled here against the live schema, run by serat-index (query.rs, task #276).
 serat-sq = { path = "../serat-sq" }
+# The extractor behind serat-index's queue (extraction.rs, task #294).
+serat-extract = { path = "../serat-extract" }
 
 serde = { workspace = true }
 serde_json = { workspace = true }
