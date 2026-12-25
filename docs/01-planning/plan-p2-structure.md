@@ -97,7 +97,7 @@ Six workstreams. A, B, D and C.1 can start on day one; C's implementation depend
 1. NFR-USE-03 themes: the theming study's eleven tasks (ten P2, one P5) in its stated order; tasks 1 and 2 start immediately (task 2 is already on the list as #230; it also fixes three WCAG AA failures of the light theme, an NFR-USE-02 debt).
 2. FR-VLT-12 online-only files (ADR-0018 is still **proposed**; its review by rust-core-dev, tauri-app-dev, vue-frontend-dev and test-engineer and the architect's acceptance are the first task, then the implementation; RISK-015): list, never download in the background, an explicit open downloads; the locality predicate from #143. M. Owner's week stays on a local vault until this lands.
 3. #219 Linux cold start (RISK-016): the `s_shell` split with marks, then the webkit2gtk bootstrap and the post-paint tree listing. Pending by owner decision; proposed for the second half of P2. M.
-4. Budgets: NFR-PRF-05 and NFR-PRF-09 jobs in `budgets.yml` (ADR-0019 rules apply; both get an `ubuntu-latest` asserting job and a Windows report-only job), and the gate report's table gains the two rows. S.
+4. Budgets: NFR-PRF-05 and NFR-PRF-09 jobs in `budgets.yml` (ADR-0019 rules apply: both get an `ubuntu-latest` asserting job; a Windows job starts `Always` and is report-only until ADR-0019 §2's three eligibility conditions are recorded for it — corrected 2026-12-25 after the #238 review), and the gate report's table gains the two rows. S.
 
 ## 5. Order and milestones
 
