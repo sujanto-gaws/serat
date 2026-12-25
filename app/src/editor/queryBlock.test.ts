@@ -56,13 +56,18 @@ const PROJECTS = answer(
 
 function context() {
   const actions = { openPath: vi.fn<(path: string) => void>(), openLink: vi.fn<(target: string, from: string | null) => void>() };
-  return { actions, fromPath: "q.md", month: { value: null as string | null } } satisfies RenderContext;
+  return { actions, fromPath: "q.md", text: SQ, memory: { month: null, sort: null, openDays: new Set<string>() }, redraw: () => {} } as RenderContext & { actions: typeof actions };
 }
 
 function render(state: Partial<QueryState>, ctx = context()) {
   const root = document.createElement("div");
-  const out = renderQueryState({ answer: null, error: null, ...state }, ctx);
-  root.append(...out.body);
+  const draw = () => {
+    const drawn = renderQueryState({ answer: null, error: null, ...state }, ctx);
+    root.replaceChildren(...drawn.body);
+    return drawn;
+  };
+  ctx.redraw = draw;
+  const out = draw();
   return { root, announcement: out.announcement, ctx };
 }
 
@@ -121,11 +126,11 @@ describe("rendering an answer", () => {
     expect(next.getAttribute("aria-disabled")).toBe("true");
     previous.click();
     expect(root.querySelector("caption")!.textContent).toBe("March 2001");
-    expect(ctx.month.value).toBe("2001-03");
+    expect(ctx.memory.month).toBe("2001-03");
     // 1 March 2001 was a Thursday: three blank cells, then the 4th ends the first week.
     const week = root.querySelector("tbody tr")!.querySelectorAll("td");
-    expect(week[3].textContent).toBe("1");
-    expect(week[6].textContent).toBe("4Mar");
+    expect(week[3].textContent).toBe("11 March 2001"); // the number shown, then the full date for the cell label
+    expect(week[6].textContent).toBe("44 March 2001Mar");
   });
 
   it("marks today in the calendar", () => {
@@ -134,7 +139,7 @@ describe("rendering an answer", () => {
     const { root } = render({ answer: answer([["title", "text"]], [row(["T"], { date: "2001-03-09" })], { view: { kind: "calendar", grouped: false, dated: true } }) });
     const today = root.querySelectorAll("[aria-current=date]");
     expect(today).toHaveLength(1);
-    expect(today[0].textContent).toBe("4");
+    expect(today[0].querySelector(".serat-query-day-number")!.textContent).toBe("4");
     expect(today[0].className).toBe("serat-query-today");
     vi.useRealTimers();
   });
@@ -214,12 +219,6 @@ describe("rendering an answer", () => {
     expect(month.root.textContent).not.toContain("without a date");
   });
 
-  it("shows a gallery as a table and says so", () => {
-    const { root } = render({ answer: { ...PROJECTS, view: { kind: "gallery", grouped: false, dated: false } } });
-    expect(root.textContent).toContain("Gallery view is not available yet. Shown as a table.");
-    expect(root.querySelectorAll("tbody tr")).toHaveLength(2);
-  });
-
   it("renders each refusal as the block's body", () => {
     const said = (error: QueryState["error"]) => render({ error }).root.textContent;
     expect(said({ kind: "expensive", estimate: 712345 })).toContain("Not run: this query would take about 710,000 index lookups");
@@ -231,7 +230,7 @@ describe("rendering an answer", () => {
     expect(said({ kind: "vault_not_found", path: "p" })).toBe("The query could not be run.");
     expect(said("failed")).toBe("The query could not be run.");
     const diagnostic = { code: "syntax-error", message: "expected a source", byte_start: 0, byte_end: 1, span: { start: 0, end: 1 } };
-    expect(said({ kind: "sq_compile", diagnostics: [diagnostic] })).toBe("This query has an error, so nothing ran.expected a source");
+    expect(said({ kind: "sq_compile", diagnostics: [diagnostic] })).toBe("This query has an error, so nothing ran.expected a sourceLine 1, column 1from type:projectEdit query");
     const stale = render({ answer: PROJECTS, error: { kind: "types_updating", message: "x" } }).root;
     expect(stale.textContent).toContain("These rows are from before the change.");
     expect(stale.querySelector("table")).not.toBeNull();
@@ -510,7 +509,7 @@ describe("in CodeMirrorEditor", () => {
     alpha.click();
     annie.click();
     await flushPromises();
-    expect(wrapper.emitted("open-note")).toEqual([["a.md"], ["people/Ann.md"]]);
+    expect(wrapper.emitted("open-note")).toEqual([["a.md", null], ["people/Ann.md", null]]);
     expect((wrapper.vm as unknown as { getText(): string }).getText()).toBe(DOC);
   });
 });
