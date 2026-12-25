@@ -16,6 +16,7 @@ Serat is a local-first, Obsidian-alternative knowledge app (Tauri v2 + Vue 3, pl
 | 03 Design | SQ query language: grammar, lowering to SQL, conformance cases with the Dataview mapping (task #233) | grammar/sq.ebnf, grammar/lowering.md, grammar/conformance.md |
 | 04 Implementation | Coding standards (incl. the per-teammate worktree workflow), developer setup | docs/04-implementation/coding-standards.md, docs/04-implementation/dev-setup.md |
 | 05 Testing | Test plan (TC-nnn), benchmark vault shape and invocation, the reference machine budgets are measured on | docs/05-testing/test-plan.md, docs/05-testing/benchmark-vault.md, docs/05-testing/reference-machine.md |
+| 05 Testing | P2 gate protocol — DQL population, evidence per clause, the week, GO/NO-GO, traceability (task #238) | docs/05-testing/p2-gate-protocol.md |
 | 05 Testing | Benchmark vault generator — `cargo run --release -p vaultgen -- --preset 20k` | bench/vaultgen/, bench/README.md |
 | 01 Planning | P0 spike task list and status | docs/01-planning/tasks-p0-spike.md |
 | 06 Release | Runbook, rollback plan, release-note template, third-party notices for the shipped cMaps, fonts and dependencies (task #149) | docs/06-release/runbook.md, docs/06-release/rollback.md, docs/06-release/THIRD-PARTY-NOTICES.md |
