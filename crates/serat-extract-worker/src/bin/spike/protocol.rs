@@ -8,7 +8,8 @@ use std::time::Duration;
 
 use serat_extract_worker::contract::{
     Block, BlockKind, CellRange, Confinement, DocumentMeta, Done, EXIT_FAILED, Enforcement,
-    ExtractorId, FailureKind, Format, Locator, MAX_TITLE_BYTES, Message, PROTOCOL_VERSION, Request,
+    ExtractorId, FailureKind, Format, Locator, MAX_AUTHOR_BYTES, MAX_TITLE_BYTES, Message,
+    PROTOCOL_VERSION, Request,
 };
 use serat_extract_worker::sandbox::confine;
 use serat_extract_worker::versions::EXTRACTOR_VERSIONS;
@@ -85,18 +86,21 @@ fn block(format: Format, n: u32, text: String) -> Block {
 
 /// Metadata as a worker may send it, and as it may not.
 fn meta(mode: &str) -> Option<DocumentMeta> {
-    let title = match mode {
-        "meta" => "A title".to_owned(),
-        "long-title" => "x".repeat(MAX_TITLE_BYTES + 1),
-        "control-title" => "two\nlines".to_owned(),
-        _ => return None,
-    };
-    Some(DocumentMeta {
-        title: Some(title),
+    let mut meta = DocumentMeta {
+        title: Some("A title".to_owned()),
         author: Some("An author".to_owned()),
         created: Some("2026-01-02".to_owned()),
         modified: None,
-    })
+    };
+    match mode {
+        "meta" => {}
+        "long-title" => meta.title = Some("x".repeat(MAX_TITLE_BYTES + 1)),
+        "control-title" => meta.title = Some("two\nlines".to_owned()),
+        "long-author" => meta.author = Some("x".repeat(MAX_AUTHOR_BYTES + 1)),
+        "bad-date" => meta.created = Some("2026-02-30".to_owned()),
+        _ => return None,
+    }
+    Some(meta)
 }
 
 fn serve(mode: &str, format: Format, dir: &Path) -> io::Result<ExitCode> {

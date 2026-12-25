@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use serat_core::{AssetExtractor, AssetLocator, ExtractionOutcome, VaultError, VaultPath};
 use serat_extract::Extractor;
-use serat_extract::contract::{Limits, MAX_TITLE_BYTES, Message};
+use serat_extract::contract::{Limits, MAX_AUTHOR_BYTES, MAX_TITLE_BYTES, Message};
 use support::{Rig, hash_of, texts};
 
 const BYTES: &[u8] = b"Title\nfirst line\nsecond line\n";
@@ -142,7 +142,7 @@ fn an_entry_past_the_ceiling_is_a_miss_whatever_its_header_says() {
     }
 }
 
-/// The terminal line of the only entry.
+/// The title in the only entry's terminal line.
 fn cached_title(rig: &Rig) -> Option<String> {
     let entry = rig.cache_files().pop().expect("an entry");
     let text = std::fs::read_to_string(entry).expect("read");
@@ -163,12 +163,15 @@ fn metadata_is_cached_and_a_forged_one_is_a_miss() {
 
     let entry = rig.cache_files().pop().expect("an entry");
     let good = std::fs::read_to_string(&entry).expect("read");
-    for forged in [
-        "x".repeat(MAX_TITLE_BYTES + 1),
-        "two\\nlines".to_owned(),
-        String::new(),
+    for (field, forged) in [
+        ("A title", "x".repeat(MAX_TITLE_BYTES + 1)),
+        ("A title", "two\\nlines".to_owned()),
+        ("A title", String::new()),
+        ("An author", "x".repeat(MAX_AUTHOR_BYTES + 1)),
+        ("2026-01-02", "2026-02-30".to_owned()),
     ] {
-        std::fs::write(&entry, good.replace("A title", &forged)).expect("forge");
+        assert_eq!(good.matches(field).count(), 1, "{field}");
+        std::fs::write(&entry, good.replace(field, &forged)).expect("forge");
         assert!(!extractor.is_current("application/pdf", hash), "{forged}");
         assert_eq!(texts(extractor.extract(&path, hash)), first);
         assert_eq!(cached_title(&rig).as_deref(), Some("A title"));
@@ -177,7 +180,7 @@ fn metadata_is_cached_and_a_forged_one_is_a_miss() {
 
 #[test]
 fn metadata_a_worker_may_not_send_is_a_protocol_violation() {
-    for mode in ["long-title", "control-title"] {
+    for mode in ["long-title", "control-title", "long-author", "bad-date"] {
         let rig = Rig::new();
         let (path, hash) = rig.write("a.pdf", BYTES);
         let outcome = rig.extractor(mode).extract(&path, hash);
