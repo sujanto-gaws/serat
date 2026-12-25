@@ -22,19 +22,24 @@ owner: lead
 |---|---|---|---|---|
 | 219 | `[P2/design] Linux cold start: split s_shell with marks, then the webkit2gtk bootstrap and the post-paint tree listing` (RISK-016) | architect (as in the P1 list; implementation tasks open after the ruling) | D5: after M2 | pending |
 | 227 | `[P2/design] Theming study` | frontend-designer | — | **merged** 6636af3 (in the P1 list too) |
-| 230 | `[P2/impl] Move overlays, viewers, status strip and pane chrome onto token roles; fix the three light-theme AA failures` (theming task 2) | vue-frontend-dev | — | in progress, branch task/p2-230-token-roles |
+| 230 | `[P2/impl] Move overlays, viewers, status strip and pane chrome onto token roles; fix the three light-theme AA failures` (theming task 2) | vue-frontend-dev | — | **merged** 3fb4da6 |
 | 231 | `[P2/lead] P2 plan` | lead | — | **merged** aefca55 |
-| 232 | `[P2/design] Type-note format, registry reload rule, 001_init.sql additions and INDEX_VERSION 14` (A.1) | architect | — | in progress, branch task/p2-232-type-notes |
-| 233 | `[P2/design] grammar/sq.ebnf, grammar/lowering.md, grammar/conformance.md` (B.1) | architect | — | in progress, branch task/p2-233-sq-grammar |
-| 234 | `[P2/design] Field patch contract: range, base hash, stale refusal, append order, view-write echo, unified undo, RISK-001 ruling` (C.1) | architect | — | in progress, branch task/p2-234-patch-contract |
-| 235 | `[P2/design] contracts/extractor.rs, cache layout, format-parser placement, orchestrator ruling, format order` (D.1) | architect | — | in progress, branch task/p2-235-extractor-contract |
-| 236 | `[P2/req] FR-STR-01 kinds and coercion-failure criterion; US-09/US-10 checked` (A.2) | product-analyst | 232 | pending |
-| 237 | `[P2/test] Dataview corpus intake and the conformance runner skeleton` (B.6, B.3) | test-engineer | D2 export, 233 | pending |
-| 238 | `[P2/test] P2 gate protocol` (§6) | test-engineer | 233, 234 | pending |
-| 239 | `[P2/design] Dark token set and theme-matrix contrast table` (theming task 1) | frontend-designer | — | pending |
-| 240 | `[P2/impl] Type registry, inline-field indexing with the fence exclusion, typed coercion, schema additions, INDEX_VERSION 14` (A.3) | rust-core-dev | 232, 236 | pending |
-| 241 | `[P2/design+impl] Review and accept ADR-0018, then FR-VLT-12 online-only files` (F.2) | architect with the four implementing roles' review, then rust-core-dev and tauri-app-dev | D7: after M1 | pending |
-| 242 | `[P2/test] NFR-PRF-05 and NFR-PRF-09 budget jobs (ADR-0019)` (F.4) | test-engineer | 233, 235 | pending |
-| 243 | `[P2/lead] P2 kickoff docs: decisions D1–D7 recorded, this list, the status file, charter gate wording` | lead | 231 | in review, branch task/p2-243-kickoff-docs |
+| 232 | `[P2/design] Type-note format, registry reload rule, 001_init.sql additions and INDEX_VERSION 14` (A.1) | architect | — | **merged** c0dc55f (ADR-0021; re-authored as task/p2-232-type-notes-r) |
+| 233 | `[P2/design] grammar/sq.ebnf, grammar/lowering.md, grammar/conformance.md` (B.1) | architect | — | **merged** 024dd14 (ADR-0022; 59 conformance cases after #245) |
+| 234 | `[P2/design] Field patch contract: range, base hash, stale refusal, append order, view-write echo, unified undo, RISK-001 ruling` (C.1) | architect | — | **merged** f0b9e98 (ADR-0008 Amendment 1) |
+| 235 | `[P2/design] contracts/extractor.rs, cache layout, format-parser placement, orchestrator ruling, format order` (D.1) | architect | — | **merged** 8626075 (ADR-0024; rebased as task/p2-235-extractor-contract-r2) |
+| 236 | `[P2/req] FR-STR-01 kinds and coercion-failure criterion; US-09/US-10 checked` (A.2) | product-analyst | 232 | **merged** ff9757b (PRD v1.16) |
+| 237 | `[P2/test] Dataview corpus intake and the conformance runner skeleton` (B.6, B.3) | test-engineer | D2 export, 233 | pending (D2 export still owed) |
+| 238 | `[P2/test] P2 gate protocol` (§6) | test-engineer | 233, 234 | approved, in the gate (task/p2-238-gate-protocol-r) |
+| 239 | `[P2/design] Dark token set and theme-matrix contrast table` (theming task 1) | frontend-designer | — | **merged** 318b8c5 |
+| 240 | `[P2/impl] Type registry, inline-field indexing with the fence exclusion, typed coercion, schema additions, INDEX_VERSION 14` (A.3) | rust-core-dev | 232, 236, 245 | in progress: PR A `task/p2-240a-inline-fields` (parser fixes, positions, literals, schema 14); PR B type notes and registry next; A and B land together under INDEX_VERSION 14 |
+| 241 | `[P2/design+impl] Review and accept ADR-0018, then FR-VLT-12 online-only files` (F.2) | architect, then rust-core-dev, tauri-app-dev and vue-frontend-dev (each records its ADR-0018 objections first) | D7: after M1 | part 1 **merged** 0e00f92 (ADR-0018 accepted pending role objections; briefs A/B/C); part 2 after M1 |
+| 242 | `[P2/test] NFR-PRF-05 and NFR-PRF-09 budget jobs (ADR-0019)` (F.4) | test-engineer | 233, 235, 240 | pending (needs the SQ executor from #240/B.2 for a query to time) |
+| 243 | `[P2/lead] P2 kickoff docs: decisions D1–D7 recorded, this list, the status file, charter gate wording` | lead | 231 | **merged** 67ec666 |
+| 244 | `[P2/impl] Extractor sandbox spike: Linux syscall filter and memory cap, Windows job object, macOS sandbox for the extraction child` (NFR-SEC-03; from ADR-0024) | rust-core-dev | 235 | pending |
+| 245 | `[P2/design] ADR-0021 Amendment 1 (task-line fields, bracketed grammar, inferred dates, quoted scalars, stale mark), ADR-0008 A1 narrowed for views, ADR-0022 touch` (from the #240 implementability review and PRD v1.16) | architect | 233, 236 | **merged** 7a53c3b |
+| 246 | `[P2/req] PRD v1.17: HTML-block and link exclusions, quoted scalars, fields.on_task, Dataview claims corrected, cell-edit write path blocked on two-pane undo` | product-analyst | 245 | approved, queued for the gate (task/p2-246-prd-v1-17) |
+| 247 | `[P2/test] vitest job in ci.yml on ubuntu and Windows (gate.needs): TC-033 front-end undo cases, theme-matrix tests, the app unit suite` (prerequisite named by #238) | test-engineer | 238 | pending |
+| 248 | `[P2/lead] Status refresh 2 and task list at 7a53c3b; plan F.4 corrected` | lead | — | this change |
 
 Tasks for B.2 onward, C.2 onward and D.2 onward open when their design task merges (plan §9).
