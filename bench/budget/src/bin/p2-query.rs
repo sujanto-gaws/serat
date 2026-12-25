@@ -2,7 +2,9 @@
 //! (TC-036, tasks #276 and #242; FR-STR-06, US-11, C-06; ADR-0010, ADR-0019, ADR-0022
 //! Amendment 1).
 //!
-//! One query for each shape class of the lowering. The clock covers what serat-app's
+//! At least one query for each shape class of the lowering, the slowest bound ones found
+//! included. The list is a floor: a bound shape found slower is added to it. Each query's
+//! row count is pinned, so an empty or short result cannot pass. The clock covers what serat-app's
 //! `QueryService` does with cached table sizes, on a warm read connection: snapshot,
 //! compile against the live registry, bind, run and read every row with its
 //! provenance. It composes the two crates itself, because a bench may not link
@@ -14,10 +16,14 @@
 //! those rollups is held to the limit in its place. The exemption is read from the
 //! `Plan` and the estimate, never from the shape's name.
 //!
-//! `--assert` makes a miss fail the run; without it the figures are reported.
+//! `--assert` makes a miss fail the run. It takes the shapes the budgets gate waits for;
+//! `--assert --owed` takes the rows of [`OWED`], breaches already on `main`, which fail
+//! in a job outside the gate until their task lands (ADR-0019 amendment of 2026-12-25,
+//! task #297). With neither flag every shape is reported.
 //!
 //! ```text
 //! cargo run --release -p budget --bin p2-query -- --assert
+//! cargo run --release -p budget --bin p2-query -- --assert --owed
 //! ```
 
 use std::path::Path;
@@ -39,6 +45,8 @@ const ITERATIONS: usize = 50;
 struct Shape {
     name: &'static str,
     text: &'static str,
+    /// Rows the query returns on the 20k vault.
+    rows: usize,
     /// The query without its early rollups, for a shape that may be exempt.
     remainder: Option<&'static str>,
 }
@@ -47,6 +55,7 @@ const fn shape(name: &'static str, text: &'static str) -> Shape {
     Shape {
         name,
         text,
+        rows: 500,
         remainder: None,
     }
 }
@@ -74,9 +83,39 @@ const SHAPES: &[Shape] = &[
         "open-tasks",
         "from tasks where not done select text, due, note.title sort due",
     ),
+    Shape {
+        name: "group-by",
+        text: "from notes group by status select status, count()",
+        rows: 7,
+        remainder: None,
+    },
     shape(
-        "group-by",
-        "from notes group by status select status, count()",
+        "group-by-two-keys",
+        "from notes group by status, owner select status, owner, count()",
+    ),
+    shape(
+        "all-notes-sort-by-field",
+        "from notes select title, status, due sort due",
+    ),
+    shape(
+        "open-tasks-sort-by-note-field",
+        "from tasks where not done select text, note.title, note.status sort note.status",
+    ),
+    shape(
+        "link-source",
+        "from backlinks([[{hub}]]) select title, status",
+    ),
+    shape(
+        "folder-sort-by-rollup",
+        "from folder:\"{folder}\" let n = rollup(out, count) select title, n sort n desc",
+    ),
+    shape(
+        "folder-sort-by-in-rollup",
+        "from folder:\"{folder}\" let n = rollup(in, count) select title, n sort n desc",
+    ),
+    shape(
+        "typed-sort-by-in-rollup",
+        "from type:project let n = rollup(in, count) select title, n sort n desc",
     ),
     shape(
         "board-rollup-after-limit",
@@ -94,9 +133,77 @@ const SHAPES: &[Shape] = &[
     Shape {
         name: "all-notes-sort-by-rollup",
         text: "from notes let n = rollup(out, count) select title, n sort n desc",
+        rows: 500,
         remainder: Some("from notes select title"),
     },
 ];
+
+/// A row that is red for a breach already on `main`.
+struct Owed {
+    name: &'static str,
+    task: &'static str,
+    /// p50 / p95 ms of the two sittings that put it here, on a shared container at load
+    /// 12 to 15. Not gate figures.
+    figures: &'static str,
+}
+
+const fn owed(name: &'static str, figures: &'static str) -> Owed {
+    Owed {
+        name,
+        task: "#297",
+        figures,
+    }
+}
+
+/// The closed owed list. The owning task's change takes a row out again; no row that
+/// was ever green may be put in.
+const OWED: &[Owed] = &[
+    owed(
+        "folder-sort-by-rollup",
+        "#242 review 192/304, #297 probe 174/224",
+    ),
+    owed(
+        "folder-sort-by-in-rollup",
+        "#297 probe 292/352, #242 fix round 208/258",
+    ),
+    owed(
+        "typed-sort-by-in-rollup",
+        "#242 review 168/208, #297 probe 159/214",
+    ),
+    owed(
+        "all-notes-sort-by-field",
+        "#242 review 137/163, #297 probe 112/138",
+    ),
+    owed(
+        "open-tasks-sort-by-note-field",
+        "#242 review 103/152, #297 probe 103/161",
+    ),
+];
+
+fn owed_row(name: &str) -> Option<&'static Owed> {
+    OWED.iter().find(|o| o.name == name)
+}
+
+/// What a run takes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// Every shape, judged by nothing.
+    Report,
+    /// The shapes not in [`OWED`], asserted.
+    Gated,
+    /// The rows of [`OWED`], asserted.
+    Owed,
+}
+
+impl Mode {
+    fn takes(self, name: &str) -> bool {
+        match self {
+            Mode::Report => true,
+            Mode::Gated => owed_row(name).is_none(),
+            Mode::Owed => owed_row(name).is_some(),
+        }
+    }
+}
 
 /// ADR-0022 Amendment 1 §1 (a) and (b). Clause (c) is the remainder's own gate.
 fn exempt(plan: &Plan, estimate: u64) -> bool {
@@ -139,6 +246,7 @@ fn timed(
     sizes: &TableSizes,
     name: &str,
     text: &str,
+    rows: usize,
 ) -> Result<(f64, bool), String> {
     let run = || once(reader, sizes, text).map_err(|e| e.to_string());
     for _ in 0..WARMUPS {
@@ -151,10 +259,16 @@ fn timed(
         last = run()?;
         samples.push(started.elapsed());
     }
+    if last.rows != rows {
+        return Err(format!(
+            "{name} returned {} rows, expected {rows}: {text}",
+            last.rows
+        ));
+    }
     let exempt = exempt(&last.plan, last.estimate);
     let p95 = samples.percentile(0.95);
     println!(
-        "{name:26} p50 {:7.1} ms  p95 {p95:7.1} ms  rows {:3}  estimate {:8}  exempt {:3}  {text}",
+        "{name:34} p50 {:7.1} ms  p95 {p95:7.1} ms  rows {:3}  estimate {:8}  exempt {:3}  {text}",
         samples.percentile(0.5),
         last.rows,
         last.estimate,
@@ -164,12 +278,22 @@ fn timed(
 }
 
 /// Every shape, then the names that are held to the limit and miss it.
-fn measure_all(work: &Path, assert: bool) -> Result<(), String> {
+fn measure_all(work: &Path, mode: Mode) -> Result<(), String> {
     let conn = schema::open(&index_path(work)).map_err(|e| e.to_string())?;
     let folder: String = conn
         .query_row(
             "SELECT substr(path, 1, instr(path, '/') - 1) FROM notes
               WHERE instr(path, '/') > 1 GROUP BY 1 ORDER BY count(*) DESC, 1 LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    // The most linked-to note, by path so that the link names one file.
+    let hub: String = conn
+        .query_row(
+            "SELECT substr(n.path, 1, length(n.path) - 3) FROM links l
+               JOIN notes n ON n.id = l.dst_note WHERE n.path LIKE '%.md'
+              GROUP BY n.id ORDER BY count(DISTINCT l.src_note) DESC, n.path LIMIT 1",
             [],
             |r| r.get(0),
         )
@@ -205,16 +329,22 @@ fn measure_all(work: &Path, assert: bool) -> Result<(), String> {
             misses.push(format!("{name} p95 {p95:.1} ms"));
         }
     };
-    for shape in SHAPES {
-        let text = shape.text.replace("{folder}", &folder);
-        let (p95, exempt) = timed(&reader, &sizes, shape.name, &text)?;
+    for shape in SHAPES.iter().filter(|s| mode.takes(s.name)) {
+        if let Some(row) = owed_row(shape.name) {
+            println!("{}: owed, task {} ({})", row.name, row.task, row.figures);
+        }
+        let text = shape
+            .text
+            .replace("{folder}", &folder)
+            .replace("{hub}", &hub);
+        let (p95, exempt) = timed(&reader, &sizes, shape.name, &text, shape.rows)?;
         if !exempt {
             judge(shape.name.to_owned(), p95);
         }
         match shape.remainder {
             Some(rest) => {
                 let name = format!("{}-remainder", shape.name);
-                let (p95, still) = timed(&reader, &sizes, &name, rest)?;
+                let (p95, still) = timed(&reader, &sizes, &name, rest, shape.rows)?;
                 if still {
                     return Err(format!("{name} is itself exempt, so nothing gates it"));
                 }
@@ -230,28 +360,39 @@ fn measure_all(work: &Path, assert: bool) -> Result<(), String> {
         }
     }
 
+    let set = match mode {
+        Mode::Owed => "owed",
+        Mode::Report | Mode::Gated => "gated",
+    };
     if misses.is_empty() {
-        println!("NFR-PRF-05: {gated} gated shapes, every p95 <= {LIMIT_MS} ms");
+        println!("NFR-PRF-05: {gated} {set} shapes, every p95 <= {LIMIT_MS} ms");
         return Ok(());
     }
     let report = format!(
-        "NFR-PRF-05: {} of {gated} gated shapes over {LIMIT_MS} ms: {}",
+        "NFR-PRF-05: {} of {gated} {set} shapes over {LIMIT_MS} ms: {}",
         misses.len(),
         misses.join("; ")
     );
-    if assert {
-        Err(report)
-    } else {
+    if mode == Mode::Report {
         println!("{report} (reported, not asserted: no --assert)");
         Ok(())
+    } else {
+        Err(report)
     }
 }
 
 fn run() -> Result<(), String> {
-    let assert = match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
-        [] => false,
-        [flag] if flag == "--assert" => true,
-        other => return Err(format!("unknown arguments {other:?}; expected --assert")),
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mode = match args.as_slice() {
+        [] => Mode::Report,
+        ["--assert"] => Mode::Gated,
+        ["--assert", "--owed"] => Mode::Owed,
+        other => {
+            return Err(format!(
+                "unknown arguments {other:?}; expected --assert [--owed]"
+            ));
+        }
     };
     let vault = ensure_vault("20k")?;
     let work = std::env::temp_dir().join(format!("p2-query-{}", std::process::id()));
@@ -259,7 +400,7 @@ fn run() -> Result<(), String> {
     let source = serat_vault::Vault::open(&vault.path).map_err(|e| e.to_string())?;
     rebuild(&source, &CommonMarkParser, &vault.path, &work).map_err(|e| e.to_string())?;
 
-    let measured = measure_all(&work, assert);
+    let measured = measure_all(&work, mode);
     let _ = std::fs::remove_dir_all(&work);
     measured
 }
@@ -322,5 +463,28 @@ mod tests {
         let narrowed =
             plan("from folder:\"a\" let n = rollup(out, count) select title, n sort n desc");
         assert!(!exempt(&narrowed, WARN_WORK + 1));
+    }
+
+    /// ADR-0019 amendment of 2026-12-25: every owed row names a shape and a task, and
+    /// the two asserting runs split the shapes between them.
+    #[test]
+    fn the_owed_list_and_the_gated_set_partition_the_shapes() {
+        for row in OWED {
+            assert_eq!(
+                SHAPES.iter().filter(|s| s.name == row.name).count(),
+                1,
+                "{}",
+                row.name
+            );
+            assert!(row.task.starts_with('#'), "{}", row.name);
+        }
+        for shape in SHAPES {
+            assert!(Mode::Gated.takes(shape.name) != Mode::Owed.takes(shape.name));
+            assert!(
+                shape.remainder.is_none() || Mode::Gated.takes(shape.name),
+                "{}: an exempt shape is not an owed one",
+                shape.name
+            );
+        }
     }
 }

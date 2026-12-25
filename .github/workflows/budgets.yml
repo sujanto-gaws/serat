@@ -632,13 +632,14 @@ jobs:
           path: bench/out/prf05-range-scan*.txt
           if-no-files-found: ignore
 
-  # TC-036 (task #242, NFR-PRF-05, C-06, ADR-0019, ADR-0022 Amendment 1): one 500-row query
-  # for each shape class of the SQ lowering over the 20k vault. Every shape is held to 100 ms
+  # TC-036 (task #242, NFR-PRF-05, C-06, ADR-0019, ADR-0022 Amendment 1): 500-row queries
+  # for each shape class of the SQ lowering over the 20k vault, the slowest bound ones found
+  # included. Every shape is held to 100 ms
   # p95 except one the plan and estimate mark exempt (full scan, a rollup before the limit,
   # above the warn tier); that one is reported and the same query without the rollup is held
   # in its place. BOTH LEGS ASSERT: ADR-0019 point 2 makes report-only earned from recorded
   # hosted runs and there are none yet (p2-gate-protocol.md §2.4). A regression gate; the
-  # gate figure is RM-1's.
+  # gate figure is RM-1's. The rows of the bin's `OWED` list run in the job after this one.
   prf05-query-shapes:
     name: "NFR-PRF-05 · every bound SQ query shape < 100 ms p95 at 20k (${{ matrix.os }})"
     needs: vault
@@ -667,6 +668,41 @@ jobs:
         with:
           name: prf05-query-shapes-${{ matrix.os }}
           path: bench/out/prf05-query-shapes*.txt
+          if-no-files-found: ignore
+
+  # The owed rows of TC-036 (ADR-0019 amendment of 2026-12-25, task #297): shapes already
+  # over 100 ms on main, each with its task and figures in the bin's `OWED` list. It asserts
+  # and STAYS RED until #297 lands: no `continue-on-error`, never report-only. It is left out
+  # of `budgets-gate` on purpose, so an unrelated PR is not blocked; the phase gate reads
+  # every row here as red. The owning task's PR moves a row back into the job above.
+  prf05-query-shapes-owed:
+    name: "NFR-PRF-05 · owed SQ shapes over 100 ms, task #297 (red until it lands; outside budgets-gate) (${{ matrix.os }})"
+    needs: vault
+    if: ${{ !inputs.prf01_diagnostic }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.92
+      - uses: Swatinem/rust-cache@v2
+      - name: Generate the 20k vault and assert its digest
+        run: cargo run --release -p vaultgen -- --preset 20k --force --expect 35fcb867759df4b8737af8914f798d81d77396dfe051f38140139d3779bd393e
+      - name: Measurement environment and gate_eligible
+        shell: bash
+        run: |
+          mkdir -p bench/out
+          cargo run --release -p budget --bin environment | tee bench/out/prf05-query-shapes-owed.env.txt || true
+      - name: Measure and assert the owed rows
+        shell: bash
+        run: cargo run --release -p budget --bin p2-query -- --assert --owed | tee bench/out/prf05-query-shapes-owed.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: prf05-query-shapes-owed-${{ matrix.os }}
+          path: bench/out/prf05-query-shapes-owed*.txt
           if-no-files-found: ignore
 
   # TC-035 (task #242, NFR-PRF-09): extraction throughput, counted apart from the rebuild.
@@ -907,6 +943,7 @@ jobs:
   # `needs.*` filter is a schema violation). editor-latency* are report-only and excluded.
   # prf04-full-rebuild and p1-external-change ARE included but are report-only jobs on hosted
   # Windows (ADR-0019): green means they measured. Their -linux twins assert (task #168).
+  # prf05-query-shapes-owed is also excluded, deliberately (ADR-0019 amendment, task #297).
   budgets-gate:
     name: "budgets · every gating job succeeded"
     if: always() && !inputs.prf01_diagnostic

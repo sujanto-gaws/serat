@@ -97,7 +97,7 @@ The report uses ADR-0019 §8's two columns and never merges them.
 
 | Budget | Measured | CI-asserted | Gate figure |
 |---|---|---|---|
-| NFR-PRF-05: 500 rows over 20,000 notes, under 100 ms p95 (TC-036) | The shape set of `p2-query` over the benchmark vault (typed range and fields; all notes paged and filtered; tag; folder; open tasks; group-by; rollup shown after the limit; sort by rollup over a type and over all notes); the worst bound shape gates, an exempt one is gated without its early rollups (ADR-0022 Amendment 1) | Job green on the gate head on a gate-eligible runner (ubuntu-latest), runner named | Determinate, gate-eligible `--profile reference` run on RM-1, scanner on |
+| NFR-PRF-05: 500 rows over 20,000 notes, under 100 ms p95 (TC-036) | Every query shape in the suite over the benchmark vault; the worst shape gates | Job green on the gate head on a gate-eligible runner (ubuntu-latest), runner named | Determinate, gate-eligible `--profile reference` run on RM-1, scanner on |
 | NFR-PRF-09: extraction throughput (TC-035) | Per format, MiB/s and pages/s, empty and full cache as separate arms (ADR-0024 §4). Never counted against NFR-PRF-04 | As above | As above |
 
 - **FR-STR-05's range scan** (TC-036-RANGE, `bench/budget/tests/range_scan.rs`, job `prf05-range-scan` on ubuntu-latest and windows-latest, both asserting) is one sub-case of the NFR-PRF-05 row. A green cell for it does not fill that row.
