@@ -126,14 +126,9 @@ fn allow_list() -> Result<BTreeMap<i64, Vec<SeccompRule>>, seccompiler::BackendE
 }
 // allow-list: end
 
-/// The supervisor's version list, for the pin below.
-#[cfg(test)]
-#[path = "../../../serat-extract/src/versions.rs"]
-mod versions;
-
 #[cfg(test)]
 mod tests {
-    use super::versions;
+    use crate::versions;
 
     /// ADR-0024 Amendment 1 §2: `SandboxViolation` is cached under the extractor's
     /// version, so a changed list needs those versions looked at. When this fails,
