@@ -169,7 +169,7 @@ The links table is not scanned per note: `ix_links_src` and `ix_links_dst` exist
 ### Decision
 
 1. **`links(dst_note, src_note)` replaces `links(dst_note)`** under the same name, `ix_links_dst`. `INDEX_VERSION` becomes 18, which costs one rebuild (ADR-0002). `ix_links_src` stays as it is.
-2. **An unfiltered `count` over `in` or `out` is lowered to a count over `links` alone.** Same rows, one statement, built-in functions only. `rollup(out.f, count)`, any filter and any other aggregate keep the general form.
+2. **An unfiltered `count` over `in` or `out` is lowered to a count over `links` alone.** One statement, built-in functions only. The rows are the same because the dropped joins to `notes` could neither remove nor repeat a neighbour. `src_note` and a non-NULL `dst_note` always name an existing note: both are foreign keys, enforced on every connection, and deleting a target sets `dst_note` to NULL. Unresolved links and tags are NULL and are excluded in both forms. A sidecar belongs to one asset, since its path is the asset's path plus `.md`. `rollup(out.f, count)`, any filter and any other aggregate keep the general form.
 
    ```sql
    -- in: b1 is the row, b2 its asset or NULL
@@ -212,7 +212,7 @@ The `out` count over a folder has the thinnest margin: its slowest runs were 95 
 
 **A rollup with a field, a filter or tasks, sorted on over a large folder, still misses, and no lowering tried here brings it under 100 ms.** Over `folder:"notes"`, with both link indexes widened, which is more than decision 1 gives: `rollup(out.est, sum)` 673 ms p50, `rollup(out.tasks[status != "done"].est, sum)` 369, `rollup(out[type = "meeting"], count)` 147; the same count over `in` took 41. Over `type:project` the task sum took 64. Amendment 1 binds these because a folder has an index, but an index that returns half the vault does not bound the work.
 
-They stay bound and are recorded misses until the PRD says otherwise. TC-036 should carry the first as a shape. **For product-analyst, a ruling and not a consequence of this amendment:** either keep them bound, or widen the exemption in NFR-PRF-05. Suggested wording for the second, replacing "one that visits every note or task without an index to narrow it, must compute a rollup for each":
+They stay bound, and they are owed rows of TC-036 **owned by #298**, in which product-analyst rules NFR-PRF-05 for these shapes: a lower class with its own bound, estimate and warn only, or a Should. **The phase gate is NO-GO until #298 closes** (p2-gate-protocol.md §2.4). If the ruling is estimate and warn only, suggested wording, replacing "one that visits every note or task without an index to narrow it, must compute a rollup for each":
 
 > one that must compute a rollup for each note or task it visits, where it either has no index to narrow it or the rollup reads more than the number of links,
 
@@ -230,7 +230,7 @@ The warn tier and the remainder conditions stay. An unfiltered `count` over a ty
 > **[P2/impl] #297 Lower link counts without joining notes, and join only deciding fields before the limit**
 > Serves NFR-PRF-05, NFR-PRF-03, FR-NAV-04, FR-STR-08, FR-STR-12. Honours ADR-0022 Amendment 2, ADR-0010, ADR-0003, ADR-0002, C-03. Blocked by #280 and #242. Two PRs; each moves the TC-036 rows it turns green from the owed list to the gated one (p2-gate-protocol.md §2.4).
 >
-> **PR 1, link counts (serat-index, serat-sq, serat-core).** `ix_links_dst` becomes `links(dst_note, src_note)`; `user_version` and `INDEX_VERSION` 18, with the version note in `001_init.sql`. Lower `rollup(in, count)` and `rollup(out, count)` with no field, filter or tasks as in decision 2; emit `sd` once, and only when an `out` count is used. `RollupPlan` says that a rollup reads links only; `estimate` charges it `R x (1 + D)`. Update lowering.md §5 pass 4 and §8, and architecture §4.4. Tests: conformance cases for a note linked twice, a self-link, a link to an asset with a sidecar, to both the asset and its sidecar, to an asset without one, an unresolved link and a tag; a plan test that `in` uses `ix_links_dst` as a covering index; R2's plan test unchanged. Rows: `folder` by `out` and by `in`, `type:project` by `in`.
+> **PR 1, link counts (serat-index, serat-sq, serat-core).** `ix_links_dst` becomes `links(dst_note, src_note)`; `user_version` and `INDEX_VERSION` 18, with the version note in `001_init.sql`. Lower `rollup(in, count)` and `rollup(out, count)` with no field, filter or tasks as in decision 2; emit `sd` once, and only when an `out` count is used. `RollupPlan` says that a rollup reads links only; `estimate` charges it `R x (1 + D)`. Update lowering.md §5 pass 4 and §8, and architecture §4.4. Tests: conformance cases for a note linked twice, a self-link, a link to an asset with a sidecar, to both the asset and its sidecar, to an asset without one, an unresolved link and a tag; **a differential test** that runs the general form and the link count, for `in` and for `out`, over every row of a generated vault and requires equal counts, with these targets present: an unresolved link (`dst_note` NULL), a target deleted after it was linked (set to NULL), and an online-only note (`local = 0`, which has a row and so counts); a plan test that `in` uses `ix_links_dst` as a covering index; R2's plan test unchanged. Rows: `folder` by `out` and by `in`, `type:project` by `in`.
 >
 > **PR 2, deciding fields (serat-sq, serat-core, serat-index).** Decision 3. `Plan` counts early and late pivots in place of `paged_pivot`; `estimate` as under *Consequences*; lowering.md §5 pass 5 and §8. A folded query is unchanged. Tests: the same rows and order as the statement that joins first, for a field that is sorted and shown, one read through a let, a view's `group by`, ties, missing values, and several tasks in one note; provenance columns unchanged. Rows: `from notes ... sort due`, open tasks `sort note.status`.
 >
@@ -238,4 +238,4 @@ The warn tier and the remainder conditions stay. An unfiltered `count` over a ty
 
 ### Objections recorded
 
-None yet; no teammate was consulted beyond the review of #242, which found the shapes. To confirm: rust-core-dev the lowering and the WAL figures through the real writer, product-analyst the ruling above.
+None yet; no teammate was consulted beyond the review of #242, which found the shapes. To confirm: rust-core-dev the lowering and the WAL figures through the real writer, product-analyst the ruling in #298.

@@ -201,11 +201,11 @@ The 0.90 was set by the #207 ruling before any hosted array existed, and it is k
 **Decision.** The unit is the **row** (one asserted shape or scenario), not the job. A job's passing rows assert inside `gate.needs` from its first merge. A row may assert in a second job outside `gate.needs`, its **owed list**, only while all of these hold:
 
 1. **The breach is already on `main`** and the PR that adds the row changes no product code.
-2. **It is not noise:** the row's median is over the limit in two separate sittings, both recorded with their conditions. A row that misses only at p95 stays gated and is judged by point 2.
-3. **A live task owns it.** The list is a closed constant in the bench code, and each entry names its task and its figures.
+2. **It is not noise:** the row's median is over the limit in two separate sittings, both recorded with their conditions, and **at least one is a hosted run or a run the harness calls determinate**. Two sittings on a loaded machine can agree and both be the load. Until it has that sitting a row is a **candidate**: it is listed with whoever is to measure it, and it is not yet excused. A row that misses only at p95 stays gated and is judged by point 2.
+3. **A live task owns it**, either to fix it or to rule on the requirement. The list is a closed constant in the bench code, and each entry names its task and its figures.
 4. **It still asserts.** The owed job fails while a row misses. It has no `continue-on-error` and never prints `REPORT-ONLY`: this is not point 2's class, whose reason is the runner. Here the reason is the product.
 
-**How it ends.** The owning task's PR moves the row back into the gated job and must be green there. Every gate report lists the owed rows as red, and **no phase gate is GO while the list has an entry.** If the owning task closes without the fix, a new owner is named in the same change, or the rows go back to the gated job.
+**How it ends.** The owning task's PR moves the row back into the gated job and must be green there. Where the owner is a ruling, the row then follows the PRD's new text. Every gate report lists the owed rows as red, and **no phase gate is GO while the list has an entry.** If the owning task closes without the fix, a new owner is named in the same change, or the rows go back to the gated job.
 
 **ADR-0013 is unchanged, condition 4 included.** It governs a change to the product. This rule covers only a change that adds a measurement.
 - A row that was green can never be listed. The change that turned it red is judged by ADR-0013, all five conditions.
