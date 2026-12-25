@@ -99,6 +99,15 @@ describe("sq fences inside callouts", () => {
   });
 });
 
+describe("query.focus on a collapsed callout", () => {
+  it("does nothing and says so", async () => {
+    const { view } = await open("> [!note]- T\n> ```sq\n> from a\n> ```\n\nend");
+    view.dispatch({ selection: { anchor: 0 } });
+    expect(focusQueryResult(view)).toBe(false);
+    expect(view.state.selection.main.head).toBe(0);
+  });
+});
+
 describe("#^id link targets", () => {
   const at = (text: string, needle: string) => text.indexOf(needle);
 
@@ -122,6 +131,38 @@ describe("#^id link targets", () => {
     const text = "---\nk: ^x\n---\n```\ny ^x\n```\n2^x\n";
     expect(blockOffsetsById(text, "^x")).toBeNull();
     expect(blockOffsetsById(text, "Heading")).toBeNull();
+  });
+
+  it.each([
+    ["a list line that looks like a closing fence", "```\n- ```\n^x\n```"],
+    ["a quoted line that looks like a closing fence", "```\n> ```\ny ^x\n```"],
+    ["indented code", "text\n\n    y ^x"],
+    ["a code span over two lines", "a `code\ny ^x` b"],
+    ["the middle of a paragraph", "y ^x\nmore"],
+    ["a heading, which the index gives no id", "## Title ^x"],
+    ["the middle of a quote", "> y ^x\n>\n> more"],
+  ])("does not take an id in %s, and finds the real one after it", (_, before) => {
+    const text = `${before}\n\nreal ^x`;
+    expect(blockOffsetsById(text, "^x")?.caret).toBe(text.indexOf("real ^x"));
+  });
+
+  it.each([
+    ["a line that opens with a backtick span", "```a``` b"],
+    ["an unclosed fence in a callout", "> [!note]\n> ```sq\n> from a"],
+    ["an unclosed fence in a list item", "- ```\n  code"],
+  ])("still finds ids after %s", (_, before) => {
+    const text = `${before}\n\nreal ^x`;
+    expect(blockOffsetsById(text, "^x")?.caret).toBe(text.indexOf("real ^x"));
+  });
+
+  it("takes a table's id, a task's, and a list item's before its nested list", () => {
+    for (const [text, line] of [
+      ["| a |\n|---|\n| b ^x |", "| b"],
+      ["- [ ] do ^x", "- [ ]"],
+      ["- top ^x\n  - sub", "- top"],
+    ]) {
+      expect(blockOffsetsById(text, "^x")?.caret).toBe(text.indexOf(line));
+    }
   });
 });
 

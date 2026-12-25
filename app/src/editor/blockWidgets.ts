@@ -40,6 +40,7 @@ import { hasResolutionEffect, innerOfLinkNode, linkKey, parseLinkInner, resoluti
 import { linkNodeAt } from "@/editor/links";
 import {
   calloutFences,
+  calloutFolded,
   calloutSlots,
   queryBlockExtension,
   queryFence,
@@ -1134,8 +1135,13 @@ const widgetTheme = EditorView.baseTheme({
   },
 });
 
+const isFolded = calloutFolded.of((state, from) => {
+  const line = state.doc.lineAt(from).text;
+  return (state.field(calloutFoldField).get(from) ?? parseCalloutHeader(line)?.fold) === "collapsed";
+});
+
 export function blockWidgetsExtension(): Extension {
   // `Prec.high`: an inline embed widget must win over the reveal plugin's hidden `![[`, which starts at the
   // same position and would otherwise swallow the whole widget.
-  return [resolutionsField, calloutFoldField, Prec.high(blockWidgetsField), widgetTheme, embedProbePlugin, ...queryBlockExtension()];
+  return [resolutionsField, calloutFoldField, Prec.high(blockWidgetsField), widgetTheme, embedProbePlugin, isFolded, ...queryBlockExtension()];
 }

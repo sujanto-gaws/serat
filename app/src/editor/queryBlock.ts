@@ -85,6 +85,9 @@ function calloutAt(state: EditorState, pos: number): SyntaxNode | null {
   return /^>\s?\[![\w-]+\]/.test(state.doc.lineAt(node.from).text) ? node : null;
 }
 
+/** Whether the callout starting at `from` is folded shut, so that nothing in it is drawn (blockWidgets.ts). */
+export const calloutFolded = Facet.define<(state: EditorState, from: number) => boolean>();
+
 /** For a block drawn inside a callout's widget: which of the callout's fences it stands for. */
 export const calloutSlots = new WeakMap<HTMLElement, number>();
 
@@ -145,6 +148,7 @@ export function focusQueryResult(view: EditorView): boolean {
   const fence = fenceFrom(view.state, line.from);
   if (!fence) return false;
   const callout = calloutAt(view.state, fence.from); // its whole source shows while the caret is in it
+  if (callout && view.state.facet(calloutFolded).some((folded) => folded(view.state, callout.from))) return false;
   const first = callout ? doc.lineAt(callout.from).number : doc.lineAt(fence.from).number - 1; // the opening fence
   const last = doc.lineAt(callout ? callout.to : fence.to).number;
   if (line.number >= first && line.number <= last) {
