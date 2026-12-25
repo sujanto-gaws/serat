@@ -3263,6 +3263,7 @@ dependencies = [
 name = "serat-app"
 version = "0.0.0"
 dependencies = [
+ "chrono",
  "dirs",
  "filepath",
  "libc",

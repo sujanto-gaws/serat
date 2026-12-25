@@ -323,6 +323,7 @@ mod tests {
             "search",
             "switcher_query",
             "backlinks",
+            "query",
             "resolve_links",
             "note_anchors",
             "open_tree",
