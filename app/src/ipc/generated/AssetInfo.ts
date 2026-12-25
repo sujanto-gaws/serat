@@ -33,4 +33,10 @@ sidecar_path: string | null,
  *
  * Implemented by task #98, reusing `asset.rs`'s `etag`.
  */
-etag?: string, };
+etag?: string, 
+/**
+ * `Some(false)`: the file is stored online only and was not opened, so there is
+ * no `etag` and the scheme answers 404. Absent where the platform gives no
+ * signal; never claim "stored locally" from that (ADR-0018 C7).
+ */
+local?: boolean, };

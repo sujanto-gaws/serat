@@ -29,7 +29,7 @@
 //! may be older than a remove already on the stream, and the overlay stops the removed
 //! name coming back.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::fold::fold_case;
 use crate::note::{NoteKind, SourceEntry};
@@ -137,6 +137,8 @@ pub struct TreeEntry {
     /// An asset whose sidecar note (`<name>.md`, ADR-0005) is folded into this entry
     /// and not listed separately (FR-BIN-03).
     pub sidecar: bool,
+    /// `Some(false)` for a file known to be online-only; `None` otherwise (ADR-0018).
+    pub local: Option<bool>,
 }
 
 /// One message of the tree stream, minus the two that are about the stream and not
@@ -191,6 +193,8 @@ impl SortKey {
 #[derive(Debug, Default)]
 struct DirState {
     names: HashMap<String, TreeKind>,
+    /// Names of the online-only files among them.
+    cold: HashSet<String>,
     order: BTreeSet<SortKey>,
 }
 
@@ -198,19 +202,38 @@ impl DirState {
     fn from_raw(raw: Vec<RawEntry>) -> Self {
         let mut state = Self::default();
         for entry in raw {
+            state.set_local(&entry.name, entry.local);
             state.insert(entry.name, entry.kind);
         }
         state
     }
 
+    /// `None` is "not looked", which changes nothing.
+    fn set_local(&mut self, name: &str, local: Option<bool>) {
+        match local {
+            Some(false) => {
+                self.cold.insert(name.to_owned());
+            }
+            Some(true) => {
+                self.cold.remove(name);
+            }
+            None => {}
+        }
+    }
+
     /// Insert, replacing an entry of the same name.
     fn insert(&mut self, name: String, kind: TreeKind) {
-        self.remove(&name);
+        self.drop_name(&name);
         self.order.insert(SortKey::new(&name, kind));
         self.names.insert(name, kind);
     }
 
     fn remove(&mut self, name: &str) {
+        self.cold.remove(name);
+        self.drop_name(name);
+    }
+
+    fn drop_name(&mut self, name: &str) {
         if let Some(kind) = self.names.remove(name) {
             self.order.remove(&SortKey::new(name, kind));
         }
@@ -237,6 +260,7 @@ impl DirState {
             name: name.to_owned(),
             kind,
             sidecar,
+            local: (kind != TreeKind::Dir && self.cold.contains(name)).then_some(false),
         })
     }
 
@@ -283,6 +307,9 @@ pub struct TreeModel {
     /// a directory removed and re-created is still a directory whose older reads
     /// describe a tree that no longer exists (ADR-0015 §1, obligation 1).
     removed: HashMap<String, u64>,
+    /// Full paths the index holds as online-only: what fills in entries the walk took no
+    /// stat for (ADR-0018 item 2).
+    not_local: HashSet<String>,
 }
 
 fn join(dir: &str, name: &str) -> String {
@@ -379,7 +406,24 @@ impl TreeModel {
         if self.removed_since(snapshot, dir) {
             return Vec::new();
         }
+        // A read that did not look keeps what was already known. With nothing known to be
+        // online-only, the usual case, no entry is looked at twice (FR-VLT-01).
+        let was_cold = self.dirs.get(dir).map(|old| &old.cold);
+        let keep: Vec<String> =
+            if self.not_local.is_empty() && was_cold.is_none_or(HashSet::is_empty) {
+                Vec::new()
+            } else {
+                raw.iter()
+                    .filter(|e| e.local.is_none())
+                    .filter(|e| {
+                        was_cold.is_some_and(|cold| cold.contains(&e.name))
+                            || self.not_local.contains(&join(dir, &e.name))
+                    })
+                    .map(|e| e.name.clone())
+                    .collect()
+            };
         let mut state = DirState::from_raw(raw);
+        state.cold.extend(keep);
         let mut added_dirs = Vec::new();
         for ((d, name), (generation, kind)) in &self.overlay {
             if d == dir && *generation > snapshot.0 {
@@ -395,7 +439,7 @@ impl TreeModel {
             }
         }
         if let Some(old) = self.dirs.get(dir) {
-            if old.names == state.names {
+            if old.names == state.names && old.cold == state.cold {
                 return Vec::new();
             }
             let gone: Vec<String> = old
@@ -434,11 +478,20 @@ impl TreeModel {
     /// directory's listing will carry the entry.
     pub fn upsert(&mut self, dir: &str, entry: RawEntry) -> Vec<TreeOp> {
         self.record(dir, &entry.name, Some(entry.kind));
-        let RawEntry { name, kind, .. } = entry;
+        let RawEntry {
+            name, kind, local, ..
+        } = entry;
+        let local = local.or_else(|| {
+            (!self.not_local.is_empty() && self.not_local.contains(&join(dir, &name)))
+                .then_some(false)
+        });
         let Some(previous) = self.dirs.get(dir).map(|s| s.names.get(&name).copied()) else {
             return Vec::new();
         };
-        let mut ops = self.change(dir, &name, |state| state.insert(name.clone(), kind));
+        let mut ops = self.change(dir, &name, |state| {
+            state.set_local(&name, local);
+            state.insert(name.clone(), kind);
+        });
         if previous == Some(TreeKind::Dir) && kind != TreeKind::Dir {
             self.drop_subtree(&join(dir, &name));
         }
@@ -452,6 +505,34 @@ impl TreeModel {
                     dir: child,
                     entries: Vec::new(),
                 });
+            }
+        }
+        ops
+    }
+
+    /// Replace the set of online-only paths, and say which listed entries now display
+    /// differently.
+    pub fn set_not_local(&mut self, paths: HashSet<String>) -> Vec<TreeOp> {
+        let mut changed: Vec<(&String, bool)> = paths
+            .difference(&self.not_local)
+            .map(|p| (p, false))
+            .chain(self.not_local.difference(&paths).map(|p| (p, true)))
+            .collect();
+        changed.sort();
+        let changed: Vec<(String, bool)> = changed
+            .into_iter()
+            .map(|(path, local)| (path.clone(), local))
+            .collect();
+        self.not_local = paths;
+        let mut ops = Vec::new();
+        for (path, local) in changed {
+            let (dir, name) = split(&path);
+            if self
+                .dirs
+                .get(dir)
+                .is_some_and(|state| state.names.contains_key(name))
+            {
+                ops.extend(self.change(dir, name, |state| state.set_local(name, Some(local))));
             }
         }
         ops
@@ -573,4 +654,40 @@ pub fn group_listings<'a>(
         (depth, dir.clone())
     });
     listings
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_online_only_set_marks_listed_and_later_entries_and_a_blind_read_keeps_it() {
+        let note = |name: &str| RawEntry::new(name, TreeKind::Note);
+        let cold = |ops: &[TreeOp]| -> Vec<(String, Option<bool>)> {
+            ops.iter()
+                .flat_map(|op| match op {
+                    TreeOp::Listing { entries, .. } => entries.clone(),
+                    TreeOp::Upsert { entry, .. } => vec![entry.clone()],
+                    TreeOp::Remove { .. } => Vec::new(),
+                })
+                .map(|e| (e.name, e.local))
+                .collect()
+        };
+        let mut model = TreeModel::new();
+        let snapshot = model.begin_snapshot();
+        model.list(snapshot, "", vec![note("a.md")]);
+        let marked = model.set_not_local(HashSet::from(["a.md".into(), "b.md".into()]));
+        assert_eq!(cold(&marked), [("a.md".to_owned(), Some(false))]);
+        // A walk that took no stat changes nothing.
+        assert!(model.list(snapshot, "", vec![note("a.md")]).is_empty());
+        assert_eq!(
+            cold(&model.upsert("", note("b.md"))),
+            [("b.md".to_owned(), Some(false))]
+        );
+        let cleared = model.set_not_local(HashSet::new());
+        assert_eq!(
+            cold(&cleared),
+            [("a.md".to_owned(), None), ("b.md".to_owned(), None)]
+        );
+    }
 }

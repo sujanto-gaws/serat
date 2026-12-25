@@ -39,6 +39,10 @@ path: string, } | { "kind": "path_escapes_vault",
 /**
  * The offending path, as given.
  */
+path: string, } | { "kind": "not_local", 
+/**
+ * Vault-relative path.
+ */
 path: string, } | { "kind": "not_found", 
 /**
  * Vault-relative path.

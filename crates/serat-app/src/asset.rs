@@ -31,18 +31,20 @@
 //! 7 literally on every platform: the open handle is asked where it really is, and
 //! the answer must be under the vault root.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::UNIX_EPOCH;
 
-use serat_core::VaultPath;
+use serat_core::locality::is_local;
 use serat_core::mime::{OCTET_STREAM, VIEWABLE, is_viewable, mime_for_extension};
 use serat_core::verbatim::strip_verbatim;
+use serat_core::{VaultError, VaultPath};
 
 use serat_vault::Vault;
 
+use crate::error::from_vault_error;
 use crate::ipc::{AssetInfo, IpcError};
 use crate::nav_guard::Platform;
 
@@ -182,15 +184,41 @@ struct Opened {
     etag: String,
 }
 
-/// Steps 6 and 7. `None` is the only refusal and carries no detail.
-fn locate(vault: &Vault, path: &VaultPath) -> Option<Opened> {
-    let absolute = vault.resolve(path).ok()?;
+/// Why steps 6 and 7 gave no file. The scheme answers 404 to both.
+#[derive(Debug)]
+enum Refused {
+    /// Missing or refused, with no detail.
+    Missing,
+    /// Online-only, so it was not opened (ADR-0018 item 9). Not a security control.
+    NotLocal(VaultError),
+}
+
+impl Refused {
+    /// The command answer: `asset_info` and `read_asset_range` say why an online-only
+    /// file was not read, and nothing about any other refusal.
+    fn into_ipc(self, path: &VaultPath) -> IpcError {
+        match self {
+            Self::Missing => IpcError::NotFound {
+                path: path.to_string(),
+            },
+            Self::NotLocal(err) => from_vault_error(err),
+        }
+    }
+}
+
+/// Steps 6 and 7. An online-only file is refused from step 6's own `lstat`, before
+/// anything opens it.
+fn locate(vault: &Vault, path: &VaultPath) -> Result<Opened, Refused> {
+    let absolute = vault.resolve_cold(path).map_err(|err| match err {
+        VaultError::NotLocal { .. } => Refused::NotLocal(err),
+        _ => Refused::Missing,
+    })?;
     if !absolute.starts_with(vault.root()) {
-        return None;
+        return Err(Refused::Missing);
     }
     let file = open_verified(&absolute, vault)?;
-    let meta = file.metadata().ok()?;
-    Some(Opened {
+    let meta = file.metadata().map_err(|_| Refused::Missing)?;
+    Ok(Opened {
         size: meta.len(),
         etag: validator(&meta),
         file,
@@ -218,18 +246,28 @@ fn validator(meta: &fs::Metadata) -> String {
 /// After the handle's own path is read back and found under the root, the
 /// ignored-directory rule is re-run on that *real* relative path: a directory
 /// swapped for a link into `.serat/` after step 5 is caught here.
-pub(crate) fn open_verified(absolute: &Path, vault: &Vault) -> Option<File> {
-    let mut options = OpenOptions::new();
-    options.read(true);
+fn open_verified(absolute: &Path, vault: &Vault) -> Result<File, Refused> {
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
-    }
+    let flags = libc::O_NONBLOCK | libc::O_NOFOLLOW;
     // Windows: no reparse flag. A final-component link is followed by the open and
     // the handle's final path below says where it really landed; refusing every
     // reparse point would also refuse OneDrive Files-On-Demand placeholders.
-    let file = options.open(absolute).ok()?;
+    #[cfg(not(unix))]
+    let flags = 0;
+    // serat-vault's gate: it re-tests locality on the handle before any read.
+    let rel = relative_to_root(absolute, vault.root()).ok_or(Refused::Missing)?;
+    let rel = rel.to_str().ok_or(Refused::Missing)?.replace('\\', "/");
+    let file = vault
+        .open_cold(absolute, &rel, flags)
+        .map_err(|err| match err {
+            VaultError::NotLocal { .. } => Refused::NotLocal(err),
+            _ => Refused::Missing,
+        })?;
+    contained(file, vault).ok_or(Refused::Missing)
+}
+
+/// The containment half of step 7, on the open handle.
+fn contained(file: File, vault: &Vault) -> Option<File> {
     if !file.metadata().ok()?.is_file() {
         return None;
     }
@@ -548,7 +586,7 @@ pub(crate) fn serve(
     };
 
     // Steps 6-7.
-    let Some(mut opened) = locate(vault, &path) else {
+    let Ok(mut opened) = locate(vault, &path) else {
         return not_found(platform);
     };
 
@@ -634,7 +672,8 @@ pub(crate) fn handle(
 /// # Errors
 ///
 /// [`IpcError::NotFound`] for anything that is missing or refused, with no
-/// distinction (a refusal gets no detail on this path either).
+/// distinction (a refusal gets no detail on this path either). An online-only file is
+/// not opened: it answers with `local: Some(false)` and no `etag`.
 pub(crate) fn info(vault: &Vault, path: &VaultPath) -> Result<AssetInfo, IpcError> {
     let missing = || IpcError::NotFound {
         path: path.to_string(),
@@ -642,16 +681,26 @@ pub(crate) fn info(vault: &Vault, path: &VaultPath) -> Result<AssetInfo, IpcErro
     if !under_no_ignored_dir(vault, path.parent()) {
         return Err(missing());
     }
-    let opened = locate(vault, path).ok_or_else(missing)?;
+    let (size, etag, local) = match locate(vault, path) {
+        Ok(opened) => (
+            opened.size,
+            Some(opened.etag),
+            opened.file.metadata().ok().and_then(|meta| is_local(&meta)),
+        ),
+        // The refusal carries the size from the stat it was made on.
+        Err(Refused::NotLocal(VaultError::NotLocal { size, .. })) => (size, None, Some(false)),
+        Err(refused) => return Err(refused.into_ipc(path)),
+    };
     let mime = mime_for_extension(&path.extension().unwrap_or_default()).unwrap_or(OCTET_STREAM);
     Ok(AssetInfo {
         path: path.to_string(),
         mime: mime.to_owned(),
-        bytes: opened.size,
+        bytes: size,
         viewable: is_viewable(mime),
         sidecar_path: sidecar_of(vault, path),
         // The scheme's ETag, verbatim (ADR-0017 Amendment 1): `"<size hex>-<mtime ns hex>"`.
-        etag: is_viewable(mime).then_some(opened.etag),
+        etag: etag.filter(|_| is_viewable(mime)),
+        local,
     })
 }
 
@@ -688,7 +737,8 @@ fn sidecar_of(vault: &Vault, path: &VaultPath) -> Option<String> {
 /// # Errors
 ///
 /// [`IpcError::NotFound`] for every refusal; [`IpcError::AssetChanged`] on a validator
-/// mismatch; [`IpcError::Io`] if the read fails.
+/// mismatch; [`IpcError::NotLocal`] for an online-only file, which is not opened; [`IpcError::Io`] if
+/// the read fails.
 pub(crate) fn read_range(
     vault: &Vault,
     budget: &ByteBudget,
@@ -715,7 +765,7 @@ fn read_range_with(
         path: path.to_string(),
     };
     viewable_mime(vault, path).ok_or_else(missing)?;
-    let mut opened = locate(vault, path).ok_or_else(missing)?;
+    let mut opened = locate(vault, path).map_err(|refused| refused.into_ipc(path))?;
     if let Some(expected) = if_match
         && expected != opened.etag
     {

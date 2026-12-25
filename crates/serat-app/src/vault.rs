@@ -100,6 +100,8 @@ impl Latch {
 pub struct VaultThread {
     stop: Arc<AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
+    /// The watcher's queue, which the application may also feed.
+    queue: Arc<WorkQueue>,
 }
 
 impl VaultThread {
@@ -137,15 +139,33 @@ impl VaultThread {
     {
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
+        let queue = Arc::new(WorkQueue::new());
+        let thread_queue = Arc::clone(&queue);
 
         let handle = std::thread::Builder::new()
             .name("serat-vault".to_owned())
-            .spawn(move || run(&vault, &on_stage, &thread_stop, live.as_deref()))?;
+            .spawn(move || {
+                run(
+                    &vault,
+                    &on_stage,
+                    &thread_stop,
+                    &thread_queue,
+                    live.as_deref(),
+                );
+            })?;
 
         Ok(Self {
             stop,
             handle: Some(handle),
+            queue,
         })
+    }
+
+    /// The queue the thread consumes. A path pushed here is handled as one the watcher
+    /// reported (ADR-0018 C6).
+    #[must_use]
+    pub fn queue(&self) -> Arc<WorkQueue> {
+        Arc::clone(&self.queue)
     }
 
     /// Ask the thread to stop and wait for it, for at most `deadline`. Returns whether it
@@ -211,11 +231,15 @@ pub trait Live: Send + Sync {
 const IDLE_TICK: Duration = Duration::from_millis(50);
 
 /// The thread body, in the order §3.4 requires.
-fn run<F: Fn(Stage)>(vault: &Arc<Vault>, on_stage: &F, stop: &AtomicBool, live: Option<&dyn Live>) {
-    let queue = Arc::new(WorkQueue::new());
-
+fn run<F: Fn(Stage)>(
+    vault: &Arc<Vault>,
+    on_stage: &F,
+    stop: &AtomicBool,
+    queue: &Arc<WorkQueue>,
+    live: Option<&dyn Live>,
+) {
     // 1. Watcher first. A failure is reported and is not fatal.
-    let watcher = match Watcher::start(vault, Arc::clone(&queue), WatcherConfig::default()) {
+    let watcher = match Watcher::start(vault, Arc::clone(queue), WatcherConfig::default()) {
         Ok(watcher) => {
             on_stage(Stage::WatcherRegistered);
             Some(watcher)

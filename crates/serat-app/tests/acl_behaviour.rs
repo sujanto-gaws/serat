@@ -28,6 +28,8 @@
 //! project's CI -- and deserves recording on its own. Either way it exercises
 //! `write_file`, the one granted command ADR-0012's hand-run probe never touched
 //! (F-347).
+// Test code reads its own fixtures (ADR-0018 C1).
+#![allow(clippy::disallowed_methods)]
 #![cfg(not(windows))]
 
 use std::sync::Arc;
