@@ -52,16 +52,17 @@ const DOC = readFileSync(join(__dirname, "__fixtures__/live-preview-all.md"), "u
 // loaded machine a new state or view can hold a partial tree. Every test that reads the tree, or
 // decorations built from it, finishes the parse first. The deadline only bounds a parser that hangs.
 const PARSE_DEADLINE_MS = 30_000;
+const PARSE_INCOMPLETE = `parse incomplete after ${PARSE_DEADLINE_MS / 1000} s`;
 
 /** A copy of `state` whose `syntaxTree` covers the document (`ensureSyntaxTree` alone leaves the field stale). */
 function parsed(state: EditorState): EditorState {
-  expect(ensureSyntaxTree(state, state.doc.length, PARSE_DEADLINE_MS)).not.toBeNull();
+  expect(ensureSyntaxTree(state, state.doc.length, PARSE_DEADLINE_MS), PARSE_INCOMPLETE).not.toBeNull();
   return state.update({}).state;
 }
 
 /** Finishes the view's parse and dispatches, so that the plugins redecorate. */
 function finishParse(view: EditorView): void {
-  expect(forceParsing(view, view.state.doc.length, PARSE_DEADLINE_MS)).toBe(true);
+  expect(forceParsing(view, view.state.doc.length, PARSE_DEADLINE_MS), PARSE_INCOMPLETE).toBe(true);
 }
 
 function mountWith(props: { livePreview: boolean }) {
@@ -249,7 +250,7 @@ describe("reveal plugin and the parser", () => {
     });
     view.dispatch({ selection: { anchor: big.length - 3 }, effects: EditorView.scrollIntoView(big.length - 3) });
     const heading = () => view.dom.querySelector(".cm-line.serat-h1");
-    if (heading()) return view.destroy(); // jsdom parsed it all in the first slice: nothing to advance
+    expect(heading(), "precondition: the first parse must stop before the late heading").toBeNull();
     expect(syntaxTree(view.state).length).toBeLessThan(big.length);
     finishParse(view);
     expect(heading()).not.toBeNull();
