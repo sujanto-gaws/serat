@@ -41,7 +41,7 @@ pub use check::{QuickCheck, quick_check};
 pub use checkpoint::{
     Activity, Bounds, BusyGuard, CheckpointStats, RoundPhase, RunKind, WalHealth, overlap_kind,
 };
-pub use extraction::{ExtractionQueue, OffReason, QueueOptions};
+pub use extraction::{ExtractionQueue, IdleGate, OffReason, QueueOptions};
 pub use fts_probe::FtsProbe;
 pub use identity::canonical_root;
 pub use incremental::{IndexHandle, apply, parse_pool_threads};

@@ -20,6 +20,15 @@ Cited requirement IDs are the ones a component exists to satisfy; screen specs i
 
 **Refused-names count and panel** (`typography.small`, `ui`; specified in `screens/file-tree.md`, section *Names not shown*; FR-VLT-01, NFR-SEC-06, US-01). A text button in the strip, `N names not shown` (`1000+` at the cap, nothing at none or absent), led by a 6px `accent-error` dot, announced through a separate visually hidden polite `role="status"` node (1s-debounced; the button text itself updates immediately and is not inside the region). It toggles a non-modal `role="dialog"` panel (overlay chrome per §5: `bg-overlay`, hairline, `radius.md`, `elevation.overlay`) listing each refused path (mono) with its reason (ui, `text-secondary`). It lives in the strip rather than the tree because the tree can be collapsed and the strip cannot. Palette command `Show names not shown` (`vault.refused-names`), no default binding.
 
+**Online-only count, list, mark and pane** (`typography.small`, `ui`; specified in `online-only-files.md`; copy in `index-state-copy.md`, section *Online-only files*; FR-VLT-12, US-43, NFR-USE-01). In the strip after the refused-names count: a text button with the cloud mark, absent at none or zero, toggling the same non-modal dialog chrome with paths (mono), sizes and one `Open` per row, in pages of 500. Palette command `Show files online only` (`vault.online-only`), no default binding. The components:
+
+| Component | Variants and states |
+|---|---|
+| Cloud mark | tree row, switcher row, pane, strip, embed placeholder; `text-secondary`, decorative |
+| Online-only pane | waiting, downloading (indeterminate, determinate), failed, gone, error |
+| Online-only placeholder (embed, transclusion, preview) | online only, downloading, failed |
+| Online-only list | loaded, empty, paged, index not ready, failed |
+
 ---
 
 ## 2. Navigation
@@ -138,6 +147,12 @@ Every P1 default binding, in one place, so it can be checked once for the regist
 | `↑` `↓` `PageUp` `PageDown` `Home` `End` | Scroll the list (native, on the list container) |
 
 Opening it has no default chord: `↵`/`Space` on the focused strip count, or the palette command `Show names not shown`.
+
+### Local to the online-only pane (`when` that pane has focus)
+
+| Binding | Command |
+|---|---|
+| `Esc` | Cancel the download (only while one is running) |
 
 ### Local to the backlinks list (`when` backlinks-focused)
 
