@@ -206,7 +206,7 @@ A required `due` that a note has only on a task line is therefore reported as mi
 - **Line form:** `key:: value`, after indentation and at most one list marker with its checkbox. The value runs to the end of the line, or to the first bracketed field on it, and never includes a trailing block reference (` ^id`).
 - **Bracketed form:** `[key:: value]` or `(key:: value)`, anywhere in a line. The key directly follows the opening bracket. The value runs to the matching closer **on the same line**. Brackets of the same kind inside the value are counted, so they must balance. A bracket after a backslash or inside a code span is not counted.
 
-Values are trimmed. An empty value gives no field. Rules for the hard cases:
+Values are trimmed. An empty value gives no field. **A value that is wholly inside one pair of matching quotes, with no such quote within, loses them and is inferred as text, as in frontmatter.** So `due:: "2026-01-09"` stores `2026-01-09` with `lit_kind` `text`, and a declared `date` accepts it. The shipped parser keeps the quotes. The value's byte range still includes them. Rules for the hard cases:
 
 1. **Fields never overlap or nest.** The scan goes left to right and resumes after the closer of an accepted field. After a refused opener it resumes at the next character.
 2. **An occurrence inside a link, an image or a wikilink is not a field.** The reverse is allowed: a value may contain links.
@@ -231,9 +231,11 @@ Values are trimmed. An empty value gives no field. Rules for the hard cases:
 | `note:: see [due:: 2026-01-01] first` | `note` = `see`, `due` = `2026-01-01` |
 | `note:: [due:: 2026-01-01]` | `due` only; `note` is empty |
 | `owner:: [[Ann]], [[Bo]]` | `owner` = `[[Ann]], [[Bo]]`, text |
+| `due:: "2026-01-09"` | `due` = `2026-01-09`, text until declared a date |
+| `said:: "yes" and "no"` | `said` = `"yes" and "no"`, quotes kept |
 | `see the due:: 2026-01-01 line` | none: bare, in mid-sentence |
 
-Rule 3 may differ from Dataview, which as we understand it drops the line field when the line has a bracketed one. That is not verified; the corpus (#237) will show whether it matters.
+Rule 3 differs from Dataview, which drops the line field when the line has a bracketed one. Serat then has one value more, cut at the bracket. conformance.md §5.2 lists it as `line-field-with-bracket`.
 
 `tasks.text` removes the byte ranges this scan found. It does not search the text again with a second pattern, which could disagree.
 
@@ -278,9 +280,14 @@ FR-STR-04 names code but not HTML among its exclusions. Product-analyst should a
 
 ### What #240 owes because of this amendment
 
-- `on_task` written by the indexer, and the `DEFAULT 0` that `schema/001_init.sql` carries until then removed, so that a writer that forgets the flag fails.
+- `on_task` and `types_stale` added to `schema/001_init.sql` as architecture §4.6 gives them, in the commit that sets version 14. `on_task` has no default, so a writer that forgets it fails.
 - A parser test for every row of the two tables above, and for a field in code and in HTML inside a list item.
 - The property test of §3, and a test that deletes a type note.
+- `the_task_rollup_takes_the_first_occurrence`: two `due` on one task line; `tasks.due` is the first.
+- `a_required_field_only_on_a_task_line_is_reported_missing`.
+- `an_inline_field_without_a_block_is_skipped_and_the_batch_commits`: the other operations of the batch are in the index.
+- `a_query_on_a_stale_type_is_refused`: insert the mark by hand; a query on that type and one on an untyped source are refused as retryable, and one on another type runs. Owed even if the fallback is not used.
+- If the fallback is used, `recoercion_resumes_after_a_crash`: stop between two of its transactions and reopen; the rows equal a full rebuild and the mark is gone.
 - **The frontmatter range fixes of ADR-0008 Amendment 1 §2 must cover `type`, `title` and flow lists**, not only ordinary scalars. `type: project # main` must bind to `project`. `title: Apollo # draft` must give `Apollo`. `lens: [pm, eng] # both` must be a list of two, where today the closing bracket is not last and the value is read as text.
 
 ### Consequences of the amendment
@@ -295,7 +302,7 @@ FR-STR-04 names code but not HTML among its exclusions. Product-analyst should a
 
 ### Amendment tested against
 
-- **The edited DDL** in SQLite 3.55.0: it loads with §4.6's `types_stale`, and refuses a frontmatter row marked as on a task.
-- **The new conformance cases**, by hand-written SQL in the shape of lowering.md §5 over rows typed in from the fixture, not through a parser or compiler.
-- **The table in §2**, by a throwaway Python scanner. Its link and code ranges were found by pattern, not by comrak, so the rows that depend on them need the parser tests above.
+- **The DDL of architecture §4.6 for `on_task` and `types_stale`**, in a copy of `schema/001_init.sql` in SQLite 3.55.0: it loads, and refuses a frontmatter row marked as on a task.
+- **The two new conformance cases for task fields**, by hand-written SQL in the shape of lowering.md §5 over rows typed in from the fixture, not through a parser or compiler.
+- **The table in §2**, except its two quoted rows, by a throwaway Python scanner. Its link and code ranges were found by pattern, not by comrak, so the rows that depend on them need the parser tests above.
 - **Not tested:** a real vault's inline fields. The corpus (#237) is the case that would test this.

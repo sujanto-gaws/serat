@@ -219,8 +219,9 @@ The PRD allows less than Amendment 1 designed. **Where the two differ, this sect
 
 - **The core enforces this, not only the view.** Each case is refused as `NotEditable`, and no byte changes. serat-app refuses an undeclared key from the registry before it calls the vault. The planner refuses lists and repeated keys from the bytes it has just parsed, because the row's count can be stale.
 - **The command does not carry a list value in P2.** Adding the variant later is additive.
+- **The write-back task owes these tests**, each asserting `NotEditable` and an unchanged file: `a_list_cell_is_not_editable` (flow and block), `a_repeated_key_is_not_editable` (twice in the body, and once in each of frontmatter and body), and `an_undeclared_key_is_not_created` (absent, present with no value, and an untyped note). A fourth, `a_key_repeated_only_on_a_task_line_stays_editable`, guards the count.
 - §4 rules 3 to 5 stand for declared fields. The empty key order for untyped notes remains only as a way to test the planner.
-- **A single inline field stays editable**, in either form. In the bracketed form the new value must keep its brackets balanced. In both forms a value that would read back differently, for example because it contains a bracketed field, is `InvalidValue`.
+- **A single inline field stays editable**, in either form. If its value is quoted (ADR-0021 Amendment 1 §2), the write keeps the quotes, as in frontmatter. In the bracketed form the new value must keep its brackets balanced. In both forms a value that would read back differently, for example because it contains a bracketed field, is `InvalidValue`.
 - A task row's `due`, `owner` and `est` have no anchor and are read-only.
 
 **The parser fixes of §2 cover more than ordinary scalars.** Ending a value before a trailing comment, and allowing for spaces before the colon, must also apply to `type`, `title` and flow lists. These may be read on other paths than a plain field. The cases are in ADR-0021 Amendment 1; both fixes land with #240.
