@@ -670,13 +670,13 @@ jobs:
           path: bench/out/prf05-query-shapes*.txt
           if-no-files-found: ignore
 
-  # The owed rows of TC-036 (ADR-0019 amendment of 2026-12-25, task #297): shapes already
-  # over 100 ms on main, each with its task and figures in the bin's `OWED` list. It asserts
-  # and STAYS RED until #297 lands: no `continue-on-error`, never report-only. It is left out
+  # The owed rows of TC-036 (ADR-0019 amendment of 2026-12-25, tasks #297 and #298): shapes
+  # over 100 ms on main, or candidates, each with its task and figures in the bin's `OWED`
+  # list. It asserts and STAYS RED while a row misses: no `continue-on-error`, never report-only. It is left out
   # of `budgets-gate` on purpose, so an unrelated PR is not blocked; the phase gate reads
   # every row here as red. The owning task's PR moves a row back into the job above.
   prf05-query-shapes-owed:
-    name: "NFR-PRF-05 · owed SQ shapes over 100 ms, task #297 (red until it lands; outside budgets-gate) (${{ matrix.os }})"
+    name: "NFR-PRF-05 · owed SQ shapes, tasks #297 and #298 (red while one misses; outside budgets-gate) (${{ matrix.os }})"
     needs: vault
     if: ${{ !inputs.prf01_diagnostic }}
     strategy:
@@ -943,7 +943,7 @@ jobs:
   # `needs.*` filter is a schema violation). editor-latency* are report-only and excluded.
   # prf04-full-rebuild and p1-external-change ARE included but are report-only jobs on hosted
   # Windows (ADR-0019): green means they measured. Their -linux twins assert (task #168).
-  # prf05-query-shapes-owed is also excluded, deliberately (ADR-0019 amendment, task #297).
+  # prf05-query-shapes-owed is also excluded, deliberately (ADR-0019 amendment, tasks #297, #298).
   budgets-gate:
     name: "budgets · every gating job succeeded"
     if: always() && !inputs.prf01_diagnostic

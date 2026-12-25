@@ -114,6 +114,20 @@ const SHAPES: &[Shape] = &[
         "from folder:\"{folder}\" let n = rollup(in, count) select title, n sort n desc",
     ),
     shape(
+        "folder-sort-by-sum-rollup",
+        "from folder:\"{folder}\" let n = rollup(out.est, sum) select title, n sort n desc",
+    ),
+    shape(
+        "folder-sort-by-task-sum-rollup",
+        "from folder:\"{folder}\" let n = rollup(out.tasks[status != \"done\"].est, sum) \
+         select title, n sort n desc",
+    ),
+    shape(
+        "folder-sort-by-filtered-count",
+        "from folder:\"{folder}\" let n = rollup(out[type = \"meeting\"], count) \
+         select title, n sort n desc",
+    ),
+    shape(
         "typed-sort-by-in-rollup",
         "from type:project let n = rollup(in, count) select title, n sort n desc",
     ),
@@ -138,19 +152,21 @@ const SHAPES: &[Shape] = &[
     },
 ];
 
-/// A row that is red for a breach already on `main`.
+/// A row that is red for a breach already on `main`, or a candidate for one: it asserts
+/// here until a hosted or determinate sitting settles it.
 struct Owed {
     name: &'static str,
+    /// The task that fixes it or rules on the requirement.
     task: &'static str,
-    /// p50 / p95 ms of the two sittings that put it here, on a shared container at load
-    /// 12 to 15. Not gate figures.
+    /// p50 / p95 ms of the sittings so far, on a shared container at load 12 to 15. Not
+    /// gate figures.
     figures: &'static str,
 }
 
-const fn owed(name: &'static str, figures: &'static str) -> Owed {
+const fn owed(name: &'static str, task: &'static str, figures: &'static str) -> Owed {
     Owed {
         name,
-        task: "#297",
+        task,
         figures,
     }
 }
@@ -160,23 +176,43 @@ const fn owed(name: &'static str, figures: &'static str) -> Owed {
 const OWED: &[Owed] = &[
     owed(
         "folder-sort-by-rollup",
+        "#297",
         "#242 review 192/304, #297 probe 174/224",
     ),
     owed(
         "folder-sort-by-in-rollup",
+        "#297",
         "#297 probe 292/352, #242 fix round 208/258",
     ),
     owed(
         "typed-sort-by-in-rollup",
+        "#297",
         "#242 review 168/208, #297 probe 159/214",
     ),
     owed(
         "all-notes-sort-by-field",
+        "#297",
         "#242 review 137/163, #297 probe 112/138",
     ),
     owed(
         "open-tasks-sort-by-note-field",
+        "#297",
         "#242 review 103/152, #297 probe 103/161",
+    ),
+    owed(
+        "folder-sort-by-sum-rollup",
+        "#298",
+        "#297 probe 649 p50 (lowered SQL, script), #242 561/1014",
+    ),
+    owed(
+        "folder-sort-by-task-sum-rollup",
+        "#298",
+        "#297 probe 553 p50 (lowered SQL, script), #242 378/502",
+    ),
+    owed(
+        "folder-sort-by-filtered-count",
+        "#298",
+        "#297 probe 167 p50 (lowered SQL, script), #242 145/165",
     ),
 ];
 
@@ -268,13 +304,27 @@ fn timed(
     let exempt = exempt(&last.plan, last.estimate);
     let p95 = samples.percentile(0.95);
     println!(
-        "{name:34} p50 {:7.1} ms  p95 {p95:7.1} ms  rows {:3}  estimate {:8}  exempt {:3}  {text}",
+        "{name:34} p50 {:7.1} ms  p95 {p95:7.1} ms  min {:7.1}  max {:7.1}  determinate {:3}  \
+         rows {:3}  estimate {:8}  exempt {:3}  {text}",
         samples.percentile(0.5),
+        samples.min(),
+        samples.max(),
+        if samples.determinate(LIMIT_MS) {
+            "yes"
+        } else {
+            "no"
+        },
         last.rows,
         last.estimate,
         if exempt { "yes" } else { "no" },
     );
     Ok((p95, exempt))
+}
+
+/// The load averages, which a sitting records with its figures (ADR-0019).
+fn load() -> String {
+    std::fs::read_to_string("/proc/loadavg")
+        .map_or_else(|_| "not reported here".to_owned(), |l| l.trim().to_owned())
 }
 
 /// Every shape, then the names that are held to the limit and miss it.
@@ -307,6 +357,7 @@ fn measure_all(work: &Path, mode: Mode) -> Result<(), String> {
         "notes {}, fields {}, tasks {}, links {}",
         sizes.notes, sizes.fields, sizes.tasks, sizes.links
     );
+    println!("load before the shapes: {}", load());
     let mut counting = Samples::new();
     for _ in 0..ITERATIONS {
         let started = Instant::now();
@@ -359,6 +410,8 @@ fn measure_all(work: &Path, mode: Mode) -> Result<(), String> {
             None => {}
         }
     }
+
+    println!("load after the shapes: {}", load());
 
     let set = match mode {
         Mode::Owed => "owed",

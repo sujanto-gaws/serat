@@ -106,6 +106,7 @@ The report uses ADR-0019 §8's two columns and never merges them.
 - **NFR-PRF-09 has no threshold yet.** The first runs propose one, and product-analyst records it in the PRD before the gate run. A budget without a limit cannot pass.
 - **The other budgets stay binding:** NFR-PRF-01, 02, 03, 04, 06 and FR-VLT-04 are read again on the gate head by the same two columns. The RM-1 figure is required for each (for NFR-PRF-02, the WebView2 run). A green CI cell is required only where a job asserts the limit: NFR-PRF-01's Serat term has none (ADR-0019 amendment 2026-11-25) and NFR-PRF-02 is report-only, and their cells read so. NFR-PRF-07 is P4 and is not read. NFR-PRF-02's scenarios include a note with an `sq` block and a table.
 - Reports carry the `tree_digest_sha256`, `VAULT_FORMAT_VERSION`, `INDEX_VERSION` and environment stamp.
+- **Watch: `group-by-two-keys`** (`p2-query`, NFR-PRF-05). Bound, asserting in the gated job, and not owed: no breach is recorded (median 70 to 78 ms). Its p95 read 96 to 110 ms at load 8 to 14 on a shared container, and the run failed on it more than once. Not a gate figure.
 
 ### 2.5 Theming AA matrix (NFR-USE-03, US-38)
 
