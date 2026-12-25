@@ -113,7 +113,9 @@ PRAGMA synchronous = NORMAL;
 -- written, the types and types_stale tables. The derivation changes too: bracketed and
 -- indented inline fields, none in code or raw HTML, quoted values are text, dates are real
 -- ones and stored with T, and a frontmatter value ends before its comment.
-PRAGMA user_version = 14;
+-- user_version 15 (task #251; FR-NAV-01, FR-NAV-02, ADR-0003): derivation only. A Markdown
+-- link inside a nested list item is one links row, not one per level of nesting.
+PRAGMA user_version = 15;
 
 -- ============================================================================
 -- Tables

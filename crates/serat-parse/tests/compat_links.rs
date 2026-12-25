@@ -127,3 +127,22 @@ fn an_inline_code_span_holds_no_tag_and_no_wikilink() {
         "{links:?}"
     );
 }
+
+#[test]
+fn nested_list_fixture_has_one_link_per_occurrence() {
+    let mut targets: Vec<(LinkKind, String)> = links_of("nested-list-links.md")
+        .into_iter()
+        .map(|link| (link.0, link.1))
+        .collect();
+    targets.sort_by(|a, b| a.1.cmp(&b.1).then((a.0 as u8).cmp(&(b.0 as u8))));
+    let link = |kind, note: &str| (kind, s(note));
+    assert_eq!(
+        targets,
+        vec![
+            link(LinkKind::Wikilink, "aliases-target"),
+            link(LinkKind::Markdown, "aliases-target.md"),
+            link(LinkKind::Wikilink, "heading-and-block-target"),
+            link(LinkKind::Markdown, "heading-and-block-target.md"),
+        ]
+    );
+}

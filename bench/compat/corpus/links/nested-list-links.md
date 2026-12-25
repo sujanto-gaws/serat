@@ -1,0 +1,3 @@
+- a
+  - [[heading-and-block-target]] and [link](aliases-target.md)
+    - [[aliases-target]] [again](heading-and-block-target.md)

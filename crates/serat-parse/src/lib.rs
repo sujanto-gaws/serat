@@ -450,15 +450,13 @@ impl<'b> Walker<'b> {
                 self.walk_children(node, depth);
             }
             NodeValue::Item(_) => {
-                self.collect_markdown_links(node);
                 let (text, block_ref) = strip_block_ref(self.own_text(node));
                 let heading_path = self.current_heading_path();
                 self.push_block(BlockKind::ListItem { depth }, range, text, heading_path)
                     .block_ref = block_ref;
-                self.walk_nested_lists(node, depth);
+                self.walk_item_children(node, depth);
             }
             NodeValue::TaskItem(task) => {
-                self.collect_markdown_links(node);
                 let (raw_text, block_ref) = strip_block_ref(self.own_text(node));
                 let marker = task.symbol.unwrap_or(' ');
                 let done = Task::marker_is_done(marker);
@@ -491,7 +489,7 @@ impl<'b> Walker<'b> {
                     })
                     .collect();
                 self.task_content.push(content);
-                self.walk_nested_lists(node, depth);
+                self.walk_item_children(node, depth);
             }
             // No BlockKind exists for these (module doc): dropped along with
             // whatever they contain, rather than guessing at a mapping.
@@ -519,10 +517,14 @@ impl<'b> Walker<'b> {
         out
     }
 
-    fn walk_nested_lists<'a>(&mut self, node: Node<'a>, depth: u8) {
+    /// A list item's children in document order: a nested list is walked, and its
+    /// items collect their own links; the links of anything else are this item's.
+    fn walk_item_children<'a>(&mut self, node: Node<'a>, depth: u8) {
         for child in node.children() {
             if matches!(node_kind(child).0, NodeValue::List(_)) {
                 self.walk_children(child, depth + 1);
+            } else {
+                self.collect_markdown_links(child);
             }
         }
     }

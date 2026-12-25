@@ -12,4 +12,5 @@ architecture §9.2).
 | embeds.md, asset-image.png | the same two | `![[x.png]]`, `![[x.png\|300]]`, `![[note#Heading]]` resolve; width is display-only |
 | alias-link.md, aliases-target.md | `compat_links.rs` (index) | `[[Ali]]`, `[[Target Alias]]` stay unresolved; `[[aliases-target]]` resolves |
 | code-span-tag.md | `crates/serat-parse/tests/compat_links.rs` | a `#tag` or `[[link]]` inside an inline code span is not extracted (task #145); a real tag and link beside one still are |
+| nested-list-links.md | `crates/serat-parse/tests/compat_links.rs` | one link per occurrence at every list depth (task #251) |
 | callouts.md | `app/src/editor/calloutFold.test.ts` | `> [!tip]-` is a widget or source, never rewritten (C-01) |
