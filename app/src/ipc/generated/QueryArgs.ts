@@ -23,6 +23,7 @@ text: string,
 this_path: string | null, 
 /**
  * The date `today` stands for, `YYYY-MM-DD`, for tests. Absent is the
- * user's local date.
+ * user's local date. Anything else is `SqCompile` with code `bad-date` and
+ * an empty range.
  */
 today?: string, };

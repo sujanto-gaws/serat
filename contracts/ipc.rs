@@ -872,7 +872,8 @@ pub struct QueryArgs {
     /// The note that holds the query, for `this`. `null` where no note does.
     pub this_path: Option<String>,
     /// The date `today` stands for, `YYYY-MM-DD`, for tests. Absent is the
-    /// user's local date.
+    /// user's local date. Anything else is `SqCompile` with code `bad-date` and
+    /// an empty range.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub today: Option<String>,
@@ -1016,7 +1017,9 @@ pub struct CellAnchor {
     /// The note whose bytes a write would change: the sidecar, for an asset.
     #[ts(type = "number")]
     pub note_id: i64,
-    /// That note's hash when the row was read, lowercase hex (FR-VIW-07).
+    /// That note's hash as the index held it when the row was read, lowercase hex
+    /// (FR-VIW-07). Not a fresh hash of the file on disk, which may be newer: a
+    /// write compares the two.
     pub base_hash: String,
     /// The field's row; `null` if the note does not have the field.
     #[ts(type = "number | null")]
