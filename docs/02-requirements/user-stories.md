@@ -175,7 +175,8 @@ As an engineer, I want a declarative query language with predictable cost, so th
 **Acceptance criteria**
 
 - Given any conformance query, when compiled, then exactly one SQL statement is emitted.
-- Given a 500-row result at 20k notes, when it runs, then it completes within 100ms at p95.
+- Given a 500-row result at 20k notes, when it runs, then it completes within 100ms at p95, unless it is in the costly class NFR-PRF-05 exempts.
+- Given a query of that class (for example a large folder sorted by a summed, filtered or task rollup), when it is run, then I am shown its estimated cost and the `expensive` warning no later than its pending or result state, typing is not blocked, and above the refusal threshold it does not run.
 
 ### US-12 — Catch my typos before the table is empty  (serves FR-STR-07)
 **Phase:** P2 · **Size:** M
