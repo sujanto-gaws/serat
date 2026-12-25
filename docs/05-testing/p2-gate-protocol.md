@@ -3,7 +3,7 @@ project: Serat
 artifact: P2 gate protocol
 phase: 05-testing
 owner: test-engineer
-serves: FR-STR-06, FR-STR-07, FR-STR-08, FR-STR-09, FR-STR-10, FR-VIW-05, FR-VIW-06, FR-VIW-07, FR-VIW-08, FR-EDT-08, FR-VLT-06, FR-NAV-08, FR-BIN-05, FR-BIN-06, FR-BIN-07, FR-BIN-08, FR-BIN-09, FR-BIN-10, FR-BIN-19, NFR-PRF-05, NFR-PRF-09, NFR-MNT-03, NFR-REL-01, NFR-REL-03, NFR-SEC-03, NFR-CMP-01, NFR-CMP-02, NFR-USE-03, US-11, US-12, US-13, US-15
+serves: FR-STR-06, FR-STR-07, FR-STR-08, FR-STR-09, FR-STR-10, FR-VIW-05, FR-VIW-06, FR-VIW-07, FR-VIW-08, FR-EDT-08, FR-VLT-06, FR-NAV-08, FR-BIN-05, FR-BIN-06, FR-BIN-07, FR-BIN-08, FR-BIN-09, FR-BIN-10, FR-BIN-19, NFR-PRF-05, NFR-PRF-09, NFR-MNT-03, NFR-REL-01, NFR-REL-03, NFR-SEC-03, NFR-CMP-01, NFR-CMP-02, NFR-USE-03, US-11, US-12, US-13, US-14, US-38
 cites: C-03, C-04, C-06, ADR-0008, ADR-0010, ADR-0019, ADR-0022, ADR-0024
 ---
 
@@ -46,27 +46,28 @@ Fixtures are synthetic. No note content from the owner's vault is copied into th
 3. **One statement** (FR-STR-08, ADR-0010): the runner asserts that every compiled case leaves no remaining text after prepare.
 4. **No code execution** (FR-STR-09, C-03): Inspect. code-reviewer records that no grammar production admits user code and no evaluator or registered SQLite function is on the query path.
 5. **Embedded blocks** (FR-STR-10): an automated test that an `sq` block renders its result and updates after a source note changes.
-6. **Owner comparison:** during the week, the owner runs each mapped query in Serat and compares its rows with what Dataview shows for the original. The mapping was not checked against a running Dataview (conformance.md §5), so this is its first check. A difference reopens the entry.
+6. **Owner comparison:** **after** section 3's day-7 checks are recorded, the owner takes a clone of the vault and runs each mapped query in Serat (gate head) and the original in Obsidian, both on that clone, and compares the rows. Obsidian stays closed on the real vault, so the day-7 `.obsidian/` check is untouched. This scheduled comparison is not a logged reach. The mapping was not checked against a running Dataview (conformance.md §5), so this is its first check. A difference reopens the entry.
 
 US-15 (rollups) maps to FR-STR-12, which is P3. Rollup cases in the suite still have to pass, because the grammar ships whole (ADR-0022 decision 7). US-15's acceptance is not claimed by this gate.
 
 ### 2.2 Clause 2: the hostile cell edit (FR-VIW-05..08, FR-EDT-08, FR-VLT-06, NFR-MNT-03, ADR-0008 Amendment 1)
 
-All of these run in `ci.yml`'s `cargo test` legs on ubuntu-latest and windows-latest, and are gate-eligible like any test. A flake is a defect (NFR-PRF-08). Front-end undo cases are vitest, which no workflow runs today; the report takes them from a local run and says so.
+All of these run in `ci.yml` on ubuntu-latest and windows-latest (plan §6.2), and are gate-eligible like any test. A flake is a defect (NFR-PRF-08). The Rust cases run in the `cargo test` legs. The front-end undo cases of TC-033 are vitest, which no workflow runs today, so a prerequisite task is needed before the gate (number assigned by the lead): **`[P2/test] Add a vitest job to ci.yml on ubuntu-latest and windows-latest`** (TC-033 front-end cases, theme matrix). A local run does not count for TC-033.
 
 | Test | Must show |
 |---|---|
 | TC-030, property test (NFR-MNT-03, FR-VIW-06) | For every field write over the corpus of real notes, no byte outside the recorded range changes, **and** the target reads back as the value asked for. The corpus holds trailing comments, a space before the colon, empty keys, continuation lines, quoted values, CRLF, mixed endings and BOMs. The case count and seed are recorded |
 | TC-032, concurrent external edit (FR-VIW-07) | Refused as `StaleHash` or `RangeMoved` with no byte changed, the view refreshes, and the other program's bytes survive. The window between re-hash and rename that ADR-0016 §2 states is reported as a known limit, not as covered |
-| TC-033, undo and redo (FR-EDT-08) | Undo returns the previous bytes exactly and redo reapplies them, with the note open, closed, and open in two panes. Other edits since, saved or not, are never lost unasked |
+| TC-033, undo and redo (FR-EDT-08) | Undo returns the previous bytes exactly and redo reapplies them, with the note open, closed, and open in two panes (the two-pane design is still owed by the architect, ADR-0008 Amendment 1 as narrowed by #245). Other edits since, saved or not, are never lost unasked |
 | TC-034, crash mid-write (NFR-REL-01) | A child process killed between temporary write and rename leaves the note at its old or new bytes, never a mix, with at most one spare copy or temporary file |
 
 Also required, from Amendment 1:
 
 - **Pre-write copy** (§7, RISK-001): made before the write with the old bytes; a copy that cannot be made refuses the write.
-- **Refusals** (FR-VIW-05): a repeated key, list, block scalar, multi-line scalar or a value with a line break changes no byte.
+- **Refusals** (FR-VIW-05): a repeated key, list (flow or block), block scalar, multi-line scalar or a value with a line break changes no byte.
 - **Write echo** (§6, FR-VLT-06): every assertion in §6's list.
-- **Field creation** (§4, FR-VIW-08): the placement rules.
+- **Field creation** (§4, FR-VIW-08): the placement rules, for declared scalar fields only. An undeclared key is not created.
+- **The narrowing for views** (#245, branch `task/p2-245-adr-amendments`): its four named tests, from `a_list_cell_is_not_editable` to `a_key_repeated_only_on_a_task_line_stays_editable`.
 - **The two parser defects** of §2 (trailing comment inside the range, space before the colon) are fixed, each with a test.
 
 Each of TC-030 and TC-032 to TC-034 has been **seen to fail** with its guard removed (test-plan.md, guard rule). The report records the mutation and the red result. A hostile test that nobody has seen fail is not evidence.
@@ -100,9 +101,9 @@ The report uses ADR-0019 §8's two columns and never merges them.
 | NFR-PRF-09: extraction throughput (TC-035) | Per format, MiB/s and pages/s, empty and full cache as separate arms (ADR-0024 §4). Never counted against NFR-PRF-04 | As above | As above |
 
 - **A budget is enforced for the gate only with its RM-1 gate figure.** A Linux or report-only result does not substitute. With no gate figure the row reads "owed" and the gate is not GO.
-- **Report-only is earned, not assigned** (ADR-0019 §2). A hosted Windows job for either budget is classed `WhenGateEligible` only with the three conditions recorded from its runs (open question 2).
+- **ubuntu-latest asserts.** Any Windows job for either budget starts `Always`, and is classed `WhenGateEligible` only once ADR-0019 §2's three conditions are recorded from its runs. Plan §4 F.4 (and task #242's wording) give it a report-only Windows job from the start; plan F.4 to be corrected.
 - **NFR-PRF-09 has no threshold yet.** The first runs propose one, and product-analyst records it in the PRD before the gate run. A budget without a limit cannot pass.
-- **The other budgets stay binding:** NFR-PRF-01..04, 06 and 07 are read again on the gate head by the same two-column rule. NFR-PRF-02's scenarios include a note with an `sq` block and a table.
+- **The other budgets stay binding:** NFR-PRF-01, 02, 03, 04, 06 and FR-VLT-04 are read again on the gate head by the same two columns. The RM-1 figure is required for each (for NFR-PRF-02, the WebView2 run). A green CI cell is required only where a job asserts the limit: NFR-PRF-01's Serat term has none (ADR-0019 amendment 2026-11-25) and NFR-PRF-02 is report-only, and their cells read so. NFR-PRF-07 is P4 and is not read. NFR-PRF-02's scenarios include a note with an `sq` block and a table.
 - Reports carry the `tree_digest_sha256`, `VAULT_FORMAT_VERSION`, `INDEX_VERSION` and environment stamp.
 
 ### 2.5 Theming AA matrix (NFR-USE-03, US-38)
@@ -110,7 +111,7 @@ The report uses ADR-0019 §8's two columns and never merges them.
 Not a clause of the charter gate. It is P2 scope, so the phase exit rule of `test-plan.md` covers it.
 
 - The contrast test covers every pair in `docs/03-design/ui/theme-matrix.md` (text at 4.5:1, components and marks at 3:1) in the light block and in **each** dark block, reading the installed `tokens.css`. Exempt pairs are listed as exempt, never counted as passes. Today `app/src/styles/contrast.test.ts` covers a subset of the light pairs; extending it is theming study task 3.
-- No workflow runs vitest, so the report cites a local run on the gate head and says "not CI-asserted".
+- No workflow runs vitest today. The vitest job of 2.2 asserts the matrix in CI; the gate needs it green on the gate head.
 - **Demo:** in system mode, changing the OS theme changes the app without a restart.
 - NFR-USE-02 itself is P5 and is not claimed.
 
@@ -118,9 +119,9 @@ Not a clause of the charter gate. It is P2 scope, so the phase exit rule of `tes
 
 Plan §8 D1 sets the order:
 
-1. **The P1 week runs first** under `p1-gate-protocol.md`. Workstream C (anything that changes the editor or the write path) is not merged until that week has finished, so the P1 week measures P1 as merged. The P2 report states the P1 week's dates, the P1 verdict, and the first workstream C merge commit with its date. A C merge before the week ended is reported as a breach of D1.
+1. **The P1 week runs first** under `p1-gate-protocol.md`. Implementation of workstream C (anything that changes the editor or the write path) waits until that week has finished (D1), so the week measures P1 as merged. The P2 report states the P1 week's dates, the P1 verdict, when workstream C implementation started and its first merge commit. Implementation that started or merged before the week ended is a breach of D1, and P2 is NO-GO until the owner rules on it in writing. If the change was in the build the P1 week ran, the ruling has to say whether that week is run again.
 2. **A P2 week** (plan §6.5) runs on a build of the gate head, on the real vault. It is 7 consecutive days and uses the P1 protocol's day-0 and day-7 NFR-CMP-01 procedure, log format and git checks. The log is `docs/05-testing/reports/p2-gate-log.md` *(planned)*.
-3. **During the week the owner:** runs the mapped queries (2.1 item 6), edits cells from a table on real notes including one undo, performs the PDF demonstration, and keeps type notes, inline fields and `sq` fences in use. Where FR-VLT-12 has not passed its tests, the vault stays local (RISK-015).
+3. **During the week the owner:** runs the mapped queries in Serat, edits cells from a table on real notes including one undo, performs the PDF demonstration, and keeps type notes, inline fields and `sq` fences in use. The comparison with Dataview waits until after day 7 (2.1 item 6). Where FR-VLT-12 has not passed its tests, the vault stays local (RISK-015).
 4. **Day 7:** Obsidian reopens the vault with no configuration loss; type notes and inline fields read as plain Markdown and `sq` fences render as code (NFR-CMP-01, NFR-CMP-02).
 5. **After each day of cell edits** the owner checks the diff of the notes edited (git, or against `.serat/prewrite/`). A change outside the edited field is a defect.
 
@@ -130,18 +131,20 @@ A reach for Obsidian or another tool is logged with its reason, as in P1. The ch
 
 **GO** requires all of these on one gate head:
 
-1. No unclassified corpus entry; zero gaps, or every gap accepted by the owner in writing.
+1. No unclassified corpus entry; zero gaps, or every gap accepted by the owner in writing; the Dataview comparison (2.1 item 6) done with no open difference.
 2. The conformance suite and corpus cases pass.
 3. TC-030 and TC-032 to TC-034 and the Amendment 1 items green on Linux and Windows, each hostile test seen to fail.
 4. The PDF demonstration witnessed, and 2.3's tests green for every shipped format.
-5. Both budget columns filled and within limit for every budget in 2.4.
+5. For every budget in 2.4, a determinate, gate-eligible RM-1 figure within limit, and CI green where a job asserts that limit.
 6. The theme matrix test green.
 7. A completed P2 week with no NO-GO event, and day 7 passed.
 8. Every P2 requirement has a passing test or recorded inspection citing it. A Should or Could not shipped is listed with the owner's ruling (test-plan.md exit criteria).
+9. The P1 gate report carries a GO, or the owner rules in writing to carry P1 as a risk into P2's close; any D1 breach is ruled.
+10. Open questions 1 and 3 (section 6) are answered.
 
 **NO-GO events in the week:** lost or corrupted content; a byte changed outside an edited field; a binary modified; an NFR-CMP-01 failure; a "defect (trust)" reach. The cause is fixed and a new 7-day count starts. The report keeps every attempt.
 
-There is no conditional GO. An accepted gap is the only exception this gate has, and it applies to clause 1 alone. Every failure becomes a task for the owning dev, with reproduction steps, the vault state and the exact command.
+There is no conditional GO. The only exceptions are written owner rulings: accepted gaps (clause 1), a scope ruling for an extractor format not shipped (2.3), a Should or Could not shipped (item 8), and the P1 and D1 rulings (item 9). Every failure becomes a task for the owning dev, with reproduction steps, the vault state and the exact command.
 
 **Who signs.**
 
@@ -162,16 +165,16 @@ The P2 budget numbers and every re-baseline input go to product-analyst and arch
 |---|---|---|---|
 | Corpus and gaps | FR-STR-06, US-11, ADR-0022 | `bench/compat/dataview/` *(planned)*; `grammar/conformance.md` §5 | #233, #237; export owed (D2) |
 | Conformance, one statement, types | FR-STR-06..08, US-11, US-12, ADR-0010 | `bench/sq-conformance` *(planned)* | #237; serat-sq (B.2) not opened |
-| Type registry and fields under queries | FR-STR-07 | ADR-0021; registry and TC-031 | #232, #240 |
+| Type registry and fields under queries | FR-STR-07 | ADR-0021 and its Amendment 1 (#245, `task/p2-245-adr-amendments`, in the gate now); registry and TC-031 | #232, #240 |
 | No code execution | FR-STR-09, C-03 | review record | not opened (B.2) |
 | Embedded blocks, table view | FR-STR-10, US-13 | block widget and tests | not opened (B.4, B.5, C.4) |
-| Patch property test | NFR-MNT-03, FR-VIW-06, C-04, US-14 | TC-030; ADR-0008 Amendment 1 | #234; C.2 not opened |
+| Patch property test | NFR-MNT-03, FR-VIW-06, C-04, US-14 | TC-030; ADR-0008 Amendment 1, narrowed for views by #245 (`task/p2-245-adr-amendments`) | #234; C.2 not opened |
 | Stale guard, concurrent edit | FR-VIW-07 | TC-032 | C.5 not opened |
-| Undo and redo | FR-EDT-08 | TC-033 | C.4, C.5 not opened |
+| Undo and redo | FR-EDT-08 | TC-033; vitest job in `ci.yml` *(planned)* | C.4, C.5 not opened; vitest job to be numbered |
 | Crash mid-write | NFR-REL-01 | TC-034 | C.5 not opened |
 | Cell shapes, field creation, echo | FR-VIW-05, FR-VIW-08, FR-VLT-06 | ADR-0008 Amendment 1 §2, §4, §6 | #236; C.2 not opened |
 | PDF phrase from search | FR-NAV-08, FR-BIN-05, FR-BIN-06 | demonstration; extractor tests | #235; D.2, D.3 not opened |
-| Isolation, limits, sandbox | FR-BIN-07, NFR-SEC-03, NFR-REL-03 | hostile corpus; sandbox spike | #244; D.4 not opened |
+| Isolation, limits, sandbox | FR-BIN-07, NFR-SEC-03, NFR-REL-03 | hostile corpus; sandbox spike | #244 (on the shared list, not yet in `tasks-p2-structure.md`); D.4 not opened |
 | Cache, queue, absent extractor, read-only | FR-BIN-08..10, FR-BIN-19 | ADR-0024 §2, §4, §6 | #235; D.2 not opened |
 | Query latency budget | NFR-PRF-05, C-06, ADR-0019 | TC-036; `.github/workflows/budgets.yml` | #242 |
 | Extraction budget | NFR-PRF-09 | TC-035 | #242 |
@@ -180,6 +183,9 @@ The P2 budget numbers and every re-baseline input go to product-analyst and arch
 
 ## 6. Open questions
 
+Questions 1 and 3 must be answered before GO (section 4, item 10). The numbers are kept as first issued.
+
 1. Are inline DQL expressions (`= this.x`) part of the population? D3 excludes only the JavaScript forms. If yes, the export must include them. (owner)
-2. Plan §4 F.4 and task #242 give both new budgets a report-only Windows job from the start; ADR-0019 §2 says the class is earned from recorded runs. This protocol follows the ADR. (architect)
 3. Should a reach for Obsidian during the P2 week that is not about trust fail the gate? This protocol says no. (owner)
+
+**Known CI gap:** no workflow runs vitest, so neither the theme matrix nor the front-end undo cases are asserted in CI until the job in 2.2 exists. (lead, to number the task)
