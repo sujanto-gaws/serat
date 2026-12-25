@@ -60,9 +60,17 @@
 //!    installation, never through `PATH`,** with an empty environment and a working
 //!    directory that is not inside the vault.
 //! 6. **The supervisor enforces every limit itself.** The worker's own limits are the
-//!    second barrier: they are set by the process they are meant to contain.
+//!    second barrier: they are set by the process they are meant to contain. The
+//!    supervisor puts the memory limit on the child after spawning it and before it
+//!    writes the `Request`, so no file is open before the limit holds (ADR-0024
+//!    decision 5 names the mechanism per platform).
 //! 7. **Output is deterministic.** The same bytes, extractor version and limits give
-//!    the same messages after `Hello`. The cache depends on it.
+//!    the same messages after `Hello`. The cache depends on it, and it is why a cache
+//!    entry records its limits ([`CacheHeader::serves`]).
+//! 8. **Every block is checked before it is kept.** The supervisor runs [`Block::check`]
+//!    on each one and counts [`Block::text_bytes`] and the bytes of the stream itself.
+//!    It never trusts the worker's own count, because a worker whose parser was
+//!    subverted writes whatever it likes to stdout.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -92,7 +100,9 @@ pub const MAX_STDERR_BYTES: usize = 8 * 1024;
 pub const MAX_BLOCK_TEXT_BYTES: usize = 64 * 1024;
 
 /// Most sheet rows in one block. The first row of the sheet is row 1 of its first
-/// block; whether it is a header is the reader's decision, not the extractor's.
+/// block; whether it is a header is the reader's decision, not the extractor's. A
+/// worker uses fewer rows, or splits a wide sheet by columns, to stay inside
+/// [`MAX_BLOCK_TEXT_BYTES`] and [`MAX_LINE_BYTES`].
 pub const MAX_ROWS_PER_BLOCK: usize = 50;
 
 /// A format Serat extracts. The order is the order they are built in (owner decision
@@ -176,9 +186,13 @@ pub struct Limits {
     pub max_input_bytes: u64,
     /// Most blocks. At the limit the worker stops and sets `Done::truncated`.
     pub max_blocks: u32,
-    /// Most text over all blocks, cells included, bytes. Same rule. This is what bounds
-    /// a decompression bomb whose memory use stays low.
+    /// Most text over all blocks, bytes, counted by [`Block::text_bytes`]: text, cells,
+    /// heading paths and sheet names. Same rule. This is what bounds a decompression
+    /// bomb whose memory use stays low.
     pub max_text_bytes: u64,
+    /// Most bytes on stdout, all lines together. Same rule. It bounds what the other
+    /// two do not count, such as the JSON around a million empty cells.
+    pub max_stream_bytes: u64,
 }
 
 impl Default for Limits {
@@ -189,6 +203,7 @@ impl Default for Limits {
             max_input_bytes: 128 * 1024 * 1024,
             max_blocks: 100_000,
             max_text_bytes: 64 * 1024 * 1024,
+            max_stream_bytes: 256 * 1024 * 1024,
         }
     }
 }
@@ -289,10 +304,86 @@ pub struct Block {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub heading_path: Vec<String>,
     /// The cells, for CSV and XLSX; empty otherwise. Row `n` here is the locator's
-    /// first row plus `n`. Kept so that sheets as data (US-21, FR-BIN-14) can be built
+    /// first row plus `n`, and trailing empty cells may be left out. Kept so that sheets as data (US-21, FR-BIN-14) can be built
     /// from the cache without re-extracting.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rows: Vec<Vec<Cell>>,
+}
+
+/// What is wrong with a block. Any of these makes the stream a
+/// [`FailureKind::ProtocolViolation`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BadBlock {
+    /// The locator is of another format's kind, counts from 0 where it may not, has
+    /// its corners inverted, or names an empty sheet.
+    Locator,
+    /// A heading level outside 1 to 6, which `blocks.heading_level` would refuse.
+    HeadingLevel,
+    /// `text` is longer than [`MAX_BLOCK_TEXT_BYTES`].
+    TextTooLong,
+    /// More rows than [`MAX_ROWS_PER_BLOCK`], rows that do not match the locator's
+    /// rectangle, or rows on a block that is not from a sheet.
+    Rows,
+}
+
+impl Block {
+    /// Check everything about one block that its type does not guarantee.
+    ///
+    /// # Errors
+    ///
+    /// The first [`BadBlock`] found.
+    pub fn check(&self, format: Format) -> Result<(), BadBlock> {
+        if !self.locator.is_valid_for(format) {
+            return Err(BadBlock::Locator);
+        }
+        if let BlockKind::Heading { level } = self.kind
+            && !(1..=6).contains(&level)
+        {
+            return Err(BadBlock::HeadingLevel);
+        }
+        if self.text.len() > MAX_BLOCK_TEXT_BYTES {
+            return Err(BadBlock::TextTooLong);
+        }
+        if self.rows.is_empty() {
+            return Ok(());
+        }
+        let Locator::Cells { range, .. } = &self.locator else {
+            return Err(BadBlock::Rows);
+        };
+        // No overflow: a valid range has its corners in order, from 1.
+        let height = (range.last_row - range.first_row) as usize + 1;
+        let width = (range.last_col - range.first_col) as usize + 1;
+        if self.rows.len() > MAX_ROWS_PER_BLOCK
+            || self.rows.len() != height
+            || self.rows.iter().any(|row| row.len() > width)
+        {
+            return Err(BadBlock::Rows);
+        }
+        Ok(())
+    }
+
+    /// Bytes this block counts toward [`Limits::max_text_bytes`]: every string in it
+    /// that came from the document.
+    #[must_use]
+    pub fn text_bytes(&self) -> u64 {
+        let sheet = match &self.locator {
+            Locator::Cells {
+                sheet: Some(sheet), ..
+            } => sheet.len(),
+            _ => 0,
+        };
+        let headings: usize = self.heading_path.iter().map(String::len).sum();
+        let cells: usize = self
+            .rows
+            .iter()
+            .flatten()
+            .map(|cell| match cell {
+                Cell::Text(text) | Cell::Date(text) => text.len(),
+                Cell::Empty | Cell::Number(_) | Cell::Bool(_) => 0,
+            })
+            .sum();
+        (self.text.len() + sheet + headings + cells) as u64
+    }
 }
 
 /// The block kinds an extractor emits: a subset of `blocks.kind`.
@@ -397,6 +488,40 @@ pub struct CellRange {
     pub last_row: u32,
 }
 
+impl Locator {
+    /// Whether this is a well-formed position in a file of `format`. Deserialising does
+    /// not check it: page 0 is a valid `u32`.
+    #[must_use]
+    pub fn is_valid_for(&self, format: Format) -> bool {
+        match (self, format) {
+            (Self::Page { page }, Format::Pdf) => *page > 0,
+            (Self::Slide { slide }, Format::Pptx) => *slide > 0,
+            (Self::Cells { sheet: None, range }, Format::Csv) => range.is_valid(),
+            (
+                Self::Cells {
+                    sheet: Some(sheet),
+                    range,
+                },
+                Format::Xlsx,
+            ) => !sheet.is_empty() && range.is_valid(),
+            (Self::Section { .. }, Format::Docx) => true,
+            (Self::Section { section }, Format::Epub | Format::Eml) => *section > 0,
+            _ => false,
+        }
+    }
+}
+
+impl CellRange {
+    /// Whether the corners count from 1 and are in order.
+    #[must_use]
+    pub const fn is_valid(self) -> bool {
+        self.first_col > 0
+            && self.first_row > 0
+            && self.last_col >= self.first_col
+            && self.last_row >= self.first_row
+    }
+}
+
 /// The text is not a locator this contract defines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BadLocator;
@@ -420,8 +545,12 @@ fn column_name(mut col: u32) -> String {
 }
 
 fn parse_number(text: &str) -> Result<u32, BadLocator> {
-    // `u32::from_str` accepts a leading `+`, which would give one locator two spellings.
-    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+    // `u32::from_str` accepts a leading `+` and leading zeros, which would give one
+    // locator several spellings.
+    if text.is_empty()
+        || !text.bytes().all(|b| b.is_ascii_digit())
+        || (text.len() > 1 && text.starts_with('0'))
+    {
         return Err(BadLocator);
     }
     text.parse().map_err(|_| BadLocator)
@@ -555,7 +684,8 @@ pub enum FailureKind {
     /// Ended by a signal or with an unexpected code.
     Crashed,
     /// Broke this contract: bad JSON, a line too long, a wrong count, a wrong version,
-    /// a message out of order, or a limit on blocks or text ignored.
+    /// a message out of order, a block that fails [`Block::check`], or a limit on
+    /// blocks, text or the stream ignored.
     ProtocolViolation,
 }
 
@@ -576,17 +706,27 @@ impl FailureKind {
         )
     }
 
-    /// Whether the failure belongs to these bytes and this extractor version.
+    /// Whether the failure is worth remembering against these bytes.
     ///
-    /// If so it is cached like a success, and is not tried again until the content or
-    /// the version changes or the user asks: re-running a file that hangs costs the
-    /// full wall-clock limit after every rebuild. If not, it says something about the
+    /// If so it is cached like a success and answered from there, subject to
+    /// [`CacheHeader::serves`]: re-running a file that hangs costs the full wall-clock
+    /// limit after every rebuild. If not, it says something about the
     /// moment or the machine; it is not cached, and is tried again at the next open.
     #[must_use]
     pub const fn is_cacheable(self) -> bool {
         !matches!(
             self,
             Self::ContentChanged | Self::Io | Self::ConfinementUnavailable
+        )
+    }
+
+    /// Whether other [`Limits`] could have changed the outcome. `Crashed` counts,
+    /// because a refused allocation can look like one.
+    #[must_use]
+    pub const fn is_limit_caused(self) -> bool {
+        matches!(
+            self,
+            Self::TooLarge | Self::TimedOut | Self::MemoryExceeded | Self::Crashed
         )
     }
 }
@@ -596,7 +736,8 @@ impl FailureKind {
 /// supervisor verdict is written as `Failed` too.
 ///
 /// An entry that does not parse, does not end in a terminal message, or whose header
-/// does not name the key it was looked up by is a miss: it is deleted and extracted again.
+/// does not name the key it was looked up by is a miss: it is deleted and extracted
+/// again. So is one that no longer [serves](Self::serves).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CacheHeader {
     /// [`CACHE_RECORD_VERSION`].
@@ -608,6 +749,34 @@ pub struct CacheHeader {
     /// When the extraction ended, unix seconds: `assets.extracted_at`. Kept here so a
     /// rebuild gives the same rows. It is not part of the key.
     pub extracted_at: i64,
+    /// The limits in force. Not part of the key: a result no limit touched stays valid
+    /// when they change.
+    pub limits: Limits,
+    /// How many times these bytes were extracted at this version and these limits,
+    /// from 1. An entry that replaces one with other limits starts again at 1.
+    pub attempts: u32,
+}
+
+impl CacheHeader {
+    /// Whether the entry still answers, given its last message and the limits now.
+    ///
+    /// - A result a limit shaped (`truncated`, or [`FailureKind::is_limit_caused`]) is
+    ///   a miss once the limits differ. Raising a limit therefore needs no version bump.
+    /// - `TimedOut` is a miss once more even under the same limits: the clock measures
+    ///   the machine as well as the file, and a healthy file must not be lost to one
+    ///   busy minute. The second timeout stands.
+    #[must_use]
+    pub fn serves(&self, terminal: &Message, now: &Limits) -> bool {
+        match terminal {
+            Message::Done(done) => !done.truncated || self.limits == *now,
+            Message::Failed { kind, .. } => {
+                kind.is_cacheable()
+                    && (!kind.is_limit_caused() || self.limits == *now)
+                    && (*kind != FailureKind::TimedOut || self.attempts > 1)
+            }
+            Message::Hello { .. } | Message::Block(_) => false,
+        }
+    }
 }
 
 /// Whether `text` is a content hash as this contract writes one.

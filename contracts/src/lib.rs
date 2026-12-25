@@ -66,8 +66,9 @@ mod extractor_wire {
     //! (FR-BIN-06, FR-BIN-08; ADR-0024).
 
     use crate::extractor::{
-        Block, BlockKind, CACHE_RECORD_VERSION, Cell, CellRange, Confinement, Done, Enforcement,
-        ExtractorId, FailureKind, Format, Locator, Message, PROTOCOL_VERSION, cache_entry_path,
+        BadBlock, Block, BlockKind, CACHE_RECORD_VERSION, CacheHeader, Cell, CellRange,
+        Confinement, Done, Enforcement, ExtractorId, FailureKind, Format, Limits, Locator,
+        MAX_BLOCK_TEXT_BYTES, MAX_ROWS_PER_BLOCK, Message, PROTOCOL_VERSION, cache_entry_path,
     };
 
     fn range(first_col: u32, first_row: u32, last_col: u32, last_row: u32) -> CellRange {
@@ -113,6 +114,9 @@ mod extractor_wire {
             "p:0",
             "p:+1",
             "p:-1",
+            "p:012",
+            "sec:00",
+            "A01:B2",
             "s:x",
             "A1",
             "A0:B1",
@@ -248,5 +252,134 @@ mod extractor_wire {
             assert_eq!(kind.worker_may_report(), worker, "{kind:?}");
             assert_eq!(kind.is_cacheable(), cacheable, "{kind:?}");
         }
+    }
+
+    fn block(kind: BlockKind, locator: Locator) -> Block {
+        Block {
+            kind,
+            text: "x".to_owned(),
+            locator,
+            heading_path: Vec::new(),
+            rows: Vec::new(),
+        }
+    }
+
+    /// Each of these deserialises, so only the check stands between it and the writer.
+    #[test]
+    fn a_hostile_block_fails_the_check() {
+        let page = |page| Locator::Page { page };
+        let cells = |sheet: Option<&str>, range| Locator::Cells {
+            sheet: sheet.map(str::to_owned),
+            range,
+        };
+        let para = |locator| block(BlockKind::Para, locator);
+
+        assert_eq!(para(page(1)).check(Format::Pdf), Ok(()));
+        for (bad, format) in [
+            (para(page(0)), Format::Pdf),
+            (para(page(1)), Format::Pptx),
+            (para(Locator::Slide { slide: 0 }), Format::Pptx),
+            (para(Locator::Section { section: 0 }), Format::Eml),
+            (para(cells(None, range(2, 1, 1, 1))), Format::Csv),
+            (para(cells(None, range(1, 2, 1, 1))), Format::Csv),
+            (para(cells(None, range(0, 1, 1, 1))), Format::Csv),
+            (para(cells(Some("S"), range(1, 1, 1, 1))), Format::Csv),
+            (para(cells(None, range(1, 1, 1, 1))), Format::Xlsx),
+            (para(cells(Some(""), range(1, 1, 1, 1))), Format::Xlsx),
+        ] {
+            assert_eq!(bad.check(format), Err(BadBlock::Locator), "{bad:?}");
+        }
+
+        for level in [0, 7, 9] {
+            assert_eq!(
+                block(BlockKind::Heading { level }, page(1)).check(Format::Pdf),
+                Err(BadBlock::HeadingLevel)
+            );
+        }
+
+        let mut long = para(page(1));
+        long.text = "x".repeat(MAX_BLOCK_TEXT_BYTES);
+        assert_eq!(long.check(Format::Pdf), Ok(()));
+        long.text.push('x');
+        assert_eq!(long.check(Format::Pdf), Err(BadBlock::TextTooLong));
+
+        let sheet = |rows: usize, width: usize, height: u32| {
+            let mut sheet = block(BlockKind::Table, cells(None, range(1, 1, 2, height)));
+            sheet.rows = vec![vec![Cell::Empty; width]; rows];
+            sheet.check(Format::Csv)
+        };
+        assert_eq!(sheet(MAX_ROWS_PER_BLOCK, 2, 50), Ok(()));
+        assert_eq!(sheet(2, 1, 2), Ok(()), "trailing empty cells left out");
+        assert_eq!(sheet(MAX_ROWS_PER_BLOCK + 1, 2, 51), Err(BadBlock::Rows));
+        assert_eq!(sheet(2, 2, 3), Err(BadBlock::Rows));
+        assert_eq!(sheet(2, 3, 2), Err(BadBlock::Rows));
+        let mut not_a_sheet = para(page(1));
+        not_a_sheet.rows = vec![vec![Cell::Empty]];
+        assert_eq!(not_a_sheet.check(Format::Pdf), Err(BadBlock::Rows));
+    }
+
+    #[test]
+    fn every_string_from_the_document_counts_as_text() {
+        let mut sheet = block(
+            BlockKind::Table,
+            Locator::Cells {
+                sheet: Some("abc".to_owned()),
+                range: range(1, 1, 2, 1),
+            },
+        );
+        sheet.heading_path = vec!["12345".to_owned()];
+        sheet.rows = vec![vec![Cell::Text("1234567".to_owned()), Cell::Number(1.0)]];
+        assert_eq!(sheet.text_bytes(), 1 + 3 + 5 + 7);
+    }
+
+    #[test]
+    fn a_cached_verdict_shaped_by_a_limit_does_not_outlive_the_limit() {
+        let old = Limits::default();
+        let raised = Limits {
+            wall_clock_ms: old.wall_clock_ms * 2,
+            ..old
+        };
+        let header = |attempts| CacheHeader {
+            record: CACHE_RECORD_VERSION,
+            extractor: ExtractorId {
+                format: Format::Pdf,
+                version: 1,
+            },
+            hash: "ab".repeat(32),
+            extracted_at: 0,
+            limits: old,
+            attempts,
+        };
+        let failed = |kind| Message::Failed {
+            kind,
+            detail: String::new(),
+        };
+        let done = |truncated| {
+            Message::Done(Done {
+                blocks: 0,
+                page_count: None,
+                needs_ocr: false,
+                truncated,
+            })
+        };
+
+        // (last message, serves under the same limits, serves under others)
+        for (terminal, same, other) in [
+            (done(false), true, true),
+            (done(true), true, false),
+            (failed(FailureKind::Malformed), true, true),
+            (failed(FailureKind::ProtocolViolation), true, true),
+            (failed(FailureKind::TooLarge), true, false),
+            (failed(FailureKind::MemoryExceeded), true, false),
+            (failed(FailureKind::Crashed), true, false),
+            (failed(FailureKind::TimedOut), false, false),
+            (failed(FailureKind::Io), false, false),
+        ] {
+            assert_eq!(header(1).serves(&terminal, &old), same, "{terminal:?}");
+            assert_eq!(header(1).serves(&terminal, &raised), other, "{terminal:?}");
+        }
+        let timed_out = failed(FailureKind::TimedOut);
+        assert!(header(2).serves(&timed_out, &old), "one retry, not a loop");
+        assert!(!header(2).serves(&timed_out, &raised));
     }
 }
