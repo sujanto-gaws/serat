@@ -34,6 +34,7 @@ import { NEXT_THEME, THEME_LABELS, useThemeStore } from "@/stores/theme";
 import { CommandRegistry, COMMANDS_KEY } from "@/editor/commands";
 import RefusedNames from "@/refused/RefusedNames.vue";
 import SettingsNotice from "@/settings/SettingsNotice.vue";
+import ExtractionNotice from "@/extraction/ExtractionNotice.vue";
 import { registerTreeInsertLink, TREE_INSERT_LINK_ID } from "@/tree/insertLinkCommand";
 import { detectPlatform } from "@/editor/codemirrorSetup";
 import { headingDocOffset } from "@/overlays/headingTarget";
@@ -724,6 +725,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
       >
       <span id="index-check-detail" class="sr-only">{{ describeIndexCheckDetail(store.indexCheckProblems) }}</span>
     </template>
+    <ExtractionNotice :status="store.extraction" @focus-fallback="focusAfterRefused" />
     <!-- One-shot snapshot on entering and on leaving the waiting state (index-state-copy.md: announced once). -->
     <span class="sr-only" role="status" aria-live="polite" data-testid="index-live">{{ store.indexAnnouncement }}</span>
     <span class="sr-only" role="status" aria-atomic="true" data-testid="theme-live">{{ themeAnnouncement }}</span>

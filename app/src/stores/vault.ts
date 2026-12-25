@@ -9,6 +9,7 @@
 
 import { defineStore } from "pinia";
 
+import type { ExtractionStatus } from "@/ipc/generated/ExtractionStatus";
 import type { IndexState } from "@/ipc/generated/IndexState";
 import type { IndexStatus } from "@/ipc/generated/IndexStatus";
 import type { VaultOpened } from "@/ipc/generated/VaultOpened";
@@ -165,6 +166,8 @@ export const useVaultStore = defineStore("vault", {
      * a rebuild is running. `null` = absent (never zero). The visible fact carries no number; the count is
      * only in the tooltip. */
     indexCheckProblems: null as number | null,
+    /** `IndexStatus.extraction` (#261); `null` = absent. Rendered by `ExtractionNotice.vue`. */
+    extraction: null as ExtractionStatus | null,
     /** The note the open buffer holds, vault-relative. `null` when nothing is open. */
     openNote: null as string | null,
     /** The hash the buffer was read at — the optimistic lock of architecture §6.1. */
@@ -231,6 +234,7 @@ export const useVaultStore = defineStore("vault", {
     },
     /** What the strip remembers about one index session: the check fact and what has been announced. */
     resetIndexSession() {
+      this.extraction = null;
       this.indexCheckProblems = null;
       this.indexRebuildAnnounced = false;
       this.indexLastKind = "";
@@ -312,12 +316,13 @@ export const useVaultStore = defineStore("vault", {
     /** One entry for an `index://status` event and the late-subscriber poll alike (architecture 3.4): the state
      * text and the refused-names count, which is `null` when the status omits it (`None`: not counting yet, or
      * no vault open; never zero, FR-VLT-01). */
-    applyIndexStatus(status: Pick<IndexStatus, "state" | "refused_names" | "index_check_problems">, source: "event" | "poll") {
+    applyIndexStatus(status: Pick<IndexStatus, "state" | "refused_names" | "index_check_problems" | "extraction">, source: "event" | "poll") {
       // The poll is not ordered against events: once an event has spoken, its (newer) facts win.
       if (source === "poll" && this.statusEventSeen) return;
       if (source === "event") this.statusEventSeen = true;
       this.setIndexState(status.state);
       this.setRefusedNames(status.refused_names ?? null);
+      this.extraction = status.extraction ?? null;
       this.setIndexCheckProblems(status.index_check_problems ?? null, status.state.kind);
     },
     /** The quiet "index check found problems" fact. Announced once when it appears (it replaces whatever the
