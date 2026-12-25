@@ -1319,6 +1319,7 @@ NFR-PRF-05 binds every query shape but one: **a full scan that must compute a ro
 - **It is priced instead.** The estimate charges the rollup once per note, so it grows with the vault: 707,000 lookups on the 20k benchmark vault, over the 200,000 at which a query warns `expensive`. It took 283 ms p50 and 369 ms p95 there (#276 review, loaded machine, report-only).
 - **The warning alone does not exempt.** An untyped query over all notes also warns, at 202,000, and is still bound. It misses at p95 (128 ms) until #280 pages before pivoting.
 - **No materialised rollup.** A total per (note, field) cannot answer a filtered rollup, and saving a hub note would rewrite a row for every note that links to it, on the path NFR-PRF-03 budgets. The amendment names two cheaper levers and what reopens the question.
+- **Bound sorts that still miss (ADR-0022 Amendment 2, proposed; #297).** A folder or type sorted by a link count, and a sort on one field of many shown, read more than they need before the limit. The ruling: `ix_links_dst` also holds `src_note` (`INDEX_VERSION` 18), an unfiltered count reads `links` alone, and only fields that decide the rows are joined early. None of this is in the code or the schema yet. A rollup with a field or a filter over a large folder stays over the limit and needs a PRD ruling.
 
 ### Write-back
 
@@ -1842,7 +1843,7 @@ Security enforcement mechanisms are also recorded in `threat-model.md`.
 - ADR-0019 — A budget is asserted where a gate number can be produced (serves C-06, NFR-PRF-08, NFR-PRF-04, FR-VLT-04, NFR-PRF-01, NFR-PRF-03)
 - ADR-0020 — The save path parses before the command returns, and announces the index change after the commit (serves NFR-PRF-03, FR-VLT-04, US-01)
 - ADR-0021 — Type notes are ordinary notes; the registry is a cache; proposed (serves FR-STR-01, FR-STR-02, FR-STR-04, FR-STR-05, FR-STR-07, US-09, US-10)
-- ADR-0022 — SQ is a closed language, and its gaps are listed; proposed; Amendment 1 (#281) rules which query shapes NFR-PRF-05 binds (serves FR-STR-06, FR-STR-07, FR-STR-08, FR-STR-09, FR-STR-12, NFR-PRF-05, US-11, US-12, US-15)
+- ADR-0022 — SQ is a closed language, and its gaps are listed; proposed; Amendment 1 (#281) rules which query shapes NFR-PRF-05 binds; Amendment 2 (#297) rules the lowering for the bound sorts that miss (serves FR-STR-06, FR-STR-07, FR-STR-08, FR-STR-09, FR-STR-12, NFR-PRF-05, US-11, US-12, US-15)
 - ADR-0024 — Extraction runs one worker binary per format, caches beside the index, and is orchestrated in serat-index; proposed (serves FR-BIN-04..10, FR-BIN-19, FR-NAV-08, NFR-SEC-03, NFR-REL-03, NFR-PRF-09)
 
 ## Traceability
@@ -1894,7 +1895,7 @@ A path in the Where column marked *(planned)* names a repo-ready file **that is 
 | Extraction state on `assets`, and the queue that fills it | §4.6, §7.3, §7.5, ADR-0024 | FR-BIN-05, FR-BIN-08, FR-BIN-09, FR-BIN-10, NFR-PRF-09 |
 | SQ grammar and type rules               | §5, grammar/sq.ebnf, ADR-0022 | FR-STR-06, FR-STR-07, FR-STR-09 |
 | Lowering algorithm                      | §5.2, grammar/lowering.md | FR-STR-05, FR-STR-08, FR-STR-12, FR-BIN-04, NFR-PRF-05 |
-| Which query shapes the latency budget binds, and the warning for the one it does not | §5.4, ADR-0022 Amendment 1 | NFR-PRF-05, FR-STR-08, FR-STR-12 |
+| Which query shapes the latency budget binds, and the warning for the one it does not | §5.4, ADR-0022 Amendments 1 and 2 | NFR-PRF-05, FR-STR-08, FR-STR-12 |
 | SQ compiler: `compile` returns exactly one statement with bound parameters, a cost plan and the types it depended on, or diagnostics at byte ranges; nothing runs. Kinds come from `SchemaProvider` in serat-core; the `types_stale` names are passed in | §2.1, §5, ADR-0010, ADR-0022, crates/serat-sq | FR-STR-06, FR-STR-07, FR-STR-08, FR-STR-09, FR-STR-10, FR-STR-12, FR-BIN-04, NFR-PRF-05, C-03 |
 | Conformance suite                       | grammar/conformance.md (the cases exist; the runner is #278) | FR-STR-06, FR-STR-07, FR-STR-08, FR-STR-10, P2 gate |
 | Write-back patcher, view undo, view-write echo | §6, §3.2, ADR-0008 Amendment 1, narrowed for views by #245 | FR-VIW-05, FR-VIW-06, FR-VIW-07, FR-VIW-08, FR-EDT-08, FR-VLT-06, NFR-MNT-03 |
@@ -1959,4 +1960,5 @@ Recorded rather than resolved, because resolving them now would mean guessing. E
 | Does §3.2's redundant index contend with P2's write-back submits?     | A P2 measurement of writer-queue depth while patching under load. Reasoning settles the correctness half — a redundant index touches no vault byte — and settles nothing about backpressure (ADR-11). |
 | Which Dataview constructs does the owner's vault use that SQ does not have? conformance.md §5.2 names the gaps; `flatten`, `file-mtime`, `file-day` and `inline-position` are the likeliest to matter. | The corpus intake (#237, D2). Each query becomes a case or is filed under a named gap, and the owner accepts any gap that remains in writing (P2 plan §6). Closing a gap that needs a clause amends ADR-0022. |
 | Should a query whose estimated cost is far over NFR-PRF-05 be refused? **Ruled (ADR-0022 Amendment 1, task #281; PRD v1.19, task #279):** a query warns above 200,000 estimated lookups and is refused above 5,000,000 as `expensive` (lowering.md §8); NFR-PRF-05 binds every shape except a full scan with a rollup computed before the limit whose estimate exceeds the warn tier, and that shape is still gated with its early rollups removed (§2.1, "Where a query is executed"). Sorting by a rollup over all 20,000 notes took about 0.3 s p50 on the benchmark vault (707,000 estimated; report-only). | Closed 2026-12-25 by the architect (#281) and the product-analyst (#279). |
+| Does NFR-PRF-05 bind a sort by a rollup with a field, a filter or tasks over a large folder? It is bound today and misses: 147 to 673 ms p50 over 9,371 notes (indicative), and no lowering tried brings it under 100 ms (ADR-0022 Amendment 2). | product-analyst keeps it bound or widens the exemption; the amendment has suggested wording. Until then it is a recorded miss. |
 | Are rollups and `from tasks` executed in P2? FR-STR-12 and FR-LNS-06 are P3, while Dataview's `TASK` and `length(file.inlinks)` fall under the P2 gate. The grammar has both. | The corpus (#237), then product-analyst. |
