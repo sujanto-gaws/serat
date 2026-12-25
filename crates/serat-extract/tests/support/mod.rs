@@ -16,31 +16,38 @@ use serat_extract::contract::{Format, Limits};
 /// Build the test child once and say where it is.
 pub fn test_child() -> &'static Path {
     static CHILD: OnceLock<PathBuf> = OnceLock::new();
-    CHILD.get_or_init(|| {
-        let out = Command::new(env!("CARGO"))
-            .args([
-                "build",
-                "-p",
-                "serat-extract-worker",
-                "--bin",
-                "serat-extract-spike",
-                "--message-format=json",
-            ])
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
-            .output()
-            .expect("cargo runs");
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-            .filter(|message| message["target"]["name"] == "serat-extract-spike")
-            .find_map(|message| message["executable"].as_str().map(PathBuf::from))
-            .expect("the child's path")
-    })
+    CHILD.get_or_init(|| worker_binary("serat-extract-spike"))
+}
+
+/// Build one binary of `serat-extract-worker`, in this test's own profile, and say
+/// where it is.
+pub fn worker_binary(name: &str) -> PathBuf {
+    let mut build = Command::new(env!("CARGO"));
+    build
+        .args([
+            "build",
+            "-p",
+            "serat-extract-worker",
+            "--bin",
+            name,
+            "--message-format=json",
+        ])
+        .current_dir(env!("CARGO_MANIFEST_DIR"));
+    if !cfg!(debug_assertions) {
+        build.arg("--release");
+    }
+    let out = build.output().expect("cargo runs");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|message| message["target"]["name"] == name)
+        .find_map(|message| message["executable"].as_str().map(PathBuf::from))
+        .expect("the binary's path")
 }
 
 /// Files straight under one directory.

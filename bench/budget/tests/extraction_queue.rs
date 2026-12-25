@@ -16,29 +16,33 @@ use serat_index::{ExtractionQueue, IndexHandle, OffReason, QueueOptions};
 use serat_parse::CommonMarkParser;
 use serat_vault::Vault;
 
+/// Build one binary of `serat-extract-worker` and say where it is.
+fn worker_binary(name: &str) -> PathBuf {
+    let out = Command::new(env!("CARGO"))
+        .args(["build", "-p", "serat-extract-worker", "--bin", name])
+        .arg("--message-format=json")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .expect("cargo runs");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let wanted = format!("\"name\":\"{name}\"");
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|line| line.contains(&wanted))
+        .find_map(|line| {
+            let (_, after) = line.split_once("\"executable\":\"")?;
+            Some(PathBuf::from(after.split('"').next()?))
+        })
+        .expect("the binary's path")
+}
+
 fn test_child() -> &'static Path {
     static CHILD: OnceLock<PathBuf> = OnceLock::new();
-    CHILD.get_or_init(|| {
-        let out = Command::new(env!("CARGO"))
-            .args(["build", "-p", "serat-extract-worker", "--bin"])
-            .args(["serat-extract-spike", "--message-format=json"])
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
-            .output()
-            .expect("cargo runs");
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .filter(|line| line.contains("\"name\":\"serat-extract-spike\""))
-            .find_map(|line| {
-                let (_, after) = line.split_once("\"executable\":\"")?;
-                Some(PathBuf::from(after.split('"').next()?))
-            })
-            .expect("the child's path")
-    })
+    CHILD.get_or_init(|| worker_binary("serat-extract-spike"))
 }
 
 struct Rig {
@@ -85,6 +89,10 @@ impl Rig {
                     .expect("link");
             }
         }
+        Self::queue_over(self, handle, workers)
+    }
+
+    fn queue_over(&self, handle: &IndexHandle, workers: PathBuf) -> ExtractionQueue {
         let extractor = Extractor::new(
             workers,
             self.serat(),
@@ -213,4 +221,45 @@ fn a_crash_on_the_file_costs_that_row_and_an_unconfinable_worker_turns_the_queue
             .iter()
             .all(|(_, _, error)| error.as_deref() == Some("crashed"))
     );
+}
+
+/// The real PDF worker (#257) through the queue: its pages become searchable rows, and
+/// a format whose worker is not installed is `unavailable` (FR-BIN-06, FR-BIN-10).
+#[test]
+fn a_pdf_becomes_searchable_page_by_page() {
+    let rig = Rig::new(&[("b.csv", "one\n")]);
+    std::fs::write(
+        rig.vault.root().join("three.pdf"),
+        include_bytes!("../../../crates/serat-extract-worker/tests/fixtures/three-pages.pdf"),
+    )
+    .expect("fixture");
+    let workers = rig.dir.path().join("installed");
+    std::fs::create_dir(&workers).expect("workers");
+    std::os::unix::fs::symlink(
+        worker_binary("serat-extract-pdf"),
+        workers.join("serat-extract-pdf"),
+    )
+    .expect("link");
+
+    let handle = rig.index();
+    let queue = rig.queue_over(&handle, workers);
+    idle(&queue);
+    let states: Vec<_> = rig.states().into_iter().map(|(p, s, _)| (p, s)).collect();
+    assert_eq!(
+        states,
+        [
+            ("b.csv".to_owned(), "unavailable".to_owned()),
+            ("three.pdf".to_owned(), "extracted".to_owned())
+        ]
+    );
+    let conn = Connection::open(serat_index::index_path(&rig.serat())).expect("open");
+    let locator: String = conn
+        .query_row(
+            "SELECT b.locator FROM blocks_fts JOIN blocks b ON b.id = blocks_fts.rowid
+              WHERE blocks_fts MATCH 'quick'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("a hit");
+    assert_eq!(locator, "p:1");
 }

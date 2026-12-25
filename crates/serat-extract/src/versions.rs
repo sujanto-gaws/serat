@@ -8,5 +8,5 @@
 // worker crate, fails on an allow-list change until this list has been looked at.
 
 /// The versions, in [`Format::ALL`](crate::contract::Format::ALL) order: PDF, CSV,
-/// DOCX, XLSX, PPTX, EPUB, EML.
+/// DOCX, XLSX, PPTX, EPUB, EML. PDF 1 is `lopdf` 0.48 (#257).
 pub const EXTRACTOR_VERSIONS: [u32; 7] = [1, 1, 1, 1, 1, 1, 1];

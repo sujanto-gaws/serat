@@ -1406,7 +1406,7 @@ An AST round-trip would be simpler to write and would lose the author's formatti
 
 ### Binary extraction
 
-The full contract is `contracts/extractor.rs`: the messages, limits, locators, failure kinds and cache record. ADR-0024 holds the decisions behind it. **Status (task #256):** `serat-extract` speaks the supervisor's side: registry, cache, spawning and limits, behind the `AssetExtractor` and `AssetLocator` traits now in serat-core. Only Linux runs a worker. No format has a parser yet: the only worker is the test child in `serat-extract-worker` (`extraction-sandbox.md`), PDF is #257. The queue that calls the extractor is `serat_index::extraction` (task #260, §7.5); nothing in serat-app starts it yet. An extractor turns a binary into the same block rows a Markdown parser emits, which is why search, backlinks, embeddings and citations work on a PDF with no parallel code path.
+The full contract is `contracts/extractor.rs`: the messages, limits, locators, failure kinds and cache record. ADR-0024 holds the decisions behind it. **Status (task #256):** `serat-extract` speaks the supervisor's side: registry, cache, spawning and limits, behind the `AssetExtractor` and `AssetLocator` traits now in serat-core. Only Linux runs a worker. PDF is the first format with a parser (task #257, `lopdf`: one block per page, located `p:n`; what is not read is in `extraction-sandbox.md` §Formats); the queue that calls the extractor is `serat_index::extraction` (task #260, §7.5); nothing in serat-app starts it yet. An extractor turns a binary into the same block rows a Markdown parser emits, which is why search, backlinks, embeddings and citations work on a PDF with no parallel code path.
 
 #### 7.1 Isolation
 
@@ -1460,7 +1460,7 @@ Implemented by task #260 as `serat_index::ExtractionQueue`. It takes the writer'
 - **`Off` stops the queue for the session.** `ExtractionQueue::off` gives the reason, and a callback is told once, for the index status (#261). A missing worker is not `Off`: its format's rows become `unavailable` (ADR-0024 decision 1).
 - **A rebuild makes every row `pending` again, and the cache answers** for what it holds, so no worker runs for those (C-02, FR-BIN-08).
 - **`is_idle` says the queue is empty.** The cache clean-up (ADR-0024 decision 2) runs after that; calling it is serat-app's, with the start.
-- **NFR-PRF-09's unit is one asset**, from leaving the queue to the commit of its last group, per format, with an empty and a full cache as separate arms. The rebuild has ended before the queue starts, so NFR-PRF-04 never includes it. `bench/budget`'s `p2-extraction` reports the whole set through the queue with the test child, which parses nothing: 200 assets took 1.09 s with an empty cache and 0.45 s with a full one on a shared 4-core container, not the reference machine.
+- **NFR-PRF-09's unit is one asset**, from leaving the queue to the commit of its last group, per format, with an empty and a full cache as separate arms. The rebuild has ended before the queue starts, so NFR-PRF-04 never includes it. `bench/budget`'s `p2-extraction` reports the whole set through the queue with the test child, which parses nothing: 200 assets took about 1.0 s with an empty cache and 0.5 s with a full one on a shared 4-core container, not the reference machine.
 
 ### AI retrieval and MCP
 

@@ -1,10 +1,16 @@
-//! What every extraction worker shares (ADR-0004, ADR-0024). So far that is the
-//! sandbox of the task #244 spike; no format is extracted until #257.
+//! What every extraction worker shares (ADR-0004, ADR-0024): the sandbox of the task
+//! #244 spike and the protocol loop; and one module per format. PDF is the first.
 //!
-//! Serves: NFR-SEC-03, NFR-REL-03, FR-BIN-07. Design:
+//! Serves: FR-BIN-05, FR-BIN-06, FR-BIN-07, NFR-SEC-03, NFR-REL-03. Design:
 //! docs/03-design/extraction-sandbox.md.
 
 #[path = "../../../contracts/extractor.rs"]
 pub mod contract;
 
+pub mod pdf;
 pub mod sandbox;
+pub mod worker;
+
+/// The supervisor's version list, so a worker's `Hello` cannot drift from it.
+#[path = "../../serat-extract/src/versions.rs"]
+mod versions;
