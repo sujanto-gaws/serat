@@ -53,7 +53,10 @@
 //!    before that. What it achieved is stated in `Hello`, and **the supervisor sends the
 //!    file only after a `Hello` it accepts**: this protocol, the expected extractor, and
 //!    [`Enforcement::Os`]. If a control its platform requires cannot be applied, the
-//!    worker reports `ConfinementUnavailable`.
+//!    worker reports `ConfinementUnavailable`; a `Hello` with
+//!    [`Enforcement::LinkOnly`] is given that verdict by the supervisor. **Until that
+//!    first byte is sent, no failure of the worker is the file's**, so none is cached
+//!    ([`FailureKind::is_cacheable`]).
 //! 2. **The worker never opens a file and is never told a path** (NFR-SEC-03). The
 //!    supervisor opens it and streams it, so the confinement can refuse every open. The
 //!    supervisor's hash was computed by `serat-vault` through its containment check
@@ -736,18 +739,25 @@ impl FailureKind {
         )
     }
 
-    /// Whether the failure is worth remembering against these bytes.
+    /// Whether the failure is worth remembering against these bytes. `input_sent` is
+    /// whether the supervisor had sent the worker any byte of the file.
+    ///
+    /// Before that the worker cannot have failed because of the file: a crash, a sandbox
+    /// kill, a timeout or a wrong `Hello` is then a broken installation, and caching it
+    /// would mark every asset failed until the extractor's version changed. The exception
+    /// is `TooLarge`, which the supervisor reads from the file's size.
     ///
     /// If so it is cached like a success and answered from there, subject to
     /// [`CacheHeader::serves`]: re-running a file that hangs costs the full wall-clock
     /// limit after every rebuild. If not, it says something about the
     /// moment or the machine; it is not cached, and is tried again at the next open.
     #[must_use]
-    pub const fn is_cacheable(self) -> bool {
-        !matches!(
-            self,
-            Self::ContentChanged | Self::Io | Self::ConfinementUnavailable
-        )
+    pub const fn is_cacheable(self, input_sent: bool) -> bool {
+        match self {
+            Self::TooLarge => true,
+            Self::ContentChanged | Self::Io | Self::ConfinementUnavailable => false,
+            _ => input_sent,
+        }
     }
 
     /// Whether other [`Limits`] could have changed the outcome. `Crashed` counts,
@@ -800,7 +810,8 @@ impl CacheHeader {
         match terminal {
             Message::Done(done) => !done.truncated || self.limits == *now,
             Message::Failed { kind, .. } => {
-                kind.is_cacheable()
+                // An entry exists only for a failure that was cacheable when it ended.
+                kind.is_cacheable(true)
                     && (!kind.is_limit_caused() || self.limits == *now)
                     && (*kind != FailureKind::TimedOut || self.attempts > 1)
             }
