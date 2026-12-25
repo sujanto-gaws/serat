@@ -34,6 +34,11 @@ fn a_confined_child_reads_its_input_and_answers() {
 }
 
 #[test]
+fn a_panic_unwinds_under_the_list() {
+    child("panic", &Limits::default()).expect("caught");
+}
+
+#[test]
 fn a_forbidden_system_call_kills_the_child() {
     for mode in ["open", "socket", "connect", "read-other-fd"] {
         let error = child(mode, &Limits::default()).expect_err(mode);
