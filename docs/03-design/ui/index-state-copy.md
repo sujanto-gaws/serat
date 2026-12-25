@@ -89,3 +89,74 @@ Until #96, `Opening` lasted only the open check, 5–8 ms on a warm index, so "i
 - An unrecognised `reason` renders `Rebuilding index` with the generic tooltip and does not throw.
 - Entering `Rebuilding` makes one announcement with the reason phrase; progress events make none; a change of reason makes one. The `Ready` or `Unavailable` that ends an announced `Rebuilding` makes one more, with its visible text; after an unannounced `Rebuilding` a `Ready` makes none.
 - `index_check_problems` present renders `Index check found problems` beside the `Rebuilding` text, with no digit and no second "rebuilding", and the count only in the tooltip; absent (or 0) renders nothing (#157). The update that brings the fact makes exactly one live-region announcement.
+
+## The theme control (#264)
+
+Serves: NFR-USE-03, NFR-USE-01, NFR-USE-02 · US-38. Basis: `theming-study.md` §2 and task 5, `theme-matrix.md`, components.md §1.
+
+The strip's one setting among its facts. The palette command does the same thing.
+
+### Placement
+
+Left to right, which is also the DOM and Tab order:
+
+| Order | Item | Alignment |
+|---|---|---|
+| 1 | Index state, then `Index check found problems` when present | Left |
+| 2 | Refused-names count, when present | Left |
+| 3 | `Updated externally` and `Not saved — file changed on disk` with `Compare`, when present | Left |
+| 4 | Transient messages (the marks span) | Pushed right |
+| 5 | Theme control | Right edge |
+
+The control comes after the marks so that it stays in one place while messages appear and change. The strip aligns from the start with its existing gap, and the marks span takes the free space with `margin-left: auto`; `space-between` is removed, since it moves every item whenever one appears. A strip fact added later goes in the left group.
+
+### Copy
+
+| Stored mode | Page paints | Visible text | Accessible name and tooltip |
+|---|---|---|---|
+| System | light | `Theme: System (light)` | `Theme: System (light). Switch to Light` |
+| System | dark | `Theme: System (dark)` | `Theme: System (dark). Switch to Light` |
+| Light | light | `Theme: Light` | `Theme: Light. Switch to Dark` |
+| Dark | dark | `Theme: Dark` | `Theme: Dark. Switch to System` |
+
+System names what it resolved to, so that a step which changes no colour (Dark to System on a dark desktop) still visibly does something. Light and Dark need no parenthesis. An OS change while in System updates the parenthesis.
+
+### Appearance
+
+A text button, with no icon: the identity has no sun or moon glyph, and two glyphs cannot name three modes. It takes the refused-names count's treatment, with no border or fill at rest.
+
+| State | Text | Other |
+|---|---|---|
+| Rest | `text-secondary` | None |
+| Hover | `text-primary` | Underline |
+| Focus visible | `text-primary` | Underline, and the focus ring in `border-focus` with its offset |
+| Active (pressed) | `text-primary` | Underline, `surface-sunken` fill, `radius.sm` |
+
+All pairs are in `theme-matrix.md` and pass in both themes. No transition. The hit target is at least 24px high, taken from padding cancelled by an equal negative margin, so the strip does not grow.
+
+### Narrow windows
+
+The strip stays one line. It gives way in this order:
+
+1. Below `layout.breakpoint-compact` (720px) the parenthesis goes: `Theme: System`. The accessible name and tooltip keep it.
+2. Then the index state and the marks ellipsise (`min-width: 0`), each with its full text in `title`. The marks can hold a save failure, so they are not hidden outright.
+3. The refused-names count, the save-blocked notice and the theme control never shrink or hide.
+
+### Keyboard and accessibility
+
+- A native `<button type="button">`, in the strip's Tab order. `Enter` or `Space` moves to the next mode. Focus stays on the button.
+- No default chord. The command is listed and bindable in the palette; run from there, focus returns to where it was.
+- No `aria-pressed` (there are three states) and no `aria-haspopup` (nothing opens). The accessible name starts with the visible text and ends with the next mode.
+- A separate, always-mounted, visually hidden `role="status"` node (polite, atomic) says the new visible text, with its parenthesis, once after each change the user makes from the strip or the palette. It is empty at start and is not written for the stored value loading or for an OS change.
+- If the choice cannot be stored it still applies, and the marks read `theme not saved: it applies until Serat closes`.
+
+### Linux: a desktop that overrides a forced theme
+
+The control shows the mode the page paints. Forced Light or Dark comes from `data-theme` on the root, so a desktop theme change does not alter the page or the label. It can restyle the native window frame until the next theme change or restart (`theming-study.md` §2.2, task #253); the control does not report the frame, and there is no warning. In System, the parenthesis comes from the same `prefers-color-scheme` query that paints the page: if WebKitGTK does not follow the desktop, it says what is on screen, not what the desktop asked for.
+
+### Acceptance
+
+- The four rows of the copy table hold, and flipping the OS scheme in System mode changes the parenthesis without a restart.
+- The control is the last element in the strip and the last Tab stop there.
+- One user change makes one announcement; hydration and OS changes make none.
+- Below 720px the visible text has no parenthesis and the accessible name still has it.
