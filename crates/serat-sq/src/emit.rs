@@ -202,10 +202,14 @@ fn levels(deps: &[Vec<usize>], include: impl Fn(usize) -> bool) -> Vec<usize> {
     level
 }
 
-/// Whether `t` reads a column that needs a field join. Lets are not followed.
-fn reads_field(t: &T, scope: &Scope) -> bool {
-    matches!(t.node, Node::Col(at) if scope.cols[at].1.is_some())
-        || t.children().into_iter().any(|c| reads_field(c, scope))
+/// The field joins the columns `t` reads need. Lets are not followed.
+fn fields_of(t: &T, scope: &Scope, out: &mut BTreeSet<usize>) {
+    if let Node::Col(at) = t.node {
+        out.extend(scope.cols[at].1);
+    }
+    for child in t.children() {
+        fields_of(child, scope, out);
+    }
 }
 
 fn lets_of(t: &T) -> Vec<usize> {
@@ -218,8 +222,10 @@ pub(crate) fn lower(
     text: &str,
     query: &Query,
     context: &Context<'_>,
+    general: bool,
 ) -> Result<Compiled, Vec<Diagnostic>> {
     let mut c = Checker::new(context, text, query.tasks);
+    c.general = general;
     let whole = ByteRange::new(0, text.len());
 
     // Pass 1: the source.
@@ -528,18 +534,22 @@ fn assemble(
     };
     let stages = early.iter().copied().max().unwrap_or(0);
     let late_stages = late.iter().copied().max().unwrap_or(0);
-    // Fields are joined after the limit when nothing that decides the rows reads one.
-    let field = |t: &T| reads_field(t, &c.scope);
-    let values_of = |of: &dyn Fn(usize) -> bool| {
-        c.lets
-            .iter()
-            .enumerate()
-            .any(|(i, l)| of(i) && field(&l.value))
+    // A field that decides the rows is joined before the limit, one that is only shown
+    // after it, for the page (ADR-0022 Amendment 2). A fold reads every field early.
+    let read = |of: &[&T], lets: &dyn Fn(usize) -> bool| {
+        let mut out = BTreeSet::new();
+        let values = c.lets.iter().enumerate().filter(|(i, _)| lets(*i));
+        for t in of.iter().copied().chain(values.map(|(_, l)| &l.value)) {
+            fields_of(t, &c.scope, &mut out);
+        }
+        out
     };
-    let paged = !grouped
-        && !deciding.iter().any(|t| field(t))
-        && !values_of(&|i| needed.contains(&i))
-        && (shown.iter().any(|t| field(t)) || values_of(&is_late));
+    let mut early_fields = read(&deciding, &|i| needed.contains(&i));
+    let shown_fields = read(&shown, &is_late);
+    if grouped || (c.general && !early_fields.is_empty()) {
+        early_fields.extend(&shown_fields);
+    }
+    let paged = !shown_fields.is_subset(&early_fields);
     for (i, l) in c.lets.iter().enumerate() {
         if used.contains(&i) {
             c.probes += l.probes;
@@ -601,6 +611,19 @@ fn assemble(
             _ => 1,
         })
         .sum::<usize>();
+
+    // In `from tasks` the early fields of a note are joined once, in the CTE `nf`, and
+    // not once for each of its tasks.
+    let per_note = tasks && !grouped && !c.general && !early_fields.is_empty();
+    let mut note_columns: Vec<(usize, String)> = Vec::new();
+    if per_note {
+        for (at, (sql, pivot)) in c.scope.cols.iter_mut().enumerate() {
+            if pivot.is_some_and(|p| early_fields.contains(&p)) {
+                let joined = std::mem::replace(sql, format!("nf.b{}", at + 1));
+                note_columns.push((at, joined));
+            }
+        }
+    }
 
     let tables = &mut c.tables;
     tables.insert("notes");
@@ -850,9 +873,11 @@ fn assemble(
     let mut overflow = e.overflow;
 
     // Pass 3, last because only now is it known which columns are read.
-    let id = if paged { "s.note_id" } else { "n.id" };
-    let (joins, pivots) = c.scope.joins(id);
-    if pivots > limits::KEYS {
+    let id = if per_note { "t0.note_id" } else { "n.id" };
+    let is_early = |p: usize| early_fields.contains(&p);
+    let (early_joins, early_pivots) = c.scope.joins(id, is_early);
+    let (late_joins, late_pivots) = c.scope.joins("s.note_id", |p| !is_early(p));
+    if early_pivots + late_pivots > limits::KEYS {
         return Err(vec![Diagnostic::new(
             Code::TooLarge,
             ByteRange::new(0, c.text.len()),
@@ -862,14 +887,17 @@ fn assemble(
     let mut pivoted = vec!["s.*".to_owned()];
     for &at in &c.scope.used {
         let (sql, pivot) = &c.scope.cols[at];
-        let stage = if paged && pivot.is_some() {
-            &mut pivoted
-        } else {
-            &mut fixed
+        let stage = match pivot {
+            Some(p) if !is_early(*p) => &mut pivoted,
+            _ => &mut fixed,
         };
         stage.push(format!("{sql} AS b{}", at + 1));
     }
-    let base_joins = if paged { "" } else { joins.as_str() };
+    let base_joins = if per_note {
+        " LEFT JOIN nf ON nf.note_id = n.id"
+    } else {
+        early_joins.as_str()
+    };
     let from = if tasks {
         "tasks k JOIN notes n ON n.id = k.note_id LEFT JOIN notes a ON a.sidecar_path = n.path"
     } else {
@@ -892,10 +920,29 @@ fn assemble(
         let columns = pivoted.join(", ");
         ctes.insert(
             at,
-            format!("pv AS MATERIALIZED (SELECT {columns} FROM pg AS s{joins})"),
+            format!("pv AS MATERIALIZED (SELECT {columns} FROM pg AS s{late_joins})"),
         );
     }
     ctes.insert(0, format!("base AS MATERIALIZED ({base})"));
+    if per_note {
+        let columns: String = note_columns
+            .iter()
+            .filter(|(at, _)| c.scope.used.contains(at))
+            .map(|(at, sql)| format!(", {sql} AS b{}", at + 1))
+            .collect();
+        // Only the notes with a task the query can return.
+        let done = if open_tasks { " WHERE done = 0" } else { "" };
+        ctes.insert(
+            0,
+            format!(
+                "nf AS MATERIALIZED (SELECT t0.note_id{columns} \
+                 FROM (SELECT DISTINCT note_id FROM tasks{done}) AS t0{early_joins})"
+            ),
+        );
+    }
+    if rollups.iter().any(|r| r.out && r.links_only) {
+        ctes.insert(0, crate::check::SIDECARS.to_owned());
+    }
     let sql = format!("WITH {} {statement}", ctes.join(", "));
     overflow |= sql.len() > limits::SQL;
     if overflow {
@@ -911,7 +958,7 @@ fn assemble(
     if open_tasks {
         indexes.push("ix_tasks_open");
     }
-    if pivots > 0 {
+    if early_pivots + late_pivots > 0 {
         indexes.push("ix_fields_note_key");
     }
     let plan = Plan {
@@ -923,10 +970,11 @@ fn assemble(
         tables: c.tables.iter().copied().collect(),
         indexes,
         full_scan,
-        pivots,
+        early_pivots,
+        late_pivots,
+        per_note,
         probes: c.probes,
-        paged_pivot: paged,
-        rollups,
+        rollups: rollups.clone(),
         stages: stages + late_stages,
         row_cap: cap,
     };

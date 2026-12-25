@@ -54,8 +54,12 @@ fn version_of(name: &str) -> Option<u32> {
 }
 
 /// The format that reads this MIME type. Each is named by its extension, so the MIME
-/// strings stay in `serat-core`'s one table.
+/// strings stay in `serat-core`'s one table. TSV has no format of its own: the CSV
+/// worker finds the delimiter.
 fn format_of(mime: &str) -> Option<Format> {
+    if mime_for_extension("tsv") == Some(mime) {
+        return Some(Format::Csv);
+    }
     Format::ALL
         .into_iter()
         .find(|format| mime_for_extension(format.as_str()) == Some(mime))
@@ -372,6 +376,7 @@ mod tests {
             assert_eq!(format_of(mime), Some(format));
             assert_eq!(extractor_id(format).format, format);
         }
+        assert_eq!(format_of("text/tab-separated-values"), Some(Format::Csv));
         assert_eq!(format_of("image/png"), None);
     }
 }

@@ -55,6 +55,11 @@ const _: () = assert!(
     !serat_vault::TEST_HOOKS || cfg!(debug_assertions) || cfg!(feature = "bench-bridge"),
     "serat-vault test-hooks must not reach a release build"
 );
+// And serat-sq's (task #297): `compile_general` is for the differential tests only.
+const _: () = assert!(
+    !serat_sq::TEST_HOOKS || cfg!(debug_assertions) || cfg!(feature = "bench-bridge"),
+    "serat-sq test-hooks must not reach a release build"
+);
 
 use std::path::PathBuf;
 use std::process::ExitCode;

@@ -41,6 +41,7 @@ import NotLocalFiles from "@/hydrate/NotLocalFiles.vue";
 import OnlineOnlyPane from "@/hydrate/OnlineOnlyPane.vue";
 import { useHydrationStore } from "@/stores/hydration";
 import { onHydrating } from "@/ipc/client";
+import ExtractionNotice from "@/extraction/ExtractionNotice.vue";
 import { registerTreeInsertLink, TREE_INSERT_LINK_ID } from "@/tree/insertLinkCommand";
 import { detectPlatform } from "@/editor/codemirrorSetup";
 import { headingDocOffset } from "@/overlays/headingTarget";
@@ -904,6 +905,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
       >
       <span id="index-check-detail" class="sr-only">{{ describeIndexCheckDetail(store.indexCheckProblems) }}</span>
     </template>
+    <ExtractionNotice :status="store.extraction" @focus-fallback="focusAfterRefused" />
     <!-- One-shot snapshot on entering and on leaving the waiting state (index-state-copy.md: announced once). -->
     <span class="sr-only" role="status" aria-live="polite" data-testid="index-live">{{ store.indexAnnouncement }}</span>
     <span class="sr-only" role="status" aria-atomic="true" data-testid="theme-live">{{ themeAnnouncement }}</span>

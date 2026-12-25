@@ -146,13 +146,29 @@ LEFT JOIN fields f1 ON f1.note_id = n.id AND f1.key = :p1
 
 `IN` counts a note linked three times once. The row itself is not its own neighbour. Over nothing, `sum` and `count` are 0, and `min`, `max` and `avg` are missing.
 
+**An unfiltered `count` reads `links` alone** (ADR-0022 Amendment 2). `rollup(in, count)` and `rollup(out, count)`, with no field, filter or tasks, give the same number without looking any neighbour up: `src_note` and a non-NULL `dst_note` are foreign keys, so each names a note.
+
+```sql
+-- in: b1 is the row, b2 its asset or NULL
+(SELECT count(DISTINCT l.src_note) FROM links l
+  WHERE l.dst_note IN (s.b1, s.b2) AND l.src_note <> s.b1)
+-- out: sd is the first CTE, written once, and only if such a count is read
+sd AS MATERIALIZED (SELECT d.id AS asset, sc.id AS sidecar
+  FROM notes d JOIN notes sc ON sc.path = d.sidecar_path WHERE d.sidecar_path IS NOT NULL)
+(SELECT count(DISTINCT coalesce((SELECT sd.sidecar FROM sd WHERE sd.asset = l.dst_note), l.dst_note))
+   FROM links l WHERE l.src_note = s.b1 AND l.dst_note IS NOT NULL
+    AND coalesce((SELECT sd.sidecar FROM sd WHERE sd.asset = l.dst_note), l.dst_note) <> s.b1)
+```
+
 **5. Bind lets in CTEs.** `base` holds the source, the pivots and every `where` that uses no let. A let that uses only fields goes in `l1`; one that uses a let of `l1` goes in `l2`, and so on, so each is computed once. A condition on a let applies at the next level up. So a rollup runs only for rows that passed the plain conditions.
 
 **A let used only by `select` is computed after the limit.** If no `where`, `sort`, `on` or `group by` needs it, directly or through another let, it cannot affect which rows are returned. The compiler then sorts and limits in a CTE `pg`, computes these lets over it in `d1`, `d2`, ..., and sorts again. So a rollup that is only shown runs for the rows shown, not for the whole source. In a folded query every let that a clause reads is computed first.
 
 **A let that no clause reads is not computed**, directly or through another let. It is typechecked, but the statement has nothing for it, and the plan has neither its rollup nor its probes.
 
-**Fields that are only shown are joined after the limit** (NFR-PRF-05). If no `where`, `sort`, view `group by` or `on`, directly or through a let, reads a field, the joins of pass 3 leave `base`: `pg` sorts and limits the rows on the note's own columns, and `pv` then makes the joins for that page, on `note_id`. `d1` and the final `SELECT` read `pv`. The rows and their order are those of the statement that joins first. A folded query is never paged: every field it reads decides a group. Without a field to join there is nothing to defer.
+**A field that is only shown is joined after the limit** (NFR-PRF-05, ADR-0022 Amendment 2). Each field is taken by itself. One that a `where`, `sort`, view `group by` or `on` reads, directly or through a let, is joined in `base`. Any other is joined on the page: `pg` sorts and limits, and `pv` then makes those joins for its rows, on `note_id`. `d1` and the final `SELECT` read `pv`. The rows and their order are those of the statement that joins every field first. A folded query is never paged: every field it reads is joined early. Without a field to defer there is no `pv`.
+
+**In `from tasks`, the early fields of the task's note are joined once for each note**, not once for each of its tasks: a CTE `nf` joins them over the distinct `note_id` of `tasks` (of the open tasks, if the query keeps only those), and `base` joins `nf`. A folded query joins them per task.
 
 The CTEs are `MATERIALIZED`, because otherwise SQLite may copy a rollup into each place that names it.
 
@@ -267,19 +283,19 @@ Design goal 4. The compiler returns these with the statement:
 | Field | Meaning |
 |---|---|
 | `source` | Type, tag, folder, link, tasks, or a scan of all notes |
-| `pivots` | Field joins, P |
-| `paged_pivot` | The joins are made after the limit (§5 pass 5) |
+| `early_pivots`, `late_pivots` | Field joins before and after the limit (§5 pass 5) |
+| `per_note` | The early joins are made once for each note with tasks |
 | `probes` | `EXISTS`, `len`, per-cell counts and list cells (`file.tags` counts two), E |
-| `rollups` | For each: direction, whether it reads tasks, its own pivots, and whether it runs before or after the limit |
+| `rollups` | For each: direction, whether it reads tasks, its own pivots, whether it reads `links` alone (§5 pass 4), and whether it runs before or after the limit |
 | `stages` | Let levels |
 | `row_cap` | The bound of `:cap` |
 | `deps` | What the kinds were taken from (below) |
 
 serat-index adds an estimate from the row counts of its tables, counted once and kept until the next `index.changed`: S, the rows the source selects (the notes of the consulted types for a typed source, the tasks for `from tasks`, else every note), and D, the mean number of links per note. The work is then at most about
 
-    S x (1 + E)  +  Q x 2P  +  sum over rollups of R x (1 + D x (3 + 2 x pivots of the rollup + T))
+    S x (1 + E)  +  J x 2P_early  +  Q x 2P_late  +  sum over rollups of R x (1 + D x (3 + 2 x pivots of the rollup + T))
 
-index lookups, where Q is `row_cap` (at most S) if `paged_pivot` and S otherwise, and R is S for a rollup that runs before the limit and `row_cap` for one that runs after. T is the mean number of tasks per note, rounded up as D is, and counts only for a rollup that reads tasks. E stays at S even in a paged statement, where the per-cell counts and list cells run only for the page: an upper bound. Nothing in it depends on the data except S, D and T, because the grammar has no recursion and a rollup is one hop. It is an estimate and not a promise: D is a mean, and a hub note exceeds it. The inspector shows the plan, the estimate and the real statement. Queries run on the read-only pool, never on the writer or the editor's path (ADR-0001, design goal 2).
+index lookups, where Q is `row_cap` (at most S), J is S, or with `per_note` the smaller of S and the number of notes, and R is S for a rollup that runs before the limit and `row_cap` for one that runs after. T is the mean number of tasks per note, rounded up as D is, and counts only for a rollup that reads tasks. A rollup that reads `links` alone costs `R x (1 + D)`. E stays at S even in a paged statement, where the per-cell counts and list cells run only for the page: an upper bound. Nothing in it depends on the data except S, D and T, because the grammar has no recursion and a rollup is one hop. It is an estimate and not a promise: D is a mean, and a hub note exceeds it. The inspector shows the plan, the estimate and the real statement. Queries run on the read-only pool, never on the writer or the editor's path (ADR-0001, design goal 2).
 
 **`deps`.** ADR-0021 has the executor compare the `spec_hash` of each type the query consulted. An untyped source consults every type: a new type that declares `rating` changes the kind of `rating`. So `deps` also lists each field looked up on an untyped source, with the kind found (or undeclared, or conflicting), and the executor compares those too. It also refuses a query that consulted a type listed in `types_stale`, whose rows are still being re-coerced; on an untyped source, any row there refuses it (ADR-0021 Amendment 1 §4).
 
