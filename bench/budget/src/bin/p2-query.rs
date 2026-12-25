@@ -10,11 +10,11 @@
 //! provenance. It composes the two crates itself, because a bench may not link
 //! serat-app.
 //!
-//! The rule (PRD v1.19, ADR-0022 Amendment 1): every shape is held to the limit except
-//! one whose plan has a full scan and a rollup that runs before the limit, with an
-//! estimate above the warn tier. Such a shape is reported, and the same query without
-//! those rollups is held to the limit in its place. The exemption is read from the
-//! `Plan` and the estimate, never from the shape's name.
+//! The rule (PRD v1.20, ADR-0022 Amendments 1 and 2): every shape is held to the limit
+//! except two kinds, which are reported while the same query without the rollup is held
+//! in their place. One has a full scan and a rollup that runs before the limit, with an
+//! estimate above the warn tier; that is read from the `Plan` and the estimate. The
+//! other is the three rows of [`REPORTED_BY_NAME`], exempt by name until #301.
 //!
 //! `--assert` makes a miss fail the run. It takes the shapes the budgets gate waits for;
 //! `--assert --owed` takes the rows of [`OWED`], breaches already on `main`, which fail
@@ -179,33 +179,11 @@ const fn owed(name: &'static str, task: &'static str, figures: &'static str) -> 
 
 /// The closed owed list. The owning task's change takes a row out again; no row that
 /// was ever green may be put in.
-const OWED: &[Owed] = &[
-    owed(
-        "folder-sort-by-rollup",
-        "#297",
-        "#242 review 192/304, #297 probe 174/224",
-    ),
-    owed(
-        "folder-sort-by-in-rollup",
-        "#297",
-        "#297 probe 292/352, #242 fix round 208/258",
-    ),
-    owed(
-        "typed-sort-by-in-rollup",
-        "#297",
-        "#242 review 168/208, #297 probe 159/214",
-    ),
-    owed(
-        "all-notes-sort-by-field",
-        "#297",
-        "#242 review 137/163, #297 probe 112/138",
-    ),
-    owed(
-        "open-tasks-sort-by-note-field",
-        "#297",
-        "#242 review 103/152, #297 probe 103/161",
-    ),
-];
+const OWED: &[Owed] = &[owed(
+    "folder-sort-by-rollup",
+    "#297",
+    "#242 review 192/304, #297 probe 174/224, after #297 PR 1: #242 139/194, review 128/144",
+)];
 
 /// TC-036-ROLL-SUM, -TASKS and -FILTER (PRD v1.20, #298): reported, never asserted,
 /// with the remainder asserted in their place. **Interim:** by name, whatever the
@@ -278,7 +256,8 @@ fn once(reader: &Reader, sizes: &TableSizes, text: &str) -> Result<Ran, IndexErr
     })
 }
 
-/// Time one shape and print its line. Returns the p95 and whether it is exempt.
+/// Time one shape and print its line. Returns the p95 and whether it is exempt, by its
+/// plan or by name.
 fn timed(
     reader: &Reader,
     sizes: &TableSizes,
@@ -303,11 +282,12 @@ fn timed(
             last.rows
         ));
     }
-    let exempt = exempt(&last.plan, last.estimate);
+    let by_plan = exempt(&last.plan, last.estimate);
+    let by_name = REPORTED_BY_NAME.contains(&name);
     let p95 = samples.percentile(0.95);
     println!(
         "{name:34} p50 {:7.1} ms  p95 {p95:7.1} ms  min {:7.1}  max {:7.1}  determinate {:3}  \
-         rows {:3}  estimate {:8}  exempt {:3}  {text}",
+         rows {:3}  estimate {:8}  exempt {:4}  {text}",
         samples.percentile(0.5),
         samples.min(),
         samples.max(),
@@ -318,9 +298,13 @@ fn timed(
         },
         last.rows,
         last.estimate,
-        if exempt { "yes" } else { "no" },
+        match (by_name, by_plan) {
+            (true, _) => "name",
+            (false, true) => "yes",
+            (false, false) => "no",
+        },
     );
-    Ok((p95, exempt))
+    Ok((p95, by_name || by_plan))
 }
 
 /// The load averages, which a sitting records with its figures (ADR-0019).
@@ -390,12 +374,7 @@ fn measure_all(work: &Path, mode: Mode) -> Result<(), String> {
             .text
             .replace("{folder}", &folder)
             .replace("{hub}", &hub);
-        let (p95, by_plan) = timed(&reader, &sizes, shape.name, &text, shape.rows)?;
-        let by_name = REPORTED_BY_NAME.contains(&shape.name);
-        if by_name {
-            println!("{}: reported by name until #301 (PRD v1.20)", shape.name);
-        }
-        let exempt = by_plan || by_name;
+        let (p95, exempt) = timed(&reader, &sizes, shape.name, &text, shape.rows)?;
         if !exempt {
             judge(shape.name.to_owned(), p95);
         }

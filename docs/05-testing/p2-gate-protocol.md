@@ -105,17 +105,17 @@ The report uses ADR-0019 §8's two columns and never merges them.
 - **ubuntu-latest asserts.** Any Windows job for either budget starts `Always`, and is classed `WhenGateEligible` only once ADR-0019 §2's three conditions are recorded from its runs. Plan §4 F.4 (and task #242's wording) give it a report-only Windows job from the start; plan F.4 to be corrected.
 - **A row that is red for a breach already on `main` runs outside `gate.needs` until its owning task lands** (ADR-0019 amendment 2026-12-25). It is never report-only: it asserts in a second job, `prf05-query-shapes-owed` (task #242), which stays red while a row misses. Every other asserted row of the budget is in the gated job. An owed row needs a median over the limit in two recorded sittings, one of them hosted or determinate, a live owning task, and a PR that changes no product code. The owning task's PR moves it back. The gate report lists each owed row with its figures. A row that was once green is never listed: ADR-0013 judges the change that broke it.
 - **Reported rows** (PRD v1.20, #298): TC-036-ROLL-SUM, -TASKS and -FILTER, that is `folder:"notes"` sorted by `rollup(out.est, sum)`, by `rollup(out.tasks[status != "done"].est, sum)` and by `rollup(out[type = "meeting"], count)`. Each runs in the gated job and prints p50, p95 and the estimate, never asserts and never blocks GO. The same query without the rollup let and its sort key is asserted at 100 ms. **Interim:** they are reported by name, whatever the estimate, until #301 prices a folder or link source by its real row count. From then they are reported only while the estimate is above the warn tier, and asserted otherwise.
-- **The phase gate is NO-GO while #297's rows are owed.**
+- **The phase gate is NO-GO while a row is owed to #297.**
 
-  | Owed row (NFR-PRF-05), owner #297 | p50 / p95 ms, #242 review | p50 / p95 ms, #297 probe | p50 / p95 ms, #242 after #297 PR 1 | State |
+  | Row (NFR-PRF-05), owner #297 | p50 / p95 ms, #242 review | p50 / p95 ms, #297 probe | p50 / p95 ms after #297 PR 1: #242; review | State |
   |---|---|---|---|---|
-  | `folder:"notes"`, sort by `rollup(out, count)` | 192 / 304 | 174 / 224 | 139 / 194 | candidate |
-  | `folder:"notes"`, sort by `rollup(in, count)` | not run | 292 / 352 | 82 / 113 | candidate |
-  | `type:project`, sort by `rollup(in, count)` | 168 / 208 | 159 / 214 | 47 / 53 | candidate |
-  | `from notes`, fields shown, `sort due` | 137 / 163 | 112 / 138 | 74 / 91 | candidate |
-  | open tasks, `sort note.status` | 103 / 152 | 103 / 161 | 81 / 118 | candidate |
+  | `folder:"notes"`, sort by `rollup(out, count)` | 192 / 304 | 174 / 224 | 139 / 194; 128 / 144 | owed |
+  | `folder:"notes"`, sort by `rollup(in, count)` | not run | 292 / 352 | 82 / 113; 82 / 95 | gated |
+  | `type:project`, sort by `rollup(in, count)` | 168 / 208 | 159 / 214 | 47 / 53; 40 / 41 | gated |
+  | `from notes`, fields shown, `sort due` | 137 / 163 | 112 / 138 | 74 / 91; 65 / 78 | gated |
+  | open tasks, `sort note.status` | 103 / 152 | 103 / 161 | 81 / 118; 71 / 106 | gated, p95 only |
 
-  The first two sittings were on a shared container at load of about 12 to 15, on the index before #297 PR 1; the third was at load 6 to 8. No row is confirmed and none is a gate figure. A candidate asserts in the owed job. PR 2 of #297 re-measures these rows. The first hosted sitting confirms each one: median over the limit, it is owed; otherwise it goes to the gated job. The `tag` shape's median is within the limit, so it stays gated.
+  The first two sittings were on a shared container at load of about 12 to 15, on the index before #297 PR 1; the later ones were at load about 5 to 8. None is a gate figure. A candidate asserts in the owed job. The first hosted sitting confirms each row before #242 merges: median over the limit, it is owed; otherwise it goes to the gated job. Four rows read a median within the limit after #297 PR 1 and are gated; a p95-only miss stays gated. `folder` sorted by `rollup(out, count)` stays owed. The `tag` shape's median is within the limit, so it stays gated.
 - **NFR-PRF-09 has no threshold yet.** The first runs propose one, and product-analyst records it in the PRD before the gate run. A budget without a limit cannot pass.
 - **The other budgets stay binding:** NFR-PRF-01, 02, 03, 04, 06 and FR-VLT-04 are read again on the gate head by the same two columns. The RM-1 figure is required for each (for NFR-PRF-02, the WebView2 run). A green CI cell is required only where a job asserts the limit: NFR-PRF-01's Serat term has none (ADR-0019 amendment 2026-11-25) and NFR-PRF-02 is report-only, and their cells read so. NFR-PRF-07 is P4 and is not read. NFR-PRF-02's scenarios include a note with an `sq` block and a table.
 - Reports carry the `tree_digest_sha256`, `VAULT_FORMAT_VERSION`, `INDEX_VERSION` and environment stamp.

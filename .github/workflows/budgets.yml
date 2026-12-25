@@ -642,7 +642,7 @@ jobs:
   # hosted runs and there are none yet (p2-gate-protocol.md §2.4). A regression gate; the
   # gate figure is RM-1's. The rows of the bin's `OWED` list run in the job after this one.
   prf05-query-shapes:
-    name: "NFR-PRF-05 · every bound SQ query shape < 100 ms p95 at 20k (${{ matrix.os }})"
+    name: "NFR-PRF-05 · SQ query shapes not owed, < 100 ms p95 at 20k (${{ matrix.os }})"
     needs: vault
     if: ${{ !inputs.prf01_diagnostic }}
     strategy:
@@ -671,11 +671,11 @@ jobs:
           path: bench/out/prf05-query-shapes*.txt
           if-no-files-found: ignore
 
-  # The owed rows of TC-036 (ADR-0019 amendment of 2026-12-25, task #297): shapes
-  # over 100 ms on main, or candidates, each with its task and figures in the bin's `OWED`
-  # list. It asserts and STAYS RED while a row misses: no `continue-on-error`, never report-only. It is left out
-  # of `budgets-gate` on purpose, so an unrelated PR is not blocked; the phase gate reads
-  # every row here as red. The owning task's PR moves a row back into the job above.
+  # The owed rows of TC-036 (ADR-0019 amendment of 2026-12-25, task #297): a shape over
+  # 100 ms at the median on main, with its task and figures in the bin's `OWED` list. It
+  # asserts and STAYS RED while a row misses: no `continue-on-error`, never report-only. It
+  # is left out of `budgets-gate` on purpose, so an unrelated PR is not blocked; the phase
+  # gate reads every row here as red. The owning task's PR moves a row back into the job above.
   prf05-query-shapes-owed:
     name: "NFR-PRF-05 · owed SQ shapes, task #297 (red while one misses; outside budgets-gate) (${{ matrix.os }})"
     needs: vault
