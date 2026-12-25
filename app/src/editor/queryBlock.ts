@@ -101,7 +101,8 @@ function fenceOfBlock(view: EditorView, root: HTMLElement): QueryFence | null {
 /** `query.focus` from the editor: into the result at or after the caret. A caret in a block's source is
  * first moved past it, so that the block renders. */
 export function focusQueryResult(view: EditorView): boolean {
-  if (!view.state.facet(queryHost)) return false;
+  // The plugin comes with the block widgets: without it (live preview off) no result is drawn to go to.
+  if (!view.state.facet(queryHost) || !view.plugin(queryDiagnosticsPlugin)) return false;
   const { doc, selection } = view.state;
   const line = doc.lineAt(selection.main.head);
   const fence = fenceFrom(view.state, line.from);

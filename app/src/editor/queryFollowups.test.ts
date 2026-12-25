@@ -309,6 +309,56 @@ describe("unresolved links and gallery covers", () => {
   });
 });
 
+describe("a gallery cover on a re-resolve of an unchanged result", () => {
+  const CARD = answer([["title", "text"], ["files", "list"]], [row(["linked", ["[[pic]]"]])], "gallery");
+
+  async function covered() {
+    let path: string | null = "assets/pic.png";
+    const opened = await open(CARD, { resolve: (targets) => targets.map((target) => ({ target, path, subpath_found: null, via: "index" })) });
+    const cover = opened.block().querySelector<HTMLElement>(".serat-query-cover")!;
+    const resolveAs = async (next: string | null) => {
+      path = next;
+      opened.host.runner.invalidate();
+      await vi.advanceTimersByTimeAsync(QUERY_SETTLE_MS);
+    };
+    expect(cover.querySelector("img")).not.toBeNull();
+    return { cover, resolveAs };
+  }
+
+  it("falls back to the title when a new cover fails to load", async () => {
+    const { cover, resolveAs } = await covered();
+    await resolveAs("assets/new.png");
+    const img = cover.querySelector("img")!;
+    expect(img.getAttribute("src")).toContain("new.png");
+    img.dispatchEvent(new Event("error"));
+    expect([cover.querySelector("img"), cover.textContent]).toEqual([null, "linked"]);
+  });
+
+  it("drops the cover of a link that became unresolved, and takes it back", async () => {
+    const { cover, resolveAs } = await covered();
+    await resolveAs(null);
+    expect([cover.querySelector("img"), cover.textContent]).toEqual([null, "linked"]);
+    await resolveAs("assets/pic.png");
+    expect(cover.querySelector("img")).not.toBeNull();
+  });
+});
+
+describe("query.focus where no result can be drawn", () => {
+  it.each([
+    ["live preview is off", DOC, false],
+    ["the fence is the whole note", `\`\`\`sq\n${SQ}\n\`\`\``, true],
+  ])("does nothing and says so when %s", (_, doc, rendered) => {
+    const host: QueryHost = { runner: new QueryRunner({ query: vi.fn() }), actions: { openPath: vi.fn(), openLink: vi.fn() }, getPath: () => "q.md" };
+    const extensions = [seratMarkdown(), queryHost.of(host), rendered ? blockWidgetsExtension() : []];
+    const state = EditorState.create({ doc, selection: { anchor: doc.indexOf("select") }, extensions });
+    ensureSyntaxTree(state, state.doc.length, 5000);
+    const view = new EditorView({ state, parent: document.body });
+    views.push(view);
+    expect(focusQueryResult(view)).toBe(false);
+    expect(view.state.selection.main.head).toBe(doc.indexOf("select"));
+  });
+});
+
 describe("sq fences inside lists and quotes", () => {
   it.each([
     ["a quote", "x\n\n> ```sq\n> from a\n> select b\n> ```\n\nend", "from a\nselect b"],

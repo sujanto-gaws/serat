@@ -9,21 +9,31 @@ import type { QueryActions } from "@/editor/queryRender";
 /** The most targets one `resolve_links` call answers. */
 export const RESOLVE_BATCH = 1000;
 
-function showCover(cover: HTMLElement, path: string): void {
-  if (cover.dataset.cover === path) return;
-  let src: string;
+/** The title span of each cover, kept while an image stands in its place. */
+const titles = new WeakMap<HTMLElement, Element>();
+
+/** Shows the image at `path`, or with null (or a path the builder refuses) the title. */
+function showCover(cover: HTMLElement, path: string | null): void {
+  if (cover.dataset.cover === (path ?? undefined)) return;
+  const title = titles.get(cover) ?? cover.firstElementChild!;
+  titles.set(cover, title);
+  let src: string | null = null;
   try {
-    src = assetUrl(path);
+    if (path !== null) src = assetUrl(path);
   } catch {
-    return; // a path the builder refuses is never requested
+    // a path the builder refuses is never requested
+  }
+  if (path === null || src === null) {
+    delete cover.dataset.cover;
+    cover.replaceChildren(title);
+    return;
   }
   cover.dataset.cover = path;
-  const fallback = cover.firstElementChild!;
   const img = document.createElement("img");
   img.loading = "lazy";
   img.alt = ""; // the title follows
   img.src = src;
-  img.addEventListener("error", () => img.replaceWith(fallback), { once: true });
+  img.addEventListener("error", () => img.replaceWith(title), { once: true });
   cover.replaceChildren(img);
 }
 
@@ -47,8 +57,8 @@ export function decorateLinks(body: HTMLElement, fromPath: string | null, action
     covers.forEach((cover, i) => {
       const source = cover.dataset.source ?? "";
       const image = candidates[i].map((target) => found.get(linkKey(target))).find((path) => path != null && isImageTarget(path));
-      const path = image ?? (isImageTarget(source) ? source : null);
-      if (path != null) showCover(cover, path);
+      const path = image ?? (isImageTarget(source) ? source : null); // null: the title
+      showCover(cover, path);
     });
     changed();
   };

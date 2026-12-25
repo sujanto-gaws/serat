@@ -172,6 +172,8 @@ Arrow keys stop at the edges. In a board, `←` `→` change column and `↑` `�
 
 Only `--serat-*` custom properties; no literal colour, in the stylesheet or in script. Used: `text-primary`, `text-secondary`, `text-tertiary`, `text-link`, `unresolved-link`, `surface-raised`, `surface-sunken`, `border-hairline`, `border-strong`, `border-input`, `border-focus`, `accent-interactive`, `accent-secondary`, `accent-secondary-bg`, `accent-error`, `accent-error-bg`, the `space`, `radius`, `font` and `type-ui` families.
 
+Not yet (#308): an `sq` fence inside a callout stays callout text, and a `#^block` link target opens the note at its top.
+
 ## What #291 ratifies and changes in #288
 
 1. **Ratified:** fence detection (closed, non-empty `sq` fences), rendered outside the selection and raw inside it, and the diagnostic marks in the source.
