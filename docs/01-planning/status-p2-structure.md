@@ -12,7 +12,7 @@ status: in progress — 2026-12-25 (refresh 1, main aefca55, #243) — M1 design
 
 **Where P2 stands.** Started 2026-12-25 on the owner's "go" with the P1 gate not yet run (P1 status: `status-p1-editor.md`, refresh 17). The plan (#231) is merged; the four M1 design tasks (#232 type notes, #233 SQ grammar, #234 patch contract, #235 extractor contract) and theming task 2 (#230) are in progress on their branches. Nothing of P2 is on `main` yet except the plan and this kickoff.
 
-`main` == integration branch `claude/great-mccarthy-jywddn` == **aefca55**. Every merge goes through the P1 gate script first (fmt, clippy `--all-targets -D warnings`, `cargo test --workspace`, the five doclint bins, the generated-TypeScript drift check, `vue-tsc`, `vitest`, the webview bundle rebuild) and pushes to both branches. The P1 gate's `cargo check -p serat-app --release` step is not in the rebuilt script (lost with the 2026-12-24 container); it returns in the first P2 gate run that touches serat-app.
+`main` == integration branch `claude/great-mccarthy-jywddn` == **aefca55**. Every merge goes through the P1 gate script first (fmt, clippy `--all-targets -D warnings`, `cargo test --workspace`, the five doclint bins, the generated-TypeScript drift check, `vue-tsc`, `vitest`, the webview bundle rebuild) and pushes to both branches. The P1 gate's `cargo check -p serat-app --release` step, missing from the script rebuilt after the 2026-12-24 container loss, is restored from this merge on.
 
 ## Owner decisions recorded during P2
 
