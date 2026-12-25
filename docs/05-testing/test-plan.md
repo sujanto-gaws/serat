@@ -427,6 +427,16 @@ I did not run the uncapped default (three workers) 10 times on vitest 5, so whet
 
 **Caveat.** The load was not held constant (other sessions shared the host), so the comparison is between runs under similar-to-heavy contention, not a controlled experiment. It is 10 of 10 against 6 of 10 and 3 of 3, which is large, but the exact failure rate on a CI runner is unknown.
 
+### 2026-12-25, task #300: a `serat-code-line` class missing in `typography.test.ts` under load (NFR-REL, NFR-MNT-01)
+
+**Symptom.** "headings 1 to 6, the quote, the fence and the rule carry their classes" failed once on a docs-only gate at load 8 to 13.
+
+**Diagnosis.** CodeMirror stops a Markdown parse after 20 ms of wall time and takes the partial tree, so a new state or view on a loaded host can lack the classes of later lines. A `Date.now` stub that advances 25 ms per call reproduces it: 11 of the file's 19 tests fail.
+
+**Fix.** The tests finish the parse before reading the tree or its decorations (`ensureSyntaxTree` followed by an empty update, or `forceParsing` on a view), with a 30 s bound that only a hung parser reaches. 30 of 30 runs of the file passed beside a `cargo check -p serat-app` loop (4 cores, load 43 or more).
+
+**Open (#329).** The same stub fails tests in `blockWidgets.test.ts` and `queryCallout.test.ts`.
+
 ## Reports
 
 One report per gate, in `reports/`, from `reports/TEMPLATE-test-report.md`. Every report records the reference machine, the benchmark vault's `tree_digest_sha256`, the generator's `VAULT_FORMAT_VERSION`, the measurement environment (real-time scanner state and power plan), and the raw numbers — not just the pass/fail. P0 numbers replace the blueprint targets before P1 starts (charter §Milestones, working agreement 6), so they are reported to product-analyst and architect explicitly rather than left in a file for someone to find.
