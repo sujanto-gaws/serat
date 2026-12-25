@@ -1,17 +1,15 @@
-// Task #104 (NFR-USE-02 habit, editor.md acceptance 10): WCAG 2.x contrast of the editor's text and non-text
-// colours, computed from the token values in tokens.css rather than asserted by eye.
+// WCAG 2.x contrast, computed from the token values in tokens.css rather than asserted by eye: every pair in
+// docs/03-design/ui/theme-matrix.md, in both themes (#249; NFR-USE-02, NFR-USE-03, editor.md acceptance 10).
 
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
-const CSS = readFileSync(join(__dirname, "tokens.css"), "utf8");
-const defs = new Map([...CSS.matchAll(/^\s*(--serat-[a-z0-9-]+)\s*:\s*([^;]+);/gm)].map((m) => [m[1], m[2].trim()]));
-const hex = (name: string): string => {
-  const v = defs.get(name)!;
-  const ref = /^var\((--serat-[a-z0-9-]+)\)$/.exec(v);
-  return ref ? hex(ref[1]) : v;
-};
+import { resolve as resolveIn, themes } from "../test/themeBlocks";
+
+const THEMES = themes(readFileSync(join(__dirname, "tokens.css"), "utf8"));
+const MATRIX = readFileSync(resolve(__dirname, "../../../docs/03-design/ui/theme-matrix.md"), "utf8");
+
 const rgb = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
 const lum = (h: string) => {
   const [r, g, b] = rgb(h).map((c) => {
@@ -27,49 +25,51 @@ const ratio = (a: string, b: string) => {
 const over = (fg: string, bg: string, alpha: number) =>
   "#" + rgb(fg).map((c, i) => Math.round(c * alpha + rgb(bg)[i] * (1 - alpha)).toString(16).padStart(2, "0")).join("");
 
-describe("editor text contrast (>= 4.5:1)", () => {
-  const pairs: Array<[string, string]> = [
-    ["--serat-text-primary", "--serat-surface"],
-    ["--serat-text-primary", "--serat-surface-selection"],
-    ["--serat-text-primary", "--serat-surface-highlight"],
-    ["--serat-text-secondary", "--serat-surface"],
-    ["--serat-text-secondary", "--serat-surface-sunken"],
-    ["--serat-text-marker", "--serat-surface"],
-    ["--serat-text-marker", "--serat-surface-sunken"],
-    ["--serat-text-link", "--serat-surface"],
-    ["--serat-unresolved-link", "--serat-surface"],
-    // Pane, status-strip and overlay text (#230, theming-study §4.2).
-    ["--serat-text-secondary", "--serat-surface-app"],
-    ["--serat-text-secondary", "--serat-surface-selected"],
-    ["--serat-text-primary", "--serat-accent-secondary-bg"],
-  ];
-  for (const [fg, bg] of pairs) {
-    it(`${fg} on ${bg}`, () => {
-      expect(ratio(hex(fg), hex(bg))).toBeGreaterThanOrEqual(4.5);
-    });
-  }
+/** Rows of one matrix table: foreground, ground, and the printed ratios. */
+function pairs(heading: string) {
+  const section = MATRIX.split(/^## /m).find((s) => s.startsWith(heading))!;
+  return [...section.matchAll(/^\| ([a-z][^|]*?) \| ([a-z-]+) \| ([\d.]+) \| ([\d.]+) \|/gm)].map((m) => ({
+    fg: m[1],
+    bg: m[2],
+    light: Number(m[3]),
+    dark: Number(m[4]),
+  }));
+}
 
+describe.each([
+  ["Text", 4.5, 61],
+  ["Components", 3, 42],
+] as const)("theme matrix, %s pairs (>= %s:1)", (heading, floor, count) => {
+  const rows = pairs(heading);
+  it(`has ${count} pairs`, () => expect(rows).toHaveLength(count));
+
+  describe.each(["light", "dark", "systemDark"] as const)("%s", (theme) => {
+    const defs = THEMES[theme];
+    const hex = (name: string) => resolveIn(defs, name);
+    const ground = (bg: string) => hex(defs.has(`--serat-surface-${bg}`) ? `--serat-surface-${bg}` : `--serat-${bg}`);
+    const ink = (fg: string, bg: string) => {
+      if (fg === "link underline") {
+        return over(hex("--serat-text-link"), bg, parseInt(hex("--serat-lp-link-underline-alpha"), 10) / 100);
+      }
+      const faded = /^(.+) at (\d+)%$/.exec(fg);
+      return faded ? over(hex(`--serat-${faded[1]}`), bg, Number(faded[2]) / 100) : hex(`--serat-${fg}`);
+    };
+    it.each(rows)("$fg on $bg", (row) => {
+      const bg = ground(row.bg);
+      const measured = ratio(ink(row.fg, bg), bg);
+      expect(measured).toBeGreaterThanOrEqual(floor);
+      // The printed ratio, to its two decimals; an alpha composite also rounds to 8-bit channels.
+      const tolerance = row.fg === "link underline" || / at \d+%$/.test(row.fg) ? 0.06 : 0.006;
+      expect(Math.abs(measured - (theme === "light" ? row.light : row.dark))).toBeLessThan(tolerance);
+    });
+  });
+});
+
+describe("text-tertiary", () => {
   it("text-tertiary carries no essential text in the editor stylesheets", () => {
     const dir = resolve(__dirname, "../editor");
     for (const file of ["livePreview.css", "livePreviewSupplement.css"]) {
       expect(readFileSync(join(dir, file), "utf8"), file).not.toMatch(/color:\s*var\(--serat-text-tertiary\)/);
     }
-  });
-});
-
-describe("non-text contrast (>= 3:1), measured on surface unless named", () => {
-  it("the input boundary (#230, WCAG 1.4.11)", () => {
-    // The field fill inside is `surface`; the viewer toolbars around it are `surface-app`.
-    for (const bg of ["--serat-surface", "--serat-surface-app"]) {
-      expect(ratio(hex("--serat-border-input"), hex(bg)), bg).toBeGreaterThanOrEqual(3);
-    }
-  });
-  it("the quote rule", () => {
-    expect(ratio(hex("--serat-rule-quote"), hex("--serat-surface"))).toBeGreaterThanOrEqual(3);
-  });
-  it("the link underline at the specified alpha", () => {
-    const alpha = parseInt(defs.get("--serat-lp-link-underline-alpha")!, 10) / 100;
-    const line = over(hex("--serat-text-link"), hex("--serat-surface"), alpha);
-    expect(ratio(line, hex("--serat-surface"))).toBeGreaterThanOrEqual(3);
   });
 });

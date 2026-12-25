@@ -210,7 +210,7 @@ defineExpose({ goTo });
 .segmented { display: inline-flex; gap: 0; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 .stage { flex: 1; min-height: 0; overflow: auto; background: var(--serat-surface-sunken); display: flex; justify-content: center; padding: 1rem; }
-.sheet { position: relative; margin: 0 auto; box-shadow: 0 0 0 1px var(--serat-border-hairline); background: var(--serat-surface); align-self: flex-start; }
+.sheet { position: relative; margin: 0 auto; box-shadow: 0 0 0 1px var(--serat-border-hairline); background: var(--serat-surface-page); align-self: flex-start; }
 .sheet canvas { display: block; }
 .textLayer { --scale-round-x: 1px; --scale-round-y: 1px; position: absolute; inset: 0; overflow: clip; line-height: 1; text-size-adjust: none; transform-origin: 0 0; }
 /* Ported from pdfjs-dist/web/pdf_viewer.css: glyph size/shear come from per-span custom properties. */
@@ -221,6 +221,6 @@ defineExpose({ goTo });
   transform: rotate(var(--rotate)) scaleX(var(--scale-x));
 }
 .textLayer :deep(.markedContent) { display: contents; }
-.skeleton { width: min(40rem, 90%); aspect-ratio: 1 / 1.414; background: var(--serat-surface); align-self: flex-start; }
+.skeleton { width: min(40rem, 90%); aspect-ratio: 1 / 1.414; background: var(--serat-surface-page); align-self: flex-start; }
 .message { align-self: center; }
 </style>

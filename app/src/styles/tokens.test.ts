@@ -6,6 +6,8 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { declarations, resolve as resolveIn, themes, type Declarations } from "../test/themeBlocks";
+
 const SRC = resolve(__dirname, "..");
 const CSS = readFileSync(join(__dirname, "tokens.css"), "utf8");
 const JSON_TEXT = readFileSync(resolve(SRC, "../../docs/03-design/ui/tokens.json"), "utf8");
@@ -22,17 +24,10 @@ function sourceFiles(dir: string): string[] {
 /** Set per line by a class (`serat-depth-N`, livePreviewSupplement.css), read with a fallback: not a token. */
 const PER_LINE = "--serat-depth";
 
-const defs = new Map<string, string>(
-  [...CSS.matchAll(/^\s*(--serat-[a-z0-9-]+)\s*:\s*([^;]+);/gm)].map((m) => [m[1], m[2].trim()]),
-);
-
-/** A custom property's value with `var()` references followed to the end. */
-function resolved(name: string, depth = 0): string {
-  const raw = defs.get(name);
-  if (raw === undefined || depth > 8) throw new Error(`undefined ${name}`);
-  const ref = /^var\((--serat-[a-z0-9-]+)\)$/.exec(raw);
-  return ref ? resolved(ref[1], depth + 1) : raw;
-}
+const THEMES = themes(CSS);
+// Every property the app may read is declared by the light (unconditional) blocks.
+const defs = THEMES.light;
+const resolved = (name: string) => resolveIn(defs, name);
 
 /** tokens.json `{a.b.c}` references followed to a literal. */
 function literal(value: string): string {
@@ -138,29 +133,76 @@ describe("token coverage", () => {
   });
 });
 
+// tokens.json per theme: color.* is light's base, theme.<name> adds or corrects on top of it.
+const colourGroups = Object.entries(TOKENS.color as Record<string, Record<string, string>>).filter(([g]) => g !== "role");
+const BASE_RAMPS = colourGroups.flatMap(([group, entries]) =>
+  Object.entries(entries)
+    .filter(([key]) => !key.startsWith("_"))
+    .map(([key, value]): [string, string] => [group === "brand" ? `--serat-brand-${key}` : `--serat-${group}-${key}`, value]),
+);
+const roles = (map: Record<string, string>) =>
+  Object.entries(map)
+    .filter(([role]) => !role.startsWith("_"))
+    .map(([role, value]): [string, string] => [roleProperty(role), value]);
+const ramps = (map: Record<string, string>) =>
+  Object.entries(map).map(([key, value]): [string, string] => [`--serat-${key}`, value]);
+const { light: LIGHT, dark: DARK } = TOKENS.theme;
+const expectedLight = new Map([
+  ...BASE_RAMPS,
+  ...ramps(LIGHT.ramp),
+  ...roles(TOKENS.color.role),
+  ...roles(LIGHT.role),
+  ["--serat-lp-link-underline-alpha", LIGHT["link-underline-alpha"]],
+]);
+const expectedDark = new Map([
+  ...expectedLight,
+  ...ramps(DARK.ramp),
+  ...roles(DARK.role),
+  ["--serat-elevation-overlay", DARK["elevation-overlay"]],
+]);
+
 describe("tokens.css agrees with tokens.json", () => {
-  it("every colour in color.brand and the ramps", () => {
-    let checked = 0;
-    for (const [group, entries] of Object.entries(TOKENS.color as Record<string, Record<string, string>>)) {
-      if (group === "role") continue;
-      for (const [key, value] of Object.entries(entries)) {
-        if (key.startsWith("_")) continue;
-        const prop = group === "brand" ? `--serat-brand-${key}` : `--serat-${group}-${key}`;
-        expect(norm(resolved(prop)), prop).toBe(norm(literal(value)));
-        checked++;
-      }
+  const cases: Array<[string, Declarations, Map<string, string>]> = [
+    ["light", THEMES.light, expectedLight],
+    ["dark", THEMES.dark, expectedDark],
+    ["system dark", THEMES.systemDark, expectedDark],
+  ];
+  it.each(cases)("every colour ramp and role, %s", (_name, actual, expected) => {
+    expect(expected.size).toBeGreaterThan(60);
+    for (const [prop, value] of expected) {
+      expect(norm(resolveIn(actual, prop)), prop).toBe(norm(literal(value)));
     }
-    expect(checked).toBeGreaterThan(20);
   });
 
-  it("every colour role", () => {
-    let checked = 0;
-    for (const [role, value] of Object.entries(TOKENS.color.role as Record<string, string>)) {
-      if (role.startsWith("_")) continue;
-      expect(norm(resolved(roleProperty(role))), role).toBe(norm(literal(value)));
-      checked++;
+  it("the two dark blocks are equal", () => {
+    expect(THEMES.explicit.size).toBeGreaterThan(38);
+    expect([...THEMES.system]).toEqual([...THEMES.explicit]);
+  });
+
+  it("each theme sets color-scheme, and accent-color follows the interactive role", () => {
+    expect(THEMES.light.get("color-scheme")).toBe("light");
+    expect(THEMES.dark.get("color-scheme")).toBe("dark");
+    expect(THEMES.systemDark.get("color-scheme")).toBe("dark");
+    for (const theme of [THEMES.light, THEMES.dark, THEMES.systemDark]) {
+      expect(theme.get("accent-color")).toBe("var(--serat-accent-interactive)");
     }
-    expect(checked).toBeGreaterThan(25);
+  });
+
+  it("the PDF sheet and its skeleton are the page ground, white in both themes", () => {
+    const viewer = readFileSync(join(SRC, "viewers/PdfViewer.vue"), "utf8");
+    for (const name of ["sheet", "skeleton"]) {
+      const body = new RegExp(`^\\.${name} \\{([^}]*)\\}`, "m").exec(viewer)![1];
+      expect(body, name).toContain("background: var(--serat-surface-page);");
+    }
+  });
+
+  it("the shell and page ground read roles", () => {
+    const style = readFileSync(join(SRC, "style.css"), "utf8");
+    const rule = (selector: string) => declarations(new RegExp(`^${selector} \\{([^}]*)\\}`, "m").exec(style)![1]);
+    expect(rule("body").get("background")).toBe("var(--serat-surface-app)");
+    expect(rule("body").get("color")).toBe("var(--serat-text-primary)");
+    expect(rule("\\.titlebar").get("background")).toBe("var(--serat-titlebar-bg)");
+    expect(rule("\\.titlebar").get("color")).toBe("var(--serat-titlebar-text)");
   });
 
   it("every type-scale step: size, line height, tracking and weight", () => {
@@ -183,6 +225,9 @@ describe("tokens.css agrees with tokens.json", () => {
 
 describe("the installed copies are the designer's files", () => {
   const ui = resolve(SRC, "../../docs/03-design/ui");
+  it("styles/tokens.css ends with tokens-themes.css, verbatim", () => {
+    expect(CSS.endsWith(readFileSync(join(ui, "tokens-themes.css"), "utf8"))).toBe(true);
+  });
   it("styles/tokens.css is docs/03-design/ui/tokens.css, byte for byte", () => {
     expect(CSS).toBe(readFileSync(join(ui, "tokens.css"), "utf8"));
   });
