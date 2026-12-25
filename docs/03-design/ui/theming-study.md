@@ -341,6 +341,12 @@ NFR-USE-02 is a P5 requirement, but its acceptance ("Automated contrast audit pa
 
 Shape: a list of `[fg role, bg role, threshold]` pairs (the 4.2 and 4.3 tables are the seed list); the test resolves roles in `:root` and in each dark block (both blocks, so an edit to only one fails) and asserts each pair. A second assertion walks the source files and rejects a colour literal outside `tokens.css` and an allowlist (brand constants and the checkerboard), which is the regression guard for findings A and C. Owner: test-engineer (the test), frontend-designer supplies the pair list. It sits in `app/` (vitest), as the existing one does, so no new bin is needed; a doclint-style bin would only be justified if the pair list moved into `tokens.json`.
 
+### 4.6 Settled in #239
+
+The dark set and the full light and dark matrix are in `theme-matrix.md`; the values are in `tokens.json` `theme` and `tokens-themes.css`. Where they differ from sections 3.3 and 4, they win: dark `text-on-indigo` is ink (no `indigo-500` button fill), `unresolved-link` uses the strong rust step, light brass marks use brass-600, light `rule-quote` is neutral-500, dark `border-input` is neutral-400. The dark roles sit in a top-level `theme` object, not `color.role-dark`, so `color.*` still matches the installed `tokens.css`.
+
+Notes for tasks 3 and 6: append `tokens-themes.css` to both copies of `tokens.css`. `tokens.test.ts` and `contrast.test.ts` read one flat definition per property (last wins), so they must parse the light and dark blocks separately in the same commit. `style.css` `.titlebar` reads `titlebar-bg`/`titlebar-text`; the PDF sheet reads `surface-page`; the image checkerboard reads `surface-checker`; the overlay and pane selected rows gain the rail.
+
 ## 5. Obsidian compatibility
 
 Users of Obsidian keep themes in `.obsidian/themes/<name>/theme.css` and snippets in `.obsidian/snippets/*.css`, written against Obsidian's variable names (`--background-primary`, `--background-secondary`, `--text-normal`, `--text-muted`, `--text-faint`, `--interactive-accent`, `--text-accent`, `--text-selection`, `--background-modifier-border`, `--text-error`, `--text-highlight-bg`) and, for real themes, against Obsidian's DOM (`.markdown-source-view`, `.cm-s-obsidian`, `.workspace-leaf`). **This is a product decision for the owner**; the options and their consequences:

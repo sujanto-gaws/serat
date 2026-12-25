@@ -1,0 +1,134 @@
+/* Serat theme blocks (#239; NFR-USE-03, NFR-USE-02, US-38). Source of truth: tokens.json `theme`.
+ * Ratios for every pair: theme-matrix.md.
+ *
+ * Install (theming study task 6): append this file to tokens.css, after its :root block, and copy the
+ * result to app/src/styles/tokens.css. Order matters: the first block below overrides light roles.
+ * The two dark blocks must stay identical (one for the explicit choice, one for System).
+ */
+
+:root {
+  color-scheme: light;
+  accent-color: var(--serat-accent-interactive);
+
+  /* Steps only the dark theme reads (never read by components) */
+  --serat-ink-950: #0E1011;
+  --serat-ink-900: #111314;
+  --serat-ink-800: #16191B;
+  --serat-ink-750: #1B1F22;
+  --serat-ink-700: #20252A;
+  --serat-ink-600: #2C3135;
+  --serat-neutral-350: #A3A79F;
+  --serat-indigo-250: #BCD0F2;
+  --serat-indigo-300: #9DB8EA;
+  --serat-indigo-750: #2C4577;
+  --serat-indigo-800: #223457;
+  --serat-indigo-850: #1B2742;
+  --serat-brass-300: #D3A266;
+  --serat-brass-900: #4A3B22;
+  --serat-rust-200: #ECB5A8;
+  --serat-rust-300: #E39A89;
+  --serat-rust-900: #3E211B;
+
+  /* Light: roles added, and roles the contrast matrix corrected */
+  --serat-scrim: transparent;
+  --serat-titlebar-bg: var(--serat-indigo-600);
+  --serat-titlebar-text: var(--serat-brand-paper);
+  --serat-surface-page: #FFFFFF;
+  --serat-surface-checker: var(--serat-neutral-100);
+  --serat-unsaved-dot: var(--serat-brass-600);
+  --serat-accent-secondary: var(--serat-brass-600);
+  --serat-accent-secondary-hover: #86602F;
+  --serat-conflict-border: var(--serat-brass-600);
+  --serat-unresolved-link: var(--serat-rust-600);
+  --serat-rule-quote: var(--serat-neutral-500);
+}
+
+/* Dark, explicit. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --serat-surface-app: var(--serat-ink-900);
+  --serat-surface: var(--serat-ink-800);
+  --serat-surface-sunken: var(--serat-ink-950);
+  --serat-surface-overlay: var(--serat-ink-700);
+  --serat-surface-selected: var(--serat-indigo-800);
+  --serat-surface-selected-weak: var(--serat-indigo-850);
+  --serat-surface-selection: var(--serat-indigo-750);
+  --serat-surface-raised: var(--serat-ink-750);
+  --serat-surface-highlight: var(--serat-brass-900);
+  --serat-surface-pending-stripe: var(--serat-ink-750);
+  --serat-border-hairline: var(--serat-ink-600);
+  --serat-border-strong: var(--serat-neutral-600);
+  --serat-border-input: var(--serat-neutral-400);
+  --serat-border-focus: var(--serat-indigo-300);
+  --serat-text-primary: var(--serat-neutral-100);
+  --serat-text-secondary: var(--serat-neutral-300);
+  --serat-text-tertiary: var(--serat-neutral-350);
+  --serat-text-marker: var(--serat-neutral-300);
+  --serat-rule-quote: var(--serat-neutral-500);
+  --serat-text-on-indigo: var(--serat-brand-ink);
+  --serat-text-link: var(--serat-indigo-300);
+  --serat-accent-interactive: var(--serat-indigo-300);
+  --serat-accent-interactive-hover: var(--serat-indigo-250);
+  --serat-accent-secondary: var(--serat-brass-500);
+  --serat-accent-secondary-hover: var(--serat-brass-300);
+  --serat-accent-secondary-bg: var(--serat-brass-900);
+  --serat-accent-error: var(--serat-rust-300);
+  --serat-accent-error-hover: var(--serat-rust-200);
+  --serat-accent-error-bg: var(--serat-rust-900);
+  --serat-unsaved-dot: var(--serat-brass-500);
+  --serat-unresolved-link: var(--serat-rust-200);
+  --serat-conflict-bg: var(--serat-brass-900);
+  --serat-conflict-border: var(--serat-brass-500);
+  --serat-scrim: rgba(14,16,17,0.5);
+  --serat-titlebar-bg: var(--serat-indigo-700);
+  --serat-titlebar-text: var(--serat-brand-paper);
+  --serat-surface-page: #FFFFFF;
+  --serat-surface-checker: rgba(243,244,241,0.06);
+  --serat-elevation-overlay: none;
+}
+
+/* Dark, from the OS, unless the user forced Light. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --serat-surface-app: var(--serat-ink-900);
+    --serat-surface: var(--serat-ink-800);
+    --serat-surface-sunken: var(--serat-ink-950);
+    --serat-surface-overlay: var(--serat-ink-700);
+    --serat-surface-selected: var(--serat-indigo-800);
+    --serat-surface-selected-weak: var(--serat-indigo-850);
+    --serat-surface-selection: var(--serat-indigo-750);
+    --serat-surface-raised: var(--serat-ink-750);
+    --serat-surface-highlight: var(--serat-brass-900);
+    --serat-surface-pending-stripe: var(--serat-ink-750);
+    --serat-border-hairline: var(--serat-ink-600);
+    --serat-border-strong: var(--serat-neutral-600);
+    --serat-border-input: var(--serat-neutral-400);
+    --serat-border-focus: var(--serat-indigo-300);
+    --serat-text-primary: var(--serat-neutral-100);
+    --serat-text-secondary: var(--serat-neutral-300);
+    --serat-text-tertiary: var(--serat-neutral-350);
+    --serat-text-marker: var(--serat-neutral-300);
+    --serat-rule-quote: var(--serat-neutral-500);
+    --serat-text-on-indigo: var(--serat-brand-ink);
+    --serat-text-link: var(--serat-indigo-300);
+    --serat-accent-interactive: var(--serat-indigo-300);
+    --serat-accent-interactive-hover: var(--serat-indigo-250);
+    --serat-accent-secondary: var(--serat-brass-500);
+    --serat-accent-secondary-hover: var(--serat-brass-300);
+    --serat-accent-secondary-bg: var(--serat-brass-900);
+    --serat-accent-error: var(--serat-rust-300);
+    --serat-accent-error-hover: var(--serat-rust-200);
+    --serat-accent-error-bg: var(--serat-rust-900);
+    --serat-unsaved-dot: var(--serat-brass-500);
+    --serat-unresolved-link: var(--serat-rust-200);
+    --serat-conflict-bg: var(--serat-brass-900);
+    --serat-conflict-border: var(--serat-brass-500);
+    --serat-scrim: rgba(14,16,17,0.5);
+    --serat-titlebar-bg: var(--serat-indigo-700);
+    --serat-titlebar-text: var(--serat-brand-paper);
+    --serat-surface-page: #FFFFFF;
+    --serat-surface-checker: rgba(243,244,241,0.06);
+    --serat-elevation-overlay: none;
+  }
+}

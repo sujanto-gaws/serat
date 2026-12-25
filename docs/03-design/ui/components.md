@@ -63,7 +63,7 @@ Cited requirement IDs are the ones a component exists to satisfy; screen specs i
 ## 5. Overlays (palette, switcher, dialogs, tooltips)
 
 Shared chrome for `command-palette.md` and `quick-switcher.md`:
-- **Every floating layer takes this recipe**: the tree context menu, the external-edit notice, tooltips and the editor's floating bars use `--serat-surface-overlay` (#FFFFFE, light only until the dark ramp lands), `--serat-elevation-overlay` and a 1px `--serat-border-hairline`. They never use `--serat-surface-raised` (#F3F4F1, equal to the app background), which is for in-flow tints such as the callout body.
+- **Every floating layer takes this recipe**: the tree context menu, the external-edit notice, tooltips and the editor's floating bars use `--serat-surface-overlay` (one step lighter than the page in dark, where the shadow is `none`), `--serat-elevation-overlay` and a 1px `--serat-border-hairline`. They never use `--serat-surface-raised` (#F3F4F1, equal to the app background), which is for in-flow tints such as the callout body.
 - Card: `bg-overlay`, `radius.md`, `elevation.overlay`, 1px `border-hairline`. Centred horizontally, upper-third vertically (never true centre — true centre reads as a modal that owns the whole window; upper-third reads as a tool you summon and dismiss).
 - Input row: `typography.input`, `ui` family, no visible border once the card itself has the hairline — the input is the card, not a box inside it.
 - Result rows: `typography.ui`, icon + label + right-aligned metadata (mono, `small`/`micro`) + keybinding chip where relevant.
@@ -79,7 +79,7 @@ Shared chrome for `command-palette.md` and `quick-switcher.md`:
 
 ## 6. Buttons, inputs, chips
 
-**Button**: `ui-medium`, `radius.sm`, 1px `border-hairline` by default (secondary), filled `accent-interactive` / `text-on-indigo` for primary, filled `accent-error` for destructive. No pill shape, no drop shadow. Hover darkens the fill/border by one ramp step (`indigo.700`, `rust.600`); no scale or lift transform (motion is reserved for state that actually changed, per the frontend-design skill's motion guidance).
+**Button**: `ui-medium`, `radius.sm`, 1px `border-hairline` by default (secondary), filled `accent-interactive` / `text-on-indigo` for primary, filled `accent-error` for destructive. No pill shape, no drop shadow. A destructive button's text is `text-on-indigo` too. Hover moves the fill/border to the `-hover` role (darker in light, lighter in dark); no scale or lift transform (motion is reserved for state that actually changed, per the frontend-design skill's motion guidance).
 
 **Text input / search field**: `typography.input`, `bg-surface`, 1px `border-input`, `radius.sm`; focus replaces that border with `border.focus-ring` (2px indigo) rather than adding a glow — a ring, not a halo.
 
@@ -218,4 +218,6 @@ Opening it has no default chord: `↵`/`Space` on the focused strip count, or th
 - Colour is never the only carrier of a state: unresolved links get a dotted underline, conflicts get an icon and a label, errors get text, not just rust fill.
 - Hit targets ≥ 24×24px even where the visual glyph is 16px (tree row kind icons, chip close buttons).
 - `prefers-reduced-motion` collapses overlay open/close to opacity-only per `tokens.json` `motion.reduced-motion`.
-- All body/prose text meets 4.5:1 contrast against `bg-app`/`bg-surface`; `text-tertiary` is reserved for metadata never required for comprehension (word counts, timestamps).
+- All body/prose text meets 4.5:1 contrast against `bg-app`/`bg-surface`; `text-tertiary` is for disabled text and decorative marks only; counts, timestamps, paths and result metadata use `text-secondary`. Both themes: pairs and ratios in `theme-matrix.md`.
+- A selected row (tree, overlay, search, backlinks) carries the 2px `accent-interactive` rail: the `bg-selected` wash alone is about 1.2:1.
+- Focus on the title bar uses `titlebar-text`, not `border-focus`.
