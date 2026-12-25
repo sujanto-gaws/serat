@@ -842,7 +842,7 @@ function updateBlockWidgets(value: BlockWidgetState, tr: Transaction): BlockWidg
   }
 }
 
-/** Minimal widget styling (serat-identity.md tokens, with fallbacks). Injected
+/** Minimal widget styling (serat-identity.md tokens). Injected
  * by CodeMirror into the editor's shadow root, so it needs no CSP exception. */
 const widgetTheme = EditorView.baseTheme({
   ".serat-table-widget": { borderCollapse: "collapse", margin: "0.4em 0" },
@@ -860,7 +860,7 @@ const widgetTheme = EditorView.baseTheme({
     margin: "0.4em 0",
   },
   ".serat-callout-title": { fontWeight: "600" },
-  // Fold glyph, count, focus (editor.md "Callouts and the fold marker"): tokens with fallbacks.
+  // Fold glyph, count, focus (editor.md "Callouts and the fold marker").
   ".serat-callout-foldable .serat-callout-title": { display: "flex", alignItems: "center", cursor: "default" },
   ".serat-callout-foldable .serat-callout-title:focus-visible": {
     outline: "2px solid var(--serat-border-focus)",

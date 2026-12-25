@@ -127,7 +127,7 @@ Do not restructure. Three layers: brand constants (never themed: indigo, brass, 
 
 Additions the dark theme forces, none a new hue:
 
-- `--serat-border-input`: a role for form-control boundaries at 3:1 (today the input boundary is `border-hairline`, 1.48:1: WCAG 1.4.11 asks 3:1 for the boundary that identifies a control).
+- `--serat-border-input`: a role for form-control boundaries at 3:1, neutral-500 in light (5.13:1 on surface, 4.65:1 on surface-app) (today the input boundary is `border-hairline`, 1.48:1: WCAG 1.4.11 asks 3:1 for the boundary that identifies a control).
 - `--serat-scrim`: the overlay backdrop colour (`overlay.css` paints a scrim today).
 - `--serat-shadow-*`: the elevation colour as a role, because shadow colour does not invert.
 - `--serat-text-on-brass` is not needed: brass is used as a dot and as a fill under ink text.
@@ -209,7 +209,7 @@ Role map, light to dark (light values are today's):
 | surface-highlight / conflict-bg / accent-secondary-bg | `#F3E6D2` | `#4A3B22` |
 | border-hairline | `#D3D5CE` | `#2C3135` |
 | border-strong | `#B4B7AE` | `#4C4F49` |
-| border-input (new) | `#8C9088` | `#6B6F67` |
+| border-input (new) | `#6B6F67` | `#6B6F67` |
 | border-focus | `#24457E` | `#9DB8EA` |
 | text-primary | `#16191B` | `#E7E8E4` |
 | text-secondary / text-marker | `#4C4F49` | `#B4B7AE` |
@@ -295,7 +295,7 @@ Literal fallbacks that matter: `#0009` text on white 5.74 pass; `rgba(22,25,27,.
 
 1. `text-tertiary` is used as **essential text** in `BacklinksPane.vue` (source path, front-matter note) and `SearchPanel.vue` (folder and kind labels at 11px): 3.25:1 on surface. `livePreviewSupplement.css` already avoids it for this reason ("text-tertiary is 3.25:1 on surface"); the panes do not. Fix: move those uses to `text-secondary`, and reserve `text-tertiary` for disabled or decorative marks, as `components.md` already says.
 2. `style.css .marks { color: var(--brass) }` (the status strip's refused-names mark) is brass text at 2.73:1 on paper. Fix: text in `text-secondary`, with the brass or rust dot carrying the colour (which is what `components.md` §1 specifies).
-3. Input boundaries use `border-hairline` (1.48:1) or `border-strong` (2.03:1); WCAG 1.4.11 wants 3:1 for the boundary of a text input (the proposed `border-input` role at neutral-400 is 3.25:1 light, neutral-500 3.44:1 dark).
+3. Input boundaries use `border-hairline` (1.48:1) or `border-strong` (2.03:1); WCAG 1.4.11 wants 3:1 for the boundary of a text input (the `border-input` role at neutral-500 is 5.13:1 on surface and 4.65:1 on surface-app in light, 3.44:1 on surface in dark; neutral-400 would be only 2.94:1 on surface-app).
 4. The `accent-error` on `accent-error-bg` pair passes at 4.55:1 with almost no margin; any tint change breaks it. The test should pin it.
 
 ### 4.3 Dark theme, proposed values (section 3.3)

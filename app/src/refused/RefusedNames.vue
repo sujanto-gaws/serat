@@ -363,7 +363,7 @@ defineExpose({ open: openPanel, close: () => closePanel(false), isOpen: () => op
   background: var(--serat-surface-overlay);
   color: var(--serat-text-primary);
   border: 1px solid var(--serat-border-hairline);
-  border-radius: 8px;
+  border-radius: var(--serat-radius-md);
   box-shadow: var(--serat-elevation-overlay);
 }
 .refused-head {
@@ -444,7 +444,7 @@ defineExpose({ open: openPanel, close: () => closePanel(false), isOpen: () => op
     bottom: 28px;
     width: auto;
     max-height: 60vh;
-    border-radius: 8px 8px 0 0;
+    border-radius: var(--serat-radius-md) var(--serat-radius-md) 0 0;
   }
 }
 </style>

@@ -53,6 +53,38 @@ function roleProperty(role: string): string {
   return `--serat-${role}`;
 }
 
+/** CSS named colours (CSS Color 4). `transparent` and `currentColor` carry no theme and are not listed. */
+const NAMED = (
+  "aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet brown burlywood " +
+  "cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue darkcyan darkgoldenrod darkgray " +
+  "darkgreen darkgrey darkkhaki darkmagenta darkolivegreen darkorange darkorchid darkred darksalmon darkseagreen " +
+  "darkslateblue darkslategray darkslategrey darkturquoise darkviolet deeppink deepskyblue dimgray dimgrey dodgerblue " +
+  "firebrick floralwhite forestgreen fuchsia gainsboro ghostwhite gold goldenrod gray green greenyellow grey honeydew " +
+  "hotpink indianred indigo ivory khaki lavender lavenderblush lawngreen lemonchiffon lightblue lightcoral lightcyan " +
+  "lightgoldenrodyellow lightgray lightgreen lightgrey lightpink lightsalmon lightseagreen lightskyblue lightslategray " +
+  "lightslategrey lightsteelblue lightyellow lime limegreen linen magenta maroon mediumaquamarine mediumblue " +
+  "mediumorchid mediumpurple mediumseagreen mediumslateblue mediumspringgreen mediumturquoise mediumvioletred " +
+  "midnightblue mintcream mistyrose moccasin navajowhite navy oldlace olive olivedrab orange orangered orchid " +
+  "palegoldenrod palegreen paleturquoise palevioletred papayawhip peachpuff peru pink plum powderblue purple " +
+  "rebeccapurple red rosybrown royalblue saddlebrown salmon sandybrown seagreen seashell sienna silver skyblue " +
+  "slateblue slategray slategrey snow springgreen steelblue tan teal thistle tomato turquoise violet wheat white " +
+  "whitesmoke yellow yellowgreen"
+).split(" ");
+
+/** Every colour literal in a source file, comments stripped. Named colours count only in a paint declaration's
+ * value (CSS or a style object), so prose, identifiers and `white-space` do not. */
+function colourLiterals(source: string): string[] {
+  const code = source.replace(/\/\*[\s\S]*?\*\/|<!--[\s\S]*?-->/g, "").replace(/(^|\s)\/\/.*$/gm, "");
+  const hexOrFn = /(?<=[:\s(,"'])#(?:[0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3,4})(?![\w-])|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(/gi;
+  const found = [...code.matchAll(hexOrFn)].map((m) => m[0]);
+  const paint = /(?<![\w-])[\w-]*(?:color|background|border|outline|shadow|fill|stroke)[\w-]*\s*:\s*([^;{}\n]*)/gi;
+  const named = new RegExp(`(?<![\\w-])(?:${NAMED.join("|")})(?![\\w-])`, "gi");
+  for (const m of code.matchAll(paint)) {
+    found.push(...[...m[1].replace(/--[\w-]+/g, "").matchAll(named)].map((n) => n[0]));
+  }
+  return found;
+}
+
 describe("token coverage", () => {
   it("every var(--serat-*) read under src/ has a definition in styles/tokens.css", () => {
     const missing: string[] = [];
@@ -68,18 +100,34 @@ describe("token coverage", () => {
 
   // #230 (theming-study §1.3 A and C): app code reads roles, so a theme is one reassignment of them.
   it("no colour literal under src/ outside styles/tokens.css", () => {
-    // Hex (3, 4, 6 or 8 digits, after a `:`, space, `(`, `,` or quote; `#123` task numbers are not colours in
-    // code once comments are stripped) and the colour functions.
-    const literal = /(?<=[:\s(,"'])#(?:[0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3,4})(?![\w-])|\b(?:rgba?|hsla?)\(/gi;
     const found: string[] = [];
     for (const file of sourceFiles(SRC)) {
       if (file === join(__dirname, "tokens.css")) continue;
-      const code = readFileSync(file, "utf8")
-        .replace(/\/\*[\s\S]*?\*\/|<!--[\s\S]*?-->/g, "")
-        .replace(/(^|\s)\/\/.*$/gm, "");
-      for (const m of code.matchAll(literal)) found.push(`${file.slice(SRC.length + 1)}: ${m[0]}`);
+      for (const hit of colourLiterals(readFileSync(file, "utf8"))) found.push(`${file.slice(SRC.length + 1)}: ${hit}`);
     }
     expect(found).toEqual([]);
+  });
+
+  it("the colour-literal guard sees every spelling and passes roles", () => {
+    const bad = [
+      "a { color: #fff; }",
+      "a { border: 1px solid #0003 }",
+      "a { color: rgba(0, 0, 0, 0.5) }",
+      "a { color: hsl(0 0% 0%) }",
+      "a { color: hwb(0 0% 0%) }",
+      "a { color: oklch(0.5 0.1 200) }",
+      "a { color: color(display-p3 1 0 0) }",
+      "a { color: white; }",
+      "a { box-shadow: 0 0 2px Black }",
+      'const t = { borderLeft: "3px solid rebeccapurple" };',
+    ];
+    for (const code of bad) expect(colourLiterals(code), code).toHaveLength(1);
+    const good = [
+      "a { white-space: nowrap; color: var(--serat-text-primary); background: transparent; }",
+      "a { color: color-mix(in srgb, var(--serat-text-link) 60%, transparent); border-color: currentColor }",
+      "// task #151: a red build",
+    ];
+    for (const code of good) expect(colourLiterals(code), code).toEqual([]);
   });
 
   it("the P0 shell variables are aliases of the brand tokens, not copies", () => {

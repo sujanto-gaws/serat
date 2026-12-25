@@ -729,7 +729,13 @@ defineExpose({
               }}<b v-if="nameParts(row).match" class="serat-tree-match">{{ nameParts(row).match }}</b
               >{{ nameParts(row).after }}</span
             >
-            <span v-if="isDot(row)" class="serat-tree-dot" aria-hidden="true">●</span>
+            <span
+              v-if="isDot(row)"
+              class="serat-tree-dot"
+              :class="{ 'serat-tree-dot-sidecar': row.kind === 'asset' }"
+              aria-hidden="true"
+              >●</span
+            >
           </div>
         </div>
       </div>
@@ -829,6 +835,9 @@ defineExpose({
 .serat-tree-dot {
   color: var(--serat-unsaved-dot);
   font-size: 0.7em;
+}
+.serat-tree-dot-sidecar {
+  color: var(--serat-accent-secondary); /* "has a metadata note", not unsaved (components.md §2) */
 }
 .serat-tree-empty {
   padding: 0.75rem;

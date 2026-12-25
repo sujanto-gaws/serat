@@ -57,9 +57,12 @@ describe("editor text contrast (>= 4.5:1)", () => {
   });
 });
 
-describe("non-text contrast (>= 3:1), measured on surface", () => {
+describe("non-text contrast (>= 3:1), measured on surface unless named", () => {
   it("the input boundary (#230, WCAG 1.4.11)", () => {
-    expect(ratio(hex("--serat-border-input"), hex("--serat-surface"))).toBeGreaterThanOrEqual(3);
+    // The field fill inside is `surface`; the viewer toolbars around it are `surface-app`.
+    for (const bg of ["--serat-surface", "--serat-surface-app"]) {
+      expect(ratio(hex("--serat-border-input"), hex(bg)), bg).toBeGreaterThanOrEqual(3);
+    }
   });
   it("the quote rule", () => {
     expect(ratio(hex("--serat-rule-quote"), hex("--serat-surface"))).toBeGreaterThanOrEqual(3);

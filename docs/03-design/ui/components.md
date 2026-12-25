@@ -81,7 +81,7 @@ Shared chrome for `command-palette.md` and `quick-switcher.md`:
 
 **Button**: `ui-medium`, `radius.sm`, 1px `border-hairline` by default (secondary), filled `accent-interactive` / `text-on-indigo` for primary, filled `accent-error` for destructive. No pill shape, no drop shadow. Hover darkens the fill/border by one ramp step (`indigo.700`, `rust.600`); no scale or lift transform (motion is reserved for state that actually changed, per the frontend-design skill's motion guidance).
 
-**Text input / search field**: `typography.input`, `bg-surface`, 1px `border-hairline`, `radius.sm`; focus replaces the hairline with `border.focus-ring` (2px indigo) rather than adding a glow — a ring, not a halo.
+**Text input / search field**: `typography.input`, `bg-surface`, 1px `border-input`, `radius.sm`; focus replaces that border with `border.focus-ring` (2px indigo) rather than adding a glow — a ring, not a halo.
 
 **Filter chip** (the search panel's single `[key:value]` term): `mono`, `small`, `accent-secondary-bg` fill (brass tint, because a filter is an earned, secondary annotation on a query, not a primary action), but **`text-primary` (ink) for the text itself, not `accent-secondary`** — brass-on-brass-tint measures 2.45:1, well under the 4.5:1 body-text minimum this file's own accessibility baseline sets; ink on the same tint clears it comfortably while the fill still carries the brass association. Brass stays reserved for the chip's border and its close (×) glyph, where it's decorative reinforcement rather than the only way to read the label. A close (×) target ends the chip.
 
