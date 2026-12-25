@@ -1,5 +1,5 @@
 //! FR-STR-05's coercion table, from the file as written to the typed columns (task
-//! #266; FR-STR-01, FR-STR-02, FR-STR-05, US-10; ADR-0021 decision 4 and Amendment 1
+//! #266; FR-STR-01, FR-STR-02, FR-STR-05, US-09, US-11; ADR-0021 decision 4 and Amendment 1
 //! §3).
 //!
 //! Every case is written both as frontmatter and as an inline field, and indexed both
@@ -40,6 +40,19 @@ fields:
   - name: lb
     type: list
     items: boolean
+  - name: ed
+    type: date
+    values: [2026-01-09, 2026-01-10 08:00]
+  - name: eb
+    type: boolean
+    values: [true]
+  - name: el
+    type: list
+    values: [a, b]
+  - name: eln
+    type: list
+    items: number
+    values: [1, 2]
 ---
 ";
 
@@ -184,6 +197,45 @@ fn cases() -> Vec<Case> {
         let bad = vec![Bad::Value(literal)];
         cases.push(("en", literal, vec![num(literal, "num", value)], bad));
     }
+
+    let day = date("2026-01-09", "date", "2026-01-09");
+    cases.push(("ed", "2026-01-09", vec![day], ok()));
+    let row = date("2026-01-10 08:00", "text", "2026-01-10T08:00");
+    cases.push(("ed", "\"2026-01-10 08:00\"", vec![row], ok()));
+    // The same instant written with `T` is not the literal the enumeration holds.
+    for (literal, stored) in [
+        ("2026-01-10T08:00", "2026-01-10T08:00"),
+        ("2026-01-11", "2026-01-11"),
+    ] {
+        let row = date(literal, "date", stored);
+        cases.push(("ed", literal, vec![row], vec![Bad::Value(literal)]));
+    }
+    cases.push(("eb", "true", vec![boolean("true", "bool", true)], ok()));
+    for (literal, value) in [("TRUE", true), ("false", false)] {
+        let row = boolean(literal, "bool", value);
+        cases.push(("eb", literal, vec![row], vec![Bad::Value(literal)]));
+    }
+    // A value of the wrong kind is reported as that, not also as outside the values.
+    let bad = vec![Bad::Kind("soon", Date)];
+    cases.push(("ed", "soon", vec![text("soon", "text")], bad));
+    // Each list item is checked against the enumeration by itself.
+    cases.push((
+        "el",
+        "[a, c, B]",
+        vec![text("a", "text"), text("c", "text"), text("B", "text")],
+        vec![Bad::Value("c"), Bad::Value("B")],
+    ));
+    cases.push(("el", "b", vec![text("b", "text")], ok()));
+    cases.push((
+        "eln",
+        "[2, 3, x]",
+        vec![
+            num("2", "num", 2.0),
+            num("3", "num", 3.0),
+            text("x", "text"),
+        ],
+        vec![Bad::Value("3"), Bad::Kind("x", Number)],
+    ));
 
     // Lists: each item by `items`; a scalar is a list of one.
     cases.push((

@@ -1,5 +1,5 @@
 //! A type note edited on disk is in force within one second (task #266; FR-STR-01,
-//! FR-STR-02, US-10, NFR-PRF-03; ADR-0021 decisions 3 and 5).
+//! FR-STR-02, US-09, NFR-PRF-03; ADR-0021 decisions 3 and 5).
 //!
 //! The 20k benchmark vault, the real watcher, its queue and the reconciler, composed
 //! as serat-app's consumer composes them. There is no query compiler yet, so the

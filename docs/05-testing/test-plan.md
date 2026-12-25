@@ -359,7 +359,7 @@ Requirements with P2 tests on the tree. Rows are added as the work lands.
 | FR-STR-01 | COVERED (index side) | `bench/budget/tests/type_registry.rs` (declarations, violations); `bench/budget/tests/coercion_table.rs` |
 | FR-STR-02 | COVERED (index side) | `bench/budget/tests/registry_reload.rs` (a type note edited on disk is in force within 1 s on the 20k vault, through watcher, queue and reconciler; asserted on Linux, reported elsewhere, ADR-0019); `type_registry.rs` (history equals rebuild); `p2-type-registry` reports the timing in release. The SQ typechecker does not exist yet, so the dependent query is stood in for by `check_types` and the typed column |
 | FR-STR-04 | COVERED | TC-031; `crates/serat-parse/tests/inline_fields.rs`; `bench/budget/tests/inline_fields.rs` (task-line ownership) |
-| FR-STR-05 | COVERED | `bench/budget/tests/coercion_table.rs` (each kind, frontmatter and inline, type note before and after the note); `crates/serat-core/src/coerce.rs` |
+| FR-STR-05 | COVERED (coercion); range-scan bench owed | `bench/budget/tests/coercion_table.rs` (each kind, frontmatter and inline, type note before and after the note); `crates/serat-core/src/coerce.rs` |
 
 ## Flake log
 

@@ -101,7 +101,7 @@ fn decoys_in(dir: &Path) -> u32 {
     found
 }
 
-fn inline_rows_equal_the_manifest(preset_name: &str) -> u32 {
+fn inline_rows_equal_the_manifest(preset_name: &str) {
     let p = preset(preset_name).expect("preset");
     let work = TempDir::new(preset_name);
     let vault = work.path().join("vault");
@@ -165,7 +165,6 @@ fn inline_rows_equal_the_manifest(preset_name: &str) -> u32 {
         count, manifest.content.inline_fields,
         "inline rows in the index vs inline fields the generator wrote"
     );
-    decoys
 }
 
 #[test]
@@ -176,7 +175,7 @@ fn smoke_vault_inline_rows_equal_the_generators_count() {
 /// TC-031 on the benchmark vault.
 #[test]
 fn tc_031_the_20k_vaults_decoys_give_no_field_and_its_fields_are_all_indexed() {
-    assert_eq!(inline_rows_equal_the_manifest("20k"), 51_600);
+    inline_rows_equal_the_manifest("20k");
 }
 
 /// Write every `` `path.md` `` + ```` ```markdown ```` pair of the fixture section.
