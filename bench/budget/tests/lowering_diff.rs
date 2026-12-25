@@ -100,14 +100,21 @@ fn rows(vault: &Vaulted, compiled: &Compiled) -> Vec<Vec<Value>> {
     out
 }
 
+/// Row caps small enough to cut the fixture's results, inside ties too.
+const SMALL_CAPS: [u32; 4] = [1, 2, 3, 7];
+
 /// Both statements of `text`, run and compared. Returns the rows and what was lowered.
 fn same(vault: &Vaulted, text: &str) -> (Vec<Vec<Value>>, Compiled) {
+    same_capped(vault, text, EVERY_ROW)
+}
+
+fn same_capped(vault: &Vaulted, text: &str, row_cap: u32) -> (Vec<Vec<Value>>, Compiled) {
     let context = Context {
         schema: &vault.registry,
         stale: &[],
         today: "2026-03-01",
         this_note: None,
-        row_cap: EVERY_ROW,
+        row_cap,
     };
     let lowered = compile(text, &context).unwrap_or_else(|e| panic!("{text}: {e:?}"));
     let general = compile_general(text, &context).unwrap_or_else(|e| panic!("{text}: {e:?}"));
@@ -221,9 +228,18 @@ fn the_lowered_statement_returns_the_rows_of_the_general_one() {
         expected(&[("f/a.md", 3), ("f/b.md", 2), ("f/c.md", 1), ("f/d.md", 0)])
     );
     let fill = |query: &str| filled(query, "f", "f/a", "project");
+    let mut cut = 0;
     for query in QUERIES {
-        same(&built, &fill(query));
+        let (every, _) = same(&built, &fill(query));
+        for cap in SMALL_CAPS {
+            let (rows, _) = same_capped(&built, &fill(query), cap);
+            // The statement returns one row past the cap, to say it was cut.
+            let kept = every.len().min(cap as usize + 1);
+            assert_eq!(rows, every[..kept], "cap {cap}: {query}");
+            cut += usize::from(kept < every.len());
+        }
     }
+    assert!(cut > QUERIES.len(), "the small caps cut only {cut} results");
 
     // An online-only note keeps its row and counts. A deleted target does not.
     built

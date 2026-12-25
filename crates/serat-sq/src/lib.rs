@@ -19,6 +19,10 @@ mod parser;
 
 use serat_core::{ByteRange, SchemaProvider};
 
+/// Whether the `test-hooks` feature is compiled in. serat-app asserts it is not in a
+/// release build, because the feature exposes `compile_general`.
+pub const TEST_HOOKS: bool = cfg!(feature = "test-hooks");
+
 pub use diag::{Code, Diagnostic};
 pub use serat_core::query::{
     Column, ColumnKind, Deps, Param, Plan, RollupPlan, SourceKind, Statement, View, ViewKind,
