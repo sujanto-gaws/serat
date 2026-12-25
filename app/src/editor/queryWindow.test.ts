@@ -331,6 +331,10 @@ describe("a long query table", () => {
     size.row = 30;
     observers.at(-1)!();
     expect(height()).toBe("30px");
+    // The same row is still at the top of what is in view, and the window is around it.
+    expect(block().querySelector<HTMLElement>(".serat-query-windowed")!.scrollTop).toBe(50 * 30);
+    expect(block().querySelector("tbody tr[data-line='50']")).not.toBeNull();
+    expect(block().querySelector("tbody tr[data-line]")!.getAttribute("data-line")).toBe("44");
     expect(room(block()) * ROW).toBeGreaterThan(500 * ROW);
     vi.unstubAllGlobals();
     heights.mockRestore();

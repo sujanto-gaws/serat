@@ -110,15 +110,24 @@ export class RowWindow {
     const text = this.head !== 0 && head !== this.head;
     this.box = box;
     this.head = head;
+    const line = this.wrap.scrollTop / this.height; // the reader's place, in rows
     if (text && this.measured) {
       this.measured = false;
       delete this.memory.rowHeight;
       this.table.style.removeProperty("--query-row"); // rows take their own height until measured
     }
+    this.settle();
+    this.measure();
+    if (!text) return;
+    this.wrap.scrollTop = this.memory.scroll = line * this.height;
+    this.settle();
+  }
+
+  /** The window for where the table now is; filled, unless a chunked draw is doing that. */
+  private settle(): void {
     this.range();
     if (this.whole) this.fill();
     else this.sync();
-    this.measure();
   }
 
   /** The lines in view now, with the overscan. */
@@ -179,7 +188,7 @@ export class RowWindow {
     this.measured = true;
     this.memory.rowHeight = this.height = height;
     this.table.style.setProperty("--query-row", `${height}px`);
-    this.sync(); // the spacers, at the true height
+    this.settle(); // the spacers and the window, at the true height
   }
 
   /** Puts the reader's place back, once the table is laid out. With `whole`, the window is then filled;
