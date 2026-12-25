@@ -74,6 +74,7 @@ pub mod index;
 mod nav_guard;
 pub mod offload;
 pub mod query;
+mod query_command;
 pub mod quick_check;
 pub mod reads;
 mod security_config;
@@ -701,6 +702,7 @@ pub fn run(startup: Arc<Startup>, boot: Boot) -> Result<ExitCode, Box<dyn std::e
             commands::search,
             commands::switcher_query,
             commands::backlinks,
+            commands::query,
             commands::resolve_links,
             commands::note_anchors,
             commands::open_tree,
