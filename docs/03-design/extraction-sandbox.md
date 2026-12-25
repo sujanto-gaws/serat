@@ -66,6 +66,10 @@ Under load, at a p95 of 4.5 ms, 200 children come to 0.9 s. These are sums of on
 
 To repeat: `cargo test --release -p serat-extract-worker --test spawn_cost -- --ignored --nocapture`.
 
+## Rules every format follows
+
+ADR-0024 Amendment 2 (task #284) fixes these, so that a format task decides none of them: what each format counts for its locator, with no offsets (§2); the document metadata it sends in `Done::meta`, with the ceilings (§1; the field awaits its code task); `Encrypted` as a cached failure (§3); and which change bumps which version (§4).
+
 ## Not verified
 
 - aarch64 Linux: the list was run on x86_64 only, and libc's calls differ by architecture and version. A call missing from the list kills the worker, so each target needs the tests run on it.
