@@ -110,7 +110,7 @@ impl Rig {
         .expect("extractor")
     }
 
-    /// Every file under the cache, temporary ones included.
+    /// Every file under the cache, temporary ones included, the clean-up stamp not.
     pub fn cache_files(&self) -> Vec<PathBuf> {
         let mut found = Vec::new();
         let mut todo = vec![self.serat().join("extract")];
@@ -118,7 +118,7 @@ impl Rig {
             for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
                 if entry.path().is_dir() {
                     todo.push(entry.path());
-                } else {
+                } else if entry.file_name() != "cleaned" {
                     found.push(entry.path());
                 }
             }
