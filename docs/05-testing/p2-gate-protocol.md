@@ -52,7 +52,7 @@ US-15 (rollups) maps to FR-STR-12, which is P3. Rollup cases in the suite still 
 
 ### 2.2 Clause 2: the hostile cell edit (FR-VIW-05..08, FR-EDT-08, FR-VLT-06, NFR-MNT-03, ADR-0008 Amendment 1)
 
-All of these run in `ci.yml` on ubuntu-latest and windows-latest (plan §6.2), and are gate-eligible like any test. A flake is a defect (NFR-PRF-08). The Rust cases run in the `cargo test` legs. The front-end undo cases of TC-033 are vitest, which no workflow runs today, so a prerequisite task is needed before the gate (number assigned by the lead): **`[P2/test] Add a vitest job to ci.yml on ubuntu-latest and windows-latest`** (TC-033 front-end cases, theme matrix). A local run does not count for TC-033.
+All of these run in `ci.yml` on ubuntu-latest and windows-latest (plan §6.2), and are gate-eligible like any test. A flake is a defect (NFR-PRF-08). The Rust cases run in the `cargo test` legs. The front-end undo cases of TC-033 are vitest, run by the `vitest` job of `ci.yml` (task #247: **in CI, first run pending**). The ubuntu leg asserts and is in `gate.needs`. The Windows leg is report-only (`continue-on-error`), so a green `definition of done` says nothing about it: the gate reads that leg's own result on the gate head, and it must be green. A local run does not count for TC-033. The job runs the whole suite, so the wall-clock assertion at `app/src/tree/tree.test.ts:484` (under 2000 ms, one sample) now gates on a shared runner; its time from the first hosted run decides whether to loosen it.
 
 | Test | Must show |
 |---|---|
@@ -111,7 +111,7 @@ The report uses ADR-0019 §8's two columns and never merges them.
 Not a clause of the charter gate. It is P2 scope, so the phase exit rule of `test-plan.md` covers it.
 
 - The contrast test covers every pair in `docs/03-design/ui/theme-matrix.md` (text at 4.5:1, components and marks at 3:1) in the light block and in **each** dark block, reading the installed `tokens.css`. Exempt pairs are listed as exempt, never counted as passes. Today `app/src/styles/contrast.test.ts` covers a subset of the light pairs; extending it is theming study task 3.
-- No workflow runs vitest today. The vitest job of 2.2 asserts the matrix in CI; the gate needs it green on the gate head.
+- The `vitest` job of 2.2 (#247, in CI, first run pending) asserts the pairs `contrast.test.ts` covers; the full matrix awaits theming task 3. The gate needs it green on the gate head.
 - **Demo:** in system mode, changing the OS theme changes the app without a restart.
 - NFR-USE-02 itself is P5 and is not claimed.
 
@@ -170,7 +170,7 @@ The P2 budget numbers and every re-baseline input go to product-analyst and arch
 | Embedded blocks, table view | FR-STR-10, US-13 | block widget and tests | not opened (B.4, B.5, C.4) |
 | Patch property test | NFR-MNT-03, FR-VIW-06, C-04, US-14 | TC-030; ADR-0008 Amendment 1, narrowed for views by #245 (`task/p2-245-adr-amendments`) | #234; C.2 not opened |
 | Stale guard, concurrent edit | FR-VIW-07 | TC-032 | C.5 not opened |
-| Undo and redo | FR-EDT-08 | TC-033; vitest job in `ci.yml` *(planned)* | C.4, C.5 not opened; vitest job to be numbered |
+| Undo and redo | FR-EDT-08 | TC-033; `vitest` job in `ci.yml` (in CI, first run pending) | C.4, C.5 not opened; vitest job #247 |
 | Crash mid-write | NFR-REL-01 | TC-034 | C.5 not opened |
 | Cell shapes, field creation, echo | FR-VIW-05, FR-VIW-08, FR-VLT-06 | ADR-0008 Amendment 1 §2, §4, §6 | #236; C.2 not opened |
 | PDF phrase from search | FR-NAV-08, FR-BIN-05, FR-BIN-06 | demonstration; extractor tests | #235; D.2, D.3 not opened |
@@ -188,4 +188,4 @@ Questions 1 and 3 must be answered before GO (section 4, item 10). The numbers a
 1. Are inline DQL expressions (`= this.x`) part of the population? D3 excludes only the JavaScript forms. If yes, the export must include them. (owner)
 3. Should a reach for Obsidian during the P2 week that is not about trust fail the gate? This protocol says no. (owner)
 
-**Known CI gap:** no workflow runs vitest, so neither the theme matrix nor the front-end undo cases are asserted in CI until the job in 2.2 exists. (lead, to number the task)
+**CI state of vitest (#247):** in CI, first run pending. Neither the theme matrix nor the front-end undo cases count as asserted until a hosted run is green; the Windows leg does not gate merges (it must still be green at the P2 gate, section 2.2).
