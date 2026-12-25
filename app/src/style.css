@@ -42,8 +42,8 @@ body {
   align-items: baseline;
   gap: 0.75rem;
   padding: 0.5rem 0.9rem;
-  background: var(--indigo);
-  color: var(--paper);
+  background: var(--serat-titlebar-bg);
+  color: var(--serat-titlebar-text);
 }
 
 .wordmark {
