@@ -1763,7 +1763,7 @@ A gap has no SQ form today. Its name is what the corpus intake records against a
 | `key-normalising` | `Due Date::` queried as `due-date` | Keys match exactly. A frontmatter key with a space can be written in backquotes |
 | `repeated-key` | the same key twice read as a list | On an undeclared or scalar field the first value is used and the cell shows the count. Declare the field a list, or use `has` |
 | `task-fields` | a task's own fields other than due, owner and est | A second pivot, on `block_id` |
-| `task-tags` | `TASK WHERE contains(tags, "#x")`, the tags on the task's own line | In SQ a tag belongs to the note, so `from tasks in #x` returns every task of a tagged note. `contains(text, "#x")` comes near, but also finds `#xy`. **Whether a task should have tags of its own needs the product-analyst:** the PRD does not say. It would take a tag condition on the task's block |
+| `task-tags` | `TASK WHERE contains(tags, "#x")`, the tags on the task's own line | In SQ a tag belongs to the note, so `from tasks in #x` returns every task of a tagged note. `contains(text, "#x")` comes near, but also finds `#xy`, and `#x` inside inline code, because `text` drops the backticks. **The PRD asks for no tags of a task's own** and holds this as an open question (v1.22, task #350). It would take a tag condition on the task's block |
 | `task-tree` | subtasks, `file.lists`, `section`, `header` | Parent and heading of a task are not stored in `tasks` |
 | `own-tasks` | `length(file.tasks)` on a note row | A rollup is exactly one hop, and this is zero. `from tasks group by note.title` gives the counts, without the notes that have none |
 | `two-hops` | `file.inlinks.file.outlinks` | *ADR-0010* |
