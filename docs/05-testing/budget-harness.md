@@ -34,12 +34,14 @@ Each job generates the 20k vault if it is missing, **verifies it against its man
 | `prf01-cold-start` | NFR-PRF-01 · vault usable | p95 | 20 | 1,000 ms | 20k |
 | `prf03-save-to-index` | NFR-PRF-03 | p95 | 1,000 | 50 ms | 20k |
 | `prf04-full-rebuild` | NFR-PRF-04 | wall clock | 3 | 30,000 ms | 20k |
-| `prf05-query-shapes` (bin `p2-query`, tasks #276, #242) | NFR-PRF-05 · shapes (a floor): typed range and fields; all notes paged, filtered, sorted by a field; tag; folder; link source; open tasks, also sorted by a note field; group-by with one and two keys; rollup after the limit; sort by rollup (type `out` and `in`; folder; all notes, exempt, gated as its remainder; folder by value, task and filtered rollups, reported, gated as their remainders) | p95 of each bound shape | 50 | 100 ms | 20k |
+| `prf05-query-shapes` (bin `p2-query`, tasks #276, #242) | NFR-PRF-05 · shapes (a floor): typed range and fields; all notes paged, filtered, sorted by a field; tag; folder; link source; open tasks, also sorted by a note field; group-by with one and two keys; rollup after the limit; sort by rollup (type `out` and `in`; folder; all notes, exempt, gated as its remainder; folder by value, task and filtered rollups, reported, gated as their remainders); then 14 tag rows on a tagged variant of the vault, reported only (TC-036-TAG, task #347) | p95 of each bound shape | 50 | 100 ms | 20k |
 | `prf09-extraction` (bin `p2-extraction`, task #242) | NFR-PRF-09 · report only | p50, p95, MiB/s, pages/s | 200 assets; 100 PDF runs | none yet | 20k |
 
 The table lives in `bench/budget/src/lib.rs`, next to the requirement each number came from, and a unit test asserts every value against the PRD. NFR-PRF-08's acceptance criterion is `Inspect` — "CI configuration review confirms each budget has an asserting job" — and the `every-budget-has-a-job` CI job performs that review automatically, so a budget added to the PRD without a job fails the build instead of waiting to be noticed.
 
 NFR-PRF-01 is one requirement with two marks on one timeline, so one job asserts both and reports both. "Cold start failed" without saying which half is a bug report nobody can act on.
+
+**The tag rows of `p2-query` (task #347).** On `main` two of them are over 100 ms p95: four tags by `or`, and open tasks filtered by `note.file.tags has`. The misses come from the query shape, not from the tag density of the variant: the code review of #347 cut the tag densities to 2% and both stayed over.
 
 ### Two thresholds, not one
 
