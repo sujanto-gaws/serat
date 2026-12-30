@@ -896,14 +896,14 @@ mod windows_only {
         let root = fx.vault.root().to_path_buf();
         let honest = root.join("dir").join("a.png");
         assert!(
-            open_verified(&honest, &fx.vault).is_some(),
+            open_verified(&honest, &fx.vault).is_ok(),
             "control: an honest path opens"
         );
         fs::rename(root.join("dir"), root.join("dir.moved")).unwrap();
         fs::write(fx.outside().join("a.png"), b"OUTSIDE").unwrap();
         junction(&fx.outside(), &root.join("dir"));
         assert!(
-            open_verified(&honest, &fx.vault).is_none(),
+            matches!(open_verified(&honest, &fx.vault), Err(Refused::Missing)),
             "the handle now lives outside the root; step 7 must refuse it"
         );
         assert_refused(&fx.get(Platform::Windows, "dir/a.png"), "swapped component");
@@ -916,11 +916,11 @@ mod windows_only {
         fx.put(".serat/x.png", b"INDEX");
         let root = fx.vault.root().to_path_buf();
         let honest = root.join("dir").join("x.png");
-        assert!(open_verified(&honest, &fx.vault).is_some(), "control");
+        assert!(open_verified(&honest, &fx.vault).is_ok(), "control");
         fs::rename(root.join("dir"), root.join("dir.moved")).unwrap();
         junction(&root.join(".serat"), &root.join("dir"));
         assert!(
-            open_verified(&honest, &fx.vault).is_none(),
+            matches!(open_verified(&honest, &fx.vault), Err(Refused::Missing)),
             "the handle lives in .serat/, an ignored directory"
         );
     }
@@ -943,7 +943,10 @@ mod windows_only {
             return;
         };
         assert!(
-            open_verified(&root.join(short).join("x.png"), &fx.vault).is_none(),
+            matches!(
+                open_verified(&root.join(short).join("x.png"), &fx.vault),
+                Err(Refused::Missing)
+            ),
             "the short name {short} opened a file in .serat/"
         );
         assert_refused(
@@ -976,7 +979,10 @@ mod windows_only {
                 panic!("creating the symlink failed for a reason other than privilege: {err}")
             }
         }
-        assert!(open_verified(&root.join("a.png"), &fx.vault).is_none());
+        assert!(matches!(
+            open_verified(&root.join("a.png"), &fx.vault),
+            Err(Refused::Missing)
+        ));
         assert_refused(&fx.get(Platform::Windows, "a.png"), "file symlink outside");
     }
 
@@ -1011,10 +1017,13 @@ mod windows_only {
         let fx = Fx::new("w-verbatim");
         let inside = fx.put("a.png", b"INSIDE");
         assert!(
-            open_verified(&inside, &fx.vault).is_some(),
+            open_verified(&inside, &fx.vault).is_ok(),
             "control: the root and the handle path agree after normalisation"
         );
-        assert!(open_verified(&fx.outside().join("secret.png"), &fx.vault).is_none());
+        assert!(matches!(
+            open_verified(&fx.outside().join("secret.png"), &fx.vault),
+            Err(Refused::Missing)
+        ));
     }
 }
 

@@ -2919,6 +2919,18 @@ impl AppState {
         }
     }
 
+    /// Close the open vault's index and leave the published state alone, so that a test
+    /// can delete `index.db` behind a `Ready`. Windows refuses to delete a file SQLite
+    /// still holds.
+    #[cfg(test)]
+    pub(crate) fn release_index(&self) {
+        let guard = self.open_lock();
+        let open = guard.as_ref().expect("open");
+        open.extraction.pause();
+        let handle = open.index_handle.lock().expect("slot").take();
+        handle.expect("a handle").close().expect("close");
+    }
+
     fn open_lock(&self) -> std::sync::RwLockReadGuard<'_, Option<OpenVault>> {
         self.open
             .read()
