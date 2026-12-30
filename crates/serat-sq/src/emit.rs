@@ -686,6 +686,9 @@ fn assemble(
         && !grouped
         && !c.general
         && early_fields.is_empty()
+        // A rollup that decides the rows is computed for every task, and costs more
+        // note by note where each note has one task: by the ADR's limit, too much.
+        && needed.iter().all(|&i| lets[i].rollup.is_none())
         && source.as_ref().is_none_or(|s| s.indexes.is_empty())
         && parts.iter().any(|t| note_lookup(t, &c.scope))
         && parts

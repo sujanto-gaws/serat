@@ -866,7 +866,7 @@ fn a_let_keeps_the_list_of_open_tasks_unless_it_reaches_a_note_field() {
     for query in [
         format!("{from} let d = due select text sort d"),
         format!("{from} let a = due let b = a select text sort b"),
-        format!("{from} let r = rollup(out, count) select text, r sort r desc"),
+        format!("{from} let r = rollup(out, count) select text, r sort due"),
         format!("{from} let d = due where d = 2026-01-01"),
         format!("{from} let a = due let b = a where b = 2026-01-01"),
         format!("{from} let d = due select text as board group by d"),
@@ -894,4 +894,30 @@ fn a_let_keeps_the_list_of_open_tasks_unless_it_reaches_a_note_field() {
         );
         assert!(!sql.contains("INDEXED BY"), "{query}: {sql}");
     }
+}
+
+#[test]
+fn a_rollup_that_decides_the_rows_keeps_the_statement_that_starts_with_the_tasks() {
+    let schema = registry();
+    let from = "from tasks where not done and note.file.tags has #x let r = rollup(out, count)";
+    let before_where = "from tasks let r = rollup(out, count) where not done and \
+                        note.file.tags has #x";
+    for query in [
+        format!("{from} select text, r sort r desc"),
+        format!("{from} let t = r select text sort t"),
+        format!("{from} let t = r + 1 let u = t select text sort u"),
+        format!("{from} where r > 0"),
+        format!("{from} let t = r where t > 0"),
+        format!("{before_where} and r > 0"),
+        format!("{from} select text as board group by r"),
+    ] {
+        let c = run(&schema, &[], &query).expect(&query);
+        assert!(!c.plan.per_note, "{query}: {}", c.sql);
+        assert!(!c.sql.contains("nf AS"), "{query}: {}", c.sql);
+        assert!(!c.sql.contains("INDEXED BY"), "{query}: {}", c.sql);
+    }
+    // Only shown, so computed after the limit, for the page.
+    let shown = format!("{from} let t = r select text, t sort due");
+    let c = run(&schema, &[], &shown).expect(&shown);
+    assert!(c.sql.contains(OPEN_LIST), "{}", c.sql);
 }
