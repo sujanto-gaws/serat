@@ -4662,8 +4662,10 @@ mod tests {
         let vault = path.with_file_name("vault");
         std::fs::create_dir_all(&vault).expect("vault");
         std::fs::write(vault.join("a.md"), "a\n").expect("note");
-        let root = std::fs::canonicalize(&vault)
-            .expect("canonical")
+        // The root as the app spells it in its keys: canonical, without `\\?\`.
+        let root = Vault::open(&vault)
+            .expect("vault")
+            .root()
             .display()
             .to_string();
         let quoted = |s: &str| toml::Value::String(s.to_owned()).to_string();

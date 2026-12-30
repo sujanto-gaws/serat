@@ -1015,7 +1015,10 @@ mod windows_only {
     #[test]
     fn a_file_inside_the_root_opens_although_the_handle_path_is_verbatim() {
         let fx = Fx::new("w-verbatim");
-        let inside = fx.put("a.png", b"INSIDE");
+        fx.put("a.png", b"INSIDE");
+        // Built from `Vault::root`, as `locate` builds it: the temp dir may be spelled with
+        // 8.3 short names (`RUNNER~1`), which the canonical root is not.
+        let inside = fx.vault.root().join("a.png");
         assert!(
             open_verified(&inside, &fx.vault).is_ok(),
             "control: the root and the handle path agree after normalisation"
@@ -1025,6 +1028,18 @@ mod windows_only {
             Err(Refused::Missing)
         ));
     }
+}
+
+/// Step 7's containment on the handle alone: `open_verified` refuses a path outside the
+/// root before it opens anything, so an outside path never reaches this.
+#[test]
+fn a_handle_outside_the_root_is_not_contained() {
+    let fx = Fx::new("outside-contained");
+    fx.put("a.png", b"INSIDE");
+    let inside = File::open(fx.vault.root().join("a.png")).unwrap();
+    assert!(contained(inside, &fx.vault).is_some(), "control");
+    let outside = File::open(fx.outside().join("secret.png")).unwrap();
+    assert!(contained(outside, &fx.vault).is_none());
 }
 
 #[test]
