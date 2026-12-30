@@ -50,7 +50,17 @@ const QUERIES: &[&str] = &[
     // Task #338: the notes drive. Done tasks, both directions, and task conditions.
     "from tasks where done select text, note.status sort note.status desc",
     "from tasks where not done and text != \"one\" select text, note.status sort note.status",
-    "from tasks where not done and text = \"seven\" select text, note.status",
+    "from tasks where not done and text = \"seven\" select text, note.status sort note.status",
+    "from tasks where due = 1999-01-01 select text, note.status sort note.status",
+    "from tasks where done and text = \"eight\" select text, note.status sort note.status",
+    "from tasks where due >= 2026-03-01 and due < 2026-03-08 select text, due, note.status \
+     sort note.status, due",
+    "from tasks where due != 2026-03-02 and contains(text, \"o\") select text, note.status \
+     sort note.status",
+    "from tasks where not done and due >= 2026-03-01 and note.status = \"active\" \
+     select text, note.status sort note.status",
+    "from tasks where text = \"seven\" or note.status = \"done\" select text, note.status \
+     sort note.status",
     "from tasks select text, done, note.status, note.owner sort note.status desc, due",
     "from tasks where not done and note.status = \"active\" select text, note.owner",
     "from tasks where note.status != \"done\" select text, note.due sort note.owner, text",
@@ -181,7 +191,7 @@ fn the_lowered_statement_returns_the_rows_of_the_general_one() {
             "f/a.md",
             "---\ntype: project\nstatus: active\ndue: 2026-01-02\nowner: Ada\n---\n\
              [[f/b]] [[f/b]] [[f/a]] [[paired.pdf]] [[paired.pdf.md]] [[lone.pdf]] \
-             [[Nobody]] #t\n- [ ] one\n- [ ] two\n- [x] three\n",
+             [[Nobody]] #t\n- [ ] one [due:: 2026-03-02]\n- [ ] two [due:: 2026-03-07]\n- [x] three\n",
         ),
         (
             "f/b.md",

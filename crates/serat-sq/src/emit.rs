@@ -180,6 +180,31 @@ fn asks_open(t: &T, scope: &Scope) -> bool {
     }
 }
 
+/// The conditions that `and` joins at the top of `t`.
+fn conjuncts<'a>(t: &'a T, out: &mut Vec<&'a T>) {
+    match &t.node {
+        Node::Chain(" AND ", of) => of.iter().for_each(|t| conjuncts(t, out)),
+        Node::Nullable(inner) => conjuncts(inner, out),
+        _ => out.push(t),
+    }
+}
+
+/// `t` reads no row but the task's: its columns and values, no let and no subquery.
+fn task_only(t: &T, scope: &Scope) -> bool {
+    match &t.node {
+        Node::Col(at) => {
+            let sql = &scope.cols[*at].0;
+            let column = sql.strip_prefix("CASE WHEN ").unwrap_or(sql);
+            column
+                .strip_prefix(scope.task)
+                .is_some_and(|rest| rest.starts_with('.'))
+        }
+        Node::Let(_) | Node::Agg(..) | Node::Open { .. } | Node::Invalid => false,
+        Node::Call(template, _) if template.contains("SELECT") => false,
+        _ => t.children().into_iter().all(|c| task_only(c, scope)),
+    }
+}
+
 /// The first field or let that `t` reads without being a key or inside an aggregate.
 fn ungrouped(t: &T, keys: &[T]) -> Option<ByteRange> {
     if keys.contains(t) {
@@ -648,6 +673,24 @@ fn assemble(
     {
         base_where.push(e.emit(t, &mut Mode::Direct, true));
     }
+    // What `nf` can ask of the tasks before it joins a note to them. `base` asks it
+    // again, of each task.
+    let mut task_where: Vec<String> = Vec::new();
+    if per_note {
+        let mut parts = Vec::new();
+        for (t, _) in conditions
+            .iter()
+            .zip(&condition_levels)
+            .filter(|(_, l)| **l == 0)
+        {
+            conjuncts(t, &mut parts);
+        }
+        for t in parts {
+            if task_only(t, e.scope) {
+                task_where.push(e.emit(t, &mut Mode::Direct, true));
+            }
+        }
+    }
     let let_stage = |e: &mut Emitter<'_>,
                      ctes: &mut Vec<String>,
                      previous: &mut String,
@@ -941,12 +984,16 @@ fn assemble(
             .map(|(at, sql)| format!(", {sql} AS b{}", at + 1))
             .collect();
         // Only the notes with a task the query can return.
-        let done = if open_tasks { " WHERE done = 0" } else { "" };
+        let tasks_asked = if task_where.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", task_where.join(" AND "))
+        };
         ctes.insert(
             0,
             format!(
                 "nf AS MATERIALIZED (SELECT t0.note_id{columns} \
-                 FROM (SELECT DISTINCT note_id FROM tasks{done}) AS t0{early_joins})"
+                 FROM (SELECT DISTINCT note_id FROM tasks k{tasks_asked}) AS t0{early_joins})"
             ),
         );
     }

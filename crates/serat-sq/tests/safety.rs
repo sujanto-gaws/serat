@@ -422,7 +422,9 @@ fn the_early_fields_of_a_task_query_are_joined_once_per_note() {
     );
     assert!(
         c.sql
-            .contains("FROM tasks WHERE done = 0) AS t0 LEFT JOIN fields")
+            .contains("FROM tasks k WHERE (k.done = 0)) AS t0 LEFT JOIN fields"),
+        "{}",
+        c.sql
     );
     // The notes drive (task #338), and no row is copied out for each task.
     assert!(c.sql.contains("base AS NOT MATERIALIZED ("), "{}", c.sql);
@@ -435,7 +437,30 @@ fn the_early_fields_of_a_task_query_are_joined_once_per_note() {
     );
     // Without `not done` the done tasks' notes are needed too.
     let all = compiled("from tasks sort note.status");
-    assert!(all.sql.contains("FROM tasks) AS t0"), "{}", all.sql);
+    assert!(all.sql.contains("FROM tasks k) AS t0"), "{}", all.sql);
+    // `nf` asks what reads the task alone (task #338): not a condition on the note,
+    // nor an `or` across the two.
+    let inner = |q: &str| {
+        let sql = compiled(q).sql;
+        let from = sql.find("FROM tasks k").expect("tasks");
+        let to = sql.find(") AS t0").expect("t0");
+        sql[from..to].to_owned()
+    };
+    let mixed = inner(
+        "from tasks where not done and note.status = \"a\" and text = \"b\" \
+         sort note.status",
+    );
+    assert!(
+        mixed.contains("k.done = 0") && mixed.contains("k.text"),
+        "{mixed}"
+    );
+    assert!(!mixed.contains("nf.") && !mixed.contains("f1."), "{mixed}");
+    for q in [
+        "from tasks where text = \"b\" or note.status = \"a\" sort note.status",
+        "from tasks where note.status = \"a\" sort note.status",
+    ] {
+        assert_eq!(inner(q), "FROM tasks k", "{q}");
+    }
     // Nothing decides by a field, or the query is folded: no CTE.
     for q in [
         "from tasks where not done select text, note.status sort due",
