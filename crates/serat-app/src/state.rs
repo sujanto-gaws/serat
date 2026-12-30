@@ -2919,6 +2919,18 @@ impl AppState {
         }
     }
 
+    /// Close the open vault's index and leave the published state alone, so that a test
+    /// can delete `index.db` behind a `Ready`. Windows refuses to delete a file SQLite
+    /// still holds.
+    #[cfg(test)]
+    pub(crate) fn release_index(&self) {
+        let guard = self.open_lock();
+        let open = guard.as_ref().expect("open");
+        open.extraction.pause();
+        let handle = open.index_handle.lock().expect("slot").take();
+        handle.expect("a handle").close().expect("close");
+    }
+
     fn open_lock(&self) -> std::sync::RwLockReadGuard<'_, Option<OpenVault>> {
         self.open
             .read()
@@ -4650,8 +4662,10 @@ mod tests {
         let vault = path.with_file_name("vault");
         std::fs::create_dir_all(&vault).expect("vault");
         std::fs::write(vault.join("a.md"), "a\n").expect("note");
-        let root = std::fs::canonicalize(&vault)
-            .expect("canonical")
+        // The root as the app spells it in its keys: canonical, without `\\?\`.
+        let root = Vault::open(&vault)
+            .expect("vault")
+            .root()
             .display()
             .to_string();
         let quoted = |s: &str| toml::Value::String(s.to_owned()).to_string();

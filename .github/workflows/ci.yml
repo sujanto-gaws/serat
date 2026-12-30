@@ -117,7 +117,7 @@ jobs:
           packages: libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace
+      - run: cargo test --workspace --no-fail-fast
       # Task #77: the Windows-only checks, listed by name so a runner's log shows each one
       # (`--nocapture` prints the SKIPPED lines of the tests that skip themselves: no
       # administrative share, no `subst`, no symlink privilege, 8.3 names off). They are
