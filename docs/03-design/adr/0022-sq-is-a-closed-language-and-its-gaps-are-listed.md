@@ -399,6 +399,7 @@ On windows-latest the three misses have medians of 110 to 123 ms, so they are no
 2. **`nv` reads the distinct neighbours in id order**: `SELECT other AS id FROM nb GROUP BY other` in place of `SELECT DISTINCT other`. SQLite groups through a sort. If it ever did not, only the speed would change, because `total` and `avg` carry their own order.
 3. **The reader's `cache_size` stays at 2 MB and `mmap_size` at 0** (architecture §2.2). See *Options considered*.
 4. **No threshold, warn tier or row's gating changes.** The rows are asserted on Amendment 3's terms.
+5. **A neighbour that lacks the value is dropped in `nv`, not in `rv`.** The join of the value's own field becomes `CROSS JOIN fields`, with `<value> IS NOT NULL` in `nv`'s `WHERE`. See *Is a second lever added now?*
 
 ### Measured, indicative only
 
@@ -450,6 +451,8 @@ The frames are equal, and they are the figure that load cannot move. The times d
 
 At the 1.37 tail the inbox row reads about 100 by the fit and 121 by the ratio.
 
+**The acceptance rule is stricter than this table.** It scales a run to the slowest machine seen, and the run above was not quite that: its control read 38.1 ms against 39.6, a factor of 1.04. Under the rule the inbox row's 95 becomes about 98 and its 101 about 105.
+
 - **Decision 2 alone is not enough:** the inbox row would read about 86 by the fit and 101 by the ratio.
 - **The run above is of the slower class of runner,** so its speed is already in these figures. `folder-sort-by-in-rollup`, which reads no `fields`, had a median of 38 ms in it; the six hosted Windows logs read span 29.4 to 39.6. rust-core-dev reports a spread of up to 1.6 times on #338's shape.
 - **`tag` stays close to the limit.** It read 97.8 ms p95 there and gains about 6% here. It may still go red on a slow runner; nothing in this amendment rules on it.
@@ -457,17 +460,25 @@ At the 1.37 tail the inbox row reads about 100 by the fit and 121 by the ratio.
 
 ### Is a second lever added now?
 
-**No, because none that was tried is worth its cost.** With both decisions in place the inbox row takes about 38 ms here. Dropping the neighbours without a value inside `nv`, not in `rv`, saves about 1 ms. Not looking up sidecars for each link would save at most 1.5 ms, and that is a bound, since the form tried returns wrong rows. The wider `ix_links_src` saves 500 page reads, about 1 ms by the fit, for some 460 WAL frames a hub save. Together they would move the worst case by less than its own error, so they would not prevent a failed run; the last would also spend NFR-PRF-03's margin. What remains is spread over the links, the pivots, the grouping and the sort, with no single part to remove. So the hosted run is the test, and a miss goes to the owner's choice below, not to another round of small levers.
+**Yes, one: decision 5.** The predicted margin is about zero, so each saving is judged by its risk and correctness, not its size. With decisions 1 and 2 in place the inbox row takes about 38 ms here, and the three candidates would save about 3.5 of it together. That would take the worst case above from 101 to about 92 ms.
+
+| Candidate | Saving, inbox `out` | Correct in every case? | Risk | Ruling |
+|---|---|---|---|---|
+| Drop neighbours without a value in `nv` | 1.1 to 1.2 ms, and 0.7 to 1.2 on the other three rows | Yes, for a rollup that names a value: `rv` drops the same neighbours today. All four rows returned the same result. It does not apply to a `count` that names no field | The planner. The review of #332 found that a condition on a joined field in this `WHERE` let SQLite start from a value index. `CROSS JOIN` fixes the order, so the neighbours always lead; a plan test pins it | **In #332's brief** |
+| No sidecar lookup for each link in `nb` | At most 1.5 ms | **No.** The form tried returned different rows: a link to an asset must count as its sidecar, once, and never as the row itself. A correct form maps after the pairs are distinct and removes repeats again; it is not measured | Wrong totals | Rejected: correctness |
+| `ix_links_src(src_note, dst_note)` | About 1 ms, by the fit | Yes, an index changes no rows | NFR-PRF-03: 1,105 WAL frames for a hub save in place of 645, and 29 ms in place of 19 (Amendment 2). Hub saves here already read up to 27 ms p95 of the 50 | Rejected: risk to the save budget |
+
+Decision 5 takes the inbox row to about 80 ms p95 by the fit and 98 by the ratio, at the 1.14 tail; scaled by the acceptance rule, 84 and 101. The margin is still thin, so the hosted run is the test.
 
 ### Acceptance
 
 `folder-sort-by-in-rollup` is the **control**: it reads no `fields`, so neither decision changes it, and its median in a run tells how fast that run's machine was. The runner cannot be chosen, so every line below is judged with the control of the same run. *The three rows* are those that missed.
 
 1. **Before the index merges:** `prf03-save-to-index` and `prf04-full-rebuild` pass. An A/B against the commit before it, at least three alternating sittings on one machine, covers the rebuild and a save of two notes: the 679-link hub and `notes/Deprecating credential 2.md`. WAL frames per save do not rise. **The noise floor is the range of the baseline's own medians across the sittings, and the PR states it.** The median of the new medians is above the old by no more than that floor. A floor over 5 ms for a save, or 2 s for the rebuild, proves nothing, and the A/B is repeated on a quieter machine. Above, the floors were 3.7 ms and 1.7 s.
-2. **Hosted ubuntu-latest, #332's merge head:** the p95 of each of the three rows is at most **2.0 times the control's median**. That is 48 ms on the machine of the run above, whose control read 24.2, and 42 on one that reads 21.1.
+2. **Hosted ubuntu-latest, #332's merge head:** besides the 100 ms assertion, the p95 of each of the three rows is at most **2.0 times the control's median**. That is 48 ms on the machine of the run above, whose control read 24.2, and 42 on one that reads 21.1.
 3. **Hosted windows-latest, #332's merge head: two consecutive runs, and both pass.**
    - Every asserted row is at or below 100 ms p95 in both.
-   - **On a fast runner the three rows are also scaled.** If the control's median `c` is below 39.6 ms, the slowest seen, then `p95 x 39.6 / c` is also at or below 100. A run with `c` of 35 or more counts as a slow runner. So a lucky machine cannot pass a row that a slow one would fail.
+   - **On a fast runner the three rows are also scaled.** If the control's median `c` is below 39.6 ms, the slowest seen (job 160295088959, `main`), then `p95 x 39.6 / c` is also at or below 100. So a lucky machine cannot pass a row that a slow one would fail.
    - **They are the first two runs of that head.** The PR quotes every run of it, with its control. A run that misses is a miss: it is not repeated until it passes, and it comes back here. Only a run that produced no figures is replaced. A new commit on the head starts the count again.
 
 ### Does #332 merge now?
@@ -478,11 +489,11 @@ At the 1.37 tail the inbox row reads about 100 by the fit and 121 by the ratio.
 - **The owed list does not either.** ADR-0019's amendment of task #297 needs a PR that changes no product code.
 - **Turning the row back to reported is barred** by Amendment 3 and ADR-0019 §2.
 
-It is a real improvement, 2.5 times on these rows, and waiting costs little because both levers are small. Order: **#338**, which clears the row that is red on `main`; **this amendment and the index**; then **#332**, rebased, with decision 2 in it.
+It is a real improvement, 2.5 times on these rows, and waiting costs little because the levers are small. Order: **#338**, which clears the row that is red on `main`; **this amendment and the index**; then **#332**, rebased, with decisions 2 and 5 in it.
 
 ### If it still misses
 
-Then no lever measured here is left, and the choice is the owner's, with the product-analyst. The options:
+Then no lever that is safe and measured is left, and the choice is the owner's, with the product-analyst. The options:
 
 1. **Keep the 100 ms and leave the phase NO-GO** until a faster form is found.
 2. **Lower the warn tier,** so that these queries warn and are exempt. It changes the PRD, and it exempts other shapes that pass today.
@@ -504,8 +515,8 @@ An RM-1 run of `p2-query` would inform that choice more than another hosted run.
 
 > **[P2/impl] Index the task flag in `ix_fields_note_key`.** Serves NFR-PRF-05, NFR-PRF-03, NFR-PRF-04. Honours ADR-0022 Amendment 4 decision 1, ADR-0002, ADR-0003. Crate serat-index. Not blocked by #332; after #338, so that `main` is green first. `ix_fields_note_key` becomes `fields(note_id, key, on_task, val_text)`; `user_version` and `INDEX_VERSION` 19, with the version note and the index comment in `001_init.sql`; the architecture §4.6 version row and §3's index table. Tests: the index columns, the rebuild from 18, and a plan pin that the subquery for the governing row uses the index as a **covering** index, so that a later column cannot undo this unseen. **Done when** acceptance 1 holds and no asserted row regresses in an A/B.
 
-> **[P2/impl] #332, continued: visit the neighbours in id order.** Serves NFR-PRF-05, FR-STR-12. Honours ADR-0022 Amendments 3 and 4. Blocked by the index task. Crate serat-sq, `emit.rs`, with lowering.md §5 pass 4. `nv` reads `SELECT other AS id FROM nb GROUP BY other`. On merging #338, `base` is `NOT MATERIALIZED` only when no grouped pass reads it (`per_note && grouped_ctes.is_empty()`). `lowering_diff.rs` covers both, with a `from tasks` query that has an early rollup and an early note field. **Done when** acceptance 2 and 3 hold, both `out` rows are asserted, and every run of the head is quoted in the PR.
+> **[P2/impl] #332, continued: visit the neighbours in id order.** Serves NFR-PRF-05, FR-STR-12. Honours ADR-0022 Amendments 3 and 4. Blocked by the index task. Crate serat-sq, `emit.rs`, with lowering.md §5 pass 4. `nv` reads `SELECT other AS id FROM nb GROUP BY other`. **Decision 5:** where the rollup names a value, that value's field is joined by `CROSS JOIN`, ahead of the other joins, with `<value> IS NOT NULL` in `nv`'s `WHERE`, and `rv` no longer tests it. It is the one exception to the rule that no condition on a joined field goes there. The filter's fields stay `LEFT JOIN`, because a missing field can satisfy a filter; a value read from `tasks` needs only the condition. A plan test on the 20k vault pins that `nv` starts from the neighbours and never from a value index, for `in` and `out`. On merging #338, `base` is `NOT MATERIALIZED` only when no grouped pass reads it (`per_note && grouped_ctes.is_empty()`). `lowering_diff.rs` covers all three: a neighbour with no value, one whose value did not coerce, a filter that a missing field satisfies, a filter on the value's own field, and every aggregate; with a `from tasks` query that has an early rollup and an early note field. **Done when** acceptance 2 and 3 hold, both `out` rows are asserted, and every run of the head is quoted in the PR.
 
 ### Objections recorded
 
-None yet. rust-core-dev supplied #338's figures and the spread between runners. To confirm: rust-core-dev the index through the real writer and `prf03-save-to-index`; test-engineer the control row and the lines drawn from it (2.0 times, 39.6 and 35 ms), which are this amendment's and not budgets. The review of this amendment (task #339) found that two passes could be collected by reruns, that the tail was optimistic, that 48 ms fitted one machine, that the hub note has few fields, and that a sentence understated a hosted red; the text above answers each.
+None yet. rust-core-dev supplied #338's figures and the spread between runners. To confirm: rust-core-dev the index through the real writer and `prf03-save-to-index`; test-engineer the control row and the lines drawn from it (2.0 times and 39.6 ms), which are this amendment's and not budgets. The review of this amendment (task #339) found that two passes could be collected by reruns, that the tail was optimistic, that 48 ms fitted one machine, that the hub note has few fields, and that a sentence understated a hosted red; the text above answers each.
