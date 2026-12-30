@@ -12,14 +12,27 @@
 //!
 //! So each timed save starts a new WAL, and SQLite syncs a new WAL's header even at
 //! `synchronous = NORMAL`: every `index` time here holds a sync that a product save pays
-//! only after a checkpoint. The truncating connection runs at `synchronous = OFF`, because
-//! its own syncs, of pages all over a 170 MB database after every save, were most of the
-//! run on windows-latest. Both database files are flushed before each sitting instead, so
-//! a sitting does not start with what the build or the sitting before it left unwritten.
+//! only after a checkpoint. The truncating connection syncs, as SQLite does by default, so
+//! that nothing is left unwritten when a save's clock starts. That costs most of the run on
+//! windows-latest, and turning it off is not harmless. With it at `synchronous = OFF` (run
+//! 52833725742) the highest in-degree note's median save with the index read 532 ms, against
+//! 27 and 33 ms in runs that synced (52826174913, 52826203772): the timed saves paid for
+//! pages the truncates had left unwritten. That cause is inferred from those runs, not
+//! traced.
+//!
+//! A further set of three sittings of the 200-tag note truncates once, before each sitting,
+//! and not before a save, so its saves after the first append to a WAL as most product saves
+//! do and hold no header sync. It shows what that sync and the truncate before it add to the
+//! sittings above. It is judged by nothing and is not Amendment 5's condition. No checkpoint
+//! runs within a sitting, so its WAL grows longer than the product lets it.
 //!
 //! The first sitting of a note differs from the later ones in the writer's own work: that
 //! of the 200-tag note holds a few saves of many times the median frames, merges of the
 //! full-text index, and the later sittings hold none. Each sitting's line counts them.
+//! They do not explain a `MISS`. There are about six in each arm, too few alone to move the
+//! p95 of 150 saves, which is the eighth slowest, and a run on the same code that passed
+//! (p95 24.32 ms) had them too: other stalls were needed. The merges are the writer's work
+//! in the product as well, so they concern NFR-PRF-03 and not the tag index.
 //!
 //! Every measured save over 50 ms, in either arm, is printed with where it stood and where
 //! its time went. This bin submits to the writer and writes no file, so it has none of
@@ -107,21 +120,28 @@ fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1000.0
 }
 
+/// What happens to the WAL before a save.
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    /// Truncated before every save: what condition 4 is judged on.
+    Truncated,
+    /// Truncated before the sitting only.
+    Appending,
+}
+
 /// One of the two indexes and its writer.
 struct Arm {
-    db: PathBuf,
     actor: IndexActor,
     /// Truncates the WAL between saves.
     side: Connection,
+    /// The frames in the WAL after this arm's last save; 0 once truncated.
+    wal_end: AtomicI32,
 }
 
 impl Arm {
     fn open(dir: &Path, tag_index: bool) -> Result<Self, String> {
         let db = index_path(dir);
         let side = Connection::open(&db).map_err(text)?;
-        // See the header: this connection's checkpoints do not sync.
-        side.execute_batch("PRAGMA synchronous = OFF")
-            .map_err(text)?;
         if !tag_index {
             side.execute_batch("DROP INDEX ix_links_tag")
                 .map_err(text)?;
@@ -147,26 +167,30 @@ impl Arm {
                 ..ActorOptions::default()
             },
         );
-        Ok(Self { db, actor, side })
+        Ok(Self {
+            actor,
+            side,
+            wal_end: AtomicI32::new(0),
+        })
     }
 
-    /// Ask the operating system to put the database on disk, outside any timing.
-    fn flush_file(&self) -> Result<(), String> {
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(&self.db)
-            .and_then(|f| f.sync_all())
-            .map_err(text)
-    }
-
-    fn save(&self, source: &Vault, path: &VaultPath) -> Result<Save, String> {
-        let before = Instant::now();
+    /// Checkpoint the whole WAL and empty it.
+    fn truncate(&self) -> Result<(), String> {
         let busy: i64 = self
             .side
             .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))
             .map_err(text)?;
         if busy != 0 {
             return Err("the WAL could not be truncated".to_owned());
+        }
+        self.wal_end.store(0, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn save(&self, source: &Vault, path: &VaultPath, mode: Mode) -> Result<Save, String> {
+        let before = Instant::now();
+        if mode == Mode::Truncated {
+            self.truncate()?;
         }
         let truncate = before.elapsed();
         FRAMES.store(0, Ordering::SeqCst);
@@ -186,7 +210,8 @@ impl Arm {
         writer.flush().map_err(text)?;
         let done = Instant::now();
         let committed = COMMITTED.lock().unwrap_or_else(|e| e.into_inner()).take();
-        let frames = FRAMES.load(Ordering::SeqCst);
+        let end = FRAMES.load(Ordering::SeqCst);
+        let frames = end - self.wal_end.swap(end, Ordering::SeqCst);
         let (Some(committed), true) = (committed, frames > 0) else {
             return Err(format!("{}: the save wrote no frame", path.as_str()));
         };
@@ -234,20 +259,28 @@ impl Sitting {
 }
 
 /// `first` turns the order in which the two indexes lead, from one sitting to the next.
-fn sit(source: &Vault, note: &str, arms: &[Arm; 2], first: usize) -> Result<Sitting, String> {
+fn sit(
+    source: &Vault,
+    note: &str,
+    arms: &[Arm; 2],
+    first: usize,
+    mode: Mode,
+) -> Result<Sitting, String> {
     let path = VaultPath::new(note).map_err(text)?;
     let mut times = [Samples::new(), Samples::new()];
     let mut frames = [Vec::new(), Vec::new()];
     let mut slow = Vec::new();
     let mut truncating = Duration::ZERO;
-    for arm in arms {
-        arm.flush_file()?;
+    if mode == Mode::Appending {
+        for arm in arms {
+            arm.truncate()?;
+        }
     }
     let started = Instant::now();
     for i in 0..WARMUPS + SAVES {
         let lead = (first + i) % 2;
         for arm in [lead, 1 - lead] {
-            let save = arms[arm].save(source, &path)?;
+            let save = arms[arm].save(source, &path, mode)?;
             truncating += save.truncate;
             if i < WARMUPS {
                 continue;
@@ -458,7 +491,7 @@ fn measure_all(work: &Path) -> Result<(), String> {
         let count = if n == TAGGED[2] { SITTINGS } else { 1 };
         let mut sittings = Vec::new();
         for i in 0..count {
-            let sitting = sit(&added_vault, note, &arms, i)?;
+            let sitting = sit(&added_vault, note, &arms, i, Mode::Truncated)?;
             report(&format!("{note}, sitting {}", i + 1), &sitting, frame_bytes);
             sittings.push(sitting);
         }
@@ -469,7 +502,16 @@ fn measure_all(work: &Path) -> Result<(), String> {
         }
     }
     for note in [hub.as_str(), MANY_FIELDS] {
-        report(note, &sit(&real, note, &arms, 0)?, frame_bytes);
+        let sitting = sit(&real, note, &arms, 0, Mode::Truncated)?;
+        report(note, &sitting, frame_bytes);
+    }
+    // Last on these indexes, so that what is above runs as if this were not here.
+    println!("UNJUDGED, not condition 4: no truncate before a save (one before each sitting):");
+    let note = &added[TAGGED.len() - 1];
+    for i in 0..SITTINGS {
+        let sitting = sit(&added_vault, note, &arms, i, Mode::Appending)?;
+        let label = format!("UNJUDGED no truncate, {note}, sitting {}", i + 1);
+        report(&label, &sitting, frame_bytes);
     }
     drop(arms);
 
@@ -484,7 +526,8 @@ fn measure_all(work: &Path) -> Result<(), String> {
         .map_err(text)?;
     println!("second start, {present} tags already present (reported, not judged):");
     for (note, n) in added.iter().zip(TAGGED) {
-        report(note, &sit(&added_vault, note, &arms, 0)?, frame_bytes);
+        let sitting = sit(&added_vault, note, &arms, 0, Mode::Truncated)?;
+        report(note, &sitting, frame_bytes);
         check_tags(&arms, note, n)?;
     }
     Ok(())
