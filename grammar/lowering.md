@@ -122,7 +122,7 @@ Text comparison is exact. `contains`, `starts_with` and `ends_with`, tags in fro
 
 None of them loops over anything but the query's own text.
 
-**1. Resolve the source.** Rows come from `notes n`, or from `tasks k JOIN notes n`. A sidecar row stands for its asset (ADR-0005): `LEFT JOIN notes a ON a.sidecar_path = n.path` supplies the asset's path, name, size and date, and an asset that has a sidecar is not returned a second time. `notes` selects every Markdown file, sidecars included; `assets` selects every binary; type, tag, folder and link sources select both, except that only a Markdown file has a type or a tag. The fields are the sidecar's, and so are the bytes a write would patch.
+**1. Resolve the source.** Rows come from `notes n`, or from `tasks k JOIN notes n`. A sidecar row stands for its asset (ADR-0005): `LEFT JOIN notes a ON a.sidecar_path = n.path` supplies the asset's path, name, size and date, and an asset that has a sidecar is not returned a second time. `notes` selects every Markdown file, sidecars included; `assets` selects every binary; type, tag, folder and link sources select both, except that only a Markdown file has a type or a tag. A tag anywhere in the body, on a task line too, is the note's, so `tasks in #t` gives every task of a tagged note; a `tags` *field* on a task line is not (section 3). `not` is the complement: `not #t` also gives untagged notes and assets with no sidecar. The fields are the sidecar's, and so are the bytes a write would patch.
 
 **2. Collect the referenced field keys**, once each, per row source. The main query and each rollup have their own set.
 
