@@ -189,16 +189,46 @@ fn conjuncts<'a>(t: &'a T, out: &mut Vec<&'a T>) {
     }
 }
 
+/// Whether the column `sql` is the task's own.
+fn task_column(sql: &str, scope: &Scope) -> bool {
+    sql.strip_prefix("CASE WHEN ")
+        .unwrap_or(sql)
+        .strip_prefix(scope.task)
+        .is_some_and(|rest| rest.starts_with('.'))
+}
+
+/// Whether every column `t` reads is `done`.
+fn reads_done_alone(t: &T, scope: &Scope) -> bool {
+    match &t.node {
+        Node::Col(at) => scope.cols[*at].0 == format!("{}.done", scope.task),
+        _ => t.children().into_iter().all(|c| reads_done_alone(c, scope)),
+    }
+}
+
+/// Whether `t` reads no column of the task.
+fn reads_no_task(t: &T, scope: &Scope) -> bool {
+    match &t.node {
+        Node::Col(at) => !task_column(&scope.cols[*at].0, scope),
+        _ => t.children().into_iter().all(|c| reads_no_task(c, scope)),
+    }
+}
+
+/// Whether `t` looks something up about a row, a tag, a list or a link, and reads no
+/// column of the task.
+fn note_lookup(t: &T, scope: &Scope) -> bool {
+    fn probes(t: &T) -> bool {
+        match &t.node {
+            Node::Call(template, args) if template.contains("SELECT") && !args.is_empty() => true,
+            _ => t.children().into_iter().any(probes),
+        }
+    }
+    probes(t) && reads_no_task(t, scope)
+}
+
 /// `t` reads no row but the task's: its columns and values, no let and no subquery.
 fn task_only(t: &T, scope: &Scope) -> bool {
     match &t.node {
-        Node::Col(at) => {
-            let sql = &scope.cols[*at].0;
-            let column = sql.strip_prefix("CASE WHEN ").unwrap_or(sql);
-            column
-                .strip_prefix(scope.task)
-                .is_some_and(|rest| rest.starts_with('.'))
-        }
+        Node::Col(at) => task_column(&scope.cols[*at].0, scope),
         Node::Let(_) | Node::Agg(..) | Node::Open { .. } | Node::Invalid => false,
         Node::Call(template, _) if template.contains("SELECT") => false,
         _ => t.children().into_iter().all(|c| task_only(c, scope)),
@@ -654,11 +684,66 @@ fn assemble(
 
     // In `from tasks` the early fields of a note are joined once, in the CTE `nf`, and
     // not once for each of its tasks.
-    let per_note = tasks && !grouped && !c.general && !early_fields.is_empty();
+    let mut parts = Vec::new();
+    for (t, _) in conditions
+        .iter()
+        .zip(&condition_levels)
+        .filter(|(_, l)| **l == 0)
+    {
+        conjuncts(t, &mut parts);
+    }
+    // A lookup about the note, a tag for one, is asked once of the note where nothing
+    // but `done` stands beside it and no index can drive the source. Any other
+    // condition or an indexed source may leave few tasks, and keeps the order that
+    // starts with them (ADR-0022 Amendment 6).
+    let asks_note = tasks
+        && !grouped
+        && !c.general
+        && source.as_ref().is_none_or(|s| s.indexes.is_empty())
+        && parts.iter().any(|t| note_lookup(t, &c.scope))
+        && parts
+            .iter()
+            .all(|t| note_lookup(t, &c.scope) || reads_done_alone(t, &c.scope));
+    let per_note = asks_note || (tasks && !grouped && !c.general && !early_fields.is_empty());
+    // Under `not done` the open tasks drive: the notes to keep are listed first, so
+    // that no done task is read, however many their notes hold.
+    let listed = asks_note && open_tasks;
+    // Asked of the list's notes, over their own tables, before their columns move.
+    let mut lookups: Vec<String> = Vec::new();
+    let mut lookups_overflow = false;
+    if listed {
+        let asked: Vec<&T> = parts
+            .iter()
+            .copied()
+            .filter(|t| note_lookup(t, &c.scope))
+            .collect();
+        parts.retain(|t| !note_lookup(t, &c.scope));
+        let mut e = Emitter::new(&mut c.scope);
+        for t in asked {
+            lookups.push(e.emit(t, &mut Mode::Direct, true));
+        }
+        lookups_overflow = e.overflow;
+        fixed.splice(
+            ..4,
+            ["note_id", "base_hash", "patchable", "path"]
+                .map(|name| format!("nf.{name} AS {name}")),
+        );
+    }
     let mut note_columns: Vec<(usize, String)> = Vec::new();
     if per_note {
-        for (at, (sql, pivot)) in c.scope.cols.iter_mut().enumerate() {
-            if pivot.is_some_and(|p| early_fields.contains(&p)) {
+        let scope = &mut c.scope;
+        let task: Vec<bool> = scope
+            .cols
+            .iter()
+            .map(|(sql, _)| task_column(sql, scope))
+            .collect();
+        for (at, (sql, pivot)) in scope.cols.iter_mut().enumerate() {
+            // With a list, every column of the note comes from it.
+            let held = match pivot {
+                Some(p) => early_fields.contains(p),
+                None => listed && !task[at],
+            };
+            if held {
                 let joined = std::mem::replace(sql, format!("nf.b{}", at + 1));
                 note_columns.push((at, joined));
             }
@@ -681,26 +766,25 @@ fn assemble(
         *previous = name;
     };
     let mut base_where: Vec<String> = Vec::new();
-    for (t, _) in conditions
-        .iter()
-        .zip(&condition_levels)
-        .filter(|(_, l)| **l == 0)
-    {
-        base_where.push(e.emit(t, &mut Mode::Direct, true));
-    }
-    // What `nf` can ask of the tasks before it joins a note to them. `base` asks it
-    // again, of each task.
-    let mut task_where: Vec<String> = Vec::new();
-    if per_note {
-        let mut parts = Vec::new();
+    if listed {
+        // What is left once the lookups have gone to the list.
+        for t in &parts {
+            base_where.push(e.emit(t, &mut Mode::Direct, true));
+        }
+    } else {
         for (t, _) in conditions
             .iter()
             .zip(&condition_levels)
             .filter(|(_, l)| **l == 0)
         {
-            conjuncts(t, &mut parts);
+            base_where.push(e.emit(t, &mut Mode::Direct, true));
         }
-        for t in parts {
+    }
+    // What `nf` can ask of the tasks before it joins a note to them. `base` asks it
+    // again, of each task.
+    let mut task_where: Vec<String> = Vec::new();
+    if per_note {
+        for &t in &parts {
             if task_only(t, e.scope) {
                 task_where.push(e.emit(t, &mut Mode::Direct, true));
             }
@@ -928,7 +1012,7 @@ fn assemble(
         )
     };
 
-    let mut overflow = e.overflow;
+    let mut overflow = e.overflow || lookups_overflow;
 
     // Pass 3, last because only now is it known which columns are read.
     let id = if per_note { "t0.note_id" } else { "n.id" };
@@ -954,6 +1038,8 @@ fn assemble(
     // With `nf`, the notes drive: the sidecar is looked up once for a note, not once
     // for a task. `CROSS JOIN` fixes that order (lowering.md §5 pass 5).
     let from = match (tasks, per_note) {
+        // Named, so that no statistics lead SQLite to scan every task.
+        _ if listed => "tasks k INDEXED BY ix_tasks_open CROSS JOIN nf ON nf.note_id = k.note_id",
         (true, true) => {
             "nf CROSS JOIN notes n ON n.id = nf.note_id \
              LEFT JOIN notes a ON a.sidecar_path = n.path \
@@ -970,8 +1056,13 @@ fn assemble(
         // A sidecar stands for its asset (ADR-0005), which is not returned twice.
         wheres.push("NOT (n.kind = 'asset' AND n.sidecar_path IS NOT NULL)".to_owned());
     }
+    // With a list, the source is asked of its notes.
     if let Some(source) = &source {
-        wheres.push(source.sql.clone());
+        if listed {
+            lookups.insert(0, source.sql.clone());
+        } else {
+            wheres.push(source.sql.clone());
+        }
     }
     wheres.extend(base_where);
     let mut base = format!("SELECT {} FROM {from}{base_joins}", fixed.join(", "));
@@ -1004,13 +1095,35 @@ fn assemble(
         } else {
             format!(" WHERE {}", task_where.join(" AND "))
         };
-        ctes.insert(
-            0,
+        // `+` keeps SQLite from walking `ix_tasks_note`, which visits every task,
+        // where `done` leaves few of them.
+        let note_id = if asks_note && !task_where.is_empty() {
+            "+note_id AS note_id"
+        } else {
+            "note_id"
+        };
+        let index = if listed {
+            " INDEXED BY ix_tasks_open"
+        } else {
+            ""
+        };
+        let list = format!("(SELECT DISTINCT {note_id} FROM tasks k{index}{tasks_asked}) AS t0");
+        let body = if listed {
+            let kept = if lookups.is_empty() {
+                String::new()
+            } else {
+                format!(" WHERE {}", lookups.join(" AND "))
+            };
             format!(
-                "nf AS MATERIALIZED (SELECT t0.note_id{columns} \
-                 FROM (SELECT DISTINCT note_id FROM tasks k{tasks_asked}) AS t0{early_joins})"
-            ),
-        );
+                "SELECT n.id AS note_id, n.hash AS base_hash, n.kind = 'note' AS patchable, \
+                 coalesce(a.path, n.path) AS path{columns} FROM {list} \
+                 CROSS JOIN notes n ON n.id = t0.note_id \
+                 LEFT JOIN notes a ON a.sidecar_path = n.path{early_joins}{kept}"
+            )
+        } else {
+            format!("SELECT t0.note_id{columns} FROM {list}{early_joins}")
+        };
+        ctes.insert(0, format!("nf AS MATERIALIZED ({body})"));
     }
     if rollups.iter().any(|r| r.out && r.links_only) {
         ctes.insert(0, crate::check::SIDECARS.to_owned());

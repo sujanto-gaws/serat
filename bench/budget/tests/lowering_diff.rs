@@ -499,6 +499,14 @@ fn the_two_statements_agree_on_tag_sources() {
         set_algebra(&built, "hot", "f/inline", "g");
     };
     check(false);
+    // Few open tasks among many done, the state of a vault used for years.
+    built
+        .conn
+        .execute_batch("UPDATE tasks SET done = 1 WHERE id % 7 <> 0")
+        .expect("close most tasks");
+    for query in TAG_QUERIES {
+        same(&built, &fill(query));
+    }
     // `[[hot]]` was resolved; without its target it is an unresolved link named as the
     // tag is.
     built
@@ -557,6 +565,79 @@ fn a_frontmatter_tag_matches_it_and_its_subtags_only() {
         );
         assert_eq!(rows.len(), expected.len(), "#{tag} on tasks");
     }
+}
+
+/// How the plan of `compiled` reads `tasks`, one line for each read.
+fn reads_of_tasks(vault: &Vaulted, compiled: &Compiled) -> Vec<String> {
+    let explained = Compiled {
+        sql: format!("EXPLAIN QUERY PLAN {}", compiled.sql),
+        ..compiled.clone()
+    };
+    rows(vault, &explained)
+        .iter()
+        .filter_map(|r| match &r[3] {
+            Value::Text(step) => Some(step.clone()),
+            _ => None,
+        })
+        .filter(|step| {
+            let mut words = step.split(' ');
+            matches!(words.next(), Some("SCAN" | "SEARCH"))
+                && matches!(words.next(), Some("tasks" | "k"))
+        })
+        .collect()
+}
+
+/// ADR-0022 Amendment 6: a `not done` query that asks about a tag of the note reads
+/// open tasks alone, however many done ones their notes hold. By the plan, with
+/// statistics taken now, with none, and with those from before the tasks were done.
+#[test]
+fn an_open_task_query_reads_no_done_task() {
+    let vault = tempfile::tempdir().expect("vault");
+    let index = tempfile::tempdir().expect("index");
+    // Twenty notes with nearly all the tasks, and many notes with a few.
+    for i in 0..200 {
+        let tasks = if i < 20 { 400 } else { 2 };
+        let lines: String = (0..tasks).map(|t| format!("- [ ] task {t}\n")).collect();
+        let text = format!("#hot\n{lines}");
+        std::fs::write(vault.path().join(format!("n{i:03}.md")), text).expect("write");
+    }
+    let built = indexed(vault.path(), index.path());
+    let run = |sql: &str| built.conn.execute_batch(sql).expect(sql);
+    let queries = [
+        "from tasks where not done and note.file.tags has #hot select text, note.title sort due",
+        "from tasks in #hot where not done and note.file.tags has #hot select text",
+    ];
+    let holds = |statistics: &str| {
+        let context = Context {
+            schema: &built.registry,
+            stale: &[],
+            today: "2026-03-01",
+            this_note: None,
+            row_cap: 500,
+        };
+        for query in queries {
+            let compiled = compile(query, &context).expect(query);
+            let reads = reads_of_tasks(&built, &compiled);
+            assert_eq!(reads.len(), 2, "{statistics}: {query}: {reads:?}");
+            assert!(
+                reads.iter().all(|r| r.contains("INDEX ix_tasks_open")),
+                "{statistics}: {query}: {reads:?}"
+            );
+            same(&built, query);
+        }
+    };
+    // `ANALYZE sqlite_schema` makes the connection read the statistics again.
+    run("ANALYZE");
+    // Every task open, and then 59 of them: the statistics are from before.
+    run("UPDATE tasks SET done = 1 WHERE id NOT IN
+           (SELECT id FROM tasks WHERE note_id IN
+              (SELECT note_id FROM tasks GROUP BY note_id HAVING count(*) > 2)
+             ORDER BY id LIMIT 59)");
+    holds("statistics from before");
+    run("ANALYZE");
+    holds("fresh statistics");
+    run("DELETE FROM sqlite_stat1; ANALYZE sqlite_schema");
+    holds("no statistics");
 }
 
 /// The fixture cases of ADR-0022 Amendment 5 hold on the tagged variant.

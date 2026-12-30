@@ -728,3 +728,93 @@ fn the_tags_of_an_or_are_looked_for_together() {
     let one = compiled("from #x or folder:\"f\"").sql;
     assert!(one.contains("l.dst_fold = :p1 "), "{one}");
 }
+
+#[test]
+fn a_tag_of_the_note_is_asked_once_of_the_note_only_beside_done() {
+    let schema = registry();
+    let per_note = |q: &str| run(&schema, &[], q).expect(q).plan.per_note;
+    for q in [
+        "from tasks where note.file.tags has #x",
+        "from tasks where not done and note.file.tags has #x",
+        "from tasks where done = true and not note.file.tags has #x sort due",
+        "from tasks where note.file.tags has #x or note.file.tags has #y",
+    ] {
+        assert!(per_note(q), "{q}");
+    }
+    // A source no index can drive leaves the notes to drive.
+    for source in [
+        "notes",
+        "not type:project",
+        "#x",
+        "#x or type:project",
+        "not (folder:\"f\" and #x)",
+    ] {
+        let q = format!("from tasks in {source} where note.file.tags has #x");
+        assert!(per_note(&q), "{q}");
+    }
+    // An indexed source may leave few tasks.
+    for source in [
+        "type:project",
+        "folder:\"f\"",
+        "backlinks([[f/a]])",
+        "outlinks([[f/a]])",
+        "#x and type:project",
+        "type:project or folder:\"f\"",
+    ] {
+        let q = format!("from tasks in {source} where note.file.tags has #x");
+        assert!(!per_note(&q), "{q}");
+    }
+    // Which table drives depends on `done`.
+    let sql = |q: &str| run(&schema, &[], q).expect(q).sql;
+    let neither = sql("from tasks where note.file.tags has #x");
+    let done = sql("from tasks where done and note.file.tags has #x");
+    let open = sql("from tasks in #y where not done and note.file.tags has #x select note.title");
+    for q in [&neither, &done, &open] {
+        assert!(q.contains("base AS NOT MATERIALIZED ("), "{q}");
+    }
+    for (q, list) in [
+        (&neither, "SELECT DISTINCT note_id FROM tasks k)"),
+        (
+            &done,
+            "SELECT DISTINCT +note_id AS note_id FROM tasks k WHERE k.done)",
+        ),
+        (
+            &open,
+            "SELECT DISTINCT +note_id AS note_id FROM tasks k INDEXED BY ix_tasks_open \
+             WHERE (k.done = 0))",
+        ),
+    ] {
+        assert!(q.contains(list), "{q}");
+    }
+    assert!(
+        neither.contains("CROSS JOIN tasks k ON k.note_id = n.id"),
+        "{neither}"
+    );
+    assert!(
+        done.contains("CROSS JOIN tasks k ON k.note_id = n.id"),
+        "{done}"
+    );
+    // Under `not done` the open tasks drive, and the source and the lookups are asked
+    // of the list's notes, not of each task.
+    let base = open.find("base AS NOT MATERIALIZED (").expect("base");
+    assert!(
+        open[base..].contains(
+            "FROM tasks k INDEXED BY ix_tasks_open CROSS JOIN nf \
+             ON nf.note_id = k.note_id WHERE (k.done = 0)"
+        ),
+        "{open}"
+    );
+    assert!(!open[base..].contains("FROM links"), "{open}");
+    assert_eq!(open[..base].matches("FROM links l").count(), 2, "{open}");
+    // Any other condition may leave few tasks: the statement starts with them.
+    for q in [
+        "from tasks where not done",
+        "from tasks where note.file.tags has #x and text = \"a\"",
+        "from tasks where note.file.tags has #x and due < 2026-01-01",
+        "from tasks where note.file.tags has #x and note.title = \"a\"",
+        "from tasks where note.file.tags has #x or done",
+        "from tasks where note.title = \"a\"",
+    ] {
+        assert!(!per_note(q), "{q}");
+    }
+}
