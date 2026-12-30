@@ -576,11 +576,11 @@ SQLite as rusqlite bundles it, 2 MB cache, Linux container with other work on it
 | | Without | Led by the tag | **Ruled** |
 |---|---|---|---|
 | WAL frames of a whole save through the writer, note with 10 tags | 24 to 28 | +8 to +9 | **+1** |
-| The same, 50 tags | 25 to 31 | +3 to +16 | **+1 to +5** |
-| The same, 200 tags | 40 to 46 | +4 to +63 | **+5 to +8** |
+| The same, 50 tags | 25 to 31 | +3 to +32 | **+1 to +5** |
+| The same, 200 tags | 40 to 67 | +4 to +63 | **+5 to +8** |
 | Index size, 36,700 tags | none | 0.59 MB | **0.59 MB** of 163 MB |
 
-A note's tags lie together in this index, so what a save adds follows the size of that note's own tags. Led by the tag, the cost follows how far apart the tags sort: at 200 tags the reviewer measured +59 to +63 frames when they are scattered, and +4 to +19 when they are clustered. That is what ruled out a wider `ix_links_src`, whose frames came from re-resolving a hub note's inbound links, which no tag takes part in. Building the index took 10 to 17 ms in two runs and 235 in a third. The frames combine the review with a second run: 22 notes, 100 saves each, every save adding or removing one tag, on the benchmark vault with 1/6 of its links turned into tags. The ranges are over notes with short and long tag names, of the median for each note; only the review's +4 to +63 is over single saves.
+A note's tags lie together in this index, so what a save adds follows the size of that note's own tags. Led by the tag, the cost follows how far apart the tags sort: at 200 tags the reviewer measured +59 to +63 frames when they are scattered, and +4 to +19 when they are clustered. That is what ruled out a wider `ix_links_src`, whose frames came from re-resolving a hub note's inbound links, which no tag takes part in. Building the index took 10 to 17 ms in two runs and 235 in a third. The frames combine the review with a second run: 22 notes, 100 saves each, every save adding or removing one tag, on the benchmark vault with 1/6 of its links turned into tags. The ranges are over notes with short and long tag names, of the median for each note; the review's figures are 59 to 67 without the index at 200 tags, and led by the tag +32 at 50 scattered tags and +4 to +63 at 200, the last over single saves.
 
 **What the extra frames cost.** A frame is 4,120 bytes. Over six alternating sittings of 150 saves, on a loaded Linux container:
 
@@ -592,7 +592,7 @@ A note's tags lie together in this index, so what a save adds follows the size o
 | 200 short tags | 5 | 21 KB | 3.27 and 3.44 ms | 8.2 and 9.5 ms |
 | 200 long tags | 7 | 29 KB | 3.75 and 4.01 ms | 9.3 and 7.4 ms |
 
-The differences between the medians are smaller than the noise floors, 0.3 to 1.6 ms, and the p95 values move both ways. The estimate they give is 0.02 to 0.04 ms for a frame, about 0.25 ms for the dearest note. With or without the index, no sitting's p95 was above 11.5 ms, against the 50 of NFR-PRF-03. Windows was not measured.
+The differences between the medians are smaller than the noise floors, 0.3 to 1.6 ms, and the p95 values move both ways. The estimate they give is 0.02 to 0.04 ms for a frame, about 0.25 ms for the dearest note. With or without the index, no sitting's p95 was above 11.5 ms, against the 50 of NFR-PRF-03. Windows was not measured; condition 4 of *Before merge* covers it.
 
 ### The estimate
 
@@ -607,6 +607,12 @@ The differences between the medians are smaller than the noise floors, 0.3 to 1.
    - **What it does not do.** It does not prove the column order, since clustered tags pass it in either order. The schema and the plan pins do that.
 2. On the fixture below, no query of the table is slower than `main` by more than the noise floor.
 3. Hosted: `tag` is at or below 100 ms p95 on windows-latest in the first two runs of the merge head, every run quoted.
+4. Hosted windows-latest, first completed run of the merge head: the note with 200 long inline tags is saved through the real writer, with and without the index, in one job on one machine, in three alternating sittings of at least 100 saves for each arm. All three must hold:
+   - the median rise is at most 10 WAL frames, as in condition 1;
+   - with the index, the p95 of every sitting is at or below NFR-PRF-03's 50 ms;
+   - the median of the three sitting medians with the index is at most 5 ms above that without.
+
+   A miss blocks the merge and is not rerun away; the PR quotes both arms. The 5 ms is a coarse limit, about ten times the expected cost, so that a noisy runner can still decide it: it catches a gross slowdown on Windows, and the frames catch a small one.
 
 **The fixture (#347) must contain:**
 - **Frequency:** an inline tag in at least half of the notes, one in about 500, one in none, and at least 1/6 of all links unresolved.
