@@ -265,7 +265,7 @@ With real counts the three rows remain exempt, by lowering.md §8 with D = 11 an
 
 ## Amendment 3 (2026-12-25, task #331): rollups that run before the limit are computed in one grouped pass
 
-**Status:** ruled by the architect; the grouped pass is built (#332), with the hosted run owed and its two rows reported until then; the price (#333) is not built. **Serves:** NFR-PRF-05, FR-STR-06, FR-STR-12, C-06, design goal 4. **Honours:** C-02, C-03, ADR-0002, ADR-0003, ADR-0010. It takes up Amendment 2's deferred option 3.
+**Status:** ruled by the architect; the grouped pass is built (#332) and misses on hosted windows-latest, which Amendment 4 answers; the price (#333) is not built. **Serves:** NFR-PRF-05, FR-STR-06, FR-STR-12, C-06, design goal 4. **Honours:** C-02, C-03, ADR-0002, ADR-0003, ADR-0010. It takes up Amendment 2's deferred option 3.
 
 **The gap.** Since #301 a sum rollup sorted over a mid-size folder is estimated under the warn tier, so NFR-PRF-05 binds it, and it misses. The review of #301 read 139 and 183 ms p95 over 1,794 and 2,792 notes (PRD v1.21), and a later run 177 and 187.
 
@@ -370,3 +370,129 @@ Every miss comes back here with its figures. Next levers: fewer reads in `nv`, t
 ### Objections recorded
 
 None yet; no teammate was consulted. To confirm: rust-core-dev the figures through the compiler and the bundled SQLite (the ordered aggregate needs 3.44 or later), test-engineer the row near the tier and who adds it, product-analyst that decision 4 moves some hub-heavy queries above the tier with no change to the PRD's wording. The PRD's open question *Bound rollup sorts over mid-size folders miss 100ms* stays open until #333 lands; #334 closes it, citing this amendment.
+
+## Amendment 4 (2026-12-30, task #339): the grouped pass reads fewer pages, through a changed index and a sorted visit
+
+**Status:** ruled by the architect, not built. **Serves:** NFR-PRF-05, NFR-PRF-03, NFR-PRF-04, FR-STR-08, FR-STR-12, C-06. **Honours:** C-02, C-03, ADR-0002, ADR-0003, ADR-0010, ADR-0013, ADR-0019. Answers the miss that Amendment 3 sends back here.
+
+**The miss.** Hosted run 52781415522, #332 at 69fd4ba. All p95 in ms, limit 100.
+
+| Row | ubuntu-latest | windows-latest |
+|---|---|---|
+| `range-sum-rollup-meetings` | 55.7 | 118.5 |
+| `range-sum-rollup-inbox` | 63.5 | 131.6 |
+| `range-sum-rollup-inbox-in` | 52.8 | 118.5 |
+| `range-sum-rollup-meetings-in` | 25.4 | 58.8 |
+
+On windows-latest the three misses have medians of 110 to 123 ms, so they are not noise. The same runner read 293 and 338 for the first two rows on `main` without #332.
+
+### Where the time goes
+
+- **In `nv`.** For the inbox sum it takes about 31 of 52 ms, and 13,600 of the statement's 14,500 page reads. `base`, which #338 found costly for tasks, takes about 1 ms here, so not materialising it would gain nothing.
+- **On Windows, partly in page reads.** A page read is a miss in the connection's 2 MB cache. Over 23 rows of the two hosted logs, `Windows p50 = 1.47 x ubuntu p50 + 1.74 ms per 1,000 page reads` fits with an rms error of 7% and a worst error of 16%. A plain ratio fits worse (12% and 25%). The page counts are from a local copy of the same vault. This is a fit, not a trace of the runner.
+- **Two causes make the reads.**
+  1. **`ix_fields_note_key(note_id, key, val_text)` does not hold `on_task`.** Since `INDEX_VERSION` 14 every pivot tests `on_task = 0`, so finding the governing row visits the table once, and reading its value visits it again. The index no longer covers what it was built to cover. **Every pivot in SQ pays this**, which is why the slow rows of both classes read `fields`.
+  2. **`nv` visits the neighbours in the order the links name them**, so it returns to the same pages after they have left the cache.
+
+### Decision
+
+1. **`ix_fields_note_key` becomes `fields(note_id, key, on_task, val_text)`**, under the same name. `INDEX_VERSION` becomes 19, which costs one rebuild (ADR-0002). No statement changes.
+2. **`nv` reads the distinct neighbours in id order**: `SELECT other AS id FROM nb GROUP BY other` in place of `SELECT DISTINCT other`. SQLite groups through a sort. If it ever did not, only the speed would change, because `total` and `avg` carry their own order.
+3. **The reader's `cache_size` stays at 2 MB and `mmap_size` at 0** (architecture §2.2). See *Options considered*.
+4. **No threshold, warn tier or row's gating changes.** The rows are asserted on Amendment 3's terms.
+
+### Measured, indicative only
+
+The 20k benchmark vault, the statements the compiler emits, and the SQLite that rusqlite bundles; Linux container, 2 MB cache. Each cell is p50 ms, then page reads. Other work shared the machine, so the figure is from the quietest sitting; **the page counts are exact and repeat.** Every variant returned the same rows in the same order.
+
+| Row | Today | Decision 2 | Decisions 1 and 2 |
+|---|---|---|---|
+| meetings, `out` | 46 · 13,558 | 35 · 5,912 | 32 · 4,035 |
+| inbox, `out` | 52 · 14,460 | 40 · 6,144 | 38 (fastest run) · 4,303 |
+| meetings, `in` | 21 · 7,325 | 16 · 4,661 | 13 · 3,044 |
+| inbox, `in` | 42 · 15,247 | 30 · 6,176 | 24 · 4,116 |
+| `type:project`, `in` | 65 · 23,989 | 47 · 6,547 | 38 · 4,612 |
+
+Decision 1 alone, on rows whose statement does not change:
+
+| Row | Today | Decision 1 |
+|---|---|---|
+| `all-notes-sort-by-field` | 45 · 8,603 | 30 · 6,209 |
+| `tag` | 46 · 10,130 | 43 · 8,588 |
+| `group-by-two-keys` | 48 · 7,559 | 43 to 48 · 7,117 |
+| `group-by` | 32 · 6,788 | 29 to 32 · 6,810 |
+| `open-tasks-sort-by-note-field`, with #338 | 36 · 10,092 | 34 to 38 · 9,917 |
+
+**One lever serves both classes, unevenly.** The index helps every pivot, but #338's shape gains little from it: its own change took it from about 57 to 34 ms, and what is left is mostly tasks and the sort. #338 does not wait for this amendment.
+
+**Cost.**
+
+| Budget | Before | After |
+|---|---|---|
+| Index size | 8.27 MB of a 164 MB database | 8.57 MB |
+| NFR-PRF-04, full rebuild, median of 3, three alternating sittings | 7.7 / 7.0 / 8.7 s | 7.5 / 6.6 / 7.8 s |
+| NFR-PRF-03's interval, the 679-link hub note, 150 saves, p95, three alternating sittings | 15.7 / 23.2 / 20.8 ms | 27.3 / 22.6 / 18.5 ms |
+| WAL frames per hub save | 684 | 684 |
+
+The spread between sittings is larger than any difference, and the frames are equal. `prf03-save-to-index` itself was not run, because it needs the packaged application; it is in *Acceptance*.
+
+### Does it reach 100 ms on windows-latest?
+
+**It is expected to; it is not shown.** Local times are carried to ubuntu-latest by each row's own ratio in the run above (1.17 to 1.22), then to Windows by the fit. The last column uses the plain ratio of that run instead, as if fewer page reads bought nothing extra there. p95 is taken as 1.07 times the median.
+
+| Row | ubuntu p50 | Windows p95, by the fit | Windows p95, by the ratio |
+|---|---|---|---|
+| meetings, `out` | 38 | 67 | 83 |
+| inbox, `out` | 44 | 78 | 95 |
+| inbox, `in` | 29 | 54 | 68 |
+
+- **Decision 2 alone is not enough:** the inbox row would read about 86 by the fit and 101 by the ratio.
+- **The run above is of the slower class of runner,** so the margin is already taken there. `folder-sort-by-in-rollup`, which reads no `fields`, had a median of 38 ms in it; the five hosted Windows logs read span 29 to 40. rust-core-dev reports a spread of up to 1.6 times on #338's shape.
+- **`tag` stays close to the limit.** It read 97.8 ms p95 there and gains about 6% here. It may still go red on a slow runner; nothing in this amendment rules on it.
+- The near-tier row of Amendment 3 was not measured with these changes.
+
+### Acceptance
+
+1. **Hosted ubuntu-latest:** the three rows that missed read p95 at or below 48 ms. Above that, the Windows margin is gone, whatever Windows reads that day.
+2. **Hosted windows-latest:** every asserted row at or below 100 ms p95 in **two** runs, at least one of them on a slow runner, taken as a median of 35 ms or more for `folder-sort-by-in-rollup`. One pass near the limit is weak evidence.
+3. `prf03-save-to-index` and `prf04-full-rebuild` show no regression in a same-session A/B, with the 679-link note in the save set.
+
+### Does #332 merge now?
+
+**No. It waits.** Its branch asserts `range-sum-rollup-inbox-in`, which is red on windows-latest.
+
+- **ADR-0013 does not let it through.** Condition 4 admits a correctness fix, and this is an optimisation.
+- **The owed list does not either.** ADR-0019's amendment of task #297 needs a PR that changes no product code.
+- **Turning the row back to reported is barred** by Amendment 3 and ADR-0019 §2.
+
+It is a real improvement, 2.5 times on these rows, and waiting costs little because both levers are small. Order: **#338**, which clears the row that is red on `main`; **the index**; then **#332**, rebased, with decision 2 in it.
+
+### If it still misses
+
+Then no lever measured here is left, and the choice is the owner's, with the product-analyst. The options:
+
+1. **Keep the 100 ms and leave the phase NO-GO** until a faster form is found.
+2. **Lower the warn tier,** so that these queries warn and are exempt. It changes the PRD, and it exempts other shapes that pass today.
+3. **Bind the 100 ms to the reference machine only,** with hosted Windows reported. ADR-0019 bears on this in two ways:
+   - **For it:** hosted windows-latest is not gate eligible. The gate figure is RM-1's, scanner on, and is still owed. A hosted red shows a likely problem, not a failed gate; equally, **a hosted green does not pass the gate.**
+   - **Against it:** report-only is earned under §2 by three conditions on recorded runs. Only (a), the runner's eligibility, is on record. A median above the limit is not run-to-run spread, so this miss would not support (b).
+
+An RM-1 run of `p2-query` would inform that choice more than another hosted run.
+
+### Options considered
+
+1. **A larger page cache for the reader.** Rejected. The application opens a connection for each query (`open_reader`), so its cache starts empty, while the benchmark keeps one warm. At 64 MB the warm inbox row fell from 52 to 47 ms and to no page reads. On a new connection 16 MB gave no gain in time and still read 6,840 pages. It would improve the benchmark and not the product. The benchmark's figures otherwise hold for a new connection: about 1 ms more, with these changes too.
+2. **`mmap_size`.** Rejected. It gave no gain here on a new connection. Its gain on Windows is unmeasured and could be real, but §2.2's objections stand: an I/O error becomes a crash, and a mapped file gets in the way of the rebuild that replaces it.
+3. **`fields(note_id, key, on_task)`, without `val_text`.** Smaller (5.2 MB) and slightly faster for rollups. Rejected: `tag` compares `val_text`, so it rose from 46 to 50 ms and from 10,130 to 11,845 page reads, on the row nearest the limit.
+4. **An index that holds every value column, with a one-seek read.** Rejected. At 12.5 MB it gave the rollup rows no clear gain over the smaller indexes, and every coercion that rewrites a value would write it.
+5. **`ix_links_src(src_note, dst_note)`.** Still rejected, as in Amendment 2: it saved about 500 more page reads and costs a hub save about 460 WAL frames.
+
+### Task text (rust-core-dev)
+
+> **[P2/impl] Index the task flag in `ix_fields_note_key`.** Serves NFR-PRF-05, NFR-PRF-03, NFR-PRF-04. Honours ADR-0022 Amendment 4 decision 1, ADR-0002, ADR-0003. Crate serat-index. Not blocked by #332; after #338, so that `main` is green first. `ix_fields_note_key` becomes `fields(note_id, key, on_task, val_text)`; `user_version` and `INDEX_VERSION` 19, with the version note and the index comment in `001_init.sql`; the architecture §4.6 version row and §3's index table. Tests: the index columns, the rebuild from 18, and a plan pin that the subquery for the governing row uses the index as a **covering** index, so that a later column cannot undo this unseen. **Done when** acceptance 3 holds and no asserted row regresses in an A/B.
+
+> **[P2/impl] #332, continued: visit the neighbours in id order.** Serves NFR-PRF-05, FR-STR-12. Honours ADR-0022 Amendments 3 and 4. Blocked by the index task. Crate serat-sq, `emit.rs`, with lowering.md §5 pass 4. `nv` reads `SELECT other AS id FROM nb GROUP BY other`. On merging #338, `base` is `NOT MATERIALIZED` only when no grouped pass reads it (`per_note && grouped_ctes.is_empty()`). `lowering_diff.rs` covers both, with a `from tasks` query that has an early rollup and an early note field. **Done when** acceptance 1 and 2 hold, both `out` rows are asserted, and the runs are quoted in the PR.
+
+### Objections recorded
+
+None yet. rust-core-dev supplied #338's figures and the spread between runners. To confirm: rust-core-dev the index through the real writer and `prf03-save-to-index`; test-engineer the 48 ms and 35 ms lines, which are this amendment's and not budgets.
