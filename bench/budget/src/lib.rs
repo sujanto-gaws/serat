@@ -2637,11 +2637,25 @@ pub struct ScaleSample {
     pub vault_usable_ms: f64,
     /// `P = P_load + P_builder + P_webview`. Listed on a FAIL, never asserted.
     pub platform_term_ms: f64,
-    /// `P_builder`, the window build inside `P`. Listed on a FAIL, never asserted.
+    /// The window build inside `P`: `P_webview`, `WebviewWindowBuilder::build`. Listed on
+    /// a FAIL, never asserted.
     pub window_build_ms: f64,
 }
 
 impl ScaleSample {
+    /// The sample one launch's trace gives.
+    #[must_use]
+    pub fn from_trace(trace: &trace::StartupTrace) -> ScaleSample {
+        let terms = trace.terms();
+        ScaleSample {
+            serat_term_ms: terms.serat_term_ms(),
+            window_visible_ms: trace.window_visible_ms,
+            vault_usable_ms: trace.vault_usable_ms,
+            platform_term_ms: terms.platform_term_ms(),
+            window_build_ms: terms.p_webview_ms,
+        }
+    }
+
     /// A sample whose series are all the same number.
     ///
     /// For tests about the pairing, the drift cancellation or the judgement --
@@ -3083,6 +3097,15 @@ where
     judge_scale(&check)
 }
 
+/// What the `FAIL` heading says when a launch failed. An absent application keeps its
+/// own message, which [`subject::absent_app_exit`] reads from its first words.
+fn launch_failed(error: String) -> String {
+    if error.starts_with(subject::APP_ABSENT_TAG) {
+        return error;
+    }
+    format!("a launch failed, so nothing was compared: {error}")
+}
+
 /// Architecture §3.4's load-bearing claim, measured and judged.
 ///
 /// Returns SUCCESS if it held (having printed the verdict either way), FAILURE if it
@@ -3118,16 +3141,9 @@ pub fn run_scale_check(iterations: usize) -> std::process::ExitCode {
                 // Task #118: three series off one spawn. The Serat term is
                 // asserted; the two aggregates are reported beside it. Same
                 // trace, same validation, no second measurement (F-446).
-                subject::cold_start_once(&vault.path, run).map(|trace| {
-                    let terms = trace.terms();
-                    ScaleSample {
-                        serat_term_ms: terms.serat_term_ms(),
-                        window_visible_ms: trace.window_visible_ms,
-                        vault_usable_ms: trace.vault_usable_ms,
-                        platform_term_ms: terms.platform_term_ms(),
-                        window_build_ms: terms.p_builder_ms,
-                    }
-                })
+                subject::cold_start_once(&vault.path, run)
+                    .map(|trace| ScaleSample::from_trace(&trace))
+                    .map_err(launch_failed)
             },
         )
     });
@@ -4327,6 +4343,50 @@ mod tests {
         );
         assert!(pass.starts_with("PASS"), "{pass}");
         assert!(!pass.contains("launches"), "{pass}");
+    }
+
+    /// Task #355: the listed window build is `P_webview`, read from a trace's own marks,
+    /// and not `P_builder`.
+    #[test]
+    fn the_listed_launch_takes_its_window_build_from_the_webview_mark() {
+        // P_builder is 13 ms and P_webview 725 ms.
+        let sample = |visible: u32| {
+            let line = format!(
+                "{{\"t0_to_window_visible_ms\": {visible}.0, \"t0_to_vault_usable_ms\": 950.0, \
+                 \"t0_to_main_ms\": 41.0, \"t0_to_state_ready_ms\": 45.0, \
+                 \"t0_to_runtime_ready_ms\": 58.0, \"t0_to_setup_done_ms\": 90.0, \
+                 \"t0_to_window_created_ms\": 815.0, \"t0_source\": \"harness\", \
+                 \"profile\": \"release\", \"vault\": \"v\", \"last_open\": \"a.md\", \
+                 \"notes_walked\": null, \"schema_version\": 1}}"
+            );
+            ScaleSample::from_trace(&trace::StartupTrace::parse(&line).expect("valid trace"))
+        };
+        let check = measure_scale_independence(
+            &a_vault(),
+            &a_vault(),
+            1,
+            IndexStartState::WarmBoth,
+            |_, _| Ok(sample(900)),
+        )
+        .expect("one pair");
+        let listed = launches_in_run_order(&check);
+        // P = 41 + 13 + 725; S = 4 + 32 + 85 + 50.
+        assert!(
+            listed.contains("#1  20k   171.0 |   779.0 ( 725.0)"),
+            "{listed}"
+        );
+    }
+
+    /// Task #355: a failed launch is not reported as a comparison, and an absent
+    /// application keeps the message its exit code is read from.
+    #[test]
+    fn a_failed_launch_says_that_nothing_was_compared() {
+        assert_eq!(
+            launch_failed("no trace".to_owned()),
+            "a launch failed, so nothing was compared: no trace"
+        );
+        let absent = format!("{}build it", subject::APP_ABSENT_TAG);
+        assert_eq!(launch_failed(absent.clone()), absent);
     }
 
     #[test]
