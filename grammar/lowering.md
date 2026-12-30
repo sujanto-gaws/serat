@@ -170,7 +170,7 @@ sd AS MATERIALIZED (SELECT d.id AS asset, sc.id AS sidecar
 
 **In `from tasks`, the early fields of the task's note are joined once for each note**, not once for each of its tasks: a CTE `nf` joins them over the distinct `note_id` of `tasks` (only the tasks that pass every `where` condition that `and` joins at the top and that reads task attributes and values alone, so `not done` keeps the open ones; a condition on the note, a let or an `or` across task and note is not asked there, and a `where` that reads a let anywhere gives `nf` none of its conditions, not even `not done`), and `base` joins `nf` and applies every condition. A folded query joins them per task. `base` then reads `nf` first (`nf CROSS JOIN notes CROSS JOIN tasks`), so a note and its sidecar are looked up once for the note (NFR-PRF-05, task #338). The rows are those of the other order.
 
-The CTEs are `MATERIALIZED`, because otherwise SQLite may copy a rollup into each place that names it. The exception is a `base` that joins `nf` and is read by exactly one later CTE or the final `SELECT`: it is `NOT MATERIALIZED`. It holds no rollup, and copying out a row for every task costs more than the sort.
+The CTEs are `MATERIALIZED`, because otherwise SQLite may copy a rollup into each place that names it. The exception is a `base` that joins `nf`: it is `NOT MATERIALIZED`. It holds no rollup and the next stage alone reads it, and copying out a row for every task costs more than the sort.
 
 **6. Choose the value column** from the kind (§3).
 

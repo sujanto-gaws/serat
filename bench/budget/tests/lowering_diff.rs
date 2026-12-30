@@ -331,7 +331,7 @@ const TAG_QUERIES: &[&str] = &[
     "from (#hotel or #{tag}/sub) and folder:\"{folder}\" select title",
     "from #hot-x or folder:\"{folder}\" or #{tag} select title",
     "from tasks in #hotel or #{tag} select text",
-    // Task #349: the notes drive a task query that asks about the note's tags.
+    // Task #349: tag conditions on the note of a task.
     "from tasks where note.file.tags has #{tag} select text",
     "from tasks where done and note.file.tags has #{tag} select text, note.title \
      sort note.title",
@@ -343,8 +343,7 @@ const TAG_QUERIES: &[&str] = &[
     "from #{tag} and #hotel select title",
     "from tasks in #{tag} and #{tag}/sub select text",
     "from tasks in #{tag} where note.file.tags has #permanent select text",
-    // ADR-0022 Amendment 6: the sources that leave the notes to drive, and those that
-    // an index drives.
+    // Task #349: each kind of `in` source beside a tag of the note.
     "from tasks in notes where note.file.tags has #{tag} select text",
     "from tasks in not type:{type} where note.file.tags has #{tag} select text",
     "from tasks in #{tag} where note.file.tags has #{tag} select text",
