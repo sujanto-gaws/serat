@@ -205,6 +205,27 @@ fn task_only(t: &T, scope: &Scope) -> bool {
     }
 }
 
+/// Whether every column `t` reads is `done`, or, with `none`, whether it reads no
+/// column of the task at all.
+fn of_the_task(t: &T, scope: &Scope, none: bool) -> bool {
+    match &t.node {
+        Node::Col(_) if none => !task_only(t, scope),
+        Node::Col(at) => scope.cols[*at].0 == format!("{}.done", scope.task),
+        _ => t
+            .children()
+            .into_iter()
+            .all(|c| of_the_task(c, scope, none)),
+    }
+}
+
+/// A subquery about a row: a tag, a list, a link.
+fn probes_a_row(t: &T) -> bool {
+    match &t.node {
+        Node::Call(template, args) if template.contains("SELECT") && !args.is_empty() => true,
+        _ => t.children().into_iter().any(probes_a_row),
+    }
+}
+
 /// The first field or let that `t` reads without being a key or inside an aggregate.
 fn ungrouped(t: &T, keys: &[T]) -> Option<ByteRange> {
     if keys.contains(t) {
@@ -639,7 +660,23 @@ fn assemble(
 
     // In `from tasks` the early fields of a note are joined once, in the CTE `nf`, and
     // not once for each of its tasks.
-    let per_note = tasks && !grouped && !c.general && !early_fields.is_empty();
+    // So is a condition that looks something up about the note, a tag for one, when
+    // nothing but `done` stands beside it: it is then asked once of the note. Any
+    // other condition may leave few tasks, and keeps the order that starts with them.
+    let mut parts = Vec::new();
+    for (t, _) in conditions
+        .iter()
+        .zip(&condition_levels)
+        .filter(|(_, l)| **l == 0)
+    {
+        conjuncts(t, &mut parts);
+    }
+    let note_probe = |t: &T| probes_a_row(t) && of_the_task(t, &c.scope, true);
+    let asks_note = parts.iter().any(|t| note_probe(t))
+        && parts
+            .iter()
+            .all(|t| note_probe(t) || of_the_task(t, &c.scope, false));
+    let per_note = tasks && !grouped && !c.general && (!early_fields.is_empty() || asks_note);
     let mut note_columns: Vec<(usize, String)> = Vec::new();
     if per_note {
         for (at, (sql, pivot)) in c.scope.cols.iter_mut().enumerate() {
@@ -677,14 +714,6 @@ fn assemble(
     // again, of each task.
     let mut task_where: Vec<String> = Vec::new();
     if per_note {
-        let mut parts = Vec::new();
-        for (t, _) in conditions
-            .iter()
-            .zip(&condition_levels)
-            .filter(|(_, l)| **l == 0)
-        {
-            conjuncts(t, &mut parts);
-        }
         for t in parts {
             if task_only(t, e.scope) {
                 task_where.push(e.emit(t, &mut Mode::Direct, true));

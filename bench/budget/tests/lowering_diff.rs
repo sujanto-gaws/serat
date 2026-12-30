@@ -324,6 +324,21 @@ const TAG_QUERIES: &[&str] = &[
     "from tasks in not #{tag} where not done select text, note.title",
     "from tasks where not done and note.file.tags has #{tag} select text, due sort due",
     "from notes where file.tags has #{tag} select title, file.tags",
+    // Task #349: the tags of an `or` are looked for together, each in the body and in
+    // the frontmatter.
+    "from #hotel or #{tag}/sub or #absent select title",
+    "from not (#hotel or #{tag}/sub) select title",
+    "from (#hotel or #{tag}/sub) and folder:\"{folder}\" select title",
+    "from #hot-x or folder:\"{folder}\" or #{tag} select title",
+    "from tasks in #hotel or #{tag} select text",
+    // Task #349: the notes drive a task query that asks about the note's tags.
+    "from tasks where note.file.tags has #{tag} select text",
+    "from tasks where done and note.file.tags has #{tag} select text, note.title \
+     sort note.title",
+    "from tasks where not note.file.tags has #{tag} and not done select text",
+    "from tasks where not done and (note.file.tags has #hotel or note.file.tags has #{tag}) \
+     select text, due sort due",
+    "from tasks where note.file.tags has #{tag} and text != \"one\" select text",
 ];
 
 /// The `file.path` of every row of a source.

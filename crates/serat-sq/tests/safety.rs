@@ -695,3 +695,57 @@ fn group_keys_and_aggregates_may_be_combined() {
     .expect_err("refused");
     assert_eq!(errors.len(), 1, "{errors:?}");
 }
+
+#[test]
+fn the_tags_of_an_or_are_looked_for_together() {
+    let schema = registry();
+    let compiled = |q: &str| run(&schema, &[], q).expect(q);
+    for (query, subqueries, probes) in [
+        ("from #x", 1, 2),
+        ("from #x or #y or #z", 1, 6),
+        ("from not (#x or #y)", 1, 4),
+        ("from #x or folder:\"f\" or #y", 1, 4),
+        ("from (#x or #y) and (#z or #w)", 2, 8),
+        ("from #x and #y", 2, 4),
+    ] {
+        let c = compiled(query);
+        for table in [
+            "FROM links l",
+            "FROM fields x WHERE x.note_id = n.id AND x.key = 'tags'",
+        ] {
+            assert_eq!(
+                c.sql.matches(table).count(),
+                subqueries,
+                "{query}: {}",
+                c.sql
+            );
+        }
+        // The estimate still counts two for each tag.
+        assert_eq!(c.plan.probes, probes, "{query}");
+    }
+}
+
+#[test]
+fn a_tag_of_the_note_is_asked_once_of_the_note_only_beside_done() {
+    let schema = registry();
+    let per_note = |q: &str| run(&schema, &[], q).expect(q).plan.per_note;
+    for q in [
+        "from tasks where note.file.tags has #x",
+        "from tasks where not done and note.file.tags has #x",
+        "from tasks where done = true and not note.file.tags has #x sort due",
+        "from tasks where note.file.tags has #x or note.file.tags has #y",
+    ] {
+        assert!(per_note(q), "{q}");
+    }
+    // Any other condition may leave few tasks: the statement starts with them.
+    for q in [
+        "from tasks where not done",
+        "from tasks where note.file.tags has #x and text = \"a\"",
+        "from tasks where note.file.tags has #x and due < 2026-01-01",
+        "from tasks where note.file.tags has #x and note.title = \"a\"",
+        "from tasks where note.file.tags has #x or done",
+        "from tasks where note.title = \"a\"",
+    ] {
+        assert!(!per_note(q), "{q}");
+    }
+}
