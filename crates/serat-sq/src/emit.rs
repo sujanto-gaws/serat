@@ -235,21 +235,6 @@ fn task_only(t: &T, scope: &Scope) -> bool {
     }
 }
 
-/// How often the later CTEs and the final `SELECT` read `base`. No text of the
-/// query is in the SQL, so only the compiler's own `FROM` and `JOIN` match.
-fn reads_of_base(ctes: &[String], statement: &str) -> usize {
-    ctes.iter()
-        .map(String::as_str)
-        .chain([statement])
-        .map(|sql| {
-            ["FROM base", "JOIN base"]
-                .iter()
-                .map(|read| sql.matches(read).count())
-                .sum::<usize>()
-        })
-        .sum()
-}
-
 /// The first field or let that `t` reads without being a key or inside an aggregate.
 fn ungrouped(t: &T, keys: &[T]) -> Option<ByteRange> {
     if keys.contains(t) {
@@ -1078,8 +1063,8 @@ fn assemble(
             format!("pv AS MATERIALIZED (SELECT {columns} FROM pg AS s{late_joins})"),
         );
     }
-    // Over `nf` the base is one row per task: read once, it is not copied out.
-    let materialized = if per_note && reads_of_base(&ctes, &statement) == 1 {
+    // Over `nf` the base is one row per task and read once, so it is not copied out.
+    let materialized = if per_note {
         "NOT MATERIALIZED"
     } else {
         "MATERIALIZED"
@@ -1191,21 +1176,4 @@ fn names(sql: &str, name: &str) -> bool {
     sql.match_indices(name).any(|(at, _)| {
         !sql[at + name.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::reads_of_base;
-
-    #[test]
-    fn every_read_of_base_is_counted() {
-        let once = ["l1 AS MATERIALIZED (SELECT s.*, s.base_hash FROM base AS s)".to_owned()];
-        assert_eq!(reads_of_base(&once, "SELECT 1 FROM l1 AS s"), 1);
-        assert_eq!(reads_of_base(&[], "SELECT 1 FROM base AS s"), 1);
-        let grouped = [
-            "nbo AS (SELECT 1 FROM (SELECT DISTINCT note_id FROM base) AS s)".to_owned(),
-            once[0].clone(),
-        ];
-        assert_eq!(reads_of_base(&grouped, "SELECT 1 FROM l1 AS s"), 2);
-    }
 }

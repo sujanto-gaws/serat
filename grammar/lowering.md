@@ -176,7 +176,7 @@ sd AS MATERIALIZED (SELECT d.id AS asset, sc.id AS sidecar
 - Under `done` the list is `DISTINCT +note_id`, so that SQLite does not walk `ix_tasks_note` over every task.
 - With neither, it is `DISTINCT note_id`. `base` reads `nf` first (`nf CROSS JOIN notes CROSS JOIN tasks`), so a note and its sidecar are looked up once for the note (NFR-PRF-05, task #338). The rows are those of the other order.
 
-The CTEs are `MATERIALIZED`, because otherwise SQLite may copy a rollup into each place that names it. The exception is a `base` that joins `nf` and is read by exactly one later CTE or the final `SELECT`: it is `NOT MATERIALIZED`. It holds no rollup, and copying out a row for every task costs more than the sort.
+The CTEs are `MATERIALIZED`, because otherwise SQLite may copy a rollup into each place that names it. The exception is a `base` that joins `nf`: it is `NOT MATERIALIZED`. It holds no rollup and the next stage alone reads it, and copying out a row for every task costs more than the sort.
 
 **6. Choose the value column** from the kind (§3).
 
