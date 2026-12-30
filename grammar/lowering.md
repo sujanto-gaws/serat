@@ -70,7 +70,7 @@ A comparison between different kinds is `kind-mismatch`. A Text field compared w
 | the same under `not`, or as a value | `ifnull(..., 0)` | So `not (due < x)` keeps undated notes, and the cell of a comparison is never blank |
 | a Bool field alone, as a condition | `val_bool`, wrapped as above | Missing is not true. As a value it is not wrapped: see *Bool cells* |
 | `list has v` | `EXISTS` on `fields`, with `on_task = 0` | A join would multiply the row. On an undeclared field it looks at every occurrence outside task lines |
-| `file.tags has #t`, `from #t` | `EXISTS` on body tags or the note's own `tags` field (`on_task = 0`); equal to `t`, or from `t/` up to `t0` | `0` is the character after `/`, so the range is exactly the subtags |
+| `file.tags has #t`, `from #t` | `EXISTS` on body tags or the note's own `tags` field (`on_task = 0`); equal to `t`, or from `t/` up to `t0` | `0` is the character after `/`, so the range is exactly the subtags. A `from #t` that only `or` lies above lists the body tags once, `id IN (SELECT src_note FROM links WHERE dst_note IS NULL AND kind = 'tag' ...)`: a tag link has no target, so only links without one are read, not every link of every note (NFR-PRF-05, task #344). Under `and` or `not`, and in `file.tags has`, it stays `EXISTS` |
 | `folder:"f"` | `path >= 'f/' AND path < 'f0'` | The same device, on the path index. Case-sensitive |
 | `date + 7d` | `date(x, '+7 day')` | The modifier is built from the parsed number and bound |
 | `date + 1mo`, `1y` | the same with `'floor'` | 31 January plus a month is 28 February. **Needs SQLite 3.46 or later** |

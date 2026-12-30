@@ -695,3 +695,27 @@ fn group_keys_and_aggregates_may_be_combined() {
     .expect_err("refused");
     assert_eq!(errors.len(), 1, "{errors:?}");
 }
+
+#[test]
+fn a_source_tag_lists_its_body_links_unless_and_or_not_lies_above() {
+    let schema = registry();
+    let sql = |q: &str| run(&schema, &[], q).expect(q).sql;
+    let listed = "n.id IN (SELECT l.src_note FROM links l WHERE l.dst_note IS NULL";
+    let probed = "EXISTS (SELECT 1 FROM links l WHERE l.src_note = n.id AND l.kind = 'tag'";
+    for (query, lists, probes) in [
+        ("from #x", 1, 0),
+        ("from #x or #y", 2, 0),
+        ("from folder:\"f\" or (#x or #y)", 2, 0),
+        ("from #x and folder:\"f\"", 0, 1),
+        ("from folder:\"f\" and (#x or #y)", 0, 2),
+        ("from not #x", 0, 1),
+        ("from not (#x or #y)", 0, 2),
+        ("from not (not #x)", 0, 1),
+    ] {
+        let sql = sql(query);
+        assert_eq!(sql.matches(listed).count(), lists, "{query}: {sql}");
+        assert_eq!(sql.matches(probed).count(), probes, "{query}: {sql}");
+    }
+    let has = sql("from notes where file.tags has #x");
+    assert!(!has.contains(listed) && has.contains(probed), "{has}");
+}

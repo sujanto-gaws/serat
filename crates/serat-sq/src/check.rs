@@ -907,7 +907,7 @@ impl<'a> Checker<'a> {
             };
             let tag = tag.clone();
             let id = self.note_id(span);
-            let sql = self.tagged(&tag, "{0}");
+            let sql = self.tagged(&tag, "{0}", false);
             return T::new(Node::Call(sql, vec![id]), Ty::Known(Kind::Bool), span);
         }
         let value = self.expr(b, cx);
@@ -935,7 +935,7 @@ impl<'a> Checker<'a> {
 
     /// The row `id` carries the tag or one of its subtags, in the body or in its own
     /// `tags` field. `0` is the character after `/`.
-    fn tagged(&mut self, tag: &str, id: &str) -> String {
+    fn tagged(&mut self, tag: &str, id: &str, listed: bool) -> String {
         self.probes += 2;
         self.tables.extend(["fields", "links"]);
         let range = |this: &mut Self, column: &str, tag: String| {
@@ -946,8 +946,21 @@ impl<'a> Checker<'a> {
         };
         let body = range(self, "l.dst_fold", fold_case(tag));
         let front = range(self, "lower(x.val_text)", tag.to_ascii_lowercase());
+        // A tag link leads to no note (schema CHECK), so `ix_links_dst` finds them
+        // among the links that have no target, without reading the others.
+        let links = if listed {
+            format!(
+                "{id} IN (SELECT l.src_note FROM links l \
+                 WHERE l.dst_note IS NULL AND l.kind = 'tag' AND {body})"
+            )
+        } else {
+            format!(
+                "EXISTS (SELECT 1 FROM links l WHERE l.src_note = {id} AND l.kind = 'tag' \
+                 AND {body})"
+            )
+        };
         format!(
-            "(EXISTS (SELECT 1 FROM links l WHERE l.src_note = {id} AND l.kind = 'tag' AND {body}) \
+            "({links} \
              OR EXISTS (SELECT 1 FROM fields x WHERE x.note_id = {id} AND x.key = 'tags' \
              AND x.on_task = 0 AND {front}))"
         )
@@ -1274,6 +1287,14 @@ impl<'a> Checker<'a> {
     /// The condition of a source, over the aliases `n` and `a`; the indexes that can
     /// drive it; and the types its rows can have.
     pub(crate) fn source(&mut self, source: &Source, positive: bool) -> Sourced {
+        let listed = positive && !self.general;
+        self.side(source, positive, listed)
+    }
+
+    /// [`Self::source`] of one side. `listed` while only `or` lies above: a tag's body
+    /// links are then listed once, not looked for in each note. Under `and` the other
+    /// side may leave few notes, and under `not` nothing is gained by it.
+    fn side(&mut self, source: &Source, positive: bool, listed: bool) -> Sourced {
         let plain = |sql: String, kind: SourceKind, indexes: &[&'static str]| Sourced {
             sql,
             kind,
@@ -1314,7 +1335,7 @@ impl<'a> Checker<'a> {
                 out
             }
             Source::Tag(tag) => {
-                let sql = self.tagged(tag, "n.id");
+                let sql = self.tagged(tag, "n.id", listed);
                 plain(sql, SourceKind::Tag, &[])
             }
             Source::Folder(folder) => {
@@ -1380,7 +1401,7 @@ impl<'a> Checker<'a> {
                 out
             }
             Source::Not(inner) => {
-                let inner = self.source(inner, !positive);
+                let inner = self.side(inner, !positive, false);
                 plain(format!("NOT ({})", inner.sql), SourceKind::Mixed, &[])
             }
             Source::And(of) | Source::Or(of) => {
@@ -1393,7 +1414,7 @@ impl<'a> Checker<'a> {
                 let mut type_span = None;
                 let mut rows = Vec::new();
                 for (i, part) in of.iter().enumerate() {
-                    let part = self.source(part, positive);
+                    let part = self.side(part, positive, listed && !and);
                     sql.push(part.sql);
                     rows.push(part.rows);
                     type_span = type_span.or(part.type_span);
