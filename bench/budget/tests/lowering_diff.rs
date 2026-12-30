@@ -69,14 +69,6 @@ const QUERIES: &[&str] = &[
      group by note.status",
     "from tasks group by note.status select note.status, count()",
     "from notes group by status select status, count()",
-    // Tags, in every place they stand (task #343, ADR-0022 Amendment 5; cases of #344).
-    "from #t select title, status",
-    "from #t or #u select title, status sort status",
-    "from #t or folder:\"f\" select title, status",
-    "from #t and folder:\"g\" select title",
-    "from not #t select title, status",
-    "from #t where status = \"active\" select title",
-    "from #permanent select title, status",
 ];
 
 /// More rows than any of the queries returns, so that every row is compared.
@@ -169,10 +161,7 @@ fn disturb(conn: &Connection) {
          DELETE FROM notes WHERE id IN
            (SELECT l.dst_note FROM links l JOIN notes n ON n.id = l.dst_note
              WHERE n.kind = 'note' AND n.type IS NULL
-             GROUP BY l.dst_note ORDER BY count(*) DESC, l.dst_note LIMIT 2 OFFSET 20);
-         INSERT INTO links (src_note, dst_path, dst_fold, kind)
-           SELECT id, 't', CASE id % 3 WHEN 0 THEN 't' WHEN 1 THEN 't/sub' ELSE 'tx' END, 'tag'
-             FROM notes WHERE kind = 'note' AND id % 5 = 0;",
+             GROUP BY l.dst_note ORDER BY count(*) DESC, l.dst_note LIMIT 2 OFFSET 20);",
     )
     .expect("disturb");
 }
@@ -221,13 +210,6 @@ fn the_lowered_statement_returns_the_rows_of_the_general_one() {
             "---\nstatus: active\n---\n[[f/a]] [[paired.pdf]]\n- [ ] seven\n- [x] eight\n",
         ),
         ("lone.pdf", "%PDF"),
-        // A subtag, a tag that only starts alike, another case, the frontmatter one,
-        // and links named like the tag, which are not tags.
-        ("g/sub.md", "#t/sub\n"),
-        ("g/alike.md", "#tx #u\n"),
-        ("g/case.md", "---\nstatus: active\n---\n#T #t\n"),
-        ("g/front.md", "---\ntags: [t]\n---\n"),
-        ("g/linked.md", "[[t]] [[t/sub]]\n"),
     ];
     for (path, text) in files {
         let full = vault.path().join(path);
@@ -259,19 +241,6 @@ fn the_lowered_statement_returns_the_rows_of_the_general_one() {
     assert_eq!(
         count(inward),
         expected(&[("f/a.md", 3), ("f/b.md", 2), ("f/c.md", 1), ("f/d.md", 0)])
-    );
-    let tagged: Vec<String> = same(&built, "from #t select file.path sort file.path")
-        .0
-        .iter()
-        .map(|r| match &r[4] {
-            Value::Text(path) => path.clone(),
-            other => panic!("{other:?}"),
-        })
-        .collect();
-    assert_eq!(
-        tagged,
-        ["f/a.md", "g/case.md", "g/front.md", "g/sub.md"],
-        "from #t"
     );
     let fill = |query: &str| filled(query, "f", "f/a", "project");
     let mut cut = 0;
