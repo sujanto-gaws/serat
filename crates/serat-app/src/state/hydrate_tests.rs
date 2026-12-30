@@ -6,15 +6,12 @@ use std::time::{Duration, Instant};
 
 use serat_core::VaultPath;
 
+use super::AppState;
 use super::not_local_tests::{cloud, cloud_with, local_in_index, opens, wait_until};
-use super::{AppState, OpenHooks};
-use crate::cli::Boot;
 use crate::ipc::{
-    HydrateArgs, Hydrated, HydrationProgress, IndexRead, IndexState, IpcError, NotLocalEntry,
-    NotLocalList, NotLocalListArgs, OpenVaultArgs, TreeEntryKind,
+    HydrateArgs, Hydrated, HydrationProgress, IndexRead, IpcError, NotLocalEntry, NotLocalList,
+    NotLocalListArgs, TreeEntryKind,
 };
-use crate::settings::Settings;
-use crate::startup::Startup;
 
 fn file(path: &str) -> HydrateArgs {
     HydrateArgs {
@@ -341,6 +338,12 @@ fn hydrate_refuses_what_is_not_a_vault_file() {
 #[cfg(not(any(windows, target_os = "macos")))]
 #[test]
 fn without_a_signal_hydrate_does_nothing_and_the_list_is_empty() {
+    use super::OpenHooks;
+    use crate::cli::Boot;
+    use crate::ipc::{IndexState, OpenVaultArgs};
+    use crate::settings::Settings;
+    use crate::startup::Startup;
+
     let dir = crate::test_temp_dir().join(format!("serat-no-signal-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("fixture");

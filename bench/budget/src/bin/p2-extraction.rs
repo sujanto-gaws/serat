@@ -711,6 +711,7 @@ fn run() -> Result<(), String> {
     let vault = ensure_vault("20k")?;
     let mut assets = Vec::new();
     assets_under(&vault.path, &vault.path.join("assets"), &mut assets)?;
+    #[cfg(unix)]
     let child = worker("serat-extract-spike")?;
 
     // Outside the vault, so a run leaves it as it found it.
