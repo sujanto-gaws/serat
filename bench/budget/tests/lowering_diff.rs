@@ -337,8 +337,7 @@ fn paths(vault: &Vaulted, source: &str) -> std::collections::BTreeSet<String> {
         .collect()
 }
 
-/// What `or` and `not` must do with a tag, whatever the tag matches: no expected rows
-/// are written down here (grammar/conformance.md states none for these).
+/// What `or` and `not` must do with a tag, whatever the tag matches.
 fn set_algebra(vault: &Vaulted, tag: &str, hub: &str, folder: &str) {
     let tagged = paths(vault, &format!("#{tag}"));
     assert!(!tagged.is_empty(), "#{tag} matches nothing");
@@ -418,7 +417,40 @@ fn the_two_statements_agree_on_tag_sources() {
     }
     let built = indexed(vault.path(), index.path());
     let fill = |query: &str| filled(query, "g", "f/inline", "project").replace("{tag}", "hot");
-    let check = || {
+    // Written by hand from the fixture: both statements share the tag condition, so
+    // comparing them cannot see a fault in it.
+    let under_hot = ["g/deeper.md", "g/sub.md", "lone.pdf"];
+    let hot = [
+        "f/both.md",
+        "f/front.md",
+        "f/inline.md",
+        "f/task.md",
+        "g/deeper.md",
+        "g/fifty.md",
+        "g/sub.md",
+        "g/tagged-project.md",
+        "g/two-hundred.md",
+        "lone.pdf",
+        "paired.pdf",
+    ];
+    let not_hot = [
+        "_types/project.md",
+        "g/links.md",
+        "g/near.md",
+        "g/project.md",
+        "hot.md",
+    ];
+    let set = |of: &[&str]| -> std::collections::BTreeSet<String> {
+        of.iter().map(|p| (*p).to_owned()).collect()
+    };
+    let check = |target_deleted: bool| {
+        let mut without = set(&not_hot);
+        if target_deleted {
+            without.remove("hot.md");
+        }
+        assert_eq!(paths(&built, "#hot"), set(&hot));
+        assert_eq!(paths(&built, "#hot/sub"), set(&under_hot));
+        assert_eq!(paths(&built, "not #hot"), without);
         for query in TAG_QUERIES {
             let (every, _) = same(&built, &fill(query));
             for cap in SMALL_CAPS {
@@ -429,14 +461,14 @@ fn the_two_statements_agree_on_tag_sources() {
         }
         set_algebra(&built, "hot", "f/inline", "g");
     };
-    check();
+    check(false);
     // `[[hot]]` was resolved; without its target it is an unresolved link named as the
     // tag is.
     built
         .conn
         .execute_batch("DELETE FROM notes WHERE path = 'hot.md'")
         .expect("delete");
-    check();
+    check(true);
 }
 
 /// The fixture cases of ADR-0022 Amendment 5 hold on the tagged variant.
@@ -476,6 +508,29 @@ fn holds_the_cases(conn: &Connection) {
               WHERE f.key = 'tags' AND f.val_text = 'hot' AND l.kind = 'tag' AND l.dst_fold = 'hot'",
         ),
         (
+            "twice in one note",
+            "SELECT count(*) FROM (SELECT src_note FROM links
+              WHERE kind = 'tag' AND dst_path = 'hot' GROUP BY src_note HAVING count(*) > 1)",
+        ),
+        (
+            "[[hot]], unresolved",
+            "SELECT count(*) FROM links
+              WHERE kind = 'wiki' AND dst_path = 'hot' AND dst_note IS NULL",
+        ),
+        (
+            "[[hot/sub]]",
+            "SELECT count(*) FROM links WHERE kind = 'wiki' AND dst_path = 'hot/sub'",
+        ),
+        (
+            "#hot in a code span",
+            "SELECT count(*) FROM blocks WHERE kind = 'para' AND text LIKE 'Write %#hot% for it.%'",
+        ),
+        (
+            "#hot in a code fence",
+            "SELECT count(*) FROM blocks
+              WHERE kind = 'code' AND trim(text, char(10) || char(13)) = '#hot'",
+        ),
+        (
             "on a task line",
             "SELECT count(*) FROM tasks WHERE text LIKE '%#hot%'",
         ),
@@ -487,6 +542,11 @@ fn holds_the_cases(conn: &Connection) {
     ] {
         assert!(count(sql) > 0, "{what}");
     }
+    let from_code = count(
+        "SELECT count(*) FROM links l JOIN blocks b ON b.id = l.src_block
+          WHERE l.kind = 'tag' AND b.kind = 'code'",
+    );
+    assert_eq!(from_code, 0, "a tag read from code");
     for (path, tags) in [("overlay/fifty.md", 50), ("overlay/two-hundred.md", 200)] {
         let held = count(&format!(
             "SELECT count(*) FROM links l JOIN notes n ON n.id = l.src_note

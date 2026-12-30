@@ -559,7 +559,10 @@ fn run() -> Result<(), String> {
         started.elapsed().as_secs_f64()
     );
     let _ = std::fs::remove_dir_all(&work);
-    measured.and(tagged)
+    match (measured, tagged) {
+        (Err(gated), Err(tagged)) => Err(format!("{gated}; tagged variant: {tagged}")),
+        (gated, tagged) => gated.and(tagged),
+    }
 }
 
 fn main() -> ExitCode {
