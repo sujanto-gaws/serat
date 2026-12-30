@@ -437,6 +437,14 @@ I did not run the uncapped default (three workers) 10 times on vitest 5, so whet
 
 **#329.** `blockWidgets.test.ts` and `queryCallout.test.ts` had the same cause. The wait is now shared (`app/src/test/parse.ts`), and its bound is read from `performance.now`, so a stubbed `Date.now` cannot use it up. The edit sweeps in `blockWidgets.test.ts` finish a partial reparse instead of skipping the edit, so their 1% skip budget is gone. The three files pass with every parse slice of 50 ms or less forced to expire and with the 25 ms stub, and 30 of 30 runs each beside a `cargo check -p serat-app` loop.
 
+### 2026-12-30, task #342: five writes 20 ms apart gave 3 units of work in `serat-vault` (FR-VLT-04, NFR-MNT-01)
+
+**Symptom.** `watch::tests::repeated_writes_inside_one_window_are_pushed_once` (then named `..._reach_a_draining_consumer_once`) failed once on hosted Ubuntu; the same code had passed in the run before.
+
+**Diagnosis.** The window runs from when the coalescer handles an event, and the test assumed real writes and handling both fit in it. Reproduced two ways, each giving 3 units: the writer sleeping 200 ms after writes 2 and 4 (those writes are in separate windows, so 3 is correct), and the writes left 20 ms apart with the coalescer thread sleeping 200 ms twice while events were pending. So a stalled coalescer can split writes made within one window. The cost is an extra reparse of current content; no change is lost, and the watcher is unchanged. The CI log has no timestamps, so which of the two happened there is not known.
+
+**Fix.** Tests only. This test injects five events into `coalesce` with a window that cannot close, and counts pushes. `the_coalescing_window_actually_delays_the_enqueue` had the same hazard (depth 0 after a 400 ms sleep) and now asserts only that the path arrives no sooner than one window after the write. `a_file_written_continuously_is_still_indexed_rather_than_starved` assumed one second of writes would span two windows; it now sends events until the path has been enqueued twice. Mutants: no window, a zero default window, and pushing per event each fail the first test; extending the deadline on each event fails the third.
+
 ## Reports
 
 One report per gate, in `reports/`, from `reports/TEMPLATE-test-report.md`. Every report records the reference machine, the benchmark vault's `tree_digest_sha256`, the generator's `VAULT_FORMAT_VERSION`, the measurement environment (real-time scanner state and power plan), and the raw numbers — not just the pass/fail. P0 numbers replace the blueprint targets before P1 starts (charter §Milestones, working agreement 6), so they are reported to product-analyst and architect explicitly rather than left in a file for someone to find.
