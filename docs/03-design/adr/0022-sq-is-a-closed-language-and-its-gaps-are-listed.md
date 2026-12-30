@@ -575,10 +575,24 @@ SQLite as rusqlite bundles it, 2 MB cache, Linux container with other work on it
 
 | | Without | Led by the tag | **Ruled** |
 |---|---|---|---|
-| WAL frames to rewrite the links of a note with 10 / 50 / 200 tags | 15 / 14 / 19 | 24 / 38 / 64 | **16 / 15 / 23** |
+| WAL frames of a whole save through the writer, note with 10 tags | 24 to 28 | +8 to +9 | **+1** |
+| The same, 50 tags | 25 to 31 | +3 to +16 | **+1 to +5** |
+| The same, 200 tags | 40 to 46 | +4 to +63 | **+5 to +8** |
 | Index size, 36,700 tags | none | 0.59 MB | **0.59 MB** of 163 MB |
 
-A note's tags lie together in this index, so a save touches one or two of its pages; led by the tag, they lie apart. That is what ruled out a wider `ix_links_src`, whose frames came from re-resolving a hub note's inbound links, which no tag takes part in. Building the index took 10 to 17 ms in two runs and 235 in a third. **The save figures come from plain SQL, not from the writer**; see *Before merge*.
+A note's tags lie together in this index, so what a save adds follows the size of that note's own tags. Led by the tag, the cost follows how far apart the tags sort: at 200 tags the reviewer measured +59 to +63 frames when they are scattered, and +4 to +19 when they are clustered. That is what ruled out a wider `ix_links_src`, whose frames came from re-resolving a hub note's inbound links, which no tag takes part in. Building the index took 10 to 17 ms in two runs and 235 in a third. The frames combine the review with a second run: 22 notes, 100 saves each, every save adding or removing one tag, on the benchmark vault with 1/6 of its links turned into tags. The ranges are over notes with short and long tag names, of the median for each note; only the review's +4 to +63 is over single saves.
+
+**What the extra frames cost.** A frame is 4,120 bytes. Over six alternating sittings of 150 saves, on a loaded Linux container:
+
+| Note | Added frames, median | Added bytes | Median save, without and with | p95, median of the sittings, without and with |
+|---|---|---|---|---|
+| 10 long tags | 1 | 4 KB | 1.33 and 1.30 ms | 5.6 and 6.1 ms |
+| 50 short tags | 1 | 4 KB | 1.65 and 1.68 ms | 3.6 and 6.1 ms |
+| 50 long tags | 5 | 21 KB | 1.78 and 1.89 ms | 5.6 and 5.9 ms |
+| 200 short tags | 5 | 21 KB | 3.27 and 3.44 ms | 8.2 and 9.5 ms |
+| 200 long tags | 7 | 29 KB | 3.75 and 4.01 ms | 9.3 and 7.4 ms |
+
+The differences between the medians are smaller than the noise floors, 0.3 to 1.6 ms, and the p95 values move both ways. The estimate they give is 0.02 to 0.04 ms for a frame, about 0.25 ms for the dearest note. With or without the index, no sitting's p95 was above 11.5 ms, against the 50 of NFR-PRF-03. Windows was not measured.
 
 ### The estimate
 
@@ -586,7 +600,11 @@ A note's tags lie together in this index, so a save touches one or two of its pa
 
 ### Before merge
 
-1. `prf03-save-to-index` and `prf04-full-rebuild` pass. The A/B of Amendment 4's acceptance 1, with its noise floor, also saves a note with 50 inline tags and one with 200, through the real writer. Those two may rise by at most 5 WAL frames each, and the other notes by none.
+1. `prf03-save-to-index` and `prf04-full-rebuild` pass. The A/B of Amendment 4's acceptance 1, with its noise floor, also saves a note with 50 inline tags and one with 200, through the real writer. The same edits run with and without the index, at least 100 saves for each note. **The median rise is at most 10 WAL frames for a note with inline tags, and 0 for the hub and for `notes/Deprecating credential 2.md`.** The PR also states the largest rise of a single save.
+   - **Why there is a cap.** The time check cannot see a cost below its noise floor, which may be up to 5 ms. Frames hardly depend on the load of the machine, so they show a small cost, and one that grows with something other than the note itself, as the wider `ix_links_src` did with about 460.
+   - **Why 10.** The index may take 1% of NFR-PRF-03, 0.5 ms, from a save; that share is a judgement. At 0.035 ms a frame it is 14 frames. The cap is 10, about 0.35 ms and 41 KB, so that it still holds on a machine where a frame costs 1.4 times as much. It is one number for every size, because the budget is.
+   - **It was 5 at first.** That came from plain SQL, which showed +1, +1 and +4, without the writer. Through the writer, 200 tags add 5 to 8 by the median and up to 10 in one save, and 50 long tags add 5, up to 7 in one save. So 5 had no margin at 50 tags and failed at 200, for a cost of about 0.25 ms. At 10 the margin is 5 frames at 50 tags and 2 at 200.
+   - **What it does not do.** It does not prove the column order, since clustered tags pass it in either order. The schema and the plan pins do that.
 2. On the fixture below, no query of the table is slower than `main` by more than the noise floor.
 3. Hosted: `tag` is at or below 100 ms p95 on windows-latest in the first two runs of the merge head, every run quoted.
 
@@ -607,8 +625,8 @@ A note's tags lie together in this index, so a save touches one or two of its pa
 
 ### Task text (rust-core-dev), for #343's branch
 
-> **[P2/impl] #343, extended: index each note's tags.** Serves NFR-PRF-05, NFR-PRF-03, NFR-PRF-04, FR-STR-06. Honours ADR-0022 Amendments 4 and 5, ADR-0002, C-03. Crate serat-index, as its own commit on #343's branch, merged with it. `ix_links_tag` as in decision 1, in `001_init.sql` with the version 19 note; add it to the indexes that the writer drops and rebuilds around a bulk load; the architecture §3 index table and §4.6 version row; lowering.md §4 (tags) and §8 (`probes`). serat-sq's SQL does not change; its plan lists the index. Take #344's cases for `lowering_diff.rs` and its fixture notes, not its lowering. Tests: the bulk load restores the index; plan pins that a tag alone, under `and`, `or` and `not`, in `file.tags has` and in `from tasks` searches `ix_links_tag` as a **covering** index, before and after `ANALYZE`; the boundary tags of the fixture. **Done when** *Before merge* holds.
+> **[P2/impl] #343, extended: index each note's tags.** Serves NFR-PRF-05, NFR-PRF-03, NFR-PRF-04, FR-STR-06. Honours ADR-0022 Amendments 4 and 5, ADR-0002, C-03. Crate serat-index, as its own commit on #343's branch, merged with it. `ix_links_tag` as in decision 1, in `001_init.sql` with the version 19 note; add it to the indexes that the writer drops and rebuilds around a bulk load; the architecture §3 index table and §4.6 version row; lowering.md §4 (tags) and §8 (`probes`). serat-sq's SQL does not change; its plan lists the index. Take #344's cases for `lowering_diff.rs` and its fixture notes, not its lowering. Tests: the bulk load restores the index; opening an index of version 18 rebuilds it to 19 **with** `ix_links_tag` (an index already built from this branch says 19 and may lack it, so developers delete theirs by hand); plan pins that a tag alone, under `and`, `or` and `not`, in `file.tags has` and in `from tasks` searches `ix_links_tag` as a **covering** index, before and after `ANALYZE`; the boundary tags of the fixture. **Done when** *Before merge* holds.
 
 ### Objections recorded
 
-None yet; no teammate was consulted. This rules against the shape the reviewer of #344 tried, on the figures above. To confirm: code-reviewer the selective cases, rust-core-dev the save figures through the writer, test-engineer the fixture.
+**code-reviewer, on the first text:** the cap of 5 frames fails through the writer, no test covered the step from 18 to 19, and the cost of the tag-led index held for scattered tags only. All three accepted; see *Cost* and *Before merge*. No other teammate was consulted. This rules against the shape the reviewer of #344 tried, on the figures above. To confirm: code-reviewer the selective cases, rust-core-dev the save figures on #343's own build, test-engineer the fixture.
