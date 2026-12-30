@@ -250,6 +250,7 @@ Executing the reference query against a fresh database showed the planner choosi
 | ix_fields_note_key                  | The pivot join, one per referenced field key              | `(note_id, key, on_task, val_text)` (`INDEX_VERSION` 19, ADR-0022 Amendment 4). Covers the lookup of the governing row, which tests `on_task = 0`, and the common untyped projection. |
 | ix_fields_key_date / \_num / \_text | Range and equality predicates on a field across the vault | Partial indexes — only rows where that column is non-null.    |
 | ix_links_src / ix_links_dst         | Rollups and the backlinks pane                            | Backlinks and inbound rollups read dst, which also holds `src_note` (`INDEX_VERSION` 18); outbound rollups read src.                         |
+| ix_links_tag                        | A tag condition of SQ, and the tag links of `file.tags`   | `(src_note, dst_fold)`, partial on `kind = 'tag'` (`INDEX_VERSION` 19, ADR-0022 Amendment 5). Covers the lookup of a note's body tag. |
 | ix_tasks_open                       | Every open-task query                                     | Partial on done = 0, which is the only side anyone queries.   |
 | ix_links_src_block / ix_fields_block / ix_tasks_block / ix_tasks_note | No read. They serve the foreign-key cascade when a note or block is deleted (NFR-PRF-03, #47 ruling below) | **User_version 7.** Created after the bulk load, never maintained during it. The two on nullable columns are partial on `IS NOT NULL`. |
 | blocks_fts (external content)       | Full-text over notes and extracted binaries alike         | Triggers keep it in step; verified including the delete path. |
@@ -406,7 +407,7 @@ P1 needs five reads and has no SQ (C-03, ADR-0010: SQ is P2). Each read is a **f
 | 16 | #270 | DDL only, `notes.local` for online-only files (end of this section) |
 | 17 | #277 | Derivation only, `tasks.due` holds a Date or nothing |
 | 18 | #297 | DDL only, `ix_links_dst` is `(dst_note, src_note)`, and the partial `ix_notes_not_local` on `notes(path) WHERE local = 0` (ADR-0022 Amendment 2, FR-VLT-12) |
-| 19 | #343 | DDL only, `ix_fields_note_key` is `(note_id, key, on_task, val_text)` (ADR-0022 Amendment 4, NFR-PRF-05) |
+| 19 | #343 | DDL only, `ix_fields_note_key` is `(note_id, key, on_task, val_text)` (ADR-0022 Amendment 4), and the partial `ix_links_tag` on `links(src_note, dst_fold) WHERE kind = 'tag'` (Amendment 5); NFR-PRF-05 |
 
 There is no migration: every index of an earlier version is rebuilt on first open (ADR-0002, §4.3). `upsert_asset` writes `mime` and `bytes`, so every asset row starts `pending`; the extraction queue fills the other columns (#260, §7.5). The type-note format, the coercion rules and the reload rule are ADR-0021; what the implementation settled is its Amendment 1 §6.
 

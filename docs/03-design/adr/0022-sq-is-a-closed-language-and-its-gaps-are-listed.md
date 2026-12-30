@@ -372,7 +372,7 @@ None yet; no teammate was consulted. To confirm: rust-core-dev the figures throu
 
 ## Amendment 4 (2026-12-30, task #339): the grouped pass reads fewer pages, through a changed index and a sorted visit
 
-**Status:** ruled by the architect, not built. **The grouped pass of Amendment 3 is on #332's branch, `task/p2-332-grouped-rollup-lowering`, and is not merged**; everything below about its rows is about that branch. **Serves:** NFR-PRF-05, NFR-PRF-03, NFR-PRF-04, FR-STR-08, FR-STR-12, C-06. **Honours:** C-02, C-03, ADR-0002, ADR-0003, ADR-0010, ADR-0013, ADR-0019. Answers the miss that Amendment 3 sends back here.
+**Status:** ruled by the architect; decision 1 is built by #343, the rest is not. **The grouped pass of Amendment 3 is on #332's branch, `task/p2-332-grouped-rollup-lowering`, and is not merged**; everything below about its rows is about that branch. **Serves:** NFR-PRF-05, NFR-PRF-03, NFR-PRF-04, FR-STR-08, FR-STR-12, C-06. **Honours:** C-02, C-03, ADR-0002, ADR-0003, ADR-0010, ADR-0013, ADR-0019. Answers the miss that Amendment 3 sends back here.
 
 **The miss.** Hosted run 52781415522, #332 at 69fd4ba. All p95 in ms, limit 100.
 

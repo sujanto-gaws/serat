@@ -299,7 +299,8 @@ fn a_version_18_index_is_rebuilt_with_the_version_19_fields_index_and_no_file_ch
     {
         let conn = schema::open(&path).expect("open");
         conn.execute_batch(
-            "DROP INDEX ix_fields_note_key;
+            "DROP INDEX ix_links_tag;
+             DROP INDEX ix_fields_note_key;
              CREATE INDEX ix_fields_note_key ON fields(note_id, key, val_text);
              PRAGMA user_version = 18;",
         )
@@ -325,6 +326,12 @@ fn a_version_18_index_is_rebuilt_with_the_version_19_fields_index_and_no_file_ch
                FROM pragma_index_info('ix_fields_note_key')"
         ),
         "note_id,key,on_task,val_text"
+    );
+    assert_eq!(
+        value(
+            "SELECT group_concat(name, ',' ORDER BY seqno) FROM pragma_index_info('ix_links_tag')"
+        ),
+        "src_note,dst_fold"
     );
 }
 
