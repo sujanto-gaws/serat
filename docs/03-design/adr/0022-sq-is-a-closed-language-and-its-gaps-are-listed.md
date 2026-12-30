@@ -646,18 +646,39 @@ The differences between the medians are smaller than the noise floors, 0.3 to 1.
 ### Decision
 
 1. **One `or`, one lookup: accepted.** The tags that one `or` of a `from` joins share one `EXISTS` on body tags and one on the `tags` field. A note's tag entries are read at most once each, where they were read once for each tag that failed to match. No case found reads more than before.
-2. **The notes drive a task query: accepted, but narrowed.** All of these must hold:
+2. **The note is asked once in a task query: accepted, but narrowed, and with another statement under `not done`.** All of these must hold:
    - a `where` condition, joined by `and` at the top, looks something up about the note and reads no column of the task;
    - every other such condition is a lookup of that kind, or reads `done` alone;
    - **no index can drive the `from` source:** there is none, or its `indexes` are empty. A `type:`, `folder:`, `backlinks` or `outlinks`, alone, under `and`, or in an `or` of nothing else, keeps the order of before.
 
    **The last condition is missing in `c0e82f1`,** which looks at `where` only. `from tasks in backlinks([[x]])` therefore lists the notes of every task first, and a selective source takes 8 ms in place of 0.3.
+
+   **Which table then drives depends on `done`:**
+
+   | The `where` asks | Statement |
+   |---|---|
+   | `not done` | **The open tasks drive,** from `ix_tasks_open`, and join a list of notes made first. See below |
+   | `done` | The notes drive, as in `c0e82f1`, but the list is `SELECT DISTINCT +note_id`. The `+` keeps SQLite from walking `ix_tasks_note` and visiting every task |
+   | neither | The notes drive, as in `c0e82f1` |
+
+   ```sql
+   nf AS MATERIALIZED (              -- each note with an open task, asked once
+     SELECT n.id AS note_id, <the note's columns that the query reads>
+     FROM (SELECT DISTINCT +note_id AS note_id FROM tasks k WHERE (k.done = 0)) AS t0
+     CROSS JOIN notes n ON n.id = t0.note_id
+     LEFT JOIN notes a ON a.sidecar_path = n.path <the joins of early fields>
+     WHERE <the source> AND <the lookups about the note>),
+   base AS NOT MATERIALIZED (        -- reads open tasks only
+     SELECT ... FROM tasks k CROSS JOIN nf ON nf.note_id = k.note_id WHERE (k.done = 0))
+   ```
 3. **The `tags` field is compared with `COLLATE NOCASE`** in place of `lower(x.val_text)`, against the same lower-case parameters. Both fold ASCII letters only. They agreed on 300,000 random pairs, and differ only for a value that holds a NUL character, where `lower` stops. This is the further lever that `tagged-four-tags-or` needs; see *Is the margin enough*.
 4. **`base` is `NOT MATERIALIZED` only when exactly one later CTE or the final `SELECT` reads it.** See *The grouped pass*.
 
 ### Measured, indicative only
 
 The tagged variant of #347, Linux container under load. Median p50 / p95 in ms, five alternating sittings. `aa577ac` is the state before #349. All forms returned the same rows in the same order.
+
+The narrowed column has the source condition of decision 2 and the statement of `c0e82f1`; the statement for `not done` is measured in the next section.
 
 | Query | `aa577ac` | `c0e82f1` | Narrowed |
 |---|---|---|---|
@@ -669,23 +690,46 @@ The tagged variant of #347, Linux container under load. Median p50 / p95 in ms, 
 | the same, in `type:area` | 1.2 / 1.5 | **9.8 / 13.6** | 1.2 / 5.3 |
 | the same, in `backlinks([[Activation 16]])` | 0.3 / 0.4 | **8.2 / 12.1** | 0.3 / 0.4 |
 
-- The narrowed column has decision 2 and not decision 3. Where the statement is the same as in another column, the difference is noise. By the fastest run the wide sources read 15.9 and 20.1 before and 16.9 and 19.0 with the notes driving, so the narrowing gives nothing up.
+- The narrowed column does not have decision 3. Where the statement is the same as in another column, the difference is noise. By the fastest run the wide sources read 15.9 and 20.1 before and 16.9 and 19.0 with the notes driving, so the narrowing gives nothing up.
 - A selective `where` (`due = ...`, `note.title = ...`) read the same before and after, 1.6 and 3.8 ms.
 - **Decision 3,** as SQL by hand on four tags by `or`, two sittings of 41 runs: 41.6 / 46.8 and 41.3 / 47.7 before, 30.6 / 38.0 and 28.1 / 33.7 after.
+
+### Few open tasks among many done
+
+`not done` is selective in a vault that has been used for some years, and that case must be served. The review of `c0e82f1` found `from tasks where not done and note.file.tags has #hot` going from 355 to 116,578 pages, and from 0.2 to 24 ms, with 59 open tasks among 77,530, in 20 notes: the note-driven form read every done task.
+
+Measured on copies of the tagged variant with `done` changed. Fastest / median of 15 runs in ms, one sitting, written as SQL by hand, decision 3 in every column, all rows equal. *No statistics* means an empty `sqlite_stat1`.
+
+| Open tasks | Before | `c0e82f1` | **Ruled** |
+|---|---|---|---|
+| 50,372 of 77,530, the benchmark | 46.4 / 46.9 | 26.5 / 27.6 | **28.2 / 28.7** |
+| 59, in 20 notes, fresh statistics | 0.3 / 0.3 | 0.3 / 0.3 | **0.3 / 0.3** |
+| the same, no statistics | 0.3 / 0.3 | 4.0 / 4.2 | **0.3 / 0.4** |
+| the same, statistics from before the change | 4.2 / 4.3 | 3.9 / 3.9 | **0.3 / 0.4** |
+| 775 (1%), spread over 735 notes | 4.6 / 4.6 | 5.3 / 5.4 | **5.1 / 5.1** |
+| the same, no statistics | 4.5 / 4.6 | 8.4 / 8.6 | **5.0 / 5.2** |
+| 60, one of them in a note with 30,000 done | 0.3 / 0.4 | 2.4 / 2.4 | **0.3 / 0.4** |
+| that, no statistics | 0.3 / 0.3 | 7.4 / 7.6 | **0.3 / 0.4** |
+
+- **The ruled form never reads a done task,** whatever the statistics: both of its reads of `tasks` are of `ix_tasks_open`. The most it costs over the order of before is 0.5 ms here, at 1%. The sizes differ from the review's 24 ms, which this copy did not reproduce; the cause is the same.
+- **`done` needs no such form.** No index holds the done tasks, so every form reads all tasks, about 7 ms. With 775 done tasks: 7.7 ms before, 8.3 in `c0e82f1`, 7.3 with the `+`. With 27,158: 31.6, 24.3 and 24.2.
+- **`tagged-open-tasks-note-tag` on a slow Windows runner,** 109.3 / 115.8 ms before. The ruled form takes 0.61 of the time at p50 here and 0.62 to 0.64 at p95, which gives about 67 / 74 ms. That is a prediction, within condition 3 below. Keeping the order of before leaves the row over 100.
+
+**A source that no index drives is accepted.** `tasks in not notes` goes from 5 ms to 11 beside `not done`, and from 5 to 7 beside `done`: the list of notes costs that much whatever the source is. But `not notes` can never return a task, since every task is in a note. The sources of this kind that do, `assets` for a sidecar's tasks, a tag, or `not type:`, gain: `assets` went from 30 to 23 ms and, in the form of `c0e82f1`, `#seldom` from 52 to 23 and `not type:area` from 52 to 28. Excluding `not notes` by name would add a rule for a query with no answer.
 
 ### Is the margin enough for four tags by `or`?
 
 **Not with `c0e82f1` alone.** Run 52834715290 read 43.1 / 52.9 ms on windows-latest, and 34.5 / 42.5 for the open tasks, but its runner was faster. Over 13 rows that #349 does not mean to change, the slow run 52826203772 took 1.82 times as long at p50 and 1.85 at p95. Scaled to it, four tags are at about 78 / 98 ms and the open tasks at about 63 / 79: a gain at p50 of about 32% and 43%, as here. These are estimates. The ratio ranged from 1.61 to 2.20 between rows, so 98 may as well be over 100.
 
-Decision 3 took another 26% to 32% off the p50 here, and 19% to 29% off the p95. That would put four tags at about 70 to 80 ms p95 on that slow runner. It is a prediction, and condition 3 below tests it. The open tasks have the margin already.
+Decision 3 took another 26% to 32% off the p50 here, and 19% to 29% off the p95. That would put four tags at about 70 to 80 ms p95 on that slow runner. It is a prediction, and condition 3 below tests it. The open tasks have the margin already, also with the statement ruled for `not done`.
 
 ### The grouped pass (#332)
 
-With the notes driving, `base` is `NOT MATERIALIZED`, because one stage reads it once. The grouped pass of Amendment 3 reads it at least twice: once for each direction (`nbo`, `nbi`), and again in `l1`. Hence, for the rebase of #332:
+With a list of notes, `nf`, `base` is `NOT MATERIALIZED`, because one stage reads it once. The grouped pass of Amendment 3 reads it at least twice: once for each direction (`nbo`, `nbi`), and again in `l1`. Hence, for the rebase of #332:
 
-> `base` is `NOT MATERIALIZED` if the notes drive **and** no rollup is computed in the grouped pass. Otherwise it is `MATERIALIZED`.
+> `base` is `NOT MATERIALIZED` if the statement has `nf` **and** no rollup is computed in the grouped pass. Otherwise it is `MATERIALIZED`.
 
-It holds for either reason to start from the notes: an early field (#338) or a lookup (#349). The rows are the same in both forms, so no differential test finds a mistake here; a test must read the SQL. By hand, a pass of that shape over the open tasks read 125 and 130 ms p50 with a copied `base` and 132 and 141 without. Without the pass, the copy costs about 12 ms.
+It holds for either reason to have `nf`, an early field (#338) or a lookup (#349), and whichever table drives. The rows are the same in both forms, so no differential test finds a mistake here; a test must read the SQL. By hand, a pass of that shape over the open tasks read 125 and 130 ms p50 with a copied `base` and 132 and 141 without. Without the pass, the copy costs about 12 ms.
 
 ### The estimate and the tiers
 
@@ -703,7 +747,7 @@ It holds for either reason to start from the notes: an early field (#338) or a l
 ### Before #349 merges
 
 1. Decisions 2 and 3 are in the code and in lowering.md §4 and §5, whose text today states the wider condition.
-2. Tests: `per_note` is false for a note tag beside each of `type:`, `folder:`, `backlinks`, `outlinks` and `#x and type:`, and true for no source, `not type:`, `#x` and `#x or type:`. `lowering_diff` gets those sources, and a frontmatter tag in capitals, with a non-ASCII letter, and at each edge of the subtag range.
+2. Tests: `per_note` is false for a note tag beside each of `type:`, `folder:`, `backlinks`, `outlinks` and `#x and type:`, and true for no source, `not type:`, `#x` and `#x or type:`. The plan of the `not done` statement reads `tasks` through `ix_tasks_open` alone, with fresh statistics, with none, and with those from before most tasks were done. `lowering_diff` runs the task queries on an index with few open tasks too, and gets those sources, and a frontmatter tag in capitals, with a non-ASCII letter, and at each edge of the subtag range.
 3. Hosted windows-latest, the first two runs of the merge head, both quoted: the two rows are at or below 100 ms p95. The PR also scales them to run 52826203772 by the median ratio of the same 13 rows, and **scaled they are at or below 84 ms.** That is 100 divided by 1.19, the distance from the median ratio, 1.85, to the largest, 2.20. A miss is not rerun away: it comes back here.
 
 ### Options considered
@@ -713,6 +757,12 @@ It holds for either reason to start from the notes: an early field (#338) or a l
 3. **Share the lookup in `where` as well,** for `file.tags has #x or file.tags has #y`. Not now: no measured row needs it, and `from` says the same.
 4. **Ask a tag of the source once for each note,** `from tasks in #hot`. Not now: it read 53 ms p50 here before and 54 after, so it gains nothing from #349. It is the next candidate if a hosted run shows it over the limit; no hosted row measures it.
 
+5. **Keep the order of before whenever `done` or `not done` is asked.** Rejected: the row that misses asks `not done`, and would stay at about 109 / 116 ms on the slow runner.
+6. **An index `tasks(note_id, done)`.** Rejected: with it, the form of `c0e82f1` gained 3 ms on the benchmark and nothing for the note with 30,000 done tasks (2.4 ms). It would be `INDEX_VERSION` 20, so one more rebuild for every vault, and an entry to write for each task of a saved note. That cost was not measured, since the ruled form needs no index.
+7. **Drop the note drive.** Rejected for the reason of option 5.
+
 ### Objections recorded
 
-No teammate was consulted beyond the text of #349 and its author's note on `base`. To confirm: rust-core-dev decisions 2 and 3, code-reviewer the selective sources, product-analyst whether the price should follow the plan.
+**code-reviewer, on `c0e82f1` and the first text:** `done` can itself be selective, and the first text of decision 2 let the notes drive beside it. Accepted; see *Few open tasks among many done*. The review also confirmed decisions 1 and 3: the shared `EXISTS` was never slower (four tags by `or` fell from 111,000 pages to 52,000), 17,998 fuzzed comparisons were equal, and `NOCASE` agreed with `lower` on 16 tags as the parser stores them. **Not ruled here:** a task query with an early field and no lookup (#338, on `main`) also lists its notes with a plain `DISTINCT note_id`, so it may have the same fault with few open tasks. It was not measured and needs a task.
+
+No other teammate was consulted beyond the author's note on `base`. To confirm: rust-core-dev decisions 2 and 3, code-reviewer the selective sources, product-analyst whether the price should follow the plan.
