@@ -123,7 +123,10 @@ PRAGMA synchronous = NORMAL;
 -- user_version 18 (task #297; NFR-PRF-05, FR-STR-06, FR-VLT-12; ADR-0022 Amendment 2):
 -- ix_links_dst is (dst_note, src_note), and the partial ix_notes_not_local. No derivation
 -- change.
-PRAGMA user_version = 18;
+-- user_version 19 (task #343; NFR-PRF-05, NFR-PRF-03, NFR-PRF-04, FR-STR-06; ADR-0022
+-- Amendment 4): ix_fields_note_key is (note_id, key, on_task, val_text). Amendment 5
+-- (task #346): the partial ix_links_tag, under the same version. No derivation change.
+PRAGMA user_version = 19;
 
 -- ============================================================================
 -- Tables
@@ -507,9 +510,11 @@ CREATE INDEX ix_notes_not_local ON notes(path) WHERE local = 0;
 CREATE INDEX ix_notes_sidecar ON notes(sidecar_path) WHERE sidecar_path IS NOT NULL;
 
 -- The pivot join, one lookup per referenced field key per row (ADR-0003).
--- val_text is carried so the common untyped projection is answered from the
--- index alone; fields.id rides along as the rowid, which is the __fid anchor.
-CREATE INDEX ix_fields_note_key ON fields(note_id, key, val_text);
+-- on_task is carried because every pivot tests on_task = 0, so the lookup of the
+-- governing row is answered from the index alone (ADR-0022 Amendment 4). val_text is
+-- carried for the common untyped projection; fields.id rides along as the rowid, which
+-- is the __fid anchor.
+CREATE INDEX ix_fields_note_key ON fields(note_id, key, on_task, val_text);
 
 -- Range and equality predicates on one field across the whole vault. Partial,
 -- because only the rows whose value landed in that column can ever match, and a
@@ -539,6 +544,12 @@ CREATE INDEX ix_fields_key_text ON fields(key, val_text) WHERE val_text IS NOT N
 CREATE INDEX ix_links_src ON links(src_note);
 CREATE INDEX ix_links_dst ON links(dst_note, src_note);
 
+-- Each note's inline tags (user_version 19, ADR-0022 Amendment 5): a tag condition of SQ
+-- seeks a note's tags here without visiting its other links. Led by the note, so that a
+-- save touches the few pages its own tags lie on. Disjoint from ix_links_unresolved,
+-- whose predicate excludes tags.
+CREATE INDEX ix_links_tag ON links(src_note, dst_fold) WHERE kind = 'tag';
+
 -- What the re-resolution pass reads (task #13): scoped by dst_fold when a note is
 -- saved, so it can find every link that might now name it without a table scan, and
 -- kept partial on the predicate the comment above CREATE TABLE links pins as the
@@ -559,6 +570,7 @@ CREATE INDEX ix_tasks_open ON tasks(due, note_id) WHERE done = 0;
 -- partial: `child = ?` implies IS NOT NULL, and a NULL child references nothing.
 -- serat-index's writer drops and recreates all four around a bulk load, like
 -- ix_links_unresolved, so a rebuild sorts them once instead of maintaining them.
+-- ix_links_tag is dropped and recreated the same way.
 -- The four fields indexes above (ix_fields_*) are dropped and recreated the same way.
 CREATE INDEX ix_links_src_block ON links(src_block) WHERE src_block IS NOT NULL;
 CREATE INDEX ix_fields_block ON fields(block_id) WHERE block_id IS NOT NULL;

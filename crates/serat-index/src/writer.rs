@@ -952,6 +952,9 @@ fn run(
 /// grammar more than doubled the benchmark vault's field rows, and maintaining them
 /// per insert added about 2.5 s to a 20k rebuild. Nothing reads `fields` during a load.
 ///
+/// `ix_links_tag` (task #343, ADR-0022 Amendment 5) is partial too, and nothing reads it
+/// during a load.
+///
 /// Both come out of `sqlite_master` rather than a second copy of the DDL, so what is
 /// restored is identical to what was delivered by construction rather than by a test
 /// that has to catch a stale copy.
@@ -961,7 +964,7 @@ fn begin_bulk_load(conn: &Connection) -> Result<Vec<String>, IndexError> {
             .prepare(
                 "SELECT type, sql FROM sqlite_master
                   WHERE (type = 'trigger' AND tbl_name = 'blocks')
-                     OR (type = 'index' AND name IN ('ix_links_unresolved',
+                     OR (type = 'index' AND name IN ('ix_links_unresolved', 'ix_links_tag',
                          'ix_links_src_block', 'ix_fields_block', 'ix_tasks_block',
                          'ix_fields_note_key', 'ix_fields_key_date', 'ix_fields_key_num',
                          'ix_fields_key_text',

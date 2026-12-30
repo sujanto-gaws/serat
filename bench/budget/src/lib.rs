@@ -22,6 +22,7 @@ pub mod env;
 pub mod gate;
 pub mod save_tags;
 pub mod subject;
+pub mod tag_overlay;
 pub mod trace;
 
 use env::Environment;
