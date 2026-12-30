@@ -637,7 +637,7 @@ The differences between the medians are smaller than the noise floors, 0.3 to 1.
 
 **code-reviewer, on the first text:** the cap of 5 frames fails through the writer, no test covered the step from 18 to 19, and the cost of the tag-led index held for scattered tags only. All three accepted; see *Cost* and *Before merge*. No other teammate was consulted. This rules against the shape the reviewer of #344 tried, on the figures above. To confirm: code-reviewer the selective cases, rust-core-dev the save figures on #343's own build, test-engineer the fixture.
 
-## Amendment 6 (2026-12-30, task #356): an `or`'s tags are looked for together, and some task queries start from the notes
+## Amendment 6 (2026-12-30, task #356): an `or`'s tags are looked for together (#349); some task queries are to start from the notes (#360, not built)
 
 **Status:** ruled by the architect, and split in two on 2026-12-30:
 
@@ -740,7 +740,14 @@ This text first accepted up to 5 ms here and forbade any rise above the noise in
 
 **Why a rise is right.** On this vault the reader waits 3 to 5 ms longer for an answer that stays well inside the budget, except by the rollup. On an ordinary vault, with several tasks for each note, the same change takes the target row from 87.5 and 115.8 ms p95 to an expected 76 to 92. The first is not noticed; the second is the budget.
 
-**The limit: the fastest run rises by no more than 4.5 ms, or 10% of the time before, whichever is larger.** 4.5 ms here is about 10 on a slow Windows runner, a tenth of the 100 ms of NFR-PRF-05. The 10% serves queries that are slow already, where 4.5 ms is less than a reader could tell; it is a judgement. The figures above were known when the limit was set, and they pass it. The form with the open tasks driving does not: it rose from 16 to 32 ms.
+**The limit, for #360 only, set on 2026-12-30.** Both parts bind:
+
+- **The fastest run rises by no more than 4.5 ms.** That is a tenth of the 100 ms of NFR-PRF-05 on a slow Windows runner, 10 ms, divided by the 2.2 by which that runner is slower than this machine. The budget and the 2.2 are given; the tenth is a judgement.
+- **A case whose p95, scaled to the slow runner, was at or below 84 ms before is still at or below 84 after.** Proposed by code-reviewer and adopted: the first part alone would let a case that meets the budget leave it.
+
+**The figures above were known when the limit was set.** `due` and the first two lets pass the first part, the let of a let by only 0.5 ms, which is within the noise. The second part has not been measured. **The rollup let, at 5 ms, misses.** An earlier text of the same day also allowed 10% of the time before, which only the rollup needed. No reason for it was found that does not rest on that case, and a query already over the budget has the least claim to more time, so it is removed.
+
+**The limit does not change after the next measurement.** A miss changes the code. For the rollup, the compiler can see a sort by a rollup and keep the statement of before; that gives up little, 398 ms against 380 on the benchmark.
 
 **The rollup is over the budget on a slow runner either way,** at about 167 ms before and 178 after. This change neither causes nor cures that; the grouped pass of #332 is what does.
 
@@ -843,7 +850,7 @@ It holds for either reason to have `nf`, an early field (#338) or a lookup (#360
 
 1. It is in the code and in lowering.md §5.
 2. **Cost, through the compiler, against the commit before it,** by the fastest of at least 21 runs, in alternating sittings:
-   - with one open task in each of 10,595 notes, and with one in each of 20,002: a note tag beside `not done`, sorted by `due`, by `let d = due`, by a let of that let, and by a rollup let, each rise by **at most 4.5 ms or 10%,** whichever is larger;
+   - with one open task in each of 10,595 notes, and with one in each of 20,002: a note tag beside `not done`, sorted by `due`, by `let d = due`, by a let of that let, and by a rollup let, each rise by **at most 4.5 ms,** and each whose scaled p95 was **at or below 84 ms** before still is. Here the scale is 115.8 ms, the target row's p95 in slow run 52826203772, divided by its p95 on the benchmark in the same sitting, at the commit before;
    - on the benchmark, none of these four is slower by more than the noise floor;
    - with 59 open tasks among 77,530, sorted by `due`: at most 1 ms in all, with fresh statistics, with none, and with stale ones;
    - with one open task in a note with 30,000 done: a rise of at most 4.5 ms.
