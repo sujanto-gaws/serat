@@ -893,16 +893,20 @@ fn assemble(
         };
         stage.push(format!("{sql} AS b{}", at + 1));
     }
-    let base_joins = if per_note {
-        " LEFT JOIN nf ON nf.note_id = n.id"
-    } else {
-        early_joins.as_str()
+    // With `nf`, the notes drive: the sidecar is looked up once for a note, not once
+    // for a task. `CROSS JOIN` fixes that order (lowering.md §5 pass 5).
+    let from = match (tasks, per_note) {
+        (true, true) => {
+            "nf CROSS JOIN notes n ON n.id = nf.note_id \
+             LEFT JOIN notes a ON a.sidecar_path = n.path \
+             CROSS JOIN tasks k ON k.note_id = n.id"
+        }
+        (true, false) => {
+            "tasks k JOIN notes n ON n.id = k.note_id LEFT JOIN notes a ON a.sidecar_path = n.path"
+        }
+        (false, _) => "notes n LEFT JOIN notes a ON a.sidecar_path = n.path",
     };
-    let from = if tasks {
-        "tasks k JOIN notes n ON n.id = k.note_id LEFT JOIN notes a ON a.sidecar_path = n.path"
-    } else {
-        "notes n LEFT JOIN notes a ON a.sidecar_path = n.path"
-    };
+    let base_joins = if per_note { "" } else { early_joins.as_str() };
     let mut wheres = Vec::new();
     if !tasks {
         // A sidecar stands for its asset (ADR-0005), which is not returned twice.
@@ -923,7 +927,13 @@ fn assemble(
             format!("pv AS MATERIALIZED (SELECT {columns} FROM pg AS s{late_joins})"),
         );
     }
-    ctes.insert(0, format!("base AS MATERIALIZED ({base})"));
+    // Over `nf` the base is one row per task and read once, so it is not copied out.
+    let materialized = if per_note {
+        "NOT MATERIALIZED"
+    } else {
+        "MATERIALIZED"
+    };
+    ctes.insert(0, format!("base AS {materialized} ({base})"));
     if per_note {
         let columns: String = note_columns
             .iter()

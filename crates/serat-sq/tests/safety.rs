@@ -424,7 +424,15 @@ fn the_early_fields_of_a_task_query_are_joined_once_per_note() {
         c.sql
             .contains("FROM tasks WHERE done = 0) AS t0 LEFT JOIN fields")
     );
-    assert!(c.sql.contains("LEFT JOIN nf ON nf.note_id = n.id"));
+    // The notes drive (task #338), and no row is copied out for each task.
+    assert!(c.sql.contains("base AS NOT MATERIALIZED ("), "{}", c.sql);
+    assert!(
+        c.sql
+            .contains("FROM nf CROSS JOIN notes n ON n.id = nf.note_id")
+            && c.sql.contains("CROSS JOIN tasks k ON k.note_id = n.id"),
+        "{}",
+        c.sql
+    );
     // Without `not done` the done tasks' notes are needed too.
     let all = compiled("from tasks sort note.status");
     assert!(all.sql.contains("FROM tasks) AS t0"), "{}", all.sql);

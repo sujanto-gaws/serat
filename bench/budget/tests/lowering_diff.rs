@@ -47,6 +47,10 @@ const QUERIES: &[&str] = &[
     "from type:{type} select title, status, owner, due, est sort status",
     // The early fields of a task's note, joined once per note.
     "from tasks where not done select text, note.title, note.status sort note.status",
+    // Task #338: the notes drive. Done tasks, both directions, and task conditions.
+    "from tasks where done select text, note.status sort note.status desc",
+    "from tasks where not done and text != \"one\" select text, note.status sort note.status",
+    "from tasks where not done and text = \"seven\" select text, note.status",
     "from tasks select text, done, note.status, note.owner sort note.status desc, due",
     "from tasks where not done and note.status = \"active\" select text, note.owner",
     "from tasks where note.status != \"done\" select text, note.due sort note.owner, text",
@@ -192,7 +196,8 @@ fn the_lowered_statement_returns_the_rows_of_the_general_one() {
         ("paired.pdf", "%PDF"),
         (
             "paired.pdf.md",
-            "---\nstatus: active\n---\n[[f/a]] [[paired.pdf]]\n",
+            // Its tasks are listed under the asset's path.
+            "---\nstatus: active\n---\n[[f/a]] [[paired.pdf]]\n- [ ] seven\n- [x] eight\n",
         ),
         ("lone.pdf", "%PDF"),
     ];
