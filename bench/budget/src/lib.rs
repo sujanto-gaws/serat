@@ -2635,10 +2635,14 @@ pub struct ScaleSample {
     pub window_visible_ms: f64,
     /// The pre-split vault-usable aggregate. Reported, never asserted.
     pub vault_usable_ms: f64,
+    /// `P = P_load + P_builder + P_webview`. Listed on a FAIL, never asserted.
+    pub platform_term_ms: f64,
+    /// `P_builder`, the window build inside `P`. Listed on a FAIL, never asserted.
+    pub window_build_ms: f64,
 }
 
 impl ScaleSample {
-    /// A sample whose three series are the same number.
+    /// A sample whose series are all the same number.
     ///
     /// For tests about the pairing, the drift cancellation or the judgement --
     /// none of which are about *which* series is the subject. A test that is
@@ -2650,6 +2654,8 @@ impl ScaleSample {
             serat_term_ms: ms,
             window_visible_ms: ms,
             vault_usable_ms: ms,
+            platform_term_ms: ms,
+            window_build_ms: ms,
         }
     }
 }
@@ -2745,11 +2751,11 @@ pub fn equal_index_start(small: &Path, large: &Path) -> Result<IndexStartState, 
 /// The asserted mark at two vault sizes, measured in interleaved pairs.
 #[derive(Clone, Debug)]
 pub struct ScaleCheck {
-    /// The Serat term of each launch at the 20k vault, in pair order.
-    pub small_terms_ms: Vec<f64>,
-    /// The same at the 50k vault. Pair `i` is `small_terms_ms[i]` and `large_terms_ms[i]`,
+    /// Each launch at the 20k vault, in pair order.
+    pub small_launches: Vec<ScaleSample>,
+    /// The same at the 50k vault. Pair `i` is `small_launches[i]` and `large_launches[i]`,
     /// and [`small_arm_first`] says which of the two was launched first.
-    pub large_terms_ms: Vec<f64>,
+    pub large_launches: Vec<ScaleSample>,
     /// Median at the 20k vault.
     pub small_ms: f64,
     /// Median at the 50k vault.
@@ -2908,8 +2914,6 @@ where
         index_start,
         small_spread_pct: spread_pct_of(&small_serat),
         large_spread_pct: spread_pct_of(&large_serat),
-        small_terms_ms: small_serat,
-        large_terms_ms: large_serat,
         window_visible: ScaleRatio {
             label: "window painted",
             small_p95_ms: percentile_of(&pick(&small, |x| x.window_visible_ms), 0.95),
@@ -2920,6 +2924,8 @@ where
             small_p95_ms: percentile_of(&pick(&small, |x| x.vault_usable_ms), 0.95),
             large_p95_ms: percentile_of(&pick(&large, |x| x.vault_usable_ms), 0.95),
         },
+        small_launches: small,
+        large_launches: large,
     })
 }
 
@@ -3022,27 +3028,31 @@ fn scale_evidence(check: &ScaleCheck, reading: &str) -> String {
     )
 }
 
-/// The Serat term of each launch of the check, pair by pair, in the order launched.
+/// Each launch of the check, pair by pair, in the order launched: its Serat term and,
+/// apart from the asserted figure, its platform term and window build.
 fn launches_in_run_order(check: &ScaleCheck) -> String {
-    let mut out = "  launches    Serat term in ms, in run order (launch number within this check)"
+    let mut out = "  launches    in ms, in run order (launch number within this check): the Serat \
+                   term, then after `|` the platform term (window build), neither part of the \
+                   asserted figure\n  read with   vault-driven contention can also land in the \
+                   platform term (§3.4), so a slow one there does not prove a slow machine"
         .to_string();
-    let terms = check.small_terms_ms.iter().zip(&check.large_terms_ms);
-    for (pair, (small, large)) in terms.enumerate() {
+    let launches = check.small_launches.iter().zip(&check.large_launches);
+    for (pair, (small, large)) in launches.enumerate() {
         let mut arms = [("20k", small), ("50k", large)];
         if !small_arm_first(pair) {
             arms.swap(0, 1);
         }
-        let first = 2 * pair + 1;
-        let _ = write!(
-            out,
-            "\n    pair {:2}   #{first:<2} {} {:7.1}   #{:<2} {} {:7.1}",
-            pair + 1,
-            arms[0].0,
-            arms[0].1,
-            first + 1,
-            arms[1].0,
-            arms[1].1,
-        );
+        let _ = write!(out, "\n    pair {:2}", pair + 1);
+        for (at, (arm, launch)) in arms.iter().enumerate() {
+            let _ = write!(
+                out,
+                "   #{:<2} {arm} {:7.1} | {:7.1} ({:6.1})",
+                2 * pair + 1 + at,
+                launch.serat_term_ms,
+                launch.platform_term_ms,
+                launch.window_build_ms,
+            );
+        }
     }
     out
 }
@@ -3114,6 +3124,8 @@ pub fn run_scale_check(iterations: usize) -> std::process::ExitCode {
                         serat_term_ms: terms.serat_term_ms(),
                         window_visible_ms: trace.window_visible_ms,
                         vault_usable_ms: trace.vault_usable_ms,
+                        platform_term_ms: terms.platform_term_ms(),
+                        window_build_ms: terms.p_builder_ms,
                     }
                 })
             },
@@ -4198,8 +4210,8 @@ mod tests {
         // subject. This check reproduces 437's shape: Serat term +40%, aggregates flat and
         // near 1,000 ms (as in the log), so a message naming the aggregate is a wrong one.
         let check = ScaleCheck {
-            small_terms_ms: vec![300.0; 20],
-            large_terms_ms: vec![310.0; 20],
+            small_launches: vec![ScaleSample::flat(300.0); 20],
+            large_launches: vec![ScaleSample::flat(310.0); 20],
             small_ms: 300.0,
             large_ms: 310.0,
             small_p95_ms: 341.9,
@@ -4263,11 +4275,12 @@ mod tests {
                 IndexStartState::ColdBoth,
                 |_: &VaultUnderTest, _| {
                     launch += 1;
-                    Ok(ScaleSample::flat(if slow.contains(&launch) {
-                        430.0
-                    } else {
-                        300.0
-                    }))
+                    let slow = slow.contains(&launch);
+                    Ok(ScaleSample {
+                        platform_term_ms: if slow { 1_100.0 } else { 800.0 },
+                        window_build_ms: if slow { 660.0 } else { 440.0 },
+                        ..ScaleSample::flat(if slow { 430.0 } else { 300.0 })
+                    })
                 },
             )
             .expect("twenty pairs");
@@ -4294,15 +4307,22 @@ mod tests {
         );
         assert!(!fail.contains("does not inflate"), "{fail}");
         assert!(
-            fail.contains("pair  1   #1  20k   300.0   #2  50k   430.0"),
+            fail.contains("neither part of the asserted figure"),
+            "{fail}"
+        );
+        assert!(fail.contains("does not prove a slow machine"), "{fail}");
+        assert!(
+            fail.contains(
+                "pair  1   #1  20k   300.0 |   800.0 ( 440.0)   #2  50k   430.0 |  1100.0 ( 660.0)"
+            ),
             "{fail}"
         );
         assert!(
-            fail.contains("pair  2   #3  50k   430.0   #4  20k   430.0"),
+            fail.contains("pair  2   #3  50k   430.0 |  1100.0 ( 660.0)   #4  20k   430.0"),
             "{fail}"
         );
         assert!(
-            fail.contains("pair 20   #39 50k   300.0   #40 20k   300.0"),
+            fail.contains("pair 20   #39 50k   300.0 |   800.0 ( 440.0)   #40 20k   300.0"),
             "{fail}"
         );
         assert!(pass.starts_with("PASS"), "{pass}");
@@ -5678,8 +5698,8 @@ mod tests {
 
         // The shape a path proportional to vault size would produce.
         let grew = ScaleCheck {
-            small_terms_ms: vec![300.0; 30],
-            large_terms_ms: vec![750.0; 30],
+            small_launches: vec![ScaleSample::flat(300.0); 30],
+            large_launches: vec![ScaleSample::flat(750.0); 30],
             small_ms: 300.0,
             large_ms: 750.0,
             small_p95_ms: 300.0,
@@ -5788,6 +5808,8 @@ mod tests {
                     // 2.5x: the platform term did, which is not ours to gate.
                     window_visible_ms: if big { 3_750.0 } else { 1_500.0 },
                     vault_usable_ms: if big { 4_000.0 } else { 1_600.0 },
+                    platform_term_ms: 1_200.0,
+                    window_build_ms: 440.0,
                 })
             },
         )
