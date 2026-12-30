@@ -1032,7 +1032,7 @@ mod tests {
     }
 
     #[test]
-    fn repeated_writes_inside_one_window_reach_a_draining_consumer_once() {
+    fn repeated_writes_inside_one_window_are_pushed_once() {
         // FR-VLT-04. The events are injected and the window cannot close while they are
         // handled, so "inside one window" holds however the host schedules. Real writes
         // 20 ms apart could not promise that: a stall of 150 ms in the writer or in the
@@ -1112,7 +1112,9 @@ mod tests {
 
         assert!(
             enqueued >= 2,
-            "a file changing every 10 ms reached the consumer {enqueued} times in 5 s; with              the deadline extended on each event it is starved and a vault could hold a              file that is never indexed"
+            "a file changing every 10 ms reached the consumer {enqueued} times in 5 s; with \
+             the deadline extended on each event it is starved and a vault could hold a \
+             file that is never indexed"
         );
     }
 

@@ -439,7 +439,7 @@ I did not run the uncapped default (three workers) 10 times on vitest 5, so whet
 
 ### 2026-12-30, task #342: five writes 20 ms apart gave 3 units of work in `serat-vault` (FR-VLT-04, NFR-MNT-01)
 
-**Symptom.** `watch::tests::repeated_writes_inside_one_window_reach_a_draining_consumer_once` failed once on hosted Ubuntu; the same code had passed in the run before.
+**Symptom.** `watch::tests::repeated_writes_inside_one_window_are_pushed_once` (then named `..._reach_a_draining_consumer_once`) failed once on hosted Ubuntu; the same code had passed in the run before.
 
 **Diagnosis.** The window runs from when the coalescer handles an event, and the test assumed real writes and handling both fit in it. Reproduced two ways, each giving 3 units: the writer sleeping 200 ms after writes 2 and 4 (those writes are in separate windows, so 3 is correct), and the writes left 20 ms apart with the coalescer thread sleeping 200 ms twice while events were pending. So a stalled coalescer can split writes made within one window. The cost is an extra reparse of current content; no change is lost, and the watcher is unchanged. The CI log has no timestamps, so which of the two happened there is not known.
 
