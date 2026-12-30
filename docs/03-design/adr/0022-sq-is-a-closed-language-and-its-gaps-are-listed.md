@@ -636,3 +636,83 @@ The differences between the medians are smaller than the noise floors, 0.3 to 1.
 ### Objections recorded
 
 **code-reviewer, on the first text:** the cap of 5 frames fails through the writer, no test covered the step from 18 to 19, and the cost of the tag-led index held for scattered tags only. All three accepted; see *Cost* and *Before merge*. No other teammate was consulted. This rules against the shape the reviewer of #344 tried, on the figures above. To confirm: code-reviewer the selective cases, rust-core-dev the save figures on #343's own build, test-engineer the fixture.
+
+## Amendment 6 (2026-12-30, task #356): an `or`'s tags are looked for together, and some task queries start from the notes
+
+**Status:** ruled by the architect on #349 (`c0e82f1`, unmerged), which has to change as below. **Serves:** NFR-PRF-05, FR-STR-06, C-06. **Honours:** C-03, ADR-0010, ADR-0019. **Replaces** decision 2 of Amendment 5 ("the lowering does not change") for these two shapes only. There is still no listing.
+
+**The question.** With `ix_links_tag`, hosted windows-latest read `tagged-four-tags-or` at 95.3 and 121.3 ms p95 and `tagged-open-tasks-note-tag` at 87.5 and 115.8, in two runs. #349 changes both statements.
+
+### Decision
+
+1. **One `or`, one lookup: accepted.** The tags that one `or` of a `from` joins share one `EXISTS` on body tags and one on the `tags` field. A note's tag entries are read at most once each, where they were read once for each tag that failed to match. No case found reads more than before.
+2. **The notes drive a task query: accepted, but narrowed.** All of these must hold:
+   - a `where` condition, joined by `and` at the top, looks something up about the note and reads no column of the task;
+   - every other such condition is a lookup of that kind, or reads `done` alone;
+   - **no index can drive the `from` source:** there is none, or its `indexes` are empty. A `type:`, `folder:`, `backlinks` or `outlinks`, alone, under `and`, or in an `or` of nothing else, keeps the order of before.
+
+   **The last condition is missing in `c0e82f1`,** which looks at `where` only. `from tasks in backlinks([[x]])` therefore lists the notes of every task first, and a selective source takes 8 ms in place of 0.3.
+3. **The `tags` field is compared with `COLLATE NOCASE`** in place of `lower(x.val_text)`, against the same lower-case parameters. Both fold ASCII letters only. They agreed on 300,000 random pairs, and differ only for a value that holds a NUL character, where `lower` stops. This is the further lever that `tagged-four-tags-or` needs; see *Is the margin enough*.
+4. **`base` is `NOT MATERIALIZED` only when exactly one later CTE or the final `SELECT` reads it.** See *The grouped pass*.
+
+### Measured, indicative only
+
+The tagged variant of #347, Linux container under load. Median p50 / p95 in ms, five alternating sittings. `aa577ac` is the state before #349. All forms returned the same rows in the same order.
+
+| Query | `aa577ac` | `c0e82f1` | Narrowed |
+|---|---|---|---|
+| four tags by `or` | 62.0 / 75.5 | 43.1 / 49.0 | 38.8 / 47.5 |
+| open tasks, `note.file.tags has #hot` | 59.4 / 67.7 | 31.0 / 36.5 | 31.7 / 38.9 |
+| the same, in `not type:area` | 56.3 / 67.8 | 31.7 / 36.5 | 29.2 / 40.1 |
+| the same, in `type:note`, a third of the notes | 16.8 / 21.0 | 19.1 / 24.6 | 19.9 / 21.8 |
+| the same, in `folder:"notes"`, half of the notes | 20.8 / 25.8 | 20.4 / 24.1 | 24.8 / 29.8 |
+| the same, in `type:area` | 1.2 / 1.5 | **9.8 / 13.6** | 1.2 / 5.3 |
+| the same, in `backlinks([[Activation 16]])` | 0.3 / 0.4 | **8.2 / 12.1** | 0.3 / 0.4 |
+
+- The narrowed column has decision 2 and not decision 3. Where the statement is the same as in another column, the difference is noise. By the fastest run the wide sources read 15.9 and 20.1 before and 16.9 and 19.0 with the notes driving, so the narrowing gives nothing up.
+- A selective `where` (`due = ...`, `note.title = ...`) read the same before and after, 1.6 and 3.8 ms.
+- **Decision 3,** as SQL by hand on four tags by `or`, two sittings of 41 runs: 41.6 / 46.8 and 41.3 / 47.7 before, 30.6 / 38.0 and 28.1 / 33.7 after.
+
+### Is the margin enough for four tags by `or`?
+
+**Not with `c0e82f1` alone.** Run 52834715290 read 43.1 / 52.9 ms on windows-latest, and 34.5 / 42.5 for the open tasks, but its runner was faster. Over 13 rows that #349 does not mean to change, the slow run 52826203772 took 1.82 times as long at p50 and 1.85 at p95. Scaled to it, four tags are at about 78 / 98 ms and the open tasks at about 63 / 79: a gain at p50 of about 32% and 43%, as here. These are estimates. The ratio ranged from 1.61 to 2.20 between rows, so 98 may as well be over 100.
+
+Decision 3 took another 26% to 32% off the p50 here, and 19% to 29% off the p95. That would put four tags at about 70 to 80 ms p95 on that slow runner. It is a prediction, and condition 3 below tests it. The open tasks have the margin already.
+
+### The grouped pass (#332)
+
+With the notes driving, `base` is `NOT MATERIALIZED`, because one stage reads it once. The grouped pass of Amendment 3 reads it at least twice: once for each direction (`nbo`, `nbi`), and again in `l1`. Hence, for the rebase of #332:
+
+> `base` is `NOT MATERIALIZED` if the notes drive **and** no rollup is computed in the grouped pass. Otherwise it is `MATERIALIZED`.
+
+It holds for either reason to start from the notes: an early field (#338) or a lookup (#349). The rows are the same in both forms, so no differential test finds a mistake here; a test must read the SQL. By hand, a pass of that shape over the open tasks read 125 and 130 ms p50 with a copied `base` and 132 and 141 without. Without the pass, the copy costs about 12 ms.
+
+### The estimate and the tiers
+
+**The formula stays, as an upper bound; it no longer describes these two plans closely.**
+
+| Row | Estimate | Lookups the plan makes, about |
+|---|---|---|
+| four tags by `or` | 203,022 | 82,000: two for each note, not eight |
+| open tasks, note tag | 232,590 | 118,000 at most: the tag is asked once for each note |
+
+- **It is safe:** too high a price never lets an expensive query through. The refusal at 5,000,000 is far off for either shape.
+- **The cost is a false `expensive` warning** on both, which `main` gives too. #349 neither adds nor removes one.
+- **It is not lowered here.** The price also decides which queries with an early rollup are outside NFR-PRF-05, and FR-STR-06 fixes the warning, so a lower one changes what users see and what the budget binds. That needs the product-analyst, as a task of its own. Amendment 3 kept its price for the same reason.
+
+### Before #349 merges
+
+1. Decisions 2 and 3 are in the code and in lowering.md §4 and §5, whose text today states the wider condition.
+2. Tests: `per_note` is false for a note tag beside each of `type:`, `folder:`, `backlinks`, `outlinks` and `#x and type:`, and true for no source, `not type:`, `#x` and `#x or type:`. `lowering_diff` gets those sources, and a frontmatter tag in capitals, with a non-ASCII letter, and at each edge of the subtag range.
+3. Hosted windows-latest, the first two runs of the merge head, both quoted: the two rows are at or below 100 ms p95. The PR also scales them to run 52826203772 by the median ratio of the same 13 rows, and **scaled they are at or below 84 ms.** That is 100 divided by 1.19, the distance from the median ratio, 1.85, to the largest, 2.20. A miss is not rerun away: it comes back here.
+
+### Options considered
+
+1. **`c0e82f1` as it is.** Rejected for the selective sources above.
+2. **Let the notes drive only for a source that is wide by its row count.** Rejected: the compiler would read the data, and the figures for `type:note` and `folder:"notes"` show nothing to win.
+3. **Share the lookup in `where` as well,** for `file.tags has #x or file.tags has #y`. Not now: no measured row needs it, and `from` says the same.
+4. **Ask a tag of the source once for each note,** `from tasks in #hot`. Not now: it read 53 ms p50 here before and 54 after, so it gains nothing from #349. It is the next candidate if a hosted run shows it over the limit; no hosted row measures it.
+
+### Objections recorded
+
+No teammate was consulted beyond the text of #349 and its author's note on `base`. To confirm: rust-core-dev decisions 2 and 3, code-reviewer the selective sources, product-analyst whether the price should follow the plan.
