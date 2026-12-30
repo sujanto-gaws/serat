@@ -520,3 +520,95 @@ An RM-1 run of `p2-query` would inform that choice more than another hosted run.
 ### Objections recorded
 
 None yet. rust-core-dev supplied #338's figures and the spread between runners. To confirm: rust-core-dev the index through the real writer and `prf03-save-to-index`; test-engineer the control row and the lines drawn from it (2.0 times and 39.6 ms), which are this amendment's and not budgets. The review of this amendment (task #339) found that two passes could be collected by reruns, that the tail was optimistic, that 48 ms fitted one machine, that the hub note has few fields, and that a sentence understated a hosted red; the text above answers each.
+
+## Amendment 5 (2026-12-30, task #346): a tag is looked up in a small index of each note's tags
+
+**Status:** ruled by the architect, not built. **Serves:** NFR-PRF-05, NFR-PRF-03, NFR-PRF-04, FR-STR-06, C-06. **Honours:** C-02, C-03, ADR-0002, ADR-0010, ADR-0019.
+
+**The question.** `from #permanent` read 97.8 to 100.5 ms p95 on hosted windows-latest: to find a note's inline tags the statement reads every link of the note. #344 (branch `task/p2-344-tag-query`, unmerged) lists the tag links once instead. It read 49.5 ms there, but its review found it much slower where a vault has inline tags and unresolved links, which the benchmark vault has not. The review tried an index led by the tag.
+
+### Decision
+
+1. **A new partial index, led by the note:** `CREATE INDEX ix_links_tag ON links(src_note, dst_fold) WHERE kind = 'tag'`.
+2. **The lowering does not change.** Every tag condition keeps today's `EXISTS`, which SQLite then answers from this index alone. #344's listing is not merged.
+3. **It ships in #343's change,** under the same `INDEX_VERSION` 19.
+
+It is disjoint from `ix_links_unresolved(dst_fold)`, whose predicate is `dst_note IS NULL AND kind <> 'tag'`: a tag is only ever in the new one, and an unresolved link only in the old. Link resolution never reads or writes the new one, because it changes `dst_note` alone and skips tags.
+
+### One form for every case
+
+| Where the tag stands | Form |
+|---|---|
+| Alone; under `and`, `or` or `not`; beside a selective `where` | `EXISTS`, one seek in `ix_links_tag` for each note that the statement tests, then that note's own tags |
+| `file.tags has #t`, `note.file.tags has #t` in `from tasks` | The same |
+| `file.tags` as a cell | Its own subquery, which now finds the tag links by the index and visits only their rows |
+
+**Why no case is slower than `main`.** The statement is the same and tests the same notes in the same order. Only the lookup inside changes: it reads a note's tag entries where it read all of the note's links and visited each one's row. There is no list to build first, so a selective query pays nothing for a common tag.
+
+### Folding
+
+The index stores `dst_fold`, which `fold_case` wrote, and the query compares it with `fold_case` of the tag, in SQLite's binary order. That is the comparison of today, so no result changes. Subtags are the range from `t/` up to `t0`, on the same folded text: `#hot` finds `hot/x` and not `hotel` or `hot-x`.
+
+Two limits exist already, and the index neither causes nor cures them. A frontmatter tag is compared with ASCII folding only (lowering.md §4). The parser reads inline tags in ASCII letters only, so an inline `#über` is not a tag today, although SQ accepts it in a query.
+
+### Measured, indicative only
+
+SQLite as rusqlite bundles it, 2 MB cache, Linux container with other work on it. Fastest of 11 runs, in ms. All columns have #343's `fields` index. The *mixed* vault is the 20k benchmark vault with 1/6 of its links turned into tags (`hot` in about half of the notes) and 1/6 into unresolved links. All forms returned the same rows.
+
+| Query, *mixed* vault | `main` | #344's listing | Listing, index led by the tag | **Ruled** |
+|---|---|---|---|---|
+| `from #permanent` | 44.0 | 34.3 | 21.6 | **24.7** |
+| `from #hot` | 36.9 | 36.4 | 23.5 | **22.3** |
+| `from #hot where due = ...` | 0.43 | 16.3 | 3.4 | **0.39** |
+| `from #hot where type = "project"` | 4.6 | 19.9 | 7.0 | **3.8** |
+| `from #hot and folder:"notes"` | 21.5 | 30.0 | 15.9 | **13.9** |
+| four tags by `or` | 70.7 | 99.8 | 42.4 | **42.7** |
+| `from not #hot` | 35.8 | 36.2 | 23.1 | **21.3** |
+| `type:project and not #hot` | 3.7 | 18.9 | 5.8 | **2.9** |
+| open tasks, `note.file.tags has #hot` | 78.3 | 56.4 | 42.9 | **44.2** |
+
+- **22 queries on three vaults** (benchmark, mixed, and one with a single tag family) were compared, 66 cases. The ruled form was faster than `main` in 65. The other, `#hot where due = ...` on the third vault, read 0.48 ms against 0.45 by the fastest run and 0.48 against 0.49 by the median, which is noise.
+- **On the benchmark vault `from #permanent` fell from 43 to 21 ms,** within 4% of #344's listing and with the same 4,023 to 4,026 page reads. The fit of Amendment 4 then gives about 46 ms on hosted windows-latest. That is a prediction.
+- The planner chose the index with current statistics, with none, and with statistics from before the vault had any tag.
+
+### Cost
+
+| | Without | Led by the tag | **Ruled** |
+|---|---|---|---|
+| WAL frames to rewrite the links of a note with 10 / 50 / 200 tags | 15 / 14 / 19 | 24 / 38 / 64 | **16 / 15 / 23** |
+| Index size, 36,700 tags | none | 0.59 MB | **0.59 MB** of 163 MB |
+
+A note's tags lie together in this index, so a save touches one or two of its pages; led by the tag, they lie apart. That is what ruled out a wider `ix_links_src`, whose frames came from re-resolving a hub note's inbound links, which no tag takes part in. Building the index took 10 to 17 ms in two runs and 235 in a third. **The save figures come from plain SQL, not from the writer**; see *Before merge*.
+
+### The estimate
+
+**It needs no new term.** The review was right that §8 omitted the cost of #344's listing. With no listing there is nothing to add: a tag counts two probes for each row, one seek in `ix_links_tag` and one in `ix_fields_note_key`, and that is now what it does. Before, the first one stood for about eleven link rows. lowering.md §8 says so when the index lands.
+
+### Before merge
+
+1. `prf03-save-to-index` and `prf04-full-rebuild` pass. The A/B of Amendment 4's acceptance 1, with its noise floor, also saves a note with 50 inline tags and one with 200, through the real writer. Those two may rise by at most 5 WAL frames each, and the other notes by none.
+2. On the fixture below, no query of the table is slower than `main` by more than the noise floor.
+3. Hosted: `tag` is at or below 100 ms p95 on windows-latest in the first two runs of the merge head, every run quoted.
+
+**The fixture (#347) must contain:**
+- **Frequency:** an inline tag in at least half of the notes, one in about 500, one in none, and at least 1/6 of all links unresolved.
+- **Boundaries of the range:** `hot`, `hot/sub`, `hot/sub/x`, `hot-x`, `hotel`, `hot0`; `#Hot` beside `#hot`.
+- **Place:** a tag only inline, only in frontmatter, in both, twice in one note, on a task line, in a sidecar.
+- **Not tags:** `[[hot]]` resolved and unresolved, `[[hot/sub]]`, `#hot` in code.
+- **Size:** one note with 50 inline tags and one with 200.
+- **Its own digest,** apart from the 20k vault, whose digest is pinned and whose figures would otherwise lose their history.
+
+### Options considered
+
+1. **#344's listing.** Rejected: under a selective condition it took 0.4 ms to 16, because it reads every link without a target.
+2. **The index led by the tag, with a listing.** Rejected, though it is faster for a rare tag over a wide source: by up to 3.5 ms for the tag alone, and by 13 for open tasks (44 ms against 56, and 119 on `main`). The compiler cannot tell a selective `where` from a wide one, and there the list costs 2 to 5 ms against 0.4; it also writes more on a save, and needs a second form for `and` and `not`.
+3. **Both indexes.** Rejected: two indexes to write on each save and two forms to keep equal, for the gains of option 2 on queries that the ruled form already puts well under the limit.
+4. **A second branch under version 19.** Rejected. An index built between the two merges would already say 19, so it would never be rebuilt and would lack the second index without any sign. One change, or two versions.
+
+### Task text (rust-core-dev), for #343's branch
+
+> **[P2/impl] #343, extended: index each note's tags.** Serves NFR-PRF-05, NFR-PRF-03, NFR-PRF-04, FR-STR-06. Honours ADR-0022 Amendments 4 and 5, ADR-0002, C-03. Crate serat-index, as its own commit on #343's branch, merged with it. `ix_links_tag` as in decision 1, in `001_init.sql` with the version 19 note; add it to the indexes that the writer drops and rebuilds around a bulk load; the architecture §3 index table and §4.6 version row; lowering.md §4 (tags) and §8 (`probes`). serat-sq's SQL does not change; its plan lists the index. Take #344's cases for `lowering_diff.rs` and its fixture notes, not its lowering. Tests: the bulk load restores the index; plan pins that a tag alone, under `and`, `or` and `not`, in `file.tags has` and in `from tasks` searches `ix_links_tag` as a **covering** index, before and after `ANALYZE`; the boundary tags of the fixture. **Done when** *Before merge* holds.
+
+### Objections recorded
+
+None yet; no teammate was consulted. This rules against the shape the reviewer of #344 tried, on the figures above. To confirm: code-reviewer the selective cases, rust-core-dev the save figures through the writer, test-engineer the fixture.
