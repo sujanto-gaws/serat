@@ -818,3 +818,42 @@ fn a_tag_of_the_note_is_asked_once_of_the_note_only_beside_done() {
         assert!(!per_note(q), "{q}");
     }
 }
+
+#[test]
+fn a_note_field_beside_a_note_tag_keeps_the_statement_of_the_early_fields() {
+    let schema = registry();
+    let sql = |q: &str| run(&schema, &[], q).expect(q).sql;
+    for done in ["not done and ", "done and ", ""] {
+        for query in [
+            format!("from tasks where {done}note.file.tags has #x sort note.status"),
+            format!("from tasks where {done}note.file.tags has #x sort note.status, due"),
+            format!("from tasks where {done}note.file.tags has #x and note.status = \"a\""),
+        ] {
+            let sql = sql(&query);
+            assert!(
+                sql.starts_with("WITH nf AS MATERIALIZED (SELECT t0.note_id"),
+                "{query}: {sql}"
+            );
+            assert!(
+                sql.contains("CROSS JOIN tasks k ON k.note_id = n.id"),
+                "{query}: {sql}"
+            );
+            assert!(
+                !sql.contains("+note_id") && !sql.contains("INDEXED BY"),
+                "{query}: {sql}"
+            );
+        }
+    }
+    // With neither, the open tasks drive. A field that is only shown is not read
+    // before the limit.
+    for query in [
+        "from tasks where not done and note.file.tags has #x",
+        "from tasks where not done and note.file.tags has #x select text, note.status sort due",
+    ] {
+        let sql = sql(query);
+        assert!(
+            sql.contains("FROM tasks k INDEXED BY ix_tasks_open CROSS JOIN nf"),
+            "{query}: {sql}"
+        );
+    }
+}

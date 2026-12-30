@@ -693,12 +693,14 @@ fn assemble(
         conjuncts(t, &mut parts);
     }
     // A lookup about the note, a tag for one, is asked once of the note where nothing
-    // but `done` stands beside it and no index can drive the source. Any other
-    // condition or an indexed source may leave few tasks, and keeps the order that
-    // starts with them (ADR-0022 Amendment 6).
+    // but `done` stands beside it, no filter or sort reads a note field and no index
+    // can drive the source. A note field keeps the statement of the early fields; any
+    // other condition or an indexed source may leave few tasks, and keeps the order
+    // that starts with them (ADR-0022 Amendment 6).
     let asks_note = tasks
         && !grouped
         && !c.general
+        && early_fields.is_empty()
         && source.as_ref().is_none_or(|s| s.indexes.is_empty())
         && parts.iter().any(|t| note_lookup(t, &c.scope))
         && parts
