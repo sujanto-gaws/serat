@@ -18,6 +18,11 @@
 //! binds them, they measured over the limit, and they await a ruling on ADR-0022
 //! Amendment 2 option 3.
 //!
+//! The [`TAGGED`] rows run on a second index, of the 20k vault with inline tags and
+//! unresolved links added as it is read ([`budget::tag_overlay`], task #347): the vault
+//! itself has neither, so `tag` above reads no tag row of `links`. They are reported,
+//! not asserted, until the PRD and ADR-0019 say the variant binds.
+//!
 //! The estimate's own cost (task #301: one count for a folder or link source) is
 //! reported for those sources and is part of every shape's figure.
 //!
@@ -32,7 +37,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use budget::{Samples, ensure_vault};
+use budget::{Samples, ensure_vault, tag_overlay};
 use serat_core::IndexError;
 use serat_index::query::{QueryOutcome, ROW_CAP, TableSizes, WARN_WORK};
 use serat_index::{Reader, index_path, rebuild, schema};
@@ -171,6 +176,67 @@ const RANGE: &[(&str, &str)] = &[
     (
         "range-sum-rollup-inbox",
         "from folder:\"inbox\" let n = rollup(out.est, sum) select title, n sort n desc",
+    ),
+];
+
+/// Tag sources over the tagged variant, with the rows each returns there: the cases of
+/// task #347 and the queries of ADR-0022 Amendment 5. `{rare}` is the inline tag on
+/// the fewest notes, three at least, `{due}` the commonest `due` among the notes with
+/// an inline `#permanent`, and `{folder}` the largest folder.
+const TAGGED: &[(&str, &str, usize)] = &[
+    (
+        "tagged-common-tag",
+        "from #permanent select title, status",
+        500,
+    ),
+    ("tagged-rare-tag", "from #{rare} select title, status", 3),
+    (
+        "tagged-tag-where-due",
+        "from #permanent where due = {due} select title, status",
+        5,
+    ),
+    (
+        "tagged-tag-where-type",
+        "from #permanent where type = \"project\" select title, status",
+        157,
+    ),
+    (
+        "tagged-four-tags-or",
+        "from #permanent or #reference or #fleeting or #topic/design select title, status",
+        500,
+    ),
+    ("tagged-half-tag", "from #hot select title, status", 500),
+    (
+        "tagged-half-tag-where-due",
+        "from #hot where due = {due} select title, status",
+        4,
+    ),
+    (
+        "tagged-half-tag-where-type",
+        "from #hot where type = \"project\" select title, status",
+        490,
+    ),
+    (
+        "tagged-half-tag-and-folder",
+        "from #hot and folder:\"{folder}\" select title, status",
+        500,
+    ),
+    (
+        "tagged-seldom-tag",
+        "from #seldom select title, status",
+        493,
+    ),
+    ("tagged-absent-tag", "from #absent select title, status", 0),
+    ("tagged-not-tag", "from not #hot select title, status", 500),
+    (
+        "tagged-type-and-not-tag",
+        "from type:project and not #hot select title, status",
+        307,
+    ),
+    (
+        "tagged-open-tasks-note-tag",
+        "from tasks where not done and note.file.tags has #hot select text, due, note.title sort due",
+        500,
     ),
 ];
 
@@ -418,6 +484,59 @@ fn measure_all(work: &Path, assert: bool) -> Result<(), String> {
     }
 }
 
+/// The [`TAGGED`] rows, over the tagged variant's index. Nothing here is asserted.
+fn measure_tagged(work: &Path) -> Result<(), String> {
+    let conn = schema::open(&index_path(work)).map_err(|e| e.to_string())?;
+    let one = |sql: &str| -> Result<String, String> {
+        conn.query_row(sql, [], |r| r.get(0))
+            .map_err(|e| e.to_string())
+    };
+    let rare = one("SELECT dst_fold FROM links WHERE kind = 'tag' GROUP BY 1
+          HAVING count(DISTINCT src_note) >= 3 ORDER BY count(DISTINCT src_note), 1 LIMIT 1")?;
+    let due = one("SELECT f.val_date FROM fields f
+           JOIN links l ON l.src_note = f.note_id AND l.kind = 'tag' AND l.dst_fold = 'permanent'
+          WHERE f.key = 'due' AND f.on_task = 0 AND f.val_date IS NOT NULL
+          GROUP BY 1 ORDER BY count(DISTINCT f.note_id) DESC, 1 LIMIT 1")?;
+    let folder = one("SELECT substr(path, 1, instr(path, '/') - 1) FROM notes
+          WHERE instr(path, '/') > 1 GROUP BY 1 ORDER BY count(*) DESC, 1 LIMIT 1")?;
+    let count = |sql: &str| -> Result<i64, String> {
+        conn.query_row(sql, [], |r| r.get(0))
+            .map_err(|e| e.to_string())
+    };
+    println!(
+        "tagged variant: {} inline tags on {} notes, {} unresolved links",
+        count("SELECT count(*) FROM links WHERE kind = 'tag'")?,
+        count("SELECT count(DISTINCT src_note) FROM links WHERE kind = 'tag'")?,
+        count("SELECT count(*) FROM links WHERE dst_note IS NULL AND kind <> 'tag'")?,
+    );
+    drop(conn);
+    let reader = Reader::open(&index_path(work)).map_err(|e| e.to_string())?;
+    let sizes = reader
+        .snapshot(|s| s.table_sizes())
+        .map_err(|e| e.to_string())?;
+    println!("load before the tagged shapes: {}", load());
+    let mut over = Vec::new();
+    for (name, text, rows) in TAGGED {
+        let text = text
+            .replace("{rare}", &rare)
+            .replace("{due}", &due)
+            .replace("{folder}", &folder);
+        let (p95, _) = timed(&reader, &sizes, name, &text, *rows)?;
+        if p95 > LIMIT_MS {
+            over.push(format!("{name} p95 {p95:.1} ms"));
+        }
+    }
+    println!("load after the tagged shapes: {}", load());
+    println!(
+        "tagged variant: {} of {} shapes over {LIMIT_MS} ms (reported, not asserted){}{}",
+        over.len(),
+        TAGGED.len(),
+        if over.is_empty() { "" } else { ": " },
+        over.join("; ")
+    );
+    Ok(())
+}
+
 fn run() -> Result<(), String> {
     let assert = match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
         [] => false,
@@ -432,7 +551,15 @@ fn run() -> Result<(), String> {
 
     let measured = measure_all(&work, assert);
     let _ = std::fs::remove_dir_all(&work);
-    measured
+    // Reported even when a gated shape failed: a miss there hides nothing here.
+    let started = Instant::now();
+    let tagged = tag_overlay::rebuild_20k(&vault.path, &work).and_then(|()| measure_tagged(&work));
+    println!(
+        "tagged variant: indexed and measured in {:.0} s",
+        started.elapsed().as_secs_f64()
+    );
+    let _ = std::fs::remove_dir_all(&work);
+    measured.and(tagged)
 }
 
 fn main() -> ExitCode {
