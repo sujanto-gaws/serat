@@ -29,10 +29,13 @@
 //! The first sitting of a note differs from the later ones in the writer's own work: that
 //! of the 200-tag note holds a few saves of many times the median frames, merges of the
 //! full-text index, and the later sittings hold none. Each sitting's line counts them.
-//! They do not explain a `MISS`. There are about six in each arm, too few alone to move the
-//! p95 of 150 saves, which is the eighth slowest, and a run on the same code that passed
-//! (p95 24.32 ms) had them too: other stalls were needed. The merges are the writer's work
-//! in the product as well, so they concern NFR-PRF-03 and not the tag index.
+//! They do not explain a `MISS`. There are about six in each arm, too few to put the p95
+//! over 50 ms by themselves: the p95 of 150 saves is the eighth slowest, and a run on the same
+//! code that passed (p95 24.32 ms) had them too. But they take most of the seven slow saves
+//! that such a p95 leaves room for, so a slow machine tips it over. In run 52847591229 the
+//! first sitting had 8 saves over 50 ms in each arm, 5 of them merges (460 to 937 frames),
+//! and its p95 was 52.16 ms with the index and 52.48 without. The merges are the writer's
+//! work in the product as well, so they concern NFR-PRF-03 and not the tag index.
 //!
 //! Every measured save over 50 ms, in either arm, is printed with where it stood and where
 //! its time went. This bin submits to the writer and writes no file, so it has none of
