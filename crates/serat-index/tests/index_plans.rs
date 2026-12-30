@@ -1,5 +1,6 @@
-//! The indexes of `user_version` 18 (ADR-0022 Amendment 2, task #297): their columns,
-//! and the plans that depend on them.
+//! The indexes of `user_version` 18 (ADR-0022 Amendment 2, task #297) and 19 (Amendment 4,
+//! task #343): their columns, and the plans that depend on them. The plan of the pivot's
+//! `ix_fields_note_key` is pinned on compiled queries in `bench/budget/tests/pivot_plan.rs`.
 //!
 //! Serves **NFR-PRF-05**, **FR-STR-06** (link rollups) and **FR-VLT-12** (the online-only
 //! list). Each plan is checked before and after `ANALYZE`, because a new index has no
@@ -48,7 +49,7 @@ fn before_and_after_analyze(check: impl Fn(&Connection)) {
 }
 
 #[test]
-fn the_link_and_not_local_indexes_hold_these_columns() {
+fn the_link_fields_and_not_local_indexes_hold_these_columns() {
     let conn = fixture();
     let columns = |index: &str| -> Vec<String> {
         conn.prepare("SELECT name FROM pragma_index_info(?1) ORDER BY seqno")
@@ -58,6 +59,10 @@ fn the_link_and_not_local_indexes_hold_these_columns() {
             .map(|r| r.expect("row"))
             .collect()
     };
+    assert_eq!(
+        columns("ix_fields_note_key"),
+        ["note_id", "key", "on_task", "val_text"]
+    );
     assert_eq!(columns("ix_links_src"), ["src_note"]);
     assert_eq!(columns("ix_links_dst"), ["dst_note", "src_note"]);
     assert_eq!(columns("ix_notes_not_local"), ["path"]);

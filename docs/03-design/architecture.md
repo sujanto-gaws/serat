@@ -247,7 +247,7 @@ Executing the reference query against a fresh database showed the planner choosi
 |-------------------------------------|-----------------------------------------------------------|---------------------------------------------------------------|
 | ix_notes_type                       | Every typed query's outer scan                            | Partial on type IS NOT NULL, and requires statistics; see above and below. |
 | ix_notes_kind                       | Listing assets; separating notes from assets              | The index the planner wrongly preferred before ANALYZE existed. |
-| ix_fields_note_key                  | The pivot join, one per referenced field key              | Becomes a covering index for the common projection.           |
+| ix_fields_note_key                  | The pivot join, one per referenced field key              | `(note_id, key, on_task, val_text)` (`INDEX_VERSION` 19, ADR-0022 Amendment 4). Covers the lookup of the governing row, which tests `on_task = 0`, and the common untyped projection. |
 | ix_fields_key_date / \_num / \_text | Range and equality predicates on a field across the vault | Partial indexes — only rows where that column is non-null.    |
 | ix_links_src / ix_links_dst         | Rollups and the backlinks pane                            | Backlinks and inbound rollups read dst, which also holds `src_note` (`INDEX_VERSION` 18); outbound rollups read src.                         |
 | ix_tasks_open                       | Every open-task query                                     | Partial on done = 0, which is the only side anyone queries.   |
@@ -397,7 +397,7 @@ P1 needs five reads and has no SQ (C-03, ADR-0010: SQ is P2). Each read is a **f
 
 #### 4.6 P2 additions: declared types, extraction state (`INDEX_VERSION` 14), online-only files (16)
 
-**Status: shipped by task #240 as `INDEX_VERSION` 14**, with `types`, `types_stale`, the two `fields` columns and the extraction columns of `assets`. `schema/001_init.sql` is the correct copy of the DDL below, and is now at version 18. The versions since 13:
+**Status: shipped by task #240 as `INDEX_VERSION` 14**, with `types`, `types_stale`, the two `fields` columns and the extraction columns of `assets`. `schema/001_init.sql` is the correct copy of the DDL below, and is now at version 19. The versions since 13:
 
 | `INDEX_VERSION` | Task | What changed |
 |---|---|---|
@@ -406,6 +406,7 @@ P1 needs five reads and has no SQ (C-03, ADR-0010: SQ is P2). Each read is a **f
 | 16 | #270 | DDL only, `notes.local` for online-only files (end of this section) |
 | 17 | #277 | Derivation only, `tasks.due` holds a Date or nothing |
 | 18 | #297 | DDL only, `ix_links_dst` is `(dst_note, src_note)`, and the partial `ix_notes_not_local` on `notes(path) WHERE local = 0` (ADR-0022 Amendment 2, FR-VLT-12) |
+| 19 | #343 | DDL only, `ix_fields_note_key` is `(note_id, key, on_task, val_text)` (ADR-0022 Amendment 4, NFR-PRF-05) |
 
 There is no migration: every index of an earlier version is rebuilt on first open (ADR-0002, §4.3). `upsert_asset` writes `mime` and `bytes`, so every asset row starts `pending`; the extraction queue fills the other columns (#260, §7.5). The type-note format, the coercion rules and the reload rule are ADR-0021; what the implementation settled is its Amendment 1 §6.
 
@@ -1323,7 +1324,7 @@ NFR-PRF-05 binds every query except one that **must compute a rollup before the 
 - **No materialised rollup.** A total per (note, field) cannot answer a filtered rollup, and saving a hub note would rewrite a row for every note that links to it, on the path NFR-PRF-03 budgets. The amendment names two cheaper levers and what reopens the question.
 - **Bound sorts that missed (ADR-0022 Amendment 2, accepted; #297).** A folder or type sorted by a link count, and a sort on one field of many shown, read more than they needed before the limit. The ruling: `ix_links_dst` also holds `src_note` (`INDEX_VERSION` 18), an unfiltered count reads `links` alone, and only fields that decide the rows are joined early. All three are built (`INDEX_VERSION` 18; lowering.md §5 passes 4 and 5), and these shapes read under 100 ms p95 on a loaded container. The hosted ubuntu-latest and windows-latest figures are still owed. A rollup with a field, a filter or tasks over a large folder stays over the limit; it is estimate-and-warn, reported and not asserted (#298).
 - **Mid-size folders are bound and miss today (ADR-0022 Amendment 3, #331; not built).** Such a rollup sorted over 1,800 to 2,800 notes read 139 to 187 ms p95. The ruling: a rollup that runs before the limit is computed in one grouped pass, which reads each linked note once and stays one statement, and the estimate counts the source's real links instead of the mean. A prototype read 69 and 97 ms p95 for the two folders, which become asserted rows.
-- **The grouped pass misses on hosted windows-latest (ADR-0022 Amendment 4, #339; not built).** The pass is on #332's branch, unmerged. It read 118 to 132 ms p95 there and 53 to 64 on ubuntu-latest. Most of its page reads are visits to `fields`, because `ix_fields_note_key` lacks `on_task`, which every pivot tests. The ruling: the index gains that column (`INDEX_VERSION` 19) and the pass visits neighbours in id order. That cuts its page reads by about 70%. It is expected to reach the limit, with no margin in the worst case. #332 waits for both.
+- **The grouped pass misses on hosted windows-latest (ADR-0022 Amendment 4, #339; the index is built by #343, the rest is not).** The pass is on #332's branch, unmerged. It read 118 to 132 ms p95 there and 53 to 64 on ubuntu-latest. Most of its page reads are visits to `fields`, because `ix_fields_note_key` lacks `on_task`, which every pivot tests. The ruling: the index gains that column (`INDEX_VERSION` 19) and the pass visits neighbours in id order. That cuts its page reads by about 70%. It is expected to reach the limit, with no margin in the worst case. #332 waits for both.
 
 #### 5.5 The command (task #285; FR-STR-06..09, NFR-PRF-05)
 
