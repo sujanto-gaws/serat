@@ -990,145 +990,129 @@ mod tests {
         );
     }
 
+    /// A content change to `path`, as the platform watcher would deliver it.
+    fn modified(path: &Path) -> notify::Result<notify::Event> {
+        let kind = EventKind::Modify(notify::event::ModifyKind::Data(
+            notify::event::DataChange::Any,
+        ));
+        Ok(notify::Event::new(kind).add_path(path.to_path_buf()))
+    }
+
     #[test]
     fn the_coalescing_window_actually_delays_the_enqueue() {
-        // The old version of this test passed identically with the window set to zero,
-        // because it was measuring WorkQueue's path dedup rather than the coalescer.
-        // This one cannot: it asserts the path is absent while the window is open and
-        // present once it has closed.
+        // FR-VLT-04. The old version of this test passed identically with the window
+        // set to zero, because it was measuring WorkQueue's path dedup rather than the
+        // coalescer. This one cannot: the path may not arrive sooner than one window
+        // after the write. Only that lower bound is asserted, because a stalled host
+        // can make anything late and nothing early (task #342).
         let (dir, vault, queue) = fixture();
+        let window = Duration::from_millis(1_500);
         let watcher = Watcher::start(
             &vault,
             Arc::clone(&queue),
             WatcherConfig {
-                coalesce_window: Duration::from_millis(1_500),
+                coalesce_window: window,
             },
         )
         .expect("start");
 
-        fs::write(
-            dir.path().join("slow.md"),
-            b"# Slow
-",
-        )
-        .expect("write");
-
-        std::thread::sleep(Duration::from_millis(400));
-        assert_eq!(
-            queue.depth(),
-            0,
-            "the path was enqueued before its window closed"
-        );
+        let written = Instant::now();
+        fs::write(dir.path().join("slow.md"), b"# Slow\n").expect("write");
 
         assert!(
             eventually(|| queue.depth() > 0),
             "the path never arrived after its window closed"
+        );
+        assert!(
+            written.elapsed() >= window,
+            "the path was enqueued {:?} after the write, before its window closed",
+            written.elapsed()
         );
         watcher.stop();
     }
 
     #[test]
     fn repeated_writes_inside_one_window_reach_a_draining_consumer_once() {
-        // The other half, with a consumer popping continuously so the queue's dedup
-        // cannot be what collapses the writes. With no window this reaches five.
-        let (dir, vault, queue) = fixture();
-        let watcher =
-            Watcher::start(&vault, Arc::clone(&queue), WatcherConfig::default()).expect("start");
-
-        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let pops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let consumer = {
-            let queue = Arc::clone(&queue);
-            let stop = Arc::clone(&stop);
-            let pops = Arc::clone(&pops);
-            std::thread::spawn(move || {
-                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                    if queue.pop_timeout(Duration::from_millis(10)).is_some() {
-                        pops.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    }
-                }
-            })
-        };
-
-        let target = dir.path().join("busy.md");
-        for round in 0..5 {
-            fs::write(
-                &target,
-                format!(
-                    "# Round {round}
-"
-                ),
-            )
-            .expect("write");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        std::thread::sleep(COALESCE_WINDOW * 4);
-        stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        consumer.join().expect("consumer");
-
-        let observed = pops.load(std::sync::atomic::Ordering::Relaxed);
-        assert!(
-            (1..=2).contains(&observed),
-            "five writes 20 ms apart produced {observed} units of work; the window is              not coalescing"
+        // FR-VLT-04. The events are injected and the window cannot close while they are
+        // handled, so "inside one window" holds however the host schedules. Real writes
+        // 20 ms apart could not promise that: a stall of 150 ms in the writer or in the
+        // coalescer opens another window, correctly (task #342).
+        //
+        // Every push is counted, `accepted` and `deduplicated` alike, so the queue's
+        // dedup cannot be what collapses the events: a consumer draining between any two
+        // pushes would see each of them.
+        assert_eq!(
+            WatcherConfig::default().coalesce_window,
+            Duration::from_millis(150),
+            "architecture §3.1 step 1"
         );
-        watcher.stop();
+        let (dir, vault, queue) = fixture();
+        let target = dir.path().join("busy.md");
+        fs::write(&target, b"# Busy\n").expect("write");
+
+        let (tx, rx) = mpsc::channel();
+        for _ in 0..5 {
+            tx.send(modified(&target)).expect("send");
+        }
+        // With the sender gone the loop handles all five, then flushes and returns.
+        drop(tx);
+        coalesce(
+            &vault,
+            &rx,
+            &queue,
+            &Mutex::new(Vec::new()),
+            &Mutex::new(false),
+            Duration::from_secs(3_600),
+        );
+
+        let stats = queue.stats();
+        assert_eq!(
+            (stats.accepted, stats.deduplicated),
+            (1, 0),
+            "five events in one window were not pushed exactly once: {stats:?}"
+        );
     }
 
     #[test]
     fn a_file_written_continuously_is_still_indexed_rather_than_starved() {
-        // The reviewer found that changing or_insert to insert — extending the deadline
-        // on every event instead of leaving it fixed — passed all 129 tests, while the
-        // property is documented three lines above the call. That is a real starvation
-        // mode: a process writing faster than every 150 ms, a build tool appending to a
-        // log in the vault or a sync client streaming a large attachment, would reset
-        // the deadline forever and the path would never be enqueued at all.
+        // FR-VLT-04. The reviewer found that changing or_insert to insert — extending
+        // the deadline on every event instead of leaving it fixed — passed all 129
+        // tests, while the property is documented three lines above the call. That is a
+        // real starvation mode: a process writing faster than every 150 ms, a build tool
+        // appending to a log in the vault or a sync client streaming a large attachment,
+        // would reset the deadline forever and the path would never be enqueued at all.
         //
-        // The window is fixed from the first event for exactly this reason, and until
-        // now nothing said so in a way that could fail.
+        // The events keep coming until the path has been enqueued twice, so no stall can
+        // make the correct code fail by shrinking the number of windows covered (task
+        // #342); the time limit is only reached when the path is starved.
         let (dir, vault, queue) = fixture();
-        let watcher =
-            Watcher::start(&vault, Arc::clone(&queue), WatcherConfig::default()).expect("start");
-
-        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let pops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let consumer = {
-            let queue = Arc::clone(&queue);
-            let stop = Arc::clone(&stop);
-            let pops = Arc::clone(&pops);
-            std::thread::spawn(move || {
-                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                    if queue.pop_timeout(Duration::from_millis(10)).is_some() {
-                        pops.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    }
-                }
-            })
-        };
-
-        // One second of writes, every 30 ms — five times faster than the window closes.
         let target = dir.path().join("busy.md");
-        let deadline = Instant::now() + Duration::from_secs(1);
-        let mut round = 0u32;
-        while Instant::now() < deadline {
-            fs::write(
-                &target,
-                format!(
-                    "# Round {round}
-"
-                ),
-            )
-            .expect("write");
-            round += 1;
-            std::thread::sleep(Duration::from_millis(30));
-        }
-        std::thread::sleep(COALESCE_WINDOW * 3);
-        stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        consumer.join().expect("consumer");
+        fs::write(&target, b"# Busy\n").expect("write");
 
-        let observed = pops.load(std::sync::atomic::Ordering::Relaxed);
-        watcher.stop();
+        let (tx, rx) = mpsc::channel();
+        let (stop, events) = (Mutex::new(false), Mutex::new(Vec::new()));
+        let enqueued = std::thread::scope(|scope| {
+            let (vault, queue) = (&vault, &*queue);
+            let (stop, events) = (&stop, &events);
+            scope.spawn(move || {
+                coalesce(vault, &rx, queue, events, stop, Duration::from_millis(300));
+            });
+
+            let started = Instant::now();
+            let mut enqueued = 0;
+            while enqueued < 2 && started.elapsed() < Duration::from_secs(5) {
+                tx.send(modified(&target)).expect("send");
+                std::thread::sleep(Duration::from_millis(10));
+                enqueued += queue.drain().len();
+            }
+            // Ends the coalescing thread, so the scope can join it.
+            drop(tx);
+            enqueued
+        });
+
         assert!(
-            observed >= 2,
-            "a file written every 30 ms for a second reached the consumer {observed}              times; with the deadline extended on each event it would be starved              entirely and a vault could hold a file that is never indexed"
+            enqueued >= 2,
+            "a file changing every 10 ms reached the consumer {enqueued} times in 5 s; with              the deadline extended on each event it is starved and a vault could hold a              file that is never indexed"
         );
     }
 
