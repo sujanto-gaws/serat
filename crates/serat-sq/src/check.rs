@@ -948,7 +948,9 @@ impl<'a> Checker<'a> {
         let (mut body, mut front) = (Vec::new(), Vec::new());
         for tag in tags {
             body.push(range(self, "l.dst_fold", fold_case(tag)));
-            front.push(range(self, "lower(x.val_text)", tag.to_ascii_lowercase()));
+            // `NOCASE` folds ASCII letters only, as the parameter does.
+            let column = "x.val_text COLLATE NOCASE";
+            front.push(range(self, column, tag.to_ascii_lowercase()));
         }
         let any = |of: Vec<String>| match of.as_slice() {
             [one] => one.clone(),
@@ -1404,9 +1406,13 @@ impl<'a> Checker<'a> {
                 // The tags of an `or` are looked for together, where the first stands.
                 let mut tags = Vec::new();
                 let mut tags_at = 0;
+                // One tag alone keeps its place, and so its statement.
+                let shared = !and
+                    && !self.general
+                    && of.iter().filter(|p| matches!(p, Source::Tag(_))).count() > 1;
                 for (i, part) in of.iter().enumerate() {
                     let part = match part {
-                        Source::Tag(tag) if !and && !self.general => {
+                        Source::Tag(tag) if shared => {
                             if tags.is_empty() {
                                 tags_at = sql.len();
                             }

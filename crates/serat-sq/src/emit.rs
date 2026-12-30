@@ -205,25 +205,19 @@ fn task_only(t: &T, scope: &Scope) -> bool {
     }
 }
 
-/// Whether every column `t` reads is `done`, or, with `none`, whether it reads no
-/// column of the task at all.
-fn of_the_task(t: &T, scope: &Scope, none: bool) -> bool {
-    match &t.node {
-        Node::Col(_) if none => !task_only(t, scope),
-        Node::Col(at) => scope.cols[*at].0 == format!("{}.done", scope.task),
-        _ => t
-            .children()
-            .into_iter()
-            .all(|c| of_the_task(c, scope, none)),
-    }
-}
-
-/// A subquery about a row: a tag, a list, a link.
-fn probes_a_row(t: &T) -> bool {
-    match &t.node {
-        Node::Call(template, args) if template.contains("SELECT") && !args.is_empty() => true,
-        _ => t.children().into_iter().any(probes_a_row),
-    }
+/// How often the later CTEs and the final `SELECT` read `base`. No text of the
+/// query is in the SQL, so only the compiler's own `FROM` and `JOIN` match.
+fn reads_of_base(ctes: &[String], statement: &str) -> usize {
+    ctes.iter()
+        .map(String::as_str)
+        .chain([statement])
+        .map(|sql| {
+            ["FROM base", "JOIN base"]
+                .iter()
+                .map(|read| sql.matches(read).count())
+                .sum::<usize>()
+        })
+        .sum()
 }
 
 /// The first field or let that `t` reads without being a key or inside an aggregate.
@@ -660,23 +654,7 @@ fn assemble(
 
     // In `from tasks` the early fields of a note are joined once, in the CTE `nf`, and
     // not once for each of its tasks.
-    // So is a condition that looks something up about the note, a tag for one, when
-    // nothing but `done` stands beside it: it is then asked once of the note. Any
-    // other condition may leave few tasks, and keeps the order that starts with them.
-    let mut parts = Vec::new();
-    for (t, _) in conditions
-        .iter()
-        .zip(&condition_levels)
-        .filter(|(_, l)| **l == 0)
-    {
-        conjuncts(t, &mut parts);
-    }
-    let note_probe = |t: &T| probes_a_row(t) && of_the_task(t, &c.scope, true);
-    let asks_note = parts.iter().any(|t| note_probe(t))
-        && parts
-            .iter()
-            .all(|t| note_probe(t) || of_the_task(t, &c.scope, false));
-    let per_note = tasks && !grouped && !c.general && (!early_fields.is_empty() || asks_note);
+    let per_note = tasks && !grouped && !c.general && !early_fields.is_empty();
     let mut note_columns: Vec<(usize, String)> = Vec::new();
     if per_note {
         for (at, (sql, pivot)) in c.scope.cols.iter_mut().enumerate() {
@@ -714,6 +692,14 @@ fn assemble(
     // again, of each task.
     let mut task_where: Vec<String> = Vec::new();
     if per_note {
+        let mut parts = Vec::new();
+        for (t, _) in conditions
+            .iter()
+            .zip(&condition_levels)
+            .filter(|(_, l)| **l == 0)
+        {
+            conjuncts(t, &mut parts);
+        }
         for t in parts {
             if task_only(t, e.scope) {
                 task_where.push(e.emit(t, &mut Mode::Direct, true));
@@ -999,8 +985,8 @@ fn assemble(
             format!("pv AS MATERIALIZED (SELECT {columns} FROM pg AS s{late_joins})"),
         );
     }
-    // Over `nf` the base is one row per task and read once, so it is not copied out.
-    let materialized = if per_note {
+    // Over `nf` the base is one row per task: read once, it is not copied out.
+    let materialized = if per_note && reads_of_base(&ctes, &statement) == 1 {
         "NOT MATERIALIZED"
     } else {
         "MATERIALIZED"
@@ -1086,4 +1072,21 @@ fn names(sql: &str, name: &str) -> bool {
     sql.match_indices(name).any(|(at, _)| {
         !sql[at + name.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reads_of_base;
+
+    #[test]
+    fn every_read_of_base_is_counted() {
+        let once = ["l1 AS MATERIALIZED (SELECT s.*, s.base_hash FROM base AS s)".to_owned()];
+        assert_eq!(reads_of_base(&once, "SELECT 1 FROM l1 AS s"), 1);
+        assert_eq!(reads_of_base(&[], "SELECT 1 FROM base AS s"), 1);
+        let grouped = [
+            "nbo AS (SELECT 1 FROM (SELECT DISTINCT note_id FROM base) AS s)".to_owned(),
+            once[0].clone(),
+        ];
+        assert_eq!(reads_of_base(&grouped, "SELECT 1 FROM l1 AS s"), 2);
+    }
 }

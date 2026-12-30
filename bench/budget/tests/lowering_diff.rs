@@ -339,6 +339,21 @@ const TAG_QUERIES: &[&str] = &[
     "from tasks where not done and (note.file.tags has #hotel or note.file.tags has #{tag}) \
      select text, due sort due",
     "from tasks where note.file.tags has #{tag} and text != \"one\" select text",
+    "from #{tag} and #permanent select title",
+    "from #{tag} and #hotel select title",
+    "from tasks in #{tag} and #{tag}/sub select text",
+    "from tasks in #{tag} where note.file.tags has #permanent select text",
+    // ADR-0022 Amendment 6: the sources that leave the notes to drive, and those that
+    // an index drives.
+    "from tasks in notes where note.file.tags has #{tag} select text",
+    "from tasks in not type:{type} where note.file.tags has #{tag} select text",
+    "from tasks in #{tag} where note.file.tags has #{tag} select text",
+    "from tasks in #{tag} or type:{type} where note.file.tags has #{tag} select text",
+    "from tasks in type:{type} where note.file.tags has #{tag} select text",
+    "from tasks in folder:\"{folder}\" where note.file.tags has #{tag} select text",
+    "from tasks in backlinks([[{hub}]]) where note.file.tags has #{tag} select text",
+    "from tasks in outlinks([[{hub}]]) where note.file.tags has #{tag} select text",
+    "from tasks in #{tag} and type:{type} where note.file.tags has #{tag} select text",
 ];
 
 /// The `file.path` of every row of a source.
@@ -388,7 +403,13 @@ fn the_two_statements_agree_on_tag_sources() {
     let fifty: String = (0..50).map(|i| format!("#many-{i} ")).collect();
     let two_hundred: String = (0..200).map(|i| format!("#many-{i} ")).collect();
     let (fifty, two_hundred) = (format!("#hot {fifty}\n"), format!("{two_hundred}#hot\n"));
+    // Many tasks in one note, few of them open.
+    let many: String = (0..60)
+        .map(|i| format!("- [{}] task {i}\n", if i % 20 == 0 { " " } else { "x" }))
+        .collect();
+    let many = format!("#hot\n{many}");
     let files: &[(&str, &str)] = &[
+        ("g/many.md", &many),
         (
             "_types/project.md",
             "---\ntype: type\nname: project\nfields:\n  - name: status\n    type: text\n  \
@@ -442,6 +463,7 @@ fn the_two_statements_agree_on_tag_sources() {
         "f/task.md",
         "g/deeper.md",
         "g/fifty.md",
+        "g/many.md",
         "g/sub.md",
         "g/tagged-project.md",
         "g/two-hundred.md",
@@ -484,6 +506,57 @@ fn the_two_statements_agree_on_tag_sources() {
         .execute_batch("DELETE FROM notes WHERE path = 'hot.md'")
         .expect("delete");
     check(true);
+}
+
+/// The `tags` field's edges (ADR-0022 Amendment 6): case, a letter outside ASCII, and
+/// each end of the subtag range. The expected rows are written by hand, since both
+/// statements share the tag condition.
+#[test]
+fn a_frontmatter_tag_matches_it_and_its_subtags_only() {
+    let vault = tempfile::tempdir().expect("vault");
+    let index = tempfile::tempdir().expect("index");
+    for (name, tag) in [
+        ("exact", "edge"),
+        ("capitals", "EDGE"),
+        ("slash", "edge/"),
+        ("sub", "edge/a"),
+        ("sub-capitals", "Edge/A"),
+        ("zero", "edge0"),
+        ("hyphen", "edge-x"),
+        ("longer", "edgex"),
+        ("shorter", "edg"),
+        ("umlaut", "\u{dc}ber"),
+        ("umlaut-sub", "\u{dc}BER/x"),
+        ("umlaut-small", "\u{fc}ber"),
+    ] {
+        let text = format!("---\ntags: [\"{tag}\"]\n---\n- [ ] one\n");
+        std::fs::write(vault.path().join(format!("{name}.md")), text).expect("write");
+    }
+    let built = indexed(vault.path(), index.path());
+    for (tag, expected) in [
+        (
+            "edge",
+            &["capitals", "exact", "slash", "sub", "sub-capitals"][..],
+        ),
+        ("EdGe/a", &["sub", "sub-capitals"]),
+        ("\u{dc}ber", &["umlaut", "umlaut-sub"]),
+        ("\u{fc}ber", &["umlaut-small"]),
+    ] {
+        let expected: std::collections::BTreeSet<String> =
+            expected.iter().map(|n| format!("{n}.md")).collect();
+        for source in [
+            format!("#{tag}"),
+            format!("#{tag} or #absent"),
+            format!("notes and #{tag}"),
+        ] {
+            assert_eq!(paths(&built, &source), expected, "{source}");
+        }
+        let (rows, _) = same(
+            &built,
+            &format!("from tasks where note.file.tags has #{tag} select note.file.path"),
+        );
+        assert_eq!(rows.len(), expected.len(), "#{tag} on tasks");
+    }
 }
 
 /// The fixture cases of ADR-0022 Amendment 5 hold on the tagged variant.

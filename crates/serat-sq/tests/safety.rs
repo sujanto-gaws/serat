@@ -702,6 +702,7 @@ fn the_tags_of_an_or_are_looked_for_together() {
     let compiled = |q: &str| run(&schema, &[], q).expect(q);
     for (query, subqueries, probes) in [
         ("from #x", 1, 2),
+        ("from #x or folder:\"f\"", 1, 2),
         ("from #x or #y or #z", 1, 6),
         ("from not (#x or #y)", 1, 4),
         ("from #x or folder:\"f\" or #y", 1, 4),
@@ -723,29 +724,7 @@ fn the_tags_of_an_or_are_looked_for_together() {
         // The estimate still counts two for each tag.
         assert_eq!(c.plan.probes, probes, "{query}");
     }
-}
-
-#[test]
-fn a_tag_of_the_note_is_asked_once_of_the_note_only_beside_done() {
-    let schema = registry();
-    let per_note = |q: &str| run(&schema, &[], q).expect(q).plan.per_note;
-    for q in [
-        "from tasks where note.file.tags has #x",
-        "from tasks where not done and note.file.tags has #x",
-        "from tasks where done = true and not note.file.tags has #x sort due",
-        "from tasks where note.file.tags has #x or note.file.tags has #y",
-    ] {
-        assert!(per_note(q), "{q}");
-    }
-    // Any other condition may leave few tasks: the statement starts with them.
-    for q in [
-        "from tasks where not done",
-        "from tasks where note.file.tags has #x and text = \"a\"",
-        "from tasks where note.file.tags has #x and due < 2026-01-01",
-        "from tasks where note.file.tags has #x and note.title = \"a\"",
-        "from tasks where note.file.tags has #x or done",
-        "from tasks where note.title = \"a\"",
-    ] {
-        assert!(!per_note(q), "{q}");
-    }
+    // One tag in an `or` stays where it stands, so its statement is unchanged.
+    let one = compiled("from #x or folder:\"f\"").sql;
+    assert!(one.contains("l.dst_fold = :p1 "), "{one}");
 }
