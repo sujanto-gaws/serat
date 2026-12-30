@@ -707,8 +707,8 @@ fn assemble(
             .iter()
             .all(|t| note_lookup(t, &c.scope) || reads_done_alone(t, &c.scope));
     let per_note = asks_note || (tasks && !grouped && !c.general && !early_fields.is_empty());
-    // Under `not done` the open tasks drive: the notes to keep are listed first, so
-    // that no done task is read, however many their notes hold.
+    // Under `not done` the notes are listed from the index of open tasks, so that the
+    // list costs what is open, not what was ever done.
     let listed = asks_note && open_tasks;
     // Asked of the list's notes, over their own tables, before their columns move.
     let mut lookups: Vec<String> = Vec::new();
@@ -1040,8 +1040,8 @@ fn assemble(
     // With `nf`, the notes drive: the sidecar is looked up once for a note, not once
     // for a task. `CROSS JOIN` fixes that order (lowering.md §5 pass 5).
     let from = match (tasks, per_note) {
-        // Named, so that no statistics lead SQLite to scan every task.
-        _ if listed => "tasks k INDEXED BY ix_tasks_open CROSS JOIN nf ON nf.note_id = k.note_id",
+        // The notes drive, so that a note's tasks are read together.
+        _ if listed => "nf CROSS JOIN tasks k ON k.note_id = nf.note_id",
         (true, true) => {
             "nf CROSS JOIN notes n ON n.id = nf.note_id \
              LEFT JOIN notes a ON a.sidecar_path = n.path \
@@ -1104,12 +1104,16 @@ fn assemble(
         } else {
             "note_id"
         };
-        let index = if listed {
-            " INDEXED BY ix_tasks_open"
+        // Under `not done` the index is named, so that no statistics lead SQLite to
+        // scan every task for the list.
+        let list = if listed {
+            format!(
+                "(SELECT note_id FROM tasks k INDEXED BY ix_tasks_open{tasks_asked} \
+                 GROUP BY +note_id) AS t0"
+            )
         } else {
-            ""
+            format!("(SELECT DISTINCT {note_id} FROM tasks k{tasks_asked}) AS t0")
         };
-        let list = format!("(SELECT DISTINCT {note_id} FROM tasks k{index}{tasks_asked}) AS t0");
         let body = if listed {
             let kept = if lookups.is_empty() {
                 String::new()

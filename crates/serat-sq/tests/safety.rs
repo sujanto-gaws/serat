@@ -780,8 +780,8 @@ fn a_tag_of_the_note_is_asked_once_of_the_note_only_beside_done() {
         ),
         (
             &open,
-            "SELECT DISTINCT +note_id AS note_id FROM tasks k INDEXED BY ix_tasks_open \
-             WHERE (k.done = 0))",
+            "SELECT note_id FROM tasks k INDEXED BY ix_tasks_open WHERE (k.done = 0) \
+             GROUP BY +note_id)",
         ),
     ] {
         assert!(q.contains(list), "{q}");
@@ -794,17 +794,16 @@ fn a_tag_of_the_note_is_asked_once_of_the_note_only_beside_done() {
         done.contains("CROSS JOIN tasks k ON k.note_id = n.id"),
         "{done}"
     );
-    // Under `not done` the open tasks drive, and the source and the lookups are asked
-    // of the list's notes, not of each task.
+    // Under `not done` the list's notes are asked for the source and the lookups, and
+    // drive: no index is named for the tasks of a note.
     let base = open.find("base AS NOT MATERIALIZED (").expect("base");
     assert!(
-        open[base..].contains(
-            "FROM tasks k INDEXED BY ix_tasks_open CROSS JOIN nf \
-             ON nf.note_id = k.note_id WHERE (k.done = 0)"
-        ),
+        open[base..]
+            .contains("FROM nf CROSS JOIN tasks k ON k.note_id = nf.note_id WHERE (k.done = 0)"),
         "{open}"
     );
     assert!(!open[base..].contains("FROM links"), "{open}");
+    assert!(!open[base..].contains("INDEXED BY"), "{open}");
     assert_eq!(open[..base].matches("FROM links l").count(), 2, "{open}");
     // Any other condition may leave few tasks: the statement starts with them.
     for q in [
@@ -844,16 +843,55 @@ fn a_note_field_beside_a_note_tag_keeps_the_statement_of_the_early_fields() {
             );
         }
     }
-    // With neither, the open tasks drive. A field that is only shown is not read
+    // Without one, the notes are listed from the open tasks. A field that is only shown is not read
     // before the limit.
     for query in [
         "from tasks where not done and note.file.tags has #x",
         "from tasks where not done and note.file.tags has #x select text, note.status sort due",
     ] {
         let sql = sql(query);
+        assert!(sql.contains(OPEN_LIST), "{query}: {sql}");
+    }
+}
+
+/// How the list of notes with an open task reads.
+const OPEN_LIST: &str =
+    "FROM tasks k INDEXED BY ix_tasks_open WHERE (k.done = 0) GROUP BY +note_id";
+
+#[test]
+fn a_let_keeps_the_list_of_open_tasks_unless_it_reaches_a_note_field() {
+    let schema = registry();
+    let sql = |q: &str| run(&schema, &[], q).expect(q).sql;
+    let from = "from tasks where not done and note.file.tags has #x";
+    for query in [
+        format!("{from} let d = due select text sort d"),
+        format!("{from} let a = due let b = a select text sort b"),
+        format!("{from} let r = rollup(out, count) select text, r sort r desc"),
+        format!("{from} let d = due where d = 2026-01-01"),
+        format!("{from} let a = due let b = a where b = 2026-01-01"),
+        format!("{from} let d = due select text as board group by d"),
+        format!("{from} let d = due select text as calendar on d"),
+        // Only shown, so computed for the page: the field is not an early one.
+        format!("{from} let s = note.status select text, s sort due"),
+    ] {
+        let sql = sql(&query);
+        assert!(sql.contains(OPEN_LIST), "{query}: {sql}");
         assert!(
-            sql.contains("FROM tasks k INDEXED BY ix_tasks_open CROSS JOIN nf"),
+            sql.contains("FROM nf CROSS JOIN tasks k ON k.note_id = nf.note_id"),
             "{query}: {sql}"
         );
+    }
+    for query in [
+        format!("{from} let s = note.status select text sort s"),
+        format!("{from} let s = note.status let t = s select text sort t"),
+        format!("{from} let s = note.status where s = \"a\""),
+        format!("{from} let s = note.status let t = s where t = \"a\""),
+    ] {
+        let sql = sql(&query);
+        assert!(
+            sql.starts_with("WITH nf AS MATERIALIZED (SELECT t0.note_id"),
+            "{query}: {sql}"
+        );
+        assert!(!sql.contains("INDEXED BY"), "{query}: {sql}");
     }
 }

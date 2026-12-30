@@ -354,6 +354,26 @@ const TAG_QUERIES: &[&str] = &[
     "from tasks in backlinks([[{hub}]]) where note.file.tags has #{tag} select text",
     "from tasks in outlinks([[{hub}]]) where note.file.tags has #{tag} select text",
     "from tasks in #{tag} and type:{type} where note.file.tags has #{tag} select text",
+    // Under `not done` the source is asked of the list's notes, so each is here too.
+    "from tasks in notes where not done and note.file.tags has #{tag} select text",
+    "from tasks in assets where not done and note.file.tags has #{tag} select text",
+    "from tasks in not type:{type} where not done and note.file.tags has #{tag} select text",
+    "from tasks in #permanent where not done and note.file.tags has #{tag} select text",
+    "from tasks in #{tag} or type:{type} where not done and note.file.tags has #{tag} select text",
+    "from tasks in type:{type} where not done and note.file.tags has #{tag} select text",
+    "from tasks in folder:\"{folder}\" where not done and note.file.tags has #{tag} select text",
+    "from tasks in backlinks([[{hub}]]) where not done and note.file.tags has #{tag} select text",
+    "from tasks in outlinks([[{hub}]]) where not done and note.file.tags has #{tag} select text",
+    // Lets that decide the rows, beside the list of the open tasks.
+    "from tasks where not done and note.file.tags has #{tag} let d = due select text sort d",
+    "from tasks where not done and note.file.tags has #{tag} let a = due let b = a select text \
+     sort b desc",
+    "from tasks where not done and note.file.tags has #{tag} let d = due where d < 2026-06-01 \
+     select text sort due",
+    "from tasks where not done and note.file.tags has #{tag} let r = rollup(out, count) \
+     select text, r sort r desc",
+    "from tasks where not done and note.file.tags has #{tag} let r = rollup(out, count) \
+     let t = note.title select text, r, t sort t",
 ];
 
 /// The `file.path` of every row of a source.
@@ -587,11 +607,12 @@ fn reads_of_tasks(vault: &Vaulted, compiled: &Compiled) -> Vec<String> {
         .collect()
 }
 
-/// ADR-0022 Amendment 6: a `not done` query that asks about a tag of the note reads
-/// open tasks alone, however many done ones their notes hold. By the plan, with
-/// statistics taken now, with none, and with those from before the tasks were done.
+/// ADR-0022 Amendment 6: a `not done` query that asks about a tag of the note lists
+/// the notes from `ix_tasks_open` and reads their tasks note by note, from
+/// `ix_tasks_note`. By the plan, with statistics taken now, with none, and with those
+/// from before the tasks were done.
 #[test]
-fn an_open_task_query_reads_no_done_task() {
+fn an_open_task_query_lists_its_notes_from_the_open_tasks() {
     let vault = tempfile::tempdir().expect("vault");
     let index = tempfile::tempdir().expect("index");
     // Twenty notes with nearly all the tasks, and many notes with a few.
@@ -606,6 +627,7 @@ fn an_open_task_query_reads_no_done_task() {
     let queries = [
         "from tasks where not done and note.file.tags has #hot select text, note.title sort due",
         "from tasks in #hot where not done and note.file.tags has #hot select text",
+        "from tasks where not done and note.file.tags has #hot let d = due select text sort d",
     ];
     let holds = |statistics: &str| {
         let context = Context {
@@ -619,10 +641,13 @@ fn an_open_task_query_reads_no_done_task() {
             let compiled = compile(query, &context).expect(query);
             let reads = reads_of_tasks(&built, &compiled);
             assert_eq!(reads.len(), 2, "{statistics}: {query}: {reads:?}");
-            assert!(
-                reads.iter().all(|r| r.contains("INDEX ix_tasks_open")),
-                "{statistics}: {query}: {reads:?}"
-            );
+            for index in ["ix_tasks_open", "ix_tasks_note"] {
+                assert_eq!(
+                    reads.iter().filter(|r| r.contains(index)).count(),
+                    1,
+                    "{statistics}: {query}: {reads:?}"
+                );
+            }
             same(&built, query);
         }
     };
