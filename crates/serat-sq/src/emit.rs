@@ -1012,6 +1012,12 @@ fn assemble(
 
     let mut indexes = source.as_ref().map_or_else(Vec::new, |s| s.indexes.clone());
     let full_scan = indexes.is_empty() && !open_tasks;
+    // A tag condition and `file.tags` read a note's own entries of this index
+    // (ADR-0022 Amendment 5). It drives no source, so it is listed only after
+    // `full_scan` is settled. No text of the query is in the SQL.
+    if sql.contains("l.kind = 'tag'") {
+        indexes.push("ix_links_tag");
+    }
     if open_tasks {
         indexes.push("ix_tasks_open");
     }
