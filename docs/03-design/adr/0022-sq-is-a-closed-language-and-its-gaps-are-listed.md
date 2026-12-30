@@ -649,6 +649,7 @@ The differences between the medians are smaller than the noise floors, 0.3 to 1.
 2. **The note is asked once in a task query: accepted, but narrowed, and with another statement under `not done`.** All of these must hold:
    - a `where` condition, joined by `and` at the top, looks something up about the note and reads no column of the task;
    - every other such condition is a lookup of that kind, or reads `done` alone;
+   - **the query reads no early field,** a field of the note that a `where`, `sort`, view `group by` or `on` needs. With one, the statement of `main` stays, and only decision 3 changes it: see *With a sort by a note field*;
    - **no index can drive the `from` source:** there is none, or its `indexes` are empty. A `type:`, `folder:`, `backlinks` or `outlinks`, alone, under `and`, or in an `or` of nothing else, keeps the order of before.
 
    **The last condition is missing in `c0e82f1`,** which looks at `where` only. `from tasks in backlinks([[x]])` therefore lists the notes of every task first, and a selective source takes 8 ms in place of 0.3.
@@ -666,7 +667,7 @@ The differences between the medians are smaller than the noise floors, 0.3 to 1.
      SELECT n.id AS note_id, <the note's columns that the query reads>
      FROM (SELECT DISTINCT +note_id AS note_id FROM tasks k WHERE (k.done = 0)) AS t0
      CROSS JOIN notes n ON n.id = t0.note_id
-     LEFT JOIN notes a ON a.sidecar_path = n.path <the joins of early fields>
+     LEFT JOIN notes a ON a.sidecar_path = n.path
      WHERE <the source> AND <the lookups about the note>),
    base AS NOT MATERIALIZED (        -- reads open tasks only
      SELECT ... FROM tasks k CROSS JOIN nf ON nf.note_id = k.note_id WHERE (k.done = 0))
@@ -717,11 +718,44 @@ Measured on copies of the tagged variant with `done` changed. Fastest / median o
 
 **A source that no index drives is accepted.** `tasks in not notes` goes from 5 ms to 11 beside `not done`, and from 5 to 7 beside `done`: the list of notes costs that much whatever the source is. But `not notes` can never return a task, since every task is in a note. The sources of this kind that do, `assets` for a sidecar's tasks, a tag, or `not type:`, gain: `assets` went from 30 to 23 ms and, in the form of `c0e82f1`, `#seldom` from 52 to 23 and `not type:area` from 52 to 28. Excluding `not notes` by name would add a rule for a query with no answer.
 
+### With a sort by a note field
+
+**An early field keeps `main`'s lowering (#338), with or without a lookup beside it.** `main` already lists each note once there, to join its fields, and asks the lookup once for each note. So the ruled form has nothing left to save when most tasks are open, and it pays for a join of 50,000 tasks to a wide list, in the order of `due`.
+
+`where not done and note.file.tags has #hot ... sort note.status`, p50 / p95 in ms, measured by #349's author:
+
+| Vault | `aa577ac`, as `main` | The form for `not done` |
+|---|---|---|
+| Most tasks open | **37.6 / 42.4** | 51.6 / 58.8 |
+| the same, no statistics, p50 | **42.6** | 53.9 |
+| 59 open among many | **8.2 / 9.5** | 0.4 / 0.5 |
+
+**Against the 100 ms, on a slow Windows runner.** The closest hosted row, `open-tasks-sort-by-note-field`, reads about 1.9 times its local p50 there (67.8 ms against 36). By that factor, which is an estimate:
+
+| | Most tasks open | 59 open |
+|---|---|---|
+| `main`'s form | 71 / 81 | 16 / 18 |
+| The form for `not done` | **98 / 112** | 1 / 1 |
+
+One choice risks the budget on an ordinary vault; the other costs some milliseconds where the query is cheap. A second run, on a busier machine, gave the same order: 47 and 67 ms p50 with most tasks open. With few open, the worst p95 of `main`'s form was 14 ms, for a note with 30,000 done tasks and no statistics.
+
+**The same without a lookup (#358): no change.** rust-core-dev measured `main` as it is, p50 in ms:
+
+| `not done`, sorted by a note field | Before #338 | `main` | The form for `not done` |
+|---|---|---|---|
+| Most tasks open | 58 | **36** | 64 |
+| the same, with a text condition | 44 | **29** | 86 |
+| 59 open, one note with 30,000 done tasks | 0.5 | **4.5** | 0.6 |
+
+`main` does read the done tasks of its notes, as was suspected. The worst p95 with few open tasks was 13 ms, so it needs no fix.
+
+**A third form was tried:** `main`'s order, with the lookup asked before the fields are joined. It read 40 ms p50 against 47 with most tasks open, and no better than `main` with few open and no statistics. Not taken: it is a third statement to keep equal, for a row already under the limit. It is the first candidate if a hosted run shows this shape over it.
+
 ### Is the margin enough for four tags by `or`?
 
 **Not with `c0e82f1` alone.** Run 52834715290 read 43.1 / 52.9 ms on windows-latest, and 34.5 / 42.5 for the open tasks, but its runner was faster. Over 13 rows that #349 does not mean to change, the slow run 52826203772 took 1.82 times as long at p50 and 1.85 at p95. Scaled to it, four tags are at about 78 / 98 ms and the open tasks at about 63 / 79: a gain at p50 of about 32% and 43%, as here. These are estimates. The ratio ranged from 1.61 to 2.20 between rows, so 98 may as well be over 100.
 
-Decision 3 took another 26% to 32% off the p50 here, and 19% to 29% off the p95. That would put four tags at about 70 to 80 ms p95 on that slow runner. It is a prediction, and condition 3 below tests it. The open tasks have the margin already, also with the statement ruled for `not done`.
+Decision 3 took another 26% to 32% off the p50 here, and 19% to 29% off the p95. That would put four tags at about 70 to 80 ms p95 on that slow runner. It is a prediction, and condition 3 below tests it. The open tasks look better, but see the control rows in condition 3.
 
 ### The grouped pass (#332)
 
@@ -747,8 +781,18 @@ It holds for either reason to have `nf`, an early field (#338) or a lookup (#349
 ### Before #349 merges
 
 1. Decisions 2 and 3 are in the code and in lowering.md §4 and §5, whose text today states the wider condition.
-2. Tests: `per_note` is false for a note tag beside each of `type:`, `folder:`, `backlinks`, `outlinks` and `#x and type:`, and true for no source, `not type:`, `#x` and `#x or type:`. The plan of the `not done` statement reads `tasks` through `ix_tasks_open` alone, with fresh statistics, with none, and with those from before most tasks were done. `lowering_diff` runs the task queries on an index with few open tasks too, and gets those sources, and a frontmatter tag in capitals, with a non-ASCII letter, and at each edge of the subtag range.
-3. Hosted windows-latest, the first two runs of the merge head, both quoted: the two rows are at or below 100 ms p95. The PR also scales them to run 52826203772 by the median ratio of the same 13 rows, and **scaled they are at or below 84 ms.** That is 100 divided by 1.19, the distance from the median ratio, 1.85, to the largest, 2.20. A miss is not rerun away: it comes back here.
+2. Tests. Without an early field, `per_note` is false for a note tag beside each of `type:`, `folder:`, `backlinks`, `outlinks` and `#x and type:`, and true for no source, `not type:`, `#x` and `#x or type:`. `not done`, `done` or neither, with a note tag **and** a sort by a note field, gives the statement of `main` but for `NOCASE`. The plan of the `not done` statement, without an early field, reads `tasks` through `ix_tasks_open` alone, with fresh statistics, with none, and with those from before most tasks were done. `lowering_diff` runs the task queries on an index with few open tasks too, and gets those sources, and a frontmatter tag in capitals, with a non-ASCII letter, and at each edge of the subtag range.
+3. Hosted windows-latest, the first two runs of the merge head, both quoted: the two rows are at or below 100 ms p95. The PR also scales their p95 to run 52826203772 by the median p95 ratio of the control rows below, and **scaled they are at or below 84 ms.** That is 100 divided by 1.19. A miss is not rerun away: it comes back here.
+
+   **The control rows,** named on 2026-12-30, before any hosted figure of the new head was read. The 13 rows of the first text do not serve: decision 3 changes every statement with a tag. These ten have no tag and read 20 to 100 ms p50 in the slow run, so that neither timer noise nor an exempt rollup decides:
+   - `all-notes-paged`, `all-notes-sort-by-field`, `all-notes-shown-rollup`, `all-notes-sort-by-rollup-remainder`;
+   - `group-by`, `group-by-two-keys`;
+   - `folder-sort-by-rollup`, `folder-sort-by-in-rollup`;
+   - `open-tasks`, `open-tasks-sort-by-note-field`.
+
+   Their SQL is the same, byte for byte, in `aa577ac` and `28e1151`; the PR shows that it still is at the merge head. A row whose SQL differs is left out, and named.
+
+   **The limit stays at 84,** set before these rows were chosen. In the two earlier runs their p95 ratios had a median of 1.34 and 1.98, and the largest was 1.18 and 1.12 times the median, so 1.19 still covers them. They scale `c0e82f1` higher than the 13 rows did: four tags to about 105 ms p95 and the open tasks to about 84. So the first is over the limit without decision 3, and the second has little room.
 
 ### Options considered
 
@@ -763,6 +807,8 @@ It holds for either reason to have `nf`, an early field (#338) or a lookup (#349
 
 ### Objections recorded
 
-**code-reviewer, on `c0e82f1` and the first text:** `done` can itself be selective, and the first text of decision 2 let the notes drive beside it. Accepted; see *Few open tasks among many done*. The review also confirmed decisions 1 and 3: the shared `EXISTS` was never slower (four tags by `or` fell from 111,000 pages to 52,000), 17,998 fuzzed comparisons were equal, and `NOCASE` agreed with `lower` on 16 tags as the parser stores them. **Not ruled here:** a task query with an early field and no lookup (#338, on `main`) also lists its notes with a plain `DISTINCT note_id`, so it may have the same fault with few open tasks. It was not measured and needs a task.
+**code-reviewer, on `c0e82f1` and the first text:** `done` can itself be selective, and the first text of decision 2 let the notes drive beside it. Accepted; see *Few open tasks among many done*. The review also confirmed decisions 1 and 3: the shared `EXISTS` was never slower (four tags by `or` fell from 111,000 pages to 52,000), 17,998 fuzzed comparisons were equal, and `NOCASE` agreed with `lower` on 16 tags as the parser stores them.
+
+**rust-core-dev, building #349:** the ruled form is slower for a query that also sorts by a note field. Accepted; see *With a sort by a note field*. The measurement of #358 settles the case without a lookup, which the text before this left open.
 
 No other teammate was consulted beyond the author's note on `base`. To confirm: rust-core-dev decisions 2 and 3, code-reviewer the selective sources, product-analyst whether the price should follow the plan.
