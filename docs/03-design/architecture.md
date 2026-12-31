@@ -2574,11 +2574,10 @@ Everything else opens a tag, as today. Only the bytes in front are looked at, so
 - **A heading** with `#`, `|`, `[`, `]]` or a `]` at its end, or with `^` as its first character, is not linked. `[[Note#C# basics]]` means a heading `basics` below `C`. A `^` further on is fine.
 - **A block id** has only letters, digits and `-`, and is always safe.
 
-**What the user sees** (frontend-designer may change the words; `ui/screens/file-tree.md` and `ui/screens/editor.md` then follow):
+**What the user sees** is settled in `ui/screens/editor.md`, *A link that cannot be written*, and for the tree in `ui/screens/file-tree.md`, *A file that cannot be linked*: the reasons, the entry in the list, the greyed `Insert link`, the strip line. Three things there rest on this ruling:
 
-- **In the completion list** the entry keeps its place in the ranking, in `text-secondary`, and its detail is the reason: `cannot be linked: # in the name`. The others are `# in a folder's name`, `# in the heading`, with the character that stands in the way, and `a space at the start or end of the name`. It is not left out, because the user would look for a note that seems to be gone. Choosing it writes nothing, keeps what was typed, closes the list and puts the line below on the status strip.
-- **Insert link** is greyed in the menu and the palette with the reason: `This file cannot be linked: # in its name.` The chord puts on the strip: `"C# notes" cannot be linked: # in its name. Rename it to link to it.`
-- **Dragging** such a row drops nothing and gives the same line.
+- **The entry is shown and not left out,** because the user would look for a note that seems to be gone. Choosing it writes nothing and leaves the undo history as it was.
+- **`Insert link` is greyed only when the text check alone decides it** (step 2). When only `resolve_links` can tell, it is enabled and answers on the strip.
 - After `[[C#` the list offers the headings of `C`, as it must. The entry for `C# notes` is seen after `[[C` or `[[no`.
 
 **Not changed:** links that are typed or already in a file, whatever they name (C-01); creating or renaming a file to such a name. Obsidian warns about such names when a file is named, from memory and not checked.
@@ -2607,7 +2606,7 @@ Everything else opens a tag, as today. Only the bytes in front are looked at, so
 | `pic.png`; `data.xlsx` | `![[pic.png]]`; `[[data.xlsx]]` |
 | `C# notes.md`, `x^2.md`, `p\|q.md`, `a[b.md`, `a]]b.md`, `C#1.png`, each with and without a note `C`, `x`, `p` | nothing, with the reason |
 | `C#/n.md`, with `n.md` | nothing: `# in a folder's name` |
-| ` sp.md` | nothing: the space |
+| ` sp.md` | nothing: `name starts with a space` |
 
 - *Alias `al` of `Note`:* `[[Note|al]]`, and `[[Note\|al]]` in a table row.
 - *Alias `x|y`:* `[[Note|x|y]]`, and `[[Note]]` in a table row.
