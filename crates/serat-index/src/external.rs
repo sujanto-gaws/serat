@@ -228,11 +228,11 @@ impl Reconciler {
             let reader = self.reader()?;
             paths
                 .iter()
-                .map(|path| Ok((row(&reader, path)?, descendants(&reader, path.as_str())?)))
+                .map(|path| row(&reader, path))
                 .collect::<Result<Vec<_>, IndexError>>()?
         };
         let mut flushed = 0;
-        for (path, (known, mut gone)) in paths.iter().zip(looked_up) {
+        for (path, known) in paths.iter().zip(looked_up) {
             self.pace(&outcome, &mut flushed)?;
             self.health.set_round_phase(RoundPhase::Lookup);
             match self.submit(source, parser, path, known.as_ref(), Some(is_echo))? {
@@ -246,6 +246,8 @@ impl Reconciler {
                     // The path itself, and everything beneath it: a directory that
                     // was deleted or renamed away arrives here as the path of the
                     // directory, which the index knows only by its children.
+                    // The connection is closed again at the end of this statement.
+                    let mut gone = descendants(&*self.reader()?, path.as_str())?;
                     if known.is_some() {
                         gone.push(path.clone());
                     }

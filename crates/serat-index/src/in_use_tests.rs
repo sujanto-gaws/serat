@@ -90,6 +90,7 @@ fn waits_for<T>(what: &str, dir: &Path, db: &Path, held: T, close: impl FnOnce(T
     let (done, finished) = channel();
     let root = dir.to_path_buf();
     // Kept open, so that a new file cannot take the old one's inode number.
+    #[cfg(unix)]
     let keep = std::fs::File::open(db).expect("open");
     let rebuild = std::thread::spawn(move || {
         let result = crate::rebuild::rebuild(&Empty, &NoParser, &root, &root);
@@ -113,6 +114,7 @@ fn waits_for<T>(what: &str, dir: &Path, db: &Path, held: T, close: impl FnOnce(T
     rebuild.join().expect("join").expect(what);
     #[cfg(unix)]
     assert_ne!(identity(db), before, "{what}: not rebuilt");
+    #[cfg(unix)]
     drop(keep);
 }
 
@@ -226,6 +228,7 @@ fn the_replaced_handles_writer_is_waited_for() {
         .expect("submit");
     assert!(hold.wait_reached(Duration::from_secs(10)));
     let before = identity(&db);
+    #[cfg(unix)]
     let keep = std::fs::File::open(&db).expect("open");
     let (done, finished) = channel();
     let root = dir.path().to_path_buf();
@@ -241,6 +244,7 @@ fn the_replaced_handles_writer_is_waited_for() {
         .recv_timeout(Duration::from_secs(20))
         .expect("the rebuild never finished");
     rebuild.join().expect("join").expect("rebuild");
+    #[cfg(unix)]
     drop(keep);
 }
 
@@ -351,5 +355,99 @@ fn a_round_holds_no_connection_while_it_reads_files() {
         .index_paths(&source, &NoParser, &|_, _| false, &paths)
         .expect("round");
     assert_eq!(*source.free.lock().expect("lock"), [true, true]);
+    handle.close().expect("close");
+}
+
+#[test]
+fn a_file_that_stays_held_leaves_the_old_index_in_service() {
+    let (dir, db) = built();
+    let mut handle = crate::IndexHandle::open(dir.path()).expect("open");
+    // As a damaged index kept once before: that must not be forgotten.
+    handle.distrust();
+    let before = identity(&db);
+    #[cfg(unix)]
+    let keep = std::fs::File::open(&db).expect("open");
+    let held = crate::rebuild::hold_against_removal(&db);
+
+    let started = Instant::now();
+    let failed = handle
+        .rebuild_in_place(&|| {}, &Empty, &NoParser, dir.path())
+        .expect_err("held");
+    assert!(started.elapsed() >= Duration::from_secs(2), "not retried");
+    assert!(
+        matches!(failed.error, IndexError::InUse { .. }),
+        "{:?}",
+        failed.error
+    );
+    let handle = failed.kept.expect("the old index");
+    assert_eq!(identity(&db), before, "not the old file");
+    assert!(!handle.opened_after_unclean_shutdown());
+    serat_core::IndexWriter::flush(&handle.writer()).expect("a writer runs");
+    drop(Lease::take(&db).expect("readers are let in"));
+    handle.close().expect("close");
+    let next = crate::IndexHandle::open(dir.path()).expect("reopen");
+    assert!(next.opened_after_unclean_shutdown(), "marked clean");
+    drop(held);
+    #[cfg(unix)]
+    drop(keep);
+    next.close().expect("close");
+}
+
+#[test]
+fn a_file_let_go_in_time_is_removed() {
+    let (dir, db) = built();
+    let handle = crate::IndexHandle::open(dir.path()).expect("open");
+    let held = crate::rebuild::hold_against_removal(&db);
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        drop(held);
+    });
+    let (handle, _) = handle
+        .rebuild_in_place(&|| {}, &Empty, &NoParser, dir.path())
+        .expect("rebuild");
+    release.join().expect("join");
+    handle.close().expect("close");
+}
+
+/// `index.db` is gone by then, so there is nothing to go back to.
+#[test]
+fn a_wal_that_stays_held_leaves_no_handle() {
+    let (dir, db) = built();
+    let handle = crate::IndexHandle::open(dir.path()).expect("open");
+    let _held = crate::rebuild::hold_against_removal(&db.with_file_name("index.db-wal"));
+    let failed = handle
+        .rebuild_in_place(&|| {}, &Empty, &NoParser, dir.path())
+        .expect_err("held");
+    assert!(failed.kept.is_none());
+    assert!(!db.exists());
+}
+
+/// The real thing: a handle that shares reading and writing but not deletion.
+#[cfg(windows)]
+#[test]
+fn a_file_opened_without_delete_sharing_leaves_the_old_index_in_service() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    const SHARE_READ_WRITE: u32 = 1 | 2;
+
+    let (dir, db) = built();
+    let handle = crate::IndexHandle::open(dir.path()).expect("open");
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(SHARE_READ_WRITE)
+        .open(&db)
+        .expect("open");
+    let failed = handle
+        .rebuild_in_place(&|| {}, &Empty, &NoParser, dir.path())
+        .expect_err("held");
+    assert!(
+        matches!(failed.error, IndexError::InUse { .. }),
+        "{:?}",
+        failed.error
+    );
+    let handle = failed.kept.expect("the old index");
+    drop(held);
+    let (handle, _) = handle
+        .rebuild_in_place(&|| {}, &Empty, &NoParser, dir.path())
+        .expect("rebuild");
     handle.close().expect("close");
 }

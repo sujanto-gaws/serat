@@ -68,7 +68,7 @@ fn open_reader(root: &Path, search: Option<&SearchSlot>) -> Result<Reader, Index
 /// # Before a runtime rebuild: call [`SearchSlot::close`]
 ///
 /// SQLite on Windows opens without delete sharing, so a held-open `index.db` makes the
-/// rebuild's `remove_file` fail (reported as `Corrupt`). Any code that deletes or
+/// rebuild's `remove_file` fail (reported as `InUse`). Any code that deletes or
 /// replaces the index file while the vault is open **must** call `close()` first.
 /// The one runtime rebuild, `AppState::rebuild_index`, calls [`SearchSlot::suspend`]
 /// (which closes and then refuses to reopen) and [`SearchSlot::resume`] after it.
@@ -104,7 +104,7 @@ impl SearchSlot {
     pub(crate) fn get(&self, path: &Path) -> Result<Arc<SearchConn>, serat_core::IndexError> {
         let mut slot = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
         if self.suspended.load(Ordering::SeqCst) {
-            return Err(serat_core::IndexError::Corrupt {
+            return Err(serat_core::IndexError::InUse {
                 message: "the index is being rebuilt".to_owned(),
             });
         }
