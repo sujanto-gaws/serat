@@ -124,12 +124,16 @@ function blocksOf(node: SyntaxNode): SyntaxNode[] {
 export function blockOffsetsById(raw: string, subpath: string): { caret: number; top: number } | null {
   if (!subpath.startsWith("^")) return null;
   const id = subpath.slice(1);
+  if (raw.startsWith("\uFEFF")) {
+    // The parser takes the mark off before it reads; a space in its place would count as indentation.
+    const found = blockOffsetsById(raw.slice(1), subpath);
+    const past = (at: number): number => (at > 0 ? at + 1 : 0);
+    return found && { caret: past(found.caret), top: past(found.top) };
+  }
   let doc = raw.replace(/\r\n/g, "\n");
   const lines = linesOf(doc);
   const body = lines[bodyStart(doc, lines)]?.start ?? doc.length;
   doc = doc.slice(0, body).replace(/[^\n]/g, " ") + doc.slice(body); // frontmatter blanked, offsets kept
-  // With no properties a byte order mark is still there, and Lezer would see no list or heading behind it.
-  doc = doc.replace(/^\uFEFF/, " ");
   const lineStart = (pos: number): number => doc.lastIndexOf("\n", pos - 1) + 1;
 
   /** The match, if the id ends `block`: its last leaf, when that is text. `outer` is what the id names. */
