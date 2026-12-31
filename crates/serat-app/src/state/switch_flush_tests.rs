@@ -11,8 +11,8 @@ use super::{AppState, OpenHooks};
 use crate::cli::Boot;
 use crate::ipc::{
     AppClosing, ClosingCancelled, FlushAckArgs, IndexRead, IndexState, IndexStatus, IpcError,
-    NoteBufferArgs, OpenVaultArgs, Patch, Pos, ReadFileArgs, SavePatchArgs, SearchArgs,
-    SearchOutcome,
+    NoteBufferArgs, OpenVaultArgs, Patch, Pos, ReadFileArgs, RetryIndexArgs, SavePatchArgs,
+    SearchArgs, SearchOutcome,
 };
 use crate::settings::Settings;
 use crate::startup::Startup;
@@ -678,4 +678,98 @@ fn a_switch_refused_during_a_rebuild_leaves_the_rebuild_and_the_vault() {
             }) if !items.is_empty()
         )
     });
+}
+
+/// The open vault's index gone as after a failed open: no handle, and `Unavailable`
+/// (#394).
+fn make_index_unavailable(state: &AppState) {
+    state.release_index();
+    let publisher = state.rebuild_parts().expect("open").publisher;
+    publisher.publish(IndexState::Unavailable {
+        message: "gone".into(),
+        path: "index".into(),
+    });
+    assert!(matches!(
+        state.index_status().state,
+        IndexState::Unavailable { .. }
+    ));
+}
+
+fn try_again(state: &AppState, vault_id: &str) -> Result<(), IpcError> {
+    state.retry_index(&RetryIndexArgs {
+        vault_id: vault_id.into(),
+    })
+}
+
+/// The index comes back, and a save made now is found by search.
+fn assert_index_back(switch: &Switch) {
+    wait_until("Ready", || {
+        matches!(switch.state.index_status().state, IndexState::Ready { .. })
+    });
+    switch
+        .state
+        .save_patch(&switch.patch("wombatterm "))
+        .expect("saved");
+    wait_until("the save in the index", || {
+        matches!(
+            switch.state.search(SearchArgs {
+                query: "wombatterm".into(),
+                offset: 0,
+                limit: 10,
+            }),
+            Ok(IndexRead::Ready {
+                value: SearchOutcome::Hits { items },
+            }) if !items.is_empty()
+        )
+    });
+}
+
+#[test]
+fn try_again_works_after_a_refused_switch() {
+    let switch = Switch::new(LONG, Editor::Says(false));
+    make_index_unavailable(&switch.state);
+    assert!(matches!(switch.choose_b(), Err(IpcError::VaultNotClosed)));
+    try_again(&switch.state, &switch.a_id).expect("retry");
+    assert_index_back(&switch);
+}
+
+#[test]
+fn try_again_pressed_during_a_switch_waits_for_the_refusal() {
+    let switch = Switch::new(SHORT, Editor::Silent);
+    make_index_unavailable(&switch.state);
+    std::thread::scope(|scope| {
+        let switching = scope.spawn(|| switch.choose_b());
+        wait_until("app://closing", || !switch.sent().is_empty());
+        try_again(&switch.state, &switch.a_id).expect("retry");
+        // The switch holds `opening` until after it has withdrawn its question.
+        assert_eq!(
+            switch.sent().last(),
+            Some(&Sent::Cancelled(switch.a_id.clone(), 1))
+        );
+        assert!(matches!(
+            switching.join().expect("switch"),
+            Err(IpcError::VaultNotClosed)
+        ));
+    });
+    assert_index_back(&switch);
+}
+
+#[test]
+fn a_late_try_again_for_the_old_vault_does_not_touch_the_new_one() {
+    let switch = Switch::new(LONG, Editor::Says(true));
+    make_index_unavailable(&switch.state);
+    switch.choose_b().expect("switched");
+    wait_until("Ready", || {
+        matches!(switch.state.index_status().state, IndexState::Ready { .. })
+    });
+    // So that a try that did reach B would show.
+    make_index_unavailable(&switch.state);
+    assert!(matches!(
+        try_again(&switch.state, &switch.a_id),
+        Err(IpcError::VaultNotFound { .. })
+    ));
+    assert!(matches!(
+        switch.state.index_status().state,
+        IndexState::Unavailable { .. }
+    ));
 }
