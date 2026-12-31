@@ -23,7 +23,9 @@
 # an unconfined crash leaves no report. It has arms with error mode 0x3 too. Where the first
 # unconfined crashes leave no report, a second try runs with the default consent set to "all
 # data" (Consent\DefaultConsent = 4), which is put back like the rest. -Part runs one part
-# alone.
+# alone, and "all" both, which is what the script does when no part is named. ci.yml names
+# one: "dumps" on a dispatch unless another is chosen, because a hosted
+# runner leaves no report even of its unconfined control, so "reports" exits 1 there.
 
 param([ValidateSet("all", "dumps", "reports")] [string] $Part = "all")
 
