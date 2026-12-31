@@ -448,6 +448,61 @@ fn a_folder_swapped_during_an_attempt_vouches_for_nothing() {
     }
 }
 
+/// The pause holds after every look, not only until it has passed once.
+#[test]
+fn saves_after_the_pause_look_for_the_token_once() {
+    let f = Fixture::new();
+    let pause = Duration::from_secs(2);
+    let (tx, steps) = channel();
+    let keeper = f.vault.keep_folder_token_with(pause, move |step| {
+        let _ = tx.send(step);
+    });
+    idle(&steps);
+    std::thread::sleep(pause + Duration::from_millis(200));
+    for _ in 0..10 {
+        f.save("top.md").expect("save");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    let looks = steps.try_iter().filter(|&s| s == Step::Waiting).count();
+    // One; more only if the machine took the whole pause for these saves.
+    assert!((1..=3).contains(&looks), "{looks} looks for ten saves");
+    drop(keeper);
+}
+
+/// Once a token is written there are two proofs again.
+#[test]
+fn a_later_success_ends_the_one_proof() {
+    let f = Fixture::new();
+    fs::write(f.root.join(".serat"), "a file").expect("in the way");
+    let (keeper, steps) = keep(&f, |_| {});
+    idle(&steps);
+    fs::remove_file(f.root.join(".serat")).expect("out of the way");
+    f.save("top.md").expect("save");
+    idle(&steps);
+    assert_eq!(f.tokens(&f.root).len(), 1);
+    another_identity(&f, false);
+    assert_eq!(said(f.save("top.md")), NOT_RECOGNISED);
+    drop(keeper);
+}
+
+/// A mount point that cannot be written, as one owned by root: what fails there says
+/// nothing about the vault.
+#[test]
+fn a_write_that_fails_in_another_folder_does_not_leave_one_proof() {
+    let f = Fixture::new();
+    let (root, away) = (f.root.clone(), f.dir.path().join("away"));
+    let (keeper, steps) = keep(&f, move |step| {
+        if step == Step::Directory && !away.exists() {
+            fs::rename(&root, &away).expect("move");
+            fs::create_dir(&root).expect("mount point");
+            fs::write(root.join(".serat"), "a file").expect("in the way");
+        }
+    });
+    idle(&steps);
+    assert_eq!(said(f.new_note("new.md")), NOT_RECOGNISED);
+    drop(keeper);
+}
+
 #[test]
 fn closing_removes_the_token() {
     let f = Fixture::new();

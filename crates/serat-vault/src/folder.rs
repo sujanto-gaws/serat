@@ -291,10 +291,11 @@ impl Vault {
             state.saved = false;
             let token = state.token.clone();
             drop(state);
+            // The pause runs from every look, not only from an attempt.
+            last = Instant::now();
             let there =
                 token.is_some_and(|name| fs::symlink_metadata(self.token_path(&name)).is_ok());
             if !there {
-                last = Instant::now();
                 self.attempt_token(stop, hook);
             }
             hook(Step::Waiting);
