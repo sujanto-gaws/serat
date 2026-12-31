@@ -2,6 +2,7 @@
 // rows already received: no query is built or rewritten (C-03) and nothing is written (C-04).
 
 import { parseLinkInner } from "@/editor/linkState";
+import { wholeLink } from "@/editor/linkText";
 import type { BlockMemory } from "@/editor/queryRunner";
 import type { QueryAnswer } from "@/ipc/generated/QueryAnswer";
 import type { QueryColumnKind } from "@/ipc/generated/QueryColumnKind";
@@ -22,9 +23,9 @@ export function numericValue(value: QueryValue): number | null {
 function label(value: QueryValue): string {
   if (Array.isArray(value)) return value.map(label).join(", ");
   const text = String(value);
-  const wiki = /^!?\[\[([^[\]\n]+)\]\]$/.exec(text);
-  if (!wiki) return text;
-  const link = parseLinkInner(wiki[1]);
+  const inner = wholeLink(text);
+  if (inner === null) return text;
+  const link = parseLinkInner(inner);
   return link.display ?? link.target;
 }
 

@@ -18,6 +18,8 @@
 import { Tag, tags } from "@lezer/highlight";
 import type { InlineContext, InlineParser, MarkdownConfig } from "@lezer/markdown";
 
+import { closeOfLink } from "@/editor/linkText";
+
 const CH_BANG = 33; // '!'
 const CH_LBRACKET = 91; // '['
 const CH_CARET = 94; // '^'
@@ -43,7 +45,8 @@ const wikiLinkAndEmbed: InlineParser = {
       return -1;
     }
     const contentStart = bracketStart + 2;
-    const closeRel = cx.text.indexOf("]]", contentStart - cx.offset);
+    // A `[` before the `]]` means no link here, as the index reads it (#415).
+    const closeRel = closeOfLink(cx.text, contentStart - cx.offset);
     if (closeRel < 0) {
       return -1;
     }
