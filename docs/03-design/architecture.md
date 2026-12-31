@@ -2565,7 +2565,7 @@ Everything else opens a tag, as today. Only the bytes in front are looked at, so
 | `[t](<C# notes.md>)` | note `C` |
 | `[t](<x^2.md>)`, `[t](<p\|q.md>)`, `[t](<a[b.md>)` | the right note |
 
-`#` is the likeliest of these characters, and for it nothing works. For the others the index has the backlink, but the editor neither marks nor follows a Markdown link to a note, so the user would get a link that does nothing. `[[x^2#]]` was looked at too: it reaches the note and is drawn as a missing heading. **When Serat reads encoded addresses and its editor follows them (*Open design questions*), step 4 writes the Markdown link instead,** in the same function.
+`#` is the likeliest of these characters, and for it nothing works. For the others the index has the backlink, but the editor neither marks nor follows a Markdown link to a note, so the user would get a link that does nothing. `[[x^2#]]` was looked at too: it reaches the note and is drawn as a missing heading. **When Serat reads encoded addresses and its editor follows them, step 4 writes the Markdown link instead,** in the same function; how it is written is in *Ruling (task #437)* below.
 
 **Aliases, headings, blocks:**
 
@@ -2617,6 +2617,123 @@ Everything else opens a tag, as today. Only the bytes in front are looked at, so
 - In the list: the refused entry is there, in its place, with its reason; choosing it leaves the text and the undo history as they were.
 - Before `Ready`: an attachment in a folder is written with its path. When another note is opened while Insert link waits, nothing is written.
 - FR-EDT-03's own test, which resolves every inserted link again, gets the names of the first table.
+
+**Ruling (task #437, 2026-12-31, not built; `INDEX_VERSION` 21, together with #438): a Markdown link or image that names a file of the vault is a link to that file.** Serves FR-NAV-04, FR-EDT-03, NFR-CMP-01, US-03; ADR-0008, ADR-0002, C-01, C-03.
+
+*Today* `[t](my%20note.md)`, `[t](../x.md)` and `[t](./x.md)` lead nowhere, `![a](x.png)` gives no row at all, and neither the editor nor the preview follows a Markdown link to a note.
+
+**How an address is read.** The Markdown reader first removes what is Markdown: `<…>`, a title, backslashes, entities; and it puts in the address of a reference link (`[t][r]`, `[t]`). What is left goes through these steps, in this order:
+
+1. **Outside or not.** An address that starts with `//`, or with a scheme (a letter, then letters, digits, `+`, `-`, `.`, then `:`), is outside: `https:`, `mailto:`, `file:`, `obsidian:`, `C:`. It is never looked for in the vault. Autolinks (`<https://…>`, `www.…`) are always outside. This is decided before decoding, so a file `Plan: one.md` is written `Plan%3A%20one.md` or `./Plan: one.md`.
+2. **The part after the first `#`** is the heading, or with `^` first the block. `%23` does not split.
+3. **Decoding.** `%XX` is decoded, once, in both parts, character by character. What is not valid UTF-8, or not two hex digits, stays as it is written: `100%.md`, `%FF.md`. `%2F` becomes a `/` like any other.
+4. **The file part, after decoding:**
+
+| It is | Looked for |
+|---|---|
+| empty (`#Heading`) | the note itself; like `[[#Heading]]` it is no backlink |
+| starts with `./` or `../` | that path from the note's folder, nothing else |
+| starts with `/` | that path from the top of the vault, nothing else |
+| anything else | first from the note's folder, then as a wikilink is: from the top of the vault, then, if it has no `/`, by file name, shortest path first |
+| goes above the top of the vault on the way | nowhere, for that place |
+| ends in `/`, `/.` or `/..`, or has `//` in it | nowhere |
+
+Each path is tried as written and with `.md` added, and capitals do not count (`fold_case`), as for wikilinks. Spaces at the ends are part of the name. A `?` is an ordinary character.
+
+- **No address leaves the vault.** It is only compared with paths the index or the tree already has; none is opened from its text. `..%2F..%2Fetc%2Fpasswd` is decoded first and then names nothing. What opens is the path that was found, through the containment functions as always (NFR-SEC-06).
+- **A file that is really called `q%20r.md`** is written `q%2520r.md`. Today `[t](q%20r.md)` reaches it; from version 21 on it reaches `q r.md`. One meaning per address is worth more than that rare name.
+- **Headings are compared by their text.** `#my-heading`, as GitHub makes it, opens the note and is shown as a missing heading.
+
+**Why the note's folder comes first.** Other Markdown programs read an address from the file it stands in, and the vault has to work without Serat (design goal 1). The other places come after it because addresses from the top of the vault and by name alone are found today and must not be lost. The order only matters when both files exist.
+
+*Obsidian, from memory and not checked:* it decodes the address; it can write addresses from the folder, from the top, or the shortest; and without `./` it takes an exact path from the top before a file in the note's folder. If so, it differs from this rule for `[t](b.md)` in `p/n.md` when `b.md` and `p/b.md` both exist. To be tried in Obsidian with those three files before the owner's vault is moved. Changing the order later costs one more version.
+
+**One answer.** The rule is one pure function in serat-core: the note's path and the address go in; out come "outside", "nothing", or two paths, `near` (from the note's folder, or the only place allowed) and `plain` (as a wikilink). serat-index stores them, `resolve_links` asks with them, and the front end never works out a path itself.
+
+- **Contract:** `ResolveLinksArgs` gets `addresses: Vec<String>`, empty if absent. The answers come after those for `targets`, in order; the limit of 1,000 is for both together. `LinkResolution` stays as it is; an outside address has no path.
+- **R6 and `PathResolver`** take the pair: `near` first, then `plain`. Before `Ready` the tree answers by the same order.
+
+**What is stored.**
+
+- `links` gets a column `dst_near`, the folded `near`; empty for wikilinks, tags, outside addresses, and when it equals `plain`. `dst_fold` is `plain`, and NULL when there is none. `dst_path` stays the address as written, without its `#` part.
+- An image is a row of kind `md` like a link, with its alt text as alias. So a picture shown with `![a](x.png)` lists the note as a backlink.
+- An outside address keeps its row and gets neither key. It is no longer looked for.
+- One partial index, `ix_links_near` on `links(dst_near) WHERE dst_near IS NOT NULL`, dropped and made again by the bulk load like the others.
+- SQ sees only `dst_note`, so `links_to` and backlinks gain without a change.
+
+**How resolution changes.** The four statements of `resolve.rs` keep their text, except for one added condition. New is a pass by `dst_near`:
+
+1. *Rebuild, and a saved note's own links:* the near pass first, then the pass of today for what is left.
+2. *A file appears:* the near pass for its path (with and without `.md`), then INBOUND and RIVALS. RIVALS leaves alone a link whose `near` names a file.
+3. *A file goes:* the near pass for its path; then the plain rule for the links with that `near` that now have no target; then INBOUND.
+4. *A note moves to another folder:* also, its own `md` rows get new keys from `dst_path` and are resolved again. Its text is not changed, so an address from the old folder may now lead nowhere, as in any other program. When Serat learns to move notes, that task has to rewrite them.
+
+**Cost.** Measured on a copy of the 20k vault's index with the SQL above, on a busy machine and outside Serat; the budgets run in CI with the build.
+
+| | Result |
+|---|---|
+| Links | 220,367, of which 1,392 `md`, all plain paths from the top; 1,302 get a `dst_near` |
+| Near pass in a rebuild | 0.5 to 13 ms, beside 3.1 to 3.6 s for the pass of today, which stays the same |
+| Making `ix_links_near` | 16 ms |
+| If all 213,491 wikilinks had a `dst_near` that finds nothing | 0.15 to 0.2 s |
+| A file appears that no `near` names | 0.004 ms median |
+
+One statement for both keys instead of two passes was tried too: 3.7 to 5.8 s against 3.2 to 4.8 s for today's, so it was dropped. Steps 2 to 4 were tried on 400 random small vaults with 40 changes each: after every change the links were the same as after a full pass. Without the RIVALS condition 384 vaults went wrong, without the middle step of 3 it was 44, without 4 it was 387.
+
+**When #436 step 4 writes such a link.** Once both briefs below are on `main`, a file that no wikilink can name gets `[C# notes](../C%23%20notes.md)`:
+
+- The path goes from the note's folder, with `../` where needed. Every other program reads it the same way.
+- In the address every ASCII character is encoded except letters, digits and `-`, `.`, `_`, `~`, `/`; so is every space and control character of any script. Other letters stay readable: `é.md`.
+- In the text a `\` goes before `\`, `[`, `]`, `#`, `|`, `` ` ``, `*`, `_`, `<`, `&`, `~`, `$` and `!`. `\#` matters: `[a #b](x.md)` would give the note a tag `b`.
+- A heading that a wikilink cannot carry is encoded the same way. Only one that starts with `^` still cannot be linked.
+- It is read back like every other form (steps 2 and 3), through `addresses`. The refusals for files then go from `editor.md` and `file-tree.md`; frontend-designer changes them with that task.
+
+*Brief, rust-core-dev (serat-core, -parse, -index; the few lines in serat-app and the contract go with it). One PR on version 20, after it is on `main`, with #438:*
+
+- serat-core: the function above, and the split at `#` with decoding. No new dependency. Table tests from the shared list.
+- serat-parse: `collect_markdown_links` also takes `NodeValue::Image`; the heading and block are decoded; the file part stays as written.
+- serat-index: `dst_near`, `ix_links_near`, `INDEX_VERSION` 21 with its own pinned pair of hashes, `insert_link`, the passes, the move of a note, R6, `PathResolver`.
+- serat-app: `addresses` in `resolve_links`; the generated types.
+- Tests: the table below through the parser, the index and `resolve_links`, before and after `Ready`; an index kept up through random adds, deletes and moves equals a rebuilt one, with `md` links in it; the plan test covers the new statements; the pinned notes get one `%20`, one `../` and one image.
+- Benchmark: the generator writes no address that is encoded or starts from the note's folder. test-engineer adds a share of both, in the change that raises the version, so NFR-PRF-03 and NFR-PRF-04 measure them.
+
+*Brief, vue-frontend-dev (after #414 and the PR above):*
+
+- **The address comes from markdown-it,** which the preview already uses: give it the text of the link, and for a reference link its definition too, and take `href` or `src`. Nobody strips `<>` or backslashes by hand. markdown-it encodes some characters itself; decoding gives the same path, as tried with 14 addresses. The front end decodes only the heading or block, to jump there; if `decodeURIComponent` fails, it keeps the text.
+- **Editor:** `links.ts` marks inline links, reference links and images that are not outside, with the same look for "found" and "missing" as a wikilink. Addresses go to `resolve_links` in the same batch, after the pause and never on a keystroke. `LinkResolver` keeps them under a key of their own: `[[b]]` and `(b.md)` can differ.
+- **Follow** (`Mod-Enter`) on such a link does what it does on a wikilink.
+- **Following has to open the note.** Today `onFollowLink` in `App.vue` opens only PDFs and pictures; for a note it writes `link: …` on the strip. It calls `onQueryOpen(path, subpath)` instead, for both kinds of link.
+- **Preview:** an address that is not outside gets a marker with the nonce, like `data-wikilink`, and the click goes the same way as `Mod-Enter`. `App.vue` does not listen to `wikilink-click` today, so a click on a wikilink does nothing either; it is wired here. The webview is never navigated (T-09).
+- **Images** of the vault are drawn as `![[x.png]]` is, in editor and preview, through the path `resolve_links` gave. A PR of its own.
+- **Outside addresses** stay as they are.
+- Tests: the table through the editor and the preview with `resolve_links` answering from the shared list; no edit and no undo step from following; a link that changes while the answer is under way.
+
+*The shared list (one JSON file beside #414's), written in `p/q/n.md`:*
+
+| Address | With these files | Leads to |
+|---|---|---|
+| `my%20note.md`, `<my note.md>`, `my%20note` | `p/q/my note.md` | it |
+| `C%23%20notes.md#C%23` | `C# notes.md` | it, heading `C#` |
+| `<C# notes.md>` | `C.md`, `C# notes.md` | `C.md` |
+| `%C3%A9.md`, `é.md` | `é.md` | it |
+| `b.md`, `B.MD`, `b`, `sub/../b.md` | `b.md`, `p/q/b.md` | `p/q/b.md` |
+| `b.md` | `b.md`, `x/b.md` | `b.md` |
+| `b.md` | `x/y/b.md`, `z/b.md` | `z/b.md` |
+| `./b.md` | `b.md`, `x/b.md` | nothing |
+| `../b.md`, `%2E%2E/b.md`, `..%2Fb.md` | `p/b.md`, `b.md` | `p/b.md` |
+| `../../b.md`, `/b.md` | `b.md`, `p/b.md` | `b.md` |
+| `../../../b.md`, `/../b.md`, `..%2F..%2F..%2Fb.md` | `b.md` | nothing |
+| `d/b.md`, `d%2Fb.md` | `d/b.md`, `p/q/d/b.md` | `p/q/d/b.md` |
+| `100%.md`; `%FF.md`; `50%zz.md` | files with these very names | each its own |
+| `q%20r.md`; `q%2520r.md` | `q r.md`, `q%20r.md` | `q r.md`; `q%20r.md` |
+| `Plan%3A%20one.md`, `<./Plan: one.md>`; `<Plan: one.md>` | `p/q/Plan: one.md` (not on Windows) | it; outside |
+| `b.md#^id`, `b.md#%5Eid` | `b.md` with the block `id` | it, block `id` |
+| `#Two%20words` | the note has that heading | the note itself, no backlink |
+| `d/`, `.`, `..`, `a//b.md`, `b.md?x=1` | `d/b.md`, `a/b.md`, `b.md` | nothing |
+| `https://x.org/b.md`, `//x.org/b.md`, `mailto:a@b.c`, `file:///b.md`, `C:/b.md` | `b.md` | outside |
+
+- *Forms:* `[t](b.md "title")`, `[t][r]`, `[t][]` and `[t]` with their definition, `![a](x.png)`, `[![a](x.png)](b.md)` (two rows), `[p\|q](p%7Cq.md)` in a table row. A definition nobody uses gives no row.
+- *Changes:* `p/q/b.md` is added, deleted, and added again while `b.md` exists; `p/q/n.md` moves to `z/n.md`; `sub/b.md` is found from the folder, deleted there, and then found from the top.
 
 **Embeds.** `![[note]]`, `![[note#Heading]]` and `![[note#^id]]` render the target's Markdown read-only, as a block widget, through the preview renderer below. Nesting is capped at depth 2 and cycles render as a link. `![[image.png|300]]` renders the image through the asset path of task #6. PDFs and other binaries render as a link chip that opens the viewer (FR-BIN-11). The widget yields to raw source when the selection enters its line, as any other syntax does.
 
@@ -2856,6 +2973,7 @@ A path in the Where column marked *(planned)* names a repo-ready file **that is 
 | Ignore rules: built-in list plus `.seratignore` (gitignore syntax; `.gitignore` not read), one `IgnoreRules` for walk and watcher, rescan only when the effective patterns change | §3.1.2 *What the walk and the watcher refuse to index* | FR-VLT-07, NFR-CMP-01, C-02 |
 | A note the parser refuses is a bare row on both build paths, replacing its earlier structure | §3.1.2 step 4, *A note that cannot be parsed is still a note* | NFR-REL-01, C-02 |
 | A link is written only if Serat reads it back as that file: Insert link, dragging, completion (task #436, not built) | §9.3 *Ruling (task #436)*, ADR-0006, ADR-0008 | FR-EDT-03, FR-NAV-04, FR-VLT-08, NFR-CMP-01 |
+| A Markdown link or image that names a file of the vault is a link to it: how the address is read, `dst_near`, following it (task #437, not built, `INDEX_VERSION` 21) | §9.3 *Ruling (task #437)*, ADR-0002, ADR-0008 | FR-NAV-04, FR-EDT-03, NFR-CMP-01, NFR-SEC-06 |
 | Notes Serat could not read: the reason on the row, the count and the list, with `INDEX_VERSION` 20 (#402 and #404, built; the line under a query's answer is not; the owner allows it); a failed or late snapshot (built, #402); search also names online-only files (#403, built) | §3.1.2, the rulings for tasks #402, #403 and #404, schema/001_init.sql, contracts/ipc.rs, ADR-0002, ADR-0018 | US-05, FR-NAV-01, FR-VLT-01, FR-VLT-12, C-02 |
 | Indexing pipeline                       | §3, Fig. 2                 | FR-VLT-04, FR-VLT-07, NFR-PRF-02, NFR-PRF-03, NFR-PRF-04                      |
 | NFR-PRF-03's measurable interval, and the branch a serat-index-scoped harness cannot see | §3.1.1 *What NFR-PRF-03's benchmark may enter*, F-382, F-19 | NFR-PRF-03, NFR-PRF-08, C-06 |
@@ -2943,7 +3061,7 @@ Recorded rather than resolved, because resolving them now would mean guessing. E
 | Does Obsidian apply Unicode normalisation (NFC against NFD) when it resolves a link? (The second half of this row, whether `dst_fold` fits NFR-PRF-04, is closed. #15 merged with the fold columns, and its full rebuild measured 13.2 s at 20k on its 4-core box.) | **What Serat does today, measured.** test-engineer's fold corpus (task #53 at `551d503`: `crates/serat-index/tests/compat_fold.rs`, with fixtures in `bench/compat/corpus/fold/`) runs four checks:<br>- An NFD-named `Café.md` (`e` + U+0301) is found by a link in its own spelling.<br>- **An NFC-spelled `[[Café]]` (U+00E9) does not resolve to it**, because `fold_case` has no normalisation step. That test is `#[ignore]`d until Obsidian's answer is known.<br>- Greek final sigma behaves as ruled in §4.5.<br>- Turkish dotted and dotless I behave as ruled in §4.5.<br>**What settles it is one run of Obsidian against `bench/compat/corpus/fold/`**, on the owner's machine, opening the NFC link and recording whether it reaches the NFD file. The run must be on **Linux or Windows**. An APFS volume normalises names and cannot hold both spellings side by side, and git on macOS recomposes NFD names. That is why the test builds the NFD file at test time rather than storing it. **If Obsidian does not cross-resolve,** today's behaviour is the compatible one. The ignored test is inverted to assert non-resolution and un-ignored, and this row closes. **If Obsidian cross-resolves,** `fold_case` gains NFC normalisation, and that is a schema change under ADR-0002 (an `INDEX_VERSION` bump and a rebuild):<br>- **Which values change:** `notes.file_name_fold`, `notes.path_fold` and `links.dst_fold`, plus every link target that Rust folds before binding it. `notes.path` and `links.dst_path` stay raw, so the file on disk is still named byte for byte.<br>- **The order:** `fold(s) = nfc(lower(nfd(s)))`. The name is decomposed first, then put through §4.5's per-character lowercase and sigma mapping, then recomposed. This follows Unicode's canonical caseless matching, which decomposes before it folds case, so a precomposed capital with a mark folds the same as its decomposed spelling. Then `Cafe` + U+0301 and `Caf` + U+00E9 fold to the same key, whichever case either was written in. **The corpus adds a precomposed capital plus a further mark:** a note named `Ǘ.md` (U+01D7) linked as `[[ǘ]]` (U+01D8), in both NFC and NFD spellings, with the NFD side built on Linux at test time like the `Café` case.<br>- **Compositionality, restated rather than lost.** NFC is not compositional across an arbitrary concatenation boundary: `nfc("e") + nfc("\u{301}")` is not `nfc("e\u{301}")`. So `fold(a + b) == fold(a) + fold(b)` no longer holds for every `b`, only when `b` starts with a character that never composes with what precedes it. `/` and `.` are such characters, and they are the only boundaries the resolver joins at (`fold(target) + ".md"`, and paths across `/`). **The rule is to normalise whole names only:** a whole file name, path or link target is folded, and a fold result is never joined to a fragment that starts with a combining mark. #15's property test changes from all `b` to `b` starting with `/` or `.`, and adds idempotence: `fold(fold(s)) == fold(s)`.<br>- **The normalisation crate's Unicode version is pinned.** Changing it is a schema change, as changing `fold_case` is.<br>- **Two names that differ only in normal form** (both can exist on Linux) then fold to one key, and §9.3's tie rule (shortest path, then byte order) picks one, as it does for `ς` against `σ`. |
 | How does Obsidian read `[[a [[b]]`, `\[[a]]`, `\![[a]]` (a link, an embed or text), `\#t`, `[[a\| x ]]`, `[[a\|]]`, `[[a\|see [1]]]`, a link in an HTML comment inside a paragraph, a tag in an HTML attribute (`<a href="x#top">`), frontmatter with lone CRs, `[[a #H]]`, and a tag in `foo#bar`, `a/#b`, `(#tag)`, `#a#b` and `会议#tag` (NFR-CMP-01, FR-NAV-01, FR-STR-06)? Neither the link corpus nor the PRD says. §9.3's rulings (tasks #415 and #402) decide them on other grounds. | Somebody with Obsidian opens one note with these lines and looks at how each is drawn and at the backlinks. Where Obsidian differs, the rule follows it; an index-side change after version 20 costs every user one more rebuild. |
 | Which characters may a tag in a note's text hold (FR-NAV-03, FR-STR-06, NFR-CMP-01; task #438)? Today only ASCII letters, digits, `_`, `-` and `/`: `#café` is stored as `caf`, and `#тег` is not a tag, though a query may name either (`grammar/sq.ebnf`). **Tried 2026-12-31** with the letters and digits of any script, in a throwaway parser with the real index and queries:<br>- *Capitals:* `from #été` finds `#Été` in the text and not `tags: [Été]` in the properties. Text is compared with all capitals folded, properties with ASCII ones only.<br>- *Marks:* a decomposed `#café` in a query is refused (`no token starts here`). Without marks in the name it is stored as `cafe`, and `#हिन्दी` as `हिन`.<br>- *Composed and decomposed* are two tags, because nothing in Serat unifies them.<br>- *No space after the tag:* `#标签正文` is one tag, where today there is none. `#work会议` becomes `work会议`, and `#work` no longer finds it.<br>- *Addresses:* `[t](Café#Übersicht)` starts to give a tag.<br>- *Emoji* end a name in the text and in a query. | A ruling under #438, in `INDEX_VERSION` 21 together with #437: names, marks, capitals, the query language and addresses in one. |
-| How does Serat read a Markdown link to a note (FR-NAV-04, NFR-CMP-01, FR-EDT-03)? Three gaps, found in task #436. `[t](my%20note.md)` is stored as written and never resolves, so the note lists no backlink; `[t](<my note.md>)` does. `[t](../x.md)` and `[t](./x.md)` do not resolve either. The editor and the preview neither mark nor follow any Markdown link to a note. From memory, not checked, Obsidian writes the `%20` form when wikilinks are switched off, so a vault written that way would lack most of its backlinks. | A count of such links in the owner's vault, then a ruling with the next `INDEX_VERSION`: decode the address, resolve it from the note's own folder, and follow it in the editor. #436 then writes such a link where a wikilink cannot name the file. |
+| Which file does Obsidian take for `[t](b.md)` in `p/n.md` when both `b.md` and `p/b.md` exist (NFR-CMP-01, FR-NAV-04)? Serat takes `p/b.md`. How an address is read is settled (§9.3 *Ruling (task #437)*); this one point rests on memory. | A try in Obsidian with those three files, before the owner's vault is moved. A different order costs one more `INDEX_VERSION`. |
 | Does a common-term full-text search (R1, about 230 ms at 20k and 560 ms at 50k for a term in half of all blocks) matter on a real vault? | The P1 gate's week in Serat on the owner's vault, together with #15's bench re-run on that vault's index, reporting the share of blocks matched by the vault's top ten terms. If a common-term search is something the user notices, the next candidate is a document-frequency guard: an `fts5vocab` lookup decides before ranking, and a term above the line is searched within a narrower scope or reported as too common. That would be a second statement per search, so it would come back to §4.5 as a ruling. It is not designed now (§4.5, #15 ruling). |
 | Does the hub-note save meet NFR-PRF-03 once checkpoints are off the save path? Its outliers are attributed (#53, `ecaeee0`): the WAL auto-checkpoint on every second hub save is the dominant cause, an FTS5 flush or merge in `COMMIT` is a second, unisolated cause, and load amplifies both. **Status (task #95):** pre-spacing it passed attested and quiet at p95 23.3 ms. Post-spacing, two unattested runs at `6857025` with up to 12 concurrent build processes (present in 87/102 and 49/102 samples) gave 42.0 and 44.5 ms, with 0 checkpoints on the save path. Task #62's quiet run is owed. | The remedy task's run: the checkpointer and `wal_autocheckpoint = 0` (§2.2, §3.1.1), with 1,000 hub saves at the 1 s cadence, **on an attested quiet machine**, with the same per-phase table. If `COMMIT` is still a material share, the idle FTS5 merge on the writer is ruled next. If the p95 still misses 50 ms, the hub save's own work is ruled on. It is never a re-baseline. |
 | Does Tauri v2 deliver one window's events in the order they were enqueued, across emitting threads? §3.4's `vault://opened` ordering guarantee rests on it (task #79). | tauri-app-dev's follow-up test: emit `vault://opened` from the opening thread, then an event from a second thread that starts after it, many times, and assert the webview never sees the second first. If it fails, the front end buffers events for an unknown id until `vault://opened` arrives, and this row records that. |
