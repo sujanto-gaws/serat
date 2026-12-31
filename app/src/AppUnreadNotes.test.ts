@@ -769,3 +769,20 @@ describe("paging, slow answers and an empty panel", () => {
     expect(find("refused-panel-status").text()).toBe("Notes are not counted yet.");
   });
 });
+
+// #421: a panel opened from the palette with the caret in the editor gives the caret back (NFR-USE-01).
+describe("Esc after the palette command, from the editor", () => {
+  it.each(["Show notes Serat could not read", "Show names not shown"])("%s", async (command) => {
+    await status({ unread_notes: 3, refused_names: 1 });
+    type Editor = { loadNote(t: string, p: string, h: string): Promise<boolean>; getView(): { focus(): void; hasFocus: boolean } };
+    const editor = wrapper.findComponent(CodeMirrorEditor).vm as unknown as Editor;
+    await editor.loadNote("mine\n", "mine.md", "h0");
+    editor.getView().focus();
+    expect(editor.getView().hasFocus).toBe(true);
+    expect(await palette(command)).toBeNull();
+    expect(document.activeElement).toBe(panel().element);
+    await escape();
+    expect(panel().exists()).toBe(false);
+    expect(editor.getView().hasFocus).toBe(true);
+  });
+});
