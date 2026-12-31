@@ -48,6 +48,12 @@ describe("a note that starts with a byte order mark", () => {
     expect(blockOffsetsById(props, "^a1")?.caret).toBe(at(props, "body ^a1"));
   });
 
+  it("finds a block id in a note that starts with a list and has no properties", () => {
+    const raw = "\uFEFF- x\ntext ^a1\n---";
+    expect(blockOffsetsById(raw.slice(1), "^a1")).not.toBeNull();
+    expect(blockOffsetsById(raw, "^a1")?.caret).toBe(at(raw, "text ^a1"));
+  });
+
   it("finds a heading on its first line", () => {
     const raw = "\uFEFF# Plan\n\ntext\n";
     expect(headingOffsetByName(raw, "Plan")).toBe(0);
