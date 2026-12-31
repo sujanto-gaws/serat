@@ -156,6 +156,22 @@ describe.each(Object.entries(COVERS))("with %s over the note", (_, cover) => {
   });
 });
 
+it("under a viewer the browser's undo is kept from the editor, and not from a field in the editor column", async () => {
+  const { vm } = await open();
+  await COVERS["a viewer"].raise();
+  await flushPromises();
+  const field = document.createElement("input");
+  wrapper.get(".editor-column").element.append(field);
+  const stopped = (target: EventTarget) => {
+    const event = new InputEvent("beforeinput", { inputType: "historyUndo", bubbles: true, cancelable: true, composed: true });
+    target.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  expect(stopped(vm.getView().contentDOM)).toBe(true);
+  expect(stopped(field)).toBe(false);
+  field.remove();
+});
+
 it("without a cover the editor's commands and Insert link are as before", async () => {
   const { view, commands } = await open();
   const rows = await paletteRows();

@@ -692,10 +692,11 @@ function focusDocument(): void {
 }
 
 /* The browser runs its own undo wherever the focus is, and sends the editor `beforeinput` for it: with the note
-   covered that would change what nobody sees (#427). A text field outside the editor column keeps its undo. */
+   covered that would change what nobody sees (#427). Only what is sent to the editor is stopped: a text field
+   anywhere else, the viewers' own in the editor column included, keeps its undo. */
 function onHistoryInput(event: InputEvent): void {
   if (!event.inputType.startsWith("history") || !noteCover()) return;
-  if (!(event.target as Element | null)?.closest?.(".editor-column")) return;
+  if (!(event.target as Element | null)?.closest?.(".cm-editor-host")) return;
   event.preventDefault();
   event.stopImmediatePropagation();
 }
