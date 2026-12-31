@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from "vitest";
 
-import { addressTooltip, readAddress, shownAddress } from "@/editor/address";
+import { addressTooltip, focusedLine, readAddress, shownAddress } from "@/editor/address";
 
 describe("readAddress", () => {
   it.each([
@@ -43,6 +43,74 @@ describe("readAddress", () => {
 
   it("the tooltip names the application", () => {
     expect(addressTooltip("https://a.example/")).toBe("Opens in your browser: https://a.example/");
-    expect(addressTooltip("mailto:a@b.example")).toBe("Opens in your mail app: mailto:a@b.example");
+    expect(addressTooltip("mailto:a@b.example")).toBe("Opens in your mail app\nTo: a@b.example");
   });
+});
+
+describe("what a mail link may carry, and its hint (#440; NFR-SEC-01; architecture.md \u00A79.3, editor.md)", () => {
+  const href = (written: string) => {
+    const address = readAddress(written);
+    return address.kind === "web" ? address.href : address.kind;
+  };
+
+  it.each(["attach", "attachment", "Attach", "%61ttach", "in-reply-to"])("%s is dropped and the link still opens", (name) => {
+    expect(href(`mailto:a@b.example?${name}=/home/me/secret`)).toBe("mailto:a@b.example");
+    expect(href(`mailto:a@b.example?subject=s&${name}=/x&body=t`)).toBe("mailto:a@b.example?subject=s&body=t");
+  });
+
+  it("recipients are counted after decoding, each `,` or `;` beginning another", () => {
+    expect(addressTooltip(href("mailto:?to=a%40x.c%2Cb%40y.c"))).toBe("Opens in your mail app, to 2 recipients\nTo: a@x.c, b@y.c");
+    expect(focusedLine(href("mailto:a@x.c%3Bb@y.c?cc=c@z.c;d@z.c"))).toBe("opens your mail app, to 4 recipients");
+  });
+
+  it("the hint names every recipient, then the subject and the message cut after 60 characters", () => {
+    const out = href(
+      `mailto:ann@example.com?attach=/x&subject=Minutes&subject=${"s".repeat(61)}&body=Hello%0D%0A%09all&cc=cy@example.com&bcc=z@other.example&to=ben@example.com&attach=/y`,
+    );
+    expect(out).not.toContain("attach");
+    expect(addressTooltip(out)).toBe(
+      [
+        "Opens in your mail app, to 4 recipients",
+        "To: ann@example.com, ben@example.com",
+        "Cc: cy@example.com",
+        "Bcc: z@other.example",
+        "Subject: Minutes",
+        `Subject: ${"s".repeat(60)}\u2026`,
+        "Message: Hello  all",
+      ].join("\n"),
+    );
+    expect(focusedLine(out)).toBe("opens your mail app, to 4 recipients");
+  });
+
+  it("50 recipients are never cut", () => {
+    const many = Array.from({ length: 50 }, (_, i) => `r${i}@b.example`);
+    const out = href(`mailto:${many.join(",")}?body=x`);
+    expect(addressTooltip(out)).toContain(`To: ${many.join(", ")}\nMessage: x`);
+    expect(addressTooltip(out)).toContain("to 50 recipients");
+  });
+
+  it("with nobody in To it says so, and shows what is sent escaped", () => {
+    expect(addressTooltip(href("mailto:?subject=%E2%80%AEgpj"))).toBe("Opens in your mail app\nTo: none set\nSubject: \u27E8U+202E\u27E9gpj");
+    expect(focusedLine("mailto:a@b.example")).toBe("opens your mail app");
+  });
+
+  it.each([
+    ["mailto:a@b.example?subject=x&amp;attach=/f", "mailto:a@b.example?subject=x"],
+    ["mailto:a@b.example?subject=x;attach=/f", "mailto:a@b.example?subject=x%3Battach%3D%2Ff"],
+    ["mailto:a@b.example?subject=x%26attach=/f", "mailto:a@b.example?subject=x%26attach%3D%2Ff"],
+    ["mailto:a@b.example&attach=/f", "mailto:a@b.example%26attach%3D%2Ff"],
+    ["mailto:a@b.example#&attach=/f", "mailto:a@b.example"],
+    ["mailto:a@b.example?subject=a'(b)*!", "mailto:a@b.example?subject=a%27%28b%29%2A%21"],
+    ["mailto:me+list@b.example?TO=you+x@c.example", "mailto:me+list@b.example?to=you+x@c.example"],
+    ["mailto:a@b.example?%zz=1&subject=%zz&body=ok", "mailto:a@b.example?body=ok"],
+    ["mailto:a@b.example?body=one%0D%0Atwo%09three", "mailto:a@b.example?body=one%0D%0Atwo%09three"],
+  ])("%s is built anew as %s", (written, out) => expect(href(written)).toBe(out));
+
+  it.each([
+    "mailto:a@b.example%0Aattach:x",
+    "mailto:a@b.example?to=c%0D@d.example",
+    "mailto:a@b.example?subject=x%0Aattach:%20/f",
+    "mailto:a@b.example?x-other=%00",
+    "mailto:a@b.example?body=%1B",
+  ])("%s opens nothing", (written) => expect(href(written)).toBe("bad"));
 });

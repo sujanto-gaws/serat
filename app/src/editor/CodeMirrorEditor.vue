@@ -98,6 +98,8 @@ const props = withDefaults(
     /** The app-wide command registry (architecture.md §9.3). The editor adds its commands to
      * it for as long as it is mounted, so the palette lists them; a private one when absent. */
     commands?: CommandRegistry;
+    /** Moves with every open the host starts, finished or not: a link's answer from before it is dropped. */
+    openGeneration?: () => number;
   }>(),
   { livePreview: true, dark: false, vaultId: null, vaultOpen: true, ipc: () => defaultEditorIpc, linkIpc: () => defaultLinkIpc, queryIpc: () => defaultQueryIpc },
 );
@@ -752,15 +754,17 @@ async function followWiki(
   found?: (path: string, subpath: string | null) => void,
   onNothing?: () => void,
 ): Promise<void> {
-  const source = buffer?.path ?? null;
+  const from = buffer;
+  const source = from?.path ?? null;
+  const opens = props.openGeneration?.();
   const seq = ++followSeq;
   const { note, subpath } = parseLinkInner(target);
   // `[[#Heading]]` names the note it is written in: nothing to ask.
   const here = note === "" && subpath !== null ? source : null;
   const [answer] = here === null && source ? await resolver.resolve(source, [target]) : [];
-  // Another follow, or another note opened meanwhile, has the pane.
+  // Another follow, a note opened meanwhile or still being read, or a vault switch has the pane.
   // The links of a note under the compare view do nothing (it is inert, but a gesture can have preceded it).
-  if (seq !== followSeq || (buffer?.path ?? null) !== source || comparing.value) return;
+  if (seq !== followSeq || buffer !== from || props.openGeneration?.() !== opens || frozen || comparing.value) return;
   const path = here ?? answer?.path ?? null;
   if (path !== null && found) return found(path, subpath);
   emit("follow-link", {
@@ -804,10 +808,20 @@ export interface FollowLinkTarget {
   notesOnly?: boolean;
 }
 
+/** The key now going down repeats. A keymap command is not told. */
+let heldDown = false;
+const repeats = Prec.highest(
+  EditorView.domEventObservers({
+    keydown: (event) => void (heldDown = event.repeat),
+    keyup: () => void (heldDown = false),
+  }),
+);
+
 /** Mod-Enter: the link under or beside the cursor is followed, drawn or not. Never navigates itself, never
  * edits the document. */
 function followLinkUnderCursor(v: EditorView): boolean {
   const link = linkAt(v.state, v.state.selection.main.head);
+  if (link && heldDown) return true; // one press, one follow
   if (link) followHostForEditor.follow(link.ref);
   return link !== null;
 }
@@ -896,6 +910,7 @@ function buildExtensions(livePreview: boolean): Extension[] {
     ...typographyExtensions(),
     ...linkExtensions({ ipc: props.linkIpc, resolver, getSourcePath: () => buffer?.path ?? null }),
     ...followExtensions(followHostForEditor),
+    repeats,
     keymapCompartment.of(buildEditorExtensions(registry)),
     EditorView.lineWrapping,
     ...editorScrollExtensions(), // NFR-PRF-02: CM owns the scroll; see codemirrorSetup.ts

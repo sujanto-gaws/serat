@@ -58,8 +58,7 @@ import CommandPalette from "@/overlays/CommandPalette.vue";
 import { COVER_INSERT_LINE, COVER_REASON, coveredReason, type NoteCover } from "@/overlays/noteCover";
 import QuickSwitcher from "@/overlays/QuickSwitcher.vue";
 import { getUiSettings, openUrl, setLivePreview } from "@/ipc/client";
-import { readAddress } from "@/editor/address";
-import { focusedLine } from "@/editor/follow";
+import { focusedLine, readAddress } from "@/editor/address";
 import { parseLinkInner } from "@/editor/linkState";
 
 const store = useVaultStore();
@@ -77,6 +76,8 @@ const notLocalRef = ref<InstanceType<typeof NotLocalFiles> | null>(null);
 let unlistenHydrating: UnlistenFn | null = null;
 /** Bumped by every open: a finished download of a superseded one opens nothing. */
 let openSeq = 0;
+/** For the editor: a link's answer that comes after another open is dropped. */
+const openGeneration = (): number => openSeq;
 /** Where the file being downloaded was to be opened (backlink, search hit, switcher heading). */
 let pendingTarget: {
   block: BlockLocation | null;
@@ -1367,13 +1368,8 @@ function onFollowAddress(written: string): void {
     void openUrl(address.href).catch(() => store.setMark(NOT_OPENED_LINK));
     return;
   }
-  store.setMark(
-    address.kind === "path"
-      ? "Markdown links to notes cannot be followed yet"
-      : address.kind === "scheme"
-        ? "Serat opens only web and email links"
-        : NOT_OPENED_LINK,
-  );
+  // What cannot be read is refused in the same words as another scheme: nobody is told to copy it.
+  store.setMark(address.kind === "path" ? "Markdown links to notes cannot be followed yet" : "Serat opens only web and email links");
 }
 
 /** The address of a focused web link, on the strip while it has the keyboard. */
@@ -1518,6 +1514,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         @follow-link="onFollowLink"
         @external-link-click="onFollowAddress"
         @link-focus="onLinkFocus"
+        :open-generation="openGeneration"
         @open-note="followTo"
         @dirty-changed="onDirtyChanged"
         @external-merged="onExternalMerged"

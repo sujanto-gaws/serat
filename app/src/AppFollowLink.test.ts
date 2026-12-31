@@ -278,6 +278,33 @@ describe("FR-EDT-03: following a link", () => {
     expect(openPath()).toBe("Other.md");
   });
 
+  it("a slow answer does not override a later open, of another note or of this one", async () => {
+    for (const later of ["Target.md", "Home.md"]) {
+      await openHome();
+      holdResolve = [];
+      // Asked afresh: the draw's own answers are cached.
+      view().dispatch({ changes: { from: view().state.doc.length, insert: `\n[[Target#Slow ${later}]]` } });
+      await settle();
+      followByKeyboard(`[[Target#Slow ${later}]]`);
+      wrapper.getComponent(FileTree).vm.$emit("open", { path: later, newTab: false, keepFocus: false });
+      await settle();
+      for (const release of holdResolve.splice(0)) release();
+      holdResolve = null;
+      await settle();
+      expect(openPath()).toBe(later);
+      expect(marks()).not.toContain("Slow");
+    }
+  });
+
+  it("a held Mod-Enter follows once", async () => {
+    view().dispatch({ selection: { anchor: view().state.doc.toString().indexOf("[[Target]]") + 2 } });
+    const held = new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, repeat: true, bubbles: true, cancelable: true });
+    view().contentDOM.dispatchEvent(held);
+    await settle();
+    expect(openPath()).toBe("Home.md");
+    expect(held.defaultPrevented).toBe(true);
+  });
+
   it("an unanswered request and a file asked for before the index is ready say so", async () => {
     view().dispatch({ changes: { from: view().state.doc.length, insert: "\n[[scan.pdf]]\n[[Lost]]\nend" } });
     view().dispatch({ selection: { anchor: 0 } });

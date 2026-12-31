@@ -119,15 +119,18 @@ async function renderNow(input: string | Text): Promise<void> {
   }
   releaseEmbeds();
   host.innerHTML = "";
+  // The place is looked for in this render only, and not once a newer source is waiting for its own.
+  const drawing = sources;
   let index = 0;
   const appendNext = (): void => {
     if (token !== renderToken || !container.value) return;
     if (index >= rendered.length) return;
     const spans = Array.from(rendered[index].querySelectorAll<HTMLElement>("[data-embed-placeholder]"));
+    const anchors = Array.from(rendered[index].querySelectorAll("a"));
     container.value.appendChild(rendered[index]);
     for (const span of spans) void decorateEmbed(span, token);
     // A dragged link would be a drag of its address, not a selection from where it was pressed.
-    for (const a of container.value.querySelectorAll("a")) {
+    for (const a of anchors) {
       a.draggable = false;
       // Over whatever title the note wrote: what is shown is what would be handed to the system.
       if (a.getAttribute("data-external") !== "true") continue;
@@ -137,8 +140,10 @@ async function renderNow(input: string | Text): Promise<void> {
     }
     index += 1;
     const whole = index >= rendered.length;
-    if (whole) stale = false;
-    standAtPlace(whole);
+    if (drawing === sources) {
+      if (whole) stale = false;
+      standAtPlace(whole);
+    }
     if (index < rendered.length) {
       idleSchedule(appendNext);
     }
@@ -149,6 +154,8 @@ async function renderNow(input: string | Text): Promise<void> {
 let pendingPlace: { subpath: string | null } | null = null;
 /** The pane does not show the current source yet: a place is looked for once it does. */
 let stale = true;
+/** Counts the sources given. */
+let sources = 0;
 watch(
   () => props.place,
   (place) => (pendingPlace = place ?? null),
@@ -185,6 +192,7 @@ watch(
 
 function scheduleRender(source: string | Text): void {
   stale = true;
+  sources += 1;
   if (debounceTimer) clearTimeout(debounceTimer);
   debounceTimer = setTimeout(() => {
     void renderNow(source);
@@ -204,6 +212,11 @@ onBeforeUnmount(() => {
 });
 
 let down: MouseEvent | null = null;
+
+/** A held `↵` on a focused link would click it again and again. */
+function onContainerKey(event: KeyboardEvent): void {
+  if (event.repeat && event.key === "Enter") event.preventDefault();
+}
 
 function onContainerDown(event: MouseEvent): void {
   down = event;
@@ -275,6 +288,7 @@ defineExpose({ renderNow: () => renderNow(props.source) });
     data-testid="serat-preview"
     @mousedown="onContainerDown"
     @click="onContainerClick"
+    @keydown="onContainerKey"
     @auxclick="onContainerClick"
     @mouseover="onContainerPoint"
     @focusin="onContainerFocus"

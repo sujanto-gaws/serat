@@ -147,7 +147,7 @@ The three families are bundled with the app as self-hosted variable `woff2` (Sou
 
 ## Following a link (#439, #440; FR-EDT-03, FR-EDT-02, FR-NAV-04, NFR-USE-01, NFR-USE-02; US-03, ADR-0008)
 
-**Built** (#439, #440). **To fix before it merges:** an aliased link in a table, the description of a widget link to nothing, a Markdown link to a note in the split preview, and the preview's forgetting of a place it did not find. A link is **drawn** when its markers are hidden: in live preview on a line the selection does not touch, and always in a widget (table, callout, query result) and in the split preview. A link is **raw** on a revealed line and in the source pane.
+**Built** (#439, #440). A link is **drawn** when its markers are hidden: in live preview on a line the selection does not touch, and always in a widget (table, callout, query result) and in the split preview. A link is **raw** on a revealed line and in the source pane.
 
 **The rule: what is drawn as a link opens on a click; raw text is text.** `⌘`-click (`Ctrl`+click elsewhere) opens in both. Web links and addresses written bare or in `<…>` follow the same rule.
 

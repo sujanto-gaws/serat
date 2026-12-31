@@ -375,3 +375,44 @@ describe("the split preview (round 2)", () => {
     }
   });
 });
+
+it("during a composition a press is left alone and follows nothing; the next click opens", async () => {
+  Object.defineProperty(view(), "compositionStarted", { get: () => true, configurable: true });
+  // In the editor's text the press is CodeMirror's own, as on any text; a widget link must not hold it back.
+  const press = mouse(inWidget("td"), "mousedown");
+  mouse(inText("Alpha"), "mousedown");
+  mouse(inText("Alpha"), "mouseup");
+  await click(inWidget("td"));
+  expect(followed()).toEqual([]);
+  expect(press.defaultPrevented).toBe(false);
+  delete (view() as { compositionStarted?: boolean }).compositionStarted;
+  await click(inWidget("td"));
+  expect(followed()).toEqual(["Alpha"]);
+});
+
+it("the title of a link to nothing shows bidi characters as escapes", async () => {
+  await api().loadNote("x\n[[a\u202Egpj]]\n", "bidi.md", "h4");
+  await vi.waitFor(() => expect(view().contentDOM.querySelector(".serat-link-unresolved")).not.toBeNull());
+  expect(view().contentDOM.querySelector(".serat-link-unresolved").closest("[title]").getAttribute("title")).toBe(
+    "No note named \u201Ca\u27E8U+202E\u27E9gpj\u201D",
+  );
+});
+
+it("the split preview looks for a heading in the new note, not in the old one that has it too", async () => {
+  const found: Element[] = [];
+  Element.prototype.scrollIntoView = function (this: Element) {
+    found.push(this);
+  };
+  try {
+    const w = mount(Preview, { attachTo: document.body, props: { debounceMs: 0, source: "## Same\n\nold" } as never });
+    await vi.waitFor(() => expect(w.element.querySelector("h2")).not.toBeNull());
+    const old = w.element.querySelector("h2");
+    await w.setProps({ source: "new\n\n## Same", place: { subpath: "Same" } } as never);
+    await vi.waitFor(() => expect(found).toHaveLength(1));
+    expect(found[0]).not.toBe(old);
+    expect(found[0].isConnected).toBe(true);
+    w.unmount();
+  } finally {
+    delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+  }
+});

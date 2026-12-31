@@ -12,7 +12,7 @@ import { syntaxTree } from "@codemirror/language";
 import type { EditorState } from "@codemirror/state";
 import type { SyntaxNode } from "@lezer/common";
 
-import { addressTooltip, readAddress, shownAddress } from "@/editor/address";
+import { addressTooltip, readAddress } from "@/editor/address";
 
 import { linkNodeAt } from "@/editor/links";
 import { linkKey, parseLinkInner } from "@/editor/linkState";
@@ -170,6 +170,8 @@ function drawn(view: EditorView, from: number): boolean {
 function onMouseDown(event: MouseEvent, view: EditorView): boolean {
   const host = view.state.facet(followHost);
   if (!host || event.button !== 0 || event.shiftKey || event.altKey || event.detail > 1) return false;
+  // A composition would run on into the note that opens: the press is left to end it, and follows nothing.
+  if (view.compositionStarted) return false;
   const link = linkUnder(view, event.target);
   if (!link) return false;
   if (!modHeld(event, host.mac)) {
@@ -446,9 +448,6 @@ export function keyboardFocus(element: Element): boolean {
   }
 }
 
-/** The strip's line for a web link that has the keyboard. */
-export const focusedLine = (href: string): string => `opens ${shownAddress(href)}`;
-
 function widgetLink(view: EditorView, host: FollowHost, root: HTMLElement, ref: LinkRef, label: string, raw: string): HTMLElement {
   const a = document.createElement("a");
   a.className = "serat-widget-link";
@@ -462,8 +461,11 @@ function widgetLink(view: EditorView, host: FollowHost, root: HTMLElement, ref: 
     return start + Math.max(at, 0);
   };
   let down: MouseEvent | null = null;
+  let composing = false;
   a.addEventListener("mousedown", (event) => {
     down = event;
+    composing = view.compositionStarted; // as in `onMouseDown`
+    if (composing) return;
     if (event.button !== 0 || event.shiftKey || event.altKey) return; // theirs: see `ignoresLink`
     event.preventDefault();
     press(view, event, source(), null);
@@ -473,6 +475,7 @@ function widgetLink(view: EditorView, host: FollowHost, root: HTMLElement, ref: 
     const from = down;
     down = null;
     if (event.button !== 0 || event.shiftKey || event.altKey || event.detail > 1) return;
+    if (event.detail > 0 && composing) return;
     if (event.detail > 0 && from && moved(from, event)) return;
     if (event.detail > 0) clickFollowed();
     const doc = view.state.doc;
@@ -483,6 +486,9 @@ function widgetLink(view: EditorView, host: FollowHost, root: HTMLElement, ref: 
     });
   });
   a.addEventListener("auxclick", (event) => event.preventDefault());
+  a.addEventListener("keydown", (event) => {
+    if (event.repeat && event.key === "Enter") event.preventDefault(); // held down, one follow
+  });
   const describe = (): void => {
     void describeLink(host, ref).then((told) => {
       if (told) a.title = told.text;
