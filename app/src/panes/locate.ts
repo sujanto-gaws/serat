@@ -26,6 +26,15 @@ export function rawIndexToDocOffset(text: string, index: number): number {
   return index - crlf;
 }
 
+/** The properties block at the top of a note, as the parser takes it (comrak's front matter), in raw indices:
+ * where its first line starts and where the body does. Null when the note has none. After an optional byte
+ * order mark, both delimiter lines are exactly `---`, and the second line never closes: a block that is not
+ * closed, or closed by `...` or by `---` with blanks after it, is body, and so is `---` followed by `---`. */
+export function frontmatterSpan(text: string): { properties: number; body: number } | null {
+  const found = /^(\uFEFF?---\r?\n)[\s\S]*?\n---(?:\r?\n|$)/.exec(text);
+  return found && { properties: found[1].length, body: found[0].length };
+}
+
 /** Raw index of the first line of the properties: the one after the opening `---`. The top of the note when
  * it has none (any more). As the parser reads them (comrak's front matter): both delimiter lines are exactly
  * `---`, so a block that is never closed, or closed by `...` or by `---` with blanks after it, is body. */
