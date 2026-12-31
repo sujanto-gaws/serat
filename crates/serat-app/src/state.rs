@@ -27,7 +27,7 @@ use serat_parse::CommonMarkParser;
 use serat_vault::Vault;
 
 use crate::cli::Boot;
-use crate::consumer::{ChangeNotifier, Indexer, OpenCatchUp, SETTLE_BOUND, TREE_GRACE};
+use crate::consumer::{ChangeNotifier, Indexer, LaterTry, OpenCatchUp, SETTLE_BOUND, TREE_GRACE};
 use crate::editor::Editor;
 use crate::error::from_vault_error;
 use crate::extraction::Extraction;
@@ -45,7 +45,8 @@ use crate::ipc::{
     OpenVaultArgs, Patch, REFUSED_NAMES_CAP, ReadAssetRangeArgs, ReadFileArgs, RebaseBufferArgs,
     RefusedName, ResolveLinksArgs, SavePatchArgs, SearchArgs, SearchOutcome, SetKeybindingArgs,
     SetLivePreviewArgs, SetUiThemeArgs, SwitcherQueryArgs, SwitcherResults, ThemeSetting,
-    TreeStatus, TypeRegistry, UiSettings, VaultOpened, WriteFileArgs,
+    TreeStatus, TypeRegistry, UNREAD_NOTES_LIST_MAX, UiSettings, UnreadNotesList,
+    UnreadNotesListArgs, VaultOpened, WriteFileArgs,
 };
 use crate::settings::{MAX_BINDING_TEXT, Settings};
 use crate::startup::{self, PaintEvidenceRejected, Startup, WatcherOutcome};
@@ -1087,8 +1088,12 @@ impl AppState {
             Arc::clone(&index_handle),
         );
         let extracting = Arc::downgrade(&extraction);
+        // #404: the one later try at the notes the disk refused; a rebuild sets its time.
+        let later = Arc::new(LaterTry::default());
+        let rebuilt = Arc::clone(&later);
         publisher.on_publish(move |state| {
             recounting.index_changed();
+            rebuilt.index_published(state);
             if let Some(extraction) = extracting.upgrade() {
                 extraction.index_published(state);
             }
@@ -1223,11 +1228,17 @@ impl AppState {
         });
         let tree_gate_fn = Arc::clone(&gate);
 
-        let indexer = Arc::new(Indexer::new(
-            Arc::clone(&vault),
-            Arc::clone(&index_handle),
-            notifier,
-        ));
+        let indexer = Arc::new(
+            Indexer::new(Arc::clone(&vault), Arc::clone(&index_handle), notifier)
+                .with_later_try(later),
+        );
+        let refused = Arc::downgrade(&switcher);
+        indexer.refused_notes_from(move || {
+            refused
+                .upgrade()
+                .map(|switcher| switcher.not_readable())
+                .unwrap_or_default()
+        });
         let search = Arc::new(crate::reads::SearchSlot::new(Arc::clone(&epoch)));
         let checks = Arc::new(crate::quick_check::QuickCheckRunner::new(Arc::clone(
             indexer.activity(),
@@ -1349,15 +1360,18 @@ impl AppState {
             vault_id.clone(),
             Arc::clone(&self.events),
         );
-        // Each index snapshot's online-only files: the status count and the tree's marks.
+        // Each index snapshot: the status counts, and the tree's online-only marks.
         // Weak, because the publisher's observer holds the switcher.
         let (counting, marking) = (Arc::downgrade(&publisher), Arc::downgrade(&tree));
-        switcher.on_not_local(move |paths| {
+        switcher.on_snapshot(move |left_out| {
             if let Some(publisher) = counting.upgrade() {
-                publisher.set_not_local(u32::try_from(paths.len()).unwrap_or(u32::MAX));
+                publisher.set_left_out(
+                    u32::try_from(left_out.not_local.len()).unwrap_or(u32::MAX),
+                    left_out.unread_notes,
+                );
             }
             if let Some(tree) = marking.upgrade() {
-                tree.set_not_local(paths);
+                tree.set_not_local(&left_out.not_local);
             }
         });
         let live: Arc<dyn Live> = Arc::new(LiveBridge {
@@ -1503,7 +1517,15 @@ impl AppState {
     /// [`IpcError::Io`].
     pub fn read_file(&self, args: ReadFileArgs) -> Result<FileContents, IpcError> {
         let path = Self::vault_path(&args.path)?;
-        let vault = self.vault()?;
+        let (vault, switcher, queue) = {
+            let guard = self.open_lock();
+            let open = guard.as_ref().ok_or_else(Self::not_open)?;
+            (
+                Arc::clone(&open.vault),
+                Arc::clone(&open.switcher),
+                open.walk.queue(),
+            )
+        };
         #[cfg(test)]
         self.slow_read_seam(path.as_str());
         // Never downloads: `hydrate` does that (ADR-0018 item 10).
@@ -1512,6 +1534,11 @@ impl AppState {
         let text = String::from_utf8(loaded.bytes).map_err(|_| IpcError::NotUtf8 {
             path: path.to_string(),
         })?;
+        // A note the disk refused has just been read: the vault thread indexes it, so it
+        // leaves the list (#404).
+        if switcher.is_not_readable(path.as_str()) {
+            queue.push(path.clone());
+        }
 
         Ok(FileContents {
             path: path.to_string(),
@@ -1597,6 +1624,30 @@ impl AppState {
                 reader
                     .not_local_page(args.offset, limit)
                     .map(crate::reads::map_not_local)
+            },
+        ))
+    }
+
+    /// `unread_notes_list`. US-05, FR-NAV-01, FR-VLT-01. An index read; `limit` is cut to
+    /// [`UNREAD_NOTES_LIST_MAX`]. Opens no note and downloads nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`IpcError::VaultNotFound`] with no vault open.
+    pub fn unread_notes_list(
+        &self,
+        args: UnreadNotesListArgs,
+    ) -> Result<IndexRead<UnreadNotesList>, IpcError> {
+        let (root, state, _, _) = self.read_context()?;
+        let limit = args.limit.min(UNREAD_NOTES_LIST_MAX);
+        Ok(crate::reads::read_when_ready(
+            state,
+            &root,
+            None,
+            |reader| {
+                reader
+                    .unread_notes_page(args.offset, limit)
+                    .map(crate::reads::map_unread_notes)
             },
         ))
     }
@@ -1814,6 +1865,7 @@ impl AppState {
                 wal_pinned_bytes: None,
                 index_check_problems: None,
                 not_local: None,
+                unread_notes: None,
                 extraction: None,
             },
         }
@@ -8542,3 +8594,5 @@ mod tests {
 mod hydrate_tests;
 #[cfg(test)]
 mod not_local_tests;
+#[cfg(test)]
+pub(crate) mod unread_tests;

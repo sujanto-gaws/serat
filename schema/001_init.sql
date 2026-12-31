@@ -126,14 +126,18 @@ PRAGMA synchronous = NORMAL;
 -- user_version 19 (task #343; NFR-PRF-05, NFR-PRF-03, NFR-PRF-04, FR-STR-06; ADR-0022
 -- Amendment 4): ix_fields_note_key is (note_id, key, on_task, val_text). Amendment 5
 -- (task #346): the partial ix_links_tag, under the same version. No derivation change.
--- user_version 20 (NOT BUILT; tasks #379, #380, #397 and #402, merged together so that every
--- vault is re-indexed once). #397 is derivation only (FR-NAV-01, FR-STR-04): with CRLF line
--- endings a wikilink no longer runs across a blank line. #402's part (US-05, FR-NAV-01, FR-VLT-01; architecture.md 3.1.2,
--- *Ruling (task #402)*): notes.unread_reason and the partial ix_notes_unread, as written beside
--- the notes table below. #404: a note that cannot be read from disk gets a row by name only, so
--- an empty hash then means "never read", not only "online only". Beside INDEX_VERSION a list of
--- version and hash of what a fixed set of notes derives; a test compares it (architecture 3.1.2).
-PRAGMA user_version = 19;
+-- user_version 20 (tasks #379, #380, #397 and #402, merged to main together so that every
+-- vault is re-indexed once).
+-- Built: notes.unread_reason and the partial ix_notes_unread (#402; US-05, FR-NAV-01,
+-- FR-VLT-01; architecture.md 3.1.2, *Ruling (task #402)*); a note that cannot be read from
+-- disk gets a row by name only (#404), so an empty hash means "never read", not only
+-- "online only"; and derivation only, from parser fixes (#400, #408, #409, #413). Beside
+-- INDEX_VERSION a list of version and hash of what a fixed set of notes derives; a test
+-- compares it.
+-- NOT BUILT: #379's refused frontmatter values and keys, #380's frontmatter words in search,
+-- and #397 (with CRLF line endings a wikilink no longer runs across a blank line;
+-- derivation only; FR-NAV-01, FR-STR-04).
+PRAGMA user_version = 20;
 
 -- ============================================================================
 -- Tables
@@ -240,27 +244,26 @@ CREATE TABLE notes (
                                            -- compares it with mtime (user_version 11)
     hash         TEXT    NOT NULL,         -- blake3 of file bytes; the hash gate (§3.1)
                                            -- and the stale guard (§6.1) read this;
-                                           -- '' when local = 0
+                                           -- '' when the file was never read: local
+                                           -- = 0, or unread_reason = 'not_readable'
     -- 0: an online-only file (cloud placeholder), listed by path, size and mtime and never
     -- read (FR-VLT-12, ADR-0018 item 6). It has no blocks, fields or links. 1 everywhere the
     -- platform gives no signal, Linux included (A-09).
     local        INTEGER NOT NULL DEFAULT 1 CHECK (local IN (0,1)),
     word_count   INTEGER,
-    -- RULED, NOT BUILT (task #402, user_version 20): why Serat could not read this note.
-    --     unread_reason TEXT CHECK (unread_reason IS NULL OR
-    --                               unread_reason IN ('parser_failed','not_utf8',
-    --                                                 'not_readable')),
+    -- Why Serat could not read this note (tasks #402 and #404, user_version 20).
+    unread_reason TEXT CHECK (unread_reason IS NULL OR
+                              unread_reason IN ('parser_failed','not_utf8','not_readable')),
     -- NULL: it was read, or it is an asset, or it is online only and was not tried. Set from
     -- this build's attempt to read the file, in the same upsert, and never carried over from
     -- an earlier row (C-02). 'not_readable' (task #404): the disk refused, so there are no
-    -- bytes and hash = ''. With it, one more table CHECK, and the last one below replaced:
-    --     CHECK (unread_reason IS NULL OR (kind = 'note' AND local = 1))
-    --     CHECK ((hash = '') = (local = 0 OR unread_reason IS 'not_readable'))
+    -- bytes and hash = ''.
+    CHECK (unread_reason IS NULL OR (kind = 'note' AND local = 1)),
     -- kind='note' rows describe a Markdown file directly; only assets carry the
     -- two indirection paths. Enforced rather than assumed (design goal 3).
     CHECK (kind = 'asset' OR (asset_path IS NULL AND sidecar_path IS NULL)),
     -- Both directions, so a path-only writer that forgets `local` fails on the DEFAULT.
-    CHECK ((local = 0) = (hash = ''))
+    CHECK ((hash = '') = (local = 0 OR unread_reason IS 'not_readable'))
 );
 
 -- ----------------------------------------------------------------------------
@@ -517,8 +520,9 @@ CREATE INDEX ix_notes_path_fold ON notes(path_fold);
 -- page of the list without a scan of notes or a sort. Partial, so a vault with every
 -- file local has an empty index.
 CREATE INDEX ix_notes_not_local ON notes(path) WHERE local = 0;
--- RULED, NOT BUILT (task #402, user_version 20): the same for the notes Serat could not read.
---     CREATE INDEX ix_notes_unread ON notes(path) WHERE unread_reason IS NOT NULL;
+-- The same for the notes Serat could not read (#402; user_version 20): empty in a vault
+-- where every note was read, and maintained only for those that were not.
+CREATE INDEX ix_notes_unread ON notes(path) WHERE unread_reason IS NOT NULL;
 
 -- R3's sidecar-to-asset join (architecture §4.5, FR-BIN-02): "which asset has this
 -- note as its sidecar". At most one entry per asset (200 in the benchmark vault).

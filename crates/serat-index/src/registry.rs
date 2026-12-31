@@ -801,6 +801,7 @@ mod tests {
                 hash: ContentHash::from_bytes([0; 32]),
             },
             parsed: Box::new(parsed),
+            unread: None,
         }
     }
 

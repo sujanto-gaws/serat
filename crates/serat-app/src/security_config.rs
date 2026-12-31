@@ -284,6 +284,7 @@ mod tests {
             "allow-open-tree",
             "allow-read-asset-range",
             "allow-not-local-list",
+            "allow-unread-notes-list",
             "allow-hydrate",
             "allow-hydrate-cancel",
             "allow-read-file",

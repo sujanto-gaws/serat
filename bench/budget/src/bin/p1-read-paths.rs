@@ -320,6 +320,36 @@ fn not_local_rows(db: &Path, iterations: usize) -> Result<Vec<Row>, String> {
         .collect())
 }
 
+/// `unread_notes_list` (task #402, US-05) over every other note marked unread: the first
+/// page and the last. Marked in the index after [`not_local_rows`], on the rows that
+/// one left local.
+fn unread_rows(db: &Path, iterations: usize) -> Result<Vec<Row>, String> {
+    let marked = Connection::open(db)
+        .map_err(|e| e.to_string())?
+        .execute(
+            "UPDATE notes SET unread_reason = 'parser_failed' WHERE local = 1 AND kind = 'note'",
+            [],
+        )
+        .map_err(|e| format!("mark unread: {e}"))?;
+    let reader = Reader::open(db).map_err(|e| e.to_string())?;
+    let last = u32::try_from(marked.saturating_sub(500)).map_err(|e| e.to_string())?;
+    Ok([("first page", 0), ("last page", last)]
+        .into_iter()
+        .map(|(what, offset)| {
+            time(
+                &format!("unread_notes_list, {what} of {marked} unread notes, LIMIT 500"),
+                Some(20.0),
+                iterations,
+                || {
+                    reader
+                        .unread_notes_page(offset, 500)
+                        .map_or(0, |p| p.notes.len())
+                },
+            )
+        })
+        .collect())
+}
+
 const PAGES: usize = 20_000;
 const PAGE_BYTES: usize = 3 * 1024;
 const WINDOWS: usize = 400;
@@ -837,6 +867,7 @@ fn measure(
     )?);
     rows.extend(duplicate_names_rows(iterations)?);
     rows.extend(not_local_rows(db, iterations)?);
+    rows.extend(unread_rows(db, iterations)?);
 
     println!(
         "P1 read paths · {vault_name} vault · {iterations} timed runs per read (expectations, not gates)"

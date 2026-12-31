@@ -56,7 +56,7 @@ pub use link::{Link, LinkKind, LinkTarget};
 pub use mime::{
     OCTET_STREAM, VIEWABLE, attachment_link, is_viewable, mime_for_extension, mime_for_path,
 };
-pub use note::{IndexOp, LoadedNote, NoteKind, NoteMeta, ParsedNote, SourceEntry};
+pub use note::{IndexOp, LoadedNote, NoteKind, NoteMeta, ParsedNote, SourceEntry, UnreadReason};
 pub use path::{Platform, VaultPath};
 pub use refused::{RefusalReason, RefusedKey, RefusedValue};
 pub use schema::{Declaration, FieldSpec, SchemaProvider, TypeSpec, Violation};

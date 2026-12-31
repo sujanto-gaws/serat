@@ -136,7 +136,13 @@ fn bracket_link(text: &str, start: usize, embed: bool) -> Option<(Link, usize)> 
     }
 
     let (target_part, alias) = match inner.split_once('|') {
-        Some((target, alias)) => (target, Some(alias.trim().to_owned())),
+        // A table cell writes the pipe as `\|`, and that backslash is not part of the
+        // target. Outside a table it is read the same, so that moving a link in or
+        // out of one does not change what it names. The range stays the file's bytes.
+        Some((target, alias)) => (
+            target.strip_suffix('\\').unwrap_or(target),
+            Some(alias.trim().to_owned()),
+        ),
         None => (inner, None),
     };
 
@@ -291,6 +297,39 @@ mod tests {
             links[0].target.alias.as_deref(),
             Some("last week's meeting")
         );
+    }
+
+    /// Task #408: a table cell writes the alias's pipe as `\|`, and the backslash is no
+    /// part of the name. It is read so wherever the link stands.
+    #[test]
+    fn the_backslash_of_an_escaped_pipe_is_not_part_of_the_target() {
+        for (text, note, heading, block_ref, alias) in [
+            (r"[[Note\|name]]", "Note", None, None, Some("name")),
+            (r"![[x.png\|100]]", "x.png", None, None, Some("100")),
+            (r"[[N#H\|al]]", "N", Some("H"), None, Some("al")),
+            (r"[[N#^id\|al]]", "N", None, Some("id"), Some("al")),
+            (r"[[Note \|name]]", "Note", None, None, Some("name")),
+            // Only the one that escapes the pipe: the other belongs to the name.
+            (r"[[Note\\|name]]", r"Note\", None, None, Some("name")),
+            // With no alias no pipe is escaped, so a name may end in one.
+            (r"[[Note\]]", r"Note\", None, None, None),
+            // A backslash that does not stand before the pipe stays.
+            (r"[[Note\ |name]]", r"Note\", None, None, Some("name")),
+        ] {
+            let links = scan(text, &[]);
+            let target = &links[0].target;
+            assert_eq!(
+                (
+                    target.note.as_str(),
+                    target.heading.as_deref(),
+                    target.block_ref.as_deref(),
+                    target.alias.as_deref(),
+                ),
+                (note, heading, block_ref, alias),
+                "{text}"
+            );
+            assert_eq!(links[0].range, ByteRange::new(0, text.len()), "{text}");
+        }
     }
 
     #[test]

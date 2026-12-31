@@ -31,7 +31,7 @@ use crate::ipc::{
     Backlink, BlockLocation, DeclaredKind, ExtractedLocation, HitLocation, IndexRead, IndexState,
     LinkResolution, Locator, NotLocalEntry, NotLocalList, NoteAnchors, NoteWarnings, SearchHit,
     SearchOutcome, SwitcherCorpus, TreeEntryKind, TypeCheck, TypeDeclaration, TypeField,
-    TypeRegistry, TypeWarning,
+    TypeRegistry, TypeWarning, UnreadNote, UnreadNotesList, UnreadReason,
 };
 
 /// A read-only connection to the index of the vault rooted at `root`.
@@ -188,6 +188,28 @@ pub fn read_when_ready<T>(
                 })
             }
         },
+    }
+}
+
+/// The index's page of unread notes in the contract's terms, with the same rule for a
+/// path that is not a vault path.
+pub fn map_unread_notes(page: serat_index::read::UnreadPage) -> UnreadNotesList {
+    use serat_core::UnreadReason as Core;
+    UnreadNotesList {
+        total: page.total,
+        entries: page
+            .notes
+            .into_iter()
+            .filter(|note| serat_core::VaultPath::new(&note.path).is_ok())
+            .map(|note| UnreadNote {
+                path: note.path,
+                reason: match note.reason {
+                    Core::ParserFailed => UnreadReason::ParserFailed,
+                    Core::NotUtf8 => UnreadReason::NotUtf8,
+                    Core::NotReadable => UnreadReason::NotReadable,
+                },
+            })
+            .collect(),
     }
 }
 
@@ -1249,5 +1271,33 @@ mod tests {
                 (true, Some(vec!["author".to_owned()])),
             ]
         );
+    }
+
+    #[test]
+    fn a_link_with_an_escaped_pipe_in_a_table_has_its_backlink() {
+        // Task #408 (FR-NAV-04, NFR-CMP-01): `[[a\|name]]` is how a table writes an
+        // alias. Real vault, real parser, real index.
+        let vault = tempfile::tempdir().expect("vault");
+        let idx = tempfile::tempdir().expect("index");
+        let w = |name: &str, body: &str| std::fs::write(vault.path().join(name), body).expect("w");
+        w("a.md", "# A\n");
+        w("t.md", "| x |\n|---|\n| [[a\\|name]] |\n");
+        w("e.md", "| x |\n|---|\n| ![[a\\|100]] |\n");
+        let source = serat_vault::Vault::open(vault.path()).expect("vault");
+        serat_index::rebuild(
+            &source,
+            &serat_parse::CommonMarkParser,
+            vault.path(),
+            idx.path(),
+        )
+        .expect("rebuild");
+        let reader = Reader::open(&index_path(idx.path())).expect("reader");
+        let sources: Vec<String> = reader
+            .backlinks("a.md")
+            .expect("R2")
+            .into_iter()
+            .map(|link| link.source_path)
+            .collect();
+        assert_eq!(sources, ["e.md", "t.md"]);
     }
 }

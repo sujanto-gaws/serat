@@ -127,7 +127,7 @@ As *Names not shown*: `Tab` reaches the strip button, `Enter` or `Space` opens t
 
 ## From the backend
 
-As ruled in architecture.md §3.1.2 and `contracts/ipc.rs`, and not built: `notes.unread_reason` in `INDEX_VERSION` 20, `IndexStatus.unread_notes`, and `unread_notes_list`.
+As ruled in architecture.md §3.1.2 and `contracts/ipc.rs`, `notes.unread_reason` in `INDEX_VERSION` 20 is built in the index; `IndexStatus.unread_notes` and `unread_notes_list` are not built.
 
 ## Where the work is
 
