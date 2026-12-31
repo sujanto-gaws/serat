@@ -14,7 +14,23 @@ Cited requirement IDs are the ones a component exists to satisfy; screen specs i
 - **P1 scope: vault name only.** architecture.md §9 places a lens switcher and a proposal-count badge in the title bar, but lenses beyond `Notes` are P3 and the AI review queue is P2 — both are **absent from every P1 screen in this set**, including this title bar. Left: window controls (platform-native). Centre/right: vault name, and the `.serat/` gitignore offer when eligible (`gitignore-offer.md`, docked to the tree, not the title bar itself). No default keybinding in the `⌘1..9` range is claimed for a lens switcher in P1 — that range is fully available and is spent instead on pane focus, below.
 - When a lens switcher ships (P3), it will need its own keybinding scheme designed against whatever P1/P2 have claimed by then; this file does not reserve one in advance.
 
-**Three-pane layout**: file tree (`layout.tree-pane-width-*`) | editor | context pane (`layout.context-pane-width-*`). Panes are separated by a 1px hairline (`color.role.border-hairline`), never a shadow. Each pane is independently collapsible (`Cmd/Ctrl+B` tree, `Cmd/Ctrl+.` context pane). Below `layout.breakpoint-narrow` the context pane collapses to a flyover triggered by its own toolbar icon; below `layout.breakpoint-compact` the tree does the same and the editor becomes the only persistent pane (see each screen's Responsive section).
+**Three-pane layout**: file tree (`layout.tree-pane-width-*`) | editor | context pane (`layout.context-pane-width-*`). Panes are separated by a 1px hairline (`color.role.border-hairline`), never a shadow. Each pane is to be independently collapsible at any width (`Cmd/Ctrl+B` tree, `Cmd/Ctrl+.` context pane): **not built**. Below `layout.breakpoint-narrow` the context pane is a flyover, and below `layout.breakpoint-compact` the tree is one too and the editor is the only docked pane (*Side panes in a small window*, below).
+
+**Side panes in a small window** (NFR-USE-01, FR-NAV-04; ADR-0014, #412). A collapsed pane shows only as a flyover over the editor, never beside it, and one at a time. It has the pane's width (at most 85vw), its own side of the window and `elevation.overlay`: it lies over text, so the no-shadow rule for docked panes does not apply.
+
+| Event | What happens |
+|---|---|
+| The title bar button, `Files` (below compact) or `Context` (below narrow) | Opens its pane's flyover, closing the other, and moves focus into it: the tree; or the search panel when it is open, else the backlinks |
+| The button again, or an `Esc` that nothing in the pane takes for itself, pressed in the pane or on its button | Closes it; focus is on the button |
+| A press or focus in the editor column | Closes it and moves nothing. Focus elsewhere (title bar, status strip) leaves it open: it is not modal |
+| `Cmd/Ctrl+1`, `Cmd/Ctrl+3`, search | Brings the pane up first. `Cmd/Ctrl+2` closes it by going to the editor |
+| An overlay (switcher, palette) over it | `Esc` there returns to the pane, which stays |
+| A note opened from the tree, a backlink or a search hit | Closes it and focuses what was opened. The tree's explicit "keep focus" open keeps it. The search panel stays open inside the context pane, so `Context` shows the results again |
+| `Esc` in a search panel whose flyover the search itself opened | One press closes both. If the flyover was already open, it closes the search only and focus returns to the backlinks |
+| The window grows past the pane's breakpoint | The pane docks; the flyover is forgotten, so the next shrink does not bring it up |
+| The window shrinks while focus is in the pane | The pane stays up as its flyover, with focus where it was. Otherwise it collapses |
+
+**The two buttons** are text, not icons: `Files` and `Context`, at the right end of the title bar. `Context` is the pane's name wherever it is named, and it holds more than one thing (backlinks, search, later the outline), so no content word would stay true; its `title` is `Backlinks and search results`. **Not built, the rest of this paragraph.** The accessible name is the visible word, with no `aria-label` (`aria-expanded` already says it opens and closes). Each is at least 24 by 24px, `small` in the `ui` face, `titlebar-text` on a transparent ground with a 1px border of that colour at 40%. While its flyover is open it is filled: `titlebar-text` ground, `titlebar-bg` text. Its focus ring is 2px of `titlebar-text` at a 2px offset, since the indigo ring does not show on the indigo bar. The flyover's shadow above is not built either.
 
 **Status strip** (bottom of window, `typography.small`, mono for the hash/position fields): cursor `line:col` (mono), word count, index state (`Opening…`, with its reason when it has one / `Ready` / `Rebuilding…` / `Unavailable`; copy for `Opening` in `index-state-copy.md`, task #115 — never a blocking spinner over content, per architecture.md §9.1 "extraction/index state is shown on the file, not a global bar"), a failed save (never a successful one: `screens/editor.md`, *Saving and the status strip* and *The not-saved line*, the one strip item led by an `accent-error` dot besides the refused names), and two facts present only when true: the **refused-names count** (below) and **`index WAL pinned`** with its size (`IndexStatus.wal_pinned_bytes`; a quiet `text-secondary` fact, never an error, modal or colour alarm, and absent at `None`; NFR-PRF-03, NFR-REL-01). Facts read from the left; transient messages and the **theme control** (below) sit at the right end, the control last.
 
@@ -39,7 +55,7 @@ Cited requirement IDs are the ones a component exists to satisfy; screen specs i
 - The heading row, with its close button, stays at the top of the panel, on the overlay background, with nothing showing above or through it. The panel's scroll padding is the row's height and 4px more, so neither a control reached by `Tab` nor its focus ring is under it: WebKitGTK scrolls to the control's box, not to the ring around it.
 - **Keyboard:** nothing changes in what takes focus. The panel has it on opening, and arrows, `Page Up`, `Page Down`, `Home` and `End` scroll it. `Tab` goes to the close button, the list, then each row's control and the pager; on the list the same keys still scroll the panel. There is no inner scroller to get out of. `Esc` closes as before.
 
-The other strip panels already scroll as one. **The smallest windows these two must work in** are 640 by 260px and 400 by 320px, with all of today's facts in the strip: at least 66px shows under the heading row, and any longer name is read by scrolling. In a smaller window the panel stays inside the window and everything in it can still be reached, with no promise of how much shows at once.
+The other strip panels already scroll as one. The settings panel and the not-saved panel are each a tab stop with a name while their content overflows, and only then (#417): the settings panel is named by its strip button's text, the not-saved panel `Not saved`, or `Changes lost` when it holds a loss. **The smallest windows these two must work in** are 640 by 260px and 400 by 320px, with all of today's facts in the strip: at least 66px shows under the heading row, and any longer name is read by scrolling. In a smaller window the panel stays inside the window and everything in it can still be reached, with no promise of how much shows at once.
 
 | Check | Window | Must hold |
 |---|---|---|
@@ -135,8 +151,8 @@ Every P1 default binding, in one place, so it can be checked once for the regist
 | `⌘S` | Save now | `editor.md` |
 | `⌘⇧F` | Open/focus search panel (vault-wide) | `search-panel.md` |
 | `⌘⇧↵` | Focus query result; from a result, edit its query | `query-block.md` |
-| `⌘B` | Toggle tree pane | §1 above |
-| `⌘.` | Toggle context pane | §1 above |
+| `⌘B` | Toggle tree pane | §1 above. **Not built** |
+| `⌘.` | Toggle context pane | §1 above. **Not built** |
 | `⌘1` | Focus tree pane | `editor.md`, `file-tree.md` |
 | `⌘2` | Focus editor pane | `editor.md` |
 | `⌘3` | Focus context pane (outline/backlinks) | `editor.md`, `backlinks-pane.md` |

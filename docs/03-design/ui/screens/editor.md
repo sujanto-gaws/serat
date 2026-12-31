@@ -289,8 +289,8 @@ This table is a subset of the single authoritative binding set in `components.md
 ## Responsive rules
 
 - ≥ `breakpoint-narrow` (960px): three-pane layout as drawn.
-- `breakpoint-compact`–`breakpoint-narrow` (720–960px): context pane collapses to a flyover (icon in the editor toolbar reopens it over the editor, not beside it); tree stays docked.
-- < `breakpoint-compact` (720px): tree also collapses to a flyover; editor is the only persistent pane; split-preview mode stacks the two panes vertically instead of side-by-side (dragging a horizontal divider instead of vertical) because a sub-720px window has no width to spare for two side-by-side prose columns.
+- `breakpoint-compact`–`breakpoint-narrow` (720–960px): context pane collapses to a flyover, opened by the title bar's `Context` button over the editor, not beside it; tree stays docked.
+- < `breakpoint-compact` (720px): tree also collapses to a flyover (the `Files` button); editor is the only persistent pane (focus, `Esc` and resizing: components.md, *Side panes in a small window*); split-preview mode stacks the two panes vertically instead of side-by-side (dragging a horizontal divider instead of vertical) because a sub-720px window has no width to spare for two side-by-side prose columns.
 - Prose measure (72ch) never exceeds the available width; below it the measure shrinks with the pane rather than the type shrinking, down to `measure.prose-min-comfortable` (52ch), below which the app relies on the flyover behaviour above rather than compressing further.
 
 ## Accessibility
