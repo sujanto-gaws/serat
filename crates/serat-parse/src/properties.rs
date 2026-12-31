@@ -26,6 +26,8 @@ pub(crate) fn text(bytes: &[u8], range: ByteRange) -> Option<String> {
     let mut block: Option<usize> = None;
     // The quote of a quoted value that has not closed yet.
     let mut quote: Option<char> = None;
+    // A flow list or map that has not closed yet.
+    let mut flow: Option<Flow> = None;
     for line in lines {
         let trimmed = line.trim();
         let indent = indent_of(line);
@@ -38,6 +40,19 @@ pub(crate) fn text(bytes: &[u8], range: ByteRange) -> Option<String> {
                 continue;
             }
             block = None;
+        }
+        if let Some(open) = flow.as_mut() {
+            // A key at the indent of the keys ends a list nobody closed.
+            let next_key =
+                open.quote.is_none() && indent == base && split_key_value(line).is_some();
+            if !next_key {
+                push(&mut out, &trimmed[..open.read(trimmed)]);
+                if open.depth == 0 {
+                    flow = None;
+                }
+                continue;
+            }
+            flow = None;
         }
         if let Some(open) = quote {
             match closing_quote(&format!("{open}{trimmed}")) {
@@ -79,7 +94,14 @@ pub(crate) fn text(bytes: &[u8], range: ByteRange) -> Option<String> {
             push(&mut out, key);
             continue;
         }
-        let value = if value.starts_with(['"', '\'']) {
+        let value = if value.starts_with(['[', '{']) {
+            let mut open = Flow::default();
+            let end = open.read(value);
+            if open.depth > 0 {
+                flow = Some(open);
+            }
+            value[..end].to_owned()
+        } else if value.starts_with(['"', '\'']) {
             match closing_quote(value) {
                 Some(close) => {
                     let (quoted, after) = value.split_at(close + 1);
@@ -98,6 +120,64 @@ pub(crate) fn text(bytes: &[u8], range: ByteRange) -> Option<String> {
         push(&mut out, &format!("{key}{value}"));
     }
     (!out.is_empty()).then(|| out.join("\n"))
+}
+
+/// Where a flow list or map stands at the end of a line.
+#[derive(Default)]
+struct Flow {
+    /// How many brackets are open.
+    depth: u32,
+    /// The quote that is open.
+    quote: Option<u8>,
+    /// Whether an item has begun: a quote after that is part of its text.
+    in_item: bool,
+}
+
+impl Flow {
+    /// Read one line of it. Returns where its comment starts: at a `#` that follows a
+    /// space or tab, or opens the line, and is in no quoted item.
+    fn read(&mut self, line: &str) -> usize {
+        let bytes = line.as_bytes();
+        let mut at = 0;
+        while let Some(&byte) = bytes.get(at) {
+            if let Some(quote) = self.quote {
+                if quote == b'"' && byte == b'\\' {
+                    at += 1;
+                } else if byte == quote {
+                    // `''` is one quote inside a single-quoted item.
+                    if quote == b'\'' && bytes.get(at + 1) == Some(&b'\'') {
+                        at += 1;
+                    } else {
+                        self.quote = None;
+                    }
+                }
+                at += 1;
+                continue;
+            }
+            match byte {
+                b'"' | b'\'' if !self.in_item => {
+                    self.quote = Some(byte);
+                    self.in_item = true;
+                }
+                b'#' if at == 0 || matches!(bytes[at - 1], b' ' | b'\t') => return at,
+                b'[' | b'{' => {
+                    self.depth += 1;
+                    self.in_item = false;
+                }
+                b']' | b'}' => {
+                    self.depth = self.depth.saturating_sub(1);
+                    self.in_item = true;
+                }
+                b',' => self.in_item = false,
+                b':' if matches!(bytes.get(at + 1), Some(b' ' | b'\t')) => self.in_item = false,
+                b' ' | b'\t' => {}
+                _ => self.in_item = true,
+            }
+            at += 1;
+        }
+        // A `\` at the end of a line can have stepped past it.
+        bytes.len()
+    }
 }
 
 fn indent_of(line: &str) -> usize {

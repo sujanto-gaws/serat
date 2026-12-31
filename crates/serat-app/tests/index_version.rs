@@ -68,7 +68,7 @@ const NOTES: &[(&str, &[u8])] = &[
     (
         "properties.md",
         b"---\n# gone\nkept: one # gone\nb: |\n  # budget\n  two\nq: \"three\n  # four\" # gone\n\
-          due date: five\nl:\n- six # gone\n---\n",
+          due date: five\nl:\n- six # gone\nf: [a,\n  'x # y'] # gone\n---\n",
     ),
     // Structure: headings, block refs, tasks, embeds, markdown links.
     (

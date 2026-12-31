@@ -45,6 +45,25 @@ fn values_are_kept_as_written_without_keys_or_comments() {
         ),
         ("q: \"never closed # kept\n", "\"never closed # kept"),
         ("c: one\n  two # c\n", "one\ntwo"),
+        // A flow list over lines: a `#` in a quoted item is its text, wherever the
+        // quote opens, and one after the closing quote is a comment.
+        ("f: [a,\n  b, \"x # y\"] # c\n", "[a,\nb, \"x # y\"]"),
+        (
+            "f: [a,\n  'x # y', 'it''s # z'] # c\n",
+            "[a,\n'x # y', 'it''s # z']",
+        ),
+        (
+            "f: [\"q \\\" # r\",\n  \"s\" # c\n  , t # c\n]\n",
+            "[\"q \\\" # r\",\n\"s\"\n, t\n]",
+        ),
+        (
+            "f: [\"one\n  # two\n  three\", four] # c\n",
+            "[\"one\n# two\nthree\", four]",
+        ),
+        // A quote that is not at an item's start opens nothing.
+        ("f: [don't,\n  b # c\n]\n", "[don't,\nb\n]"),
+        // A list nobody closed ends at the next key.
+        ("f: [a,\nnext: n # c\n", "[a,\nn"),
         // A key Serat does not accept leaves the line whole.
         ("due date: 2026-01-01\n", "due date: 2026-01-01"),
     ] {
