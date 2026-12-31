@@ -1,6 +1,6 @@
 # Screen: Search panel — snippet, jump-to-location, one [key:value] filter
 
-Serves: FR-NAV-02, FR-NAV-08, FR-BIN-05, FR-BIN-06, FR-BIN-19 · US-05, US-20
+Serves: FR-NAV-02, FR-NAV-08, FR-BIN-05, FR-BIN-06, FR-BIN-19 · US-03, US-05, US-20
 Design basis: architecture.md §4.5 (R1 search, R3 property lookup, R1+R3)
 
 ## Layout
@@ -61,10 +61,19 @@ Notes and binaries share one ranked list. A binary's row has, top to bottom: the
 - **A property-only hit** has no place and no snippet.
 - **A sidecar's row** whose match is in the metadata note carries `Metadata note` where the place goes. The asset's own match, if any, is a second row.
 
+## Hits in properties (FR-NAV-02, US-03; architecture.md §4.5 *Ruling (task #380)*; ADR-0021)
+
+Words are also found in a note's frontmatter values. Such a hit is a free-text match (`BlockLocation::in_properties`). It is not the *property-only hit* above, which a `[key:value]` term makes without words and which has no snippet.
+
+- **Label.** `Properties`, on the place line between the title and the snippet, in the place line's style (`ui` 11px `--serat-text-secondary`). A note's row shows no heading path today, so this is the line's only text there. It is not put on the title line, where it would read as a format or a folder.
+- **Sidecar.** `Metadata note · Properties`: first where the words are, then which part of that note.
+- **Accessible name.** The label follows the title, as any place does, then the snippet: `n, Properties: soon`.
+- **Changed since indexed.** The row's line stays and is worded without `approximate`: "this note has changed since it was indexed". Opening goes to the first line of the properties whatever was indexed, so the place is not in doubt, but the snippet still is: the value shown may no longer be in the note. It shows on the same condition as on any note row, and ends the accessible name: `n, Properties: soon, this note has changed since it was indexed`. The status strip says nothing, since it only speaks of where the note opened. A sidecar's properties read the same.
+
 ## Jump-to-location
 
 - Clicking a result opens the source note (or, for a sidecar/asset hit, the binary viewer) with the cursor/viewport placed at the matched block, using the same byte-range → `{line, col}` mapping the editor's save path uses (ADR-0016's function), so this is never a second, divergent notion of "where."
-- **Approximate location**: when the note's hash has changed since it was indexed (edited since, not yet reindexed), the block is found by its `ord` instead of its byte range, and the jump lands at the block's current position with a small `text-secondary` note beneath the result row (required information about the reliability of what's about to happen on click, so it gets the higher-contrast token, not `text-tertiary`): "approximate — this note has changed since it was indexed." This is stated on the result itself, before the click, not as a surprise after navigating — the design decision in §4.5 is "never a wrong line presented as exact," and the UI honours that by never hiding the distinction.
+- **Approximate location** (not for a hit in the properties, *Hits in properties* above): when the note's hash has changed since it was indexed (edited since, not yet reindexed), the block is found by its `ord` instead of its byte range, and the jump lands at the block's current position with a small `text-secondary` note beneath the result row (required information about the reliability of what's about to happen on click, so it gets the higher-contrast token, not `text-tertiary`): "approximate — this note has changed since it was indexed." This is stated on the result itself, before the click, not as a surprise after navigating — the design decision in §4.5 is "never a wrong line presented as exact," and the UI honours that by never hiding the distinction.
   - **Where the row learns it (task #79's ruling, architecture.md §4.5):** from `SearchHit::changed_since_indexed`. For a note, `true` shows the note on the row; `false` or absent shows none (a binary differs, below). It is a hint computed from the file's mtime and size, so the click still checks the hash: a row without the note whose hash turns out to differ still lands by `ord`, and then the same sentence appears in the status strip, as it does today. A row with the note whose hash matches jumps exactly and shows nothing further. Until serat-app fills the field it is always absent, and the status-strip message is the only marker.
 - **A binary's row** reads "approximate — this file may have changed since it was indexed". It shows when `changed_since_indexed` is `true`, and also when a hit with a location was not checked (absent: the 50 ms limit ran out, or a newer search replaced this one), because opening a binary checks nothing. `false` shows none; a property-only hit shows none. If the marked hit has a place, opening it also puts "approximate location — this file may have changed since it was indexed" in the status strip. One sentence serves both cases, as the user's next step is the same.
 - **Focus.** Opening any hit in a binary, including a property-only one, moves focus to the viewer pane, so that its name and place are announced and its keys work. The panel stays open, and `⌘` `⇧` `F` returns to it. A PDF opens at the hit's page, or at its last page if it is now shorter; an unreadable locator opens page 1. The other formats are in `binary-viewers.md`, *Arriving from a search hit*.
