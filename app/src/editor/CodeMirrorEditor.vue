@@ -1026,9 +1026,11 @@ async function loadNote(text: string, path: string, baseHash: string): Promise<b
       // A recreation first, then what is unsent: typing goes on through both waits.
       recreation = recreations.get(old);
       written = recreation ? await recreation : undefined;
+      const before = old.baseHash;
       clean = await old.flush(props.ipc);
-      // A write that went through: the file is there, however this load ends.
-      if (old === buffer && old.baseHash !== base && deletions === reported) liftDeletion();
+      // A save that went through: the file is there, however this load ends. A recreation's write is not
+      // one of these: it lifts the deletion itself, unless the note was reported gone while it ran.
+      if (old === buffer && old.baseHash !== before && deletions === reported) liftDeletion();
       markDirty();
       if (token !== loadToken || !view) return false;
     } while (clean && (old.isDirty || recreations.get(old) !== recreation));

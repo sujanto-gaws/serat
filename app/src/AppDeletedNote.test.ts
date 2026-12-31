@@ -30,6 +30,8 @@ let writeFailures: unknown[] = [];
 /** How long each `save_patch` in turn takes to answer, and what it is refused with. */
 let saveDelays: number[] = [];
 let saveFailures: unknown[] = [];
+/** The file is removed again as soon as a `write_file` has written it. */
+let removedAfterWrite = false;
 const commands: string[] = [];
 const handlers = new Map<string, Array<(e: { payload: unknown }) => void>>();
 
@@ -74,7 +76,11 @@ vi.mock("@tauri-apps/api/core", () => ({
           setTimeout(() => {
             if (failure) reject(failure);
             else if (disk !== null) void stale().catch(reject);
-            else resolve(written(args.text));
+            else {
+              resolve(written(args.text));
+              if (removedAfterWrite) disk = null;
+              removedAfterWrite = false;
+            }
           }, WRITE_MS),
         );
       }
@@ -155,6 +161,7 @@ beforeEach(async () => {
   writeFailures = [];
   saveDelays = [];
   saveFailures = [];
+  removedAfterWrite = false;
   typedCount = 0;
   commands.length = 0;
   handlers.clear();
@@ -398,6 +405,26 @@ describe("a deleted note whose file is back", () => {
     await open("c.md");
     await wait(WRITE_MS);
     expect(editor().getText()).toBe(`${OLD}kk`);
+  });
+
+  it("nor by the recreation's own write, when reported deleted again while it ran", async () => {
+    type("aa");
+    await remove();
+    removedAfterWrite = true;
+    save();
+    await wait(100);
+    await external({ kind: "deleted" });
+    type("kk");
+    await open("c.md");
+    await wait(WRITE_MS * 2);
+    expect(editor().getText()).toBe(`${OLD}aakk`);
+    expect(wrapper.find('[data-testid="serat-editor"]').text()).toContain("deleted on disk");
+    save();
+    await wait(WRITE_MS * 2);
+    expect(disk).toBe(`${OLD}aakk`);
+    await open("c.md");
+    await wait(WRITE_MS);
+    expect(editor().getText()).toBe("c\n");
   });
 
   it("also when a later save fails", async () => {
