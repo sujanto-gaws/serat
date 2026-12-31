@@ -16,13 +16,15 @@ A search passes over what is inside a file stored online only, so the results sa
 
 **Place.** The last thing in the search panel's results, in `text-secondary`, wrapping: after the hits and `Load more`, or under the no-matches message, which keeps its words. The button is a text button in `text-primary`, underlined, with a target at least 24px high.
 
-**When.** Only with results on screen, with hits or with none, a filtered search included. Not before a search has run, while one is running, when it failed, or while the panel says the index is off or being built. It follows the count as it changes, with no new search.
+**When.** Only with the results of a search that ran, with hits or with none, a filtered search included. Not before a search has run, while one is running, when it failed, or while the panel says the index is off or being built. Not either when the backend refused the query (`too_many_property_terms`) or found nothing to search for (`nothing_to_search`, `unbalanced_quote`), although `SearchPanel.vue` shows those in its `results` view: no search ran. It follows the count as it changes, with no new search.
 
-**The button** opens the online-only list, the panel of the strip's `N files online only` (`online-only-files.md`, *The list*). Focus moves to that panel, and `Esc` or `×` returns it to this button, or to the search field if the button has gone. Opened from the strip or the palette, the list returns focus as it does today.
+**The button** opens the online-only list, the panel of the strip's `N files online only` (`online-only-files.md`, *The list*). Focus moves to that panel, and `Esc` or `×` returns it to this button, or to the search field if the button has gone. If the search panel itself has closed, it goes to the strip button, or by the strip's existing fallback if that has gone too. Opened from the strip or the palette, the list returns focus as it does today.
 
 **Screen reader.** The button's name is its visible text and its description (`aria-describedby`) is the sentence. The line has no announcement of its own.
 
 **With the line for files left out** (*In the search panel*, below), both show, each on its own line with its own button, that one first. The two counts are never added.
+
+**Photos and videos** are in the count. Search never looks inside them, stored online or not, so the sentence stays true; someone with many online-only photos sees it under every search. This is accepted, and the count is not filtered.
 
 **Linux.** The count is always zero or absent there (A-09), so the line never shows. Nothing is added to say so.
 
