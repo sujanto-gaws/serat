@@ -43,7 +43,7 @@ use std::time::{Duration, Instant};
 use serat_core::{IndexError, LoadedNote, NoteSource, SourceEntry, VaultError, VaultPath};
 use serat_index::external::{CatchUp, ChangeSignal, Outcome, Reconciler};
 use serat_parse::CommonMarkParser;
-use serat_vault::Vault;
+use serat_vault::{BulkRead, Vault};
 
 use crate::index::IndexHandleSlot;
 use crate::ipc::{IndexChanged, IndexState};
@@ -53,6 +53,9 @@ use crate::vault::Latch;
 /// Paths held while the index has no handle, before the consumer gives up listing them
 /// and asks for a catch-up instead.
 const DEFERRED_CAP: usize = 4096;
+
+/// How long after a read gave up on a leased file it is tried again.
+const LEASE_RETRY: Duration = Duration::from_secs(60);
 
 /// `index://changed`, throttled (architecture 3.1 step 6) and numbered.
 ///
@@ -250,6 +253,8 @@ impl Journal {
 struct Stoppable<'a> {
     vault: &'a Vault,
     stop: &'a AtomicBool,
+    /// Set for a catch-up, whose waits for leased files share one allowance.
+    bulk: Option<BulkRead<'a>>,
 }
 
 impl NoteSource for Stoppable<'_> {
@@ -264,7 +269,10 @@ impl NoteSource for Stoppable<'_> {
                 message: "the vault is closing".to_owned(),
             });
         }
-        self.vault.load(path)
+        match &self.bulk {
+            Some(bulk) => bulk.load(path),
+            None => self.vault.load(path),
+        }
     }
 }
 
@@ -611,6 +619,24 @@ impl Indexer {
         Stoppable {
             vault: &self.vault,
             stop: &self.stop,
+            bulk: None,
+        }
+    }
+
+    fn bulk_source(&self) -> Stoppable<'_> {
+        Stoppable {
+            bulk: Some(self.vault.bulk()),
+            ..self.source()
+        }
+    }
+
+    /// Read again the files that were given up on because another process held a lease
+    /// on them, `age` or longer ago (task #388). Nothing else would: the end of a lease
+    /// changes no file and raises no event.
+    pub(crate) fn retry_leased(&self, age: Duration) {
+        let paths = self.vault.leased_since(age);
+        if !paths.is_empty() {
+            self.index_paths_from(&self.bulk_source(), &paths);
         }
     }
 
@@ -657,6 +683,10 @@ impl Indexer {
 
     /// One drained batch of watcher paths (architecture 3.1.2 step 1).
     pub fn index_paths(&self, paths: &[VaultPath]) {
+        self.index_paths_from(&self.source(), paths);
+    }
+
+    fn index_paths_from(&self, source: &Stoppable<'_>, paths: &[VaultPath]) {
         if paths.is_empty() || self.stopped() {
             return;
         }
@@ -671,7 +701,7 @@ impl Indexer {
         let parser = CommonMarkParser::new();
         let vault = &*self.vault;
         self.settle(reconciler.index_paths(
-            &self.source(),
+            source,
             &parser,
             &|path, hash| vault.echo().take_echo(path, hash),
             paths,
@@ -731,7 +761,7 @@ impl Indexer {
             Ok(entries) => {
                 let parser = CommonMarkParser::new();
                 self.settle(reconciler.catch_up(
-                    &self.source(),
+                    &self.bulk_source(),
                     &parser,
                     &entries,
                     CatchUp::PathsAndMtime,
@@ -760,6 +790,7 @@ impl Indexer {
     /// that a failed reconciliation left owed. Called on the consumer's tick; a no-op
     /// until a handle exists.
     pub fn retry_deferred(&self) {
+        self.retry_leased(LEASE_RETRY);
         {
             let deferred = self.deferred();
             if deferred.paths.is_empty() && !deferred.rescan {
@@ -854,7 +885,7 @@ impl Indexer {
             eprintln!("serat: the previous session did not close cleanly; comparing mtimes");
         }
         self.settle(reconciler.catch_up(
-            &self.source(),
+            &self.bulk_source(),
             &parser,
             entries,
             CatchUp::PathsAndMtime,

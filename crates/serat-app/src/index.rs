@@ -738,7 +738,7 @@ impl IndexOpen for SeratIndexOpen {
             let attempt = serat_index::open_or_rebuild_observed(
                 vault_root,
                 index_dir,
-                &source,
+                &source.bulk(),
                 &parser,
                 &|status| {
                     // `Ready` is deliberately not published from here: `open_or_rebuild`

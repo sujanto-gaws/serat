@@ -3,7 +3,7 @@
 //! `O_NONBLOCK` is refused at once while one stands.
 //!
 //! The holder is a child process: `fcntl(F_SETLEASE)` needs `unsafe`, which this
-//! workspace forbids.
+//! workspace forbids. **These tests need `python3` on the path.**
 #![cfg(target_os = "linux")]
 
 use std::io::{BufRead as _, BufReader};
@@ -11,7 +11,7 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use serat_core::VaultPath;
+use serat_core::{NoteSource as _, VaultPath};
 use serat_vault::{Expect, Vault, hash_bytes};
 
 /// Holds a write lease on the file for the given seconds, ignoring the signal that
@@ -92,4 +92,42 @@ fn a_lease_that_is_kept_fails_the_read_in_bounded_time() {
         waited >= Duration::from_secs(5) && waited < Duration::from_secs(30),
         "{waited:?}: {error}"
     );
+}
+
+/// One rebuild or catch-up waits ten seconds in all, however many files are leased,
+/// and what it gave up on is handed out to be read again. This takes those 10 s.
+#[test]
+fn the_reads_of_one_bulk_source_share_an_allowance_and_note_what_they_gave_up_on() {
+    let (dir, vault, _) = vault();
+    let names = ["b.md", "c.md", "d.md"];
+    let holders: Vec<Holder> = names
+        .iter()
+        .map(|name| {
+            std::fs::write(dir.path().join(name), "x\n").expect("write");
+            Holder::of(&dir.path().join(name), 60.0)
+        })
+        .collect();
+    let paths = names.map(|name| VaultPath::new(name).expect("path"));
+
+    let bulk = vault.bulk();
+    let asked = Instant::now();
+    for path in &paths {
+        bulk.load(path).expect_err("leased");
+    }
+    let waited = asked.elapsed();
+    // Three waits of their own would be 15 s.
+    assert!(
+        waited >= Duration::from_secs(10) && waited < Duration::from_secs(14),
+        "{waited:?}"
+    );
+
+    assert!(vault.leased_since(Duration::from_secs(60)).is_empty());
+    drop(holders);
+    // Another `Vault` over the same root is told too.
+    let other = Vault::open(dir.path()).expect("open");
+    assert_eq!(other.leased_since(Duration::ZERO), paths);
+    assert!(vault.leased_since(Duration::ZERO).is_empty());
+    for path in &paths {
+        assert_eq!(vault.read(path).expect("read").bytes, b"x\n");
+    }
 }

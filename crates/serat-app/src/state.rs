@@ -2767,6 +2767,18 @@ impl AppState {
         rebuild_open_index(&parts, crate::ipc::RebuildReason::UserRequested)
     }
 
+    /// Read again, now, the files given up on for another process's lease `age` or
+    /// longer ago (task #388). The consumer's tick does this by itself after a while.
+    pub fn retry_leased_files(&self, age: std::time::Duration) {
+        let indexer = self
+            .open_lock()
+            .as_ref()
+            .map(|open| Arc::clone(&open.indexer));
+        if let Some(indexer) = indexer {
+            indexer.retry_leased(age);
+        }
+    }
+
     /// Close the open vault, if any: the consumer stops, the index is closed cleanly
     /// (`IndexHandle::close`: queued work applied, WAL checkpointed, clean-close marker
     /// set) and later commands answer `VaultNotFound`. Idempotent.
@@ -2990,7 +3002,7 @@ fn rebuild_open_index(
     });
     search.suspend();
     let parser = CommonMarkParser::new();
-    let rebuilt = handle.rebuild_in_place(&|| search.close(), &**vault, &parser, vault.root());
+    let rebuilt = handle.rebuild_in_place(&|| search.close(), &vault.bulk(), &parser, vault.root());
     match rebuilt {
         Ok((handle, _report)) => {
             if publisher.is_retired() {
