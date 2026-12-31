@@ -11,6 +11,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 
+import { paneLine } from "@/index/indexText";
 import { defaultPaneIpc, type PaneIpcAdapter } from "@/ipc/paneAdapter";
 import type { Backlink } from "@/ipc/generated/Backlink";
 import type { BlockLocation } from "@/ipc/generated/BlockLocation";
@@ -26,8 +27,10 @@ const props = withDefaults(
     missing?: boolean;
     /** Skeleton rows are held at least this long so a fast answer does not flash. */
     minLoadingMs?: number;
+    /** The index as it is now (#394); `null` = nothing heard of it. */
+    indexState?: IndexState | null;
   }>(),
-  { ipc: () => defaultPaneIpc, missing: false, minLoadingMs: 100 },
+  { ipc: () => defaultPaneIpc, missing: false, minLoadingMs: 100, indexState: null },
 );
 
 const emit = defineEmits<{
@@ -177,6 +180,16 @@ function onChanged(): void {
 
 watch(() => [props.path, props.missing], () => void load());
 
+const BUILDING = "Building the index — backlinks available shortly.";
+const offLine = computed(() => paneLine(props.indexState, "Backlinks are off. See the status bar.", BUILDING));
+// Ready again: the list is read again, with no key, press or edit.
+watch(
+  () => props.indexState?.kind,
+  (kind, was) => {
+    if (kind === "ready" && was !== undefined) void load(state.value.kind === "ready" || state.value.kind === "empty");
+  },
+);
+
 onMounted(() => {
   void load();
   props.ipc
@@ -252,8 +265,9 @@ const total = (): number => (state.value.kind === "ready" ? state.value.count : 
     @focus="onSectionFocus"
     @focusout="onFocusOut"
   >
-    <h3>Backlinks<span v-if="state.kind === 'ready'"> ({{ total() }})</span></h3>
+    <h3>Backlinks<span v-if="state.kind === 'ready' && !offLine"> ({{ total() }})</span></h3>
     <p v-if="missing" class="serat-backlinks-note">This note no longer exists</p>
+    <p v-else-if="path && offLine" class="serat-backlinks-note" data-testid="backlinks-off">{{ offLine }}</p>
     <div v-else-if="state.kind === 'loading'" class="serat-backlinks-skeleton" data-testid="backlinks-loading" aria-hidden="true">
       <div class="serat-skeleton-row"></div>
       <div class="serat-skeleton-row"></div>
