@@ -25,6 +25,7 @@ Rule E0 (header of `tests/measure.ts`; selected empirically from `record/`): for
 | `scenarios` (depends on `controls`) | `tests/nfr-prf-02-scenarios.spec.ts`, `tests/caret.ts` | task #61: the other five §9.3 scenarios (table cell, link-dense paragraph, Enter mid-note, Backspace across a bold delimiter, split-preview typing) and the fixture loaded as CRLF and as BOM+CRLF. Each: 500 keys per cadence, a fresh document per cadence, the caret placed by a real click and asserted. Report only |
 | (same project) | `tests/nfr-prf-02-sq-widget.spec.ts` | task #290: the fenced `sq` block widget with a mocked `query`: a cached 100-row x 5-column draw (the key that leaves the fence; the rows follow in chunks, task #309; only the window of a long table is drawn, task #319), and a 500-row x 5-column answer arriving (first paint, a key sent as it arrives, typing under one redraw a second and with none). Report only (ADR-0019) |
 | `real-ipc` (depends on `controls`) | `tests/nfr-prf-02-real-ipc.spec.ts` | task #61: mid-note typing in bursts (25 keys, then a pause that puts the 1 s autosave at the next burst), in two arms: the instant stub, and **real serat-app** behind a loopback bridge (`crates/serat-app/examples/editor_ipc_bridge.rs`). Asserts the real saves landed (the note on disk is the fixture plus exactly the typed characters) and prints the bridge's own p50/p95/max per command. Needs the bridge binary. Report only |
+| `theme` | `tests/theme-cost.spec.ts` | task #369: what a theme switch costs on the 5,000-line note, and the ground of the first painted frames with a forced theme. About 30 s, no controls dependency. Report only |
 
 **Coverage (task #61).** Subject: 3 of the 8 §9.3 scenarios (start, middle, end typing). Scenarios: the other five and the two fixture variants. Real-IPC: the save/index round trip through a real `serat-app`. **Still not covered:** the real Tauri transport between the webview and Rust (WebView2's message channel and the custom-protocol serialisation are not in any figure), WebView2 itself (headless Chromium is the same engine, not the same process or compositor), and the reference machine. A PASS here is not a PASS of NFR-PRF-02 until that run exists; every line says so.
 
@@ -40,7 +41,7 @@ Rule E0 (header of `tests/measure.ts`; selected empirically from `record/`): for
 npm ci                             # Chromium is pre-provisioned at /opt/pw-browsers/chromium (PW_CHROMIUM_PATH overrides); do not run playwright install
 npx playwright test --project=subject    # THE GATE: unit, then controls, then subject; a failing control skips the subject
 npx playwright test --project=controls   # unit + controls only
-npm test                                  # bare: runs all three projects in the same order
+npm test                                  # bare: runs every project
 npx playwright test --project=theme       # task #369: theme-switch cost and first-frame ground, about 30 s, report only
 ```
 

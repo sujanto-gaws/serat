@@ -19,20 +19,16 @@ const ground = (page: Page) => page.evaluate(() => getComputedStyle(document.bod
 
 /** Clicks the status-strip control once. `frame` is from the click to the second animation frame
  * after it, by which the first frame in the new theme has been handed to the compositor. */
-async function clickSwitch(page: Page): Promise<{ frame: number; gap: number }> {
+async function clickSwitch(page: Page): Promise<{ frame: number }> {
   await page.evaluate(() => {
     (window as any).__themeSwitch = new Promise((resolve) => {
       window.addEventListener(
         "click",
         (e) => {
-          const at: number[] = [];
-          const tick = (t: number) => {
-            at.push(t);
-            if (t - e.timeStamp < 400) return void requestAnimationFrame(tick);
-            const gaps = at.slice(1).map((v, i) => v - at[i]);
-            resolve({ frame: at[1] - e.timeStamp, gap: Math.max(...gaps) });
-          };
-          requestAnimationFrame(tick);
+          // The wait after the second frame lets the switch finish before the next one.
+          requestAnimationFrame(() =>
+            requestAnimationFrame((t) => setTimeout(() => resolve({ frame: t - e.timeStamp }), 400)),
+          );
         },
         { capture: true, once: true },
       );
@@ -61,22 +57,19 @@ test("theme switch on the 5,000-line note (report only)", async ({ page }) => {
   const names = ["System to Light (no colour change, control)", "Light to Dark", "Dark to System (to light)"];
   for (const [what, measure] of [["frame", clickSwitch], ["task", longestTask]] as const) {
     const frames: number[][] = [[], [], []];
-    const gaps: number[][] = [[], [], []];
     const before = load();
     for (let round = 0; round < (what === "frame" ? SWITCH_ROUNDS : 5); round++) {
       for (let step = 0; step < 3; step++) {
         const old = await ground(page);
         const result = await measure(page);
-        if (typeof result === "number") frames[step].push(result);
-        else {
-          frames[step].push(result.frame);
-          gaps[step].push(result.gap);
-        }
-        expect(await ground(page), names[step]).not.toBe(step === 0 ? "none" : old);
+        frames[step].push(typeof result === "number" ? result : result.frame);
+        // The control changes no colour; the other two must.
+        if (step === 0) expect(await ground(page), names[step]).toBe(old);
+        else expect(await ground(page), names[step]).not.toBe(old);
       }
     }
     names.forEach((name, i) => {
-      if (what === "frame") console.log(`THEME switch ${name}: click to frame ${stats(frames[i])}; longest frame gap ${stats(gaps[i])}`);
+      if (what === "frame") console.log(`THEME switch ${name}: click to frame ${stats(frames[i])}`);
       else console.log(`THEME switch ${name}: longest main-thread task (traced) ${stats(frames[i])}`);
     });
     console.log(`THEME ${what} pass: ${before} before, ${load()} after`);
