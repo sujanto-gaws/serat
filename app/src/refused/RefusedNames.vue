@@ -360,6 +360,7 @@ defineExpose({ open: openPanel, close: () => closePanel(false), isOpen: () => op
   display: flex;
   flex-direction: column;
   padding: 10px 12px;
+  white-space: normal; /* the strip's button is nowrap (style.css), and that would be inherited */
   background: var(--serat-surface-overlay);
   color: var(--serat-text-primary);
   border: 1px solid var(--serat-border-hairline);

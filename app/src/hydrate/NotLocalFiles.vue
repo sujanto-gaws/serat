@@ -268,6 +268,7 @@ defineExpose({ open: openPanel, close: () => closePanel(false) });
   display: flex;
   flex-direction: column;
   padding: 10px 12px;
+  white-space: normal; /* the strip's button is nowrap (style.css), and that would be inherited */
   background: var(--serat-surface-overlay);
   color: var(--serat-text-primary);
   border: 1px solid var(--serat-border-hairline);
@@ -319,6 +320,11 @@ defineExpose({ open: openPanel, close: () => closePanel(false) });
   min-width: 0;
   font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   overflow-wrap: anywhere;
+}
+/* the size stays on one line; the path takes the wrapping */
+.not-local-row .not-local-secondary {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 .not-local-button {
   align-self: flex-start;
