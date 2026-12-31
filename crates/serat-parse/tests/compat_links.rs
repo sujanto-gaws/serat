@@ -171,6 +171,24 @@ fn a_footnote_holds_no_tag_and_no_wikilink_in_its_code() {
 }
 
 #[test]
+fn link_reading_fixture_reads_as_ruled() {
+    // Task #415, architecture §9.3.
+    assert_eq!(
+        links_of("link-reading.md"),
+        vec![
+            (LinkKind::Wikilink, s("aliases-target"), None, None, None),
+            (
+                LinkKind::Wikilink,
+                s("heading-and-block-target"),
+                None,
+                Some(s("block1")),
+                None
+            ),
+        ]
+    );
+}
+
+#[test]
 fn nested_list_fixture_has_one_link_per_occurrence() {
     let mut targets: Vec<(LinkKind, String)> = links_of("nested-list-links.md")
         .into_iter()

@@ -33,7 +33,7 @@ mod text;
 mod type_note;
 mod wikilinks;
 
-use comrak::nodes::{Node, NodeValue};
+use comrak::nodes::{Node, NodeCode, NodeValue, Sourcepos};
 use comrak::{Arena, Options, parse_document};
 use std::sync::Arc;
 
@@ -94,28 +94,28 @@ impl NoteParser for CommonMarkParser {
         let mut properties = None;
 
         for child in root.children() {
-            let (value, sourcepos) = node_kind(child);
-            if let NodeValue::FrontMatter(_) = value {
-                let range = lines.range(bytes, sourcepos);
-                walker.excluded.push(range);
-                fm_range = Some(range);
-                let parsed = frontmatter::parse(bytes, range);
-                fm_fields = parsed.fields;
-                title = parsed.title;
-                note_type = parsed.note_type;
-                refused = parsed.refused;
-                properties =
-                    properties::text(bytes, range).map(|text| Box::new(Properties { text, range }));
-                if note_type.as_deref() == Some(serat_core::schema::TYPE_NOTE) {
-                    let raw = type_note::read(bytes, range);
-                    // A type note's `fields` is read by its own reader.
-                    if raw.fields.is_some() {
-                        refused.retain(|value| value.key != "fields" || value.bad_key.is_some());
-                    }
-                    declaration = Some(Box::new(serat_core::schema::declare(&raw, path.stem())));
-                }
-            } else {
+            if !matches!(node_kind(child).0, NodeValue::FrontMatter(_)) {
                 walker.walk(child);
+            }
+        }
+        if let Some(sourcepos) = properties_at(root, text) {
+            let range = lines.range(bytes, sourcepos);
+            walker.excluded.push(range);
+            fm_range = Some(range);
+            let parsed = frontmatter::parse(bytes, range);
+            fm_fields = parsed.fields;
+            title = parsed.title;
+            note_type = parsed.note_type;
+            refused = parsed.refused;
+            properties =
+                properties::text(bytes, range).map(|text| Box::new(Properties { text, range }));
+            if note_type.as_deref() == Some(serat_core::schema::TYPE_NOTE) {
+                let raw = type_note::read(bytes, range);
+                // A type note's `fields` is read by its own reader.
+                if raw.fields.is_some() {
+                    refused.retain(|value| value.key != "fields" || value.bad_key.is_some());
+                }
+                declaration = Some(Box::new(serat_core::schema::declare(&raw, path.stem())));
             }
         }
 
@@ -225,9 +225,22 @@ fn options() -> Options<'static> {
     options
 }
 
+/// Where the note's properties are: comrak's node for them, or the lines it would have
+/// closed too late, for which there is none (#426).
+fn properties_at(root: Node<'_>, text: &str) -> Option<Sourcepos> {
+    if let Some(close) = positions::early_close(text) {
+        return Some(Sourcepos {
+            start: (1, 1).into(),
+            end: (close.line, 3).into(),
+        });
+    }
+    let (value, sourcepos) = node_kind(root.first_child()?);
+    matches!(value, NodeValue::FrontMatter(_)).then_some(sourcepos)
+}
+
 /// A node's value and sourcepos, cloned out from behind its `RefCell` so the borrow
 /// does not need to stay alive across a match arm that recurses into the tree.
-fn node_kind<'a>(node: Node<'a>) -> (NodeValue, comrak::nodes::Sourcepos) {
+fn node_kind<'a>(node: Node<'a>) -> (NodeValue, Sourcepos) {
     let ast = node.data();
     (ast.value.clone(), ast.sourcepos)
 }
@@ -259,8 +272,7 @@ struct Regions {
     code_blocks: Vec<ByteRange>,
     /// Code spans and inline HTML tags.
     inline_code: Vec<ByteRange>,
-    /// Code spans as comrak places them, which wikilinks and tags skip. Not
-    /// [`code_span`]'s: in a table with many `\|` that pairs the wrong backticks.
+    /// Code spans, which wikilinks and tags skip.
     code_spans: Vec<ByteRange>,
     /// Markdown links and images.
     links: Vec<ByteRange>,
@@ -279,11 +291,16 @@ impl Regions {
                     regions.code_blocks.push(range());
                 }
                 NodeValue::Code(ref code) => {
-                    regions.code_spans.push(range());
-                    let found = code_span(bytes, range().start, code.num_backticks);
-                    regions.inline_code.push(found.unwrap_or_else(range));
+                    let found = code_span(bytes, range().start, code);
+                    let found = found.unwrap_or_else(range);
+                    regions.code_spans.push(found);
+                    regions.inline_code.push(found);
                 }
-                NodeValue::HtmlInline(_) => regions.inline_code.push(range()),
+                NodeValue::HtmlInline(ref html) => {
+                    let found = html_from(bytes, range().start, html);
+                    regions.inline_code.extend(found);
+                    regions.code_spans.extend(found);
+                }
                 NodeValue::Link(_) | NodeValue::Image(_) => regions.links.push(range()),
                 NodeValue::Item(_) => regions.items.push(Item {
                     range: range(),
@@ -318,21 +335,58 @@ fn footnote_code(text: &str, bytes: &[u8], lines: &LineIndex) -> Vec<ByteRange> 
         .descendants()
         .filter_map(|node| {
             let data = node.data();
-            matches!(
-                data.value,
-                NodeValue::Code(_) | NodeValue::CodeBlock(_) | NodeValue::HtmlBlock(_)
-            )
-            .then(|| lines.range(bytes, data.sourcepos))
+            let range = || lines.range(bytes, data.sourcepos);
+            match data.value {
+                NodeValue::Code(ref code) => {
+                    let found = code_span(bytes, range().start, code);
+                    Some(found.unwrap_or_else(range))
+                }
+                NodeValue::CodeBlock(_) | NodeValue::HtmlBlock(_) => Some(range()),
+                NodeValue::HtmlInline(ref html) => html_from(bytes, range().start, html),
+                _ => None,
+            }
         })
         .collect()
 }
 
-/// The code span that opens at or after `from` with a run of `ticks` backticks and
-/// ends with the next run of that length.
+/// The code span `code`, which comrak places at or about `from`: a run of its number
+/// of backticks, up to the next run of that length, around its text.
 ///
-/// comrak's end position is short by the stripped indentation when a span closes on
-/// an indented continuation line, so it is not taken on trust.
-fn code_span(bytes: &[u8], from: usize, ticks: usize) -> Option<ByteRange> {
+/// comrak's end position is out by the indentation of another line when a span runs
+/// over lines, short of the closing backticks or past them onto the next line, so it
+/// is not taken on trust. Nor is its start: comrak puts it past the opening backtick on
+/// some tab-indented lines (`positions` now puts those right that are known), and the
+/// next pair from there is the text between two spans. So a pair is taken only if it
+/// holds the span's text: of the pair at `from` and the one that opens a run earlier,
+/// the first that holds it space for space, or else the first that holds it but for
+/// spaces and what containers add. `None` if neither does (#397).
+fn code_span(bytes: &[u8], from: usize, code: &NodeCode) -> Option<ByteRange> {
+    let ticks = code.num_backticks;
+    // How far back a misplaced start is looked behind.
+    const BACK: usize = 64;
+    let from = from.min(bytes.len());
+    let earlier = bytes[from.saturating_sub(BACK)..from]
+        .iter()
+        .rposition(|&b| b == b'`')
+        .map(|at| {
+            let mut start = from.saturating_sub(BACK) + at;
+            while start > 0 && bytes[start - 1] == b'`' {
+                start -= 1;
+            }
+            start
+        });
+    let pairs = [Some(from), earlier].map(|at| backtick_pair(bytes, at?, ticks));
+    let exactly =
+        |at: &ByteRange| bytes[at.start + ticks..at.end - ticks] == *code.literal.as_bytes();
+    let pairs = pairs.into_iter().flatten();
+    pairs
+        .clone()
+        .find(exactly)
+        .or_else(|| pairs.clone().find(|&at| holds(bytes, at, code)))
+}
+
+/// From the first run of `ticks` backticks at or after `from` to the end of the next.
+fn backtick_pair(bytes: &[u8], from: usize, ticks: usize) -> Option<ByteRange> {
     let mut runs = bytes
         .get(from..)?
         .chunk_by(|a, b| (*a == b'`') == (*b == b'`'))
@@ -345,6 +399,76 @@ fn code_span(bytes: &[u8], from: usize, ticks: usize) -> Option<ByteRange> {
     let (start, _) = runs.next()?;
     let (close, run) = runs.next()?;
     Some(ByteRange::new(start, close + run.len()))
+}
+
+/// Whether what is between the backticks of `span` is the text of `code`, apart from
+/// what comrak changes in it: line endings and what containers put after them, the
+/// space it strips at each end, the backslash of a table's `\|` and NUL.
+fn holds(bytes: &[u8], span: ByteRange, code: &NodeCode) -> bool {
+    let kept = |&b: &u8| !matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'\\' | 0);
+    let written = &bytes[span.start + code.num_backticks..span.end - code.num_backticks];
+    let literal = code.literal.replace('\u{fffd}', "");
+    let written = String::from_utf8_lossy(written).replace('\u{fffd}', "");
+    written
+        .bytes()
+        .filter(|b| kept(b))
+        .eq(literal.bytes().filter(|b| kept(b)))
+}
+
+/// The inline tag or comment `html` in the file, read from `start`, where comrak
+/// places it: its own text byte for byte, so that it ends where that text ends and not
+/// where comrak says, which is out when it runs over lines indented unlike each other.
+/// At a line ending, spaces, tabs and `>`, which containers put there, are passed over.
+///
+/// `None` at the first other difference, which is what a `start` that is out, as on some
+/// tab-indented lines, gives: then nothing is skipped, and no link, tag or field that
+/// is read without the tag is lost (#415).
+fn html_from(bytes: &[u8], start: usize, html: &str) -> Option<ByteRange> {
+    let indent = |byte: &&u8| matches!(byte, b' ' | b'\t' | b'>');
+    let mut at = start;
+    for (number, line) in html.split('\n').enumerate() {
+        let mut line = line.trim_end_matches('\r').as_bytes();
+        if number > 0 {
+            at += usize::from(bytes.get(at) == Some(&b'\r'));
+            if bytes.get(at) != Some(&b'\n') {
+                return None;
+            }
+            at += 1;
+            at += bytes[at..].iter().take_while(indent).count();
+            line = &line[line.iter().take_while(indent).count()..];
+        }
+        if !bytes.get(at..)?.starts_with(line) {
+            return None;
+        }
+        at += line.len();
+    }
+    Some(ByteRange::new(start, at))
+}
+
+/// The box of a task item, on the first line of its own text that is not a reference
+/// definition: comrak takes those off a paragraph before it looks for the box. `item`
+/// is the item from its marker to the end of its first block. `None` if that line does
+/// not start with a box.
+fn box_below_definitions(bytes: &[u8], item: ByteRange, marker: char) -> Option<ByteRange> {
+    let text = std::str::from_utf8(item.slice(bytes)?).ok()?;
+    let body: Vec<&str> = line_index::lines(text)
+        .enumerate()
+        .map(|(number, line)| {
+            // The list marker on the first line, quote markers on the rest.
+            let line = match number {
+                0 => line.trim_start_matches(|c: char| c.is_ascii_digit() || "-*+.)".contains(c)),
+                _ => line,
+            };
+            line.trim_start_matches([' ', '\t', '>'])
+        })
+        .skip_while(|line| line.trim_end_matches(['\r', '\n']).is_empty())
+        .collect();
+    let defined: usize = positions::definitions_at_top(&body).iter().sum();
+    let line = body.get(defined)?;
+    // `line` is a slice of `text`, and its box is one byte in.
+    let start = item.start + (line.as_ptr() as usize - text.as_ptr() as usize) + 1;
+    let at = ByteRange::new(start, start + marker.len_utf8());
+    Task::is_box(bytes, at, marker).then_some(at)
 }
 
 /// A task's display text with the fields the scan found taken out, or `None` if it
@@ -485,7 +609,23 @@ impl<'b> Walker<'b> {
             }
             NodeValue::Table(_) => {
                 self.collect_markdown_links(node);
-                let (text, block_ref) = strip_block_ref(text::collect(node));
+                let text = text::collect(node);
+                // A `^id` ends a table only if its last cell ends with one after a
+                // space: a cell that is only `^2` keeps its text.
+                let id_in_last_cell = node
+                    .last_child()
+                    .and_then(|row| row.last_child())
+                    .is_some_and(|cell| {
+                        matches!(
+                            strip_block_ref(text::collect(cell)),
+                            (rest, Some(_)) if !rest.is_empty()
+                        )
+                    });
+                let (text, block_ref) = if id_in_last_cell {
+                    strip_block_ref(text)
+                } else {
+                    (text, None)
+                };
                 let heading_path = self.current_heading_path();
                 self.push_block(BlockKind::Table, range, text, heading_path)
                     .block_ref = block_ref;
@@ -533,7 +673,26 @@ impl<'b> Walker<'b> {
                 let (raw_text, block_ref) = strip_block_ref(self.own_text(node));
                 let marker = task.symbol.unwrap_or(' ');
                 let done = Task::marker_is_done(marker);
-                let marker_range = self.lines.range(self.bytes, task.symbol_sourcepos);
+                // comrak places the box by the paragraph's start, which is wrong if
+                // reference definitions were taken off the top of it. So its place is
+                // held to the bytes, and looked for below them if it is not there.
+                let marker_range = Some(self.lines.range(self.bytes, task.symbol_sourcepos))
+                    .filter(|&at| Task::is_box(self.bytes, at, marker))
+                    .or_else(|| {
+                        // Looked for in the item's own first block, not in what
+                        // nests below it: that would read a nested list once for
+                        // every task around it.
+                        let first = node.first_child().map(node_kind);
+                        let end = first.map_or(range.end, |(value, at)| {
+                            let at = self.lines.range(self.bytes, at);
+                            match value {
+                                NodeValue::List(_) => at.start,
+                                _ => at.end,
+                            }
+                        });
+                        let own = ByteRange::new(range.start, end.max(range.start));
+                        box_below_definitions(self.bytes, own, marker)
+                    });
                 let heading_path = self.current_heading_path();
                 let block = self.push_block(
                     BlockKind::Task { depth },
@@ -551,18 +710,8 @@ impl<'b> Walker<'b> {
                     range,
                     marker_range,
                 });
-                // Past the marker and its `]`, and never inside a character: the segments
-                // below are sliced. comrak can misplace a marker: in "- [a\u{e9}]:/u\n[x]"
-                // it puts it on the `a` of the first line, one byte short of a two-byte
-                // character (#400).
-                let mut past_marker = marker_range.end + 1;
-                while self
-                    .bytes
-                    .get(past_marker)
-                    .is_some_and(|b| b & 0xc0 == 0x80)
-                {
-                    past_marker += 1;
-                }
+                // Past the marker and its `]`.
+                let past_marker = marker_range.map_or(range.start, |at| at.end + 1);
                 let content = node
                     .children()
                     .filter(|child| !matches!(node_kind(child).0, NodeValue::List(_)))
@@ -733,6 +882,68 @@ pub(crate) mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The cases the front end's `frontmatterSpan` is held to as well (#424, #426), so
+    /// that the two cannot drift.
+    #[test]
+    fn the_properties_are_where_the_shared_cases_say() {
+        let cases: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../bench/compat/corpus/frontmatter-span.json"
+        ))
+        .expect("json");
+        let cases = cases["cases"].as_array().expect("cases");
+        assert!(cases.len() > 40);
+        for case in cases {
+            let text = case["text"].as_str().expect("text");
+            let offset = |key: &str| case[key].as_u64().map(|at| at as usize);
+            let expected = offset("properties_start").zip(offset("body_start"));
+            assert_eq!(starts(text), expected, "{}: {text:?}", case["name"]);
+        }
+    }
+
+    #[test]
+    fn a_long_block_is_closed_by_its_first_closing_line() {
+        let head = format!("---\n{}---\n", "key: value\n".repeat(300));
+        for tail in ["body\n", "body\n\n---\r\nmore\n"] {
+            let text = format!("{head}{tail}");
+            assert_eq!(starts(&text), Some((4, head.len())));
+        }
+    }
+
+    /// Where the properties of `text` and its body start, in bytes. The range comrak
+    /// gives ends at the closing line, not at the blank line it may take with it.
+    fn starts(text: &str) -> Option<(usize, usize)> {
+        let arena = Arena::new();
+        let root = positions::parse(&arena, text);
+        properties_at(root, text).map(|at| {
+            let range = LineIndex::new(text.as_bytes()).range(text.as_bytes(), at);
+            let opening = text.find('\n').expect("a line") + 1;
+            let line_end = ["\r\n", "\n"]
+                .into_iter()
+                .find(|end| text[range.end..].starts_with(end));
+            (opening, range.end + line_end.map_or(0, str::len))
+        })
+    }
+
+    /// Given a start past the opening backtick, the pair from there is the text between
+    /// two spans. It may equal this span's text but for spaces (#397).
+    #[test]
+    fn a_code_span_is_the_pair_that_holds_its_text() {
+        let code = |literal: &str| NodeCode {
+            num_backticks: 1,
+            literal: literal.to_owned(),
+        };
+        let found = |text: &str, from, literal| {
+            code_span(text.as_bytes(), from, &code(literal)).map(|at| (at.start, at.end))
+        };
+        assert_eq!(found("`[[d]]` [[d]] `e`", 1, "[[d]]"), Some((0, 7)));
+        // Both pairs hold it but for spaces, the one a run earlier space for space.
+        assert_eq!(found("`[[d]]` [[d]] `e`", 2, "[[d]]"), Some((0, 7)));
+        assert_eq!(found("`c` and `e`", 1, "c"), Some((0, 3)));
+        // No pair space for space: a space at each end is comrak's to strip.
+        assert_eq!(found("` c ` x", 0, "c"), Some((0, 5)));
+        assert_eq!(found("`a` b", 0, "z"), None);
+    }
     use serat_core::{Field, VaultPath};
 
     fn parse(text: &str) -> ParsedNote {
@@ -1002,7 +1213,10 @@ mod tests {
             .parse(&VaultPath::new("note.md").expect("path"), source.as_bytes())
             .expect("parse");
         let task = &parsed.tasks[0];
-        assert_eq!(task.marker_range.slice(source.as_bytes()), Some(&b"x"[..]));
+        assert_eq!(
+            task.marker_range.and_then(|at| at.slice(source.as_bytes())),
+            Some(&b"x"[..])
+        );
     }
 
     #[test]

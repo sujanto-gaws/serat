@@ -54,7 +54,10 @@ impl NoteParser for WikiParser {
                     (n.to_owned(), None, Some(frag[1..].to_owned()))
                 }
                 Some((n, frag)) => (n.to_owned(), Some(frag.to_owned()), None),
-                None => (target_part.to_owned(), None, None),
+                None => match target_part.split_once('^') {
+                    Some((n, id)) => (n.to_owned(), None, Some(id.to_owned())),
+                    None => (target_part.to_owned(), None, None),
+                },
             };
             parsed.links.push(Link {
                 kind: if embed {
@@ -210,6 +213,23 @@ fn table_links_resolve_without_the_backslash() {
             ("heading-and-block-target", Some(TARGET)),
             ("asset-image.png", Some("asset-image.png")),
         ]
+    );
+}
+
+/// FR-NAV-04, task #415: `[[note^id]]`, without a `#`, resolves to the note and records
+/// the block. The stub reads the fixture's other lines its own way; the parser's
+/// reading of them is pinned in serat-parse.
+#[test]
+fn a_block_link_without_a_hash_resolves_and_records_the_block() {
+    let vault = corpus_vault();
+    let rows = rows_of(vault.path());
+    assert!(
+        from(&rows, "link-reading.md").iter().any(|r| {
+            r.dst_path == "heading-and-block-target"
+                && r.block_ref.as_deref() == Some("block1")
+                && r.resolved_to.as_deref() == Some(TARGET)
+        }),
+        "{rows:?}"
     );
 }
 

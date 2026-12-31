@@ -151,3 +151,66 @@ fn every_short_run_before_a_link_leaves_it_where_it_is() {
     }
     assert!(read > 20_000, "{read}");
 }
+
+#[test]
+fn a_link_that_ends_in_an_escaped_pipe_reads_as_written() {
+    let text = "|h|\n|-|\n| \\| http://x.y/a\\| b|\n";
+    assert_eq!(links(text), [r"http://x.y/a\|"]);
+}
+
+/// comrak ends the paragraph it splits off above a table by skipping one byte of the
+/// line ending, so with CRLF it ended at the start of its last line (#397).
+#[test]
+fn a_crlf_paragraph_directly_above_a_table_is_whole() {
+    let note = parse("w [k:: v] #t e\r\n|h|\r\n|-|\r\n");
+    assert_eq!(note.blocks[0].text, "w [k:: v] #t e");
+    assert_eq!(note.fields.len(), 1);
+    assert!(note.links.iter().all(|link| link.block_ord == Some(0)));
+
+    let note = parse("- [ ] w [k:: v] e\r\n  | [j:: v] |\r\n  |-|\r\n");
+    assert_eq!(note.tasks[0].text, "w e");
+    assert_eq!(note.fields.len(), 2);
+}
+
+/// A footnote's label is before the paragraph, not in it, and comrak keeps its `\|`.
+#[test]
+fn an_escaped_pipe_in_a_footnote_label_moves_nothing_after_it() {
+    let text = "[^a\\|b]: `x`#t\n    |h|\n    |-|\n";
+    assert_eq!(tags(text), ["t"]);
+}
+
+/// A paragraph that a footnote stands between it and a table was not split off it,
+/// and its backslashes are all there.
+#[test]
+fn a_paragraph_before_a_footnote_and_a_table_is_read_where_it_is() {
+    let text = "\\|http://x.y\\|\n[^1]:\nh\n-|\n";
+    assert_eq!(links(text), [r"http://x.y\|"]);
+}
+
+/// The words of two blocks of one list item are two words to a search.
+#[test]
+fn the_blocks_of_an_item_do_not_run_together() {
+    for (text, expected) in [
+        ("- [ ] e\n  |h|i|\n  |-|-|\n  |j|k|\n", "e h i j k"),
+        ("- e\n  |h|\n  |-|\n", "e h"),
+        ("- e\n\n  h\n", "e h"),
+        ("|h|i|\n|-|-|\n|j|k|\n", "h i j k"),
+        ("> e\n>\n> h\n", "e h"),
+        // Inside one line nothing is added.
+        ("- a**b**c [d](u)e\n", "abc de"),
+    ] {
+        let note = parse(text);
+        assert_eq!(note.blocks[0].text, expected, "{text:?}");
+    }
+}
+
+/// A table's last cell that is only `^2` is its text, not the table's block id.
+#[test]
+fn a_tables_last_cell_is_not_taken_for_a_block_id() {
+    let note = parse("| a | b |\n|-|-|\n| m | ^2 |\n");
+    assert_eq!(note.blocks[0].text, "a b m ^2");
+    assert_eq!(note.blocks[0].block_ref, None);
+    let note = parse("| a | b |\n|-|-|\n| m | n ^id |\n");
+    assert_eq!(note.blocks[0].text, "a b m n");
+    assert_eq!(note.blocks[0].block_ref.as_deref(), Some("id"));
+}

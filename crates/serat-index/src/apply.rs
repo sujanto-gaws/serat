@@ -1067,8 +1067,8 @@ fn insert_task(
         due,
         owner,
         est,
-        task.marker_range.start as i64,
-        task.marker_range.end as i64,
+        task.marker_range.map(|range| range.start as i64),
+        task.marker_range.map(|range| range.end as i64),
     ])
     .map_err(sqlite)?;
     Ok(())
@@ -1229,7 +1229,7 @@ mod tests {
             marker: ' ',
             text: "ship it".to_owned(),
             range: ByteRange::new(0, 13),
-            marker_range,
+            marker_range: Some(marker_range),
         }
     }
 
@@ -1374,6 +1374,34 @@ mod tests {
             )
             .expect("row");
         assert_eq!((start, end), (6, 7));
+    }
+
+    /// A box the parser could not place is stored as no range, not as a guess (#401).
+    #[test]
+    fn a_task_without_a_marker_range_stores_none() {
+        let conn = open_in_memory().expect("open");
+        bootstrap(&conn).expect("bootstrap");
+        let tx = conn.unchecked_transaction().expect("tx");
+
+        let mut unplaced = task(0, ByteRange::new(6, 7));
+        unplaced.marker_range = None;
+        let (meta, parsed) = note(Vec::new(), vec![unplaced]);
+        upsert_note(
+            &tx,
+            &meta,
+            &meta.hash.to_hex(),
+            &parsed,
+            false,
+            &mut Registry::default(),
+        )
+        .expect("upsert");
+
+        let range: (Option<i64>, Option<i64>) = tx
+            .query_row("SELECT byte_start, byte_end FROM tasks", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .expect("row");
+        assert_eq!(range, (None, None));
     }
 
     #[test]

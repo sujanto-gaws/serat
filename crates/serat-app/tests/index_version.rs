@@ -54,6 +54,28 @@ const NOTES: &[(&str, &[u8])] = &[
         "task-ranges.md",
         b"- [ ] do a\\|b [l](u) due:: 2026-01-02\n  |h|\n  |-|\n  |[ ] not one [k:: v]|\n",
     ),
+    // What the reader makes of escapes, block ids and inline HTML (#415).
+    (
+        "link-reading.md",
+        include_bytes!("../../../bench/compat/corpus/links/link-reading.md"),
+    ),
+    // A lone CR in the frontmatter, which once gave a task another's box (#401).
+    (
+        "cr-frontmatter.md",
+        b"---\nq: 1\rz: 1\n---\n- [ ] one\n- [ ] two\n- [ ] three\n",
+    ),
+    // A code span onto a tab line, and what follows it (#401).
+    ("tab-span-link.md", b">>a `x\n>\ty`[l](u)[k:: v]\n"),
+    (
+        "tab-span-task.md",
+        b"1. - [ ] a `x\n\ty` [due:: 2026-01-02](u) b\n",
+    ),
+    (
+        "tab-span-wrapped.md",
+        b">>a *`x\n>\ty`*[l](u)[k:: v]\n",
+    ),
+    // Where the properties end (#426).
+    ("early-close.md", b"---\na: 1\n---\n\n# H\n\n[[x]]\n\n---\r\nmore\n"),
     // Each frontmatter form of #379, and the values #380 puts in search.
     (
         "frontmatter.md",

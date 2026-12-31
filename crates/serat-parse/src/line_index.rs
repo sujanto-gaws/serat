@@ -68,9 +68,11 @@ impl LineIndex {
     /// The exclusive end offset one past the last byte of the UTF-8 character
     /// starting at `offset`. comrak's `end` position names the *last* character of a
     /// node (inclusive), so this is what turns that into the exclusive bound
-    /// [`ByteRange`] uses.
+    /// [`ByteRange`] uses. A CRLF is taken whole, so that a node that ends on a line
+    /// ending covers it as it would cover an LF (#397).
     fn char_end(&self, bytes: &[u8], offset: usize) -> usize {
         let width = match bytes.get(offset) {
+            Some(b'\r') if bytes.get(offset + 1) == Some(&b'\n') => 2,
             Some(byte) if byte & 0b1000_0000 == 0 => 1,
             Some(byte) if byte & 0b1110_0000 == 0b1100_0000 => 2,
             Some(byte) if byte & 0b1111_0000 == 0b1110_0000 => 3,
@@ -87,14 +89,9 @@ impl LineIndex {
     /// all, into an exclusive-end one.
     ///
     /// The range is always of whole characters. comrak 0.54 still misplaces some inline
-    /// nodes by a few bytes (after a tab in a quote, in a link that holds a lone CR),
-    /// and such a position widens to the character it lands in rather than reaching a
-    /// slice of the text (#400).
-    ///
-    /// Known, and not put right: after a tab that follows a list marker in a nested
-    /// container (`[^1]: - \t![[p.png]] `v``, `- - \t![[p.png]] `v``) the nodes are a
-    /// few bytes to the left, so a code span's range covers part of a link before it.
-    /// The link is then not read, and its target loses a backlink.
+    /// nodes by a few bytes (after a NUL, in a link that holds a lone CR), and such a
+    /// position widens to the character it lands in rather than reaching a slice of the
+    /// text (#400).
     pub(crate) fn range(&self, bytes: &[u8], sourcepos: Sourcepos) -> ByteRange {
         // Back to the first byte of the character, if `at` is inside one.
         let whole = |mut at: usize| {

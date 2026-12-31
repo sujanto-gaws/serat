@@ -18,7 +18,22 @@ fn a_note_of_a_megabyte_parses_in_proportion_to_its_size() {
         ("links and tags in list items", "- [[a]] #b [c](d)\n"),
         ("tasks with fields", "- [ ] [[a]] [k:: v] #b\n"),
         ("headings", "# h [[a]] #b\n\ntext\n\n"),
+        // Inline HTML is found again by its text (#415): many of them, and over lines.
+        (
+            "inline html in paragraphs",
+            "a <b k=\"v\">[[a]] <!-- x\n  y --> #b\n\n",
+        ),
     ];
+    // Tasks under a definition, each nested in the one before, whose box is looked for
+    // below it (#401).
+    let mut nested_tasks = String::new();
+    for depth in (0..).map(|n| n % 60) {
+        if nested_tasks.len() >= 2 * BYTES {
+            break;
+        }
+        let indent = " ".repeat(2 * depth);
+        nested_tasks.push_str(&format!("{indent}- [r]: /u\n{indent}  [x] b\n"));
+    }
     let repeated = shapes.map(|(name, unit)| (name, unit.repeat(BYTES / unit.len())));
     // One paragraph, each image inside the last and each with an unclosed `[[`.
     let (open, close) = ("![[x](u)", "](u)");
@@ -51,7 +66,11 @@ fn a_note_of_a_megabyte_parses_in_proportion_to_its_size() {
         )])
         .collect();
     let path = VaultPath::new("note.md").expect("path");
-    let shaped = [("nested images", nested), ("footnotes", footnotes)];
+    let shaped = [
+        ("nested images", nested),
+        ("footnotes", footnotes),
+        ("nested tasks under definitions", nested_tasks),
+    ];
     let coded = [
         ("footnotes in one another", held),
         ("deeper footnotes", deeper),
