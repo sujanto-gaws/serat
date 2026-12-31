@@ -1389,6 +1389,8 @@ mod tests {
         assert!(a.is_some() && b.is_some());
         std::thread::sleep(Duration::from_millis(20));
         std::fs::write(dir.join("a.md"), "# a, edited\n").expect("edit");
+        // A file with no row yet: stopping is not the disk refusing it (#404).
+        std::fs::write(dir.join("c.md"), "# c\n").expect("new");
 
         indexer.stop();
         let reconciler = indexer.reconciler().expect("handle");
@@ -1427,6 +1429,16 @@ mod tests {
         assert_eq!(by_path.removed, 0);
         assert_eq!(hash_of(&dir, "a.md"), a, "rows survive");
         assert_eq!(hash_of(&dir, "b.md"), b);
+        indexer
+            .slot
+            .lock()
+            .expect("slot")
+            .as_ref()
+            .expect("handle")
+            .writer()
+            .flush()
+            .expect("flush");
+        assert_eq!(hash_of(&dir, "c.md"), None, "no row for a file never tried");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

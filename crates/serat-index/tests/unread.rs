@@ -296,9 +296,11 @@ fn a_rebuild_lists_each_reason_and_gives_an_unreadable_note_a_row_by_name() {
         .into_iter()
         .find(|row| row.starts_with("'d/locked.md'|"))
         .expect("row");
+    // The whole row, written out: comparing with a rebuild cannot see it change. The
+    // golden hash has no such row either, so a change here needs a new INDEX_VERSION.
     assert_eq!(
-        locked,
-        "'d/locked.md'|'locked'|NULL|'note'|1000|9|''|1|0|'not_readable'"
+        locked, "'d/locked.md'|'locked'|NULL|'note'|1000|9|''|1|0|'not_readable'",
+        "a change to a not_readable row needs a new INDEX_VERSION"
     );
     assert!(!open.has("d/locked.pdf"), "a binary gets no row");
     let other = tempfile::tempdir().expect("temp dir");
@@ -372,6 +374,17 @@ fn an_unreadable_note_is_tried_by_every_comparison_and_written_once() {
     assert_eq!(again.upserted, 0, "the row already says so: {again:?}");
     assert_eq!(again.unreadable, 2);
     assert_eq!(open.watcher(&disk, &["d/locked.md"]).upserted, 0);
+    // Changed while still refused, the size alone and then the time alone: the row
+    // says what a rebuild would.
+    for (body, mtime_ms) in [
+        (&b"# Locked, longer\n"[..], OLD),
+        (b"# Locked, longer\n", OLD + 1),
+    ] {
+        disk.write_at("d/locked.md", body, mtime_ms);
+        assert_eq!(open.catch_up(&disk).upserted, 1);
+        assert_eq!(dump(&open.index), rebuilt(&disk));
+        assert_eq!(open.catch_up(&disk).upserted, 0);
+    }
     // Readable again, with the size and time it always had.
     disk.allow("d/locked.md");
     open.catch_up(&disk);
@@ -456,6 +469,46 @@ fn online_only_and_unreadable_are_never_both() {
         assert_eq!(open.unread(), expected(&EXPECTED));
         assert_eq!(dump(&open.index), rebuilt(&disk));
     }
+}
+
+#[test]
+fn a_refused_binary_loses_its_online_only_row_in_a_comparison_only() {
+    let disk = disk();
+    disk.write("x.pdf", b"%PDF");
+    disk.free("x.pdf");
+    let open = built(&disk);
+    let online_only = || {
+        let db = serat_index::index_path(&open.index);
+        Corpus::from_index(&db).expect("corpus").not_local().len()
+    };
+    assert!(open.has("x.pdf"));
+    assert_eq!(online_only(), 1);
+
+    disk.download("x.pdf");
+    disk.refuse("x.pdf");
+    let before = dump(&open.index);
+    open.watcher(&disk, &["x.pdf"]);
+    assert_eq!(dump(&open.index), before);
+
+    assert_eq!(open.catch_up(&disk).removed, 1);
+    assert!(!open.has("x.pdf"));
+    assert_eq!(online_only(), 0);
+    assert_eq!(dump(&open.index), rebuilt(&disk));
+    let again = open.catch_up(&disk);
+    assert_eq!((again.upserted, again.removed), (0, 0), "{again:?}");
+
+    disk.allow("x.pdf");
+    open.catch_up(&disk);
+    assert!(open.has("x.pdf"));
+    assert_eq!(dump(&open.index), rebuilt(&disk));
+
+    // One that has been read keeps its row, on either path.
+    disk.write_at("x.pdf", b"%PDF, longer", OLD + 1);
+    disk.refuse("x.pdf");
+    let before = dump(&open.index);
+    open.watcher(&disk, &["x.pdf"]);
+    open.catch_up(&disk);
+    assert_eq!(dump(&open.index), before);
 }
 
 #[test]

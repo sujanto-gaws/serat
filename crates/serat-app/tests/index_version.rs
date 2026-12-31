@@ -42,6 +42,18 @@ const NOTES: &[(&str, &[u8])] = &[
         "cell-positions.md",
         b"|h|\n|-|\n| a\\|b \\| [l](u) #tag [k:: v] [[w]] |\n",
     ),
+    // An escaped pipe before code and a field in one cell (#413).
+    (
+        "cell-code.md",
+        b"|a|\n|-|\n|\\|\\|\\|\\| #r `#c` [k:: v]|\n",
+    ),
+    // A footnote that is referred to, with code in its definition (#409).
+    ("footnote-used.md", b"a\n\n[^1]: see `#in` `[[in]]`\n"),
+    // A table cell holds no task, and a task split off above a table (#401).
+    (
+        "task-ranges.md",
+        b"- [ ] do a\\|b [l](u) due:: 2026-01-02\n  |h|\n  |-|\n  |[ ] not one [k:: v]|\n",
+    ),
     // Each frontmatter form of #379, and the values #380 puts in search.
     (
         "frontmatter.md",

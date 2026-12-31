@@ -154,9 +154,10 @@ impl Row {
         self.hash.is_empty()
     }
 
-    /// Whether this is the row of a note the disk refused (`not_readable`).
-    fn not_readable(&self) -> bool {
-        self.local && self.never_read()
+    /// Whether this is already the row of a note the disk refused (`not_readable`), with
+    /// this size and mtime.
+    fn is_not_readable_for(&self, size: u64, mtime_ms: i64) -> bool {
+        self.local && self.never_read() && self.size == size_of(size) && self.mtime == mtime_ms
     }
 
     /// Whether this is already the path-only row those values would write.
@@ -485,6 +486,20 @@ impl Reconciler {
                         continue;
                     }
                     outcome.unreadable += 1;
+                    // A binary that was online only, is here now and is refused loses
+                    // its row, as a rebuild gives it none. Only in a comparison: a
+                    // watcher's event comes just after a download, when a virus scan
+                    // may hold the file (#404).
+                    if gone == Gone::Refused
+                        && entry.kind == NoteKind::Asset
+                        && known.as_ref().is_some_and(|row| !row.local)
+                    {
+                        self.writer.submit_blocking(IndexOp::Remove {
+                            path: entry.path.clone(),
+                        })?;
+                        outcome.removed += 1;
+                        continue;
+                    }
                     if known.as_ref().is_some_and(|row| !row.never_read()) {
                         // It has older text, which this comparison still owes a look.
                         // A file without any is tried in every comparison whatever the
@@ -495,7 +510,9 @@ impl Reconciler {
                         );
                     } else if gone == Gone::Refused
                         && entry.kind == NoteKind::Note
-                        && !known.as_ref().is_some_and(Row::not_readable)
+                        && !known
+                            .as_ref()
+                            .is_some_and(|row| row.is_not_readable_for(entry.size, entry.mtime_ms))
                     {
                         self.not_readable(&entry.path, entry.size, entry.mtime_ms)?;
                         outcome.upserted += 1;
