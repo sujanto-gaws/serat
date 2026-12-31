@@ -39,10 +39,22 @@ export function escapeUntrusted(text: string): string {
   return out;
 }
 
+// Search rows and the viewer pane: two rules, one for what a file says and one for what it is called.
+// Callers also isolate each piece in a `<bdi>`, so right-to-left text cannot reorder its neighbours.
+
+// Overrides, embeddings, isolates and control characters; line breaks and tabs are part of prose.
+const PROSE_UNSAFE = /(?![\t\n\r])[\u202A-\u202E\u2066-\u2069\p{Cc}]/gu;
+const NAME_UNSAFE = /[\p{Bidi_Control}\p{Cc}]/gu;
+
 /**
- * Makes only the bidi controls visible. For prose and names that otherwise render as written (a search
- * snippet keeps its line breaks), where an override could still disguise what a file is.
+ * Prose from a file (snippet, heading, sheet name, frontmatter title). The direction marks (LRM, RLM,
+ * ALM) and the zero-width joiner and non-joiner stay: Arabic, Hebrew and Persian text needs them.
  */
-export function escapeBidi(text: string): string {
-  return text.replace(/\p{Bidi_Control}/gu, (ch) => escapeUntrusted(ch));
+export function escapeProse(text: string): string {
+  return text.replace(PROSE_UNSAFE, (ch) => escapeUntrusted(ch));
+}
+
+/** A file or folder name, where any bidi control can disguise what the file is. */
+export function escapeName(text: string): string {
+  return text.replace(NAME_UNSAFE, (ch) => escapeUntrusted(ch));
 }
