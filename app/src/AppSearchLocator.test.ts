@@ -101,6 +101,7 @@ const inAsset = (path: string, locator: Locator | null, extra: Partial<SearchHit
   mime: "application/octet-stream",
   sidecar_path: null,
   location: { kind: "asset", block_id: id, heading_path: null, locator },
+  changed_since_indexed: false,
   snippet: "the \u0002indemnity\u0003",
   ...extra,
 });
@@ -220,6 +221,13 @@ describe("App: opening a search hit", () => {
     expect(of("hydrate")).toHaveLength(1);
     await arrive();
     expect(pageField()).toBe("7");
+  });
+
+  it("says the same on the status strip when the file was not checked", async () => {
+    await start();
+    await search([inAsset("d/c.pdf", page(2), { changed_since_indexed: undefined })]);
+    await open();
+    expect(mark()).toContain("approximate location — this file has changed since it was indexed");
   });
 
   it("says the place is approximate on the status strip when the file has changed", async () => {

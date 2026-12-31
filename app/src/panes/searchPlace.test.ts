@@ -16,6 +16,7 @@ const asset = (locator: Locator | null, heading_path: string | null = null, extr
   mime: "application/vnd.ms-excel",
   sidecar_path: null,
   location: { kind: "asset", block_id: 1, heading_path, locator },
+  changed_since_indexed: false,
   snippet: "an \u0002indemnity\u0003",
   ...extra,
 });
@@ -109,6 +110,35 @@ describe("SearchPanel: where a hit is", () => {
     expect(row.get(".serat-hit-title").text()).toBe("in⟨U+00AD⟩voice.p⟨U+200B⟩df");
     expect(row.get(".serat-hit-folder").text()).toBe("a⟨U+200B⟩b");
     expect(row.get(".serat-hit-kind").text()).toBe("P⟨U+200B⟩DF");
+  });
+
+  it.each([
+    ["null", null],
+    ["absent", undefined],
+  ])("marks a binary's place approximate when the check was not made (%s), and leaves a note hit as it is", async (_name, value) => {
+    const unchecked = { changed_since_indexed: value as unknown as boolean | undefined };
+    const note: SearchHit["location"] = {
+      kind: "note", block_id: 2, ord: 0, byte_start: 0, byte_end: 1, heading_path: null, note_hash: "h",
+    };
+    const w = await show([
+      asset({ kind: "page", page: 2 }, null, unchecked),
+      asset(null, null, { ...unchecked, path: "d/n.md", kind: "note", location: note }),
+      asset(null, null, { ...unchecked, location: null, snippet: null }),
+    ]);
+    const [binary, ...others] = w.findAll(".serat-hit");
+    expect(binary.get('[data-testid="hit-approximate"]').text()).toBe("approximate — this file has changed since it was indexed");
+    expect(binary.attributes("aria-label")).toContain("approximate");
+    for (const row of others) expect(row.find('[data-testid="hit-approximate"]').exists()).toBe(false);
+  });
+
+  it("draws a snippet, heading and sheet name that arrive cut off", async () => {
+    const w = await show([
+      asset({ kind: "cells", sheet: "Budg", range: "A1" }, "Terms of pay", { snippet: "ring the \u0002indemn" }),
+      asset({ kind: "page", page: 1 }, null, { snippet: "nity\u0003 clause" }),
+    ]);
+    const snippets = w.findAll(".serat-hit-snippet");
+    expect(snippets.map((s) => s.text())).toEqual(["ring the indemn", "nity clause"]);
+    expect(snippets[0].get("b").text()).toBe("indemn");
   });
 
   it("cuts a very long untrusted string", () => {
