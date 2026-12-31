@@ -148,7 +148,8 @@ After the table, in every state, on its own line in `text-primary`: `Do not clos
 
 | The open note | Buttons |
 |---|---|
-| None, or only one that was deleted with nothing unsaved | `Open vault…`, which runs `vault.open` |
+| None | `Open vault…`, which runs `vault.open` |
+| Deleted before the folder went, with or without unsaved text | None. *This is my vault* has no note to check the folder with, and a switch is refused for a deleted note even when nothing was typed (#390). In their place the end of the refusal below, from `If a deleted note is still on your screen` on. |
 | Saved | `This is my vault` and `Open vault…` |
 | Not saved | `This is my vault`. A switch would be refused (#390) |
 
@@ -167,7 +168,8 @@ It is in the panel only, with no palette command and no key of its own, so that 
 - **While it runs** the button reads `Checking…`, is `aria-disabled` and keeps focus. A second press does nothing.
 - **Accepted.** The folder counts as back (*The folder is back*, below). Each save still needs its base. An open note with other text in that folder is always shown as a conflict, with or without unsaved text, until it has been saved or reloaded there once.
 - **Refused** (`NotFound`: the open note is not in that folder). The panel stays. This line comes above the buttons, is announced once, and goes when the panel closes: `Serat did not accept this folder: <path> is not in it. Nothing was written. Connect the right drive, or copy your text to another app.` `<path>` is the note's, under the file-name rule. The button can be pressed again.
-- **Refused, with no note to look for** (`Io`, for instance when the open note had been deleted before the folder went). The same place and manner: `Serat did not accept this folder: there is no note it can check the folder with. If a deleted note is still on your screen, its text may be nowhere else: copy it to another app first. Then close Serat, start it again and open the vault.`
+- **Refused, with no note to look for** (`Io` with the cause `no_note_to_check`; rare, because the button is not shown then). The same place and manner: `Serat did not accept this folder: there is no note it can check the folder with. If a deleted note is still on your screen, its text may be nowhere else: copy it to another app first. Then close Serat, start it again and open the vault.`
+- **Any other `Io`** is an ordinary disk error and keeps its own words, in the same place: `Serat did not accept this folder: <message>`, the message under the file-name rule. The button can be pressed again.
 - **Not carried out** (`false`: another folder is at the path since, or the vault has come back). If the state is still `not_recognised`, the panel stays, with this line above the buttons, announced once: `The folder has changed since you opened this panel. Nothing was done. Look in the folder again before you press.` Otherwise the item goes as under *The folder is back*.
 - **`VaultNotFound`:** nothing on the page changes.
 
