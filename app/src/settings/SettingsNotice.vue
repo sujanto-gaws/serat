@@ -9,6 +9,7 @@ import { computed, nextTick, onMounted, ref } from "vue";
 import type { SettingsProblem } from "@/ipc/generated/SettingsProblem";
 import { escapeUntrusted } from "@/refused/refusedText";
 import { usePanelPlacement } from "@/strip/panelPlacement";
+import { useScrollFocus } from "@/strip/useScrollFocus";
 
 const props = defineProps<{ problems: SettingsProblem[] }>();
 const emit = defineEmits<{
@@ -21,6 +22,7 @@ const dismissed = ref(false);
 const toggleButton = ref<HTMLButtonElement | null>(null);
 const panel = ref<HTMLElement | null>(null);
 usePanelPlacement(() => open.value, toggleButton, panel);
+const overflows = useScrollFocus(panel);
 /** Written after mount, so the live region exists before its text does. */
 const announcement = ref("");
 
@@ -65,6 +67,7 @@ function onFocusout(event: FocusEvent): void {
         ref="toggleButton"
         type="button"
         class="settings-line strip-button"
+        id="settings-toggle"
         :aria-expanded="open"
         data-testid="settings-problems"
         @click="open = !open"
@@ -74,7 +77,15 @@ function onFocusout(event: FocusEvent): void {
       <button type="button" class="settings-dismiss strip-button" aria-label="Dismiss settings notice" data-testid="settings-dismiss" @click="dismiss">
         &times;
       </button>
-      <div v-if="open" ref="panel" class="settings-panel strip-panel" data-testid="settings-panel">
+      <div
+        v-if="open"
+        ref="panel"
+        class="settings-panel strip-panel"
+        data-testid="settings-panel"
+        :tabindex="overflows ? 0 : -1"
+        :role="overflows ? 'group' : undefined"
+        :aria-labelledby="overflows ? 'settings-toggle' : undefined"
+      >
         <ul>
           <li v-for="(problem, i) in problems" :key="i">
             <code>{{ problem.key === "" ? "settings file" : escapeUntrusted(problem.key) }}</code

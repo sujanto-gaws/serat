@@ -8,8 +8,9 @@
   `CodeMirrorEditor.vue` rather than driven from here.
 -->
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, provide, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, provide, ref, watch, type Ref } from "vue";
 
+import { usePaneFlyovers, type PaneId } from "@/layout/usePaneFlyovers";
 import BacklinksPane from "@/panes/BacklinksPane.vue";
 import SearchPanel from "@/panes/SearchPanel.vue";
 import { locateBlock } from "@/panes/locate";
@@ -127,8 +128,8 @@ function onSaveLost(path: string): void {
   }
 }
 
-/** The editor takes focus after the last line is dismissed; with no note open it cannot. */
-function focusAfterDismiss(): void {
+/** The editor, or what stands in its place, takes the focus; with no note open the workspace does. */
+function focusWhatIsOpen(): void {
   focusDocument();
   keepFocusOffBody();
 }
@@ -181,7 +182,57 @@ const treeRef = ref<InstanceType<typeof FileTree> | null>(null);
 const backlinksRef = ref<InstanceType<typeof BacklinksPane> | null>(null);
 const searchRef = ref<InstanceType<typeof SearchPanel> | null>(null);
 /** Below 720 px the tree is a flyover (file-tree.md, Responsive); this is its open state. */
-const treeFlyover = ref(false);
+/* The collapsed panes (#412). Opening one moves focus into it; Esc, or its title bar button, closes it and
+   leaves focus on that button; focus or a press in the editor column closes it and takes nothing. */
+const treePane = ref<HTMLElement | null>(null);
+const contextPane = ref<HTMLElement | null>(null);
+const paneRefs: Record<PaneId, Ref<HTMLElement | null>> = { tree: treePane, context: contextPane };
+const { flyover, collapsed, show, hide, keepFocused } = usePaneFlyovers((id) => paneRefs[id].value);
+const treeToggle = ref<HTMLButtonElement | null>(null);
+const contextToggle = ref<HTMLButtonElement | null>(null);
+
+function focusPane(id: PaneId): void {
+  if (id === "tree") treeRef.value?.focusTree();
+  else if (searchOpen.value) searchRef.value?.focus();
+  else backlinksRef.value?.focus();
+}
+
+function toggleFlyover(id: PaneId): void {
+  if (flyover.value === id) return closeFlyover(id);
+  if (id === "context") {
+    if (!closedByHit) searchBrought = false;
+    closedByHit = false;
+  }
+  show(id);
+  void nextTick(() => focusPane(id)); // hidden until the class is on
+}
+
+/** The search command itself brought the context flyover up: then one Esc closes both (components.md, "Side
+ * panes in a small window"). */
+let searchBrought = false;
+/** A hit opened from the context pane closed its flyover: the button then shows the same search again. */
+let closedByHit = false;
+
+/** A title bar button the growing window has hidden while it had focus: the focus goes to what is open. */
+function onToggleFocusout(id: PaneId, event: FocusEvent): void {
+  if (event.relatedTarget || collapsed(id)) return;
+  void nextTick(() => {
+    focusDocument();
+    keepFocusOffBody();
+  });
+}
+
+function closeFlyover(id: PaneId): void {
+  hide(id);
+  (id === "tree" ? treeToggle : contextToggle).value?.focus();
+}
+
+/** Esc nothing inside the pane took for itself (the tree filter, the search panel). */
+function onFlyoverKeydown(id: PaneId, event: KeyboardEvent): void {
+  if (event.key !== "Escape" || event.defaultPrevented || flyover.value !== id) return;
+  event.preventDefault();
+  closeFlyover(id);
+}
 /** A selected folder whose listing has not arrived yet: the context pane says "Listing…". */
 const pendingListing = ref<string | null>(null);
 /** Set when the tree reports the open note was deleted (backlinks-pane.md: "This note no longer exists"). */
@@ -206,9 +257,11 @@ function onTreeAdded(path: string): void {
  * window the flyover closes after a selection and focus returns to the editor.
  */
 async function onTreeOpen(payload: { path: string; newTab: boolean; keepFocus: boolean }): Promise<void> {
+  const refusals = refusedOpens;
   await openNote(payload.path, null, null, null, payload.keepFocus);
-  if (treeFlyover.value && !payload.keepFocus) {
-    treeFlyover.value = false;
+  if (refusals !== refusedOpens) return; // the open note cannot be saved: nothing was opened, the pane stays
+  if (flyover.value === "tree" && !payload.keepFocus) {
+    hide("tree");
     await nextTick();
     focusDocument();
   }
@@ -245,7 +298,7 @@ async function createEntry(request: CreateRequest): Promise<string | null> {
   if (request.kind === "note") {
     onTreeAdded(path); // it exists now, whether or not the watcher has said so
     // The new note opens in the editor and takes focus (US-41).
-    if (treeFlyover.value) treeFlyover.value = false;
+    hide("tree");
     if ((await openNote(path)) !== null) {
       await nextTick();
       editorRef.value?.focus();
@@ -261,7 +314,7 @@ function createNoteFromSwitcher(typed: string): Promise<string | null> {
 }
 
 function startCreate(kind: "note" | "folder"): void {
-  if (window.matchMedia?.("(max-width: 719px)").matches) treeFlyover.value = true;
+  show("tree");
   switcherOpen.value = false;
   paletteOpen.value = false;
   void nextTick(() => (kind === "note" ? treeRef.value?.newNote() : treeRef.value?.newFolder()));
@@ -269,8 +322,12 @@ function startCreate(kind: "note" | "folder"): void {
 
 function openSearch(): void {
   // Open or focus; never toggles closed (search-panel.md). Esc closes.
-  if (!searchOpen.value) focusBeforeSearch = document.activeElement as HTMLElement | null;
+  // Where Esc goes back to: from before the panel opened, or before this press brought its hidden pane up.
+  const brings = collapsed("context") && flyover.value !== "context";
+  if (!searchOpen.value || brings) focusBeforeSearch = document.activeElement as HTMLElement | null;
+  if (brings) searchBrought = true;
   searchOpen.value = true;
+  show("context");
   void nextTick(() => searchRef.value?.focus());
 }
 
@@ -278,7 +335,23 @@ function closeSearch(): void {
   searchOpen.value = false;
   const back = focusBeforeSearch;
   focusBeforeSearch = null;
-  void nextTick(() => (back && back.isConnected ? back.focus() : editorRef.value?.focus()));
+  const brought = searchBrought; // both are about this search only: the next one starts clean
+  searchBrought = closedByHit = false;
+  if (flyover.value === "context") {
+    // A flyover that was already up stays: only the search closes, and focus returns to the backlinks.
+    if (!brought) return void nextTick(() => backlinksRef.value?.focus());
+    hide("context");
+  }
+  void nextTick(() => {
+    // What cannot take the focus back (a hidden pane's element, <body>, and the editor's shadow host, which is
+    // what the document names while the caret is in the editor) leaves it to what is open.
+    const target = back && back !== document.body && back.isConnected && !back.shadowRoot ? back : null;
+    target?.focus();
+    // The panel and what was focused in it are gone by now: only <body> means the focus has nowhere to be.
+    if (document.activeElement && document.activeElement !== document.body) return;
+    focusDocument();
+    keepFocusOffBody();
+  });
 }
 
 /**
@@ -467,6 +540,9 @@ async function readIntoEditor(path: string, seq: number, afterDownload = false):
   }
 }
 
+/** Opens the editor turned down because the text it holds could not be saved. */
+let refusedOpens = 0;
+
 /** Puts what was read into the editor and lands at `pendingTarget`. */
 async function installFile(file: FileContents, seq: number, afterDownload = false): Promise<string | null> {
   const editor = editorRef.value;
@@ -484,6 +560,7 @@ async function installFile(file: FileContents, seq: number, afterDownload = fals
   if (!loaded) {
     // A later open supersedes this load, which is not a failed save.
     if (seq === openSeq) {
+      refusedOpens += 1;
       notOpened.value = true;
       saveFailureSaid.value = NOT_SAVED_SAID;
     }
@@ -597,8 +674,17 @@ watch(
 
 /** A backlink or search hit: one in an asset takes focus to the viewer. */
 async function openFromPane(hit: { path: string; block: BlockLocation | null; asset?: AssetHit | null }): Promise<void> {
+  const refusals = refusedOpens;
   await openNote(hit.path, hit.block, null, hit.asset ?? null);
-  if (hit.asset) {
+  if (refusals !== refusedOpens) return; // as above
+  // As from the tree's flyover: an opened hit closes it, and focus goes to what was opened.
+  const covered = flyover.value === "context";
+  if (covered) closedByHit = true;
+  hide("context");
+  if (covered && !(hit.block && hydration.pane)) {
+    await nextTick();
+    focusDocument();
+  } else if (hit.asset) {
     await nextTick();
     focusDocument();
   } else if (hit.block && hydration.pane) {
@@ -793,8 +879,7 @@ function registerCommands(): Array<() => void> {
       name: "Focus file tree",
       defaultBinding: "Mod-1",
       exec: () => {
-        // The flyover only exists below 720 px (file-tree.md); docked, this just focuses.
-        if (window.matchMedia?.("(max-width: 719px)").matches) treeFlyover.value = true;
+        show("tree"); // docked, this only focuses
         void nextTick(() => treeRef.value?.focusTree());
       },
     }),
@@ -841,7 +926,15 @@ function registerCommands(): Array<() => void> {
         else hydration.cancel();
       },
     }),
-    commands.register({ id: "backlinks.focus", name: "Focus backlinks", defaultBinding: "Mod-3", exec: () => backlinksRef.value?.focus() }),
+    commands.register({
+      id: "backlinks.focus",
+      name: "Focus backlinks",
+      defaultBinding: "Mod-3",
+      exec: () => {
+        show("context");
+        void nextTick(() => backlinksRef.value?.focus());
+      },
+    }),
   ];
 }
 const disposeCommands = registerCommands();
@@ -849,7 +942,7 @@ const disposeCommands = registerCommands();
 /** The panel's button is gone (the count fell to none): focus goes to the tree's selected row, or the editor when compact. */
 function focusAfterRefused(): void {
   // the tree has no collapse control yet; below the compact breakpoint it is hidden unless its flyover is open
-  if (window.matchMedia?.("(max-width: 719px)").matches && !treeFlyover.value) editorRef.value?.focus();
+  if (collapsed("tree") && flyover.value !== "tree") editorRef.value?.focus();
   else treeRef.value?.focusTree();
   keepFocusOffBody();
 }
@@ -1100,11 +1193,37 @@ function onSaveOutcome(outcome: SaveOutcome): void {
   <header class="titlebar">
     <span class="wordmark">Serat</span>
     <span class="vault">{{ store.vaultRoot ?? "no vault" }}</span>
-    <button type="button" class="tree-toggle" aria-label="Toggle file tree" @click="treeFlyover = !treeFlyover">Files</button>
+    <div class="pane-toggles">
+      <button
+        ref="treeToggle"
+        type="button"
+        class="tree-toggle"
+        aria-controls="pane-tree"
+        :aria-expanded="flyover === 'tree'"
+        @click="toggleFlyover('tree')"
+        @keydown="onFlyoverKeydown('tree', $event)"
+        @focusout="onToggleFocusout('tree', $event)"
+      >
+        Files
+      </button>
+      <button
+        ref="contextToggle"
+        type="button"
+        class="context-toggle"
+        title="Backlinks and search results"
+        aria-controls="pane-context"
+        :aria-expanded="flyover === 'context'"
+        @click="toggleFlyover('context')"
+        @keydown="onFlyoverKeydown('context', $event)"
+        @focusout="onToggleFocusout('context', $event)"
+      >
+        Context
+      </button>
+    </div>
   </header>
 
-  <main class="workspace" :class="{ 'tree-open': treeFlyover }">
-    <aside class="pane pane-tree" aria-label="File tree">
+  <main class="workspace" :class="{ 'tree-open': flyover === 'tree', 'context-open': flyover === 'context' }">
+    <aside id="pane-tree" ref="treePane" class="pane pane-tree" aria-label="File tree" @keydown="onFlyoverKeydown('tree', $event)" @focusout="keepFocused('tree', $event)">
       <FileTree
         ref="treeRef"
         :open-path="hydration.pane?.path ?? (editorDirty && store.openNote ? store.openNote : (viewing ?? store.openNote))"
@@ -1118,10 +1237,11 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         @rename="onTreeRename"
         @pending-listing="(p) => (pendingListing = p)"
         @removed="onTreeRemoved"
+        @focus-document="focusDocument"
         @added="onTreeAdded"
       />
     </aside>
-    <div class="editor-column">
+    <div class="editor-column" @focusin="hide()" @pointerdown="hide()">
       <div v-if="noVault" class="no-vault" data-testid="no-vault">
         <p>No vault open</p>
         <button type="button" data-testid="no-vault-open" @click="openVaultDialog()">Open vault…</button>
@@ -1163,7 +1283,14 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         @save-blocked="(b: boolean) => (saveBlocked = b)"
       />
     </div>
-    <aside class="pane pane-context" aria-label="Context">
+    <aside
+      id="pane-context"
+      ref="contextPane"
+      class="pane pane-context"
+      aria-label="Context"
+      @keydown="onFlyoverKeydown('context', $event)"
+      @focusout="keepFocused('context', $event)"
+    >
       <p v-if="pendingListing !== null" class="listing-note" role="status" data-testid="listing-note">Listing…</p>
       <SearchPanel
         ref="searchRef"
@@ -1182,8 +1309,20 @@ function onSaveOutcome(outcome: SaveOutcome): void {
     </aside>
   </main>
 
-  <QuickSwitcher v-if="switcherOpen" :create-note="createNoteFromSwitcher" @open="onSwitcherOpen" @close="switcherOpen = false" />
-  <CommandPalette v-if="paletteOpen" :registry="commands" @run="onPaletteRun" @close="paletteOpen = false" />
+  <QuickSwitcher
+    v-if="switcherOpen"
+    :create-note="createNoteFromSwitcher"
+    @open="onSwitcherOpen"
+    @close="switcherOpen = false"
+    @focus-document="focusWhatIsOpen"
+  />
+  <CommandPalette
+    v-if="paletteOpen"
+    :registry="commands"
+    @run="onPaletteRun"
+    @close="paletteOpen = false"
+    @focus-document="focusWhatIsOpen"
+  />
 
   <footer class="statusbar">
     <!-- title: hover (the full text when it is cut), then the developer timings, which are in no visible text and
@@ -1223,7 +1362,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
       :failures="failureLines"
       :system="saveFailure?.system"
       @dismiss="dismissLostSaves"
-      @focus-editor="focusAfterDismiss"
+      @focus-editor="focusWhatIsOpen"
     />
     <!-- Always mounted: a save failure is spoken once, however often it is retried. -->
     <span class="sr-only" role="status" aria-atomic="true" data-testid="save-failure-live">{{ saveFailureSaid }}</span>
