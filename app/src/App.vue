@@ -636,7 +636,7 @@ function openListed(path: string, size: number): void {
 }
 
 /** `Open` in the list of notes Serat could not read (#402): the note, with focus in the editor. */
-async function openUnreadNote(path: string): Promise<void> {
+async function openUnreadNote(path: string, fromSearch: boolean): Promise<void> {
   const refusals = refusedOpens;
   if (path !== store.openNote || viewing.value !== null || hydration.pane) await openNote(path);
   if (refusals !== refusedOpens) {
@@ -646,7 +646,10 @@ async function openUnreadNote(path: string): Promise<void> {
     keepFocusOffBody();
     return;
   }
-  hide("context"); // in a small window the flyover would cover the note
+  // In a small window the flyover would cover the note. From the search line this is opening a hit: `Context`
+  // then shows the results again, and one Esc still closes what the search brought up.
+  if (fromSearch && flyover.value === "context") closedByHit = true;
+  hide("context");
   await nextTick();
   focusDocument();
   keepFocusOffBody();

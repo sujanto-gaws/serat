@@ -567,6 +567,31 @@ describe("as ruled", () => {
   });
 });
 
+describe("Open from the panel the search line opened, in a small window", () => {
+  it("leaves one Esc to close both the search and the flyover it had brought up", async () => {
+    smallWindow();
+    wrapper.unmount();
+    wrapper = mount(App, { global: { plugins: [createPinia()] }, attachTo: document.body });
+    await wait();
+    const open = () => wrapper.find("main").classes().includes("context-open");
+    await status({ unread_notes: 3 });
+    await search("needle");
+    await find("search-unread-show").trigger("click");
+    await wait();
+    await all("unread-open")[0].trigger("click");
+    await wait(50);
+    expect(open()).toBe(false);
+    await wrapper.find('[aria-controls="pane-context"]').trigger("click");
+    await wait();
+    expect(open()).toBe(true);
+    expect(find("search-unread").exists()).toBe(true); // the results again
+    await find("search-input").trigger("keydown", { key: "Escape" });
+    await wait();
+    expect(find("search-panel").exists()).toBe(false);
+    expect(open()).toBe(false);
+  });
+});
+
 // The lists' answers carry no vault id: one that arrives after a switch is dropped.
 describe("an answer of the vault that was left", () => {
   const switchVault = async () => {
