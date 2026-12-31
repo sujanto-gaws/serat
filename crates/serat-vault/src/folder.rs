@@ -69,6 +69,12 @@ impl Proofs {
     }
 }
 
+/// Whether a lookup says that nothing is at the path. For a path under a file Linux
+/// answers `NotADirectory` and Windows `NotFound`, so the two are one answer.
+pub(crate) fn not_there(err: &io::Error) -> bool {
+    matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+}
+
 /// Create `dir` and what is missing above it, **below `root` only**.
 pub(crate) fn create_below(root: &Path, dir: &Path) -> io::Result<()> {
     if dir == root {
@@ -102,6 +108,13 @@ pub(crate) fn serat_dir_with(dir: &Path, between: impl FnOnce()) -> io::Result<b
     let real = |meta: fs::Metadata| {
         if meta.file_type().is_symlink() {
             Err(io::Error::other(".serat is a symbolic link"))
+        } else if !meta.is_dir() {
+            // Said here, so that no create under it is tried: its answer differs by
+            // platform.
+            Err(io::Error::new(
+                ErrorKind::NotADirectory,
+                ".serat is not a folder",
+            ))
         } else {
             Ok(false)
         }
@@ -139,9 +152,7 @@ impl Vault {
         match self.recognise_folder() {
             Ok(true) => Ok(()),
             Ok(false) => Err(no(NOT_RECOGNISED.to_owned())),
-            Err(err) if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
-                Err(no(NOT_THERE.to_owned()))
-            }
+            Err(err) if not_there(&err) => Err(no(NOT_THERE.to_owned())),
             Err(err) => Err(no(err.to_string())),
         }
     }
@@ -168,7 +179,7 @@ impl Vault {
             return Ok(true);
         }
         if let Err(err) = &seen
-            && matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+            && not_there(err)
         {
             return Err(ErrorKind::NotFound.into());
         }
@@ -181,7 +192,7 @@ impl Vault {
                     }
                     return Ok(true);
                 }
-                Err(err) if err.kind() == ErrorKind::NotFound => {}
+                Err(err) if not_there(&err) => {}
                 Err(err) => failed = Some(err),
             }
         }
