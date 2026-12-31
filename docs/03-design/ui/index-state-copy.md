@@ -94,7 +94,7 @@ Serves: FR-VLT-04, NFR-REL-01, NFR-USE-02. Behaviour: architecture.md §3.4, *Tr
 It calls `retry_index` with the vault id, which starts the index again inside the open vault. Nothing is closed, so it works with unsaved text and during a conflict. It is never automatic and may be pressed any number of times.
 
 - **Accepted.** The panel closes. The note, its text, undo history and scroll position stay. Focus stays where it is, unless it was on either `Try again` or in the panel: then it goes to the editor, or to the workspace when no note is open, never to `<body>`.
-- **While it runs.** From the press until the state leaves `Unavailable`, the pressed button reads `Trying again…`, is `aria-disabled` and keeps focus, and a second press does nothing. The index state then takes the item's place, with its ordinary opening and rebuilding words, so there is nothing left to press. No spinner, overlay or message of its own.
+- **While it runs.** From the press until the state leaves `Unavailable` or the call is rejected, the pressed button reads `Trying again…`, is `aria-disabled` and keeps focus, and a second press does nothing. The index state then takes the item's place, with its ordinary opening and rebuilding words, so there is nothing left to press. No spinner, overlay or message of its own.
 - **Fails again.** The item returns with the `still off` words and is announced again. The panel stays closed, because a try can take a minute and the user may be typing. A vault folder that has gone ends here too. The mark is forgotten when the index is `Ready` or another vault is opened.
 - **Not accepted** (`VaultNotFound`: the vault has been closed or changed). Nothing on the page changes, and no message is shown.
 
