@@ -268,7 +268,7 @@ fn once(reader: &Reader, sizes: &TableSizes, text: &str) -> Result<Ran, IndexErr
         };
         let failed = |message: String| IndexError::Sqlite {
             message,
-            class: serat_core::SqliteClass::Store,
+            code: None,
         };
         let compiled = compile(text, &context).map_err(|e| failed(format!("{text}: {e:?}")))?;
         match snapshot.run(&compiled.statement(), sizes)? {
@@ -345,7 +345,7 @@ fn price_cost(
         };
         let compiled = compile(text, &context).map_err(|e| IndexError::Sqlite {
             message: format!("{text}: {e:?}"),
-            class: serat_core::SqliteClass::Store,
+            code: None,
         })?;
         let statement = compiled.statement();
         let mut work = snapshot.price(&statement, sizes)?;

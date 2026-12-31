@@ -7811,6 +7811,43 @@ mod tests {
         (state, dir)
     }
 
+    /// With the index full (#423): the file is written and the save answers success,
+    /// by either command, whether or not the writer takes the change.
+    #[test]
+    fn a_save_answers_for_the_file_while_the_index_writer_holds_a_batch() {
+        let (state, dir) = quiet_state("save-while-held");
+        let (faults, status) = {
+            let guard = state.open_lock();
+            let open = guard.as_ref().expect("a vault is open");
+            let slot = open.index_handle.lock().expect("slot");
+            let handle = slot.as_ref().expect("a handle");
+            (handle.fault_injector(), handle.writer_status())
+        };
+        let file = || std::fs::read_to_string(dir.join("10-projects/serat.md")).expect("read");
+        // SQLITE_FULL.
+        faults.fail_every_commit_with(13);
+        save_serat(&state, "# Serat\n\nfirst\n");
+        wait_until("the batch to be held", || status.holding());
+        let before = state.save_path_outcomes();
+        let refused = status.refused_saves();
+
+        save_serat(&state, "# Serat\n\nby write_file\n");
+        assert_eq!(file(), "# Serat\n\nby write_file\n");
+        state
+            .save_patch(&patch_args(&state, "by save_patch "))
+            .expect("save");
+        assert!(file().starts_with("by save_patch "));
+
+        assert_eq!(status.refused_saves(), refused + 2);
+        let after = state.save_path_outcomes();
+        assert_eq!(after.writer_refused, before.writer_refused + 2);
+        assert_eq!(after.submitted, before.submitted);
+        faults.stop_failing();
+        wait_until("the batch to be stored", || !status.holding());
+        state.close_vault();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn save_serat(state: &AppState, text: &str) {
         let read = state
             .read_file(ReadFileArgs {

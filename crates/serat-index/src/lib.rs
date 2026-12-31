@@ -58,9 +58,11 @@ pub use registry::{Registry, Staleness, TypeNote};
 pub use schema::{DDL, INDEX_VERSION, IndexState, UnusableReason, bootstrap, inspect, open};
 #[cfg(any(test, feature = "test-hooks"))]
 pub use writer::CommitHold;
+#[cfg(any(test, feature = "test-hooks"))]
+pub use writer::FaultInjector;
 pub use writer::{
     ActorOptions, BATCH_SIZE, CommitGate, CommitObserver, CommittedBatch, DEFAULT_QUEUE_DEPTH,
-    IndexActor, WriterHandle,
+    IndexActor, Trouble, Troubles, WriterHandle, WriterStatus,
 };
 
 /// The version of SQLite compiled into this binary.

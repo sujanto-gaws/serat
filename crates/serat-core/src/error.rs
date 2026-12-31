@@ -214,8 +214,8 @@ pub enum IndexError {
     Sqlite {
         /// The message from SQLite.
         message: String,
-        /// What kind of failure its result code names.
-        class: SqliteClass,
+        /// SQLite's extended result code, where the error has one.
+        code: Option<i32>,
     },
 
     /// The database on disk was built by a different schema version.
@@ -295,20 +295,86 @@ pub enum IndexError {
     Holding,
 }
 
-/// What an SQLite result code says about a failure (architecture 3.1.2): what would
-/// end it, and whether one operation is at fault.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SqliteClass {
+/// What would end an [`IndexError`], and whether one operation is at fault
+/// (architecture 3.1.2, rule 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IndexErrorKind {
     /// Another connection holds a lock.
     Locked,
     /// The store cannot be used: full, read-only, unreadable. Also every failure no
-    /// other class names, one that is not SQLite's included.
+    /// other kind names, one with no SQLite code included.
     Store,
     /// The row being written: a constraint, a value too big or of the wrong type.
     Row,
-    /// The database is damaged.
+    /// The database is damaged, or holds a value that cannot be read.
     Damaged,
+}
+
+/// Why the index is behind, as the user is told (architecture 3.1.2, rule 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IndexCause {
+    /// Another connection holds a lock.
+    Locked,
+    /// No room.
+    DiskFull,
+    /// The index may not be written.
+    ReadOnly,
+    /// Anything else.
+    Other,
+}
+
+/// SQLite's result codes, which are part of its stable interface. An extended code has
+/// its primary one in the low byte.
+mod code {
+    pub const PERM: i32 = 3;
+    pub const BUSY: i32 = 5;
+    pub const LOCKED: i32 = 6;
+    pub const READONLY: i32 = 8;
+    pub const CORRUPT: i32 = 11;
+    pub const FULL: i32 = 13;
+    pub const TOOBIG: i32 = 18;
+    pub const CONSTRAINT: i32 = 19;
+    pub const MISMATCH: i32 = 20;
+    pub const NOTADB: i32 = 26;
+    /// The database file was moved away, which does not end by itself.
+    pub const READONLY_DBMOVED: i32 = READONLY | (4 << 8);
+}
+
+impl IndexError {
+    /// What kind of failure this is.
+    #[must_use]
+    pub fn kind(&self) -> IndexErrorKind {
+        match self {
+            Self::Sqlite {
+                code: Some(found), ..
+            } => match found & 0xff {
+                code::BUSY | code::LOCKED => IndexErrorKind::Locked,
+                code::CONSTRAINT | code::TOOBIG | code::MISMATCH => IndexErrorKind::Row,
+                code::CORRUPT | code::NOTADB => IndexErrorKind::Damaged,
+                _ => IndexErrorKind::Store,
+            },
+            Self::Corrupt { .. } => IndexErrorKind::Damaged,
+            _ => IndexErrorKind::Store,
+        }
+    }
+
+    /// What the user is told about it.
+    #[must_use]
+    pub fn cause(&self) -> IndexCause {
+        let Self::Sqlite {
+            code: Some(found), ..
+        } = self
+        else {
+            return IndexCause::Other;
+        };
+        match found & 0xff {
+            code::BUSY | code::LOCKED => IndexCause::Locked,
+            code::FULL => IndexCause::DiskFull,
+            code::READONLY if *found != code::READONLY_DBMOVED => IndexCause::ReadOnly,
+            code::PERM => IndexCause::ReadOnly,
+            _ => IndexCause::Other,
+        }
+    }
 }
 
 /// Anything that can go wrong in the core pipeline.

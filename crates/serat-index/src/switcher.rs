@@ -158,7 +158,7 @@ pub struct Corpus {
 fn sqlite(e: &rusqlite::Error) -> IndexError {
     IndexError::Sqlite {
         message: e.to_string(),
-        class: serat_core::SqliteClass::Store,
+        code: None,
     }
 }
 

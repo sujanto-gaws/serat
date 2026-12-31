@@ -996,6 +996,15 @@ mod tests {
         assert_eq!(f.num("n.md"), None);
     }
 
+    /// TC-226: a stored value that cannot be read is damage.
+    #[test]
+    fn an_unreadable_stored_declaration_is_damage() {
+        let unreadable = serde_json::from_str::<u8>("{").expect_err("not JSON");
+        let error = super::json_error(unreadable);
+        assert_eq!(error.kind(), serat_core::IndexErrorKind::Damaged);
+        assert_eq!(error.cause(), serat_core::IndexCause::Other);
+    }
+
     #[test]
     fn a_failed_recoercion_keeps_its_mark_until_one_succeeds() {
         let f = fixture();
@@ -1017,6 +1026,8 @@ mod tests {
         writer.flush().expect("flush");
         writer.set_caught_up_from(7).expect("caught up");
         assert!(writer.mark_ready("/vault", 7).is_err());
+        // The injected failure is a damaged store's, which is no lock or full disk.
+        assert!(writer.status().damaged());
         assert_eq!(marked(), 1);
 
         // With no caller, the writer retries by itself.

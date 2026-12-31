@@ -19,13 +19,14 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
+use std::sync::{Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, Transaction, TransactionBehavior};
-use serat_core::{IndexError, IndexOp, IndexWriter, SqliteClass};
+use serat_core::{IndexCause, IndexError, IndexErrorKind, IndexOp, IndexWriter};
 
 use crate::apply;
 use crate::checkpoint::{Bounds, Checkpointer, WalHealth, WalObserver, WriterHook, tune_writer};
@@ -276,16 +277,95 @@ impl CommitGate {
     }
 }
 
+/// What is wrong with one writer, in a value any thread can read without SQLite
+/// (architecture 3.1.2, rule 6). One for each writer; the writer thread writes it.
+#[derive(Debug, Default)]
+pub struct WriterStatus {
+    holding: AtomicBool,
+    refused_saves: AtomicU64,
+    damaged: AtomicBool,
+    troubles: Mutex<Troubles>,
+}
+
+/// The failures that have not been followed by a success of their own kind.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Troubles {
+    /// A batch could not be committed and is held.
+    pub batch: Option<Trouble>,
+    /// A re-coercion met a lock or a store that cannot be used.
+    pub recoercion: Option<Trouble>,
+    /// A write of the extraction queue's did.
+    pub extraction: Option<Trouble>,
+}
+
+/// One of [`Troubles`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Trouble {
+    /// The first failure.
+    pub since: Instant,
+    /// The latest failure's.
+    pub cause: IndexCause,
+}
+
+impl WriterStatus {
+    /// Whether the writer holds a batch it has not been able to commit (#423). While
+    /// it does, [`IndexWriter::submit`] refuses, and a caller with work of its own
+    /// should wait: the writer goes on trying, at most 5 s apart.
+    #[must_use]
+    pub fn holding(&self) -> bool {
+        self.holding.load(Ordering::SeqCst)
+    }
+
+    /// How many submits were refused because of that. It only grows.
+    #[must_use]
+    pub fn refused_saves(&self) -> u64 {
+        self.refused_saves.load(Ordering::SeqCst)
+    }
+
+    /// Whether the writer has met damage.
+    #[must_use]
+    pub fn damaged(&self) -> bool {
+        self.damaged.load(Ordering::SeqCst)
+    }
+
+    /// What has failed and not yet succeeded again.
+    #[must_use]
+    pub fn troubles(&self) -> Troubles {
+        *self.troubles.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Note damage, wherever the writer meets it.
+    fn met<T>(&self, result: &Result<T, IndexError>) {
+        if let Err(error) = result
+            && error.kind() == IndexErrorKind::Damaged
+        {
+            self.damaged.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// `failed`: start the trouble in `slot`, or keep its start and take this cause.
+    /// `None`: it is over.
+    fn trouble(&self, slot: fn(&mut Troubles) -> &mut Option<Trouble>, failed: Option<IndexCause>) {
+        let mut troubles = self.troubles.lock().unwrap_or_else(PoisonError::into_inner);
+        let slot = slot(&mut troubles);
+        *slot = failed.map(|cause| Trouble {
+            since: slot.map_or_else(Instant::now, |trouble| trouble.since),
+            cause,
+        });
+    }
+}
+
 /// A handle to the writer. Cloneable, shareable, cheap.
 #[derive(Debug, Clone)]
 pub struct WriterHandle {
     tx: SyncSender<Command>,
-    holding: Arc<AtomicBool>,
+    status: Arc<WriterStatus>,
 }
 
 impl IndexWriter for WriterHandle {
     fn submit(&self, op: IndexOp) -> Result<(), IndexError> {
         if self.holding() {
+            self.status.refused_saves.fetch_add(1, Ordering::SeqCst);
             return Err(IndexError::Holding);
         }
         self.tx
@@ -304,12 +384,16 @@ impl IndexWriter for WriterHandle {
 }
 
 impl WriterHandle {
-    /// Whether the writer holds a batch it has not been able to commit (#423). While
-    /// it does, [`IndexWriter::submit`] refuses, and a caller with work of its own
-    /// should wait: the writer goes on trying, at most 5 s apart.
+    /// [`WriterStatus::holding`].
     #[must_use]
     pub fn holding(&self) -> bool {
-        self.holding.load(Ordering::SeqCst)
+        self.status.holding()
+    }
+
+    /// What is wrong with this writer, if anything.
+    #[must_use]
+    pub fn status(&self) -> Arc<WriterStatus> {
+        Arc::clone(&self.status)
     }
 
     /// Send a command that carries a reply channel and wait for its answer.
@@ -611,8 +695,8 @@ impl IndexActor {
             gate: gate.clone(),
         };
         let busy_health = Arc::clone(&health);
-        let holding = Arc::new(AtomicBool::new(false));
-        let session_holding = Arc::clone(&holding);
+        let status = Arc::new(WriterStatus::default());
+        let session_status = Arc::clone(&status);
         let join = std::thread::Builder::new()
             .name("serat-index-writer".to_owned())
             .spawn(move || {
@@ -625,13 +709,13 @@ impl IndexActor {
                     &actor_fault,
                     &hooks,
                     &busy_health,
-                    session_holding,
+                    session_status,
                 );
             })
             .expect("spawn the index writer");
 
         Self {
-            handle: WriterHandle { tx, holding },
+            handle: WriterHandle { tx, status },
             join: Some(join),
             fault,
             checkpointer,
@@ -670,10 +754,11 @@ impl IndexActor {
     /// Not itself `#[cfg(test)]`: `pub(crate)` already keeps it out of every
     /// other crate, and its seams ([`FaultInjector::fail_until_a_flush_fails`],
     /// [`FaultInjector::fail_every_commit`], [`FaultInjector::hold`]) — the only
-    /// methods that can make it do anything — are the part gated to tests. A production
+    /// methods that can make it do anything — are the part gated to tests and
+    /// `test-hooks`. A production
     /// build has no caller for this one, which is the same write-only shape as
     /// the field it reads; see the `allow` there.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(any(test, feature = "test-hooks")), allow(dead_code))]
     pub(crate) fn fault_injector(&self) -> FaultInjector {
         self.fault.clone()
     }
@@ -737,12 +822,12 @@ fn run(
     fault: &FaultInjector,
     hooks: &CommitHooks,
     health: &Arc<WalHealth>,
-    holding: Arc<AtomicBool>,
+    status: Arc<WriterStatus>,
 ) {
     let mut pending: Vec<IndexOp> = Vec::with_capacity(BATCH_SIZE);
     let mut session = Session {
         stale: true,
-        holding,
+        status,
         ..Session::default()
     };
     // Whether the blocks_fts triggers are currently off, which is the writer's only
@@ -868,6 +953,7 @@ fn run(
                 // Only once the triggers are actually off. Setting it before would
                 // suppress ANALYZE for a bulk load that failed to start.
                 bulk_load = result.is_ok();
+                session.status.met(&result);
                 let _ = reply.send(result);
                 continue;
             }
@@ -879,6 +965,7 @@ fn run(
                 // its triggers and the caller must not mark it ready, but the writer
                 // is no longer bulk loading and must not keep suppressing ANALYZE.
                 bulk_load = false;
+                session.status.met(&result);
                 let _ = reply.send(result);
                 continue;
             }
@@ -891,6 +978,7 @@ fn run(
                 if matches!(result, Ok(true)) {
                     session.closed = true;
                 }
+                session.status.met(&result);
                 let _ = reply.send(result);
                 continue;
             }
@@ -900,6 +988,7 @@ fn run(
             Command::ResolveLinks(reply) => {
                 let result = drain(&conn, &mut pending, &mut session, bulk_load, fault, hooks)
                     .and_then(|()| resolve_links(&conn));
+                session.status.met(&result);
                 let _ = reply.send(result);
                 continue;
             }
@@ -911,15 +1000,9 @@ fn run(
                     // The failure is the batch's, and `commit` has reported it.
                     Err(_) => Ok(None),
                     Ok(()) if session.closed || bulk_load => Err(IndexError::WriterStopped),
-                    Ok(()) => match write_extraction(&conn, &write, hooks) {
-                        // Nothing about the file: not tried, as behind a held batch.
-                        Err(IndexError::Sqlite { class, message }) if class != SqliteClass::Row => {
-                            eprintln!("serat: index: an extraction write failed: {message}");
-                            Ok(None)
-                        }
-                        written => written.map(Some),
-                    },
+                    Ok(()) => extraction_write(&conn, &write, &session.status, fault, hooks),
                 };
+                session.status.met(&result);
                 let _ = reply.send(result);
                 continue;
             }
@@ -1010,6 +1093,7 @@ fn run(
             }
             // A receiver that has gone away means the caller stopped waiting; that is
             // their business, not a reason to stop writing.
+            session.status.met(&result);
             let _ = reply.send(result);
         }
     }
@@ -1181,10 +1265,12 @@ enum Barrier {
 /// this shares the same underlying flag with the writer thread it was made for and no
 /// other.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct FaultInjector(#[cfg_attr(not(test), allow(dead_code))] Arc<FaultState>);
+pub struct FaultInjector(
+    #[cfg_attr(not(any(test, feature = "test-hooks")), allow(dead_code))] Arc<FaultState>,
+);
 
-/// Every field exists only under `cfg(test)`: a production build carries an empty
-/// struct, and the writer's calls into it compile to nothing.
+/// Every field exists only under `cfg(test)` or the feature `test-hooks`: a production
+/// build carries an empty struct, and the writer's calls into it compile to nothing.
 #[derive(Debug, Default)]
 struct FaultState {
     /// [`FaultInjector::fail_until_a_flush_fails`]: fail commits until one that answers
@@ -1197,8 +1283,15 @@ struct FaultState {
     #[cfg(test)]
     answering: std::sync::atomic::AtomicBool,
     /// [`FaultInjector::fail_every_commit`]: every commit fails, whoever is waiting.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-hooks"))]
     every: std::sync::atomic::AtomicBool,
+    /// The SQLite result code a simulated failure has, or 0 for
+    /// [`IndexError::Corrupt`] without one.
+    #[cfg(any(test, feature = "test-hooks"))]
+    code: std::sync::atomic::AtomicI32,
+    /// [`FaultInjector::fail_every_commit_with`], for the extraction queue's writes.
+    #[cfg(any(test, feature = "test-hooks"))]
+    extraction: std::sync::atomic::AtomicBool,
     /// [`FaultInjector::fail_inside_transaction`].
     #[cfg(test)]
     in_tx: std::sync::atomic::AtomicBool,
@@ -1266,9 +1359,55 @@ impl FaultInjector {
     /// then spent on a commit nobody is waiting for.
     #[cfg(test)]
     pub(crate) fn fail_every_commit(&self) {
-        self.0
-            .every
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.0.every.store(true, Ordering::SeqCst);
+    }
+
+    /// Make every commit fail with the SQLite result code `code` (13 is `FULL`, 11
+    /// `CORRUPT`), until [`FaultInjector::stop_failing`].
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn fail_every_commit_with(&self, code: i32) {
+        self.0.code.store(code, Ordering::SeqCst);
+        self.0.every.store(true, Ordering::SeqCst);
+    }
+
+    /// The same for the extraction queue's writes, which are not batches.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn fail_extraction_with(&self, code: i32) {
+        self.0.code.store(code, Ordering::SeqCst);
+        self.0.extraction.store(true, Ordering::SeqCst);
+    }
+
+    /// Stop both.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn stop_failing(&self) {
+        self.0.every.store(false, Ordering::SeqCst);
+        self.0.extraction.store(false, Ordering::SeqCst);
+        self.0.code.store(0, Ordering::SeqCst);
+    }
+
+    /// The error a simulated failure is.
+    fn simulated(&self, what: &str) -> IndexError {
+        let message = format!("simulated {what} failure");
+        #[cfg(any(test, feature = "test-hooks"))]
+        {
+            let code = self.0.code.load(Ordering::SeqCst);
+            if code != 0 {
+                return IndexError::Sqlite {
+                    message,
+                    code: Some(code),
+                };
+            }
+        }
+        IndexError::Corrupt { message }
+    }
+
+    /// Writer thread: an error if the queue's write is to fail. Never in production.
+    fn take_extraction(&self) -> Result<(), IndexError> {
+        #[cfg(any(test, feature = "test-hooks"))]
+        if self.0.extraction.load(Ordering::SeqCst) {
+            return Err(self.simulated("extraction write"));
+        }
+        Ok(())
     }
 
     /// Make every commit fail after its statements have run and before `COMMIT`, so the
@@ -1394,17 +1533,17 @@ impl FaultInjector {
     /// are [`FaultInjector::fail_until_a_flush_fails`] and
     /// [`FaultInjector::fail_every_commit`], which do not exist outside `#[cfg(test)]`.
     fn take(&self) -> bool {
+        #[cfg(any(test, feature = "test-hooks"))]
+        if self.0.every.load(Ordering::SeqCst) {
+            return true;
+        }
         #[cfg(test)]
         {
-            use std::sync::atomic::Ordering::SeqCst;
-            if self.0.every.load(SeqCst) {
-                return true;
-            }
-            if !self.0.armed.load(SeqCst) {
+            if !self.0.armed.load(Ordering::SeqCst) {
                 return false;
             }
-            if self.0.answering.load(SeqCst) {
-                self.0.armed.store(false, SeqCst);
+            if self.0.answering.load(Ordering::SeqCst) {
+                self.0.armed.store(false, Ordering::SeqCst);
             }
             true
         }
@@ -1437,8 +1576,8 @@ struct Session {
     /// A batch failed and is still pending: when to try it again, and how long was
     /// waited for that.
     commit_retry: Option<(Instant, Duration)>,
-    /// `commit_retry.is_some()`, as the handles see it.
-    holding: Arc<AtomicBool>,
+    /// What the handles are told.
+    status: Arc<WriterStatus>,
 }
 
 /// A transaction that holds the write lock from its start (#420). Every transaction of
@@ -1465,6 +1604,25 @@ const RECOERCION_RETRY: Duration = Duration::from_secs(1);
 /// One re-coercion transaction, and the announcement when a type is done. Clears
 /// `session.stale` when nothing is marked.
 fn recoercion_step(
+    conn: &Connection,
+    session: &mut Session,
+    fault: &FaultInjector,
+    hooks: &CommitHooks,
+) -> Result<Step, IndexError> {
+    let stepped = try_recoercion_step(conn, session, fault, hooks);
+    session.status.met(&stepped);
+    match &stepped {
+        Ok(_) => session.status.trouble(|t| &mut t.recoercion, None),
+        Err(error) if matches!(error.kind(), IndexErrorKind::Locked | IndexErrorKind::Store) => {
+            let cause = Some(error.cause());
+            session.status.trouble(|t| &mut t.recoercion, cause);
+        }
+        Err(_) => {}
+    }
+    stepped
+}
+
+fn try_recoercion_step(
     conn: &Connection,
     session: &mut Session,
     fault: &FaultInjector,
@@ -1553,6 +1711,7 @@ fn commit(
     hooks: &CommitHooks,
 ) -> Result<(), IndexError> {
     let failing = session.commit_retry.is_some();
+    let had_work = !pending.is_empty();
     let result = try_commit(conn, pending, session, bulk_load, fault, hooks);
     // No note names or paths: only the error and how much is waiting.
     match &result {
@@ -1574,9 +1733,19 @@ fn commit(
             });
         (Instant::now() + wait, wait)
     });
-    session
-        .holding
-        .store(session.commit_retry.is_some(), Ordering::SeqCst);
+    session.status.met(&result);
+    let held = session.commit_retry.is_some();
+    session.status.holding.store(held, Ordering::SeqCst);
+    let failed = result
+        .as_ref()
+        .err()
+        .filter(|_| held)
+        .map(IndexError::cause);
+    session.status.trouble(|t| &mut t.batch, failed);
+    // Any committed batch shows the store can be written again.
+    if had_work && result.is_ok() {
+        session.status.trouble(|t| &mut t.extraction, None);
+    }
     result
 }
 
@@ -1630,6 +1799,17 @@ fn closing_commit(
     commit(conn, pending, session, bulk_load, fault, hooks)
 }
 
+/// `ANALYZE`, once enough notes have changed since the last one.
+fn analyze_if_due(conn: &Connection, session: &mut Session) -> Result<(), IndexError> {
+    let total: i64 = conn
+        .query_row("SELECT count(*) FROM notes", [], |row| row.get(0))
+        .map_err(sqlite)?;
+    if total > 0 && (session.since_analyze as f64) > (total as f64) * ANALYZE_FRACTION {
+        analyze(conn, &mut session.since_analyze)?;
+    }
+    Ok(())
+}
+
 fn try_commit(
     conn: &Connection,
     pending: &mut Vec<IndexOp>,
@@ -1643,9 +1823,7 @@ fn try_commit(
     }
 
     if fault.take() {
-        return Err(IndexError::Corrupt {
-            message: "simulated commit failure".to_owned(),
-        });
+        return Err(fault.simulated("commit"));
     }
 
     // The first commit after a clean close re-opens the session: clear the marker in
@@ -1731,12 +1909,12 @@ fn try_commit(
     // statistics that survive the rebuild are the ones from the explicit ANALYZE
     // the caller runs at the end (rebuild.rs, step 5). Measured at 2.8 s of a
     // 21 s writer on the 20k vault (F-325).
+    // The batch is committed, so nothing from here on is the answer for it (#423).
     if !bulk_load {
-        let total: i64 = conn
-            .query_row("SELECT count(*) FROM notes", [], |row| row.get(0))
-            .map_err(sqlite)?;
-        if total > 0 && (session.since_analyze as f64) > (total as f64) * ANALYZE_FRACTION {
-            analyze(conn, &mut session.since_analyze)?;
+        let analyzed = analyze_if_due(conn, session);
+        session.status.met(&analyzed);
+        if let Err(error) = analyzed {
+            eprintln!("serat: index: the statistics were not updated: {error}");
         }
     }
 
@@ -1745,6 +1923,36 @@ fn try_commit(
 
 /// One extraction write, announced once it has committed if it changed what a reader
 /// sees of the file.
+/// [`write_extraction`] as the queue is answered (#423): a failure that says nothing
+/// about the file is `None`, as a write not tried behind a held batch is.
+fn extraction_write(
+    conn: &Connection,
+    write: &Write,
+    status: &WriterStatus,
+    fault: &FaultInjector,
+    hooks: &CommitHooks,
+) -> Result<Option<bool>, IndexError> {
+    let written = fault
+        .take_extraction()
+        .and_then(|()| write_extraction(conn, write, hooks));
+    status.met(&written);
+    match written {
+        Ok(applied) => {
+            status.trouble(|t| &mut t.extraction, None);
+            Ok(Some(applied))
+        }
+        // The row, or what was read for it.
+        Err(error) if error.kind() == IndexErrorKind::Row => Err(error),
+        Err(error) => {
+            if error.kind() != IndexErrorKind::Damaged {
+                status.trouble(|t| &mut t.extraction, Some(error.cause()));
+            }
+            eprintln!("serat: index: an extraction write failed: {error}");
+            Ok(None)
+        }
+    }
+}
+
 fn write_extraction(
     conn: &Connection,
     write: &Write,
@@ -1880,11 +2088,13 @@ mod tests {
         }
     }
 
-    fn class_of(result: Result<(), IndexError>) -> SqliteClass {
-        match result {
-            Err(IndexError::Sqlite { class, .. }) => class,
-            other => panic!("{other:?}"),
-        }
+    fn kind_of(result: Result<(), IndexError>) -> (IndexErrorKind, IndexCause) {
+        let error = result.expect_err("fails");
+        (error.kind(), error.cause())
+    }
+
+    fn batch_cause(status: &WriterStatus) -> Option<IndexCause> {
+        status.troubles().batch.map(|trouble| trouble.cause)
     }
 
     /// TC-215, the store that is full.
@@ -1910,9 +2120,13 @@ mod tests {
         }
         drop(held);
 
-        assert_eq!(class_of(writer.flush()), SqliteClass::Store);
+        let full = (IndexErrorKind::Store, IndexCause::DiskFull);
+        assert_eq!(kind_of(writer.flush()), full);
+        let status = writer.status();
+        assert_eq!(batch_cause(&status), Some(IndexCause::DiskFull));
         assert!(writer.holding());
         assert_eq!(writer.submit(asset("late.pdf")), Err(IndexError::Holding));
+        assert_eq!(status.refused_saves(), 1);
         assert_eq!(count(&other, "SELECT count(*) FROM notes"), 0);
 
         other.execute_batch("DROP TABLE filler").expect("room");
@@ -1920,6 +2134,8 @@ mod tests {
         assert_eq!(count(&other, "SELECT count(*) FROM notes"), 300);
         writer.submit(asset("late.pdf")).expect("taken in again");
         writer.flush().expect("flush");
+        assert_eq!(status.troubles(), Troubles::default());
+        assert!(!status.damaged());
     }
 
     /// TC-215, the lock held past the timeout.
@@ -1935,13 +2151,51 @@ mod tests {
         other.execute_batch("BEGIN IMMEDIATE").expect("lock");
         writer.submit(asset("a.pdf")).expect("submit");
 
-        assert_eq!(class_of(writer.flush()), SqliteClass::Locked);
+        let locked = (IndexErrorKind::Locked, IndexCause::Locked);
+        assert_eq!(kind_of(writer.flush()), locked);
+        let status = writer.status();
+        let since = status.troubles().batch.expect("a trouble").since;
+        assert!(writer.flush().is_err());
+        assert_eq!(status.troubles().batch.expect("still").since, since);
         assert!(writer.holding());
         assert_eq!(writer.submit(asset("late.pdf")), Err(IndexError::Holding));
+        assert_eq!(status.refused_saves(), 1);
 
         other.execute_batch("ROLLBACK").expect("unlock");
         until("the batch was not stored", || !writer.holding());
         assert_eq!(count(&other, "SELECT count(*) FROM notes"), 1);
+    }
+
+    /// What rule 6 reads of the other two troubles, and of damage.
+    #[test]
+    fn the_status_names_what_failed_until_it_succeeds() {
+        let dir = tempfile::tempdir().expect("temp");
+        let (conn, _other) = session_index(dir.path());
+        let actor = IndexActor::with_connection(conn);
+        let writer = actor.handle();
+        let status = writer.status();
+        let faults = actor.fault_injector();
+
+        // A queue's write, as the queue makes it.
+        faults.fail_extraction_with(8);
+        let requeue = || Write::Requeue(Vec::new());
+        assert_eq!(writer.write_extraction(requeue()), Ok(None));
+        let cause = status.troubles().extraction.map(|t| t.cause);
+        assert_eq!(cause, Some(IndexCause::ReadOnly));
+        assert!(!writer.holding());
+        // A committed batch ends it too.
+        writer.submit(asset("a.pdf")).expect("submit");
+        writer.flush().expect("flush");
+        assert_eq!(status.troubles(), Troubles::default());
+
+        faults.stop_failing();
+        faults.fail_every_commit_with(11);
+        writer.submit(asset("b.pdf")).expect("submit");
+        assert!(writer.flush().is_err());
+        assert!(status.damaged());
+        faults.stop_failing();
+        writer.flush().expect("stored");
+        assert!(status.damaged(), "never cleared");
     }
 
     /// TC-216: what was queued before the hold does not make a close wait for the lock

@@ -233,10 +233,18 @@ impl IndexHandle {
         self.actor.commit_gate()
     }
 
-    /// The writer's fault injector, for in-crate tests of a flush that fails.
-    #[cfg(test)]
-    pub(crate) fn fault_injector(&self) -> crate::writer::FaultInjector {
+    /// The writer's fault injector, for tests of a write that fails.
+    #[cfg(any(test, feature = "test-hooks"))]
+    #[must_use]
+    pub fn fault_injector(&self) -> crate::writer::FaultInjector {
         self.actor.fault_injector()
+    }
+
+    /// What is wrong with this handle's writer, if anything (architecture 3.1.2,
+    /// rule 6). A rebuild in place makes a new writer and with it a new one.
+    #[must_use]
+    pub fn writer_status(&self) -> std::sync::Arc<crate::WriterStatus> {
+        self.writer().status()
     }
 
     /// Where the index lives.

@@ -411,7 +411,7 @@ impl Snapshot<'_> {
             Some((_, Param::Link { target, .. })) => self.link_target(target),
             _ => Err(IndexError::Sqlite {
                 message: format!("the source's parameter {name} names no note"),
-                class: serat_core::SqliteClass::Store,
+                code: None,
             }),
         }
     }
@@ -449,7 +449,7 @@ impl Snapshot<'_> {
         if !stmt.readonly() {
             return Err(IndexError::Sqlite {
                 message: "the statement would write".to_owned(),
-                class: serat_core::SqliteClass::Store,
+                code: None,
             });
         }
         let mut unresolved = Vec::new();
@@ -459,7 +459,7 @@ impl Snapshot<'_> {
                     .map_err(sqlite)?
                     .ok_or_else(|| IndexError::Sqlite {
                         message: format!("the statement has no parameter {name}"),
-                        class: serat_core::SqliteClass::Store,
+                        code: None,
                     })?;
             match param {
                 Param::Text(text) => stmt.raw_bind_parameter(index, text),

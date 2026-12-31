@@ -121,7 +121,7 @@ fn every_read_type_leaves_no_transaction_open() {
                     s.stale_types()?;
                     Err(serat_core::IndexError::Sqlite {
                         message: "stop".to_owned(),
-                        class: serat_core::SqliteClass::Store,
+                        code: None,
                     })
                 });
                 assert!(ended.is_err());
