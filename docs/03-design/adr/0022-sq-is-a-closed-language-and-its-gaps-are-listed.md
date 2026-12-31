@@ -43,6 +43,8 @@ Users write queries into their notes, so SQ is a file format: changing what a qu
 6. `limit` is added to the clauses FR-STR-06 lists, because Dataview queries use it and it bounds the result. FR-STR-06 must list it; that is product-analyst's change, in #236.
 7. Every query is compiled whole, including rollups and `from tasks`, whose requirements (FR-STR-12, FR-LNS-06) are P3. Leaving them out of the grammar would mean widening it after queries exist, which is what ADR-0010's *Tested against* warns about.
 
+   *Note (2026-12-31, task #362): the decision stands, and the phase in its reason is out of date. The owner decided that rollups and task queries belong in P2. FR-STR-12 and FR-LNS-06, and FR-LNS-05 whose task rows they read, are P2 Must from PRD v1.23. Ticking a task from a result stays P3 (FR-VIW-10).*
+
 ## Consequences
 
 Positive: a query means the same thing in every vault and on every machine; an unsupported query fails visibly; `serat-sq` needs no database.
@@ -372,7 +374,7 @@ None yet; no teammate was consulted. To confirm: rust-core-dev the figures throu
 
 ## Amendment 4 (2026-12-30, task #339): the grouped pass reads fewer pages, through a changed index and a sorted visit
 
-**Status:** ruled by the architect; decision 1 is built by #343, the rest is not. **The grouped pass of Amendment 3 is on #332's branch, `task/p2-332-grouped-rollup-lowering`, and is not merged**; everything below about its rows is about that branch. **Serves:** NFR-PRF-05, NFR-PRF-03, NFR-PRF-04, FR-STR-08, FR-STR-12, C-06. **Honours:** C-02, C-03, ADR-0002, ADR-0003, ADR-0010, ADR-0013, ADR-0019. Answers the miss that Amendment 3 sends back here.
+**Status:** ruled by the architect. Decision 1 is built by #343 and on `main` since 2026-12-31 (merge ccf5102); it merged with the index of Amendment 5, whose save condition was missed and waived by the owner for that merge (*Outcome* there). The rest is not on `main`. **The grouped pass of Amendment 3 is on #332's branch, `task/p2-332-grouped-rollup-lowering`, and is not merged**; everything below about its rows is about that branch. **Serves:** NFR-PRF-05, NFR-PRF-03, NFR-PRF-04, FR-STR-08, FR-STR-12, C-06. **Honours:** C-02, C-03, ADR-0002, ADR-0003, ADR-0010, ADR-0013, ADR-0019. Answers the miss that Amendment 3 sends back here.
 
 **The miss.** Hosted run 52781415522, #332 at 69fd4ba. All p95 in ms, limit 100.
 
@@ -523,7 +525,7 @@ None yet. rust-core-dev supplied #338's figures and the spread between runners. 
 
 ## Amendment 5 (2026-12-30, task #346): a tag is looked up in a small index of each note's tags
 
-**Status:** ruled by the architect; the index is built by #343. **Serves:** NFR-PRF-05, NFR-PRF-03, NFR-PRF-04, FR-STR-06, C-06. **Honours:** C-02, C-03, ADR-0002, ADR-0010, ADR-0019.
+**Status:** ruled by the architect; built by #343 and on `main` since 2026-12-31 (merge ccf5102, with the tag test #347). **Item 4 of *Before merge* was missed, and the owner waived it for that merge only** (*Outcome of items 3 and 4*). **Serves:** NFR-PRF-05, NFR-PRF-03, NFR-PRF-04, FR-STR-06, C-06. **Honours:** C-02, C-03, ADR-0002, ADR-0010, ADR-0019.
 
 **The question.** `from #permanent` read 97.8 to 100.5 ms p95 on hosted windows-latest: to find a note's inline tags the statement reads every link of the note. #344 (branch `task/p2-344-tag-query`, unmerged) lists the tag links once instead. It read 49.5 ms there, but its review found it much slower where a vault has inline tags and unresolved links, which the benchmark vault has not. The review tried an index led by the tag.
 
@@ -613,6 +615,31 @@ The differences between the medians are smaller than the noise floors, 0.3 to 1.
    - the median of the three sitting medians with the index is at most 5 ms above that without.
 
    A miss blocks the merge and is not rerun away; the PR quotes both arms. The 5 ms is a coarse limit, about ten times the expected cost, so that a noisy runner can still decide it: it catches a gross slowdown on Windows, and the frames catch a small one.
+
+#### Outcome of items 3 and 4 (2026-12-31, task #362)
+
+**Item 4 was missed. The index and the tag test merged because the owner waived the miss, not because the condition was met.** The items above are unchanged. The owner's decision of 2026-12-31:
+
+> Tag index (#343) and tag test (#347): yes, merge both into main despite the missed save condition, and record both misses (64.8 ms and 52.2 ms, against 50 ms).
+
+The note with 200 tags on hosted windows-latest, p95 of each of the three sittings, in ms:
+
+| Run | Commit | With the index | Without | Item 4 |
+|---|---|---|---|---|
+| 52826174913 | aa577ac, the merge head | 24.3 / 17.3 / 16.9 | 28.4 / 17.2 / 17.0 | Held |
+| 52826203772 | aa577ac | **64.8** / 24.7 / 24.2 | 68.1 / 22.0 / 23.3 | **Missed** |
+| 52847591229 | 1f551e9, the follow-ups of #353 | **52.2** / 28.8 / 34.9 | 52.5 / 27.7 / 33.7 | **Missed** |
+| 52833725742 | e460f94, the same branch | void | void | None: the method had been changed, and it distorted the figures |
+
+- **What was missed** is the second line of item 4, the p95 of every sitting, by the first sitting of each run. The other two lines held in all three valid runs: a median rise of 5 frames, and a rise of the median save of +0.16, +0.77 and -0.02 ms.
+- **The run that held does not cancel the misses.** It was the first of the merge head to finish, and the second is the same commit. A miss is not rerun away, in either order.
+- **The second run's step timed out** after these figures were printed, during the notes that follow.
+- **The cause is not known.** In both sittings that missed, the arm without the index was over 50 ms too. That is evidence that the index is not the cause, and not proof.
+- **One more set in run 52847591229** left out the WAL truncate that the harness makes before every save. With the index it read 21.2 / 19.8 / 17.6 ms. It is another method, so it is not a pass of item 4.
+
+**Item 3 held.** `tag` read 32.9 and 49.4 ms p95 on hosted windows-latest in the first two runs of the merge head (52826174913 and 52826203772), against 100.
+
+**The waiver covers this one merge.** It does not change item 4, its limits or NFR-PRF-03, and a later change that misses a condition cannot cite it.
 
 **The fixture (#347) must contain:**
 - **Frequency:** an inline tag in at least half of the notes, one in about 500, one in none, and at least 1/6 of all links unresolved.
