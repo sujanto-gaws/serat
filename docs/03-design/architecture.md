@@ -1029,7 +1029,7 @@ The tests' `FaultInjector` answers `Corrupt` for every fault today. It gets a co
   - **One file cannot stop the others.** Files are claimed in the order of their ids, so a file whose write always fails would be tried first after each pause, and nothing behind it ever. A file that was turned away (`None`) therefore goes behind every file that was not, and among those turned away the longest waiting goes first. If the store is at fault, the others fail as well and nothing is lost by the change of order.
   - **When it is the file after all.** If a file is turned away again with the cause `other`, and the writer has committed anything since the last time (a batch, or a write of the queue's, this file's included), then the store works and the failure counts as an attempt on the file. It then waits for itself alone, 2, 8 and 32 s, without pausing the queue, and after the fourth it is left until the vault is opened again or its bytes change, as today. `locked`, `disk_full` and `read_only` never count: a full disk can take a small write and refuse a large one. `WriterStatus` counts the commits for this, inside serat-index.
   - **The queue's first step** (`reconcile`) follows the same rule: when its write has counted four times, or has failed with *Row* four times, the queue goes on without it until the next opening.
-  - **What the user is told:** while files are turned away and nothing is stored, `behind` with its cause, after 10 s. Only a write that finishes a file, or a committed batch, ends that; the first of several writes for one file does not, or the 10 s would start again with each try. A failure that counts against a file ends it too: search is not behind then, one document is without its text. Nothing says so for that document, as for every file given up after four attempts today (*Open design questions*). `IndexStatus::extraction` stays `on`: its other two values say that no document is read at all.
+  - **What the user is told:** while files are turned away and nothing is stored, `behind` with its cause, after 10 s. Only a write that finishes a file, or a committed batch, ends that; the first of several writes for one file does not, or the 10 s would start again with each try. A failure that counts against a file ends it too: search is not behind then, one document is without its text. Nothing says so for that document, as for every file given up after four attempts today; §7.5 *Ruling (task #432)* lists it. `IndexStatus::extraction` stays `on`: its other two values say that no document is read at all.
 
 **5. A damaged index is rebuilt once.** When the writer or the consumer meets *Damaged*, serat-app does what the background check does when it finds a problem: `rebuild_open_index` with the reason `Corrupt`, on a thread of its own. The handle is marked with `distrust()` as soon as damage is met. If the rebuild fails, the state is `Unavailable` with *Try again*, as today. It happens once for each opening of the vault. A second time is told as `behind: other` and not rebuilt.
 
@@ -2197,6 +2197,72 @@ Implemented by task #260 as `serat_index::ExtractionQueue`. It takes the writer'
 - **`is_idle` says the queue is empty.** The cache clean-up (ADR-0024 decision 2) runs after that. serat-app asks for it when the queue first goes idle after an open, at most once a day (`.serat/extract/cleaned` holds the time), with claims held off while it runs, and at close if the queue is idle then (judged once its worker threads have stopped, within a 5 s bound; otherwise left to a later open), after the index is closed. A close does not wait for the queue to finish: it kills the workers and waits at most 5 s.
 - **NFR-PRF-09's unit is one asset**, from leaving the queue to the commit of its last group, per format, with an empty and a full cache as separate arms. The rebuild has ended before the queue starts, so NFR-PRF-04 never includes it. `bench/budget`'s `p2-extraction` reports the whole set through the queue with the test child, which parses nothing: 200 assets took about 1.0 to 1.5 s with an empty cache and 0.5 s with a full one on a shared 4-core container, not the reference machine.
 
+##### Ruling (task #432, 2026-12-31; not built): which documents Serat could not read
+
+Serves NFR-REL-03, FR-BIN-05, FR-BIN-07, FR-NAV-02 and US-22, under ADR-0024, ADR-0015 and ADR-0012. The screen is `ui/screens/unread-notes.md`, *Documents Serat could not read*. Built after `INDEX_VERSION` 20 and #423 are on `main`.
+
+**No new index version.** Every column needed is there, in version 19 and unchanged in 20: `assets.extract_state`, `extract_error`, `needs_ocr` and `truncated`. What the index does not hold stays in the running session and is not put there.
+
+**Two sources, one list.** A document is listed when Serat will not try it again in this session:
+
+- **From the index:** rows with `extract_state = 'failed'`, except `extract_error = 'too_large'`. These failures belong to the file and are in the cache.
+- **From the queue, for the session only:** documents it has given up on after four attempts, whose row stays `pending`. This holds more than the store failures of #423: also a file that could not be opened, one that changed while it was read, and a reader that failed before it had the file. They are kept in memory because they say something about this moment and this machine; stored, they would be wrong at the next opening, and would need a column. The next opening tries again, so such a file is listed again only after its four attempts, 42 s or more after the first.
+
+An entry of the queue counts only while its row is still `pending` with the same id, bytes and type; anything else has moved on. Its key gains the type, which it lacks today, so a renamed file of another type starts afresh. The entry gains the reason. The row that `Off` sets aside gets none and is not listed.
+
+**The reasons.** A closed set in serat-core (`UnreadDocumentReason`), in this order:
+
+| Reason | Stored in `extract_error` | Given by the queue |
+|---|---|---|
+| `encrypted` | `encrypted` | |
+| `malformed` | `malformed` | |
+| `not_readable` | | the file could not be opened or read, or it changed meanwhile (`content_changed`) |
+| `not_stored` | | the index did not take the text (#423, rule 4), or the cache could not be written or read back |
+| `unsupported` | `unsupported` | |
+| `stopped` | `timed_out`, `memory_exceeded`, `crashed`, `sandbox_violation`, `protocol_violation`, and any name this build does not know | the reader could not be started, ended before it had the file, or the extractor panicked |
+
+`io` alone does not tell the third, fourth and sixth apart: serat-extract uses it for a file that does not open, for a cache it cannot write and for a reader it cannot start. So `ExtractionOutcome::Deferred` carries the reason beside its name, set where the failure happens. The message of a reader is not passed on, stored or logged.
+
+**The counts** (`contracts/ipc.rs`), all four from one read:
+
+| Field | Rows |
+|---|---|
+| `unread_documents` | the list above, both sources |
+| `too_large_files` | `failed` with `too_large`: files over 128 MiB of a format with a reader. Never in the list |
+| `documents_without_text` | `needs_ocr = 1`. Only a PDF in which no page had text; one with some scanned pages is not counted |
+| `documents_incomplete` | `truncated = 1` and not `needs_ocr = 1` |
+
+No row is in two of them. The four appear and go together. They are absent, which means not counted, while the state is not `Ready`, during a rebuild, and until the queue has compared its rows with its readers after an opening (`reconcile`), since a row from an earlier session may be tried again. If extraction could not be started at all (`start_failed`) they stay absent, and the strip already says why. With extraction off or no reader installed the queue runs, so known failures are counted. A document that waits, or is held back by #423, is in none of them; `behind` covers that.
+
+**When it is counted again, and what it costs.** On a change to documents only: a commit that adds, replaces, renames or deletes a file other than by saving a note, a result the queue has stored, rows it has put back, and a document it gives up on. The writer tells the queue of the first kind today, except for deletions, which are added. **A save counts nothing.** At most one count every 2 s, and one after the last change. It reads on a connection of its own, off the writer and the main thread, and is sent only when a number has changed, through the status throttle.
+
+Measured on the version 20 schema with SQLite 3.55 through Python, on this shared machine under heavy load, so an order of magnitude and not a budget figure:
+
+| Documents in the vault | Count, median (longest) | List, 1 in 20 failed | List, 5 in 6 failed |
+|---|---|---|---|
+| 20,000 | 8 to 9 ms (14) | 6 ms | 42 ms |
+| 50,000 | 23 to 28 ms (46) | 16 ms | 149 ms |
+
+These are documents, not notes: a vault of 50,000 files with 2,000 documents pays for 2,000. Looking up what the queue gave up on was not measured; it is one row by its key for each. An index would save little and would be a new version. `bench/budget`'s `p2-extraction` reports the count at 50,000 documents.
+
+**The list.** `unread_documents_list` reads both sources at the time it is asked, in one read transaction, sorts by reason in the order above and then by path in byte order, and cuts the page. `total` and `by_reason` come from the same read. So a page may be from a later moment than the one before; the page asks again from the start when a count changes and on `index://changed`. A stored result announces itself that way already. A document given up on makes no commit, so the queue announces it the same way.
+
+**Access (ADR-0012).** One new command, read only: in the manifest (`build.rs`), granted to the main window as `allow-unread-documents-list`, and in the two lists that tests hold (`acl_manifest.rs`, `security_config.rs`). It takes two numbers and no path, answers at most 500 entries, and opens no document. `Open` on a PDF uses the viewer there is, with its own checks. Paths and reasons are not logged and leave the machine nowhere.
+
+**Not chosen.** A column for the session's failures: a new version, and wrong at the next opening. Taking the counts from the switcher's snapshot, as `unread_notes` does: it runs after every save. Keeping a running number: it can drift, and a count is cheap. The whole list in the status: hundreds of paths with every change.
+
+**Test cases** (for the test plan):
+
+| Case | What it shows |
+|---|---|
+| TC-249 | **Each failure to its reason.** Every `FailureKind`, before and after the reader has the file; a cache that cannot be written; a file that does not open; a reader that does not start; a panic; a name nobody knows. No reader message in the answer |
+| TC-250 | **NFR-REL-03 as a whole.** A valid PDF, a malformed one, a protected one and one whose text the store always refuses: the first is found by search, the other three are listed with their reasons, the last only after its fourth attempt. Fixed, removed, renamed to another type or made online only, each leaves the list. After closing and opening again the last is not listed until it has failed again |
+| TC-251 | **The other three counts.** A file over the cap, a scan, a document cut short, a PDF cut before any text: each in one count, none in the list. A format without a reader and an extraction that is off add nothing |
+| TC-252 | **When it is counted.** 100 note saves cause no count. 200 documents extracted cause at most one every 2 s and a last one with the right numbers. All four are absent before the queue's comparison, during a rebuild and after `start_failed`, and never 0 instead |
+| TC-253 | **The page.** 1,200 failures in four reasons over three pages: order, `by_reason`, `total`, a limit above 500 cut, an offset past the end empty. A document given up on is announced. The command is refused outside the main window |
+
+**Briefs, one PR each.** *rust-core-dev:* the reasons in serat-core, `Deferred` with a reason in serat-extract, the reason and the type in the queue's entries, the signal for a change, and the count and the page in serat-index; TC-249 to TC-251 and the cost in `p2-extraction`. *tauri-app-dev:* the four status fields, the command, its access, when it counts, and the announcement; TC-252, TC-253. The contract comments become code in this PR, with the generated types. *vue-frontend-dev:* the screen as designed, nothing in `app/src/editor`; an absent count is never shown as none. It drops an answer for another vault, as the notes list does. A list that answers `not_ready` is asked for again when a count arrives.
+
 ### AI retrieval and MCP
 
 Three separable pieces: retrieval, which is always local; generation, which is provider-agnostic; and exposure, which is the MCP server. Only the middle one ever touches the network.
@@ -2685,6 +2751,7 @@ A path in the Where column marked *(planned)* names a repo-ready file **that is 
 | The vault folder goes away while the vault is open: no "not found" and no write unless the folder is the vault's, a check once a second, the index closed, the return recognised by the folder's identity or a token (task #399; not built, waits for the owner under D1) | §3.4 *When the vault folder goes away while the vault is open*, ADR-0001, ADR-0015, ADR-0016 §2 | FR-VLT-01, FR-VLT-04, NFR-REL-01, NFR-USE-02, NFR-PRF-03 |
 | Cold-start path and phase budgets       | §3.4                       | NFR-PRF-01, FR-VLT-01                                                         |
 | Which vault an event belongs to: `BootInfo::vault_id` at launch, event `vault://opened` before any other event for a later open (task #79) | §3.4 *Which vault an event belongs to*, contracts/ipc.rs (`BootInfo`, `VAULT_OPENED_EVENT`), ADR-0012, ADR-0015, ADR-0016 | FR-VLT-01, FR-VLT-04, FR-VLT-05, NFR-REL-01 |
+| Documents Serat could not read: the list, its reasons, and the counts of what is not fully searched (ruled, #432, not built) | §7.5 *Ruling (task #432)*, contracts/ipc.rs, ADR-0012, ADR-0024 | NFR-REL-03, FR-BIN-05, FR-BIN-07, FR-NAV-02, US-22 |
 | Search over text extracted from binaries: a locator on the hit, one ranked list, and what opening a hit does (built in serat-index and serat-app, #363; the front end is #364) | §4.5 *Ruling (task #363)*, contracts/ipc.rs `HitLocation`, `Locator` | FR-NAV-08, FR-BIN-05, FR-BIN-06, FR-BIN-19, US-05, US-20 |
 | Search hit staleness before the click (`SearchHit::changed_since_indexed`, a stat against `notes.mtime`/`size`; for a binary the only check, so an absent value is marked approximate) and frontmatter backlink keys (`Backlink::frontmatter_keys`, `links.field_key`, INDEX_VERSION 12) (task #79) | §4.5 *Location* and the two task #79 rulings, contracts/ipc.rs, ADR-0002 | FR-NAV-02, FR-NAV-04, FR-NAV-08, FR-BIN-06, US-03, US-05 |
 | Frontmatter values in full-text search: one block of values per note, with #379 in `INDEX_VERSION` 20 (ruled, #380, not built) | §4.5 *Ruling (task #380)* | FR-STR-01, FR-NAV-02, US-09 |
@@ -2778,7 +2845,6 @@ Recorded rather than resolved, because resolving them now would mean guessing. E
 | Can hosted `ubuntu-latest` carry NFR-PRF-04 and FR-VLT-04 as asserting regression jobs (ADR-0019 point 3)? | Their first hosted runs, read against ADR-0019 point 2. Owner: test-engineer, task #168, which adds the jobs. Determinate and inside the limit: they stay `Always`. A spread at least the margin (the #165 triage reproduced FR-VLT-04's tail on 2 contended Linux cores): that runner is classed on the recorded runs, and the gate report says no runner asserts that budget. |
 | Should saved views live in .serat or in the vault as notes?           | Follows from whether a user wants views to sync with their vault. Leaning toward notes, for consistency with types and lenses. |
 | How exactly do two panes share one note's document and history (FR-EDT-09, and the two-pane clause of FR-EDT-08)? ADR-0008 Amendment 2 fixes that they do, and that the contract does not change for it. The mechanism between two CodeMirror views is open. | The architect with vue-frontend-dev, when FR-EDT-09 is built. It no longer holds up cell editing. |
-| How does the user learn that the text of one document is not searchable because Serat gave up on it after four attempts (FR-BIN-07, FR-BIN-10, FR-NAV-02)? Its row stays `pending`, nothing shows it, and the next opening of the vault tries again. | product-analyst and frontend-designer, for example with the panel of what search leaves out (`ui/screens/unread-notes.md`). The index can count such files only if the queue tells how many it gave up on. Nothing waits for it. |
 | Should a note say that its type note has a refused entry, so that a field is not checked (FR-STR-01)? Only the type note says so, when it is open. The stored problems are strings that do not tell a refused entry from a remark. | Typed problems in `types.problems_json`, at the next `INDEX_VERSION` change made for another reason. Task #379 (next row) is that change. |
 | How does a note say that one of its own properties could not be read, or only in part (FR-STR-01, US-09)? A list of unquoted `[[Link]]` items is a common mistake, and today it gives no warning. | **Ruled 2026-12-31, not built: task #379,** in `INDEX_VERSION` 20 with #380 (§4.5). serat-parse returns each such key with a reason: `nested`, `unquoted_link`, `block_text`, `continued`, `quote` or `syntax`. A table `fields_refused(note_id, key, reason)` keeps them. It is not a row in `fields`, which every pivot and filter would have to exclude. `note_check` answers a new warning, `unreadable { field, reason }`, in place of any other for that field's frontmatter value. **A value that continues on the next line is reported too:** part of it is lost and nothing says so. From version 20 a key in `fields_refused` has no frontmatter row in `fields`, because half a value would answer queries as if it were whole. Until then the row holds the first line, with the opening quote if there is one. **Lines below a value are never keys of their own.** Today `type: project` inside a block text sets the note's type (run on 2026-12-31). The typed problems of the row above go into the same version. |
 | Where does a frontmatter key end, and which refused keys are stored (FR-STR-01, FR-STR-03)? The reader takes the first colon, so `a:b/c: 1` gives a property `a`. | **Ruled 2026-12-31, not built: task #379,** with `INDEX_VERSION` 20, as YAML reads it. **A key ends at the first colon that a space, a tab or the end of the line follows.** `a:b/c: 1` has the key `a:b/c` and gives no property `a`. **A line with no such colon is not a property:** `due:2026-01-01` gives no field. If the text before its first colon is a key Serat accepts, that key is refused with `syntax`, so a declared `due` is reported as unreadable and not as missing. The type-note reader follows the same rule. **`fields_refused` holds only keys that a type can declare,** and `type`: a quoted key under its plain name, if P2 does not read it, and the `due:2026-01-01` form. Keys with a space, a dot, a slash or another character are not stored, because nothing can ask for them; the parser still returns them, for the count (#381). Their words are found by search (#380). Querying them needs a way to write such a name in SQ and in type notes, which is a later decision. **Lines below a refused key belong to it,** like those below any other. |

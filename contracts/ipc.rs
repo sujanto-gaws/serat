@@ -444,6 +444,22 @@ pub struct IndexStatus {
     //     #[serde(default, skip_serializing_if = "Option::is_none")]
     //     #[ts(optional)]
     //     pub unread_notes: Option<u32>,
+    //
+    // RULED, NOT BUILT (task #432; NFR-REL-03, FR-BIN-05, FR-BIN-07, US-22;
+    // architecture.md 7.5 *Ruling (task #432)*). The four are present together, only
+    // while `state` is `Ready` and the documents have been counted. Absent means "not
+    // counted", never zero. No document is in two of them. Each has the attributes of
+    // `unread_notes`.
+    //
+    //     /// Documents whose text search does not have and that Serat will not try again
+    //     /// in this session. The list is `unread_documents_list`.
+    //     pub unread_documents: Option<u32>,
+    //     /// Files of a format with a reader that are over the size cap (128 MiB).
+    //     pub too_large_files: Option<u32>,
+    //     /// Documents read, but cut short at a limit.
+    //     pub documents_incomplete: Option<u32>,
+    //     /// PDFs read in which no page has text, a scan for instance.
+    //     pub documents_without_text: Option<u32>,
     /// Whether text is being extracted from binaries (task #294; FR-BIN-07, FR-BIN-10,
     /// NFR-USE-03, ADR-0024 Amendment 3). Absent until the extraction queue has been
     /// started, which is after the index is `Ready` and caught up, and with no vault
@@ -1913,6 +1929,47 @@ pub struct NotLocalList {
 //
 //     /// `total` is every such note, from the same read as the page.
 //     pub struct UnreadNotesList { pub total: u32, pub entries: Vec<UnreadNote> }
+
+// ============================================================================
+// Documents Serat could not read. RULED, NOT BUILT (task #432; NFR-REL-03, FR-BIN-05,
+// FR-BIN-07, FR-NAV-02, US-22; architecture.md 7.5 *Ruling (task #432)*)
+// ============================================================================
+//
+//     /// The most entries one `unread_documents_list` page holds; a larger `limit` is cut.
+//     pub const UNREAD_DOCUMENTS_LIST_MAX: u32 = 500;
+//
+//     /// `unread_documents_list(args: UnreadDocumentsListArgs)
+//     ///     -> Result<IndexRead<UnreadDocumentsList>, IpcError>`
+//     ///
+//     /// The list behind `IndexStatus::unread_documents`, ordered by reason in the order of
+//     /// `UnreadDocumentReason`, then by path in byte order. Opens no document. It answers
+//     /// `NotReady` whenever the count is absent, so `state` can then be `Ready`: ask again
+//     /// when a count arrives. Ask again from the first page when a count changes and on
+//     /// `index://changed`. The answer is for the vault open at the time of the call.
+//     ///
+//     /// Errors: `VaultNotFound` with no vault open.
+//     pub struct UnreadDocumentsListArgs { pub offset: u32, pub limit: u32 }
+//
+//     /// Closed, and without a message: a reader's message can quote the document.
+//     /// `encrypted` | `malformed` | `not_readable` | `not_stored` | `unsupported` |
+//     /// `stopped` on the wire. `not_readable`: it could not be opened, or changed while it
+//     /// was read. `not_stored`: its text could not be saved. `stopped`: time, memory, a
+//     /// crash, or a reader that did not start or broke its rules.
+//     pub enum UnreadDocumentReason {
+//         Encrypted, Malformed, NotReadable, NotStored, Unsupported, Stopped,
+//     }
+//
+//     pub struct UnreadDocument { pub path: String, pub reason: UnreadDocumentReason }
+//
+//     pub struct UnreadDocumentCount { pub reason: UnreadDocumentReason, pub count: u32 }
+//
+//     /// `total` and `by_reason` are of the whole list, from the same read as the page.
+//     /// `by_reason` holds the reasons that occur, in the list's order.
+//     pub struct UnreadDocumentsList {
+//         pub total: u32,
+//         pub by_reason: Vec<UnreadDocumentCount>,
+//         pub entries: Vec<UnreadDocument>,
+//     }
 
 /// `hydrate(args: HydrateArgs) -> Result<Hydrated, IpcError>` and
 /// `hydrate_cancel(args: HydrateArgs) -> Result<(), IpcError>`
