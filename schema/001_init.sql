@@ -126,8 +126,9 @@ PRAGMA synchronous = NORMAL;
 -- user_version 19 (task #343; NFR-PRF-05, NFR-PRF-03, NFR-PRF-04, FR-STR-06; ADR-0022
 -- Amendment 4): ix_fields_note_key is (note_id, key, on_task, val_text). Amendment 5
 -- (task #346): the partial ix_links_tag, under the same version. No derivation change.
--- user_version 20 (RULED, NOT BUILT; tasks #379, #380 and #402, merged together so that every
--- vault is re-indexed once). #402's part (US-05, FR-NAV-01, FR-VLT-01; architecture.md 3.1.2,
+-- user_version 20 (NOT BUILT; tasks #379, #380, #397 and #402, merged together so that every
+-- vault is re-indexed once). #397 is derivation only (FR-NAV-01, FR-STR-04): with CRLF line
+-- endings a wikilink no longer runs across a blank line. #402's part (US-05, FR-NAV-01, FR-VLT-01; architecture.md 3.1.2,
 -- *Ruling (task #402)*): notes.unread_reason and the partial ix_notes_unread, as written beside
 -- the notes table below.
 PRAGMA user_version = 19;
