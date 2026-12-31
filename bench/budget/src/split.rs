@@ -324,7 +324,7 @@ pub struct LeftOut {
 /// A fixed word for why a start failed. The message itself can hold a path.
 #[must_use]
 pub fn failure_word(message: &str) -> &'static str {
-    if message.starts_with("spawning") {
+    if message.starts_with("spawning") || message.starts_with(crate::subject::APP_ABSENT_TAG) {
         "did_not_start"
     } else if message.starts_with("reading")
         || message.contains("exited with")
@@ -783,7 +783,6 @@ fn summary(turns: &[Turn]) -> Vec<(String, Value)> {
 }
 
 /// Per kind of start, what is not in the summary, late windows and missing splits apart.
-/// `kept_without_a_split` are in the terms of the summary and in none of its parts.
 fn left_out_counts(series: &Series) -> Value {
     let of = |kind: &str| {
         let left = |reason: &str| {
@@ -799,27 +798,33 @@ fn left_out_counts(series: &Series) -> Value {
             .flat_map(|t| &t.failed)
             .filter(|(k, _)| *k == kind)
             .count();
-        let kept = series
-            .turns
-            .iter()
-            .filter_map(|t| match kind {
-                "serat" => t.serat.as_ref(),
-                "indexed" => t.indexed.as_ref(),
-                _ => None,
-            })
-            .filter(|t| split(t).is_err())
-            .count();
         json!({
             "late_windows": left("late_window"),
             "missing_splits": left("missing_split"),
             "failed_starts": failed,
-            "kept_without_a_split": kept,
         })
     };
     json!({
         "serat": of("serat"),
         "indexed": of("indexed"),
         "empty_page": of("empty_page"),
+    })
+}
+
+/// Starts without a split that are kept: they are in the summary's terms, counted in their
+/// `n`, and in none of its parts. Not starts left out.
+fn without_a_split(series: &Series) -> Value {
+    let of = |pick: fn(&Turn) -> Option<&StartupTrace>| {
+        series
+            .turns
+            .iter()
+            .filter_map(pick)
+            .filter(|t| split(t).is_err())
+            .count()
+    };
+    json!({
+        "serat": of(|t| t.serat.as_ref()),
+        "indexed": of(|t| t.indexed.as_ref()),
     })
 }
 
@@ -865,6 +870,11 @@ pub fn text(series: &Series) -> String {
         }
     }
     let _ = writeln!(out, "left out of the summary: {}", left_out_counts(series));
+    let _ = writeln!(
+        out,
+        "in its terms but not its parts: {}",
+        without_a_split(series)
+    );
     if let Some(why) = &series.stopped {
         let _ = writeln!(out, "the run stopped early: {why}");
     }
@@ -1126,7 +1136,7 @@ pub fn document(context: &Context, series: &Series) -> Value {
         .map(|(n, t)| start_value(n, t))
         .collect();
     json!({
-        "format": 3,
+        "format": 4,
         "task": "#219 NFR-PRF-01 split of S_shell and S_settle, reported only",
         "commit": context.commit,
         "tracked_files_changed": context.changed,
@@ -1160,6 +1170,7 @@ pub fn document(context: &Context, series: &Series) -> Value {
                 .or_else(|| l.page.as_ref().map(empty_value)),
         })).collect::<Vec<_>>(),
         "left_out_of_summary_ms": left_out_counts(series),
+        "kept_in_terms_without_a_split": without_a_split(series),
         "desktop_portal": if context.no_desktop_portal {
             "none: a hosted run on a session bus of its own. Its figures hold nothing of what \
              a desktop portal costs, and it is no desktop's file"
@@ -1525,7 +1536,7 @@ mod tests {
         let counts = &doc["left_out_of_summary_ms"];
         assert_eq!(counts["serat"]["missing_splits"], 2);
         assert_eq!(counts["indexed"]["missing_splits"], 3);
-        assert_eq!(counts["indexed"]["kept_without_a_split"], 1);
+        assert_eq!(doc["kept_in_terms_without_a_split"]["indexed"], 1);
         assert_eq!(doc["summary_ms"]["all_starts"]["shell_paint"]["n"], 3);
         assert_eq!(
             doc["summary_ms"]["all_starts"]["indexed_shell_paint"]["n"],
@@ -1654,6 +1665,7 @@ mod tests {
         for (message, word) in [
             ("spawning /x/serat: denied", "did_not_start"),
             ("run 3 exited with exit status: 1", "no_trace"),
+            ("serat-app binary absent: looked for /x", "did_not_start"),
             ("reading /tmp/t.json: missing", "no_trace"),
             ("run 3: the startup trace has no profile", "refused_trace"),
         ] {

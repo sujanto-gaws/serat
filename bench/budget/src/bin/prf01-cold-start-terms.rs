@@ -61,6 +61,15 @@ fn failed(split_wanted: bool, why: &str) -> ExitCode {
     ExitCode::FAILURE
 }
 
+/// The series could not be taken. Without `--split`, an application that is not built is
+/// exit 3 and no verdict, as for the other jobs that drive it (TC-149).
+fn not_taken(split_wanted: bool, why: &str) -> ExitCode {
+    if !split_wanted && let Some(code) = budget::subject::absent_app_exit(why) {
+        return code;
+    }
+    failed(split_wanted, why)
+}
+
 /// `--split` and `--out <file>`.
 fn options(
     mut args: impl Iterator<Item = String>,
@@ -116,7 +125,7 @@ fn main() -> ExitCode {
     };
     let traces: Vec<_> = match taken {
         Ok(t) => t,
-        Err(e) => return failed(split_wanted, &e),
+        Err(e) => return not_taken(split_wanted, &e),
     };
 
     let mut p_load = vec![];
@@ -290,4 +299,19 @@ fn main() -> ExitCode {
     }
 
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tc_149_an_application_that_is_not_built_is_exit_3() {
+        let absent = format!("{}looked for x", budget::subject::APP_ABSENT_TAG);
+        let code = ExitCode::from(budget::subject::EXIT_APP_ABSENT);
+        assert_eq!(not_taken(false, &absent), code);
+        assert_eq!(not_taken(false, "a run exited"), ExitCode::FAILURE);
+        // The owner's run ends with its reason line instead.
+        assert_eq!(not_taken(true, &absent), ExitCode::FAILURE);
+    }
 }
