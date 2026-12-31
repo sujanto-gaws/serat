@@ -144,6 +144,8 @@ pub fn rebuild_with_queue_depth(
         queue_depth,
         &lock,
         removal,
+        // Nothing closes a rebuild that has no handle.
+        &|| false,
     )
 }
 
@@ -158,9 +160,18 @@ pub(crate) fn rebuild_locked(
     queue_depth: usize,
     _lock: &crate::lock::IndexLock,
     removal: Removal,
+    closing: &dyn Fn() -> bool,
 ) -> Result<RebuildReport, IndexError> {
     remove_index(&index_path(index_dir)).map_err(|failed| failed.error)?;
-    build_locked(source, parser, vault_root, index_dir, queue_depth, removal)
+    build_locked(
+        source,
+        parser,
+        vault_root,
+        index_dir,
+        queue_depth,
+        removal,
+        closing,
+    )
 }
 
 /// How long one rebuild keeps trying to remove files another program holds open. It is
@@ -283,6 +294,7 @@ pub(crate) fn build_locked(
     index_dir: &Path,
     queue_depth: usize,
     removal: Removal,
+    closing: &dyn Fn() -> bool,
 ) -> Result<RebuildReport, IndexError> {
     build_waiting(
         source,
@@ -292,6 +304,7 @@ pub(crate) fn build_locked(
         queue_depth,
         removal,
         HOLD_WAIT,
+        closing,
     )
 }
 
@@ -304,6 +317,7 @@ fn build_waiting(
     queue_depth: usize,
     removal: Removal,
     hold_wait: Duration,
+    closing: &dyn Fn() -> bool,
 ) -> Result<RebuildReport, IndexError> {
     let path = index_path(index_dir);
     if let Some(parent) = path.parent() {
@@ -353,7 +367,7 @@ fn build_waiting(
         //
         // Nothing is read or sent while a batch is held, or the whole vault would be
         // in memory behind a full disk (#423).
-        wait_for_held_batch(&writer, hold_wait)?;
+        wait_for_held_batch(&writer, hold_wait, closing)?;
         match index_one(source, parser, &writer, &entry, &mut timing) {
             Ok(()) => {}
             Err(Skip) => skipped += 1,
@@ -368,7 +382,7 @@ fn build_waiting(
         if !writer.holding() {
             return Err(error);
         }
-        wait_for_held_batch(&writer, hold_wait)?;
+        wait_for_held_batch(&writer, hold_wait, closing)?;
         writer.flush()?;
     }
     let producer_wait = timing.producer_wait + drain.elapsed();
@@ -422,10 +436,14 @@ fn build_waiting(
 }
 
 /// Return once the writer holds no batch, or with the batch's error after `limit`.
-fn wait_for_held_batch(writer: &WriterHandle, limit: Duration) -> Result<(), IndexError> {
+fn wait_for_held_batch(
+    writer: &WriterHandle,
+    limit: Duration,
+    closing: &dyn Fn() -> bool,
+) -> Result<(), IndexError> {
     let started = Instant::now();
     while writer.holding() {
-        if started.elapsed() >= limit {
+        if closing() || started.elapsed() >= limit {
             // One more try, which answers for the batch.
             return writer.flush();
         }
@@ -681,8 +699,17 @@ mod tests {
     ) -> Result<usize, IndexError> {
         let removal = Removal::take(&index_path(dir), crate::in_use::LIMIT)?;
         let depth = DEFAULT_QUEUE_DEPTH;
-        build_waiting(source, &Plain, dir, index_dir, depth, removal, wait)
-            .map(|report| report.notes)
+        build_waiting(
+            source,
+            &Plain,
+            dir,
+            index_dir,
+            depth,
+            removal,
+            wait,
+            &|| false,
+        )
+        .map(|report| report.notes)
     }
 
     /// TC-245: a rebuild whose batch is held reads no further and fails after its wait.

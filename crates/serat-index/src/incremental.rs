@@ -402,6 +402,9 @@ impl IndexHandle {
     /// The old handle is consumed and does not mark a clean close: the index it
     /// described is being discarded. The caller bumps its handle epoch for the new one.
     ///
+    /// `closing` is asked only while the rebuild waits for a held batch, every 50 ms:
+    /// `true` ends the wait with the batch's error (#423).
+    ///
     /// # Errors
     ///
     /// [`RebuildFailed`]. **With no handle in it** (any other failure once the writer
@@ -415,6 +418,7 @@ impl IndexHandle {
         source: &dyn NoteSource,
         parser: &dyn NoteParser,
         vault_root: &Path,
+        closing: &dyn Fn() -> bool,
     ) -> Result<(Self, crate::RebuildReport), RebuildFailed> {
         release();
         let db = crate::index_path(&self.index_dir);
@@ -467,6 +471,7 @@ impl IndexHandle {
             &index_dir,
             DEFAULT_QUEUE_DEPTH,
             removal,
+            closing,
         )?;
         Ok((
             Self::open_locked(&index_dir, DEFAULT_QUEUE_DEPTH, lock, commit_observer)?,

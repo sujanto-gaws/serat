@@ -3145,7 +3145,13 @@ fn rebuild_open_index(
     });
     search.suspend();
     let parser = CommonMarkParser::new();
-    let rebuilt = handle.rebuild_in_place(&|| search.close(), &vault.bulk(), &parser, vault.root());
+    let rebuilt = handle.rebuild_in_place(
+        &|| search.close(),
+        &vault.bulk(),
+        &parser,
+        vault.root(),
+        &|| false,
+    );
     match rebuilt {
         Ok((handle, _report)) => {
             if publisher.is_retired() {
