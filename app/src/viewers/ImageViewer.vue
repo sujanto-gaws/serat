@@ -171,7 +171,7 @@ defineExpose({ setScale, fit });
 <style scoped>
 .image { display: flex; flex-direction: column; height: 100%; min-height: 0; outline: none; }
 .toolbar { display: flex; align-items: center; gap: 0.4rem; padding: 0.3rem 0.6rem; border-bottom: 1px solid var(--serat-border-hairline); }
-.toolbar button { border: 1px solid var(--serat-border-hairline); background: transparent; border-radius: 3px; padding: 0.1rem 0.5rem; cursor: pointer; }
+.toolbar button { border: 1px solid var(--serat-border-hairline); background: transparent; color: var(--serat-text-primary); border-radius: 3px; padding: 0.1rem 0.5rem; cursor: pointer; }
 .toolbar button[aria-pressed="true"] { background: var(--serat-accent-interactive); color: var(--serat-text-on-indigo); }
 .mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 .micro { font-size: 0.75rem; color: var(--serat-text-secondary); }
@@ -181,7 +181,7 @@ defineExpose({ setScale, fit });
 .stage {
   flex: 1; min-height: 0; overflow: auto; display: grid; place-items: center; padding: 1rem;
   /* the one textured background in the system: it is information (transparency) */
-  background: repeating-conic-gradient(var(--serat-surface-sunken) 0% 25%, transparent 0% 50%) 50% / 16px 16px;
+  background: repeating-conic-gradient(var(--serat-surface-checker) 0% 25%, transparent 0% 50%) 50% / 16px 16px;
 }
 .stage.zoomed { cursor: grab; place-items: start; }
 .stage.zoomed:active { cursor: grabbing; }

@@ -238,5 +238,5 @@ async function editMetadata(): Promise<void> {
 .body { flex: 1; min-height: 0; }
 .place { color: var(--serat-text-primary); overflow-wrap: anywhere; }
 .status { padding: 2rem; text-align: center; color: var(--serat-text-secondary); }
-button { border: 1px solid var(--serat-border-hairline); background: transparent; border-radius: 3px; padding: 0.1rem 0.6rem; cursor: pointer; }
+button { border: 1px solid var(--serat-border-hairline); background: transparent; color: var(--serat-text-primary); border-radius: 3px; padding: 0.1rem 0.6rem; cursor: pointer; }
 </style>
