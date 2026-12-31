@@ -1390,6 +1390,7 @@ mod tests {
             &tx,
             &meta,
             &meta.hash.to_hex(),
+            ReadState::Read(None),
             &parsed,
             false,
             &mut Registry::default(),
