@@ -203,7 +203,7 @@ A fact wraps when it does not fit at the width in this table; spare room on a li
 - Its bottom edge is 6px above the strip's top edge, whatever the strip's height. A panel never covers a line of the strip.
 - At `layout.breakpoint-compact` and above it opens at its button's left edge. If that would take it within 8px of the window's right edge, it moves left until it does not. Its left edge is never less than 8px from the window's.
 - Below the compact width it spans the window.
-- It is never taller than the room above the strip less 8px, and scrolls inside itself.
+- Its top edge is never less than 8px from the window's: it is at most as tall as the room above the strip less 14px (the 6px gap and those 8px), or its own cap if that is lower, and it scrolls inside itself.
 - It is placed again when the window or the strip changes size.
 
 **Screen reader.** Nothing is announced when a fact is cut, wraps or takes its short form, and no live region's text depends on width. A cut fact keeps its full text as its accessible name. A fact in a short form is named by the short text it shows and described (`aria-describedby`, and `title`) by the full one; the theme control keeps its longer name.
