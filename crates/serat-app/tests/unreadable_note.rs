@@ -16,7 +16,7 @@ use serat_vault::Vault;
 
 /// Holds `file` unreadable until dropped; `None` if this account reads it all the same.
 #[cfg(unix)]
-fn refuse(file: &Path) -> Option<impl Drop> {
+fn refuse(file: &Path) -> Option<Box<dyn std::any::Any>> {
     use std::os::unix::fs::PermissionsExt as _;
 
     struct Restore(std::path::PathBuf);
@@ -27,20 +27,22 @@ fn refuse(file: &Path) -> Option<impl Drop> {
     }
     fs::set_permissions(file, fs::Permissions::from_mode(0o000)).expect("chmod");
     let restore = Restore(file.to_owned());
-    fs::read(file).is_err().then_some(restore)
+    fs::read(file)
+        .is_err()
+        .then(|| Box::new(restore) as Box<dyn std::any::Any>)
 }
 
 #[cfg(windows)]
-fn refuse(file: &Path) -> Option<impl Drop> {
+fn refuse(file: &Path) -> Option<Box<dyn std::any::Any>> {
     use std::os::windows::fs::OpenOptionsExt as _;
 
-    Some(
+    Some(Box::new(
         fs::OpenOptions::new()
             .read(true)
             .share_mode(0)
             .open(file)
             .expect("hold"),
-    )
+    ))
 }
 
 fn unread(index: &Path) -> Vec<(String, UnreadReason)> {
