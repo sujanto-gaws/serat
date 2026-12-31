@@ -342,4 +342,27 @@ defineExpose({ open: openPanel, close: () => closePanel(false) });
     --panel-cap: 60vh;
   }
 }
+/* A short window has one scroller, the panel: the list is as tall as its rows, and the heading row, with Close,
+   stays on top (components.md, "The two list panels in a short window"; #407). The panel's top padding moves
+   into the heading, so nothing can show above it. */
+@media (max-height: 520px) {
+  .not-local-panel {
+    padding-top: 0;
+    scroll-padding-top: 34px; /* the heading row: its padding and the 24px button */
+  }
+  .not-local-head {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    flex-shrink: 0;
+    box-sizing: border-box;
+    height: 34px;
+    padding-top: 10px;
+    background: var(--serat-surface-overlay);
+  }
+  .not-local-rows {
+    flex-shrink: 0;
+    overflow: visible;
+  }
+}
 </style>
