@@ -30,7 +30,7 @@ const CASES = (
   JSON.parse(readFileSync(resolve(__dirname, "../../../bench/compat/corpus/link-writing.json"), "utf8")) as { cases: Case[] }
 ).cases;
 
-const fold = (text: string) => text.toLowerCase();
+const fold = (text: string) => Array.from(text, (c) => c.toLowerCase()).join("").replaceAll("\u03C2", "\u03C3");
 
 /** The resolver's rule: exact path, path plus `.md`, file name, file name plus `.md`; shortest, then binary. */
 function named(files: readonly string[], target: string): string | null {
@@ -46,14 +46,14 @@ function named(files: readonly string[], target: string): string | null {
 /** `resolve_links` over `files`; before the index is ready, the tree answers and knows notes only. */
 function resolverOver(files: readonly string[], via: "index" | "tree" = "index") {
   const resolveLinks = vi.fn(async ({ targets }: { targets: string[] }): Promise<LinkResolution[]> => {
-    const known = via === "tree" ? files.filter((f) => f.endsWith(".md")) : files;
+    const known = via === "tree" ? files.filter((f) => /\.md$/i.test(f)) : files;
     return targets.map((target) => ({ target, path: named(known, target), subpath_found: null, via }));
   });
   const ipc = { resolveLinks, onIndexChanged: async () => () => undefined } as unknown as LinkIpcAdapter;
   return { resolver: new LinkResolver(ipc), resolveLinks };
 }
 
-const fileOf = (path: string): LinkFile => ({ path, note: path.endsWith(".md") });
+const fileOf = (path: string): LinkFile => ({ path, note: /\.md$/i.test(path) });
 
 describe("the shared list of what is written", () => {
   it.each(CASES.map((c) => [c.name, c] as const))("%s", async (_, c) => {
@@ -80,7 +80,32 @@ describe("the shared list of what is written", () => {
   });
 });
 
+describe("the shared list, answered by the file tree (the index not ready)", () => {
+  it.each(CASES.filter((c) => c.heading === undefined && c.block === undefined).map((c) => [c.name, c] as const))("%s", async (_, c) => {
+    const file = fileOf(c.file);
+    const [reaches] = await reachOf(resolverOver(c.files, "tree").resolver, "src.md", [file]);
+    const out = writeLink(file, { alias: c.alias, inTable: c.table }, reaches);
+    if ("inner" in out) expect(out.inner.split(/\\?\|/)[0]).toBe(c.file);
+    else expect(["name", "folder", "unchecked"]).toContain(out.refused.cause);
+  });
+
+  it("confirms no shorter form, whatever it answers", async () => {
+    for (const [files, path] of [[["c.pdf.md", "c.pdf"], "c.pdf.md"], [["a/b/n.md"], "folder/n.md"]] as const) {
+      const [reaches] = await reachOf(resolverOver([...files, path], "tree").resolver, "src.md", [fileOf(path)]);
+      expect(writeLink(fileOf(path), {}, reaches)).toEqual({ inner: path });
+    }
+  });
+});
+
 describe("asking which form reaches the file", () => {
+  it("asks every time, past the cache that colours links", async () => {
+    const { resolver, resolveLinks } = resolverOver(["a.md"]);
+    await resolver.resolve("src.md", ["a"]);
+    await reachOf(resolver, "src.md", [fileOf("a.md")]);
+    await reachOf(resolver, "src.md", [fileOf("a.md")]);
+    expect(resolveLinks).toHaveBeenCalledTimes(3);
+  });
+
   it("asks once when the first form is right, and twice when it names another file", async () => {
     const files = ["a.md", "n.md", "d/n.md"];
     const first = resolverOver(files);
@@ -99,7 +124,35 @@ describe("asking which form reaches the file", () => {
 
   it("writes nothing when the index cannot say", async () => {
     const [reaches] = await reachOf(resolverOver([]).resolver, "src.md", [fileOf("gone.md")]);
-    expect(writeLink(fileOf("gone.md"), {}, reaches)).toMatchObject({ refused: { cause: "unconfirmed" } });
+    expect(writeLink(fileOf("gone.md"), {}, reaches)).toMatchObject({ refused: { cause: "unchecked" } });
+  });
+});
+
+describe("what the answer is blamed on", () => {
+  const refused = async (files: string[], path: string, via: "index" | "tree" = "index") => {
+    const [reaches] = await reachOf(resolverOver(files, via).resolver, "src.md", [fileOf(path)]);
+    const out = writeLink(fileOf(path), {}, reaches);
+    return "refused" in out ? refusalLine(out.refused, linkName(fileOf(path))) : out.inner;
+  };
+
+  it("a file that differs only in capitals, or another file, or nothing", async () => {
+    expect(await refused(["Q.md", "q.MD"], "q.MD")).toBe(
+      "\u201Cq.MD\u201D cannot be linked: only capitals differ from \u201CQ.md\u201D. Rename one of them outside Serat to link to it.",
+    );
+    expect(await refused(["Alpha.md"], "projects/Alpha.md")).toContain("the link would lead to \u201CAlpha.md\u201D");
+    expect(await refused(["Beta.md"], "Alpha.md")).toContain("could not check where the link would lead. Try again.");
+  });
+
+  it("a folder only on an answer that the name is another file's", async () => {
+    expect(await refused(["n.md"], "C#/n.md")).toContain("# in a folder's name");
+    expect(await refused([], "C#/new.md")).toContain("could not check");
+    expect(await refused(["n.md"], "C#/n.md", "tree")).toContain("could not check");
+  });
+
+  it("says where the link would lead", () => {
+    expect(refusalLine({ reason: "", cause: "elsewhere", other: "projects/Alpha.md" }, "Alpha")).toBe(
+      "\u201CAlpha\u201D was not linked: the link would lead to \u201Cprojects/Alpha.md\u201D. Try again.",
+    );
   });
 });
 
@@ -124,7 +177,7 @@ describe("the strip's line", () => {
 
 describe("one writer", () => {
   /** The writer; a view that shows a link as text; a reader that looks for `[[`. None writes one into a note. */
-  const ALLOWED = ["editor/linkText.ts", "editor/queryRender.ts", "overlays/headingTarget.ts"];
+  const ALLOWED = ["editor/linkText.ts", "editor/queryRender.ts", "editor/preview.ts", "overlays/headingTarget.ts"];
 
   it("no other shipped file builds a string that starts a link", () => {
     const src = resolve(__dirname, "..");
@@ -132,7 +185,9 @@ describe("one writer", () => {
       .map((f) => f.replaceAll("\\", "/"))
       .filter((f) => /\.(ts|vue)$/.test(f) && !/\.test\.|__|(^|\/)testing?\//.test(f) && !ALLOWED.includes(f));
     expect(shipped.length).toBeGreaterThan(50);
-    const builds = /["'`]!?\[\[(?!:)/;
+    // `[[` anywhere in a string or template, not only at its start.
+    const builds = /(["'`])(?:(?!\1)[^\\\n]|\\.)*?\[\[(?!:)/;
+    for (const made of ['`${x}[[${n}]]`', '` [[${n}]]`', '"See [[" + n', '`\\n[[${n}]]`']) expect(builds.test(made), made).toBe(true);
     const code = (text: string) => text.replace(/\/\*[\s\S]*?\*\/|<!--[\s\S]*?-->|(?<![:\\])\/\/.*$/gm, "");
     expect(shipped.filter((f) => builds.test(code(readFileSync(resolve(src, f), "utf8"))))).toEqual([]);
   });

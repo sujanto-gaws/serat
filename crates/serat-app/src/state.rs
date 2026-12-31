@@ -8137,7 +8137,17 @@ mod tests {
     /// The #139 corpus' shapes over one vault: an exact path, a case-folded name, a
     /// subpath, a duplicate name (shortest path wins) and a miss.
     fn link_vault(name: &str) -> (AppState, crate::TestDir) {
+        link_vault_with(name, &[])
+    }
+
+    /// [`link_vault`] with these files, empty, beside it.
+    fn link_vault_with(name: &str, extra: &[&str]) -> (AppState, crate::TestDir) {
         let dir = fixture(name);
+        for path in extra {
+            let file = dir.join(path);
+            std::fs::create_dir_all(file.parent().expect("parent")).expect("dir");
+            std::fs::write(file, "").expect("fixture");
+        }
         std::fs::create_dir_all(dir.join("a")).expect("dir");
         std::fs::create_dir_all(dir.join("b/c")).expect("dir");
         std::fs::write(
@@ -8281,7 +8291,9 @@ mod tests {
 
     #[test]
     fn the_tree_resolver_agrees_with_the_index_on_the_same_paths() {
-        let (state, dir) = link_vault("resolve-agree");
+        // A file beside the note that describes it, and one without an extension (#436).
+        let extra = ["c.pdf", "c.pdf.md", "LICENSE", "d/LICENSE.md"];
+        let (state, dir) = link_vault_with("resolve-agree", &extra);
         let paths = [
             "Target.md",
             "a/Dup.md",
@@ -8289,8 +8301,16 @@ mod tests {
             "Ünï.md",
             "é/x.md",
             "ab/x.md",
+            "c.pdf",
+            "c.pdf.md",
+            "LICENSE",
+            "d/LICENSE.md",
         ];
         for target in [
+            "c.pdf",
+            "c.pdf.md",
+            "LICENSE",
+            "LICENSE.md",
             "Target",
             "TARGET.md",
             "a/dup",

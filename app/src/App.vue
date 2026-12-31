@@ -736,6 +736,8 @@ function noteCover(): NoteCover | null {
 
 const blockedByCover = (command: Command): string | null => coveredReason(command, noteCover());
 
+const isNoteCovered = (): boolean => noteCover() !== null;
+
 /** The tree's menu asks as the palette does. */
 function insertLinkBlocked(): string | null {
   const cover = noteCover();
@@ -1118,7 +1120,7 @@ async function onInsertLink(file: LinkFile, stay = false): Promise<void> {
   const cover = noteCover();
   // By chord, menu or drop: nothing is inserted, opened or closed, and focus stays where it is.
   if (cover) return store.setMark(COVER_INSERT_LINE[cover]);
-  const outcome = await editorRef.value?.insertLink(file, () => noteCover() === null, !stay);
+  const outcome = await editorRef.value?.insertLink(file, !stay);
   if (outcome === false || outcome === undefined) store.setMark("Open a note first to insert a link.");
   else if (outcome !== null) store.setMark(outcome);
 }
@@ -1439,6 +1441,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         :commands="commands"
         placeholder="No note open."
         @toggle-live-preview="toggleLivePreview"
+        :covered="isNoteCovered"
         @say="(message: string) => store.setMark(message)"
         @drop-file="onInsertLink"
         @save-outcome="onSaveOutcome"

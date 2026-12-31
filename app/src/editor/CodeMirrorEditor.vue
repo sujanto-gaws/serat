@@ -50,8 +50,9 @@ import { byteOrderMark, fromDisk, newMarkFirst, startOfText } from "@/editor/byt
 import type { AppClosing } from "@/ipc/generated/AppClosing";
 import type { ExternalChange } from "@/ipc/generated/ExternalChange";
 import { LinkResolver } from "@/editor/linkResolver";
+import { watchChoice } from "@/editor/linkChoice";
 import { reachOf } from "@/editor/linkReach";
-import { refusalLine } from "@/editor/linkRefusal";
+import { changedLine, refusalLine } from "@/editor/linkRefusal";
 import { linkExtensions, linkNodeAt } from "@/editor/links";
 import { FILE_DRAG, linkMarkup, linkName, writeLink, type LinkFile } from "@/editor/linkText";
 import { parseLinkInner, refreshLinks } from "@/editor/linkState";
@@ -96,13 +97,15 @@ const props = withDefaults(
      * compared. Captured per buffer at `loadNote`, so an `app://closing` for the OLD
      * vault of a switch still reaches the buffer that belongs to it (architecture 3.1.1 item 6.7). */
     vaultId?: string | null;
+    /** Whether the host shows something over the note: a link asked for is then not written (#436). */
+    covered?: () => boolean;
     /** `false` = no vault open (after a failed open): every event is dropped, whatever its id. */
     vaultOpen?: boolean;
     /** The app-wide command registry (architecture.md §9.3). The editor adds its commands to
      * it for as long as it is mounted, so the palette lists them; a private one when absent. */
     commands?: CommandRegistry;
   }>(),
-  { livePreview: true, dark: false, vaultId: null, vaultOpen: true, ipc: () => defaultEditorIpc, linkIpc: () => defaultLinkIpc, queryIpc: () => defaultQueryIpc },
+  { livePreview: true, dark: false, vaultId: null, covered: () => false, vaultOpen: true, ipc: () => defaultEditorIpc, linkIpc: () => defaultLinkIpc, queryIpc: () => defaultQueryIpc },
 );
 
 const emit = defineEmits<{
@@ -620,8 +623,17 @@ watch(
     // fallback can only fill an empty id at launch and never after an announcement), so this can no
     // longer tag a B buffer with A's id (#91; #80's switch UI builds on it).
     if (id && buffer && bufferVaultId === null) bufferVaultId = id;
+    indexWasReady = false;
+    forgetResolutions(); // the other vault's answers are not this one's (#436)
   },
 );
+
+/** Drops every cached link answer and has the links on screen asked again. */
+function forgetResolutions(): void {
+  resolver.invalidate();
+  view?.dispatch({ effects: refreshLinks.of(null) });
+}
+let indexWasReady = false;
 
 /** `vault_id`s whose close flush has started: `app://closing` is emitted once per close, but
  * the ack must be sent exactly once whatever the transport does. */
@@ -879,7 +891,13 @@ function buildExtensions(livePreview: boolean): Extension[] {
     revealCompartment.of(livePreview ? liveExtensions : []),
     modeCompartment.of(modeClass(livePreview ? "live" : "source")),
     ...typographyExtensions(),
-    ...linkExtensions({ ipc: props.linkIpc, resolver, getSourcePath: () => buffer?.path ?? null, say: (m) => emit("say", m) }),
+    ...linkExtensions({
+      ipc: props.linkIpc,
+      resolver,
+      getSourcePath: () => buffer?.path ?? null,
+      say: (m) => emit("say", m),
+      covered,
+    }),
     fileDrop,
     keymapCompartment.of(buildEditorExtensions(registry)),
     EditorView.lineWrapping,
@@ -935,7 +953,11 @@ onMounted(() => {
     });
   props.queryIpc
     .onIndexStatus((status) => {
-      if (status.state.kind === "ready") queries.indexReady();
+      const ready = status.state.kind === "ready";
+      if (ready) queries.indexReady();
+      // An open that commits nothing sends no `index://changed`, and the tree's answers would stay (#436).
+      if (ready && !indexWasReady) forgetResolutions();
+      indexWasReady = ready;
     })
     .then((unlisten) => {
       if (view) unlistenIndexStatus = unlisten;
@@ -1158,16 +1180,9 @@ function focus(): void {
   view?.focus();
 }
 
-/**
- * Inserts `text` at the cursor (file-tree "insert link"). An ordinary edit:
- * it enters the undo stack and the buffer like typing. False when no note is
- * open (the editor is read-only), so the caller can say why it did nothing.
- */
-function insertAtCursor(text: string): boolean {
-  if (!view || !buffer) return false;
-  view.dispatch({ ...view.state.replaceSelection(text), scrollIntoView: true, userEvent: "input" });
-  view.focus();
-  return true;
+/** Whether something lies over the note: the compare view here, or what the host shows. */
+function covered(): boolean {
+  return comparing.value !== null || props.covered();
 }
 
 /** A row dragged from the tree does what *Insert link* does, where it is dropped (#436). */
@@ -1176,15 +1191,18 @@ const fileDrop = EditorView.domEventHandlers({
     const carried = event.dataTransfer?.getData(FILE_DRAG);
     if (!carried) return false;
     event.preventDefault();
-    let file: Partial<LinkFile>;
+    let file: Partial<LinkFile> | null;
     try {
-      file = JSON.parse(carried) as Partial<LinkFile>;
+      file = JSON.parse(carried) as Partial<LinkFile> | null;
     } catch {
       return true;
     }
-    if (typeof file.path !== "string" || v.state.readOnly) return true;
-    v.dispatch({ selection: { anchor: v.posAtCoords({ x: event.clientX, y: event.clientY }, false) } });
-    v.focus();
+    if (typeof file !== "object" || file === null || typeof file.path !== "string" || file.path === "") return true;
+    // With no note open, or a read-only one, there is no drop point: *Insert link* says why nothing is written.
+    if (!v.state.readOnly) {
+      v.dispatch({ selection: { anchor: v.posAtCoords({ x: event.clientX, y: event.clientY }, false) } });
+      v.focus();
+    }
     emit("drop-file", { path: file.path, note: file.note === true });
     return true;
   },
@@ -1192,16 +1210,19 @@ const fileDrop = EditorView.domEventHandlers({
 
 /**
  * *Insert link* (#436; FR-EDT-03): writes a link to `file` at the cursor, once the index has said which form
- * reaches it, and only if the same note is still open and may still be changed (§3.4). `false`: there is no note
- * to write into. A string is why nothing was written, for the status strip.
+ * reaches it, and only if the person has done nothing meanwhile and the same note may still be changed (§3.4).
+ * `false`: there is no note to write into. A string is why nothing was written, for the status strip.
  */
-async function insertLink(file: LinkFile, allowed: () => boolean = () => true, focus = true): Promise<string | false | null> {
+async function insertLink(file: LinkFile, focus = true): Promise<string | false | null> {
   const into = buffer;
   if (!view || !into || view.state.readOnly) return false;
+  const since = watchChoice(view, () => buffer !== into || covered());
   const [reaches] = await reachOf(resolver, into.path, [file]);
+  const happened = since();
+  if (happened === "moved on" || !view) return null;
   const written = writeLink(file, {}, reaches);
   if ("refused" in written) return refusalLine(written.refused, linkName(file));
-  if (buffer !== into || !view || view.state.readOnly || comparing.value || !allowed()) return null;
+  if (happened === "outside") return changedLine(linkName(file));
   const change = view.state.replaceSelection(linkMarkup(written.inner, file));
   view.dispatch({ ...change, scrollIntoView: true, userEvent: "input" });
   if (focus) view.focus();
@@ -1228,7 +1249,6 @@ defineExpose({
   setText,
   getText,
   focus,
-  insertAtCursor,
   insertLink,
   revealOffset,
   loadNote,

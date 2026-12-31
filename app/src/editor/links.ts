@@ -21,8 +21,9 @@ import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate
 import type { SyntaxNode } from "@lezer/common";
 
 import type { LinkResolver } from "@/editor/linkResolver";
+import { choiceActivity, watchChoice } from "@/editor/linkChoice";
 import { reachOf, type Reaches } from "@/editor/linkReach";
-import { refusalLine } from "@/editor/linkRefusal";
+import { changedLine, listReason, refusalLine } from "@/editor/linkRefusal";
 import {
   hasResolutionEffect,
   innerOfLinkNode,
@@ -33,7 +34,7 @@ import {
   setResolutions,
   type ParsedLink,
 } from "@/editor/linkState";
-import { headingRefusal, linkName, writeLink, type LinkFile, type Refusal } from "@/editor/linkText";
+import { headingRefusal, linkName, mayPass, writeLink, type LinkFile, type Refusal } from "@/editor/linkText";
 import type { LinkIpcAdapter } from "@/ipc/linkAdapter";
 import { createSwitcherQuerier } from "@/ipc/switcherQuery";
 
@@ -47,6 +48,8 @@ export interface LinkExtensionDeps {
   getSourcePath(): string | null;
   /** A line for the status strip: why the chosen entry wrote nothing. */
   say?(message: string): void;
+  /** Whether something lies over the note, so that nothing is to be written into it. */
+  covered?(): boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -252,7 +255,7 @@ function inTableRow(state: EditorState, pos: number): boolean {
 function refusedOption(deps: LinkExtensionDeps, label: string, boost: number, refused: Refusal, name: string): Completion {
   return {
     label,
-    detail: `cannot be linked: ${refused.reason}`,
+    detail: `cannot be linked: ${listReason(refused)}`,
     type: REFUSED,
     boost,
     apply: (view) => {
@@ -262,6 +265,23 @@ function refusedOption(deps: LinkExtensionDeps, label: string, boost: number, re
   };
 }
 const REFUSED = "serat-refused";
+
+/**
+ * An entry the index did not confirm, for a reason that may pass: choosing it closes the list at once and asks
+ * again. It is written only if the person has done nothing meanwhile.
+ */
+async function askAgain(deps: LinkExtensionDeps, view: EditorView, file: LinkFile, from: number, to: number, alias?: string): Promise<void> {
+  closeCompletion(view);
+  const source = deps.getSourcePath()!;
+  const since = watchChoice(view, () => deps.getSourcePath() !== source || deps.covered?.() === true);
+  const [reaches] = await reachOf(deps.resolver, source, [file]);
+  const happened = since();
+  if (happened === "moved on") return;
+  const link = writeLink(file, alias === undefined ? {} : { alias, inTable: inTableRow(view.state, from) }, reaches);
+  if ("refused" in link) deps.say?.(refusalLine(link.refused, linkName(file)));
+  else if (happened === "outside") deps.say?.(changedLine(linkName(file)));
+  else insertLinkText(view, from, to, link.inner);
+}
 
 /** Prefix matches first, then substring matches, each in document order; case-insensitive. */
 export function rankAnchors(candidates: readonly string[], query: string): string[] {
@@ -308,13 +328,15 @@ export function makeLinkCompletionSource(deps: LinkExtensionDeps): CompletionSou
         const file = files[index]!;
         const boost = total - index; // keep the server's ranking
         const written = writeLink(file, {}, reaches[index]);
-        if ("refused" in written) return refusedOption(deps, item.candidate, boost, written.refused, linkName(file));
+        const unconfirmed = "refused" in written && mayPass(written.refused);
+        if ("refused" in written && !unconfirmed) return refusedOption(deps, item.candidate, boost, written.refused, linkName(file));
         return {
           label: item.candidate,
           detail: (isAlias ? `alias → ${item.title ?? item.path}` : item.path) + names,
           type: "text",
           boost,
           apply: (view, _completion, from, to) => {
+            if (unconfirmed) return void askAgain(deps, view, file, from, to, isAlias ? item.candidate : undefined);
             const place = isAlias ? { alias: item.candidate, inTable: inTableRow(view.state, from) } : {};
             const link = writeLink(file, place, reaches[index]);
             if ("inner" in link) insertLinkText(view, from, to, link.inner);
@@ -371,6 +393,7 @@ export function makeLinkCompletionSource(deps: LinkExtensionDeps): CompletionSou
 export function linkExtensions(deps: LinkExtensionDeps): Extension[] {
   return [
     resolutionsField,
+    choiceActivity,
     makeLinksPlugin(deps),
     linkTheme,
     autocompletion({

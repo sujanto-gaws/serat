@@ -50,7 +50,7 @@ const NOTE = `${BOM}# Title\n\nbody\n`;
 
 type Api = {
   loadNote(t: string, p: string, h: string): Promise<boolean>;
-  insertAtCursor(t: string): boolean;
+  insertLink(f: { path: string; note: boolean }): Promise<unknown>;
   triggerSave(): Promise<unknown>;
 };
 
@@ -72,7 +72,16 @@ async function open(text: string, more: Partial<EditorIpcAdapter> = {}) {
     flushAck: vi.fn().mockResolvedValue(undefined),
     ...more,
   };
-  const wrapper = mount(CodeMirrorEditor, { props: { ipc }, attachTo: document.body });
+  // For Insert link: the index confirms whatever it is asked about.
+  const linkIpc = {
+    resolveLinks: vi.fn(async ({ targets }: { targets: string[] }) =>
+      targets.map((target) => ({ target, path: `${target}.md`, subpath_found: null, via: "index" as const })),
+    ),
+    noteAnchors: vi.fn(),
+    switcherQuery: vi.fn(),
+    onIndexChanged: vi.fn().mockResolvedValue(() => undefined),
+  };
+  const wrapper = mount(CodeMirrorEditor, { props: { ipc, linkIpc }, attachTo: document.body });
   const api = wrapper.vm as unknown as Api;
   await api.loadNote(text, "a.md", "h0");
   const host = wrapper.find(".cm-editor-host").element as HTMLElement;
@@ -185,7 +194,7 @@ describe("#428: every way of changing the start of the note", () => {
 
   it("Insert link puts the link after the mark", async () => {
     const h = await open(NOTE);
-    expect(h.api.insertAtCursor("[[b]]")).toBe(true);
+    await h.api.insertLink({ path: "b.md", note: true });
     expectMarkFirst(h.view, "[[b]]# Title\n\nbody\n");
   });
 

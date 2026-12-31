@@ -335,6 +335,17 @@
    "reason": "# in a folder's name"
   },
   {
+   "name": "a twin that differs only in capitals",
+   "files": [
+    "q.MD",
+    "Q.md"
+   ],
+   "file": "q.MD",
+   "written": null,
+   "link": null,
+   "reason": "only capitals differ from Q.md"
+  },
+  {
    "name": "a leading space",
    "files": [
     " sp.md"

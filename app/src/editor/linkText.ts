@@ -82,12 +82,27 @@ export interface LinkFile {
   first?: string;
 }
 
+/**
+ * What the index says a form leads to: `true` this file, `false` nothing is known (no answer, no such file yet, or
+ * only the file tree answered, which confirms nothing but a full path), else another file; `twin`: one that
+ * differs from this one only in capitals.
+ */
+export type Reach = boolean | { other: string; twin: boolean };
+
 /** Why no link is written. */
 export interface Refusal {
   /** The short phrase of `ui/screens/editor.md`, *A link that cannot be written*. */
   reason: string;
-  cause: "name" | "folder" | "heading" | "unconfirmed";
+  /** `elsewhere` and `unchecked` may be gone on a second try; the others last. */
+  cause: "name" | "folder" | "heading" | "capitals" | "elsewhere" | "unchecked";
+  /** For `capitals` and `elsewhere`: the other file's name, or its path where the name is the same. */
+  other?: string;
+  /** For `capitals`: this file's name with its extension, which the line shows beside the other's. */
+  self?: string;
 }
+
+/** Whether choosing again may succeed. */
+export const mayPass = (refused: Refusal): boolean => refused.cause === "elsewhere" || refused.cause === "unchecked";
 
 /** What a row dragged from the tree carries for the editor, beside the `text/plain` other programs take. */
 export const FILE_DRAG = "application/x-serat-file";
@@ -136,38 +151,62 @@ function partReason(part: string, inSign: string, whose: string): string | null 
   return SPACE.test(part[part.length - 1] ?? "") ? `${whose} ends with a space` : null;
 }
 
-/** Why none of the forms could be written: the name's fault, a folder's, or nobody's that the text shows. */
-function refusalOf(file: LinkFile): Refusal {
-  const forms = linkForms(file);
-  const name = linkName(file);
-  const folders = file.path.split("/").slice(0, -1);
-  if (!forms.some((form) => !form.includes("/"))) {
-    const reason = partReason(name, "the name", "name");
-    const other = name.endsWith("]") ? "name ends with ]" : "a line break in the name";
-    return { reason: reason ?? other, cause: "name" };
-  }
-  // The name reads well and names another file, so the path is needed, and it is a folder's fault if it fails.
-  for (const folder of folders) {
+/** The folder on the way to `file` that stops its path from being written, if one does. */
+function folderFault(file: LinkFile): Refusal | null {
+  for (const folder of file.path.split("/").slice(0, -1)) {
     const reason = partReason(folder, "a folder's name", "a folder's name");
     if (reason) return { reason, cause: "folder" };
   }
-  return { reason: "Serat could not confirm the link", cause: "unconfirmed" };
+  return null;
+}
+
+/** The other file as the line names it: by its name, or by its path where the name is the same. */
+function otherName(file: LinkFile, path: string): string {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  return name === file.path.slice(file.path.lastIndexOf("/") + 1) ? path : name;
+}
+
+/** Why none of the forms could be written: the text's fault where it shows, else what the index answered. */
+function refusalOf(file: LinkFile, reaches: (form: string) => Reach): Refusal {
+  const forms = linkForms(file);
+  if (forms.length === 0) {
+    const name = linkName(file);
+    const fault = partReason(name, "the name", "name");
+    if (fault) return { reason: fault, cause: "name" };
+    const folder = folderFault(file);
+    if (folder) return folder;
+    return { reason: name.endsWith("]") ? "name ends with ]" : "a line break in the name", cause: "name" };
+  }
+  const others = forms.map(reaches).filter((reach) => typeof reach === "object");
+  const twin = others.find((reach) => reach.twin);
+  if (twin) {
+    const other = otherName(file, twin.other);
+    const self = file.path.slice(file.path.lastIndexOf("/") + 1);
+    return { reason: `only capitals differ from ${other}`, cause: "capitals", other, self };
+  }
+  const last = others[others.length - 1];
+  if (!last) return { reason: "Serat could not check where the link would lead", cause: "unchecked" };
+  // The name leads to another file, so the path is needed, and a folder's name may be what stops it.
+  const folder = forms.includes(file.path) ? null : folderFault(file);
+  if (folder) return folder;
+  const other = otherName(file, last.other);
+  return { reason: `the link would lead to ${other}`, cause: "elsewhere", other };
 }
 
 /** The bar before an alias; in a table's row it would end the cell unless escaped. */
 const bar = (inTable: boolean): string => (inTable ? "\\|" : "|");
 
 /**
- * What goes between the brackets of a link to `file`, or why nothing is written. `reaches` says whether a form
- * names this file in the index; without it only the text is checked. An alias that would break the link is left out.
+ * What goes between the brackets of a link to `file`, or why nothing is written. `reaches` says what a form leads
+ * to in the index; without it only the text is checked. An alias that would break the link is left out.
  */
 export function writeLink(
   file: LinkFile,
   place: { alias?: string; inTable?: boolean } = {},
-  reaches: (form: string) => boolean = () => true,
+  reaches: (form: string) => Reach = () => true,
 ): { inner: string } | { refused: Refusal } {
-  const form = linkForms(file).find(reaches);
-  if (form === undefined) return { refused: refusalOf(file) };
+  const form = linkForms(file).find((candidate) => reaches(candidate) === true);
+  if (form === undefined) return { refused: refusalOf(file, reaches) };
   const { alias, inTable = false } = place;
   if (alias === undefined || (inTable && alias.includes("|"))) return { inner: form };
   const inner = `${form}${bar(inTable)}${alias}`;

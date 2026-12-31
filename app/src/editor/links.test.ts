@@ -572,6 +572,51 @@ describe("#436: an entry that cannot be linked", () => {
   });
 });
 
+describe("#436 round 2: an entry the index did not confirm", () => {
+  /** Completes `[[Alp` while every form of Alpha's link leads elsewhere, then chooses it with the index answering `then`. */
+  async function chosen(meanwhile: (view: EditorView) => void = () => undefined, then: (target: string) => LinkResolution = resolveOne) {
+    const ipc = fakeLinks();
+    ipc.resolveLinks.mockImplementation(async ({ targets }: { targets: string[] }) => targets.map((t) => ({ ...resolveOne(t), path: null })));
+    const resolver = new LinkResolver(ipc);
+    const say = vi.fn();
+    const deps = { ipc, resolver, getSourcePath: () => "src.md", say };
+    const view = new EditorView({ parent: document.body, state: EditorState.create({ doc: "[[Alpha", extensions: [seratMarkdown(), linkExtensions(deps)] }) });
+    view.dispatch({ selection: { anchor: 7 } });
+    const result = (await makeLinkCompletionSource(deps)(new CompletionContext(view.state, 7, false))) as CompletionResult;
+    const option = result.options[0]!;
+    expect(option.type).toBe("text"); // not shown as refused
+    let answer!: () => void;
+    const gate = new Promise<void>((resolve) => (answer = resolve));
+    ipc.resolveLinks.mockImplementation(async ({ targets }: { targets: string[] }) => {
+      await gate;
+      return targets.map(then);
+    });
+    apply(view, option, result.from, 7);
+    meanwhile(view);
+    answer();
+    await settle(0);
+    return { view, say };
+  }
+
+  it("is written once the index confirms it", async () => {
+    const { view, say } = await chosen();
+    expect(view.state.doc.toString()).toBe("[[Alpha]]");
+    expect(say).not.toHaveBeenCalled();
+  });
+
+  it("says why when it is still not confirmed", async () => {
+    const { view, say } = await chosen(undefined, (t) => ({ ...resolveOne(t), path: "projects/Alpha.md" }));
+    expect(view.state.doc.toString()).toBe("[[Alpha");
+    expect(say).toHaveBeenCalledExactlyOnceWith("\u201CAlpha\u201D was not linked: the link would lead to \u201Cprojects/Alpha.md\u201D. Try again.");
+  });
+
+  it("writes and says nothing when the person typed on", async () => {
+    const { view, say } = await chosen((v) => v.dispatch({ changes: { from: 7, insert: "x" }, selection: { anchor: 8 } }));
+    expect(view.state.doc.toString()).toBe("[[Alphax");
+    expect(say).not.toHaveBeenCalled();
+  });
+});
+
 describe("#414 round 2: what completion writes reads back where it is written", () => {
   const table = "| a | b |\n| - | - |\n";
 
