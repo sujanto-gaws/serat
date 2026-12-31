@@ -14,6 +14,8 @@ const notLocal = new Set<string>();
 let results: SearchHit[] = [];
 let pending: { path: string; resolve: (v: unknown) => void; reject: (e: unknown) => void } | null = null;
 let pages = 10;
+/** What `read_file` answers for a path that is not the plain note. */
+const texts = new Map<string, string>();
 const rendered: number[] = [];
 let loads = 0;
 let missing = false;
@@ -50,7 +52,7 @@ vi.mock("@tauri-apps/api/core", () => ({
           holdRead = null;
           return new Promise((resolve) => (releaseRead = () => resolve({ path, text: NOTE, hash: "h" })));
         }
-        return Promise.resolve({ path, text: NOTE, hash: "h" });
+        return Promise.resolve({ path, text: texts.get(path) ?? NOTE, hash: "h" });
       case "save_patch":
         return new Promise((resolve) => {
           const done = () => resolve({ hash: "h2", mtime_ms: 1, bytes: 10 });
@@ -143,6 +145,7 @@ async function arrive(): Promise<void> {
 
 beforeEach(() => {
   calls.length = 0;
+  texts.clear();
   notLocal.clear();
   rendered.length = 0;
   pages = 10;
@@ -487,5 +490,68 @@ describe("App: opening a search hit", () => {
     await settle();
     expect(find("viewer-hit-place").text()).toBe("Match in: Cells A1:B2");
     expect(of("read_file").map((c) => c.args.path)).toEqual(["n.md"]);
+  });
+});
+
+// A hit in the property values (#380; FR-NAV-02, US-03; architecture.md, "Ruling (task #380)").
+describe("App: a hit in the properties", () => {
+  const PROPS = "---\ndue: soon\nowner: x\n---\n\nbody one\n\nbody two\n";
+  const inProperties = (extra: Partial<SearchHit> = {}): SearchHit => ({
+    path: "n.md",
+    title: null,
+    kind: "note",
+    mime: null,
+    sidecar_path: null,
+    // `ord` and the byte range point into the body, and the hash is stale: none of them is used.
+    location: { ...noteAt, ord: 3, byte_start: 40, byte_end: 48, note_hash: "old", in_properties: true },
+    changed_since_indexed: true,
+    snippet: "\u0002soon\u0003",
+    ...extra,
+  });
+  const APPROXIMATE = /approximate/;
+
+  it("says Properties where a heading would stand, in the row and in its name, and nothing about being approximate", async () => {
+    await start();
+    await search([inProperties()]);
+    expect(find("hit-place").text()).toBe("Properties");
+    expect(rows()[0].attributes("aria-label")).toBe("n, Properties: soon");
+    expect(find("hit-approximate").exists()).toBe(false);
+  });
+
+  it("says both for a sidecar's properties", async () => {
+    await start();
+    await search([inProperties({ path: "a.pdf", kind: "asset", mime: "application/pdf", sidecar_path: "a.pdf.md" })]);
+    expect(find("hit-place").text()).toBe("Metadata note \u00b7 Properties");
+  });
+
+  it.each([
+    ["LF", PROPS],
+    ["CRLF", PROPS.replaceAll("\n", "\r\n")],
+  ])("opens at the first property line, also when the note has changed since (%s)", async (_ends, text) => {
+    texts.set("n.md", text);
+    await start();
+    await search([inProperties()]);
+    await open();
+    expect(caret()).toBe(4); // after "---" and its line end
+    expect(mark()).not.toMatch(APPROXIMATE);
+  });
+
+  it("does the same in the note that is already open", async () => {
+    texts.set("n.md", PROPS);
+    await start();
+    await search([inProperties(), inProperties({ location: { ...noteAt, note_hash: "h" }, snippet: "body" })]);
+    await open(1);
+    expect(caret()).not.toBe(4);
+    await open(0);
+    expect(caret()).toBe(4);
+    expect(of("read_file").length).toBeGreaterThan(0);
+  });
+
+  it("opens at the top of a note whose properties are gone", async () => {
+    await start();
+    await search([inProperties()]);
+    await open();
+    expect(caret()).toBe(0);
+    expect(mark()).not.toMatch(APPROXIMATE);
   });
 });

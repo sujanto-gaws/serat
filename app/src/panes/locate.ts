@@ -26,6 +26,12 @@ export function rawIndexToDocOffset(text: string, index: number): number {
   return index - crlf;
 }
 
+/** Raw index of the first line of the properties: the one after the opening `---`. The top of the note when
+ * it has none (any more). */
+function propertiesStart(text: string): number {
+  return /^\uFEFF?---\r?\n/.exec(text)?.[0].length ?? 0;
+}
+
 /** Start offsets (raw UTF-16 indices) of blank-line-separated blocks. */
 function blockStarts(text: string): number[] {
   const starts: number[] = [];
@@ -52,9 +58,11 @@ export interface BlockPosition {
 
 /**
  * Where to put the cursor for `block` in `text` (as `read_file` returned it,
- * hash `currentHash`).
+ * hash `currentHash`). A hit in the properties is their first line, whether or not the note has changed:
+ * neither the byte range nor `ord` is used (architecture.md, "Ruling (task #380)").
  */
 export function locateBlock(text: string, currentHash: string | null, block: BlockLocation): BlockPosition {
+  if (block.in_properties) return { offset: rawIndexToDocOffset(text, propertiesStart(text)), approximate: false };
   if (currentHash !== null && currentHash === block.note_hash) {
     const raw = byteToUtf16Index(text, block.byte_start);
     return { offset: rawIndexToDocOffset(text, raw), approximate: false };
