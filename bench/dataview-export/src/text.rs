@@ -63,7 +63,7 @@ pub fn fold(text: &str) -> String {
     plain.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// `text` in lower case with `ä ö ü å` written `ae oe ue aa`.
+/// `text` in lower case with `ä ö ü å ø` written `ae oe ue aa oe`.
 pub fn spelt(text: &str) -> String {
     let lower: String = text.to_lowercase().nfc().collect();
     lower
@@ -71,6 +71,7 @@ pub fn spelt(text: &str) -> String {
         .replace('ö', "oe")
         .replace('ü', "ue")
         .replace('å', "aa")
+        .replace('ø', "oe")
 }
 
 fn hex(text: &str, len: usize) -> Option<u32> {

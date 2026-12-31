@@ -190,7 +190,7 @@ impl Judgements {
 
 /// Whether the piece is replaced.
 fn replaced(kind: Kind, piece: &str, hide: &BTreeSet<String>, names: &BTreeSet<String>) -> bool {
-    let hidden = || hide.contains(&text::fold(piece));
+    let hidden = || forms(piece).iter().any(|form| hide.contains(form));
     match kind {
         Kind::Text | Kind::Tag | Kind::Comment => true,
         Kind::Word | Kind::Number => hidden(),
@@ -572,7 +572,7 @@ pub fn export(vault_root: &Path, out: &Path) -> Result<Summary> {
         let (mut here, mut searched) = (Vec::new(), Vec::new());
         dql::rewrite(query, &mut |kind, piece, arg| {
             if matches!(kind, Kind::Word | Kind::Number | Kind::Literal) {
-                hideable.insert(text::fold(piece));
+                hideable.extend(forms(piece));
             }
             if rules.replaced(kind, piece) {
                 pieces.insert((Class::from(kind), piece.to_owned()));
@@ -817,22 +817,49 @@ fn forms(text: &str) -> [String; 2] {
     [text::fold(text), text::fold(&text::spelt(text))]
 }
 
+/// The names searched for, those that share a spelling in one group, so that they
+/// are one finding.
+#[derive(Default)]
+struct Spellings {
+    group_of: BTreeMap<String, usize>,
+    groups: BTreeMap<usize, BTreeSet<String>>,
+    next: usize,
+}
+
+impl Spellings {
+    fn add(&mut self, forms: [String; 2]) {
+        let mut all = BTreeSet::from(forms);
+        let old: BTreeSet<usize> = all
+            .iter()
+            .filter_map(|form| self.group_of.get(form).copied())
+            .collect();
+        for group in old {
+            all.extend(self.groups.remove(&group).unwrap_or_default());
+        }
+        self.next += 1;
+        for form in &all {
+            self.group_of.insert(form.clone(), self.next);
+        }
+        self.groups.insert(self.next, all);
+    }
+}
+
 /// Searches for every vault name, every word of one and every replaced original,
 /// in the files and in their paths. Texts of three characters or more, and any
 /// text that is not ASCII, are found inside longer words too.
 fn leaks(map: &Map, judged: &Judgements, files: &[(String, PathBuf)]) -> Result<Checked> {
     // The names as they are now: a note may be newer than the export.
     let (now, warning) = names_now(map);
-    let mut terms = BTreeSet::new();
+    let mut terms = Spellings::default();
     for name in map.names.iter().chain(&now) {
-        terms.extend(forms(name));
+        terms.add(forms(name));
         for word in words(name) {
-            terms.extend(forms(&word));
+            terms.add(forms(&word));
         }
     }
     let originals = map.placeholders.forward.keys();
     for original in originals.chain(map.placeholders.comments.keys()) {
-        terms.extend(forms(original));
+        terms.add(forms(original));
     }
     // A placeholder is not a finding, whatever it happens to contain.
     let mut ours: Vec<String> = map
@@ -863,40 +890,48 @@ fn leaks(map: &Map, judged: &Judgements, files: &[(String, PathBuf)]) -> Result<
         texts.push((name.clone(), folded));
     }
     let mut hits = Vec::new();
-    for name in terms {
-        if name.is_empty() || judged.keep.contains(&name) {
+    for spellings in terms.groups.into_values() {
+        // One `keep` covers every spelling.
+        if spellings.iter().any(|form| judged.keep.contains(form)) {
             continue;
         }
-        // In scripts written without spaces a short name stands among letters.
-        let short = name.chars().count() < 3 && name.is_ascii();
         let mut hit = Hit {
-            name,
+            name: String::new(),
             files: BTreeSet::new(),
             found_in: BTreeSet::new(),
         };
-        for (file, content) in &texts {
-            for (at, _) in content.match_indices(&hit.name) {
-                let end = at + hit.name.len();
-                let start = content[..at].rfind(|c| !word_of(c)).map_or(0, |i| {
-                    i + content[i..].chars().next().map_or(1, char::len_utf8)
-                });
-                let stop = content[end..]
-                    .find(|c| !word_of(c))
-                    .map_or(content.len(), |i| end + i);
-                // Short names count as whole words only, and `here` inside DQL's
-                // own `where` is not a name.
-                let inside = start != at || stop != end;
-                if inside && (short || dql::is_own(&content[start..stop])) {
-                    continue;
+        for name in spellings.iter().filter(|name| !name.is_empty()) {
+            // In scripts written without spaces a short name stands among letters.
+            let short = name.chars().count() < 3 && name.is_ascii();
+            for (file, content) in &texts {
+                for (at, _) in content.match_indices(name.as_str()) {
+                    let end = at + name.len();
+                    let start = content[..at].rfind(|c| !word_of(c)).map_or(0, |i| {
+                        i + content[i..].chars().next().map_or(1, char::len_utf8)
+                    });
+                    let stop = content[end..]
+                        .find(|c| !word_of(c))
+                        .map_or(content.len(), |i| end + i);
+                    // Short names count as whole words only, and `here` inside
+                    // DQL's own `where` is not a name.
+                    let inside = start != at || stop != end;
+                    if inside && (short || dql::is_own(&content[start..stop])) {
+                        continue;
+                    }
+                    // Shown in the shortest spelling found: the plain one.
+                    if hit.name.is_empty() || name.len() < hit.name.len() {
+                        hit.name.clone_from(name);
+                    }
+                    hit.files.insert(file.clone());
+                    hit.found_in.insert(content[start..stop].to_owned());
                 }
-                hit.files.insert(file.clone());
-                hit.found_in.insert(content[start..stop].to_owned());
             }
         }
         if !hit.files.is_empty() {
             hits.push(hit);
         }
     }
+    hits.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(Checked { hits, warning })
 }
 

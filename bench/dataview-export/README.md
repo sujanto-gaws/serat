@@ -142,8 +142,8 @@ A clean result is not proof. It does not find:
   new line or a hyphen;
 - a name of one or two ASCII characters inside a longer word, or an ASCII word of
   fewer than three letters taken from a longer name;
-- a name transliterated in a way other than dropping accents or writing `ä ö ü å`
-  as `ae oe ue aa`;
+- a name transliterated in a way other than dropping accents or writing `ä ö ü å ø`
+  as `ae oe ue aa oe`;
 - private text that is no note, folder, alias, title or tag name and was not in a
   query: a person or project you only mention in the body of a note;
 - names that are only inside a linked folder or a file that could not be read;

@@ -759,23 +759,32 @@ fn a_comma_in_a_list_does_not_move_the_searched_argument() {
 }
 
 #[test]
-fn hide_takes_the_form_the_check_shows() {
-    let s = one("LIST WHERE Müller-status = 1", &["Müller"]);
-    export(&s.vault, &s.out).expect("export");
+fn hide_and_keep_take_either_spelling_and_the_check_shows_one_hit() {
+    let ready = || {
+        let s = one("TABLE Müller-status", &["Müller"]);
+        export(&s.vault, &s.out).expect("export");
+        s
+    };
+    let s = ready();
     let Publish::Hits(checked) = publish(&s.out, &s.repo, None).expect("publish") else {
         panic!("the field holds a note's name");
     };
-    let shown = checked
-        .hits
-        .iter()
-        .find(|h| h.name == "muller")
-        .and_then(|h| h.found_in.first())
-        .expect("hit")
-        .clone();
-    assert_eq!(shown, "muller-status");
-    judge(&s, &format!("hide {shown}\n"));
-    export(&s.vault, &s.out).expect("hidden");
-    assert!(!copy(&s, 1).contains("ller"), "{}", copy(&s, 1));
+    assert_eq!(checked.hits.len(), 1, "{checked:?}");
+    let shown: Vec<&String> = checked.hits[0].found_in.iter().collect();
+    assert_eq!(shown, ["mueller-status", "muller-status"]);
+    // Every word the check shows, and the field as written, can be hidden.
+    for word in ["mueller-status", "muller-status", "Müller-status"] {
+        let s = ready();
+        judge(&s, &format!("hide {word}\n"));
+        export(&s.vault, &s.out).expect(word);
+        assert!(!copy(&s, 1).contains("ller"), "{word}: {}", copy(&s, 1));
+    }
+    for word in ["muller", "mueller", "Müller"] {
+        let s = ready();
+        judge(&s, &format!("keep {word}\n"));
+        let next = publish(&s.out, &s.repo, None).expect("publish");
+        assert!(matches!(next, Publish::Review { .. }), "{word}: {next:?}");
+    }
 }
 
 #[test]
@@ -794,6 +803,7 @@ fn a_name_is_found_under_its_other_spellings() {
             "Đặng",
             "Þór",
             "Anna O\u{308}st",
+            "Søren",
         ],
     );
     export(&s.vault, &s.out).expect("export");
@@ -809,7 +819,8 @@ fn a_name_is_found_under_its_other_spellings() {
         ("Dang", "dang"),
         ("Thor", "thor"),
         ("ask Öst", "ost"),
-        ("M&uuml;ller", "mueller"),
+        ("M&uuml;ller", "muller"),
+        ("Soeren", "soeren"),
     ] {
         let hits = found(&s, written.as_bytes());
         assert!(hits.contains(name), "{written}: {hits:?}");
