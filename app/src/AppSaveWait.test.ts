@@ -1,0 +1,673 @@
+// Task #441 (FR-VLT-01, FR-EDT-01, NFR-REL-01, NFR-USE-01, US-06): what shows while a save that does not return is
+// waited for (screens/editor.md, "A switch that waits for a save" and "Another note that waits for a save").
+// The disk is kept here and patched only when a save is answered, so that "nothing typed is lost" is read off it.
+
+import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
+import { createPinia } from "pinia";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { offsetAt, textFromString } from "@/editor/patches";
+import type { Patch } from "@/ipc/generated/Patch";
+
+type Reply = (args: never) => unknown;
+const handlers = new Map<string, Array<(e: { payload: unknown }) => void>>();
+let replies: Record<string, Reply> = {};
+const calls: Array<{ cmd: string; args: unknown }> = [];
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn((cmd: string, wrapped?: { args?: unknown }) => {
+    const args = wrapped?.args ?? wrapped;
+    calls.push({ cmd, args });
+    return replies[cmd] ? replies[cmd]!(args as never) : new Promise(() => {});
+  }),
+  Channel: class {
+    onmessage: unknown = null;
+  },
+}));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async (name: string, handler: (e: { payload: unknown }) => void) => {
+    handlers.set(name, [...(handlers.get(name) ?? []), handler]);
+    return () => undefined;
+  }),
+}));
+
+const { default: App } = await import("./App.vue");
+const { default: CodeMirrorEditor } = await import("@/editor/CodeMirrorEditor.vue");
+const { default: FileTree } = await import("@/tree/FileTree.vue");
+const { useVaultStore } = await import("@/stores/vault");
+
+type Editor = {
+  getText(): string;
+  getView(): { state: { doc: { length: number }; readOnly: boolean }; dispatch(spec: unknown): void; hasFocus: boolean };
+  triggerSave(): Promise<unknown>;
+};
+
+/** A save that waits for its answer: `land` writes the disk, `fail` leaves it. */
+interface Held {
+  path: string;
+  land(): void;
+  fail(): void;
+}
+
+let disk: Map<string, string>;
+let held: Held[];
+/** Saves are held back until a test answers them. */
+let holding: boolean;
+let wrapper: VueWrapper;
+let store: ReturnType<typeof useVaultStore>;
+
+const editor = () => wrapper.findComponent(CodeMirrorEditor).vm as unknown as Editor;
+const at = (id: string) => wrapper.find(`[data-testid="${id}"]`);
+const sent = (cmd: string) => calls.filter((c) => c.cmd === cmd).map((c) => c.args as Record<string, unknown>);
+const said = () => at("switch-status").text();
+const spoken = () => at("wait-said").text();
+const lines = () => (at("save-failure-lines").exists() ? at("save-failure-lines").element.textContent! : "");
+const panel = () => at("save-failure-panel");
+const panelOpen = () => panel().exists() && panel().isVisible();
+const panelHasFocus = () => panel().exists() && document.activeElement === panel().element;
+const idle = async (ms = 0) => {
+  await vi.advanceTimersByTimeAsync(ms);
+  await flushPromises();
+};
+
+function apply(path: string, patches: Patch[]): void {
+  const text = disk.get(path)!;
+  const base = textFromString(text);
+  let out = "";
+  let from = 0;
+  for (const p of patches) {
+    out += text.slice(from, offsetAt(base, p.from)) + p.insert;
+    from = offsetAt(base, p.to);
+  }
+  disk.set(path, out + text.slice(from));
+}
+
+let hashes = 0;
+const answered = (path: string) => ({ path, hash: `h${(hashes += 1)}`, mtime_ms: 0, bytes: 0 });
+
+function save(path: string, write: () => void, recreates = false): Promise<unknown> {
+  /** As the backend answers a patch for a file that is not there. */
+  const gone = () => !disk.has(path) && !recreates;
+  const missing = { kind: "not_found", path };
+  if (!holding) {
+    if (gone()) return Promise.reject(missing);
+    write();
+    return Promise.resolve(answered(path));
+  }
+  return new Promise((resolve, reject) => {
+    held.push({
+      path,
+      land: () => {
+        if (gone()) return reject(missing);
+        write();
+        resolve(answered(path));
+      },
+      fail: () => reject({ kind: "io", path, message: "disk full" }),
+    });
+  });
+}
+
+async function start(open = "a.md"): Promise<void> {
+  window.__SERAT_BOOT__ = { vault: "/a", vault_id: "A", open, exit_after_ready: false } as never;
+  const pinia = createPinia();
+  wrapper = mount(App, { global: { plugins: [pinia] }, attachTo: document.body });
+  store = useVaultStore(pinia);
+  await idle();
+}
+async function type(insert: string): Promise<void> {
+  const view = editor().getView();
+  view.dispatch({ changes: { from: view.state.doc.length, insert }, userEvent: "input.type" });
+  await idle();
+}
+async function openVault(): Promise<void> {
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true }));
+  await idle();
+  await wrapper.get('[data-testid="command-palette"] input').setValue("Open vault");
+  await wrapper.get('[data-testid="command-palette"] input').trigger("keydown", { key: "Enter" });
+  await idle();
+}
+async function choose(path: string, keepFocus = false): Promise<void> {
+  wrapper.findComponent(FileTree).vm.$emit("open", { path, newTab: false, keepFocus });
+  await idle();
+}
+/** The answer to the oldest save still out. */
+async function answer(how: "land" | "fail" = "land"): Promise<void> {
+  held.shift()![how]();
+  await idle();
+}
+/** Answers every save from here on at once, the ones out first. */
+async function release(): Promise<void> {
+  holding = false;
+  while (held.length) await answer();
+  await idle(5000); // past the autosave and the retry after an I/O failure
+}
+async function press(key: string, target: EventTarget = document.body): Promise<void> {
+  target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  await idle();
+}
+async function stay(): Promise<void> {
+  await at("save-wait-stay").trigger("click");
+  await idle();
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  handlers.clear();
+  calls.length = 0;
+  disk = new Map([
+    ["a.md", "a"],
+    ["b.md", "b"],
+    ["c.md", "c"],
+  ]);
+  held = [];
+  holding = true;
+  replies = {
+    read_file: ({ path }: never) => Promise.resolve({ path, text: disk.get(path), hash: "h0", mtime_ms: 0 }),
+    note_opened: () => Promise.resolve(),
+    note_closed: () => Promise.resolve(),
+    save_patch: (args: never) => {
+      const { path, patches } = args as { path: string; patches: Patch[] };
+      return save(path, () => apply(path, patches));
+    },
+    write_file: (args: never) => {
+      const { path, text } = args as { path: string; text: string };
+      return save(path, () => disk.set(path, text), true);
+    },
+    choose_vault: () => Promise.resolve(null),
+    flush_ack: () => Promise.resolve(),
+  };
+  vi.stubGlobal("requestAnimationFrame", () => 0);
+});
+afterEach(async () => {
+  holding = false;
+  for (const save of held.splice(0)) save.land();
+  wrapper.unmount();
+  await idle(5000);
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  document.body.innerHTML = "";
+});
+
+const MESSAGE = "Saving before switching vaults\u2026";
+const LINE = "vault not switched yet: still saving a.md";
+const SAVED_NOW = "a.md is saved now. Choose Open vault\u2026 again to switch.";
+const NOTE_MESSAGE = "Saving a.md before opening b.md\u2026";
+const NOTE_LINE = "b.md not opened yet: still saving a.md";
+const NOTE_SAVED_NOW = "a.md is saved now. Choose b.md again to open it.";
+const NOT_OPENED = "not opened: the current note has changes that could not be saved yet";
+const NEVER = "If the save never finishes, copy the text before closing Serat: closing discards it.";
+
+describe("a switch that waits for a save", () => {
+  const waiting = async (ms = 0) => {
+    await start();
+    await type("!");
+    await openVault();
+    await idle(ms);
+  };
+  const dialogs = () => sent("choose_vault").length;
+
+  it("says nothing under 500 ms, the strip message at 500 ms, and the line in its place at 2 s", async () => {
+    await waiting(499);
+    expect([said(), lines()]).toEqual(["", ""]);
+    await idle(1);
+    expect([said(), lines()]).toEqual([MESSAGE, ""]);
+    await idle(1499);
+    expect([said(), lines()]).toEqual([MESSAGE, ""]);
+    await idle(1);
+    expect([said(), lines()]).toEqual(["", LINE]);
+    expect(dialogs()).toBe(0);
+  });
+
+  it("the panel has the line, the words and one button, as a non-modal dialog that holds the focus", async () => {
+    await waiting(2000);
+    expect(panelHasFocus()).toBe(true);
+    expect(panel().attributes()).toMatchObject({ role: "dialog", "aria-modal": "false", tabindex: "-1" });
+    expect(panel().attributes("aria-labelledby")).toBe("switch-refused-line");
+    expect(panel().attributes("aria-describedby")).toBe("switch-refused-guidance");
+    expect(panel().get("#switch-refused-line").text()).toBe(LINE);
+    expect(panel().findAll("#switch-refused-guidance p").map((p) => p.text())).toEqual([
+      "Serat saves this note before it opens another vault. The save has not finished, so you are still in this vault. If the note is on a removable drive or a network folder, check that it is connected.",
+      NEVER,
+    ]);
+    expect(panel().findAll("button").map((b) => b.text())).toEqual(["Stay in this vault"]);
+    expect(spoken()).toBe("");
+  });
+
+  it("the line is brass and short as `Still saving` while it is the only one", async () => {
+    await waiting(2000);
+    expect(wrapper.get(".save-failure-dot").classes()).toContain("pending");
+    expect(wrapper.get(".save-failure-short").text()).toBe("Still saving");
+  });
+
+  it.each(["land", "fail"] as const)("the editor stays writable, and a save that %ss late loses nothing typed meanwhile", async (how) => {
+    await waiting(2000);
+    expect(editor().getView().state.readOnly).toBe(false);
+    await type("?");
+    await answer(how);
+    await release();
+    expect(editor().getText()).toBe("a!?");
+    expect(disk.get("a.md")).toBe("a!?");
+  });
+
+  it("untouched, a late success saves what was typed before the dialog opens", async () => {
+    await waiting(2000);
+    // Typed with no key: a change that no event of the page brought, so the person counts as untouched.
+    editor().getView().dispatch({ changes: { from: 2, insert: "?" } });
+    await answer();
+    expect(dialogs()).toBe(0); // the second save is waited for within the same wait
+    await answer();
+    expect(dialogs()).toBe(1);
+    expect(disk.get("a.md")).toBe("a!?");
+    expect([said(), lines()]).toEqual(["", ""]);
+  });
+
+  it("a success before 2 s opens the dialog, whatever was typed", async () => {
+    await waiting(1999);
+    await press("x");
+    await type("?");
+    await release();
+    expect(dialogs()).toBe(1);
+    expect(disk.get("a.md")).toBe("a!?");
+    expect([said(), lines()]).toEqual(["", ""]);
+  });
+
+  it.each([
+    ["a key", () => press("x")],
+    ["a press outside the panel", async () => void document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }))],
+    ["a paste", async () => void document.body.dispatchEvent(new Event("paste", { bubbles: true }))],
+  ])("after %s the line shows with the panel closed, is spoken once, and a late success opens no dialog", async (_, touch) => {
+    await waiting(100);
+    await touch();
+    await idle(1900);
+    expect(lines()).toBe(LINE);
+    expect(panelOpen()).toBe(false);
+    expect(panelHasFocus()).toBe(false);
+    expect(spoken()).toBe(LINE);
+    await release();
+    expect(dialogs()).toBe(0);
+    expect(said()).toBe(SAVED_NOW);
+    expect(lines()).toBe("");
+  });
+
+  it("a modifier alone, and Tab in the panel, leave the person untouched", async () => {
+    await waiting(100);
+    await press("Shift");
+    await idle(1900);
+    expect(panelHasFocus()).toBe(true);
+    await press("Tab", panel().element);
+    await release();
+    expect(dialogs()).toBe(1);
+  });
+
+  it("a late failure, untouched, is the refusal with its panel open", async () => {
+    await waiting(2000);
+    await answer("fail");
+    expect(lines().split("\n")[0]).toBe("vault not switched: a.md is not saved");
+    expect(panelOpen()).toBe(true);
+    expect(at("save-wait-stay").exists()).toBe(false);
+    expect(dialogs()).toBe(0);
+    await release();
+    expect(disk.get("a.md")).toBe("a!");
+  });
+
+  it("a late failure after other keys is the refusal's line, its panel closed, spoken once", async () => {
+    await waiting(2000);
+    await press("x");
+    await answer("fail");
+    expect(lines().split("\n")[0]).toBe("vault not switched: a.md is not saved");
+    expect(panelOpen()).toBe(false);
+    expect(spoken()).toBe("vault not switched: a.md is not saved");
+    expect(dialogs()).toBe(0);
+    await release();
+    expect(disk.get("a.md")).toBe("a!");
+  });
+
+  it("*Stay in this vault* ends the switch and not the save, and gives the editor the focus", async () => {
+    await waiting(2000);
+    await type("?");
+    await stay();
+    expect([said(), lines()]).toEqual(["", ""]);
+    expect(editor().getView().hasFocus).toBe(true);
+    expect(store.openNote).toBe("a.md");
+    expect(held).toHaveLength(1);
+    await release();
+    expect(dialogs()).toBe(0);
+    expect(said()).toBe("");
+    expect(disk.get("a.md")).toBe("a!?");
+  });
+
+  it("*Stay* under a save that then fails: no refusal, and the text is saved by the next try", async () => {
+    await waiting(2000);
+    await type("?");
+    await stay();
+    await answer("fail");
+    expect(lines()).not.toContain("vault not switched");
+    await release();
+    expect(dialogs()).toBe(0);
+    expect(disk.get("a.md")).toBe("a!?");
+  });
+
+  it("*Open vault…* after *Stay* is a new attempt with the same times, on the same save", async () => {
+    await waiting(2000);
+    await stay();
+    await openVault();
+    await idle(499);
+    expect([said(), lines()]).toEqual(["", ""]);
+    await idle(1);
+    expect(said()).toBe(MESSAGE);
+    await idle(1500);
+    expect(lines()).toBe(LINE);
+    expect(held).toHaveLength(1);
+    await release();
+    expect(dialogs()).toBe(1); // the abandoned attempt opens none of its own
+  });
+
+  it.each([100, 1000, 2500])("*Open vault…* again after %i ms shows the line and focuses the panel, with no second save", async (ms) => {
+    await waiting(ms);
+    await openVault();
+    expect(lines()).toBe(LINE);
+    expect(panelHasFocus()).toBe(true);
+    expect(held).toHaveLength(1);
+    await release();
+    expect(dialogs()).toBe(1);
+  });
+
+  it("Esc closes the panel only: the wait goes on, and the line reopens it", async () => {
+    await waiting(2000);
+    await panel().trigger("keydown", { key: "Escape" });
+    await idle();
+    expect(panelOpen()).toBe(false);
+    expect(editor().getView().hasFocus).toBe(true);
+    expect(lines()).toBe(LINE);
+    await at("save-failure-toggle").trigger("click");
+    expect(panelOpen()).toBe(true);
+    expect(at("save-wait-stay").exists()).toBe(true);
+    await release();
+    expect(lines()).toBe("");
+  });
+
+  it("the line comes after a `last changes lost` line and before the others", async () => {
+    // A save that failed: its own line, under the wait's.
+    await start();
+    await type("!");
+    await idle(1000);
+    await answer("fail");
+    await idle(1800);
+    await openVault();
+    await idle(2000);
+    const all = lines().split("\n");
+    expect(all[0]).toBe(LINE);
+    expect(all.length).toBeGreaterThan(1);
+    expect(wrapper.get(".save-failure-dot").classes()).not.toContain("pending");
+    await release();
+    expect(disk.get("a.md")).toBe("a!");
+  });
+
+  it("a note with nothing unsaved goes to the dialog with nothing said", async () => {
+    await start();
+    await openVault();
+    expect(dialogs()).toBe(1);
+    await idle(3000);
+    expect([said(), lines()]).toEqual(["", ""]);
+  });
+});
+
+describe("another note that waits for a save", () => {
+  const waiting = async (ms = 0, keepFocus = false) => {
+    await start();
+    await type("!");
+    await choose("b.md", keepFocus);
+    await idle(ms);
+  };
+  const shown = () => [store.openNote, editor().getText()];
+
+  it("says nothing under 500 ms, the message at 500 ms, and the line in its place at 2 s", async () => {
+    await waiting(499);
+    expect([said(), lines()]).toEqual(["", ""]);
+    await idle(1);
+    expect([said(), lines()]).toEqual([NOTE_MESSAGE, ""]);
+    await idle(1500);
+    expect([said(), lines()]).toEqual(["", NOTE_LINE]);
+    expect(shown()).toEqual(["a.md", "a!"]);
+  });
+
+  it("the panel has the words and *Stay on this note*, and holds the focus", async () => {
+    await waiting(2000);
+    expect(panelHasFocus()).toBe(true);
+    expect(panel().findAll("#switch-refused-guidance p").map((p) => p.text())).toEqual([
+      "Serat saves the note you are in before it opens another. The save has not finished, so a.md is still open. If it is on a removable drive or a network folder, check that it is connected.",
+      NEVER,
+    ]);
+    expect(panel().findAll("button").map((b) => b.text())).toEqual(["Stay on this note"]);
+  });
+
+  it("*Stay on this note*: the other never opens, the editor has the focus, the save goes on", async () => {
+    await waiting(2000);
+    await type("?");
+    await stay();
+    expect([said(), lines()]).toEqual(["", ""]);
+    expect(editor().getView().hasFocus).toBe(true);
+    await release();
+    expect(shown()).toEqual(["a.md", "a!?"]);
+    expect(said()).toBe("");
+    expect(disk.get("a.md")).toBe("a!?");
+  });
+
+  /** A save already out, and more typed after it: that text's only timer is the one the command cancels. */
+  const behindASave = async () => {
+    await start();
+    await type("!");
+    await idle(1000);
+    expect(held).toHaveLength(1);
+    await type("?");
+  };
+
+  it.each([
+    ["*Stay on this note*", () => choose("b.md")],
+    ["*Stay in this vault*", () => openVault()],
+  ])("%s starts the save timers again: what was typed goes out with no other key", async (_, command) => {
+    await behindASave();
+    await command();
+    await idle(2000);
+    await stay();
+    await answer();
+    await release();
+    expect(disk.get("a.md")).toBe("a!?");
+  });
+
+  it("*Stay* gives the editor the focus also while another line keeps the item in the strip", async () => {
+    await waiting(2000);
+    for (const handler of handlers.get("note://external-change")!) handler({ payload: { kind: "deleted", path: "a.md", vault_id: "A" } });
+    await idle();
+    await answer("fail");
+    await release();
+    holding = true;
+    await type("?");
+    await choose("b.md");
+    await idle(2000);
+    await stay();
+    expect(editor().getView().hasFocus).toBe(true);
+  });
+
+  it("untouched, a late success opens the note", async () => {
+    await waiting(2000);
+    await release();
+    expect(shown()).toEqual(["b.md", "b"]);
+    expect([said(), lines()]).toEqual(["", ""]);
+    expect(disk.get("a.md")).toBe("a!");
+  });
+
+  it.each([
+    ["before the line", 100, 1900],
+    ["after the line", 2000, 0],
+  ])("after typing %s, a late success keeps the note, says to choose again, and saves what was typed", async (_, first, rest) => {
+    await waiting(first);
+    await press("x");
+    await type("?");
+    await idle(rest);
+    await release();
+    expect(shown()).toEqual(["a.md", "a!?"]);
+    expect(said()).toBe(NOTE_SAVED_NOW);
+    expect(lines()).toBe("");
+    expect(disk.get("a.md")).toBe("a!?");
+    await choose("b.md");
+    expect(shown()).toEqual(["b.md", "b"]);
+  });
+
+  it("a success before 2 s opens the note whatever was done meanwhile, and what was typed is saved", async () => {
+    await waiting(1000);
+    await press("x");
+    await type("?");
+    await release();
+    expect(shown()).toEqual(["b.md", "b"]);
+    expect(disk.get("a.md")).toBe("a!?");
+  });
+
+  it("a late failure keeps the note and says it was not opened", async () => {
+    await waiting(2000);
+    await type("?");
+    await answer("fail");
+    expect(shown()).toEqual(["a.md", "a!?"]);
+    expect(lines()).toContain(NOT_OPENED);
+    expect(lines()).not.toContain("not opened yet");
+    await release();
+    expect(disk.get("a.md")).toBe("a!?");
+  });
+
+  it("an open that keeps focus in the tree never gives the panel the focus, and speaks the line", async () => {
+    await waiting(2000, true);
+    expect(lines()).toBe(NOTE_LINE);
+    expect(panelOpen()).toBe(false);
+    expect(panelHasFocus()).toBe(false);
+    expect(spoken()).toBe(NOTE_LINE);
+    await release();
+    expect(shown()).toEqual(["b.md", "b"]);
+  });
+
+  it("the last choice counts: one save, the times from the first, the earlier one never shown", async () => {
+    await waiting(400);
+    const installed: Array<string | null> = [];
+    store.$subscribe(() => installed.push(store.openNote), { flush: "sync" });
+    await choose("c.md");
+    expect([said(), lines()]).toEqual(["", ""]);
+    await idle(100);
+    expect(said()).toBe("Saving a.md before opening c.md\u2026");
+    await idle(1500);
+    expect(lines()).toBe("c.md not opened yet: still saving a.md");
+    expect(held).toHaveLength(1);
+    await release();
+    expect(shown()).toEqual(["c.md", "c"]);
+    expect(installed).not.toContain("b.md");
+    expect(sent("note_opened").map((a) => a.path)).toEqual(["a.md", "c.md"]);
+  });
+
+  it.each([1000, 2500])("a second choice after %i ms shows its line at once and focuses the panel", async (ms) => {
+    await waiting(ms);
+    await choose("c.md");
+    expect(lines()).toBe("c.md not opened yet: still saving a.md");
+    expect(panelHasFocus()).toBe(true);
+    await release();
+    expect(shown()).toEqual(["c.md", "c"]); // nothing done since the latest choice
+  });
+
+  it("a second choice that keeps focus shows its line and takes no focus", async () => {
+    await waiting(1000);
+    await choose("c.md", true);
+    expect(lines()).toBe("c.md not opened yet: still saving a.md");
+    expect(panelHasFocus()).toBe(false);
+  });
+
+  it("choosing the open note again is *Stay on this note*", async () => {
+    await waiting(2000);
+    await choose("a.md");
+    expect([said(), lines()]).toEqual(["", ""]);
+    await type("?");
+    await release();
+    expect(shown()).toEqual(["a.md", "a!?"]);
+    expect(disk.get("a.md")).toBe("a!?");
+  });
+
+  it("a file for the viewer opens at once and ends the wait", async () => {
+    await waiting(2000);
+    await choose("p.png");
+    expect([said(), lines()]).toEqual(["", ""]);
+    expect(wrapper.find(".cm-editor-host").isVisible()).toBe(false);
+    await release();
+    expect(store.openNote).toBe("a.md");
+    expect(said()).toBe("");
+    expect(disk.get("a.md")).toBe("a!");
+  });
+
+  it("an online-only note ends the wait for the note chosen before it", async () => {
+    replies.read_file = ({ path }: never) =>
+      path === "d.md"
+        ? Promise.reject({ kind: "not_local", path, size: 3 })
+        : Promise.resolve({ path, text: disk.get(path), hash: "h0", mtime_ms: 0 });
+    await waiting(2000);
+    await choose("d.md");
+    expect([said(), lines()]).toEqual(["", ""]);
+    await release();
+    expect(shown()).toEqual(["a.md", "a!"]); // the note chosen before is not opened under the download
+    expect(said()).toBe("");
+  });
+
+  it("a read that is slow is not a save that is waited for: the times count from the save", async () => {
+    let arrive: () => void = () => undefined;
+    replies.read_file = ({ path }: never) => {
+      const file = { path, text: disk.get(path), hash: "h0", mtime_ms: 0 };
+      return path === "b.md" ? new Promise((resolve) => (arrive = () => resolve(file))) : Promise.resolve(file);
+    };
+    await waiting(3000);
+    expect([said(), lines()]).toEqual(["", ""]);
+    arrive();
+    await idle(499);
+    expect(said()).toBe("");
+    await idle(1);
+    expect(said()).toBe(NOTE_MESSAGE);
+  });
+
+  it("a note chosen while a switch waits gives the switch up: the last choice counts", async () => {
+    await start();
+    await type("!");
+    await openVault();
+    await idle(2000);
+    await choose("b.md");
+    await idle(2000);
+    expect(lines()).toBe(NOTE_LINE);
+    await release();
+    expect(sent("choose_vault")).toHaveLength(0);
+    expect(disk.get("a.md")).toBe("a!");
+  });
+
+  it("*Open vault…* replaces the wait with its own, and the note chosen is not opened", async () => {
+    await waiting(2000);
+    await openVault();
+    expect(lines()).not.toContain("b.md");
+    await idle(500);
+    expect(said()).toBe(MESSAGE);
+    await idle(1500);
+    expect(lines()).toBe(LINE);
+    expect(held).toHaveLength(1);
+    await release();
+    expect(shown()).toEqual(["a.md", "a!"]);
+    expect(sent("choose_vault")).toHaveLength(1);
+  });
+
+  it.each(["land", "fail"] as const)("a deleted note being recreated is waited for in the same way: a late %s", async (how) => {
+    await start();
+    await type("!");
+    for (const handler of handlers.get("note://external-change")!) handler({ payload: { kind: "deleted", path: "a.md", vault_id: "A" } });
+    disk.delete("a.md");
+    await idle();
+    void editor().triggerSave();
+    await choose("b.md");
+    await idle(2000);
+    expect(lines()).toContain(NOTE_LINE);
+    await type("?");
+    await answer(how);
+    await release();
+    expect(editor().getText() === "a!?" || disk.get("a.md") === "a!?").toBe(true);
+    if (how === "fail") expect(shown()).toEqual(["a.md", "a!?"]);
+    else expect(disk.get("a.md")).toBe("a!?");
+  });
+});

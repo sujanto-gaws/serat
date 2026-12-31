@@ -15,8 +15,8 @@ const ORIGIN = "http://serat.test";
  * than one page holds. `notsaved`: the same, the write failing on
  * I/O. `clean`: index ready and the theme. `off`: `all` with the index unavailable (#394). `unread`: `all` with notes
  * Serat could not read as well (#402); `query`: a note with a query result. `bom`: a note that starts with a byte
- * order mark, whose saves succeed (#428). */
-type Scenario = "all" | "paged" | "notsaved" | "clean" | "off" | "unread" | "query" | "rows" | "bom";
+ * order mark, whose saves succeed (#428). `hang`: a save that never returns (#441). */
+type Scenario = "all" | "paged" | "notsaved" | "clean" | "off" | "unread" | "query" | "rows" | "bom" | "hang";
 
 /** Runs in the page before the bundle: the backend, as far as the strip needs it. */
 function mock(scenario: Scenario): void {
@@ -115,6 +115,7 @@ function mock(scenario: Scenario): void {
         saves.push((args as any).args);
         return { path: "Note.md", hash: `s${saves.length}`, mtime_ms: 0, bytes: 0 };
       }
+      if (scenario === "hang" && command === "save_patch") return new Promise(() => {});
       if (command === "save_patch" || command === "write_file") {
         // A long system message: the not-saved panel then needs more than a short window has.
         throw scenario === "notsaved"
@@ -1870,6 +1871,33 @@ test("a cancelled vault switch gives the note its focus back, and takes it from 
   await emit("app://closing-cancelled", 2);
   await expect(content).toHaveAttribute("contenteditable", "true");
   await expect(theme).toBeFocused();
+});
+
+// #441 (FR-VLT-01, NFR-REL-01, NFR-USE-01; editor.md, "A switch that waits for a save"): a save that never returns,
+// with real keys and real focus, in the smallest window the panes collapse in.
+test("a switch that waits for a save says so, and *Stay* gives the caret back", async ({ page }) => {
+  await serve(page, "hang", 400);
+  const first = page.locator(".cm-line").first();
+  await first.click();
+  await page.keyboard.press("End");
+  await page.keyboard.type("x");
+  await page.keyboard.press("Control+k");
+  await page.keyboard.type("Open vault");
+  await page.keyboard.press("Enter");
+  const panel = page.getByTestId("save-failure-panel");
+  await expect(panel).toBeFocused();
+  await expect(page.locator(".save-failure-short")).toHaveText("Still saving");
+  const box = (await panel.boundingBox())!;
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(400);
+  await page.keyboard.press("Tab");
+  const stay = page.getByTestId("save-wait-stay");
+  await expect(stay).toBeFocused();
+  expect((await stay.boundingBox())!.height).toBeGreaterThanOrEqual(24);
+  await page.keyboard.press("Enter");
+  await expect(panel).toBeHidden();
+  await page.keyboard.type("y");
+  await expect(first).toHaveText("line 1xy");
 });
 
 // #422 (FR-EDT-01, FR-VLT-05, NFR-REL-01, NFR-USE-01): what the compare view covers takes no key, and closing the
