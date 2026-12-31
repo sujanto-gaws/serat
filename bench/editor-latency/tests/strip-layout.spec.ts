@@ -721,6 +721,19 @@ for (const [width, height] of SMALL) {
     await expect(page.locator("#pane-context")).toBeHidden();
     await expect.poll(() => focusIn(page)).toBe("editor");
 
+    // A search that is over leaves nothing behind: in a flyover that was already up, Esc closes the search only.
+    await page.keyboard.press("Control+Shift+F");
+    await expect(page.locator("#pane-context input")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Control+3");
+    await expect.poll(() => focusIn(page)).toBe("pane-context");
+    await page.keyboard.press("Control+Shift+F");
+    await expect(page.locator("#pane-context input")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#pane-context")).toBeVisible();
+    await expect(page.getByTestId("backlinks")).toBeFocused();
+    await page.keyboard.press("Control+2");
+
     // Focus that cannot go back where it was goes to the editor: the tree, hidden by the search's own flyover,
     // and <body>.
     await page.keyboard.press("Control+1");
@@ -789,6 +802,12 @@ test("a title bar button the growing window hides leaves its focus to the editor
 
 test("search opened beside a docked tree, the window shrunk before Esc: focus is not lost", async ({ page }) => {
   await open(page, "all", 1280);
+  // A search run in a small window before, and closed: it has no say in this one.
+  await resize(page, 640, 320);
+  await page.keyboard.press("Control+Shift+F");
+  await expect(page.locator("#pane-context input")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await resize(page, 1280);
   await page.keyboard.press("Control+1");
   await expect.poll(() => focusIn(page)).toBe("pane-tree");
   await page.keyboard.press("Control+Shift+F");
@@ -848,6 +867,17 @@ for (const [width, height] of SMALL) {
       await expect(panel).toHaveAccessibleName(p.name);
       await page.keyboard.press("ArrowDown");
       await expect.poll(() => panel.evaluate((e) => e.scrollTop), { message: `${p.panel}: ArrowDown` }).toBeGreaterThan(0);
+      // Still first: a key pressed while the arrow's smooth scroll runs is dropped.
+      await expect
+        .poll(
+          async () => {
+            const at = await panel.evaluate((e) => e.scrollTop);
+            await page.waitForTimeout(100);
+            return (await panel.evaluate((e) => e.scrollTop)) - at;
+          },
+          { message: `${p.panel}: stands still` },
+        )
+        .toBe(0);
       await page.keyboard.press("End");
       await expect
         .poll(() => panel.evaluate((e) => e.scrollHeight - e.clientHeight - e.scrollTop), { message: `${p.panel}: End` })
