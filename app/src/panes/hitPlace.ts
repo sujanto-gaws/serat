@@ -98,12 +98,21 @@ export function blockOf(hit: SearchHit): (HitLocation & { kind: "note" }) | null
   return at?.kind === "note" && (hit.kind !== "asset" || hit.sidecar_path !== null) ? at : null;
 }
 
+/**
+ * Whether the row and the status strip must call the place approximate. In a binary the stat is the
+ * only check, so one that was not made (`changed_since_indexed` null or absent) cannot vouch for the
+ * place. A note is checked again by hash when it opens.
+ */
+export function mayHaveChanged(hit: SearchHit): boolean {
+  return hit.location?.kind === "asset" ? hit.changed_since_indexed !== false : hit.changed_since_indexed === true;
+}
+
 /** What the host opens for an asset: `null` for a note, including a sidecar opened at its block. */
 export function assetHitOf(hit: SearchHit): AssetHit | null {
   const at = hit.location;
   if (blockOf(hit) || (at === null && hit.kind !== "asset")) return null;
   return {
     place: at?.kind === "asset" ? { locator: at.locator, heading_path: at.heading_path, mime: hit.mime ?? null } : null,
-    approximate: hit.changed_since_indexed === true,
+    approximate: mayHaveChanged(hit),
   };
 }
