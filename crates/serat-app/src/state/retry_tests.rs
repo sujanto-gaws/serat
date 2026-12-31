@@ -260,6 +260,14 @@ fn a_try_after_the_cause_is_gone_ends_ready_inside_the_same_vault() {
     assert_eq!(state.vault_id().as_deref(), Some(id.as_str()));
     // The note is still registered: its base still saves.
     assert_eq!(state.editor().expect("editor").buffers().open_count(), 1);
+    let changes = || {
+        log.lock()
+            .expect("log")
+            .iter()
+            .filter(|seen| matches!(seen, Seen::Changed))
+            .count()
+    };
+    let before = changes();
     state
         .save_patch(&SavePatchArgs {
             path: NOTE.into(),
@@ -272,6 +280,8 @@ fn a_try_after_the_cause_is_gone_ends_ready_inside_the_same_vault() {
         })
         .expect("save");
     wait_until("the save in the index", || finds(&state, "wombat", NOTE));
+    // The new writer announces what it commits.
+    wait_until("index://changed for the save", || changes() > before);
     drop(dir);
 }
 
@@ -537,7 +547,9 @@ fn a_folder_swapped_during_the_wait_for_the_lock_ends_the_wait() {
     retry_with(
         &state,
         &id,
-        SeratIndexOpen::default().with_retry(Duration::from_millis(10), Duration::from_secs(60)),
+        // A long pause between two looks, and the folder is swapped inside it. A swap
+        // between a look and the lock is the case the design leaves (architecture §3.4).
+        SeratIndexOpen::default().with_retry(Duration::from_secs(1), Duration::from_secs(60)),
     );
     wait_until("the wait", || {
         statuses_from(&log, from).iter().any(|s| {
@@ -548,12 +560,7 @@ fn a_folder_swapped_during_the_wait_for_the_lock_ends_the_wait() {
         })
     });
     let away = swap(&dir);
-    // The wait may look between the two renames, and then there is no folder.
-    let said = message(ending(&log, from));
-    assert!(
-        said == OTHER_FOLDER || said.starts_with(NO_FOLDER),
-        "{said}"
-    );
+    assert_eq!(message(ending(&log, from)), OTHER_FOLDER);
     assert!(is_empty(&dir));
     other.close().expect("close");
     swap_back(&dir, &away);
@@ -603,8 +610,21 @@ fn a_vault_without_an_identity_opens_and_is_tried_again() {
 #[test]
 fn a_try_starts_the_watch_again() {
     let (state, log, dir, id, held) = unavailable("dead-watch", OpenHooks::default());
+    let tree: Arc<Mutex<String>> = Arc::default();
+    let sent = Arc::clone(&tree);
+    state
+        .open_tree(Arc::new(move |message| {
+            sent.lock().expect("tree").push_str(&format!("{message:?}"));
+            true
+        }))
+        .expect("tree");
+    wait_until("the first walk", || {
+        tree.lock().expect("tree").contains("WalkSettled")
+    });
     let watch = state.open_lock().as_ref().expect("open").walk.rewatch();
     watch.end_watch();
+    // Nothing is watching: only comparing the whole vault can find this.
+    std::fs::write(dir.join("missed.md"), "# missed\n").expect("write");
     drop(held);
     assert_ready(retry(&state, &log, &id));
     let (_, indexer, _) = parts(&state);
@@ -614,5 +634,8 @@ fn a_try_starts_the_watch_again() {
     std::fs::write(dir.join("outside.md"), "# axolotl\n").expect("write");
     wait_until("the change from outside", || {
         finds(&state, "axolotl", "outside.md")
+    });
+    wait_until("the tree to hear of the missed file", || {
+        tree.lock().expect("tree").contains("missed.md")
     });
 }
