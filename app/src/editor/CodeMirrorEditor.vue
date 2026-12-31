@@ -570,7 +570,9 @@ function applyChange(b: EditorBuffer, change: Extract<ExternalChange, { kind: "c
 /** The disk text behind a conflict: derived from the edit script when there is
  * one, else read (and verified) from disk. */
 async function diskTextFor(b: EditorBuffer, c: ExternalConflict): Promise<{ text: string; hash: string } | null> {
-  if (c.change) {
+  // Only over the base they were made against: a save or a recreation answered since has moved it, and the same
+  // positions would then name other text (#454).
+  if (c.change && c.change.base_hash === b.baseHash) {
     try {
       return { text: externalChangeSet(b.baseText, c.change.edits).apply(b.baseText).toString(), hash: c.newHash };
     } catch {
