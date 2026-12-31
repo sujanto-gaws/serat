@@ -114,7 +114,7 @@ pub(crate) fn is_block_header(value: &str) -> bool {
 }
 
 /// The same with an indent written, `>2`: a block text only if lines are below.
-fn is_indent_header(value: &str) -> bool {
+pub(crate) fn is_indent_header(value: &str) -> bool {
     let rest = value.trim_start_matches(['|', '>']);
     let digits = rest.chars().filter(|c| matches!(c, '1'..='9')).count();
     let chomps = rest.chars().filter(|c| matches!(c, '+' | '-')).count();

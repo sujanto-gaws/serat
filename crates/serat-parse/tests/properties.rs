@@ -64,6 +64,14 @@ fn values_are_kept_as_written_without_keys_or_comments() {
         ("f: [don't,\n  b # c\n]\n", "[don't,\nb\n]"),
         // A list nobody closed ends at the next key.
         ("f: [a,\nnext: n # c\n", "[a,\nn"),
+        // Only digits and signs after `>` or `|` is text, not a header, unless it is one
+        // with an indent digit and lines are below it.
+        ("n: > 50\n", "> 50"),
+        ("when: > 2026-01-01\n", "> 2026-01-01"),
+        ("k: >5 # c\n", ">5"),
+        ("l:\n- > 7\n- |9 9\n", "> 7\n|9 9"),
+        ("b: |2\n  x\nk: >-\n  y\nm: >\nn: 1\n", "x\ny\n1"),
+        ("b:\n  >2\n  x\n", "x"),
         // A key Serat does not accept leaves the line whole.
         ("due date: 2026-01-01\n", "due date: 2026-01-01"),
     ] {
