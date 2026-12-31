@@ -265,7 +265,7 @@ function showInViewer(path: string): void {
   if (hit?.place && hit.approximate) store.setMark(APPROXIMATE_FILE_MARK);
 }
 
-const APPROXIMATE_FILE_MARK = "approximate location \u2014 this file has changed since it was indexed";
+const APPROXIMATE_FILE_MARK = "approximate location \u2014 this file may have changed since it was indexed";
 const APPROXIMATE_NOTE_MARK = "approximate location \u2014 this note has changed since it was indexed";
 
 /** Takes the "approximate location" messages off the status strip, and leaves the others. */

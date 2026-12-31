@@ -39,9 +39,9 @@ describe("SearchPanel: where a hit is", () => {
     const w = await show([asset({ kind: "slide", slide: 3 }, "Terms", { changed_since_indexed: true })]);
     const row = w.get(".serat-hit");
     expect(row.get('[data-testid="hit-place"]').text()).toBe("Slide 3 · Terms");
-    expect(row.get('[data-testid="hit-approximate"]').text()).toBe("approximate — this file has changed since it was indexed");
+    expect(row.get('[data-testid="hit-approximate"]').text()).toBe("approximate — this file may have changed since it was indexed");
     expect(row.attributes("aria-label")).toBe(
-      "vendor.xlsx, Slide 3 · Terms: an indemnity, approximate — this file has changed since it was indexed",
+      "vendor.xlsx, Slide 3 · Terms: an indemnity, approximate — this file may have changed since it was indexed",
     );
   });
 
@@ -126,7 +126,7 @@ describe("SearchPanel: where a hit is", () => {
       asset(null, null, { ...unchecked, location: null, snippet: null }),
     ]);
     const [binary, ...others] = w.findAll(".serat-hit");
-    expect(binary.get('[data-testid="hit-approximate"]').text()).toBe("approximate — this file has changed since it was indexed");
+    expect(binary.get('[data-testid="hit-approximate"]').text()).toBe("approximate — this file may have changed since it was indexed");
     expect(binary.attributes("aria-label")).toContain("approximate");
     for (const row of others) expect(row.find('[data-testid="hit-approximate"]').exists()).toBe(false);
   });
