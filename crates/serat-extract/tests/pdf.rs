@@ -1,6 +1,6 @@
 //! The supervisor and the real PDF worker together (task #257): the fixture through a
 //! confined child, then from the cache. FR-BIN-05, FR-BIN-06, FR-BIN-08, NFR-PRF-09.
-#![cfg(any(target_os = "linux", windows))]
+#![cfg(any(target_os = "linux", all(windows, feature = "windows-workers")))]
 
 mod support;
 

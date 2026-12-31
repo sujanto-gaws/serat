@@ -163,15 +163,19 @@ jobs:
           set -euo pipefail
           cargo test -p serat-app --test windows_vault -- --nocapture
           cargo test -p serat-app --lib asset::tests::windows_only -- --nocapture
+          # Extraction as it ships (#258): without `windows-workers`, nothing is started
+          # and no profile is made. Before any step that turns the feature on.
+          cargo test -p serat-extract --test windows_off -- --nocapture
       # Task #258 (NFR-SEC-03, FR-BIN-07): the extraction confinement's probes and the PDF
-      # worker under it, printing what Windows answered. Also run by the step above; this
-      # one is for reading the log.
+      # worker under it, printing what Windows answered. Only with `windows-workers`: a
+      # build without it starts nothing, which `cargo test --workspace` above holds it to
+      # (tests/windows_off.rs, on a runner that has had no Serat).
       - name: Windows extraction confinement, with output
         if: always() && runner.os == 'Windows'
         env:
           # A probe with no internet for its control arm fails instead of skipping.
           SERAT_WINDOWS_STRICT: "1"
-        run: cargo test -p serat-extract --lib --test windows --test pdf --no-fail-fast -- --nocapture --test-threads=1
+        run: cargo test -p serat-extract --features windows-workers --lib --test windows --test pdf --no-fail-fast -- --nocapture --test-threads=1
   # Task #258, ADR-0024 Amendment 9 section 5: two measurements that change the machine
   # they run on, so they have a job and a runner of their own, started by hand only. Not in
   # `gate`: they are repeated when the image, win-custody or the container's making changes,
@@ -206,7 +210,7 @@ jobs:
             try { Stop-Service -Name mpssvc -Force -ErrorAction Stop; "RESULT: mpssvc stopped" }
             catch { "RESULT: mpssvc could not be stopped: $_" }
             "RESULT: during: $(Read-State)"
-            cargo test -p serat-extract --lib -- loopback_is_refused an_outbound_connection_is_refused a_name_lookup_is_refused --nocapture --test-threads=1
+            cargo test -p serat-extract --features windows-workers --lib -- loopback_is_refused an_outbound_connection_is_refused a_name_lookup_is_refused --nocapture --test-threads=1
             if ($LASTEXITCODE -ne 0) { throw "a network probe was not refused with the firewall off" }
           } finally {
             if ((Get-Service -Name mpssvc).Status -ne "Running") { Start-Service -Name mpssvc }
@@ -268,6 +272,7 @@ jobs:
           rustup show
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --target x86_64-pc-windows-gnu --workspace --tests
+      - run: cargo check --target x86_64-pc-windows-gnu -p serat-extract --features windows-workers --tests
 
   # Task #119: the npm half of NFR-SEC-07 (US-42, NFR-PRF-08): app/'s dependencies are audited,
   # licence-checked and registry-only, per /npm-deny.json (the npm counterpart of deny.toml).

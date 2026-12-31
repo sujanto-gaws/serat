@@ -33,7 +33,7 @@
 # If either still prints True after a minute, that is a failure: report it, and run the
 # command the script printed. A closed window cleans up nothing else, so afterwards delete
 # the folders serat-check-* in %TEMP% and, from the checkout,
-#   cargo test -p serat-extract --lib -- --ignored delete_the_containers
+#   cargo test -p serat-extract --features windows-workers --lib -- --ignored delete_the_containers
 #
 # Microsoft's page "Collecting User-Mode Dumps" does not say whether the LocalDumps key,
 # which has to exist above probe.exe, turns dumps on for every program with its defaults
@@ -571,7 +571,7 @@ function Invoke-Crash([string] $arm, [string] $dumpFolder) {
     $since = (Get-Date).AddSeconds(-1)
     $env:SERAT_MARKER = $marker
     $env:SERAT_CRASH_ARM = $arm
-    $ran = Invoke-Cargo @("test", "-p", "serat-extract", "--lib", "--", "--ignored", "an_abort_holding_a_marker", "--nocapture")
+    $ran = Invoke-Cargo @("test", "-p", "serat-extract", "--features", "windows-workers", "--lib", "--", "--ignored", "an_abort_holding_a_marker", "--nocapture")
     Remove-Item Env:\SERAT_MARKER, Env:\SERAT_CRASH_ARM
     # Windows Error Reporting may still be writing after the process has ended.
     Start-Sleep -Seconds 45
@@ -669,7 +669,7 @@ try {
         }
         $env:CARGO_TARGET_DIR = Join-Path $work "target"
         try {
-            if (Invoke-Cargo @("test", "-p", "serat-extract", "--lib", "--test", "windows", "--test", "pdf", "--no-fail-fast", "--", "--test-threads=1", "--nocapture")) {
+            if (Invoke-Cargo @("test", "-p", "serat-extract", "--features", "windows-workers", "--lib", "--test", "windows", "--test", "pdf", "--no-fail-fast", "--", "--test-threads=1", "--nocapture")) {
                 Add-Result "PASS" "the probes and the confined workers' tests"
             } else {
                 Add-Result "FAIL" "the probes and the confined workers' tests"
@@ -682,7 +682,7 @@ try {
                 Where-Object { $_.Name -ne "serat-extract-spike.exe" } |
                 Copy-Item -Destination $user
 
-            $extract = @("test", "-p", "serat-extract", "--test", "windows", "--", "--ignored", "every_format_extracts_from_the_installed_folder", "--nocapture")
+            $extract = @("test", "-p", "serat-extract", "--features", "windows-workers", "--test", "windows", "--", "--ignored", "every_format_extracts_from_the_installed_folder", "--nocapture")
             $env:SERAT_WORKER_DIR = $user
             if (Invoke-Cargo $extract) { Add-Result "PASS" "seven formats, workers in a user folder" }
             else { Add-Result "FAIL" "seven formats, workers in a user folder" }
@@ -747,7 +747,7 @@ try {
             }
         } finally {
             # Only what this run made: a container that was there before is left.
-            if (-not $had -and -not (Invoke-Cargo @("test", "-p", "serat-extract", "--lib", "--", "--ignored", "delete_the_containers"))) {
+            if (-not $had -and -not (Invoke-Cargo @("test", "-p", "serat-extract", "--features", "windows-workers", "--lib", "--", "--ignored", "delete_the_containers"))) {
                 Add-Result "FAIL" "clean-up: the containers serat.extraction and serat.extraction.test are still there"
             }
             Remove-Item Env:\SERAT_WORKER_DIR, Env:\CARGO_TARGET_DIR -ErrorAction SilentlyContinue

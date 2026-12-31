@@ -100,7 +100,7 @@ function Get-Excluded-Value([string] $path) {
 # The test binary and the probe, built before the first crash: a build would fall into a
 # crash's time. The test builds the probe again itself and finds it done.
 function Build-Probe {
-    $lines = & cargo test -p serat-extract --lib --no-run --message-format=json
+    $lines = & cargo test -p serat-extract --features windows-workers --lib --no-run --message-format=json
     if ($LASTEXITCODE -ne 0) { throw "the test binary did not build" }
     $exe = $lines | ForEach-Object { try { $_ | ConvertFrom-Json } catch { } } |
         Where-Object { $_.reason -eq "compiler-artifact" -and ($_.target.name -replace "-", "_") -eq "serat_extract" -and @($_.target.kind) -contains "lib" -and $_.profile.test -and $_.executable } |

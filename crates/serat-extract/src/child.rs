@@ -314,7 +314,7 @@ fn wait_exit(
 /// Run one worker over one file, writing the block messages into `entry` as they pass.
 pub(crate) fn run(job: Job<'_>, entry: &mut Pending) -> Verdict {
     if !platform::SUPPORTED {
-        return unconfined("this platform has no confinement".to_owned());
+        return unconfined(platform::UNSUPPORTED.to_owned());
     }
     let io_failure = || Verdict::failed(FailureKind::Io, false);
     let wall_clock = Duration::from_millis(job.limits.wall_clock_ms);
