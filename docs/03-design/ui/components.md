@@ -1,6 +1,6 @@
 # Component inventory — P1
 
-Owner: frontend-designer. Tokens referenced below are from `tokens.json`. Every component that carries text states which type family it uses, because that choice is not incidental in this system (see tokens.json `meta.principles`).
+Owner: frontend-designer. Tokens referenced below are from `tokens.json`. Every component is drawn in both themes (NFR-USE-03, NFR-USE-02; *Themes* below). Every component that carries text states which type family it uses, because that choice is not incidental in this system (see tokens.json `meta.principles`).
 
 §9 adds the P2 field and cell components.
 
@@ -40,6 +40,7 @@ Cited requirement IDs are the ones a component exists to satisfy; screen specs i
 **Tree row** (`layout.row-height-tree`, `typography.ui`)
 - States: default, hover (`bg-surface-sunken`), selected (`bg-selected`, left 2px indigo rail instead of a full highlight box — keeps the row's text legible and avoids the "everything is a rounded card" tell), open-in-editor (bold weight, not colour, so colour stays reserved for interaction), pending (row painted with a 1px dashed `border-hairline` folder icon and no chevron until its listing lands — ADR-0015 §4), dragging (opacity 0.6, drop-target line in `accent-interactive`).
 - Kind glyphs: folder (chevron + closed/open folder), note (the two-strip lontar mark reduction, 16px), asset (format-specific glyph: PDF, image, generic), **paired asset+sidecar** (asset glyph with a small brass dot at 4 o'clock — the one place a non-error, non-unsaved use of brass appears, meaning "this entry carries a metadata note folded into it").
+- At ad90b5f the tree draws the rail only: the hover and selected washes are not built.
 - Unsaved indicator: a brass dot to the left of the note name, replacing the kind glyph's position only while dirty (goal: one signal, not a glyph plus a dot).
 - Depth: 16px indentation per level, no vertical guide rules (rules read as a spreadsheet; indentation alone is legible at ≤ 6 levels, which covers the benchmark vault's shape).
 
@@ -67,9 +68,9 @@ Cited requirement IDs are the ones a component exists to satisfy; screen specs i
 
 ## 4. Binary viewers
 
-**PDF viewer chrome**: toolbar (`ui`, `small` icons) with page field (mono, editable, `Enter` jumps), page count, zoom, fit-width/fit-page toggle. Canvas area on `bg-surface-sunken`. See `binary-viewers.md`.
+**PDF viewer chrome**: toolbar (`ui`, `small` icons) with page field (mono, editable, `Enter` jumps), page count, zoom, fit-width/fit-page toggle. Canvas area on `bg-surface-sunken`; the page itself is `surface-page`, white in both themes. Toolbar button text is `text-primary`, so it does not take the webview's own button colour. See `binary-viewers.md`.
 
-**Image viewer chrome**: toolbar with zoom percentage (mono), fit/100%/zoom-to-selection. Checkerboard backdrop (`neutral.200`/`neutral.100` 8px check) behind transparent images — the one place a textured background is allowed, because it is information (this image has alpha), not decoration.
+**Image viewer chrome**: toolbar with zoom percentage (mono), fit/100%/zoom-to-selection. Checkerboard backdrop (`surface-checker` squares of 8px over the stage) behind transparent images — the one place a textured background is allowed, because it is information (this image has alpha), not decoration.
 
 **Rendering rule for every image, everywhere it appears** (the image viewer, an editor embed, a split-preview render, a folded tree-row thumbnail if one ever exists): a plain `<img src="serat-asset://…">`, and nothing else — never `<object>`, `<iframe>`, inline SVG markup, or a sanitised HTML string inserted via `v-html`/`innerHTML`. This is one rule stated once here rather than re-derived per screen; `editor.md` and `binary-viewers.md` both point back to it. It holds for every raster and vector format alike, including SVG, which is otherwise the one image format capable of carrying script — `<img>` never executes an SVG's scripts, `<object>`/`<iframe>` can.
 
@@ -79,7 +80,7 @@ Cited requirement IDs are the ones a component exists to satisfy; screen specs i
 
 Shared chrome for `command-palette.md` and `quick-switcher.md`:
 - **Every floating layer takes this recipe**: the tree context menu, the external-edit notice, tooltips and the editor's floating bars use `--serat-surface-overlay` (one step lighter than the page in dark, where the shadow is `none`), `--serat-elevation-overlay` and a 1px `--serat-border-hairline`. They never use `--serat-surface-raised` (#F3F4F1, equal to the app background), which is for in-flow tints such as the callout body.
-- Card: `bg-overlay`, `radius.md`, `elevation.overlay`, 1px `border-hairline`. Centred horizontally, upper-third vertically (never true centre — true centre reads as a modal that owns the whole window; upper-third reads as a tool you summon and dismiss).
+- Card: `bg-overlay`, `radius.md`, `elevation.overlay`, 1px `border-hairline`. In dark the shadow is `none`, and the lighter ground and the hairline carry the edge. The `scrim` role (clear in light, a dimming ink in dark) is **not built**: the layer behind the card is clear in both themes. Centred horizontally, upper-third vertically (never true centre — true centre reads as a modal that owns the whole window; upper-third reads as a tool you summon and dismiss).
 - Input row: `typography.input`, `ui` family, no visible border once the card itself has the hairline — the input is the card, not a box inside it.
 - Result rows: `typography.ui`, icon + label + right-aligned metadata (mono, `small`/`micro`) + keybinding chip where relevant.
 - Matched characters: `color.role.accent-interactive`, `weight 600` — never a background highlight (a highlighted substring inside a highlighted row is the generic-AI tell; bolding the matched letters in the accent colour is legible and quieter).
@@ -244,13 +245,43 @@ Opening it has no default chord: `↵`/`Space` on the focused strip count, or th
 ## Accessibility baseline (applies to every component above)
 
 - Every interactive element reachable by `Tab`/`Shift+Tab` in visual order; overlays trap focus while open and return it to the invoking control on close.
-- Visible focus ring (`border.focus-ring`) on every focusable element — never `outline: none` without a replacement.
+- Visible focus indicator on every focusable element, never `outline: none` without a replacement (*Keyboard focus* below).
 - Colour is never the only carrier of a state: unresolved links get a dotted underline, conflicts get an icon and a label, errors get text, not just rust fill.
 - Hit targets ≥ 24×24px even where the visual glyph is 16px (tree row kind icons, chip close buttons).
 - `prefers-reduced-motion` collapses overlay open/close to opacity-only per `tokens.json` `motion.reduced-motion`.
 - All body/prose text meets 4.5:1 contrast against `bg-app`/`bg-surface`; `text-tertiary` is for disabled text and decorative marks only; counts, timestamps, paths and result metadata use `text-secondary`. Both themes: pairs and ratios in `theme-matrix.md`.
 - A selected row (tree, overlay, search, backlinks) carries the 2px `accent-interactive` rail: the `bg-selected` wash alone is only 1.10 to 1.51:1 against its grounds.
 - Focus on the title bar uses `titlebar-text`, not `border-focus`.
+
+## Themes (NFR-USE-03, US-38)
+
+- Components read roles only. A theme is one reassignment of the roles, so a component needs **no dark rule of its own**. A literal colour, or a ramp or brand variable, outside `tokens.css` fails `app/src/styles/literals.test.ts`.
+- System follows the OS; Light and Dark are forced by `data-theme` on the root (`index-state-copy.md`, *The theme control*). Each theme sets `color-scheme` and `accent-color`, so native controls and scrollbars follow. CodeMirror's `darkTheme` facet follows too.
+- What differs by more than a colour value: the overlay shadow is `none` in dark; `text-on-indigo` is paper in light and ink in dark; PDF pages stay white and images are not recoloured.
+- Every pair and ratio is in `theme-matrix.md`, checked by `app/src/styles/contrast.test.ts`.
+- Not built: the `scrim` behind overlays (§5); `forced-colors` and `prefers-contrast` rules (P5, theming study task 11).
+
+## Keyboard focus (NFR-USE-02)
+
+**The ring** is `outline: var(--serat-focus-ring)` with `outline-offset: var(--serat-focus-ring-offset)`: 2px `border-focus`, at least 3:1 on every ground in both themes (`theme-matrix.md`; `border-focus` has the value of `text-link`, so the text table covers the grounds the component table does not list) except two: the light title bar (1.00:1; its row below covers it) and the white PDF page (`surface-page`) in dark (2.00:1; nothing on the page takes focus today, so anything that later does needs its own ring). No new token is needed.
+
+### What to build
+
+**Not built at ad90b5f** unless the *Today* column says so; what is not built is P5, task #372 (NFR-USE-02 is P5).
+
+| Surface | Rule | Today |
+|---|---|---|
+| Everything focusable | One global rule in `style.css`: `:focus-visible` draws the ring | Not built. Unstyled controls show the webview's default ring, whose contrast nobody has checked |
+| Title bar | `.titlebar :focus-visible` takes `outline-color: var(--serat-titlebar-text)` | Not built; the light ring would be the bar's own indigo |
+| Scrolling or clipped containers and rows: viewer pane, PDF and image viewers, online-only pane, compare view, backlinks list | `outline-offset: -2px`, so the ring is not clipped | The PDF and image viewers and the compare view have `outline: none` and nothing in its place; so does the backlinks list while it is the tab stop |
+| Tree (`aria-activedescendant`) | While the tree has `:focus-visible`, the active row takes the ring, inset. The rail alone stays when focus is elsewhere | Not built: the rail looks the same with and without focus |
+| Selected or active row in an overlay, the tree context menu, search results and backlinks | The 2px `accent-interactive` rail on the `bg-selected` wash | Not built: the wash alone, 1.10 to 1.51:1 against its ground. A row that takes DOM focus also shows the webview's ring |
+| Overlay input | An inset 2px `border-focus` underline instead of the ring | Built |
+| Editor | The 2px `accent-interactive` caret is the indicator; no ring around the pane | Built |
+| Strip text buttons (theme, extraction) and prose links | The ring | Built |
+| Other strip text buttons (names not shown, online only, settings) | The ring, from the global rule | Underline and `text-primary`, with the webview's ring |
+| Query block, callout title | The ring | Built (the same 2px `border-focus`, written out) |
+| Comment at `app/src/editor/livePreview.css:62`, and the same line of `live-preview.css` (the two change together) | It says what the Editor row says | It says the pane carries the focus ring, which it does not |
 
 ---
 
