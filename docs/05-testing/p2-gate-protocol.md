@@ -3,7 +3,7 @@ project: Serat
 artifact: P2 gate protocol
 phase: 05-testing
 owner: test-engineer
-serves: FR-STR-06, FR-STR-07, FR-STR-08, FR-STR-09, FR-STR-10, FR-VIW-05, FR-VIW-06, FR-VIW-07, FR-VIW-08, FR-EDT-08, FR-VLT-06, FR-NAV-08, FR-BIN-05, FR-BIN-06, FR-BIN-07, FR-BIN-08, FR-BIN-09, FR-BIN-10, FR-BIN-19, NFR-PRF-05, NFR-PRF-09, NFR-MNT-03, NFR-REL-01, NFR-REL-03, NFR-SEC-03, NFR-CMP-01, NFR-CMP-02, NFR-USE-03, US-11, US-12, US-13, US-14, US-38
+serves: FR-STR-06, FR-STR-07, FR-STR-08, FR-STR-09, FR-STR-10, FR-VIW-05, FR-VIW-06, FR-VIW-07, FR-VIW-08, FR-EDT-08, FR-VLT-06, FR-NAV-08, FR-BIN-05, FR-BIN-06, FR-BIN-07, FR-BIN-08, FR-BIN-09, FR-BIN-10, FR-BIN-19, FR-STR-12, FR-LNS-05, FR-LNS-06, US-15, US-28, NFR-PRF-05, NFR-PRF-09, NFR-MNT-03, NFR-REL-01, NFR-REL-03, NFR-SEC-03, NFR-CMP-01, NFR-CMP-02, NFR-USE-03, US-11, US-12, US-13, US-14, US-38
 cites: C-03, C-04, C-06, ADR-0008, ADR-0010, ADR-0019, ADR-0022, ADR-0024
 ---
 
@@ -17,11 +17,11 @@ All evidence is taken on one **gate head**, a single commit on `main` named in t
 
 ## 1. What counts as a Dataview query
 
-- **DQL only:** a fenced `dataview` block. `dataviewjs` blocks and inline `$=` expressions are JavaScript, which C-03 forbids; owner decision D3 puts them outside the gate. They are counted and listed in the report, and they decide nothing.
-- **The population is the owner's export** (D2) in `bench/compat/dataview/` *(planned)*: one plain file per block, with the path of the note it came from. The population is not the DQL language, not the conformance fixture and not the mapping table.
-- **Completeness is checked.** The owner states that the export holds every DQL block in the vault. The report records the number of `dataview` fences found in the vault on the day of export beside the number of entries. Identical query texts may share one case, and every occurrence is still counted.
+- **DQL only:** a fenced `dataview` block or an inline DQL expression (`= this.x`). `dataviewjs` blocks and inline `$=` expressions are JavaScript, which C-03 forbids; owner decision D3 puts them outside the gate. They are counted and listed in the report by number, and they decide nothing.
+- **The population is the owner's export** (D2): every DQL block and every inline DQL expression in the vault. The original export stays private, because the repository is public. Only copies without note names or paths go into `bench/compat/dataview/` *(planned)*, as plain files (owner, 2026-12-31, #362; section 1.1). The population is not the DQL language, not the conformance fixture and not the mapping table.
+- **Completeness is checked.** The owner states that the export holds every DQL block and every inline DQL expression in the vault. The report records, as numbers only, the `dataview` fences and the inline `=` expressions found in the vault on the day of export, each beside the number of entries of that kind, and the `dataviewjs` fences and `$=` expressions counted apart. Identical query texts may share one case, and every occurrence is still counted.
 - **The corpus is frozen** at a commit named in the report. A query the owner writes later, including during the week of section 3, is added to the corpus and judged like the others.
-- **Inline DQL (`= this.x`)** is not a fenced block. Its gap name is `inline-query` (conformance.md §5.2). Whether the export includes it is open question 1.
+- **Inline DQL is in the population** (owner, 2026-12-31, open question 1). Its only entry in `conformance.md` §5.2 is the gap `inline-query`: "A rendering feature, not a query. FR-STR-10 covers fenced blocks". So as the list stands, every inline expression ends as a gap under that name, whatever it computes, because SQ renders fenced blocks only. An `sq` block that returns the same value does not map it, since it does not put the value into the prose. If the vault holds any, GO therefore needs the owner's written acceptance of `inline-query` for those entries, unless Serat gains an inline rendering, which no P2 requirement asks for today. Neither is decided here. An expression that also falls under another gap (for example `date-format`) is recorded under both, so that accepting one hides nothing.
 
 Each entry ends in exactly one of these states:
 
@@ -37,18 +37,42 @@ Each entry ends in exactly one of these states:
 
 Fixtures are synthetic. No note content from the owner's vault is copied into the repository to build one.
 
+### 1.1 The copies
+
+The owner decided that the original stays private and that only copies without note names or paths go into the repository. **The procedure below is the test-engineer's way of doing that, not an owner decision.** It can be changed without a ruling as long as the decision still holds.
+
+- **Where it runs.** A script *(planned)* in `bench/compat/dataview/` *(planned)* runs on the owner's machine. It reads the vault and writes the private originals, a private map and the copies. The private files (originals, map, the leak check's hit list and the text-search output) hold real names: they are kept in a folder outside any checkout and outside the vault, and never enter the repository, a CI job or a report.
+- **Everywhere else, numbers and placeholders only.** A name can also leak through a commit message, a branch name, pull request text, a new gap row in `conformance.md` §5.2, a fixture, the corpus table or the owner's written acceptances. All of these use numbers and placeholders only, and the leak check runs on them too.
+- **Only the owner can check** the backwards proof and the counts below, because only the owner has the originals.
+- **`dataviewjs` blocks** and `$=` expressions are counted only, never copied.
+- **Numbers.** Each occurrence gets a number (`q001`, `q002`, ...), never reused. The private map records, for each number, the note it came from and its place there. Only the owner can turn a number back into a note.
+- **What is replaced.** Every note name, folder name, path, heading or block reference in a link, and alias that names a note, wherever it stands: a `FROM` source, a `[[link]]`, a string such as `file.name = "..."`, a column heading, a comment. A date used as a note name becomes another date in the same format. Any other private text in a string is replaced the same way, if the owner wishes.
+- **What keeps the shape.** One original always becomes the same placeholder, in every entry, and two originals never share one. The number of path segments is kept. Where the original has a space, a non-ASCII letter, a quote character or a difference of ASCII case, the placeholder has one too in the same place, and a non-ASCII letter is replaced by a different one. Where a query matches part of a name (`contains`, `startswith`), the part and the names that hold it are replaced so that the match still holds. Keywords, functions, field names, tags and layout are not touched; a name that stands in one of those places goes to the owner before anything is committed.
+- **Facts the text does not carry** are recorded beside the number in a manifest *(planned)*: whether a quoted source is a folder or one file (they map to different SQ), whether the query reads `this`, its kind (block or inline), and which occurrences share a copy.
+- **Proof of the same shape.** The script applies the map backwards to each copy, and the result must equal the private original byte for byte. It also refuses a replacement outside a string, a link or a comment. The owner reports only how many numbers passed, out of how many.
+- **Leak check.** Before a commit, the script searches the copies, the manifest, the SQ written from them and the other texts named above for every note name and folder name in the vault and every original in the private map: fragments (`contains(file.name, "Acme")`), headings, block references, aliases, attachment names, and links to notes that no longer exist or never did. The search ignores case and Unicode normalisation form. The owner judges each hit (a note called `status` and a field called `status` is not a leak). Nothing is committed with a hit unjudged.
+- **Completeness.** The script counts the vault's `dataview` fences (backtick and tilde, inside callouts and lists too) and its inline expressions, using the inline prefixes set in Dataview's settings. The owner checks the counts against a plain text search of the vault and explains any difference (a fence quoted inside another fence is not a query). The report has the numbers, not the search output.
+
 ## 2. Evidence per clause
 
 ### 2.1 Clause 1: Dataview parity (FR-STR-06..10, US-11, US-12, US-13)
 
-1. **Corpus table:** every entry with its state, SQ text or gap name, and the owner's acceptance.
+1. **Corpus table:** every entry by number with its state, SQ text (with the copy's placeholders) or gap name, and the owner's acceptance.
 2. **Conformance runner** `bench/sq-conformance` (#278), run on the gate head under `conformance.md` §1. It builds the fixture through serat-index, not from the prototype that generated the expected blocks. Every query case, refused case (code and position), warning case, provenance case (§4) and limit case (lowering.md §8) passes, and so do the corpus cases. The report states counts read from the run, not from the headings: it is the table `cargo run -p sq-conformance` prints (`TZ=UTC`), which the CI job `sq-conformance` writes to its summary. Owed cases are listed by task and are not passes. Until the executor (#276) is what runs the statement, the report says so.
 3. **One statement** (FR-STR-08, ADR-0010): the runner asserts that every compiled case leaves no remaining text after prepare.
 4. **No code execution** (FR-STR-09, C-03): Inspect. code-reviewer records that no grammar production admits user code and no evaluator or registered SQLite function is on the query path.
 5. **Embedded blocks** (FR-STR-10): an automated test that an `sq` block renders its result and updates after a source note changes.
-6. **Owner comparison:** **after** section 3's day-7 checks are recorded, the owner takes a clone of the vault and runs each mapped query in Serat (gate head) and the original in Obsidian, both on that clone, and compares the rows. Obsidian stays closed on the real vault, so the day-7 `.obsidian/` check is untouched. This scheduled comparison is not a logged reach. The mapping was not checked against a running Dataview (conformance.md §5), so this is its first check. A difference reopens the entry.
+6. **Owner comparison:** **after** section 3's day-7 checks are recorded, the owner takes a clone of the vault and runs each mapped query in Serat (gate head) and the original in Obsidian, both on that clone, and compares the rows. The original comes from the private export; the SQ is the committed text with the map applied backwards, which the script of section 1.1 does locally, and a query that reads `this` is run from the note the map records. The owner reports, per number, "same" or "different" with the kind of difference, without names or rows. A difference is reproduced on a synthetic fixture and reopens the entry. Obsidian stays closed on the real vault, so the day-7 `.obsidian/` check is untouched. This scheduled comparison is not a logged reach. The mapping was not checked against a running Dataview (conformance.md §5), so this is its first check.
 
-US-15 (rollups) maps to FR-STR-12, which is P3. Rollup cases in the suite still have to pass, because the grammar ships whole (ADR-0022 decision 7). US-15's acceptance is not claimed by this gate.
+**Rollups and task queries are P2** (owner, 2026-12-31, #362): FR-STR-12, FR-LNS-06 and the part of FR-LNS-05 they read, as Must, as the PRD's open question recommended. PRD v1.23 records that this part is the whole FR-LNS-05 row. So the gate claims them (section 4, item 8), and a corpus query that needs them is mapped or a gap like any other. The cases below are in `grammar/conformance.md` and run with item 2; they pass only if the gate-head run says so.
+
+| Criterion | Cases that evidence it | Missing |
+|---|---|---|
+| FR-STR-12, US-15: a sum over a project's five linked task notes equals the five estimates | `rollup-fields` (sum and count over linked notes), `rollup-in`, `rollup-in-where`, `rollup-after-limit`, `rollup-empty`, `rollup-kind-from-filter`, `rollup-count-undeclared`; refused: `two-hops`, `kind-sum-text`, `rollup-sum-undeclared` | No case has five linked task notes: the fixture has two task notes. A case or test with that setup is owed |
+| FR-LNS-06, US-28: tasks in 30 notes, an overdue query returns all of them with their source note | `from-tasks-all` (overdue, without a source-note column), `from-tasks` (with `note.title`, not an overdue query), `tasks-inherit-due`, `anchor-task` (`task_id` on every row) | No case has tasks in 30 notes (two notes of the fixture hold tasks), and none is overdue and returns the source note. Owed |
+| FR-LNS-05: status, text, due, owner and estimate reach a query | `from-tasks-all` (status, text, due, owner), `from-tasks` (estimate), `task-done` (done, marker), `task-due-only-dates`, `task-attribute-present`, `note-field-not-from-task` | Nothing at query level. The parser and index tests are not assessed here |
+
+US-28's criterion that a task can be ticked on a board is P3 (FR-VIW-02, FR-VIW-10). This gate does not claim it, and task rows are read-only in P2.
 
 ### 2.2 Clause 2: the hostile cell edit (FR-VIW-05..08, FR-EDT-08, FR-VLT-06, NFR-MNT-03, ADR-0008 Amendment 1)
 
@@ -134,13 +158,13 @@ Not a clause of the charter gate. It is P2 scope, so the phase exit rule of `tes
 
 Plan §8 D1 sets the order:
 
-1. **The P1 week runs first** under `p1-gate-protocol.md`. Implementation of workstream C (anything that changes the editor or the write path) waits until that week has finished (D1), so the week measures P1 as merged. The P2 report states the P1 week's dates, the P1 verdict, when workstream C implementation started and its first merge commit. Implementation that started or merged before the week ended is a breach of D1, and P2 is NO-GO until the owner rules on it in writing. If the change was in the build the P1 week ran, the ruling has to say whether that week is run again.
+1. **The P1 week runs first** under `p1-gate-protocol.md`. The owner has decided that it will be run, not waived; there is no start date yet (2026-12-31, #362). Implementation of workstream C (anything that changes the editor or the write path, cell editing included) keeps waiting until that week has finished (D1), so the week measures P1 as merged. The P2 report states the P1 week's dates, the P1 verdict, when workstream C implementation started and its first merge commit. Implementation that started or merged before the week ended is a breach of D1, and P2 is NO-GO until the owner rules on it in writing. If the change was in the build the P1 week ran, the ruling has to say whether that week is run again.
 2. **A P2 week** (plan §6.5) runs on a build of the gate head, on the real vault. It is 7 consecutive days and uses the P1 protocol's day-0 and day-7 NFR-CMP-01 procedure, log format and git checks. The log is `docs/05-testing/reports/p2-gate-log.md` *(planned)*.
 3. **During the week the owner:** runs the mapped queries in Serat, edits cells from a table on real notes including one undo, performs the PDF demonstration, and keeps type notes, inline fields and `sq` fences in use. The comparison with Dataview waits until after day 7 (2.1 item 6). Where FR-VLT-12 has not passed its tests, the vault stays local (RISK-015).
 4. **Day 7:** Obsidian reopens the vault with no configuration loss; type notes and inline fields read as plain Markdown and `sq` fences render as code (NFR-CMP-01, NFR-CMP-02).
 5. **After each day of cell edits** the owner checks the diff of the notes edited (git, or against `.serat/prewrite/`). A change outside the edited field is a defect.
 
-A reach for Obsidian or another tool is logged with its reason, as in P1. The charter's P2 gate does not require a week without Obsidian, so a reach alone does not fail P2, except a "defect (trust)" reach, made to check for corruption or loss (open question 3).
+A reach for Obsidian or another tool is logged with its reason, as in P1. Reaching for Obsidian in the P2 week fails it only when the reason is not trusting Serat with a note (owner, 2026-12-31, open question 3). Such a reach is logged as "defect (trust)", as in P1; a check of a note for corruption or loss is one.
 
 ## 4. GO / NO-GO
 
@@ -153,9 +177,9 @@ A reach for Obsidian or another tool is logged with its reason, as in P1. The ch
 5. For every budget in 2.4, a determinate, gate-eligible RM-1 figure within limit, and CI green where a job asserts that limit. No owed row is left (2.4). A reported row never blocks.
 6. The theme matrix test green.
 7. A completed P2 week with no NO-GO event, and day 7 passed.
-8. Every P2 requirement has a passing test or recorded inspection citing it. A Should or Could not shipped is listed with the owner's ruling (test-plan.md exit criteria).
-9. The P1 gate report carries a GO, or the owner rules in writing to carry P1 as a risk into P2's close; any D1 breach is ruled.
-10. Open questions 1 and 3 (section 6) are answered.
+8. Every P2 requirement has a passing test or recorded inspection citing it. A Should or Could not shipped is listed with the owner's ruling (test-plan.md exit criteria). The owner has ruled that these Shoulds may slip from P2 (2026-12-31, #362): FR-NAV-03, FR-EDT-04, FR-EDT-06, FR-NAV-05, FR-EDT-09, FR-LNS-08, FR-BIN-13, FR-BIN-14 and FR-BIN-20. Each one not shipped is still listed in the report. The ruling covers no other ID: any other Should or Could not shipped (FR-PLT-05 and FR-LNS-09 among them) needs its own.
+9. The P1 week has been run (owner, 2026-12-31: it will be run, not waived), and the P1 gate report carries a GO or the owner rules in writing to carry P1 as a risk into P2's close. Any D1 breach is ruled.
+10. Open questions 1 and 3 (section 6) are answered. Both were answered on 2026-12-31.
 
 **NO-GO events in the week:** lost or corrupted content; a byte changed outside an edited field; a binary modified; an NFR-CMP-01 failure; a "defect (trust)" reach. The cause is fixed and a new 7-day count starts. The report keeps every attempt.
 
@@ -178,7 +202,8 @@ The P2 budget numbers and every re-baseline input go to product-analyst and arch
 
 | Clause | IDs | Artefact | Task |
 |---|---|---|---|
-| Corpus and gaps | FR-STR-06, US-11, ADR-0022 | `bench/compat/dataview/` *(planned)*; `grammar/conformance.md` §5 | #233, #237; export owed (D2) |
+| Corpus and gaps | FR-STR-06, US-11, ADR-0022 | copies in `bench/compat/dataview/` *(planned)*, original private (§1.1); `grammar/conformance.md` §5 | #233, #237; export owed (D2) |
+| Rollups and task queries | FR-STR-12, FR-LNS-05, FR-LNS-06, US-15, US-28 (part) | `bench/sq-conformance`, cases of §2.1; five-task-note and 30-note cases owed | #278; #362 (scope); no task yet for the owed cases |
 | Conformance, one statement, types | FR-STR-06..08, US-11, US-12, ADR-0010 | `bench/sq-conformance` | #278; serat-sq #267; corpus #237 |
 | Type registry and fields under queries | FR-STR-07 | ADR-0021 and its Amendment 1 (#245); TC-031, `bench/budget/tests/registry_reload.rs`, `bench/budget/tests/coercion_table.rs` | #232, #240, #266 |
 | No code execution | FR-STR-09, C-03 | review record | not opened (B.2) |
@@ -198,9 +223,9 @@ The P2 budget numbers and every re-baseline input go to product-analyst and arch
 
 ## 6. Open questions
 
-Questions 1 and 3 must be answered before GO (section 4, item 10). The numbers are kept as first issued.
+Questions 1 and 3 had to be answered before GO (section 4, item 10). Both are closed. The numbers are kept as first issued.
 
-1. Are inline DQL expressions (`= this.x`) part of the population? D3 excludes only the JavaScript forms. If yes, the export must include them. (owner)
-3. Should a reach for Obsidian during the P2 week that is not about trust fail the gate? This protocol says no. (owner)
+1. **Closed 2026-12-31 (owner, #362): yes.** Are inline DQL expressions (`= this.x`) part of the population? They are included in the export. D3 excludes only the JavaScript forms. What this means for the gate is in section 1.
+3. **Closed 2026-12-31 (owner, #362): no, as this protocol says.** Should a reach for Obsidian during the P2 week that is not about trust fail the gate? It fails only when the reason is not trusting Serat with a note (section 3).
 
 **CI state of vitest (#247):** in CI, first run pending. Neither the theme matrix nor the front-end undo cases count as asserted until a hosted run is green; the Windows leg does not gate merges (it must still be green at the P2 gate, section 2.2).
