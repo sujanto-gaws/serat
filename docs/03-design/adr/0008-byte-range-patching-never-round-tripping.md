@@ -305,13 +305,15 @@ A second edit to a row waits until the index has re-read the first (§3). If the
 - **This vault's files:** the notice names each edit, and the file's place. `Dismiss` deletes exactly the files it showed.
 - **A file that cannot be read** is left as it is. The notice says so and gives its place. Only the user's `Remove` deletes it.
 - **A file whose vault is not at its old folder** (moved, renamed, deleted, or on a drive that is not connected) is reported in one line at launch, in whatever vault opens: the old folder, the number of edits, the file's place, `Remove` and `Not now`. The values are not shown there, because the webview showing one vault is not given another's text; the user opens the file to read them.
+- **`Not now` is remembered beside the file it is about.** serat-app creates an empty file with the same name plus `.later`, mode 0600 on Unix. It stops the launch line for that file, at this and later launches, and nothing else. It is deleted after its file is, and one left without its file is ignored and may be deleted, because it holds nothing. So the webview keeps no state, and the settings, which may be under version control, name no vault. If it cannot be created, `Not now` holds for this run only.
+- **A list that could not be saved to a file** is an entry with no place, for as long as the application runs. For the open vault the notice shows its values and says that they are in no file. In another vault it is reported at once, like a missing vault: the folder, the number, and that opening that vault before quitting is the way to see them. serat-app tries to write it again at each later close, the exit included. `Dismiss` drops it from memory. It cannot be put off.
 - **A command, `Show unwritten table edits`,** lists every file in the folder at any time, on the same terms.
 - **Serat never deletes one of these files by itself,** whatever its age. The user documentation names the folder on each platform.
 
 #### What is still lost
 
 - **A held edit when the front end is frozen or the process is killed** inside that window. serat-app never heard of the edit. Telling it of every held edit would close this, and is not worth a command for a window this short. NFR-REL-01 names crashes, so this is a gap in it, of the same kind as the last second of typing before a save.
-- **An edit left at exit when the file cannot be written.** Only stderr says so.
+- **An edit left at exit when the file cannot be written**, also at the last try. Only stderr says so.
 - **An edit past the 256 KiB.** The notice gives the number, not the values.
 
 ### Tests owed by the cell-editing task
@@ -320,10 +322,11 @@ A second edit to a row waits until the index has re-read the first (§3). If the
 - **Close:** a held edit is written when the index answers in time; it is recorded when the index does not, and the close still ends within the bound; unsaved text is saved first; an edit refused during the close is recorded; the event is sent with no note open after a cell write; the notice at the next open, and its dismissal; two closes in a row keep both lists; nothing is written under the vault; a file that cannot be written does not delay the close, and its values are not in the log.
 - **The folder:** on each platform it differs from the settings folder when compared without case, and neither is inside the other. On Unix the folder is 0700, also when it existed with a wider mode, and the file and its temporary file are 0600 from their creation.
 - **The files:** an unreadable file is unchanged after a close and after a dismissal, and is reported; a dismissal deletes only the files it showed; a file whose vault is gone is reported without its values and is still there after `Not now`; edits past the bound are counted; a name that is not in the folder's own listing is refused.
+- **`Not now` and memory:** `Not now` survives a restart, leaves the file as it is and does not hide a newer file; its marker goes with its file; a list that could not be saved is marked so, is reported after a vault switch, and is written at the next close if that is possible by then.
 
 ### Consequences
 
-**Positive.** Cell editing can start without panes, and panes need no change to a command. **Negative.** While panes have not shipped, one criterion of FR-EDT-08, a Must, is untested, and the P2 gate record says so. A folder outside the vault, two small commands and a notice exist for a rare case. Files that the user never removes stay for good. **Risk.** A buffer tied to the pane component would work today and break §1 rule 3 unseen, so the review of the cell-editing change checks for it.
+**Positive.** Cell editing can start without panes, and panes need no change to a command. **Negative.** While panes have not shipped, one criterion of FR-EDT-08, a Must, is untested, and the P2 gate record says so. A folder outside the vault, three small commands and a notice exist for a rare case. Files that the user never removes stay for good. **Risk.** A buffer tied to the pane component would work today and break §1 rule 3 unseen, so the review of the cell-editing change checks for it.
 
 ### Objections recorded
 

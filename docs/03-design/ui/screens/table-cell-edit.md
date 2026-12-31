@@ -250,7 +250,8 @@ Ruled in architecture.md §6.4; they land with `write_field`.
 | Edits not written at close | `FlushAckArgs.unwritten` (`path`, `field_key`, `value`, whole, 256 KiB together) and `unwritten_omitted` | No |
 | The notices and the command's list | `unwritten_edits` (per file: `id`, place, vault folder, open vault or not, present, readable, counts; edits for the open vault only) | No |
 | `Dismiss` and `Remove` | `dismiss_unwritten_edits(ids)` | No |
-| `Not now`, remembered across launches | **Not ruled.** The ids put off; an id carries no note text | No |
+| `Not now`, remembered across launches | `put_off_unwritten_edits(ids)`, and `put_off` on each entry (ADR-0008 Amendment 2 §3: an empty marker beside the file) | No |
+| A list that could not be saved to a file | An entry of `unwritten_edits` whose place is null | No |
 | Kind, `values`, `default` | `type_registry` | Yes; the command is not built |
 | Anchor (`base_hash`, `field_id`, `raw`, `count`), `patchable`, `save_patch` | as today | Yes |
 
