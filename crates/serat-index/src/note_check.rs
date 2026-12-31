@@ -71,9 +71,11 @@ pub enum TypeCheck {
     /// [`Violation::TypeCase`].
     Undeclared,
     /// Checked against the declaration in force, as far as the index could read both.
-    /// Two things give no warning of their own yet: a frontmatter value the parser
-    /// refuses (its key counts as absent), and a field the type note declares wrongly
-    /// (it is not checked, and only the type note says so).
+    /// Three things give no warning of their own yet: a frontmatter value the parser
+    /// refuses (its key counts as absent), a frontmatter value read in part, such as one
+    /// that continues on the next line or a block text (only what is on the key's own
+    /// line is checked), and a field the type note declares wrongly (it is not checked,
+    /// and only the type note says so).
     Checked,
     /// The type's notes are being re-coerced: no warnings, and that says nothing.
     Updating,

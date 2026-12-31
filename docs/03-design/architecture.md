@@ -1348,7 +1348,7 @@ NFR-PRF-05 binds every query except one that **must compute a rollup before the 
 
 #### 5.6 Declared types and type warnings over IPC (tasks #365, #370; FR-EDT-05, FR-STR-01, FR-STR-02)
 
-**The contract is in `contracts/ipc.rs`. The reads are built in serat-index (`Reader::note_check`, `Reader::type_registry`); the commands are not.** Both read the index with fixed statements, open no file, and answer `NotReady` instead of waiting.
+**The contract is in `contracts/ipc.rs`, and both commands are built (#370):** the reads and their limits in serat-index (`Reader::note_check`, `Reader::type_registry`), the mapping and the grants in serat-app, a typed wrapper for each in `client.ts`. **Nothing in the front end calls them yet.** The warning bar (`ui/screens/type-warnings.md`) waits for the owner, so FR-STR-01's "shown on that note when it is open" is not met. A frontmatter value that Serat cannot read, or reads in part, is not reported yet either (#379, §Open design questions). Both commands read the index with fixed statements, open no file, and answer `NotReady` instead of waiting.
 
 | Command | Answers | Limit |
 |---|---|---|
@@ -1985,7 +1985,7 @@ A path in the Where column marked *(planned)* names a repo-ready file **that is 
 | Conformance suite                       | grammar/conformance.md (the cases exist; the runner is #278) | FR-STR-06, FR-STR-07, FR-STR-08, FR-STR-10, P2 gate |
 | Write-back patcher, view undo, view-write echo | §6, §3.2, ADR-0008 Amendment 1, narrowed for views by #245 | FR-VIW-05, FR-VIW-06, FR-VIW-07, FR-VIW-08, FR-EDT-08, FR-VLT-06, NFR-MNT-03 |
 | Undo of a view write with one pane, a cell edit still held at close, and one buffer per note, so that panes can be added without a contract change. The two-pane criterion binds when panes ship (PRD v1.24) | §6.4, ADR-0008 Amendment 2 | FR-EDT-08, FR-EDT-09, FR-VIW-05, NFR-REL-01, US-14 |
-| Declared types and type warnings over IPC (contract written, the reads built in serat-index, commands not built) | §5.6, contracts/ipc.rs `TypeRegistry`, `NoteWarnings` | FR-EDT-05, FR-STR-01, FR-STR-02, US-09, US-10 |
+| Declared types and type warnings over IPC (commands built, #370; no user interface yet; values Serat cannot read are not reported, #379) | §5.6, contracts/ipc.rs `TypeRegistry`, `NoteWarnings` | FR-EDT-05, FR-STR-01, FR-STR-02, US-09, US-10 |
 | Extractor contract and worker protocol, with the file sent as bytes on stdin (supervisor and cache implemented, task #256; no parser yet, #257) | §7, contracts/extractor.rs, ADR-0024 with Amendment 1 | FR-BIN-05..10, FR-BIN-16, FR-BIN-19, FR-NAV-08, NFR-SEC-03, NFR-REL-03 |
 | Extraction cache: `.serat/extract/`, by content hash and extractor version | §7.2, §7.3, ADR-0024 with Amendment 3 | FR-BIN-08, FR-BIN-10, C-02 |
 | Assets are ordinary rows: sidecars, and no second query path | §7, §7.3, ADR-05 | FR-BIN-02, FR-BIN-04                                              |

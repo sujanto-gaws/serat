@@ -6,8 +6,9 @@ import type { TypeDeclaration } from "./TypeDeclaration";
  */
 export type TypeRegistry = { 
 /**
- * By name, in byte order. A name whose type notes declare nothing usable is not
- * here, nor is one that `truncated` is about.
+ * By name, in byte order. A name whose type notes have no readable `fields` list is
+ * not here, nor is one that `truncated` is about. One whose entries are all refused
+ * is here, with no fields (ADR-0021).
  */
 types: Array<TypeDeclaration>, 
 /**
