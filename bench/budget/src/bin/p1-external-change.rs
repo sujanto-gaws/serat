@@ -51,7 +51,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -267,10 +267,12 @@ impl Run<'_> {
         let (mut removed, mut first_taken, mut last_commit) = (0, None, t0);
         while removed < doomed.len() {
             let wait = deadline.saturating_duration_since(Instant::now());
-            let round = self
-                .rounds
-                .recv_timeout(wait)
-                .map_err(|_| format!("{removed} of {} deletions indexed in time", doomed.len()))?;
+            let round = self.rounds.recv_timeout(wait).map_err(|e| {
+                no_round(
+                    e,
+                    &format!("{removed} of {} deletions indexed", doomed.len()),
+                )
+            })?;
             removed += round.outcome.removed;
             first_taken.get_or_insert(round.first_taken);
             last_commit = round.committed;
@@ -319,7 +321,11 @@ impl Run<'_> {
         let mut rescan = false;
         while upserted < count {
             let wait = deadline.saturating_duration_since(Instant::now());
-            let Ok(round) = self.rounds.recv_timeout(wait) else {
+            let received = self.rounds.recv_timeout(wait);
+            if let Err(e @ RecvTimeoutError::Disconnected) = received {
+                return Err(no_round(e, &format!("{upserted} of {count} edits indexed")));
+            }
+            let Ok(round) = received else {
                 // `take_events` was never drained before, so this is "since the watcher
                 // started" (the settle and the single series included); the queue's
                 // latch is the live view and is OR-ed in.
@@ -411,6 +417,15 @@ impl Run<'_> {
             fts_merge,
             reader_open_ms,
         })
+    }
+}
+
+/// Why no further round arrived. A consumer that has stopped (its error is reported
+/// at the end of the run) is not a slow one (task #420).
+fn no_round(error: RecvTimeoutError, progress: &str) -> String {
+    match error {
+        RecvTimeoutError::Timeout => format!("{progress} in time"),
+        RecvTimeoutError::Disconnected => format!("the consumer stopped with {progress}"),
     }
 }
 
@@ -1001,6 +1016,25 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
     use serat_index::RoundPhase;
+
+    #[test]
+    fn a_consumer_that_stopped_is_not_called_late() {
+        // FR-VLT-04, task #420: the run that failed read "0 of 1000 ... in time".
+        let (tx, rx) = mpsc::channel::<()>();
+        let late = rx.recv_timeout(Duration::ZERO).expect_err("nothing sent");
+        assert_eq!(
+            no_round(late, "0 of 1 deletions indexed"),
+            "0 of 1 deletions indexed in time"
+        );
+        drop(tx);
+        let gone = rx
+            .recv_timeout(Duration::from_secs(60))
+            .expect_err("closed");
+        assert_eq!(
+            no_round(gone, "0 of 1 deletions indexed"),
+            "the consumer stopped with 0 of 1 deletions indexed"
+        );
+    }
 
     #[test]
     fn a_stall_names_the_stage_that_stopped() {
