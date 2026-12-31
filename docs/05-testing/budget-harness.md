@@ -372,7 +372,7 @@ Why the segment count and not a page-write count: SQLite exposes no per-commit p
 
 | Run | Result | With the index | Without |
 |---|---|---|---|
-| 52826174913 | pass | 24.3 / 17.3 / 16.9 | not recorded here |
+| 52826174913 | pass | 24.3 / 17.3 / 16.9 | 28.4 / 17.2 / 17.0 |
 | 52826203772 | **miss** (the job later timed out near its end) | 64.77 / 24.73 / 24.23 | 68.14 / 21.96 / 23.26 |
 | 52847591229 | **miss** | 52.16 / 28.78 / 34.93 | 52.48 / 27.67 / 33.68 |
 | 52833725742 | void: the method was changed and distorted the figures | not used | not used |
