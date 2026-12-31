@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 
 use serat_app::cli::Boot;
 use serat_app::ipc::{
-    FlushAckArgs, IndexState, NoteBufferArgs, NotePathArgs, OpenVaultArgs, ReadFileArgs,
+    FlushAckArgs, IndexState, NoteBufferArgs, NotePathArgs, OpenVaultArgs, QueryArgs, ReadFileArgs,
     RebaseBufferArgs, ResolveLinksArgs, SavePatchArgs, WriteFileArgs,
 };
 use serat_app::settings::Settings;
@@ -121,6 +121,11 @@ fn dispatch(state: &AppState, command: &str, payload: &Value) -> Value {
         // Task #374: the backlinks pane re-reads its list on every `index://changed`.
         "backlinks" => match args::<NotePathArgs>(payload) {
             Ok(a) => answer(state.backlinks(a)),
+            Err(e) => bad(e),
+        },
+        // Task #374: a visible query block runs again on every `index://changed`.
+        "query" => match args::<QueryArgs>(payload) {
+            Ok(a) => answer(state.query(&a)),
             Err(e) => bad(e),
         },
         "resolve_links" => match args::<ResolveLinksArgs>(payload) {

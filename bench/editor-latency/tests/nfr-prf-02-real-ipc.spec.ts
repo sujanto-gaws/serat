@@ -56,7 +56,10 @@ async function startBridge(others: Record<string, string> = {}): Promise<Bridge>
   }
   const vault = fs.mkdtempSync(path.join(os.tmpdir(), "serat-prf02-vault-"));
   fs.writeFileSync(path.join(vault, NOTE), TEXT);
-  for (const [name, text] of Object.entries(others)) fs.writeFileSync(path.join(vault, name), text);
+  for (const [name, text] of Object.entries(others)) {
+    fs.mkdirSync(path.dirname(path.join(vault, name)), { recursive: true });
+    fs.writeFileSync(path.join(vault, name), text);
+  }
   const child: ChildProcess = spawn(exe, [vault], { stdio: ["pipe", "pipe", "inherit"] });
   const ready = await new Promise<{ port: number; token: string }>((resolve, reject) => {
     let buf = "";
@@ -173,10 +176,22 @@ const LINKERS = Object.fromEntries(
   Array.from({ length: INBOUND }, (_, i) => [`link-${String(i).padStart(3, "0")}.md`, `# Note ${i}\n\nThis paragraph of note ${i} points at [[bench]] and says a little more about why.\n`]),
 );
 
-for (const pane of ["open", "closed"] as const) {
-  test(`TC-208 NFR-PRF-02 real-IPC saves while typing, backlinks pane ${pane}: >= 95% in the first frame`, async ({ page }) => {
+// The third arm, a query block on screen with no pane reading: each index change runs a visible block again.
+const QUERY_ROWS = 100;
+const ROWS = Object.fromEntries(
+  Array.from({ length: QUERY_ROWS }, (_, i) => [`rows/row-${String(i).padStart(3, "0")}.md`, `---\nstatus: ${["todo", "doing", "done"][i % 3]}\ndue: 2026-${String((i % 12) + 1).padStart(2, "0")}-15\npriority: ${i % 7}\nowner: person-${i % 19}\n---\n\nRow ${i}.\n`]),
+);
+/** The line typed on; the query block follows it, so both are on screen and the typing is above the block. */
+const TYPED_LINE = findLine(LINES, 0.5, (l) => /^Paragraph \d+ links/.test(l));
+const QUERY_LINES = [...LINES.slice(0, TYPED_LINE + 1), "", "```sq", 'from folder:"rows" select status, due, priority, owner', "```", ...LINES.slice(TYPED_LINE + 1)];
+
+for (const [arm, title] of [["open", "backlinks pane open"], ["closed", "backlinks pane closed"], ["query", "a query block of 100 rows on screen"]] as const) {
+  test(`TC-208 NFR-PRF-02 real-IPC saves while typing, ${title}: >= 95% in the first frame`, async ({ page }) => {
     test.setTimeout(900_000);
-    const bridge = await startBridge(LINKERS);
+    const pane = arm === "open" ? "open" : "closed";
+    const lines = arm === "query" ? QUERY_LINES : LINES;
+    const text = lines.join("\n");
+    const bridge = await startBridge(arm === "query" ? ROWS : LINKERS);
     try {
       const rows: string[] = [];
       const verdicts: string[] = [];
@@ -185,11 +200,12 @@ for (const pane of ["open", "closed"] as const) {
       let opened = false;
       for (const [label, cadence] of cadences) {
         if (opened) await invoke(bridge, "note_closed", { path: NOTE, base_hash: "" }).catch(() => undefined);
-        fs.writeFileSync(path.join(bridge.vault, NOTE), TEXT);
+        fs.writeFileSync(path.join(bridge.vault, NOTE), text);
         await new Promise((r) => setTimeout(r, 1500));
+        const loadBefore = os.loadavg()[0];
         const read = await invoke<{ hash: string; text: string }>(bridge, "read_file", { path: NOTE });
         const stats = async () => (await (await fetch(`${bridge.url}/stats`, { headers: { "x-serat-bridge-token": bridge.token } })).json()) as Record<string, { count: number; p95_ms: number }>;
-        const subject = await openNoteForLatencyTest(page, { text: TEXT, ipcBridge: bridge.url, ipcToken: bridge.token, note: { path: NOTE, hash: read.hash }, bootOpen: pane === "open" ? NOTE : undefined });
+        const subject = await openNoteForLatencyTest(page, { text, ipcBridge: bridge.url, ipcToken: bridge.token, note: { path: NOTE, hash: read.hash }, bootOpen: pane === "open" ? NOTE : undefined });
         opened = true;
         if (pane === "open") await expect(page.locator(".pane-context")).toContainText(String(INBOUND), { timeout: 30_000 });
         // What the application does by itself: hand each index://changed to the page.
@@ -207,10 +223,14 @@ for (const pane of ["open", "closed"] as const) {
           })().catch(() => undefined);
         }, { url: bridge.url, token: bridge.token });
         const { refreshIntervalMs: R } = await installCapture(page);
-        const at = findLine(LINES, 0.5, (l) => /^Paragraph \d+ links/.test(l));
-        const n = /^Paragraph (\d+) /.exec(LINES[at])![1];
-        const line = await goToLine(page, subject.editor, LINES, at, `Paragraph ${n} links`);
-        await placeOnLine(page, subject.editor, line, `Paragraph ${n} links`, "end", LINES[at].length);
+        const at = TYPED_LINE;
+        const n = /^Paragraph (\d+) /.exec(lines[at])![1];
+        const line = await goToLine(page, subject.editor, lines, at, `Paragraph ${n} links`);
+        await placeOnLine(page, subject.editor, line, `Paragraph ${n} links`, "end", lines[at].length);
+        if (arm === "query") {
+          const table = page.locator(`[data-testid="serat-editor"] .serat-query table[aria-rowcount="${QUERY_ROWS + 1}"]`);
+          await expect(table, "the query block shows its rows, on screen").toBeInViewport({ timeout: 30_000 });
+        }
         await new Promise((r) => setTimeout(r, 600));
         const before = await stats();
         const eventsBefore = await page.evaluate(() => (window as any).__events as number);
@@ -228,18 +248,18 @@ for (const pane of ["open", "closed"] as const) {
         const saves = count("save_patch") - refused;
         saved.push(saves);
         // Everything typed must end up on disk, where it was typed.
-        const caret = LINES.slice(0, at).reduce((sum, l) => sum + l.length + 1, 0) + LINES[at].length;
-        const expected = TEXT.slice(0, caret) + "x".repeat(SUBJECT_KEYS) + TEXT.slice(caret);
+        const caret = lines.slice(0, at).reduce((sum, l) => sum + l.length + 1, 0) + lines[at].length;
+        const expected = text.slice(0, caret) + "x".repeat(SUBJECT_KEYS) + text.slice(caret);
         await expect.poll(async () => (await invoke<{ text: string }>(bridge, "read_file", { path: NOTE })).text === expected, { message: "the note on disk holds the typed text", timeout: 15_000 }).toBe(true);
         if (saves > 1) expect(events, "the saves' index://changed reached the page").toBeGreaterThan(0);
         if (pane === "open" && events > 0) expect(count("backlinks"), "the pane re-read on the events").toBeGreaterThan(0);
         verdicts.push(summary.verdict);
         const on = percentOnTime(scores);
         worst = Math.min(worst, on);
-        rows.push(`${label}: saves=${saves}, refused=${refused}, events=${events}, backlinks reads=${count("backlinks")}; keys over budget ${scores.filter((s) => s.framesToPaint > 1).length}/${SUBJECT_KEYS} (${pct(on)} on time, p95 frames=${p95FramesToPaint(scores)}, worst ${Math.max(...scores.map((s) => s.framesToPaint))}); frames longer than 1.5R: ${longFrames.over}/${longFrames.of}, longest ${longFrames.max.toFixed(1)} ms (R=${R.toFixed(2)}); ${summary.verdict}`);
+        rows.push(`${label}: saves=${saves}, refused=${refused}, events=${events}, backlinks reads=${count("backlinks")}, query runs=${count("query")}, load ${loadBefore.toFixed(1)} to ${os.loadavg()[0].toFixed(1)}; keys over budget ${scores.filter((s) => s.framesToPaint > 1).length}/${SUBJECT_KEYS} (${pct(on)} on time, p95 frames=${p95FramesToPaint(scores)}, worst ${Math.max(...scores.map((s) => s.framesToPaint))}); frames longer than 1.5R: ${longFrames.over}/${longFrames.of}, longest ${longFrames.max.toFixed(1)} ms (R=${R.toFixed(2)}); ${summary.verdict}`);
         await subject.close();
       }
-      console.log(`REAL-IPC ${SUBJECT_LABEL} [saves, pane ${pane}] n=${SUBJECT_KEYS} per cadence, load average ${os.loadavg().map((x) => x.toFixed(1)).join("/")} on ${os.cpus().length} CPUs: ${rows.join(" | ")}`);
+      console.log(`REAL-IPC ${SUBJECT_LABEL} [saves, ${title}] n=${SUBJECT_KEYS} per cadence, load average ${os.loadavg().map((x) => x.toFixed(1)).join("/")} on ${os.cpus().length} CPUs: ${rows.join(" | ")}`);
       // After the line above, so that a build that does not save while typing (the comparison) still prints its
       // figures; before the frame verdicts, which would otherwise hide that nothing was saved.
       expect(Math.min(...saved), `saves while typing, per cadence: ${saved.join(", ")}`).toBeGreaterThanOrEqual(MIN_SAVES);
