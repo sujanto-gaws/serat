@@ -14,8 +14,10 @@
 # can: a folder under Program Files, and LocalDumps\probe.exe in the registry, which makes
 # Windows keep a full dump of a program of that name. That dump is the control of check 3: a
 # crash of the same kind outside the confinement must leave a dump holding the marker, or
-# "no report" proves nothing. The helper undoes both when this script says so, when this
-# script's process ends, or after 20 minutes. The command that undoes them by hand is
+# "no report" proves nothing. The helper also searches the machine-wide report folders, which
+# a standard account may not all list: it only reads there, follows no link, and writes
+# counts, never contents, into its folder under Program Files. It undoes both when this script
+# says so, when this script's process ends, or after 30 minutes. The command that undoes them by hand is
 # printed before anything changes; it is needed only if the helper dies with the machine.
 #
 # Microsoft's page "Collecting User-Mode Dumps" does not say whether the LocalDumps key,
@@ -65,12 +67,75 @@ $common = {
         } catch { $left += "$dumpsKey ($_)" }
         if ($left.Count -gt 0) { throw "not removed: $($left -join '; ')" }
     }
+
+    # Whether the file holds the marker, as bytes or as UTF-16. $null: not read to the end.
+    function Test-File-Holds([string] $path, [string] $marker, [scriptblock] $stop) {
+        try {
+            $latin = [Text.Encoding]::GetEncoding(28591)
+            $needles = $marker, $latin.GetString([Text.Encoding]::Unicode.GetBytes($marker))
+            $stream = [IO.File]::Open($path, "Open", "Read", "ReadWrite, Delete")
+            try {
+                $buffer = New-Object byte[] 1048576
+                $tail = ""
+                while (($read = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                    if ($stop -and (& $stop)) { return $null }
+                    $text = $tail + $latin.GetString($buffer, 0, $read)
+                    foreach ($needle in $needles) { if ($text.Contains($needle)) { return $true } }
+                    # Enough to find one that lies across two reads.
+                    $keep = [Math]::Min($text.Length, 2 * $marker.Length)
+                    $tail = $text.Substring($text.Length - $keep)
+                }
+                return $false
+            } finally { $stream.Dispose() }
+        } catch { return $null }
+    }
+
+    # What one report folder holds: files written since $since, how many of them have the
+    # marker or could not be searched, and the reports of probe.exe written since
+    # $plainSince. Reads only. A link is not followed and counts as not searched, and so
+    # does a cabinet, which would have to be unpacked somewhere.
+    function Search-Report-Folder([string] $root, [string] $marker, [datetime] $since, [datetime] $plainSince, [scriptblock] $stop) {
+        $found = @{ Listed = 1; Files = 0; Holding = 0; Unsearched = 0; Reports = 0 }
+        $queue = New-Object System.Collections.Queue
+        try {
+            if (-not (Test-Path -LiteralPath $root)) { return $found }
+            if ((Get-Item -LiteralPath $root -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                $found.Listed = 0
+                return $found
+            }
+            $queue.Enqueue($root)
+        } catch {
+            $found.Listed = 0
+        }
+        while ($queue.Count -gt 0) {
+            if ($stop -and (& $stop)) { throw "stopped" }
+            try { $items = @(Get-ChildItem -LiteralPath $queue.Dequeue() -Force -ErrorAction Stop) }
+            catch { $found.Listed = 0; continue }
+            foreach ($item in $items) {
+                if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { $found.Unsearched += 1; continue }
+                if ($item.PSIsContainer) { $queue.Enqueue($item.FullName); continue }
+                if ($item.LastWriteTimeUtc -ge $plainSince -and $item.FullName -match "probe\.exe" -and $item.Length -gt 0) {
+                    $found.Reports += 1
+                }
+                if ($item.LastWriteTimeUtc -lt $since) { continue }
+                $found.Files += 1
+                if ($item.Name -like "*.cab") { $found.Unsearched += 1; continue }
+                $holds = Test-File-Holds $item.FullName $marker $stop
+                if ($null -eq $holds) { $found.Unsearched += 1 } elseif ($holds) { $found.Holding += 1 }
+            }
+        }
+        return $found
+    }
+
+    # The folders under ...\Windows\WER that the helper searches.
+    $reportFolders = "ReportQueue", "ReportArchive", "Temp"
 }
 . $common
 
-# The elevated helper. $Source, $DumpFolder, $Done, $ParentId and $Minutes are written
-# above it as literals when it is started. $Done is only looked for, never read, and nothing
-# is written where a standard user can write.
+# The elevated helper. $Source, $DumpFolder, $Search, $Done, $ParentId, $Minutes, $Marker,
+# $SinceTicks and $PlainSinceTicks are written above it as literals when it is started.
+# $Search and $Done are only looked for, never read, and nothing is written where a standard
+# user can write.
 $helper = {
     $ErrorActionPreference = "Stop"
     # No module of a user's own may stand in for a command.
@@ -99,7 +164,29 @@ $helper = {
         Enable-Probe-Dumps $DumpFolder
         New-Item -ItemType File -Path (Join-Path $installed "ready") | Out-Null
         $limit = (Get-Date).AddMinutes($Minutes)
-        while (-not (Test-Over) -and (Get-Date) -lt $limit) { Start-Sleep -Seconds 1 }
+        $stop = { (Test-Over) -or (Get-Date) -ge $limit }
+        $searched = $false
+        while (-not (& $stop)) {
+            if (-not $searched -and (Test-Path -LiteralPath $Search)) {
+                $searched = $true
+                try {
+                    $wer = Join-Path ([Environment]::GetFolderPath("CommonApplicationData")) "Microsoft\Windows\WER"
+                    $since = New-Object DateTime $SinceTicks, ([DateTimeKind]::Utc)
+                    $plainSince = New-Object DateTime $PlainSinceTicks, ([DateTimeKind]::Utc)
+                    $lines = foreach ($name in $reportFolders) {
+                        $f = Search-Report-Folder (Join-Path $wer $name) $Marker $since $plainSince $stop
+                        "$name $($f.Listed) $($f.Files) $($f.Holding) $($f.Unsearched) $($f.Reports)"
+                    }
+                    # Whole or not there, for the script that is waiting for it.
+                    Set-Content -LiteralPath (Join-Path $installed "answer.tmp") -Value $lines
+                    Rename-Item -LiteralPath (Join-Path $installed "answer.tmp") -NewName "answer.txt"
+                } catch {
+                    # No answer, so what was refused to the script stays unknown.
+                    Write-Host $_
+                }
+            }
+            Start-Sleep -Seconds 1
+        }
         $code = 0
     } finally {
         try { Undo-Probe-Dumps $hadDumpsKey } catch { $code = 1 }
@@ -115,15 +202,23 @@ function ConvertTo-Literal([string] $text) {
     return "'" + [Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($text) + "'"
 }
 
-function Get-Helper-Script([string] $source, [string] $dumpFolder, [string] $done) {
+function Get-Helper-Script([string] $source, [string] $dumpFolder, [string] $search, [string] $done, [string] $marker, [datetime] $since, [datetime] $plainSince) {
     $inputs = @(
         "`$Source = $(ConvertTo-Literal $source)",
         "`$DumpFolder = $(ConvertTo-Literal $dumpFolder)",
+        "`$Search = $(ConvertTo-Literal $search)",
         "`$Done = $(ConvertTo-Literal $done)",
         "`$ParentId = $PID",
-        "`$Minutes = 20"
+        "`$Minutes = 30",
+        "`$Marker = $(ConvertTo-Literal $marker)",
+        "`$SinceTicks = $($since.ToUniversalTime().Ticks)",
+        "`$PlainSinceTicks = $($plainSince.ToUniversalTime().Ticks)"
     )
-    return ($inputs + $common.ToString() + $helper.ToString()) -join "`n"
+    # Without indentation and comment lines, to keep the command line short. Neither block
+    # holds a string of more than one line.
+    $code = ($common.ToString() + "`n" + $helper.ToString()) -split "`n" |
+        ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith("#") }
+    return (@($inputs) + @($code)) -join "`n"
 }
 
 # Throws if the prompt is declined or times out, with nothing changed.
@@ -143,6 +238,58 @@ function Get-Undo-Command([bool] $hadDumpsKey, [string] $installed) {
 }
 
 $installed = Join-Path ([Environment]::GetFolderPath("ProgramFiles")) "SeratConfinementCheck"
+
+# The helper's answer, by folder; $null if it gave none.
+function Read-Answer([string] $path) {
+    if (-not (Test-Path -LiteralPath $path)) { return $null }
+    $answer = @{}
+    foreach ($line in Get-Content -LiteralPath $path) {
+        $name, $listed, $files, $holding, $unsearched, $reports = $line -split " "
+        $answer[$name] = @{
+            Listed = [int] $listed; Files = [int] $files; Holding = [int] $holding
+            Unsearched = [int] $unsearched; Reports = [int] $reports
+        }
+    }
+    return $answer
+}
+
+# The verdicts on the two crashes at the machine's own settings, from what this script saw
+# and what the helper answered. Each is a verdict and its text. A path this script was
+# refused is known only if it lies in a folder the helper listed and searched whole.
+function Get-Default-Verdicts($confined, $plain, $answer, [string] $wer) {
+    $holding = @($confined.Holding)
+    $reports = $plain.Records
+    if ($answer) {
+        foreach ($name in $answer.Keys) {
+            $f = $answer[$name]
+            if ($f.Holding -gt 0) { $holding += "$($f.Holding) files in $(Join-Path $wer $name)" }
+            $reports += $f.Reports
+        }
+    }
+    $unknown = @(foreach ($path in $confined.Refused) {
+        $known = $false
+        if ($answer) {
+            foreach ($name in $answer.Keys) {
+                $folder = Join-Path $wer $name
+                $inside = $path -eq $folder -or $path.StartsWith($folder + [IO.Path]::DirectorySeparatorChar, "OrdinalIgnoreCase")
+                if ($inside -and $answer[$name].Listed -eq 1 -and $answer[$name].Unsearched -eq 0) { $known = $true }
+            }
+        }
+        if (-not $known) { $path }
+    })
+    if (-not $confined.Ran) {
+        @{ Verdict = "FAIL"; What = "default settings: the confined crash did not happen as expected" }
+    } elseif ($holding.Count -gt 0) {
+        @{ Verdict = "FAIL"; What = "default settings: the marker is in $($holding -join ', ')" }
+    } elseif ($unknown.Count -gt 0) {
+        @{ Verdict = "INCONCLUSIVE"; What = "default settings: not searched: $($unknown -join ', ')" }
+    } else {
+        @{ Verdict = "PASS"; What = "default settings: no crash report or dump holds the confined worker's marker" }
+    }
+    if ($reports -eq 0) {
+        @{ Verdict = "INCONCLUSIVE"; What = "default settings: Windows recorded nothing of an unconfined crash either" }
+    }
+}
 
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..")).Path
 $id = [guid]::NewGuid().ToString("N").Substring(0, 8)
@@ -226,7 +373,7 @@ function Get-Crash-Files([datetime] $since, [string] $dumpFolder) {
         "$env:LOCALAPPDATA\Packages\serat.extraction.test",
         "$env:WINDIR\Temp"
     )
-    $script:unread = 0
+    $script:refused = @()
     foreach ($place in $places) {
         if ($place -and (Test-Path $place)) {
             $denied = @()
@@ -234,9 +381,9 @@ function Get-Crash-Files([datetime] $since, [string] $dumpFolder) {
                 Where-Object { $_.LastWriteTime -ge $since }
             # Any refusal where reports are kept: what is in there is not known. Elsewhere,
             # only one of the probe's or Serat's own: other folders are refused to everyone.
-            $script:unread += @($denied | Where-Object {
-                $place -eq $dumpFolder -or $place -match "\\WER$|CrashDumps" -or "$($_.TargetObject)" -match "probe|serat"
-            }).Count
+            $script:refused += @($denied | ForEach-Object { "$($_.TargetObject)" } | Where-Object {
+                $place -eq $dumpFolder -or $place -match "\\WER$|CrashDumps" -or $_ -match "probe|serat"
+            })
         }
     }
 }
@@ -254,10 +401,7 @@ function Test-Holds-Marker([string] $path, [string] $marker) {
             }
             return $false
         }
-        $bytes = [IO.File]::ReadAllBytes($path)
-        $text = [Text.Encoding]::GetEncoding(28591).GetString($bytes)
-        $wide = [Text.Encoding]::GetEncoding(28591).GetString([Text.Encoding]::Unicode.GetBytes($marker))
-        return $text.Contains($marker) -or $text.Contains($wide)
+        return Test-File-Holds $path $marker $null
     } catch {
         return $null
     }
@@ -279,10 +423,10 @@ function Invoke-Crash([string] $arm, [string] $dumpFolder) {
     Write-Host "WER: waited $(45 + $i) s for reports after the $arm crash"
     $files = @(Get-Crash-Files $since $dumpFolder)
     $holding = @()
-    $unreadable = $script:unread
+    $refused = @($script:refused)
     foreach ($file in $files) {
         $holds = Test-Holds-Marker $file.FullName $marker
-        if ($null -eq $holds) { $unreadable += 1 } elseif ($holds) { $holding += $file.FullName }
+        if ($null -eq $holds) { $refused += $file.FullName } elseif ($holds) { $holding += $file.FullName }
     }
     $events = @(Get-WinEvent -FilterHashtable @{ LogName = "Application"; StartTime = $since } -ErrorAction SilentlyContinue |
         Where-Object { $_.Message -match "probe\.exe" })
@@ -293,9 +437,10 @@ function Invoke-Crash([string] $arm, [string] $dumpFolder) {
     $events | ForEach-Object { Write-Host "  event $($_.ProviderName) $($_.Id)" }
     return @{
         Since      = $since
+        Marker     = $marker
         Ran        = $ran
         Holding    = $holding
-        Unreadable = $unreadable
+        Refused    = $refused
         Records    = $reports.Count + $events.Count
         Dumps      = @($holding | Where-Object { $_ -like "*.dmp" })
     }
@@ -380,19 +525,9 @@ try {
 
             # The machine as it is: nothing has been set yet.
             $confined = Invoke-Crash "confined" ""
-            if (-not $confined.Ran) {
-                Add-Result "FAIL" "default settings: the confined crash did not happen as expected"
-            } elseif ($confined.Holding.Count -gt 0) {
-                Add-Result "FAIL" "default settings: the marker is in $($confined.Holding -join ', ')"
-            } elseif ($confined.Unreadable -gt 0) {
-                Add-Result "INCONCLUSIVE" "default settings: $($confined.Unreadable) report files could not be read"
-            } else {
-                Add-Result "PASS" "default settings: no crash report or dump holds the confined worker's marker"
-            }
             $plain = Invoke-Crash "unconfined" ""
-            if ($plain.Records -eq 0) {
-                Add-Result "INCONCLUSIVE" "default settings: Windows recorded nothing of an unconfined crash either"
-            }
+            $answer = $null
+            $wer = Join-Path ([Environment]::GetFolderPath("CommonApplicationData")) "Microsoft\Windows\WER"
 
             $hadDumpsKey = Test-Path $dumpsKey
             $undo = Get-Undo-Command $hadDumpsKey $installed
@@ -401,11 +536,12 @@ try {
             Write-Host "If the machine dies before it has, run this in an elevated command prompt:"
             Write-Host "  $undo"
             Write-Host ""
+            $search = Join-Path $work "search-now"
             $done = Join-Path $work "undo-now"
             $asked = $false
             try {
                 $asked = $true
-                $elevated = Start-Helper (Get-Helper-Script $user $dumpFolder $done)
+                Start-Helper (Get-Helper-Script $user $dumpFolder $search $done $confined.Marker $confined.Since $plain.Since)
                 $ready = Join-Path $installed "ready"
                 for ($i = 0; $i -lt 120 -and -not (Test-Path $ready); $i++) { Start-Sleep -Seconds 1 }
                 if (-not (Test-Path $ready)) { throw "the elevated set-up did not happen" }
@@ -413,7 +549,22 @@ try {
                 if (Invoke-Cargo $extract) { Add-Result "PASS" "seven formats, workers under Program Files" }
                 else { Add-Result "FAIL" "seven formats, workers under Program Files" }
                 Test-Dump-Control $dumpFolder
+                New-Item -ItemType File -Path $search | Out-Null
+                $file = Join-Path $installed "answer.txt"
+                for ($i = 0; $i -lt 600 -and -not (Test-Path $file); $i++) { Start-Sleep -Seconds 1 }
+                $answer = Read-Answer $file
+                if ($answer) {
+                    foreach ($name in $answer.Keys) {
+                        $f = $answer[$name]
+                        Write-Host "helper: $name listed $($f.Listed), $($f.Files) new files, $($f.Holding) with the marker, $($f.Unsearched) not searched, $($f.Reports) reports of probe.exe"
+                    }
+                } else {
+                    Write-Host "helper: no answer from the search of the report folders"
+                }
             } finally {
+                foreach ($verdict in Get-Default-Verdicts $confined $plain $answer $wer) {
+                    Add-Result $verdict.Verdict $verdict.What
+                }
                 if ($asked) {
                     New-Item -ItemType File -Path $done -Force | Out-Null
                     # Looked at from here, not taken from the helper.
