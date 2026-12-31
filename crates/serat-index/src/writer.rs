@@ -748,7 +748,7 @@ fn run(
                                 if batch.is_some() {
                                     // Nobody waits for it: it stays pending if it fails.
                                     fault.set_answering(false);
-                                    retry_commit(
+                                    let _ = retry_commit(
                                         &conn,
                                         &mut pending,
                                         &mut session,
@@ -923,8 +923,17 @@ fn run(
             }
         }
 
+        // With nobody waiting for this commit, it waits only briefly for a lock if the
+        // batch has failed already, or if closing is what comes next: closing would
+        // otherwise wait out this commit's whole timeout before its own.
+        let briefly = barrier.is_none()
+            && (session.commit_retry.is_some() || matches!(deferred, Some(Command::CloseClean(_))));
         fault.set_answering(barrier.is_some());
-        let mut result = commit(&conn, &mut pending, &mut session, bulk_load, fault, hooks);
+        let mut result = if briefly {
+            retry_commit(&conn, &mut pending, &mut session, bulk_load, fault, hooks)
+        } else {
+            commit(&conn, &mut pending, &mut session, bulk_load, fault, hooks)
+        };
         fault.set_answering(false);
 
         // A save stream must not starve the re-coercion.
@@ -1393,8 +1402,10 @@ fn write_transaction(conn: &Connection) -> Result<Transaction<'_>, IndexError> {
 /// How long the writer waits before it tries a failed batch again by itself, the first
 /// time; doubled after each further failure, up to [`COMMIT_RETRY_CAP`].
 const COMMIT_RETRY_FIRST: Duration = Duration::from_millis(100);
-/// The longest wait between two such tries. A permanent error is then tried this
-/// seldom, and still reaches whoever next asks for an answer.
+/// The longest wait between two such tries, so that a permanent error is tried no more
+/// often than this. It is reported by [`commit`] when the batch first fails. Whoever
+/// next asks for an answer gets it too, but in the application that caller only notes
+/// that a rescan is owed and drops the error.
 const COMMIT_RETRY_CAP: Duration = Duration::from_secs(5);
 
 /// How long the writer leaves a failed re-coercion before trying again by itself. A
@@ -1477,7 +1488,8 @@ fn coerce_after_load(conn: &Connection, session: &mut Session) -> Result<(), Ind
     Ok(())
 }
 
-/// [`try_commit`], and if it leaves the batch pending, when to try again.
+/// [`try_commit`], and if it leaves the batch pending, when to try again. A batch that
+/// fails is reported once, and once more when it is committed, not at each try.
 fn commit(
     conn: &Connection,
     pending: &mut Vec<IndexOp>,
@@ -1486,7 +1498,19 @@ fn commit(
     fault: &FaultInjector,
     hooks: &CommitHooks,
 ) -> Result<(), IndexError> {
+    let failing = session.commit_retry.is_some();
     let result = try_commit(conn, pending, session, bulk_load, fault, hooks);
+    // No note names or paths: only the error and how much is waiting.
+    match &result {
+        Err(error) if !failing && !pending.is_empty() => eprintln!(
+            "serat: index: a batch of {} operations failed and is kept: {error}",
+            pending.len()
+        ),
+        _ if failing && pending.is_empty() => {
+            eprintln!("serat: index: the batch that had failed is committed");
+        }
+        _ => {}
+    }
     // An error after COMMIT has emptied the batch, and leaves nothing to try again.
     session.commit_retry = (result.is_err() && !pending.is_empty()).then(|| {
         let wait = session
@@ -1499,9 +1523,8 @@ fn commit(
     result
 }
 
-/// A failed batch tried again with nobody waiting for it: it stays pending if it fails.
-/// It waits for a lock only briefly, so that a command arriving meanwhile, closing among
-/// them, is not held up by it.
+/// A commit that nobody waits for and that must not hold up what comes next: the batch
+/// stays pending if it fails. It waits for a lock only briefly.
 fn retry_commit(
     conn: &Connection,
     pending: &mut Vec<IndexOp>,
@@ -1509,11 +1532,12 @@ fn retry_commit(
     bulk_load: bool,
     fault: &FaultInjector,
     hooks: &CommitHooks,
-) {
+) -> Result<(), IndexError> {
     // If a pragma fails, the wait is the usual one: longer, and nothing worse.
     let _ = schema::wait_for_locks(conn, true);
-    let _ = commit(conn, pending, session, bulk_load, fault, hooks);
+    let result = commit(conn, pending, session, bulk_load, fault, hooks);
     let _ = schema::wait_for_locks(conn, false);
+    result
 }
 
 /// The last batch of a writer that is closing. It waits for a lock no longer than
@@ -1698,6 +1722,37 @@ mod tests {
                 path,
             },
         }
+    }
+
+    #[test]
+    fn closing_behind_a_queued_save_does_not_wait_out_two_busy_timeouts() {
+        // The save is taken and its commit not yet started when the close is queued
+        // behind it, so the writer finds `CloseClean` next (#420).
+        let dir = tempfile::tempdir().expect("temp");
+        let path = dir.path().join("index.db");
+        let conn = schema::open(&path).expect("open");
+        schema::bootstrap(&conn).expect("bootstrap");
+        let actor = IndexActor::with_connection(conn);
+        let writer = actor.handle();
+        writer.flush().expect("the writer's start-up work");
+
+        let other = schema::open(&path).expect("second connection");
+        other.execute_batch("BEGIN IMMEDIATE").expect("lock");
+        let held = actor.fault_injector().hold();
+        writer.submit(asset("assets/a.pdf")).expect("submit");
+        let closer = writer.clone();
+        let close = std::thread::spawn(move || closer.close_clean());
+        std::thread::sleep(Duration::from_millis(500));
+        let started = Instant::now();
+        drop(held);
+        assert!(
+            close.join().expect("close").is_err(),
+            "the lock is still held"
+        );
+        // Briefly twice, not the 5 s busy timeout and then briefly.
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(4), "closing took {took:?}");
+        other.execute_batch("ROLLBACK").expect("unlock");
     }
 
     #[test]

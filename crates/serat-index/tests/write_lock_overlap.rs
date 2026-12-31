@@ -184,9 +184,7 @@ fn a_save_during_a_restart_checkpoint_waits_for_it() {
 
     let other = schema::open(&serat_index::index_path(&index)).expect("checkpointer");
     let restart = std::thread::spawn(move || {
-        other
-            .busy_timeout(Duration::from_millis(1000))
-            .expect("timeout");
+        other.busy_timeout(Duration::from_secs(3)).expect("timeout");
         other
             .query_row("PRAGMA wal_checkpoint(RESTART)", [], |row| {
                 row.get::<_, i64>(0)
@@ -207,4 +205,27 @@ fn a_save_during_a_restart_checkpoint_waits_for_it() {
         waited > Duration::from_millis(400),
         "the save did not overlap the RESTART: {waited:?}"
     );
+}
+
+/// A save queued behind a batch that is waiting for the lock, and then a close: the
+/// close waits for the batch in progress, not for the queued save's too.
+#[test]
+fn closing_with_a_save_queued_behind_a_waiting_batch_waits_for_one_timeout() {
+    let submitted = removal_submitted_under_a_lock();
+    // Into the first batch's 5 s wait.
+    std::thread::sleep(Duration::from_secs(1));
+    let path = VaultPath::new("b.md").expect("path");
+    submitted
+        .handle
+        .writer()
+        .submit_blocking(IndexOp::Remove { path })
+        .expect("submit");
+    let started = Instant::now();
+    assert!(submitted.handle.close().is_err());
+    let took = started.elapsed();
+    submitted.release.send(()).expect("release");
+    submitted.holder.join().expect("holder");
+    // About 4.5 s: the rest of the first wait and two brief ones. A second full wait
+    // would make it 9 s.
+    assert!(took < Duration::from_secs(7), "closing took {took:?}");
 }
