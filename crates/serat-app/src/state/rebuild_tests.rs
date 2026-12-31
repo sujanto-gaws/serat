@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use super::{AppState, RebuildParts, rebuild_open_index};
 use crate::cli::Boot;
 use crate::index::{IndexOpen, SeratIndexOpen};
-use crate::ipc::{IndexState, OpenVaultArgs, OpeningReason, RebuildReason};
+use crate::ipc::{FlushAckArgs, IndexState, OpenVaultArgs, OpeningReason, RebuildReason};
 use crate::settings::Settings;
 use crate::startup::Startup;
 
@@ -97,6 +97,17 @@ impl IndexOpen for Watched {
 
 fn opened_again_during_a_rebuild(name: &str, before: impl FnOnce(&Path)) {
     let (state, dir) = opened(name);
+    // The second opening is a switch: it closes only for an editor that says "saved" (#390).
+    let state = Arc::new(state);
+    let editor = Arc::downgrade(&state);
+    state.events.install_closing(move |c| {
+        editor.upgrade().expect("state").flush_ack(&FlushAckArgs {
+            vault_id: c.vault_id.clone(),
+            attempt: c.attempt,
+            saved: true,
+        });
+        true
+    });
     let held = hold();
     let mut parts = state.rebuild_parts().expect("open");
     parts.hooks.taken = Some(held.hook);

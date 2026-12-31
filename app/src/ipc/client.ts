@@ -24,6 +24,7 @@ import type { ReadAssetRangeArgs } from "./generated/ReadAssetRangeArgs";
 import type { Backlink } from "./generated/Backlink";
 import type { ExternalChange } from "./generated/ExternalChange";
 import type { AppClosing } from "./generated/AppClosing";
+import type { ClosingCancelled } from "./generated/ClosingCancelled";
 import type { FlushAckArgs } from "./generated/FlushAckArgs";
 import type { IndexChanged } from "./generated/IndexChanged";
 import type { VaultOpened } from "./generated/VaultOpened";
@@ -75,6 +76,9 @@ export const INDEX_CHANGED_EVENT = "index://changed";
 export const EXTERNAL_CHANGE_EVENT = "note://external-change";
 /** `contracts/ipc.rs::APP_CLOSING_EVENT`. */
 export const APP_CLOSING_EVENT = "app://closing";
+
+/** `contracts/ipc.rs::APP_CLOSING_CANCELLED_EVENT`. */
+export const APP_CLOSING_CANCELLED_EVENT = "app://closing-cancelled";
 
 // There is deliberately no `openVault` wrapper, and its absence is the point rather
 // than an omission. `open_vault` exists as a command, but
@@ -391,6 +395,11 @@ export function onClosing(handler: (closing: AppClosing) => void): Promise<Unlis
   return listen<AppClosing>(APP_CLOSING_EVENT, (event) => handler(event.payload));
 }
 
+/** Subscribes to `app://closing-cancelled` (task #390): the vault switch was refused. */
+export function onClosingCancelled(handler: (cancelled: ClosingCancelled) => void): Promise<UnlistenFn> {
+  return listen<ClosingCancelled>(APP_CLOSING_CANCELLED_EVENT, (event) => handler(event.payload));
+}
+
 /** Subscribes to `note://external-change` (unthrottled, not ordered against responses). */
 export function onExternalChange(handler: (change: ExternalChange) => void): Promise<UnlistenFn> {
   return listen<ExternalChange>(EXTERNAL_CHANGE_EVENT, (event) => handler(event.payload));
@@ -457,4 +466,10 @@ export function onIndexChanged(handler: (changed: IndexChanged) => void): Promis
 /** One SQ statement. Rejects with an `IpcError`; run it again on `index://changed`. */
 export function query(args: QueryArgs): Promise<QueryAnswer> {
   return invoke("query", { args });
+}
+
+/** tauri-plugin-opener's `open_url`: hands `url` to the system's browser or mail application. Callers pass only
+ * what `readAddress` returned as a web address (#440; T-09); the capability's scope refuses every other scheme. */
+export function openUrl(url: string): Promise<void> {
+  return invoke("plugin:opener|open_url", { url });
 }

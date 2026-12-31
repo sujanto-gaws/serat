@@ -347,6 +347,7 @@ impl<S: StatusSink> StatusPublisher<S> {
             behind: self.behind(&inner.state),
             unread_notes: self.unread_notes(&inner.state),
             extraction: self.extraction(),
+            root: None,
         }
     }
 
@@ -576,6 +577,7 @@ impl<S: StatusSink> StatusPublisher<S> {
                 behind: self.behind(&inner.state),
                 unread_notes: self.unread_notes(&inner.state),
                 extraction: self.extraction(),
+                root: None,
             }
         };
 

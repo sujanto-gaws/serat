@@ -94,7 +94,7 @@ The dashed outline is the tree's existing sign for "not here yet". `ui` family, 
 
 | Surface | How it learns the file is online only |
 |---|---|
-| Image embed, live preview and split preview | Only after the `<img>` fails: one `asset_info` without `hydrate`; `local === false` gives this placeholder, anything else the existing one |
+| Image embed (`![[…]]` or `![alt](address)`), live preview and split preview | One `asset_info` without `hydrate`; `local === false` gives this placeholder. The split preview asks before it draws, so an online-only picture gets no `<img>` (#452). Live preview draws first and asks after the `<img>` fails, and also asks about a picture whose source shows because the caret is on its line, once per path, after the pause, so that *Download online-only file* finds it (#459) |
 | `![[note]]`, `![[note#…]]` transclusion | Transclusion is not built, so until it is: a locality probe, `asset_info` without `hydrate`, and `local === false`. When it renders content, its `read_file` answering `NotLocal` replaces the probe |
 | Hover and link previews | The same answer. These are not built; when they are, closing the card cancels its download |
 | PDF embed chip | The chip carries the mark, from `AssetInfo::local` of the asset's path (`asset_info` without `hydrate`, which opens nothing). Activating it opens the viewer, which is an explicit open and downloads |

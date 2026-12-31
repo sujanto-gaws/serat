@@ -27,9 +27,39 @@ Two editor modes, one document, one command registry (architecture.md §9.3: "ed
 - **Reveal rule** (FR-EDT-02): a line is shown "raw" — markers visible and editable — only while the selection intersects it. Raw means the markers: they take `mono-source` styling in `text-secondary`, and the text between them keeps its rendered face, so the caret never sees a line change typeface under it (Live-preview typography, below). Leaving the line hides the markers again **within one frame** (the acceptance criterion, literally: architecture.md §9.3's frame-budget discipline applies here too — no debounce on reveal/hide).
 - Cursor entering a bold span: `**` appears in the same frame, with no fade. This replaces an earlier 120ms fade: FR-EDT-02's criterion is one frame, and CodeMirror recreates the marker spans on edits, so an entry animation would replay on every keystroke typed on the line.
 - Block widgets (tables, embeds, callouts) are inert until clicked/selected; clicking one line inside a table reveals that line's raw `|` syntax the same way, the rest of the table stays rendered.
-- **Image embeds** (`![[image.png]]`, `![[image.png|300]]`) render as a plain `<img>` element whose `src` is the `serat-asset://` URL for that path (ADR-0017), and nothing else: never `<object>`, `<iframe>`, inline SVG markup, or the sanitised HTML string inserted via `v-html`/`innerHTML`. This applies identically to the split-preview pane and to any embed nested inside another note's render — see components.md §3/§4 for the rendering rule stated once, generally, so it doesn't need re-deriving per surface.
+- **Pictures** (`![[image.png]]`, `![[image.png|300]]` and `![alt](image.png)`; *Pictures*, below) render as a plain `<img>` element whose `src` is the `serat-asset://` URL for that path (ADR-0017), and nothing else: never `<object>`, `<iframe>`, inline SVG markup, or the sanitised HTML string inserted via `v-html`/`innerHTML`. This applies identically to the split-preview pane and to any embed nested inside another note's render — see components.md §3/§4 for the rendering rule stated once, generally, so it doesn't need re-deriving per surface.
 - Obsidian syntax Serat doesn't render (Dataview blocks, plugin fences) shows as plain `mono-source` text with a thin left rule in `text-tertiary` and a small inline label "not rendered by Serat" the first time it's seen per session (dismissible), never rewritten (C-01).
-- **External `http(s)://` links** render the same as a resolved wikilink visually (`text-link`, a quiet underline at rest that goes solid on hover/focus, as Live-preview typography specifies) but never navigate the app window on click, hover or hover-adjacent movement. Hovering shows the full URL in a tooltip (so the destination is known before committing to it — the same reasoning as a normal browser's status-bar preview). Only an explicit click, or `↵`/`Space` when the link has keyboard focus, opens it — and it opens in the **system default browser**, via the shell-open command, never inside the webview. Nothing about an external link is prefetched, resolved or fetched by Serat at render time (NFR-SEC-01: the app makes no network request the user didn't directly cause) — this holds identically in live preview, split preview and inside embeds.
+- **External `http(s)://` links** render the same as a resolved wikilink visually (`text-link`, a quiet underline at rest that goes solid on hover/focus, as Live-preview typography specifies) but never navigate the app window on click, hover or hover-adjacent movement. Hovering shows the full URL in a tooltip (so the destination is known before committing to it — the same reasoning as a normal browser's status-bar preview). Only an explicit act opens it (*Following a link*, below) — and it opens in the **system default browser**, via the shell-open command, never inside the webview. Nothing about an external link is prefetched, resolved or fetched by Serat at render time (NFR-SEC-01: the app makes no network request the user didn't directly cause) — this holds identically in live preview, split preview and inside embeds.
+
+### Pictures (#459; FR-EDT-02, FR-EDT-10, NFR-USE-02, NFR-SEC-01, US-02)
+
+**Not built** for `![alt](address)`. Which file an address names, and what counts as outside the vault: architecture.md §9.3, *Pictures written `![alt](address)`*. This section is what the person sees and hears, in live preview and in the split preview, and it is one treatment for both spellings.
+
+**A drawn picture** stands where its source stood, in the line, `max-width: 100%`, `height: auto`, no radius, frame or caption. A width is read from `![[image.png|300]]` only; `![a|300](x.png)` keeps all of `a|300` as its alt text. A picture inside a link stays part of the link, and following it does what following the link's words does.
+
+**What a screen reader hears.** The picture's `alt` is the alt text as the Markdown reader gives it, without markers, set as text. With none (`![](x.png)`), and for `![[…]]` without one of its own, it is what `![[…]]` uses today: the target, or for `![](…)` the file's name. It is never empty: an author who wrote no alt text has not said that the picture is decoration. A picture is no tab stop, and neither it nor a mark is a live region.
+
+**A picture that is not drawn leaves a mark,** plain text in the line, `text-secondary`, in the size of the text around it, breaking anywhere so that a long address never widens the column. It is not a link or a button, has no icon and no error colour, and is read in its place in the sentence. `…` is the alt text, or else the address as written, cut after 120 characters and escaped as untrusted text. With neither (`![]()`) the mark is `[image not loaded]`, with no colon.
+
+| Why | Mark |
+|---|---|
+| The address is on the web (`http:`, `https:`, or it starts with `//`) | `[web image, never downloaded: …]` |
+| Any other address outside the vault's rules (`data:`, `file:`, a drive letter, any other scheme) | `[image not shown, not a file of this vault: …]` |
+| No such file, a path that leads out of the vault or names nothing, a file that is no picture, or a picture that fails to load | `[image not loaded: …]`, as `![[…]]` says today |
+
+The first two say that Serat has decided not to, so that nobody waits, retries or looks for a setting. The last is something the person can mend: the file or the address. Nothing outside the vault is ever asked for, so the first two are known at once and never turn into pictures. A web address is read by putting the caret on the line, or in the source pane.
+
+**Before the answer.** While the address has not been looked up, the alt text stands without a mark (nothing, if there is none). Before the index is ready the local mark stands, and the picture replaces it when the index is ready. A picture added while the note is open is drawn in both views with no key press.
+
+**Online only.** The placeholder of `![[…]]`, with *Download* (`online-only-files.md`, *Embeds, transclusions and previews*). Drawing it downloads nothing. *Download online-only file* acts on it too when the caret is in `![alt](address)`, which is the keyboard route while the source shows.
+
+**The caret.** While the selection touches a line of the picture, live preview shows the source, markers and address as for a link's, and neither picture nor mark. It is drawn again in the frame the caret leaves. A click on a picture or a mark puts the caret there; the placeholder's buttons do not. The split preview does not depend on the caret.
+
+**What stays as written,** with no picture and no mark:
+
+- In a table or callout of the live preview, both spellings (the owner's open question, FR-EDT-02). The split preview draws them.
+- In live preview, the reference form `![alt][r]`, until #437. The split preview draws it.
+- What is not a picture in CommonMark, such as `![a](my pic.png)` with a bare space.
 
 ### Callouts and the fold marker (#152; FR-EDT-01, FR-EDT-02, NFR-USE-01)
 
@@ -145,6 +175,135 @@ The three families are bundled with the app as self-hosted variable `woff2` (Sou
 10. Contrast: every text and fill pair above measures at least 4.5:1 for text and 3:1 for the quote rule and link underline, checked once with a script and recorded in the PR; `text-tertiary` appears on no text needed to understand the note.
 11. The inline themes in `links.ts` and `blockWidgets.ts` that duplicate these colours are removed or yield to `livePreview.css`; their fallback hex values are not edited to match.
 
+## Following a link (#439, #440; FR-EDT-03, FR-EDT-02, FR-NAV-04, NFR-USE-01, NFR-USE-02; US-03, ADR-0008)
+
+**Built** (#439, #440). A link is **drawn** when its markers are hidden: in live preview on a line the selection does not touch, and always in a widget (table, callout, query result) and in the split preview. A link is **raw** on a revealed line and in the source pane.
+
+**The rule: what is drawn as a link opens on a click; raw text is text.** `⌘`-click (`Ctrl`+click elsewhere) opens in both. Web links and addresses written bare or in `<…>` follow the same rule.
+
+### Mouse
+
+| Gesture | Drawn link | Raw link |
+|---|---|---|
+| Click | Opens. The caret does not move and nothing is revealed | Places the caret |
+| `⌘` / `Ctrl`+click | Opens | Opens. Elsewhere than on a link it keeps its editor meaning |
+| `Shift` or `Alt`+click | Keeps its editor meaning (extends or adds a selection); never opens | The same |
+| Middle click | Opens nothing (there are no tabs yet). In the editor the platform's own action stays, as it does now; in the preview and in widgets nothing happens | The same |
+| Press and move more than 4px | Selects from the press point; never opens | Selects |
+| Double click | The first click opens; the second is ignored, so it selects nothing in what has opened | Selects the word |
+| Right click | The platform's menu, as now | The same |
+
+- **Opens on release,** on the same link as the press, so a press that becomes a drag opens nothing. A click is never held back to see whether a second follows.
+- **Reaching the raw text of a drawn link:** click anywhere else on its line, or past its end, or move the caret in with the keyboard. The line is then raw and the link is text.
+- **During a composition** (an input method) a press on a link follows nothing. After it ends on a link in text the caret is on that line, so the line is raw and `Ctrl`+click (`⌘`-click) opens it; a link in a widget opens on the next click.
+- **A link to nothing** is not opened: a plain click places the caret in it, which reveals it for correction, and the strip says so.
+- **Table, callout:** a click on a link opens it; a click anywhere else in the widget reveals the source, as now, and the fold marker still folds. The widgets draw links and no other inline formatting yet. In a table row the bar before an alias is written `\|`; the backslash is no part of the name.
+- **Embedded notes** are not rendered yet, so `![[Note]]` is drawn and followed as a link. When they are rendered, a link inside one is resolved from that note, not from the note around it.
+- **Query result:** as it is now (links open; a cell is focused and edited as `table-cell-edit.md` says). `⌘` / `Ctrl`+click on a link is the same as a click.
+- **Split preview:** a click opens. Every other anchor does what it does now, nothing, except as *Web links* says.
+- **Under the compare view** the links of the covered note do nothing.
+
+### Pointer, underline, tooltip
+
+- A drawn link has the pointer (`cursor: pointer`) and its underline goes solid on hover, as now. A raw link has the text cursor; **while `⌘` / `Ctrl` is held,** the raw link under the pointer gets the pointer and the solid underline. The held key is read from the pointer and key events and forgotten when the window loses focus.
+- A missing heading or block keeps its dashed underline on hover, and a link to nothing its dotted one and the text cursor: hovering never makes a fault look sound.
+
+| Link | Tooltip |
+|---|---|
+| A note or a file | Its path: `projects/Alpha.md`. With a heading or block: `projects/Alpha.md › Open risks` |
+| A heading or block that is not there | `projects/Alpha.md has no heading “Risks”`, `… has no block “^abc”` |
+| No such note | `No note named “Alpha”` (it no longer says `click to create`: creating from a link is not built) |
+| A web address | `Opens in your browser: https://…` |
+| A mail address | A box of its own, *A mail link's hint*, below |
+
+A raw link that resolves adds a second line, `⌘-click to open` or `Ctrl+click to open`. Paths, headings and addresses are escaped as untrusted text.
+
+### Where a link leads
+
+| Target | What happens |
+|---|---|
+| A note | It opens in the editor, at its top |
+| A heading or block | The note opens, the target is centred as a search hit is, with the caret at its start, and it is marked for a moment |
+| A heading or block that is not there | The note opens at its top and the strip says `Alpha has no heading “Risks”` (or `no block “^abc”`) |
+| The note already open, and `[[#Heading]]` | The buffer and its undo history stay. With unsaved text nothing is read; a clean note is compared with the file and takes what was changed outside. The caret moves to the target. Without a heading or block nothing moves and the strip says `this note is already open`; with one that is missing, nothing moves either |
+| A PDF, an image or another file | The viewer pane, as from the tree, including its pane for a format it cannot show. A part after `#` is not read yet and draws no message |
+| An online-only file | The online-only pane with `Download`, as from the tree. The heading or block is kept and applied when the file arrives |
+| Nothing | `no note named “Alpha”` on the strip, as now. Nothing is created |
+| A file, before the index is ready, with no answer | `files can be followed once the index is ready` (the answer then knows notes only, so "no note" could be untrue) |
+| The request fails | `couldn't follow the link: the index didn't answer` |
+
+**The arrival mark.** The heading line, or the block's lines, get the `bg-selected` ground with a 2px `accent-interactive` rail at the left for 1.5 s, then lose it at once; typing or a click removes it sooner. It does not fade, so there is nothing to reduce for reduced motion. It is a decoration: nothing in the note changes.
+
+**Focus** goes to what opened: the editor with the caret at the target, the viewer, or the online-only pane. It goes there whether the link was clicked in the editor, the preview, a widget or a result. In split mode the preview then shows the new note at its top, or at the heading or block, which it finds by its text: the first match, as in the editor. Where it finds none it forgets the place, so that later typing scrolls nothing. A second follow before the first has arrived wins; the first moves nothing. There is no "go back" yet: the quick switcher's empty query lists recent notes.
+
+**Unsaved text is saved first,** by the same path as a click in the tree. If it cannot be saved the note is not replaced and the not-saved line says `not opened: the current note has changes that could not be saved yet`. It gives the reason where a save has reported one. **Not built:** the save made by the open itself does not report its failure, from the tree as from a link.
+
+### Web links
+
+The gestures are those above. Nothing is fetched or checked before the person opens the link (NFR-SEC-01), and Serat never shows the page itself. How the system is asked to open it is architecture.md §9.3.
+
+- **Seen before it is opened:** the tooltip on hover; in the editor, the raw line, where the address is text; and, while a web link in the preview or a widget has keyboard focus, `opens https://…` on the strip. What is shown is what is handed to the system, escaped as untrusted text; a long one is cut in the middle, keeping the scheme and host. A mail address is shown otherwise (*A mail link's hint*, below).
+- **No confirmation step** and no message on success: the browser appearing is the answer.
+- **It fails:** `couldn't open the link; copy its address from the note`. Said only when the system was asked to open an address and could not.
+- **A Markdown link to a note** (`[text](Note.md)`) is not followed yet (#437). A click, or `⌘` `↵`, says `Markdown links to notes cannot be followed yet`, in the split preview as in the editor.
+- **Any other scheme** (`file:`, `obsidian:` and the rest) is not opened: `Serat opens only web and email links`.
+- **An address that cannot be read** gets the same sentence, in the editor, the preview and widgets alike: `http:evil.example` (no `//`), or one with a control character, written or decoded. Serat does not suggest copying it, since that would send the person to open what Serat would not.
+- The note, its unsaved text and the focus are untouched.
+
+### A mail link's hint (#440; FR-EDT-02, NFR-SEC-01, NFR-USE-01; T-09)
+
+A note can come from someone else, so the person sees who the mail would go to before it is opened, **every address in full** (architecture.md §9.3, *What a mail link may carry*). The lines are made from the finished address, decoded for reading and escaped as untrusted text, never from the text in the note.
+
+| Line | Shown |
+|---|---|
+| `Opens in your mail app` | Always. With more than one address in all: `Opens in your mail app, to 4 recipients` |
+| `To:` | Always. The path's recipients and every `to`, in order, separated by `, `. With none: `To: none set` |
+| `Cc:`, `Bcc:` | When set, all of them in full |
+| `Subject:` | When set, cut after 60 characters with `…`. A repeated header has a line each |
+| `Message:` | When set (`body`), line breaks and tabs as spaces, cut after 60 characters with `…` |
+
+One recipient:
+
+```
+Opens in your mail app
+To: ann@example.com
+```
+
+Several, with copies, a subject and a text:
+
+```
+Opens in your mail app, to 4 recipients
+To: ann@example.com, ben@example.com
+Cc: cy@example.com
+Bcc: archive@other.example
+Subject: Minutes of the budget meeting
+Message: Hello all, here is what we agreed on Tuesday about the fig…
+```
+
+A long list:
+
+```
+Opens in your mail app, to 40 recipients                 (stays put)
+To: p01@example.com, p02@example.com, p03@example.com,   ┐
+p04@example.com, p05@example.com, p06@example.com,       │ scrolls
+…                                                        ┘
+```
+
+- **Its own box, not the `title` tooltip.** A webview may shorten a long `title` and gives no way to scroll it. The box is the overlay recipe of components.md §5 in `typography.small`, at most 420px wide (or the window less 16px), placed by the link and inside the window. Addresses wrap (`overflow-wrap: anywhere`).
+- **Height.** At most 320px, or 40% of the window if that is less. Past that the lines scroll under the first line, which stays put, so the count is always in view. Nothing is replaced by `and N more`.
+- **When it shows.** While the pointer is on the link or on the box, and while the link has keyboard focus. In the editor's own text, also while `⌘` / `Ctrl` is held over a raw link. It takes no focus. `Esc` closes it, and so does leaving.
+- **By keyboard,** with the link focused and the box overflowing, `↑` `↓` `PageUp` `PageDown` scroll the box. The strip's line is `opens your mail app` (`opens your mail app, to 4 recipients`): one line could not hold the addresses whole, and the box beside the link does.
+- **Screen readers.** The box's lines, all of them, are the link's description.
+- **A raw link's** box ends with `⌘-click to open` or `Ctrl+click to open`.
+
+### By keyboard
+
+`⌘` `↵` (`editor.follow-link`, also in the palette) with the caret in or beside a link opens it, drawn or not; elsewhere it does what it does now. Moving the caret onto a link reveals the line, so its address is readable first. `↵` opens a focused link in the preview, a result or a widget.
+
+**`Tab` is not the guarantee.** Every link can be followed with the caret and `⌘` `↵`, which is what NFR-USE-01 asks. `Tab` reaching a link in the preview, a result or a widget is welcome where the webview does it, and is not tested on the three webviews.
+
+**Screen readers.** A link in the preview, a result or a widget is a `link` named by its text, with the tooltip's words as its description, set when it is drawn and not only on hover or focus, so that a link to nothing or to a missing heading says so. In the editor's own text there is no link element: the caret reveals the line, and its source is what is read.
+
 ### States
 | State | Presentation |
 |---|---|
@@ -152,7 +311,7 @@ The three families are bundled with the app as self-hosted variable `woff2` (Sou
 | Dirty (unsaved change) | The brass dot on the note's tree row (and its tab, once there are tabs). No strip text: this is the normal state of writing, not a warning. |
 | Saving (async, off the keystroke path per §9.3; at least every 2 s while typing) | Nothing: no text, no spinner, no blocking. |
 | Save refused (`StaleHash`) | See the dedicated subsection below — this row is intentionally short because the sequencing has enough rules (ADR-0016 §2) to need its own explanation, not a one-line status-table cell. |
-| Link unresolved | Rust-coloured text with dotted underline (components.md §3); hovering shows a tooltip "No note named “X” — click to create" (Enter on it, when focused via keyboard nav of links, offers the same). |
+| Link unresolved | Rust-coloured text with dotted underline (components.md §3); hovering shows a tooltip "No note named “X”" (*Following a link*, above). |
 | Embed loading / embed depth-2 cycle | A cycle renders as a plain link, per architecture.md §9.3, with a small tooltip "embedded here would repeat itself." |
 | Sidecar note open | A sidecar (`x.pdf.md`) is an **ordinary, fully editable note** — nothing distinguishes its editor state from any other note's (US-18/FR-BIN-02 treat it as real frontmatter someone edits directly, and the file-tree's "Edit metadata note" escape hatch would be pointless if this view refused input). There is no "read-only" state modelled here for it. |
 | Genuinely non-writable content (e.g. a future read-only view, out of scope for these nine screens) | Where a view truly cannot accept edits, it **refuses input at the point of typing** — keystrokes simply don't insert, with a one-time tooltip explaining why on the first attempt — rather than accepting text into a buffer whose Save button is then disabled. Accepting typing that can never be saved is a worse lie than not accepting it. |
@@ -309,7 +468,7 @@ Ratified by architect from #42 (`task/p1-42-prf02-stalls` @ `be0724a`), which in
 | Toggle live preview / split | `⌘` `⇧` `M` (Win/Linux: `Ctrl+Shift+M`) | Registered command, rebindable (FR-NAV-06). |
 | Save now | `⌘` `S` | No-op if nothing dirty; otherwise triggers the same patch-save path the idle debounce uses (ADR-0016) — the command doesn't skip the hash check. |
 | Insert link | `[` `[` then type | Opens switcher in link mode inline (§9.2/9.3); `Esc` cancels and leaves the typed `[[` as literal text. |
-| Follow link under cursor | `⌘` `↵` (Enter) | For a wikilink: opens the resolved target, or offers to create it if unresolved. For an external `http(s)://` link: opens it in the system browser (see Mode 1's external-link bullet above) — never inside the app window. |
+| Follow link under cursor | `⌘` `↵` (Enter) | Opens a wikilink's target, or says there is no note of that name. Opens a web or email address outside Serat. See *Following a link*. |
 | Reveal/hide is not a keybinding | — | It follows the selection, by design (FR-EDT-02); there is no manual toggle, because a manual toggle would fight the automatic rule on the same line. |
 | Move focus tree → editor → context pane | `⌘` `1` / `⌘` `2` / `⌘` `3` | Consistent with the palette-registered pane-focus commands. |
 | Command palette | `⌘` `K` | See `command-palette.md`. |

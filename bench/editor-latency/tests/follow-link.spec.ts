@@ -1,0 +1,275 @@
+// Following a link with a real mouse (tasks #439, #440; editor.md, "Following a link"; FR-EDT-02, FR-EDT-03,
+// FR-NAV-04, NFR-SEC-01). jsdom lays nothing out, so where the pointer is, a drag, a double click and the
+// cursor's shape are only seen here: the built bundle (crates/serat-app/webview) in Chromium under the app's
+// CSP, against a mocked backend. It says nothing of WebKitGTK or WebView2.
+import { test, expect, type Locator, type Page } from "@playwright/test";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const APP = path.join(path.dirname(fileURLToPath(import.meta.url)), "../../../crates/serat-app");
+const DIST = path.join(APP, "webview");
+const CSP = JSON.parse(fs.readFileSync(path.join(APP, "tauri.conf.json"), "utf8")).app.security.csp as string;
+const ORIGIN = "http://serat.test";
+
+const HOME = [
+  "# Home", "",
+  "to [[Target#Risks]] and [[Target]] end", "",
+  "to [[Nobody]] here", "",
+  "| a | b |", "|---|---|", "| [[Target#^abc]] | plain |", "| [[Target\\|the alias]] | two |", "",
+  "> [!note] Title [[Target]]", "> body [[Target#Risks]] here", "",
+  "see [site](https://b\u00FCcher.example/a) <mailto:a@example.com> https://bare.example/x end", "",
+  "| web |", "|---|", "| https://cell.example/t |", "",
+  "last",
+].join("\n");
+const TARGET = [
+  "# Target", "",
+  ...Array.from({ length: 60 }, (_, i) => `line ${i}\n`),
+  "## Risks", "", "a paragraph ^abc", "", "tail",
+].join("\n");
+
+/** Runs in the page before the bundle. */
+function mock(files: Record<string, string>): void {
+  const w = window as any;
+  w.__SERAT_BOOT__ = { vault: "/demo", vault_id: "v1", open: "Home.md", settings_problems: [] };
+  w.__opened = [];
+  let id = 0;
+  w.__TAURI_INTERNALS__ = {
+    metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
+    transformCallback: () => ++id,
+    unregisterCallback() {},
+    convertFileSrc: (file: string) => file,
+    invoke: async (command: string, raw: any) => {
+      const args = raw?.args ?? raw;
+      if (command === "plugin:event|listen") return ++id;
+      if (command === "read_file") return { path: args.path, text: files[args.path], hash: `h${args.path}` };
+      if (command === "resolve_links") {
+        return args.targets.map((target: string) => {
+          const note = target.split(/[#^]/)[0];
+          const to = note === "" ? args.source_path : files[`${note}.md`] !== undefined ? `${note}.md` : null;
+          return { target, path: to, subpath_found: /[#^]/.test(target) && to ? true : null, via: "index" };
+        });
+      }
+      if (command === "plugin:opener|open_url") {
+        w.__opened.push(raw.url);
+        return null;
+      }
+      if (command === "index_status") return { vault_id: "v1", state: { kind: "ready", note_count: 2 } };
+      if (command.startsWith("mark_")) return 1;
+      if (["note_opened", "note_closed", "set_live_preview"].includes(command)) return null;
+      return new Promise(() => {});
+    },
+  };
+  w.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+}
+
+const errors: string[] = [];
+
+test.beforeEach(async ({ page }) => {
+  errors.length = 0;
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => {
+    if (/Content Security|Refused to/.test(m.text())) errors.push(m.text());
+  });
+  await page.route(`${ORIGIN}/**`, async (route) => {
+    const name = new URL(route.request().url()).pathname.slice(1) || "index.html";
+    if (name === "mock.js") {
+      const body = `(${mock.toString()})(${JSON.stringify({ "Home.md": HOME, "Target.md": TARGET })})`;
+      return route.fulfill({ contentType: "text/javascript; charset=utf-8", body });
+    }
+    const file = path.join(DIST, name);
+    if (name === "index.html") {
+      const body = fs.readFileSync(file, "utf8").replace("<head>", '<head><script src="/mock.js"></script>');
+      return route.fulfill({ contentType: "text/html", body, headers: { "content-security-policy": CSP } });
+    }
+    return route.fulfill({ path: file, headers: { "content-security-policy": CSP } });
+  });
+  await page.goto(`${ORIGIN}/index.html`);
+  // Resolved: the links have been answered.
+  await expect(page.locator(".cm-content .serat-link-resolved").first()).toBeVisible();
+});
+
+test.afterEach(() => {
+  expect(errors).toEqual([]);
+});
+
+const state = (page: Page) =>
+  page.evaluate(() => {
+    const content = document.querySelector(".cm-editor-host")!.shadowRoot!.querySelector(".cm-content") as any;
+    const view = content.cmTile.root.view;
+    const { doc, selection } = view.state;
+    return {
+      note: doc.line(1).text as string,
+      line: doc.lineAt(selection.main.head).text as string,
+      selected: view.state.sliceDoc(selection.main.from, selection.main.to) as string,
+      domSelected: String(getSelection()),
+      focus: view.hasFocus as boolean,
+      url: location.href,
+    };
+  });
+const link = (page: Page, text: string) => page.locator(".cm-line .serat-wikilink").filter({ hasText: text }).first();
+const box = async (at: Locator) => (await at.boundingBox())!;
+const marks = (page: Page) => page.locator(".statusbar .marks");
+/** Clicks in the margin of the line holding `text`, which reveals it. */
+const reveal = (page: Page, text: string) => page.locator(".cm-line").filter({ hasText: text }).first().click({ position: { x: 2, y: 8 } });
+
+test("a click on a drawn link opens at the heading, with the caret and a mark there", async ({ page }) => {
+  await link(page, "Target#Risks").click();
+  await expect.poll(async () => (await state(page)).note).toBe("# Target");
+  const now = await state(page);
+  expect(now.line).toBe("## Risks");
+  expect(now.focus).toBe(true);
+  expect(now.url).toBe(`${ORIGIN}/index.html`);
+  await expect(page.locator(".cm-line.serat-arrival")).toContainText("Risks");
+  await expect(page.locator(".cm-line.serat-arrival")).toHaveCount(0);
+});
+
+test("Ctrl+click opens, drawn or raw; a click on a raw link places the caret", async ({ page }) => {
+  await reveal(page, "end");
+  await link(page, "Target").click();
+  await page.waitForTimeout(400);
+  expect((await state(page)).note).toBe("# Home");
+  expect((await state(page)).line).toContain("[[Target]]");
+  await link(page, "Target#Risks").click({ modifiers: ["Control"] });
+  await expect.poll(async () => (await state(page)).line).toBe("## Risks");
+});
+
+test("a drag selects from the press point and opens nothing", async ({ page }) => {
+  for (const from of [link(page, "Target#Risks"), page.locator("table a").first()]) {
+    const at = await box(from);
+    await page.mouse.move(at.x + 4, at.y + at.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(at.x + 80, at.y + at.height / 2 + 2, { steps: 6 });
+    await page.mouse.up();
+    await page.waitForTimeout(400);
+    const now = await state(page);
+    expect(now.note).toBe("# Home");
+    expect(now.selected.length).toBeGreaterThan(0);
+  }
+});
+
+test("a double click opens once and selects nothing in what has opened", async ({ page }) => {
+  const at = await box(link(page, "Target"));
+  await page.mouse.dblclick(at.x + at.width / 2, at.y + at.height / 2, { delay: 30 });
+  await expect.poll(async () => (await state(page)).note).toBe("# Target");
+  await page.waitForTimeout(300);
+  const now = await state(page);
+  expect(now.selected).toBe("");
+  expect(now.domSelected).toBe("");
+});
+
+test("past a line's end is no link; a link to nothing takes the caret and is said", async ({ page }) => {
+  const at = await box(link(page, "Target"));
+  await page.mouse.click(at.x + at.width + 200, at.y + at.height / 2);
+  await page.waitForTimeout(400);
+  expect((await state(page)).note).toBe("# Home");
+  await reveal(page, "last");
+  await link(page, "Nobody").click();
+  await expect(marks(page)).toHaveText("no note named \u201CNobody\u201D");
+  expect((await state(page)).line).toBe("to [[Nobody]] here");
+});
+
+for (const [name, selector, line] of [
+  ["a table cell", "table a", "a paragraph ^abc"],
+  ["a callout's body", ".serat-callout-body a", "## Risks"],
+  ["a callout's title", ".serat-callout-title a", "# Target"],
+]) {
+  test(`${name}: a click on the link opens it`, async ({ page }) => {
+    await page.locator(selector).first().click();
+    await expect.poll(async () => (await state(page)).note).toBe("# Target");
+    expect((await state(page)).line).toBe(line);
+  });
+}
+
+test("in a widget, a click elsewhere reveals the source and Shift+click opens nothing", async ({ page }) => {
+  await page.locator("table a").first().click({ modifiers: ["Shift"] });
+  await page.waitForTimeout(400);
+  expect((await state(page)).note).toBe("# Home");
+  await reveal(page, "last");
+  await page.locator(".serat-table-widget td").nth(1).click();
+  await expect(page.locator(".serat-table-widget").filter({ hasText: "plain" })).toHaveCount(0);
+  expect((await state(page)).note).toBe("# Home");
+});
+
+test("hover: the path and the pointer; a raw link has the text cursor until Ctrl is held", async ({ page }) => {
+  const look = async () => {
+    const at = await box(link(page, "Target#Risks"));
+    return page.evaluate(([x, y]) => {
+      const root = document.querySelector(".cm-editor-host")!.shadowRoot!;
+      return {
+        title: (root.querySelector(".cm-editor") as HTMLElement).title,
+        cursor: getComputedStyle(root.elementFromPoint(x, y)!).cursor,
+      };
+    }, [at.x + at.width / 2, at.y + at.height / 2]);
+  };
+  await link(page, "Target#Risks").hover();
+  await expect.poll(look).toEqual({ title: "Target.md \u203A Risks", cursor: "pointer" });
+  await reveal(page, "end");
+  await link(page, "Target#Risks").hover();
+  await expect.poll(async () => (await look()).title).toBe("Target.md \u203A Risks\nCtrl+click to open");
+  expect(["auto", "text"]).toContain((await look()).cursor);
+  await page.keyboard.down("Control");
+  await expect.poll(async () => (await look()).cursor).toBe("pointer");
+  await page.keyboard.up("Control");
+});
+
+test("the split preview: a click opens, and the webview does not navigate", async ({ page }) => {
+  await page.keyboard.press("Control+Shift+M");
+  await page.locator(".serat-preview a").filter({ hasText: "Target#Risks" }).first().click();
+  await expect.poll(async () => (await state(page)).line).toBe("## Risks");
+  await expect(page.locator(".serat-preview h2", { hasText: "Risks" })).toBeInViewport();
+  expect((await state(page)).url).toBe(`${ORIGIN}/index.html`);
+});
+
+const opened = (page: Page) => page.evaluate(() => (window as any).__opened as string[]);
+const written = (page: Page, text: string) => page.locator(".cm-line .serat-md-link, .cm-line .serat-bare-link").filter({ hasText: text }).last();
+
+test("web and email links: hover shows the address, a click hands over that string and changes nothing", async ({ page }) => {
+  await written(page, "site").hover();
+  const title = () =>
+    page.evaluate(() => (document.querySelector(".cm-editor-host")!.shadowRoot!.querySelector(".cm-editor") as HTMLElement).title);
+  await expect.poll(title).toBe("Opens in your browser: https://xn--bcher-kva.example/a");
+  expect(await opened(page)).toEqual([]);
+  await written(page, "site").click();
+  await written(page, "a@example.com").click();
+  await written(page, "bare.example").click();
+  await page.locator("table a").filter({ hasText: "cell.example" }).click();
+  await expect
+    .poll(() => opened(page))
+    .toEqual(["https://xn--bcher-kva.example/a", "mailto:a@example.com", "https://bare.example/x", "https://cell.example/t"]);
+  const now = await state(page);
+  expect(now.note).toBe("# Home");
+  expect(now.line).toBe("# Home");
+  expect(now.url).toBe(`${ORIGIN}/index.html`);
+});
+
+test("a bare address is drawn as a link", async ({ page }) => {
+  await expect(written(page, "bare.example")).toHaveCSS("text-decoration-line", "underline");
+});
+
+test("the split preview: a web link opens by click and by keyboard, shows its address when focused", async ({ page }) => {
+  await page.keyboard.press("Control+Shift+M");
+  const site = page.locator(".serat-preview a").filter({ hasText: "site" });
+  await expect(site).toHaveAttribute("title", "Opens in your browser: https://xn--bcher-kva.example/a");
+  await site.click();
+  // Tab from the link before it, so that the focus is the keyboard's.
+  await site.focus();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Shift+Tab");
+  await expect(marks(page)).toHaveText("opens https://xn--bcher-kva.example/a");
+  await page.keyboard.press("Enter");
+  await site.click({ modifiers: ["Control"] });
+  await site.click({ modifiers: ["Shift"] });
+  await site.click({ button: "middle" });
+  await expect.poll(() => opened(page)).toEqual(Array(3).fill("https://xn--bcher-kva.example/a"));
+  expect(page.context().pages()).toHaveLength(1);
+  expect((await state(page)).url).toBe(`${ORIGIN}/index.html`);
+});
+
+test("an aliased link in a table is named by its alias and opens its note", async ({ page }) => {
+  const aliased = page.locator("table a", { hasText: "the alias" });
+  await expect(aliased).toHaveText("the alias");
+  await expect(aliased).toHaveAttribute("title", "Target.md");
+  await aliased.click();
+  await expect.poll(async () => (await state(page)).note).toBe("# Target");
+});

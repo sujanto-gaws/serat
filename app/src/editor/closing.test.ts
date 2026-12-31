@@ -33,7 +33,7 @@ function deferred<T>() {
 
 const written = (hash: string): FileWritten => ({ path: "a.md", hash, mtime_ms: 0, bytes: 0 });
 const flush = () => vi.advanceTimersByTimeAsync(0);
-const closing = (vault_id = "vA", deadline_ms = 2000): AppClosing => ({ vault_id, deadline_ms });
+const closing = (vault_id = "vA", deadline_ms = 2000, attempt = 1): AppClosing => ({ vault_id, deadline_ms, attempt });
 
 function harness(overrides: Partial<EditorIpcAdapter> = {}, props: { vaultId?: string | null } = {}) {
   let fire: (c: AppClosing) => void = () => undefined;
@@ -51,6 +51,7 @@ function harness(overrides: Partial<EditorIpcAdapter> = {}, props: { vaultId?: s
     readFile: vi.fn(),
     writeFile: vi.fn(),
     onExternalChange: vi.fn(async (_h: (c: ExternalChange) => void) => () => undefined),
+    onClosingCancelled: vi.fn().mockResolvedValue(() => undefined),
     onClosing: vi.fn(async (handler: (c: AppClosing) => void) => {
       fire = handler;
       return unlisten;
@@ -107,7 +108,7 @@ describe("app://closing: flush, then flush_ack exactly once", () => {
       patches: [{ from: { line: 1, col: 3 }, to: { line: 1, col: 3 }, insert: "!" }],
     });
     expect(ipc.flushAck).toHaveBeenCalledTimes(1);
-    expect(ipc.flushAck).toHaveBeenCalledWith({ vault_id: "vA" });
+    expect(ipc.flushAck).toHaveBeenCalledWith({ vault_id: "vA", attempt: 1, saved: true });
     expect(order).toEqual(["save", "ack"]);
     expect(api.isDirty).toBe(false);
     wrapper.unmount();
@@ -251,7 +252,7 @@ describe("app://closing: flush, then flush_ack exactly once", () => {
     fire(closing("vX"));
     await flush();
     expect(order).toEqual(["save", "ack"]);
-    expect(ipc.flushAck).toHaveBeenCalledWith({ vault_id: "vX" });
+    expect(ipc.flushAck).toHaveBeenCalledWith({ vault_id: "vX", attempt: 1, saved: true });
     wrapper.unmount();
   });
 
@@ -285,47 +286,33 @@ describe("app://closing: flush, then flush_ack exactly once", () => {
   });
 });
 
-describe("app://closing: vault ids are checked", () => {
-  it("an event for another vault is ignored: no save, no ack", async () => {
-    const { ipc, api, view, fire, wrapper } = harness({}, { vaultId: "vA" });
+// A page reloaded after a switch holds the launch vault's id (architecture §3.4): only the open vault is ever
+// closed, so every event is answered, whatever it names (task #390).
+describe("app://closing: answered whatever vault it names", () => {
+  it("an event naming another vault: saved first, then an ack echoing its ids", async () => {
+    const { ipc, api, view, order, fire, wrapper } = harness({}, { vaultId: "vA" });
     await api.loadNote("one", "a.md", "h0");
     view.dispatch({ changes: { from: 3, insert: "!" } });
-    fire(closing("vB"));
+    fire(closing("vB", 2000, 4));
     await flush();
-    expect(ipc.savePatch).not.toHaveBeenCalled();
-    expect(ipc.flushAck).not.toHaveBeenCalled();
-    fire(closing("vA")); // ours still works afterwards
-    await flush();
-    expect(ipc.flushAck).toHaveBeenCalledWith({ vault_id: "vA" });
+    expect(order).toEqual(["save", "ack"]);
+    expect(ipc.flushAck).toHaveBeenCalledWith({ vault_id: "vB", attempt: 4, saved: true });
     wrapper.unmount();
   });
 
-  it("a vault switch: the OLD vault's event reaches the buffer that belongs to it, an ack for the new vault is never sent", async () => {
-    const { ipc, api, view, fire, wrapper } = harness({}, { vaultId: "vA" });
+  it("with no unsaved text it answers saved; with a save that fails, not saved", async () => {
+    const savePatch = vi.fn().mockRejectedValue({ kind: "io", message: "full" });
+    const { ipc, api, view, fire, wrapper } = harness({ savePatch }, { vaultId: "vA" });
     await api.loadNote("one", "a.md", "h0");
+    fire(closing("vB", 2000, 1));
+    await flush();
+    expect(ipc.flushAck).toHaveBeenLastCalledWith({ vault_id: "vB", attempt: 1, saved: true });
+    view.dom.dispatchEvent(new Event("blur"));
+    (wrapper.vm as unknown as { thaw(): void }).thaw();
     view.dispatch({ changes: { from: 3, insert: "!" } });
-    await wrapper.setProps({ vaultId: "vB" }); // the view has already moved on to B
-    fire(closing("vB"));
+    fire(closing("vB", 2000, 2));
     await flush();
-    expect(ipc.flushAck).not.toHaveBeenCalled();
-    fire(closing("vA"));
-    await flush();
-    expect(ipc.savePatch).toHaveBeenCalledTimes(1);
-    expect(ipc.flushAck).toHaveBeenCalledTimes(1);
-    expect(ipc.flushAck).toHaveBeenCalledWith({ vault_id: "vA" });
-    wrapper.unmount();
-  });
-
-  it("a buffer opened before the vault id was known adopts the first id learned", async () => {
-    const { ipc, api, fire, wrapper } = harness();
-    await api.loadNote("one", "a.md", "h0");
-    await wrapper.setProps({ vaultId: "vA" });
-    fire(closing("vB"));
-    await flush();
-    expect(ipc.flushAck).not.toHaveBeenCalled();
-    fire(closing("vA"));
-    await flush();
-    expect(ipc.flushAck).toHaveBeenCalledTimes(1);
+    expect(ipc.flushAck).toHaveBeenLastCalledWith({ vault_id: "vB", attempt: 2, saved: false });
     wrapper.unmount();
   });
 });
