@@ -133,16 +133,20 @@ describe("a long query table", () => {
   });
 
   it("moves the focus over rows not drawn, with one tab stop", async () => {
-    const { block, lines } = await open(answer(500));
+    // It waits on nothing: its cost is the key presses, each of which walks every row of the answer, so
+    // 60 of them over 500 rows outran the test limit on a slow machine (#377). 101 rows are still windowed,
+    // and row 40 is past what is drawn at first.
+    const { block, lines } = await open(answer(101));
+    expect(lines()).not.toContain(40);
     block().querySelector<HTMLElement>("tbody tr[data-line] td")!.focus();
-    for (let i = 0; i < 60; i++) press("ArrowDown");
-    expect(document.activeElement!.textContent).toBe("t60");
-    expect(lines()).toContain(60);
+    for (let i = 0; i < 40; i++) press("ArrowDown");
+    expect(document.activeElement!.textContent).toBe("t40");
+    expect(lines()).toContain(40);
     expect(tabStops(block())).toHaveLength(1);
     expect(tabbable(block())).toEqual([]);
     press("End", { ctrlKey: true });
     expect(document.activeElement!.textContent).toBe("P1"); // the last row's last cell
-    expect(document.activeElement!.closest("tr")!.dataset.line).toBe("499");
+    expect(document.activeElement!.closest("tr")!.dataset.line).toBe("100");
     press("Home", { ctrlKey: true });
     expect(document.activeElement!.closest("thead")).not.toBeNull();
     press("ArrowDown");
