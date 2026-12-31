@@ -665,7 +665,7 @@ pub fn run(startup: Arc<Startup>, boot: Boot) -> Result<ExitCode, Box<dyn std::e
         // job is registering the plugin and narrowing its capability grant
         // (capabilities/default.json) to exactly http/https/mailto -- task
         // #37 -- rather than the plugin's own wider `tel:`-including default.
-        .plugin(tauri_plugin_opener::init())
+        .plugin(opener_plugin())
         // #151: the native folder dialog, called from `choose_vault` only. No `dialog:*`
         // permission is granted to the webview (capabilities/default.json), so the
         // plugin's own commands are unreachable from it.
@@ -1076,6 +1076,15 @@ pub(crate) fn on_close_requested(
         .is_ok()
 }
 
+/// The opener plugin without the script it injects by default (task #440; FR-EDT-02,
+/// NFR-SEC-01; T-01, T-02). That script opens an anchor on Ctrl or Shift+click, or with
+/// `target=_blank`, past the front end's own checks of the URL.
+fn opener_plugin<R: tauri::Runtime>() -> impl tauri::plugin::Plugin<R> {
+    tauri_plugin_opener::Builder::new()
+        .open_js_links_on_click(false)
+        .build()
+}
+
 /// The longest `RunEvent::Exit` (on the main thread) waits for the vault to close. Past
 /// it the process exits with the vault unclosed: the clean-close marker is then unset
 /// and the next open compares mtimes, which it does anyway.
@@ -1318,6 +1327,26 @@ pub fn webview_bundle() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Task #440: the webview gets no click handler from the opener plugin.
+    #[test]
+    fn the_opener_plugin_injects_no_script() {
+        use tauri::plugin::Plugin;
+        let ours = opener_plugin::<tauri::Wry>();
+        assert_eq!(ours.name(), "opener");
+        assert!(ours.initialization_script().is_none());
+        assert!(ours.initialization_script_2().is_none());
+        // The plugin's own default does inject one, so the check above can see it.
+        let theirs = tauri_plugin_opener::init::<tauri::Wry>();
+        assert!(theirs.initialization_script().is_some());
+
+        // And ours is the only opener plugin the application registers.
+        let (product, _) = include_str!("lib.rs")
+            .split_once("\n#[cfg(test)]\nmod tests {")
+            .expect("the tests module");
+        assert_eq!(product.matches("tauri_plugin_opener::").count(), 1);
+        assert!(product.contains(".plugin(opener_plugin())"));
+    }
 
     #[test]
     fn the_event_name_is_the_one_the_contract_declares() {
