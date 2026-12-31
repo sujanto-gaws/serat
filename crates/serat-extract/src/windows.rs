@@ -28,6 +28,8 @@ use win_custody::{
     AppContainerAccess, AppContainerProfile, Job, JobLimits, Launch, ObjectSecurityDescriptor,
     OwnedSid, Process, SecurityDescriptor, anonymous_pipe, current_user_sid_string,
 };
+use windows_service::service::{ServiceAccess, ServiceState};
+use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 
 use super::{Exit, Refused};
 use crate::contract::Limits;
@@ -78,9 +80,52 @@ const ENVIRONMENT: [&str; 2] = ["SystemRoot", "LOCALAPPDATA"];
 /// How long a killed worker is waited for.
 const REAP: Duration = Duration::from_secs(5);
 
+/// The services that run while a container's network block is what was measured, and
+/// what each is called to the user (ADR-0024 Amendment 9 section 5). The block was not
+/// measured without them, so without them no worker is started.
+const SERVICES: [(&str, &str); 2] = [
+    ("mpssvc", "Windows Defender Firewall service (mpssvc)"),
+    ("BFE", "Base Filtering Engine service (BFE)"),
+];
+
+/// Whether the named service is running: [`is_running`], or a test's answer.
+type IsRunning = fn(&str) -> io::Result<bool>;
+
+/// Asked with the right to connect and to query a state, which needs no elevation.
+fn is_running(name: &str) -> io::Result<bool> {
+    let of = |e: windows_service::Error| match e {
+        windows_service::Error::Winapi(e) => e,
+        other => io::Error::other(other),
+    };
+    let manager =
+        ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT).map_err(of)?;
+    let service = manager
+        .open_service(name, ServiceAccess::QUERY_STATUS)
+        .map_err(of)?;
+    let status = service.query_status().map_err(of)?;
+    Ok(status.current_state == ServiceState::Running)
+}
+
+/// An error whose text is the reason shown, unless both [`SERVICES`] answer that they
+/// run. A service that is missing, or cannot be asked, does not.
+fn require_services(running: IsRunning) -> io::Result<()> {
+    for (name, called) in SERVICES {
+        let answer = running(name);
+        if !matches!(answer, Ok(true)) {
+            eprintln!("serat-extract: service {name}: {answer:?}");
+            return Err(io::Error::other(format!(
+                "The {called} is not running. Serat needs it to keep a document's reader \
+                 off the network. Start it and open the vault again."
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// The container every worker of one extractor is created in.
 #[derive(Debug)]
 pub(crate) struct Spawner {
+    running: IsRunning,
     /// Set up on first use, and again after a failure.
     container: Mutex<Option<Arc<AppContainerProfile>>>,
 }
@@ -94,6 +139,7 @@ pub(super) struct Started {
 impl Spawner {
     pub(crate) fn new() -> io::Result<Self> {
         Ok(Self {
+            running: is_running,
             container: Mutex::new(None),
         })
     }
@@ -122,7 +168,13 @@ impl Spawner {
                     "serat-extract: no confined worker ({step}): {e} [{}]",
                     worker.display()
                 );
-                if step == "create" && e.kind() == io::ErrorKind::NotFound && !worker.is_file() {
+                if step == "service" {
+                    // It names what to start, so no step goes before it.
+                    Refused::Unconfinable(e.to_string())
+                } else if step == "create"
+                    && e.kind() == io::ErrorKind::NotFound
+                    && !worker.is_file()
+                {
                     Refused::Missing
                 } else if is_shortage(&e) {
                     Refused::Io
@@ -140,6 +192,9 @@ impl Spawner {
         memory_bytes: u64,
     ) -> Result<Started, (&'static str, io::Error)> {
         let at = |step: &'static str| move |e: io::Error| (step, e);
+        // First, so that no later step's error hides the reason, and before anything is
+        // made or started. Before each worker: a session can last for days.
+        require_services(self.running).map_err(at("service"))?;
         let container = self.container().map_err(at("container"))?;
         // A container reads nothing it is not granted, its own image included. Under
         // Program Files it already may, and nothing is written. Elsewhere the rule

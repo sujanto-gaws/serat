@@ -182,7 +182,7 @@ jobs:
         run: |
           function Read-State {
             $profiles = Get-NetFirewallProfile | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Enabled)" }
-            "$($profiles -join ',') mpssvc=$((Get-Service -Name mpssvc).Status)"
+            "$($profiles -join ',') mpssvc=$((Get-Service -Name mpssvc).Status) BFE=$((Get-Service -Name BFE).Status)"
           }
           $was = Get-NetFirewallProfile
           $before = Read-State

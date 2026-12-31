@@ -183,12 +183,84 @@ fn what_this_machine_is() {
             &["advfirewall", "show", "allprofiles", "state"][..],
         ),
         ("sc", &["query", "mpssvc"][..]),
+        ("sc", &["query", "bfe"][..]),
         ("cmd", &["/d", "/c", "ver"][..]),
     ] {
         match Command::new(program).args(args).output() {
             Ok(out) => println!("{program}: {}", String::from_utf8_lossy(&out.stdout)),
             Err(e) => println!("{program}: {e}"),
         }
+    }
+}
+
+/// A spawner whose services answer as `running` says.
+fn with_services(running: IsRunning) -> Spawner {
+    Spawner {
+        running,
+        ..Spawner::new().expect("spawner")
+    }
+}
+
+/// The real query, on a machine where both run, and on a service that is not there.
+#[test]
+fn the_services_are_asked_of_windows() {
+    for (name, _) in SERVICES {
+        assert!(is_running(name).expect(name), "{name} is not running");
+    }
+    let missing = is_running("serat-no-such-service").expect_err("no such service");
+    // ERROR_SERVICE_DOES_NOT_EXIST.
+    assert_eq!(missing.raw_os_error(), Some(1060), "{missing}");
+}
+
+#[test]
+fn both_services_running_lets_a_worker_start() {
+    let probe = probe();
+    let spawner = with_services(|_| Ok(true));
+    let started = spawner.launch(&probe.exe, &["hang", &MEMORY.to_string()], MEMORY);
+    assert!(started.is_ok(), "{:?}", started.err());
+}
+
+/// Each refuses with the sentence that names the service, and nothing after the check
+/// runs: the container is not even opened, so no process is started.
+#[test]
+fn a_service_not_seen_running_refuses_the_worker() {
+    let cases: [(&str, IsRunning, &str); 4] = [
+        ("firewall stopped", |name| Ok(name != "mpssvc"), "(mpssvc)"),
+        ("engine stopped", |name| Ok(name != "BFE"), "(BFE)"),
+        (
+            "missing",
+            |_| Err(io::Error::from_raw_os_error(1060)),
+            "(mpssvc)",
+        ),
+        (
+            "query failed",
+            |_| Err(io::ErrorKind::PermissionDenied.into()),
+            "(mpssvc)",
+        ),
+    ];
+    for (case, running, named) in cases {
+        let probe = probe();
+        let spawner = with_services(running);
+        let limits = Limits::default();
+        match spawner.start(&probe.exe, &limits) {
+            Err(Refused::Unconfinable(detail)) => {
+                assert!(detail.starts_with("The "), "{case}: {detail}");
+                assert!(detail.contains(named), "{case}: {detail}");
+                assert!(
+                    detail.ends_with(
+                        "is not running. Serat needs it to keep a document's reader off the \
+                         network. Start it and open the vault again."
+                    ),
+                    "{case}: {detail}"
+                );
+            }
+            Err(other) => panic!("{case}: {other:?}"),
+            Ok(_) => panic!("{case}: a worker started"),
+        }
+        assert!(
+            spawner.container.lock().expect("lock").is_none(),
+            "{case}: the launch went on"
+        );
     }
 }
 

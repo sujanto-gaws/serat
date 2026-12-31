@@ -63,6 +63,9 @@ rayon = "1.12.0"
 
 # The Windows confinement of the extraction workers (#258). Exact, on purpose.
 win-custody = "=0.1.7"
+# The state of two services, queried before each Windows worker (ADR-0024 Amendment 9
+# section 5). Proposed with win-custody for the owner's word.
+windows-service = "=0.8.1"
 
 # --- supporting ---
 serde = { version = "1.0.229", features = ["derive"] }

@@ -26,6 +26,7 @@ rustix = { version = "1.1.4", features = ["process"] }
 # `unsafe`). MIT or Apache-2.0; depends on windows-sys alone, already in the tree.
 # Pinned exactly: it is the sandbox, so an upgrade is reviewed.
 win-custody = { workspace = true }
+windows-service = { workspace = true }
 
 [dev-dependencies]
 blake3 = { workspace = true }
