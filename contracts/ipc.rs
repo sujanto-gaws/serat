@@ -470,16 +470,14 @@ pub struct IndexStatus {
     //     /// the cause does.
     //     #[serde(rename_all = "snake_case")]
     //     pub enum IndexBehind { Locked, DiskFull, ReadOnly, Other }
-    //
-    // RULED, NOT BUILT (task #402; US-05, FR-NAV-01, FR-VLT-01):
-    //
-    //     /// How many notes the index holds by name only because Serat could not read
-    //     /// them, or could not make sense of what it read (`UnreadReason`). Present only while `state` is `Ready` and the notes have been counted;
-    //     /// absent means "not counted", and `Some(0)` means there are none. Sent again
-    //     /// when it changes.
-    //     #[serde(default, skip_serializing_if = "Option::is_none")]
-    //     #[ts(optional)]
-    //     pub unread_notes: Option<u32>,
+    /// How many notes the index holds by name only because Serat could not read them, or
+    /// could not make sense of what it read ([`UnreadReason`]; task #402, US-05,
+    /// FR-NAV-01, FR-VLT-01). Present only while `state` is `Ready` and the notes have
+    /// been counted; absent means "not counted", and `Some(0)` means there are none. Sent
+    /// again when it changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub unread_notes: Option<u32>,
     /// Search is behind (task #423; FR-VLT-04, FR-NAV-02, NFR-USE-01): the index has not
     /// taken in changes for 10 seconds, or is damaged, and still answers from what it
     /// stored before. Present only while `state` is `Ready`; absent means it is not behind.
@@ -1381,18 +1379,10 @@ pub enum TypeCheck {
     /// It has no `type`, or no declaration of that name is in force. Not an error
     /// (ADR-0021 decision 2). `warnings` can hold one `type_case`.
     Undeclared,
-    /// Checked against the declaration in force, as far as the index could read both.
-    /// Three things give no warning of their own until task #379 (architecture.md, open
-    /// design questions):
-    ///
-    /// * A frontmatter value the reader refuses, for example a map below the key, or a
-    ///   list with an item that is a map or an unquoted `[[Link]]`. The key then counts
-    ///   as absent: `missing` if it is required, otherwise nothing.
-    /// * A frontmatter value that is read in part, for example one that continues on
-    ///   the next line, plain or quoted, or a block text (`|`, `>`). Only what is on
-    ///   the key's own line is checked.
-    /// * An entry the type note declares wrongly. That field is not checked, and only
-    ///   the type note says so (`type_note`).
+    /// Checked against the declaration in force. A frontmatter value the index could
+    /// not read, or only in part, is `unreadable`. One thing gives no warning: an entry
+    /// the type note declares wrongly is not checked, and only the type note says so
+    /// (`type_note`).
     Checked,
     /// The type's notes are being re-coerced, so `warnings` is empty and says nothing.
     /// Ask again on `index://changed`.
@@ -1403,6 +1393,28 @@ pub enum TypeCheck {
         /// most 200, each cut to 500 characters. Empty when it is good.
         problems: Vec<String>,
     },
+}
+
+/// Why a frontmatter value was not read as written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum RefusalReason {
+    /// A list item that is a map or a list, a list item at another indent, or a map
+    /// below its key.
+    Nested,
+    /// An unquoted `[[Link]]` as a list item.
+    UnquotedLink,
+    /// A block text, `|` or `>`.
+    BlockText,
+    /// A value that continues below its key's line, or a `[` or `{` not closed on its
+    /// line.
+    Continued,
+    /// A quote that never closes.
+    Quote,
+    /// An anchor, alias or tag below its key, or `key:value` or a quoted key with no
+    /// space.
+    Syntax,
 }
 
 /// One thing a note's type says is wrong with it. Fields on task lines are never
@@ -1422,8 +1434,8 @@ pub enum TypeWarning {
         /// What the type declares.
         expected: DeclaredKind,
     },
-    /// A required field the note does not have, or has with a value the index could not
-    /// read (see `TypeCheck::Checked`).
+    /// A required field the note does not have. One written and not read is
+    /// `unreadable` instead.
     Missing {
         /// The key.
         field: String,
@@ -1441,6 +1453,15 @@ pub enum TypeWarning {
         field: String,
         /// How many the note has.
         count: u32,
+    },
+    /// The frontmatter has a value for the key that could not be read, or only in
+    /// part. The key has no property from it. For a field the type declares, this
+    /// stands in place of `missing`; for `type`, the note is not checked at all.
+    Unreadable {
+        /// The key.
+        field: String,
+        /// Why.
+        reason: RefusalReason,
     },
     /// No type has the note's `type` as its name, but one differs only in case.
     TypeCase {
@@ -1898,6 +1919,9 @@ pub const NOT_LOCAL_LIST_MAX: u32 = 500;
 /// the index holds by path only, ordered by path in byte order. An index read, so it
 /// answers `NotReady` until the index is `Ready`. Empty where the platform gives no
 /// signal (Linux, A-09). Downloads nothing.
+///
+/// The answer is for the vault open at the time of the call; the caller drops it if the
+/// vault id has changed since.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct NotLocalListArgs {
@@ -1932,30 +1956,64 @@ pub struct NotLocalList {
 }
 
 // ============================================================================
-// Notes Serat could not read. RULED, NOT BUILT (task #402; US-05, FR-NAV-01, FR-VLT-01;
+// Notes Serat could not read (task #402; US-05, FR-NAV-01, FR-VLT-01;
 // architecture.md 3.1.2 *Ruling (task #402)*)
 // ============================================================================
-//
-//     /// The most entries one `unread_notes_list` page holds; a larger `limit` is cut to it.
-//     pub const UNREAD_NOTES_LIST_MAX: u32 = 500;
-//
-//     /// `unread_notes_list(args: UnreadNotesListArgs) -> Result<IndexRead<UnreadNotesList>, IpcError>`
-//     ///
-//     /// The list behind `IndexStatus::unread_notes`, ordered by path in byte order. An
-//     /// index read, so it answers `NotReady` until the index is `Ready`. Reads no note.
-//     /// Two notes can change places while the count stays the same, so an open list is
-//     /// asked for again on `index://changed`, not only when the count moves.
-//     pub struct UnreadNotesListArgs { pub offset: u32, pub limit: u32 }
-//
-//     /// `parser_failed` | `not_utf8` | `not_readable` on the wire. `not_readable`: the disk
-//     /// refused (no permission, a lock, an I/O error; task #404); it may have ended since.
-//     /// Closed: a new reason is a new index version.
-//     pub enum UnreadReason { ParserFailed, NotUtf8, NotReadable }
-//
-//     pub struct UnreadNote { pub path: String, pub reason: UnreadReason }
-//
-//     /// `total` is every such note, from the same read as the page.
-//     pub struct UnreadNotesList { pub total: u32, pub entries: Vec<UnreadNote> }
+
+/// The most entries one `unread_notes_list` page holds; a larger `limit` is cut to it.
+pub const UNREAD_NOTES_LIST_MAX: u32 = 500;
+
+/// `unread_notes_list(args: UnreadNotesListArgs) -> Result<IndexRead<UnreadNotesList>, IpcError>`
+///
+/// The list behind `IndexStatus::unread_notes`, ordered by path in byte order. An index
+/// read, so it answers `NotReady` until the index is `Ready`. Reads no note. Two notes can
+/// change places while the count stays the same, so an open list is asked for again on
+/// `index://changed`, not only when the count moves.
+///
+/// The answer is for the vault open at the time of the call; the caller drops it if the
+/// vault id has changed since.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct UnreadNotesListArgs {
+    /// Entries to skip.
+    pub offset: u32,
+    /// Entries wanted, at most [`UNREAD_NOTES_LIST_MAX`].
+    pub limit: u32,
+}
+
+/// Why a note's text is not in the index. Closed: a new reason is a new index version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "snake_case")]
+pub enum UnreadReason {
+    /// The parser failed on the text.
+    ParserFailed,
+    /// The bytes are not UTF-8.
+    NotUtf8,
+    /// The disk refused: no permission, a lock or an I/O error (task #404). It may have
+    /// ended since.
+    NotReadable,
+}
+
+/// One note Serat could not read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct UnreadNote {
+    /// Vault-relative path.
+    pub path: String,
+    /// Why.
+    pub reason: UnreadReason,
+}
+
+/// A page of the notes Serat could not read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct UnreadNotesList {
+    /// Every such note, from the same read as the page.
+    pub total: u32,
+    /// The page asked for.
+    pub entries: Vec<UnreadNote>,
+}
 
 /// `hydrate(args: HydrateArgs) -> Result<Hydrated, IpcError>` and
 /// `hydrate_cancel(args: HydrateArgs) -> Result<(), IpcError>`
@@ -2397,6 +2455,13 @@ pub struct BlockLocation {
     pub ord: u32,
     /// Heading breadcrumb, when inside a section.
     pub heading_path: Option<String>,
+    /// `true` when the block is the note's property values and not its body
+    /// (task #380; FR-STR-01, US-09). The row says "Properties" where a heading path
+    /// would stand, and opening it goes to the first line of the properties, not to
+    /// `ord`. Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub in_properties: Option<bool>,
     /// Byte range of the block as indexed.
     #[ts(type = "number")]
     pub byte_start: u64,

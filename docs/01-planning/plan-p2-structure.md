@@ -148,7 +148,7 @@ Written by test-engineer as `docs/05-testing/p2-gate-protocol.md` before M2, mir
 6. **D6 — Format order after PDF.** DOCX/PPTX next, or CSV/XLSX next (sheets as data serves FR-BIN-14 and US-21)? Recommended: CSV first (smallest extractor, exercises FR-BIN-04 queryability), then DOCX.
 7. **D7 — Online-only files.** FR-VLT-12 early in P2 (so the week-in-vault can move to the synced vault) or late. Recommended: early, after M1.
 
-**Decided 2026-12-31 (#362).** The owner ruled on the P1 week, the D2 export, rollups and task queries, the Shoulds that may slip, and Obsidian reaches in the P2 week. The list is in `status-p2-structure.md`, *Owner decisions recorded during P2*, items 8 to 13. D1 stands: the P1 week will be run, and workstream C waits for it.
+**Decided 2026-12-31 (#362).** The owner ruled on the P1 week, the D2 export, rollups and task queries, the Shoulds that may slip, and Obsidian reaches in the P2 week. The list is in `status-p2-structure.md`, *Owner decisions recorded during P2*, items 8 to 13. D1 stands for cell editing: the P1 week will be run, and cell editing waits for it. Later the same day the owner allowed other work on the editor and on how Serat saves before that week, including the query blocks already merged (item 15 of that list).
 
 ## 9. First tasks
 

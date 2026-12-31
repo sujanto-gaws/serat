@@ -84,6 +84,14 @@ index_check_problems?: number,
  */
 not_local?: number, 
 /**
+ * How many notes the index holds by name only because Serat could not read them, or
+ * could not make sense of what it read ([`UnreadReason`]; task #402, US-05,
+ * FR-NAV-01, FR-VLT-01). Present only while `state` is `Ready` and the notes have
+ * been counted; absent means "not counted", and `Some(0)` means there are none. Sent
+ * again when it changes.
+ */
+unread_notes?: number, 
+/**
  * Search is behind (task #423; FR-VLT-04, FR-NAV-02, NFR-USE-01): the index has not
  * taken in changes for 10 seconds, or is damaged, and still answers from what it
  * stored before. Present only while `state` is `Ready`; absent means it is not behind.

@@ -33,7 +33,17 @@ pub const DDL: &str = include_str!("../../../schema/001_init.sql");
 /// other value is deleted and rebuilt. It must equal the `PRAGMA user_version` in
 /// [`DDL`], which is asserted by a test rather than remembered by two people — under
 /// ADR-0002 a silent drift costs every user a full reindex.
-pub const INDEX_VERSION: i64 = 19;
+pub const INDEX_VERSION: i64 = 20;
+
+/// For each version from 20 on, the hash of what a fixed set of notes derives at that
+/// version, with the schema's own definitions. serat-app's `index_version` test compares
+/// the index it builds with the pair of [`INDEX_VERSION`] (architecture §3.1.2, ruling
+/// for task #402): if it differs, raise the version and add a pair. A pair that is on
+/// `main` is never edited.
+pub const DERIVED_HASHES: &[(i64, &str)] = &[(
+    20,
+    "15a6e4ae7981e134879f7f78b098b97a8fb407abca08ae65f5af4e3d3e93c69c",
+)];
 
 /// What an existing database turned out to be.
 #[derive(Debug, Clone, PartialEq, Eq)]

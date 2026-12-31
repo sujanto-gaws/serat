@@ -37,7 +37,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::in_use::Lease;
 use rusqlite::{Connection, ErrorCode, InterruptHandle, OpenFlags, named_params};
-use serat_core::{IndexError, Violation};
+use serat_core::{IndexError, UnreadReason, Violation};
 
 use crate::registry::{self, Registry, Staleness, TypeNote};
 
@@ -95,6 +95,8 @@ pub struct BlockLocation {
     pub byte_end: u64,
     /// `notes.hash` the range was indexed from.
     pub note_hash: String,
+    /// The block is the note's frontmatter values, not text of its body (#380).
+    pub in_properties: bool,
 }
 
 /// Where a block of extracted text is in its binary (FR-BIN-06).
@@ -360,7 +362,7 @@ macro_rules! r1 {
                     b.id, b.ord, b.heading_path, b.byte_start, b.byte_end, b.locator,
                     n.hash,
                     snippet(blocks_fts, 0, char(2), char(3), '…', 16), h.rank,
-                    n.mtime, n.size
+                    n.mtime, n.size, b.kind = 'frontmatter'
                FROM blocks_fts
               CROSS JOIN h ON h.id = blocks_fts.rowid
               CROSS JOIN blocks b ON b.id = h.id
@@ -605,6 +607,32 @@ const NOT_LOCAL_COUNT: &str = "SELECT count(*) FROM notes WHERE local = 0";
 /// One page of them.
 const NOT_LOCAL_PAGE: &str =
     "SELECT path, size, kind FROM notes WHERE local = 0 ORDER BY path LIMIT ?1 OFFSET ?2";
+
+/// How many notes Serat could not read (#402, #404).
+#[doc(hidden)]
+pub const UNREAD_COUNT: &str = "SELECT count(*) FROM notes WHERE unread_reason IS NOT NULL";
+/// One page of them.
+#[doc(hidden)]
+pub const UNREAD_PAGE: &str = "SELECT path, unread_reason FROM notes \
+     WHERE unread_reason IS NOT NULL ORDER BY path LIMIT ?1 OFFSET ?2";
+
+/// A note Serat could not read, as the index lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnreadNote {
+    /// Vault-relative path.
+    pub path: String,
+    /// Why.
+    pub reason: UnreadReason,
+}
+
+/// [`Reader::unread_notes_page`]'s answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnreadPage {
+    /// Every such note, not only this page's.
+    pub total: u32,
+    /// This page, by path.
+    pub notes: Vec<UnreadNote>,
+}
 
 /// An online-only file, as the index lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -938,6 +966,36 @@ impl Reader {
         })
     }
 
+    /// One page of the notes Serat could not read, by path, and how many there are in
+    /// all (US-05, FR-NAV-01, FR-VLT-01). Both come from one read transaction, so the
+    /// total belongs to the page. It reads the column; no note is opened.
+    ///
+    /// # Errors
+    ///
+    /// [`IndexError::Sqlite`] if a statement fails; [`IndexError::Corrupt`] for a
+    /// reason this build does not know.
+    pub fn unread_notes_page(&self, offset: u32, limit: u32) -> Result<UnreadPage, IndexError> {
+        let txn = self.conn.unchecked_transaction().map_err(sqlite)?;
+        let total: i64 = txn
+            .query_row(UNREAD_COUNT, [], |row| row.get(0))
+            .map_err(sqlite)?;
+        let mut stmt = txn.prepare_cached(UNREAD_PAGE).map_err(sqlite)?;
+        let mut rows = stmt.query([limit, offset]).map_err(sqlite)?;
+        let mut notes = Vec::new();
+        while let Some(row) = rows.next().map_err(sqlite)? {
+            let path: String = row.get(0).map_err(sqlite)?;
+            let stored: String = row.get(1).map_err(sqlite)?;
+            let reason = UnreadReason::from_stored(&stored).ok_or_else(|| IndexError::Corrupt {
+                message: format!("{path}: unknown unread_reason {stored}"),
+            })?;
+            notes.push(UnreadNote { path, reason });
+        }
+        Ok(UnreadPage {
+            total: u32::try_from(total).unwrap_or(u32::MAX),
+            notes,
+        })
+    }
+
     /// R6: the path each folded target resolves to, in request order; `None` is a miss.
     /// One statement for the whole batch, however many targets (an empty batch runs
     /// nothing).
@@ -1022,6 +1080,8 @@ impl Reader {
                     byte_start: row.get::<_, Option<i64>>(6).map_err(sqlite)?.unwrap_or(0) as u64,
                     byte_end: row.get::<_, Option<i64>>(7).map_err(sqlite)?.unwrap_or(0) as u64,
                     note_hash: row.get(2).map_err(sqlite)?,
+                    // R2's blocks are body blocks: a frontmatter link names none.
+                    in_properties: false,
                 }),
             };
             let text: Option<String> = row.get(8).map_err(sqlite)?;
@@ -1326,6 +1386,7 @@ fn r1_on(
                 byte_start: row.get::<_, Option<i64>>(8)?.unwrap_or(0) as u64,
                 byte_end: row.get::<_, Option<i64>>(9)?.unwrap_or(0) as u64,
                 note_hash: row.get(11)?,
+                in_properties: row.get(16)?,
             })
         };
         hits.push(SearchHit {

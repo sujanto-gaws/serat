@@ -21,6 +21,8 @@ proves the neighbouring keys survive. The subset is written down in the module d
 | wikilinks-quoted | `- "[[Ada Lovelace]]"` | text `[[Ada Lovelace]]` (the link scanner finds the links separately) |
 | flow-mixed, block-mixed | the same six items as a flow list and as a block list | identical values: quoted is text, `"a, b"` is one item |
 | non-ascii | accented and Greek items | byte ranges stay on char boundaries |
+| anchor | `- &a alpha` | the text as written |
+| text-after-quote | `- "alpha" beta` | the text as written |
 
 Every accepted case is also run with CRLF line endings.
 
@@ -34,8 +36,6 @@ Every accepted case is also run with CRLF line endings.
 | flow-item, flow-map-item | `- [a, b]`, `- {a: b}` |
 | unquoted-wikilink | `- [[Ada]]` is a flow sequence in YAML; quote it |
 | block-scalar | `- \|` |
-| anchor | `- &a alpha` |
-| text-after-quote | `- "alpha" beta` |
 | unterminated-quote | `- "alpha` |
 | not-a-marker | `-alpha` |
 | hash-comment-value | `tags: #project`: a value starting with `#` is a YAML comment | no value, no field (it used to index as text `#project`) |

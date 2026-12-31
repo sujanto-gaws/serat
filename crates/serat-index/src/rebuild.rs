@@ -88,7 +88,9 @@ pub struct RebuildReport {
     /// which is the whole point of the actor, plus the untimed bootstrap and
     /// bulk-load-open steps around them.
     pub write_fts: Duration,
-    /// Files the source refused to read. Not a failure: a file deleted while the
+    /// Files that got no row because the source would not give them: a binary it could
+    /// not read, or any file gone since the walk (a note the disk refuses gets a row,
+    /// task #404). Not a failure: a file deleted while the
     /// rebuild was walking is ordinary, and one unreadable file must not stop a vault
     /// indexing (design goal 5).
     pub skipped: usize,
@@ -517,6 +519,16 @@ fn index_one(
                 mtime_ms,
                 ..
             }) => (path_only(path, note_kind, size, mtime_ms), Duration::ZERO),
+            // The disk refused a note the walk listed: a row by name only, so that
+            // the vault's account of itself holds it (#404). A binary stays without.
+            Err(VaultError::Io { .. }) if entry.kind == NoteKind::Note => (
+                IndexOp::UpsertNotReadable {
+                    path: path.clone(),
+                    size: entry.size,
+                    mtime_ms: entry.mtime_ms,
+                },
+                Duration::ZERO,
+            ),
             Err(_) => return Err(Skip),
         }
     };

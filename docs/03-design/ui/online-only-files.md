@@ -70,7 +70,7 @@ The bar stays indeterminate at zero bytes even when the size is known: a sync cl
 
 The strip button `N files online only` sits after *names not shown* and toggles the list, as built: the refused-names dialog chrome, rows of path (mono), size and `Open` (size and button level with the path's first line, however far the path wraps), pages of 500, and no action over more than one file. Hidden at zero or when the count is absent.
 
-The search panel also opens this list, and focus then returns there (`screens/unread-notes.md`, *Search and online-only files*, #403, not built).
+The search panel also opens this list, and focus then returns there (`screens/unread-notes.md`, *Search and online-only files*, #403).
 
 ## Embeds, transclusions and previews (#303)
 

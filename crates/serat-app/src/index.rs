@@ -87,13 +87,15 @@ pub struct StatusPublisher<S> {
     /// before the first change. Lets it re-emit only when the count moved.
     last_refused: std::sync::atomic::AtomicU32,
     /// A trailing refusal-count flush is scheduled (task #144): at most one per window.
-    refusal_flush_pending: std::sync::atomic::AtomicBool,
+    flush_pending: std::sync::atomic::AtomicBool,
     /// How many problems the background index check found (0: none), task #69.
     check_problems: std::sync::atomic::AtomicU32,
     /// The online-only count; `u64::MAX` until the index has been read.
     not_local: std::sync::atomic::AtomicU64,
     /// 0: not behind.
     behind: std::sync::atomic::AtomicU8,
+    /// `u64::MAX`: not counted.
+    unread_notes: std::sync::atomic::AtomicU64,
     /// The extraction queue's state, once it has been started (task #294).
     extraction: Mutex<Option<ExtractionStatus>>,
     /// Serialises building a status and handing it to the sink (task #144 review): two
@@ -174,10 +176,11 @@ impl<S: StatusSink> StatusPublisher<S> {
             wal: Mutex::new(None),
             retired: std::sync::atomic::AtomicBool::new(false),
             last_refused: std::sync::atomic::AtomicU32::new(NOT_EMITTED),
-            refusal_flush_pending: std::sync::atomic::AtomicBool::new(false),
+            flush_pending: std::sync::atomic::AtomicBool::new(false),
             check_problems: std::sync::atomic::AtomicU32::new(0),
             not_local: std::sync::atomic::AtomicU64::new(u64::MAX),
             behind: std::sync::atomic::AtomicU8::new(0),
+            unread_notes: std::sync::atomic::AtomicU64::new(u64::MAX),
             extraction: Mutex::new(None),
             emit_lock: Mutex::new(()),
             on_ready: Mutex::new(None),
@@ -246,7 +249,7 @@ impl<S: StatusSink> StatusPublisher<S> {
             self.re_emit();
             return;
         }
-        if self.refusal_flush_pending.swap(true, Ordering::SeqCst) {
+        if self.flush_pending.swap(true, Ordering::SeqCst) {
             return; // a flush is already scheduled and will read the latest count
         }
         let weak = Arc::downgrade(self);
@@ -257,15 +260,13 @@ impl<S: StatusSink> StatusPublisher<S> {
                 if let Some(publisher) = weak.upgrade() {
                     // Cleared before the status is built: a change after this point
                     // schedules the next flush, one before it is in the count read below.
-                    publisher
-                        .refusal_flush_pending
-                        .store(false, Ordering::SeqCst);
+                    publisher.flush_pending.store(false, Ordering::SeqCst);
                     publisher.re_emit();
                 }
             });
         if spawned.is_err() {
             // No thread: emit now rather than lose the count (goal 5).
-            self.refusal_flush_pending.store(false, Ordering::SeqCst);
+            self.flush_pending.store(false, Ordering::SeqCst);
             self.re_emit();
         }
     }
@@ -344,6 +345,7 @@ impl<S: StatusSink> StatusPublisher<S> {
             index_check_problems: self.check_problems(),
             not_local: self.not_local(),
             behind: self.behind(&inner.state),
+            unread_notes: self.unread_notes(&inner.state),
             extraction: self.extraction(),
         }
     }
@@ -381,11 +383,26 @@ impl<S: StatusSink> StatusPublisher<S> {
         u32::try_from(self.not_local.load(Ordering::Relaxed)).ok()
     }
 
-    /// Record the online-only count, re-emitting when it changed (ADR-0018 item 10).
-    pub fn set_not_local(&self, count: u32) {
-        if self.not_local.swap(u64::from(count), Ordering::Relaxed) != u64::from(count) {
+    /// Record what an index snapshot leaves out: the online-only files (ADR-0018 item 10)
+    /// and the notes Serat could not read (#402). A changed online-only count is sent at
+    /// once, with both; a change of the other alone goes through the status throttle.
+    pub fn set_left_out(self: &Arc<Self>, not_local: u32, unread_notes: u32) {
+        let unread = u64::from(unread_notes);
+        let unread_changed = self.unread_notes.swap(unread, Ordering::SeqCst) != unread;
+        if self.not_local.swap(u64::from(not_local), Ordering::Relaxed) != u64::from(not_local) {
             self.re_emit();
+        } else if unread_changed {
+            self.re_emit_throttled();
         }
+    }
+
+    /// `IndexStatus::unread_notes`: only a `Ready` index has one. The count is stored
+    /// whatever the state, because the first snapshot can arrive before `Ready` is.
+    fn unread_notes(&self, state: &IndexState) -> Option<u32> {
+        if !matches!(state, IndexState::Ready { .. }) {
+            return None;
+        }
+        u32::try_from(self.unread_notes.load(Ordering::SeqCst)).ok()
     }
 
     fn extraction(&self) -> Option<ExtractionStatus> {
@@ -521,6 +538,10 @@ impl<S: StatusSink> StatusPublisher<S> {
         if !matches!(state, IndexState::Ready { .. }) {
             self.behind.store(0, Ordering::SeqCst);
         }
+        // After the observer, which stops any snapshot still on its way (#402).
+        if !matches!(state, IndexState::Ready { .. }) {
+            self.unread_notes.store(u64::MAX, Ordering::SeqCst);
+        }
 
         let emitting = self.emit_guard();
         let ended = is_terminal(&state).then_some(matches!(state, IndexState::Ready { .. }));
@@ -553,6 +574,7 @@ impl<S: StatusSink> StatusPublisher<S> {
                 index_check_problems: self.check_problems(),
                 not_local: self.not_local(),
                 behind: self.behind(&inner.state),
+                unread_notes: self.unread_notes(&inner.state),
                 extraction: self.extraction(),
             }
         };
@@ -1576,6 +1598,65 @@ mod tests {
             recorder.taken().last().expect("emitted").refused_names,
             Some(REFUSED_NAMES_CAP)
         );
+    }
+
+    // #402. Mutants, run by hand: clearing on every state, or not clearing, or not gating on
+    // `Ready`, each fail an assertion here.
+    #[test]
+    fn the_unread_count_is_shown_only_while_ready_and_may_arrive_first() {
+        let (publisher, recorder) = publisher(Duration::ZERO);
+        let weak = Arc::downgrade(&publisher);
+        // A snapshot that is faster than the state: it delivers from the observer, which
+        // `publish` calls before it stores `Ready`.
+        publisher.on_publish(move |state| {
+            if matches!(state, IndexState::Ready { note_count: 1 })
+                && let Some(publisher) = weak.upgrade()
+            {
+                publisher.set_left_out(0, 3);
+                assert_eq!(publisher.status().unread_notes, None, "not Ready yet");
+            }
+        });
+        publisher.publish(IndexState::Ready { note_count: 1 });
+        assert_eq!(publisher.status().unread_notes, Some(3));
+        assert_eq!(
+            recorder.taken().last().expect("emitted").unread_notes,
+            Some(3)
+        );
+
+        publisher.publish(IndexState::Rebuilding {
+            reason: crate::ipc::RebuildReason::UserRequested,
+            done: 0,
+            total: 0,
+            walk_complete: false,
+        });
+        assert_eq!(publisher.status().unread_notes, None);
+        publisher.publish(IndexState::Ready { note_count: 2 });
+        assert_eq!(
+            publisher.status().unread_notes,
+            None,
+            "the old index's count is gone"
+        );
+        publisher.set_left_out(0, 0);
+        assert_eq!(publisher.status().unread_notes, Some(0));
+    }
+
+    // #402. Mutant, run by hand: `re_emit()` for the throttled call sends 50 events.
+    #[test]
+    fn a_count_that_keeps_changing_is_throttled_and_the_last_one_arrives() {
+        let (publisher, recorder) = publisher(Duration::from_millis(200));
+        publisher.publish(IndexState::Ready { note_count: 1 });
+        publisher.set_left_out(0, 0);
+        let before = recorder.taken().len();
+        for count in 1..=50 {
+            publisher.set_left_out(0, count);
+        }
+        std::thread::sleep(Duration::from_millis(600));
+        let taken = recorder.taken();
+        assert!(taken.len() <= before + 2, "{} events", taken.len() - before);
+        assert_eq!(taken.last().expect("emitted").unread_notes, Some(50));
+        publisher.set_left_out(0, 50);
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(recorder.taken().len(), taken.len(), "no change, no event");
     }
 
     // Task #144. Mutant, run by hand: calling `re_emit()` instead of `re_emit_throttled()` in
