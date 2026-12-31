@@ -1443,8 +1443,9 @@ An AST round-trip would be simpler to write and would lose the author's formatti
 | `QueryRowSource.note_local`: boolean | `notes.local` of that file; false when `note_path` is null | An online-only file is read-only in a view. This is a hint: the write checks again |
 | `QueryRowSource.type_name`: string or null | `notes.type` of that file | With `field_key`, it finds the declared kind, `values` and `default` in `type_registry` |
 | `SavePatchArgs.local_only`: boolean, absent is false | True makes `save_patch` answer `NotLocal` instead of downloading | A view's undo sends it. The editor's save may download (ADR-0018 item 8); an undo pressed in a table must not |
-| `FlushAckArgs.unwritten`: list, absent is empty | Cell edits the user committed that were not written: `{ path, field_key, value }`, at most 100, a value cut to 1,000 characters | ADR-0008 Amendment 2: an edit still held at close is not lost silently |
-| Commands `unwritten_edits()` and `dismiss_unwritten_edits()` | Read and delete what earlier closes recorded for this vault, outside it, in the user's local application data | The notice at the next open |
+| `FlushAckArgs.unwritten`: list, absent is empty; `unwritten_omitted`: number, absent is 0 | Cell edits the user committed that were not written: `{ path, field_key, value }`, whole, up to 256 KiB together; and how many did not fit | ADR-0008 Amendment 2 §3: an edit still held at close is not lost silently |
+| Command `unwritten_edits()` | One entry per file that earlier closes left, outside the vault: its `id` and place on disk, the vault's folder, whether that is the open vault, whether it is still there, whether the file could be read, the number of edits and of omitted ones. **The edits themselves only for the open vault** | The notice at the next open, and the command that lists them all |
+| Command `dismiss_unwritten_edits(ids)` | Deletes those files. An `id` is a file name and is accepted only if the folder's own listing has it (T-07) | Nothing else deletes one |
 
 The three row fields are columns of the `notes` row that the statement already reads for `base_hash`, so the query gains no join and stays one statement (C-03). `grammar/lowering.md` §6 gets them in the same change. `CellAnchor` and `patchable` do not change.
 
