@@ -425,6 +425,7 @@ defineExpose({ input, run, focus });
       <!-- The last thing in the results. The line for files left out (#402) goes just before this one. -->
       <p v-if="onlineOnly" class="serat-search-online" data-testid="search-online-only">
         <span id="serat-search-online-only">{{ onlineOnly.sentence }}</span>
+        {{ " " }}
         <button
           ref="onlineOnlyButton"
           type="button"

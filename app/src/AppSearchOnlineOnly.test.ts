@@ -113,6 +113,7 @@ describe("App: what search does not look inside (#403)", () => {
     await search("needle");
     expect(line().find("span").text()).toBe(sentence);
     expect(show().text()).toBe(button);
+    expect(line().element.textContent!.replace(/\s+/g, " ").trim()).toBe(`${sentence} ${button}`);
     expect(wrapper.find(`#${show().attributes("aria-describedby")}`).text()).toBe(sentence);
     expect(line().attributes("role")).toBeUndefined();
     expect(line().attributes("aria-live")).toBeUndefined();
@@ -232,6 +233,18 @@ describe("App: what search does not look inside (#403)", () => {
     await escape();
     expect(document.activeElement).not.toBe(document.body);
     expect(document.activeElement?.closest("main.workspace")).not.toBeNull();
+  });
+
+  it("leaves focus on the strip button when that closes a list opened from here", async () => {
+    await status(2);
+    await search("needle");
+    await openList();
+    const strip = find("not-local-count");
+    (strip.element as HTMLElement).focus();
+    await strip.trigger("click");
+    await settle();
+    expect(find("not-local-panel").exists()).toBe(false);
+    expect(document.activeElement).toBe(strip.element);
   });
 
   it("returns focus to the strip button when the list was opened there, after it was opened from here", async () => {
