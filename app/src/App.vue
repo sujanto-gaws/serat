@@ -57,7 +57,9 @@ import { blockOffsetsById, headingDocOffset, headingOffsetByName } from "@/overl
 import CommandPalette from "@/overlays/CommandPalette.vue";
 import { COVER_INSERT_LINE, COVER_REASON, coveredReason, type NoteCover } from "@/overlays/noteCover";
 import QuickSwitcher from "@/overlays/QuickSwitcher.vue";
-import { getUiSettings, setLivePreview } from "@/ipc/client";
+import { getUiSettings, openUrl, setLivePreview } from "@/ipc/client";
+import { readAddress } from "@/editor/address";
+import { focusedLine } from "@/editor/follow";
 
 const store = useVaultStore();
 const theme = useThemeStore();
@@ -1321,6 +1323,34 @@ function onFollowLink(link: FollowLinkTarget): void {
   );
 }
 
+const NOT_OPENED_LINK = "couldn't open the link; copy its address from the note";
+
+/** A Markdown link or an address was followed (#440; FR-EDT-02, NFR-SEC-01). Only the person's gesture comes
+ * here; the note, its unsaved text and the focus are left alone. */
+function onFollowAddress(written: string): void {
+  const address = readAddress(written);
+  if (address.kind === "web") {
+    void openUrl(address.href).catch(() => store.setMark(NOT_OPENED_LINK));
+    return;
+  }
+  store.setMark(
+    address.kind === "path"
+      ? "Markdown links to notes cannot be followed yet"
+      : address.kind === "scheme"
+        ? "Serat opens only web and email links"
+        : NOT_OPENED_LINK,
+  );
+}
+
+/** The address of a focused web link, on the strip while it has the keyboard. */
+let focusedLink: string | null = null;
+function onLinkFocus(href: string | null): void {
+  if (href === null) {
+    if (focusedLink !== null && store.marksText === focusedLink) store.setMark("");
+    focusedLink = null;
+  } else store.setMark((focusedLink = focusedLine(href)));
+}
+
 function onDirtyChanged(dirty: boolean): void {
   if (!dirty) clearSaveFailure();
   editorDirty.value = dirty;
@@ -1452,6 +1482,8 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         @save-outcome="onSaveOutcome"
         @save-lost="onSaveLost"
         @follow-link="onFollowLink"
+        @external-link-click="onFollowAddress"
+        @link-focus="onLinkFocus"
         @open-note="followTo"
         @dirty-changed="onDirtyChanged"
         @external-merged="onExternalMerged"

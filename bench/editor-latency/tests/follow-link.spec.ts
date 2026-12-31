@@ -18,6 +18,8 @@ const HOME = [
   "to [[Nobody]] here", "",
   "| a | b |", "|---|---|", "| [[Target#^abc]] | plain |", "",
   "> [!note] Title [[Target]]", "> body [[Target#Risks]] here", "",
+  "see [site](https://b\u00FCcher.example/a) <mailto:a@example.com> https://bare.example/x end", "",
+  "| web |", "|---|", "| https://cell.example/t |", "",
   "last",
 ].join("\n");
 const TARGET = [
@@ -185,7 +187,7 @@ test("in a widget, a click elsewhere reveals the source and Shift+click opens no
   expect((await state(page)).note).toBe("# Home");
   await reveal(page, "last");
   await page.locator(".serat-table-widget td").nth(1).click();
-  await expect(page.locator(".serat-table-widget")).toHaveCount(0);
+  await expect(page.locator(".serat-table-widget").filter({ hasText: "plain" })).toHaveCount(0);
   expect((await state(page)).note).toBe("# Home");
 });
 
@@ -216,5 +218,50 @@ test("the split preview: a click opens, and the webview does not navigate", asyn
   await page.locator(".serat-preview a").filter({ hasText: "Target#Risks" }).first().click();
   await expect.poll(async () => (await state(page)).line).toBe("## Risks");
   await expect(page.locator(".serat-preview h2", { hasText: "Risks" })).toBeInViewport();
+  expect((await state(page)).url).toBe(`${ORIGIN}/index.html`);
+});
+
+const opened = (page: Page) => page.evaluate(() => (window as any).__opened as string[]);
+const written = (page: Page, text: string) => page.locator(".cm-line .serat-md-link, .cm-line .serat-bare-link").filter({ hasText: text }).last();
+
+test("web and email links: hover shows the address, a click hands over that string and changes nothing", async ({ page }) => {
+  await written(page, "site").hover();
+  const title = () =>
+    page.evaluate(() => (document.querySelector(".cm-editor-host")!.shadowRoot!.querySelector(".cm-editor") as HTMLElement).title);
+  await expect.poll(title).toBe("Opens in your browser: https://xn--bcher-kva.example/a");
+  expect(await opened(page)).toEqual([]);
+  await written(page, "site").click();
+  await written(page, "a@example.com").click();
+  await written(page, "bare.example").click();
+  await page.locator("table a").filter({ hasText: "cell.example" }).click();
+  await expect
+    .poll(() => opened(page))
+    .toEqual(["https://xn--bcher-kva.example/a", "mailto:a@example.com", "https://bare.example/x", "https://cell.example/t"]);
+  const now = await state(page);
+  expect(now.note).toBe("# Home");
+  expect(now.line).toBe("# Home");
+  expect(now.url).toBe(`${ORIGIN}/index.html`);
+});
+
+test("a bare address is drawn as a link", async ({ page }) => {
+  await expect(written(page, "bare.example")).toHaveCSS("text-decoration-line", "underline");
+});
+
+test("the split preview: a web link opens by click and by keyboard, shows its address when focused", async ({ page }) => {
+  await page.keyboard.press("Control+Shift+M");
+  const site = page.locator(".serat-preview a").filter({ hasText: "site" });
+  await expect(site).toHaveAttribute("title", "Opens in your browser: https://xn--bcher-kva.example/a");
+  await site.click();
+  // Tab from the link before it, so that the focus is the keyboard's.
+  await site.focus();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Shift+Tab");
+  await expect(marks(page)).toHaveText("opens https://xn--bcher-kva.example/a");
+  await page.keyboard.press("Enter");
+  await site.click({ modifiers: ["Control"] });
+  await site.click({ modifiers: ["Shift"] });
+  await site.click({ button: "middle" });
+  await expect.poll(() => opened(page)).toEqual(Array(3).fill("https://xn--bcher-kva.example/a"));
+  expect(page.context().pages()).toHaveLength(1);
   expect((await state(page)).url).toBe(`${ORIGIN}/index.html`);
 });

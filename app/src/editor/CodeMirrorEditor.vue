@@ -49,9 +49,9 @@ import { textFromString } from "@/editor/patches";
 import type { AppClosing } from "@/ipc/generated/AppClosing";
 import type { ExternalChange } from "@/ipc/generated/ExternalChange";
 import { LinkResolver } from "@/editor/linkResolver";
-import { linkExtensions, linkNodeAt } from "@/editor/links";
+import { linkExtensions } from "@/editor/links";
 import { parseLinkInner, refreshLinks } from "@/editor/linkState";
-import { followExtensions, installDoubleClickGuard, setArrival, type FollowHost, type LinkRef } from "@/editor/follow";
+import { followExtensions, installDoubleClickGuard, linkAt, setArrival, type FollowHost, type LinkRef } from "@/editor/follow";
 import { focusQueryResult, queryHost, type QueryHost } from "@/editor/queryBlock";
 import { chordMatches } from "@/editor/commands";
 import { QueryRunner } from "@/editor/queryRunner";
@@ -59,7 +59,6 @@ import { defaultQueryIpc, type QueryIpcAdapter } from "@/ipc/queryAdapter";
 import { revealMarkersPlugin } from "@/editor/reveal";
 import { adoptEditorStyles } from "@/editor/editorStyles";
 import { modeClass, typographyExtensions } from "@/editor/typography";
-import { syntaxTree } from "@codemirror/language";
 import { defaultLinkIpc, type LinkIpcAdapter } from "@/ipc/linkAdapter";
 import { defaultEditorIpc, type EditorIpcAdapter } from "@/ipc/editorAdapter";
 
@@ -108,7 +107,10 @@ const emit = defineEmits<{
   "save-lost": [path: string];
   "dirty-changed": [dirty: boolean];
   "toggle-live-preview": [];
+  /** A Markdown link or address was followed, as written: the host says what it is and opens it, or not. */
   "external-link-click": [url: string];
+  /** A web link in a widget or the preview gained (its address) or lost (null) the keyboard. */
+  "link-focus": [href: string | null];
   /** A link in a query result was activated: the host opens the file, at `subpath` (`Heading`) if set. */
   "open-note": [path: string, subpath: string | null];
   /** Follow-link command (FR-EDT-03): the host navigates. `path` is null when unresolved (offer to create). */
@@ -775,7 +777,11 @@ const followHostForEditor: FollowHost = {
   mac: detectPlatform() === "mac",
   getPath: () => buffer?.path ?? null,
   resolve: (from, targets) => resolver.resolve(from, targets),
-  follow: (ref: LinkRef, onNothing) => void followWiki(ref.target, ref.isEmbed, undefined, onNothing),
+  follow: (ref: LinkRef, onNothing) => {
+    if (ref.kind === "wiki") void followWiki(ref.target, ref.isEmbed, undefined, onNothing);
+    else if (!comparing.value) emit("external-link-click", ref.address);
+  },
+  focused: (href) => emit("link-focus", href),
 };
 let unlistenExternal: (() => void) | null = null;
 let unlistenClosing: (() => void) | null = null;
@@ -795,26 +801,12 @@ export interface FollowLinkTarget {
   notesOnly?: boolean;
 }
 
-/** Mod-Enter: a wikilink/embed under the cursor is resolved and handed to the
- * host to open; an external URL goes to the system-opener event. Never
- * navigates itself, never edits the document. */
+/** Mod-Enter: the link under or beside the cursor is followed, drawn or not. Never navigates itself, never
+ * edits the document. */
 function followLinkUnderCursor(v: EditorView): boolean {
-  const pos = v.state.selection.main.head;
-  const node = linkNodeAt(v.state, pos);
-  if (node) {
-    void followWiki(node.link.target, node.isEmbed);
-    return true;
-  }
-  for (let n: ReturnType<ReturnType<typeof syntaxTree>["resolveInner"]> | null = syntaxTree(v.state).resolveInner(pos, -1); n; n = n.parent) {
-    if (n.name === "URL") {
-      const url = v.state.sliceDoc(n.from, n.to);
-      if (/^https?:\/\//i.test(url)) {
-        emit("external-link-click", url);
-        return true;
-      }
-    }
-  }
-  return false;
+  const link = linkAt(v.state, v.state.selection.main.head);
+  if (link) followHostForEditor.follow(link.ref);
+  return link !== null;
 }
 
 const idsBefore = new Set(props.commands?.list().map((c) => c.id) ?? []);
@@ -1287,7 +1279,7 @@ defineExpose({
       :place="previewPlace"
       :links="followHostForEditor"
       @wikilink-click="(t) => followHostForEditor.follow({ kind: 'wiki', target: t, isEmbed: false })"
-      @external-link-click="(u) => emit('external-link-click', u)"
+      @external-link-click="(u) => followHostForEditor.follow({ kind: 'url', address: u })"
     />
   </div>
 </template>

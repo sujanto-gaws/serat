@@ -10,6 +10,7 @@ import type { Patch } from "@/ipc/generated/Patch";
 
 const disk = new Map<string, string>();
 const calls: Array<{ cmd: string; args: Record<string, unknown> }> = [];
+let online = new Set<string>();
 let saveFails = false;
 let resolveFails = false;
 let via = "index";
@@ -37,6 +38,7 @@ vi.mock("@tauri-apps/api/core", () => ({
     switch (cmd) {
       case "read_file": {
         if (!disk.has(path)) return Promise.reject({ kind: "not_found", path });
+        if (online.has(path)) return Promise.reject({ kind: "not_local", path });
         return Promise.resolve({ path, text: disk.get(path)!, hash: hashOf(disk.get(path)!) });
       }
       case "save_patch": {
@@ -55,6 +57,9 @@ vi.mock("@tauri-apps/api/core", () => ({
         if (!holdResolve) return Promise.resolve(answer);
         return new Promise((done) => holdResolve!.push(() => done(answer)));
       }
+      case "hydrate":
+        online.delete(path);
+        return Promise.resolve({ path, bytes: 1 });
       case "note_opened":
       case "note_closed":
         return Promise.resolve();
@@ -135,6 +140,7 @@ Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
 
 beforeEach(async () => {
   calls.length = 0;
+  online = new Set();
   saveFails = false;
   resolveFails = false;
   via = "index";
@@ -237,6 +243,15 @@ describe("FR-EDT-03: following a link", () => {
     expect(editorVm().getText()).toBe(`${HOME}\nunsaved`);
   });
 
+  it("an online-only target is downloaded as from the tree, and the heading is applied when it arrives", async () => {
+    online = new Set(["Target.md"]);
+    click(linkShown("Target#Risks"));
+    await settle();
+    expect(of("hydrate")).toHaveLength(1);
+    expect(openPath()).toBe("Target.md");
+    expect(caretLine()).toBe("## Risks");
+  });
+
   it("a second follow before the first has arrived wins", async () => {
     disk.set("Other.md", "other");
     view().dispatch({ changes: { from: view().state.doc.length, insert: "\n[[Other]]\nend" } });
@@ -261,5 +276,77 @@ describe("FR-EDT-03: following a link", () => {
     click(linkShown("Lost"));
     await settle();
     expect(marks()).toBe("couldn't follow the link: the index didn't answer");
+  });
+});
+
+describe("FR-EDT-02: web and email links", () => {
+  const WEB = [
+    "# Web",
+    "",
+    "[site](https://example.com/a) and <mailto:a@example.com> and https://bare.example/x",
+    "[app](obsidian://open) [js](javascript:alert(1)) [file](file:///etc/passwd) [note](Target.md)",
+    "",
+    "end",
+  ].join("\n");
+  const opened = () => of("plugin:opener|open_url").map((c) => c.args.url);
+  let fetched: ReturnType<typeof vi.fn>;
+
+  beforeEach(async () => {
+    disk.set("Web.md", WEB);
+    fetched = vi.fn();
+    vi.stubGlobal("fetch", fetched);
+    wrapper.getComponent(FileTree).vm.$emit("open", { path: "Web.md", newTab: false, keepFocus: false });
+    await settle();
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("FR-EDT-02: a web or email link that is shown and not acted on opens and fetches nothing", async () => {
+    await new Promise((done) => setTimeout(done, 300)); // past the link scan
+    for (const text of ["site", "https://bare.example/x"]) {
+      linkShown(text).dispatchEvent(new MouseEvent("mouseover", { bubbles: true, composed: true }));
+    }
+    await settle();
+    expect(view().dom.title).toBe("Opens in your browser: https://bare.example/x");
+    expect(opened()).toEqual([]);
+    expect(fetched).not.toHaveBeenCalled();
+    expect(view().contentDOM.querySelectorAll("a[href^=http], img:not(.cm-widgetBuffer), iframe")).toHaveLength(0);
+  });
+
+  it("FR-EDT-02: followed by mouse or keyboard, the address goes to the system; the note is unchanged and Serat requests nothing", async () => {
+    view().dispatch({ changes: { from: view().state.doc.length, insert: " unsaved" } });
+    const text = editorVm().getText();
+    click(linkShown("site"));
+    await followByKeyboard("mailto:a@example.com");
+    view().dispatch({ selection: { anchor: 0 } });
+    click(linkShown("https://bare.example/x"));
+    await settle();
+    expect(opened()).toEqual(["https://example.com/a", "mailto:a@example.com", "https://bare.example/x"]);
+    expect(editorVm().getText()).toBe(text);
+    expect(openPath()).toBe("Web.md");
+    expect(of("save_patch")).toEqual([]);
+    expect(fetched).not.toHaveBeenCalled();
+    expect(marks()).toBe("");
+  });
+
+  it("FR-EDT-02: a link of any other scheme is not opened, and Serat says so", async () => {
+    for (const written of ["obsidian://open", "javascript:alert(1)", "file:///etc/passwd"]) {
+      useVaultStore(pinia).setMark("");
+      await followByKeyboard(written);
+      expect(marks(), written).toBe("Serat opens only web and email links");
+    }
+    useVaultStore(pinia).setMark("");
+    view().dispatch({ selection: { anchor: 0 } });
+    click(linkShown("app"));
+    await settle();
+    expect(marks()).toBe("Serat opens only web and email links");
+    expect(opened()).toEqual([]);
+  });
+
+  it("a Markdown link to a note says it is not followed yet, and the click stays the editor's (#437)", async () => {
+    click(linkShown("note"));
+    await settle();
+    expect(marks()).toBe("Markdown links to notes cannot be followed yet");
+    expect(openPath()).toBe("Web.md");
+    expect(opened()).toEqual([]);
   });
 });

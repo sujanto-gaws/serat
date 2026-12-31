@@ -34,7 +34,8 @@ import "@/hydrate/onlineEmbed.css";
 import type { Text } from "@codemirror/state";
 import { onBeforeUnmount, ref, watch } from "vue";
 
-import { clickFollowed, describeLink, type FollowHost } from "@/editor/follow";
+import { addressTooltip, readAddress } from "@/editor/address";
+import { clickFollowed, describeLink, keyboardFocus, type FollowHost } from "@/editor/follow";
 import { chunkMarkdownSource, renderMarkdownToFragment } from "@/editor/preview";
 import { plainHeadingText } from "@/overlays/headingTarget";
 import { mountEmbed, probeEmbed, type MountedEmbed } from "@/hydrate/onlineEmbed";
@@ -117,7 +118,14 @@ async function renderNow(input: string | Text): Promise<void> {
     container.value.appendChild(rendered[index]);
     for (const span of spans) void decorateEmbed(span, token);
     // A dragged link would be a drag of its address, not a selection from where it was pressed.
-    for (const a of container.value.querySelectorAll("a")) a.draggable = false;
+    for (const a of container.value.querySelectorAll("a")) {
+      a.draggable = false;
+      // Over whatever title the note wrote: what is shown is what would be handed to the system.
+      if (a.getAttribute("data-external") !== "true") continue;
+      const address = readAddress(a.getAttribute("href") ?? "");
+      if (address.kind === "web") a.title = addressTooltip(address.href);
+      else a.removeAttribute("title");
+    }
     standAtPlace();
     index += 1;
     if (index < rendered.length) {
@@ -206,11 +214,25 @@ function onContainerClick(event: MouseEvent): void {
     emit("wikilink-click", wikilinkTarget);
     return;
   }
-  if (anchor.getAttribute("data-external") === "true") {
-    const href = anchor.getAttribute("href");
-    if (event.detail > 0) clickFollowed();
-    if (href) emit("external-link-click", href);
-  }
+  // A refused anchor kept nothing of its address: it is handed on as some other scheme.
+  const refused = anchor.hasAttribute("data-refused") ? "refused:" : null;
+  const address = anchor.getAttribute("data-external") === "true" ? anchor.getAttribute("href") : refused;
+  if (!address) return;
+  if (event.detail > 0) clickFollowed();
+  emit("external-link-click", address);
+}
+
+/** A web link that has the keyboard shows its address. */
+function onContainerFocus(event: FocusEvent): void {
+  onContainerPoint(event);
+  const anchor = event.target as Element;
+  if (anchor.getAttribute("data-external") !== "true" || !keyboardFocus(anchor)) return;
+  const address = readAddress(anchor.getAttribute("href") ?? "");
+  if (address.kind === "web") props.links?.focused(address.href);
+}
+
+function onContainerBlur(event: FocusEvent): void {
+  if ((event.target as Element).getAttribute("data-external") === "true") props.links?.focused(null);
 }
 
 /** A wikilink says where it leads when it is pointed at or focused. */
@@ -237,6 +259,7 @@ defineExpose({ renderNow: () => renderNow(props.source) });
     @click="onContainerClick"
     @auxclick="onContainerClick"
     @mouseover="onContainerPoint"
-    @focusin="onContainerPoint"
+    @focusin="onContainerFocus"
+    @focusout="onContainerBlur"
   ></div>
 </template>

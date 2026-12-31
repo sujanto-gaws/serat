@@ -243,3 +243,65 @@ describe("a wikilink in the split preview", () => {
     w.unmount();
   });
 });
+
+describe("web and email links (#440; FR-EDT-02)", () => {
+  const WEB = [
+    "start",
+    "[t](https://a.example/1) <https://a.example/2> www.a.example/3",
+    "",
+    "| a |",
+    "|---|",
+    "| [cell](https://a.example/4) https://a.example/5 [n](note.md) `https://a.example/code` |",
+    "",
+    "end",
+  ].join("\n");
+  const addresses = () => (wrapper.emitted("external-link-click") ?? []).map((e) => (e as string[])[0]);
+
+  beforeEach(async () => {
+    await api().loadNote(WEB, "web.md", "h1");
+    await settle();
+  });
+
+  it("bare and <..> addresses are drawn as links, and follow the same rule", async () => {
+    const bare = [...view().contentDOM.querySelectorAll(".serat-bare-link")].map((e) => (e as Element).textContent);
+    expect(bare).toEqual(["https://a.example/2", "www.a.example/3"]);
+    for (const el of view().contentDOM.querySelectorAll(".serat-md-link, .serat-bare-link")) {
+      if ((el as Element).textContent) await click(el as Element);
+    }
+    expect(addresses()).toEqual(["https://a.example/1", "https://a.example/2", "www.a.example/3"]);
+    expect(view().state.selection.main.head).toBe(0);
+  });
+
+  it("in a table cell: links with no real address in the page, a note link and code left as written", async () => {
+    const cell = view().contentDOM.querySelector("td") as HTMLElement;
+    const links = [...cell.querySelectorAll("a")];
+    expect(links.map((a) => a.textContent)).toEqual(["cell", "https://a.example/5"]);
+    expect(links.every((a) => a.getAttribute("href") === "#")).toBe(true);
+    expect(links[0].title).toBe("Opens in your browser: https://a.example/4");
+    expect(cell.textContent).toContain("[n](note.md)");
+    await click(links[0]);
+    expect(addresses()).toEqual(["https://a.example/4"]);
+  });
+
+  it("a focused widget link shows its address until it loses the keyboard", () => {
+    const a = view().contentDOM.querySelector("td a") as HTMLAnchorElement;
+    a.matches = () => true; // jsdom has no :focus-visible
+    a.dispatchEvent(new FocusEvent("focus"));
+    a.dispatchEvent(new FocusEvent("blur"));
+    expect(wrapper.emitted("link-focus")).toEqual([["https://a.example/4"], [null]]);
+  });
+
+  it("in the preview: the tooltip is the address over the note's own title, and a refused scheme is reported", async () => {
+    const w = mount(Preview, {
+      attachTo: document.body,
+      props: { source: '[a](https://a.example/ "https://good.example") [b](obsidian://x)', debounceMs: 0 },
+    });
+    await vi.waitFor(() => expect(w.element.querySelectorAll("a")).toHaveLength(2));
+    const [a, b] = [...w.element.querySelectorAll("a")] as HTMLAnchorElement[];
+    expect(a.title).toBe("Opens in your browser: https://a.example/");
+    await click(a);
+    await click(b);
+    expect(w.emitted("external-link-click")).toEqual([["https://a.example/"], ["refused:"]]);
+    w.unmount();
+  });
+});

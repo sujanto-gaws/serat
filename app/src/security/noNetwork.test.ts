@@ -45,10 +45,10 @@ const INERT: Record<string, Inert> = {
   "http://": { bench: 1, shipped: 1, reason: "prefix test `startsWith('http://')` (link classification); never requested" },
   "https://": { bench: 1, shipped: 1, reason: "prefix test `startsWith('https://')` (link classification); never requested" },
   "http://$": {
-    bench: 4,
-    shipped: 4,
+    bench: 5,
+    shipped: 5,
     reason:
-      "template prefix `http://${url}` for a bare `www.` link: markdown-it linkify (2) and pdf.js (2 more: the pdf chunk and the worker); rendered as an <a>, never requested",
+      "template prefix `http://${url}` for a bare `www.` link: markdown-it linkify (2), pdf.js (2 more: the pdf chunk and the worker), and `readAddress` (#440), which hands the address to the system browser on the person's gesture; never requested by Serat",
   },
 };
 

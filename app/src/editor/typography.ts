@@ -24,6 +24,7 @@ export const seratHighlightStyle = HighlightStyle.define([
   { tag: tags.emphasis, class: "serat-em" },
   { tag: tags.strikethrough, class: "serat-strike" },
   { tag: tags.monospace, class: "serat-code" },
+  { tag: seratTags.bareUrl, class: "serat-url serat-bare-link" },
   { tag: tags.url, class: "serat-url" },
   // Wikilinks and embeds are styled by links.ts (resolved / unresolved, once the index has answered), so
   // they take no generic link class of their own; these two come before `tags.link` so they win over it.

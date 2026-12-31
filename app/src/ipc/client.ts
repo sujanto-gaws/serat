@@ -451,3 +451,9 @@ export function onIndexChanged(handler: (changed: IndexChanged) => void): Promis
 export function query(args: QueryArgs): Promise<QueryAnswer> {
   return invoke("query", { args });
 }
+
+/** tauri-plugin-opener's `open_url`: hands `url` to the system's browser or mail application. Callers pass only
+ * what `readAddress` returned as a web address (#440; T-09); the capability's scope refuses every other scheme. */
+export function openUrl(url: string): Promise<void> {
+  return invoke("plugin:opener|open_url", { url });
+}

@@ -8,16 +8,22 @@
 
 import { Facet, StateEffect, StateField, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, type DecorationSet } from "@codemirror/view";
+import { syntaxTree } from "@codemirror/language";
+import type { EditorState } from "@codemirror/state";
+import type { SyntaxNode } from "@lezer/common";
+
+import { addressTooltip, readAddress, shownAddress } from "@/editor/address";
 
 import { linkNodeAt } from "@/editor/links";
-import { parseLinkInner } from "@/editor/linkState";
+import { linkKey, parseLinkInner } from "@/editor/linkState";
 import { seratMarkdown } from "@/editor/markdownLanguage";
 import { selectedLineNumbers } from "@/editor/reveal";
 import { escapeUntrusted } from "@/refused/refusedText";
 import type { LinkResolution } from "@/ipc/generated/LinkResolution";
 
-/** A link as written: `target` is the text of `[[..]]` before the `|`. */
-export type LinkRef = { kind: "wiki"; target: string; isEmbed: boolean };
+/** A link as written: `target` is the text of `[[..]]` before the `|`; `address` is the destination of a
+ * Markdown link, or a bare or `<..>` address, read by `readAddress`. */
+export type LinkRef = { kind: "wiki"; target: string; isEmbed: boolean } | { kind: "url"; address: string };
 
 /** What the editor's component does for the links of its note. */
 export interface FollowHost {
@@ -26,6 +32,8 @@ export interface FollowHost {
   resolve(from: string, targets: string[]): Promise<LinkResolution[]>;
   /** Follows `ref`, written in the open note. `onNothing` runs when there turns out to be no such note. */
   follow(ref: LinkRef, onNothing?: () => void): void;
+  /** A web link in a widget or the preview has the keyboard: its address is shown; null when it loses it. */
+  focused(href: string | null): void;
 }
 
 export const followHost = Facet.define<FollowHost, FollowHost | null>({ combine: (values) => values[0] ?? null });
@@ -115,15 +123,40 @@ interface TextLink {
   ref: LinkRef;
 }
 
-const LINK_CLASSES = ".serat-wikilink, .serat-link-resolved, .serat-link-unresolved, .serat-marker";
+/** The destination written in a `URL` node: without backslash escapes, `&amp;` read. */
+const destination = (text: string): string => text.replace(/\\([!-/:-@[-`{-~])/g, "$1").replace(/&amp;/g, "&");
+
+/** The Markdown link or address a node is, or is in. An image is none. */
+function urlLink(state: EditorState, start: SyntaxNode): TextLink | null {
+  for (let node: SyntaxNode | null = start; node; node = node.parent) {
+    const { name } = node;
+    if (name === "Image") return null;
+    // A URL inside a link is that link's: go up to it.
+    const bare = name === "URL" && !["Link", "Image", "Autolink"].includes(node.parent?.name ?? "");
+    if (name !== "Link" && name !== "Autolink" && !bare) continue;
+    const url = bare ? node : node.getChild("URL");
+    if (!url) return null; // `[text]` alone, or a reference: not followed
+    return { from: node.from, to: node.to, ref: { kind: "url", address: destination(state.sliceDoc(url.from, url.to)) } };
+  }
+  return null;
+}
+
+/** The link at `pos`, inside it or beside it. */
+export function linkAt(state: EditorState, pos: number): TextLink | null {
+  const wiki = linkNodeAt(state, pos);
+  if (wiki) return { from: wiki.from, to: wiki.to, ref: { kind: "wiki", target: wiki.link.target, isEmbed: wiki.isEmbed } };
+  const tree = syntaxTree(state);
+  return urlLink(state, tree.resolveInner(pos, 1)) ?? urlLink(state, tree.resolveInner(pos, -1));
+}
+
+const LINK_CLASSES = ".serat-wikilink, .serat-link-resolved, .serat-link-unresolved, .serat-md-link, .serat-url, .serat-marker";
 
 /** The link the pointer is on, read from what is highlighted as one: past a line's end is no link. */
 function linkUnder(view: EditorView, target: EventTarget | null): (TextLink & { element: Element }) | null {
   const element = target instanceof Element ? target.closest(LINK_CLASSES) : null;
   if (!element || !view.contentDOM.contains(element)) return null;
-  const node = linkNodeAt(view.state, view.posAtDOM(element));
-  if (!node) return null;
-  return { element, from: node.from, to: node.to, ref: { kind: "wiki", target: node.link.target, isEmbed: node.isEmbed } };
+  const link = linkAt(view.state, view.posAtDOM(element));
+  return link && { element, ...link };
 }
 
 /** Drawn: its markers are hidden (live preview, on a line the selection does not touch). */
@@ -139,7 +172,14 @@ function onMouseDown(event: MouseEvent, view: EditorView): boolean {
   if (!host || event.button !== 0 || event.shiftKey || event.altKey || event.detail > 1) return false;
   const link = linkUnder(view, event.target);
   if (!link) return false;
-  if (!modHeld(event, host.mac) && !drawn(view, link.from)) return false;
+  if (!modHeld(event, host.mac)) {
+    if (!drawn(view, link.from)) return false;
+    // A Markdown link to a note is not followed yet (#437): the click stays the editor's, and this is said.
+    if (link.ref.kind === "url" && readAddress(link.ref.address).kind === "path") {
+      host.follow(link.ref);
+      return false;
+    }
+  }
   const under = posUnder(view, event, -1);
   const at = under >= link.from && under <= link.to ? under : view.posAtDOM(link.element);
   const doc = view.state.doc;
@@ -177,6 +217,10 @@ export function wikiTooltip(target: string, answer: LinkResolution | undefined):
 
 /** The tooltip of `ref` and whether it opens anything. */
 export async function describeLink(host: FollowHost, ref: LinkRef): Promise<{ text: string; opens: boolean } | null> {
+  if (ref.kind === "url") {
+    const address = readAddress(ref.address);
+    return address.kind === "web" ? { text: addressTooltip(address.href), opens: true } : null;
+  }
   const from = host.getPath();
   if (from === null) return null;
   const [answer] = await host.resolve(from, [ref.target]);
@@ -326,16 +370,30 @@ interface WrittenLink {
   label: string;
 }
 
-/** The links of a widget's text, which is shown without any other inline rendering. */
+/** The links of a widget's text, which is shown without any other inline rendering. A Markdown link to a
+ * note stays as written (#437). */
 export function linksIn(text: string): WrittenLink[] {
-  if (!text.includes("[[")) return [];
+  if (!/\[\[|\]\(|<|:\/\/|www\.|@/.test(text)) return [];
   const found: WrittenLink[] = [];
   parser.parse(text).iterate({
     enter(node) {
-      if (node.name !== "SeratWikiLink") return;
-      const parsed = parseLinkInner(text.slice(node.from + 2, node.to - 2));
-      const ref: LinkRef = { kind: "wiki", target: parsed.target, isEmbed: false };
-      found.push({ from: node.from, to: node.to, ref, label: parsed.display ?? parsed.target });
+      const { name, from, to } = node;
+      if (name === "SeratWikiLink") {
+        const parsed = parseLinkInner(text.slice(from + 2, to - 2));
+        const ref: LinkRef = { kind: "wiki", target: parsed.target, isEmbed: false };
+        found.push({ from, to, ref, label: parsed.display ?? parsed.target });
+        return false;
+      }
+      if (name === "Image") return false;
+      if (name !== "Link" && name !== "Autolink" && name !== "URL") return true;
+      const url = name === "URL" ? node.node : node.node.getChild("URL");
+      if (!url) return true;
+      const address = destination(text.slice(url.from, url.to));
+      if (readAddress(address).kind === "path") return false;
+      const marks = node.node.getChildren("LinkMark");
+      const label = name === "Link" && marks.length > 1 ? text.slice(marks[0].to, marks[1].from) : text.slice(url.from, url.to);
+      found.push({ from, to, ref: { kind: "url", address }, label });
+      return false;
     },
   });
   return found;
@@ -360,6 +418,36 @@ export function appendLinked(parent: Node, text: string, view: EditorView | unde
   }
   if (at < text.length) parent.appendChild(document.createTextNode(text.slice(at)));
 }
+
+type Told = (answer: LinkResolution | undefined) => void;
+let batch: { host: FollowHost; from: string; waiting: Array<[string, Told]> } | null = null;
+
+/** One `resolve_links` call for all the links that the widgets of one draw hold. */
+function resolveSoon(host: FollowHost, from: string, target: string, told: Told): void {
+  if (batch?.host !== host || batch.from !== from) {
+    const mine = (batch = { host, from, waiting: [] as Array<[string, Told]> });
+    queueMicrotask(() => {
+      if (batch === mine) batch = null;
+      void host.resolve(from, mine.waiting.map(([wanted]) => wanted)).then((answers) => {
+        const found = new Map(answers.map((answer) => [linkKey(answer.target), answer]));
+        for (const [wanted, done] of mine.waiting) done(found.get(linkKey(wanted)));
+      });
+    });
+  }
+  batch.waiting.push([target, told]);
+}
+
+/** Focus that came by the keyboard, not by a click. */
+export function keyboardFocus(element: Element): boolean {
+  try {
+    return element.matches(":focus-visible");
+  } catch {
+    return true;
+  }
+}
+
+/** The strip's line for a web link that has the keyboard. */
+export const focusedLine = (href: string): string => `opens ${shownAddress(href)}`;
 
 function widgetLink(view: EditorView, host: FollowHost, root: HTMLElement, ref: LinkRef, label: string, raw: string): HTMLElement {
   const a = document.createElement("a");
@@ -400,12 +488,24 @@ function widgetLink(view: EditorView, host: FollowHost, root: HTMLElement, ref: 
       if (told) a.title = told.text;
     });
   };
+  if (ref.kind === "url") {
+    // Set now, so that it is the link's description before it is pointed at.
+    const address = readAddress(ref.address);
+    if (address.kind === "web") {
+      a.title = addressTooltip(address.href);
+      a.addEventListener("focus", () => {
+        if (keyboardFocus(a)) host.focused(address.href);
+      });
+      a.addEventListener("blur", () => host.focused(null));
+    }
+    return a;
+  }
   a.addEventListener("mouseenter", describe);
   a.addEventListener("focus", describe);
   // At rest: a link to nothing, or to a heading that is not there, never looks sound.
   const from = host.getPath();
   if (from !== null) {
-    void host.resolve(from, [ref.target]).then(([answer]) => {
+    resolveSoon(host, from, ref.target, (answer) => {
       a.classList.toggle("serat-widget-missing", answer?.path === null);
       a.classList.toggle("serat-widget-missing-part", !!answer?.path && answer.subpath_found === false);
     });
@@ -425,6 +525,15 @@ const followTheme = EditorView.baseTheme({
   '&[data-serat-link="open"] .cm-content, &[data-serat-link="open"] .cm-content *': { cursor: "pointer" },
   '&[data-serat-link="open"] .serat-link-resolved:hover, &[data-serat-link="open"] .serat-link-resolved:hover *': {
     textDecorationColor: "currentColor",
+  },
+  // A bare or `<..>` address is a link wherever it stands (not the `(url)` half of `[text](url)`).
+  "&.serat-live .serat-url.serat-bare-link": {
+    fontFamily: "inherit",
+    fontSize: "inherit",
+    color: "var(--serat-text-link)",
+    textDecoration: "underline",
+    textDecorationThickness: "1px",
+    textUnderlineOffset: "0.2em",
   },
   ".serat-arrival": {
     background: "var(--serat-surface-selected)",
