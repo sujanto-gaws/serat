@@ -455,6 +455,26 @@ jobs:
           cd "$dest"
           cargo test --workspace
 
+  # Task #402: a pair of DERIVED_HASHES (serat-index/src/schema.rs) that is on main is never
+  # edited or removed, or an index built by main is taken as current and keeps old rows.
+  # serat-app's index_version test cannot see that; only a comparison with main can. The
+  # rule and its tests are in bench/doclint (derived_hashes). NFR-REL-01, NFR-MNT-02.
+  derived-hashes:
+    name: DERIVED_HASHES pairs on main are unchanged
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # main's first-parent history; a shallow clone does not hold it and the check fails.
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Compare with main
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: cargo run -q -p doclint --bin check-derived-hashes
+
   # CLAUDE.md's definition of done names three commands. This job is the single
   # required check: it is green only when all of them are, across every matrix
   # leg, so a branch protection rule has one thing to point at.
@@ -474,7 +494,7 @@ jobs:
   # `needs` result.
   gate:
     name: definition of done
-    needs: [fmt, clippy, workspace, crate, location-independence, deny, ipc-types, npm-deny, frontend-bundle, windows-compile, vitest, sq-conformance, strip-layout]
+    needs: [fmt, clippy, workspace, crate, location-independence, deny, ipc-types, npm-deny, frontend-bundle, windows-compile, vitest, sq-conformance, strip-layout, derived-hashes]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -496,7 +516,8 @@ jobs:
           vitest_result='${{ needs.vitest.result }}'
           sqc_result="${{ needs['sq-conformance'].result }}"
           strip_result="${{ needs['strip-layout'].result }}"
-          results="$fmt_result $clippy_result $workspace_result $crate_result $li_result $deny_result $ipc_result $npm_result $bundle_result $winc_result $vitest_result $sqc_result $strip_result"
+          hashes_result="${{ needs['derived-hashes'].result }}"
+          results="$fmt_result $clippy_result $workspace_result $crate_result $li_result $deny_result $ipc_result $npm_result $bundle_result $winc_result $vitest_result $sqc_result $strip_result $hashes_result"
           echo "upstream results: ${results}"
           for r in $results; do
             if [ "$r" != "success" ]; then
