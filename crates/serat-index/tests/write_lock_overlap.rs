@@ -229,3 +229,28 @@ fn closing_with_a_save_queued_behind_a_waiting_batch_waits_for_one_timeout() {
     // would make it 9 s.
     assert!(took < Duration::from_secs(7), "closing took {took:?}");
 }
+
+/// A watcher round whose first removal is already waiting for the lock, its next one and
+/// its flush behind it, and then a close: the flush gets no second full wait.
+#[test]
+fn closing_behind_a_rounds_flush_waits_for_one_timeout() {
+    let submitted = removal_submitted_under_a_lock();
+    // Into the first batch's 5 s wait.
+    std::thread::sleep(Duration::from_secs(1));
+    let writer = submitted.handle.writer();
+    let path = VaultPath::new("b.md").expect("path");
+    writer
+        .submit_blocking(IndexOp::Remove { path })
+        .expect("submit");
+    let flush = std::thread::spawn(move || writer.flush());
+    // So that the flush is queued before the close.
+    std::thread::sleep(Duration::from_millis(200));
+    let started = Instant::now();
+    assert!(submitted.handle.close().is_err());
+    let took = started.elapsed();
+    assert!(flush.join().expect("flush").is_err());
+    submitted.release.send(()).expect("release");
+    submitted.holder.join().expect("holder");
+    // About 4.3 s; a second full wait would make it 9 s.
+    assert!(took < Duration::from_secs(7), "closing took {took:?}");
+}

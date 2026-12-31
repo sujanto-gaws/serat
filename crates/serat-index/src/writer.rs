@@ -923,11 +923,12 @@ fn run(
             }
         }
 
-        // With nobody waiting for this commit, it waits only briefly for a lock if the
-        // batch has failed already, or if closing is what comes next: closing would
-        // otherwise wait out this commit's whole timeout before its own.
-        let briefly = barrier.is_none()
-            && (session.commit_retry.is_some() || matches!(deferred, Some(Command::CloseClean(_))));
+        // This commit waits only briefly for a lock if the batch has failed already,
+        // whoever waits for it, or if nobody does and closing is what comes next:
+        // closing would otherwise wait out this commit's whole timeout behind the one
+        // before it.
+        let briefly = session.commit_retry.is_some()
+            || (barrier.is_none() && matches!(deferred, Some(Command::CloseClean(_))));
         fault.set_answering(barrier.is_some());
         let mut result = if briefly {
             retry_commit(&conn, &mut pending, &mut session, bulk_load, fault, hooks)
@@ -1523,8 +1524,8 @@ fn commit(
     result
 }
 
-/// A commit that nobody waits for and that must not hold up what comes next: the batch
-/// stays pending if it fails. It waits for a lock only briefly.
+/// A commit that must not hold up what comes next: it waits for a lock only briefly,
+/// and the batch stays pending if it fails.
 fn retry_commit(
     conn: &Connection,
     pending: &mut Vec<IndexOp>,
