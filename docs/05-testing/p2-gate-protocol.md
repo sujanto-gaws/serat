@@ -114,6 +114,7 @@ Each of TC-030 and TC-032 to TC-034 has been **seen to fail** with its guard rem
 - **Never blocks** (FR-BIN-09): the asset row appears before extraction ends, and NFR-PRF-02 holds while a 900-page PDF is extracted.
 - **No extractor** (FR-BIN-10): the file is still a typed asset row, linkable and queryable.
 - **Binaries unchanged** (FR-BIN-19): content hashes before and after the full session match, and code-reviewer records that no write path takes a vault path to a binary.
+- **No route presents a non-Markdown file as editable** (FR-BIN-19, verified by inspection and test from PRD v1.24): `app/src/AppNonNoteRoutes.test.ts` *(planned: arrives with #371)* passes on the gate head.
 
 ### 2.4 Budgets (NFR-PRF-05, NFR-PRF-09; C-06, ADR-0019)
 
@@ -183,14 +184,14 @@ A reach for Obsidian or another tool is logged with its reason, as in P1. Reachi
 
 **NO-GO events in the week:** lost or corrupted content; a byte changed outside an edited field; a binary modified; an NFR-CMP-01 failure; a "defect (trust)" reach. The cause is fixed and a new 7-day count starts. The report keeps every attempt.
 
-There is no conditional GO. The only exceptions are written owner rulings: accepted gaps (clause 1), a scope ruling for an extractor format not shipped (2.3), a Should or Could not shipped (item 8), and the P1 and D1 rulings (item 9). Every failure becomes a task for the owning dev, with reproduction steps, the vault state and the exact command.
+There is no conditional GO. The only exceptions are written owner rulings: accepted gaps (clause 1), a scope ruling for an extractor format not shipped (2.3), a Should or Could not shipped (item 8), the P1 and D1 rulings (item 9), and, if panes have not shipped, the confirmation that P2 may close without TC-033's two-pane arm (item 3). Every failure becomes a task for the owning dev, with reproduction steps, the vault state and the exact command.
 
 **Who signs.**
 
 | Role | Signs |
 |---|---|
 | test-engineer | Compiles `docs/05-testing/reports/p2-gate-report.md` *(planned)* from this protocol and states a recommended verdict |
-| code-reviewer | No BLOCKING finding open; the Inspect items (FR-STR-09, FR-BIN-19) |
+| code-reviewer | No BLOCKING finding open; the Inspect items (FR-STR-09, FR-BIN-19; FR-BIN-19 also needs its test, §2.3) |
 | owner | Gap acceptances, scope rulings, the PDF demonstration, the week, **and the verdict** |
 | lead | Records the verdict in the status file and charter |
 
