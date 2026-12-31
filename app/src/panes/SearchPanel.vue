@@ -14,9 +14,11 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { defaultPaneIpc, type PaneIpcAdapter } from "@/ipc/paneAdapter";
 import type { BlockLocation } from "@/ipc/generated/BlockLocation";
 import type { SearchHit } from "@/ipc/generated/SearchHit";
-import { APPROXIMATE_FILE, assetHitOf, placeText, type AssetHit } from "@/panes/hitPlace";
+import { APPROXIMATE_FILE, assetHitOf, blockOf, placeText, type AssetHit } from "@/panes/hitPlace";
 import { CASE_SENSITIVE_HINT, checkQuery, SECOND_FILTER_MESSAGE, UNBALANCED_QUOTE_MESSAGE } from "@/panes/searchQuery";
 import { folderOf, plainSnippet, splitSnippet, titleOf } from "@/panes/text";
+import { escapeBidi } from "@/refused/refusedText";
+import { extensionOf } from "@/viewers/assetKind";
 
 const PAGE = 50;
 
@@ -190,7 +192,7 @@ function removeFilter(): void {
 }
 
 function openHit(hit: SearchHit, newTab: boolean): void {
-  const block = hit.location?.kind === "note" ? hit.location : null;
+  const block = blockOf(hit);
   // A block in a sidecar is opened in the sidecar, where the text is; the row names the asset.
   const path = block ? (hit.sidecar_path ?? hit.path) : hit.path;
   emit("open", { path, block, asset: assetHitOf(hit), newTab });
@@ -198,7 +200,7 @@ function openHit(hit: SearchHit, newTab: boolean): void {
 
 /** Where in an asset the hit is; `null` for a note's own hit and for a property-only one. */
 function placeOf(hit: SearchHit): string | null {
-  if (hit.location?.kind === "asset") return placeText(hit.location);
+  if (hit.location?.kind === "asset") return placeText({ ...hit.location, mime: hit.mime ?? null });
   return hit.location && hit.sidecar_path !== null ? "Metadata note" : null;
 }
 
@@ -207,13 +209,22 @@ function approximateText(hit: SearchHit): string | null {
   return hit.location?.kind === "asset" ? APPROXIMATE_FILE : "approximate \u2014 this note has changed since it was indexed";
 }
 
+function title(hit: SearchHit): string {
+  return escapeBidi(titleOf(hit.path, hit.title));
+}
+
+/** The format as the file's extension, never the MIME type (search-panel.md, *Hits in binaries*). */
+function formatLabel(path: string): string {
+  return escapeBidi(extensionOf(path).toUpperCase()) || "file";
+}
+
 function rowName(hit: SearchHit): string {
   const place = placeOf(hit);
   const approximate = approximateText(hit);
   return (
-    titleOf(hit.path, hit.title) +
+    title(hit) +
     (place ? `, ${place}` : "") +
-    (hit.snippet ? `: ${plainSnippet(hit.snippet)}` : "") +
+    (hit.snippet ? `: ${escapeBidi(plainSnippet(hit.snippet))}` : "") +
     (approximate ? `, ${approximate}` : "")
   );
 }
@@ -362,15 +373,15 @@ defineExpose({ input, run, focus });
             @click="moveTo(i); openHit(hit, false)"
           >
             <div class="serat-hit-head">
-              <span class="serat-hit-title">{{ titleOf(hit.path, hit.title) }}</span>
-              <span v-if="hit.kind === 'asset'" class="serat-hit-kind">{{ hit.mime ?? "file" }}</span>
-              <span class="serat-hit-folder">{{ folderOf(hit.path) }}</span>
+              <span class="serat-hit-title">{{ title(hit) }}</span>
+              <span v-if="hit.kind === 'asset'" class="serat-hit-kind">{{ formatLabel(hit.path) }}</span>
+              <span class="serat-hit-folder">{{ escapeBidi(folderOf(hit.path)) }}</span>
             </div>
             <div v-if="placeOf(hit)" class="serat-hit-place" data-testid="hit-place">{{ placeOf(hit) }}</div>
             <div v-if="hit.snippet" class="serat-hit-snippet">
               <template v-for="(seg, k) in splitSnippet(hit.snippet)" :key="k"
-                ><b v-if="seg.match">{{ seg.text }}</b
-                ><template v-else>{{ seg.text }}</template></template
+                ><b v-if="seg.match">{{ escapeBidi(seg.text) }}</b
+                ><template v-else>{{ escapeBidi(seg.text) }}</template></template
               >
             </div>
             <div v-else-if="view.filter" class="serat-hit-field">{{ view.filter.slice(1, -1).replace(':', ': ') }}</div>

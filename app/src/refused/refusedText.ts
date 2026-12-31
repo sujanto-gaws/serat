@@ -38,3 +38,11 @@ export function escapeUntrusted(text: string): string {
   }
   return out;
 }
+
+/**
+ * Makes only the bidi controls visible. For prose and names that otherwise render as written (a search
+ * snippet keeps its line breaks), where an override could still disguise what a file is.
+ */
+export function escapeBidi(text: string): string {
+  return text.replace(/\p{Bidi_Control}/gu, (ch) => escapeUntrusted(ch));
+}

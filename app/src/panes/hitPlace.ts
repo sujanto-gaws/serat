@@ -3,6 +3,7 @@
 // Sheet names, ranges and heading paths come from untrusted files (T-09): callers render the
 // result as a text node, and control and bidi characters are made visible here.
 
+import type { HitLocation } from "@/ipc/generated/HitLocation";
 import type { Locator } from "@/ipc/generated/Locator";
 import type { SearchHit } from "@/ipc/generated/SearchHit";
 import { escapeUntrusted } from "@/refused/refusedText";
@@ -13,6 +14,8 @@ const UNTRUSTED_CAP = 120;
 export interface HitPlace {
   locator: Locator | null;
   heading_path: string | null;
+  /** `SearchHit::mime`: it decides what a `section` is called. */
+  mime: string | null;
 }
 
 /** A hit that opens an asset: always in the viewer pane, never in the text editor (FR-BIN-19). */
@@ -30,14 +33,23 @@ function untrusted(text: string): string {
   return escapeUntrusted(chars.length > UNTRUSTED_CAP ? `${chars.slice(0, UNTRUSTED_CAP).join("")}\u2026` : text);
 }
 
-function locatorText(locator: Locator | null): string {
+const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+/** The contract's one `section` means three things (contracts/ipc.rs `Locator::Section`; ADR-0024 Amendment 8). */
+function sectionText(section: number, mime: string | null): string {
+  if (mime === DOCX) return section === 0 ? "Before the first heading" : `Section ${section}`;
+  if (mime === "message/rfc822" && section === 1) return "Message";
+  return `Part ${section}`;
+}
+
+function locatorText(locator: Locator | null, mime: string | null): string {
   switch (locator?.kind) {
     case "page":
       return `Page ${locator.page}`;
     case "slide":
       return `Slide ${locator.slide}`;
     case "section":
-      return `Section ${locator.section}`;
+      return sectionText(locator.section, mime);
     case "cells":
       return locator.sheet === null
         ? `Cells ${untrusted(locator.range)}`
@@ -48,7 +60,7 @@ function locatorText(locator: Locator | null): string {
 }
 
 export function placeText(place: HitPlace): string {
-  const at = locatorText(place.locator);
+  const at = locatorText(place.locator, place.mime);
   return place.heading_path ? `${at} \u00B7 ${untrusted(place.heading_path)}` : at;
 }
 
@@ -61,12 +73,21 @@ export function hitPage(hit: AssetHit | null | undefined): number | null {
   return locator.kind === "page" ? Math.max(1, locator.page) : null;
 }
 
+/**
+ * The block the editor opens at. An asset's row is a note's block only through a sidecar: without
+ * one, there is no note to open, and the asset itself must not reach the editor.
+ */
+export function blockOf(hit: SearchHit): (HitLocation & { kind: "note" }) | null {
+  const at = hit.location;
+  return at?.kind === "note" && (hit.kind !== "asset" || hit.sidecar_path !== null) ? at : null;
+}
+
 /** What the host opens for an asset: `null` for a note, including a sidecar opened at its block. */
 export function assetHitOf(hit: SearchHit): AssetHit | null {
   const at = hit.location;
-  if (at?.kind === "note" || (at === null && hit.kind !== "asset")) return null;
+  if (blockOf(hit) || (at === null && hit.kind !== "asset")) return null;
   return {
-    place: at ? { locator: at.locator, heading_path: at.heading_path } : null,
+    place: at?.kind === "asset" ? { locator: at.locator, heading_path: at.heading_path, mime: hit.mime ?? null } : null,
     approximate: hit.changed_since_indexed === true,
   };
 }

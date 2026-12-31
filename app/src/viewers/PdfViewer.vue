@@ -107,7 +107,8 @@ function goTo(n: number): void {
 
 /** A search hit's page: the last one if the file is now shorter. Until the file arrives, `startPage` covers it. */
 function showPage(n: number): void {
-  if (doc.value) goTo(Math.min(n, numPages.value));
+  if (state.value === "error") void open(); // a hit clicked again tries the file again
+  else if (doc.value) goTo(Math.min(n, numPages.value));
 }
 
 function commitField(): void {

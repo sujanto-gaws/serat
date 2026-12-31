@@ -211,11 +211,13 @@ async function openNote(
   heading: SwitcherHeading = null,
   asset: AssetHit | null = null,
 ): Promise<string | null> {
+  clearApproximateMark(); // it was about the place opened before this one
   const waiting = hydration.pane;
   if (waiting?.path === path && waiting.phase === "downloading") {
     // Already on its way (or being read on arrival): only where to land changes. Bumping `openSeq` here
     // would discard that read and leave the pane waiting for ever.
-    pendingTarget = { block, heading, asset };
+    // A plain open of the same file keeps an asset bound for the viewer out of the editor.
+    pendingTarget = { block, heading, asset: asset ?? (block || heading ? null : pendingTarget.asset) };
     return null;
   }
   const seq = ++openSeq;
@@ -245,7 +247,7 @@ async function openNote(
       // is clean (its text is then the file at `baseHash`), by `ord` when it has unsaved edits.
       const position = locateBlock(text, editorDirty.value ? null : store.baseHash, block);
       void nextTick(() => open.revealOffset(position.offset));
-      if (position.approximate) store.setMark("approximate location — this note has changed since it was indexed");
+      if (position.approximate) store.setMark(APPROXIMATE_NOTE_MARK);
     } else {
       void nextTick(() => editorRef.value?.focus());
     }
@@ -260,7 +262,25 @@ function showInViewer(path: string): void {
   const hit = pendingTarget.asset;
   viewing.value = path;
   viewerHit.value = hit && { ...hit };
-  if (hit?.place && hit.approximate) store.setMark("approximate location \u2014 this file has changed since it was indexed");
+  if (hit?.place && hit.approximate) store.setMark(APPROXIMATE_FILE_MARK);
+}
+
+const APPROXIMATE_FILE_MARK = "approximate location \u2014 this file has changed since it was indexed";
+const APPROXIMATE_NOTE_MARK = "approximate location \u2014 this note has changed since it was indexed";
+
+/** Takes the "approximate location" messages off the status strip, and leaves the others. */
+function clearApproximateMark(): void {
+  const marks = store.marksText.split(" \u00b7 ");
+  const kept = marks.filter((mark) => mark !== APPROXIMATE_FILE_MARK && mark !== APPROXIMATE_NOTE_MARK);
+  if (kept.length !== marks.length) store.setMark(kept.join(" \u00b7 "));
+}
+
+/** The viewer pane's Download, for a file with no viewer: an explicit open that returns to the same pane. */
+function downloadShown(path: string, bytes: number): void {
+  ++openSeq; // a note still being read must not take the pane over
+  downloaded = null;
+  pendingTarget = { block: null, heading: null, asset: viewerHit.value ?? { place: null, approximate: false } };
+  void startDownload(path, bytes);
 }
 
 /** The ordinary open: `read_file` without `hydrate`, then install the buffer at `pendingTarget`. */
@@ -269,7 +289,7 @@ async function readIntoEditor(path: string, seq: number, afterDownload = false):
   if (!editor) return null;
   try {
     const file = await readFile({ path });
-    if (afterDownload && seq !== openSeq) return null;
+    if (seq !== openSeq) return null; // a later open has the pane
     const loaded = await editor.loadNote(file.text, file.path, file.hash);
     // The wait is over whatever came of it (a superseded download has no pane of its own left).
     if (seq === openSeq) hydration.reset();
@@ -277,16 +297,18 @@ async function readIntoEditor(path: string, seq: number, afterDownload = false):
       store.setMark("not opened: the current note has changes that could not be saved yet");
       return null;
     }
+    // The editor holds this note now, whatever was opened meanwhile.
     store.setOpenBuffer(file.path, file.hash);
-    viewing.value = null;
     missingNote.value = null;
+    if (seq !== openSeq) return null; // a later open has the pane: no switch, caret or message
+    viewing.value = null;
     const { block, heading } = pendingTarget;
     if (block) {
       // Exact while the file still has the hash the block was indexed at; by `ord`
       // (and said so) when it has changed since (architecture.md §4.5).
       const position = locateBlock(file.text, file.hash, block);
       editor.revealOffset(position.offset, !afterDownload);
-      if (position.approximate) store.setMark("approximate location \u2014 this note has changed since it was indexed");
+      if (position.approximate) store.setMark(APPROXIMATE_NOTE_MARK);
     } else if (heading) {
       editor.revealOffset(headingDocOffset(file.text, heading.byteStart, heading.text), !afterDownload);
     }
@@ -387,10 +409,10 @@ watch(
   },
 );
 
-/** A backlink or search hit: one that names a place takes focus to it. */
+/** A backlink or search hit: one in an asset takes focus to the viewer. */
 async function openFromPane(hit: { path: string; block: BlockLocation | null; asset?: AssetHit | null }): Promise<void> {
   await openNote(hit.path, hit.block, null, hit.asset ?? null);
-  if (hit.asset?.place) {
+  if (hit.asset) {
     await nextTick();
     focusDocument();
   } else if (hit.block && hydration.pane) {
@@ -898,6 +920,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         :path="viewing"
         :hit="viewerHit"
         @not-local="onViewerNotLocal"
+        @download="downloadShown"
         @open-note="(p: string) => openNote(p)"
         @reveal="treeRef?.focusTree()"
       />

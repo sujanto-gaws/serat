@@ -58,7 +58,7 @@ describe("SearchPanel: where a hit is", () => {
   it("says nothing about a place for a property-only hit, and says so when the locator is unreadable", async () => {
     const w = await show([asset(null, null, { location: null, snippet: null })]);
     expect(w.find('[data-testid="hit-place"]').exists()).toBe(false);
-    expect(placeText({ locator: null, heading_path: null })).toBe("Place in the file not known");
+    expect(placeText({ locator: null, heading_path: null, mime: null })).toBe("Place in the file not known");
   });
 
   it("renders hostile sheet names, ranges and headings as text, with control characters made visible", async () => {
@@ -76,7 +76,38 @@ describe("SearchPanel: where a hit is", () => {
   });
 
   it("cuts a very long untrusted string", () => {
-    const text = placeText({ locator: { kind: "cells", sheet: "s".repeat(5000), range: "A1" }, heading_path: "h".repeat(5000) });
+    const text = placeText({ locator: { kind: "cells", sheet: "s".repeat(5000), range: "A1" }, heading_path: "h".repeat(5000), mime: null });
     expect(text.length).toBeLessThan(300);
+  });
+
+  const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  it.each([
+    [DOCX, 0, "Before the first heading"],
+    [DOCX, 2, "Section 2"],
+    ["message/rfc822", 1, "Message"],
+    ["message/rfc822", 3, "Part 3"],
+    ["application/epub+zip", 1, "Part 1"],
+    [null, 2, "Part 2"],
+  ])("names a section by the format: %s %i", async (mime, section, words) => {
+    const w = await show([asset({ kind: "section", section }, null, { mime })]);
+    expect(w.get('[data-testid="hit-place"]').text()).toBe(words);
+  });
+
+  it("labels the kind with the extension, never the MIME type", async () => {
+    const w = await show([asset(null), asset(null, null, { path: "d/README", location: null })]);
+    expect(w.findAll(".serat-hit-kind").map((k) => k.text())).toEqual(["XLSX", "file"]);
+  });
+
+  it("makes bidi controls visible in the title, folder, snippet and accessible name, and keeps line breaks", async () => {
+    const w = await show([
+      asset(null, null, { path: "a\u202Eb/inv\u202Excod.csv", snippet: "one\ntwo \u0002x\u2066y\u0003", location: null }),
+    ]);
+    const row = w.get(".serat-hit");
+    for (const text of [row.element.textContent!, row.attributes("aria-label")!]) {
+      expect(text).not.toMatch(/[\u202E\u2066]/);
+      expect(text).toContain("inv⟨U+202E⟩xcod.csv");
+      expect(text).toContain("one\ntwo x⟨U+2066⟩y");
+    }
+    expect(row.get(".serat-hit-folder").text()).toBe("a⟨U+202E⟩b");
   });
 });
