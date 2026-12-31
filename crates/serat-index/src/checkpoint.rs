@@ -459,6 +459,13 @@ impl WalHealth {
         self.round_phase.store(phase.code(), Ordering::Relaxed);
     }
 
+    /// Whether the phase last set is `Flush`, which [`Activity`] reports only inside a
+    /// round's guard, and a catch-up has none.
+    #[cfg(test)]
+    pub(crate) fn last_phase_is_flush(&self) -> bool {
+        self.round_phase.load(Ordering::Relaxed) == RoundPhase::Flush.code()
+    }
+
     /// The writer's WAL hook ran: a commit finished with `frames` in the WAL.
     pub(crate) fn note_commit(&self, frames: i32) {
         // The time first, the frames (which say "a commit is known") with Release.
@@ -1068,6 +1075,15 @@ mod tests {
         let path = dir.path().join("index.db");
         let conn = schema::open(&path).expect("open");
         schema::bootstrap(&conn).expect("bootstrap");
+        actor_over(dir, path, conn, bounds)
+    }
+
+    fn actor_over(
+        dir: tempfile::TempDir,
+        path: PathBuf,
+        conn: Connection,
+        bounds: Bounds,
+    ) -> (tempfile::TempDir, PathBuf, IndexActor) {
         let actor = IndexActor::with_options(
             conn,
             ActorOptions {
@@ -1539,11 +1555,27 @@ mod tests {
 
     #[test]
     fn the_live_checkpointer_does_not_spin_below_the_floor_and_wakes_on_a_commit() {
-        let (dir, _path, actor) = actor(Bounds {
-            idle: Duration::from_millis(10),
-            idle_floor_frames: IDLE_FLOOR_FRAMES,
-            ..never()
-        });
+        // Enough rows that one more stays under the 5 % that has the writer run `ANALYZE`
+        // after its batch: that is a second commit, and where it follows the first by
+        // more than the gate it is a second wake, rightly counted.
+        let (dir, path, filling) = actor(never());
+        for i in 100..200 {
+            save(&filling, i);
+        }
+        filling.shutdown().expect("filled");
+        let conn = schema::open(&path).expect("open");
+        conn.execute_batch("DROP TABLE sqlite_stat1; PRAGMA wal_checkpoint(TRUNCATE);")
+            .expect("as not analysed");
+        let (dir, path, actor) = actor_over(
+            dir,
+            path,
+            conn,
+            Bounds {
+                idle: Duration::from_millis(10),
+                idle_floor_frames: IDLE_FLOOR_FRAMES,
+                ..never()
+            },
+        );
         let health = actor.wal_health();
         save(&actor, 0);
         wait_for("the below-floor wake", Duration::from_secs(30), || {
@@ -1563,6 +1595,15 @@ mod tests {
         });
         assert_eq!(health.stats().passive_runs, 0);
         actor.shutdown().expect("shutdown");
+        let analyzed: i64 = schema::open(&path)
+            .expect("reader")
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name = 'sqlite_stat1'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("schema");
+        assert_eq!(analyzed, 0, "a save was more than one commit");
         drop(dir);
     }
 
