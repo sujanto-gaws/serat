@@ -138,11 +138,7 @@ impl IndexHandle {
         commit_observer: Option<CommitObserver>,
     ) -> Result<Self, IndexError> {
         let path = crate::index_path(index_dir);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|err| IndexError::Corrupt {
-                message: format!("could not create {}: {err}", parent.display()),
-            })?;
-        }
+        crate::lock::create_index_dir(index_dir)?;
         let conn = schema::open(&path)?;
         schema::bootstrap_if_empty(&conn)?;
         let after_unclean_shutdown = !schema::begin_session(&conn)?;

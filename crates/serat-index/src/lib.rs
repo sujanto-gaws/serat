@@ -36,6 +36,8 @@ mod registry;
 #[cfg(test)]
 mod release_tests;
 mod resolve;
+#[cfg(test)]
+mod root_tests;
 pub mod schema;
 pub mod switcher;
 pub mod tree;

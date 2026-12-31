@@ -864,7 +864,7 @@ impl ChangeSignal {
 /// The integration tests' stubs, shared (they use `serat_core` and `std::fs` only).
 #[cfg(test)]
 #[path = "../tests/support/mod.rs"]
-mod support;
+pub(crate) mod support;
 
 #[cfg(test)]
 mod tests {
