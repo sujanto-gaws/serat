@@ -45,6 +45,12 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      crash_measure:
+        description: "Which part of the Windows crash measure (#258); reports alone skips the job's other steps"
+        type: choice
+        options: [all, dumps, reports]
+        default: all
 
 env:
   CARGO_TERM_COLOR: always
@@ -177,7 +183,7 @@ jobs:
       # Whether the container's network block holds with the Windows Firewall off. A probe
       # that connects fails the step, and so does a state that is not put back.
       - name: Windows extraction network block with the firewall off
-        if: runner.environment == 'github-hosted'
+        if: runner.environment == 'github-hosted' && inputs.crash_measure != 'reports'
         shell: pwsh
         env:
           SERAT_WINDOWS_STRICT: "1"
@@ -203,18 +209,21 @@ jobs:
             "RESULT: after: $after"
             if ($after -ne $before) { throw "the firewall was not restored: $before, now $after" }
           }
-      # Which measure leaves nothing of a confined probe that crashes with full dumps on
-      # (ADR-0024 Amendment 9 section 4). Only its controls and its own working are
-      # asserted; what each arm leaves is read from the LEFT lines.
+      # Which measure leaves nothing of a confined probe that crashes, with full dumps on
+      # and, apart from that, with dumps off and reports kept (ADR-0024 Amendment 9 section
+      # 4). Only the controls and the script's own working are asserted; what each arm
+      # leaves is read from the LEFT and SHOWN lines.
       - name: Windows extraction crash measure
         if: always() && runner.environment == 'github-hosted'
-        timeout-minutes: 30
+        timeout-minutes: 40
         shell: powershell
-        run: ./crates/serat-extract/tests/crash-measure.ps1
+        env:
+          CRASH_MEASURE: ${{ inputs.crash_measure }}
+        run: ./crates/serat-extract/tests/crash-measure.ps1 -Part $(if ($env:CRASH_MEASURE) { $env:CRASH_MEASURE } else { "all" })
       # The desktop check's elevation path, which only a real Windows can show: the helper
       # started with Start-Process -Verb RunAs, its set-up, search, signals and undo.
       - name: Windows extraction desktop-check helper
-        if: always() && runner.environment == 'github-hosted'
+        if: always() && runner.environment == 'github-hosted' && inputs.crash_measure != 'reports'
         timeout-minutes: 10
         # Windows PowerShell 5.1, as the desktop command in the script's header is.
         shell: powershell

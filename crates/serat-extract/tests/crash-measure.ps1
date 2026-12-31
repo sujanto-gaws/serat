@@ -14,6 +14,15 @@
 # Run 52902763644 (b6446d3) measured the confined probe as it is (the abort left a dump,
 # the overflow nothing) and the exclusion for the current user (the same), so neither is
 # repeated here.
+#
+# Those arms are the part "dumps". The part "reports" is the other case, a machine where
+# nobody switched dumps on: no LocalDumps for probe.exe, and Windows told to keep every
+# report on the machine (ForceQueue, ConfigureArchive, BypassDataThrottling; put back
+# afterwards). It judges by report files and event 1001, not by event 1000, and prints one
+# line that begins "SHOWN" or "NOTHING SHOWN" for each way of crashing. Nothing is shown if
+# an unconfined crash leaves no report. -Part runs one part alone.
+
+param([ValidateSet("all", "dumps", "reports")] [string] $Part = "all")
 
 $ErrorActionPreference = "Stop"
 
@@ -212,6 +221,24 @@ function Write-Event($entry, [string] $note) {
     foreach ($line in $entry.Text -split "`r?`n") { if ($line) { Write-Host "    $line" } }
 }
 
+# Prints the events since $since and counts those of this crash, which $ids then names.
+function Read-New-Events([datetime] $since, $ids, [string] $crash) {
+    $first = 0; $second = 0
+    $new = @()
+    foreach ($entry in @(Get-Probe-Events $since)) {
+        $own = @(Get-Report-Ids $entry.Text)
+        if (@($own | Where-Object { $ids.ContainsKey($_) }).Count -gt 0) {
+            Write-Event $entry "(late, of an earlier crash)"
+            continue
+        }
+        Write-Event $entry ""
+        $new += $own
+        if ($entry.Id -eq 1000) { $first += 1 } else { $second += 1 }
+    }
+    foreach ($id in $new) { $ids[$id] = $crash }
+    return @{ First = $first; Second = $second }
+}
+
 # One crash of one arm, and what it left. $seen and $ids hold what earlier crashes have
 # been given; a late event of one of them is printed as such and not counted again.
 function Measure-Crash($arm, [string] $kind, [string] $exe, [string] $dumpFolder, $seen, $ids) {
@@ -253,19 +280,8 @@ function Measure-Crash($arm, [string] $kind, [string] $exe, [string] $dumpFolder
         }
         Write-Host "  $what $($file.FullName) ($($file.Length) bytes, $marked)"
     }
-    $first = 0; $second = 0
-    $new = @()
-    foreach ($entry in @(Get-Probe-Events $since)) {
-        $own = @(Get-Report-Ids $entry.Text)
-        if (@($own | Where-Object { $ids.ContainsKey($_) }).Count -gt 0) {
-            Write-Event $entry "(late, of an earlier crash)"
-            continue
-        }
-        Write-Event $entry ""
-        $new += $own
-        if ($entry.Id -eq 1000) { $first += 1 } else { $second += 1 }
-    }
-    foreach ($id in $new) { $ids[$id] = "$($arm.Name), $kind" }
+    $events = Read-New-Events $since $ids "$($arm.Name), $kind"
+    $first = $events.First; $second = $events.Second
 
     $left = "LEFT $($arm.Name), ${kind}: $dumps dumps ($holding with the marker), $reports report files, $first events 1000, $second events 1001, $others other new files; error mode in the probe: $mode"
     Write-Host $left
@@ -285,6 +301,289 @@ function Measure-Crash($arm, [string] $kind, [string] $exe, [string] $dumpFolder
     return $left
 }
 
+function Add-Name-Exclusion([string] $hive) {
+    $result = Add-Exclusion ($hive -eq "HKLM")
+    Write-Host ""
+    Write-Host ("WerAddExcludedApplication returned 0x{0:x8}" -f $result)
+    $value = Get-Excluded-Value $excludedKeys[$hive]
+    Write-Host "  $($excludedKeys[$hive]) probe.exe = $value"
+    if ($result -ne 0 -or $null -eq $value) { throw "probe.exe was not excluded" }
+}
+
+function Remove-Name-Exclusion([string] $hive) {
+    $path = $excludedKeys[$hive]
+    $result = Remove-Exclusion ($hive -eq "HKLM")
+    Write-Host ("WerRemoveExcludedApplication returned 0x{0:x8}" -f $result)
+    if ($null -ne (Get-Excluded-Value $path)) {
+        Add-Problem "the exclusion was still there after its removal; the value was deleted by hand"
+        Remove-ItemProperty -Path $path -Name "probe.exe"
+    }
+    Write-Host "  $path probe.exe = $(Get-Excluded-Value $path) (after removal)"
+}
+
+# The part "dumps": full dumps switched on for probe.exe.
+function Measure-Dumps([string] $exe) {
+    foreach ($path in $excludedKeys.Values) { if ($null -ne (Get-Excluded-Value $path)) { throw "probe.exe is excluded already in $path" } }
+    if (Test-Path $probeKey) { throw "$probeKey is there already" }
+    $hadDumpsKey = Test-Path $dumpsKey
+    $had = @{ $dumpsKey = $hadDumpsKey }
+    foreach ($path in $excludedKeys.Values) { $had[$path] = Test-Path $path }
+    try {
+        New-Item -Path $probeKey -Force | Out-Null
+        New-ItemProperty -Path $probeKey -Name DumpFolder -PropertyType ExpandString -Value $dumpFolder -Force | Out-Null
+        New-ItemProperty -Path $probeKey -Name DumpType -PropertyType DWord -Value 2 -Force | Out-Null
+        # The default keeps 10, which is the number of crashes here.
+        New-ItemProperty -Path $probeKey -Name DumpCount -PropertyType DWord -Value 50 -Force | Out-Null
+
+        foreach ($arm in $arms) {
+            $added = $null
+            try {
+                if ($arm.Excluded) { $added = $excludedKeys[$arm.Excluded]; Add-Name-Exclusion $arm.Excluded }
+                Set-Mode $arm.Mode
+                $mode = Get-Mode
+                Write-Host ""
+                Write-Host ("{0}: error mode of this script 0x{1:x}" -f $arm.Name, $mode)
+                if ($mode -ne $arm.Mode) { throw "the error mode was not set" }
+                foreach ($kind in $arm.Kinds) {
+                    [void] $lines.Add((Measure-Crash $arm $kind $exe $dumpFolder $seen $ids))
+                }
+            } catch {
+                Add-Problem "$($arm.Name) was not measured: $_"
+            } finally {
+                Set-Mode 0
+                if ($added) { Remove-Name-Exclusion $arm.Excluded }
+            }
+        }
+
+        # An event 1001 may come long after its crash.
+        Write-Host ""
+        Write-Host "every event 1001 of probe.exe, by the crash whose report id it has:"
+        foreach ($entry in @(Get-Probe-Events $started | Where-Object { $_.Id -eq 1001 })) {
+            $of = @(Get-Report-Ids $entry.Text | Where-Object { $ids.ContainsKey($_) } | ForEach-Object { $ids[$_] })
+            Write-Host "  $($entry.Time): $(if ($of) { $of[0] } else { 'of no crash above' })"
+        }
+    } finally {
+        if (Test-Path $probeKey) { Remove-Item -Path $probeKey -Recurse -Force }
+        foreach ($path in $had.Keys) {
+            if (-not $had[$path] -and (Test-Path $path)) {
+                $key = Get-Item -Path $path
+                if ($key.ValueCount -eq 0 -and $key.SubKeyCount -eq 0) { Remove-Item -Path $path -Force }
+            }
+        }
+    }
+
+    Write-Host ""
+    $lines | ForEach-Object { Write-Host $_ }
+    if ($lines.Count -ne $expected) { Add-Problem "$($lines.Count) of $expected crashes were measured" }
+}
+
+# ---- the part "reports"
+
+# What makes Windows keep a report here and whole: queued and not sent, archived with all
+# its data, and not held back for being like the last one.
+$reportSettings = [ordered]@{ ForceQueue = 1; ConfigureArchive = 2; BypassDataThrottling = 1 }
+
+# R4 runs only if R3 left something.
+$reportArms = @(
+    @{ Id = "R1"; Name = "R1 control, unconfined"; Confined = "unconfined"; Excluded = $null; After = $null },
+    @{ Id = "R2"; Name = "R2 confined, not excluded"; Confined = "confined"; Excluded = $null; After = $null },
+    @{ Id = "R3"; Name = "R3 confined, name excluded for the current user"; Confined = "confined"; Excluded = "HKCU"; After = $null },
+    @{ Id = "R4"; Name = "R4 confined, name excluded for all users"; Confined = "confined"; Excluded = "HKLM"; After = "R3" },
+    @{ Id = "R5"; Name = "R5 control again, unconfined"; Confined = "unconfined"; Excluded = $null; After = $null }
+)
+
+# As Test-File-Holds, looking into a report's cabinet.
+function Test-Report-Holds([string] $path, [string] $marker) {
+    if ($path -notlike "*.cab") { return Test-File-Holds $path $marker }
+    try {
+        $out = Join-Path $work ("cab-" + [guid]::NewGuid().ToString("N"))
+        New-Item -ItemType Directory -Path $out | Out-Null
+        & (Join-Path ([Environment]::SystemDirectory) "expand.exe") $path "-F:*" $out | Out-Null
+        if ($LASTEXITCODE -ne 0) { return $null }
+        foreach ($file in Get-ChildItem -Path $out -Recurse -File) {
+            if (Test-File-Holds $file.FullName $marker) { return $true }
+        }
+        return $false
+    } catch { return $null }
+}
+
+# One crash, judged by what a report would be.
+function Measure-Report($arm, [string] $kind, [string] $exe) {
+    Write-Host ""
+    Write-Host "=== $($arm.Name), $kind"
+    $marker = "SERATMARK" + [guid]::NewGuid().ToString("N")
+    $since = (Get-Date).AddSeconds(-1)
+    $env:SERAT_MARKER = $marker
+    $env:SERAT_CRASH_ARM = $arm.Confined
+    $env:SERAT_CRASH_KIND = $kind
+    $env:SERAT_CRASH_HOLD_MS = "5000"
+    $crash = Invoke-Probe $exe
+    Remove-Item Env:\SERAT_MARKER, Env:\SERAT_CRASH_ARM, Env:\SERAT_CRASH_KIND, Env:\SERAT_CRASH_HOLD_MS
+    if (-not $crash.Ran) { Add-Problem "$($arm.Name), ${kind}: the crash did not happen as expected" }
+    # The same wait for every arm: nothing left means something only if a report had the
+    # time to come.
+    Start-Sleep -Seconds 60
+    for ($i = 0; $i -lt 180 -and (Get-Process -Name WerFault -ErrorAction SilentlyContinue); $i++) {
+        Start-Sleep -Seconds 1
+    }
+    if ($i -ge 180) { Add-Problem "$($arm.Name), ${kind}: WerFault was still running after 240 s" }
+
+    $reports = 0; $holding = 0; $dumps = 0; $others = 0
+    foreach ($file in @(Get-New-Files $since $dumpFolder $seen)) {
+        $seen[$file.FullName] = $true
+        $holds = Test-Report-Holds $file.FullName $marker
+        $marked = if ($null -eq $holds) { "not readable" } elseif ($holds) { "HOLDS THE MARKER" } else { "no marker" }
+        if ($holds) { $holding += 1 }
+        $inWer = $file.FullName -match "\\WER\\|/WER/"
+        $dump = Test-Is-Dump $file.FullName
+        if ($inWer -and $file.Length -gt 0 -and ($holds -or $dump -or $file.FullName -match "probe\.exe|Report(Queue|Archive)|[\\/]WER[^\\/]*\.tmp" -or
+                (Test-File-Holds $file.FullName "probe.exe"))) {
+            $reports += 1
+            $what = "report"
+        } elseif ($dump) {
+            $dumps += 1
+            $what = "dump outside a report"
+        } else {
+            $others += 1
+            $what = "other"
+        }
+        Write-Host "  $what $($file.FullName) ($($file.Length) bytes, $marked)"
+    }
+    $events = Read-New-Events $since $ids "$($arm.Name), $kind"
+    $mode = if ($null -eq $crash.Mode) { "not read" } else { "0x{0:x}" -f $crash.Mode }
+    $line = "LEFT $($arm.Name), ${kind}: $reports report files, $($events.Second) events 1001, $holding files with the marker, $dumps dumps outside a report, $others other new files ($($events.First) events 1000, which are not judged); error mode in the probe: $mode"
+    Write-Host $line
+    return @{
+        Name = "$($arm.Name), $kind"; Line = $line; Marker = $marker; Holding = $holding
+        Report = $reports -gt 0 -or $events.Second -gt 0
+        Left = $reports -gt 0 -or $events.Second -gt 0 -or $holding -gt 0 -or $dumps -gt 0
+    }
+}
+
+# A report may be written or moved long after its crash. Each crash's marker and report id
+# say whose it is.
+function Read-Late-Reports([datetime] $since, $results) {
+    Write-Host ""
+    Write-Host "files not counted at their crash, and every event 1001, by whose they are:"
+    Start-Sleep -Seconds 60
+    foreach ($file in @(Get-New-Files $since $dumpFolder $seen)) {
+        $of = @($results.Values | Where-Object { Test-Report-Holds $file.FullName $_.Marker })
+        foreach ($result in $of) { $result.Holding += 1; $result.Left = $true; $result.Report = $true }
+        $whose = if ($of) { "holds the marker of $($of[0].Name)" } else { "with no crash's marker" }
+        Write-Host "  $($file.FullName) ($($file.Length) bytes, $whose)"
+    }
+    foreach ($entry in @(Get-Probe-Events $since | Where-Object { $_.Id -eq 1001 })) {
+        foreach ($id in @(Get-Report-Ids $entry.Text | Where-Object { $ids.ContainsKey($_) })) {
+            foreach ($result in @($results.Values | Where-Object { $_.Name -eq $ids[$id] })) {
+                $result.Left = $true; $result.Report = $true
+                Write-Host "  event 1001 at $($entry.Time), of $($result.Name)"
+            }
+        }
+    }
+}
+
+# What each way of crashing showed, one line for it.
+function Write-Shown($results) {
+    foreach ($kind in "abort", "overflow") {
+        $controls = @($results["R1|$kind"], $results["R5|$kind"])
+        if (@($controls | Where-Object { $_ -and $_.Report }).Count -ne 2) {
+            [void] $nothing.Add($kind)
+            Write-Host "NOTHING SHOWN, ${kind}: an unconfined crash left no report, so a confined one that leaves none says nothing"
+            continue
+        }
+        $said = foreach ($arm in $reportArms | Where-Object { $_.Id -match "R[234]" }) {
+            $result = $results["$($arm.Id)|$kind"]
+            if ($result) { "$($arm.Name): $(if ($result.Left) { 'something left' } else { 'nothing left' })" }
+        }
+        $note = ""
+        if ($results["R2|$kind"] -and -not $results["R2|$kind"].Left) {
+            $note = "; silent without an exclusion too, so this way of crashing does not test one"
+        }
+        if (@($controls | Where-Object { $_.Holding -gt 0 }).Count -eq 0) {
+            $note += "; the controls' reports hold no marker, so 'no marker' says nothing"
+        }
+        if ($results["R3|$kind"].Left -and -not $results["R4|$kind"]) {
+            $note += "; R4 was not run: what R3 left came late, or R4 failed"
+        }
+        Write-Host "SHOWN, ${kind}: $($said -join '; ')$note"
+    }
+}
+
+function Measure-Reports([string] $exe) {
+    Write-Host ""
+    Write-Host "##### reports, with LocalDumps off"
+    if (Test-Path $probeKey) { throw "$probeKey is there: LocalDumps is not off" }
+    if (Test-Path $dumpsKey) {
+        foreach ($name in (Get-Item -Path $dumpsKey).GetValueNames()) {
+            if ($name -match "^Dump") { throw "LocalDumps has a value $name for every program: it is not off" }
+        }
+    }
+    foreach ($path in $excludedKeys.Values) { if ($null -ne (Get-Excluded-Value $path)) { throw "probe.exe is excluded already in $path" } }
+    $had = @{}
+    foreach ($path in $excludedKeys.Values) { $had[$path] = Test-Path $path }
+    $saved = @{}
+    $started = $false
+    $results = @{}
+    try {
+        foreach ($name in $reportSettings.Keys) {
+            $saved[$name] = (Get-Item -Path $werRoot).GetValue($name)
+            New-ItemProperty -Path $werRoot -Name $name -PropertyType DWord -Value $reportSettings[$name] -Force | Out-Null
+            Write-Host "$name = $($reportSettings[$name]) (was $(if ($null -eq $saved[$name]) { 'not set' } else { $saved[$name] }))"
+        }
+        # Stopped until something asks for it: started, so that no crash waits on that.
+        $service = Get-Service -Name WerSvc
+        Write-Host "service WerSvc $($service.Status)"
+        if ("$($service.Status)" -ne "Running") {
+            $started = $true
+            Start-Service -Name WerSvc
+        }
+        $from = Get-Date
+        foreach ($arm in $reportArms) {
+            if ($arm.After -and @("abort", "overflow" | Where-Object { $results["$($arm.After)|$_"].Left }).Count -eq 0) {
+                Write-Host ""
+                Write-Host "$($arm.Name): not run, as $($arm.After) left nothing"
+                continue
+            }
+            $added = $false
+            try {
+                if ($arm.Excluded) { $added = $true; Add-Name-Exclusion $arm.Excluded }
+                Set-Mode 0
+                foreach ($kind in "abort", "overflow") {
+                    $results["$($arm.Id)|$kind"] = Measure-Report $arm $kind $exe
+                }
+            } catch {
+                Add-Problem "$($arm.Name) was not measured: $_"
+            } finally {
+                if ($added) { Remove-Name-Exclusion $arm.Excluded }
+            }
+        }
+        Read-Late-Reports $from $results
+    } finally {
+        foreach ($name in @($saved.Keys)) {
+            try {
+                if ($null -eq $saved[$name]) { Remove-ItemProperty -Path $werRoot -Name $name -ErrorAction SilentlyContinue }
+                else { New-ItemProperty -Path $werRoot -Name $name -PropertyType DWord -Value $saved[$name] -Force | Out-Null }
+                $now = (Get-Item -Path $werRoot).GetValue($name)
+                if ("$now" -ne "$($saved[$name])") { throw "it is $now" }
+                Write-Host "$name put back ($(if ($null -eq $now) { 'not set' } else { $now }))"
+            } catch { Add-Problem "$name was not put back: $_" }
+        }
+        foreach ($path in $had.Keys) {
+            if (-not $had[$path] -and (Test-Path $path)) {
+                $key = Get-Item -Path $path
+                if ($key.ValueCount -eq 0 -and $key.SubKeyCount -eq 0) { Remove-Item -Path $path -Force }
+            }
+        }
+        if ($started) {
+            try { Stop-Service -Name WerSvc -Force } catch { Add-Problem "WerSvc was started and not stopped again: $_" }
+        }
+    }
+
+    Write-Host ""
+    $results.Keys | Sort-Object | ForEach-Object { Write-Host $results[$_].Line }
+    Write-Shown $results
+}
+
 # ---- run
 
 $work = Join-Path $env:TEMP "serat-measure-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
@@ -293,6 +592,7 @@ New-Item -ItemType Directory -Path $dumpFolder | Out-Null
 $lines = New-Object System.Collections.ArrayList
 $seen = @{}
 $ids = @{}
+$nothing = New-Object System.Collections.ArrayList
 $readerAgrees = $true
 $started = Get-Date
 Push-Location (Join-Path $PSScriptRoot "..\..\..")
@@ -320,70 +620,9 @@ try {
     }
 
     $exe = Build-Probe
-    foreach ($path in $excludedKeys.Values) { if ($null -ne (Get-Excluded-Value $path)) { throw "probe.exe is excluded already in $path" } }
-    if (Test-Path $probeKey) { throw "$probeKey is there already" }
-    $hadDumpsKey = Test-Path $dumpsKey
-    $had = @{ $dumpsKey = $hadDumpsKey }
-    foreach ($path in $excludedKeys.Values) { $had[$path] = Test-Path $path }
-    try {
-        New-Item -Path $probeKey -Force | Out-Null
-        New-ItemProperty -Path $probeKey -Name DumpFolder -PropertyType ExpandString -Value $dumpFolder -Force | Out-Null
-        New-ItemProperty -Path $probeKey -Name DumpType -PropertyType DWord -Value 2 -Force | Out-Null
-        # The default keeps 10, which is the number of crashes here.
-        New-ItemProperty -Path $probeKey -Name DumpCount -PropertyType DWord -Value 50 -Force | Out-Null
-
-        foreach ($arm in $arms) {
-            $added = $null
-            try {
-                if ($arm.Excluded) {
-                    $added = $excludedKeys[$arm.Excluded]
-                    $result = Add-Exclusion ($arm.Excluded -eq "HKLM")
-                    Write-Host ""
-                    Write-Host ("WerAddExcludedApplication returned 0x{0:x8}" -f $result)
-                    $value = Get-Excluded-Value $added
-                    Write-Host "  $added probe.exe = $value"
-                    if ($result -ne 0 -or $null -eq $value) { throw "probe.exe was not excluded" }
-                }
-                Set-Mode $arm.Mode
-                $mode = Get-Mode
-                Write-Host ""
-                Write-Host ("{0}: error mode of this script 0x{1:x}" -f $arm.Name, $mode)
-                if ($mode -ne $arm.Mode) { throw "the error mode was not set" }
-                foreach ($kind in $arm.Kinds) {
-                    [void] $lines.Add((Measure-Crash $arm $kind $exe $dumpFolder $seen $ids))
-                }
-            } catch {
-                Add-Problem "$($arm.Name) was not measured: $_"
-            } finally {
-                Set-Mode 0
-                if ($added) {
-                    $result = Remove-Exclusion ($arm.Excluded -eq "HKLM")
-                    Write-Host ("WerRemoveExcludedApplication returned 0x{0:x8}" -f $result)
-                    if ($null -ne (Get-Excluded-Value $added)) {
-                        Add-Problem "the exclusion was still there after its removal; the value was deleted by hand"
-                        Remove-ItemProperty -Path $added -Name "probe.exe"
-                    }
-                    Write-Host "  $added probe.exe = $(Get-Excluded-Value $added) (after removal)"
-                }
-            }
-        }
-
-        # An event 1001 may come long after its crash.
-        Write-Host ""
-        Write-Host "every event 1001 of probe.exe, by the crash whose report id it has:"
-        foreach ($entry in @(Get-Probe-Events $started | Where-Object { $_.Id -eq 1001 })) {
-            $of = @(Get-Report-Ids $entry.Text | Where-Object { $ids.ContainsKey($_) } | ForEach-Object { $ids[$_] })
-            Write-Host "  $($entry.Time): $(if ($of) { $of[0] } else { 'of no crash above' })"
-        }
-    } finally {
-        if (Test-Path $probeKey) { Remove-Item -Path $probeKey -Recurse -Force }
-        foreach ($path in $had.Keys) {
-            if (-not $had[$path] -and (Test-Path $path)) {
-                $key = Get-Item -Path $path
-                if ($key.ValueCount -eq 0 -and $key.SubKeyCount -eq 0) { Remove-Item -Path $path -Force }
-            }
-        }
-    }
+    if ($Part -ne "reports") { Measure-Dumps $exe }
+    # A part that could not start does not keep the other from running.
+    if ($Part -ne "dumps") { Measure-Reports $exe }
 } catch {
     Add-Problem "$_"
 } finally {
@@ -392,12 +631,14 @@ try {
 }
 
 Write-Host ""
-$lines | ForEach-Object { Write-Host $_ }
-if ($lines.Count -ne $expected) { Add-Problem "$($lines.Count) of $expected crashes were measured" }
 if ($problems.Count -gt 0) {
     $problems | ForEach-Object { Write-Host "PROBLEM: $_" }
     Write-Host "RESULT: the run counts for nothing, or not for every arm"
     exit 1
 }
-Write-Host "RESULT: measured; the controls held. Read the LEFT lines."
+if ($nothing.Count -gt 0) {
+    Write-Host "RESULT: nothing shown for $($nothing -join ' and ') in the part reports"
+    exit 1
+}
+Write-Host "RESULT: measured; the controls held. Read the LEFT and SHOWN lines."
 exit 0
