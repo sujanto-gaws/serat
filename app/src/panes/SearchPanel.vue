@@ -8,7 +8,8 @@
   - Snippets are split on the match delimiters into text nodes; never innerHTML.
   - A hit in a sidecar or in a binary's extracted text says where it is (FR-NAV-08, FR-BIN-06).
   - The results of a search that ran say how many online-only files it did not look inside
-    (unread-notes.md, *Search and online-only files*; US-05, FR-VLT-12).
+    (unread-notes.md, *Search and online-only files*; US-05, FR-VLT-12), and before that how many notes
+    Serat could not read (*In the search panel*; #402, FR-NAV-02).
 -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
@@ -43,8 +44,10 @@ const props = withDefaults(
     notLocal?: number | null;
     /** The index as it is now (#394); `null` = nothing heard of it. */
     indexState?: IndexState | null;
+    /** `IndexStatus.unread_notes`; `null` = not counted. */
+    unreadNotes?: number | null;
   }>(),
-  { ipc: () => defaultPaneIpc, settleMs: 250, skeletonAfterMs: 150, notLocal: null, indexState: null },
+  { ipc: () => defaultPaneIpc, settleMs: 250, skeletonAfterMs: 150, notLocal: null, indexState: null, unreadNotes: null },
 );
 
 const emit = defineEmits<{
@@ -54,6 +57,8 @@ const emit = defineEmits<{
   /** Asks the host for the online-only list. `returnTo` answers, when the list closes, with what in this panel
    * takes focus back; `null` once the panel has gone. */
   "show-online-only": [returnTo: () => HTMLElement | null];
+  /** The same for the panel of notes Serat could not read. */
+  "show-unread-notes": [returnTo: () => HTMLElement | null];
 }>();
 
 type View =
@@ -345,6 +350,16 @@ watch([offLine, () => view.value.kind], () => {
     if (!at.isConnected) inputEl.value?.focus();
   });
 });
+const unread = computed(() => {
+  const n = props.unreadNotes;
+  if (view.value.kind !== "results" || !view.value.ran || n === null || n <= 0) return null;
+  return {
+    sentence: `Search does not look inside ${n} ${n === 1 ? "note" : "notes"} Serat could not read.`,
+    button: n === 1 ? "Show it" : "Show them",
+  };
+});
+const unreadButton = ref<HTMLButtonElement | null>(null);
+const unreadReturn = (): HTMLElement | null => unreadButton.value ?? inputEl.value;
 
 const onlineOnlyButton = ref<HTMLButtonElement | null>(null);
 /** Both refs are null once what they name is unmounted. */
@@ -457,7 +472,20 @@ defineExpose({ input, run, focus });
           Load more
         </button>
       </template>
-      <!-- The last thing in the results. The line for files left out (#402) goes just before this one. -->
+      <!-- The last two things in the results: notes left out, then files online only. -->
+      <p v-if="unread" class="serat-search-online" data-testid="search-unread">
+        <span id="serat-search-unread">{{ unread.sentence }}</span>
+        {{ " " }}
+        <button
+          ref="unreadButton"
+          type="button"
+          aria-describedby="serat-search-unread"
+          data-testid="search-unread-show"
+          @click="emit('show-unread-notes', unreadReturn)"
+        >
+          {{ unread.button }}
+        </button>
+      </p>
       <p v-if="onlineOnly" class="serat-search-online" data-testid="search-online-only">
         <span id="serat-search-online-only">{{ onlineOnly.sentence }}</span>
         {{ " " }}

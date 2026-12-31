@@ -4,21 +4,30 @@
   inside an always-mounted polite live region (1 s trailing debounce), toggling an anchored,
   non-modal dialog that lists each refused path (mono) with the backend's reason. Paths and
   reasons are untrusted: rendered as text with control/bidi characters shown as escapes.
+  Notes Serat could not read share the item and the panel (unread-notes.md; #402, US-05). With refused
+  names alone nothing here differs.
 -->
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch, watchEffect } from "vue";
 
-import { refusedNames } from "@/ipc/client";
+import { refusedNames, unreadNotesList } from "@/ipc/client";
+import type { IndexRead } from "@/ipc/generated/IndexRead";
+import type { UnreadNotesList } from "@/ipc/generated/UnreadNotesList";
+import type { UnreadNotesListArgs } from "@/ipc/generated/UnreadNotesListArgs";
+import { defaultPaneIpc } from "@/ipc/paneAdapter";
 import type { RefusedName } from "@/ipc/generated/RefusedName";
 import {
   ANNOUNCE_DEBOUNCE_MS,
+  ANNOUNCE_DELAY_MS,
   escapeUntrusted,
   LOADING_DELAY_MS,
   REFETCH_DEBOUNCE_MS,
   REFUSED_NAMES_CAP,
-  refusedCountText,
 } from "@/refused/refusedText";
 import { returnAfterPress, returnFromPanel } from "@/overlays/returnFocus";
+import UnreadSection from "@/refused/UnreadSection.vue";
+import { leftOutText, NOT_COUNTED, NOTHING_LEFT, unreadFailure, unreadSentence } from "@/refused/unreadText";
+import { useUnreadNotes } from "@/refused/useUnreadNotes";
 import { usePanelPlacement } from "@/strip/panelPlacement";
 
 const props = withDefaults(
@@ -27,13 +36,27 @@ const props = withDefaults(
     count: number | null;
     /** The `refused_names` command; injectable for tests. */
     load?: () => Promise<RefusedName[]>;
+    /** `IndexStatus.unread_notes`; `null` = not counted. */
+    notes?: number | null;
+    /** The open vault: another one closes the panel. */
+    vaultId?: string | null;
+    loadNotes?: (args: UnreadNotesListArgs) => Promise<IndexRead<UnreadNotesList>>;
+    onIndexChanged?: (handler: () => void) => Promise<() => void>;
   }>(),
-  { load: () => refusedNames() },
+  {
+    load: () => refusedNames(),
+    notes: null,
+    vaultId: null,
+    loadNotes: (args: UnreadNotesListArgs) => unreadNotesList(args),
+    onIndexChanged: (handler: () => void) => defaultPaneIpc.onIndexChanged(handler),
+  },
 );
 
 const emit = defineEmits<{
   /** Focus has nowhere of its own to return to (the button is gone): the host picks the tree row or the editor. */
   "focus-fallback": [];
+  /** `Open` on a note's row; the panel has closed. */
+  "open-note": [path: string, fromSearch: boolean];
   /** Focus cannot go back where it came from: the host has the editor's own `focus()`. */
   "focus-document": [];
 }>();
@@ -51,27 +74,100 @@ const button = ref<HTMLButtonElement | null>(null);
 const dialog = ref<HTMLElement | null>(null);
 usePanelPlacement(() => open.value, button, dialog);
 
+const unread = useUnreadNotes({
+  open,
+  count: () => props.notes,
+  load: (args) => props.loadNotes(args),
+  onIndexChanged: (handler) => props.onIndexChanged(handler),
+  settle: (update) => settle(update),
+});
+const unreadPage = unread.page;
+const unreadShown = unread.shown;
+/** The names have their part of the open panel. Not one opened for notes while there are no names. */
+const namesPart = ref(true);
+/** The panel was opened by the notes command or by the search line. */
+const forNotes = ref(false);
+
+/** The line that stands for the notes' sentence, or says that nothing is left; empty while there is neither. */
+const notesLine = computed(() => {
+  if (uncounted.value) return NOT_COUNTED;
+  if (unread.failed.value) return unreadFailure((unreadPage.value?.total ?? 0) > 0);
+  return nothingLeft.value ? NOTHING_LEFT : "";
+});
+/** The notes' half of the panel's one live region. The panel mounts it empty; it is filled a moment later, or a
+ * screen reader may not speak it. */
+const notesSaid = ref("");
+const listening = ref(false);
+let listenTimer: ReturnType<typeof setTimeout> | null = null;
+/** The sentence as first said since the panel opened; a changed number is not said again. */
+let saidSentence: string | null = null;
+
+/** The first section's sentence, or the line standing in its place. */
+const describedBy = computed(() => {
+  if (nothingLeft.value) return "unread-nothing";
+  if (!notesPart.value) return "refused-sentence";
+  return uncounted.value || (unreadPage.value?.total ?? 0) > 0 ? "unread-sentence" : "unread-failure";
+});
+
 // The button text follows the count at once. The screen-reader announcement lives in its own visually
 // hidden status node and is coalesced by a 1 s trailing debounce (a walk raising the count name by name
 // announces once); the first value is announced as it stands.
-const announced = ref<number | null>(props.count);
+const announced = ref({ names: props.count, notes: props.notes });
 let announceTimer: ReturnType<typeof setTimeout> | null = null;
+watch([() => props.count, () => props.notes], ([names, notes]) => {
+  if (announceTimer) clearTimeout(announceTimer);
+  announceTimer = setTimeout(() => {
+    announceTimer = null;
+    announced.value = { names, notes };
+  }, ANNOUNCE_DEBOUNCE_MS);
+});
+
+const text = computed(() => leftOutText(props.count, props.notes));
+const atCap = computed(() => (props.count ?? 0) >= REFUSED_NAMES_CAP);
+const both = computed(() => (props.count ?? 0) > 0 && (props.notes ?? 0) > 0);
+const announcement = computed(() => leftOutText(announced.value.names, announced.value.notes)?.spoken ?? "");
+
+/** The panel is there for notes: without their line it would be only its title. */
+const openedWithoutNames = ref(false);
+const uncounted = computed(
+  () => (props.notes === null || unread.notReady.value) && (unreadShown.value || forNotes.value || openedWithoutNames.value),
+);
+const notesPart = computed(
+  () => uncounted.value || unread.failed.value || (unreadPage.value?.total ?? 0) > 0,
+);
+/** No note and no name to show: after notes were shown, or in a panel with no names part once nothing is
+ * being asked. */
+const nothingLeft = computed(
+  () =>
+    !notesPart.value &&
+    (namesPart.value ? unreadShown.value && list.value?.length === 0 : unreadShown.value || !unread.loading.value),
+);
+const showNames = computed(() => namesPart.value && !nothingLeft.value);
+const headed = computed(() => notesPart.value && namesPart.value && (props.count ?? 0) > 0);
 watch(
-  () => props.count,
-  (next) => {
-    if (announceTimer) clearTimeout(announceTimer);
-    announceTimer = setTimeout(() => {
-      announceTimer = null;
-      announced.value = next;
-    }, ANNOUNCE_DEBOUNCE_MS);
+  [listening, notesLine, () => unreadPage.value?.total ?? 0],
+  ([now, line, total]) => {
+    if (!now) return;
+    if (line) notesSaid.value = line;
+    else if (total > 0 && saidSentence === null) notesSaid.value = saidSentence = unreadSentence(total);
+    else if (notesSaid.value !== saidSentence) notesSaid.value = ""; // a later good load is silent
   },
 );
-
-const text = computed(() => refusedCountText(props.count));
-const atCap = computed(() => (props.count ?? 0) >= REFUSED_NAMES_CAP);
-const announcement = computed(() => {
-  const n = announced.value;
-  return n !== null && n >= REFUSED_NAMES_CAP ? `${REFUSED_NAMES_CAP} or more names not shown` : (refusedCountText(n) ?? "");
+function sayNothingYet(): void {
+  if (listenTimer) clearTimeout(listenTimer);
+  listenTimer = null;
+  listening.value = false;
+  notesSaid.value = "";
+  saidSentence = null;
+}
+/** Kept when neither kind is left, so an open panel does not change its name under the user. */
+const title = ref("Names not shown");
+watchEffect(() => {
+  const names = namesPart.value && (props.count ?? 0) > 0;
+  const notes = notesPart.value || (props.notes ?? 0) > 0;
+  if (names && notes) title.value = "Left out";
+  else if (notes) title.value = "Notes Serat could not read";
+  else if (names) title.value = "Names not shown";
 });
 
 const sentence = computed(() => {
@@ -104,7 +200,9 @@ async function settle(update: () => void): Promise<void> {
   update();
   await nextTick();
   const now = document.activeElement;
-  if (open.value && hadFocus && (!now || now === document.body || !now.isConnected)) dialog.value?.focus();
+  // A button that has just been disabled (`Next` on the last page) holds the focus no longer.
+  const lost = !now || now === document.body || !now.isConnected || now.matches(":disabled");
+  if (open.value && hadFocus && lost) dialog.value?.focus();
 }
 
 async function fetchList(): Promise<void> {
@@ -143,15 +241,26 @@ async function fetchList(): Promise<void> {
   }
 }
 
-async function openPanel(): Promise<void> {
-  if (open.value) return;
+/** Set when something other than the strip or the palette opened the panel: what takes focus back. */
+let returnTo: (() => HTMLElement | null) | null = null;
+
+async function openPanel(options: { forNotes?: boolean; returnTo?: () => HTMLElement | null } = {}): Promise<void> {
+  returnTo = options.returnTo ?? null;
+  if (open.value) return void dialog.value?.focus();
+  forNotes.value = options.forNotes === true;
+  namesPart.value = (props.count ?? 0) > 0 || !(forNotes.value || (props.notes ?? 0) > 0);
+  openedWithoutNames.value = !namesPart.value;
+  title.value = forNotes.value || !namesPart.value ? "Notes Serat could not read" : "Names not shown";
+  sayNothingYet();
+  listenTimer = setTimeout(() => (listening.value = true), ANNOUNCE_DELAY_MS);
   list.value = null;
   failed.value = false;
   slow.value = false;
   panelStatus.value = "";
   opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   open.value = true;
-  void fetchList();
+  if (namesPart.value) void fetchList();
+  unread.start();
   await nextTick();
   dialog.value?.focus();
 }
@@ -168,17 +277,21 @@ function closePanel(restore: boolean): void {
   if (refetchTimer) clearTimeout(refetchTimer);
   refetchTimer = null;
   fetchSeq += 1; // a late answer must not repaint a closed panel
+  unread.stop();
+  if (listenTimer) clearTimeout(listenTimer);
+  listening.value = false;
   clearSlow();
   if (!restore) return;
   void nextTick(giveBack);
 }
 
-/** Returns the focus to where the panel was opened from. */
+/** Returns the focus to where the panel was opened from: the search line's own button, else as the strip's. */
 function giveBack(): void {
   const origin = opener;
   opener = null;
-  if (returnFromPanel(origin, () => emit("focus-document"))) return;
-  if (button.value) button.value.focus();
+  if (!returnTo && returnFromPanel(origin, () => emit("focus-document"))) return;
+  const target = returnTo?.() ?? button.value;
+  if (target) target.focus();
   else emit("focus-fallback"); // the count fell to none: the host picks the tree row or the editor
 }
 
@@ -192,11 +305,23 @@ function onBeforeLeave(el: Element): void {
   for (const node of el.querySelectorAll("[id]")) node.removeAttribute("id");
 }
 
+function openRow(path: string): void {
+  closePanel(false);
+  emit("open-note", path, returnTo !== null); // only the search line says where focus returns
+}
+
+watch(
+  () => props.vaultId,
+  (_next, before) => {
+    if (before !== null) closePanel(true);
+  },
+);
+
 function toggle(): void {
   // A press does not focus a button in every browser, and the button is what the panel returns to.
   button.value?.focus();
   if (open.value) {
-    opener = null; // closed with the button: focus stays on it
+    returnTo = opener = null; // closed with the button: focus stays on it
     closePanel(true);
   } else void openPanel();
 }
@@ -210,6 +335,11 @@ watch(
       closePanel(true);
       return;
     }
+    if (next > 0 && !namesPart.value) {
+      namesPart.value = true;
+      list.value = null;
+    }
+    if (!namesPart.value) return;
     if (refetchTimer) clearTimeout(refetchTimer);
     refetchTimer = setTimeout(() => {
       refetchTimer = null;
@@ -270,13 +400,21 @@ defineExpose({ open: openPanel, close: () => closePanel(false), isOpen: () => op
       data-testid="refused-names"
       aria-haspopup="dialog"
       :aria-expanded="open"
+      :title="both ? text.spoken : undefined"
       @click="toggle"
     >
       <span class="refused-dot" aria-hidden="true"></span>
-      <template v-if="atCap"
+      <template v-if="both"
+        ><span class="left-out-full"
+          ><template v-if="atCap"
+            ><span aria-hidden="true">{{ text.visible }}</span><span class="sr-only">{{ text.spoken }}</span></template
+          ><template v-else>{{ text.visible }}</template></span
+        ><span class="left-out-short">Left out</span></template
+      >
+      <template v-else-if="atCap && (notes ?? 0) <= 0"
         ><span aria-hidden="true">{{ REFUSED_NAMES_CAP }}+</span><span class="sr-only">{{ REFUSED_NAMES_CAP }} or more</span> names not shown</template
       >
-      <template v-else>{{ text }}</template>
+      <template v-else>{{ text.visible }}</template>
     </button>
 
     <Transition name="refused-panel" @before-leave="onBeforeLeave">
@@ -287,18 +425,36 @@ defineExpose({ open: openPanel, close: () => closePanel(false), isOpen: () => op
         role="dialog"
         aria-modal="false"
         aria-labelledby="refused-title"
-        aria-describedby="refused-sentence"
+        :aria-describedby="describedBy"
         tabindex="-1"
         data-testid="refused-panel"
         @keydown="onKeydown"
       >
-        <span role="status" aria-live="polite" aria-atomic="true" class="sr-only" data-testid="refused-panel-status">{{ panelStatus }}</span>
+        <!-- One region for both kinds; not atomic, so that news of one does not repeat the other's. -->
+        <span role="status" aria-live="polite" aria-atomic="false" class="sr-only" data-testid="refused-panel-status"
+          ><span>{{ notesSaid }}</span
+          ><span>{{ panelStatus }}</span></span
+        >
         <div class="refused-head">
-          <h2 id="refused-title">Names not shown</h2>
+          <h2 id="refused-title">{{ title }}</h2>
           <button type="button" class="refused-close" aria-label="Close" data-testid="refused-close" @click="closePanel(true)">&times;</button>
         </div>
 
-        <template v-if="list === null">
+        <UnreadSection
+          v-if="notesPart"
+          :page="unreadPage"
+          :offset="unread.offset.value"
+          :failed="unread.failed.value"
+          :uncounted="uncounted"
+          :headed="headed"
+          @open="openRow"
+          @fetch="unread.fetchPage"
+        />
+        <p v-if="nothingLeft" id="unread-nothing" class="refused-secondary" data-testid="unread-nothing">{{ NOTHING_LEFT }}</p>
+        <h3 v-if="headed && showNames" class="refused-section-head">Not shown</h3>
+
+        <template v-if="!showNames"></template>
+        <template v-else-if="list === null">
           <template v-if="failed === 'first'">
             <p id="refused-sentence" class="refused-secondary" data-testid="refused-failed">
               Couldn't load the list. The count in the status strip is still correct.
@@ -392,6 +548,43 @@ defineExpose({ open: openPanel, close: () => closePanel(false), isOpen: () => op
   line-height: 1;
   color: inherit;
   cursor: pointer;
+}
+.refused-section-head {
+  margin: 6px 0 0;
+  font-size: 13px;
+  font-weight: 500;
+}
+.left-out-short {
+  display: none;
+}
+@media (max-width: 719px) {
+  .left-out-full {
+    display: none;
+  }
+  .left-out-short {
+    display: inline;
+  }
+}
+/* With notes in it the panel is the one scroller at every height, under a heading that stays. */
+.refused-panel:has(.unread-section) {
+  padding-top: 0;
+  scroll-padding-top: 38px;
+}
+.refused-panel:has(.unread-section) .refused-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  height: 34px;
+  padding-top: 10px;
+  margin-inline: -12px;
+  padding-inline: 12px;
+  background: var(--serat-surface-overlay);
+}
+.refused-panel:has(.unread-section) .refused-list {
+  flex-shrink: 0;
+  overflow: visible;
 }
 .refused-secondary {
   margin: 6px 0;
