@@ -76,26 +76,28 @@ Until #96, `Opening` lasted only the open check, 5–8 ms on a warm index, so "i
 
 | Wire value | Visible text | Tooltip / accessible description |
 |---|---|---|
-| `off`, `confinement_unavailable` | `Extraction off: documents cannot be read safely; cached documents stay searchable` | `Serat reads a document only inside a sandbox, and it could not set one up, so it is not reading new documents. Your notes and files are not changed. You can keep editing.` |
+| `off`, `confinement_unavailable` | `Extraction off: documents cannot be read safely; cached documents stay searchable` | `Serat reads a document only inside a sandbox, and it has none to use here, so it is not reading new documents. Your documents stay listed in Files and are not changed. You can keep editing and searching your notes.` |
 | `unavailable`, `workers_missing` | `Extraction off: the document readers are not installed; cached documents stay searchable` | `The programs that read documents are not beside Serat. Reinstalling Serat restores them. Your notes and files are not changed. You can keep editing.` |
 | `unavailable`, `start_failed` | `Extraction off: it could not start; cached documents stay searchable` | `Serat could not start reading documents. Opening the vault again tries again. Your notes and files are not changed. You can keep editing.` |
 | any other reason | `Extraction off; cached documents stay searchable` | `Serat is not reading new documents. Your notes and files are not changed. You can keep editing.` |
+
+**One reason, several causes (`confinement_unavailable`).** The system may provide no sandbox, a service it needs may be stopped, or this version of Serat may not use one on this system yet (Windows, until a release reads documents there). The words above claim only what all of them share, that Serat has none to use here; they do not say the system has none, or that Serat tried to make one. The cause is the `detail`'s to say. The contract gains no reason. Documents are promised as listed and unchanged, not as searchable by name: content search holds their extracted text, so one that was never read is not found there.
 
 **Detail (#386; ADR-0024 Amendment 9 §5 and §6; FR-BIN-05, NFR-SEC-03).** The cause, in the system's words or Serat's: for a stopped Windows service it names the service and says to start it. The front end never reads it to choose other copy, so the row above is true of every cause. When `detail` is present and not empty or only white space, whatever the reason, the panel shows, after the description:
 
 ```
   Extraction off: documents cannot be read safely; cached documents stay searchable
-  Serat reads a document only inside a sandbox, and it could not set one up, …
+  Serat reads a document only inside a sandbox, and it has none to use here, …
 
   What was reported
   The Windows Defender Firewall service (mpssvc) is not running. Serat needs it
   to keep a document's reader off the network. Start it and open the vault again.
 
-  If you can put this right, do so, then open the vault again.
+  Serat checks again when you open the vault.
   [ Hide until Serat closes ]
 ```
 
-`What was reported` and the closing sentence are Serat's and appear only with a `detail`. With none, the panel is as before. Opening the vault again is what turns extraction back on; the panel has no button for it.
+`What was reported` and the closing sentence are Serat's and appear only with a `detail`. With none, the panel is as before. Opening the vault again is what turns extraction back on; the panel has no button for it. The closing sentence asks for no repair, since some causes have none the person can make; a `detail` that has one says it.
 
 - **Plain text.** Set as text, never as markup, and nothing in it becomes a link. Codes for hidden characters follow the prose rule of `screens/search-panel.md`, *Hits in binaries*, inside one `<bdi>`. Line breaks are kept.
 - **Long text.** Up to 512 bytes, never cut again: it wraps (`overflow-wrap: anywhere`) and can be selected. The strip line and the tooltip never carry it.
