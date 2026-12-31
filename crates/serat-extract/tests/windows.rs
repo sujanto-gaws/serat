@@ -6,13 +6,13 @@
 
 mod support;
 
-use std::io::Write;
+use std::io::{Cursor, Write};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
 use serat_core::{AssetExtractor, ExtractionOutcome};
 use serat_extract::Extractor;
-use serat_extract::contract::Limits;
+use serat_extract::contract::{Format, Limits};
 use support::{Rig, Root, install, texts, worker_binary};
 
 const FIXTURE: &[u8] = include_bytes!("../../serat-extract-worker/tests/fixtures/three-pages.pdf");
@@ -81,7 +81,7 @@ fn the_pdf_worker_extracts_a_phrase_under_confinement() {
 }
 
 /// The control arm of the worker's own check: started as any process is, it says it
-/// cannot be confined and reads nothing of the file.
+/// cannot be confined and sends no `Hello`, after which no supervisor sends the file.
 #[test]
 fn a_worker_started_unconfined_refuses() {
     let mut child = Command::new(worker_binary("serat-extract-pdf"))
@@ -104,4 +104,160 @@ fn a_worker_started_unconfined_refuses() {
     assert_eq!(out.status.code(), Some(2), "{said}");
     assert!(said.contains("confinement_unavailable"), "{said}");
     assert!(!said.contains("hello"), "{said}");
+}
+
+/// Why extraction went off.
+fn off(outcome: ExtractionOutcome) -> String {
+    match outcome {
+        ExtractionOutcome::Off { detail } => detail,
+        other => panic!("not off: {other:?}"),
+    }
+}
+
+/// A step of the confinement that fails refuses the worker: here the job, which takes no
+/// limit of zero.
+#[test]
+fn a_failed_step_turns_extraction_off() {
+    let rig = Rig::new();
+    let (path, hash) = rig.write("a.pdf", b"one\n");
+    let limits = Limits {
+        memory_bytes: 0,
+        ..Limits::default()
+    };
+    let detail = off(rig.with_limits("ok", limits).extract(&path, hash));
+    assert!(detail.starts_with("job: "), "{detail}");
+}
+
+/// A worker Windows will not run at all (error 193) is off with the reason, and not a
+/// file put off for later.
+#[test]
+fn a_worker_windows_will_not_run_turns_extraction_off() {
+    let rig = Rig::new();
+    let (path, hash) = rig.write("a.pdf", b"one\n");
+    let workers = rig.dir.path().join("broken");
+    std::fs::create_dir(&workers).expect("workers");
+    std::fs::write(workers.join("serat-extract-pdf.exe"), "not a program").expect("file");
+    let extractor = Extractor::new(
+        workers,
+        rig.serat(),
+        Arc::new(Root(rig.vault())),
+        Limits::default(),
+    )
+    .expect("extractor");
+    let detail = off(extractor.extract(&path, hash));
+    assert!(detail.starts_with("create: "), "{detail}");
+}
+
+/// A zip of these parts, which is what DOCX, XLSX, PPTX and EPUB are.
+fn package(parts: &[(&str, &str)]) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    for (name, data) in parts {
+        zip.start_file(*name, options).expect("entry");
+        zip.write_all(data.as_bytes()).expect("data");
+    }
+    zip.finish().expect("zip").into_inner()
+}
+
+/// The real worker of `name`'s format, confined, finds `phrase` in `bytes`.
+fn extracts(format: Format, name: &str, bytes: &[u8], phrase: &str) {
+    let rig = Rig::new();
+    let (path, hash) = rig.write(name, bytes);
+    let workers = rig.dir.path().join("installed");
+    std::fs::create_dir(&workers).expect("workers");
+    let worker = format.worker_name();
+    install(&worker_binary(&worker), &workers, &worker);
+    let extractor = Extractor::new(
+        workers,
+        rig.serat(),
+        Arc::new(Root(rig.vault())),
+        Limits::default(),
+    )
+    .expect("extractor");
+    let text = texts(extractor.extract(&path, hash)).join("\n");
+    assert!(text.contains(phrase), "{name}: {text:?}");
+}
+
+#[test]
+fn the_csv_worker_runs_confined() {
+    extracts(
+        Format::Csv,
+        "b.csv",
+        b"name,note\nmarble,quarry\n",
+        "marble",
+    );
+}
+
+#[test]
+fn the_eml_worker_runs_confined() {
+    let mail = b"From: a@example.com\r\nSubject: hello\r\n\r\nviolet tariff\r\n";
+    extracts(Format::Eml, "h.eml", mail, "violet tariff");
+}
+
+#[test]
+fn the_docx_worker_runs_confined() {
+    let docx = package(&[(
+        "word/document.xml",
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>walnut ledger</w:t></w:r></w:p></w:body></w:document>"#,
+    )]);
+    extracts(Format::Docx, "d.docx", &docx, "walnut ledger");
+}
+
+#[test]
+fn the_xlsx_worker_runs_confined() {
+    let xlsx = package(&[
+        (
+            "xl/workbook.xml",
+            r#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Data" sheetId="1" r:id="r1"/></sheets></workbook>"#,
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            r#"<Relationships><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#,
+        ),
+        (
+            "xl/worksheets/sheet1.xml",
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c t="inlineStr"><is><t>copper invoice</t></is></c></row></sheetData></worksheet>"#,
+        ),
+    ]);
+    extracts(Format::Xlsx, "e.xlsx", &xlsx, "copper invoice");
+}
+
+#[test]
+fn the_pptx_worker_runs_confined() {
+    let pptx = package(&[
+        (
+            "ppt/presentation.xml",
+            r#"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>"#,
+        ),
+        (
+            "ppt/_rels/presentation.xml.rels",
+            r#"<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>"#,
+        ),
+        (
+            "ppt/slides/slide1.xml",
+            r#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr/></p:nvSpPr><p:txBody><a:p><a:r><a:t>granite roadmap</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#,
+        ),
+    ]);
+    extracts(Format::Pptx, "f.pptx", &pptx, "granite roadmap");
+}
+
+#[test]
+fn the_epub_worker_runs_confined() {
+    let epub = package(&[
+        ("mimetype", "application/epub+zip"),
+        (
+            "META-INF/container.xml",
+            r#"<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+        ),
+        (
+            "book.opf",
+            r#"<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata/><manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#,
+        ),
+        (
+            "c1.xhtml",
+            r#"<html xmlns="http://www.w3.org/1999/xhtml"><body><p>saffron harbour</p></body></html>"#,
+        ),
+    ]);
+    extracts(Format::Epub, "g.epub", &epub, "saffron harbour");
 }

@@ -10,8 +10,8 @@
 
 use std::io::{self, BufReader};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serat_core::{
@@ -74,7 +74,7 @@ pub struct Extractor {
     spawner: Spawner,
     shutdown: AtomicBool,
     /// Set by the first `ConfinementUnavailable`, for the rest of the session.
-    off: AtomicBool,
+    off: OnceLock<String>,
     /// Feeder threads alive, hung ones included.
     feeders: Arc<AtomicUsize>,
 }
@@ -114,7 +114,7 @@ impl Extractor {
             cache: Cache::new(serat_dir),
             spawner: Spawner::new()?,
             shutdown: AtomicBool::new(false),
-            off: AtomicBool::new(false),
+            off: OnceLock::new(),
             feeders: Arc::default(),
         })
     }
@@ -238,8 +238,8 @@ impl Extractor {
                 detail,
             } => {
                 if kind == FailureKind::ConfinementUnavailable {
-                    self.off.store(true, Ordering::Relaxed);
-                    return ExtractionOutcome::Off;
+                    let detail = self.off.get_or_init(|| detail).clone();
+                    return ExtractionOutcome::Off { detail };
                 }
                 if !kind.is_cacheable(hello_accepted) {
                     return deferred(kind);
@@ -286,8 +286,10 @@ impl AssetExtractor for Extractor {
         if !self.installed(format) {
             return ExtractionOutcome::Unavailable;
         }
-        if self.off.load(Ordering::Relaxed) {
-            return ExtractionOutcome::Off;
+        if let Some(detail) = self.off.get() {
+            return ExtractionOutcome::Off {
+                detail: detail.clone(),
+            };
         }
         if self.shutdown.load(Ordering::Relaxed) {
             return deferred(FailureKind::Io);

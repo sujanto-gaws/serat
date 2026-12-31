@@ -135,7 +135,9 @@ impl AssetExtractor for Stub {
                 error: "malformed".into(),
             },
             Answer::Deferred => ExtractionOutcome::Deferred { error: "io".into() },
-            Answer::Off => ExtractionOutcome::Off,
+            Answer::Off => ExtractionOutcome::Off {
+                detail: "no sandbox here".to_owned(),
+            },
             Answer::Panic => panic!("a stub that panics"),
         }
     }
@@ -418,7 +420,8 @@ fn off_sets_aside_the_row_and_the_queue_serves_the_rest() {
     let queue = rig.start_with(
         &stub,
         QueueOptions {
-            on_off: Some(Box::new(move |reason| {
+            on_off: Some(Box::new(move |reason, detail| {
+                assert_eq!(detail, "no sandbox here");
                 assert_eq!(reason, OffReason::ConfinementUnavailable);
                 count.fetch_add(1, Ordering::SeqCst);
             })),

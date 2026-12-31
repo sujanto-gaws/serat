@@ -68,6 +68,38 @@ fn main() -> ExitCode {
                 writeln!(io::stdout(), "{}", std::hint::black_box(&block).len())
             })
         }
+        // A small allocation under the same cap first, so that the end which follows is
+        // the cap's and not any abort.
+        #[cfg(windows)]
+        "allocate-after-small" => io::stdin().read_to_end(&mut Vec::new()).and_then(|_| {
+            let bytes = usize::try_from(memory).unwrap_or(usize::MAX);
+            for size in [bytes / 8, bytes] {
+                let block = vec![1u8; size];
+                writeln!(io::stdout(), "{}", std::hint::black_box(&block).len())?;
+                io::stdout().flush()?;
+            }
+            Ok(())
+        }),
+        // The names of the environment variables it was given.
+        #[cfg(windows)]
+        "env" => {
+            let mut names: Vec<String> = std::env::vars_os()
+                .map(|(name, _)| name.to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            writeln!(io::stdout(), "{}", names.join(","))
+        }
+        // Another worker of the same container, by process id: may it be asked about,
+        // and may it be ended?
+        #[cfg(windows)]
+        "open-process" => {
+            use win_custody::{Process, ProcessAccess};
+            let pid = target.parse().map_err(io::Error::other);
+            pid.and_then(|pid| {
+                report(Process::open(pid, ProcessAccess::QueryLimited))?;
+                report(Process::open(pid, ProcessAccess::Terminate))
+            })
+        }
         // A worker turns a parser's panic into an answer, so unwinding must not
         // need a call the list lacks.
         "panic" => {

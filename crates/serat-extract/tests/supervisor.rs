@@ -232,7 +232,11 @@ fn a_refused_hello_gets_no_byte_of_the_file_and_leaves_no_entry() {
         let (path, hash) = rig.write("a.pdf", BYTES);
         let outcome = rig.extractor(mode).extract(&path, hash);
         match mode {
-            "link-only" => assert!(matches!(outcome, ExtractionOutcome::Off), "{outcome:?}"),
+            "link-only" => assert!(
+                matches!(&outcome, ExtractionOutcome::Off { detail }
+                    if detail.contains("no operating-system confinement")),
+                "{outcome:?}"
+            ),
             _ => assert_eq!(deferred(&outcome), "protocol_violation", "{mode}"),
         }
         let received = std::fs::read_to_string(rig.workers(mode).join("received"))
@@ -267,7 +271,7 @@ fn an_unconfinable_platform_turns_extraction_off_for_the_session() {
     let extractor = rig.extractor("unconfinable");
     assert!(matches!(
         extractor.extract(&path, hash),
-        ExtractionOutcome::Off
+        ExtractionOutcome::Off { .. }
     ));
     // No second worker: this one would crash.
     std::fs::remove_dir_all(rig.workers("unconfinable")).expect("remove");
@@ -275,7 +279,7 @@ fn an_unconfinable_platform_turns_extraction_off_for_the_session() {
     let (path, hash) = rig.write("b.pdf", b"b\n");
     assert!(matches!(
         extractor.extract(&path, hash),
-        ExtractionOutcome::Off
+        ExtractionOutcome::Off { .. }
     ));
     assert_eq!(rig.cache_files(), Vec::<PathBuf>::new());
 }

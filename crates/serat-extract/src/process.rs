@@ -72,7 +72,9 @@ impl Spawner {
             Err(_) => return Err(Refused::Io),
         };
         if !limit_memory(&child.0, limits.memory_bytes) {
-            return Err(Refused::Unconfinable);
+            return Err(Refused::Unconfinable(
+                "the memory limit could not be set".to_owned(),
+            ));
         }
         lower_priority(&child.0);
         let (Some(stdin), Some(stdout)) = (child.0.stdin.take(), child.0.stdout.take()) else {

@@ -40,12 +40,13 @@ mod platform;
 pub(crate) use platform::Spawner;
 
 /// Why no worker was started.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 enum Refused {
     /// The binary is not there.
     Missing,
-    /// The confinement could not be applied, so nothing ran unconfined.
-    Unconfinable,
+    /// The confinement could not be applied, so nothing ran unconfined. Says what
+    /// failed, with nothing of the vault in it.
+    Unconfinable(String),
     Io,
 }
 
@@ -96,6 +97,15 @@ impl Verdict {
             hello_accepted,
             detail: String::new(),
         }
+    }
+}
+
+/// No worker may run here, and why.
+fn unconfined(detail: String) -> Verdict {
+    Verdict::Failed {
+        kind: FailureKind::ConfinementUnavailable,
+        hello_accepted: false,
+        detail,
     }
 }
 
@@ -303,7 +313,7 @@ fn wait_exit(
 /// Run one worker over one file, writing the block messages into `entry` as they pass.
 pub(crate) fn run(job: Job<'_>, entry: &mut Pending) -> Verdict {
     if !platform::SUPPORTED {
-        return Verdict::failed(FailureKind::ConfinementUnavailable, false);
+        return unconfined("this platform has no confinement".to_owned());
     }
     let io_failure = || Verdict::failed(FailureKind::Io, false);
     let wall_clock = Duration::from_millis(job.limits.wall_clock_ms);
@@ -332,9 +342,7 @@ pub(crate) fn run(job: Job<'_>, entry: &mut Pending) -> Verdict {
     } = match job.spawner.start(&job.worker, &job.limits) {
         Ok(started) => started,
         Err(Refused::Missing) => return Verdict::Missing,
-        Err(Refused::Unconfinable) => {
-            return Verdict::failed(FailureKind::ConfinementUnavailable, false);
-        }
+        Err(Refused::Unconfinable(detail)) => return unconfined(detail),
         Err(Refused::Io) => return io_failure(),
     };
     let request = Request {
@@ -467,7 +475,9 @@ impl Stream<'_, '_> {
                     return Err(violation);
                 }
                 if confinement.network != Enforcement::Os {
-                    return Err(Verdict::failed(FailureKind::ConfinementUnavailable, false));
+                    return Err(unconfined(
+                        "the worker reports no operating-system confinement".to_owned(),
+                    ));
                 }
                 // The one place the file is released to a worker.
                 if let (Some(send_to), Some(stdin)) = (self.send_to.take(), self.stdin.take()) {

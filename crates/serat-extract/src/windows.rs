@@ -19,13 +19,14 @@
 
 use std::fs::File;
 use std::io;
+use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use win_custody::{
-    AppContainerAccess, AppContainerProfile, Job, JobLimits, Launch, Process, SecurityDescriptor,
-    anonymous_pipe, current_user_sid_string,
+    AppContainerAccess, AppContainerProfile, Job, JobLimits, Launch, ObjectSecurityDescriptor,
+    OwnedSid, Process, SecurityDescriptor, anonymous_pipe, current_user_sid_string,
 };
 
 use super::{Exit, Refused};
@@ -36,8 +37,26 @@ pub(super) const SUPPORTED: bool = true;
 pub(super) type Input = File;
 pub(super) type Output = File;
 
-/// The container's name, and so of its folder under `%LOCALAPPDATA%\Packages`.
-const PROFILE: &str = "serat.extraction";
+/// The container's name, and so of its folder under `%LOCALAPPDATA%\Packages`. The
+/// crate's own tests have their own, and leave the installed app's alone.
+const PROFILE: &str = if cfg!(test) {
+    "serat.extraction.test"
+} else {
+    "serat.extraction"
+};
+
+/// `FILE_GENERIC_READ | FILE_GENERIC_EXECUTE`: all the container has in its folder.
+const READ_EXECUTE: u32 = 0x0012_00a9;
+
+/// `FILE_ATTRIBUTE_REPARSE_POINT` and `SE_DACL_PROTECTED`.
+const REPARSE_POINT: u32 = 0x400;
+const DACL_PROTECTED: u16 = 0x1000;
+
+/// The errors of a machine short of a resource for the moment (`ERROR_NOT_ENOUGH_MEMORY`,
+/// `OUTOFMEMORY`, `NO_SYSTEM_RESOURCES`, `WORKING_SET_QUOTA`, `COMMITMENT_LIMIT`,
+/// `NOT_ENOUGH_QUOTA`). Every other failure to start a confined worker means this machine
+/// will not have one.
+const SHORTAGES: [i32; 6] = [8, 14, 1450, 1453, 1455, 1816];
 
 /// Process creation flags
 /// (<https://learn.microsoft.com/windows/win32/procthread/process-creation-flags>).
@@ -62,9 +81,8 @@ const REAP: Duration = Duration::from_secs(5);
 /// The container every worker of one extractor is created in.
 #[derive(Debug)]
 pub(crate) struct Spawner {
-    /// Set up on first use. A failure stands for the session, which the extractor
-    /// turns off anyway.
-    container: OnceLock<Result<AppContainerProfile, String>>,
+    /// Set up on first use, and again after a failure.
+    container: Mutex<Option<Arc<AppContainerProfile>>>,
 }
 
 pub(super) struct Started {
@@ -76,15 +94,21 @@ pub(super) struct Started {
 impl Spawner {
     pub(crate) fn new() -> io::Result<Self> {
         Ok(Self {
-            container: OnceLock::new(),
+            container: Mutex::new(None),
         })
     }
 
-    fn container(&self) -> io::Result<&AppContainerProfile> {
-        self.container
-            .get_or_init(|| open_container().map_err(|e| e.to_string()))
-            .as_ref()
-            .map_err(|e| io::Error::other(e.clone()))
+    fn container(&self) -> io::Result<Arc<AppContainerProfile>> {
+        let mut made = self
+            .container
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(container) = &*made {
+            return Ok(Arc::clone(container));
+        }
+        let container = Arc::new(open_container()?);
+        *made = Some(Arc::clone(&container));
+        Ok(container)
     }
 
     pub(super) fn start(&self, worker: &Path, limits: &Limits) -> Result<Started, Refused> {
@@ -93,26 +117,17 @@ impl Spawner {
         }
         self.launch(worker, &[], limits.memory_bytes)
             .map_err(|(step, e)| {
-                // The one trace of why extraction is off. No vault content is in it.
+                // No vault content is in it, and the reason shown leaves the path out.
                 eprintln!(
                     "serat-extract: no confined worker ({step}): {e} [{}]",
                     worker.display()
                 );
-                // Every step before the last is part of the confinement itself. Of
-                // `CreateProcess`'s own errors, these say it will not do it here.
-                let confinement = step != "create"
-                    || matches!(
-                        e.kind(),
-                        io::ErrorKind::PermissionDenied
-                            | io::ErrorKind::Unsupported
-                            | io::ErrorKind::InvalidInput
-                    )
-                    // ERROR_ENVVAR_NOT_FOUND.
-                    || e.raw_os_error() == Some(203);
-                if confinement {
-                    Refused::Unconfinable
-                } else {
+                if step == "create" && e.kind() == io::ErrorKind::NotFound && !worker.is_file() {
+                    Refused::Missing
+                } else if is_shortage(&e) {
                     Refused::Io
+                } else {
+                    Refused::Unconfinable(format!("{step}: {e}"))
                 }
             })
     }
@@ -157,7 +172,7 @@ impl Spawner {
             .stdout(&child_out)
             .create_no_window(false)
             .creation_flags(DETACHED_PROCESS | BELOW_NORMAL_PRIORITY_CLASS)
-            .app_container(container);
+            .app_container(&container);
         let child = launch.spawn_suspended_in_job(&job).map_err(at("create"))?;
         // Nothing of it has run. Dropping it here kills it.
         verify(child.process()).map_err(at("verify"))?;
@@ -191,34 +206,122 @@ fn system_directory() -> io::Result<PathBuf> {
         .ok_or_else(|| io::Error::other("SystemRoot is not set"))
 }
 
-fn open_container() -> io::Result<AppContainerProfile> {
-    let container = AppContainerProfile::create_or_open(
+fn is_shortage(error: &io::Error) -> bool {
+    error
+        .raw_os_error()
+        .is_some_and(|code| SHORTAGES.contains(&code))
+}
+
+fn create_profile() -> io::Result<AppContainerProfile> {
+    AppContainerProfile::create_or_open(
         PROFILE,
         "Serat extraction",
         "Reads documents with no network and no files",
-    )?;
-    make_folder_read_only(&container)?;
-    Ok(container)
+    )
+}
+
+fn package_folder() -> io::Result<PathBuf> {
+    let local = std::env::var_os("LOCALAPPDATA")
+        .ok_or_else(|| io::Error::other("LOCALAPPDATA is not set"))?;
+    Ok(Path::new(&local).join("Packages").join(PROFILE))
 }
 
 /// Windows gives a container a folder of its own that it may write to. A worker writes
 /// no file (contract rule 3), so the container is left only read and execute there.
-/// The folder is Serat's: it was made by creating the container above.
-fn make_folder_read_only(container: &AppContainerProfile) -> io::Result<()> {
-    let local = std::env::var_os("LOCALAPPDATA")
-        .ok_or_else(|| io::Error::other("LOCALAPPDATA is not set"))?;
-    let folder = Path::new(&local).join("Packages").join(PROFILE);
+/// The folder is Serat's: it was made by creating the container.
+fn open_container() -> io::Result<AppContainerProfile> {
+    let mut container = create_profile()?;
+    let folder = package_folder()?;
+    // A profile whose folder was deleted. Made once more, and refused if there is still
+    // nothing to close: a worker never runs with a folder nobody looked at.
     if !folder.try_exists()? {
-        return Ok(());
+        container.delete()?;
+        container = create_profile()?;
+        if !folder.try_exists()? {
+            return Err(io::Error::other("the container has no folder to close"));
+        }
     }
+    close_folder(&folder, &container.sid_string()?)?;
+    Ok(container)
+}
+
+/// Leave `package` read and execute in the tree under `folder`, writing the rules only
+/// where they are not already so. Says whether it wrote.
+fn close_folder(folder: &Path, package: &str) -> io::Result<bool> {
     let user = current_user_sid_string()?;
-    let package = container.sid_string()?;
-    // Full control for the user, SYSTEM and Administrators; 0x1200a9 is
-    // FILE_GENERIC_READ | FILE_GENERIC_EXECUTE.
+    // The user, SYSTEM and Administrators keep full control.
+    let owners = [user.as_str(), "S-1-5-18", "S-1-5-32-544"]
+        .map(OwnedSid::from_string)
+        .into_iter()
+        .collect::<io::Result<Vec<_>>>()?;
+    let container = OwnedSid::from_string(package)?;
+    let entries = tree(folder)?;
+    let closed = || -> io::Result<bool> {
+        if ObjectSecurityDescriptor::query_file(folder)?.control()? & DACL_PROTECTED == 0 {
+            return Ok(false);
+        }
+        for entry in &entries {
+            if !is_closed(entry, &owners, &container)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    if closed()? {
+        return Ok(false);
+    }
     let rules = format!(
-        "D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;{package})"
+        "D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;{READ_EXECUTE:#x};;;{package})"
     );
-    SecurityDescriptor::from_sddl(&rules)?.apply_to_tree(&folder, true)
+    SecurityDescriptor::from_sddl(&rules)?.apply_to_tree(folder, true)?;
+    if closed()? {
+        Ok(true)
+    } else {
+        Err(io::Error::other("the container's folder stayed writable"))
+    }
+}
+
+/// `root` and everything under it. A link or junction anywhere is refused: the rules
+/// written here must not reach, nor be read from, a file somewhere else.
+fn tree(root: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut all = vec![root.to_owned()];
+    let mut next = 0;
+    while let Some(path) = all.get(next).cloned() {
+        next += 1;
+        let meta = std::fs::symlink_metadata(&path)?;
+        if meta.file_attributes() & REPARSE_POINT != 0 {
+            let inside = path.strip_prefix(root).unwrap_or(&path).display();
+            return Err(io::Error::other(format!(
+                "a link in the container's folder: {inside}"
+            )));
+        }
+        if meta.is_dir() {
+            for entry in std::fs::read_dir(&path)? {
+                all.push(entry?.path());
+            }
+        }
+    }
+    Ok(all)
+}
+
+/// Whether `container` has no more than read and execute on `path`, and nobody but it and
+/// `owners` is named there.
+fn is_closed(path: &Path, owners: &[OwnedSid], container: &OwnedSid) -> io::Result<bool> {
+    let Ok(dacl) = ObjectSecurityDescriptor::query_file(path)?.dacl() else {
+        return Ok(false);
+    };
+    let mut named = false;
+    for ace in dacl.allowed_aces() {
+        if ace.trustee_matches(container) {
+            named = true;
+            if ace.mask() & !READ_EXECUTE != 0 {
+                return Ok(false);
+            }
+        } else if !owners.iter().any(|owner| ace.trustee_matches(owner)) {
+            return Ok(false);
+        }
+    }
+    Ok(named)
 }
 
 /// Kills and reaps the worker on every way out.

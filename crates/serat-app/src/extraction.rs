@@ -184,7 +184,7 @@ impl Extraction {
         });
         let telling = self.publisher.clone();
         let options = QueueOptions {
-            on_off: Some(Box::new(move |reason| {
+            on_off: Some(Box::new(move |reason, _| {
                 let reason = match reason {
                     OffReason::ConfinementUnavailable => ExtractionReason::ConfinementUnavailable,
                 };

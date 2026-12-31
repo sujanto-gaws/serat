@@ -16,11 +16,10 @@ use super::*;
 
 const MEMORY: u64 = 256 * 1024 * 1024;
 
-/// Build the probe once and copy it to a path with spaces and non-ASCII letters, in a
-/// temporary folder no container has been granted anything on.
-fn probe() -> &'static (PathBuf, PathBuf) {
-    static PROBE: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
-    PROBE.get_or_init(|| {
+/// The probe's binary, built once.
+fn built() -> &'static Path {
+    static BUILT: OnceLock<PathBuf> = OnceLock::new();
+    BUILT.get_or_init(|| {
         let out = Command::new(env!("CARGO"))
             .args([
                 "build",
@@ -38,22 +37,30 @@ fn probe() -> &'static (PathBuf, PathBuf) {
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
-        let built = String::from_utf8_lossy(&out.stdout)
+        String::from_utf8_lossy(&out.stdout)
             .lines()
             .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
             .filter(|message| message["target"]["name"] == "serat-extract-spike")
             .find_map(|message| message["executable"].as_str().map(PathBuf::from))
-            .expect("the binary's path");
-        // Kept: the tests share it, and a static is never dropped.
-        let dir = tempfile::Builder::new()
-            .prefix("serat probe ünï 中 ")
-            .tempdir()
-            .expect("temp dir")
-            .keep();
-        let probe = dir.join("probe.exe");
-        std::fs::copy(built, &probe).expect("copy");
-        (dir, probe)
+            .expect("the binary's path")
     })
+}
+
+/// A copy of the probe at a path with spaces and non-ASCII letters, in a temporary
+/// folder no container has been granted anything on. The folder goes with it.
+struct Probe {
+    dir: tempfile::TempDir,
+    exe: PathBuf,
+}
+
+fn probe() -> Probe {
+    let dir = tempfile::Builder::new()
+        .prefix("serat probe ünï 中 ")
+        .tempdir()
+        .expect("temp dir");
+    let exe = dir.path().join("probe.exe");
+    std::fs::copy(built(), &exe).expect("copy");
+    Probe { dir, exe }
 }
 
 #[derive(Debug)]
@@ -63,13 +70,14 @@ struct Ran {
 }
 
 fn confined(args: &[&str], memory: u64) -> Ran {
+    let probe = probe();
     let spawner = Spawner::new().expect("spawner");
     let Started {
         mut worker,
         stdin,
         mut stdout,
     } = spawner
-        .launch(&probe().1, args, memory)
+        .launch(&probe.exe, args, memory)
         .unwrap_or_else(|(step, e)| {
             panic!(
                 "no confined probe ({step}): {e} (os {:?})",
@@ -93,7 +101,8 @@ fn confined(args: &[&str], memory: u64) -> Ran {
 
 /// The control arm: the same binary and environment, with no container and no job.
 fn unconfined(args: &[&str]) -> Ran {
-    let mut command = Command::new(&probe().1);
+    let probe = probe();
+    let mut command = Command::new(&probe.exe);
     command.args(args).env_clear().stdin(Stdio::null());
     for name in ENVIRONMENT {
         if let Some(value) = std::env::var_os(name) {
@@ -112,15 +121,19 @@ fn unconfined(args: &[&str]) -> Ran {
     ran
 }
 
-/// Try `mode` on `target` both ways: allowed without the confinement, refused with it.
-fn refused(mode: &str, target: &str) {
+/// The control arm of `mode` on `target`: without the confinement it is allowed.
+fn allowed(mode: &str, target: &str) {
     let memory = MEMORY.to_string();
     let control = unconfined(&[&format!("{mode}-unconfined"), &memory, target]);
     assert!(
         control.said.starts_with("allowed"),
         "the control arm proves nothing: {control:?}"
     );
-    let ran = confined(&[mode, &memory, target], MEMORY);
+}
+
+/// What the confined probe says of `mode` on `target`, which it must have refused.
+fn denied(mode: &str, target: &str) -> String {
+    let ran = confined(&[mode, &MEMORY.to_string(), target], MEMORY);
     assert_eq!(
         ran.code, 0,
         "the probe did not get as far as trying: {ran:?}"
@@ -129,13 +142,41 @@ fn refused(mode: &str, target: &str) {
         ran.said.starts_with("denied"),
         "not refused: {mode} {target}: {ran:?}"
     );
+    ran.said
+}
+
+/// Try `mode` on `target` both ways, one straight after the other: allowed without the
+/// confinement, refused with it, with the Windows error `code`.
+fn refused(mode: &str, target: &str, code: i32) {
+    allowed(mode, target);
+    let said = denied(mode, target);
+    assert!(
+        said.contains(&format!("(os Some({code}))")),
+        "refused, but not with error {code}: {mode} {target}: {said}"
+    );
+}
+
+/// Whether the control arm of a probe that leaves the machine can run here. CI says it
+/// must (`SERAT_WINDOWS_STRICT`), so that a missing network is not a silent pass.
+fn online(mode: &str, target: &str) -> bool {
+    let memory = MEMORY.to_string();
+    let control = unconfined(&[&format!("{mode}-unconfined"), &memory, target]);
+    let online = control.said.starts_with("allowed");
+    if !online {
+        assert!(
+            std::env::var_os("SERAT_WINDOWS_STRICT").is_none(),
+            "no internet: {control:?}"
+        );
+        println!("SKIPPED: no internet for the control arm: {control:?}");
+    }
+    online
 }
 
 /// What a failure elsewhere in this file is read against. Asserts nothing.
 #[test]
 fn what_this_machine_is() {
     println!("elevated: {:?}", win_custody::is_elevated());
-    println!("probe: {}", probe().1.display());
+    println!("probe: {}", probe().exe.display());
     for (program, args) in [
         (
             "netsh",
@@ -153,13 +194,14 @@ fn what_this_machine_is() {
 
 #[test]
 fn the_probe_starts_confined_from_a_path_with_spaces_and_non_ascii() {
+    let probe = probe();
     let spawner = Spawner::new().expect("spawner");
     let Started {
         mut stdin,
         mut stdout,
         worker: _worker,
     } = spawner
-        .launch(&probe().1, &["read", &MEMORY.to_string()], MEMORY)
+        .launch(&probe.exe, &["read", &MEMORY.to_string()], MEMORY)
         .unwrap_or_else(|(step, e)| {
             panic!(
                 "no confined probe ({step}): {e} (os {:?})",
@@ -174,25 +216,52 @@ fn the_probe_starts_confined_from_a_path_with_spaces_and_non_ascii() {
     assert_eq!(said.trim(), "5", "{said:?}");
 }
 
+/// Windows answers a container's loopback connection with a time-out and no error
+/// code, which a connection with no block at all could also get. So what this relies on
+/// is the listener: it hears the control arm, and nothing from the confined one.
 #[test]
 fn loopback_is_refused() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
-    refused(
-        "connect-tcp",
-        &listener.local_addr().expect("address").to_string(),
-    );
+    listener.set_nonblocking(true).expect("nonblocking");
+    let to = listener.local_addr().expect("address").to_string();
+    let heard = || {
+        // Long enough for a connection that was made to reach the queue.
+        std::thread::sleep(Duration::from_millis(500));
+        let mut heard = 0;
+        while listener.accept().is_ok() {
+            heard += 1;
+        }
+        heard
+    };
+    allowed("connect-tcp", &to);
+    assert_eq!(heard(), 1, "the listener did not hear the control arm");
+    denied("connect-tcp", &to);
+    assert_eq!(heard(), 0, "the confined probe reached the listener");
+    // Still listening.
+    allowed("connect-tcp", &to);
+    assert_eq!(heard(), 1);
 }
 
 /// The control arm needs the internet. Nothing is sent but the connection itself.
+/// 10013 is `WSAEACCES`.
 #[test]
 fn an_outbound_connection_is_refused() {
-    refused("connect-tcp", "1.1.1.1:443");
+    let to = "1.1.1.1:443";
+    if online("connect-tcp", to) {
+        refused("connect-tcp", to, 10013);
+    }
 }
 
-/// A name lookup can carry data out through the system's resolver.
+/// A name lookup can carry data out through the system's resolver. 11001 is "no such
+/// host", which a broken resolver also answers: the answer counts because the same name
+/// resolves unconfined immediately before and immediately after.
 #[test]
 fn a_name_lookup_is_refused() {
-    refused("resolve", "example.com:80");
+    let name = "example.com:80";
+    if online("resolve", name) {
+        refused("resolve", name, 11001);
+        allowed("resolve", name);
+    }
 }
 
 #[test]
@@ -200,61 +269,151 @@ fn reading_a_file_outside_is_refused() {
     let dir = tempfile::tempdir().expect("temp dir");
     let file = dir.path().join("secret.md");
     std::fs::write(&file, "secret").expect("file");
-    refused("read-file", file.to_str().expect("utf-8"));
+    refused("read-file", file.to_str().expect("utf-8"), 5);
+}
+
+/// Creating `file` is refused. The control arm makes it first and it is removed, so the
+/// confined arm tries to create it and not to overwrite somebody else's.
+fn creating_is_refused(file: &Path) {
+    let target = file.to_str().expect("utf-8");
+    let _ = std::fs::remove_file(file);
+    allowed("write-file", target);
+    std::fs::remove_file(file).expect("the control arm made it");
+    let said = denied("write-file", target);
+    assert!(said.contains("(os Some(5))"), "{target}: {said}");
+    assert!(!file.exists(), "{target}");
 }
 
 #[test]
 fn writing_a_file_is_refused_outside_and_beside_the_binary() {
     let dir = tempfile::tempdir().expect("temp dir");
-    refused(
-        "write-file",
-        dir.path().join("new").to_str().expect("utf-8"),
-    );
-    refused("write-file", probe().0.join("new").to_str().expect("utf-8"));
+    creating_is_refused(&dir.path().join("new"));
+    let beside = probe();
+    creating_is_refused(&beside.dir.path().join("new"));
+}
+
+/// Every folder Windows made for the container, `AC\\Temp` and the Internet folders among
+/// them, where a container may normally write.
+#[test]
+fn writing_the_containers_own_folder_is_refused() {
+    // Starting any worker makes the container and closes its folder. This one only
+    // unwinds a panic it catches: it says nothing and exits 0 when that works.
+    let ran = confined(&["panic", &MEMORY.to_string()], MEMORY);
+    assert_eq!((ran.code, ran.said.as_str()), (0, ""), "{ran:?}");
+    let folder = package_folder().expect("folder");
+    let folders: Vec<PathBuf> = tree(&folder)
+        .expect("no link")
+        .into_iter()
+        .filter(|path| path.is_dir())
+        .collect();
+    println!("folders: {folders:?}");
+    for name in ["Temp", "INetCache", "INetCookies", "INetHistory"] {
+        assert!(folders.contains(&folder.join("AC").join(name)), "{name}");
+    }
+    let file = format!("serat-probe-{}", std::process::id());
+    for inside in folders {
+        creating_is_refused(&inside.join(&file));
+    }
+}
+
+/// The rules are written once, and only where they are missing; a junction is refused.
+#[test]
+fn closing_a_folder_writes_once_and_refuses_a_junction() {
+    let container = create_profile().expect("profile");
+    let package = container.sid_string().expect("sid");
+    let dir = tempfile::tempdir().expect("temp dir");
+    let folder = dir.path().join("folder");
+    std::fs::create_dir_all(folder.join("inner")).expect("folder");
+    std::fs::write(folder.join("inner/file"), "x").expect("file");
+    assert!(close_folder(&folder, &package).expect("closed"), "wrote");
+    assert!(!close_folder(&folder, &package).expect("closed"), "again");
+
+    let elsewhere = dir.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).expect("elsewhere");
+    let made = Command::new("cmd")
+        .args(["/d", "/c", "mklink", "/J"])
+        .arg(folder.join("junction"))
+        .arg(&elsewhere)
+        .status()
+        .expect("cmd");
+    assert!(made.success());
+    let refused = close_folder(&folder, &package).expect_err("a junction");
+    assert!(refused.to_string().contains("junction"), "{refused}");
 }
 
 #[test]
-fn writing_the_containers_own_folder_is_refused() {
-    // Makes the container and closes its folder.
-    let _ = confined(&["panic", &MEMORY.to_string()], MEMORY);
-    let folder = Path::new(&std::env::var_os("LOCALAPPDATA").expect("set"))
-        .join("Packages")
-        .join(PROFILE);
-    let listed: Vec<_> = std::fs::read_dir(folder.join("AC"))
-        .map(|entries| entries.flatten().map(|e| e.file_name()).collect())
-        .unwrap_or_default();
-    println!("{}: AC holds {listed:?}", folder.display());
-    assert!(folder.join("AC").is_dir(), "no folder to try");
-    refused(
-        "write-file",
-        folder.join("AC/serat-probe").to_str().expect("utf-8"),
-    );
+fn only_a_shortage_is_worth_trying_again() {
+    for code in [8, 14, 1450, 1453, 1455, 1816] {
+        assert!(is_shortage(&io::Error::from_raw_os_error(code)), "{code}");
+    }
+    // Access denied, not an image, a virus, blocked by policy, the environment.
+    for code in [5, 193, 225, 1260, 203] {
+        assert!(!is_shortage(&io::Error::from_raw_os_error(code)), "{code}");
+    }
 }
 
+/// Contract rule 5 and ADR-0024 Amendment 9 §2: these two and no other.
+#[test]
+fn the_worker_is_given_two_variables() {
+    assert_eq!(ENVIRONMENT, ["SystemRoot", "LOCALAPPDATA"]);
+    let ran = confined(&["env", &MEMORY.to_string()], MEMORY);
+    let names: Vec<String> = ran.said.trim().split(',').map(str::to_uppercase).collect();
+    for name in ENVIRONMENT {
+        assert!(names.contains(&name.to_uppercase()), "{ran:?}");
+    }
+    for name in ["PATH", "USERPROFILE", "USERNAME", "APPDATA"] {
+        assert!(!names.iter().any(|given| given == name), "{ran:?}");
+    }
+}
+
+/// 1816 is `ERROR_NOT_ENOUGH_QUOTA`: the job's limit of one process.
 #[test]
 fn starting_a_process_is_refused() {
     let cmd = system_directory().expect("system").join("cmd.exe");
-    refused("spawn", cmd.to_str().expect("utf-8"));
+    refused("spawn", cmd.to_str().expect("utf-8"), 1816);
 }
 
+/// What one worker may do to another in the shared container (ADR-0024 Amendment 9 §4).
+/// Records and asserts nothing about the answer. Reading another's memory is not tried:
+/// win-custody opens no handle with that right.
+#[test]
+fn what_a_worker_may_do_to_another() {
+    let other = probe();
+    let spawner = Spawner::new().expect("spawner");
+    let started = spawner
+        .launch(&other.exe, &["hang", &MEMORY.to_string()], MEMORY)
+        .unwrap_or_else(|(step, e)| {
+            panic!(
+                "no confined probe ({step}): {e} (os {:?})",
+                e.raw_os_error()
+            )
+        });
+    let pid = started.worker.process.pid().expect("pid").to_string();
+    let ran = confined(&["open-process", &MEMORY.to_string(), &pid], MEMORY);
+    println!("query, then terminate, of another worker: {ran:?}");
+}
+
+/// 0xc0000409 is how a Rust process ends when an allocation fails.
 #[test]
 fn allocating_past_the_cap_ends_the_process() {
-    let cap = 128 * 1024 * 1024;
+    let cap: u64 = 128 * 1024 * 1024;
     let memory = cap.to_string();
-    let control = unconfined(&["allocate-unconfined", &memory]);
+    let small = format!("{}\n", cap / 8);
+    let control = unconfined(&["allocate-after-small-unconfined", &memory]);
     assert_eq!(control.code, 0, "{control:?}");
-    assert_eq!(control.said.trim(), memory);
-    let ran = confined(&["allocate", &memory], cap);
-    assert_ne!(ran.code, 0, "{ran:?}");
-    assert_eq!(ran.said, "", "{ran:?}");
+    assert_eq!(control.said, format!("{small}{cap}\n"));
+    let ran = confined(&["allocate-after-small", &memory], cap);
+    assert_eq!(ran.code, 0xc000_0409, "{ran:?}");
+    assert_eq!(ran.said, small, "{ran:?}");
 }
 
 /// The app's death closes the job's handle, and nothing else would end this child.
 #[test]
 fn closing_the_job_kills_the_worker() {
+    let probe = probe();
     let spawner = Spawner::new().expect("spawner");
     let mut started = spawner
-        .launch(&probe().1, &["hang", &MEMORY.to_string()], MEMORY)
+        .launch(&probe.exe, &["hang", &MEMORY.to_string()], MEMORY)
         .unwrap_or_else(|(step, e)| {
             panic!(
                 "no confined probe ({step}): {e} (os {:?})",
