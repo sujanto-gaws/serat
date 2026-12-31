@@ -196,7 +196,7 @@ A fact wraps when it does not fit at the width in this table; spare room on a li
 
 **Short forms,** below `layout.breakpoint-compact` only, as already ruled: `Theme: System`, `Left out` (both kinds, `screens/unread-notes.md`), `Search off` (#394), `Cannot save` (#399), `Not saved` or `Changes lost` (#374). No new one is added.
 
-**Shape.** One line is 30px as today. Lines are 6px apart, so that the 24px hit targets of two lines do not overlap. The order is that of *Placement*, line by line, and is also the `Tab` order. The theme control stays at the right end of the last line. A wrapped strip takes its height from the editor.
+**Shape.** One line is 30px as today. Lines are 6px apart, so that the 24px hit targets of two lines do not overlap. The order is that of *Placement*, line by line, and is also the `Tab` order. The theme control stays at the right end of the last line. A wrapped strip takes its height from the editor. If it gains a line while the caret is on the last visible line, the developer checks that the next character or arrow key brings the caret back into view, which CodeMirror should do by itself; no editor code changes for this.
 
 **Panels,** every one opened from the strip, at every width:
 
@@ -208,7 +208,14 @@ A fact wraps when it does not fit at the width in this table; spare room on a li
 
 **Screen reader.** Nothing is announced when a fact is cut, wraps or takes its short form, and no live region's text depends on width. A cut fact keeps its full text as its accessible name. A fact in a short form is named by the short text it shows and described (`aria-describedby`, and `title`) by the full one; the theme control keeps its longer name.
 
-**Developer timings leave the strip.** `painted … ms`, `usable … ms` and the paint mark's retry and failure lines are diagnostics (the store says so: "not a product feature"). The measurements go to the backend by `mark_first_paint` and `mark_vault_usable`, and no benchmark reads them from the page; unit tests in `app/src/startup.test.ts` read them from the store and change with this. They go to the console instead. `saved N bytes` stays, until the owner says otherwise.
+**Developer timings move to the index state's `title`.** They leave the strip's text in every build. The tester of `docs/05-testing/paint-guard-real-window-runs.md`, *Mode B*, reads them in a release build, where nobody sees the console; unit tests in `app/src/startup.test.ts` read them from the store, and change with this.
+
+- **Where:** the `title` of whatever stands in the index state's place, under its own text, one line each: the paint line, then `usable <n> ms`. They are kept apart from the messages, so no later message removes them, and they stay until the page is reloaded.
+- **The paint line** is one of `painted <n> ms`, `painted <n> ms (retried <k>)`, `paint attempt <k> refused (frame gate), retrying: <error>` or `paint mark failed after <k> attempts: <error>`, the latest replacing the one before.
+- **Nothing here is for the user.** A retry or a failure spoils the start-up measurement and changes nothing they can see or do, so none of it shows in the strip.
+- **Not announced.** They are in no live region. The item's `aria-describedby` is always set, to its description or else to its own full text, so the `title` is never read as its description.
+
+`saved <n> bytes` stays in the messages for now.
 
 ### Acceptance (#407)
 
@@ -225,7 +232,7 @@ A fact wraps when it does not fit at the width in this table; spare room on a li
 | 7 | 1280 to 640 and back | All of today's | No live region's text changes; an open panel stays inside the window |
 | 8 | 720, 640 | Search off (#394), 2 online only, theme | At 720 `Try again` is in the strip; at 640 it is in the panel only, and the item reads `Search off` |
 | 9 | 640 | Vault folder missing (#399), not saved (#374), names and notes left out (#402), 2 online only, theme | `Cannot save`, `Not saved` and `Left out` show in full, and each opens its panel |
-| 10 | any | After start-up | The strip holds no `painted` or `usable` text |
+| 10 | any | After start-up, with the paint mark taken; again with it refused | The strip's visible text holds no `painted`, `paint` or `usable` line. The index state's `title` holds `painted <n> ms` and `usable <n> ms`, or `paint mark failed`. No live region and no description holds them |
 
 Cases 8 and 9 apply when those facts are built. A case is run in Chromium and in the WebKit engine.
 
