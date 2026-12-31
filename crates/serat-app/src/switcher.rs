@@ -398,9 +398,6 @@ impl Switcher {
         let mut marks = self.shared.marks();
         let was_ready = std::mem::replace(&mut marks.ready, ready);
         if ready {
-            if !was_ready {
-                self.shared.work().forget_retry();
-            }
             self.shared.schedule_rebuild(Duration::ZERO);
         } else {
             if was_ready {
@@ -906,7 +903,9 @@ mod tests {
         let before = Instant::now();
         assert!(turn(switcher, at), "nothing was due");
         let after = Instant::now();
-        let retry = switcher.shared.work().retry_at.expect("a retry");
+        let work = switcher.shared.work();
+        let retry = work.retry_at.expect("a retry");
+        assert_eq!(work.next_due(), Some(retry), "the worker wakes for it");
         assert!(
             before + wait <= retry && retry <= after + wait,
             "not {wait:?} after the failure"
@@ -966,6 +965,13 @@ mod tests {
         let changed = switcher.shared.work().rebuild_at.expect("scheduled");
         assert!(changed < second);
         fails_then_waits(&switcher, changed, RETRY_FIRST * 4);
+
+        // A retry that comes due first leaves a change that is still settling.
+        let retry = switcher.shared.work().retry_at.expect("a retry");
+        let settling = retry + REFRESH_DELAY;
+        switcher.shared.work().rebuild_at = Some(settling);
+        assert!(turn(&switcher, retry));
+        assert_eq!(switcher.shared.work().rebuild_at, Some(settling));
 
         // Leaving `Ready` drops the retry.
         switcher.index_state_changed(false);
@@ -1029,8 +1035,17 @@ mod tests {
             work.retry_at = Some(Instant::now());
             work.stop = true;
         }
-        // Joins the worker.
-        switcher.shut_down();
+        // Joins the worker, from another thread: one that did not stop fails the test
+        // here instead of hanging it.
+        let (closed, done) = std::sync::mpsc::channel();
+        let closing = Arc::clone(&switcher);
+        std::thread::spawn(move || {
+            closing.shut_down();
+            drop(closing);
+            let _ = closed.send(());
+        });
+        done.recv_timeout(Duration::from_secs(30))
+            .expect("the worker stops");
         assert_eq!(attempts.load(Ordering::SeqCst), 1);
         assert_eq!(
             Arc::strong_count(&switcher.shared),
