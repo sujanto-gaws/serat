@@ -36,7 +36,8 @@
 //!
 //! [`index_paths`]: Reconciler::index_paths
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::Bound::{Excluded, Included};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -224,6 +225,7 @@ impl Reconciler {
         self.health.set_round_phase(RoundPhase::Lookup);
         // Everything the round needs from the index, read and closed before the first
         // file: a read can take seconds, and a rebuild waits for the connection (#389).
+        // For each path, its own row and what the index holds beneath it.
         let looked_up = {
             let reader = self.reader()?;
             paths
@@ -232,31 +234,53 @@ impl Reconciler {
                 .collect::<Result<Vec<_>, IndexError>>()?
         };
         let mut flushed = 0;
+        // The files this batch has found so far, and what it has removed.
+        let mut found: BTreeMap<&str, &VaultPath> = BTreeMap::new();
+        let mut removed: HashSet<VaultPath> = HashSet::new();
         for (path, (known, mut gone)) in paths.iter().zip(looked_up) {
             self.pace(&outcome, &mut flushed)?;
             self.health.set_round_phase(RoundPhase::Lookup);
+            // A row this batch has removed is no row: the same bytes back are indexed.
+            let known = known.filter(|_| !removed.contains(path));
             match self.submit(source, parser, path, known.as_ref(), Some(is_echo))? {
                 Step::Gone { not_found: false } => {
                     // It exists and cannot be read now (permissions, a sharing
                     // violation, a symlink, a directory in its place). That is not a
                     // delete: the row stays, and the next walk decides.
                     outcome.unreadable += 1;
+                    continue;
                 }
                 Step::Gone { not_found: true } => {
-                    // The path itself, and everything beneath it: a directory that
-                    // was deleted or renamed away arrives here as the path of the
-                    // directory, which the index knows only by its children.
-                    if known.is_some() {
+                    if known.is_some() || found.contains_key(path.as_str()) {
                         gone.push(path.clone());
                     }
-                    self.health.set_round_phase(RoundPhase::Submit);
-                    for victim in gone {
-                        self.writer
-                            .submit_blocking(IndexOp::Remove { path: victim })?;
-                        outcome.removed += 1;
-                    }
                 }
-                Step::Done(step) => outcome.absorb(step),
+                Step::Done(step) => {
+                    removed.remove(path);
+                    found.insert(path.as_str(), path);
+                    outcome.absorb(step);
+                }
+            }
+            // Nothing is beneath a path that is gone, or one that is a file: a directory
+            // that was deleted or renamed away arrives as the path of the directory,
+            // which the index knows only by its children.
+            let (from, to) = (format!("{}/", path.as_str()), format!("{}0", path.as_str()));
+            let beneath = (Included(from.as_str()), Excluded(to.as_str()));
+            gone.extend(
+                found
+                    .range::<str, _>(beneath)
+                    .map(|(_, &file)| file.clone()),
+            );
+            // Submitted now, never held back: the writer takes its queue in order, so a
+            // removal sent after later reads would undo a save made during them.
+            for victim in gone {
+                if removed.insert(victim.clone()) {
+                    self.pace(&outcome, &mut flushed)?;
+                    self.health.set_round_phase(RoundPhase::Submit);
+                    self.writer
+                        .submit_blocking(IndexOp::Remove { path: victim })?;
+                    outcome.removed += 1;
+                }
             }
         }
         self.finish(outcome)

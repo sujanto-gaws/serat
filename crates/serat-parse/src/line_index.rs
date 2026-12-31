@@ -10,6 +10,26 @@ use serat_core::ByteRange;
 
 use comrak::nodes::Sourcepos;
 
+/// The lines of `text` as comrak counts them, each with its ending: `\n`, `\r\n` or a
+/// lone `\r` (#400).
+pub(crate) fn lines(text: &str) -> impl Iterator<Item = &str> {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let bytes = rest.as_bytes();
+        let end = match rest.find(['\r', '\n']) {
+            Some(at) if bytes[at] == b'\r' && bytes.get(at + 1) == Some(&b'\n') => at + 2,
+            Some(at) => at + 1,
+            None => rest.len(),
+        };
+        let line;
+        (line, rest) = rest.split_at(end);
+        Some(line)
+    })
+}
+
 /// Byte offset of the start of each line, 0-indexed internally, built once per note.
 pub(crate) struct LineIndex {
     /// `starts[i]` is the byte offset where line `i + 1` begins.
@@ -21,7 +41,8 @@ impl LineIndex {
     pub(crate) fn new(bytes: &[u8]) -> Self {
         let mut starts = vec![0];
         for (offset, &byte) in bytes.iter().enumerate() {
-            if byte == b'\n' {
+            // A lone CR ends a line too.
+            if byte == b'\n' || (byte == b'\r' && bytes.get(offset + 1) != Some(&b'\n')) {
                 starts.push(offset + 1);
             }
         }
@@ -64,9 +85,24 @@ impl LineIndex {
 
     /// Convert a comrak sourcepos into a [`ByteRange`], inclusive-end position and
     /// all, into an exclusive-end one.
+    ///
+    /// The range is always of whole characters. comrak 0.54 still misplaces some inline
+    /// nodes by a few bytes (after `\|` in a table, after a tab in a quote, in a link
+    /// that holds a lone CR), and such a position widens to the character it lands in
+    /// rather than reaching a slice of the text (#400).
     pub(crate) fn range(&self, bytes: &[u8], sourcepos: Sourcepos) -> ByteRange {
-        let start = self.offset(sourcepos.start.line, sourcepos.start.column);
-        let end_start = self.offset(sourcepos.end.line, sourcepos.end.column);
+        // Back to the first byte of the character, if `at` is inside one.
+        let whole = |mut at: usize| {
+            while bytes
+                .get(at)
+                .is_some_and(|byte| byte & 0b1100_0000 == 0b1000_0000)
+            {
+                at -= 1;
+            }
+            at
+        };
+        let start = whole(self.offset(sourcepos.start.line, sourcepos.start.column));
+        let end_start = whole(self.offset(sourcepos.end.line, sourcepos.end.column));
         let end = self.char_end(bytes, end_start);
         ByteRange::new(start, end.max(start))
     }
