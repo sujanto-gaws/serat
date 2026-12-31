@@ -3021,5 +3021,173 @@ mod tests {
             assert_eq!(indexer.behind(), None);
             let _ = std::fs::remove_dir_all(&dir);
         }
+
+        /// The writer comes to hold a batch as the next file is about to be read, after
+        /// `first`: what follows the read meets the hold.
+        fn hold_at_next_read(
+            indexer: &Indexer,
+            faults: &FaultInjector,
+            first: impl FnOnce() + Send + 'static,
+        ) {
+            let (writer, faults) = (with_handle(indexer, IndexHandle::writer), faults.clone());
+            *indexer.before_load.lock().expect("hook") = Some(Box::new(move |_: &Vault| {
+                first();
+                faults.fail_every_commit_with(13);
+                let path = p("nothing.md");
+                writer.submit(IndexOp::Remove { path }).expect("taken");
+                assert!(writer.flush().is_err());
+                assert!(writer.holding());
+            }));
+        }
+
+        /// The cause ends; the batch is stored and what is owed is done.
+        fn released(indexer: &Indexer, faults: &FaultInjector) {
+            assert!(status(indexer).holding());
+            for _ in 0..3 {
+                tick(indexer);
+            }
+            faults.stop_failing();
+            wait_stored(&status(indexer));
+            tick(indexer);
+            tick(indexer);
+        }
+
+        /// A refused read whose second try is due (#404).
+        fn refused_read_due(indexer: &Indexer, path: &str) {
+            let then = Instant::now().checked_sub(LEASE_RETRY).expect("clock");
+            indexer
+                .refused_reads
+                .lock()
+                .expect("reads")
+                .insert(p(path), then);
+        }
+
+        #[test]
+        fn a_refused_reads_retry_waits_while_a_batch_is_held() {
+            let (dir, indexer, faults) = caught_up("retry-waits");
+            let old = hash_of(&dir, "b.md");
+            hold(&dir, &indexer, &faults);
+            indexer.deferred().rescan = false;
+            std::fs::write(dir.join("b.md"), "# b, changed\n").expect("write");
+            refused_read_due(&indexer, "b.md");
+            tick(&indexer);
+            assert_eq!(indexer.refused_reads.lock().expect("reads").len(), 1);
+            assert!(indexer.deferred().paths.is_empty());
+            released(&indexer, &faults);
+            assert_ne!(hash_of(&dir, "b.md"), old);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn a_refused_reads_retry_that_meets_a_held_batch_owes_a_comparison() {
+            let (dir, indexer, faults) = caught_up("retry-meets");
+            let old = hash_of(&dir, "b.md");
+            std::fs::write(dir.join("b.md"), "# b, changed\n").expect("write");
+            refused_read_due(&indexer, "b.md");
+            hold_at_next_read(&indexer, &faults, || {});
+            tick(&indexer);
+            assert!(indexer.refused_reads.lock().expect("reads").is_empty());
+            assert!(indexer.rescan_owed());
+            released(&indexer, &faults);
+            assert_ne!(hash_of(&dir, "b.md"), old);
+            assert_eq!(walks(&indexer), 1);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn a_later_try_waits_while_a_batch_is_held() {
+            let (dir, indexer, faults) = caught_up("later-waits");
+            std::fs::write(dir.join("new.md"), "# new\n").expect("write");
+            indexer.refused_notes_from(|| vec!["new.md".to_owned()]);
+            indexer.later.arm();
+            hold(&dir, &indexer, &faults);
+            indexer.deferred().rescan = false;
+            let due = Instant::now() + LATER_TRY * 2;
+            indexer.tick(due);
+            assert!(indexer.later_try_owed());
+            assert!(indexer.deferred().paths.is_empty());
+            faults.stop_failing();
+            wait_stored(&status(&indexer));
+            indexer.tick(due);
+            assert!(hash_of(&dir, "new.md").is_some());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn a_later_try_that_meets_a_held_batch_owes_a_comparison() {
+            let (dir, indexer, faults) = caught_up("later-meets");
+            let names = || (0..LATER_BATCH + 5).map(|i| format!("m{i}.md"));
+            for name in names() {
+                std::fs::write(dir.join(name), "# m\n").expect("write");
+            }
+            indexer.refused_notes_from(move || names().collect());
+            indexer.later.arm();
+            hold_at_next_read(&indexer, &faults, || {});
+            let due = Instant::now() + LATER_TRY * 2;
+            indexer.tick(due);
+            assert!(indexer.rescan_owed());
+            for _ in 0..3 {
+                indexer.tick(due);
+            }
+            // The rest stays listed while the batch is held.
+            assert_eq!(indexer.later.lock().pending.len(), 5);
+            released(&indexer, &faults);
+            for name in names() {
+                assert!(hash_of(&dir, &name).is_some(), "{name}");
+            }
+            assert_eq!(walks(&indexer), 1);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn a_watchers_removal_that_meets_a_held_batch_is_not_lost() {
+            let (dir, indexer, faults) = caught_up("removal-meets");
+            assert!(hash_of(&dir, "b.md").is_some());
+            std::fs::remove_file(dir.join("b.md")).expect("remove");
+            hold_at_next_read(&indexer, &faults, || {});
+            indexer.index_paths(&[p("b.md")]);
+            assert!(indexer.rescan_owed());
+            released(&indexer, &faults);
+            assert_eq!(hash_of(&dir, "b.md"), None);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// The files go between a comparison's walk and its reads.
+        #[test]
+        fn a_comparisons_removal_that_meets_a_held_batch_is_not_lost() {
+            let (dir, indexer, faults) = caught_up("comparison-removal");
+            std::fs::write(dir.join("a.md"), "# a, changed\n").expect("write");
+            std::fs::write(dir.join("b.md"), "# b, changed\n").expect("write");
+            let gone = dir.clone();
+            hold_at_next_read(&indexer, &faults, move || {
+                for name in ["a.md", "b.md"] {
+                    std::fs::remove_file(gone.join(name)).expect("remove");
+                }
+            });
+            indexer.rescan();
+            assert!(indexer.rescan_owed());
+            released(&indexer, &faults);
+            assert_eq!(hash_of(&dir, "a.md"), None);
+            assert_eq!(hash_of(&dir, "b.md"), None);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// Skipped where rights do not stop a read.
+        #[test]
+        fn an_unreadable_notes_row_that_meets_a_held_batch_is_not_lost() {
+            let (dir, indexer, faults) = caught_up("unreadable-meets");
+            std::fs::write(dir.join("zz.md"), "# zz\n").expect("write");
+            let Some(_refused) = Refused::hold(&dir.join("zz.md")) else {
+                return;
+            };
+            hold_at_next_read(&indexer, &faults, || {});
+            indexer.rescan();
+            assert!(indexer.rescan_owed());
+            assert_eq!(hash_of(&dir, "zz.md"), None);
+            released(&indexer, &faults);
+            // By name only.
+            assert_eq!(hash_of(&dir, "zz.md"), Some(String::new()));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }
