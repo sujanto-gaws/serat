@@ -63,11 +63,28 @@ fn place_tables(root: Node<'_>, text: &str) {
             .ancestors()
             .filter(|node| matches!(node.data().value, NodeValue::BlockQuote))
             .count();
+        // comrak splits the lines above the header row off as a paragraph, and
+        // takes the same backslashes out of those.
+        if let Some(above) = table.previous_sibling() {
+            let at = above.data().sourcepos;
+            if matches!(above.data().value, NodeValue::Paragraph)
+                && at.end.line + 1 == table.data().sourcepos.start.line
+            {
+                let removed: Vec<_> = (at.start.line..=at.end.line)
+                    .map(|number| removed_backslashes(line(number).as_bytes(), 1))
+                    .collect();
+                for node in above.descendants().skip(1) {
+                    let pos = &mut node.data_mut().sourcepos;
+                    for end in [&mut pos.start, &mut pos.end] {
+                        if let Some(removed) = removed.get(end.line.wrapping_sub(at.start.line)) {
+                            end.column = in_the_file(end.column, removed);
+                        }
+                    }
+                }
+            }
+        }
         for row in table.children() {
             let at = row.data().sourcepos;
-            if matches!(row.data().value, NodeValue::TableRow(true)) {
-                continue;
-            }
             // Past the quote markers and indentation the row's containers take.
             let own = line(at.start.line);
             let mut quoted = quotes;
@@ -80,8 +97,10 @@ fn place_tables(root: Node<'_>, text: &str) {
                 _ => false,
             });
             let column = own.len() - content.len() + 1;
+            let header = matches!(row.data().value, NodeValue::TableRow(true));
             let shift = |from: usize| (from + column).saturating_sub(at.start.column);
-            for node in row.descendants() {
+            // The header row starts where its line does.
+            for node in row.descendants().filter(|_| !header) {
                 let mut data = node.data_mut();
                 let pos = &mut data.sourcepos;
                 pos.start.column = shift(pos.start.column).min(own.len());
@@ -89,6 +108,24 @@ fn place_tables(root: Node<'_>, text: &str) {
                 if !matches!(data.value, NodeValue::TableRow(_)) {
                     let pos = &mut data.sourcepos;
                     pos.end.column = shift(pos.end.column).min(own.len());
+                }
+            }
+            // A cell's own ends are right; what is inside it was placed in the
+            // cell as comrak read it.
+            for cell in row.children() {
+                let at = cell.data().sourcepos;
+                let written = own
+                    .as_bytes()
+                    .get(at.start.column.saturating_sub(1)..at.end.column)
+                    .unwrap_or_default();
+                let removed = removed_backslashes(written, at.start.column);
+                if removed.is_empty() {
+                    continue;
+                }
+                for node in cell.descendants().skip(1) {
+                    let pos = &mut node.data_mut().sourcepos;
+                    pos.start.column = in_the_file(pos.start.column, &removed);
+                    pos.end.column = in_the_file(pos.end.column, &removed);
                 }
             }
         }
@@ -302,4 +339,24 @@ impl BrokenLinkCallback for References {
     fn resolve(&self, reference: BrokenLinkReference<'_>) -> Option<ResolvedReference> {
         self.0.get(&normalise(reference.original)).cloned()
     }
+}
+
+/// The backslashes comrak takes out of `written`, which starts at column
+/// `first`: each one that escapes a `|`, inside code too. For each, the column
+/// its `|` has once they are all gone, in order.
+fn removed_backslashes(written: &[u8], first: usize) -> Vec<usize> {
+    let mut removed = Vec::new();
+    let mut escaping = false;
+    for (at, &byte) in written.iter().enumerate() {
+        if escaping && byte == b'|' {
+            removed.push(first + at - 1 - removed.len());
+        }
+        escaping = !escaping && byte == b'\\';
+    }
+    removed
+}
+
+/// A column of the text comrak read, as a column of the file's line.
+fn in_the_file(column: usize, removed: &[usize]) -> usize {
+    column + removed.partition_point(|&pipe| pipe <= column)
 }

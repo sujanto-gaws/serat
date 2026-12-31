@@ -87,9 +87,9 @@ impl LineIndex {
     /// all, into an exclusive-end one.
     ///
     /// The range is always of whole characters. comrak 0.54 still misplaces some inline
-    /// nodes by a few bytes (after `\|` in a table, after a tab in a quote, in a link
-    /// that holds a lone CR), and such a position widens to the character it lands in
-    /// rather than reaching a slice of the text (#400).
+    /// nodes by a few bytes (after a tab in a quote, in a link that holds a lone CR),
+    /// and such a position widens to the character it lands in rather than reaching a
+    /// slice of the text (#400).
     pub(crate) fn range(&self, bytes: &[u8], sourcepos: Sourcepos) -> ByteRange {
         // Back to the first byte of the character, if `at` is inside one.
         let whole = |mut at: usize| {

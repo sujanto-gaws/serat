@@ -166,8 +166,8 @@ fn random_notes_parse_and_their_ranges_are_slices_of_them() {
                     "note {number}: {written:?} in {text:?}"
                 );
             }
-            // comrak 0.54 still misplaces an inline node after an escaped pipe, after a
-            // tab, after a NUL, after frontmatter that holds a lone CR, and after a `(`
+            // comrak 0.54 still misplaces an inline node after a tab, after a NUL, after
+            // frontmatter that holds a lone CR, and after a `(`
             // that a line leaves open (`[a](` then an indented `b)`), and after a list
             // item that opens with a reference definition (`* [r]:~` then `[r][l](u)`),
             // so those notes are only held to the check above.
@@ -184,7 +184,6 @@ fn random_notes_parse_and_their_ranges_are_slices_of_them() {
             });
             if is_the_piece
                 && !definition_in_an_item
-                && !text.contains("\\|")
                 && !text.contains(['\t', '\0'])
                 && !lone_cr_after_frontmatter
                 && !text
