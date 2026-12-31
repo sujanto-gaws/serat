@@ -14,7 +14,7 @@ const ORIGIN = "http://serat.test";
 /** `all`: every fact of the acceptance's "All of today's facts". `paged`: the same, with more online-only files
  * than one page holds. `notsaved`: the same, the write failing on
  * I/O. `clean`: index ready and the theme. `off`: `all` with the index unavailable (#394). */
-type Scenario = "all" | "paged" | "notsaved" | "clean" | "off" | "query";
+type Scenario = "all" | "paged" | "notsaved" | "clean" | "off" | "query" | "rows";
 
 /** Runs in the page before the bundle: the backend, as far as the strip needs it. */
 function mock(scenario: Scenario): void {
@@ -87,6 +87,18 @@ function mock(scenario: Scenario): void {
         listeners.set(args.event, [...(listeners.get(args.event) ?? []), args.handler]);
         return ++id;
       }
+      // `rows`: files in the tree: two notes, a picture, and a note that is online only.
+      if (command === "open_tree" && scenario === "rows") {
+        const send = (message: unknown) => (args as any).onMessage.onmessage(message);
+        setTimeout(() => {
+          const entry = (name: string, kind = "note") => ({ name, kind, sidecar: false });
+          send({ kind: "listing", dir: "", entries: [entry("Far.md"), entry("Note.md"), entry("Other.md"), entry("pic.png", "asset")] });
+          send({ kind: "complete", entries: 4, source: "walk" });
+        });
+        return null;
+      }
+      if (scenario === "rows" && command === "read_file" && (args as any).args.path === "Far.md") throw { kind: "not_local", path: "Far.md", size: 120 };
+      if (scenario === "rows" && command === "hydrate") return new Promise(() => {});
       if (command === "save_patch" || command === "write_file") {
         // A long system message: the not-saved panel then needs more than a short window has.
         throw scenario === "notsaved"
@@ -131,7 +143,7 @@ async function open(page: Page, scenario: Scenario, width: number): Promise<void
   await expect(editor).toContainText("line 1");
   await editor.focus();
   await page.keyboard.press("x");
-  if (scenario === "all" || scenario === "paged" || scenario === "off") {
+  if (scenario === "all" || scenario === "paged" || scenario === "off" || scenario === "rows") {
     // A change on disk away from the typing, merged while the buffer is dirty: "Updated externally".
     await page.evaluate(() => {
       const at = { line: 60, col: 0 };
@@ -1424,3 +1436,66 @@ for (const c of OPENED_ELSEWHERE) {
       .toBe(true);
   });
 }
+
+// #427: the browser has its own undo, which reaches the covered note from wherever the focus is. Real keys.
+const noteText = (page: Page) => page.locator(".cm-content").evaluate((e) => e.textContent!.slice(0, 40));
+const fromTree = (page: Page, name: string) => page.locator(`[data-path="${name}"]`).click();
+const NOTE_COVERS = [
+  {
+    name: "the compare view",
+    view: (page: Page) => page.getByTestId("external-compare"),
+    raise: (page: Page) => page.getByRole("button", { name: "Compare" }).first().click(),
+    lift: (page: Page) => page.getByTestId("compare-close").click(),
+  },
+  { name: "a viewer", view: (page: Page) => page.locator(".editor-column .cm-editor-host"), raise: (page: Page) => fromTree(page, "pic.png"), lift: (page: Page) => fromTree(page, "Note.md") },
+  { name: "the online-only pane", view: (page: Page) => page.locator(".editor-column .cm-editor-host"), raise: (page: Page) => fromTree(page, "Far.md"), lift: (page: Page) => fromTree(page, "Note.md") },
+];
+for (const cover of NOTE_COVERS) {
+  test(`with ${cover.name} over the note, undo and redo leave it alone`, async ({ page }) => {
+    await open(page, "rows", 1280);
+    await page.locator(".cm-content").focus();
+    await page.keyboard.type("abc");
+    const typed = await noteText(page);
+    await cover.raise(page);
+    if (cover.name === "the compare view") await expect(cover.view(page)).toBeVisible();
+    else await expect(cover.view(page)).toBeHidden();
+    await page.keyboard.press("Control+2");
+    for (const key of ["Control+z", "Control+z", "Control+y", "Control+Shift+z"]) {
+      await page.keyboard.press(key);
+      await page.waitForTimeout(50);
+      expect(await noteText(page), key).toBe(typed);
+    }
+    // A text field of its own still has its undo.
+    await page.keyboard.press("Control+k");
+    const palette = page.getByTestId("command-palette").locator("input");
+    await page.keyboard.type("qq");
+    await page.keyboard.press("Control+z");
+    await expect(palette).not.toHaveValue("qq");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Control+Shift+F");
+    const search = page.locator("#pane-context input");
+    await search.pressSequentially("zz");
+    await page.keyboard.press("Control+z");
+    await expect(search).not.toHaveValue("zz");
+    expect(await noteText(page)).toBe(typed);
+
+    await cover.lift(page);
+    await expect(page.locator(".cm-content")).toBeVisible();
+    await page.locator(".cm-content").focus();
+    await page.keyboard.press("Control+z");
+    await expect.poll(() => noteText(page), { message: "undo works again" }).not.toBe(typed);
+  });
+}
+
+test("the palette stops greying when the compare view closes under it", async ({ page }) => {
+  await open(page, "rows", 1280);
+  await page.getByRole("button", { name: "Compare" }).first().click();
+  await page.keyboard.press("Control+k");
+  await page.keyboard.type("Undo");
+  const row = page.locator(".overlay-row", { hasText: "Undo" }).first();
+  await expect(row).toHaveClass(/unavailable/);
+  // As when the conflict goes by itself: the view closes with the palette still up.
+  await page.getByTestId("compare-close").dispatchEvent("click");
+  await expect(page.getByTestId("external-compare")).toHaveCount(0);
+  await expect(row).not.toHaveClass(/unavailable/);
+});

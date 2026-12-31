@@ -691,8 +691,23 @@ function focusDocument(): void {
   }
 }
 
+/* The browser runs its own undo wherever the focus is, and sends the editor `beforeinput` for it: with the note
+   covered that would change what nobody sees (#427). A text field outside the editor column keeps its undo. */
+function onHistoryInput(event: InputEvent): void {
+  if (!event.inputType.startsWith("history") || !noteCover()) return;
+  if (!(event.target as Element | null)?.closest?.(".editor-column")) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+}
+
+/* The compare view is the editor's own and says nothing when it closes. While the palette is open, a change in
+   the editor column makes it ask again. */
+const columnChanges = ref(0);
+let columnWatch: MutationObserver | null = null;
+
 /** What the editor column shows in the note's place, if anything: the one answer to "is the note covered". */
 function noteCover(): NoteCover | null {
+  void columnChanges.value;
   if (hydration.pane || viewing.value !== null) return "replaced";
   return compareView() ? "compare" : null;
 }
@@ -810,6 +825,13 @@ const treeMenuBindings = computed(() => {
 const mac = detectPlatform() === "mac";
 const switcherOpen = ref(false);
 const paletteOpen = ref(false);
+watch(paletteOpen, (open) => {
+  columnWatch?.disconnect();
+  const column = document.querySelector(".editor-column");
+  if (!open || !column) return;
+  columnWatch = new MutationObserver(() => (columnChanges.value += 1));
+  columnWatch.observe(column, { childList: true, subtree: true });
+});
 const livePreview = ref(true);
 
 function openSwitcher(): void {
@@ -1129,6 +1151,7 @@ onMounted(async () => {
   // concurrently with the rAF pair above, not before it: nothing here can delay a
   // mark that was already scheduled on the line above.
   window.addEventListener("keydown", onGlobalKeydown);
+  window.addEventListener("beforeinput", onHistoryInput, true);
   stopWatchingSystemTheme = theme.watchSystem();
 
   // `editor.live_preview` and the user's `[keybindings]` (FR-PLT-05, NFR-USE-01). Until the
@@ -1214,6 +1237,8 @@ onUnmounted(() => {
   unsubscribeBindings();
   stopWatchingSystemTheme?.();
   window.removeEventListener("keydown", onGlobalKeydown);
+  window.removeEventListener("beforeinput", onHistoryInput, true);
+  columnWatch?.disconnect();
   for (const dispose of disposeCommands.splice(0)) dispose();
   unlistenIndexStatus?.();
   unlistenVaultOpened?.();
