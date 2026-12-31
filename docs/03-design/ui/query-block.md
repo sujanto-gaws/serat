@@ -82,7 +82,7 @@ Shared by every view kind. Values are text nodes, never markup.
 
 **Numbers under `any`.** An undeclared field arrives as a string (`grammar/conformance.md`, `undeclared-field`). It counts as a number, for alignment and for sorting, only if the whole string is a finite decimal as `number` in `crates/serat-core/src/coerce.rs` accepts it: it matches `^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$` and its value is finite. Never bare `Number()`, which takes an empty string and `0x10`. A quoted value that the index holds as text is indistinguishable here and is read as a number.
 
-Unresolved links are found with the `resolve_links` resolver live preview already uses: the link values of a draw are de-duplicated and sent in batches of at most 1,000 targets, the most one call answers. Cells are read-only in this spec; editing (FR-VIW-05) is a later one.
+Unresolved links are found with the `resolve_links` resolver live preview already uses: the link values of a draw are de-duplicated and sent in batches of at most 1,000 targets, the most one call answers. Cells are read-only in this spec; editing a table cell (FR-VIW-05) is `screens/table-cell-edit.md`, which also changes what a click on a data cell does once it is built.
 
 **The link to the row's note.** The naming column is the first selected column named `title`, `text`, `file.name` or `file.path`. Its value is the link to the row's note, or the file name if the value is missing. When no such column is selected, or its value is itself a wikilink, the row gets a leading column of its own holding the file name as the link, with the hidden header `Note`. A status or a date is never made into the note link. Rows of a folded query (`source` null) have no link. A task row's link opens the note.
 

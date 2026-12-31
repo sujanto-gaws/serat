@@ -120,7 +120,7 @@ On a line the selection touches, the hidden characters come back as `serat-marke
 | Thematic break | Stays raw in P1: `---` in mono, `text-secondary`, letter-spaced. A drawn rule is a P2 widget | `serat-hr` |
 | Tables, callouts, embeds | Block widgets own their markup. Table text is `body-serif-sm` (15 / 24); header cells are `ui` 600 with a `border-strong` underline, body rows a `border-hairline` underline, no vertical rules, no zebra. Callout title `ui-medium`, body `body-serif`. Images: `max-width: 100%`, `height: auto`, no radius | (widget) |
 
-Block refs and inline fields (`^id`, `key:: value`) are `mono-source` in `text-secondary`, not `text-tertiary` as `components.md` said: `text-tertiary` is 3.25:1 on `bg-surface`, and these are always visible because they are load-bearing.
+Block refs and inline fields (`^id`, `key:: value`) are `mono-source` in `text-secondary` (a field key declared by the note's type differs: `inline-fields.md`), not `text-tertiary` as `components.md` said: `text-tertiary` is 3.25:1 on `bg-surface`, and these are always visible because they are load-bearing.
 
 #### Mode 2
 

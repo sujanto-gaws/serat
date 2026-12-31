@@ -23,6 +23,7 @@ members = [
     "bench/vaultgen",
     "bench/budget",
     "bench/doclint",
+    "bench/dataview-export",
     "bench/reporoot",
     "bench/sq-conformance",
     # The IPC contract, so that contracts/ipc.rs is compiled and its TypeScript is
