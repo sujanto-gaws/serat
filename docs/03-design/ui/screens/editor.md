@@ -166,7 +166,7 @@ The editor saves at least every 2 s while the user types, so a success is not ne
 | A save succeeds, automatic or by command | No new message. Any "not saved" message still showing is removed; other messages stay | Nothing |
 | The buffer becomes clean without a save (a conflict settled by taking the disk's text) | The same removal | Nothing |
 | A save fails (`rejected`, an I/O error included) or is refused (`refused`) | The message, as today, again at each retry | `Not saved. The status bar says why.` once, politely, per failure episode |
-| A save finds the file changed (`stale`) | The message, as today | Nothing added: a merge is silent, and the conflict notice announces itself |
+| A save finds the file changed (`stale`) | The message, as today | Nothing added: a merge is silent, and the conflict notice announces itself. The save-blocked case is the exception (*The not-saved line*) |
 
 - **"Not saved" messages** are the ones `onSaveOutcome` puts up for `stale`, `refused` and `rejected`, the "your unsaved text could not be saved" message after a note comes back, and `not opened: the current note has changes that could not be saved yet`. A theme, keybinding, link or "approximate location" message is left alone. They have their own place (*The not-saved line*, below), and `not opened` and "is back" are spoken as a failure is.
 - **A failure episode** starts at the first failure and ends at the next success or clean buffer. Retries inside it announce nothing, whatever their error text says.
@@ -183,6 +183,8 @@ One item in the status strip, after the messages and before the theme control, a
 |---|---|
 | `last changes lost: <path> was not saved before its vault closed`, one per note of a closed vault that still held unwritten text once nothing was writing it any more: a save failed, never ran, or left newer typing behind | `Dismiss`, or Serat closing. No timer and no other event removes it |
 | The failed save's message, the "is back" message, `not opened: …` | When the open note's text is safe, as above |
+
+**While the save-blocked line shows** (`Not saved — file changed on disk` with `Compare`: the difference could not be asked for), this item leaves out the open note's stale line. There is no notice on the note for that line to point to, and the save-blocked line says the same and has the action. The item's other lines stay, and it is absent if it has none. `Not saved. The status bar says why.` is said once per failure episode, since no notice announces this case. **Not built:** the change is in the save path (`App.vue`).
 
 The loss comes first in the sentence, so that cutting the end never hides it. It is not worded `not saved`, because nothing will retry it. It says "its vault closed" and not "the previous vault", which would be wrong after a second switch. The path follows the file-name rule of `search-panel.md`, *Hits in binaries*.
 
