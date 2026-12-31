@@ -1032,7 +1032,7 @@ async function askStatus(): Promise<void> {
       if (!openedSeen) {
         // An id always comes with its root; no vault has neither.
         if (status.vault_id && status.root !== undefined && status.vault_id !== store.vaultId) {
-          await adoptReloaded({ vault_id: status.vault_id, root: status.root });
+          await adoptReloaded({ vault_id: status.vault_id, root: status.root, index: status.state });
         } else if (status.vault_id === "" && store.vaultId !== null) {
           bootOutdated = true;
           resetForNewVault();
