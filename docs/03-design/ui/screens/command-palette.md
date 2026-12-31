@@ -44,6 +44,29 @@ Rebinding does not happen inside the palette itself (the palette is for *running
 | Conflict on rebind | Inline warning row beneath the capture row, `accent-error-bg` background, `Reassign` / `Cancel` buttons. |
 | Command unavailable in context | Greyed row, still selectable, shows a one-line reason instead of running ("Select a file in the tree first"). |
 
+## While something covers the note (#422; NFR-USE-01, NFR-REL-01, FR-VLT-05)
+
+The note is covered when the editor column shows something else in its place: the online-only pane, a viewer or the compare view (components.md, *Where the document is*). The palette, the switcher and a side pane's flyover do not cover it. No command changes a note that is not on screen.
+
+| Command | While the note is covered |
+|---|---|
+| Every command that acts in the editor: undo, redo, the line commands, comment, newline, the cursor and selection commands, completion, follow link, callout fold, focus query result | Greyed, with the reason |
+| `Insert link to selected file` (`tree.insertLink`) | Greyed, with the reason |
+| `Save now` | Available: it writes what is already typed and changes no text |
+| `Toggle live preview / split`, `Focus editor pane` and every command that is not the editor's | As without a cover |
+
+| Cover | Reason in the palette | On the status strip, for `Insert link` from the tree |
+|---|---|---|
+| Compare view | `Close the compare view first` | `Close the compare view to insert a link.` |
+| Viewer or online-only pane | `Open a note first` | `Open a note first to insert a link.` |
+
+- **Greyed, not left out,** as for any command unavailable in context (*Content* above).
+- **The view is never closed for a command.** An undo that first closed the comparison would change the note before the reader had seen which note or what text it acts on.
+- **`Insert link` from the tree,** by its chord or its context menu, inserts nothing and opens or closes nothing. Focus stays in the tree. The menu item is greyed with the palette's reason, and the chord puts the line above on the status strip.
+- **Where the check belongs.** One answer to "is the note covered", asked by the palette and by `Insert link`, not a test in each command, so a command added later is covered too.
+
+Not built. #422 builds it.
+
 ## Keyboard map
 
 | Action | Binding |
