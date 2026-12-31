@@ -914,6 +914,26 @@ function openListed(path: string, size: number): void {
   void startDownload(path, size);
 }
 
+/** `Open` in the list of notes Serat could not read (#402): the note, with focus in the editor. */
+async function openUnreadNote(path: string, fromSearch: boolean): Promise<void> {
+  const refusals = refusedOpens;
+  if (path !== store.openNote || viewing.value !== null || hydration.pane) await openNote(path);
+  if (refusals !== refusedOpens) {
+    // The open note cannot be saved: nothing was opened, and a flyover stays, with the focus.
+    if (flyover.value === "context") focusPane("context");
+    else focusDocument();
+    keepFocusOffBody();
+    return;
+  }
+  // In a small window the flyover would cover the note. From the search line this is opening a hit: `Context`
+  // then shows the results again, and one Esc still closes what the search brought up.
+  if (fromSearch && flyover.value === "context") closedByHit = true;
+  hide("context");
+  await nextTick();
+  focusDocument();
+  keepFocusOffBody();
+}
+
 /** The editor, or what stands in for it: the online-only pane or the viewer. */
 function focusDocument(): void {
   if (hydration.pane) onlineOnlyRef.value?.focus();
@@ -1324,6 +1344,19 @@ function registerCommands(): Array<() => void> {
       name: "Show names not shown",
       unavailable: () => (store.refusedNames === null ? "Open a vault first" : store.refusedNames === 0 ? "Every name can be shown" : null),
       exec: () => void refusedRef.value?.open(),
+    }),
+    commands.register({
+      id: "vault.unread-notes",
+      name: "Show notes Serat could not read",
+      unavailable: () =>
+        noVault.value
+          ? "Open a vault first"
+          : store.unreadNotes === null
+            ? "Notes are not counted yet"
+            : store.unreadNotes === 0
+              ? "No notes to show"
+              : null,
+      exec: () => void refusedRef.value?.open({ forNotes: true }),
     }),
     commands.register({
       id: "vault.online-only",
@@ -1775,6 +1808,8 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         v-if="searchOpen"
         :not-local="store.notLocal"
         :index-state="store.indexState"
+        :unread-notes="store.unreadNotes"
+        @show-unread-notes="(returnTo) => refusedRef?.open({ forNotes: true, returnTo })"
         @open="openFromPane"
         @close="closeSearch"
         @show-online-only="(returnTo) => notLocalRef?.open(returnTo)"
@@ -1845,6 +1880,9 @@ function onSaveOutcome(outcome: SaveOutcome): void {
     <RefusedNames
       ref="refusedRef"
       :count="store.refusedNames"
+      :notes="store.unreadNotes"
+      :vault-id="store.vaultId"
+      @open-note="openUnreadNote"
       @focus-fallback="focusAfterRefused"
       @focus-document="focusWhatIsOpen"
     />

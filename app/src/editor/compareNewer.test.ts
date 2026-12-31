@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import CodeMirrorEditor from "@/editor/CodeMirrorEditor.vue";
 import type { EditorIpcAdapter } from "@/ipc/editorAdapter";
+import type { AppClosing } from "@/ipc/generated/AppClosing";
 import type { ExternalChange } from "@/ipc/generated/ExternalChange";
 import type { LinkIpcAdapter } from "@/ipc/linkAdapter";
 
@@ -337,5 +338,100 @@ describe("TC-271: the file is deleted while the view is open", () => {
     elsewhere.focus();
     await h.send(gone);
     expect(document.activeElement).toBe(elsewhere);
+  });
+});
+
+// Review of #434 (S1, S2 and the nit): each test fails without the line it covers.
+describe("an older answer does not wipe out a newer change already reported", () => {
+  const later = <T>() => {
+    let resolve!: (v: T) => void;
+    return { promise: new Promise<T>((r) => (resolve = r)), resolve };
+  };
+  const read = (word: string, hash: string) => ({ path: "a.md", text: `${word}\ntwo\nthree`, hash, mtime_ms: 0, bytes: 0 });
+
+  it("*Show newer text*: a change reported during the read holds the choices over what was read", async () => {
+    const h = await harness();
+    await h.compare();
+    await h.change("NEWER", "h3");
+    const slow = later<ReturnType<typeof read>>();
+    vi.mocked(h.ipc.readFile).mockReturnValueOnce(slow.promise);
+    await h.press("compare-show-newer");
+    await h.change("NEWEST", "h4");
+    slow.resolve(read("NEWER", "h3"));
+    await flush();
+    expect(h.shown()).toBe("NEWER");
+    expect(h.held()).toBe(true);
+    expect(h.said()).toBe(OLDER);
+    await h.press("compare-take-theirs");
+    expect(h.text()).toBe("MINE");
+    await h.press("compare-show-newer");
+    expect(h.shown()).toBe("NEWEST");
+    expect(h.held()).toBe(false);
+  });
+
+  it.each([
+    ["the difference of before", changed("h0", "h2", "THEIRS")],
+    ["that nothing differs", null],
+  ])("*Compare*: an answer with %s, overtaken by a reported change, opens held", async (_, answer) => {
+    const h = await harness();
+    h.view.dispatch({ changes: { from: 0, to: 3, insert: "MINE" } });
+    await h.send(changed("h0", "h2", "THEIRS"));
+    const slow = later<ExternalChange | null>();
+    vi.mocked(h.ipc.requestExternalDiff).mockReturnValueOnce(slow.promise);
+    await h.press("compare");
+    await h.change("NEWER", "h3");
+    // "Nothing differs" comes with no text of its own: the one of the conflict it was asked for is shown.
+    Object.assign(h.file.now, answer ? {} : { word: "THEIRS", hash: "h2" });
+    slow.resolve(answer);
+    await flush();
+    expect(h.shown()).toBe("THEIRS");
+    expect(h.held()).toBe(true);
+    await h.press("compare-take-theirs");
+    expect(h.text()).toBe("MINE");
+  });
+
+  it("the choices stay held when the newer difference cannot be requested", async () => {
+    const h = await harness();
+    await h.compare();
+    vi.mocked(h.ipc.requestExternalDiff).mockRejectedValueOnce({ kind: "io" });
+    Object.assign(h.file.now, { word: "NEWER", hash: "h3" });
+    await h.press("compare-keep-mine"); // refused as stale: the newer difference is asked for
+    expect(h.held()).toBe(true);
+    expect(h.said()).toBe(OLDER);
+    await h.press("compare-take-theirs");
+    expect(h.text()).toBe("MINE");
+  });
+
+  it("*Show newer text* on a change not reported yet: the choices act on what is then shown", async () => {
+    const h = await harness();
+    await h.compare();
+    await h.change("NEWER", "h3");
+    Object.assign(h.file.now, { word: "NEWEST", hash: "h4" });
+    await h.press("compare-show-newer");
+    expect(h.shown()).toBe("NEWEST");
+    expect(h.held()).toBe(false);
+    await h.press("compare-take-theirs");
+    expect(h.text()).toBe("NEWEST");
+  });
+
+  it("*Show newer text* answered during a switch changes nothing", async () => {
+    let close: (c: AppClosing) => void = () => undefined;
+    const h = await harness({
+      onClosing: vi.fn(async (handler: (c: AppClosing) => void) => {
+        close = handler;
+        return () => undefined;
+      }),
+    });
+    await h.compare();
+    await h.change("NEWER", "h3");
+    const slow = later<ReturnType<typeof read>>();
+    vi.mocked(h.ipc.readFile).mockReturnValueOnce(slow.promise);
+    await h.press("compare-show-newer");
+    close({ vault_id: "v", attempt: 1, deadline_ms: 2000 });
+    await flush();
+    slow.resolve(read("NEWER", "h3"));
+    await flush();
+    expect(h.shown()).toBe("THEIRS");
+    expect(h.held()).toBe(true);
   });
 });

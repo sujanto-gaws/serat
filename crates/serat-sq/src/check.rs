@@ -1273,7 +1273,17 @@ impl<'a> Checker<'a> {
         match &target.link {
             None => self.this(target.span),
             Some(link) => {
-                let name = link.split(['|', '#']).next().unwrap_or_default().trim();
+                // `[[Note\|name]]`, the form a table needs, names `Note` (#408).
+                let written = match link.split_once('|') {
+                    Some((target, _)) => target.strip_suffix('\\').unwrap_or(target),
+                    None => link,
+                };
+                // Without a `#`, the first `^` starts a block id (#415).
+                let name = match written.split_once('#') {
+                    Some((name, _)) => name,
+                    None => written.split('^').next().unwrap_or_default(),
+                }
+                .trim();
                 self.param(Param::Link {
                     target: name.to_owned(),
                     span: target.span,

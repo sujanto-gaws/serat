@@ -110,8 +110,12 @@ beforeEach(() => {
   };
   vi.stubGlobal("requestAnimationFrame", () => 0);
 });
-afterEach(() => {
-  wrapper.unmount(); // while the timers are still fake: none of this test's may run in the next
+afterEach(async () => {
+  // Unmounting saves once more, and a save that fails is tried again after it: answered, so that no timer of this
+  // test's is left to save in the next.
+  replies.save_patch = () => Promise.resolve(written);
+  wrapper.unmount();
+  await idle(5000); // while the timers are still fake
   vi.useRealTimers();
   vi.unstubAllGlobals();
   document.body.innerHTML = "";
@@ -268,8 +272,12 @@ it("a closing window says nothing of a switch", async () => {
 // and the user switches vault.
 it("a failed save whose retry never returns: the switch waits, and the note's line stays", async () => {
   let hang = false;
-  let hanging = 0;
-  replies.save_patch = () => (hang ? ((hanging += 1), new Promise(() => {})) : Promise.reject(IO));
+  const hanging: Array<ReturnType<typeof deferred<unknown>>> = [];
+  replies.save_patch = () => {
+    if (!hang) return Promise.reject(IO);
+    hanging.push(deferred<unknown>());
+    return hanging.at(-1)!.promise;
+  };
   replies.choose_vault = () => Promise.resolve(B);
   await start();
   await type("!");
@@ -278,7 +286,7 @@ it("a failed save whose retry never returns: the switch waits, and the note's li
   hang = true;
   await type("?");
   await idle();
-  expect(hanging).toBeGreaterThan(0); // the retry, which never returns
+  expect(hanging).toHaveLength(1); // the retry, which never returns
   await switchVault();
   await idle(2000); // #441: waited for, and said at 2 s
   expect(sent("choose_vault")).toHaveLength(0);
@@ -286,6 +294,10 @@ it("a failed save whose retry never returns: the switch waits, and the note's li
   expect(lines()).toContain("not saved:");
   expect(root()).toBe("/a");
   expect(editor().getText()).toBe("one!?");
+  expect(hanging).toHaveLength(1);
+  replies.save_patch = () => Promise.resolve(written);
+  hanging[0]!.resolve(written); // answered before the unmount, which would save once more
+  await idle();
 });
 
 describe("after a page reload", () => {
@@ -350,17 +362,21 @@ describe("after a page reload", () => {
   };
 
   it("(5) beforeunload asks while text is unsaved, and not from app://closing until a cancel", async () => {
-    replies.save_patch = () => new Promise(() => {});
+    const save = deferred<unknown>();
+    replies.save_patch = () => save.promise;
     await start();
     expect(unload()).toBe(false);
     await type("!");
     expect(unload()).toBe(true);
     await idle(0);
-    expect(sent("save_patch").length).toBeGreaterThan(0); // and the save is started
+    expect(sent("save_patch")).toHaveLength(1); // and the save is started
     await closing();
     expect(unload()).toBe(false);
     await cancelled();
     expect(unload()).toBe(true);
+    expect(sent("save_patch")).toHaveLength(1);
+    save.resolve(written);
+    await idle();
   });
 
   it("(6) F5 and Ctrl R are swallowed, Shift too, and nothing near them", async () => {
@@ -506,5 +522,54 @@ describe("an older text is not installed over a newer one", () => {
     await start();
     await openFromTree();
     expect(editor().getText()).toBe("newer");
+  });
+});
+
+// Review of #390 (S4b, f, g): each test fails without the line it names.
+describe("what an adopted vault is", () => {
+  it("vault://opened of the vault that is open leaves its note and the unsaved text (S4b)", async () => {
+    replies.save_patch = () => Promise.reject(IO);
+    await start();
+    await type("!");
+    await emit("vault://opened", { root: "/a", vault_id: "A", index: READY });
+    expect(editor().getText()).toBe("one!");
+    expect(sent("note_closed")).toHaveLength(0);
+  });
+
+  it("a switch made with no note open: the next note is writable (S4f)", async () => {
+    await start(null);
+    await closing();
+    await emit("vault://opened", B);
+    wrapper.findComponent(FileTree).vm.$emit("open", { path: "a.md", newTab: false, keepFocus: false });
+    await idle(0);
+    expect(editor().getText()).toBe("one");
+    expect(editor().getView().state.readOnly).toBe(false);
+  });
+
+  it("an index_status answer that says no vault, after vault://opened, changes nothing (S4g)", async () => {
+    const answer = deferred<unknown>();
+    replies.index_status = () => answer.promise;
+    await start();
+    await emit("vault://opened", B);
+    answer.resolve(status(""));
+    await idle(0);
+    expect(root()).toBe("/b");
+    expect(store.vaultId).toBe("B");
+  });
+
+  it("vault://opened while a reload's save is running wins over what index_status said (S4g)", async () => {
+    const answer = deferred<unknown>();
+    const save = deferred<unknown>();
+    replies.index_status = () => answer.promise;
+    replies.save_patch = () => save.promise;
+    await start();
+    await type("!");
+    answer.resolve(status("C", "/c"));
+    await idle(0);
+    await emit("vault://opened", B);
+    save.resolve(written);
+    await idle(0);
+    expect(root()).toBe("/b");
+    expect(store.vaultId).toBe("B");
   });
 });

@@ -9,7 +9,7 @@ owner: lead
 
 **Gate (charter §Milestones):** every Dataview query (DQL) in the owner's vault expressible in SQ; a cell edit survives the hostile tests (concurrent edit, undo/redo, crash mid-write); a phrase inside a PDF findable from the note search box. Protocol: `docs/05-testing/p2-gate-protocol.md` (task #238, merged 7cf7d77). Plan: `docs/01-planning/plan-p2-structure.md` (#231).
 
-**Entry decision (owner, 2026-12-25, D1):** P2 design work, theming tasks and #230 start with the P1 gate not yet run; implementation that changes the editor or the write path (workstream C) waits for the owner's week in the vault. Same precedent as P0→P1.
+**Entry decision (owner, 2026-12-25, D1):** P2 design work, theming tasks and #230 start with the P1 gate not yet run; implementation that changes the editor or the write path (workstream C) waits for the owner's week in the vault. Same precedent as P0→P1. On 2026-12-31 the owner allowed work on the editor and on how Serat saves to go ahead before that week, except cell editing (`status-p2-structure.md`, item 15).
 
 **Decisions in force (owner, 2026-12-25):** D1–D7 as the plan §8 records them; the Dataview export (D2) is owed by the owner before M1 closes. **And of 2026-12-31 (#362):** `status-p2-structure.md`, *Owner decisions recorded during P2*, items 8 to 13.
 

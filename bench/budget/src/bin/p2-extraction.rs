@@ -644,6 +644,7 @@ fn save(writer: &WriterHandle, n: u32) -> Result<Duration, String> {
             mtime_ms: i64::from(n),
         },
         parsed: Box::new(parsed),
+        unread: None,
     };
     let started = Instant::now();
     writer.submit(op).map_err(|e| e.to_string())?;

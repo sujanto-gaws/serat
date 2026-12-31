@@ -108,6 +108,9 @@ fn expected() -> Vec<(&'static str, &'static str, Vec<FieldValue>)> {
                 text("plain one"),
             ],
         ),
+        // Text after a quote, and an anchor, are the item as written (#379).
+        ("anchor", "aliases", vec![text("&a alpha")]),
+        ("text-after-quote", "aliases", vec![text("\"alpha\" beta")]),
         (
             "non-ascii",
             "aliases",
@@ -195,7 +198,7 @@ fn every_refused_shape_leaves_no_field_for_its_key_and_keeps_its_neighbours() {
         }
         seen += 1;
     }
-    assert!(seen >= 14, "the refused corpus shrank to {seen} cases");
+    assert!(seen >= 12, "the refused corpus shrank to {seen} cases");
 }
 
 #[test]

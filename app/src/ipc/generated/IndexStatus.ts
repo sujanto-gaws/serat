@@ -83,6 +83,14 @@ index_check_problems?: number,
  */
 not_local?: number, 
 /**
+ * How many notes the index holds by name only because Serat could not read them, or
+ * could not make sense of what it read ([`UnreadReason`]; task #402, US-05,
+ * FR-NAV-01, FR-VLT-01). Present only while `state` is `Ready` and the notes have
+ * been counted; absent means "not counted", and `Some(0)` means there are none. Sent
+ * again when it changes.
+ */
+unread_notes?: number, 
+/**
  * Whether text is being extracted from binaries (task #294; FR-BIN-07, FR-BIN-10,
  * NFR-USE-03, ADR-0024 Amendment 3). Absent until the extraction queue has been
  * started, which is after the index is `Ready` and caught up, and with no vault

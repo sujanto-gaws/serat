@@ -78,7 +78,7 @@ Text with a footnote reference[^1], which this parser does not resolve.\n\
 /// Pinned hash of `CommonMarkParser`'s output for [`CORPUS`]. Update it, in the same
 /// commit that bumps `INDEX_VERSION`, whenever a deliberate change to this parser's
 /// output makes this test fail — never as a change on its own.
-const CORPUS_DIGEST: &str = "e7ca40c04ad497a09160cfa6ab3d8aaea79e1ea836b8d9d0a208bdb4aec58261";
+const CORPUS_DIGEST: &str = "b96f39e41bc7bf1fa276b55d51cd0ccf8740112a5d2edaa031aeec1af42cb5e6";
 
 #[test]
 fn the_corpus_digest_matches_what_this_parser_currently_produces() {
@@ -110,11 +110,7 @@ fn the_corpus_digest_matches_what_this_parser_currently_produces() {
     // nothing in ParsedNote is a HashMap, so this has no run-to-run or
     // platform-to-platform source of nondeterminism to canonicalise away.
     //
-    // `ParsedNote::refused` (task #379) is a report that no index row is derived from,
-    // so it is left out of what is pinned. The corpus holds nothing to refuse. Once
-    // the index stores it, put it back and update the digest with `INDEX_VERSION`.
-    assert!(parsed.refused.is_empty(), "{:?}", parsed.refused);
-    let rendered = format!("{parsed:#?}").replace("\n    refused: [],\n}", "\n}");
+    let rendered = format!("{parsed:#?}");
     let digest = blake3::hash(rendered.as_bytes()).to_hex().to_string();
 
     // Condition 1: the message demands both actions.

@@ -46,6 +46,7 @@ import type { PreviewEmbeds } from "@/editor/Preview.vue";
 import { useHydrationStore } from "@/stores/hydration";
 import { minimalReplacement, patchesToChangeSet, planExternal, externalChangeSet } from "@/editor/reconcile";
 import { textFromString } from "@/editor/patches";
+import { byteOrderMark, fromDisk, newMarkFirst, startOfText } from "@/editor/byteOrderMark";
 import type { AppClosing } from "@/ipc/generated/AppClosing";
 import type { ClosingCancelled } from "@/ipc/generated/ClosingCancelled";
 import type { NotSavedCause } from "@/save/switchRefusalText";
@@ -175,8 +176,9 @@ async function performSave(explicit = false): Promise<SaveOutcome | null> {
   if (!buffer) return null;
   if (deleted.value) {
     // The note was deleted on disk (ADR-0016 §4): only the save command
-    // recreates it, never an idle or blur trigger.
-    if (!explicit) return null;
+    // recreates it, never an idle or blur trigger. Not during a switch either: once the new vault is installed, a
+    // write of this path would create the old note there.
+    if (!explicit || frozen) return null;
     const before = recreations.get(buffer);
     const recreated = recreateDeletedNote();
     recreations.set(buffer, Promise.all([before, recreated]).then(([done, now]) => done === true || now?.kind === "saved"));
@@ -420,7 +422,9 @@ function dispatchExternal(changes: ChangeSet): void {
   if (!view || changes.empty) return;
   suppressChangeTracking = true;
   try {
-    view.dispatch({ changes, annotations: Transaction.addToHistory.of(false) });
+    for (const step of newMarkFirst(view.state.doc, changes)) {
+      view.dispatch({ changes: step, annotations: [Transaction.addToHistory.of(false), fromDisk.of(true)] });
+    }
   } finally {
     suppressChangeTracking = false;
   }
@@ -566,7 +570,9 @@ function applyChange(b: EditorBuffer, change: Extract<ExternalChange, { kind: "c
 /** The disk text behind a conflict: derived from the edit script when there is
  * one, else read (and verified) from disk. */
 async function diskTextFor(b: EditorBuffer, c: ExternalConflict): Promise<{ text: string; hash: string } | null> {
-  if (c.change) {
+  // Only over the base they were made against: a save or a recreation answered since has moved it, and the same
+  // positions would then name other text (#454).
+  if (c.change && c.change.base_hash === b.baseHash) {
     try {
       return { text: externalChangeSet(b.baseText, c.change.edits).apply(b.baseText).toString(), hash: c.newHash };
     } catch {
@@ -584,12 +590,22 @@ async function diskTextFor(b: EditorBuffer, c: ExternalConflict): Promise<{ text
   return { text: file.text, hash: file.hash };
 }
 
-/** *Keep mine* (§4): re-base the buffer onto the disk version. The edit script
- * from disk to the buffer is computed in Rust by `rebase_buffer`; adopting the
- * disk hash over the old-base ChangeSet would corrupt the file. */
 type DiskText = { text: string; hash: string };
 
-/** `shown` is the text under *On disk* when the choice is made in the compare view: it acts on that text and no
+/** A change reported while an answer was awaited is newer than that answer (#434): the conflict stays at it, so
+ * that the view holds the choices over the older text. `seen` is `diskSeen` from before the wait. */
+function reportedSince(seen: string | null, answered: string): boolean {
+  const newest = diskSeen.value;
+  if (newest === null || newest === seen || newest === answered) return false;
+  if (conflict.value && conflict.value.newHash !== newest) conflict.value = { change: null, newHash: newest };
+  return true;
+}
+
+/** *Keep mine* (§4): re-base the buffer onto the disk version. The edit script
+ * from disk to the buffer is computed in Rust by `rebase_buffer`; adopting the
+ * disk hash over the old-base ChangeSet would corrupt the file.
+ *
+ * `shown` is the text under *On disk* when the choice is made in the compare view: it acts on that text and no
  * other. Resolves `true` when it was carried out. */
 async function keepMine(shown?: DiskText): Promise<boolean> {
   const b = buffer;
@@ -637,7 +653,7 @@ async function takeTheirs(shown?: DiskText): Promise<boolean> {
   suppressChangeTracking = true;
   try {
     // History-recorded on purpose, and isolated so one undo reverts exactly this step.
-    view.dispatch({ changes: replacement, annotations: isolateHistory.of("full") });
+    view.dispatch({ changes: replacement, annotations: [isolateHistory.of("full"), fromDisk.of(true)] });
   } finally {
     suppressChangeTracking = false;
   }
@@ -672,6 +688,8 @@ async function refreshConflict(b: EditorBuffer, c: ExternalConflict): Promise<Ex
   }
   if (b !== buffer) return null;
   if (answer === null) {
+    // A change reported while this was asked is newer than "nothing differs".
+    if (diskSeen.value !== null && diskSeen.value !== b.baseHash) return c;
     conflict.value = null; // disk equals the base: nothing diverged after all
     resumeAfterDiskMatches(b);
     return null;
@@ -693,9 +711,12 @@ async function compareExternal(): Promise<void> {
   diskSeen.value = null;
   const c = await refreshConflict(b, c0);
   if (!c || b !== buffer || !view) return;
-  conflict.value = c;
+  if (!reportedSince(null, c.newHash)) conflict.value = c;
+  else if (!conflict.value) return; // merged meanwhile: nothing left to compare
+  const seen = diskSeen.value;
   const disk = await diskTextFor(b, c);
   if (!disk || b !== buffer || !view) return;
+  reportedSince(seen, disk.hash);
   const mine = view.state.doc.toString();
   emit("compare-external", { path: b.path, mine, disk: disk.text });
   comparing.value = { path: b.path, mine, disk: disk.text, hash: disk.hash, resolvable: true };
@@ -734,6 +755,7 @@ async function showNewer(): Promise<void> {
   if (!b || !shown || !view || frozen || showingNewer) return;
   showingNewer = true;
   try {
+    const seen = diskSeen.value;
     let file;
     try {
       file = await props.ipc.readFile({ path: b.path });
@@ -742,19 +764,23 @@ async function showNewer(): Promise<void> {
       return;
     }
     if (b !== buffer || comparing.value !== shown || !view || frozen) return;
-    // Not for the view from the *Not saved* line: a change that was merged under it also leaves the base at the
-    // disk's text, and that view is there to show it.
-    if (shown.resolvable && file.hash === b.baseHash) {
-      resumeAfterDiskMatches(b); // back at the last save: nothing to compare
-      return;
-    }
-    diskSeen.value = file.hash;
-    // A change not reported yet: the choices are to act on what is now shown.
-    if (shown.resolvable && conflict.value && conflict.value.newHash !== file.hash) {
-      conflict.value = { change: null, newHash: file.hash };
+    // A newer change was reported while the file was read: what was read is shown, and stays the older text.
+    const older = reportedSince(seen, file.hash);
+    if (!older) {
+      // Not for the view from the *Not saved* line: a change that was merged under it also leaves the base at the
+      // disk's text, and that view is there to show it.
+      if (shown.resolvable && file.hash === b.baseHash) {
+        resumeAfterDiskMatches(b); // back at the last save: nothing to compare
+        return;
+      }
+      diskSeen.value = file.hash;
+      // A change not reported yet: the choices are to act on what is now shown.
+      if (shown.resolvable && conflict.value && conflict.value.newHash !== file.hash) {
+        conflict.value = { change: null, newHash: file.hash };
+      }
     }
     comparing.value = { ...shown, mine: view.state.doc.toString(), disk: file.text, hash: file.hash };
-    reportCompare("shown");
+    if (!older) reportCompare("shown");
   } finally {
     showingNewer = false;
   }
@@ -875,6 +901,8 @@ function onClosingCancelled(cancelled: ClosingCancelled): void {
   if (cancelled.attempt !== closingAttempt || cancelled.attempt <= cancelledAttempt) return;
   cancelledAttempt = cancelled.attempt;
   thaw();
+  // "The caret stays" (editor.md): the focus goes back, unless something else has taken it meanwhile.
+  if (hadFocus && (document.activeElement === null || document.activeElement === document.body)) view?.focus();
   emit("closing-cancelled");
 }
 
@@ -1060,8 +1088,13 @@ const freezeCompartment = new Compartment();
 const darkCompartment = new Compartment();
 const FROZEN_EXTENSIONS: Extension = Prec.highest([EditorState.readOnly.of(true), EditorView.editable.of(false)]);
 
+/** Whether the note had the focus when it became read-only, which takes it away (`editable: false`). */
+let hadFocus = false;
+
 /** Read-only until `thaw` or the buffer is closed. */
 function freeze(): void {
+  // Not `view.hasFocus`, which is false while the folder dialog holds the window's.
+  if (!frozen) hadFocus = view !== null && view.root.activeElement === view.contentDOM;
   frozen = true;
   view?.dispatch({ effects: freezeCompartment.reconfigure(FROZEN_EXTENSIONS) });
 }
@@ -1121,6 +1154,7 @@ function buildExtensions(livePreview: boolean): Extension[] {
     // window would have no base to be a patch against (C-04, NFR-REL-01).
     EditorState.readOnly.of(!buffer),
     EditorView.editable.of(!!buffer),
+    byteOrderMark,
     seratMarkdown(),
     queryHost.of(queryBlocks),
     embeds ? embedHost.of(embeds) : [],
@@ -1281,7 +1315,7 @@ let loadToken = 0;
 
 /**
  * Replaces the whole editor state: new document, no undo history, selection
- * at 0. `view.setState` (not a dispatch) is what guarantees nothing of the
+ * at the start of the text (after a byte order mark). `view.setState` (not a dispatch) is what guarantees nothing of the
  * old document can be undone into the new one — a dispatched replacement
  * lands in CodeMirror's history, and Mod-z would then walk the document back
  * to "" or to the previous note's text, which `recordChange` would record as
@@ -1292,7 +1326,9 @@ function replaceState(text: string): void {
   if (!view) return;
   suppressChangeTracking = true;
   try {
-    view.setState(EditorState.create({ doc: text, extensions: buildExtensions(props.livePreview) }));
+    view.setState(
+      EditorState.create({ doc: text, selection: { anchor: startOfText(text) }, extensions: buildExtensions(props.livePreview) }),
+    );
   } finally {
     suppressChangeTracking = false;
   }
@@ -1352,8 +1388,11 @@ async function loadNote(
       // The same note was saved meanwhile: `text` was read before that, so the buffer is the newer of the two and
       // stays, with its undo history (#392). What any load clears is cleared.
       conflict.value = null;
-      deleted.value = false;
-      notice.value = null;
+      // A deletion reported during this load's own flush is newer than what was written: it stays, with its notice.
+      if (deletions === reported) {
+        deleted.value = false;
+        notice.value = null;
+      }
       comparing.value = null;
       blocked.value = false;
       markDirty();

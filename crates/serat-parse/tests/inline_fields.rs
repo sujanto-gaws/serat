@@ -545,3 +545,15 @@ fn long_titles_and_many_definitions_are_stripped_whole() {
     assert!(note.fields.is_empty());
     assert_eq!(note.blocks[0].text, "r1 [k:: v]");
 }
+
+/// Inline fields share the frontmatter's list reader (#379, architecture §4.5).
+#[test]
+fn a_bracket_that_closes_before_the_end_is_text_and_links_make_a_list() {
+    assert_eq!(only("k:: [a][b]").value, text("[a][b]"));
+    assert_eq!(only("k:: [a] b").value, text("[a] b"));
+    assert_eq!(
+        only("k:: [[A](u), [B](v)]").value,
+        FieldValue::List(vec![text("[A](u)"), text("[B](v)")])
+    );
+    assert_eq!(only("k:: [[A]], [[B]]").value, text("[[A]], [[B]]"));
+}

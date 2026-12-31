@@ -39,19 +39,19 @@ pub struct Counts {
     pub names_refused: u64,
     /// Read notes with anything refused.
     pub notes_with_refusal: u64,
-    /// Values and list items read as fields.
+    /// Values and list items read as fields. A value read only in part gives none.
     pub read_fields: Pair,
     /// Indexed as [`RefusalReason::ALL`].
     pub reasons: [Pair; RefusalReason::ALL.len()],
     /// Those of `continued` that are quoted values.
     pub continued_quoted: Pair,
-    /// Scalar values that give no field.
+    /// Scalar values of which the reader takes nothing.
     pub values_without_field: u64,
-    /// Lists that give no field.
+    /// Block lists of which the reader takes nothing.
     pub lists_lost: u64,
     /// Of those, the ones with a single refused item.
     pub lists_lost_to_one_item: u64,
-    /// Flow lists read with a refused item.
+    /// Flow lists with a refused item. No field.
     pub lists_read_in_part: u64,
     /// Keys with a space.
     pub keys_space: u64,
@@ -61,15 +61,15 @@ pub struct Counts {
     pub keys_quoted: u64,
     /// Keys with another character, and no space or dot.
     pub keys_other: u64,
-    /// Lines read as a field today with no space after the first colon.
+    /// Lines with no space after the first colon.
     pub keys_no_space: u64,
-    /// Fields read from lines below a value.
+    /// Lines below a value that look like keys.
     pub false_keys: u64,
     /// Of those, `type`.
     pub false_types: u64,
-    /// Notes with such a field.
+    /// Notes with such a line.
     pub notes_with_false_key: u64,
-    /// Notes with such a `type`.
+    /// Notes with such a `type` line.
     pub notes_with_false_type: u64,
 }
 
@@ -197,7 +197,7 @@ impl fmt::Display for Counts {
         one(f, "notes with something not read", self.notes_with_refusal)?;
 
         writeln!(f, "\n{:<44}{:>9}{:>12}", "", "values", "list items")?;
-        two(f, "read today, whole or in part", self.read_fields)?;
+        two(f, "read as properties", self.read_fields)?;
         for reason in RefusalReason::ALL {
             let all = self.reasons[reason as usize];
             if reason == RefusalReason::Continued {
@@ -216,10 +216,10 @@ impl fmt::Display for Counts {
         writeln!(f)?;
         one(
             f,
-            "values that give no property at all",
+            "values of which nothing could be read",
             self.values_without_field,
         )?;
-        one(f, "lists lost whole", self.lists_lost)?;
+        one(f, "block lists not read", self.lists_lost)?;
         one(
             f,
             "  of these, lost to one item",
@@ -227,7 +227,7 @@ impl fmt::Display for Counts {
         )?;
         one(
             f,
-            "[...] lists read with an item not as written",
+            "[...] lists with an item not as written",
             self.lists_read_in_part,
         )?;
         one(f, "keys with a space", self.keys_space)?;
@@ -235,13 +235,9 @@ impl fmt::Display for Counts {
         one(f, "quoted keys", self.keys_quoted)?;
         one(f, "possible keys with another character", self.keys_other)?;
         one(f, "no space after the first colon", self.keys_no_space)?;
-        one(
-            f,
-            "false keys read from lines below a value",
-            self.false_keys,
-        )?;
+        one(f, "key-like lines below a value", self.false_keys)?;
         one(f, "  of these, type", self.false_types)?;
-        one(f, "notes with a false key", self.notes_with_false_key)?;
-        one(f, "notes with a false type", self.notes_with_false_type)
+        one(f, "notes with such a line", self.notes_with_false_key)?;
+        one(f, "notes with such a type line", self.notes_with_false_type)
     }
 }
