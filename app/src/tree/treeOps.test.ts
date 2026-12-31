@@ -104,8 +104,25 @@ describe("New note / New folder in the tree", () => {
     expect(wrapper.get('[data-testid="tree-prompt"]').text()).toContain("the vault root");
     await wrapper.get('[data-testid="tree-prompt"]').trigger("submit");
     await vi.advanceTimersByTimeAsync(0);
-    expect(createEntry).toHaveBeenCalledWith({ kind: "note", dir: "", name: "Untitled 2" });
+    expect(createEntry).toHaveBeenCalledWith({ kind: "note", dir: "", name: "Untitled 2.md" });
     expect(wrapper.find('[data-testid="tree-prompt"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it.each([
+    ["x.markdown.md", "x.markdown.md"],
+    ["x.markdown", "x.markdown"],
+    ["x.md.markdown", "x.md.markdown"],
+    ["idea", "idea.md"],
+  ])("passes the file name through: %s is created as %s", async (typed, made) => {
+    const createEntry = vi.fn().mockResolvedValue(null);
+    const { wrapper } = await mountTree(createEntry);
+    await wrapper.get('[data-testid="tree-new-note"]').trigger("click");
+    await wrapper.get('[data-testid="tree-prompt-input"]').setValue(typed);
+    await wrapper.get('[data-testid="tree-prompt"]').trigger("submit");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(createEntry).toHaveBeenCalledWith({ kind: "note", dir: "", name: made });
+    expect(noteFileName(made)).toBe(made); // and the host's own pass leaves it alone
     wrapper.unmount();
   });
 
@@ -123,7 +140,7 @@ describe("New note / New folder in the tree", () => {
     await wrapper.get('[data-testid="tree-new-note"]').trigger("click");
     await wrapper.get('[data-testid="tree-prompt"]').trigger("submit");
     await vi.advanceTimersByTimeAsync(0);
-    expect(createEntry).toHaveBeenLastCalledWith({ kind: "note", dir: "Projects", name: "Untitled" });
+    expect(createEntry).toHaveBeenLastCalledWith({ kind: "note", dir: "Projects", name: "Untitled.md" });
     expect((wrapper.vm as unknown as { currentDir(): string }).currentDir()).toBe("Projects");
     wrapper.unmount();
   });
@@ -253,7 +270,7 @@ describe("the tree context menu", () => {
     expect(wrapper.get('[data-testid="tree-prompt"]').text()).toContain("Projects");
     await wrapper.get('[data-testid="tree-prompt"]').trigger("submit");
     await vi.advanceTimersByTimeAsync(0);
-    expect(createEntry).toHaveBeenCalledWith({ kind: "note", dir: "Projects", name: "Untitled" });
+    expect(createEntry).toHaveBeenCalledWith({ kind: "note", dir: "Projects", name: "Untitled.md" });
     wrapper.unmount();
   });
 

@@ -500,10 +500,9 @@ async function submitPrompt(): Promise<void> {
   }
   p.error = null;
   p.busy = true;
-  const name = p.kind === "note" ? fileName.replace(/\.md$/i, "") : fileName;
   let refusal: string | null;
   try {
-    refusal = await props.createEntry({ kind: p.kind, dir: p.dir, name });
+    refusal = await props.createEntry({ kind: p.kind, dir: p.dir, name: fileName });
   } catch (error) {
     refusal = `Could not create it: ${error instanceof Error ? error.message : String(error)}`;
   }
