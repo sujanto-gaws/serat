@@ -342,7 +342,7 @@ async function createEntry(request: CreateRequest): Promise<string | null> {
     hide("tree");
     if ((await openNote(path)) !== null) {
       await nextTick();
-      editorRef.value?.focus();
+      focusDocument();
     }
   }
   return null;
@@ -365,7 +365,9 @@ function openSearch(): void {
   // Open or focus; never toggles closed (search-panel.md). Esc closes.
   // Where Esc goes back to: from before the panel opened, or before this press brought its hidden pane up.
   const brings = collapsed("context") && flyover.value !== "context";
-  if (!searchOpen.value || brings) focusBeforeSearch = document.activeElement as HTMLElement | null;
+  // A docked pane the user had closed: what had focus when the panel opened before is not where it is now.
+  const wasShut = !collapsed("context") && shut.context;
+  if (!searchOpen.value || brings || wasShut) focusBeforeSearch = document.activeElement as HTMLElement | null;
   if (brings) searchBrought = true;
   searchOpen.value = true;
   reveal("context");
@@ -491,7 +493,7 @@ async function showOpenNote(
   viewing.value = null;
   const open = editorRef.value;
   if (!open) return null;
-  if (!block && !heading && !keepFocus) void nextTick(() => editorRef.value?.focus());
+  if (!block && !heading && !keepFocus) void nextTick(focusDocument);
   let file: FileContents | null = null;
   let failure: unknown = null;
   const readAgain = async (): Promise<void> => {
@@ -536,11 +538,11 @@ async function showOpenNote(
   await nextTick();
   if (block) {
     const position = locateBlock(source, read && same ? read.hash : null, block);
-    open.revealOffset(position.offset);
+    jumpTo(open, position.offset);
     // With no read there is nothing to check the hash against; the failure already on the strip stays.
     if (position.approximate && failure === null) store.setMark(APPROXIMATE_NOTE_MARK);
   }
-  if (heading) open.revealOffset(headingDocOffset(source, heading.byteStart, heading.text));
+  if (heading) jumpTo(open, headingDocOffset(source, heading.byteStart, heading.text));
   return text;
 }
 
@@ -626,10 +628,10 @@ async function installFile(file: FileContents, seq: number, afterDownload = fals
     // (and said so) when it has changed since (architecture.md §4.5).
     // A kept text is not the file's own bytes (its line ends are `\n`), so no position in it is exact.
     const position = locateBlock(file.text, kept ? null : file.hash, block);
-    editor.revealOffset(position.offset, !afterDownload);
+    jumpTo(editor, position.offset, !afterDownload);
     if (position.approximate) store.setMark(APPROXIMATE_NOTE_MARK);
   } else if (heading) {
-    editor.revealOffset(headingDocOffset(file.text, heading.byteStart, heading.text), !afterDownload);
+    jumpTo(editor, headingDocOffset(file.text, heading.byteStart, heading.text), !afterDownload);
   }
   return file.text;
 }
@@ -680,7 +682,24 @@ function openListed(path: string, size: number): void {
 function focusDocument(): void {
   if (hydration.pane) onlineOnlyRef.value?.focus();
   else if (viewing.value !== null) viewerRef.value?.focus();
-  else editorRef.value?.focus();
+  else {
+    // The compare view lies over the editor: what is typed there would change a note nobody sees (#418).
+    const compare = compareView();
+    if (compare) compare.focus();
+    else editorRef.value?.focus();
+  }
+}
+
+/** The editor's compare view while it is open; it is in the light DOM of the editor column. */
+function compareView(): HTMLElement | null {
+  return document.querySelector<HTMLElement>('.editor-column [data-testid="external-compare"]');
+}
+
+/** A jump within a note takes the editor's focus; with the compare view open, the view has it back. */
+type Jumper = Pick<InstanceType<typeof CodeMirrorEditor>, "revealOffset">;
+function jumpTo(editor: Jumper, ...to: Parameters<Jumper["revealOffset"]>): void {
+  editor.revealOffset(...to);
+  if (to[1] !== false) compareView()?.focus();
 }
 
 // The host note was closed or replaced: nothing waits in its placeholders any more.
@@ -743,9 +762,9 @@ async function onQueryOpen(path: string, subpath: string | null = null): Promise
   const named = subpath !== null && store.openNote === path ? subpath : null;
   const block = named === null ? null : blockOffsetsById(text, named);
   const at = named === null ? null : headingOffsetByName(text, named);
-  if (block) editorRef.value?.revealOffset(block.caret, true, block.top);
-  else if (at !== null) editorRef.value?.revealOffset(at);
-  else editorRef.value?.focus();
+  if (block && editorRef.value) jumpTo(editorRef.value, block.caret, true, block.top);
+  else if (at !== null && editorRef.value) jumpTo(editorRef.value, at);
+  else focusDocument();
 }
 
 /*
@@ -1002,7 +1021,7 @@ function focusAfterRetry(): void {
 /** The panel's button is gone (the count fell to none): focus goes to the tree's selected row, or the editor when compact. */
 function focusAfterRefused(): void {
   // the tree has no collapse control yet; below the compact breakpoint it is hidden unless its flyover is open
-  if (collapsed("tree") ? flyover.value !== "tree" : shut.tree) editorRef.value?.focus();
+  if (collapsed("tree") ? flyover.value !== "tree" : shut.tree) focusDocument();
   else treeRef.value?.focusTree();
   keepFocusOffBody();
 }
@@ -1037,6 +1056,7 @@ function onGlobalKeydown(event: KeyboardEvent): void {
   const command = commands.matchGlobal(event, mac);
   if (command) {
     event.preventDefault();
+    if (event.repeat && command.id.startsWith("view.toggle-")) return; // held down, a pane would flicker
     void commands.execute(command.id, null);
     return;
   }

@@ -63,6 +63,7 @@ function mock(scenario: Scenario): void {
       truncated: false,
       warnings: [],
     },
+    search: { kind: "ready", value: { kind: "hits", items: [] } },
     mark_first_paint: 12.5,
     mark_vault_usable: 20,
     resolve_links: [],
@@ -1340,3 +1341,33 @@ for (const [what, target] of [["a cell", ".serat-query tbody td:nth-child(2)"], 
     expect(await focusIn(page)).toBe("editor");
   });
 }
+
+// #418, review: what was opened from a pane that has closed since.
+test("the online-only list opened from search, the pane then closed: Esc gives focus to the document", async ({ page }) => {
+  await open(page, "all", 1280);
+  await page.keyboard.press("Control+Shift+F");
+  await page.locator("#pane-context input").fill("budget");
+  await page.keyboard.press("Enter");
+  await page.getByTestId("search-online-only-show").click();
+  await expect(page.getByTestId("not-local-panel")).toBeFocused();
+  await page.keyboard.press("Control+Period");
+  await expect(page.locator("#pane-context")).toBeHidden();
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(100);
+  expect(await focusIn(page)).toBe("editor");
+});
+
+test("search asked again for a closed pane: Esc goes back to where this press came from", async ({ page }) => {
+  await open(page, "all", 1280);
+  await page.keyboard.press("Control+1");
+  await expect.poll(() => focusIn(page)).toBe("pane-tree");
+  await page.keyboard.press("Control+Shift+F");
+  await expect(page.locator("#pane-context input")).toBeFocused();
+  await page.keyboard.press("Control+Period");
+  await expect.poll(() => focusIn(page)).toBe("editor");
+  await page.keyboard.press("Control+Shift+F");
+  await expect(page.locator("#pane-context input")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(100);
+  expect(await focusIn(page)).toBe("editor");
+});
