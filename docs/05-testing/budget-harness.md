@@ -41,7 +41,7 @@ The table lives in `bench/budget/src/lib.rs`, next to the requirement each numbe
 
 NFR-PRF-01 is one requirement with two marks on one timeline, so one job asserts both and reports both. "Cold start failed" without saying which half is a bug report nobody can act on.
 
-**The tag rows of `p2-query` (task #347).** On `main` two of them are over 100 ms p95: four tags by `or`, and open tasks filtered by `note.file.tags has`. The misses come from the query shape, not from the tag density of the variant: the code review of #347 cut the tag densities to 2% and both stayed over.
+**The tag rows of `p2-query` (task #347).** On `main` two of them are over 100 ms p95: four tags by `or`, and open tasks filtered by `note.file.tags has`. The misses come from the query shape, not from the tag density of the variant: the code review of #347 cut the probabilities of inline tags, `#hot` and unresolved links to 2% of their values (not to 2% of the notes) and both stayed over.
 
 ### Two thresholds, not one
 

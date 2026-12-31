@@ -384,6 +384,9 @@ fn the_two_statements_agree_on_tag_sources() {
         ("f/front.md", "---\ntags: [hot]\nstatus: active\n---\n"),
         ("f/both.md", "---\ntags:\n  - Hot\n---\n#hot #Hot #hot\n"),
         ("f/task.md", "- [ ] one #hot\n- [x] two\n"),
+        // Capitals only, so that each arm has to fold.
+        ("f/capital.md", "#Hot\n"),
+        ("f/capital-front.md", "---\ntags: [Hot]\n---\n"),
         ("paired.pdf", "%PDF"),
         ("paired.pdf.md", "#hot\n- [ ] three\n"),
         ("lone.pdf", "%PDF"),
@@ -422,6 +425,8 @@ fn the_two_statements_agree_on_tag_sources() {
     let under_hot = ["g/deeper.md", "g/sub.md", "lone.pdf"];
     let hot = [
         "f/both.md",
+        "f/capital-front.md",
+        "f/capital.md",
         "f/front.md",
         "f/inline.md",
         "f/task.md",
@@ -449,6 +454,7 @@ fn the_two_statements_agree_on_tag_sources() {
             without.remove("hot.md");
         }
         assert_eq!(paths(&built, "#hot"), set(&hot));
+        assert_eq!(paths(&built, "#HOT"), set(&hot));
         assert_eq!(paths(&built, "#hot/sub"), set(&under_hot));
         assert_eq!(paths(&built, "not #hot"), without);
         for query in TAG_QUERIES {
