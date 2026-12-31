@@ -284,6 +284,80 @@ architecture.md §3.1.1 item 6 rules that the vault is not changed unless the op
 - **A deleted note with typed text that cannot be recreated** has no way out that the panel can offer. The user copies the text and closes the window, which the ruling never blocks and which discards without asking.
 - **Undo is not offered for that last case,** though it can work (read from the code at 53040f3, not run). Undoing back to exactly the last saved text leaves a buffer with nothing to save, and opening another note then leaves the deleted one. But a deleted note is not saved by the timers, so the dirty dot does not go to say when that point is reached, and undoing everything passes it if the note was saved since it was opened.
 
+### A switch that waits for a save (#441; FR-VLT-01, FR-EDT-01, NFR-REL-01, NFR-USE-01, US-06)
+
+**Not built;** it follows #390. *A refused vault switch* covers the wait after a folder is picked, which the core ends at 2 s with a refusal. The check **before** the dialog has no such end: it saves the open note first and waits for that save. If the save never returns (a drive that has gone, a network folder), no dialog comes, nothing is said, and choosing the command again does nothing.
+
+| Time since the command | What shows |
+|---|---|
+| Under 500 ms | Nothing |
+| 500 ms | The strip message `Saving before switching vaults…`, as for the other wait |
+| 2 s | A line in the not-saved line takes its place: `vault not switched yet: still saving <path>` |
+
+**The panel** has the line, then:
+
+> `Serat saves this note before it opens another vault. The save has not finished, so you are still in this vault. If the note is on a removable drive or a network folder, check that it is connected.`
+>
+> `If the save never finishes, copy the text before closing Serat: closing discards it.`
+
+and one button, **`Stay in this vault`**, secondary and at least 24px high. There is no way to switch without the save (architecture.md §3.1.1 item 6).
+
+- **The editor stays writable.** Nothing is read-only before a folder is picked. What is typed meanwhile is saved within the same wait, before the dialog opens.
+- **`Stay in this vault`** ends the switch, not the save: the save goes on, nothing is cancelled or discarded, and no dialog opens when it returns. The line and the panel go, and focus goes to the editor. The note's dirty dot stays until its text is on disk.
+- **Untouched** means that since the command the person has typed nothing, pressed nothing outside this panel and run no other command than `Open vault…`. It decides what may take focus, so that a late answer never takes keys meant for something else.
+
+| Then | Untouched | Otherwise |
+|---|---|---|
+| The line appears (2 s) | The panel opens and takes focus | The line shows in the strip, the panel stays closed, and the line is spoken once |
+| The save succeeds | The line and panel go and the folder dialog opens, as it would have | The line goes, no dialog opens, and the strip message says `<path> is saved now. Choose Open vault… again to switch.` |
+| The save fails | The refusal of *A refused vault switch*, with its line, words and panel | The same line, its panel closed, spoken once |
+
+- **A success before 2 s** opens the dialog as today, whatever was typed.
+- **`Open vault…` chosen again while waiting** shows the line at once, if it is not up, and opens the panel with focus in it. It starts no second save and no second wait.
+- **`Open vault…` chosen after `Stay in this vault`** is a new attempt with the same times, though the earlier save may still be the one being waited for. An answer to the abandoned attempt opens nothing.
+- **In the strip** the line comes after any `last changes lost` line and before the others. While it is the item's only line, the dot is `unsaved-dot` (brass, not yet failed) and the compact form is `Still saving`.
+- **Keyboard and screen reader.** The panel is the refusal's: `role="dialog"`, `aria-modal="false"`, `tabindex="-1"`, named by the line and described by the text. Focus goes to the panel, not the button; `Tab` reaches the button. `Esc` closes the panel only and returns to the editor, and the wait goes on, with the line left in the strip to reopen it. The path follows the file-name rule of `search-panel.md`, *Hits in binaries*. Below `layout.breakpoint-compact` the panel spans the window, wraps and scrolls as the other strip panels do.
+
+### Another note that waits for a save (#441; FR-EDT-01, NFR-REL-01, US-06)
+
+**Not built.** Opening another note saves the current one first, and waits with no end if that save never returns. It is the same wait whatever chose the note: the tree, the switcher, a link, a search result, a backlink, a query result, the online-only list or a new note (whose file is created at once). The pattern is *A switch that waits for a save*, above, with these words. `<current>` is the note in the editor and `<next>` the one chosen.
+
+| Time the save has been waited for | What shows |
+|---|---|
+| Under 500 ms | Nothing: the other note opens as today |
+| 500 ms | The strip message `Saving <current> before opening <next>…` |
+| 2 s | A line in the not-saved line takes its place: `<next> not opened yet: still saving <current>` |
+
+**The panel** has the line, then:
+
+> `Serat saves the note you are in before it opens another. The save has not finished, so <current> is still open. If it is on a removable drive or a network folder, check that it is connected.`
+>
+> `If the save never finishes, copy the text before closing Serat: closing discards it.`
+
+and one button, **`Stay on this note`**. The editor stays writable, and what is typed is saved within the same wait. The button ends the open and not the save: nothing is cancelled or discarded, `<next>` does not open later, the line goes and focus returns to the editor.
+
+**Late answers: one rule, as for the vault.** A save that succeeds after the line is up opens `<next>` by itself only if the person has done nothing else since choosing it (*untouched*, as above, counted from the latest choice). Otherwise `<current>` stays in the editor, the line goes and the strip message says `<current> is saved now. Choose <next> again to open it.` The panel takes focus at 2 s only if untouched, and never after an open that keeps focus in the tree. A success before 2 s opens `<next>` whatever was done meanwhile, as today. **A failure** ends as it does today, with `not opened: the current note has changes that could not be saved yet`.
+
+**A second choice while the first waits: the last one counts.**
+
+- The message, line and panel name the new `<next>`. The times run on from the first: it is one wait for one save, and no second save starts.
+- A note chosen earlier is never shown, not even for a moment before the last one.
+- After 500 ms, a second choice also shows the line at once and opens the panel with focus, unless the choice keeps focus where it is.
+- Choosing `<current>` again is `Stay on this note`.
+- A file for the viewer, or an online-only note, needs no save: it opens at once and ends the wait for the note chosen before it.
+- `Open vault…` replaces the wait with its own, above.
+
+**A deleted note being recreated** is waited for by the same step, so it follows all of this with no rule of its own.
+
+**For the developer: where the wait is.**
+
+- `CodeMirrorEditor.vue`, `loadNote`: `await recreation` and `await old.flush(props.ipc)`. This is the wait, and nothing bounds it. It cancels the save timers first, so an open that is given up must start them again.
+- `App.vue`, `installFile`: `await load`, which is that `loadNote`. The times are measured around it, so that a slow read or download does not count.
+- `App.vue`, `openNote`: `await loading`, where a second open queues behind the first. Today the first note is installed when the save returns and the second replaces it. The first has to be given up instead, which `loadNote` can only be told by a newer call today (`loadToken`).
+- `showOpenNote` also calls `loadNote`, for a removed note that is back. It opens the same note, so it shows none of these words.
+
+**Not covered:** a *read* of `<next>` that never returns. Nothing is being saved then, so these words would be untrue.
+
 ### States (split mode)
 | State | Presentation |
 |---|---|
