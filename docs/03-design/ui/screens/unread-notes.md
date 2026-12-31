@@ -129,11 +129,11 @@ Each count takes its singular. With two kinds or more the button reads `Left out
 
 **Sections,** each with a heading when there are two or more: `Notes not read`, then `Not shown` (names), then `Documents not read`. Documents come last because they can run to hundreds and would bury the others.
 
-**Documents are grouped by reason,** so that a sentence true of 300 files is read once. A group is a heading with its count (`Needs a password (140)`), one sentence in `text-secondary`, and its paths. The groups stand in this order, those the user can act on first.
+**Documents are grouped by reason,** so that a sentence true of 300 files is read once. A group is a heading with its count (`Protected (140)`), one sentence in `text-secondary`, and its paths. The groups stand in this order, those the user can act on first.
 
 | Reason | Group heading | Sentence |
 |---|---|---|
-| `encrypted` | `Needs a password` | `Serat cannot read these without the password. A copy saved without one, put in the file's place, is read.` |
+| `encrypted` | `Protected` | `Serat cannot read protected files. If you can save an unprotected copy in the file's place, Serat will try to read it.` |
 | `malformed` | `Damaged` | `Each is damaged, or is not the kind of file its name says. If another app opens one, a fresh copy saved from there may be readable.` |
 | `not_readable` | `Could not be opened` | `Serat tries again when the vault is next opened.` |
 | `not_stored` | `Text not saved` | `Serat read these but could not put their text in the index. It tries again when the vault is next opened.` |
@@ -154,18 +154,24 @@ One section sentence stands above the groups: `Search cannot find the text in th
 
 **Spoken.** The button's live region speaks the documents count when it first goes above zero in an opening of a vault, not at each later change: reading a large archive would otherwise talk for minutes. A change in the names or notes count is spoken as before, with the button's full text.
 
-**Files over 128 MiB** (FR-BIN-05) are an ordinary limit: counted, not listed, and no strip button of their own. The count is said in the index state's description (`2 files are over 128 MiB; their text is not searched.`), at the end of the documents section when the panel is open, and in the search panel.
+**Not fully searched.** Three things are limits, not failures. They are counted and never listed, and they change neither the strip button, its number nor what is spoken: documents cut short at a limit, documents with no text in them (a scanned PDF), and files over 128 MiB (FR-BIN-05). One line of `text-secondary` says them, in the same words in the panel, at the end of the documents section, and in the search panel:
+
+`Not fully searched: 3 documents that may be incomplete, 12 with no text, 2 files over 128 MiB.`
+
+Only the counts above zero appear, each with its singular, and the first part about documents carries the word (`Not fully searched: 1 document with no text.`). The line has no button. The index state's description also says `2 files are over 128 MiB; their text is not searched.` (FR-BIN-05, *reported in the index status*).
 
 **Extraction off** is said by its own strip fact (`index-state-copy.md`). No file is listed because of it. A failure already known from the cache is still listed.
 
-**In the search panel** the notes line and documents share one line and one button: `Search does not look inside 140 documents Serat could not read.` or `…inside 2 notes and 140 documents Serat could not read.`, with `Show it` or `Show them`. Files over 128 MiB add a sentence, `2 files over 128 MiB are not searched inside.`, which stands alone, with no button, when nothing else is unread.
+**In the search panel** the notes line and documents share one line and one button: `Search does not look inside 140 documents Serat could not read.` or `…inside 2 notes and 140 documents Serat could not read.`, with `Show it` or `Show them`. The *Not fully searched* line follows it as visible text, and stands alone when nothing is unread. It appears on the same occasions as the lines around it.
 
 ### What the page needs (for the architect)
 
 | Data | Content |
 |---|---|
 | `IndexStatus.unread_documents` | Documents Serat will not try again this session. Absent means not counted |
-| `IndexStatus.too_large_files` | Files of a format with a reader that are over the cap. Absent means not counted |
+| `IndexStatus.too_large_files` | Files of a format with a reader that are over the cap. Absent means not counted. They are not in `unread_documents` or its list |
+| `IndexStatus.documents_incomplete` | Documents read but cut short at a limit (`assets.truncated`), without those in the next row. Absent means not counted |
+| `IndexStatus.documents_without_text` | Documents read that have no text layer (`assets.needs_ocr`). Absent means not counted |
 | `unread_documents_list(offset, limit)` | `total`; `by_reason`, a count for each reason present; `entries` of `path` and `reason`, ordered by reason in the table's order, then by path. At most 500 |
 | `reason` | A closed set: `encrypted`, `malformed`, `not_readable` (also a file that changed while it was read), `not_stored`, `unsupported`, `stopped` (time, memory, a crash, and the sandbox and protocol failures). No message text |
 | When to ask again | On a change of count and on `index://changed`, as the notes list |
