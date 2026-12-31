@@ -68,7 +68,7 @@ function mock(scenario: Scenario): void {
       if (command === "save_patch" || command === "write_file") {
         // A long system message: the not-saved panel then needs more than a short window has.
         throw scenario === "notsaved"
-          ? { kind: "io", path: "Note.md", message: "Permission denied (os error 13). ".repeat(20) }
+          ? { kind: "io", path: "Note.md", message: "Permission denied (os error 13). ".repeat(60) }
           : { kind: "stale_hash", path: "Note.md", current_hash: "h9" };
       }
       if (command === "request_external_diff") throw { kind: "io", path: "Note.md", message: "unreadable" };
@@ -202,10 +202,24 @@ const inside = (page: Page, panel: string, button: string) =>
     return wrong;
   }, button);
 
+/** What a short window must not show until the panel is scrolled: without this, shorter mock data or a smaller
+ * font would leave the scrolling unasked. The extraction and settings panels fit at 640x260. */
+const BELOW_THE_FOLD = [".refused-row", ".not-local-row button", '[data-testid="save-failure-system"]'];
+
 /** Turns the wheel over an open panel, as a user would, until the end of `item` is inside it and clickable. */
 async function scrollsTo(page: Page, panel: string, item: string): Promise<void> {
   const box = (await page.getByTestId(panel).boundingBox())!;
   const last = page.getByTestId(panel).locator(item).last();
+  const inView = () =>
+    last.evaluate((element) => {
+      const r = element.getBoundingClientRect();
+      const around = element.closest(".strip-panel")!.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.bottom - 3);
+      return r.bottom <= around.bottom + 0.5 && r.bottom > around.top && !!hit && element.contains(hit);
+    });
+  if (BELOW_THE_FOLD.includes(item)) {
+    expect(await inView(), `${panel}: ${item} starts out of view`).toBe(false);
+  }
   let turn = 0;
   await expect
     .poll(
@@ -214,12 +228,7 @@ async function scrollsTo(page: Page, panel: string, item: string): Promise<void>
         await page.mouse.move(box.x + box.width / 2, box.y + box.height * [0.6, 0.9, 0.15][turn++ % 3]);
         await page.mouse.wheel(0, 2000);
         await settled(page);
-        return last.evaluate((element) => {
-          const r = element.getBoundingClientRect();
-          const around = element.closest(".strip-panel")!.getBoundingClientRect();
-          const hit = document.elementFromPoint(r.left + r.width / 2, r.bottom - 3);
-          return r.bottom <= around.bottom + 0.5 && r.bottom > around.top && !!hit && element.contains(hit);
-        });
+        return inView();
       },
       { message: `${panel}: ${item} can be scrolled to`, timeout: 4000 },
     )
@@ -234,6 +243,7 @@ const PANELS = [
   ["settings-problems", "settings-panel", ["p"]],
 ] as const;
 
+// #411 (the "Not built" rule in editor.md) takes `save-failure-toggle` out of the `all` scenario.
 const BUTTONS = [
   "extraction-toggle",
   "refused-names",
