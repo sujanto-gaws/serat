@@ -167,6 +167,7 @@ It is in the panel only, with no palette command and no key of its own, so that 
 - **While it runs** the button reads `Checking…`, is `aria-disabled` and keeps focus. A second press does nothing.
 - **Accepted.** The folder counts as back (*The folder is back*, below). Each save still needs its base. An open note with other text in that folder is always shown as a conflict, with or without unsaved text, until it has been saved or reloaded there once.
 - **Refused** (`NotFound`: the open note is not in that folder). The panel stays. This line comes above the buttons, is announced once, and goes when the panel closes: `Serat did not accept this folder: <path> is not in it. Nothing was written. Connect the right drive, or copy your text to another app.` `<path>` is the note's, under the file-name rule. The button can be pressed again.
+- **Refused, with no note to look for** (`Io`: the open note had been deleted before the folder went, and its text is not saved). The same place and manner, proposed: `Serat cannot check this folder, because the open note was no longer in your vault. Copy your text to another app, then start Serat again.`
 - **Not carried out** (`false`: another folder is at the path since, or the vault has come back). If the state is still `not_recognised`, the panel stays, with this line above the buttons, announced once: `The folder has changed since you opened this panel. Nothing was done. Look in the folder again before you press.` Otherwise the item goes as under *The folder is back*.
 - **`VaultNotFound`:** nothing on the page changes.
 
@@ -189,7 +190,7 @@ The tree keeps its last listing and is not greyed. The palette command `Try the 
 
 ### With only the first cut
 
-No note lands in the wrong place, apart from the cases that architecture §3.4, rule 1, names. There is no new screen: no folder item, panel or button. The strip's index item is what it was. The failures show in messages that exist, with `the vault folder is not there` as the message, or `the vault folder is not recognised` when there is a folder but Serat cannot tell that it is this vault. The table shows the first.
+No note lands in the wrong place, apart from the cases that architecture §3.4, rule 1, names. There is no new screen: no folder item, panel or button. The strip's index item is what it was. The failures show in messages that exist, with `the vault folder is not there` as the message, or, when there is a folder but Serat cannot tell that it is this vault, `the vault folder is not recognised; copy your unsaved text to another app, then start Serat again`. The table shows the first. (The second is the architect's proposal; frontend-designer has the last word. It does not say "open the vault again", because that is refused while text is unsaved, #390.)
 
 | Failure | On screen with #374 built | Reads rightly? |
 |---|---|---|
@@ -199,7 +200,7 @@ No note lands in the wrong place, apart from the cases that architecture §3.4, 
 | Opening a note | `could not open <path>:` and the error as data, the message included | Only just. #393 replaces it |
 | The `.gitignore` offer (`screens/gitignore-offer.md`, not built in the page yet) | `Couldn't write .gitignore — check the file isn't read-only` | No. With the cause, it reads `Couldn't write .gitignore: the vault folder is not there` |
 
-**Proposed for the save, and needs the editor part** (the save path: `app/src/save`): when an `io` failure has the cause `vault_folder_missing` or `vault_folder_not_recognised` (`IpcError::Io.cause`, architecture §3.4, rule 5), the line is `not saved: the vault folder is not there` or `not saved: the vault folder is not recognised`, with no `System message:` line. The message's text is not compared. The second cut takes its reason from `vault_folder` instead. Without #374 the line prints the error as data, `the vault folder is not there` included, which #374 replaces.
+**Proposed for the save, and needs the editor part** (the save path: `app/src/save`): when an `io` failure has the cause `vault_folder_missing` or `vault_folder_not_recognised` (`IpcError::Io.cause`, architecture §3.4, rule 5), the line is `not saved: the vault folder is not there` or `not saved: the vault folder is not recognised`, the second with the advice of the message above in the line's panel, with no `System message:` line. The message's text is not compared. The second cut takes its reason from `vault_folder` instead. Without #374 the line prints the error as data, `the vault folder is not there` included, which #374 replaces.
 
 ## Extraction off or unavailable (#294, renderer #261)
 
