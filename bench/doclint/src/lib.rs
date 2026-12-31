@@ -31,6 +31,7 @@
 
 pub mod conflict_markers;
 pub mod count_over_list;
+pub mod derived_hashes;
 pub mod prd_join;
 pub mod table_structure;
 
