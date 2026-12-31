@@ -1753,3 +1753,97 @@ test("a note with a byte order mark keeps it first, and the caret has one stop a
   expect(end.startsWith("\uFEFF")).toBe(true);
   expect(end.lastIndexOf("\uFEFF")).toBe(0);
 });
+
+// #422 (FR-EDT-01, FR-VLT-05, NFR-REL-01, NFR-USE-01): what the compare view covers takes no key, and closing the
+// view gives the note its caret back. Real Tab order and real keys: jsdom does not know `inert`.
+const noteLines = (page: Page) => page.locator(".cm-line").evaluateAll((lines) => lines.slice(0, 6).map((l) => l.textContent));
+/** `note`, `notice` (the conflict card or its dot, under the view) or `elsewhere`. */
+const focusIsIn = (page: Page) =>
+  page.evaluate(() => {
+    const at = document.activeElement;
+    if (at?.closest(".cm-editor-host")) return "note";
+    return at?.closest(".serat-external-notice, .serat-external-dot") ? "notice" : "elsewhere";
+  });
+/** An external change over the line typed in: the card, whose Compare offers Keep mine and Take theirs. */
+const overlap = (page: Page) =>
+  page.evaluate(() =>
+    (window as any).__emit("note://external-change", {
+      kind: "changed", vault_id: "v1", path: "Note.md", base_hash: "h1", new_hash: "h2", whole: false,
+      edits: [{ from: { line: 0, col: 0 }, to: { line: 0, col: 4 }, insert: "THEIRS" }],
+    }),
+  );
+const COMPARES = {
+  "from the status strip": async (page: Page) => void (await page.getByTestId("blocked-compare").click()),
+  "from the notice on the note": async (page: Page) => {
+    await overlap(page);
+    await page.getByTestId("compare").click();
+  },
+};
+/** `line 3` with its first word selected. */
+async function selectInNote(page: Page): Promise<void> {
+  await page.locator(".cm-line").nth(2).click();
+  await page.keyboard.press("Home");
+  for (let i = 0; i < 4; i += 1) await page.keyboard.press("Shift+ArrowRight");
+}
+
+for (const [from, raise] of Object.entries(COMPARES)) {
+  test(`compare ${from}: Tab, Shift+Tab, typing and paste never reach the note, and Esc gives the selection back`, async ({ page }) => {
+    await open(page, "all", 1280);
+    await selectInNote(page);
+    await page.keyboard.press("Control+c"); // the clipboard holds `line`, for the pastes below
+    await raise(page);
+    const view = page.getByTestId("external-compare");
+    await expect(view).toBeFocused();
+    const before = await noteLines(page);
+    for (const key of ["Tab", "Shift+Tab"]) {
+      // Enough presses to go round the whole page from the view, so from every place in it.
+      for (let i = 0; i < 45; i += 1) {
+        await page.keyboard.press(key);
+        expect(await focusIsIn(page), `${key} ${i}`).toBe("elsewhere");
+        // Typed and pasted wherever that was; a field of its own may take it, the note never.
+        if (!(await page.evaluate(() => document.activeElement?.matches("button, a, [role=treeitem], [role=tree]")))) {
+          await page.keyboard.type("q");
+          await page.keyboard.press("Control+v");
+        }
+      }
+    }
+    expect(await noteLines(page)).toEqual(before);
+    await view.focus();
+    await page.keyboard.press("Escape");
+    await expect(view).toHaveCount(0);
+    await expect(page.locator(".cm-editor-host")).not.toHaveAttribute("inert");
+    await page.keyboard.type("Z");
+    await expect.poll(async () => (await noteLines(page))[2]).toBe("Z 3");
+  });
+}
+
+test("compare: Back to editor gives the caret back, and Take theirs leaves no cover either", async ({ page }) => {
+  await open(page, "all", 1280);
+  await page.locator(".cm-line").nth(2).click();
+  await page.keyboard.press("End");
+  await page.getByTestId("blocked-compare").click();
+  await page.getByTestId("compare-close").click();
+  await page.keyboard.type("Z");
+  await expect.poll(async () => (await noteLines(page))[2]).toBe("line 3Z");
+  await overlap(page);
+  await page.getByTestId("compare").click();
+  await page.getByTestId("compare-take-theirs").click();
+  await expect(page.getByTestId("external-compare")).toHaveCount(0);
+  await expect(page.locator(".cm-editor-host")).not.toHaveAttribute("inert");
+  await page.keyboard.type("Y");
+  await expect.poll(async () => (await noteLines(page)).join("\n")).toContain("Y");
+});
+
+for (const scheme of ["light", "dark"] as const) {
+  test(`compare, ${scheme}: opened by key the view has a name and a focus ring inside its edge`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await open(page, "all", 1280);
+    await page.getByTestId("blocked-compare").focus();
+    await page.keyboard.press("Enter");
+    const view = page.getByRole("region", { name: "Compare with the file on disk" });
+    await expect(view).toBeFocused();
+    await expect(view).toHaveCSS("outline-style", "solid");
+    await expect(view).toHaveCSS("outline-width", "2px");
+    await expect(view).toHaveCSS("outline-offset", "-2px");
+  });
+}
