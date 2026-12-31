@@ -387,6 +387,16 @@ pub(crate) fn end_session(conn: &Connection) -> Result<bool, IndexError> {
 }
 
 pub(crate) fn sqlite(error: rusqlite::Error) -> IndexError {
+    use rusqlite::Error::{FromSqlConversionFailure, InvalidColumnType, Utf8Error};
+    // A stored value that is not what it has to be does not mend by waiting.
+    if matches!(
+        error,
+        InvalidColumnType(..) | FromSqlConversionFailure(..) | Utf8Error(..)
+    ) {
+        return IndexError::Corrupt {
+            message: error.to_string(),
+        };
+    }
     IndexError::Sqlite {
         message: error.to_string(),
         code: error.sqlite_error().map(|found| found.extended_code),
@@ -441,6 +451,28 @@ mod tests {
         }
         // An error with no code.
         assert_eq!(of(rusqlite::Error::InvalidQuery), (Store, Other));
+        // A stored value of the wrong type, one that does not convert, and text that
+        // is not UTF-8.
+        let conn = Connection::open_in_memory().expect("open");
+        let read = |sql: &str| {
+            let error = conn.query_row(sql, [], |row| row.get::<_, String>(0));
+            of(error.expect_err("unreadable"))
+        };
+        assert_eq!(read("SELECT x'00'"), (Damaged, Other));
+        assert_eq!(read("SELECT CAST(x'ff' AS TEXT)"), (Damaged, Other));
+        let bytes = vec![0xff_u8];
+        let utf8 = std::str::from_utf8(&bytes).expect_err("not UTF-8");
+        for error in [
+            rusqlite::Error::InvalidColumnType(0, "a".into(), rusqlite::types::Type::Blob),
+            rusqlite::Error::FromSqlConversionFailure(
+                0,
+                rusqlite::types::Type::Text,
+                Box::new(utf8),
+            ),
+            rusqlite::Error::Utf8Error(0, utf8),
+        ] {
+            assert_eq!(of(error), (Damaged, Other));
+        }
     }
 
     #[test]
