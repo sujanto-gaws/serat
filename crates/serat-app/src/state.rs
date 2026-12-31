@@ -8480,3 +8480,5 @@ mod tests {
 mod hydrate_tests;
 #[cfg(test)]
 mod not_local_tests;
+#[cfg(all(test, unix))]
+mod root_lost_tests;
