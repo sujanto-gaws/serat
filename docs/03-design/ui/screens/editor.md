@@ -286,6 +286,16 @@ p04@example.com, p05@example.com, p06@example.com,       │ scrolls
 | Sidecar note open | A sidecar (`x.pdf.md`) is an **ordinary, fully editable note** — nothing distinguishes its editor state from any other note's (US-18/FR-BIN-02 treat it as real frontmatter someone edits directly, and the file-tree's "Edit metadata note" escape hatch would be pointless if this view refused input). There is no "read-only" state modelled here for it. |
 | Genuinely non-writable content (e.g. a future read-only view, out of scope for these nine screens) | Where a view truly cannot accept edits, it **refuses input at the point of typing** — keystrokes simply don't insert, with a one-time tooltip explaining why on the first attempt — rather than accepting text into a buffer whose Save button is then disabled. Accepting typing that can never be saved is a worse lie than not accepting it. |
 
+### A note shown as plain text (#398; NFR-REL-01, FR-EDT-02, NFR-USE-01)
+
+When the editor cannot lay out a note, it shows the whole note as plain text. Typing and saving work. The note looks different, so it says why.
+
+- **The line** is an item of its own in the status strip, not one of the passing messages, so nothing replaces it: `this note is shown as plain text; typing and saving work`, in `text-secondary`, with no dot, since nothing is lost or left to do. Below `layout.breakpoint-compact` it reads `plain text`. It is cut with an ellipsis like the other quiet facts, with the whole sentence in `title`. It is the same in live preview and in source mode.
+- **No action.** Serat tries again by itself, after a pause in typing and when live preview is switched on, and never twice for the same text. A `Try again` button would do nothing for the text that just failed.
+- **It goes** when a try succeeds, or when the pane shows another note. There is no success message and no `Dismiss`. A try that fails changes nothing on screen. Coming back to the full layout keeps the selection, the undo history and the place of the caret line.
+- **One block or paragraph that cannot be drawn** stays as its source text. There is no line and nothing is said: the rest of the note is as usual, and the text is all there.
+- **Screen readers.** The line's own always-mounted `role="status"` node says `This note is shown as plain text. Typing and saving work.` once each time the note is opened, however many tries follow, and also if it recovers and fails again. Recovery is silent. The line is text, not a button, and is not a tab stop.
+
 ### Saving and the status strip (#374; NFR-REL-01, US-07)
 
 The editor saves at least every 2 s while the user types, so a success is not news. The strip has no `Saved`, `Unsaved` or `Saving…`; where the rest of this file names one, read "the dot stays" for `Unsaved` and "nothing" for the others.

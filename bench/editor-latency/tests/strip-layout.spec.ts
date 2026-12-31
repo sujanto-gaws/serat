@@ -15,8 +15,9 @@ const ORIGIN = "http://serat.test";
  * than one page holds. `notsaved`: the same, the write failing on
  * I/O. `clean`: index ready and the theme. `off`: `all` with the index unavailable (#394). `unread`: `all` with notes
  * Serat could not read as well (#402); `query`: a note with a query result. `bom`: a note that starts with a byte
- * order mark, whose saves succeed (#428). */
-type Scenario = "all" | "paged" | "notsaved" | "clean" | "off" | "unread" | "query" | "rows" | "bom";
+ * order mark, whose saves succeed (#428). `tables`: a note with a table at its top and one far below (#398). `hint`: the same with a web link in the far one, whose
+ * saves succeed. */
+type Scenario = "all" | "paged" | "notsaved" | "clean" | "off" | "unread" | "query" | "rows" | "bom" | "tables" | "hint";
 
 /** Runs in the page before the bundle: the backend, as far as the strip needs it. */
 function mock(scenario: Scenario): void {
@@ -82,6 +83,11 @@ function mock(scenario: Scenario): void {
     Object.assign(answers.read_file as object, { text: 'line 1\n\n```sq\ntable owner from "bench"\n```\n\nline 2\n' });
   }
   if (scenario === "bom") Object.assign(answers.read_file as object, { text: "\uFEFF# Title\n\nbody\n" });
+  if (scenario === "tables" || scenario === "hint") {
+    const table = (cell: string) => `| a | b |\n| - | - |\n| ${cell} | y |\n`;
+    const filler = Array.from({ length: 300 }, (_, i) => `line ${i}\n`).join("\n");
+    Object.assign(answers.read_file as object, { text: `first\n\n${table("near")}\n${filler}\n${table(scenario === "hint" ? "[w](https://hint.example/)" : "far")}\nafter\n` });
+  }
   let id = 0;
   const callbacks = new Map<number, (event: unknown) => void>();
   const listeners = new Map<string, number[]>();
@@ -110,7 +116,7 @@ function mock(scenario: Scenario): void {
       }
       if (scenario === "rows" && command === "read_file" && (args as any).args.path === "Far.md") throw { kind: "not_local", path: "Far.md", size: 120 };
       if (scenario === "rows" && command === "hydrate") return new Promise(() => {});
-      if (scenario === "bom" && command === "save_patch") {
+      if ((scenario === "bom" || scenario === "hint") && command === "save_patch") {
         const saves = (w.__saves ||= []) as unknown[];
         saves.push((args as any).args);
         return { path: "Note.md", hash: `s${saves.length}`, mtime_ms: 0, bytes: 0 };
@@ -2007,4 +2013,58 @@ test("compare: a change under the view moves no button, and Show newer text keep
   await show.click();
   await expect(show).toHaveCount(0);
   expect((await places())[0]).toBe(0);
+});
+
+// #398 (NFR-REL-01): CodeMirror draws widgets in its own measure step after a scroll. A widget that throws there
+// left the view half built, and what was typed next was saved at another place in the note.
+test("a block that cannot be drawn while scrolling: the keys still go in at the caret", async ({ page }) => {
+  await open(page, "tables", 1280);
+  await expect(page.locator(".serat-table-widget")).toHaveCount(1); // the far table is not drawn yet
+  const run = (body: string) =>
+    page.evaluate(
+      `(() => { const view = document.querySelector(".cm-editor-host").shadowRoot.querySelector(".cm-content").cmTile.root.view; ${body} })()`,
+    );
+  await run(`const near = view.contentDOM.querySelector(".serat-table-widget");
+    Object.getPrototypeOf(near.cmTile.widget).draw = () => { throw new Error("stub, #398"); };
+    view.focus(); view.dispatch({ selection: { anchor: 0 } });`);
+  await run(`view.scrollDOM.scrollTop = view.lineBlockAt(view.state.doc.toString().indexOf("far")).top - 100;`);
+  await expect(page.locator(".serat-undrawn")).toContainText("| far | y |");
+  const first = await run(`return view.state.doc.line(1).text;`);
+  await page.keyboard.type("ZQXW");
+  expect(await run(`return view.state.doc.line(1).text;`)).toBe(`ZQXW${first}`);
+  await expect(page.getByTestId("plain-text-note")).toHaveCount(0);
+});
+
+// #398 (NFR-REL-01), joined to #439: the hint of a link is made while a table is drawn, also in the measure step.
+test("a link hint that throws in a table drawn on scroll shows the source, and typed keys are saved at the caret", async ({ page }) => {
+  await serve(page, "hint", 1280);
+  await expect(page.locator(".serat-table-widget")).toHaveCount(1); // the far table is not drawn yet
+  const run = (body: string) =>
+    page.evaluate(
+      `(() => { const view = document.querySelector(".cm-editor-host").shadowRoot.querySelector(".cm-content").cmTile.root.view; ${body} })()`,
+    );
+  await page.evaluate(() =>
+    Object.defineProperty(HTMLAnchorElement.prototype, "title", {
+      configurable: true,
+      get() {
+        return this.getAttribute("title") ?? "";
+      },
+      set(value: string) {
+        if (value.includes("hint.example")) throw new Error("stub, #398");
+        this.setAttribute("title", value);
+      },
+    }),
+  );
+  await run(`view.focus(); view.dispatch({ selection: { anchor: 0 } });`);
+  await run(`view.scrollDOM.scrollTop = view.lineBlockAt(view.state.doc.toString().indexOf("hint.example")).top - 100;`);
+  await expect(page.locator(".serat-undrawn")).toContainText("| [w](https://hint.example/) | y |");
+  await page.keyboard.type("ZQXW");
+  expect(await run(`return view.state.doc.line(1).text;`)).toBe("ZQXWfirst");
+  const inserted = () =>
+    page.evaluate(() =>
+      ((window as any).__saves ?? []).flatMap((s: { patches: { from: { line: number; col: number }; insert: string }[] }) =>
+        s.patches.map((p) => `${p.from.line}:${p.from.col} ${p.insert}`),
+      ),
+    );
+  await expect.poll(inserted, { timeout: 10_000 }).toEqual(["0:0 ZQXW"]);
 });

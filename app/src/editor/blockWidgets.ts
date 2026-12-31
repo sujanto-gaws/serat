@@ -31,7 +31,9 @@
 
 import { syntaxTree, syntaxTreeAvailable } from "@codemirror/language";
 import { EditorState, Facet, MapMode, Prec, RangeSetBuilder, StateEffect, StateField, Text, type Extension, type Transaction } from "@codemirror/state";
-import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from "@codemirror/view";
+import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
+
+import { SafeWidget } from "@/editor/safeWidget";
 import type { SyntaxNode } from "@lezer/common";
 
 import { assetUrl, isImageTarget } from "@/editor/assetUrl";
@@ -123,8 +125,11 @@ export function readTableModel(doc: Text, tableNode: SyntaxNode): TableModel {
 // Widgets
 // ---------------------------------------------------------------------------
 
-class TableWidget extends WidgetType {
-  constructor(private readonly model: TableModel) {
+class TableWidget extends SafeWidget {
+  constructor(
+    private readonly model: TableModel,
+    private readonly source: string,
+  ) {
     super();
   }
 
@@ -132,7 +137,11 @@ class TableWidget extends WidgetType {
     return JSON.stringify(this.model) === JSON.stringify(other.model);
   }
 
-  toDOM(view?: EditorView): HTMLElement {
+  protected get asText(): string {
+    return this.source;
+  }
+
+  protected draw(view?: EditorView): HTMLElement {
     const table = document.createElement("table");
     table.className = "serat-table-widget";
     if (this.model.header.length > 0) {
@@ -178,7 +187,7 @@ function keep(embed: MountedEmbed): HTMLElement {
   return embed.dom;
 }
 
-function release(dom: HTMLElement): void {
+function unmount(dom: HTMLElement): void {
   mounted.get(dom)?.destroy();
   mounted.delete(dom);
 }
@@ -190,7 +199,7 @@ function onButton(event: Event): boolean {
 
 /** A `![[note]]` or non-image binary whose file is online only. While it is local there is no widget, so the
  * source shows as before. */
-class FileEmbedWidget extends WidgetType {
+class FileEmbedWidget extends SafeWidget {
   constructor(
     private readonly host: EmbedHost,
     private readonly path: string,
@@ -204,7 +213,11 @@ class FileEmbedWidget extends WidgetType {
     return this.path === other.path && this.label === other.label && this.source === other.source;
   }
 
-  toDOM(): HTMLElement {
+  protected get asText(): string {
+    return this.source;
+  }
+
+  protected draw(): HTMLElement {
     const kind = this.path.toLowerCase().endsWith(".pdf") ? "pdf" : "file";
     return keep(
       mountEmbed(
@@ -214,8 +227,8 @@ class FileEmbedWidget extends WidgetType {
     );
   }
 
-  destroy(dom: HTMLElement): void {
-    release(dom);
+  protected override release(dom: HTMLElement): void {
+    unmount(dom);
   }
 
   ignoreEvent(event: Event): boolean {
@@ -227,12 +240,13 @@ class FileEmbedWidget extends WidgetType {
  * `<img src=serat-asset…>` (platform-aware URL, ADR-0017); with none (not
  * resolved yet, or the scheme handler is not there) or when the image fails
  * to load, it renders a labelled placeholder, never a broken image. */
-class ImageEmbedWidget extends WidgetType {
+class ImageEmbedWidget extends SafeWidget {
   constructor(
     private readonly label: string,
     private readonly resolvedPath: string | null,
     private readonly widthAttr: string | null,
-    private readonly host: EmbedHost | null = null,
+    private readonly host: EmbedHost | null,
+    private readonly source: string,
   ) {
     super();
   }
@@ -247,7 +261,11 @@ class ImageEmbedWidget extends WidgetType {
     return imageNotLoaded(this.label);
   }
 
-  toDOM(): HTMLElement {
+  protected get asText(): string {
+    return this.source;
+  }
+
+  protected draw(): HTMLElement {
     // components.md §4's rule, restated once and enforced everywhere: "a
     // plain <img src='serat-asset://…'>, and nothing else". Never
     // <object>/<iframe>/inline SVG/v-html.
@@ -270,8 +288,8 @@ class ImageEmbedWidget extends WidgetType {
     return img;
   }
 
-  destroy(dom: HTMLElement): void {
-    release(dom);
+  protected override release(dom: HTMLElement): void {
+    unmount(dom);
   }
 
   ignoreEvent(event: Event): boolean {
@@ -353,7 +371,7 @@ function appendLines(body: HTMLElement, lines: string[], view: EditorView | unde
   if (text !== "") appendInline(body, text, view, root);
 }
 
-class CalloutWidget extends WidgetType {
+class CalloutWidget extends SafeWidget {
   /** Foldable = has a `-`/`+` marker AND a non-empty body (editor.md). */
   private readonly lines: number;
   private readonly foldable: boolean;
@@ -365,7 +383,8 @@ class CalloutWidget extends WidgetType {
     private readonly fold: CalloutFold | null,
     /** The block start at build time: only seeds a stable DOM id (not part of `eq`). */
     private readonly from: number = 0,
-    private readonly queries: CalloutQueries | null = null,
+    private readonly queries: CalloutQueries | null,
+    private readonly source: string,
   ) {
     super();
     this.lines = countBodyLines(bodyText);
@@ -414,7 +433,7 @@ class CalloutWidget extends WidgetType {
     );
   }
 
-  destroy(dom: HTMLElement): void {
+  protected override release(dom: HTMLElement): void {
     for (const [widget, root] of calloutBlocks.get(dom) ?? []) widget.destroy(root);
     calloutBlocks.delete(dom);
   }
@@ -433,7 +452,11 @@ class CalloutWidget extends WidgetType {
     if (count) count.hidden = !collapsed;
   }
 
-  toDOM(view?: EditorView): HTMLElement {
+  protected get asText(): string {
+    return this.source;
+  }
+
+  protected draw(view?: EditorView): HTMLElement {
     const container = document.createElement("div");
     container.className = `serat-callout serat-callout-${this.header.type}`;
     container.setAttribute("data-callout", this.header.type);
@@ -522,7 +545,7 @@ class CalloutWidget extends WidgetType {
     return container;
   }
 
-  updateDOM(dom: HTMLElement, view?: EditorView): boolean {
+  protected override redraw(dom: HTMLElement, view?: EditorView): boolean {
     if (dom.getAttribute("data-sig") !== this.signature()) return false;
     this.applyFold(dom, view);
     return true;
@@ -584,7 +607,7 @@ function decorationForNode(state: EditorState, node: SyntaxNode): BlockDecoratio
     return {
       from: node.from,
       to: node.to,
-      decoration: Decoration.replace({ widget: new TableWidget(model), block: true }),
+      decoration: Decoration.replace({ widget: new TableWidget(model, doc.sliceString(node.from, node.to)), block: true }),
     };
   }
   if (node.type.name === "SeratEmbed") {
@@ -613,7 +636,7 @@ function decorationForNode(state: EditorState, node: SyntaxNode): BlockDecoratio
       from: node.from,
       to: node.to,
       decoration: Decoration.replace({
-        widget: new ImageEmbedWidget(link.note || link.target, resolvedPath, width, host),
+        widget: new ImageEmbedWidget(link.note || link.target, resolvedPath, width, host, doc.sliceString(node.from, node.to)),
       }),
     };
   }
@@ -643,7 +666,7 @@ function decorationForNode(state: EditorState, node: SyntaxNode): BlockDecoratio
     return {
       from: node.from,
       to: node.to,
-      decoration: Decoration.replace({ widget: new CalloutWidget(header, body, fold, node.from, queries), block: true }),
+      decoration: Decoration.replace({ widget: new CalloutWidget(header, body, fold, node.from, queries, source), block: true }),
     };
   }
   if (node.type.name === "FencedCode") {
@@ -691,7 +714,13 @@ function decorationsInRange(state: EditorState, from: number, to: number, select
           return; // any touched line reveals the whole construct's source
         }
       }
-      const built = decorationForNode(state, node.node);
+      let built: BlockDecoration | null = null;
+      try {
+        built = decorationForNode(state, node.node);
+      } catch (error) {
+        // The block stays as its source. A throw here would end the transaction, and the key in it (#398).
+        console.warn("A block could not be drawn; its source is shown.", error);
+      }
       if (built) {
         results.push(built);
         return false; // do not also decorate nested nodes (e.g. a table's own cells)

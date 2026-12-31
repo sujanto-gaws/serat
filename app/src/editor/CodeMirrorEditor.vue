@@ -29,14 +29,15 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onErrorCaptured, onMounted, ref, shallowRef, watch } from "vue";
 
-import { isolateHistory, redo, undo } from "@codemirror/commands";
-import { ChangeSet, Compartment, EditorState, type Extension, Prec, type Text, Transaction } from "@codemirror/state";
+import { autocompletion } from "@codemirror/autocomplete";
+import { historyField, isolateHistory, redo, undo } from "@codemirror/commands";
+import { ChangeSet, Compartment, type EditorSelection, EditorState, type Extension, Prec, type Text, Transaction } from "@codemirror/state";
 import { EditorView, placeholder } from "@codemirror/view";
 
 import type { CommandRegistry } from "@/editor/commands";
 import { buildEditorExtensions, createEditorCommandRegistry, detectPlatform, editorScrollExtensions } from "@/editor/codemirrorSetup";
 import { EditorBuffer, type SaveOutcome } from "@/editor/buffer";
-import { seratMarkdown } from "@/editor/markdownLanguage";
+import { seratMarkdown, unparsed } from "@/editor/markdownLanguage";
 import Preview from "@/editor/Preview.vue";
 import ExternalCompare, { type CompareReport } from "@/editor/ExternalCompare.vue";
 import { getActivePinia } from "pinia";
@@ -62,6 +63,7 @@ import { defaultQueryIpc, type QueryIpcAdapter } from "@/ipc/queryAdapter";
 import { revealMarkersPlugin } from "@/editor/reveal";
 import { adoptEditorStyles } from "@/editor/editorStyles";
 import { modeClass, typographyExtensions } from "@/editor/typography";
+import { syntaxTree, syntaxTreeAvailable } from "@codemirror/language";
 import { defaultLinkIpc, type LinkIpcAdapter } from "@/ipc/linkAdapter";
 import { defaultEditorIpc, type EditorIpcAdapter } from "@/ipc/editorAdapter";
 
@@ -112,6 +114,8 @@ const emit = defineEmits<{
   "save-lost": [path: string];
   "dirty-changed": [dirty: boolean];
   "toggle-live-preview": [];
+  /** Whether the open note is shown whole as plain text (#398); `opening` counts the notes shown. */
+  "plain-text": [{ shown: boolean; opening: number }];
   /** A Markdown link or address was followed, as written: the host says what it is and opens it, or not. */
   "external-link-click": [url: string];
   /** A web link in a widget or the preview gained (its address) or lost (null) the keyboard. */
@@ -1182,7 +1186,38 @@ function adoptVaultId(id: string): void {
   if (buffer) bufferVaultId = id;
 }
 
-function buildExtensions(livePreview: boolean): Extension[] {
+/** Set while the open note is shown as plain text because something in the editor failed on it (#398). */
+let plainOnly = false;
+/** Set while the parser fails on the note: it shows as plain text too, until a parse goes through. */
+let parseFailed = false;
+/** The text the full layout last failed on: it is not tried twice on the same text. */
+let failedOn: Text | null = null;
+let layoutTimer: ReturnType<typeof setTimeout> | null = null;
+/** Counts the notes shown, so that the host says a plain one once for each. */
+let opening = 0;
+let toldPlain = "";
+
+function tellPlain(): void {
+  if (view && syntaxTreeAvailable(view.state, view.state.doc.length)) parseFailed = syntaxTree(view.state).prop(unparsed) === true;
+  const shown = plainOnly || parseFailed;
+  const told = `${opening} ${shown}`;
+  if (told === toldPlain) return;
+  toldPlain = told;
+  emit("plain-text", { shown, opening });
+}
+
+/** Another note, or none, is in the pane: what was known of the last one is gone. */
+function newOpening(): void {
+  opening += 1;
+  parseFailed = false;
+  failedOn = null;
+  if (layoutTimer) clearTimeout(layoutTimer);
+  layoutTimer = null;
+}
+
+/** `plain`: the text and the keys only, nothing that reads the note's structure (#398). */
+function buildExtensions(livePreview: boolean, plain = false): Extension[] {
+  const parsed = <T extends Extension>(extension: T): Extension => (plain ? [] : extension);
   return [
     freezeCompartment.of(frozen ? FROZEN_EXTENSIONS : []),
     // Read-only until `loadNote` installs a buffer: text typed in any earlier
@@ -1190,14 +1225,17 @@ function buildExtensions(livePreview: boolean): Extension[] {
     EditorState.readOnly.of(!buffer),
     EditorView.editable.of(!!buffer),
     byteOrderMark,
-    seratMarkdown(),
-    queryHost.of(queryBlocks),
-    embeds ? embedHost.of(embeds) : [],
+    parsed(seratMarkdown()),
+    // Without the links the completion's own state would be missing, and a timer of it still running would ask for it.
+    plain ? autocompletion({ override: [], defaultKeymap: false }) : [],
+    parsed(queryHost.of(queryBlocks)),
+    embeds && !plain ? embedHost.of(embeds) : [],
     darkCompartment.of(EditorView.darkTheme.of(props.dark)),
-    revealCompartment.of(livePreview ? liveExtensions : []),
+    revealCompartment.of(livePreview && !plain ? liveExtensions : []),
     modeCompartment.of(modeClass(livePreview ? "live" : "source")),
     ...typographyExtensions(),
-    ...linkExtensions({ ipc: props.linkIpc, resolver, getSourcePath: () => buffer?.path ?? null }),
+    parsed(linkExtensions({ ipc: props.linkIpc, resolver, getSourcePath: () => buffer?.path ?? null })),
+    // Kept in a plain note: it holds the arrival mark, and with no tree there is no link to find.
     ...followExtensions(followHostForEditor),
     repeats,
     keymapCompartment.of(buildEditorExtensions(registry)),
@@ -1213,13 +1251,12 @@ function buildExtensions(livePreview: boolean): Extension[] {
     EditorView.updateListener.of((update) => {
       if (update.docChanged) {
         if (!suppressChangeTracking) {
-          const composed = update.transactions.map((tr) => tr.changes).reduce((acc, cs) => acc.compose(cs));
-          buffer?.recordChange(composed);
-          markDirty();
-          scheduleAutosave();
+          recordEdit(update.transactions);
         }
         previewSource.value = update.state.doc;
+        if (plainOnly) scheduleLayout();
       }
+      tellPlain();
     }),
     ...(props.placeholder ? [placeholder(props.placeholder)] : []),
   ];
@@ -1300,7 +1337,7 @@ onMounted(() => {
     // that code dispatches, and a change filter does not see undo and redo.
     dispatchTransactions: (transactions, target) => {
       const change = frozen ? transactions.findIndex((tr) => tr.docChanged) : -1;
-      target.update(change < 0 ? transactions : transactions.slice(0, change));
+      applyTransactions(change < 0 ? transactions : transactions.slice(0, change), target);
     },
     state: EditorState.create({
       doc: "",
@@ -1328,6 +1365,7 @@ onBeforeUnmount(() => {
   void performSave();
   unlistenFonts?.();
   unlistenFonts = null;
+  if (layoutTimer) clearTimeout(layoutTimer);
   view?.destroy();
   view = null;
 });
@@ -1337,10 +1375,11 @@ watch(
   (enabled) => {
     view?.dispatch({
       effects: [
-        revealCompartment.reconfigure(enabled ? liveExtensions : []),
+        revealCompartment.reconfigure(enabled && !plainOnly ? liveExtensions : []),
         modeCompartment.reconfigure(modeClass(enabled ? "live" : "source")),
       ],
     });
+    if (enabled) tryLayout();
   },
 );
 
@@ -1349,9 +1388,23 @@ watch(
   (dark) => view?.dispatch({ effects: darkCompartment.reconfigure(EditorView.darkTheme.of(dark)) }),
 );
 
+/** Puts a change made in the editor into the buffer, to be saved. */
+function recordEdit(transactions: readonly Transaction[]): void {
+  buffer?.recordChange(transactions.map((tr) => tr.changes).reduce((acc, cs) => acc.compose(cs)));
+  markDirty();
+  scheduleAutosave();
+}
+
 /** Latest `loadNote` call; a load superseded while it awaited the flush must
  * not install its (now stale) text. */
 let loadToken = 0;
+
+/** A state of the whole editor; `history`: the undo history of the state it takes the place of. */
+function stateFor(doc: string | Text, selection: EditorSelection | { anchor: number }, plain: boolean, history?: unknown): EditorState {
+  const extensions = buildExtensions(props.livePreview, plain);
+  if (history !== undefined) extensions.push(historyField.init(() => history));
+  return EditorState.create({ doc, selection, extensions });
+}
 
 /**
  * Replaces the whole editor state: new document, no undo history, selection
@@ -1364,16 +1417,104 @@ let loadToken = 0;
  */
 function replaceState(text: string): void {
   if (!view) return;
+  const at = { anchor: startOfText(text) };
+  newOpening();
   suppressChangeTracking = true;
   try {
-    view.setState(
-      EditorState.create({ doc: text, selection: { anchor: startOfText(text) }, extensions: buildExtensions(props.livePreview) }),
-    );
+    plainOnly = false;
+    view.setState(stateFor(text, at, false));
+  } catch (error) {
+    // The buffer is already this note's: left as it was, the screen would still show the one before, and the
+    // keys typed there would be written into this one (#398; NFR-REL-01). Show this note, as plain text.
+    console.warn("The editor could not lay out this note; it is shown as plain text.", error);
+    plainOnly = true;
+    view.setState(stateFor(text, at, true));
+    failedOn = view.state.doc;
   } finally {
     suppressChangeTracking = false;
   }
   previewSource.value = view.state.doc;
   previewPlace.value = { subpath: null }; // another note: its top
+  tellPlain();
+}
+
+/** Where the caret's line is on screen, or else the top line: the returned function puts it back there. */
+function keepPlace(target: EditorView): () => void {
+  const top = target.scrollDOM.scrollTop;
+  const head = target.state.selection.main.head;
+  const caret = target.lineBlockAt(head).top - top;
+  const anchor = caret >= 0 && caret < target.scrollDOM.clientHeight ? head : target.lineBlockAtHeight(top).from;
+  const below = Math.max(0, target.lineBlockAt(anchor).top - top);
+  return () => target.dispatch({ effects: EditorView.scrollIntoView(anchor, { y: "start", yMargin: below }) });
+}
+
+/** The note of `from` as plain text, with its selection and undo history. */
+function showPlain(target: EditorView, from: EditorState): void {
+  plainOnly = true;
+  failedOn = from.doc;
+  target.setState(stateFor(from.doc, from.selection, true, from.field(historyField, false)));
+  previewSource.value = target.state.doc;
+  tellPlain();
+}
+
+/** Tries the full layout again after a pause in typing, never on a key press (NFR-PRF-02). */
+function scheduleLayout(): void {
+  if (layoutTimer) clearTimeout(layoutTimer);
+  layoutTimer = setTimeout(tryLayout, AUTOSAVE_IDLE_MS);
+}
+
+function tryLayout(): void {
+  layoutTimer = null;
+  if (!view || !plainOnly || (failedOn && view.state.doc.eq(failedOn))) return;
+  if (view.composing) return scheduleLayout();
+  const plain = view.state;
+  const putBack = keepPlace(view);
+  try {
+    plainOnly = false;
+    view.setState(stateFor(plain.doc, plain.selection, false, plain.field(historyField, false)));
+  } catch (error) {
+    console.warn("The editor still cannot lay out this note.", error);
+    showPlain(view, plain);
+  }
+  putBack();
+  tellPlain();
+}
+
+/**
+ * Applies `transactions`, and keeps what was typed when that throws (#398; NFR-REL-01, FR-EDT-01). Thrown while
+ * the view draws, the state has changed and the update listeners have not run: the change is recorded here.
+ * Thrown while the new state is computed, nothing was taken: the changes are made again in a plain state. Either
+ * way the note goes on as plain text, with its undo history.
+ */
+function applyTransactions(transactions: readonly Transaction[], target: EditorView): void {
+  const before = target.state;
+  try {
+    target.update(transactions);
+  } catch (error) {
+    const taken = target.state !== before;
+    const changes = transactions.filter((tr) => tr.docChanged);
+    if (!taken && changes.length === 0) throw error;
+    console.warn("The editor could not show a change; the note is shown as plain text.", error);
+    if (taken) {
+      if (!suppressChangeTracking && changes.length > 0) recordEdit(transactions);
+      showPlain(target, target.state);
+      return;
+    }
+    showPlain(target, before);
+    for (const tr of changes) {
+      const event = tr.annotation(Transaction.userEvent);
+      target.dispatch({
+        changes: tr.changes,
+        selection: tr.newSelection,
+        annotations: [
+          Transaction.addToHistory.of(tr.annotation(Transaction.addToHistory) ?? true),
+          fromDisk.of(tr.annotation(fromDisk) ?? false),
+          ...(event === undefined ? [] : [Transaction.userEvent.of(event)]),
+        ],
+      });
+    }
+    failedOn = target.state.doc;
+  }
 }
 
 /**
