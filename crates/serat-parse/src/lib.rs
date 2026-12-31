@@ -427,9 +427,10 @@ fn html_from(bytes: &[u8], start: usize, html: &str) -> Option<ByteRange> {
     Some(ByteRange::new(start, at))
 }
 
-/// The box of the task item at `item`, on the first line of its own text that is not a
-/// reference definition: comrak takes those off a paragraph before it looks for the
-/// box. `None` if that line does not start with one.
+/// The box of a task item, on the first line of its own text that is not a reference
+/// definition: comrak takes those off a paragraph before it looks for the box. `item`
+/// is the item from its marker to the end of its first block. `None` if that line does
+/// not start with a box.
 fn box_below_definitions(bytes: &[u8], item: ByteRange, marker: char) -> Option<ByteRange> {
     let text = std::str::from_utf8(item.slice(bytes)?).ok()?;
     let body: Vec<&str> = line_index::lines(text)
@@ -659,7 +660,21 @@ impl<'b> Walker<'b> {
                 // held to the bytes, and looked for below them if it is not there.
                 let marker_range = Some(self.lines.range(self.bytes, task.symbol_sourcepos))
                     .filter(|&at| Task::is_box(self.bytes, at, marker))
-                    .or_else(|| box_below_definitions(self.bytes, range, marker));
+                    .or_else(|| {
+                        // Looked for in the item's own first block, not in what
+                        // nests below it: that would read a nested list once for
+                        // every task around it.
+                        let first = node.first_child().map(node_kind);
+                        let end = first.map_or(range.end, |(value, at)| {
+                            let at = self.lines.range(self.bytes, at);
+                            match value {
+                                NodeValue::List(_) => at.start,
+                                _ => at.end,
+                            }
+                        });
+                        let own = ByteRange::new(range.start, end.max(range.start));
+                        box_below_definitions(self.bytes, own, marker)
+                    });
                 let heading_path = self.current_heading_path();
                 let block = self.push_block(
                     BlockKind::Task { depth },

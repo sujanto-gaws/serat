@@ -82,3 +82,17 @@ fn an_inline_field_behind_inline_html_is_read_and_one_inside_is_not() {
         }
     }
 }
+
+/// A footnote nothing refers to is only seen by the second parse, which finds the end
+/// of its tags the same way: comrak's own takes in the link behind this one.
+#[test]
+fn a_link_behind_a_tag_over_lines_in_a_footnote_is_read() {
+    for lines in [
+        "p\n\n[^1]: a\n    b <!-- x\n  [[q]] --> [[b]]\n",
+        "[^1]: a\n    b <!-- x\n[[q]] --> [[b]]\n",
+    ] {
+        for text in [lines.to_owned(), lines.replace('\n', "\r\n")] {
+            assert_eq!(written(&text), ["[[b]]"], "{text:?}");
+        }
+    }
+}
