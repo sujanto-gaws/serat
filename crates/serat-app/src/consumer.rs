@@ -40,7 +40,11 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use serat_core::{IndexError, LoadedNote, NoteSource, SourceEntry, VaultError, VaultPath};
+use serat_core::{
+    IndexCause, IndexError, IndexErrorKind, LoadedNote, NoteSource, SourceEntry, VaultError,
+    VaultPath,
+};
+use serat_index::WriterStatus;
 use serat_index::external::{CatchUp, ChangeSignal, Outcome, Reconciler};
 use serat_parse::CommonMarkParser;
 use serat_vault::{BulkRead, Vault};
@@ -56,6 +60,41 @@ const DEFERRED_CAP: usize = 4096;
 
 /// How long after a read gave up on a leased file it is tried again.
 const LEASE_RETRY: Duration = Duration::from_secs(60);
+
+/// How long the index must have been behind before it is said (#423).
+const BEHIND_AFTER: Duration = Duration::from_secs(10);
+/// The wait after a first failure, and the longest one (#423).
+const FAILING_FIRST: Duration = Duration::from_secs(1);
+const FAILING_CAP: Duration = Duration::from_secs(60);
+
+/// A round that failed and that no comparison has made up for since (architecture 3.1.2,
+/// rule 4).
+#[derive(Debug, Clone, Copy)]
+struct Failing {
+    since: Instant,
+    cause: IndexCause,
+    wait: Duration,
+    due: Instant,
+}
+
+/// What this opening knows of its index's health (#423).
+#[derive(Debug, Default)]
+struct Health {
+    failing: Option<Failing>,
+    /// The writer whose refused saves were last counted, and how many.
+    refused: Option<(Arc<WriterStatus>, u64)>,
+    /// The writer whose damage has been acted on.
+    damaged: Option<Arc<WriterStatus>>,
+    /// The one rebuild for damage of this opening has been asked for.
+    rebuild_spent: bool,
+    /// Damaged, and nothing more will be done about it.
+    stuck: bool,
+}
+
+/// Told that the index is damaged and is to be rebuilt.
+type OnDamage = Arc<dyn Fn() + Send + Sync>;
+/// Told on every tick why the index is behind, if it is.
+type OnBehind = Arc<dyn Fn(Option<IndexCause>) + Send + Sync>;
 
 /// `index://changed`, throttled (architecture 3.1 step 6) and numbered.
 ///
@@ -553,6 +592,20 @@ type CaughtUpHook = Arc<dyn Fn(bool) + Send + Sync>;
 
 /// Brings the index into agreement with the disk, for one open vault.
 pub struct Indexer {
+    health: Mutex<Health>,
+    on_damage: Mutex<Option<OnDamage>>,
+    on_behind: Mutex<Option<OnBehind>>,
+    /// Added to the clock `failing` and `behind` are timed by. Zero but in tests.
+    moved: Mutex<Duration>,
+    /// Whole-vault walks started. For tests.
+    #[cfg(test)]
+    walks: std::sync::atomic::AtomicUsize,
+    /// The error the next round is to end with. For tests.
+    #[cfg(test)]
+    round_error: Mutex<Option<IndexError>>,
+    /// Make every walk fail. For tests.
+    #[cfg(test)]
+    walk_fails: AtomicBool,
     vault: Arc<Vault>,
     slot: IndexHandleSlot,
     notifier: Arc<ChangeNotifier>,
@@ -590,6 +643,16 @@ impl Indexer {
     #[must_use]
     pub fn new(vault: Arc<Vault>, slot: IndexHandleSlot, notifier: Arc<ChangeNotifier>) -> Self {
         Self {
+            health: Mutex::default(),
+            on_damage: Mutex::new(None),
+            on_behind: Mutex::new(None),
+            moved: Mutex::default(),
+            #[cfg(test)]
+            walks: std::sync::atomic::AtomicUsize::default(),
+            #[cfg(test)]
+            round_error: Mutex::default(),
+            #[cfg(test)]
+            walk_fails: AtomicBool::default(),
             vault,
             slot,
             notifier,
@@ -665,9 +728,231 @@ impl Indexer {
         &self.notifier
     }
 
+    /// `None` with no handle, and while the writer holds a batch: nothing new is taken in
+    /// then, and no walk starts (architecture 3.1.2, rule 3).
     fn reconciler(&self) -> Option<Reconciler> {
         let guard = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
-        guard.as_ref().map(Reconciler::new)
+        guard
+            .as_ref()
+            .filter(|handle| !handle.writer_status().holding())
+            .map(Reconciler::new)
+    }
+
+    fn writer_status(&self) -> Option<Arc<WriterStatus>> {
+        let guard = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.as_ref().map(serat_index::IndexHandle::writer_status)
+    }
+
+    fn health(&self) -> std::sync::MutexGuard<'_, Health> {
+        self.health.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn now(&self) -> Instant {
+        Instant::now() + *self.moved.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Move the clock on. For tests.
+    #[cfg(test)]
+    pub(crate) fn advance(&self, by: Duration) {
+        *self.moved.lock().expect("moved") += by;
+    }
+
+    /// The next round ends with `error`, whatever it did. For tests.
+    #[cfg(test)]
+    pub(crate) fn fail_next_round(&self, error: IndexError) {
+        *self.round_error.lock().expect("round error") = Some(error);
+    }
+
+    fn walk(&self) -> Result<Vec<SourceEntry>, VaultError> {
+        #[cfg(test)]
+        if self.walk_fails.load(Ordering::SeqCst) {
+            return Err(VaultError::Io {
+                path: String::new(),
+                message: "a walk that fails".to_owned(),
+            });
+        }
+        self.vault.walk()
+    }
+
+    /// Call `f` when the index is damaged and to be rebuilt. It must not block.
+    pub fn on_damage(&self, f: impl Fn() + Send + Sync + 'static) {
+        *self
+            .on_damage
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(f));
+    }
+
+    /// Call `f` on every tick with why the index is behind, if it is.
+    pub fn on_behind(&self, f: impl Fn(Option<IndexCause>) + Send + Sync + 'static) {
+        *self
+            .on_behind
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(f));
+    }
+
+    /// Forget what was wrong: the index is tried again from the start (*Try again*).
+    pub fn reset_health(&self) {
+        *self.health() = Health::default();
+    }
+
+    /// A rebuild read everything into a new index.
+    pub(crate) fn index_rebuilt(&self) {
+        let mut health = self.health();
+        health.failing = None;
+        health.stuck = false;
+    }
+
+    /// The rebuild for damage kept the old index, and nothing more will end that.
+    pub(crate) fn damage_kept(&self) {
+        let writer = self.writer_status();
+        let mut health = self.health();
+        health.damaged = writer;
+        health.stuck = true;
+    }
+
+    /// Damage, wherever it was met: the handle is distrusted at once, so that a close from
+    /// now on has the next open rebuild; the first time in an opening it is rebuilt.
+    fn damage_met(&self) {
+        let writer = {
+            let mut guard = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(handle) = guard.as_mut() else {
+                return;
+            };
+            handle.distrust();
+            handle.writer_status()
+        };
+        {
+            let mut health = self.health();
+            if health
+                .damaged
+                .as_ref()
+                .is_some_and(|met| Arc::ptr_eq(met, &writer))
+            {
+                return;
+            }
+            health.damaged = Some(writer);
+            if std::mem::replace(&mut health.rebuild_spent, true) {
+                health.stuck = true;
+                return;
+            }
+        }
+        eprintln!("serat: the index is damaged; rebuilding it");
+        let hook = self
+            .on_damage
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    /// What the writer says of itself: damage, and saves it refused while it held a batch,
+    /// which a comparison finds once the batch is stored.
+    fn watch_writer(&self) {
+        let Some(writer) = self.writer_status() else {
+            return;
+        };
+        if writer.damaged() {
+            self.damage_met();
+        }
+        if writer.holding() {
+            return;
+        }
+        let refused = writer.refused_saves();
+        let more = {
+            let mut health = self.health();
+            let before = match &health.refused {
+                Some((of, count)) if Arc::ptr_eq(of, &writer) => *count,
+                _ => 0,
+            };
+            health.refused = Some((writer, refused));
+            refused > before
+        };
+        if more {
+            self.deferred().rescan = true;
+        }
+    }
+
+    /// Why search is behind, if it is: damage at once, else the first of the troubles that
+    /// has stood for [`BEHIND_AFTER`].
+    fn behind(&self) -> Option<IndexCause> {
+        // With no handle the state says what there is to say.
+        let troubles = self.writer_status()?.troubles();
+        let now = self.now();
+        let health = self.health();
+        if health.stuck {
+            return Some(IndexCause::Other);
+        }
+        [
+            troubles.batch.map(|t| (t.since, t.cause)),
+            health.failing.map(|f| (f.since, f.cause)),
+            troubles.recoercion.map(|t| (t.since, t.cause)),
+            troubles.extraction.map(|t| (t.since, t.cause)),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|(since, _)| now.saturating_duration_since(*since) >= BEHIND_AFTER)
+        .map(|(_, cause)| cause)
+    }
+
+    fn report_behind(&self) {
+        let hook = self
+            .on_behind
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(hook) = hook {
+            hook(self.behind());
+        }
+    }
+
+    /// A round failed. `comparison`: it compared the whole vault.
+    fn failed(&self, error: Option<&IndexError>, comparison: bool) {
+        if self.stopped() {
+            return;
+        }
+        // The rebuild reads everything again.
+        if error.is_some_and(|e| e.kind() == IndexErrorKind::Damaged) {
+            self.damage_met();
+            return;
+        }
+        // A held batch, a close or a rebuild is not a failure of the round's own. The
+        // comparison is owed, and runs as soon as there is something to run it.
+        let held = self.writer_status().is_some_and(|w| w.holding());
+        if held || matches!(error, Some(IndexError::WriterStopped | IndexError::Holding)) {
+            self.deferred().rescan = true;
+            return;
+        }
+        // A walk that fails has no SQLite code.
+        let cause = error.map_or(IndexCause::Other, IndexError::cause);
+        let now = self.now();
+        let mut health = self.health();
+        match &mut health.failing {
+            Some(failing) => {
+                failing.cause = cause;
+                if comparison {
+                    failing.wait = (failing.wait * 2).min(FAILING_CAP);
+                    failing.due = now + failing.wait;
+                }
+            }
+            None => {
+                eprintln!("serat: the index could not be brought up to date; trying again");
+                health.failing = Some(Failing {
+                    since: now,
+                    cause,
+                    wait: FAILING_FIRST,
+                    due: now + FAILING_FIRST,
+                });
+            }
+        }
+    }
+
+    /// A comparison went through: nothing is left to make up for.
+    fn compared(&self) {
+        if self.health().failing.take().is_some() {
+            eprintln!("serat: the index is up to date again");
+        }
     }
 
     /// Whether the previous session ended uncleanly, as the open index reports it.
@@ -689,14 +974,20 @@ impl Indexer {
 
     /// What a reconciliation did: tell the front end, or remember that the index may
     /// now disagree with the disk.
-    fn settle(&self, result: Result<Outcome, IndexError>) {
+    fn settle(&self, result: Result<Outcome, IndexError>, comparison: bool) {
+        #[cfg(test)]
+        let result = match self.round_error.lock().expect("round error").take() {
+            Some(error) => Err(error),
+            None => result,
+        };
         match result {
             // Nothing is announced here (ADR-0020 decision 3): a reconciliation that
             // changed the index did so through a committed batch, and the writer's commit
             // observer announced it after that commit.
+            Ok(_) if comparison => self.compared(),
             Ok(_) => {}
             // Partly submitted: the only safe reading is that a catch-up is owed.
-            Err(_) => self.deferred().rescan = true,
+            Err(error) => self.failed(Some(&error), comparison),
         }
     }
 
@@ -719,12 +1010,15 @@ impl Indexer {
         };
         let parser = CommonMarkParser::new();
         let vault = &*self.vault;
-        self.settle(reconciler.index_paths(
-            source,
-            &parser,
-            &|path, hash| vault.echo().take_echo(path, hash),
-            paths,
-        ));
+        self.settle(
+            reconciler.index_paths(
+                source,
+                &parser,
+                &|path, hash| vault.echo().take_echo(path, hash),
+                paths,
+            ),
+            false,
+        );
     }
 
     /// `VaultEvent::DirChanged(dir)`: one subtree.
@@ -747,12 +1041,15 @@ impl Indexer {
         let entries = match self.vault.walk_dir(dir) {
             Ok(entries) => entries,
             Err(_) => {
-                self.deferred().rescan = true;
+                self.failed(None, false);
                 return;
             }
         };
         let parser = CommonMarkParser::new();
-        self.settle(reconciler.reconcile_dir(&self.source(), &parser, dir, &entries));
+        self.settle(
+            reconciler.reconcile_dir(&self.source(), &parser, dir, &entries),
+            false,
+        );
     }
 
     /// `RescanRequired` or an overflow: the whole vault, mtimes included.
@@ -776,20 +1073,25 @@ impl Indexer {
     }
 
     fn rescan_with(&self, reconciler: &Reconciler) {
-        match self.vault.walk() {
+        #[cfg(test)]
+        self.walks.fetch_add(1, Ordering::SeqCst);
+        match self.walk() {
             Ok(entries) => {
                 let parser = CommonMarkParser::new();
-                self.settle(reconciler.catch_up(
-                    &self.bulk_source(),
-                    &parser,
-                    &entries,
-                    CatchUp::PathsAndMtime,
-                    // Compare only: ADR-0015 section 2 lets the open-time catch-up and a
-                    // finished rebuild move the window, nothing else.
-                    None,
-                ));
+                self.settle(
+                    reconciler.catch_up(
+                        &self.bulk_source(),
+                        &parser,
+                        &entries,
+                        CatchUp::PathsAndMtime,
+                        // Compare only: ADR-0015 section 2 lets the open-time catch-up and a
+                        // finished rebuild move the window, nothing else.
+                        None,
+                    ),
+                    true,
+                );
             }
-            Err(_) => self.deferred().rescan = true,
+            Err(_) => self.failed(None, true),
         }
     }
 
@@ -810,9 +1112,16 @@ impl Indexer {
     /// until a handle exists.
     pub fn retry_deferred(&self) {
         self.retry_leased(LEASE_RETRY);
+        // A comparison owed for a failure waits its turn; one owed for anything else is
+        // due now.
+        let now = self.now();
+        let failing_due = self
+            .health()
+            .failing
+            .is_some_and(|failing| now >= failing.due);
         {
             let deferred = self.deferred();
-            if deferred.paths.is_empty() && !deferred.rescan {
+            if deferred.paths.is_empty() && !deferred.rescan && !failing_due {
                 return;
             }
         }
@@ -826,7 +1135,7 @@ impl Indexer {
                 std::mem::take(&mut deferred.rescan),
             )
         };
-        if rescan {
+        if rescan || failing_due {
             self.rescan();
         } else {
             let paths: Vec<VaultPath> = paths.into_iter().collect();
@@ -909,14 +1218,17 @@ impl Indexer {
         if unclean {
             eprintln!("serat: the previous session did not close cleanly; comparing mtimes");
         }
-        self.settle(reconciler.catch_up(
-            &self.bulk_source(),
-            &parser,
-            entries,
-            CatchUp::PathsAndMtime,
-            Some(self.window_start_ms.load(Ordering::SeqCst)),
-        ));
-        self.replay_journal(&reconciler);
+        self.settle(
+            reconciler.catch_up(
+                &self.bulk_source(),
+                &parser,
+                entries,
+                CatchUp::PathsAndMtime,
+                Some(self.window_start_ms.load(Ordering::SeqCst)),
+            ),
+            true,
+        );
+        self.replay_journal();
         self.activity.touch();
         self.run_caught_up_hook(unclean);
     }
@@ -936,7 +1248,7 @@ impl Indexer {
     /// that was stopped mid-run (the vault is closing) skips the replay: whatever it
     /// left is found by the next open's catch-up, which compares every mtime, so the
     /// index self-heals (C-02).
-    fn replay_journal(&self, reconciler: &Reconciler) {
+    fn replay_journal(&self) {
         loop {
             let batch = {
                 let mut guard = self.journal();
@@ -950,24 +1262,40 @@ impl Indexer {
                     }
                 }
             };
+            // Asked before each round: a batch held meanwhile ends the replay, and what
+            // it had is owed as one comparison.
+            let Some(reconciler) = self.reconciler() else {
+                *self.journal() = None;
+                self.deferred().rescan = true;
+                return;
+            };
             if batch.rescan {
                 // Covers every path and directory in the batch.
-                self.rescan_with(reconciler);
+                self.rescan_with(&reconciler);
                 continue;
             }
             for dir in &batch.dirs {
-                self.reconcile_dir(reconciler, dir);
+                self.reconcile_dir(&reconciler, dir);
             }
             let paths: Vec<VaultPath> = batch.paths.into_iter().collect();
             let parser = CommonMarkParser::new();
-            self.settle(reconciler.index_paths(&self.source(), &parser, &|_, _| false, &paths));
+            self.settle(
+                reconciler.index_paths(&self.source(), &parser, &|_, _| false, &paths),
+                false,
+            );
         }
     }
 
     /// The consumer's tick: owed work, then the trailing `index://changed`. Returns when
     /// the tick next has something to do.
     pub fn tick(&self, now: Instant) -> Option<Instant> {
+        if !self.stopped() {
+            self.watch_writer();
+        }
         self.retry_deferred();
+        if !self.stopped() {
+            self.report_behind();
+        }
         self.notifier.poll(now)
     }
 }
@@ -1510,5 +1838,272 @@ mod tests {
 
     fn indexer_for(dir: &std::path::Path) -> (Indexer, Arc<Mutex<Vec<u64>>>) {
         indexer(dir, slot_with(dir))
+    }
+
+    /// #423 (architecture 3.1.2, rules 3, 4 and 6).
+    mod health {
+        use super::*;
+        use serat_core::IndexOp;
+        use serat_index::FaultInjector;
+
+        const SECOND: Duration = Duration::from_secs(1);
+
+        /// An indexer over a vault whose open-time catch-up has run.
+        fn caught_up(name: &str) -> (std::path::PathBuf, Indexer, FaultInjector) {
+            let dir = vault_dir(name);
+            let (indexer, _) = observed_indexer(&dir);
+            indexer.walk_started();
+            indexer.catch_up(&walk(&indexer));
+            let faults = with_handle(&indexer, IndexHandle::fault_injector);
+            (dir, indexer, faults)
+        }
+
+        fn with_handle<T>(indexer: &Indexer, f: impl FnOnce(&IndexHandle) -> T) -> T {
+            f(indexer
+                .slot
+                .lock()
+                .expect("slot")
+                .as_ref()
+                .expect("a handle"))
+        }
+
+        fn status(indexer: &Indexer) -> Arc<WriterStatus> {
+            indexer.writer_status().expect("a handle")
+        }
+
+        fn walks(indexer: &Indexer) -> usize {
+            indexer.walks.load(Ordering::SeqCst)
+        }
+
+        fn tick(indexer: &Indexer) {
+            indexer.tick(Instant::now());
+        }
+
+        fn wait_stored(status: &WriterStatus) {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while status.holding() {
+                assert!(Instant::now() < deadline, "still held");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        /// With the disk full: a change the writer cannot store, so that it holds it.
+        fn hold(dir: &std::path::Path, indexer: &Indexer, faults: &FaultInjector) {
+            faults.fail_every_commit_with(13);
+            std::fs::write(dir.join("a.md"), "# a, held\n").expect("write");
+            indexer.index_paths(&[p("a.md")]);
+            assert!(status(indexer).holding(), "not held");
+        }
+
+        fn locked() -> IndexError {
+            IndexError::Sqlite {
+                message: "database is locked".to_owned(),
+                code: Some(5),
+            }
+        }
+
+        fn failing(indexer: &Indexer) -> Option<(Duration, IndexCause)> {
+            indexer.health().failing.map(|f| (f.wait, f.cause))
+        }
+
+        /// TC-216: nothing new is taken in and no walk starts while a batch is held, and
+        /// one comparison finds everything afterwards.
+        #[test]
+        fn a_held_batch_leaves_one_comparison_owed_and_starts_no_walk() {
+            let (dir, indexer, faults) = caught_up("held");
+            let old = hash_of(&dir, "b.md");
+            hold(&dir, &indexer, &faults);
+
+            std::fs::write(dir.join("b.md"), "# b, while held\n").expect("write");
+            let many: Vec<VaultPath> = (0..5000).map(|i| p(&format!("n{i}.md"))).collect();
+            indexer.index_paths(&many);
+            indexer.index_paths(&[p("b.md")]);
+            indexer.rescan();
+            for _ in 0..3 {
+                tick(&indexer);
+            }
+            assert!(indexer.rescan_owed());
+            assert!(indexer.deferred().paths.is_empty());
+            assert_eq!(walks(&indexer), 0);
+            assert!(failing(&indexer).is_none(), "a held batch is not `failing`");
+
+            faults.stop_failing();
+            wait_stored(&status(&indexer));
+            tick(&indexer);
+            tick(&indexer);
+            assert_eq!(walks(&indexer), 1);
+            assert!(!indexer.rescan_owed());
+            assert_ne!(hash_of(&dir, "b.md"), old);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// TC-216: a save the writer refused is found, with nothing else to say of it.
+        #[test]
+        fn a_refused_submit_owes_a_comparison_once_the_batch_is_stored() {
+            let (dir, indexer, faults) = caught_up("refused");
+            hold(&dir, &indexer, &faults);
+            let writer = with_handle(&indexer, IndexHandle::writer);
+            assert!(matches!(
+                writer.submit(IndexOp::Remove { path: p("b.md") }),
+                Err(IndexError::Holding)
+            ));
+            // As if nothing else had owed one.
+            indexer.deferred().rescan = false;
+            tick(&indexer);
+            assert!(!indexer.rescan_owed(), "not while held");
+
+            faults.stop_failing();
+            wait_stored(&status(&indexer));
+            tick(&indexer);
+            assert_eq!(walks(&indexer), 1);
+            tick(&indexer);
+            assert_eq!(walks(&indexer), 1, "once per refusal");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// TC-217: only a failing rescan lengthens the wait, and only one that succeeds
+        /// ends it.
+        #[test]
+        fn failing_rescans_wait_longer_each_time_up_to_a_minute() {
+            let (dir, indexer, _) = caught_up("backoff");
+            indexer.walk_fails.store(true, Ordering::SeqCst);
+            indexer.rescan();
+            assert_eq!(failing(&indexer), Some((SECOND, IndexCause::Other)));
+            tick(&indexer);
+            assert_eq!(walks(&indexer), 1, "not before it is due");
+
+            let mut wait = SECOND;
+            for expected in [2, 4, 8, 16, 32, 60, 60] {
+                let before = walks(&indexer);
+                indexer.advance(wait);
+                tick(&indexer);
+                assert_eq!(walks(&indexer), before + 1);
+                wait = Duration::from_secs(expected);
+                assert_eq!(failing(&indexer), Some((wait, IndexCause::Other)));
+            }
+
+            // The watcher's rescan runs at once.
+            let before = walks(&indexer);
+            indexer.rescan();
+            assert_eq!(walks(&indexer), before + 1);
+
+            indexer.walk_fails.store(false, Ordering::SeqCst);
+            indexer.advance(Duration::from_secs(60));
+            tick(&indexer);
+            assert!(failing(&indexer).is_none());
+            indexer.walk_fails.store(true, Ordering::SeqCst);
+            indexer.rescan();
+            assert_eq!(failing(&indexer), Some((SECOND, IndexCause::Other)));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// TC-217, TC-230: a round over paths sets the mark, and then neither doubles
+        /// nor removes it.
+        #[test]
+        fn a_round_over_paths_neither_lengthens_nor_ends_the_wait() {
+            let (dir, indexer, _) = caught_up("paths");
+            std::fs::write(dir.join("a.md"), "# a, once\n").expect("write");
+            indexer.fail_next_round(locked());
+            indexer.index_paths(&[p("a.md")]);
+            assert_eq!(failing(&indexer), Some((SECOND, IndexCause::Locked)));
+
+            indexer.fail_next_round(locked());
+            indexer.index_paths(&[p("a.md")]);
+            assert_eq!(failing(&indexer), Some((SECOND, IndexCause::Locked)));
+            std::fs::write(dir.join("b.md"), "# b, once\n").expect("write");
+            let old = hash_of(&dir, "b.md");
+            indexer.index_paths(&[p("b.md")]);
+            assert_ne!(hash_of(&dir, "b.md"), old, "rounds over paths go on");
+            assert_eq!(failing(&indexer), Some((SECOND, IndexCause::Locked)));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// TC-230: a rescan owed for a held batch does not wait for an older mark, and a
+        /// stopped writer sets none.
+        #[test]
+        fn a_held_batch_and_a_stopped_writer_are_not_failing() {
+            let (dir, indexer, faults) = caught_up("not-failing");
+            indexer.fail_next_round(IndexError::WriterStopped);
+            indexer.rescan();
+            assert!(failing(&indexer).is_none());
+            assert!(indexer.rescan_owed());
+            tick(&indexer);
+            assert!(!indexer.rescan_owed());
+
+            indexer.walk_fails.store(true, Ordering::SeqCst);
+            indexer.rescan();
+            indexer.walk_fails.store(false, Ordering::SeqCst);
+            indexer.health().failing.as_mut().expect("failing").due =
+                Instant::now() + Duration::from_secs(3600);
+            hold(&dir, &indexer, &faults);
+            assert_eq!(failing(&indexer), Some((SECOND, IndexCause::Other)));
+            let before = walks(&indexer);
+            faults.stop_failing();
+            wait_stored(&status(&indexer));
+            tick(&indexer);
+            assert_eq!(walks(&indexer), before + 1);
+            assert!(failing(&indexer).is_none());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// TC-230: `Holding` is a held batch, also when it has been stored by the time the
+        /// round's end is looked at.
+        #[test]
+        fn a_round_that_ends_with_holding_is_not_failing() {
+            let (dir, indexer, _) = caught_up("holding");
+            indexer.fail_next_round(IndexError::Holding);
+            indexer.index_paths(&[p("a.md")]);
+            assert!(!status(&indexer).holding());
+            assert!(failing(&indexer).is_none());
+            assert!(indexer.rescan_owed());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// TC-227: the opening's catch-up does not run over a held batch, and the window
+        /// stays where it was.
+        #[test]
+        fn the_opening_catch_up_waits_for_a_held_batch_and_leaves_the_window() {
+            let (dir, indexer, faults) = caught_up("catch-up-held");
+            let window = |i: &Indexer| with_handle(i, |h| h.caught_up_from_ms().expect("window"));
+            let before = window(&indexer);
+            hold(&dir, &indexer, &faults);
+            indexer.window_opened(i64::MAX / 2);
+            indexer.walk_started();
+            std::fs::write(dir.join("c.md"), "# c\n").expect("write");
+            indexer.catch_up(&walk(&indexer));
+            tick(&indexer);
+            assert_eq!(walks(&indexer), 0);
+            assert!(indexer.journal().is_none());
+
+            faults.stop_failing();
+            wait_stored(&status(&indexer));
+            tick(&indexer);
+            assert_eq!(walks(&indexer), 1);
+            assert!(hash_of(&dir, "c.md").is_some());
+            assert_eq!(window(&indexer), before);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// TC-220: ten seconds before anything is said, then the first of what stands.
+        #[test]
+        fn behind_is_said_after_ten_seconds_and_in_order() {
+            let (dir, indexer, faults) = caught_up("behind");
+            assert_eq!(indexer.behind(), None);
+            indexer.fail_next_round(locked());
+            indexer.index_paths(&[p("a.md")]);
+            indexer.advance(Duration::from_secs(9));
+            assert_eq!(indexer.behind(), None);
+            indexer.advance(SECOND);
+            assert_eq!(indexer.behind(), Some(IndexCause::Locked));
+
+            // A held batch is first in the order, once it has stood as long.
+            hold(&dir, &indexer, &faults);
+            assert_eq!(indexer.behind(), Some(IndexCause::DiskFull));
+            faults.stop_failing();
+            wait_stored(&status(&indexer));
+            tick(&indexer);
+            assert_eq!(indexer.behind(), None);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }

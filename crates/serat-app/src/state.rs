@@ -488,6 +488,9 @@ pub(crate) struct OpenHooks {
     /// Paths the opened vault treats as online-only (ADR-0018 C9).
     #[cfg(test)]
     pub(crate) not_local: Option<Marked>,
+    /// Called on the thread that rebuilds a damaged index, before it looks at the vault.
+    #[cfg(test)]
+    pub(crate) before_damage_rebuild: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Runs on a download's thread before each chunk, with the bytes read so far.
     #[cfg(test)]
     pub(crate) hydrate_chunk: Option<crate::hydrate::ChunkHook>,
@@ -547,8 +550,14 @@ impl OpenVault {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
-        if let Some(handle) = handle
-            && let Err(err) = handle.close()
+        if let Some(mut handle) = handle
+            && let Err(err) = {
+                // Damage the writer met since the last tick is remembered too.
+                if handle.writer_status().damaged() {
+                    handle.distrust();
+                }
+                handle.close()
+            }
         {
             eprintln!("serat: the index did not close cleanly: {err}");
         }
@@ -1258,6 +1267,40 @@ impl AppState {
             extraction: Arc::downgrade(&extraction),
             detached: Arc::clone(&self.detached),
         };
+        // #423: what the consumer learns of the index's health.
+        let told = Arc::downgrade(&publisher);
+        indexer.on_behind(move |cause| {
+            if let Some(publisher) = told.upgrade() {
+                publisher.set_behind(cause.map(behind_cause));
+            }
+        });
+        let (damaged, damaged_checks) = (weak_parts.clone(), Arc::clone(&checks));
+        #[cfg(test)]
+        let held = self.hooks.before_damage_rebuild.clone();
+        indexer.on_damage(move || {
+            let (weak, checks) = (damaged.clone(), Arc::clone(&damaged_checks));
+            #[cfg(test)]
+            let held = held.clone();
+            let spawned = std::thread::Builder::new()
+                .name("serat-damage-rebuild".to_owned())
+                .spawn(move || {
+                    #[cfg(test)]
+                    if let Some(hook) = held {
+                        hook();
+                    }
+                    // Nothing for a vault that has closed: the next open rebuilds.
+                    let Some(parts) = weak.live(&checks) else {
+                        return;
+                    };
+                    if let Err(err) = rebuild_open_index(&parts, crate::ipc::RebuildReason::Corrupt)
+                    {
+                        eprintln!("serat: the damaged index was not rebuilt: {err:?}");
+                    }
+                });
+            if let Err(err) = spawned {
+                eprintln!("serat: the rebuild of the damaged index could not start: {err}");
+            }
+        });
         let hook_checks = Arc::clone(&checks);
         let timing = self.check_timing;
         let extracting = Arc::downgrade(&extraction);
@@ -1825,6 +1868,7 @@ impl AppState {
                 wal_pinned_bytes: None,
                 index_check_problems: None,
                 not_local: None,
+                behind: None,
                 extraction: None,
             },
         }
@@ -2863,6 +2907,8 @@ impl AppState {
         extraction.resume();
         watch.ask();
         // Whatever changed while there was no index is found by comparing everything.
+        // #423: a press is somebody asking, so everything starts afresh.
+        indexer.reset_health();
         indexer.owe_rescan();
         publisher.publish(IndexState::Opening { reason: None });
         // After `Opening`: this sends the status again, and it described the old index.
@@ -3103,6 +3149,18 @@ impl AppState {
     }
 }
 
+/// serat-index's cause in the contract's terms.
+fn behind_cause(cause: serat_core::IndexCause) -> crate::ipc::BehindCause {
+    use crate::ipc::BehindCause;
+    use serat_core::IndexCause as Core;
+    match cause {
+        Core::Locked => BehindCause::Locked,
+        Core::DiskFull => BehindCause::DiskFull,
+        Core::ReadOnly => BehindCause::ReadOnly,
+        Core::Other => BehindCause::Other,
+    }
+}
+
 /// Everything a rebuild of the open vault's index needs, so it can run from a thread that
 /// holds no `AppState` (task #69).
 #[derive(Clone)]
@@ -3203,6 +3261,8 @@ fn rebuild_open_index(
         })?;
     // Closed just now: nobody to rebuild for, and the next opening is waiting.
     if publisher.is_retired() {
+        // Exit retires before it stops the queue: the queue goes before its writer does.
+        parts.extraction.pause();
         // A damaged index is not marked clean.
         if matches!(reason, crate::ipc::RebuildReason::Corrupt) {
             handle.distrust();
@@ -3235,6 +3295,7 @@ fn rebuild_open_index(
             }
             search.epoch.fetch_add(1, Ordering::SeqCst);
             search.resume();
+            indexer.index_rebuilt();
             // `Ready` after `Rebuilding` starts a new queue.
             parts.extraction.resume();
             publisher.publish(IndexState::Ready { note_count });
@@ -3263,6 +3324,9 @@ fn rebuild_open_index(
             parts.extraction.resume();
             // A reconciliation round that met the removal gave up part way.
             indexer.owe_rescan_after_rebuild();
+            if matches!(reason, crate::ipc::RebuildReason::Corrupt) {
+                indexer.damage_kept();
+            }
             publisher.publish(IndexState::Ready { note_count });
             indexer.notifier().changed();
             Err(IpcError::Io {
@@ -8796,6 +8860,8 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod health_tests;
 #[cfg(test)]
 mod hydrate_tests;
 #[cfg(test)]

@@ -185,10 +185,16 @@ fn a_rebuild_for_a_vault_that_has_just_closed_only_closes_the_index() {
         let (state, dir) = opened(&format!("retired-{marked_clean}"));
         let parts = state.rebuild_parts().expect("open");
         let (publisher, slot) = (Arc::clone(&parts.publisher), Arc::clone(&parts.slot));
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !parts.extraction.is_running() {
+            assert!(Instant::now() < deadline, "the extraction queue never ran");
+            std::thread::yield_now();
+        }
         // As a close does, before it takes the handle.
         publisher.retire();
         rebuild_open_index(&parts, reason).expect("nothing to do");
         assert!(slot.lock().expect("slot").is_none());
+        assert!(!parts.extraction.is_running(), "left over a closed writer");
         assert!(matches!(
             state.index_status().state,
             IndexState::Ready { .. }

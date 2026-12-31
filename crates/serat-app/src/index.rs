@@ -37,7 +37,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::ipc::{
-    ExtractionStatus, IndexState, IndexStatus, OpeningReason, REFUSED_NAMES_CAP, RebuildReason,
+    BehindCause, ExtractionStatus, IndexState, IndexStatus, OpeningReason, REFUSED_NAMES_CAP,
+    RebuildReason,
 };
 use crate::startup::Startup;
 
@@ -91,6 +92,8 @@ pub struct StatusPublisher<S> {
     check_problems: std::sync::atomic::AtomicU32,
     /// The online-only count; `u64::MAX` until the index has been read.
     not_local: std::sync::atomic::AtomicU64,
+    /// 0: not behind.
+    behind: std::sync::atomic::AtomicU8,
     /// The extraction queue's state, once it has been started (task #294).
     extraction: Mutex<Option<ExtractionStatus>>,
     /// Serialises building a status and handing it to the sink (task #144 review): two
@@ -174,6 +177,7 @@ impl<S: StatusSink> StatusPublisher<S> {
             refusal_flush_pending: std::sync::atomic::AtomicBool::new(false),
             check_problems: std::sync::atomic::AtomicU32::new(0),
             not_local: std::sync::atomic::AtomicU64::new(u64::MAX),
+            behind: std::sync::atomic::AtomicU8::new(0),
             extraction: Mutex::new(None),
             emit_lock: Mutex::new(()),
             on_ready: Mutex::new(None),
@@ -339,7 +343,37 @@ impl<S: StatusSink> StatusPublisher<S> {
             wal_pinned_bytes: self.wal_pinned_bytes(),
             index_check_problems: self.check_problems(),
             not_local: self.not_local(),
+            behind: self.behind(&inner.state),
             extraction: self.extraction(),
+        }
+    }
+
+    /// Record why search is behind, or that it is not, and send the status when that
+    /// changes (#423).
+    pub fn set_behind(&self, cause: Option<BehindCause>) {
+        let code = match cause {
+            None => 0,
+            Some(BehindCause::Locked) => 1,
+            Some(BehindCause::DiskFull) => 2,
+            Some(BehindCause::ReadOnly) => 3,
+            Some(BehindCause::Other) => 4,
+        };
+        if self.behind.swap(code, Ordering::SeqCst) != code {
+            self.re_emit();
+        }
+    }
+
+    /// `IndexStatus::behind`: only a `Ready` index is said to be behind.
+    fn behind(&self, state: &IndexState) -> Option<BehindCause> {
+        if !matches!(state, IndexState::Ready { .. }) {
+            return None;
+        }
+        match self.behind.load(Ordering::SeqCst) {
+            1 => Some(BehindCause::Locked),
+            2 => Some(BehindCause::DiskFull),
+            3 => Some(BehindCause::ReadOnly),
+            4 => Some(BehindCause::Other),
+            _ => None,
         }
     }
 
@@ -483,6 +517,10 @@ impl<S: StatusSink> StatusPublisher<S> {
         {
             observer(&state);
         }
+        // What was behind was the index that is going; the next tick says anew.
+        if !matches!(state, IndexState::Ready { .. }) {
+            self.behind.store(0, Ordering::SeqCst);
+        }
 
         let emitting = self.emit_guard();
         let ended = is_terminal(&state).then_some(matches!(state, IndexState::Ready { .. }));
@@ -514,6 +552,7 @@ impl<S: StatusSink> StatusPublisher<S> {
                 wal_pinned_bytes: self.wal_pinned_bytes(),
                 index_check_problems: self.check_problems(),
                 not_local: self.not_local(),
+                behind: self.behind(&inner.state),
                 extraction: self.extraction(),
             }
         };
