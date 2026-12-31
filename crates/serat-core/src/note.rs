@@ -63,7 +63,7 @@ pub struct ParsedNote {
     pub tasks: Vec<Task>,
     /// What the note declares, if it is a type note (ADR-0021).
     pub declaration: Option<Box<Declaration>>,
-    /// Frontmatter values that were refused or read only in part. Not indexed.
+    /// Frontmatter values that were refused or read only in part (`fields_refused`).
     #[serde(default)]
     pub refused: Vec<RefusedValue>,
     /// What the frontmatter says, for full-text search. Not one of `blocks`, so no

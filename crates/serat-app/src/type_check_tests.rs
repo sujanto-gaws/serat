@@ -296,9 +296,9 @@ fn warning_bytes(warnings: &[TypeWarning]) -> usize {
             64 + match warning {
                 TypeWarning::NotCoercible { field, value, .. }
                 | TypeWarning::NotInValues { field, value } => field.len() + value.len(),
-                TypeWarning::Missing { field } | TypeWarning::SeveralValues { field, .. } => {
-                    field.len()
-                }
+                TypeWarning::Missing { field }
+                | TypeWarning::Unreadable { field, .. }
+                | TypeWarning::SeveralValues { field, .. } => field.len(),
                 TypeWarning::TypeCase { written, declared } => written.len() + declared.len(),
             }
         })

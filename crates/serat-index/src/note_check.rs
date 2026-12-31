@@ -53,12 +53,13 @@ const TYPE_NOTE_ROW: &str = "SELECT name, problems_json, spec_json IS NOT NULL A
 const DECLARATIONS: &str = "SELECT name, spec_json FROM types WHERE active = 1 ORDER BY name";
 
 /// Every statement of the two reads, by name, for the plan check.
-pub const STATEMENTS: [(&str, &str); 7] = [
+pub const STATEMENTS: [(&str, &str); 8] = [
     ("note_check note", NOTE),
     ("note_check spec", registry::SPEC),
     ("note_check names", registry::ACTIVE_NAMES),
     ("note_check stale", registry::STALE),
     ("note_check values", registry::NOTE_VALUES),
+    ("note_check refused", registry::REFUSED),
     ("note_check type note", TYPE_NOTE_ROW),
     ("type_registry", DECLARATIONS),
 ];
@@ -256,7 +257,7 @@ fn type_note_problems(
             message: format!("note {note_id} has `type: {TYPE_NOTE}` and no `types` row"),
         });
     };
-    let mut problems: Vec<String> = serde_json::from_str(&stored).map_err(registry::json_error)?;
+    let mut problems = registry::problem_texts(&stored)?;
     let derived = registry::derived_problem(&name, shadowed);
     problems.truncate(MAX_PROBLEMS - usize::from(derived.is_some()));
     problems.extend(derived);

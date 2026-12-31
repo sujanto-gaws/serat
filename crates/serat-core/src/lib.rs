@@ -61,7 +61,7 @@ pub use note::{
 };
 pub use path::{Platform, VaultPath};
 pub use refused::{RefusalReason, RefusedKey, RefusedValue, is_key};
-pub use schema::{Declaration, FieldSpec, SchemaProvider, TypeSpec, Violation};
+pub use schema::{Declaration, FieldSpec, Problem, SchemaProvider, TypeSpec, Violation};
 pub use span::ByteRange;
 pub use task::Task;
 pub use traits::{EchoGuard, IndexWriter, NoteParser, NoteSource};

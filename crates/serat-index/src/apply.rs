@@ -318,6 +318,18 @@ fn upsert_note(
         };
         insert_field(tx, note_id, block_id, field, declared)?;
     }
+    // The keys a type could declare whose values were not read (#379).
+    for refusal in &parsed.refused {
+        let Some(key) = refusal.declarable_key() else {
+            continue;
+        };
+        tx.prepare_cached(
+            "INSERT OR IGNORE INTO fields_refused (note_id, key, reason) VALUES (?1, ?2, ?3)",
+        )
+        .map_err(sqlite)?
+        .execute(params![note_id, key, refusal.reason.name()])
+        .map_err(sqlite)?;
+    }
     let frontmatter_fields: Vec<&Field> = parsed
         .fields
         .iter()

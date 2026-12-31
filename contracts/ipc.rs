@@ -1301,18 +1301,10 @@ pub enum TypeCheck {
     /// It has no `type`, or no declaration of that name is in force. Not an error
     /// (ADR-0021 decision 2). `warnings` can hold one `type_case`.
     Undeclared,
-    /// Checked against the declaration in force, as far as the index could read both.
-    /// Three things give no warning of their own until task #379 (architecture.md, open
-    /// design questions):
-    ///
-    /// * A frontmatter value the reader refuses, for example a map below the key, or a
-    ///   list with an item that is a map or an unquoted `[[Link]]`. The key then counts
-    ///   as absent: `missing` if it is required, otherwise nothing.
-    /// * A frontmatter value that is read in part, for example one that continues on
-    ///   the next line, plain or quoted, or a block text (`|`, `>`). Only what is on
-    ///   the key's own line is checked.
-    /// * An entry the type note declares wrongly. That field is not checked, and only
-    ///   the type note says so (`type_note`).
+    /// Checked against the declaration in force. A frontmatter value the index could
+    /// not read, or only in part, is `unreadable`. One thing gives no warning: an entry
+    /// the type note declares wrongly is not checked, and only the type note says so
+    /// (`type_note`).
     Checked,
     /// The type's notes are being re-coerced, so `warnings` is empty and says nothing.
     /// Ask again on `index://changed`.
@@ -1323,6 +1315,27 @@ pub enum TypeCheck {
         /// most 200, each cut to 500 characters. Empty when it is good.
         problems: Vec<String>,
     },
+}
+
+/// Why a frontmatter value was not read as written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum RefusalReason {
+    /// A map below its key or as a list item, a list inside a list, or uneven
+    /// indentation.
+    Nested,
+    /// An unquoted `[[Link]]` as a list item.
+    UnquotedLink,
+    /// A block text, `|` or `>`.
+    BlockText,
+    /// A value that continues below its key's line, or a flow list left open.
+    Continued,
+    /// Text after a closing quote, or a quote that never closes.
+    Quote,
+    /// Another form Serat does not read: an anchor, alias or tag in a list item or
+    /// below its key, a reserved first character, or `key:value` with no space.
+    Syntax,
 }
 
 /// One thing a note's type says is wrong with it. Fields on task lines are never
@@ -1342,8 +1355,8 @@ pub enum TypeWarning {
         /// What the type declares.
         expected: DeclaredKind,
     },
-    /// A required field the note does not have, or has with a value the index could not
-    /// read (see `TypeCheck::Checked`).
+    /// A required field the note does not have. One written and not read is
+    /// `unreadable` instead.
     Missing {
         /// The key.
         field: String,
@@ -1361,6 +1374,15 @@ pub enum TypeWarning {
         field: String,
         /// How many the note has.
         count: u32,
+    },
+    /// The frontmatter has a value for the key that could not be read, or only in
+    /// part. The key has no property from it. For a field the type declares, this
+    /// stands in place of `missing`; for `type`, the note is not checked at all.
+    Unreadable {
+        /// The key.
+        field: String,
+        /// Why.
+        reason: RefusalReason,
     },
     /// No type has the note's `type` as its name, but one differs only in case.
     TypeCase {

@@ -135,9 +135,9 @@ PRAGMA synchronous = NORMAL;
 -- INDEX_VERSION a list of version and hash of what a fixed set of notes derives; a test
 -- compares it.
 -- Built too: the words of frontmatter values in full-text search, one `frontmatter` block a
--- note (#380; FR-STR-01, US-09).
--- NOT BUILT: #379's refused frontmatter values and keys,
--- and #397 (with CRLF line endings a wikilink no longer runs across a blank line;
+-- note (#380; FR-STR-01, US-09). fields_refused, the key that ends at a colon followed by
+-- a space, and typed problems_json (#379; FR-STR-01, FR-STR-05, US-09).
+-- NOT BUILT: #397 (with CRLF line endings a wikilink no longer runs across a blank line;
 -- derivation only; FR-NAV-01, FR-STR-04).
 PRAGMA user_version = 20;
 
@@ -372,6 +372,20 @@ CREATE TABLE fields (
     CHECK ((byte_start IS NULL) = (byte_end IS NULL)),
     CHECK (byte_start IS NULL OR byte_end >= byte_start)
 );
+
+-- ----------------------------------------------------------------------------
+-- fields_refused — a key whose frontmatter value was not read, or only in part
+-- (#379; FR-STR-01, US-09). Such a key has no frontmatter row in `fields`. Only keys a
+-- type can declare, and `type`, are kept: nothing can ask for another. It is not a row
+-- in `fields`, which every pivot and filter would have to exclude.
+-- ----------------------------------------------------------------------------
+CREATE TABLE fields_refused (
+    note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+    key     TEXT    NOT NULL,
+    reason  TEXT    NOT NULL CHECK (reason IN
+                ('nested','unquoted_link','block_text','continued','quote','syntax')),
+    PRIMARY KEY (note_id, key)
+) WITHOUT ROWID;
 
 -- ----------------------------------------------------------------------------
 -- types — one row per type note (FR-STR-01, FR-STR-02; ADR-0021, architecture §4.6)

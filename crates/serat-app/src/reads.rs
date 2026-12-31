@@ -29,8 +29,8 @@ use serat_index::{NoteCheck, TypeCheck as CoreTypeCheck, TypeList, index_path, r
 use crate::index::{HandleEpoch, index_dir_for};
 use crate::ipc::{
     Backlink, BlockLocation, DeclaredKind, ExtractedLocation, HitLocation, IndexRead, IndexState,
-    LinkResolution, Locator, NotLocalEntry, NotLocalList, NoteAnchors, NoteWarnings, SearchHit,
-    SearchOutcome, SwitcherCorpus, TreeEntryKind, TypeCheck, TypeDeclaration, TypeField,
+    LinkResolution, Locator, NotLocalEntry, NotLocalList, NoteAnchors, NoteWarnings, RefusalReason,
+    SearchHit, SearchOutcome, SwitcherCorpus, TreeEntryKind, TypeCheck, TypeDeclaration, TypeField,
     TypeRegistry, TypeWarning,
 };
 
@@ -697,6 +697,17 @@ fn map_violation(violation: Violation) -> TypeWarning {
             expected: map_declared(expected),
         },
         Violation::Missing { field } => TypeWarning::Missing { field },
+        Violation::Unreadable { field, reason } => TypeWarning::Unreadable {
+            field,
+            reason: match reason {
+                serat_core::RefusalReason::Nested => RefusalReason::Nested,
+                serat_core::RefusalReason::UnquotedLink => RefusalReason::UnquotedLink,
+                serat_core::RefusalReason::BlockText => RefusalReason::BlockText,
+                serat_core::RefusalReason::Continued => RefusalReason::Continued,
+                serat_core::RefusalReason::Quote => RefusalReason::Quote,
+                serat_core::RefusalReason::Syntax => RefusalReason::Syntax,
+            },
+        },
         Violation::NotInValues { field, value } => TypeWarning::NotInValues { field, value },
         Violation::SeveralValues { field, count } => TypeWarning::SeveralValues { field, count },
         Violation::TypeCase { written, declared } => TypeWarning::TypeCase { written, declared },

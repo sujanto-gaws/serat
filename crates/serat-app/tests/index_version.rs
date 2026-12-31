@@ -73,7 +73,7 @@ const NOTES: &[(&str, &[u8])] = &[
     // Refused forms (#379): each gives no property and its key no field.
     (
         "refused.md",
-        b"---\ndue:2026-01-01\n---\n",
+        b"---\ndue:2026-01-01\np:\n- [[A]]\nc: a\n  b\n---\n",
     ),
     // Structure: headings, block refs, tasks, embeds, markdown links.
     (
