@@ -81,7 +81,6 @@ fn a_map_below_a_key_is_nested() {
     lost("k:\n  a:\n    b: 1\n", Nested);
     lost("k:\n  \"a b\": 1\n", Nested);
     lost("k:\n  {a: 1}\n", Nested);
-    part("k: {a: 1}\n", Nested, "{a: 1}");
 }
 
 #[test]
@@ -94,6 +93,10 @@ fn a_list_is_lost_to_each_kind_of_item_and_its_other_items_with_it() {
     list("k:\n  - \"a\": 1\n", &[(Nested, 1)]);
     list("k:\n  - ok\n  - [[Some Note]]\n", &[(UnquotedLink, 1)]);
     list("k:\n  - \"open\n  - ok\n", &[(Quote, 1)]);
+    list("k:\n  - \"open\n    on\n", &[(Quote, 1)]);
+    // A line starting `#` inside a quote is its text.
+    list("k:\n  - \"open\n    # a\"\n  - ok\n", &[(Continued, 1)]);
+    list("k:\n  -\n    \"open\n", &[(Quote, 1)]);
     list("k:\n  - \"open\n", &[(Quote, 1)]);
     list("k:\n  - \"a\" b\n", &[(Quote, 1)]);
     list("k:\n  - 'a'b\n", &[(Quote, 1)]);
@@ -165,6 +168,12 @@ fn a_quoted_value_that_continues_is_cut_with_its_opening_quote() {
 #[test]
 fn quotes_that_never_close_or_are_followed_by_text() {
     part("k: \"abc\n", Quote, "\"abc");
+    // Never closed, with lines below: `quote`, not `continued`.
+    part("k: \"abc\n  def\n", Quote, "\"abc");
+    part("k: 'abc\n  it''s\n", Quote, "'abc");
+    lost("k:\n  \"abc\n", Quote);
+    lost("k:\n  \"abc\n  def\n", Quote);
+    assert_eq!(continued_quoted("k: \"abc\n  def\n"), 0);
     part("k: \"a\" b\n", Quote, "\"a\" b");
     part("k: \"yes\" and \"no\"\n", Quote, "\"yes\" and \"no\"");
     part("k: 'a' 'b'\n", Quote, "'a' 'b'");
@@ -175,12 +184,17 @@ fn quotes_that_never_close_or_are_followed_by_text() {
 
 #[test]
 fn anchors_tags_and_reserved_characters_are_syntax() {
-    for value in [
-        "&a x", "*a", "!!str x", "!tag", "%x", "@x", "`x`", "- a", "? a", "-",
-    ] {
+    // On the key's line these are read as the text written, and refused nowhere.
+    for value in ["{a: b}", "{a: 1", "&x one", "*x", "!t one", "!!str x"] {
+        let yaml = format!("k: {value}\n");
+        assert_eq!(report(&yaml), [], "{value}");
+        assert_eq!(stored(&yaml, "k"), Some(vec![value.to_owned()]), "{value}");
+    }
+    for value in ["%x", "@x", "`x`", "- a", "? a", "-"] {
         part(&format!("k: {value}\n"), Syntax, value);
     }
     lost("k:\n  [a, b]\n", Continued);
+    lost("k:\n  [[A]]\n", Continued);
     lost("k:\n  &x\n", Syntax);
     // Plain text that only begins with these characters' neighbours.
     for value in ["-1", "?x", "a & b", "C# notes", "x: y", "(a)", "a|b"] {
@@ -354,6 +368,19 @@ fn a_line_with_no_space_after_the_first_colon_is_marked_and_still_read() {
     }
 }
 
+#[test]
+fn a_key_with_no_space_above_a_list_is_marked_too() {
+    for yaml in ["k:#c\n  - a\n", "k:#c\n- a\n"] {
+        let note = parse(yaml);
+        assert_eq!(note.refused.len(), 1, "{yaml:?}");
+        assert_eq!(note.refused[0].bad_key, Some(RefusedKey::NoSpace));
+        assert_eq!(stored(yaml, "k"), Some(vec!["a".to_owned()]));
+    }
+    // No field is read, so there is none to lose.
+    assert_eq!(report("k:#c\n"), []);
+    assert_eq!(report("k: #c\n  - a\n"), []);
+}
+
 /// Today's behaviour, confirmed here and reported, not fixed: a line below a value is
 /// read as a key of its own. **#379 turns these round** in `INDEX_VERSION` 20, when
 /// the fields and the type below must all be absent.
@@ -380,7 +407,7 @@ fn lines_below_a_value_still_make_fields_and_set_the_type_today() {
     assert_eq!(counts("d: \"a\n  b c: \"y\n  d\"\n"), (0, 0));
 
     // A key after the value is the author's own.
-    assert_eq!(parse("k: |\n  a\nj: *x\n").refused.len(), 2);
+    assert_eq!(parse("k: |\n  a\nj: %x\n").refused.len(), 2);
     assert_eq!(counts("k: |\n  a\nj: 1\n"), (0, 0));
 
     // A map read as nothing makes no field.
@@ -438,7 +465,7 @@ fn fields_title_and_type_are_as_before_the_report() {
         ]
     );
     assert_eq!(note.fields[0].value, FieldValue::Text("|".to_owned()));
-    assert_eq!(note.refused.len(), 11);
+    assert_eq!(note.refused.len(), 8);
 }
 
 #[test]

@@ -7,12 +7,31 @@ numbers only: no note name, path, property name, value or error text.
 In PowerShell, from the Serat folder:
 
 ```powershell
-cargo run --quiet --release -p refused-values -- "C:\path\to\vault"
+cargo run --quiet --release -p refused-values -- 'C:\path\to\vault' | Set-Clipboard
 ```
 
-The first run builds the tool and takes a few minutes. You may paste what it prints,
-from the line "Frontmatter values Serat cannot read" on. Do not paste your command
-line, which holds your folder's path.
+Put your folder's path in single quotes, with no `\` at the end. The first run builds
+the tool and takes a few minutes.
+
+Nothing is shown: the counts go to your clipboard, so that your prompt, which holds
+your folder's path and user name, is not copied with them. Paste them as they are. The
+first line is "Frontmatter values Serat cannot read" and the last is "notes with a
+false type"; send nothing below it. The count shows how many notes your vault has.
+
+| Printed name | What it counts, for example |
+|---|---|
+| `nested` | a map or a list inside: `k:` with `a: 1` below it, `- - a` |
+| `unquoted_link` | a list item `- [[Note]]` |
+| `block_text` | `k: \|` or `k: >` with text below |
+| `continued: plain or open flow list` | `k: one` with `two` indented below; `k: [a,` with `b]` below |
+| `continued: quoted` | `k: "one` with `two"` indented below |
+| `quote` | `k: "open` that never closes; `k: "a" b` |
+| `syntax` | `k: @x`; list items `- &a x`, `- *a`, `- !tag x` |
+| `keys with a space` | `due date: x` |
+| `keys with a dot` | `a.b: x` |
+| `quoted keys` | `"due": x` |
+| `possible keys with another character` | `a/b: x`, `a(b): x` |
+| `no space after the first colon` | `due:2026-01-01` |
 
 - It skips what Serat skips. A folder that cannot be listed is skipped without a
   count.
@@ -22,7 +41,7 @@ line, which holds your folder's path.
 - "False keys" are lines below a value that Serat reads today as properties of their
   own.
 - Lines under a key that Serat does not accept are not counted by reason.
-- "No space after the first colon", such as `due:2026-01-01`: read today, will be
-  reported as unreadable.
+- A line with no space after the first colon is read today, and will be reported as
+  unreadable.
 - "Possible keys": a line of a quoted or `[...]` value that continues without
   indentation can look like a key, and is then counted as one.

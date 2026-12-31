@@ -57,7 +57,7 @@ fn hostile_vault() -> tempfile::TempDir {
          {s}f: {s}\n  {s} more\n\
          {s}g: \"{s}\n  {s}\"\n\
          {s}h: \"{s}\" {s}\n\
-         {s}i: *{s}\n\
+         {s}i: %{s}\n\
          {s}j:\n  - &{s} a\n  - !{s} b\n\
          {s}l: [{s}, [{s}]]\n\
          {s} with space: {s}\n\
@@ -181,6 +181,35 @@ fn a_wrong_command_line_echoes_nothing() {
         assert!(!out.contains(SECRET) && !err.contains(SECRET), "{out}{err}");
         assert!(err.lines().count() == 1, "{err}");
     }
+}
+
+#[test]
+fn a_trailing_quote_from_powershell_is_dropped() {
+    let vault = hostile_vault();
+    let mut quoted = vault.path().as_os_str().to_owned();
+    quoted.push("\"");
+    let output = run(&[&quoted]);
+    let (out, err) = text(&output);
+    assert!(output.status.success(), "{err}");
+    assert_eq!(out, text(&run(&[vault.path().as_os_str()])).0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_named_pipe_is_not_opened() {
+    let vault = tempfile::tempdir().expect("tempdir");
+    let made = Command::new("mkfifo")
+        .arg(vault.path().join("pipe.md"))
+        .status()
+        .expect("mkfifo");
+    assert!(made.success());
+    let counts = count(
+        &Vault::open(vault.path()).expect("open"),
+        &CommonMarkParser::new(),
+    )
+    .expect("count");
+    assert_eq!(counts.read, 0);
+    assert_eq!(counts.notes, counts.unreadable);
 }
 
 struct Panics;

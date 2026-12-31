@@ -121,9 +121,12 @@ pub(crate) fn parse(bytes: &[u8], content_range: ByteRange) -> Frontmatter {
                 fields.push(field);
                 if inside {
                     count_false_key(&mut refused, key);
+                } else {
+                    // `k:#c` above a list.
+                    refused.extend(refusals::no_space(key, raw_line));
                 }
             } else if !inside {
-                refused.extend(refusals::block(key, &lines[at..end]));
+                refused.extend(refusals::block(key, &lines[at..end], key_indent));
             }
             at = end;
             continue;
@@ -157,7 +160,7 @@ pub(crate) fn parse(bytes: &[u8], content_range: ByteRange) -> Frontmatter {
             let next = refusals::continuation(&lines[at..], key_indent);
             // A refused key is reported for itself, whatever its value.
             let found = refusals::no_space(key, raw_line)
-                .or_else(|| refusals::inline(key, value_text, next));
+                .or_else(|| refusals::inline(key, value_text, next, &lines[at..], key_indent));
             if let Some(found) = found {
                 refused.push(found);
                 if next.is_some() {

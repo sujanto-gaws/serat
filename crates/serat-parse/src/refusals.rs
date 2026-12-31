@@ -37,8 +37,15 @@ fn is_block_header(value: &str) -> bool {
 }
 
 /// What is wrong with a value written on the `key:` line, comment already removed.
-/// `next` is the line it continues on. The field is read either way.
-pub(crate) fn inline(key: &str, value: &str, next: Option<&str>) -> Option<RefusedValue> {
+/// `next` is the line it continues on, `rest` the lines after the key's, at
+/// `key_indent`. The field is read either way.
+pub(crate) fn inline(
+    key: &str,
+    value: &str,
+    next: Option<&str>,
+    rest: &[(usize, &str)],
+    key_indent: usize,
+) -> Option<RefusedValue> {
     let whole = |reason| Some(RefusedValue::new(key, reason, true));
     let continued = || next.and_then(|_| whole(Continued));
     let second = value.as_bytes().get(1).copied();
@@ -48,14 +55,15 @@ pub(crate) fn inline(key: &str, value: &str, next: Option<&str>) -> Option<Refus
             Some(end) if end == value.len() => next.and_then(|_| whole(Quote)),
             // `"a" b`, or `"a" and "b"`.
             Some(_) => whole(Quote),
-            None if next.is_some() => whole(Continued).map(|mut found| {
-                found.continued_quoted = 1;
-                found
-            }),
+            None if closes_below(value, rest.iter().map(|&(_, line)| line), key_indent) => {
+                whole(Continued).map(|mut found| {
+                    found.continued_quoted = 1;
+                    found
+                })
+            }
             None => whole(Quote),
         },
         b'|' | b'>' if is_block_header(value) => whole(BlockText),
-        b'{' => whole(Nested),
         b'[' if value.starts_with("[[") => {
             // One link, or text with links in it, is read whole.
             if value.starts_with("[[[") {
@@ -69,10 +77,30 @@ pub(crate) fn inline(key: &str, value: &str, next: Option<&str>) -> Option<Refus
         b'[' if value.ends_with(']') => flow(key, &value[1..value.len() - 1]).or_else(continued),
         // A flow list left open.
         b'[' => whole(Continued),
-        b'|' | b'>' | b'&' | b'*' | b'!' | b'%' | b'@' | b'`' => whole(Syntax),
+        b'|' | b'>' | b'%' | b'@' | b'`' => whole(Syntax),
         b'-' | b'?' if matches!(second, None | Some(b' ' | b'\t')) => whole(Syntax),
+        // A map, anchor, alias or tag on the key's line is read as the text written.
         _ => continued(),
     }
+}
+
+/// Whether `line` closes a quoted scalar opened by `quote` on an earlier line.
+fn closes(line: &str, quote: char) -> bool {
+    closing_quote(&format!("{quote}{line}")).is_some()
+}
+
+/// Whether the quote `opened` starts with is closed on one of the `lines` after it
+/// that belong to it: those indented deeper than `indent`, and blank ones.
+fn closes_below<'a>(opened: &str, lines: impl Iterator<Item = &'a str>, indent: usize) -> bool {
+    let Some(quote) = opened.chars().next() else {
+        return false;
+    };
+    lines
+        .take_while(|line| {
+            let text = line.trim_start();
+            text.trim_end().is_empty() || line.len() - text.len() > indent
+        })
+        .any(|line| closes(line, quote))
 }
 
 /// The length of the quoted scalar `text` starts with; `None` if it does not close.
@@ -185,15 +213,18 @@ fn flow(key: &str, inside: &str) -> Option<RefusedValue> {
 }
 
 /// Why a value that starts on the line `text`, below its key, is not read, and whether
-/// it is a quoted value counted as continued.
-fn below(text: &str) -> (RefusalReason, bool) {
+/// it is a quoted value counted as continued. `closed_below`: a quote that `text`
+/// opens is closed further down.
+fn below(text: &str, closed_below: impl FnOnce() -> bool) -> (RefusalReason, bool) {
     let reason = match text.as_bytes().first() {
         Some(b'"' | b'\'') => match quote_len(text) {
             Some(end) if text[end..].trim_start().starts_with(':') => Nested,
             Some(end) if !text[end..value_end(text).max(end)].trim().is_empty() => Quote,
+            None if !closed_below() => Quote,
             _ => return (Continued, true),
         },
-        Some(b'[') if text.starts_with("[[") => UnquotedLink,
+        // A flow list, or a link.
+        Some(b'[') => Continued,
         Some(b'{') => Nested,
         Some(b'|' | b'>') => BlockText,
         Some(b'&' | b'*' | b'!' | b'%' | b'@' | b'`') => Syntax,
@@ -210,22 +241,23 @@ enum Item {
     Empty,
     Plain,
     Quoted,
-    /// A quote not closed on its line.
-    Open,
+    /// A quote, this character, not closed yet.
+    Open(char),
     /// Already counted.
     Refused,
 }
 
-/// Why the lines under `key:`, which [`crate::frontmatter`] could not read as a list
-/// of scalars, give no field. `None` if they hold no value at all.
-pub(crate) fn block(key: &str, lines: &[(usize, &str)]) -> Option<RefusedValue> {
+/// Why the lines under `key:`, at `key_indent`, which [`crate::frontmatter`] could not
+/// read as a list of scalars, give no field. `None` if they hold no value at all.
+pub(crate) fn block(key: &str, lines: &[(usize, &str)], key_indent: usize) -> Option<RefusedValue> {
     let mut rest = lines
         .iter()
-        .filter_map(|&(_, line)| content(line))
-        .peekable();
-    let &(marker, first) = rest.peek()?;
+        .map(|&(_, line)| line)
+        .skip_while(|line| content(line).is_none());
+    let opening = rest.next()?;
+    let (marker, first) = content(opening)?;
     if !is_item_marker(first) {
-        let (reason, quoted) = below(first);
+        let (reason, quoted) = below(first, || closes_below(first, rest, key_indent));
         let mut found = RefusedValue::new(key, reason, false);
         found.continued_quoted = u32::from(quoted);
         return Some(found);
@@ -234,17 +266,52 @@ pub(crate) fn block(key: &str, lines: &[(usize, &str)]) -> Option<RefusedValue> 
     let mut items = Vec::new();
     let mut quoted = 0u32;
     let mut before = Item::Empty;
-    for (indent, text) in rest {
-        if indent == marker && is_item_marker(text) {
-            if matches!(before, Item::Open) {
-                count(&mut items, Quote);
+    for line in std::iter::once(opening).chain(rest) {
+        let Some((indent, text)) = content(line) else {
+            // A comment, unless a quote is open: then it is its text.
+            if let Item::Open(quote) = before
+                && closes(line, quote)
+            {
+                count(&mut items, Continued);
+                quoted += 1;
+                before = Item::Refused;
             }
+            continue;
+        };
+        if indent > marker {
+            // The line belongs to the item before it.
+            let (reason, is_quoted) = match before {
+                Item::Refused => continue,
+                Item::Open(quote) if closes(text, quote) => (Continued, true),
+                Item::Open(_) => continue,
+                Item::Quoted => (Quote, false),
+                Item::Empty if is_item_marker(text) => (Nested, false),
+                Item::Empty if text.starts_with(['"', '\'']) && quote_len(text).is_none() => {
+                    before = open(text);
+                    continue;
+                }
+                Item::Empty => below(text, || false),
+                // An item marker further in is uneven indentation.
+                Item::Plain if is_item_marker(text) || is_pair(text) => (Nested, false),
+                Item::Plain => (Continued, false),
+            };
+            count(&mut items, reason);
+            quoted += u32::from(is_quoted);
+            before = Item::Refused;
+            continue;
+        }
+
+        // A quote that is still open here never closes.
+        if matches!(before, Item::Open(_)) {
+            count(&mut items, Quote);
+        }
+        if indent == marker && is_item_marker(text) {
             let body = text[1..].trim_start();
             before = if body.is_empty() || body.starts_with('#') {
                 Item::Empty
             } else if let Some(reason) = item(body) {
                 if reason == Quote && quote_len(body).is_none() {
-                    Item::Open
+                    open(body)
                 } else {
                     count(&mut items, reason);
                     Item::Refused
@@ -254,34 +321,21 @@ pub(crate) fn block(key: &str, lines: &[(usize, &str)]) -> Option<RefusedValue> 
             } else {
                 Item::Plain
             };
-        } else if indent > marker {
-            // The line belongs to the item before it.
-            let (reason, is_quoted) = match before {
-                Item::Refused => continue,
-                Item::Open => (Continued, true),
-                Item::Quoted => (Quote, false),
-                Item::Empty if is_item_marker(text) => (Nested, false),
-                Item::Empty => below(text),
-                // An item marker further in is uneven indentation.
-                Item::Plain if is_item_marker(text) || is_pair(text) => (Nested, false),
-                Item::Plain => (Continued, false),
-            };
-            count(&mut items, reason);
-            quoted += u32::from(is_quoted);
-            before = Item::Refused;
         } else {
             // Indented less than the items, or a key among them.
-            if matches!(before, Item::Open) {
-                count(&mut items, Quote);
-            }
             count(&mut items, Nested);
             before = Item::Refused;
         }
     }
-    if matches!(before, Item::Open) {
+    if matches!(before, Item::Open(_)) {
         count(&mut items, Quote);
     }
     let mut found = list(key, items, false)?;
     found.continued_quoted = quoted;
     Some(found)
+}
+
+/// The open quote `text` starts with.
+fn open(text: &str) -> Item {
+    text.chars().next().map_or(Item::Refused, Item::Open)
 }

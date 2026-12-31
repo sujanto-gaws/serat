@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RefusalReason {
-    /// A map, a list inside a list, or uneven indentation.
+    /// A map below its key or as a list item, a list inside a list, or uneven
+    /// indentation. A map on the key's own line is read as text.
     Nested,
     /// An unquoted `[[Link]]` as a list item.
     UnquotedLink,
@@ -23,8 +24,8 @@ pub enum RefusalReason {
     Continued,
     /// Text after a closing quote, or a quote that never closes.
     Quote,
-    /// Another form outside the subset: an anchor, alias or tag, a reserved first
-    /// character, or a key Serat does not accept.
+    /// Another form outside the subset: an anchor, alias or tag in a list item or
+    /// below its key, a reserved first character, or a key Serat does not accept.
     Syntax,
 }
 

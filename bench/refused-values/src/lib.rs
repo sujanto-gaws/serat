@@ -9,7 +9,7 @@ use std::panic::{self, AssertUnwindSafe};
 
 use serat_core::{
     FieldOwner, FieldSource, FieldValue, NoteKind, NoteParser, ParsedNote, RefusalReason,
-    RefusedKey, VaultError,
+    RefusedKey, VaultError, VaultPath,
 };
 use serat_vault::Vault;
 
@@ -90,6 +90,11 @@ pub fn count(vault: &Vault, parser: &dyn NoteParser) -> Result<Counts, VaultErro
             continue;
         }
         counts.notes += 1;
+        // Opening a named pipe would wait for someone to write to it.
+        if !is_regular_file(vault, &entry.path) {
+            counts.unreadable += 1;
+            continue;
+        }
         let note = match vault.read(&entry.path) {
             Ok(note) => note,
             Err(VaultError::NotLocal { .. }) => {
@@ -110,6 +115,16 @@ pub fn count(vault: &Vault, parser: &dyn NoteParser) -> Result<Counts, VaultErro
     }
     counts.names_refused = vault.refusals().len() as u64;
     Ok(counts)
+}
+
+/// Whether `path` is a regular file, asked without opening it.
+fn is_regular_file(vault: &Vault, path: &VaultPath) -> bool {
+    vault.resolve(path).is_ok_and(|absolute| {
+        // `resolve` has judged the path; this is the `lstat` of what it returned.
+        #[allow(clippy::disallowed_methods)]
+        let metadata = std::fs::symlink_metadata(absolute);
+        metadata.is_ok_and(|metadata| metadata.is_file())
+    })
 }
 
 impl Counts {
