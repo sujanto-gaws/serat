@@ -677,7 +677,8 @@ describe("reopening the open note", () => {
     expect(viewerShown()).toBe(true);
   });
 
-  it("records a note whose load was superseded, and leaves the pane chosen since", async () => {
+  // #441: a note chosen earlier is never installed, and a file for the viewer ends the wait for it.
+  it("installs no note that the viewer was chosen over, and keeps the pane", async () => {
     disk.set("c.png", "");
     await start();
     await treeClick("a.md");
@@ -687,7 +688,7 @@ describe("reopening the open note", () => {
     await treeClick("c.png");
     releaseSave();
     await settle();
-    expect(useVaultStore(pinia).openNote).toBe("b.md");
+    expect(useVaultStore(pinia).openNote).toBe("a.md");
     expect(viewerShown()).toBe(true);
   });
 
@@ -748,7 +749,7 @@ describe("reopening the open note", () => {
     expect(editor().getText()).toBe("# B\n");
   });
 
-  it("lets an open that was waiting on a load that threw go on", async () => {
+  it("lets a later open go on after a load that threw", async () => {
     disk.set("c.md", "# C\n");
     await start();
     await treeClick("a.md");
@@ -761,9 +762,9 @@ describe("reopening the open note", () => {
     };
     holdSave = true;
     await treeClick("b.md");
-    await treeClick("c.md");
     releaseSave();
     await settle();
+    await treeClick("c.md");
     expect(editor().getText()).toBe("# C\n");
   });
 

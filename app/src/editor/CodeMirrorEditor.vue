@@ -1078,14 +1078,16 @@ function thaw(): void {
 
 /** Why a vault switch must not start now, or `null` when nothing would be lost: asked before the folder dialog,
  * which a switch that cannot succeed need not show (#151, #390). The flush behind `app://closing` decides. */
-async function unsafeToClose(): Promise<{ path: string; cause: NotSavedCause } | null> {
+async function unsafeToClose(givenUp: () => boolean = () => false): Promise<{ path: string; cause: NotSavedCause } | null> {
   const b = buffer;
   if (!b) return null;
-  if (!deleted.value && conflict.value === null && b.isDirty) {
-    // A pending autosave is not a reason to refuse: save now, refuse only if that fails.
+  if (!deleted.value && conflict.value === null && (b.isDirty || b.isSaving)) {
+    // A pending autosave is not a reason to refuse: save now, and whatever is typed while that runs (#441),
+    // and refuse only if that fails.
     cancelSaveTimers();
-    await performSave().catch(() => null);
+    await saveAll(givenUp).catch(() => false);
     markDirty();
+    if (givenUp()) resumeSaveTimers();
   }
   const cause = notSavedCause();
   return cause && buffer ? { path: buffer.path, cause } : null;
@@ -1097,10 +1099,10 @@ function hasUnsaved(): boolean {
 }
 
 /** Saves until nothing is left or a save does not go through; `true` when nothing is left. */
-async function saveAll(): Promise<boolean> {
+async function saveAll(stop: () => boolean = () => false): Promise<boolean> {
   for (;;) {
     await buffer?.settled();
-    if (!hasUnsaved() || deleted.value || conflict.value !== null) break;
+    if (stop() || !hasUnsaved() || deleted.value || conflict.value !== null) break;
     const outcome = await performSave();
     if (outcome?.kind !== "saved" && outcome?.kind !== "noop") break;
   }
@@ -1305,7 +1307,13 @@ function replaceState(text: string): void {
  * they could not be saved (stale or refused) or a newer `loadNote` superseded
  * this one: the caller must reconcile (ADR-0016 §4) rather than lose edits.
  */
-async function loadNote(text: string, path: string, baseHash: string): Promise<boolean> {
+async function loadNote(
+  text: string,
+  path: string,
+  baseHash: string,
+  /** Asked when the note held is saved and another is about to take its place: `false` keeps it (#441). */
+  proceed: () => boolean = () => true,
+): Promise<boolean> {
   if (!view) return false;
   const token = ++loadToken;
   cancelSaveTimers();
@@ -1324,7 +1332,8 @@ async function loadNote(text: string, path: string, baseHash: string): Promise<b
       recreation = recreations.get(old);
       written = recreation ? await recreation : undefined;
       const before = old.baseHash;
-      clean = await old.flush(props.ipc);
+      // A load given up or superseded starts no further save: the timers, or the newer load, see to the rest.
+      clean = await old.flush(props.ipc, () => token !== loadToken);
       // A save that went through: the file is there, however this load ends. A recreation's write is not
       // one of these: it lifts the deletion itself, unless the note was reported gone while it ran.
       if (old === buffer && old.baseHash !== before && deletions === reported) liftDeletion();
@@ -1351,6 +1360,7 @@ async function loadNote(text: string, path: string, baseHash: string): Promise<b
       void register(old);
       return true;
     }
+    if (!proceed()) return false;
     void props.ipc.noteClosed({ path: old.path, base_hash: old.baseHash }).catch(() => undefined);
   }
   const next = new EditorBuffer(path, text, baseHash);
@@ -1374,6 +1384,17 @@ async function loadNote(text: string, path: string, baseHash: string): Promise<b
   markDirty();
   void register(next);
   return true;
+}
+
+/** Ends a `loadNote` that waits for a save, without loading anything else (#441). The save goes on, the note
+ * stays, and its save timers, which the load had stopped, start again. */
+function giveUpLoad(): void {
+  ++loadToken;
+  resumeSaveTimers();
+}
+
+function resumeSaveTimers(): void {
+  if (buffer?.isDirty && !deleted.value && conflict.value === null) scheduleAutosave();
 }
 
 /**
@@ -1470,6 +1491,8 @@ defineExpose({
   baseHash: () => buffer?.baseHash ?? null,
   closeNote,
   unsafeToClose,
+  giveUpLoad,
+  resumeSaveTimers,
   switchRefusal,
   hasUnsaved,
   saveAll,

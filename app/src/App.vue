@@ -48,6 +48,16 @@ import {
   SWITCH_SAVED_LATE,
   SWITCH_WAITING,
   SWITCH_WAITING_AFTER_MS,
+  noteSavedNow,
+  noteSaving,
+  noteWaitLine,
+  noteWaitWords,
+  STAY_IN_VAULT,
+  STAY_ON_NOTE,
+  VAULT_WAIT_WORDS,
+  vaultSavedNow,
+  vaultWaitLine,
+  WAIT_LINE_AFTER_MS,
   type NotSavedCause,
 } from "@/save/switchRefusalText";
 import { lostLine, NOT_SAVED_SAID, saveErrorReason, saveSystemMessage } from "@/save/saveFailureText";
@@ -119,7 +129,7 @@ const failureLines = computed(() =>
 );
 
 /** A refused vault switch (editor.md): its line in the not-saved item, with what to do. */
-const switchRefused = ref<{ line: string; guidance: string; seq: number } | null>(null);
+const switchRefused = ref<{ line: string; guidance: string; seq: number; focus: boolean } | null>(null);
 /** What the strip says of a switch: that it waits on a save, or that the save finished too late. */
 const switchSaid = ref("");
 let switchRefusals = 0;
@@ -131,7 +141,7 @@ function endSwitchWait(): void {
   if (switchSaid.value === SWITCH_WAITING) switchSaid.value = "";
 }
 
-function showSwitchRefusal(refusal: { path: string; cause: NotSavedCause } | null): void {
+function showSwitchRefusal(refusal: { path: string; cause: NotSavedCause } | null, focus = true): void {
   endSwitchWait();
   if (refusal === null) {
     switchRefused.value = null;
@@ -143,7 +153,119 @@ function showSwitchRefusal(refusal: { path: string; cause: NotSavedCause } | nul
     line: refusedLine(escapeUntrusted(refusal.path)),
     guidance: REFUSED_GUIDANCE[refusal.cause],
     seq: switchRefusals,
+    focus,
   };
+  if (!focus) void say(switchRefused.value.line);
+}
+
+// --- A save that is waited for (#441; editor.md, "A switch that waits for a save") -----------------
+
+/** The one wait there is: for a vault switch (`next` null) or for another note. */
+interface SaveWait {
+  current: string;
+  next: string | null;
+  /** The strip message is up (500 ms), and later the line (2 s). */
+  saying: boolean;
+  lineUp: boolean;
+  /** Nothing typed, pressed or run since the command: what may take focus, and what may act by itself. */
+  untouched: boolean;
+  /** The open keeps focus in the tree: the panel never takes it. */
+  keepFocus: boolean;
+  timers: Array<ReturnType<typeof setTimeout>>;
+}
+let wait: SaveWait | null = null;
+const waitShown = ref<{ line: string; words: string[]; button: string; seq: number; focus: boolean } | null>(null);
+/** A line that is not focused is spoken once. */
+const lineSaid = ref("");
+
+async function say(text: string): Promise<void> {
+  lineSaid.value = "";
+  await nextTick();
+  lineSaid.value = text;
+}
+
+function waitMessage(w: SaveWait): string {
+  return w.next === null ? SWITCH_WAITING : noteSaving(escapeUntrusted(w.current), escapeUntrusted(w.next));
+}
+
+function showWaitLine(focus: boolean): void {
+  const w = wait;
+  if (!w) return;
+  w.saying = w.lineUp = true;
+  switchSaid.value = "";
+  switchRefused.value = null;
+  const current = escapeUntrusted(w.current);
+  const next = w.next === null ? null : escapeUntrusted(w.next);
+  switchRefusals += 1;
+  waitShown.value = {
+    line: next === null ? vaultWaitLine(current) : noteWaitLine(current, next),
+    words: next === null ? VAULT_WAIT_WORDS : noteWaitWords(current),
+    button: next === null ? STAY_IN_VAULT : STAY_ON_NOTE,
+    seq: switchRefusals,
+    focus,
+  };
+  if (!focus) void say(waitShown.value.line);
+}
+
+/** Anything typed or pressed outside the line and its panel. */
+function onTouch(event: Event): void {
+  if (!wait) return;
+  if (event instanceof KeyboardEvent && ["Shift", "Control", "Alt", "Meta"].includes(event.key)) return;
+  if (event.composedPath().some((at) => at instanceof Element && at.classList.contains("save-failure-item"))) return;
+  wait.untouched = false;
+}
+const TOUCHES = ["keydown", "pointerdown", "beforeinput", "paste", "drop"] as const;
+
+function startWait(current: string, next: string | null, keepFocus = false): void {
+  endWait();
+  const w: SaveWait = { current, next, saying: false, lineUp: false, untouched: true, keepFocus, timers: [] };
+  wait = w;
+  switchSaid.value = "";
+  w.timers = [
+    setTimeout(() => {
+      w.saying = true;
+      switchSaid.value = waitMessage(w);
+    }, SWITCH_WAITING_AFTER_MS),
+    setTimeout(() => showWaitLine(w.untouched && !w.keepFocus), WAIT_LINE_AFTER_MS),
+  ];
+  for (const name of TOUCHES) window.addEventListener(name, onTouch, true);
+}
+
+function endWait(): void {
+  if (!wait) return;
+  for (const timer of wait.timers) clearTimeout(timer);
+  if (wait.saying) switchSaid.value = "";
+  wait = null;
+  waitShown.value = null;
+  lineSaid.value = "";
+  for (const name of TOUCHES) window.removeEventListener(name, onTouch, true);
+}
+
+/** The note chosen is given up: the one in the editor stays, and its save goes on. */
+function giveUpNote(): void {
+  ++openSeq;
+  editorRef.value?.giveUpLoad();
+  loading = null;
+  refusedOpens += 1; // nothing was opened: a pane that was to close stays
+  endWait();
+}
+
+/** Counts the attempts at a switch: an answer to one that was given up opens nothing. */
+let switchAttempt = 0;
+
+function giveUpSwitch(): void {
+  switchAttempt += 1;
+  openingVault = false;
+  editorRef.value?.resumeSaveTimers();
+  endWait();
+}
+
+/** *Stay in this vault*, *Stay on this note*. */
+function onStay(): void {
+  if (!wait) return;
+  if (wait.next === null) giveUpSwitch();
+  else giveUpNote();
+  focusWhatIsOpen();
 }
 
 /** From `app://closing` until the switch is refused or the new vault is adopted: the window may then be closing
@@ -483,6 +605,8 @@ async function openNote(
   keepFocus = false,
 ): Promise<string | null> {
   clearApproximateMark(); // it was about the place opened before this one
+  if (wait && wait.next !== null) chooseWhileWaiting(path, asset, keepFocus);
+  chosenKeepingFocus = keepFocus;
   const waiting = hydration.pane;
   if (waiting?.path === path && waiting.phase === "downloading") {
     // Already on its way (or being read on arrival): only where to land changes. Bumping `openSeq` here
@@ -516,6 +640,23 @@ async function openNote(
   }
   if (path === store.openNote) return showOpenNote(path, seq, block, heading, keepFocus);
   return readIntoEditor(path, seq);
+}
+
+/** A second choice while a note waits for a save: the last one counts (editor.md). */
+function chooseWhileWaiting(path: string, asset: AssetHit | null, keepFocus: boolean): void {
+  const w = wait!;
+  const needsNoSave =
+    asset !== null || isViewerPath(path) || hydration.pane?.path === path || path === w.current;
+  if (needsNoSave) {
+    giveUpNote(); // the note chosen before is not opened; choosing the open one again is *Stay on this note*
+    return;
+  }
+  editorRef.value?.giveUpLoad(); // the load for the earlier choice installs nothing; the save goes on
+  loading = null;
+  w.next = path;
+  w.untouched = true;
+  w.keepFocus = keepFocus;
+  if (w.saying) showWaitLine(!keepFocus);
 }
 
 /** The viewer pane for `path`, at `pendingTarget`'s hit if it has one. */
@@ -639,6 +780,7 @@ async function readIntoEditor(path: string, seq: number, afterDownload = false):
     if (seq !== openSeq) return null; // a later open has the pane
     return await installFile(file, seq, afterDownload);
   } catch (error) {
+    if (seq === openSeq) endWait(); // the note chosen cannot be read: nothing waits for the save any more
     if (isIpcError(error) && error.kind === "not_local") {
       if (seq !== openSeq) return null;
       if (afterDownload) hydration.offer(path);
@@ -663,7 +805,20 @@ async function installFile(file: FileContents, seq: number, afterDownload = fals
   const editor = editorRef.value;
   if (!editor) return null;
   const coming = (incoming = { path: file.path, removed: false });
-  const load = (loading = editor.loadNote(file.text, file.path, file.hash));
+  const current = store.openNote;
+  // The load saves the note held first, and waits with no end: said from here, so that a slow read does not count.
+  if (current !== null && current !== file.path && editor.hasUnsaved()) {
+    if (openingVault) giveUpSwitch(); // the last choice counts
+    if (!wait) startWait(current, file.path, chosenKeepingFocus);
+  }
+  /** The save came back after the line, and the person has moved on: the note held stays. */
+  let declined: SaveWait | null = null;
+  const proceed = (): boolean => {
+    if (!wait || !wait.lineUp || wait.untouched) return true;
+    declined = wait;
+    return false;
+  };
+  const load = (loading = editor.loadNote(file.text, file.path, file.hash, proceed));
   let loaded: boolean;
   try {
     loaded = await load;
@@ -671,7 +826,16 @@ async function installFile(file: FileContents, seq: number, afterDownload = fals
     if (loading === load) loading = null;
   }
   // The wait is over whatever came of it (a superseded download has no pane of its own left).
-  if (seq === openSeq) hydration.reset();
+  if (seq === openSeq) {
+    hydration.reset();
+    endWait();
+  }
+  if (!loaded && declined) {
+    const held = declined as SaveWait;
+    refusedOpens += 1;
+    switchSaid.value = noteSavedNow(escapeUntrusted(held.current), escapeUntrusted(held.next ?? file.path));
+    return null;
+  }
   if (!loaded) {
     // A later open supersedes this load, which is not a failed save.
     if (seq === openSeq) {
@@ -988,6 +1152,7 @@ const noVault = computed(() => bootRead.value && (store.vaultRoot === null || !s
 /** #80's rule: the editor closes any buffer of the previous vault BEFORE the new id is adopted. */
 function resetForNewVault(): void {
   ++openSeq;
+  endWait();
   hydration.resetVault(); // closing the vault cancels its downloads in the backend
   editorRef.value?.closeNote();
   editorRef.value?.thaw(); // frozen since the closing ack; the new vault starts editable
@@ -1071,16 +1236,38 @@ async function adoptReloaded(opened: VaultOpened): Promise<void> {
 }
 
 let openingVault = false;
+let chosenKeepingFocus = false;
 /** `vault.open` (US-01, FR-VLT-01): the native folder dialog runs in the backend; the webview sends no path. */
 async function openVaultDialog(): Promise<void> {
-  if (openingVault) return;
+  if (openingVault) {
+    // Chosen again while a save is waited for: the line at once, and no second save or wait (#441).
+    if (wait && wait.next === null) {
+      wait.untouched = true;
+      showWaitLine(true);
+    }
+    return;
+  }
+  if (wait) giveUpNote(); // the switch replaces the wait for another note
   openingVault = true;
+  const attempt = ++switchAttempt;
   const before = store.vaultId;
   switchSaid.value = "";
+  switchRefused.value = null;
+  const current = store.openNote;
+  if (current !== null && editorRef.value?.hasUnsaved()) startWait(current, null);
   // A switch that cannot succeed is refused before the dialog opens (#151, #390).
-  const unsafe = (await editorRef.value?.unsafeToClose()) ?? null;
+  const unsafe = (await editorRef.value?.unsafeToClose(() => attempt !== switchAttempt)) ?? null;
+  if (attempt !== switchAttempt) return; // given up: the answer opens nothing
+  const waited = wait;
+  endWait();
+  const behind = !!waited && waited.lineUp && !waited.untouched;
   if (unsafe !== null) {
-    showSwitchRefusal(unsafe);
+    showSwitchRefusal(unsafe, !behind);
+    openingVault = false;
+    return;
+  }
+  if (behind) {
+    switchSaid.value = vaultSavedNow(escapeUntrusted(waited.current));
     openingVault = false;
     return;
   }
@@ -1395,6 +1582,7 @@ onUnmounted(() => {
   window.removeEventListener("keydown", onReloadKeys, true);
   window.removeEventListener("beforeunload", onBeforeUnload);
   endSwitchWait();
+  endWait();
   window.removeEventListener("beforeinput", onHistoryInput, true);
   columnWatch?.disconnect();
   for (const dispose of disposeCommands.splice(0)) dispose();
@@ -1675,11 +1863,14 @@ function onSaveOutcome(outcome: SaveOutcome): void {
     </span>
     <span class="marks" :title="store.marksText">{{ store.marksText }}</span>
     <span class="switch-said" role="status" data-testid="switch-status">{{ switchSaid }}</span>
+    <span class="sr-only" role="status" data-testid="wait-said">{{ lineSaid }}</span>
     <SaveFailureNotice
       :lost="lostSaves"
       :failures="failureLines"
       :system="saveFailure?.system"
       :refused="switchRefused"
+      :waiting="waitShown"
+      @stay="onStay"
       @dismiss="dismissLostSaves"
       @focus-editor="focusWhatIsOpen"
     />

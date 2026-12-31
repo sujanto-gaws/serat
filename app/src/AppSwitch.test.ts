@@ -266,7 +266,7 @@ it("a closing window says nothing of a switch", async () => {
 
 // Update 7 of the brief (from the #374 review): a save has failed and its line shows, the retry never returns,
 // and the user switches vault.
-it("a failed save whose retry never returns: the switch is refused, and the note's line stays", async () => {
+it("a failed save whose retry never returns: the switch waits, and the note's line stays", async () => {
   let hang = false;
   let hanging = 0;
   replies.save_patch = () => (hang ? ((hanging += 1), new Promise(() => {})) : Promise.reject(IO));
@@ -280,10 +280,10 @@ it("a failed save whose retry never returns: the switch is refused, and the note
   await idle();
   expect(hanging).toBeGreaterThan(0); // the retry, which never returns
   await switchVault();
+  await idle(2000); // #441: waited for, and said at 2 s
   expect(sent("choose_vault")).toHaveLength(0);
-  expect(lines()).toContain(LINE);
+  expect(lines()).toContain("vault not switched yet: still saving a.md");
   expect(lines()).toContain("not saved:");
-  expect(panel().text()).toContain(WAIT);
   expect(root()).toBe("/a");
   expect(editor().getText()).toBe("one!?");
 });

@@ -338,13 +338,13 @@ describe("App: opening a search hit", () => {
     await settle();
     expect(of("save_patch").map((c) => c.args.path)).toEqual(["a.md"]);
     expect(find("viewer-host").exists()).toBe(true);
-    // The editor holds b.md, and the app knows it: going back reads only to compare (#373), loads nothing.
-    const loads = of("note_opened").length;
+    // The viewer ended the wait for b.md (#441): the editor still holds a.md, and b.md loads when chosen again.
+    expect(of("note_opened").map((c) => c.args.path)).toEqual(["a.md"]);
+    expect(editor().getText()).toBe(`edited ${NOTE}`);
     await open(1);
     await settle();
     expect(find("viewer-host").exists()).toBe(false);
-    expect(of("note_opened")).toHaveLength(loads);
-    expect(editor().getText()).toBe(NOTE);
+    expect(of("note_opened").map((c) => c.args.path)).toEqual(["a.md", "b.md"]);
   });
 
   it("does not report a failed save when a later note supersedes the one still loading", async () => {
@@ -357,8 +357,8 @@ describe("App: opening a search hit", () => {
     await open(2);
     releaseSave();
     await settle();
-    // The later open waits for the load under way (#373), so b.md is installed on the way to c.md.
-    expect(of("note_opened").map((c) => c.args.path)).toEqual(["a.md", "b.md", "c.md"]);
+    // The last choice counts (#441): b.md is never installed on the way to c.md.
+    expect(of("note_opened").map((c) => c.args.path)).toEqual(["a.md", "c.md"]);
     expect(mark()).not.toContain("not opened");
   });
 

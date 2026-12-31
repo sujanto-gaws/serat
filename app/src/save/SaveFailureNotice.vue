@@ -19,19 +19,29 @@ const props = defineProps<{
   /** What the system said of the failed save, which is then the first failure; escaped. */
   system?: string | null;
   /** A vault switch that was just refused: its line and what to do. A new `seq` opens the panel. */
-  refused?: { line: string; guidance: string; seq: number } | null;
+  refused?: { line: string; guidance: string; seq: number; focus?: boolean } | null;
+  /** A vault switch or another note that waits for a save (#441): its line, words and button. */
+  waiting?: { line: string; words: string[]; button: string; seq: number; focus: boolean } | null;
 }>();
 
 const emit = defineEmits<{
   /** Drop every loss line. */
   dismiss: [];
+  /** The waiting panel's button: give the switch or the open up. */
+  stay: [];
   /** The item left while it held focus: the host puts it in the editor. */
   "focus-editor": [];
 }>();
 
+/** The line the panel is a dialog about, when there is one. */
+const notice = computed(() => {
+  if (props.waiting) return props.waiting;
+  const refused = props.refused;
+  return refused ? { line: refused.line, words: [refused.guidance], button: null, seq: refused.seq, focus: refused.focus !== false } : null;
+});
 const lines = computed(() => [
   ...props.lost.map(lostLine),
-  ...(props.refused ? [props.refused.line] : []),
+  ...(notice.value ? [notice.value.line] : []),
   ...props.failures,
 ]);
 const more = computed(() => lines.value.length - 1);
@@ -42,22 +52,24 @@ const button = ref<HTMLButtonElement | null>(null);
 const panel = ref<HTMLElement | null>(null);
 usePanelPlacement(() => open.value, button, panel);
 const overflows = useScrollFocus(panel);
-/** Opened by a refusal: a dialog that holds the focus, the one time the panel opens by itself (editor.md). */
-const asked = ref(false);
-const dialog = computed(() => asked.value && !!props.refused);
+/* The one panel that opens by itself, and only where the person has done nothing else since asking (editor.md):
+ * a refusal or a wait. */
+const dialog = computed(() => !!notice.value);
 watch(
-  () => props.refused?.seq,
+  () => notice.value?.seq,
   async (seq) => {
     if (seq === undefined) return;
-    open.value = asked.value = true;
+    if (!notice.value?.focus) {
+      // A refusal that arrives behind other work keeps its panel shut; a wait that is retold stays as it was.
+      if (!props.waiting) open.value = false;
+      return;
+    }
+    open.value = true;
     await nextTick();
     panel.value?.focus();
   },
   { immediate: true },
 );
-watch(open, (value) => {
-  if (!value) asked.value = false;
-});
 
 watch(
   () => lines.value.length,
@@ -111,13 +123,13 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", onPointerDown,
       data-testid="save-failure-toggle"
       @click="open = !open"
     >
-      <span class="save-failure-dot" aria-hidden="true"></span>
+      <span class="save-failure-dot" :class="{ pending: waiting && lines.length === 1 }" aria-hidden="true"></span>
       <span class="save-failure-first">
         <template v-if="lost.length">{{ LOST_BEFORE }}<bdi>{{ lost[0] }}</bdi>{{ LOST_AFTER }}</template>
-        <template v-else-if="refused">{{ refused.line }}</template>
+        <template v-else-if="notice">{{ notice.line }}</template>
         <template v-else>{{ failures[0] }}</template>
       </span>
-      <span class="save-failure-short">{{ lost.length ? "Changes lost" : "Not saved" }}</span>
+      <span class="save-failure-short">{{ lost.length ? "Changes lost" : waiting && lines.length === 1 ? "Still saving" : "Not saved" }}</span>
       <span v-if="more" class="save-failure-more">and {{ more }} more</span>
     </button>
     <span id="save-failure-lines" class="sr-only" data-testid="save-failure-lines">{{ lines.join("\n") }}</span>
@@ -140,9 +152,14 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", onPointerDown,
       <button v-if="lost.length" type="button" class="save-failure-dismiss" data-testid="save-failure-dismiss" @click="dismiss">
         Dismiss
       </button>
-      <template v-if="refused">
-        <p id="switch-refused-line">{{ refused.line }}</p>
-        <p id="switch-refused-guidance" class="save-failure-guidance">{{ refused.guidance }}</p>
+      <template v-if="notice">
+        <p id="switch-refused-line">{{ notice.line }}</p>
+        <div id="switch-refused-guidance" class="save-failure-guidance">
+          <p v-for="words in notice.words" :key="words">{{ words }}</p>
+        </div>
+        <button v-if="notice.button" type="button" class="save-failure-dismiss" data-testid="save-wait-stay" @click="emit('stay')">
+          {{ notice.button }}
+        </button>
       </template>
       <template v-for="(line, i) in failures" :key="i">
         <p>{{ line }}</p>
@@ -189,6 +206,9 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", onPointerDown,
   height: 6px;
   border-radius: 50%;
   background: var(--serat-accent-error);
+}
+.save-failure-dot.pending {
+  background: var(--serat-unsaved-dot);
 }
 .save-failure-first {
   min-width: 0;
