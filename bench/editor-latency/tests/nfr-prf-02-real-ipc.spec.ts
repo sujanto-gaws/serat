@@ -23,13 +23,14 @@
 // $CARGO_TARGET_DIR/debug/examples/editor_ipc_bridge). Without it the real arm fails loudly with that command.
 // REPORT ONLY, like the scenarios.
 import { test, expect } from "@playwright/test";
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { installCapture, runKeystrokes, percentOnTime, p95FramesToPaint, latencyDiagnostic, type Cadence } from "./measure";
 import { SUBJECT_MIN_ON_TIME, SUBJECT_KEYS } from "./arms";
-import { openNoteForLatencyTest, buildFixtureNote } from "./subject";
+import { openNoteForLatencyTest, buildFixtureNote, benchDistDir } from "./subject";
 import { goToLine, placeOnLine, findLine } from "./caret";
 import { ENGINE, RULE_STATEMENT, fmt, pct } from "./report";
 
@@ -185,6 +186,22 @@ const ROWS = Object.fromEntries(
 const TYPED_LINE = findLine(LINES, 0.5, (l) => /^Paragraph \d+ links/.test(l));
 const QUERY_LINES = [...LINES.slice(0, TYPED_LINE + 1), "", "```sq", 'from folder:"rows" select status, due, priority, owner', "```", ...LINES.slice(TYPED_LINE + 1)];
 
+/** What was measured, so that an old build cannot pass for a new one: the bench bundle, the bridge and the
+ * commit of the checkout this spec runs from. */
+function buildIdentity(): string {
+  const dist = benchDistDir();
+  const bundle = createHash("sha256");
+  for (const name of (fs.readdirSync(dist, { recursive: true }) as string[]).sort()) {
+    const file = path.join(dist, name);
+    if (fs.statSync(file).isFile()) bundle.update(name.replaceAll("\\", "/")).update("\0").update(fs.readFileSync(file));
+  }
+  const bridge = createHash("sha256").update(fs.readFileSync(bridgePath())).digest("hex");
+  const here = path.dirname(new URL(import.meta.url).pathname);
+  const git = (...args: string[]) => execFileSync("git", ["-C", here, ...args], { encoding: "utf8" }).trim();
+  const changed = git("status", "--porcelain", "--untracked-files=no") ? " with uncommitted changes" : "";
+  return `bench bundle sha256=${bundle.digest("hex")}, bridge sha256=${bridge}, checkout=${git("rev-parse", "HEAD")}${changed}`;
+}
+
 for (const [arm, title] of [["open", "backlinks pane open"], ["closed", "backlinks pane closed"], ["query", "a query block of 100 rows on screen"]] as const) {
   test(`TC-208 NFR-PRF-02 real-IPC saves while typing, ${title}: >= 95% in the first frame`, async ({ page }) => {
     test.setTimeout(900_000);
@@ -197,6 +214,7 @@ for (const [arm, title] of [["open", "backlinks pane open"], ["closed", "backlin
       const verdicts: string[] = [];
       const saved: number[] = [];
       const reruns: { events: number; answered: number }[] = [];
+      const readsSeen: number[] = [];
       let worst = 1;
       let opened = false;
       for (const [label, cadence] of cadences) {
@@ -213,6 +231,7 @@ for (const [arm, title] of [["open", "backlinks pane open"], ["closed", "backlin
         await page.evaluate(({ url, token }) => {
           const w = window as any;
           w.__events = 0;
+          w.__eventsError = null;
           void (async () => {
             for (;;) {
               const generations: number[] = await (await fetch(`${url}/events`, { headers: { "x-serat-bridge-token": token } })).json();
@@ -221,7 +240,7 @@ for (const [arm, title] of [["open", "backlinks pane open"], ["closed", "backlin
                 w.__SERAT_STUB_EMIT__("index://changed", { vault_id: "bench-vault-id", generation });
               }
             }
-          })().catch(() => undefined);
+          })().catch((error) => (w.__eventsError = String(error)));
         }, { url: bridge.url, token: bridge.token });
         const { refreshIntervalMs: R } = await installCapture(page);
         const at = TYPED_LINE;
@@ -249,7 +268,12 @@ for (const [arm, title] of [["open", "backlinks pane open"], ["closed", "backlin
         const saves = count("save_patch") - refused;
         saved.push(saves);
         const refusedQueries = count("query.refused");
-        reruns.push({ events, answered: count("query") - refusedQueries });
+        expect(await page.evaluate(() => (window as any).__eventsError as string | null), "the delivery of index://changed to the page").toBeNull();
+        const refusedReads = count("backlinks.refused");
+        const reads = count("backlinks") - refusedReads;
+        readsSeen.push(count("backlinks"));
+        reruns.push({ events, answered: arm === "open" ? reads : count("query") - refusedQueries });
+        if (pane === "open") await expect(page.locator(".pane-context"), "the pane still shows the whole list").toContainText(String(INBOUND));
         if (arm === "query") {
           await expect(page.locator(`[data-testid="serat-editor"] .serat-query table[aria-rowcount="${QUERY_ROWS + 1}"]`), "the table is still on screen after the typing").toBeInViewport();
         }
@@ -258,23 +282,23 @@ for (const [arm, title] of [["open", "backlinks pane open"], ["closed", "backlin
         const expected = text.slice(0, caret) + "x".repeat(SUBJECT_KEYS) + text.slice(caret);
         await expect.poll(async () => (await invoke<{ text: string }>(bridge, "read_file", { path: NOTE })).text === expected, { message: "the note on disk holds the typed text", timeout: 15_000 }).toBe(true);
         if (saves > 1) expect(events, "the saves' index://changed reached the page").toBeGreaterThan(0);
-        if (pane === "open" && events > 0) expect(count("backlinks"), "the pane re-read on the events").toBeGreaterThan(0);
         verdicts.push(summary.verdict);
         const on = percentOnTime(scores);
         worst = Math.min(worst, on);
-        rows.push(`${label}: saves=${saves}, refused=${refused}, events=${events}, backlinks reads=${count("backlinks")}, query runs=${count("query") - refusedQueries}, refused queries=${refusedQueries}, load ${loadBefore.toFixed(1)} to ${os.loadavg()[0].toFixed(1)}; keys over budget ${scores.filter((s) => s.framesToPaint > 1).length}/${SUBJECT_KEYS} (${pct(on)} on time, p95 frames=${p95FramesToPaint(scores)}, worst ${Math.max(...scores.map((s) => s.framesToPaint))}); frames longer than 1.5R: ${longFrames.over}/${longFrames.of}, longest ${longFrames.max.toFixed(1)} ms (R=${R.toFixed(2)}); ${summary.verdict}`);
+        rows.push(`${label}: saves=${saves}, refused=${refused}, events=${events}, backlinks reads=${reads}, refused reads=${refusedReads}, query runs=${count("query") - refusedQueries}, refused queries=${refusedQueries}, load ${loadBefore.toFixed(1)} to ${os.loadavg()[0].toFixed(1)}; keys over budget ${scores.filter((s) => s.framesToPaint > 1).length}/${SUBJECT_KEYS} (${pct(on)} on time, p95 frames=${p95FramesToPaint(scores)}, worst ${Math.max(...scores.map((s) => s.framesToPaint))}); frames longer than 1.5R: ${longFrames.over}/${longFrames.of}, longest ${longFrames.max.toFixed(1)} ms (R=${R.toFixed(2)}); ${summary.verdict}`);
         await subject.close();
       }
-      console.log(`REAL-IPC ${SUBJECT_LABEL} [saves, ${title}] n=${SUBJECT_KEYS} per cadence, load average ${os.loadavg().map((x) => x.toFixed(1)).join("/")} on ${os.cpus().length} CPUs: ${rows.join(" | ")}`);
+      console.log(`REAL-IPC ${SUBJECT_LABEL} [saves, ${title}] ${buildIdentity()}; n=${SUBJECT_KEYS} per cadence, load average ${os.loadavg().map((x) => x.toFixed(1)).join("/")} on ${os.cpus().length} CPUs: ${rows.join(" | ")}`);
       // After the line above, so that a build that does not save while typing (the comparison) still prints its
       // figures; before the frame verdicts, which would otherwise hide that nothing was saved.
-      // A block that did not run again would pass on frames while measuring nothing.
-      if (arm === "query") {
-        for (const { events, answered } of reruns) {
-          if (events > 0) expect(answered, `the block ran again on the ${events} index events`).toBeGreaterThan(0);
-        }
-      }
       expect(Math.min(...saved), `saves while typing, per cadence: ${saved.join(", ")}`).toBeGreaterThanOrEqual(MIN_SAVES);
+      // One event or one answer is not the thing measured: each save must have reached the page and, with a
+      // pane or a block on screen, been answered.
+      for (const { events, answered } of reruns) {
+        expect(events, "index events handed to the page").toBeGreaterThanOrEqual(MIN_SAVES);
+        if (arm !== "closed") expect(answered, `answered ${arm === "open" ? "backlinks reads" : "query runs"} on ${events} events`).toBeGreaterThanOrEqual(MIN_SAVES);
+      }
+      if (pane === "closed") expect(readsSeen, "no backlinks reads with the pane closed").toEqual([0, 0]);
       expect(verdicts, "every cadence must be PASS; INDETERMINATE is not a pass").toEqual(["PASS", "PASS"]);
       expect(worst).toBeGreaterThanOrEqual(SUBJECT_MIN_ON_TIME);
     } finally {

@@ -11,18 +11,21 @@
 // plus 50 ms for what the script cannot measure: the page is read a few ms before the kill. A trial
 // with a save over 1 s cannot pass, because a slow or hung save would widen or hide the loss.
 // ("Plus the time of a save in progress" is the team's addition to the owner's 2 s and awaits the
-// owner's confirmation, PRD v1.27.) `--self-test` runs only the checks of these judging rules.
+// owner's confirmation, PRD v1.27.) `--self-test` runs only the checks of these judging rules, and
+// `--only <part of a trial's name>` runs those trials alone, which is never a TC-198 result.
 //
 // The real binary and its real webview, driven over WebDriver (tauri-driver: WebKitWebDriver on
 // Linux, msedgedriver on Windows) on a temporary vault. No dependencies. On Linux it needs a
 // display (`xvfb-run -a node ...`). It kills only processes descended from the driver it started,
 // each by its id. Exit 0 pass, 1 the criterion is broken, 2 it could not be measured.
 
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
 
 const windows = process.platform === "win32";
 const option = (name, fallback) => {
@@ -38,6 +41,11 @@ const MAX_SAVE_MS = 1000;
 /** A gap between keys this long would let the 1 s idle save run: the trial proves nothing. */
 const MAX_GAP_MS = 900;
 const CADENCE_MS = 100;
+/** The kill before a save is due: this long before the landing expected from the last two. */
+const BEFORE_DUE_MS = 175;
+/** A trial aimed just before a save must lose nearly the whole interval between saves. */
+const SHORT_OF_INTERVAL_MS = 500;
+const ONLY = option("only", undefined);
 const PORT = 4444;
 const URL_ = `http://127.0.0.1:${PORT}`;
 const HEAD = "# Typing\n\n";
@@ -61,6 +69,15 @@ function judge(r) {
   if (!r.timed) reasons.push("not every token was timed in the page");
   // The control must also show that a save is seen, or the save columns mean nothing.
   if (r.control && r.saves === 0) reasons.push("no save seen");
+  // A process that lived on may have saved after the reading, which hides loss.
+  if (r.survivors) reasons.push(`${r.survivors} processes outlived the kill`);
+  if (r.beforeDue) {
+    if (r.intervalMs === undefined) reasons.push("no two saves to take the interval from");
+    else if (r.anotherSave) reasons.push("another save landed before the kill");
+    else if (r.lossMs < r.intervalMs - SHORT_OF_INTERVAL_MS) {
+      reasons.push(`lost ${r.lossMs} ms, far below the ${r.intervalMs} ms between saves`);
+    }
+  }
   if (reasons.length) return { bound, verdict: "INVALID", reasons };
   // A pass says what it rests on. The loss is read up to just before the signal, so the notes allow
   // for the time the signal took.
@@ -98,6 +115,12 @@ function selfTest() {
     ["a key gap that lets the idle save run", { maxGapMs: 1200 }, "INVALID"],
     ["a long key gap must not hide a loss over the bound", { maxGapMs: 1200, lossMs: 5000 }, "FAIL"],
     ["tokens not timed in the page cannot pass", { timed: false }, "INVALID"],
+    ["a process that outlived the kill", { survivors: 1 }, "INVALID"],
+    ["a kill just before a save is due", { beforeDue: true, intervalMs: 1900, lossMs: 1700 }, "pass"],
+    ["another save landed before the kill", { beforeDue: true, intervalMs: 1900, lossMs: 1700, anotherSave: true }, "INVALID"],
+    ["the kill came just after the save", { beforeDue: true, intervalMs: 1900, lossMs: 200 }, "INVALID"],
+    ["no interval was measured", { beforeDue: true, lossMs: 100 }, "INVALID"],
+    ["a clock over 2 s is caught just before its save", { beforeDue: true, intervalMs: 2600, lossMs: 2400 }, "FAIL"],
   ];
   // A pass is compared with all its notes, the others by verdict.
   const wrong = cases.filter(([, change, want]) => {
@@ -170,7 +193,7 @@ function stat(pid) {
     const text = readFileSync(`/proc/${pid}/stat`, "utf8");
     const close = text.lastIndexOf(")");
     const rest = text.slice(close + 2).split(" ");
-    return { pid, ppid: Number(rest[1]), name: text.slice(text.indexOf("(") + 1, close), born: Number(rest[19]) };
+    return { pid, ppid: Number(rest[1]), name: text.slice(text.indexOf("(") + 1, close), born: Number(rest[19]), state: rest[0] };
   } catch {
     return undefined;
   }
@@ -214,6 +237,12 @@ async function signal(tree, kind) {
       // Already gone.
     }
   }
+}
+
+/** Which of `tree` are still running. A dead process its parent has not collected is not. */
+async function survivorsOf(tree) {
+  const all = await processes();
+  return tree.filter(({ pid, born }) => all.some((p) => p.pid === pid && p.born === born && p.state !== "Z"));
 }
 
 // --- WebDriver ----------------------------------------------------------------------------------
@@ -278,6 +307,7 @@ async function trial(plan) {
   let noDriver;
   driver.on("error", (error) => (noDriver = error));
   let tree = [];
+  let watch;
   try {
     for (let i = 0; ; i += 1) {
       if (noDriver) throw new Error(`the driver did not start: ${noDriver.message}`);
@@ -324,33 +354,43 @@ async function trial(plan) {
 
     /** `[sent, acknowledged]` of each token. */
     const sent = [];
-    let written = statSync(note).mtimeMs;
-    let landedAt;
     const start = Date.now();
+    /** The note's modification times, one for each save that landed, watched apart from the typing. */
+    const landings = [];
+    let written = statSync(note).mtimeMs;
+    watch = setInterval(() => {
+      const now = statSync(note).mtimeMs;
+      if (now !== written) landings.push((written = now));
+    }, 5);
+    const late = () => landings.filter((time) => time - start >= plan.atSave);
+    let deadline;
+    let intervalMs;
+    let lastLanding;
     for (let i = 0; ; i += 1) {
       const before = Date.now();
       await keys(session, press(token(i)));
       sent.push([before, Date.now()]);
       const elapsed = Date.now() - start;
-      if (plan.atSave !== undefined) {
-        // Watch the file between keys, and kill the moment a save lands.
-        while (Date.now() < before + CADENCE_MS) {
-          if (elapsed >= plan.atSave && statSync(note).mtimeMs !== written) break;
-          await sleep(5);
-        }
-        if (statSync(note).mtimeMs !== written) {
-          written = statSync(note).mtimeMs;
-          if (elapsed >= plan.atSave) landedAt ??= Date.now();
-        }
-        const due = landedAt !== undefined && Date.now() - landedAt >= (plan.then ?? 0);
-        if (due || elapsed >= plan.atSave + 6000) break;
-      } else {
+      if (plan.atSave === undefined) {
         if (elapsed >= plan.after) break;
         await sleep(Math.max(0, before + CADENCE_MS - Date.now()));
+        continue;
       }
+      while (Date.now() < before + CADENCE_MS && !(late().length && !plan.beforeDue)) await sleep(5);
+      if (!plan.beforeDue && late().length) break;
+      if (plan.beforeDue && deadline === undefined && late().length >= 2) {
+        const [first, second] = late();
+        intervalMs = Math.round(second - first);
+        lastLanding = second;
+        deadline = second + intervalMs - BEFORE_DUE_MS;
+      }
+      // Stop a little early: a key in flight must not carry the kill past its time.
+      if (deadline !== undefined && Date.now() >= deadline - 150) break;
+      if (elapsed >= plan.atSave + 8000) break;
     }
     if (plan.pause) await sleep(plan.pause);
     const { keys: typedAt, saves } = await script(session, "return window.__tc198");
+    if (deadline !== undefined) await sleep(Math.max(0, deadline - Date.now()));
 
     const at = Date.now();
     let whileFrozen = null;
@@ -365,6 +405,8 @@ async function trial(plan) {
     await signal(tree, "kill");
     signalMs ??= Date.now() - at;
     await sleep(500);
+    clearInterval(watch);
+    const survivors = (await survivorsOf(tree)).length;
 
     // The page's own key times, with the last gap up to the kill (not after a deliberate pause).
     const times = plan.pause ? typedAt : [...typedAt, at];
@@ -385,6 +427,11 @@ async function trial(plan) {
       lost: sent.length - kept,
       lossMs,
       signalMs,
+      survivors,
+      beforeDue: plan.beforeDue === true,
+      intervalMs,
+      anotherSave: lastLanding !== undefined && statSync(note).mtimeMs !== lastLanding,
+      dueInMs: deadline === undefined ? undefined : Math.round(deadline + BEFORE_DUE_MS - at),
       saves: saves.length,
       longestSaveMs: saveMs,
       inProgressMs: saves.filter((s) => s.to === undefined).map((s) => at - s.from)[0],
@@ -395,6 +442,7 @@ async function trial(plan) {
       processes: tree.map((p) => p.name).join(" "),
     };
   } finally {
+    clearInterval(watch);
     await signal(tree, "kill");
     if (driver.pid) await signal((await driverTree(driver.pid)).reverse(), "kill");
     await sleep(300);
@@ -412,7 +460,7 @@ const PLANS = [
   { name: "kill at 7.3 s", after: 7300 },
   { name: "kill at 12 s", after: 12000 },
   { name: "kill as a save lands (from 5 s)", atSave: 5000 },
-  { name: "kill just before the next save is due", atSave: 5000, then: 1800 },
+  { name: "kill just before the next save is due", atSave: 5000, beforeDue: true },
   { name: "freeze at 5 s, kill 4 s later", after: 5000, freeze: 4000 },
   { name: "freeze at 8.7 s, kill 4 s later", after: 8700, freeze: 4000 },
 ];
@@ -429,21 +477,47 @@ if (process.argv.includes("--self-test")) {
   process.exit(0);
 }
 
+/** What was measured, so that an old build cannot pass for a new one. */
+function identity() {
+  let app = "unreadable";
+  try {
+    app = createHash("sha256").update(readFileSync(APP)).digest("hex");
+  } catch {
+    // The trials will say why.
+  }
+  const git = (...args) => {
+    try {
+      return execFileSync("git", ["-C", dirname(fileURLToPath(import.meta.url)), ...args], { encoding: "utf8" }).trim();
+    } catch {
+      return "unknown";
+    }
+  };
+  const changed = git("status", "--porcelain", "--untracked-files=no") ? " with uncommitted changes" : "";
+  return `app sha256=${app}  checkout of this script=${git("rev-parse", "HEAD")}${changed}`;
+}
+
+const chosen = PLANS.filter((plan) => !ONLY || plan.name.includes(ONLY));
+if (chosen.length === 0) {
+  console.error(`no trial is named like "${ONLY}"`);
+  process.exit(2);
+}
+
 if (windows) helper = startHelper();
 const verdicts = [];
 let code = 2;
 try {
   console.log(`TC-198  platform=${process.platform}  bound=${ALLOWANCE_MS} ms + save in progress at the kill (our addition, awaiting the owner) + ${RESOLUTION_MS} ms`);
-  console.log("| trial | typed ms | tokens | lost | oldest lost, ms before | signal sent, ms later | bound ms | saves | longest save ms | save in progress at the kill, ms so far | max key gap ms | file | verdict |");
-  console.log("|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+  console.log(identity());
+  console.log("| trial | typed ms | tokens | lost | oldest lost, ms before | signal sent, ms later | bound ms | saves | longest save ms | save in progress at the kill, ms so far | ms between saves | killed ms before the next was due | max key gap ms | file | verdict |");
+  console.log("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
   let processNames;
-  for (const plan of PLANS) {
+  for (const plan of chosen) {
     const r = { ...(await trial(plan)), control: plan.control === true };
     const judged = judge(r);
     verdicts.push(judged.verdict);
     processNames = r.processes;
     console.log(
-      `| ${r.name} | ${r.typedMs} | ${r.tokens} | ${r.lost} | ${r.lossMs} | ${r.signalMs} | ${judged.bound} | ${r.saves} | ${r.longestSaveMs} | ${r.inProgressMs ?? "none"} | ${r.maxGapMs} | ${r.whole ? "whole" : "TORN"} | ${worded(judged)} |`,
+      `| ${r.name} | ${r.typedMs} | ${r.tokens} | ${r.lost} | ${r.lossMs} | ${r.signalMs} | ${judged.bound} | ${r.saves} | ${r.longestSaveMs} | ${r.inProgressMs ?? "none"} | ${r.intervalMs ?? "-"} | ${r.dueInMs ?? "-"} | ${r.maxGapMs} | ${r.whole ? "whole" : "TORN"} | ${worded(judged)} |`,
     );
   }
   console.log(`processes killed: ${processNames}`);
@@ -452,6 +526,10 @@ try {
   console.error(error);
   // A trial that could not be run does not undo a FAIL already seen.
   code = verdicts.includes("FAIL") ? 1 : 2;
+}
+if (ONLY) {
+  code = code === 1 ? 1 : 2;
+  console.log(`PARTIAL run of the trials named like "${ONLY}": not a TC-198 result`);
 }
 console.log(code === 0 ? "TC-198 PASS" : code === 1 ? "TC-198 FAIL" : "TC-198 NOT MEASURED");
 helper?.stop();
