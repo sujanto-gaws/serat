@@ -78,7 +78,7 @@ The other strip panels already scroll as one. The settings panel and the not-sav
 | A line in the search panel | That line's button (`screens/unread-notes.md`) |
 | The command palette | What had focus before the palette. With the caret in the editor that is the editor, asked through its own `focus()`, since the element the document names there cannot take focus. That holds for the empty editor too, when no note is open |
 
-If what it would return to has gone, or nothing had focus, the strip button takes it, and after that each panel's existing fallback; never `<body>`. Closing with the strip button leaves focus on the button, and a panel closed because focus moved elsewhere leaves it there. **A press outside** closes the panel, and what was pressed takes focus if it can; if it cannot, and the panel had the focus, focus returns as on `Esc`, so that typing still goes somewhere. The panels that do not move focus on opening are unchanged. **Built** for both panels (#421).
+If what it would return to has gone, or nothing had focus, the strip button takes it, and after that each panel's existing fallback; never `<body>`. Closing with the strip button leaves focus on the button, and a panel closed because focus moved elsewhere leaves it there. **A press outside** closes the panel, and what was pressed takes focus if it can; if it cannot, and the panel had the focus, focus returns as on `Esc`, so that typing still goes somewhere. A press that only moves focus to a box around where focus came from, as one on the editor's scrollbar does in WebKit, is such a press. The panels that do not move focus on opening are unchanged. **Built** for both panels (#421).
 
 ---
 

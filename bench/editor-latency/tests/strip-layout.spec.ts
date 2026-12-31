@@ -1371,3 +1371,25 @@ test("search asked again for a closed pane: Esc goes back to where this press ca
   await page.waitForTimeout(100);
   expect(await focusIn(page)).toBe("editor");
 });
+
+// A press that only moves focus to a box around where it came from is a press on nothing (#421). WebKit does
+// this on the editor's scrollbar; here the scroller is made focusable to stand for it.
+for (const p of RETURNING) {
+  test(`${p.name}, a press that focuses only the editor's scroller: typing goes on`, async ({ page }) => {
+    await open(page, "all", 1280);
+    await page.locator(".cm-scroller").evaluate((scroller) => scroller.setAttribute("tabindex", "-1"));
+    await page.locator(".cm-content").focus();
+    await page.keyboard.press("Control+k");
+    await page.keyboard.type(p.command);
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId(p.panel)).toBeFocused();
+    const box = (await page.locator(".cm-scroller").boundingBox())!;
+    await page.mouse.click(box.x + 4, box.y + box.height / 2); // the scroller's own padding, beside the text
+    await expect(page.getByTestId(p.panel)).toHaveCount(0);
+    await expect
+      .poll(() => page.evaluate(() => document.querySelector(".cm-editor-host")!.shadowRoot!.activeElement?.classList.contains("cm-content")))
+      .toBe(true);
+    await page.keyboard.type("typed after");
+    await expect(page.locator(".cm-content")).toContainText("typed after");
+  });
+}
