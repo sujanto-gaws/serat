@@ -174,19 +174,28 @@ const REMOVE_EVERY: Duration = Duration::from_millis(50);
 /// [`remove_index`] failed.
 pub(crate) struct NotRemoved {
     pub(crate) error: IndexError,
-    /// `index.db`, which goes first, is still there, and so is everything beside it.
-    pub(crate) untouched: bool,
+    /// `index.db` is still there, and whole: nothing that holds a commit has gone.
+    pub(crate) db_left: bool,
 }
 
 /// ADR-0002: there is no repair, so an existing index is removed rather than
 /// reconciled. The WAL and shared-memory files too, because leaving them beside a new
-/// database is how a rebuild inherits the state it was meant to discard. `index.db`
-/// goes first: while it cannot, the index is whole.
+/// database is how a rebuild inherits the state it was meant to discard.
+///
+/// With no `-wal`, or an empty one, as a writer that closed cleanly leaves, `index.db`
+/// holds everything and goes last: whichever file cannot be removed, the index still
+/// opens. A `-wal` with commits in it belongs to `index.db`, which then goes first.
 ///
 /// The caller has stopped the writer and holds the [`Removal`] (task #389).
 pub(crate) fn remove_index(path: &Path) -> Result<(), NotRemoved> {
     let started = Instant::now();
-    for (nth, suffix) in ["", "-wal", "-shm"].into_iter().enumerate() {
+    let order = match std::fs::metadata(path.with_file_name("index.db-wal")) {
+        Ok(wal) if wal.len() == 0 => ["-shm", "-wal", ""],
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => ["-shm", "-wal", ""],
+        _ => ["", "-wal", "-shm"],
+    };
+    let mut db_left = true;
+    for suffix in order {
         let victim = path.with_file_name(format!("index.db{suffix}"));
         loop {
             match remove_once(&victim) {
@@ -194,14 +203,10 @@ pub(crate) fn remove_index(path: &Path) -> Result<(), NotRemoved> {
                 Err(IndexError::InUse { .. }) if started.elapsed() < REMOVE_LIMIT => {
                     std::thread::sleep(REMOVE_EVERY);
                 }
-                Err(error) => {
-                    return Err(NotRemoved {
-                        error,
-                        untouched: nth == 0,
-                    });
-                }
+                Err(error) => return Err(NotRemoved { error, db_left }),
             }
         }
+        db_left &= !suffix.is_empty();
     }
     Ok(())
 }
@@ -230,6 +235,8 @@ mod hold {
     use std::path::{Path, PathBuf};
     use std::sync::{Mutex, MutexGuard, PoisonError};
 
+    use crate::in_use::key;
+
     static HELD: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 
     fn held() -> MutexGuard<'static, BTreeSet<PathBuf>> {
@@ -237,7 +244,7 @@ mod hold {
     }
 
     pub(super) fn is_held(file: &Path) -> bool {
-        held().contains(file)
+        held().contains(&key(file))
     }
 
     /// `file` cannot be removed until this drops.
@@ -253,8 +260,8 @@ mod hold {
     /// See [`Held`].
     #[must_use]
     pub fn hold_against_removal(file: &Path) -> Held {
-        held().insert(file.to_path_buf());
-        Held(file.to_path_buf())
+        held().insert(key(file));
+        Held(key(file))
     }
 }
 

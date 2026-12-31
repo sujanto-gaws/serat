@@ -409,17 +409,47 @@ fn a_file_let_go_in_time_is_removed() {
     handle.close().expect("close");
 }
 
-/// `index.db` is gone by then, so there is nothing to go back to.
+/// With no `-wal` left the side files go first, so `index.db` is still there.
 #[test]
-fn a_wal_that_stays_held_leaves_no_handle() {
+fn a_wal_that_stays_held_leaves_the_old_index_in_service() {
     let (dir, db) = built();
     let handle = crate::IndexHandle::open(dir.path()).expect("open");
-    let _held = crate::rebuild::hold_against_removal(&db.with_file_name("index.db-wal"));
+    let held = crate::rebuild::hold_against_removal(&db.with_file_name("index.db-wal"));
     let failed = handle
         .rebuild_in_place(&|| {}, &Empty, &NoParser, dir.path())
         .expect_err("held");
-    assert!(failed.kept.is_none());
-    assert!(!db.exists());
+    assert!(db.exists());
+    failed.kept.expect("the old index").close().expect("close");
+    drop(held);
+}
+
+/// What is left when one file of the three cannot be removed, with an empty `-wal` and
+/// with one that holds commits. Plain files: only the order is in question.
+#[test]
+fn index_db_goes_last_unless_the_wal_holds_commits() {
+    // (the `-wal`'s bytes, the file held, the files left, whether index.db is one)
+    for (wal, held, left) in [
+        ("", "", &[""][..]),
+        ("", "-wal", &["", "-wal"]),
+        ("", "-shm", &["", "-wal", "-shm"]),
+        ("frames", "", &["", "-wal", "-shm"]),
+        ("frames", "-wal", &["-wal", "-shm"]),
+        ("frames", "-shm", &["-shm"]),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = |suffix: &str| dir.path().join(format!("index.db{suffix}"));
+        std::fs::write(file(""), "db").expect("write");
+        std::fs::write(file("-wal"), wal).expect("write");
+        std::fs::write(file("-shm"), "shm").expect("write");
+        let _held = crate::rebuild::hold_against_removal(&file(held));
+        let failed = crate::rebuild::remove_index(&file("")).expect_err("held");
+        let there: Vec<&str> = ["", "-wal", "-shm"]
+            .into_iter()
+            .filter(|suffix| file(suffix).exists())
+            .collect();
+        assert_eq!(there, left, "wal {wal:?}, {held:?} held");
+        assert_eq!(failed.db_left, left.contains(&""), "wal {wal:?}, {held:?}");
+    }
 }
 
 /// The real thing: a handle that shares reading and writing but not deletion.
@@ -450,4 +480,46 @@ fn a_file_opened_without_delete_sharing_leaves_the_old_index_in_service() {
         .rebuild_in_place(&|| {}, &Empty, &NoParser, dir.path())
         .expect("rebuild");
     handle.close().expect("close");
+}
+
+/// A reader and a remover may spell one file differently: `canonicalize` gives Windows'
+/// verbatim form and the vault's root does not have it. Nothing is read or written here,
+/// so the two forms are tried on every platform.
+#[test]
+fn a_reader_is_seen_under_either_spelling_of_the_file() {
+    for (verbatim, plain) in [
+        (
+            r"\\?\C:\spelled\.serat\index.db",
+            r"C:\spelled\.serat\index.db",
+        ),
+        (
+            r"\\?\UNC\host\share\.serat\index.db",
+            r"\\host\share\.serat\index.db",
+        ),
+    ] {
+        for (read, removed) in [(verbatim, plain), (plain, verbatim)] {
+            let held = Lease::take(Path::new(read)).expect("lease");
+            let error = Removal::take(Path::new(removed), Duration::ZERO).expect_err(read);
+            assert!(error.to_string().contains("1 open"), "{error}");
+            drop(held);
+            let removal = Removal::take(Path::new(removed), Duration::ZERO).expect("free");
+            assert!(Lease::take(Path::new(read)).is_err(), "{read}");
+            drop(removal);
+        }
+    }
+}
+
+/// The same, with the spelling Windows really gives.
+#[cfg(windows)]
+#[test]
+fn a_reader_of_the_canonical_path_is_seen() {
+    let (dir, db) = built();
+    let canonical = std::fs::canonicalize(&db).expect("canonical");
+    assert!(canonical.to_string_lossy().starts_with(r"\\?\"));
+    let plain = serat_core::verbatim::strip_verbatim(&canonical);
+    let held = crate::read::Reader::open(&canonical).expect("reader");
+    assert!(Removal::take(&plain, Duration::ZERO).is_err());
+    drop(held);
+    drop(Removal::take(&plain, Duration::ZERO).expect("free"));
+    drop(dir);
 }

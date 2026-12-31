@@ -372,8 +372,9 @@ impl IndexHandle {
     /// and open a new handle.
     ///
     /// **Another program may hold the file** (antivirus, backup, a sync tool), which on
-    /// Windows stops its removal. That is retried for 2 s; if `index.db` still cannot
-    /// be removed, it is opened again and comes back in [`RebuildFailed::kept`].
+    /// Windows stops its removal. That is retried for 2 s; if a file still cannot be
+    /// removed and `index.db` is left, it is opened again and comes back in
+    /// [`RebuildFailed::kept`] ([`crate::rebuild`] says in which order they go).
     ///
     /// **Readers are waited for.** Every connection this crate opens to read the index
     /// holds a lease, and the file is removed only when none is left, within 10 s. A
@@ -430,9 +431,9 @@ impl IndexHandle {
         // handle, so no other process can slip in between (task #154).
         if let Err(failed) = crate::rebuild::remove_index(&db) {
             drop(removal);
-            // Another program holds `index.db`, and nothing has been removed: the
-            // writer closed its connection cleanly, so the index opens as it was.
-            let whole = failed.untouched && matches!(failed.error, IndexError::InUse { .. });
+            // Another program holds a file, and `index.db` is still there and whole:
+            // the writer closed its connection, so the index opens as it was.
+            let whole = failed.db_left && matches!(failed.error, IndexError::InUse { .. });
             let kept = whole
                 .then(|| {
                     Self::open_locked(&index_dir, DEFAULT_QUEUE_DEPTH, lock, commit_observer).ok()
