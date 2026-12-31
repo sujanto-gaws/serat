@@ -24,11 +24,11 @@ Until #96, `Opening` lasted only the open check, 5–8 ms on a warm index, so "i
 | `{ kind: "opening" }` (no reason) | The open check is running. Normally milliseconds. | Nothing beyond "starting". It usually disappears before it is read. | `Opening index…` |
 | `{ kind: "opening", reason: "previous_index_still_closing" }` | A re-open of a vault whose earlier session is still finishing its index (#96). Can last a whole rebuild. | (1) Search, backlinks and views are waiting. (2) Why: the previous session of this vault is still finishing. (3) It will continue by itself. (4) Editing works. | `Finishing the previous session's index — search will start when it's done` |
 | `{ kind: "opening", reason: "index_held_by_another_process" }` | Another Serat session holds this vault's index lock (#154): a second window, a benchmark run still finishing, another open of the same vault in this process, or a lock a crashed process left that Windows has not yet released. The open retries every 2 s for up to 60 s (#155); after that the state becomes `Unavailable`. | (1) Search, backlinks and views are waiting. (2) Why: another Serat session is using this vault's index. (3) It will continue by itself when that session is done. (4) Editing works. | `Another Serat session is using this vault's index — search will start when it's free` |
-| any other | As today | `Ready`, `Unavailable` unchanged; `Rebuilding`: see *Rebuilding: one line per reason* | Unchanged |
+| any other | As today | `Ready` unchanged; `Unavailable`: see *Index unavailable*; `Rebuilding`: see *Rebuilding: one line per reason* | Unchanged |
 
 **Tooltip / accessible description** for the waiting state (on hover and as the status item's `aria-describedby`): `This vault was closed while its index was still being built. Serat finishes that first so two builds never write the same index. You can keep editing.`
 
-**Tooltip / accessible description for `index_held_by_another_process`:** `Only one Serat session can update a vault's index at a time. Serat keeps trying for a while and tells you if it cannot get it. You can keep editing.` After the retry bound the state becomes `Unavailable`, whose message is the Rust side's and is shown as written.
+**Tooltip / accessible description for `index_held_by_another_process`:** `Only one Serat session can update a vault's index at a time. Serat keeps trying for a while and tells you if it cannot get it. You can keep editing.` After the retry bound the state becomes `Unavailable` (see *Index unavailable*).
 
 **Announcement.** The strip's live region announces each waiting state once, politely, when it is entered. It also announces the following `Rebuilding`, `Ready` or `Unavailable` as usual. It does not re-announce while a state holds, and it does not announce the plain `Opening` that follows a cleared reason: that state lasts only until the open check's first state and would be noise.
 
@@ -69,6 +69,147 @@ Until #96, `Opening` lasted only the open check, 5–8 ms on a warm index, so "i
 - **Tooltip / accessible description** (the count appears only here; `problem` when N is 1): `When Serat last closed unexpectedly, its check of the search index found N problems, so it is rebuilding the index from your notes. Your notes are not affected. You can keep editing.`
 - **Announcement:** once, politely, in the same update that moves the strip to `Rebuilding`, as **one** utterance that replaces the `Rebuilding` announcement that update would otherwise queue: `Index check found problems. Rebuilding the index from your notes. You can keep editing.` Not repeated on progress events; nothing when the fact clears; the `Ready` or `Unavailable` that ends the rebuild is announced once, with its visible text.
 - Neutral colour (`text-secondary`), no icon alarm, no modal, no action: the rebuild is already running and there is nothing for the user to do.
+
+## Index unavailable (#394)
+
+Serves: FR-VLT-04, NFR-REL-01, NFR-USE-02. Behaviour: architecture.md §3.4, *Trying an unavailable index again*. C-02: the index is a copy made from the notes, so losing it loses nothing of theirs.
+
+`IndexState::Unavailable` has several causes: another Serat session kept the index for the whole wait, another program holds an index file, the folder cannot be written or the disk is full, a rebuild failed, the index thread did not start. The wire carries only `message` and `path`, so the strip words them all alike and the panel gives the message. A message states the cause; it must not say the state lasts for the rest of the session, which *Try again* makes untrue.
+
+While the vault folder cannot be used, *The vault folder cannot be used* (below) takes this section's place.
+
+**In the strip** it takes the index state's place, in `text-secondary`, as one text button (`aria-expanded`): `Search is off; your notes are not affected`, then `What to do`, underlined. The first part is cut by ellipsis when room runs out; `What to do` is never cut. Next to it is a second button, `Try again`, styled as `Compare` is, at least 24px high and never cut: a try closes nothing and costs no work, so it is one press from the strip. The first button stays, because the usual cause must be cleared before a try can work. After a *Try again* that ended here, the first part is `Search is still off; your notes are not affected`.
+
+**The panel** is non-modal, built as the extraction panel is (components.md §5 chrome; `Esc`, focus leaving or a press outside closes it). It never opens by itself. In order:
+
+| Part | Words |
+|---|---|
+| Heading, which names the panel | The strip's first part |
+| Only after a failed *Try again* | `Tried again, and the index still could not be opened.` |
+| Body | `Search, backlinks and query blocks are not working, because Serat could not open or build its index, a copy it makes from your notes.` |
+| What to do | `Another program may be holding the index, such as a virus scanner, a backup tool or a second Serat. Close it, or check that the vault folder is there and can be written to, and that the disk has room. Then try again. If the details ask you to open the vault again, do that instead.` |
+| The message, `text-secondary`, unaltered apart from the file-name rule of `screens/search-panel.md`, inside `<bdi>`, wrapping and selectable | `Details: <message>` |
+| Secondary button, at least 24px high | `Try again` |
+
+### Try again
+
+It calls `retry_index` with the vault id, which starts the index again inside the open vault. Nothing is closed, so it works with unsaved text and during a conflict. It is never automatic and may be pressed any number of times.
+
+- **Accepted.** The panel closes. The note, its text, undo history and scroll position stay. Focus stays where it is, unless it was on either `Try again` or in the panel: then it goes to the editor, or to the workspace when no note is open, never to `<body>`.
+- **While it runs.** From the press until the state leaves `Unavailable` or the call is rejected, the pressed button reads `Trying again…`, is `aria-disabled` and keeps focus, and a second press does nothing. The index state then takes the item's place, with its ordinary opening and rebuilding words, so there is nothing left to press. No spinner, overlay or message of its own.
+- **Fails again.** The item returns with the `still off` words and is announced again. The panel stays closed, because a try can take a minute and the user may be typing. A vault folder that has gone ends here too. The mark is forgotten when the index is `Ready` or another vault is opened.
+- **Not accepted** (`VaultNotFound`: the vault has been closed or changed; or an error because the folder is not there, *The vault folder cannot be used*). No message is shown.
+
+**Keyboard and screen reader.** `Tab` reaches the first button in the index state's place and then `Try again`. `Enter` or `Space` on the first opens the panel, where `Tab` goes to its `Try again` and `Esc` returns to the first button. Palette command `Try the search index again` (`vault.retry-index`), no default binding, always listed. It does what the button does, and focus returns to where the palette was opened from. It is unavailable with `Search is not off` when the index is `Ready`, `The index is already being opened` while it is opening or rebuilding, and `Open a vault first` with no vault.
+
+**Spoken.** Entering `Unavailable` is announced once, politely, with the strip's first part, whatever state came before. A press says `Trying the search index again.` The waiting and rebuilding announcements follow as usual, and the `Ready` that ends a try is announced once, with its visible text.
+
+**Narrow.** Below `layout.breakpoint-compact` the item reads `Search off` alone, the button that opens the panel, and is never cut. The strip's `Try again` is not shown; the panel's is the one to press. The messages give way first. The panel spans the window.
+
+### Panes and query blocks
+
+Each takes its line from the index state as it is now, not from the reply it last had, so all three change at the press, whenever the state or the reason for `Opening` changes, and again when the try ends. The lines hold for any open, not only for a try.
+
+| Index state | Search panel | Backlinks pane | Query block |
+|---|---|---|---|
+| `Unavailable` | `Search is off. See the status bar.` | `Backlinks are off. See the status bar.` | `Results are unavailable: search is off. See the status bar.` |
+| `Opening` with `index_held_by_another_process` | `Waiting for another Serat session. See the status bar.` | The same as search | The same as search |
+| `Opening` with `previous_index_still_closing` | `Waiting for the previous session to finish. See the status bar.` | The same as search | The same as search |
+| `Opening` with no reason, `Rebuilding` | `Building the index — search available shortly` | `Building the index — backlinks available shortly.` | As under *Query blocks*, the rows for an index opening or rebuilding |
+| `Ready` | The waiting query runs | The list is read again | The block runs again |
+
+At `Ready` they refresh by themselves: no key, press or edit is needed.
+
+## The vault folder cannot be used (#399)
+
+Serves: NFR-USE-02, NFR-REL-01, FR-VLT-04, FR-EDT-01. Behaviour: architecture.md §3.4, *When the vault folder goes away while the vault is open*. It is told by `IndexStatus.vault_folder`: `missing`, `not_answering` or `not_recognised`. All of this section is the second of the ruling's two cuts, except *With only the first cut* at its end. Nothing is built before the owner's answer (plan §8, D1).
+
+**It comes first.** While `vault_folder` is set, its item takes the index state's place. `Search is off; your notes are not affected` must not show, and neither may its `Try again`, its `still off` words, `Index check found problems` or an index opening or rebuilding line. The extraction fact is hidden. The not-saved line of #374 (`screens/editor.md`, *The not-saved line*) keeps its own place beside it.
+
+**In the strip** it is one text button (`aria-expanded`): a 6px `accent-error` dot (decorative), the words below in `text-primary`, then `What to do`, underlined.
+
+| `vault_folder` | Strip words |
+|---|---|
+| `missing` | `Vault folder is not there; nothing can be saved` |
+| `not_answering` | `Vault folder is not answering; nothing can be saved` |
+| `not_recognised` | `Vault folder is not recognised; nothing can be saved` |
+
+**The panel** is built as the one for an unavailable index, and never opens by itself. Its heading is the strip words. `<name>` is the last part of the vault folder's path, under the file-name rule of `screens/search-panel.md`, inside `<bdi>`. No full path and no `Details:` line.
+
+| `vault_folder` | What happened | What to do |
+|---|---|---|
+| `missing` | `Serat cannot find the folder “<name>”. What you type stays in this window and is not on disk.` | `Reconnect the drive, or put the folder back where it was. Serat then carries on by itself and saves. Changes made elsewhere in a note are merged with yours. Serat asks you where both changed the same place, or where the file has gone back to an older text.` |
+| `not_answering` | `The drive or network that holds “<name>” is not answering. What you type stays in this window and is not on disk.` | `Check the drive's cable or the network connection. Serat carries on by itself when the folder answers, and saves. Changes made elsewhere in a note are merged with yours. Serat asks you where both changed the same place, or where the file has gone back to an older text.` |
+| `not_recognised` | `There is a folder where “<name>” was, but Serat cannot tell that it is this vault, so it reads and writes nothing in it. What you type stays in this window and is not on disk.` | `If your drive is not connected, connect it, and Serat carries on by itself.` Then *This is my vault*, below |
+
+After the table, in every state, on its own line in `text-primary`: `Do not close Serat while something is not saved: closing discards it. To be safe, copy it to another app.`
+
+`missing` and `not_answering` have no button. `not_recognised` has these, each secondary and at least 24px high:
+
+| The open note | Buttons |
+|---|---|
+| None | `Open vault…`, which runs `vault.open` |
+| Deleted before the folder went, with or without unsaved text | None. *This is my vault* has no note to check the folder with, and a switch is refused for a deleted note even when nothing was typed (#390). Of *This is my vault* below only the `Folder:` row shows, followed by `The open note was deleted before the folder went, so Serat has no note to check this folder with. Its text may be nowhere else: copy it to another app first. Then, if this folder is your vault, close Serat, start it again and open the vault.` |
+| Saved | `This is my vault` and `Open vault…` |
+| Not saved | `This is my vault`. A switch would be refused (#390) |
+
+### This is my vault
+
+It calls `accept_vault_folder` with the vault id, the number that came with `not_recognised` when these words were drawn, and the paths of the notes the page shows. Above the button, in the panel, in `text-primary`:
+
+| Part | Words |
+|---|---|
+| Where to look, the one place a full path is shown | `Folder: <path of the vault folder>`, under the file-name rule, inside `<bdi>`, wrapping and selectable |
+| What the press does | `If this folder is your vault, you can tell Serat so. Serat then saves here again, creates new notes here and rebuilds its search index here.` |
+| The risk | `Serat cannot check this. If it is another drive, or a copy of your vault, your changes go there and not into your vault. If the open note has other text there, Serat asks you first and merges nothing by itself. Look in the folder first. If you are not sure, do not press: connect your drive, or copy your text to another app.` |
+
+It is in the panel only, with no palette command and no key of its own, so that it is not pressed without these words in view. It never has the focus when the panel opens. There is no second confirmation.
+
+- **While it runs** the button reads `Checking…`, is `aria-disabled` and keeps focus. A second press does nothing.
+- **Accepted.** The folder counts as back (*The folder is back*, below). Each save still needs its base. An open note with other text in that folder is always shown as a conflict, with or without unsaved text, until it has been saved or reloaded there once.
+- **Refused** (`NotFound`: the open note is not in that folder). The panel stays. This line comes above the buttons, is announced once, and goes when the panel closes: `Serat did not accept this folder: <path> is not in it. Nothing was written. Connect the right drive, or copy your text to another app. Then, if this folder is your vault, close Serat, start it again and open the vault.` `<path>` is the note's, under the file-name rule. The button can be pressed again.
+- **Refused, with no note to look for** (`Io` with the cause `no_note_to_check`; rare, because the button is not shown then). The same place and manner: `Serat did not accept this folder: there is no note it can check the folder with. If a deleted note is still on your screen, its text may be nowhere else: copy it to another app first. Then close Serat, start it again and open the vault.`
+- **Any other `Io`** is an ordinary disk error, not a judgement about the folder. In the same place: `Serat could not check this folder. You can press the button again.` and under it `System message: <message>`, in `text-secondary`, under the file-name rule, inside `<bdi>`, wrapping and selectable. As for a save, the system's message is never the reason.
+- **Not carried out** (`false`: another folder is at the path since, or the vault has come back). If the state is still `not_recognised`, the panel stays, with this line above the buttons, announced once: `The folder has changed since you opened this panel. Nothing was done. Look in the folder again before you press.` Otherwise the item goes as under *The folder is back*.
+- **`VaultNotFound`:** nothing on the page changes.
+
+**The folder is back.** No words on screen: the item goes, the ordinary opening and rebuilding words return, and the not-saved line goes when the text is saved. An open panel closes, and focus that was in it goes to the editor, or to the workspace when no note is open. One thing is added for a screen reader, which hears nothing when an item disappears: `The vault folder is back.`, once, politely. It does not say that anything is saved.
+
+**While it is away**
+
+| Where | Words |
+|---|---|
+| The not-saved line, and a refusal | `not saved: the vault folder is not there`, `…is not answering`, `…is not recognised`. This reason replaces the one for the error's kind, whatever the kind, and no `System message:` line is shown |
+| Search panel, backlinks pane, query block | The `Unavailable` lines under *Panes and query blocks*, unchanged: each only says that it is off and points to the status bar. Results already on screen are replaced |
+| Opening or re-reading a note (#393) | `could not open <path>: the vault folder is not there`, and `<path> could not be read again (the vault folder is not there): the text shown is what was last read`, with the state's words |
+| Creating a note or a folder | `Could not create the note: the vault folder is not there`, or `the folder`, with the state's words. The name prompt stays open with what was typed |
+
+The tree keeps its last listing and is not greyed. The palette command `Try the search index again` is unavailable with `The vault folder cannot be used`.
+
+**A press on `Try again` that comes before the status** is answered with an error. The button reads `Try again` once more, the `still off` mark is dropped and no message is shown. The folder's item replaces it when the status arrives, and takes the focus if the button had it.
+
+**Keyboard, speech, narrow.** `Tab` reaches the button in the index state's place, `Enter` or `Space` opens the panel, `Esc` returns to the button. Entering a state, or moving from one to another, is announced once, politely, with the strip words. Below `layout.breakpoint-compact` the button reads `Cannot save` in all three states and is never cut; the panel spans the window. Above it the words are cut by ellipsis when room runs out, and `What to do` is never cut.
+
+### With only the first cut
+
+No note lands in the wrong place, apart from the cases that architecture §3.4, rule 1, names. There is no new screen: no folder item, panel or button. The strip's index item is what it was. The failures show in messages that exist, with `the vault folder is not there` as the message, or, when there is a folder but Serat cannot tell that it is this vault, `the vault folder is not recognised; reconnect your drive, or copy unsaved text to another app and start Serat again`. The table shows the first. (It does not say "open the vault again", because that is refused while text is unsaved, #390.)
+
+| Failure | On screen with #374 built | Reads rightly? |
+|---|---|---|
+| A save | `not saved: the system would not write the file`, and in the panel `System message: the vault folder is not there` | No. The system did not refuse, and the reason is out of sight |
+| A new note | `Could not create the note: the vault folder is not there` | Yes. No change |
+| A new folder | `Could not create the folder: the vault folder is not there` | Yes. No change |
+| Opening a note | `could not open <path>:` and the error as data, the message included | Only just. #393 replaces it |
+| The `.gitignore` offer (`screens/gitignore-offer.md`, not built in the page yet) | `Couldn't write .gitignore — check the file isn't read-only` | No. With the cause, it reads `Couldn't write .gitignore: the vault folder is not there` |
+
+**Proposed for the save, and needs the editor part** (the save path: `app/src/save`): when an `io` failure has the cause `vault_folder_missing` or `vault_folder_not_recognised` (`IpcError::Io.cause`, architecture §3.4, rule 5), the line is the one below, with no `System message:` line. The message's text is not compared. Without #374 the line prints the error as data, the message included, which #374 replaces.
+
+| Cause | Line | In the not-saved line's panel, under it, in `text-primary` |
+|---|---|---|
+| `vault_folder_missing` | `not saved: the vault folder is not there` | `Reconnect the drive, or put the folder back where it was, and Serat saves by itself. Do not close Serat before then: closing discards what is not saved. If it is not coming back, copy your unsaved text to another app first.` |
+| `vault_folder_not_recognised` | `not saved: the vault folder is not recognised` | `If your drive is not connected, connect it, and Serat saves by itself. If this folder is your vault, copy your unsaved text to another app, then close Serat, start it again and open the vault. Closing discards what is not saved.` |
+
+This advice is for the first cut only. With the second, the line takes its reason from `vault_folder`, the advice is in the folder's panel, and none stands under the line.
 
 ## Extraction off or unavailable (#294, renderer #261)
 
@@ -222,9 +363,9 @@ Serves: FR-STR-07, FR-STR-10, NFR-PRF-05, NFR-USE-02 · US-11, US-12, US-13. Bas
 | Compile error, each | The same | The message, then `Line L, column C`, the quoted line, and the button `Edit query` |
 | Types updating, rows kept | error `types_updating` | `Types are updating. These rows are from before the change.` |
 | Types updating, no rows | The same | `Types are updating. The query runs again when the index changes.` |
-| Index opening | `index_unavailable`, state `opening` | `Results are not ready yet.` then the strip's opening text for the reason |
+| Index opening | `index_unavailable`, state `opening` | With no reason: `Results are not ready yet.` then the strip's opening text. With a reason: the line under *Panes and query blocks* |
 | Index rebuilding | state `rebuilding` | The reason phrase of *Rebuilding: one line per reason*, then `. Results appear when it finishes.` No done or total |
-| Index unavailable | state `unavailable` | `Results are unavailable: ` then the message as written |
+| Index unavailable | state `unavailable` | `Results are unavailable: search is off. See the status bar.` |
 | Index read failed | state `ready` | `The index could not be read. The query runs again when the index changes.` |
 | Anything else | Any other rejection | `The query could not be run.` |
 
