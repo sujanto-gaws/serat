@@ -100,6 +100,8 @@ fn opened_again_during_a_rebuild(name: &str, before: impl FnOnce(&Path)) {
     let held = hold();
     let mut parts = state.rebuild_parts().expect("open");
     parts.hooks.taken = Some(held.hook);
+    let end = hold();
+    parts.hooks.ending = Some(end.hook);
     let rebuild = start(parts);
     held.reached.recv().expect("the rebuild has the handle");
     before(&dir);
@@ -120,8 +122,11 @@ fn opened_again_during_a_rebuild(name: &str, before: impl FnOnce(&Path)) {
     );
     assert_eq!(state.detached.live_count(), 1);
 
-    let_go.store(true, Ordering::SeqCst);
     held.release.send(()).expect("release");
+    end.reached.recv().expect("the rebuild is ending");
+    assert_eq!(state.detached.live_count(), 1, "it has not let go yet");
+    let_go.store(true, Ordering::SeqCst);
+    end.release.send(()).expect("release");
     rebuild.join().expect("join").expect("a closed vault");
     assert!(
         actor
@@ -169,6 +174,37 @@ fn a_close_just_as_a_rebuild_ends_leaves_no_handle_in_the_slot() {
     let again = serat_index::IndexHandle::open(&super::index_dir_for(&root)).expect("the lock");
     assert!(!again.opened_after_unclean_shutdown(), "not closed cleanly");
     again.close().expect("close");
+}
+
+#[test]
+fn a_rebuild_for_a_vault_that_has_just_closed_only_closes_the_index() {
+    for (reason, marked_clean) in [
+        (RebuildReason::UserRequested, true),
+        (RebuildReason::Corrupt, false),
+    ] {
+        let (state, dir) = opened(&format!("retired-{marked_clean}"));
+        let parts = state.rebuild_parts().expect("open");
+        let (publisher, slot) = (Arc::clone(&parts.publisher), Arc::clone(&parts.slot));
+        // As a close does, before it takes the handle.
+        publisher.retire();
+        rebuild_open_index(&parts, reason).expect("nothing to do");
+        assert!(slot.lock().expect("slot").is_none());
+        assert!(matches!(
+            state.index_status().state,
+            IndexState::Ready { .. }
+        ));
+        assert_eq!(state.detached.live_count(), 0);
+        drop(parts);
+        state.close_vault();
+        let root: PathBuf = std::fs::canonicalize(&*dir).expect("root");
+        let again = serat_index::IndexHandle::open(&super::index_dir_for(&root)).expect("the lock");
+        assert_eq!(
+            !again.opened_after_unclean_shutdown(),
+            marked_clean,
+            "{reason:?}"
+        );
+        again.close().expect("close");
+    }
 }
 
 #[test]

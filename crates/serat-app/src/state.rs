@@ -2801,8 +2801,9 @@ impl AppState {
     pub fn rebuild_index(&self) -> Result<(), IpcError> {
         // TODO(S7, task #96): this runs `rebuild_in_place` on the caller's thread, outside
         // the index actor and `ActorCell`. An opening of the same vault waits for it
-        // (`Rebuild`, #423); an exit does not. Before it is wired to a command it must run
-        // off that thread.
+        // (`Rebuild`, #423). Before it is wired to a command it must run off that thread.
+        // An exit waits neither for this nor for the background check's rebuild
+        // (`rebuild_open_index`), which is the one that runs today.
         rebuild_open_index(
             &self.rebuild_parts()?,
             crate::ipc::RebuildReason::UserRequested,
@@ -3192,7 +3193,7 @@ fn rebuild_open_index(
     // Before the handle is taken, and before it (and so dropped after): from here until
     // this returns, an opening of this vault waits.
     let _registered = Rebuild::register(&parts.detached, vault);
-    let handle = slot
+    let mut handle = slot
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .take()
@@ -3200,6 +3201,17 @@ fn rebuild_open_index(
             path: index_dir.display().to_string(),
             message: "there is no open index to rebuild".to_owned(),
         })?;
+    // Closed just now: nobody to rebuild for, and the next opening is waiting.
+    if publisher.is_retired() {
+        // A damaged index is not marked clean.
+        if matches!(reason, crate::ipc::RebuildReason::Corrupt) {
+            handle.distrust();
+        }
+        if let Err(err) = handle.close() {
+            eprintln!("serat: the index did not close cleanly: {err}");
+        }
+        return Ok(());
+    }
     #[cfg(test)]
     if let Some(hook) = &parts.hooks.taken {
         hook();
