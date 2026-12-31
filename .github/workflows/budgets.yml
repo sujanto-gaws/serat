@@ -972,7 +972,7 @@ jobs:
 
   # Task #219, TC-248 (NFR-PRF-01, NFR-PRF-08, RISK-016; ADR-0014, ADR-0019). Started by hand only
   # (input prf01_split), REPORT ONLY, asserts nothing and is not in budgets-gate. It runs the very
-  # script the owner is asked to run, on a virtual display, so that its file can be read first.
+  # script the owner is asked to run, on a virtual display, so that its log can be read first.
   # The display draws in software: no number here says anything about the owner's graphics card.
   # The job's session bus has no desktop portal, so its figures hold nothing of what a portal
   # costs on a real desktop; the result file says so (desktop_portal).
