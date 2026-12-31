@@ -39,7 +39,7 @@ Two editor modes, one document, one command registry (architecture.md §9.3: "ed
 
 **What a screen reader hears.** The picture's `alt` is the alt text as the Markdown reader gives it, without markers, set as text. With none (`![](x.png)`), and for `![[…]]` without one of its own, it is what `![[…]]` uses today: the target, or for `![](…)` the file's name. It is never empty: an author who wrote no alt text has not said that the picture is decoration. A picture is no tab stop, and neither it nor a mark is a live region.
 
-**A picture that is not drawn leaves a mark,** plain text in the line, `text-secondary`, in the size of the text around it, breaking anywhere so that a long address never widens the column. It is not a link or a button, has no icon and no error colour, and is read in its place in the sentence. `…` is the alt text, or else the address as written, cut after 120 characters and escaped as untrusted text.
+**A picture that is not drawn leaves a mark,** plain text in the line, `text-secondary`, in the size of the text around it, breaking anywhere so that a long address never widens the column. It is not a link or a button, has no icon and no error colour, and is read in its place in the sentence. `…` is the alt text, or else the address as written, cut after 120 characters and escaped as untrusted text. With neither (`![]()`) the mark is `[image not loaded]`, with no colon.
 
 | Why | Mark |
 |---|---|
