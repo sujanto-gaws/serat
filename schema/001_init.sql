@@ -130,7 +130,9 @@ PRAGMA synchronous = NORMAL;
 -- vault is re-indexed once). #397 is derivation only (FR-NAV-01, FR-STR-04): with CRLF line
 -- endings a wikilink no longer runs across a blank line. #402's part (US-05, FR-NAV-01, FR-VLT-01; architecture.md 3.1.2,
 -- *Ruling (task #402)*): notes.unread_reason and the partial ix_notes_unread, as written beside
--- the notes table below.
+-- the notes table below. #404: a note that cannot be read from disk gets a row by name only, so
+-- an empty hash then means "never read", not only "online only". Beside INDEX_VERSION a list of
+-- version and hash of what a fixed set of notes derives; a test compares it (architecture 3.1.2).
 PRAGMA user_version = 19;
 
 -- ============================================================================
@@ -246,11 +248,14 @@ CREATE TABLE notes (
     word_count   INTEGER,
     -- RULED, NOT BUILT (task #402, user_version 20): why Serat could not read this note.
     --     unread_reason TEXT CHECK (unread_reason IS NULL OR
-    --                               unread_reason IN ('parser_failed','not_utf8')),
+    --                               unread_reason IN ('parser_failed','not_utf8',
+    --                                                 'not_readable')),
     -- NULL: it was read, or it is an asset, or it is online only and was not tried. Set from
-    -- this build's attempt to read the bytes `hash` names, in the same upsert, and never
-    -- carried over from an earlier row (C-02). With it, one more table CHECK:
+    -- this build's attempt to read the file, in the same upsert, and never carried over from
+    -- an earlier row (C-02). 'not_readable' (task #404): the disk refused, so there are no
+    -- bytes and hash = ''. With it, one more table CHECK, and the last one below replaced:
     --     CHECK (unread_reason IS NULL OR (kind = 'note' AND local = 1))
+    --     CHECK ((hash = '') = (local = 0 OR unread_reason IS 'not_readable'))
     -- kind='note' rows describe a Markdown file directly; only assets carry the
     -- two indirection paths. Enforced rather than assumed (design goal 3).
     CHECK (kind = 'asset' OR (asset_path IS NULL AND sidecar_path IS NULL)),

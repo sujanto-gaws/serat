@@ -58,7 +58,7 @@ Non-Markdown files are listed exactly like notes, with a format-specific glyph (
 
 ## Names not shown — refused-names count and list (FR-VLT-01, NFR-SEC-06)
 
-The item and panel also carry the notes Serat could not read (`unread-notes.md`, #402, not built).
+Once #402 is built, the item and panel also carry notes, and the button text and panel title here are replaced when there are such notes (`unread-notes.md`). With refused names alone, everything in this section stays.
 
 A file the vault cannot turn into a vault path (a NUL byte, a `..` segment, a literal `\` in a name, a non-UTF-8 name on non-Windows platforms, and the Windows name rules: `:`, device names, a trailing dot or space) is never silently absent from the tree (design goal 5). The tree cannot show it, so the *report* lives beside the tree rather than in it. `IndexStatus.refused_names` carries the count; the `refused_names` command returns the list (`contracts/ipc.rs`).
 
@@ -80,7 +80,7 @@ A file the vault cannot turn into a vault path (a NUL byte, a `..` segment, a li
 
 ### The list (anchored, non-modal panel)
 
-Opens above the strip at its left edge, width 440px (max 90vw), `max-height` 50vh, `bg-overlay`, 1px `border-hairline`, `radius.md`, `elevation.overlay`, anchored to the button as a non-modal notice (components.md §5). Below `breakpoint-compact` it is a full-width sheet above the strip, `max-height` 60vh. Open/close 160ms (`motion.duration.panel`): opacity and a 4px rise; opacity only under `prefers-reduced-motion`.
+Opens above the strip at its button's left edge, kept inside the window (`index-state-copy.md`, *The strip when crowded*), width 440px (max 90vw), `max-height` 50vh, `bg-overlay`, 1px `border-hairline`, `radius.md`, `elevation.overlay`, anchored to the button as a non-modal notice (components.md §5). Below `breakpoint-compact` it is a full-width sheet above the strip, `max-height` 60vh. Open/close 160ms (`motion.duration.panel`): opacity and a 4px rise; opacity only under `prefers-reduced-motion`.
 
 ```
 ┌ Names not shown ────────────────────── [×] ┐

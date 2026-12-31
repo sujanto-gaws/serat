@@ -87,7 +87,7 @@ Until #96, `Opening` lasted only the open check, 5–8 ms on a warm index, so "i
 
 **Hide until Serat closes** (ratified, #306). The fact can stay for a whole session with nothing the user can do about it, on a system with no sandbox for instance, and the strip is one line. The action hides the fact for that state and reason only, until Serat closes, also across a vault re-open; a different reason shows again. Nothing is stored. If focus was on the fact, it goes where it goes when the refused-names count disappears, never to `<body>`.
 
-**Panel position below `layout.breakpoint-compact`.** The panel spans the window with its bottom edge 36px above the window's: the 30px strip and the same 6px gap as on wide windows. 28px overlaps the strip by 2px. This holds for every strip panel, the refused-names panel included.
+**Panel position.** As every strip panel's (*The strip when crowded*).
 
 
 ## What the front end must not do
@@ -157,11 +157,7 @@ All pairs are in `theme-matrix.md` and pass in both themes. No transition. The h
 
 ### Narrow windows
 
-The strip stays one line. It gives way in this order:
-
-1. Below `layout.breakpoint-compact` (720px) the parenthesis goes: `Theme: System`. The accessible name and tooltip keep it.
-2. Then the index state, the extraction line and the marks ellipsise (`min-width: 0`). The index state and the marks have their full text in `title`; the extraction line's is in its panel. The marks can hold a save failure, so they are not hidden outright.
-3. The refused-names count, the save-blocked notice and the theme control never shrink or hide.
+Below `layout.breakpoint-compact` (720px) the parenthesis goes: `Theme: System`. The accessible name and tooltip keep it. The rest is *The strip when crowded*.
 
 ### Keyboard and accessibility
 
@@ -181,6 +177,64 @@ The control shows the mode the page paints. Forced Light or Dark comes from `dat
 - The control is the last element in the strip and the last Tab stop there.
 - One user change makes one announcement; hydration and OS changes make none.
 - Below 720px the visible text has no parenthesis and the accessible name still has it.
+
+## The strip when crowded (#306, amended by #407)
+
+Serves NFR-USE-01, FR-BIN-05, FR-VLT-12. It holds for every width and every set of facts, and it replaces the earlier rule that the strip stays one line. Where another section says how a fact gives way (the not-saved line of #374, for one), this section wins.
+
+**The rule: the strip wraps.** A fact that opens a panel or acts is never hidden, cut to nothing or moved into a menu. When a line is full, the next fact starts a new line. There is no "more" button, no measuring and no priority list to keep.
+
+| Kind of fact | Width |
+|---|---|
+| A button, a count, or a fact with a button: names not shown or left out, online only, settings and its `×`, `Try again`, `What to do`, `Compare` with its line, `Updated externally`, `Index check found problems`, the theme control, cursor position and word count when built | Its own text. Never shrinks |
+| Index state (with `Search is off…` of #394 and the vault folder words of #399, which take its place) | Shrinks by ellipsis to 14em, or to its text if that is shorter |
+| Extraction line | Shrinks by ellipsis to 10em |
+| Not-saved line (#374) | Shrinks by ellipsis to 14em; `and N more` is never cut |
+| Transient messages | Always present, also when empty; 12em at least, takes what is left of its line, ellipsis |
+
+A fact wraps when it does not fit at the width in this table; spare room on a line then goes to the facts that were cut, up to their full text. Because the messages' room is always kept, a message that comes or goes never changes the strip's height. A fact wider than a whole line, in a very narrow window, is cut by ellipsis, never pushed outside it.
+
+**Short forms,** below `layout.breakpoint-compact` only, as already ruled: `Theme: System`, `Left out` (both kinds, `screens/unread-notes.md`), `Search off` (#394), `Cannot save` (#399), `Not saved` or `Changes lost` (#374). No new one is added.
+
+**Shape.** One line is 30px as today. Lines are 6px apart, so that the 24px hit targets of two lines do not overlap. The order is that of *Placement*, line by line, and is also the `Tab` order. The theme control stays at the right end of the last line. A wrapped strip takes its height from the editor. If it gains a line while the caret is on the last visible line, the developer checks that the next character or arrow key brings the caret back into view, which CodeMirror should do by itself; no editor code changes for this.
+
+**Panels,** every one opened from the strip, at every width:
+
+- Its bottom edge is 6px above the strip's top edge, whatever the strip's height. A panel never covers a line of the strip.
+- At `layout.breakpoint-compact` and above it opens at its button's left edge. If that would take it within 8px of the window's right edge, it moves left until it does not. Its left edge is never less than 8px from the window's.
+- Below the compact width it spans the window.
+- It is never taller than the room above the strip less 8px, and scrolls inside itself.
+- It is placed again when the window or the strip changes size.
+
+**Screen reader.** Nothing is announced when a fact is cut, wraps or takes its short form, and no live region's text depends on width. A cut fact keeps its full text as its accessible name. A fact in a short form is named by the short text it shows and described (`aria-describedby`, and `title`) by the full one; the theme control keeps its longer name.
+
+**Developer timings move to the index state's `title`.** They leave the strip's text in every build. The tester of `docs/05-testing/paint-guard-real-window-runs.md`, *Mode B*, reads them in a release build, where nobody sees the console; unit tests in `app/src/startup.test.ts` read them from the store, and change with this.
+
+- **Where:** the `title` of whatever stands in the index state's place, under its own text, one line each: the paint line, then `usable <n> ms`. They are kept apart from the messages, so no later message removes them, and they stay until the page is reloaded.
+- **The paint line** is one of `painted <n> ms`, `painted <n> ms (retried <k>)`, `paint attempt <k> refused (frame gate), retrying: <error>` or `paint mark failed after <k> attempts: <error>`, the latest replacing the one before.
+- **Nothing here is for the user.** A retry or a failure spoils the start-up measurement and changes nothing they can see or do, so none of it shows in the strip.
+- **Not announced.** They are in no live region. The item's `aria-describedby` is always set, to its description or else to its own full text, so the `title` is never read as its description.
+
+`saved <n> bytes` stays in the messages for now.
+
+### Acceptance (#407)
+
+*All of today's facts* means: index ready, extraction off (`confinement_unavailable`), 3 names not shown, 2 files online only, 2 invalid settings, `Updated externally`, the save-blocked line with `Compare`, a message longer than the window, theme System.
+
+| Case | Width (px) | Facts | Must hold |
+|---|---|---|---|
+| 1 | 1280, 960, 720, 640, 400 | All of today's | Every button is at least 24px wide and high, inside the window, and is what a click at its centre hits. No two facts overlap |
+| 2 | 1280, 720, 640 | All of today's | Each panel opens by click and by `Tab` then `Enter`; all of it is inside the window, its bottom 6px above the strip |
+| 3 | 720 | All of today's | The extraction button is at least 10em wide; the settings panel's right edge is at most 712px |
+| 4 | 1280 | Index ready, theme | One line, 30px |
+| 5 | 720, 640 | All of today's; then the message set, changed and cleared | The strip's height does not change |
+| 6 | 640 | All of today's | `Tab` visits the buttons line by line, left to right |
+| 7 | 1280 to 640 and back | All of today's | No live region's text changes; an open panel stays inside the window |
+| 8 | 720, 640 | Search off (#394), 2 online only, theme | At 720 `Try again` is in the strip; at 640 it is in the panel only, and the item reads `Search off` |
+| 9 | 640 | Vault folder missing (#399), not saved (#374), names and notes left out (#402), 2 online only, theme | `Cannot save`, `Not saved` and `Left out` show in full, and each opens its panel |
+| 10 | any | After start-up, with the paint mark taken; again with it refused | The strip's visible text holds no `painted`, `paint` or `usable` line. The index state's `title` holds `painted <n> ms` and `usable <n> ms`, or `paint mark failed`. No live region and no description holds them |
+
+Cases 8 and 9 apply when those facts are built. A case is run in Chromium and in the WebKit engine.
 
 ## Settings problems (#263)
 
