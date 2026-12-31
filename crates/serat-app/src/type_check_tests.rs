@@ -112,14 +112,12 @@ fn the_registry_and_a_checked_note_are_answered_in_the_contracts_terms() {
         ("c.md", "---\ntype: project\nstatus: [doing, done]\n---\n"),
         ("_types/broken.md", BROKEN_TYPE),
     ]);
-    let mut registry = open.registry();
-    registry.types.retain(|t| t.name == "project");
-    let registry = serde_json::to_value(registry).expect("json");
+    let registry = serde_json::to_value(open.registry()).expect("json");
     assert_eq!(
         registry,
         serde_json::json!({
             "truncated": false,
-            "types": [{ "name": "project", "fields": [
+            "types": [{ "name": "broken", "fields": [] }, { "name": "project", "fields": [
                 { "name": "status", "kind": "text", "list": false, "required": true,
                   "values": ["doing", "done"], "default": ["doing"] },
                 { "name": "ratings", "kind": "number", "list": true, "required": false,
