@@ -109,6 +109,7 @@ function clearSaveFailure(): void {
 
 function onSaveLost(path: string): void {
   const name = escapeUntrusted(path);
+  // One line per path: the same path lost from two vaults shares it, and is spoken both times.
   if (!lostSaves.value.includes(name)) lostSaves.value.push(name);
   const line = lostLine(name);
   if (lostSaveSaid.value !== line) lostSaveSaid.value = line;
@@ -688,6 +689,7 @@ function resetForNewVault(): void {
   store.setOpenBuffer(null, null);
   viewing.value = null;
   editorDirty.value = false;
+  clearSaveFailure(); // the old note's lines; text it could not write is reported as lost
 }
 
 /** The one adopt path, shared by `vault://opened` and `choose_vault`'s own answer (either may arrive first). */

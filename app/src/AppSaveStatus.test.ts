@@ -121,6 +121,13 @@ describe("the status strip and a save", () => {
     expect(live().text()).toBe(SAID);
   });
 
+  it("shows the system's message as text, never as markup", async () => {
+    await io('<img src=x onerror="alert(1)">');
+    const item = wrapper.find(".save-failure-item");
+    expect(item.find("img").exists()).toBe(false);
+    expect(failure()).toContain("<img src=x");
+  });
+
   it("adds nothing spoken for a stale base", async () => {
     await outcome({ kind: "stale", error: { kind: "stale_hash", path: "a.md", current_hash: "x" } });
     expect(live().text()).toBe("");

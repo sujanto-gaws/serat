@@ -126,8 +126,9 @@ const emit = defineEmits<{
 const host = ref<HTMLDivElement | null>(null);
 let view: EditorView | null = null;
 let buffer: EditorBuffer | null = null;
-/** The latest recreation of a deleted note: a write that no buffer counts as a save. */
-let recreation: Promise<unknown> = Promise.resolve();
+/** Each buffer's latest recreation of its deleted note, a write it does not count as a save: whether it
+ * was written. Kept per buffer, so that one that never ends holds back no other note's report. */
+const recreations = new WeakMap<EditorBuffer, Promise<SaveOutcome | null>>();
 let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
 /** Runs from the oldest change no save has taken yet; never restarted by a later one. */
 let maxAgeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -165,7 +166,10 @@ async function performSave(explicit = false): Promise<SaveOutcome | null> {
   if (deleted.value) {
     // The note was deleted on disk (ADR-0016 §4): only the save command
     // recreates it, never an idle or blur trigger.
-    return explicit ? (recreation = recreateDeletedNote()) : null;
+    if (!explicit) return null;
+    const recreated = recreateDeletedNote();
+    recreations.set(buffer, recreated);
+    return recreated;
   }
   const started = buffer;
   const outcome = await started.save(props.ipc, { explicit });
@@ -1023,7 +1027,7 @@ function closeNote(): void {
   if (!view || !buffer) return;
   ++loadToken; // supersede any in-flight loadNote
   cancelSaveTimers();
-  void reportIfLost(buffer);
+  void reportIfLost(buffer, deleted.value);
   buffer = null;
   bufferVaultId = null;
   frozen = false; // the placeholder is read-only anyway; the next loadNote starts editable
@@ -1040,10 +1044,11 @@ function closeNote(): void {
 
 /** The one report of a dropped buffer's text: once nothing is writing it any more, what is still unwritten
  * is lost, whether a save failed, never ran or left newer keys behind. */
-async function reportIfLost(dropped: EditorBuffer): Promise<void> {
-  await recreation;
+async function reportIfLost(dropped: EditorBuffer, wasDeleted: boolean): Promise<void> {
+  // A note still deleted whose recreation failed is on no disk, with or without newer typing.
+  const unrecreated = (await recreations.get(dropped))?.kind === "rejected" && wasDeleted;
   await dropped.settled();
-  if (!dropped.composedPending().empty) emit("save-lost", dropped.path);
+  if (unrecreated || !dropped.composedPending().empty) emit("save-lost", dropped.path);
 }
 
 /** Back-compat with the P0 shell's placeholder-content path (no note open

@@ -10,6 +10,7 @@ const SLOW_MS = 1500;
 let ends: unknown[] = [];
 /** What `write_file` is refused with: `null` = written. */
 let writeEnd: unknown = null;
+let writeHangs = false;
 const sends: string[] = [];
 const commands: string[] = [];
 const handlers = new Map<string, Array<(e: { payload: unknown }) => void>>();
@@ -23,6 +24,7 @@ vi.mock("@tauri-apps/api/core", () => ({
     if (cmd === "read_file") return Promise.resolve({ path: args.path, text: "b\n", hash: "hb" });
     if (cmd === "write_file")
       return new Promise((resolve, reject) =>
+        writeHangs ? undefined :
         setTimeout(() => (writeEnd ? reject(writeEnd) : resolve({ path: args.path, hash: "hw", mtime_ms: 0, bytes: 0 })), SLOW_MS),
       );
     if (cmd !== "save_patch") return new Promise(() => {});
@@ -81,6 +83,7 @@ beforeEach(async () => {
   vi.useFakeTimers();
   ends = [];
   writeEnd = null;
+  writeHangs = false;
   sends.length = commands.length = 0;
   handlers.clear();
   window.__SERAT_BOOT__ = { vault: "/v", vault_id: "v1", open: null, exit_after_ready: false } as never;
@@ -168,7 +171,7 @@ describe("a save of a vault that was closed meanwhile", () => {
     ends[sends.length] = NOT_WRITABLE;
     type();
     await wait(1100);
-    emit("vault://opened", { vault_id: `after-${path}`, vault: "/w", name: "w" });
+    emit("vault://opened", { vault_id: `after-${sends.length}-${path}`, vault: "/w", name: "w" });
     await flushPromises();
     await wait(2000);
   }
@@ -279,6 +282,73 @@ describe("a save of a vault that was closed meanwhile", () => {
     await switchVault();
     await wait(2000);
     expect(failure()).toBe(LOST);
+  });
+
+  /** `a.md` deleted on disk, and the save command given with nothing typed since. */
+  async function recreate(): Promise<void> {
+    emit("note://external-change", { vault_id: "v1", path: "a.md", kind: "deleted" });
+    await flushPromises();
+    void (editor() as unknown as { triggerSave(): Promise<unknown> }).triggerSave();
+  }
+
+  it.each([
+    ["after", 0],
+    ["before", 2000],
+  ])("reports a deleted note that could not be recreated, failing %s the switch, with nothing typed", async (_when, first) => {
+    writeEnd = { kind: "io", message: "full" };
+    await recreate();
+    await wait(first);
+    await switchVault();
+    await wait(2000);
+    expect(failure()).toBe(LOST);
+  });
+
+  it("says nothing of a deleted note that was recreated, with nothing typed", async () => {
+    await recreate();
+    await switchVault();
+    await wait(2000);
+    expect(failure()).toBe("");
+  });
+
+  it("does not let one note's recreation that never ends hold back another's report", async () => {
+    writeHangs = true;
+    await recreate();
+    await switchVault(); // a.md is now waited for, for good
+    ends = [NOT_WRITABLE];
+    type();
+    await wait(3000);
+    emit("vault://opened", { vault_id: "v3", vault: "/x", name: "x" });
+    await flushPromises();
+    expect(failure()).toBe("last changes lost: b.md was not saved before its vault closed");
+  });
+
+  it("speaks the same note's loss again", async () => {
+    await lose("one.md");
+    const region = wrapper.find('[data-testid="save-lost-live"]').element;
+    const said: string[] = [];
+    const observer = new MutationObserver(() => said.push(region.textContent ?? ""));
+    observer.observe(region, { childList: true, characterData: true, subtree: true });
+    await lose("one.md");
+    observer.disconnect();
+    expect(said).toContain("");
+    expect(said.at(-1)).toBe(lostLineOf("one.md"));
+  });
+
+  it("says nothing of text typed and taken back before the switch", async () => {
+    type();
+    editor().getView().dispatch({ changes: { from: 0, to: 1 } });
+    await switchVault();
+    await wait(3000);
+    expect(failure()).toBe("");
+  });
+
+  it("shows a path as text, with direction characters as codes", async () => {
+    await lose("<img src=x>\u202Efdp.md");
+    await click("save-failure-toggle");
+    const item = wrapper.find(".save-failure-item");
+    expect(item.find("img").exists()).toBe(false);
+    expect(item.text()).toContain("<img src=x>\u27E8U+202E\u27E9fdp.md");
+    expect(item.text()).not.toContain("\u202E");
   });
 
   it("that succeeds says nothing about the new note", async () => {
