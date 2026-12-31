@@ -407,15 +407,17 @@ fn damage_dealt_with_meanwhile_is_not_rebuilt_again() {
     state.close_vault();
 }
 
-/// The same for the background index check, which then drops its problems from the status.
-#[test]
-fn damage_the_check_found_and_another_rebuilt_is_not_rebuilt_again() {
-    let (after, reached, release) = held_at();
+/// A vault whose index the background check of the next opening finds damaged, opened:
+/// `after_check` runs when the check has looked.
+fn opened_to_be_checked(
+    name: &str,
+    after_check: Arc<dyn Fn() + Send + Sync>,
+) -> (AppState, crate::TestDir, Log) {
     let hooks = OpenHooks {
-        after_check: Some(after),
+        after_check: Some(after_check),
         ..OpenHooks::default()
     };
-    let dir = crate::test_temp_dir().join(format!("serat-health-checked-{}", std::process::id()));
+    let dir = crate::test_temp_dir().join(format!("serat-health-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("fixture");
     std::fs::write(dir.join("a.md"), "# a\n\n[[b]]\n").expect("fixture");
@@ -461,6 +463,14 @@ fn damage_the_check_found_and_another_rebuilt_is_not_rebuilt_again() {
         .events
         .install(move |status| sink.lock().expect("log").push(status.clone()));
     open(&state, &dir);
+    (state, dir, log)
+}
+
+/// The same for the background index check, which then drops its problems from the status.
+#[test]
+fn damage_the_check_found_and_another_rebuilt_is_not_rebuilt_again() {
+    let (after, reached, release) = held_at();
+    let (state, _dir, log) = opened_to_be_checked("checked", after);
     arrives(&reached);
     state.rebuild_index().expect("another rebuild");
     release.send(()).expect("release");
@@ -472,6 +482,58 @@ fn damage_the_check_found_and_another_rebuilt_is_not_rebuilt_again() {
             && state.index_status().index_check_problems.is_none()
     });
     assert_eq!(rebuilds(&log), 0, "rebuilt again");
+    state.close_vault();
+}
+
+/// Another rebuild kept the damaged index before the check asked for its own: what the check
+/// found stays on the status.
+#[test]
+fn a_kept_index_keeps_what_the_check_found() {
+    thread_local! {
+        static CHECK_THREAD: std::cell::RefCell<Option<Sender<()>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    let (held, reached, release) = held_at();
+    // Dropped when the check's thread ends, which is after it has acted.
+    let (alive, ended) = channel::<()>();
+    let alive = Mutex::new(Some(alive));
+    let after: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        CHECK_THREAD.set(alive.lock().expect("alive").take());
+        held();
+    });
+    let (state, dir, _log) = opened_to_be_checked("check-kept", after);
+    arrives(&reached);
+    // The writer the check looked at is replaced, and damage met on the new one is
+    // rebuilt with a reader held, which keeps the index.
+    state.rebuild_index().expect("another rebuild");
+    let reader = serat_index::Reader::open(&database(&dir)).expect("reader");
+    damage_read(&state);
+    wait_until("behind", || behind(&state) == Some(BehindCause::Other));
+    release.send(()).expect("release");
+    assert_eq!(
+        ended.recv_timeout(Duration::from_secs(60)),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected),
+    );
+    assert!(indexer(&state).damage_stands(), "not kept");
+    assert!(state.index_status().index_check_problems.is_some());
+    drop(reader);
+    state.close_vault();
+}
+
+/// TC-219: the check's rebuild is not the opening's one rebuild. The writer gets one more,
+/// and then none.
+#[test]
+fn a_rebuild_by_the_check_is_not_the_openings_one() {
+    let (state, dir, log) = opened_to_be_checked("check-first", Arc::new(|| {}));
+    wait_until("the check's rebuild", || {
+        rebuilds(&log) == 1 && ready(&state)
+    });
+    damage_write(&state, &dir);
+    wait_until("one more", || rebuilds(&log) == 2 && ready(&state));
+    assert_eq!(behind(&state), None);
+    damage_write(&state, &dir);
+    wait_until("behind", || behind(&state) == Some(BehindCause::Other));
+    assert_eq!(rebuilds(&log), 2);
     state.close_vault();
 }
 

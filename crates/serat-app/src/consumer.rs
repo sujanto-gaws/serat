@@ -1149,7 +1149,8 @@ impl Indexer {
 
     /// Why search is behind, if it is (rule 6): damage at once, else the first of the
     /// troubles that has stood for [`BEHIND_AFTER`]. Once said it stays, with its last
-    /// cause, until no trouble stands and no comparison is owed: a comparison that fails
+    /// cause, until no trouble stands, damage waiting for its rebuild included, and no
+    /// comparison is owed: a comparison that fails
     /// after a held batch was stored has not caught search up.
     fn behind(&self) -> Option<IndexCause> {
         // With no handle the state says what there is to say.
@@ -1180,7 +1181,12 @@ impl Indexer {
         let unsettled = troubles != serat_index::Troubles::default()
             || failing.is_some()
             || owed
-            || writer.refused_saves() > refused;
+            || writer.refused_saves() > refused
+            // Damage that waits for its rebuild, which may wait for a running check.
+            || health
+                .damaged
+                .as_ref()
+                .is_some_and(|met| Arc::ptr_eq(met, &writer));
         health.said_behind = standing.or(health.said_behind.filter(|_| unsettled));
         health.said_behind
     }
@@ -2852,6 +2858,64 @@ mod tests {
             indexer.advance(Duration::from_secs(3600));
             tick(&indexer);
             assert_eq!(told.lock().expect("told").last(), Some(&None));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// Rule 6: `behind` stays while damage met afterwards waits for its rebuild.
+        #[test]
+        fn behind_stays_while_damage_waits_for_its_rebuild() {
+            let (dir, indexer, _) = caught_up("damage-waits");
+            indexer.stop_clock();
+            indexer.on_damage(|_| true);
+            indexer.fail_next_round(locked());
+            indexer.index_paths(&[p("a.md")]);
+            indexer.advance(BEHIND_AFTER);
+            assert_eq!(indexer.behind(), Some(IndexCause::Locked));
+
+            indexer.fail_next_round(IndexError::Corrupt {
+                message: "injected".to_owned(),
+            });
+            indexer.index_paths(&[p("a.md")]);
+            assert!(failing(&indexer).is_none());
+            assert!(!indexer.damage_stands());
+            tick(&indexer);
+            assert_eq!(indexer.behind(), Some(IndexCause::Locked));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// Rule 6: each thing still owed keeps a `behind` already said, on its own.
+        #[test]
+        fn what_is_still_owed_keeps_behind() {
+            let (dir, indexer, faults) = caught_up("owed");
+            let said = Some(IndexCause::DiskFull);
+            let after_saying = || {
+                indexer.health().said_behind = said;
+                indexer.behind()
+            };
+            assert_eq!(after_saying(), None);
+
+            indexer.walk_started();
+            assert_eq!(after_saying(), said, "the open journal");
+            *indexer.journal() = None;
+            assert_eq!(after_saying(), None);
+
+            indexer.deferred().paths.insert(p("a.md"));
+            assert_eq!(after_saying(), said, "a deferred path");
+            indexer.deferred().paths.clear();
+            assert_eq!(after_saying(), None);
+
+            hold(&dir, &indexer, &faults);
+            let writer = with_handle(&indexer, IndexHandle::writer);
+            assert!(writer.submit(IndexOp::Remove { path: p("b.md") }).is_err());
+            faults.stop_failing();
+            let status = status(&indexer);
+            wait_stored(&status);
+            // As if the held batch had owed no comparison of its own.
+            indexer.deferred().rescan = false;
+            assert_eq!(after_saying(), said, "a refused save not yet counted");
+            let counted = status.refused_saves();
+            indexer.health().refused = Some((status, counted));
+            assert_eq!(after_saying(), None);
             let _ = std::fs::remove_dir_all(&dir);
         }
 

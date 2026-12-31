@@ -496,6 +496,7 @@ pub(crate) struct OpenHooks {
     #[cfg(test)]
     pub(crate) after_damage_rebuild: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Called by the background index check once it has looked, before it acts on that.
+    #[cfg(test)]
     pub(crate) after_check: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Runs on a download's thread before each chunk, with the bytes read so far.
     #[cfg(test)]
@@ -1328,7 +1329,10 @@ impl AppState {
         });
         let hook_checks = Arc::clone(&checks);
         let timing = self.check_timing;
+        #[cfg(test)]
         let checked = self.hooks.after_check.clone();
+        #[cfg(not(test))]
+        let checked: Option<Arc<dyn Fn() + Send + Sync>> = None;
         let extracting = Arc::downgrade(&extraction);
         indexer.on_caught_up(move |unclean| {
             if let Some(extraction) = extracting.upgrade() {
