@@ -334,20 +334,45 @@ impl Vault {
         if let (Hydrate::No, Some(meta)) = (hydrate, before) {
             self.refuse_not_local(rel, meta)?;
         }
-        self.open_tested(absolute, rel, fs::OpenOptions::new().read(true), hydrate)
+        self.open_tested(absolute, rel, 0, hydrate)
     }
 
     /// The body of the gate: open, then test the handle before any byte is read.
+    ///
+    /// Only a regular file is read (task #388). Opening a named pipe waits for a
+    /// writer, so a reading that never downloads opens with `O_NONBLOCK`; one that may
+    /// download asks before the open instead, leaving the open a sync client sees as it
+    /// was.
     fn open_tested(
         &self,
         absolute: &Path,
         rel: &str,
-        options: &fs::OpenOptions,
+        custom_flags: i32,
         hydrate: Hydrate,
     ) -> Result<(fs::File, fs::Metadata), VaultError> {
         let io = |err: std::io::Error| VaultError::io(rel, &err);
-        let file = self.open_counted(absolute, options).map_err(io)?;
+        let not_regular = || io(std::io::Error::other("not a regular file"));
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            let nonblock = if hydrate == Hydrate::No {
+                libc::O_NONBLOCK
+            } else {
+                0
+            };
+            std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, custom_flags | nonblock);
+        }
+        #[cfg(not(unix))]
+        let _ = custom_flags;
+        if hydrate == Hydrate::Yes && fs::metadata(absolute).is_ok_and(|stat| !stat.is_file()) {
+            return Err(not_regular());
+        }
+        let file = self.open_counted(absolute, &options).map_err(io)?;
         let stat = file.metadata().map_err(io)?;
+        if !stat.is_file() {
+            return Err(not_regular());
+        }
         if hydrate == Hydrate::No {
             self.refuse_not_local(rel, &stat)?;
         }
@@ -526,13 +551,7 @@ impl Vault {
         rel: &str,
         custom_flags: i32,
     ) -> Result<fs::File, VaultError> {
-        let mut options = fs::OpenOptions::new();
-        options.read(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, custom_flags);
-        #[cfg(not(unix))]
-        let _ = custom_flags;
-        self.open_tested(absolute, rel, &options, Hydrate::No)
+        self.open_tested(absolute, rel, custom_flags, Hydrate::No)
             .map(|(file, _)| file)
     }
 
