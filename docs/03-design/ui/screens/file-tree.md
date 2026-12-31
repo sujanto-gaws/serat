@@ -53,7 +53,8 @@ Non-Markdown files are listed exactly like notes, with a format-specific glyph (
 A tooltip and an accessible description are not enough. The menu is opened and walked by keyboard, where no tooltip appears, so `↵` on a greyed item does nothing and says nothing.
 
 - `↵`, `Space` or a click on a greyed item shows its reason in a line at the foot of the menu, as the palette does (`command-palette.md`). The menu stays open. Moving to another item removes the line.
-- The line is `text-secondary` on the menu's ground (8.32 light, 7.60 dark), under a `border-hairline`, with `role="status"`. It wraps inside the menu's width and does not widen it. The menu stays inside the window when the line appears.
+- The line is `text-secondary` on the menu's ground (8.32 light, 7.60 dark), under a `border-hairline`, with `role="status"`. It wraps inside the menu's width and does not widen it.
+- **The menu never moves when the line appears.** It opens with room below it for its longest reason, so near the foot of the window it opens higher than the point asked for, and in a window too short for both it opens at the top. A gap below until the line fills it is preferred to items that move under the pointer.
 - The tooltip and the accessible description stay.
 - Because the reason is now read on screen, `Rename`, `Move to…` and `Move to trash` say: "Not available yet. Serat can't repair links, so renaming, moving or trashing a file would break them." It names no task or requirement.
 
