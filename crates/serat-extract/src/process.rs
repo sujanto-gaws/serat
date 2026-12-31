@@ -13,6 +13,9 @@ use crate::contract::Limits;
 
 pub(super) const SUPPORTED: bool = cfg!(target_os = "linux");
 
+/// Why, while not [`SUPPORTED`].
+pub(super) const UNSUPPORTED: &str = "this platform has no confinement";
+
 pub(super) type Input = ChildStdin;
 pub(super) type Output = ChildStdout;
 

@@ -14,11 +14,26 @@
 # can: a folder under Program Files, and LocalDumps\probe.exe in the registry, which makes
 # Windows keep a full dump of a program of that name. That dump is the control of check 3: a
 # crash of the same kind outside the confinement must leave a dump holding the marker, or
-# "no report" proves nothing. The helper also searches the machine-wide report folders, which
-# a standard account may not all list: it only reads there, follows no link, and writes
-# counts, never contents, into its folder under Program Files. It undoes both when this script
-# says so, when this script's process ends, or after 30 minutes. The command that undoes them by hand is
-# printed before anything changes; it is needed only if the helper dies with the machine.
+# "no report" proves nothing. While it is set, a probe.exe of any account that crashes would
+# be dumped into this user's temporary folder. The helper also searches the machine-wide
+# report folders, which a standard account may not all list. It only reads there, and only
+# counts come out, into its folder under Program Files; it does not enter a link it sees,
+# though a folder could be swapped for one after it was listed. It undoes both changes when
+# this script says so, when this script's process ends, or after 30 minutes. The command that
+# undoes them by hand is printed before anything changes. It is needed if the helper does not
+# live to do it: power loss, a restart or shutdown, signing out, or an administrator ending
+# the helper's process.
+#
+# Then see once that closing the window undoes it too; the hosted run uses one account and
+# cannot show that. After a run that has finished, start the script again. When the lines
+# "helper: ... listed" appear, close the window. Within a few seconds both of these, typed in
+# a new window, must print False:
+#   Test-Path "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\probe.exe"
+#   Test-Path "$env:ProgramFiles\SeratConfinementCheck"
+# If either still prints True after a minute, that is a failure: report it, and run the
+# command the script printed. A closed window cleans up nothing else, so afterwards delete
+# the folders serat-check-* in %TEMP% and, from the checkout,
+#   cargo test -p serat-extract --features windows-workers --lib -- --ignored delete_the_containers
 #
 # Microsoft's page "Collecting User-Mode Dumps" does not say whether the LocalDumps key,
 # which has to exist above probe.exe, turns dumps on for every program with its defaults
@@ -45,6 +60,7 @@ $common = {
     $werRoot = "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting"
     $dumpsKey = "$werRoot\LocalDumps"
     $probeKey = "$dumpsKey\probe.exe"
+    $formats = "pdf", "docx", "xlsx", "csv", "pptx", "epub", "eml"
 
     # Full dumps for programs named probe.exe. The caller has seen that the key is not there.
     function Enable-Probe-Dumps([string] $folder) {
@@ -134,15 +150,18 @@ $common = {
 . $common
 
 # The elevated helper. $Source, $DumpFolder, $Search, $Done, $ParentId, $Minutes, $Marker,
-# $SinceTicks and $PlainSinceTicks are written above it as literals when it is started.
-# $Search and $Done are only looked for, never read, and nothing is written where a standard
-# user can write.
+# $SinceTicks, $PlainSinceTicks and $Hashes are written above it as literals when it is
+# started. $Search and $Done are only looked for, never read, and nothing is written where a
+# standard user can write. Its exit codes: 3 its own file had changed (Get-Helper-Command),
+# 4 an earlier run's folder or key is there, 5 a worker had changed, 1 anything else.
 $helper = {
     $ErrorActionPreference = "Stop"
     # No module of a user's own may stand in for a command.
     $env:PSModulePath = Join-Path $PSHOME "Modules"
     $installed = Join-Path ([Environment]::GetFolderPath("ProgramFiles")) "SeratConfinementCheck"
     $caller = Get-Process -Id $ParentId -ErrorAction SilentlyContinue
+    # Held open, so that the id cannot pass to another process while it is asked about.
+    if ($caller) { $null = $caller.Handle }
 
     function Test-Over {
         (Test-Path -LiteralPath $Done) -or -not (Test-Path -LiteralPath (Split-Path $Done)) -or
@@ -150,17 +169,22 @@ $helper = {
     }
 
     if (Test-Over) { exit 0 }
-    if ((Test-Path $installed) -or (Test-Path $probeKey)) { exit 1 }
+    if ((Test-Path $installed) -or (Test-Path $probeKey)) { exit 4 }
+    # Each worker is read once, and what is written below is the bytes that were checked: a
+    # file or folder swapped for a link meanwhile gives other bytes, which are refused.
+    $workers = @{}
+    foreach ($format in $Hashes.Keys) {
+        $bytes = [IO.File]::ReadAllBytes((Join-Path $Source "serat-extract-$format.exe"))
+        $hash = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($bytes))
+        if ($hash.Replace("-", "") -ne $Hashes[$format]) { exit 5 }
+        $workers[$format] = $bytes
+    }
     $hadDumpsKey = Test-Path $dumpsKey
     $code = 1
     try {
         New-Item -ItemType Directory -Path $installed | Out-Null
-        foreach ($format in "pdf", "docx", "xlsx", "csv", "pptx", "epub", "eml") {
-            $file = Get-Item -LiteralPath (Join-Path $Source "serat-extract-$format.exe")
-            foreach ($item in $file, $file.Directory) {
-                if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "$($item.FullName) is a link" }
-            }
-            Copy-Item -LiteralPath $file.FullName -Destination $installed
+        foreach ($format in $workers.Keys) {
+            [IO.File]::WriteAllBytes((Join-Path $installed "serat-extract-$format.exe"), $workers[$format])
         }
         Enable-Probe-Dumps $DumpFolder
         New-Item -ItemType File -Path (Join-Path $installed "ready") | Out-Null
@@ -204,7 +228,11 @@ function ConvertTo-Literal([string] $text) {
 }
 
 function Get-Helper-Script([string] $source, [string] $dumpFolder, [string] $search, [string] $done, [string] $marker, [datetime] $since, [datetime] $plainSince) {
+    $hashes = foreach ($format in $formats) {
+        "$format = '$(Get-Hash ([IO.File]::ReadAllBytes((Join-Path $source "serat-extract-$format.exe"))))'"
+    }
     $inputs = @(
+        "`$Hashes = @{ $($hashes -join '; ') }",
         "`$Source = $(ConvertTo-Literal $source)",
         "`$DumpFolder = $(ConvertTo-Literal $dumpFolder)",
         "`$Search = $(ConvertTo-Literal $search)",
@@ -394,6 +422,25 @@ function Wait-Until([int] $seconds, [scriptblock] $done) {
     return [bool] (& $done)
 }
 
+# Whether the elevated process has ended, as far as this one may ask.
+function Test-Ended($process) {
+    try { return [bool] $process.HasExited } catch { return $false }
+}
+
+# How the helper ended, for the message when it did not set up.
+function Get-End($process) {
+    if (-not (Test-Ended $process)) { return "the helper has not ended" }
+    try { $code = $process.ExitCode } catch { return "the helper ended, with a code this account may not read" }
+    $why = switch ($code) {
+        0 { "the run was already over: the undo signal, this script's end or its folder gone" }
+        3 { "its file was changed before it was read" }
+        4 { "an earlier run's folder or key is there" }
+        5 { "a worker was changed after it was built" }
+        default { "it failed, or could not undo all it had done" }
+    }
+    return "the helper ended with $code, $why"
+}
+
 function Add-Check([bool] $held, [string] $what) {
     if ($held) { Add-Result "PASS" $what } else { Add-Result "FAIL" $what }
 }
@@ -410,8 +457,8 @@ function Test-Helper-Path([string] $dumpFolder) {
     $since = (Get-Date).AddSeconds(-1)
     $source = Join-Path $work "workers of a user's"
     New-Item -ItemType Directory -Path $source | Out-Null
-    foreach ($format in "pdf", "docx", "xlsx", "csv", "pptx", "epub", "eml") {
-        Set-Content -LiteralPath (Join-Path $source "serat-extract-$format.exe") -Value "stand-in"
+    foreach ($format in $formats) {
+        Set-Content -LiteralPath (Join-Path $source "serat-extract-$format.exe") -Value "stand-in $format"
     }
     $planted = Join-Path $wer "ReportQueue\AppCrash_probe.exe_serat-check-$id"
     $search = Join-Path $work "search-now"
@@ -428,16 +475,30 @@ function Test-Helper-Path([string] $dumpFolder) {
         $null = $refused.Handle
         Add-Check ($refused.WaitForExit(60000) -and $refused.ExitCode -eq 3 -and (& $undone)) "a helper file that does not have its hash is not run"
 
-        $helperProcess = Start-Helper (Get-Helper-Script $source $dumpFolder $search $done $marker $since $since) $file
+        $text = Get-Helper-Script $source $dumpFolder $search $done $marker $since $since
+        $worker = Join-Path $source "serat-extract-pdf.exe"
+        Set-Content -LiteralPath $worker -Value "swapped"
+        $swapped = Start-Helper $text $file
+        $null = $swapped.Handle
+        Add-Check ($swapped.WaitForExit(60000) -and $swapped.ExitCode -eq 5 -and (& $undone)) "a worker changed after its hash was taken is not copied"
+        Set-Content -LiteralPath $worker -Value "stand-in pdf"
+
+        $helperProcess = Start-Helper $text $file
         $null = $helperProcess.Handle
         $ready = Join-Path $installed "ready"
         $null = Wait-Until 120 { (Test-Path $ready) -or $helperProcess.HasExited }
         if (-not (Test-Path $ready)) {
-            throw "no set-up; the helper $(if ($helperProcess.HasExited) { "ended with $($helperProcess.ExitCode)" } else { "is still running" })"
+            throw "no set-up: $(Get-End $helperProcess)"
         }
         $set = Get-ItemProperty -Path $probeKey
         Add-Check ($set.DumpFolder -eq $dumpFolder -and $set.DumpType -eq 2) "set-up: LocalDumps\probe.exe"
-        Add-Check (@(Get-ChildItem -Path $installed -Filter "*.exe").Count -eq 7) "set-up: seven files under Program Files"
+        $same = @($formats | Where-Object {
+            $name = "serat-extract-$_.exe"
+            $copy = Join-Path $installed $name
+            (Test-Path -LiteralPath $copy) -and (Get-Hash ([IO.File]::ReadAllBytes($copy))) -eq
+                (Get-Hash ([IO.File]::ReadAllBytes((Join-Path $source $name))))
+        })
+        Add-Check ($same.Count -eq 7 -and @(Get-ChildItem -Path $installed -Filter "*.exe").Count -eq 7) "set-up: seven files under Program Files, each the bytes of its source"
 
         New-Item -ItemType File -Path $search | Out-Null
         $answerFile = Join-Path $installed "answer.txt"
@@ -510,7 +571,7 @@ function Invoke-Crash([string] $arm, [string] $dumpFolder) {
     $since = (Get-Date).AddSeconds(-1)
     $env:SERAT_MARKER = $marker
     $env:SERAT_CRASH_ARM = $arm
-    $ran = Invoke-Cargo @("test", "-p", "serat-extract", "--lib", "--", "--ignored", "an_abort_holding_a_marker", "--nocapture")
+    $ran = Invoke-Cargo @("test", "-p", "serat-extract", "--features", "windows-workers", "--lib", "--", "--ignored", "an_abort_holding_a_marker", "--nocapture")
     Remove-Item Env:\SERAT_MARKER, Env:\SERAT_CRASH_ARM
     # Windows Error Reporting may still be writing after the process has ended.
     Start-Sleep -Seconds 45
@@ -591,7 +652,10 @@ try {
         # Read, never changed: the check is of the machine's own settings.
         Show-Wer-State
         if ((Test-Path $installed) -or (Test-Path $probeKey)) {
-            throw "left by an earlier run; in an elevated command prompt: $(Get-Undo-Command $true $installed)"
+            # Whether LocalDumps was there before that run is not known here.
+            throw ("left by an earlier run. Run, in an elevated command prompt, the command that run printed. Without it: " +
+                "$(Get-Undo-Command $true $installed), then delete the key LocalDumps too if it is empty, " +
+                "because on its own it may turn dumps on for every program")
         }
         if ((whoami /groups) -match "S-1-5-32-544") {
             Add-Result "INCONCLUSIVE" "this account is an administrator; the check is owed from a standard account"
@@ -605,7 +669,7 @@ try {
         }
         $env:CARGO_TARGET_DIR = Join-Path $work "target"
         try {
-            if (Invoke-Cargo @("test", "-p", "serat-extract", "--lib", "--test", "windows", "--test", "pdf", "--no-fail-fast", "--", "--test-threads=1", "--nocapture")) {
+            if (Invoke-Cargo @("test", "-p", "serat-extract", "--features", "windows-workers", "--lib", "--test", "windows", "--test", "pdf", "--no-fail-fast", "--", "--test-threads=1", "--nocapture")) {
                 Add-Result "PASS" "the probes and the confined workers' tests"
             } else {
                 Add-Result "FAIL" "the probes and the confined workers' tests"
@@ -618,7 +682,7 @@ try {
                 Where-Object { $_.Name -ne "serat-extract-spike.exe" } |
                 Copy-Item -Destination $user
 
-            $extract = @("test", "-p", "serat-extract", "--test", "windows", "--", "--ignored", "every_format_extracts_from_the_installed_folder", "--nocapture")
+            $extract = @("test", "-p", "serat-extract", "--features", "windows-workers", "--test", "windows", "--", "--ignored", "every_format_extracts_from_the_installed_folder", "--nocapture")
             $env:SERAT_WORKER_DIR = $user
             if (Invoke-Cargo $extract) { Add-Result "PASS" "seven formats, workers in a user folder" }
             else { Add-Result "FAIL" "seven formats, workers in a user folder" }
@@ -633,7 +697,8 @@ try {
             $undo = Get-Undo-Command $hadDumpsKey $installed
             Write-Host ""
             Write-Host "The next step asks for elevation and changes the machine. It undoes itself."
-            Write-Host "If the machine dies before it has, run this in an elevated command prompt:"
+            Write-Host "If it cannot (power loss, restart, signing out, or an administrator ending it),"
+            Write-Host "run this in an elevated command prompt:"
             Write-Host "  $undo"
             Write-Host ""
             $search = Join-Path $work "search-now"
@@ -642,17 +707,15 @@ try {
             try {
                 $asked = $true
                 $text = Get-Helper-Script $user $dumpFolder $search $done $confined.Marker $confined.Since $plain.Since
-                $null = Start-Helper $text (Join-Path $work "helper.ps1")
+                $elevated = Start-Helper $text (Join-Path $work "helper.ps1")
                 $ready = Join-Path $installed "ready"
-                for ($i = 0; $i -lt 120 -and -not (Test-Path $ready); $i++) { Start-Sleep -Seconds 1 }
-                if (-not (Test-Path $ready)) { throw "the elevated set-up did not happen" }
-                $env:SERAT_WORKER_DIR = $installed
-                if (Invoke-Cargo $extract) { Add-Result "PASS" "seven formats, workers under Program Files" }
-                else { Add-Result "FAIL" "seven formats, workers under Program Files" }
-                Test-Dump-Control $dumpFolder
+                $null = Wait-Until 120 { (Test-Path $ready) -or (Test-Ended $elevated) }
+                if (-not (Test-Path $ready)) { throw "the elevated set-up did not happen: $(Get-End $elevated)" }
+                # At once: the reports it counts are those of the crashes made so far, and
+                # the dump control below crashes probe.exe again, with dumps on.
                 New-Item -ItemType File -Path $search | Out-Null
                 $file = Join-Path $installed "answer.txt"
-                for ($i = 0; $i -lt 600 -and -not (Test-Path $file); $i++) { Start-Sleep -Seconds 1 }
+                $null = Wait-Until 600 { Test-Path $file }
                 $answer = Read-Answer $file
                 if ($answer) {
                     foreach ($name in $answer.Keys) {
@@ -662,6 +725,10 @@ try {
                 } else {
                     Write-Host "helper: no answer from the search of the report folders"
                 }
+                $env:SERAT_WORKER_DIR = $installed
+                if (Invoke-Cargo $extract) { Add-Result "PASS" "seven formats, workers under Program Files" }
+                else { Add-Result "FAIL" "seven formats, workers under Program Files" }
+                Test-Dump-Control $dumpFolder
             } finally {
                 foreach ($verdict in Get-Default-Verdicts $confined $plain $answer $wer) {
                     Add-Result $verdict.Verdict $verdict.What
@@ -680,7 +747,7 @@ try {
             }
         } finally {
             # Only what this run made: a container that was there before is left.
-            if (-not $had -and -not (Invoke-Cargo @("test", "-p", "serat-extract", "--lib", "--", "--ignored", "delete_the_containers"))) {
+            if (-not $had -and -not (Invoke-Cargo @("test", "-p", "serat-extract", "--features", "windows-workers", "--lib", "--", "--ignored", "delete_the_containers"))) {
                 Add-Result "FAIL" "clean-up: the containers serat.extraction and serat.extraction.test are still there"
             }
             Remove-Item Env:\SERAT_WORKER_DIR, Env:\CARGO_TARGET_DIR -ErrorAction SilentlyContinue

@@ -44,6 +44,8 @@ As a note-taker, I want to link notes and see what links back, so that structure
 
 - Given I type \[\[, when two characters follow, then ranked completions appear.
 - Given a note linked from three paragraphs, when I open it, then three block-precise backlinks are listed.
+- Given an older \[\[note^abc\]\], then it leads to that block and is listed in the note's backlinks.
+- From P2: given I complete a link to a block, then \[\[note#^abc\]\] is written.
 
 ### US-04 — Reach any note instantly  (serves FR-NAV-01, FR-NAV-06, NFR-PRF-06, NFR-USE-01)
 **Phase:** P1 · **Size:** M
@@ -83,6 +85,7 @@ As a vault owner, I want a crash to cost me nothing, so that I can trust the app
 
 - Given a forced kill mid-write, when I inspect the file, then it is either wholly old or wholly new.
 - Given unsaved changes and a crash, when I restart, then recovery is offered.
+- Given I am typing without pausing and saves are succeeding, when the app is killed or freezes, then the file is whole and at most the last 2 s of typing, plus a save already in progress (our addition, awaiting the owner's confirmation), is missing (NFR-REL-01).
 
 ### US-08 — Fall back when preview misbehaves  (serves FR-EDT-10)
 **Phase:** P1 · **Size:** S
@@ -150,6 +153,7 @@ As a systems analyst, I want to define the shape of a note type, so that structu
 
 - Given a type note declaring required fields, when a note of that type omits one and I open it, then a warning names the note and the missing field.
 - Given a type note declaring due as a date, when a note of that type sets due to "soon", then the warning names the field, and "soon" is still in the note and searchable.
+- Given a declared field written in a form Serat cannot read, when I open the note, then the warning says it cannot be read, not that it is missing, and plain search for its words finds the note.
 
 The standing violations view is not part of this story in P2; it is FR-STR-13 (P4, US-16).
 

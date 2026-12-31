@@ -11,7 +11,7 @@
 import type { SyntaxNode } from "@lezer/common";
 
 import { seratMarkdown } from "@/editor/markdownLanguage";
-import { byteToUtf16Index, rawIndexToDocOffset } from "@/panes/locate";
+import { byteToUtf16Index, frontmatterSpan, rawIndexToDocOffset } from "@/panes/locate";
 
 const ATX = /^ {0,3}#{1,6}(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
 const SETEXT_UNDERLINE = /^ {0,3}(?:=+|-+)[ \t]*$/;
@@ -41,13 +41,11 @@ interface Line {
   text: string;
 }
 
-/** Index of the first line after a leading `---` frontmatter block (0 when there is none). */
-function bodyStart(lines: Line[]): number {
-  if (lines[0]?.text.replace(/\r$/, "") !== "---") return 0;
-  for (let i = 1; i < lines.length; i++) {
-    if (/^(---|\.\.\.)[ \t]*\r?$/.test(lines[i].text)) return i + 1;
-  }
-  return 0;
+/** Index of the first line of `raw` after its properties block (0 when there is none). */
+function bodyStart(raw: string, lines: Line[]): number {
+  const body = frontmatterSpan(raw)?.body ?? 0;
+  const first = lines.findIndex((l) => l.start >= body);
+  return first < 0 ? lines.length : first;
 }
 
 function linesOf(raw: string): Line[] {
@@ -55,7 +53,9 @@ function linesOf(raw: string): Line[] {
   let at = 0;
   for (;;) {
     const end = raw.indexOf("\n", at);
-    lines.push({ start: at, text: raw.slice(at, end < 0 ? raw.length : end) });
+    const text = raw.slice(at, end < 0 ? raw.length : end);
+    // A byte order mark is no part of the first line: `# Title` behind one is a heading.
+    lines.push({ start: at, text: at === 0 ? text.replace(/^\uFEFF/, "") : text });
     if (end < 0) return lines;
     at = end + 1;
   }
@@ -66,7 +66,7 @@ export function headingDocOffset(raw: string, byteStart: number, text: string): 
   const lines = linesOf(raw);
   const index = byteToUtf16Index(raw, byteStart);
   const at = lines.findIndex((l, i) => index >= l.start && (i === lines.length - 1 || index < lines[i + 1].start));
-  const first = bodyStart(lines);
+  const first = bodyStart(raw, lines);
   if (at >= first && headingOf(lines[at].text, lines[at + 1]?.text) !== null) return rawIndexToDocOffset(raw, lines[at].start);
   const want = plainHeadingText(text);
   for (let i = first; i < lines.length; i++) {
@@ -84,7 +84,7 @@ export function headingOffsetByName(raw: string, subpath: string): number | null
   if (want === "") return null;
   const lines = linesOf(raw);
   let fence: string | null = null; // a `#` line inside a code fence is not a heading
-  for (let i = bodyStart(lines); i < lines.length; i++) {
+  for (let i = bodyStart(raw, lines); i < lines.length; i++) {
     const mark = /^ {0,3}(`{3,}|~{3,})/.exec(lines[i].text)?.[1];
     if (fence !== null) {
       if (mark?.startsWith(fence)) fence = null;
@@ -124,9 +124,15 @@ function blocksOf(node: SyntaxNode): SyntaxNode[] {
 export function blockOffsetsById(raw: string, subpath: string): { caret: number; top: number } | null {
   if (!subpath.startsWith("^")) return null;
   const id = subpath.slice(1);
+  if (raw.startsWith("\uFEFF")) {
+    // The parser takes the mark off before it reads; a space in its place would count as indentation.
+    const found = blockOffsetsById(raw.slice(1), subpath);
+    const past = (at: number): number => (at > 0 ? at + 1 : 0);
+    return found && { caret: past(found.caret), top: past(found.top) };
+  }
   let doc = raw.replace(/\r\n/g, "\n");
   const lines = linesOf(doc);
-  const body = lines[bodyStart(lines)]?.start ?? doc.length;
+  const body = lines[bodyStart(doc, lines)]?.start ?? doc.length;
   doc = doc.slice(0, body).replace(/[^\n]/g, " ") + doc.slice(body); // frontmatter blanked, offsets kept
   const lineStart = (pos: number): number => doc.lastIndexOf("\n", pos - 1) + 1;
 

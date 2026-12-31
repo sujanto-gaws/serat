@@ -33,6 +33,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::path::Path;
 
+use crate::in_use::Lease;
 use rusqlite::{Connection, OpenFlags};
 use serat_core::IndexError;
 
@@ -70,6 +71,9 @@ pub const SQL_NOTES: &str =
     "SELECT id, path, title, mtime, local FROM notes WHERE kind = 'note' ORDER BY path";
 /// The online-only files, for the count and the tree's marks (ADR-0018 item 10).
 pub const SQL_NOT_LOCAL: &str = "SELECT path FROM notes WHERE local = 0";
+/// The notes Serat could not read, for the count and the paths to try again (#402, #404).
+pub const SQL_UNREAD: &str = "SELECT path, unread_reason = 'not_readable' FROM notes \
+     WHERE unread_reason IS NOT NULL ORDER BY path";
 /// Frontmatter aliases, one row per list item as serat-parse emits them.
 pub const SQL_ALIASES: &str = "SELECT note_id, val_text FROM fields \
      WHERE source = 'frontmatter' AND key IN ('aliases', 'alias') \
@@ -152,6 +156,10 @@ pub struct Corpus {
     by_path: HashMap<String, u32>,
     /// Every online-only path, notes and assets.
     not_local: Vec<String>,
+    /// How many notes have an `unread_reason`.
+    unread_notes: u32,
+    /// Those the disk refused.
+    not_readable: Vec<String>,
 }
 
 fn sqlite(e: &rusqlite::Error) -> IndexError {
@@ -181,6 +189,20 @@ impl Corpus {
         &self.not_local
     }
 
+    /// How many notes this snapshot's index could not read, for whatever reason.
+    /// `IndexStatus::unread_notes`.
+    #[must_use]
+    pub fn unread_notes(&self) -> u32 {
+        self.unread_notes
+    }
+
+    /// The notes the disk refused (`not_readable`), in path order: opening one, or the
+    /// later try after a comparison, reads it again (#404).
+    #[must_use]
+    pub fn not_readable(&self) -> &[String] {
+        &self.not_readable
+    }
+
     /// An empty snapshot.
     #[must_use]
     pub fn empty(source: CorpusSource) -> Self {
@@ -191,6 +213,8 @@ impl Corpus {
             headings: Vec::new(),
             by_path: HashMap::new(),
             not_local: Vec::new(),
+            unread_notes: 0,
+            not_readable: Vec::new(),
         }
     }
 
@@ -230,7 +254,8 @@ impl Corpus {
         let mut sorted: Vec<String> = paths
             .into_iter()
             .map(|p| p.as_ref().to_owned())
-            .filter(|p| p.len() > 3 && p[p.len() - 3..].eq_ignore_ascii_case(".md"))
+            // Bytes: a name need not have a character boundary three from its end (#400).
+            .filter(|p| p.len() > 3 && p.as_bytes()[p.len() - 3..].eq_ignore_ascii_case(b".md"))
             .collect();
         sorted.sort_unstable();
         sorted.dedup();
@@ -250,6 +275,7 @@ impl Corpus {
     ///
     /// [`IndexError::Sqlite`] if the database cannot be opened or read.
     pub fn from_index(db_path: &Path) -> Result<Self, IndexError> {
+        let _lease = Lease::take(db_path)?;
         let conn = Connection::open_with_flags(
             db_path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -333,6 +359,14 @@ impl Corpus {
             .map_err(e)?
             .collect::<Result<_, _>>()
             .map_err(e)?;
+        let mut stmt = conn.prepare(SQL_UNREAD).map_err(e)?;
+        let mut q = stmt.query([]).map_err(e)?;
+        while let Some(r) = q.next().map_err(e)? {
+            corpus.unread_notes = corpus.unread_notes.saturating_add(1);
+            if r.get(1).map_err(e)? {
+                corpus.not_readable.push(r.get(0).map_err(e)?);
+            }
+        }
         Ok(corpus)
     }
 }
@@ -1072,6 +1106,12 @@ mod tests {
 
     fn q(c: &Corpus, query: &str) -> Vec<Hit> {
         c.query(query, 50, &History::default(), NOW)
+    }
+
+    #[test]
+    fn a_name_with_a_character_across_its_last_three_bytes_is_only_skipped() {
+        let corpus = Corpus::from_paths(["ab\u{20ac}\u{e9}", "a.md"]);
+        assert_eq!(corpus.len(), 1);
     }
 
     #[test]

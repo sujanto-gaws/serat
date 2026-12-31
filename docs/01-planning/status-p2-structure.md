@@ -60,6 +60,22 @@ Items 8 to 13 were decided on 2026-12-31 (#362):
 12. These Shoulds may slip from P2: FR-NAV-03, FR-EDT-04, FR-EDT-06, FR-NAV-05, FR-EDT-09, FR-LNS-08, FR-BIN-13, FR-BIN-14 and FR-BIN-20.
 13. A reach for Obsidian during the P2 week fails it only when the reason is not trusting Serat with a note (gate protocol open question 3: no, as the protocol says).
 
+Also decided on 2026-12-31 (#374):
+
+14. The editor saves at least every 2 seconds while the user types, before the P1 week. The alternative offered, losing no typing at all by bringing FR-PLT-04 forward from P5, was not chosen. The answer covers this change only. Whether other editor work may go ahead before the P1 week was answered later the same day (item 15). What happens to text that is not saved for another reason (a refused or conflicting save, a table cell edit still held) is still open.
+15. Work on the editor and on how Serat saves, **except cell editing**, may go ahead before the P1 week. That includes the query blocks already merged (#288, #291). The question was: "May work on the editor and on how Serat saves, except cell editing, go ahead before your phase 1 week, including the query blocks already merged?" The owner's answer: "Allow this work."
+    - This changes D1 for that work. The merged query blocks are therefore no open breach of D1 (gate protocol, section 3).
+    - Cell editing still waits until the P1 week has finished (item 9).
+    - Where a design document says that editor or save work waits for the owner's answer on D1, this item is that answer, cell editing excepted.
+    - The answer waives no gate, limit, review or test, and says nothing about the start of the week.
+
+Also decided on 2026-12-31 (#258):
+
+16. Serat may use the packages `win-custody` and `windows-service` for the Windows document sandbox. The question was: "May Serat use the packages `win-custody` and `windows-service` for the Windows document sandbox?" The owner's answer: "Allow both packages".
+    - It covers the pinned versions 0.1.7 and 0.8.1, for this sandbox only. A newer version is read again before it is taken (ADR-0024 Amendment 9 §3).
+    - It does not answer the question about the one `unsafe` line that keeps Windows from saving a crashed worker's memory. That is still open, and nothing of it is built.
+    - No Windows release may extract documents yet. Still owed: the hosted run on the merged head, the reason for a refusal shown in the app (#386), that line or another way, and the desktop session (#375).
+
 ## Milestones
 
 | Milestone | State |

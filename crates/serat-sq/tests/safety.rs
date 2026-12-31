@@ -211,6 +211,40 @@ fn no_literal_or_name_is_spliced() {
     assert!(bound("zq';--") && bound("zq'f/"));
 }
 
+/// A link copied out of a table has its pipe escaped, and names the same note as one
+/// that does not (FR-NAV-04; #408).
+#[test]
+fn a_link_with_an_escaped_pipe_names_the_note_it_names_without_one() {
+    let schema = registry();
+    let target = |link: &str| {
+        let query = format!("from backlinks([[{link}]])");
+        let compiled = run(&schema, &[], &query).expect(&query);
+        compiled
+            .params
+            .into_iter()
+            .find_map(|(_, param)| match param {
+                Param::Link { target, .. } => Some(target),
+                _ => None,
+            })
+    };
+    for link in [
+        "Note",
+        "Note|x",
+        r"Note\|x",
+        r"Note#h\|x",
+        r"Note\|x\|y",
+        "Note^b1",
+        "Note ^b1",
+        "Note^b1|x",
+        "Note#h^x",
+        "Note|a^b",
+    ] {
+        assert_eq!(target(link).as_deref(), Some("Note"), "{link}");
+    }
+    // With a `#`, a `^` before it is part of the name, as the index reads it.
+    assert_eq!(target("No^te#h").as_deref(), Some("No^te"));
+}
+
 fn code_of(schema: &Registry, stale: &[&str], query: &str) -> Option<Code> {
     let stale: Vec<String> = stale.iter().map(|s| (*s).to_owned()).collect();
     let result = run(schema, &stale, query);
@@ -732,10 +766,10 @@ fn the_tags_of_an_or_are_looked_for_together() {
     for (query, subqueries, probes) in [
         ("from #x", 1, 2),
         ("from #x or folder:\"f\"", 1, 2),
-        ("from #x or #y or #z", 1, 6),
-        ("from not (#x or #y)", 1, 4),
-        ("from #x or folder:\"f\" or #y", 1, 4),
-        ("from (#x or #y) and (#z or #w)", 2, 8),
+        ("from #x or #y or #z or #w", 1, 2),
+        ("from not (#x or #y)", 1, 2),
+        ("from #x or folder:\"f\" or #y", 1, 2),
+        ("from (#x or #y) and (#z or #w)", 2, 4),
         ("from #x and #y", 2, 4),
     ] {
         let c = compiled(query);
@@ -750,8 +784,14 @@ fn the_tags_of_an_or_are_looked_for_together() {
                 c.sql
             );
         }
-        // The estimate still counts two for each tag.
+        // The estimate counts two for every four tags of an `or`, or part of four.
         assert_eq!(c.plan.probes, probes, "{query}");
+    }
+    for (tags, probes) in [(5, 4), (8, 4), (9, 6), (200, 100)] {
+        let or: Vec<String> = (0..tags).map(|n| format!("#t{n}")).collect();
+        let c = compiled(&format!("from {}", or.join(" or ")));
+        assert_eq!(c.sql.matches("FROM links l").count(), 1, "{tags} tags");
+        assert_eq!(c.plan.probes, probes, "{tags} tags");
     }
     // One tag in an `or` stays where it stands, so its statement is unchanged.
     let one = compiled("from #x or folder:\"f\"").sql;

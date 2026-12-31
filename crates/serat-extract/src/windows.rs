@@ -34,7 +34,15 @@ use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 use super::{Exit, Refused};
 use crate::contract::Limits;
 
-pub(super) const SUPPORTED: bool = true;
+/// ADR-0024 Amendment 9 is proposed, so a build has no workers on Windows unless the
+/// hosted tests or the desktop check ask for them. Off, nothing is started or made.
+pub(super) const SUPPORTED: bool = cfg!(feature = "windows-workers");
+
+/// Why, while not [`SUPPORTED`].
+pub(super) const UNSUPPORTED: &str = "this version of Serat does not read documents on Windows yet";
+
+#[cfg(all(feature = "windows-workers", not(debug_assertions)))]
+compile_error!("windows-workers is for tests and the desktop check, never a release build");
 
 pub(super) type Input = File;
 pub(super) type Output = File;
@@ -405,6 +413,6 @@ impl Drop for Worker {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "windows-workers"))]
 #[path = "windows_tests.rs"]
 mod tests;

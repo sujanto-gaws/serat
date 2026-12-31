@@ -126,7 +126,25 @@ PRAGMA synchronous = NORMAL;
 -- user_version 19 (task #343; NFR-PRF-05, NFR-PRF-03, NFR-PRF-04, FR-STR-06; ADR-0022
 -- Amendment 4): ix_fields_note_key is (note_id, key, on_task, val_text). Amendment 5
 -- (task #346): the partial ix_links_tag, under the same version. No derivation change.
-PRAGMA user_version = 19;
+-- user_version 20, merged to main as one so that every vault is re-indexed once:
+-- * notes.unread_reason and the partial ix_notes_unread (#402; US-05, FR-NAV-01,
+--   FR-VLT-01; architecture.md 3.1.2, *Ruling (task #402)*). A note that cannot be read from
+--   disk gets a row by name only (#404), so an empty hash means "never read", not only
+--   "online only".
+-- * The words of frontmatter values in full-text search, one `frontmatter` block a note
+--   (#380; FR-STR-01, US-09).
+-- * fields_refused, the key that ends at a colon followed by a space, and typed
+--   problems_json (#379; FR-STR-01, FR-STR-05, US-09).
+-- * Derivation only, from parser fixes: #400, #408, #409 and #413; #397, with CRLF line
+--   endings a wikilink no longer runs across a blank line (FR-NAV-01, FR-STR-04); #401, a
+--   task's box is stored where it is or not at all (ADR-0008); #426, the first line that is
+--   exactly `---` closes the frontmatter, whatever its line ending (FR-NAV-01).
+-- * Derivation only, #415 (FR-NAV-01, FR-EDT-04; architecture.md 9.3): \[[a]] and \#t are
+--   text, [[a^x]] is block x of note a, and a link or tag inside an inline HTML tag or
+--   comment is none, which no longer hides a field behind it.
+-- Beside INDEX_VERSION stands a list of version and hash of what a fixed set of notes
+-- derives; a test compares it.
+PRAGMA user_version = 20;
 
 -- ============================================================================
 -- Tables
@@ -233,17 +251,26 @@ CREATE TABLE notes (
                                            -- compares it with mtime (user_version 11)
     hash         TEXT    NOT NULL,         -- blake3 of file bytes; the hash gate (§3.1)
                                            -- and the stale guard (§6.1) read this;
-                                           -- '' when local = 0
+                                           -- '' when the file was never read: local
+                                           -- = 0, or unread_reason = 'not_readable'
     -- 0: an online-only file (cloud placeholder), listed by path, size and mtime and never
     -- read (FR-VLT-12, ADR-0018 item 6). It has no blocks, fields or links. 1 everywhere the
     -- platform gives no signal, Linux included (A-09).
     local        INTEGER NOT NULL DEFAULT 1 CHECK (local IN (0,1)),
     word_count   INTEGER,
+    -- Why Serat could not read this note (tasks #402 and #404, user_version 20).
+    unread_reason TEXT CHECK (unread_reason IS NULL OR
+                              unread_reason IN ('parser_failed','not_utf8','not_readable')),
+    -- NULL: it was read, or it is an asset, or it is online only and was not tried. Set from
+    -- this build's attempt to read the file, in the same upsert, and never carried over from
+    -- an earlier row (C-02). 'not_readable' (task #404): the disk refused, so there are no
+    -- bytes and hash = ''.
+    CHECK (unread_reason IS NULL OR (kind = 'note' AND local = 1)),
     -- kind='note' rows describe a Markdown file directly; only assets carry the
     -- two indirection paths. Enforced rather than assumed (design goal 3).
     CHECK (kind = 'asset' OR (asset_path IS NULL AND sidecar_path IS NULL)),
     -- Both directions, so a path-only writer that forgets `local` fails on the DEFAULT.
-    CHECK ((local = 0) = (hash = ''))
+    CHECK ((hash = '') = (local = 0 OR unread_reason IS 'not_readable'))
 );
 
 -- ----------------------------------------------------------------------------
@@ -286,15 +313,18 @@ CREATE TABLE blocks (
     note_id      INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
     ord          INTEGER NOT NULL,         -- position within the note, 0-based
     kind         TEXT    NOT NULL CHECK (kind IN
-                     ('para','heading','task','code','list','quote','table','html')),
+                     ('para','heading','task','code','list','quote','table','html',
+                      'frontmatter')),
                  -- 'html' is here and 'rule' is not, deliberately. A raw HTML
                  -- block holds text people search for — a pasted table, an
                  -- embedded callout — and dropping it silently costs full-text
                  -- hits, which design goal 5 forbids. A thematic break holds
                  -- nothing, so a row per '---' across 20,000 notes is pure cost
-                 -- and serat-parse emits none. Frontmatter is likewise not a
-                 -- block: its fields carry their own byte ranges, and the CHECK
-                 -- on fields already says a frontmatter field has no block.
+                 -- and serat-parse emits none. 'frontmatter' (#380) is one row
+                 -- a note, after its body blocks: the words of its property
+                 -- values, for full-text search only. No field, link or task
+                 -- names it: fields carry their own byte ranges, and the CHECK
+                 -- on fields says a frontmatter field has no block.
                  -- Finding F-20, raised by rust-core-dev before I3 emitted a
                  -- single row.
     block_ref    TEXT,                     -- author-supplied ^id
@@ -351,6 +381,20 @@ CREATE TABLE fields (
 );
 
 -- ----------------------------------------------------------------------------
+-- fields_refused — a key whose frontmatter value was not read, or only in part
+-- (#379; FR-STR-01, US-09). Such a key has no frontmatter row in `fields`. Only keys a
+-- type can declare, and `type`, are kept: nothing can ask for another. It is not a row
+-- in `fields`, which every pivot and filter would have to exclude.
+-- ----------------------------------------------------------------------------
+CREATE TABLE fields_refused (
+    note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+    key     TEXT    NOT NULL,
+    reason  TEXT    NOT NULL CHECK (reason IN
+                ('nested','unquoted_link','block_text','continued','quote','syntax')),
+    PRIMARY KEY (note_id, key)
+) WITHOUT ROWID;
+
+-- ----------------------------------------------------------------------------
 -- types — one row per type note (FR-STR-01, FR-STR-02; ADR-0021, architecture §4.6)
 -- ----------------------------------------------------------------------------
 -- A cache of declarations whose source is the notes (C-02). The key is note_id, not
@@ -392,7 +436,8 @@ CREATE TABLE links (
     dst_block_ref TEXT,                    -- targeted ^id
     kind          TEXT NOT NULL CHECK (kind IN ('wiki','embed','md','tag','unresolved')),
     alias         TEXT,
-    field_key     TEXT,                    -- frontmatter key containing the link; NULL in the body
+    field_key     TEXT,                    -- frontmatter key containing the link; NULL in the body,
+                                           -- and in a value with no row in fields (refused, #379)
     -- A tag names no note and never will, so it can never carry a dst_note.
     -- Structural rather than remembered: see the note below.
     CHECK (kind <> 'tag' OR dst_note IS NULL)
@@ -434,7 +479,8 @@ CREATE TABLE tasks (
     due        TEXT,                       -- from due::   (ISO-8601 date, or NULL)
     owner      TEXT,                       -- from owner::
     est        REAL,                       -- from est::   (the usual rollup target)
-    byte_start INTEGER,                    -- just the marker byte: the patch target
+    byte_start INTEGER,                    -- just the marker byte: the patch target; NULL if
+                                           -- the parser could not tell where it is (#401)
     byte_end   INTEGER,
     CHECK ((byte_start IS NULL) = (byte_end IS NULL)),
     CHECK (byte_start IS NULL OR byte_end >= byte_start)
@@ -451,7 +497,7 @@ CREATE TABLE tasks (
 -- brackets, the smallest possible instance of ADR-0008 (F-237). Mirrors fields'
 -- pair rather than inventing a second shape for the same idea: a recorded range
 -- lets §6.1 step 3 verify the byte it is about to patch still holds what it
--- claims, the same way it does for a field, instead of the P2 patcher re-locating
+-- claims (Task::is_box), the same way it does for a field, instead of the P2 patcher re-locating
 -- a task marker by rescanning the block — a second definition of where it is.
 --
 -- Why both status and done: status keeps the author's marker, because a vault
@@ -500,6 +546,9 @@ CREATE INDEX ix_notes_path_fold ON notes(path_fold);
 -- page of the list without a scan of notes or a sort. Partial, so a vault with every
 -- file local has an empty index.
 CREATE INDEX ix_notes_not_local ON notes(path) WHERE local = 0;
+-- The same for the notes Serat could not read (#402; user_version 20): empty in a vault
+-- where every note was read, and maintained only for those that were not.
+CREATE INDEX ix_notes_unread ON notes(path) WHERE unread_reason IS NOT NULL;
 
 -- R3's sidecar-to-asset join (architecture §4.5, FR-BIN-02): "which asset has this
 -- note as its sidecar". At most one entry per asset (200 in the benchmark vault).

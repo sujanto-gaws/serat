@@ -67,8 +67,9 @@ use crate::ipc::{
     AssetArgs, AssetInfo, Backlink, CreateFolderArgs, ExternalChange, FileContents, FileWritten,
     FolderCreated, GitignoreAppended, GitignoreOffer, HydrateArgs, Hydrated, IndexRead, IpcError,
     LinkResolution, NotLocalList, NotLocalListArgs, NoteAnchors, NoteBufferArgs, NotePathArgs,
-    OpenVaultArgs, Patch, ReadAssetRangeArgs, ReadFileArgs, RebaseBufferArgs, ResolveLinksArgs,
-    SavePatchArgs, SetKeybindingArgs, SetLivePreviewArgs, SetUiThemeArgs, ThemeSetting, UiSettings,
+    NoteWarnings, OpenVaultArgs, Patch, ReadAssetRangeArgs, ReadFileArgs, RebaseBufferArgs,
+    ResolveLinksArgs, RetryIndexArgs, SavePatchArgs, SetKeybindingArgs, SetLivePreviewArgs,
+    SetUiThemeArgs, ThemeSetting, TypeRegistry, UiSettings, UnreadNotesList, UnreadNotesListArgs,
     VaultOpened, WriteFileArgs,
 };
 use crate::state::AppState;
@@ -114,6 +115,20 @@ impl AppState {
     ) -> Result<Option<VaultOpened>, IpcError> {
         let state = Arc::clone(self);
         blocking(move || state.choose_vault_with(pick)).await
+    }
+
+    /// [`AppState::retry_index`] on the blocking pool: it waits for `opening`, which a
+    /// switch or a close may hold.
+    ///
+    /// # Errors
+    ///
+    /// As [`AppState::retry_index`].
+    pub async fn retry_index_off_thread(
+        self: &Arc<Self>,
+        args: RetryIndexArgs,
+    ) -> Result<(), IpcError> {
+        let state = Arc::clone(self);
+        blocking(move || state.retry_index(&args)).await
     }
 
     /// [`AppState::read_file`] on the blocking pool.
@@ -325,6 +340,31 @@ impl AppState {
         blocking(move || state.note_anchors(args)).await
     }
 
+    /// [`AppState::type_registry`] on the blocking pool: it opens a SQLite read connection.
+    ///
+    /// # Errors
+    ///
+    /// As [`AppState::type_registry`].
+    pub async fn type_registry_off_thread(
+        self: &Arc<Self>,
+    ) -> Result<IndexRead<TypeRegistry>, IpcError> {
+        let state = Arc::clone(self);
+        blocking(move || state.type_registry()).await
+    }
+
+    /// [`AppState::note_warnings`] on the blocking pool: it opens a SQLite read connection.
+    ///
+    /// # Errors
+    ///
+    /// As [`AppState::note_warnings`].
+    pub async fn note_warnings_off_thread(
+        self: &Arc<Self>,
+        args: NotePathArgs,
+    ) -> Result<IndexRead<Option<NoteWarnings>>, IpcError> {
+        let state = Arc::clone(self);
+        blocking(move || state.note_warnings(args)).await
+    }
+
     /// [`AppState::get_ui_settings`] on the blocking pool: the settings lock is held across
     /// the settings-file write by `update_settings`, so a read can wait on disk.
     ///
@@ -373,6 +413,19 @@ impl AppState {
     ) -> Result<IndexRead<NotLocalList>, IpcError> {
         let state = Arc::clone(self);
         blocking(move || state.not_local_list(args)).await
+    }
+
+    /// [`AppState::unread_notes_list`] on the blocking pool (it reads the index).
+    ///
+    /// # Errors
+    ///
+    /// As [`AppState::unread_notes_list`].
+    pub async fn unread_notes_list_off_thread(
+        self: &Arc<Self>,
+        args: UnreadNotesListArgs,
+    ) -> Result<IndexRead<UnreadNotesList>, IpcError> {
+        let state = Arc::clone(self);
+        blocking(move || state.unread_notes_list(args)).await
     }
 
     /// [`AppState::hydrate`] on the blocking pool: it waits for a download.

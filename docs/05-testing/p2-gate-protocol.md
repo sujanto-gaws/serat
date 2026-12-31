@@ -3,7 +3,7 @@ project: Serat
 artifact: P2 gate protocol
 phase: 05-testing
 owner: test-engineer
-serves: FR-STR-06, FR-STR-07, FR-STR-08, FR-STR-09, FR-STR-10, FR-VIW-05, FR-VIW-06, FR-VIW-07, FR-VIW-08, FR-EDT-08, FR-VLT-06, FR-NAV-08, FR-BIN-05, FR-BIN-06, FR-BIN-07, FR-BIN-08, FR-BIN-09, FR-BIN-10, FR-BIN-19, FR-STR-12, FR-LNS-05, FR-LNS-06, US-15, US-28, NFR-PRF-05, NFR-PRF-09, NFR-MNT-03, NFR-REL-01, NFR-REL-03, NFR-SEC-03, NFR-CMP-01, NFR-CMP-02, NFR-USE-03, US-11, US-12, US-13, US-14, US-38
+serves: FR-STR-01, FR-STR-06, FR-STR-07, FR-STR-08, FR-STR-09, FR-STR-10, FR-VIW-05, FR-VIW-06, FR-VIW-07, FR-VIW-08, FR-EDT-08, FR-VLT-06, FR-NAV-08, FR-BIN-05, FR-BIN-06, FR-BIN-07, FR-BIN-08, FR-BIN-09, FR-BIN-10, FR-BIN-19, FR-STR-12, FR-LNS-05, FR-LNS-06, US-09, US-15, US-28, NFR-PRF-05, NFR-PRF-09, NFR-MNT-03, NFR-REL-01, NFR-REL-03, NFR-SEC-03, NFR-CMP-01, NFR-CMP-02, NFR-USE-03, US-11, US-12, US-13, US-14, US-38
 cites: C-03, C-04, C-06, ADR-0008, ADR-0010, ADR-0019, ADR-0022, ADR-0024
 ---
 
@@ -155,11 +155,43 @@ Not a clause of the charter gate. It is P2 scope, so the phase exit rule of `tes
 - **Demo:** in system mode, changing the OS theme changes the app without a restart.
 - NFR-USE-02 itself is P5 and is not claimed.
 
+### 2.6 Values Serat cannot read (FR-STR-01, US-09)
+
+Not a clause of the charter gate. FR-STR-01 is a P2 Must, so section 4, item 8 covers it. **All three cases are drafted and none has been run end to end.** The parser half of #379 reports refused values (`crates/serat-parse/tests/refused_values.rs`), but the rulings below are not built: not the index half, not search (#380), and not the changes to what the parser stores (both go into `INDEX_VERSION` 20). Fixtures are synthetic. The rulings are in architecture §4.5 (#380) and its open-questions table (#379).
+
+The forms and their outcomes (architecture, open-questions table, as of `68bebf5`, with the two forms below a key and below a `-` ruled later on 2026-12-31):
+
+| Form | Outcome |
+|---|---|
+| a map below a key; a list with a map item | `nested`, no field |
+| `- - a` or `- [a]` as a list item | `nested`, no field |
+| a list with an unquoted `[[Link]]` item | `unquoted_link`, no field |
+| `due: "open` with nothing below; a list with an item whose quote never closes | `quote`, no field |
+| `key: \|` or `>` with lines below | `block_text`, no field |
+| a value read only in part (a plain value continued on the next line, a quoted one that closes later, a flow list left open) or starting on the line below its key | `continued`, no field (a map below is `nested`; a block list is read) |
+| `k:`, then `&x one`, `*x` or `!t one` on the line below | `syntax`, no field |
+| a list item `-`, then `[[A]]` on the line below | `continued`, no field; not `unquoted_link` |
+| `p: {a: b}`, `p: &x one`, `p: *x`, `p: !t one` as the value | read as text: a field, **no** unreadable warning |
+| the same four as list items | refused: `nested` for the map, `syntax` for the others |
+| a quoted key (`"due": 2026-01-01`), if P2 does not read it | `syntax`, under its plain name |
+| `due:2026-01-01` (no space after the colon) | `syntax`, reported, no field |
+| `type` or `title` itself read in part | no type, or no title, anywhere |
+
+A refused list holds one readable item too, since one bad item loses the whole list. A key with a space, a dot, a slash or another character no type can declare is not reported; its words are still found (TC-206).
+
+| Test | Must show |
+|---|---|
+| TC-205, reported as unreadable | A type note declares the fields, one required and one optional. For a note of that type with each reported form above under each of them, opening the note warns that the field cannot be read, names it, gives that reason, and does **not** say it is missing or give any other warning for that value; the warning is shown on the open note. A key reported this way has no frontmatter field, not even the part on its first line. A `type` read in part gives the note no type: `[type:x]` does not return it, and opening it shows one unreadable warning for `type` rather than nothing. A `title` read in part is not used; the first heading or the file name stands in. The forms read as text give their field and no unreadable warning, and a declared date or number still says that the value does not fit. Controls: an absent required field still reads "missing"; a readable value gives no warning; after the value is corrected and saved the warning goes; the same warnings after the index is rebuilt |
+| TC-206, found by search, readable or not (from P2, besides the body text) | A word of a readable value returns its note: a scalar (`due: soon`), a list item, a quoted and a number value. So does a word of each form above, in a note of a declared type **and** in a note with no type: the bad item and the readable item of a list, a word two levels down in a map, a word on the continued line, and a word of a `# budget` line inside a block text (it is text, not a comment). A note has **one** row for its properties however many of its values match (body blocks that match have rows of their own); the row says "Properties" and opening it goes to the first line of the properties, also after the note has changed since it was indexed. For a sidecar the row is the asset's. Controls: a word that is nowhere returns nothing; a word that stands only in a key the reader accepts, or in a YAML comment, returns nothing; after the value is removed the word finds nothing; the same results after the index is rebuilt |
+| TC-207, text inside a value is not a key | A note with `desc: \|` and `type: project` indented below it has **no** type: `[type:project]` does not return it, and no warning of that type appears on it. A note with `note: one` and `status: done` indented below it has **no** `status` field: `[status:done]` does not return it, and a query does not see it. Both also after the index is rebuilt. `due: "one` with `status: done"` indented below creates no `status` (today it is `done"`). `tags: [a,` with `type: project, b]` indented below sets no type (today it is `project, b]`). A `type` or a `title` that is itself read in part (`type: project` with an indented `more`) gives no type and no title. Control: the same lines without the indent do set the type and the field. It fails on the code as it is: seen in the parser at `fdcfc6c` for each case above |
+
+Each is seen to fail with its part of the code removed (test-plan.md, guard rule). None of these cases asks that a refused form becomes a queryable field: which P2 must read is the owner's question (PRD v1.26, Open questions). If a form is read, it moves from TC-205 to a case that asks for its field.
+
 ## 3. The week-in-vault half
 
 Plan §8 D1 sets the order:
 
-1. **The P1 week runs first** under `p1-gate-protocol.md`. The owner has decided that it will be run, not waived; there is no start date yet (2026-12-31, #362). Implementation of workstream C (anything that changes the editor or the write path, cell editing included) keeps waiting until that week has finished (D1), so the week measures P1 as merged. The P2 report states the P1 week's dates, the P1 verdict, when workstream C implementation started and its first merge commit. Implementation that started or merged before the week ended is a breach of D1, and P2 is NO-GO until the owner rules on it in writing. If the change was in the build the P1 week ran, the ruling has to say whether that week is run again.
+1. **The P1 week runs first** under `p1-gate-protocol.md`. The owner has decided that it will be run, not waived; there is no start date yet (2026-12-31, #362). Implementation of cell editing keeps waiting until that week has finished (D1). Other work on the editor and on how Serat saves may go ahead before the week, and the query blocks already merged (#288, #291) are covered too (owner, 2026-12-31; `docs/01-planning/status-p2-structure.md`, item 15). The week therefore measures the build it runs on, and no longer P1 as merged: the P1 report names that build's commit and the editor and save changes in it that are not P1. The P2 report states the P1 week's dates, the P1 verdict, when the implementation of cell editing started and its first merge commit. Cell editing that started or merged before the week ended is a breach of D1, and P2 is NO-GO until the owner rules on it in writing. If the change was in the build the P1 week ran, the ruling has to say whether that week is run again.
 2. **A P2 week** (plan §6.5) runs on a build of the gate head, on the real vault. It is 7 consecutive days and uses the P1 protocol's day-0 and day-7 NFR-CMP-01 procedure, log format and git checks. The log is `docs/05-testing/reports/p2-gate-log.md` *(planned)*.
 3. **During the week the owner:** runs the mapped queries in Serat, edits cells from a table on real notes including one undo, performs the PDF demonstration, and keeps type notes, inline fields and `sq` fences in use. The comparison with Dataview waits until after day 7 (2.1 item 6). Where FR-VLT-12 has not passed its tests, the vault stays local (RISK-015).
 4. **Day 7:** Obsidian reopens the vault with no configuration loss; type notes and inline fields read as plain Markdown and `sq` fences render as code (NFR-CMP-01, NFR-CMP-02).
@@ -207,6 +239,7 @@ The P2 budget numbers and every re-baseline input go to product-analyst and arch
 | Rollups and task queries | FR-STR-12, FR-LNS-05, FR-LNS-06, US-15, US-28 (part) | `bench/sq-conformance`, cases of §2.1; TC-194, TC-195 (`tests/acceptance.rs`) | #278; #362 (scope); #368 |
 | Conformance, one statement, types | FR-STR-06..08, US-11, US-12, ADR-0010 | `bench/sq-conformance` | #278; serat-sq #267; corpus #237 |
 | Type registry and fields under queries | FR-STR-07 | ADR-0021 and its Amendment 1 (#245); TC-031, `bench/budget/tests/registry_reload.rs`, `bench/budget/tests/coercion_table.rs` | #232, #240, #266 |
+| Unreadable frontmatter values | FR-STR-01, US-09 | TC-205, TC-206, TC-207 (§2.6), drafted | #379, #380 |
 | No code execution | FR-STR-09, C-03 | review record | not opened (B.2) |
 | Embedded blocks, table view | FR-STR-10, US-13 | block widget and tests | not opened (B.4, B.5, C.4) |
 | Patch property test | NFR-MNT-03, FR-VIW-06, C-04, US-14 | TC-030; ADR-0008 Amendment 1, narrowed for views by #245 (`task/p2-245-adr-amendments`) | #234; C.2 not opened |

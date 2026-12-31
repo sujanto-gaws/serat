@@ -24,6 +24,7 @@ members = [
     "bench/budget",
     "bench/doclint",
     "bench/dataview-export",
+    "bench/refused-values",
     "bench/reporoot",
     "bench/sq-conformance",
     # The IPC contract, so that contracts/ipc.rs is compiled and its TypeScript is
@@ -62,10 +63,12 @@ blake3 = "1.8.7"
 # The parse pool, cores - 1 (architecture §2.2).
 rayon = "1.12.0"
 
-# The Windows confinement of the extraction workers (#258). Exact, on purpose.
+# The Windows confinement of the extraction workers (#258). Exact, on purpose: the owner
+# allowed this version and windows-service's below, for this sandbox only (ADR-0024
+# Amendment 9 section 3). A newer one is read again before it is taken.
 win-custody = "=0.1.7"
 # The state of two services, queried before each Windows worker (ADR-0024 Amendment 9
-# section 5). Proposed with win-custody for the owner's word.
+# section 5). Allowed with win-custody, on the same terms.
 windows-service = "=0.8.1"
 
 # --- supporting ---

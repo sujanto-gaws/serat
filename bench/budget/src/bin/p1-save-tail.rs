@@ -530,6 +530,7 @@ fn measure(a: &Args, index_dir: &Path, vault_root: &Path, notes: usize) -> Resul
         let op = IndexOp::UpsertNote {
             meta: loaded.meta,
             parsed: Box::new(parsed),
+            unread: None,
         };
         writer.submit(op).map_err(|e| e.to_string())?;
         let t3 = Instant::now();

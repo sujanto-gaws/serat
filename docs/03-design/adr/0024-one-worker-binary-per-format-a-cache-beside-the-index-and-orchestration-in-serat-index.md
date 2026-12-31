@@ -3,7 +3,7 @@
 **Status:** proposed (task #235; review by rust-core-dev, tauri-app-dev and test-engineer owed; the supervisor is implemented by #256 and the queue of decision 4 by #260, architecture §7.5) · **Date:** 2026-12-25 · **Serves:** FR-BIN-04, FR-BIN-05, FR-BIN-06, FR-BIN-07, FR-BIN-08, FR-BIN-09, FR-BIN-10, FR-BIN-19, FR-NAV-08, NFR-SEC-03, NFR-REL-03, NFR-PRF-09, US-20, US-21, US-22, US-23
 **Honours:** C-02, C-06, ADR-0001 (one writer), ADR-0002 (rebuild, not migrate), ADR-0004 (a child process), ADR-0005 (sidecars), ADR-0011 (which producer may block), ADR-0018 (online-only files)
 **Defines:** `contracts/extractor.rs`; amends architecture §2.1, §4.6 and §7
-**Amended:** 2026-12-25, Amendment 1 (task #255): the file reaches the worker as bytes on stdin, and a sandbox kill has its own failure kind. It replaces what decisions 5 and 6 say about the worker opening a file. · 2026-12-25, Amendment 2 (task #284): document metadata, block locators per format, the caching of `Encrypted`, and when a version is bumped. · 2026-12-25, Amendment 3 (task #295): cached text is served without a worker and while extraction is off. · 2026-12-25, Amendment 4 (task #311): DOCX sections, heading levels, caps and zip entry names. · 2026-12-25, Amendment 5 (task #316): XLSX ceilings, the budget over all sheets, and time-only and East Asian number formats. · 2026-12-25, Amendment 6 (task #321): PPTX hidden slides, blocks and notes, what is not read, and ceilings. · 2026-12-25, Amendment 7 (task #325): EPUB locators, damaged and skipped spine items, what is not read, and ceilings. · 2026-12-25, Amendment 8 (task #327): EML part numbers, attachments, charsets, what is not read, and ceilings. · 2026-12-31, Amendment 9 (task #258, proposed): the confinement on Windows, its environment, and the crate that makes the calls.
+**Amended:** 2026-12-25, Amendment 1 (task #255): the file reaches the worker as bytes on stdin, and a sandbox kill has its own failure kind. It replaces what decisions 5 and 6 say about the worker opening a file. · 2026-12-25, Amendment 2 (task #284): document metadata, block locators per format, the caching of `Encrypted`, and when a version is bumped. · 2026-12-25, Amendment 3 (task #295): cached text is served without a worker and while extraction is off. · 2026-12-25, Amendment 4 (task #311): DOCX sections, heading levels, caps and zip entry names. · 2026-12-25, Amendment 5 (task #316): XLSX ceilings, the budget over all sheets, time-only and East Asian number formats, and (2026-12-31) unique sheet names. · 2026-12-25, Amendment 6 (task #321): PPTX hidden slides, blocks and notes, what is not read, and ceilings. · 2026-12-25, Amendment 7 (task #325): EPUB locators, damaged and skipped spine items, what is not read, and ceilings. · 2026-12-25, Amendment 8 (task #327): EML part numbers, attachments, charsets, what is not read, and ceilings. · 2026-12-31, Amendment 9 (task #258, proposed): the confinement on Windows, its environment, and the crate that makes the calls.
 
 ## Context
 
@@ -114,7 +114,7 @@ The supervisor enforces every limit and kills the child when one is passed. No b
 **Linking no HTTP client does not by itself satisfy NFR-SEC-03**, and architecture §10.2 said it did. The requirement's criterion is that network system calls are unavailable to the child. Memory corruption in a parser can make a system call with no client library present. So the worker states in `Hello` whether the operating system enforces the block:
 
 - **Linux:** a system-call allow-list, applied before a byte of the file is sent (Amendment 1). It leaves out socket creation, and also `io_uring`, which can open a socket without the socket call. If it cannot be applied, the worker reads nothing.
-- **Windows:** an AppContainer with no capabilities (Amendment 9, proposed; built, and not accepted until its hosted run is green).
+- **Windows:** an AppContainer with no capabilities (Amendment 9, proposed; built, its two packages accepted by the owner, and not accepted as a whole until the conditions in its status are met).
 - **macOS** (and, when this was written, Windows)**:** not designed here. The workspace forbids `unsafe`, and whether a safe wrapper gives a no-network child on each is unverified. **`link_only` is not accepted for the P2 gate.** The spike below settles it early, because the owner's PDF demonstration may run on Windows.
 
 **The memory limit is the supervisor's to set, on every platform.** It applies the limit after spawning the child and before writing the request, so no input arrives until the limit is in force. The worker then lowers its own as the second barrier.
@@ -437,14 +437,20 @@ None. code-reviewer accepted rulings 1 to 4 and left 5 open between recording an
 
 5. **The East Asian built-in formats, ids 27 to 36 and 50 to 58, are not read as dates.** What these ids show depends on the language of the program that opens the file: a date in one, a time or something else in another. The worker cannot know that language, and a wrong date is worse than a number. The cell stays the number the file holds, and `truncated` is not set, because no text is lost. If the file itself defines one of these ids with a format code, that code decides, as for any custom format. The cost is that some workbooks from Japanese, Chinese and Korean programs show serial numbers where their users see dates. *Binds:* the worker, and `extraction-sandbox.md` §Formats, which must name the ids among what is not read. Reading them later bumps the XLSX version.
 
+6. **The worker gives every sheet of a workbook its own name** (added 2026-12-31, from #363; built in #383 as XLSX version 2). The locator names a sheet by its name alone, and three things can make two names equal: the cut at 255 bytes, the cleaning of control characters and line breaks, and a file that simply repeats a name. Excel allows 31 characters and no repeats, so only a damaged or made-up file does this.
+   - **Rule.** After cleaning, cutting and the `Sheet3` form for an empty name, a name that an earlier sheet of the workbook already has gets `~2`, else `~3` and so on: the first that no earlier sheet has been given **and that no sheet of the workbook has as its own name, a later one included.** So `x`, `x`, `x~2` become `x`, `x~3`, `x~2`: a made name never takes a real sheet's. (The ruling first said only "the first that is free"; the code went further, and that is better.) Names that differ only in upper and lower case are two names. The name is shortened at a character boundary so that the whole stays within 255 bytes. The order is the workbook's, so the result is the same each time. A name changed for this reason alone does not set `truncated`, because no text is lost.
+   - **The alternative, the sheet's number in the locator, is rejected.** It would change the grammar for every reader and every stored XLSX locator, for files that Excel does not write.
+   - **A sheet view (FR-BIN-14) finds the sheet by the locators of the worker's own blocks,** where the cells are too, and never by reading names from the workbook again. A second reader would have to repeat this rule exactly.
+   - *Binds:* the worker (`distinct_names` in `crates/serat-extract-worker/src/xlsx.rs`). Version 2 makes text cached by version 1 be extracted again (Amendment 2 §4). *Tests:* `no_two_sheets_get_one_name` beside it, and `every_sheet_has_its_own_name_in_the_locators` through the real worker (`crates/serat-extract/tests/xlsx.rs`).
+
 ### Consequences of the amendment
 
-- **#314** owes: `truncated` for custom number formats past the ceiling, with a test; a test that ids 27 to 36 and 50 to 58 stay numbers unless the file defines them; and in `extraction-sandbox.md`, the two ceilings of ruling 1 and the ids of ruling 5. The XLSX version stays 1, because no build has shipped it.
+- **#314** owes: `truncated` for custom number formats past the ceiling, with a test; a test that ids 27 to 36 and 50 to 58 stay numbers unless the file defines them; and in `extraction-sandbox.md`, the two ceilings of ruling 1 and the ids of ruling 5. The XLSX version stays 1, because no build has shipped it. (It is 2 since #383, ruling 6.)
 - The contract does not change.
 
 ### Objections recorded for the amendment
 
-None. code-reviewer proposed rulings 1 to 3 and 5 as they stand, and held that 4 needs none. rust-core-dev has not been asked, and should answer for the two gaps in #314.
+None. Ruling 6 came later and no implementing role has read it yet. code-reviewer proposed rulings 1 to 3 and 5 as they stand, and held that 4 needs none. rust-core-dev has not been asked, and should answer for the two gaps in #314.
 
 ### Amendment tested against
 
@@ -621,7 +627,9 @@ None. rust-core-dev has not been asked about rulings 3, 7, 9 and 10, which chang
 
 ## Amendment 9 (2026-12-31, task #258): the confinement on Windows
 
-**Status: proposed.** It is accepted when all of these are there: a green hosted Windows run of the probes, which decision 5 requires; the owner's word on the new dependency; the two blockers of §4 closed; and the service check of §5 built, with its `detail` shown. Until then no Windows release may extract. The code may merge before that · **Serves:** NFR-SEC-03, NFR-SEC-07, FR-BIN-07, NFR-REL-03 · **Honours:** ADR-0004, C-02, design goal 5
+**Status: proposed; its two packages are accepted** (the owner, 2026-12-31: `win-custody` 0.1.7 and `windows-service` 0.8.1, for this sandbox only; §3). The amendment as a whole is accepted when these are there too: a green hosted Windows run of the probes on the merged head, the service check of §5 included, which decision 5 requires; that check's `detail` shown in the app (#386, built on its own branch and not merged); a way to keep dumps from being saved, which is the one `unsafe` line of *The proposal* if the owner allows it, or another way if not (**not answered, and nothing of it is built**); and the desktop session (#375), for the two blockers of §4. Until then no Windows release may extract. The code may merge before that · **Serves:** NFR-SEC-03, NFR-SEC-07, FR-BIN-07, NFR-REL-03 · **Honours:** ADR-0004, C-02, design goal 5
+
+**The switch, until it is accepted.** A build starts no worker on Windows unless the Cargo feature `windows-workers` of `serat-extract` is on, and it is off by default. Without it the path for extraction that is off answers: nothing is started, no profile is made, nothing is written outside the vault's `.serat`, and cached text is still served. Only the hosted Windows tests and the desktop check (#375) turn it on; there is no setting and no environment variable. A release build with it does not compile, and a test reads every manifest and fails if one names it. The switch is removed when this amendment is accepted, and it must be in before #262 ships workers on Windows.
 
 **Context.** Decision 5 left Windows undesigned. rust-core-dev built it on the #258 branch (`crates/serat-extract/src/windows.rs`; the worker's half is `sandbox/windows.rs` in `crates/serat-extract-worker`). The workspace forbids `unsafe`, so the Win32 calls come from a crate.
 
@@ -646,18 +654,20 @@ Contract rule 5 asked for an empty environment. Windows does not create a proces
 
 ### 3. The crate: `win-custody`, pinned to 0.1.7
 
+**Accepted by the owner on 2026-12-31, with `windows-service` 0.8.1 (§5).** The question was: "May Serat use the packages `win-custody` and `windows-service` for the Windows document sandbox?" The answer: "Allow both packages". It covers these two versions, for this sandbox and nothing else. A newer version is read again before it is taken (*Upkeep* below), and another use of either package is a new question. It does not answer the question about the `unsafe` line (§4, *The proposal*).
+
 | Option | Ruling |
 |---|---|
 | `windows-sys` with an `unsafe` exception | **Rejected** while a safe wrapper serves. It would be the first `unsafe` in the workspace, in the sandbox. |
 | `win32job` | **Not enough.** Job objects only. |
 | `rappct` | **Not evaluated** for this amendment. It covers the AppContainer, and is the first place to look if win-custody has to go. |
-| `win-custody` | **Proposed.** One crate gives all of §1 behind a safe API, and depends on `windows-sys` alone, which is in the tree already. |
+| `win-custody` | **Accepted** (the owner, 2026-12-31). One crate gives all of §1 behind a safe API, and depends on `windows-sys` alone, which is in the tree already. |
 
-**What speaks against it, for the owner's decision.** It is a personal project of one maintainer, first published on 2026-10-05, with eight versions by 2026-12-20. Until 0.1.4 a child could outlive its job (GHSA-4cxw-9fpf-wwmp); it was fixed and published openly. Its source has about 5,900 lines and about 180 lines that mention `unsafe`, which the workspace's own lint does not see. A fault in it is a fault in the sandbox.
+**What speaks against it,** written for the owner's decision and still true. It is a personal project of one maintainer, first published on 2026-10-05, with eight versions by 2026-12-20. Until 0.1.4 a child could outlive its job (GHSA-4cxw-9fpf-wwmp); it was fixed and published openly. Its source has about 5,900 lines and about 180 lines that mention `unsafe`, which the workspace's own lint does not see. A fault in it is a fault in the sandbox.
 
 **Upkeep, which is part of accepting it:**
 
-- **The pin is exact** (`=0.1.7`), and every upgrade is read as a diff before it is taken. The reviewer looks at the container, the job, the handle list and the token checks.
+- **The pin is exact** (`=0.1.7`; for `windows-service`, `=0.8.1`), and every upgrade is read as a diff before it is taken. The reviewer looks at the container, the job, the handle list and the token checks.
 - **The pin must not go stale.** The project gives security fixes to its newest version only. So each release is looked at when it appears, and taken or declined with a reason.
 - **Its GitHub advisories are watched by hand.** `cargo deny` reads RustSec, and the project says that some of its advisories are published on GitHub alone. A green `cargo deny` is therefore not proof that there is none.
 - rust-core-dev does this, and release-engineer checks it before each release.
@@ -675,11 +685,178 @@ Contract rule 5 asked for an empty environment. Windows does not create a proces
 | Untested | Ruling | What closes it |
 |---|---|---|
 | **An account without administrator rights.** Every run so far was elevated. | **Blocks.** Serat is meant to run without elevation, so almost every user is the untested case. Creating the container, writing the access rules and granting the worker's file may each need a right that an administrator has. The expected failure is safe (extraction off, with the reason), but that is not known either. | Under a standard account that never had the container: all the probes pass, and one document of each format is extracted. Once with the workers under Program Files and once in a folder of the user's. |
-| **Whether a crash report or dump of an aborted worker holds document text.** A worker that passes its memory limit aborts by design, so a hostile file can cause this at will. | **Blocks.** A report may be sent to Microsoft, depending on the user's settings. Document text would then leave the machine through a worker that is meant to have no way out. | With a desktop Windows at its default settings, a worker that aborts while it holds a known marker text leaves no report or dump containing it. If one does, reporting is turned off for the workers and the test repeated. The hosted step does not settle this alone: it runs Windows Server, and its probe holds no document. |
+| **Whether a crash report or dump of an aborted worker holds document text.** A worker that passes its memory limit aborts by design, so a hostile file can cause this at will. | **Blocks.** A report may be sent to Microsoft, depending on the user's settings. Document text would then leave the machine through a worker that is meant to have no way out. | Each worker runs in an error mode that keeps dumps from being saved (proposed, needs the owner's yes), and a crash with full dumps switched on then leaves no dump, no report and no event: on a hosted runner, and once on a desktop Windows. The desktop also looks at reports by themselves, which no hosted run could show. *The ruling on crash dumps* below has the arms. |
 | **Whether one worker can read or change another's memory.** All workers share one container and up to four run at once. | **Recorded risk for P2. Assume that it can.** It needs a subverted worker. With no network, the most it can do is put one document's text into another's cache entry, falsify that entry, or end the other worker so that its file is remembered as failed. All of it stays on the machine and goes away with `.serat/` (C-02). **It blocks FR-AIX-09 in P4:** text from a folder excluded from AI could reach a provider under another file's name. | One container per running worker, or a probe showing that Windows refuses the access. |
 | **What a container may write in its own registry area.** | **Recorded risk. Assume that it can write there.** A subverted worker could leave text for a later worker to find, or leave it behind outside the vault. Nothing in Serat reads it. | A probe. If the write succeeds, the area is closed as the container's folder is, or deleted with the profile. #262 removes it at uninstall in either case. |
 
-One session on a desktop Windows with a standard account can close both blockers. A user who has turned on full local dumps (`LocalDumps`) gets them for every program, Serat's window included. That is the user's choice and not a blocker.
+One session on a desktop Windows with a standard account can close both blockers (#375).
+
+**Seen on hosted runners:** with full dumps switched on for the program, the confined worker's crash leaves a dump that holds the document text. Without any dump setting of ours, an unconfined crash and a confined abort still left a small one with the text in it (*The second run* below). Whether Windows also makes a report is not shown, and the second blocker stays open.
+
+**The ruling on crash dumps** (2026-12-31, task #258; points 2 to 4 replaced the same day)
+
+*What was wrong.* The first version asked a desktop at its default settings to show two things: an unconfined crash that leaves a dump, as the control, and an event 1001 for the confined one. Neither is in Serat's hands. On the hosted runner neither crash wrote event 1001 (job 163767888444). The architect recalls that at default settings Windows keeps a dump only when Microsoft's server asks for one. The session could have ended without an answer every time. That requirement is withdrawn. The goal of point 2 is not.
+
+1. **Serat changes no dump setting of the machine,** and a machine where somebody switched dumps on blocks nothing. The first version also accepted such a dump of a worker as a recorded risk. *Replaced:* the error mode of *The proposal* stops it too, for the workers and for nothing else, so nothing is left to accept once that is built. Until then the risk stands: the dump goes to the folder that the setting names, outside the vault, and deleting `.serat/` does not remove it.
+2. **At default settings, Windows must make no dump of a worker's memory, on disk or in a report.** The test is "no dump" and not "no marker in the dump", because a small dump holds the stack, and a parser's stack may hold document text. This is unchanged.
+3. **Serat brings this about itself and does not rely on what Windows does by default.** Before a worker is sent a byte of a document, it is in an error mode that keeps dumps from being saved. If that cannot be done, no worker runs. This needs the owner's yes (*The proposal*). Whether it also keeps Windows from making a report is open.
+4. **It is shown under the strictest setting and not under the default one:** full dumps switched on for the program (`LocalDumps`, `DumpType` 2). There the control works every time, because an unconfined crash leaves a full dump and an event 1000. The measure holds if the worker's crash then leaves no dump, no report and **no event 1000**, which is Windows' own record that it handled a crash. That a default Windows then makes none either is an inference: what is not started with every dump switched on is not started with fewer. *Corrected after the hosted runs:* this holds for a measure that passes. It says nothing about one that fails, because `LocalDumps` and Windows' own reports are two mechanisms (*The proposal* below). *Corrected again after run 52906630469:* the inference alone no longer closes the blocker, because an abort under the error mode still leaves an empty file in Windows' own error-reporting folder. The desktop session looks at reports as well.
+
+**Would "neither crash leaves a dump at default settings" have been enough? No.** It would say that this machine kept nothing that day. A report may be sent and deleted before anyone looks, and what is asked for can change on Microsoft's side.
+
+**The candidates.** What each stops is recalled from memory unless it says *measured*. Microsoft's documentation could not be reached.
+
+| Mechanism | What it stops | Without `unsafe`? | Ruling |
+|---|---|---|---|
+| Exclusion by file name (`WerAddExcludedApplication`: a value under `ExcludedApplications` in the user's own registry, which needs no administrator) | Any report, from memory; no hosted run could show it. *Measured:* not a saved dump, neither for the current user (runs 52902763644 and 52906630469) nor for all users (runs 52905024745 and 52906630469). | Yes, by writing the value with a registry crate. The supervisor writes it, not the installer. | **Candidate A.** A worker in its container is not expected to be able to undo it. |
+| Error mode with `SEM_NOGPFAULTERRORBOX`, set in the worker's process | *Measured:* saved dumps, for an abort and for a stack overflow (runs 52905024745 and 52906630469). Probably any report too, which is not shown. The first sign of it: in job 163743944741 the probe was started with an inherited mode that was not cleared, and with full dumps on, neither crash left a dump or an event. With the mode cleared, both left both. Later runs of the job inherited 0x8003, which has this flag, and 0x1, which has not. | No, or through one small crate that nobody has updated since October 2025 (*The proposal* below). | **Candidate B.** One function with one call that takes and returns a number. A worker that is already subverted could undo it. That is accepted: its author gains nothing from a dump on the user's machine. |
+| `JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION` | *Measured:* not `LocalDumps`, for an abort. An abort in Rust on Windows is a fast fail, which probably goes past the place where this flag is looked at. | Yes, and it is set | **Kept, and not a control.** |
+| `WerSetFlags` with `WER_FAULT_REPORTING_FLAG_NOHEAP` | The heap in a report. The stack stays. | No | **Rejected.** |
+| A path of our own that ends the process first (exception filter, panic hook, `try_reserve`) | Rust panics, which are caught already, and some of our own allocations. Not a fast fail. | Partly | **Rejected as a control.** |
+| A `LocalDumps` key for each worker | Nothing: it only makes dumps smaller | Yes, but needs an administrator | **Rejected.** It changes the machine's dump setting. |
+
+**A hosted run chooses, before any product code.** It needs none: the script can set the mode it hands on, and the registry value. The job is `windows-machine-checks`, with full dumps on for `probe.exe` throughout. Each arm crashes twice, once by the abort and once by a stack overflow, because an ordinary fault takes another way through Windows than a fast fail.
+
+| Arm | Confined | Error mode handed on | Name excluded | Must be |
+|---|---|---|---|---|
+| Control, first and last | no | 0 | no | dump with the marker, and event 1000; else the run counts for nothing |
+| Today's worker | yes | 0 | no | recorded |
+| A | yes | 0 | yes | recorded |
+| B | yes | 0x3 | no | recorded |
+
+- **A leaves no dump, no report and no event 1000, for both crashes:** A is built. It needs no `unsafe`.
+- **Only B does:** B is built. The rule against `unsafe` is then relaxed for one function of `serat-extract-worker`, by an amendment that names it. It would be the first in the workspace, so nothing is built before the owner's yes.
+- **Neither does:** nothing is built, extraction on Windows stays off, and it comes back here.
+
+**After it is built,** the same arms run with the real mechanism in place of the script's. The worker arm is then asserted, in this job. A further test shows that a worker is refused when the measure cannot be applied. The control stays asserted, so that a runner that stops making dumps cannot pass as a success. It is repeated when the measurements of §5 are.
+
+**What the desktop session still shows (#375).** It is needed for the account without administrator rights in any case. For crashes it does this and no more:
+
+- with the measure in place and full dumps switched on by the script for the probe's name, the unconfined crash leaves its dump and event 1000, and the confined one leaves no dump, no report and no event 1000;
+- the Windows version and build, the report settings and whether a `LocalDumps` key exists are printed. They are information, and they decide nothing;
+- **the reports, by themselves** (added after run 52906630469), with `LocalDumps` off for the probe and its parent key as it was found. Each way to crash has its own control and its own verdict:
+
+| Crash | Control | Judged |
+|---|---|---|
+| Abort | the unconfined probe, mode 0 | the confined probe, started with mode 0, which sets its mode in `confirm` as a worker does |
+| Stack overflow | the unconfined probe, mode 0 | the **unconfined** probe that calls `confirm`, which sets the mode and answers `Unconfined`, and then overflows. A confined overflow leaves nothing even with mode 0, so it would prove nothing |
+
+| Control | Judged crash | Then |
+|---|---|---|
+| leaves a report or an event 1001 | leaves neither | Shown for this crash. Both shown close this half of the blocker. |
+| leaves one | leaves one | The error mode is not enough. Extraction stays off. The exclusion by name is measured in addition, which needs no `unsafe`, and it comes back here. |
+| leaves neither | not judged | It stays not shown, and nobody repeats it until it works. The owner is told so and decides whether a Windows release may extract with that gap. |
+
+**How that arm makes Windows keep reports, on the owner's own computer.** It sets `ForceQueue`, `ConfigureArchive` and `BypassDataThrottling`. The hosted script sets them for the whole machine. Here they are set **for the session's standard account only**, under `Software\Microsoft\Windows\Windows Error Reporting` in that account's registry. The architect recalls that Windows reads the same values there; it was not checked, and Microsoft's documentation could not be reached. If Windows ignores them, the control may leave nothing, and the third row above applies. The machine-wide values are not tried instead.
+
+- **A way that touches only the probe was looked for and rejected.** `WerSetFlags` can, as the architect recalls, ask for queueing for one process, but only that process can call it: one more `unsafe` call, in the test program, which would then no longer crash as a worker does.
+- **The elevated helper sets the values and undoes them,** under `HKEY_USERS\<SID of the account>`, with what was there before. They join what it does today, so all the ways to undo cover them: the signal, the end of the script, the 30 minutes, and the command that is printed beforehand. That command writes back each old value or deletes the value, one by one, and never deletes the key.
+- **Meanwhile every program of that account that crashes has its report queued whole** and not only the probe. Other accounts are not affected. The session uses an account made for it, with nothing else open, and says this before it asks for elevation.
+- **The probe's own reports are deleted** by the helper before the values are put back, because Windows may send what is queued once it is no longer told to queue. Only reports that name `probe.exe` and are newer than the session's start are touched. The marker is a random text, but a report can also hold the probe's environment, with the account's name and folders. If one cannot be deleted, the session prints its path and fails.
+
+The crash at the machine's own settings, the offline repeat and the question about diagnostic data are dropped. A dump of the confined probe found in any folder is a failure, whatever the settings.
+
+**What waits.** #258 may merge as it is. The measure is a task of its own. No Windows release may extract until the measure is built, its hosted run is green and the desktop session has passed.
+
+**The proposal: the worker sets its own error mode** (2026-12-31, task #258). **Proposed, needs the owner's yes. Nothing of it is built.** Serves FR-BIN-05 and NFR-SEC-03.
+
+*Measured* in run 52905024745 (c73d5d1, a hosted Windows Server), with full dumps switched on for the probe:
+
+| Arm | Abort | Stack overflow |
+|---|---|---|
+| Control, unconfined, error mode 0, first and last | dump with the marker, event 1000 | the same |
+| Confined, started with error mode 0x3 | nothing: no dump, report or event | nothing |
+| Unconfined, started with error mode 0x3 | nothing | nothing |
+| Confined, name excluded for all users | dump with the marker, event 1000 | not run |
+
+**Two cases that the ruling above treated as one.**
+
+- *Somebody switched `LocalDumps` on.* The error mode stops the worker's dump here too, and the exclusion by name does not. The owner is therefore not asked to accept such dumps.
+- *Windows' own reports, kept or sent.* **Open,** and no hosted run can answer it (next).
+
+**The second run:** 52906630469 at 020d057, the same Windows Server image (job 163793891605). The script set no dumps for the probe and told Windows to keep every report.
+
+| Arm | Abort | Stack overflow |
+|---|---|---|
+| Control, unconfined, mode 0, first and last | dump with the marker, event 1000 | the same |
+| Confined, mode 0 | dump with the marker, event 1000 | nothing |
+| Confined, name excluded, for the current user or for all users | dump with the marker, event 1000 | nothing |
+| Confined, started with mode 0x3 | no dump, no event; an empty file | nothing |
+| Unconfined, started with mode 0x3 | no dump, no event; an empty file | nothing |
+
+*Shown:*
+
+- **The error mode keeps Windows from saving a dump, for both ways to crash.** For the overflow only the unconfined arms show it. A confined overflow leaves nothing with mode 0 either, probably because of the job's flag, so the confined 0x3 arm says nothing about the mode there. That holds for the first table too.
+- **The exclusion by name does not stop a saved dump.**
+- **A small dump holds the text too.** These had 0.3 to 1.3 MB and lay in `%LOCALAPPDATA%\CrashDumps`, against 16 MB for a full one. That is why the test is "no dump" and not "no full dump".
+- **Dumps can be on although nobody chose them for this program.** *Cause inferred:* the image has a `LocalDumps` key with entries for nearly thirty other programs (listed in job 163758293082, the same image version), and as the architect recalls, the key alone switches small dumps on for every program. So this was not a default machine, although the script's heading says "LocalDumps off". It also weakens point 1: such a setting may come from other software, and the user may not know of it.
+
+*Not shown:*
+
+- **Whether a report is queued or sent, with or without the error mode.** The unconfined control left no report and no event 1001, also with `DefaultConsent` 4. A worker that leaves none there says nothing.
+- **What the empty file is.** After seven of the eight aborts, the two under 0x3 included, and after no overflow, there was one new file of 0 bytes under `ProgramData\Microsoft\Windows\WER\Temp` that could not be read. Earlier runs had it after some aborts without the mode. Probably some part of error reporting still starts on an abort. So a missing event 1000 does not prove that nothing was started. In the checks below, such a file is recorded and does not fail them while its size is 0; with any content it is a failure.
+- **What a machine without a `LocalDumps` key saves,** and that a mode the worker sets itself works like the inherited one.
+
+**Is the owner asked now, or after the desktop session (#375)? Now.**
+
+- The error mode is justified by the saved dumps alone. They are measured, they held the text, and nothing else that was tried stops them.
+- The desktop session tests the worker with the call built in, and nothing is built before the yes. To wait for the session would be to wait in a circle.
+- A yes allows the line to be written and merged. It does not allow a Windows release to extract: that still waits for the session. If the session shows a report in spite of the mode, the line stays useful for saved dumps, and something is added for reports.
+- The owner must be told that the report half is not shown. The text under 4 says so.
+
+**1. Where it is set: by the worker, on itself, as the first step of `confine`** on Windows (`confirm` in `crates/serat-extract-worker/src/sandbox/windows.rs`).
+
+- **Not by Serat for the worker to inherit.** Serat's own crashes would then leave no record either, and so would those of every other program it starts.
+- **What is open before that step:** Windows loads the program, Rust starts, and the worker reads the request line. A crash there can still be reported. The memory then holds the program, a few environment variables and the request, which has the size, the BLAKE3 hash and the limits, and no text, name or path. The supervisor sends the file only after `Hello`, and `Hello` comes only after `confine`. So no document text can be in such a report.
+- **Why not the first line of `main`:** it would close only the gap just described. In `confine` there is one place for all formats, it stands before `Hello` by construction, and the test probe goes through the same code as the workers.
+- **It is checked.** `SetErrorMode` reports no failure. It returns the mode that was set before, so it is called a second time and must return 0x3. If it does not, the answer is `Unconfined`: no `Hello`, and no file is sent. That is point 3.
+- A worker that a hostile file has taken over can switch it back. That is accepted, as above.
+
+**2. Is there a way without `unsafe` of our own?** Read in the sources on 2026-12-31:
+
+| Source | What it has |
+|---|---|
+| Rust's standard library, 1.92 | Nothing that sets it. It names only `CREATE_DEFAULT_ERROR_MODE`, which does the opposite for a child |
+| `win-custody` 0.1.7, the newest | The job flag only. Its documentation says the flag acts like this error mode; the confined abort above, which left a dump, says otherwise |
+| `windows-service` 0.8.1, `winsafe` 0.0.29 | Nothing |
+| `windows-sys` 0.61.2, `windows` 0.61.3 | The call itself, `unsafe` for the caller |
+| `dlopen2`, `libloading`, `dlsym` | Set it only while they load a library, and put it back |
+| `windows-thread-ambient-sys` 0.3.5 | A safe call for one **thread**, put back when its guard is dropped. Not measured. Needs Rust 1.98; the workspace says 1.92 |
+| **`os-memlock` 0.2.0** | **Yes:** `set_windows_error_mode(u32)`, a safe function around the same call. MIT or Apache-2.0, needs only `windows-sys` |
+
+Other crates that crates.io lists for process hardening were searched too (`secmem-proc`, `krypto` and six more); none has it.
+
+**What `os-memlock` costs against one line of our own.** Its four versions all appeared on 2 and 3 October 2025, and none since. It had 582 downloads in 90 days, and two crates use it. It is made for locking memory. The `unsafe` is still there, in a program that reads hostile files, and somebody else can change it. It would have to be pinned and read again at each change, as `win-custody` is. **Recommendation: one call of our own.** `os-memlock` is the second choice. A third is to ask `win-custody`'s maintainer for such a function. If it comes, ours is removed.
+
+**3. The one `unsafe` call.**
+
+```rust
+// crates/serat-extract-worker/src/sandbox/windows.rs
+#[expect(unsafe_code, reason = "ADR-0024 Amendment 9: no maintained safe wrapper")]
+fn set_error_mode(mode: u32) -> u32 {
+    // SAFETY: SetErrorMode takes a number and returns a number. It is given no pointer,
+    // handle or buffer, has no precondition, and may be called from any thread. Its effect
+    // is on this whole process, which is the intent: a worker has no other use for the mode.
+    unsafe { SetErrorMode(mode) }
+}
+```
+
+- One `unsafe` block, in one private function that `confirm` calls twice. The mode is `SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX` (0x3), the value that was measured. The declaration comes from `windows-sys` 0.61.2, which `win-custody` brings already; the worker names it as a dependency of its own, with the feature `Win32_System_Diagnostics_Debug`.
+- **The rule stays `forbid` for every other crate.** A crate cannot weaken a workspace `forbid`, and Cargo does not let it take the workspace's lints and change one. So `serat-extract-worker` alone gets its own `[lints]` table: a copy of the workspace's, with `unsafe_code = "deny"`, and with clippy's `undocumented_unsafe_blocks` and `multiple_unsafe_ops_per_block` denied. Each of its binaries carries `#![forbid(unsafe_code)]`.
+- **A test on every platform reads the workspace** and fails unless `unsafe_code` is allowed or expected in exactly one place, this one, every other package takes the workspace's lints, and the copied table differs in nothing else.
+- The clippy job runs on Linux and does not see this file. The job `windows-compile` therefore also runs clippy for this crate on the Windows target.
+- *Checked in a trial crate* with Rust 1.92 for `x86_64-pc-windows-gnu`: it compiles, clippy is clean, and an `unsafe` block anywhere else in the crate is an error. It was not run on Windows.
+
+**What fails when the call is removed.**
+
+- **On every push:** a unit test on the regular Windows job. It sets mode 0, calls `confirm`, sets the mode again and must get 0x3 back. Outside a container `confirm` answers `Unconfined`, but it has set the mode by then. It needs no crash and no change to the machine.
+- **By hand (`windows-machine-checks`):** the measured crash, now asserted. The script is `crates/serat-extract/tests/crash-measure.ps1`, which is on this branch since 020d057 was merged; today it asserts only its controls. The confined probe is started with mode 0 and full dumps on. Abort and overflow must leave no dump, no report and no event 1000, and the controls must leave theirs. The confined overflow would pass without the call, so there is one arm more: the unconfined probe calls `confirm`, which sets the mode and answers `Unconfined`, and then overflows. This is also the first proof that a mode the worker sets itself works like the inherited one that was measured. It changes the machine's settings and takes minutes, so it does not run on every push. It must be green before the call is merged, before each Windows release, and after a change to this file, `win-custody`, the Rust version or the runner's Windows version.
+
+**4. For the owner.**
+
+> When a program crashes, Windows can save a copy of its memory, and in some cases send it to Microsoft. Serat reads PDFs and Office files in a separate small program, and a manipulated file can make that program crash on purpose, so such a copy could contain text from your document. On a test machine that saves such copies, crashes of a test program left copies with the text it had read, and none once one Windows setting was changed for that program; the small program would change it for itself before it receives the document, which we have not tried yet. We could not see there whether this also keeps Windows from sending a copy, so we will test that on an ordinary computer, and Serat will not read these documents on Windows before it is settled. Rust, the language Serat is written in, cannot check the instruction that changes the setting, so we must mark one line as "unsafe"; it would be the only one in our own code, and it only passes a number. The risk is small: Windows no longer records crashes of this small program, and a mistake in that line would not be caught by Rust but only by our tests. If you say no, Serat will not read these documents on Windows, unless you prefer a small outside package that does the same and has not been updated since October 2025.
+
+*Changed after run 52906630469; the other sentences are word for word as before.* The old third sentence said that the instruction "prevented this in every crash". "This" took in sending a copy to Microsoft, which was never shown. It also read as if the small program had given the instruction itself, but a test program was started with the setting already changed.
 
 ### 5. The network block and the Windows Firewall service: the supervisor checks the service
 
@@ -692,11 +869,11 @@ One session on a desktop Windows with a standard account can close both blockers
 - **What:** `mpssvc` (Windows Defender Firewall) and `BFE` (Base Filtering Engine), which applies network filters and which `mpssvc` depends on. Each must answer `Running`. Any other state, a missing service or a query that fails refuses the worker. The firewall's profiles are not looked at, because the block holds without them.
 - **When:** before each worker, as the first step of `launch`, so that the reason is not hidden behind a later step's error. A worker reads one document and ends, so this is also a check per document. Once per vault open is not enough: a session can last for days.
 - **If a service stops while a worker runs,** that worker is not stopped. It ends with its document, at the latest at its time limit (60 s by default), and the next one is refused. Stopping either service takes an administrator, and a worker has no way to do it. This is accepted and recorded. So is the short gap between the check and the worker's start, which covers opening the container, granting the worker's file and creating its job and pipes: a service stopped inside it is found before the next worker and not this one.
-- **How:** the `windows-service` crate (Mullvad; 0.8.1; MIT or Apache-2.0; published since 2018), used only to connect to the service manager and to query a state. It is a safe API over `windows-sys`, and adds `widestring` to the tree. Running `sc.exe` and reading its text is rejected: it starts a program for each document and depends on the output's form. The registry says how a service starts and not whether it runs.
+- **How:** the `windows-service` crate (accepted by the owner with `win-custody`, §3; Mullvad; pinned to 0.8.1; MIT or Apache-2.0; published since 2018), used only to connect to the service manager and to query a state. It is a safe API over `windows-sys`, and adds `widestring` to the tree. Running `sc.exe` and reading its text is rejected: it starts a program for each document and depends on the output's form. The registry says how a service starts and not whether it runs.
 - **What it proves:** that this machine is in the state that was measured. It does not look at the filters themselves.
 - **The query must work without administrator rights.** The desktop session of §4 shows it, because every probe there starts through `launch`.
 
-**What the user sees.** Extraction is off until the vault is opened again, with `ConfinementUnavailable` and this `detail` (§6), which names the service that is not running: `The Windows Defender Firewall service (mpssvc) is not running. Serat needs it to keep a document's reader off the network. Start it and open the vault again.` For the other service it says `The Base Filtering Engine service (BFE)`. No new reason is added to the contract. **The app does not show `detail` yet** (`app/src/extraction/extractionText.ts` has only the reason's own copy). It must here, because this is a case the user can put right, and the present copy says that the system provides no sandbox.
+**What the user sees.** Extraction is off until the vault is opened again, with `ConfinementUnavailable` and this `detail` (§6), which names the service that is not running: `The Windows Defender Firewall service (mpssvc) is not running. Serat needs it to keep a document's reader off the network. Start it and open the vault again.` For the other service it says `The Base Filtering Engine service (BFE)`. No new reason is added to the contract. **The app does not show `detail` on this branch yet** (`app/src/extraction/extractionText.ts` has only the reason's own copy; #386 adds it and is not merged). It must here, because this is a case the user can put right, and the present copy says that the system provides no sandbox.
 
 **Refusing is right for a user with another firewall product.** Such a product is expected to turn Windows' own profiles off or take them over, and to leave the service running. That is the measured case, so extraction works. No such product was tested. Extraction is refused only where someone disabled the service itself. There Serat has no evidence that a hostile document's reader is off the network, NFR-SEC-03 is a Must, and there is no setting to go on without it. Notes, search and text already extracted are not affected.
 
@@ -728,7 +905,7 @@ One session on a desktop Windows with a standard account can close both blockers
 
 ### Objections recorded for the amendment
 
-rust-core-dev built the mechanism and code-reviewer has read it; neither has read this text. The strongest objection is the crate's age. It is left to the owner and not argued away here.
+rust-core-dev built the mechanism and code-reviewer has read it; neither has read this text. The strongest objection is the crate's age. It was left to the owner, who allowed the crate on 2026-12-31 (§3). The objection is not withdrawn: it is why the pin is exact and each new version is read.
 
 ### Amendment tested against
 
@@ -737,3 +914,11 @@ rust-core-dev built the mechanism and code-reviewer has read it; neither has rea
 - **Nothing was run on Windows by the architect.** The hosted run is the evidence, and is recorded here when it is green:
 
 > **Hosted Windows run: green.** Run 52879602678 at b03207a, 2026-12-31, the same Windows version, elevated: all 18 library tests of `serat-extract` passed, the probes among them. The service check of §5 is newer than this run and needs one of its own.
+>
+> **Crash dumps, hosted, at f48aabd:** run 52895720093, job 163758293082 ("firewall off and crash reports", the job passed), 2026-12-31, Windows Server 2025 (10.0.26100), elevated. The probe read a marker text and aborted (exit 0xc0000409), once outside the confinement and once inside it. The script had set `LocalDumps\probe.exe` to full dumps and had cleared the error mode it inherited (0x8003).
+>
+> - **With that setting, the confined worker's crash left a 16 MB dump that holds the marker.** The AppContainer and the job object, `JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION` included, did not keep document text out of a dump once dumps had been switched on.
+> - **About a machine without that setting, the run shows nothing.** Both crashes were made with it on and none without it. The probe is not a worker and reads no document, and the runner runs a server edition. The blocker of §4 is as open as before.
+> - An earlier run, at bd0339f, did not clear the inherited error mode and left no dump from either crash. That the mode was the reason is an inference: that run did not print it, and the branch had changed in other ways by f48aabd.
+>
+> The same job ran the three network probes through `launch`, the service check of §5 included, with the profiles off and both services reported `Running`: all three passed. It did not stop a service.

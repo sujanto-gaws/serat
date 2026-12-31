@@ -12,6 +12,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { describeExtraction } from "@/extraction/extractionText";
 import type { ExtractionStatus } from "@/ipc/generated/ExtractionStatus";
 import { escapeProse } from "@/refused/refusedText";
+import { usePanelPlacement } from "@/strip/panelPlacement";
 
 /** `IndexStatus.extraction`; `null` = absent (not started yet, or no vault open). */
 const props = defineProps<{ status: ExtractionStatus | null }>();
@@ -29,6 +30,8 @@ const announcement = ref("");
 const open = ref(false);
 const root = ref<HTMLElement | null>(null);
 const button = ref<HTMLButtonElement | null>(null);
+const panel = ref<HTMLElement | null>(null);
+usePanelPlacement(() => open.value, button, panel);
 
 watch(
   () => shown.value?.key ?? null,
@@ -77,7 +80,7 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", onPointerDown,
       <button
         ref="button"
         type="button"
-        class="extraction-toggle"
+        class="extraction-toggle strip-button"
         :title="shown.detail"
         :aria-expanded="open"
         aria-controls="extraction-panel"
@@ -88,13 +91,13 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", onPointerDown,
         <span class="extraction-line">{{ shown.text }}</span>
       </button>
       <span id="extraction-detail" class="sr-only">{{ shown.detail }}</span>
-      <div v-show="open" id="extraction-panel" class="extraction-panel" data-testid="extraction-panel">
+      <div v-show="open" ref="panel" id="extraction-panel" class="extraction-panel strip-panel" data-testid="extraction-panel">
         <p>{{ shown.text }}</p>
         <p class="extraction-secondary">{{ shown.detail }}</p>
         <div v-if="shown.reported" role="group" aria-labelledby="extraction-reported-title" data-testid="extraction-reported">
           <p id="extraction-reported-title">What was reported</p>
           <p class="extraction-reported-text"><bdi>{{ escapeProse(shown.reported) }}</bdi></p>
-          <p class="extraction-secondary">If you can put this right, do so, then open the vault again.</p>
+          <p class="extraction-secondary">Serat checks again when you open the vault.</p>
         </div>
         <button type="button" class="extraction-dismiss" data-testid="extraction-dismiss" @click="dismiss">
           Hide until Serat closes
@@ -105,23 +108,22 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", onPointerDown,
 </template>
 
 <style>
-/* Narrow windows (index-state-copy.md): this line gives way by ellipsising, like the index state. */
+/* Crowded strip (index-state-copy.md): cut by ellipsis down to 10em, like the index state (style.css). */
 .extraction-notice {
   display: contents; /* no box of its own: an absent fact must not take a strip gap */
 }
-.extraction-fact {
-  position: relative;
+.statusbar .extraction-fact {
   display: flex;
+  flex: 1000 1 10em;
   min-width: 0;
+  max-width: max-content;
 }
 /* Padding cancelled by margin: a 24px target without growing the strip. */
 .extraction-toggle {
   display: flex;
   align-items: center;
   min-width: 0;
-  min-height: 24px;
-  padding: 3px 0;
-  margin: -3px 0;
+  padding-inline: 0;
   border: 0;
   background: none;
   font: inherit;
@@ -144,10 +146,6 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", onPointerDown,
   outline-offset: var(--serat-focus-ring-offset);
 }
 .extraction-panel {
-  position: absolute;
-  bottom: calc(100% + 6px);
-  left: 0;
-  z-index: 40;
   width: min(440px, 90vw);
   /* Never taller than the window above the 30px strip and the 6px gap. */
   max-height: calc(100vh - 36px);
@@ -172,15 +170,5 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", onPointerDown,
 }
 .extraction-dismiss {
   min-height: 24px;
-}
-@media (max-width: 719px) {
-  .extraction-fact {
-    position: static;
-  }
-  .extraction-panel {
-    right: 0;
-    bottom: 36px;
-    width: auto;
-  }
 }
 </style>

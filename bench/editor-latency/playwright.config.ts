@@ -48,5 +48,9 @@ export default defineConfig({
     { name: "scenarios", testMatch: /nfr-prf-02-(scenarios|sq-widget)\.spec\.ts/, dependencies: ["controls"], use: chromiumUse },
     // Task #61: the real-IPC arm (needs the editor_ipc_bridge example binary). Report only.
     { name: "real-ipc", testMatch: /nfr-prf-02-real-ipc\.spec\.ts/, dependencies: ["controls"], use: chromiumUse },
+    // Task #369: theme-switch cost and the first frame's ground colour, about 30 s. Report only.
+    { name: "theme", testMatch: /theme-cost\.spec\.ts/, use: chromiumUse },
+    // Task #410: the crowded status strip's layout, on the committed bundle. Gates (ci.yml job strip-layout).
+    { name: "strip", testMatch: /strip-layout\.spec\.ts/, use: chromiumUse },
   ],
 });

@@ -13,6 +13,10 @@
 //! * **Freshness.** A snapshot is built when the index publishes `Ready`, and again
 //!   [`REFRESH_DELAY`] after the last `index://changed`-worthy change, on the worker
 //!   thread below, never on a query's.
+//! * **Failed and late snapshots** (task #402, architecture §3.1.2). A failed one is
+//!   tried again after [`RETRY_FIRST`], then after twice as long each time, at most
+//!   [`RETRY_MAX`], while the index is `Ready`; a success or a new `Ready` starts again.
+//!   One that began before the index left `Ready` is thrown away.
 //! * **Stale queries.** Queries are serialised. One that is still waiting for the line
 //!   when a later arrival with a higher `seq` comes in is discarded (empty answer
 //!   carrying its own `seq`, which the front end drops anyway). Neither arrival order
@@ -29,17 +33,19 @@
 //!
 //! # Locks
 //!
-//! All leaf locks, none held across another: the work state, the corpus slot, the
-//! history, the tree-corpus cache, the query gate (held while a query runs, and nothing
-//! else is taken inside it but the history).
+//! Leaf locks, none held across another: the history, the tree-corpus cache, the query
+//! gate (held while a query runs, and nothing else is taken inside it but the history).
+//! The exception is the marks lock, under which a snapshot is delivered or refused: the
+//! work state and the corpus slot are taken inside it, and it is never taken inside
+//! them.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
-use serat_core::{TreeEntry, TreeKind, TreeOp};
+use serat_core::{IndexError, TreeEntry, TreeKind, TreeOp};
 use serat_index::history::History;
 use serat_index::read::PathResolver;
 use serat_index::switcher::{Corpus, CorpusSource, Hit, Matched};
@@ -54,6 +60,13 @@ use crate::ipc::{
 pub const REFRESH_DELAY: Duration = Duration::from_millis(500);
 /// How long after the last open the frecency record is written (architecture 9.2).
 pub const HISTORY_DELAY: Duration = Duration::from_secs(2);
+/// How long after a failed snapshot it is first tried again.
+pub const RETRY_FIRST: Duration = Duration::from_secs(1);
+/// The longest wait between two tries.
+pub const RETRY_MAX: Duration = Duration::from_secs(60);
+
+/// What reads a snapshot from the index: [`Corpus::from_index`], but for the tests.
+type Source = Box<dyn Fn(&Path) -> Result<Corpus, IndexError> + Send + Sync>;
 
 /// The note paths the tree stream has delivered, for the corpus used before the index
 /// is `Ready`. Fed from the stream itself (listings, upserts, removes), so it is the
@@ -185,14 +198,32 @@ impl TreePaths {
     }
 }
 
-/// The last snapshot's online-only paths and who wants them.
+/// What the last snapshot leaves out and who wants it, and what decides whether
+/// the next snapshot is still wanted.
 #[derive(Default)]
 struct Marks {
-    latest: Option<Vec<String>>,
-    observer: Option<NotLocalObserver>,
+    latest: Option<LeftOut>,
+    observer: Option<SnapshotObserver>,
+    /// Whether the index has published `Ready` and not since left it. Set by
+    /// [`Switcher::index_state_changed`] (the state the publisher announced), not read
+    /// back from the status, which an observer may be called ahead of.
+    ready: bool,
+    /// How often the state has left `Ready`.
+    left: u64,
 }
 
-type NotLocalObserver = Box<dyn Fn(&[String]) + Send + Sync>;
+type SnapshotObserver = Box<dyn Fn(&LeftOut) + Send + Sync>;
+
+/// What an index snapshot says it leaves out.
+#[derive(Debug, Default, Clone)]
+pub struct LeftOut {
+    /// The online-only files.
+    pub not_local: Vec<String>,
+    /// How many notes Serat could not read (#402).
+    pub unread_notes: u32,
+    /// Those the disk refused, in path order: to be tried again (#404).
+    pub not_readable: Vec<String>,
+}
 
 impl std::fmt::Debug for Marks {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -203,18 +234,64 @@ impl std::fmt::Debug for Marks {
 #[derive(Default)]
 struct Work {
     rebuild_at: Option<Instant>,
+    /// When a failed snapshot is tried again. Apart from `rebuild_at`, so that a run of
+    /// changes, which keeps putting that off, does not put off the retry.
+    retry_at: Option<Instant>,
+    /// The wait after the next failure; [`RETRY_FIRST`] when `None`.
+    retry_after: Option<Duration>,
     history_at: Option<Instant>,
     opens: Vec<(String, i64)>,
     stop: bool,
 }
 
+impl Work {
+    /// Take what is due at `now`: whether to build a snapshot, and the opens to write.
+    fn take_due(&mut self, now: Instant) -> Option<(bool, Vec<(String, i64)>)> {
+        let due = |at: Option<Instant>| at.is_some_and(|at| at <= now);
+        let rebuild = due(self.rebuild_at) || due(self.retry_at);
+        let history = due(self.history_at);
+        if !rebuild && !history {
+            return None;
+        }
+        // Any snapshot is the retry. A change still settling keeps its own.
+        if rebuild {
+            self.retry_at = None;
+        }
+        if due(self.rebuild_at) {
+            self.rebuild_at = None;
+        }
+        let opens = if history {
+            self.history_at = None;
+            std::mem::take(&mut self.opens)
+        } else {
+            Vec::new()
+        };
+        Some((rebuild, opens))
+    }
+
+    fn next_due(&self) -> Option<Instant> {
+        [self.rebuild_at, self.retry_at, self.history_at]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    fn forget_retry(&mut self) {
+        self.retry_at = None;
+        self.retry_after = None;
+    }
+
+    fn retry(&mut self, now: Instant) {
+        let wait = self.retry_after.unwrap_or(RETRY_FIRST);
+        self.retry_at = Some(now + wait);
+        self.retry_after = Some((wait * 2).min(RETRY_MAX));
+    }
+}
+
 struct Shared {
     vault: Arc<Vault>,
     db: PathBuf,
-    /// Whether the index has published `Ready` and not since left it. Set by
-    /// [`Switcher::index_state_changed`] (the state the publisher announced), not read
-    /// back from the status, which an observer may be called ahead of.
-    ready: AtomicBool,
+    source: Source,
     tree: Arc<TreePaths>,
     work: Mutex<Work>,
     wake: Condvar,
@@ -282,6 +359,15 @@ impl Switcher {
     ///
     /// Only if the operating system refuses a thread.
     pub fn new(vault: Arc<Vault>, db: PathBuf, tree: Arc<TreePaths>) -> std::io::Result<Arc<Self>> {
+        Self::with_source(vault, db, tree, Box::new(Corpus::from_index))
+    }
+
+    fn with_source(
+        vault: Arc<Vault>,
+        db: PathBuf,
+        tree: Arc<TreePaths>,
+        source: Source,
+    ) -> std::io::Result<Arc<Self>> {
         // The record is a ranking signal: unreadable or absent reads as empty.
         let mut existing: Option<Vec<u8>> = None;
         let _ = vault.update_history(|old| {
@@ -291,7 +377,7 @@ impl Switcher {
         let shared = Arc::new(Shared {
             vault,
             db,
-            ready: AtomicBool::new(false),
+            source,
             tree,
             work: Mutex::new(Work::default()),
             wake: Condvar::new(),
@@ -318,10 +404,17 @@ impl Switcher {
     /// drops the index snapshot, so the tree's answers until `Ready` returns (a rebuild
     /// replaces what the old snapshot described).
     pub fn index_state_changed(&self, ready: bool) {
-        self.shared.ready.store(ready, Ordering::SeqCst);
+        // Held to the end: a snapshot that is being delivered finishes first, and one
+        // that ends later sees that the number has moved.
+        let mut marks = self.shared.marks();
+        let was_ready = std::mem::replace(&mut marks.ready, ready);
         if ready {
             self.shared.schedule_rebuild(Duration::ZERO);
         } else {
+            if was_ready {
+                marks.left += 1;
+            }
+            self.shared.work().forget_retry();
             *self
                 .shared
                 .index_corpus
@@ -366,14 +459,36 @@ impl Switcher {
         self.shared.tree.resolver()
     }
 
-    /// Call `f` with the online-only paths of every index snapshot, and at once with the
-    /// latest if there is one. One observer.
-    pub fn on_not_local(&self, f: impl Fn(&[String]) + Send + Sync + 'static) {
+    /// Call `f` with what every index snapshot leaves out, and at once with the latest if
+    /// there is one. One observer.
+    pub fn on_snapshot(&self, f: impl Fn(&LeftOut) + Send + Sync + 'static) {
         let mut marks = self.shared.marks();
-        if let Some(paths) = marks.latest.as_deref() {
-            f(paths);
+        if let Some(latest) = marks.latest.as_ref() {
+            f(latest);
         }
         marks.observer = Some(Box::new(f));
+    }
+
+    /// The notes the last snapshot has as `not_readable` (#404).
+    #[must_use]
+    pub fn not_readable(&self) -> Vec<String> {
+        let marks = self.shared.marks();
+        marks
+            .latest
+            .as_ref()
+            .map(|latest| latest.not_readable.clone())
+            .unwrap_or_default()
+    }
+
+    /// Whether the last snapshot has `path` as `not_readable`.
+    #[must_use]
+    pub fn is_not_readable(&self, path: &str) -> bool {
+        self.shared.marks().latest.as_ref().is_some_and(|latest| {
+            latest
+                .not_readable
+                .binary_search_by(|p| p.as_str().cmp(path))
+                .is_ok()
+        })
     }
 
     /// Snapshots built from the index so far. Tests.
@@ -498,26 +613,42 @@ impl Shared {
     }
 
     fn rebuild(&self) {
-        if !self.ready.load(Ordering::SeqCst) {
+        let left = {
+            let marks = self.marks();
+            if !marks.ready {
+                return;
+            }
+            marks.left
+        };
+        let built = (self.source)(&self.db);
+        if built.is_ok() {
+            self.builds.fetch_add(1, Ordering::SeqCst);
+        }
+        let mut marks = self.marks();
+        // The state left `Ready` while this ran: what it read, or failed to, is of an
+        // index that is gone. The next `Ready` asks again.
+        if marks.left != left {
             return;
         }
-        // A failed build keeps the last snapshot (goal 5).
-        if let Ok(corpus) = Corpus::from_index(&self.db) {
-            self.builds.fetch_add(1, Ordering::SeqCst);
-            // Dropped if the index stopped being ready while this ran.
-            if self.ready.load(Ordering::SeqCst) {
-                let mut marks = self.marks();
-                marks.latest = Some(corpus.not_local().to_vec());
-                if let Some(observer) = marks.observer.as_ref() {
-                    observer(corpus.not_local());
-                }
-                drop(marks);
-                *self
-                    .index_corpus
-                    .write()
-                    .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(corpus));
-            }
+        // A failed build keeps the last snapshot (goal 5) and is tried again.
+        let Ok(corpus) = built else {
+            self.work().retry(Instant::now());
+            return;
+        };
+        self.work().forget_retry();
+        let left_out = LeftOut {
+            not_local: corpus.not_local().to_vec(),
+            unread_notes: corpus.unread_notes(),
+            not_readable: corpus.not_readable().to_vec(),
+        };
+        if let Some(observer) = marks.observer.as_ref() {
+            observer(&left_out);
         }
+        marks.latest = Some(left_out);
+        *self
+            .index_corpus
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(corpus));
     }
 
     fn write_history(&self, opens: &[(String, i64)]) {
@@ -546,25 +677,10 @@ impl Shared {
                         return;
                     }
                     let now = Instant::now();
-                    let due = |at: Option<Instant>| at.is_some_and(|at| at <= now);
-                    if due(work.rebuild_at) || due(work.history_at) {
-                        let rebuild = due(work.rebuild_at);
-                        if rebuild {
-                            work.rebuild_at = None;
-                        }
-                        let opens = if due(work.history_at) {
-                            work.history_at = None;
-                            std::mem::take(&mut work.opens)
-                        } else {
-                            Vec::new()
-                        };
-                        break (rebuild, opens);
+                    if let Some(due) = work.take_due(now) {
+                        break due;
                     }
-                    let next = [work.rebuild_at, work.history_at]
-                        .into_iter()
-                        .flatten()
-                        .min();
-                    work = match next {
+                    work = match work.next_due() {
                         Some(at) => {
                             self.wake
                                 .wait_timeout(work, at.saturating_duration_since(now))
@@ -775,6 +891,205 @@ mod tests {
         assert_eq!(arrive_in_order(&[2, 1]), [true, true]);
         // After a reload the counter restarts: the low seq is not stale.
         assert_eq!(arrive_in_order(&[50, 1]), [true, true]);
+    }
+
+    // -- task #402: failed and late snapshots ------------------------------------------
+
+    /// A switcher whose snapshots come from `source`, with the count of deliveries.
+    fn scripted(
+        source: impl Fn() -> Result<Corpus, IndexError> + Send + Sync + 'static,
+    ) -> (Arc<Switcher>, Arc<AtomicU64>, tempfile::TempDir) {
+        let dir = tempfile::tempdir().expect("dir");
+        let vault = Arc::new(Vault::open(dir.path()).expect("vault"));
+        let switcher = Switcher::with_source(
+            vault,
+            dir.path().join("none.db"),
+            Arc::default(),
+            Box::new(move |_| source()),
+        )
+        .expect("switcher");
+        let delivered = Arc::new(AtomicU64::new(0));
+        let count = Arc::clone(&delivered);
+        switcher.on_snapshot(move |_| {
+            count.fetch_add(1, Ordering::SeqCst);
+        });
+        (switcher, delivered, dir)
+    }
+
+    fn corpus() -> Corpus {
+        Corpus::from_paths(vec!["a.md".to_owned()])
+    }
+
+    fn failure() -> IndexError {
+        IndexError::Corrupt {
+            message: "scripted".to_owned(),
+        }
+    }
+
+    /// What the worker does when it wakes at `now`. The test has stopped the worker.
+    fn turn(switcher: &Switcher, now: Instant) -> bool {
+        let due = switcher.shared.work().take_due(now);
+        let rebuild = due.is_some_and(|(rebuild, _)| rebuild);
+        if rebuild {
+            switcher.shared.rebuild();
+        }
+        rebuild
+    }
+
+    /// Run the pending retry and check that it was set `wait` after the failure before.
+    fn fails_then_waits(switcher: &Switcher, at: Instant, wait: Duration) -> Instant {
+        let before = Instant::now();
+        assert!(turn(switcher, at), "nothing was due");
+        let after = Instant::now();
+        let work = switcher.shared.work();
+        let retry = work.retry_at.expect("a retry");
+        assert_eq!(work.next_due(), Some(retry), "the worker wakes for it");
+        assert!(
+            before + wait <= retry && retry <= after + wait,
+            "not {wait:?} after the failure"
+        );
+        retry
+    }
+
+    #[test]
+    fn a_failed_snapshot_is_tried_again_at_doubling_intervals_until_one_succeeds() {
+        let failures = Arc::new(AtomicU64::new(9));
+        let left = Arc::clone(&failures);
+        let (switcher, delivered, _dir) = scripted(move || {
+            if left.load(Ordering::SeqCst) == 0 {
+                return Ok(corpus());
+            }
+            left.fetch_sub(1, Ordering::SeqCst);
+            Err(failure())
+        });
+        switcher.shut_down();
+        switcher.index_state_changed(true);
+
+        let mut due = Instant::now();
+        for seconds in [1, 2, 4, 8, 16, 32, 60, 60, 60] {
+            let retry = fails_then_waits(&switcher, due, Duration::from_secs(seconds));
+            assert!(!turn(&switcher, retry - Duration::from_nanos(1)), "early");
+            due = retry;
+        }
+        assert_eq!(delivered.load(Ordering::SeqCst), 0);
+        assert_eq!(switcher.corpus_source(), CorpusSource::Tree);
+
+        assert!(turn(&switcher, due));
+        assert_eq!(delivered.load(Ordering::SeqCst), 1);
+        assert_eq!(switcher.corpus_source(), CorpusSource::Index);
+        assert_eq!(switcher.shared.work().next_due(), None);
+
+        // A success starts again at the first wait.
+        failures.store(1, Ordering::SeqCst);
+        switcher.index_changed();
+        let changed = switcher.shared.work().rebuild_at.expect("scheduled");
+        fails_then_waits(&switcher, changed, RETRY_FIRST);
+        assert_eq!(
+            switcher.corpus_source(),
+            CorpusSource::Index,
+            "the last good snapshot stays"
+        );
+    }
+
+    #[test]
+    fn a_change_that_asks_sooner_wins_and_a_new_ready_starts_again() {
+        let (switcher, _delivered, _dir) = scripted(|| Err(failure()));
+        switcher.shut_down();
+        switcher.index_state_changed(true);
+        let first = fails_then_waits(&switcher, Instant::now(), RETRY_FIRST);
+        let second = fails_then_waits(&switcher, first, RETRY_FIRST * 2);
+
+        switcher.index_changed();
+        let changed = switcher.shared.work().rebuild_at.expect("scheduled");
+        assert!(changed < second);
+        fails_then_waits(&switcher, changed, RETRY_FIRST * 4);
+
+        // A retry that comes due first leaves a change that is still settling.
+        let retry = switcher.shared.work().retry_at.expect("a retry");
+        let settling = retry + REFRESH_DELAY;
+        switcher.shared.work().rebuild_at = Some(settling);
+        assert!(turn(&switcher, retry));
+        assert_eq!(switcher.shared.work().rebuild_at, Some(settling));
+
+        // Leaving `Ready` drops the retry.
+        switcher.index_state_changed(false);
+        assert_eq!(switcher.shared.work().retry_at, None);
+        switcher.index_state_changed(true);
+        let asked = switcher.shared.work().rebuild_at.expect("scheduled");
+        fails_then_waits(&switcher, asked, RETRY_FIRST);
+    }
+
+    #[test]
+    fn a_snapshot_that_began_before_the_state_left_ready_is_thrown_away() {
+        // The state leaves while the snapshot is read, and has or has not come back.
+        for (back, succeeds) in [(false, true), (true, true), (false, false), (true, false)] {
+            let during: Arc<std::sync::OnceLock<std::sync::Weak<Switcher>>> = Arc::default();
+            let seen = Arc::clone(&during);
+            let (switcher, delivered, _dir) = scripted(move || {
+                let switcher = seen.get().and_then(std::sync::Weak::upgrade).expect("set");
+                switcher.index_state_changed(false);
+                if back {
+                    switcher.index_state_changed(true);
+                }
+                if succeeds {
+                    Ok(corpus())
+                } else {
+                    Err(failure())
+                }
+            });
+            switcher.shut_down();
+            during.set(Arc::downgrade(&switcher)).expect("once");
+            switcher.index_state_changed(true);
+            assert!(turn(&switcher, Instant::now()));
+
+            let case = format!("back: {back}, succeeds: {succeeds}");
+            assert_eq!(delivered.load(Ordering::SeqCst), 0, "{case}");
+            assert_eq!(switcher.corpus_source(), CorpusSource::Tree, "{case}");
+            assert!(switcher.shared.marks().latest.is_none(), "{case}");
+            let work = switcher.shared.work();
+            assert_eq!(work.retry_at, None, "{case}");
+            assert_eq!(work.rebuild_at.is_some(), back, "{case}");
+        }
+    }
+
+    #[test]
+    fn closing_while_a_retry_is_due_runs_no_retry() {
+        let attempts = Arc::new(AtomicU64::new(0));
+        let (tried, first) = std::sync::mpsc::channel();
+        let (count, tried) = (Arc::clone(&attempts), Mutex::new(tried));
+        let (switcher, _delivered, _dir) = scripted(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            let _ = tried.lock().expect("tx").send(());
+            Err(failure())
+        });
+        switcher.index_state_changed(true);
+        first
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the first try");
+        {
+            // Due and stopping in one step: the worker may still be storing the retry of
+            // the first try, or be waiting for it.
+            let mut work = switcher.shared.work();
+            work.retry_at = Some(Instant::now());
+            work.stop = true;
+        }
+        // Joins the worker, from another thread: one that did not stop fails the test
+        // here instead of hanging it.
+        let (closed, done) = std::sync::mpsc::channel();
+        let closing = Arc::clone(&switcher);
+        std::thread::spawn(move || {
+            closing.shut_down();
+            drop(closing);
+            let _ = closed.send(());
+        });
+        done.recv_timeout(Duration::from_secs(30))
+            .expect("the worker stops");
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            Arc::strong_count(&switcher.shared),
+            1,
+            "nothing outlives it"
+        );
     }
 
     #[test]

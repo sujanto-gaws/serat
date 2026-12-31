@@ -2,7 +2,8 @@
 //! worker the confinement stops, the real PDF worker under it, and that worker's
 //! refusal to run without it. The probes of what the confinement denies are
 //! `src/windows_tests.rs`. FR-BIN-07, NFR-REL-03, NFR-SEC-03.
-#![cfg(windows)]
+// Without the feature nothing is started: `windows_off.rs`.
+#![cfg(all(windows, feature = "windows-workers"))]
 
 mod support;
 

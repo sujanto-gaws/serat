@@ -8,6 +8,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use crate::in_use::Removal;
 use serat_core::{
     IndexError, IndexOp, IndexWriter, NoteKind, NoteParser, NoteSource, SourceEntry, VaultError,
     VaultPath,
@@ -78,7 +79,9 @@ pub struct RebuildReport {
     /// which is the whole point of the actor, plus the untimed bootstrap and
     /// bulk-load-open steps around them.
     pub write_fts: Duration,
-    /// Files the source refused to read. Not a failure: a file deleted while the
+    /// Files that got no row because the source would not give them: a binary it could
+    /// not read, or any file gone since the walk (a note the disk refuses gets a row,
+    /// task #404). Not a failure: a file deleted while the
     /// rebuild was walking is ordinary, and one unreadable file must not stop a vault
     /// indexing (design goal 5).
     pub skipped: usize,
@@ -134,7 +137,16 @@ pub fn rebuild_with_queue_depth(
     // Task #154: the writer lock first, before any file is touched, so a rebuild can
     // never delete the files a writer in another process has mapped.
     let lock = crate::lock::IndexLock::acquire(index_dir)?;
-    rebuild_locked(source, parser, vault_root, index_dir, queue_depth, &lock)
+    let removal = Removal::take(&index_path(index_dir), crate::in_use::LIMIT)?;
+    rebuild_locked(
+        source,
+        parser,
+        vault_root,
+        index_dir,
+        queue_depth,
+        &lock,
+        removal,
+    )
 }
 
 /// [`rebuild_with_queue_depth`] for a caller that already holds the index's writer lock
@@ -147,29 +159,148 @@ pub(crate) fn rebuild_locked(
     index_dir: &Path,
     queue_depth: usize,
     _lock: &crate::lock::IndexLock,
+    removal: Removal,
 ) -> Result<RebuildReport, IndexError> {
-    let path = index_path(index_dir);
+    remove_index(&index_path(index_dir)).map_err(|failed| failed.error)?;
+    build_locked(source, parser, vault_root, index_dir, queue_depth, removal)
+}
 
-    // ADR-0002: there is no repair, so an existing index is removed rather than
-    // reconciled. Deleting the WAL and shared-memory files too, because leaving them
-    // beside a new database is how a rebuild inherits the state it was meant to
-    // discard.
-    for suffix in ["", "-wal", "-shm"] {
+/// How long one rebuild keeps trying to remove files another program holds open. It is
+/// for a scanner or a backup that reads a file the moment the writer closes it; the
+/// length is a guess, not a measurement. Saves and closing do not wait on it: the
+/// handle is out of the application's slot while it runs.
+const REMOVE_LIMIT: Duration = Duration::from_secs(2);
+
+const REMOVE_EVERY: Duration = Duration::from_millis(50);
+
+/// [`remove_index`] failed.
+pub(crate) struct NotRemoved {
+    pub(crate) error: IndexError,
+    /// `index.db` is still there, and whole: nothing that holds a commit has gone.
+    pub(crate) db_left: bool,
+}
+
+/// ADR-0002: there is no repair, so an existing index is removed rather than
+/// reconciled. The WAL and shared-memory files too, because leaving them beside a new
+/// database is how a rebuild inherits the state it was meant to discard.
+///
+/// With no `-wal`, or an empty one, as a writer that closed cleanly leaves, `index.db`
+/// holds everything and goes last: whichever file cannot be removed, the index still
+/// opens. A `-wal` with commits in it belongs to `index.db`, which then goes first.
+///
+/// The caller has stopped the writer and holds the [`Removal`] (task #389).
+pub(crate) fn remove_index(path: &Path) -> Result<(), NotRemoved> {
+    let started = Instant::now();
+    let order = match std::fs::metadata(path.with_file_name("index.db-wal")) {
+        Ok(wal) if wal.len() == 0 => ["-shm", "-wal", ""],
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => ["-shm", "-wal", ""],
+        _ => ["", "-wal", "-shm"],
+    };
+    let mut db_left = true;
+    for suffix in order {
         let victim = path.with_file_name(format!("index.db{suffix}"));
-        if victim.exists() {
-            std::fs::remove_file(&victim).map_err(|err| IndexError::Corrupt {
-                message: format!("could not remove {}: {err}", victim.display()),
-            })?;
+        loop {
+            match remove_once(&victim) {
+                Ok(()) => break,
+                Err(IndexError::InUse { .. }) if started.elapsed() < REMOVE_LIMIT => {
+                    std::thread::sleep(REMOVE_EVERY);
+                }
+                Err(error) => return Err(NotRemoved { error, db_left }),
+            }
+        }
+        db_left &= !suffix.is_empty();
+    }
+    Ok(())
+}
+
+fn remove_once(victim: &Path) -> Result<(), IndexError> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    if hold::is_held(victim) {
+        return Err(IndexError::InUse {
+            message: format!("could not remove {}: held by a test", victim.display()),
+        });
+    }
+    if !victim.exists() {
+        return Ok(());
+    }
+    std::fs::remove_file(victim).map_err(|err| not_removed(victim, &err))
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+pub use hold::{Held, hold_against_removal, refuse_builds};
+
+/// What a program outside this process does on Windows by holding a file open, on every
+/// platform.
+#[cfg(any(test, feature = "test-hooks"))]
+mod hold {
+    use std::collections::BTreeSet;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
+    use crate::in_use::key;
+
+    static HELD: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+    fn held() -> MutexGuard<'static, BTreeSet<PathBuf>> {
+        HELD.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn is_held(file: &Path) -> bool {
+        held().contains(&key(file))
+    }
+
+    /// `file` cannot be removed until this drops.
+    #[derive(Debug)]
+    pub struct Held(PathBuf);
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            held().remove(&self.0);
         }
     }
+
+    /// See [`Held`].
+    #[must_use]
+    pub fn hold_against_removal(file: &Path) -> Held {
+        held().insert(key(file));
+        Held(key(file))
+    }
+
+    /// Stands for a build that fails: no database can be made at `db` until this drops
+    /// (task #394).
+    #[must_use]
+    pub fn refuse_builds(db: &Path) -> Held {
+        hold_against_removal(&db.with_file_name("build.refused"))
+    }
+}
+
+/// [`rebuild_locked`] once the old files are gone.
+pub(crate) fn build_locked(
+    source: &dyn NoteSource,
+    parser: &dyn NoteParser,
+    vault_root: &Path,
+    index_dir: &Path,
+    queue_depth: usize,
+    removal: Removal,
+) -> Result<RebuildReport, IndexError> {
+    let path = index_path(index_dir);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|err| IndexError::Corrupt {
             message: format!("could not create {}: {err}", parent.display()),
         })?;
     }
 
+    #[cfg(any(test, feature = "test-hooks"))]
+    if hold::is_held(&path.with_file_name("build.refused")) {
+        return Err(IndexError::Corrupt {
+            message: "a test refuses this build".to_owned(),
+        });
+    }
+
     let conn = schema::open(&path)?;
     schema::bootstrap_if_empty(&conn)?;
+    // Readers are let in once there is a database for them.
+    drop(removal);
     let actor = IndexActor::with_capacity(conn, queue_depth);
     let writer = actor.handle();
 
@@ -288,6 +419,18 @@ struct Phases {
     producer_wait: Duration,
 }
 
+/// A sharing violation says that someone holds the file open, not that anything is wrong
+/// with it. This process's readers were waited for, so it is most likely another program.
+fn not_removed(victim: &Path, err: &std::io::Error) -> IndexError {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    let message = format!("could not remove {}: {err}", victim.display());
+    if cfg!(windows) && err.raw_os_error() == Some(ERROR_SHARING_VIOLATION) {
+        IndexError::InUse { message }
+    } else {
+        IndexError::Corrupt { message }
+    }
+}
+
 fn index_one(
     source: &dyn NoteSource,
     parser: &dyn NoteParser,
@@ -319,6 +462,16 @@ fn index_one(
                 mtime_ms,
                 ..
             }) => (path_only(path, note_kind, size, mtime_ms), Duration::ZERO),
+            // The disk refused a note the walk listed: a row by name only, so that
+            // the vault's account of itself holds it (#404). A binary stays without.
+            Err(VaultError::Io { .. }) if entry.kind == NoteKind::Note => (
+                IndexOp::UpsertNotReadable {
+                    path: path.clone(),
+                    size: entry.size,
+                    mtime_ms: entry.mtime_ms,
+                },
+                Duration::ZERO,
+            ),
             Err(_) => return Err(Skip),
         }
     };

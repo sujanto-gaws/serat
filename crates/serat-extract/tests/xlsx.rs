@@ -157,6 +157,39 @@ fn shape(blocks: &[ExtractedBlock]) -> Vec<(&str, &str)> {
         .collect()
 }
 
+/// Names made equal by the cut, by the cleaning and by the file itself, through the
+/// real worker (ADR-0024 Amendment 5, ruling 6; task #383).
+#[test]
+fn every_sheet_has_its_own_name_in_the_locators() {
+    let one = row(1, &["x"]);
+    let long = "S".repeat(600);
+    let (first, second) = (format!("{long}-one"), format!("{long}-two"));
+    let names = [
+        &*first, &*second, "a b", "a&#10;b", "Data", "Data", "Data~2",
+    ];
+    let sheets: Vec<(&str, &str)> = names.iter().map(|name| (*name, one.as_str())).collect();
+    let (blocks, truncated) = read(&workbook(&sheets, "", &[]));
+    let located: Vec<&str> = blocks.iter().map(|b| b.locator.as_str()).collect();
+    let cut = "S".repeat(255);
+    let shortened = "S".repeat(253);
+    assert_eq!(
+        located,
+        [
+            format!("{cut}!A1:A1"),
+            format!("{shortened}~2!A1:A1"),
+            "a b!A1:A1".to_owned(),
+            "a b~2!A1:A1".to_owned(),
+            "Data!A1:A1".to_owned(),
+            "Data~3!A1:A1".to_owned(),
+            "Data~2!A1:A1".to_owned(),
+        ]
+    );
+    // The long names were cut, which loses text; a repeat alone does not.
+    assert!(truncated);
+    let (_, truncated) = read(&workbook(&sheets[4..6], "", &[]));
+    assert!(!truncated);
+}
+
 #[test]
 fn cells_are_what_the_file_stores() {
     let strings = "<si><t>name</t></si><si><r><t>ri</t></r><r><t>ch &amp; co</t></r><rPh><t>sound</t></rPh></si><si><t>two_x000D_&#10;lines</t></si>";
@@ -485,14 +518,23 @@ fn booleans_and_dates_are_taken_only_whole() {
     );
 }
 
-/// A long string referred to in every cell of many rows costs no copy past a row's room.
+/// A long string referred to in every cell of many rows costs no copy past a row's room,
+/// and a blank one no copy at all. The second is what the clock proves: kept as it is
+/// written, one row of it took 93 s on a loaded machine, so the 40 rows are far past
+/// the clock, while as built they take seconds. The first does not prove the look
+/// before the copy: without it the file still ends within the clock, about half again
+/// slower (measured, #258).
 #[test]
 fn a_string_referred_to_very_often_is_not_copied_for_every_cell() {
     let strings = format!("<si><t>{}</t></si>", "a".repeat(128 * 1024));
     let row = format!("<row>{}</row>", "<c t=\"s\"><v>0</v></c>".repeat(16_000));
-    // A copy for every cell would be some 100 GB: the clock here is the real one.
+    // Five times the limit of a real run, which a machine under load can use up.
     let real = |file: Vec<u8>| {
-        let (_, blocks, truncated) = extracted(&file, Limits::default());
+        let limits = Limits {
+            wall_clock_ms: 300_000,
+            ..Limits::default()
+        };
+        let (_, blocks, truncated) = extracted(&file, limits);
         (blocks, truncated)
     };
     let (blocks, truncated) = real(workbook(&[("R", &row.repeat(100))], &strings, &[]));

@@ -3247,6 +3247,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "refused-values"
+version = "0.0.0"
+dependencies = [
+ "serat-core",
+ "serat-parse",
+ "serat-vault",
+ "tempfile",
+]
+
+[[package]]
 name = "regex"
 version = "1.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3535,6 +3545,7 @@ dependencies = [
  "toml 1.1.5+spec-1.1.0",
  "ts-rs",
  "webkit2gtk",
+ "zip",
 ]
 
 [[package]]
@@ -3610,6 +3621,7 @@ dependencies = [
  "blake3",
  "comrak",
  "serat-core",
+ "serde_json",
 ]
 
 [[package]]
@@ -3624,6 +3636,7 @@ name = "serat-vault"
 version = "0.0.0"
 dependencies = [
  "blake3",
+ "libc",
  "notify",
  "serat-core",
  "tempfile",

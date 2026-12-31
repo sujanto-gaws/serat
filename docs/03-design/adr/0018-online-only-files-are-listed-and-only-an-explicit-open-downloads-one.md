@@ -92,7 +92,9 @@ Two pieces ship in P1 because they cost little and stop the worst outcome:
    |---|---|
    | Open a note from the tree, the switcher, a followed link, a search result or a backlink, focused or not (including open in a new tab without focus) | Yes |
    | Open a PDF or image in a viewer | Yes |
-   | Open a file from the online-only list, one row at a time (Amendment 1) | Yes |
+   | Open a file from the online-only list, one row at a time (Amendment 1) | Yes, if Serat can show it; otherwise the next row applies |
+   | Open a file Serat has no viewer for (DOCX, XLSX, CSV, EML and the like), from anywhere (Amendment 2) | **No.** The "can't be previewed" pane needs none of its bytes. It shows "Stored online only" with **Download**. |
+   | Click **Download** in that pane (Amendment 2) | Yes |
    | Click **Download** on a not-local embed, transclusion or preview | Yes |
    | Save a note open in a pane whose file was freed meanwhile (ADR-0016's base check) | Yes. The pane is an explicit open. |
    | Reconcile a remote edit to a note open in a pane | Yes, **only when mtime or size changed**. `request_external_diff` first takes a stat (locality, mtime, size) against the pane's base, **before** `diff_against_disk`, which reads the file itself (`lib.rs` around line 805) ahead of the `editor.rs` read around line 344. A file freed with mtime and size unchanged has nothing to reconcile and is not read. |
@@ -362,10 +364,29 @@ test-engineer runs the four real-machine tests on Windows with OneDrive, and by 
 - **Open** is `hydrate`, then the ordinary `read_file` or `asset_info` without `hydrate: true`. If that answers `NotLocal`, the pane returns to "Stored online only". `hydrate`'s answer decides the outcome, never the event's `done`.
 - **The pane** shows "Downloading" with **Cancel**. The bar is indeterminate while the byte count is zero, because a sync client may fetch the whole file before the first read returns. The copy for Cancel must not promise that the sync client stops.
 - **Closing the last pane** that waits for a path cancels it. A finished download does not take focus or reopen a closed pane.
-- **A row in the online-only list** has one action, to open that file. It is an item 5 "Yes" row.
+- **A row in the online-only list** has one action, to open that file. It is an item 5 "Yes" row. *(Amendment 2: not for a file Serat has no viewer for.)*
 - **Open and Cancel** are reachable from the keyboard (NFR-USE-01).
 - **Brief C's hostile test** now requires no `hydrate` call, and no `hydrate: true`, from restoring, embedding, an index change, or showing and paging the list. One **Download** makes exactly one `hydrate` call, for that path.
 
 **Accepted cost.** A cancelled read that is blocked keeps one thread until the sync client returns, and a retry meanwhile starts another. How real clients behave on a cancelled or partial read is unmeasured; it joins the #77 runner's list.
 
 **Objections recorded.** code-reviewer-275's finding is the reason for this amendment. tauri-app-dev and vue-frontend-dev have not yet answered it; their objections, or "none", are recorded with the role reviews this ADR still awaits.
+
+## Amendment 2 (2026-12-31, task #364): opening an online-only file that has no viewer
+
+**Status:** accepted, under the same pending role reviews as the ADR · **Serves:** FR-VLT-12, FR-NAV-08, FR-BIN-05, US-43
+
+**Ruling.** Opening such a file downloads nothing, and the pane's **Download** button does. Both agree with the rule. Item 5 lets an explicit open download because the user asked to see the bytes, and here Serat has nothing to show them in. **Download** is one user action on one named file, as it is on an embed. It goes through the one `hydrate` command, so item 10 stands and no contract changes.
+
+FR-VLT-12 permits a download on open and does not require one where nothing can be shown. Its criterion, "that file alone is downloaded and opened", is about files Serat can open.
+
+**What the download gives, since the pane still cannot show the file:**
+
+- **Its text becomes searchable again.** The row of an online-only file has no text (item 6). Once the file is local it is indexed and its text extracted, if there is an extractor for the format and the file is not over the size cap (FR-BIN-05).
+- **It is on this machine**, so another application can open it, offline too. Serat has no action for that in P2; "open externally" belongs to FR-BIN-13.
+
+The pane must not suggest that a preview follows the download.
+
+**When FR-BIN-13 or FR-BIN-14 gives a format a viewer**, opening it becomes a "Yes" row with no further ruling.
+
+**Objections recorded.** None yet; vue-frontend-dev and frontend-designer have not read this text. It was written from the designer's proposal in `binary-viewers.md`.

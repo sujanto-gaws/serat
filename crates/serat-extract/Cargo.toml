@@ -10,6 +10,12 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[features]
+# Windows only: start workers. Off until ADR-0024 Amendment 9 is accepted, and then
+# removed. For the hosted tests and the desktop check (#375); a release build with it
+# does not compile, and nothing may turn it on by depending on this crate.
+windows-workers = []
+
 [dependencies]
 serat-core = { workspace = true }
 # For contracts/extractor.rs, taken as a module with #[path].

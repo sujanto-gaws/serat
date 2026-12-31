@@ -213,7 +213,8 @@ fn feeder(
 /// Read-only, and only a regular file (FR-BIN-19).
 fn open_regular(locator: &dyn AssetLocator, path: &VaultPath) -> io::Result<(File, u64)> {
     let path = locator.locate(path).map_err(io::Error::other)?;
-    // Checked before the open, which on a FIFO would wait for a writer.
+    // Checked before the open, which on a FIFO would wait for a writer. A file swapped
+    // for one between the two still would: accepted, as in serat-vault's gate (#388).
     if !std::fs::metadata(&path)?.is_file() {
         return Err(io::Error::other("not a regular file"));
     }
@@ -313,7 +314,7 @@ fn wait_exit(
 /// Run one worker over one file, writing the block messages into `entry` as they pass.
 pub(crate) fn run(job: Job<'_>, entry: &mut Pending) -> Verdict {
     if !platform::SUPPORTED {
-        return unconfined("this platform has no confinement".to_owned());
+        return unconfined(platform::UNSUPPORTED.to_owned());
     }
     let io_failure = || Verdict::failed(FailureKind::Io, false);
     let wall_clock = Duration::from_millis(job.limits.wall_clock_ms);

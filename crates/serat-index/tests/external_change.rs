@@ -8,10 +8,10 @@ mod support;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
-use serat_core::{IndexWriter as _, NoteSource, SourceEntry, VaultPath};
+use serat_core::{IndexWriter as _, NoteParser, NoteSource, SourceEntry, VaultPath};
 use serat_index::external::{CatchUp, ChangeSignal, Outcome, Reconciler};
 use serat_index::{IndexHandle, rebuild, schema};
 use support::{DiskVault, LineParser, SpyEcho};
@@ -212,28 +212,284 @@ fn a_touched_file_whose_bytes_did_not_change_is_not_parsed() {
 
 #[test]
 fn a_file_the_save_path_already_submitted_is_skipped_as_an_echo() {
+    // The save is made inside the load: committed before the round, the hash gate
+    // alone would skip the file.
     let f = fixture();
     let handle = IndexHandle::open(&f.index).expect("open");
     let reconciler = Reconciler::new(&handle);
-    write(&f.root, "a.md", "# A\nsaved in serat\n");
-    let echoed = std::cell::Cell::new(0);
+    let spy = SpyEcho::default();
 
-    let outcome = reconciler
+    let outcome = round(&f, &reconciler, &spy, "a.md", || {
+        save_with_echo(&f, &handle, &spy, "a.md", "# A\nsaved in serat\n");
+    });
+
+    assert_eq!((outcome.unchanged, outcome.upserted), (1, 0));
+    assert!(spy.recorded.lock().expect("lock").is_empty());
+    handle.close().expect("close");
+}
+
+/// The save path: write the file, `apply`, which queues its row and records the echo.
+fn save_with_echo(f: &Fixture, handle: &IndexHandle, spy: &SpyEcho, relative: &str, body: &str) {
+    write(&f.root, relative, body);
+    handle
+        .apply(&DiskVault::new(&f.root), &f.parser, spy, &path(relative))
+        .expect("apply");
+}
+
+/// The echo test over a `SpyEcho`: a match takes the entry out, as the vault's does.
+fn take(spy: &SpyEcho) -> impl Fn(&VaultPath, serat_core::ContentHash) -> bool {
+    |path, hash| {
+        let mut recorded = spy.recorded.lock().expect("lock");
+        let at = recorded.iter().position(|(p, h)| p == path && *h == hash);
+        at.map(|at| recorded.remove(at)).is_some()
+    }
+}
+
+/// One watcher round for `relative`, doing `act` inside the load.
+fn round(
+    f: &Fixture,
+    reconciler: &Reconciler,
+    spy: &SpyEcho,
+    relative: &str,
+    act: impl Fn() + Send + Sync,
+) -> Outcome {
+    let source = Before {
+        vault: DiskVault::new(&f.root),
+        at: relative,
+        act: Box::new(act),
+    };
+    reconciler
+        .index_paths(&source, &f.parser, &take(spy), &[path(relative)])
+        .expect("index")
+}
+
+fn hash_on_disk(f: &Fixture, relative: &str) -> String {
+    let loaded = DiskVault::new(&f.root).load(&path(relative));
+    loaded.expect("load").meta.hash.to_hex()
+}
+
+/// A parser whose first `parse` carries out a whole save before it parses what it
+/// was given.
+struct SavesFirst<'a> {
+    save: Box<dyn Fn() + Send + Sync + 'a>,
+    parser: &'a LineParser,
+    saved: AtomicBool,
+}
+
+impl NoteParser for SavesFirst<'_> {
+    fn parse(
+        &self,
+        path: &VaultPath,
+        bytes: &[u8],
+    ) -> Result<serat_core::ParsedNote, serat_core::ParseError> {
+        if !self.saved.swap(true, Ordering::Relaxed) {
+            (self.save)();
+        }
+        self.parser.parse(path, bytes)
+    }
+}
+
+#[test]
+fn a_save_that_a_round_read_past_is_indexed_by_its_own_event() {
+    let f = fixture();
+    let handle = IndexHandle::open(&f.index).expect("open");
+    let reconciler = Reconciler::new(&handle);
+    let spy = SpyEcho::default();
+    write(&f.root, "a.md", "# A\nfrom outside\n");
+    let older = hash_on_disk(&f, "a.md");
+
+    let parser = SavesFirst {
+        save: Box::new(|| save_with_echo(&f, &handle, &spy, "a.md", "# A\nsaved\n")),
+        parser: &f.parser,
+        saved: AtomicBool::new(false),
+    };
+    reconciler
         .index_paths(
             &DiskVault::new(&f.root),
-            &f.parser,
-            &|_, _| {
-                echoed.set(echoed.get() + 1);
-                true
-            },
+            &parser,
+            &take(&spy),
             &[path("a.md")],
         )
         .expect("index");
+    assert_eq!(hash_of(&f.index, "a.md"), Some(older), "the older text");
 
+    let outcome = round(&f, &reconciler, &spy, "a.md", || {});
+
+    assert_eq!(outcome.upserted, 1);
+    assert_eq!(hash_of(&f.index, "a.md"), Some(hash_on_disk(&f, "a.md")));
+    drop(parser);
+    handle.close().expect("close");
+}
+
+#[test]
+fn a_note_a_rescan_removed_is_indexed_by_its_own_event() {
+    let f = fixture();
+    let handle = IndexHandle::open(&f.index).expect("open");
+    let reconciler = Reconciler::new(&handle);
+    let spy = SpyEcho::default();
+    let entries = walk(&f.root);
+    save_with_echo(&f, &handle, &spy, "n.md", "# N\n");
+    handle.writer().flush().expect("flush");
+    reconciler
+        .catch_up(
+            &DiskVault::new(&f.root),
+            &f.parser,
+            &entries,
+            CatchUp::PathsAndMtime,
+            None,
+        )
+        .expect("rescan");
+    assert_eq!(hash_of(&f.index, "n.md"), None, "the walk had not seen it");
+
+    round(&f, &reconciler, &spy, "n.md", || {});
+
+    assert_eq!(hash_of(&f.index, "n.md"), Some(hash_on_disk(&f, "n.md")));
+    handle.close().expect("close");
+}
+
+#[test]
+fn a_save_and_its_event_index_the_note_once() {
+    // Committed before the round, and made after the round has read its rows, with
+    // the writer done with it or not yet.
+    for (inside_load, flush) in [(false, true), (true, true), (true, false)] {
+        let f = fixture();
+        let handle = IndexHandle::open(&f.index).expect("open");
+        let reconciler = Reconciler::new(&handle);
+        let spy = SpyEcho::default();
+        let save = || {
+            save_with_echo(&f, &handle, &spy, "a.md", "# A\nsaved\n");
+            if flush {
+                handle.writer().flush().expect("flush");
+            }
+        };
+        if !inside_load {
+            save();
+        }
+
+        let outcome = round(&f, &reconciler, &spy, "a.md", || {
+            if inside_load {
+                save();
+            }
+        });
+
+        assert_eq!(outcome.upserted, 0, "{inside_load} {flush}");
+        handle.writer().flush().expect("flush");
+        assert_eq!(hash_of(&f.index, "a.md"), Some(hash_on_disk(&f, "a.md")));
+        handle.close().expect("close");
+    }
+}
+
+#[test]
+fn a_leftover_echo_does_not_hide_another_programs_change() {
+    let f = fixture();
+    let handle = IndexHandle::open(&f.index).expect("open");
+    let reconciler = Reconciler::new(&handle);
+    let spy = SpyEcho::default();
+    save_with_echo(&f, &handle, &spy, "a.md", "# A\nfirst\n");
+    save_with_echo(&f, &handle, &spy, "a.md", "# A\nsecond\n");
+    handle.writer().flush().expect("flush");
+    write(&f.root, "a.md", "# A\nfirst\n");
+
+    let outcome = round(&f, &reconciler, &spy, "a.md", || {});
+
+    assert_eq!(outcome.upserted, 1);
+    assert_eq!(hash_of(&f.index, "a.md"), Some(hash_on_disk(&f, "a.md")));
+    handle.close().expect("close");
+}
+
+/// `folder` with 1,000 notes, indexed: more than one writer batch of removals
+/// (`BATCH_SIZE`), the last of them not flushed. `folder/z.md` sorts last.
+fn large_folder(f: &Fixture, handle: &IndexHandle, spy: &SpyEcho) {
+    for n in 0..998 {
+        write(&f.root, &format!("folder/n{n:03}.md"), "# N\n");
+    }
+    write(&f.root, "folder/z.md", "# Z\n");
+    Reconciler::new(handle)
+        .catch_up(
+            &DiskVault::new(&f.root),
+            &f.parser,
+            &walk(&f.root),
+            CatchUp::PathsAndMtime,
+            None,
+        )
+        .expect("catch up");
+    save_with_echo(f, handle, spy, "folder/z.md", "# Z\nsaved\n");
+    handle.writer().flush().expect("flush");
+}
+
+#[test]
+fn a_leftover_echo_does_not_stand_for_a_row_the_batch_removed() {
+    // The last removal is still queued when the file is read again.
+    let f = fixture();
+    let handle = IndexHandle::open(&f.index).expect("open");
+    let reconciler = Reconciler::new(&handle);
+    let spy = SpyEcho::default();
+    large_folder(&f, &handle, &spy);
+    fs::remove_dir_all(f.root.join("folder")).expect("rm -r");
+
+    let source = Before {
+        vault: DiskVault::new(&f.root),
+        at: "folder/z.md",
+        act: Box::new(|| write(&f.root, "folder/z.md", "# Z\nsaved\n")),
+    };
+    let batch = [path("folder"), path("folder/z.md")];
+    reconciler
+        .index_paths(&source, &f.parser, &take(&spy), &batch)
+        .expect("index");
+
+    assert_eq!(paths_in(&f.index), ["a.md", "b.md", "folder/z.md"]);
+    handle.close().expect("close");
+}
+
+/// A source that does something just after it has read the path `at`.
+struct After<'a> {
+    vault: DiskVault,
+    at: &'a str,
+    act: Box<dyn Fn() + Send + Sync + 'a>,
+}
+
+impl NoteSource for After<'_> {
+    fn entries(&self) -> Result<Vec<SourceEntry>, serat_core::VaultError> {
+        self.vault.entries()
+    }
+
+    fn load(&self, path: &VaultPath) -> Result<serat_core::LoadedNote, serat_core::VaultError> {
+        let loaded = self.vault.load(path);
+        if path.as_str() == self.at {
+            (self.act)();
+        }
+        loaded
+    }
+}
+
+#[test]
+fn a_save_between_a_miss_and_its_removals_is_indexed_by_its_own_event() {
+    // The save's row is queued ahead of the removals, which take it away again.
+    let f = fixture();
+    let handle = IndexHandle::open(&f.index).expect("open");
+    let reconciler = Reconciler::new(&handle);
+    let spy = SpyEcho::default();
+    large_folder(&f, &handle, &spy);
+    fs::remove_dir_all(f.root.join("folder")).expect("rm -r");
+
+    let source = After {
+        vault: DiskVault::new(&f.root),
+        at: "folder",
+        act: Box::new(|| save_with_echo(&f, &handle, &spy, "folder/z.md", "# Z\nagain\n")),
+    };
+    reconciler
+        .index_paths(&source, &f.parser, &take(&spy), &[path("folder")])
+        .expect("index");
+    assert_eq!(hash_of(&f.index, "folder/z.md"), None, "removed");
+
+    let outcome = round(&f, &reconciler, &spy, "folder/z.md", || {});
+
+    assert_eq!(outcome.upserted, 1);
     assert_eq!(
-        (echoed.get(), outcome.unchanged, outcome.upserted),
-        (1, 1, 0)
+        hash_of(&f.index, "folder/z.md"),
+        Some(hash_on_disk(&f, "folder/z.md"))
     );
+    drop(source);
     handle.close().expect("close");
 }
 
@@ -284,6 +540,150 @@ fn a_deleted_directory_takes_what_the_index_held_beneath_it() {
     }
     drop(conn);
     assert_eq!(blocks_of(&f.index, "folder/c.md"), 0);
+    handle.close().expect("close");
+}
+
+/// A source that does something just before it reads the path `at`.
+struct Before<'a> {
+    vault: DiskVault,
+    at: &'a str,
+    act: Box<dyn Fn() + Send + Sync + 'a>,
+}
+
+impl NoteSource for Before<'_> {
+    fn entries(&self) -> Result<Vec<SourceEntry>, serat_core::VaultError> {
+        self.vault.entries()
+    }
+
+    fn load(&self, path: &VaultPath) -> Result<serat_core::LoadedNote, serat_core::VaultError> {
+        if path.as_str() == self.at {
+            (self.act)();
+        }
+        self.vault.load(path)
+    }
+}
+
+/// Index `batch`, doing `act` just before `at` is read.
+fn index_while(
+    f: &Fixture,
+    reconciler: &Reconciler,
+    batch: &[&str],
+    at: &str,
+    act: impl Fn() + Send + Sync,
+) -> Outcome {
+    let source = Before {
+        vault: DiskVault::new(&f.root),
+        at,
+        act: Box::new(act),
+    };
+    let batch: Vec<VaultPath> = batch.iter().map(|p| path(p)).collect();
+    reconciler
+        .index_paths(&source, &f.parser, &never_echo, &batch)
+        .expect("index")
+}
+
+/// A save: the file written and its row submitted, as the save path does.
+fn save(f: &Fixture, reconciler: &Reconciler, relative: &str) {
+    write(&f.root, relative, "# saved\n");
+    reconciler
+        .index_paths(
+            &DiskVault::new(&f.root),
+            &f.parser,
+            &never_echo,
+            &[path(relative)],
+        )
+        .expect("save");
+}
+
+#[test]
+fn a_note_saved_while_the_batch_reads_on_keeps_its_row() {
+    // Missed, then saved: the removal must already be ahead of the save's row.
+    for (missed, saved) in [("b.md", "b.md"), ("folder", "folder/c.md")] {
+        let f = fixture();
+        let handle = IndexHandle::open(&f.index).expect("open");
+        let reconciler = Reconciler::new(&handle);
+        match missed {
+            "folder" => fs::remove_dir_all(f.root.join(missed)).expect("rm -r"),
+            _ => fs::remove_file(f.root.join(missed)).expect("rm"),
+        }
+
+        index_while(&f, &reconciler, &[missed, "a.md"], "a.md", || {
+            save(&f, &reconciler, saved);
+        });
+
+        assert_eq!(paths_in(&f.index), ["a.md", "b.md", "folder/c.md"]);
+        handle.close().expect("close");
+    }
+}
+
+#[test]
+fn a_folder_that_is_back_with_the_same_bytes_is_indexed_again() {
+    let f = fixture();
+    let handle = IndexHandle::open(&f.index).expect("open");
+    let reconciler = Reconciler::new(&handle);
+    fs::remove_dir_all(f.root.join("folder")).expect("rm -r");
+
+    let outcome = index_while(
+        &f,
+        &reconciler,
+        &["folder", "folder/c.md"],
+        "folder/c.md",
+        || write(&f.root, "folder/c.md", "# C\ngamma\n"),
+    );
+
+    assert_eq!((outcome.removed, outcome.upserted), (1, 1));
+    assert_eq!(paths_in(&f.index), ["a.md", "b.md", "folder/c.md"]);
+    handle.close().expect("close");
+}
+
+#[test]
+fn a_new_note_found_and_then_missed_in_one_batch_is_not_kept() {
+    // By its own path again, or by the folder it was in.
+    for missed in ["new/n.md", "new"] {
+        let f = fixture();
+        write(&f.root, "new/n.md", "# N\n");
+        let handle = IndexHandle::open(&f.index).expect("open");
+        let reconciler = Reconciler::new(&handle);
+
+        let outcome = index_while(
+            &f,
+            &reconciler,
+            &["new/n.md", "a.md", missed],
+            "a.md",
+            || fs::remove_dir_all(f.root.join("new")).expect("rm -r"),
+        );
+
+        assert_eq!((outcome.upserted, outcome.removed), (1, 1), "{missed}");
+        assert_eq!(paths_in(&f.index), ["a.md", "b.md", "folder/c.md"]);
+        handle.close().expect("close");
+    }
+}
+
+#[test]
+fn a_folder_replaced_by_a_file_of_its_name_takes_its_notes_with_it() {
+    let f = fixture();
+    let handle = IndexHandle::open(&f.index).expect("open");
+    let reconciler = Reconciler::new(&handle);
+    fs::remove_dir_all(f.root.join("folder")).expect("rm -r");
+    write(&f.root, "folder", "now a file");
+
+    let outcome = index_while(&f, &reconciler, &["folder"], "", || {});
+
+    assert_eq!((outcome.upserted, outcome.removed), (1, 1));
+    assert_eq!(paths_in(&f.index), ["a.md", "b.md", "folder"]);
+    handle.close().expect("close");
+}
+
+#[test]
+fn a_note_in_a_batch_with_its_folder_is_counted_once() {
+    let f = fixture();
+    let handle = IndexHandle::open(&f.index).expect("open");
+    let reconciler = Reconciler::new(&handle);
+    fs::remove_dir_all(f.root.join("folder")).expect("rm -r");
+
+    let outcome = index_while(&f, &reconciler, &["folder", "folder/c.md"], "", || {});
+
+    assert_eq!(outcome.removed, 1);
     handle.close().expect("close");
 }
 

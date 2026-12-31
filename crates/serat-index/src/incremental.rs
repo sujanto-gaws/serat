@@ -18,12 +18,14 @@
 //!
 //! Both are reported. A gate number that does not say which one it is means nothing.
 
+use crate::in_use::Removal;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serat_core::{
     EchoGuard, IndexError, IndexOp, IndexWriter, LoadedNote, NoteKind, NoteParser, NoteSource,
-    VaultPath,
+    ParseError, UnreadReason, VaultPath,
 };
 
 use crate::schema;
@@ -49,6 +51,29 @@ pub fn parse_pool_threads() -> usize {
         .unwrap_or(1)
 }
 
+/// [`IndexHandle::rebuild_in_place`] failed.
+#[derive(Debug)]
+pub struct RebuildFailed {
+    /// Why.
+    pub error: IndexError,
+    /// The old handle, when nothing had been stopped or removed yet.
+    pub kept: Option<Box<IndexHandle>>,
+}
+
+impl std::fmt::Display for RebuildFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl std::error::Error for RebuildFailed {}
+
+impl From<IndexError> for RebuildFailed {
+    fn from(error: IndexError) -> Self {
+        Self { error, kept: None }
+    }
+}
+
 /// An open index, kept open across saves.
 ///
 /// Holds the writer actor so that a save does not pay to open a database. That is most
@@ -62,6 +87,8 @@ pub struct IndexHandle {
     /// Installed at open and handed to every actor this handle starts, so the one a
     /// runtime rebuild makes reports to it as well (ADR-0020 decision 3).
     commit_observer: Option<CommitObserver>,
+    /// [`IndexHandle::distrust`].
+    distrusted: bool,
     /// The cross-process writer lock (task #154). Declared last so it is released after
     /// the actor has stopped and closed its connection.
     _lock: crate::lock::IndexLock,
@@ -131,6 +158,7 @@ impl IndexHandle {
             index_dir: index_dir.to_path_buf(),
             after_unclean_shutdown,
             commit_observer,
+            distrusted: false,
             _lock: lock,
         })
     }
@@ -340,14 +368,25 @@ impl IndexHandle {
         apply(&self.actor.handle(), source, parser, echo, path)
     }
 
-    /// Replace the index while the vault stays open: stop this handle's writer, call
-    /// `release`, delete the index and rebuild it from `source`, and open a new handle.
+    /// Replace the index while the vault stays open: call `release`, wait for the
+    /// readers, stop this handle's writer, delete the index, rebuild it from `source`,
+    /// and open a new handle.
     ///
-    /// **`release` is where every other holder of `index.db` lets go**, and it runs after
-    /// the writer has stopped and immediately before the file is deleted. serat-app
+    /// **Another program may hold the file** (antivirus, backup, a sync tool), which on
+    /// Windows stops its removal. That is retried for 2 s; if a file still cannot be
+    /// removed and `index.db` is left, it is opened again and comes back in
+    /// [`RebuildFailed::kept`] ([`crate::rebuild`] says in which order they go).
+    ///
+    /// **Readers are waited for.** Every connection this crate opens to read the index
+    /// holds a lease, and the file is removed only when none is left, within 10 s. A
+    /// reader that outlasts it fails the rebuild before anything has been stopped or
+    /// removed, and this handle comes back in [`RebuildFailed::kept`] (task #389).
+    ///
+    /// **`release` is where a holder that keeps `index.db` open lets go**, and it runs
+    /// first. serat-app
     /// passes `|| search_slot.close()` (`SearchSlot::close`, task #52): SQLite on
     /// Windows opens without delete sharing, so a search connection still open makes
-    /// the rebuild's `remove_file` fail, reported as `Corrupt`. Per-call readers are
+    /// the rebuild's `remove_file` fail, reported as [`IndexError::InUse`]. Per-call readers are
     /// already gone by construction; the search connection is the one that lives long
     /// enough to matter. Any other runtime rebuild path must go through here, or call
     /// `SearchSlot::close()` itself before deleting the file.
@@ -357,41 +396,80 @@ impl IndexHandle {
     ///
     /// # Errors
     ///
-    /// As [`crate::rebuild`], and as [`IndexHandle::open`] for the new handle. **A failure
-    /// after the old file is deleted leaves no handle at all**: the caller must fall
-    /// back to `open_or_rebuild` and report the index as unavailable. And the search
-    /// slot must not lazily reopen the file between `release()` and the delete, or
-    /// the delete fails on Windows; hold its lock across the call.
+    /// [`RebuildFailed`]. **With no handle in it** (any other failure once the writer
+    /// has stopped, `index.db` gone among them) the caller must fall back to
+    /// `open_or_rebuild` and report the index as unavailable. The search slot must not
+    /// lazily reopen the file between `release()` and the delete; hold its lock across
+    /// the call.
     pub fn rebuild_in_place(
         self,
         release: &dyn Fn(),
         source: &dyn NoteSource,
         parser: &dyn NoteParser,
         vault_root: &Path,
-    ) -> Result<(Self, crate::RebuildReport), IndexError> {
+    ) -> Result<(Self, crate::RebuildReport), RebuildFailed> {
+        release();
+        let db = crate::index_path(&self.index_dir);
+        let removal = match Removal::take(&db, crate::in_use::LIMIT) {
+            Ok(removal) => removal,
+            Err(error) => {
+                return Err(RebuildFailed {
+                    error,
+                    kept: Some(Box::new(self)),
+                });
+            }
+        };
         let Self {
             actor,
             index_dir,
+            after_unclean_shutdown,
             commit_observer,
+            distrusted,
             _lock: lock,
-            ..
         } = self;
         actor.shutdown()?;
-        release();
         // The lock this handle held is kept across the rebuild and passed to the new
         // handle, so no other process can slip in between (task #154).
-        let report = crate::rebuild::rebuild_locked(
+        if let Err(failed) = crate::rebuild::remove_index(&db) {
+            // Another program holds a file, and `index.db` is still there and whole:
+            // the writer closed its connection, so the index opens as it was.
+            let whole = failed.db_left && matches!(failed.error, IndexError::InUse { .. });
+            let kept = whole
+                .then(|| {
+                    Self::open_locked(&index_dir, DEFAULT_QUEUE_DEPTH, lock, commit_observer).ok()
+                })
+                .flatten()
+                .map(|mut handle| {
+                    // What this session knew of the index, not what reopening it says.
+                    handle.after_unclean_shutdown = after_unclean_shutdown;
+                    handle.distrusted = distrusted;
+                    Box::new(handle)
+                });
+            // Readers wait until the old index is open again.
+            drop(removal);
+            return Err(RebuildFailed {
+                error: failed.error,
+                kept,
+            });
+        }
+        let report = crate::rebuild::build_locked(
             source,
             parser,
             vault_root,
             &index_dir,
             DEFAULT_QUEUE_DEPTH,
-            &lock,
+            removal,
         )?;
         Ok((
             Self::open_locked(&index_dir, DEFAULT_QUEUE_DEPTH, lock, commit_observer)?,
             report,
         ))
+    }
+
+    /// The index is known to be damaged and is being kept for now: close it without the
+    /// clean-close marker, so that the next open checks it again.
+    pub fn distrust(&mut self) {
+        self.distrusted = true;
     }
 
     /// Close the index cleanly: apply anything queued, checkpoint, and set the
@@ -414,9 +492,15 @@ impl IndexHandle {
         // SQLite takes the checkpoint lock without the busy handler, so the writer's
         // TRUNCATE racing a PASSIVE would return busy at once and leave the marker
         // cleared, costing a full catch-up at the next open (task #56, S2).
-        let Self { mut actor, .. } = self;
+        let Self {
+            mut actor,
+            distrusted,
+            ..
+        } = self;
         actor.stop_checkpointer();
-        let _marked = actor.handle().close_clean()?;
+        if !distrusted {
+            let _marked = actor.handle().close_clean()?;
+        }
         actor.shutdown()
     }
 }
@@ -507,9 +591,18 @@ pub fn apply(
 /// stem, and the hash of the bytes that failed so the hash gate works. The writer's
 /// upsert removes the path's earlier rows first, in the same transaction, so no stale
 /// blocks, fields, links or FTS rows survive an edit into a refused form. The note
-/// stays listable, searchable by path and linkable. There is no parse-error column:
-/// a refused note is a `kind = 'note'` row with no `blocks` row. The returned flag
-/// says the parser refused.
+/// stays listable, searchable by path and linkable. `notes.unread_reason` says why the
+/// parser refused it (#402), and the upsert that reads it again clears that. The
+/// returned flag says the parser refused.
+///
+/// A parser that **panics** on a note refuses it in the same way (#400): every path that
+/// indexes comes through here, so one such note costs its own contents and not the
+/// thread, the batch or the rebuild it was in. The bytes are only ever read.
+///
+/// The bare row holds the hash of the bytes, and an unchanged file is never parsed
+/// again. So **a change that stops a parser panic bumps `INDEX_VERSION`**, as any change
+/// to what is read from unchanged bytes does (ADR-0002). #400's own bump is in
+/// version 20.
 ///
 /// One short-lived state is accepted: a file an outside process is still writing in
 /// place can be read half-written, refused, and held as a bare row until the next
@@ -527,10 +620,24 @@ pub(crate) fn build_op(
         ),
         NoteKind::Note => {
             let parsing = Instant::now();
-            let result = parser.parse(path, &loaded.bytes);
+            // The parser keeps nothing between notes, so there is no state a panic
+            // can leave half-done.
+            let result = catch_unwind(AssertUnwindSafe(|| parser.parse(path, &loaded.bytes)));
             let elapsed = parsing.elapsed();
-            let refused = result.is_err();
-            let parsed = result.unwrap_or_else(|_| serat_core::ParsedNote {
+            if result.is_err() {
+                eprintln!(
+                    "serat: the parser failed on {}; it is indexed by name only",
+                    path.as_str()
+                );
+            }
+            let (parsed, unread) = match result {
+                Ok(Ok(parsed)) => (Some(parsed), None),
+                Ok(Err(ParseError::NotUtf8 { .. })) => (None, Some(UnreadReason::NotUtf8)),
+                // A panic, or any other error that leaves the note without structure.
+                Ok(Err(_)) | Err(_) => (None, Some(UnreadReason::ParserFailed)),
+            };
+            let refused = unread.is_some();
+            let parsed = parsed.unwrap_or_else(|| serat_core::ParsedNote {
                 title: Some(path.stem().to_owned()),
                 ..serat_core::ParsedNote::default()
             });
@@ -538,6 +645,7 @@ pub(crate) fn build_op(
                 IndexOp::UpsertNote {
                     meta: loaded.meta,
                     parsed: Box::new(parsed),
+                    unread,
                 },
                 elapsed,
                 refused,

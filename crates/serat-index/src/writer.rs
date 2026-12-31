@@ -23,7 +23,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 use serat_core::{IndexError, IndexOp, IndexWriter};
 
 use crate::apply;
@@ -78,7 +78,7 @@ enum Command {
     ResolveLinks(SyncSender<Result<usize, IndexError>>),
     /// One transaction for the extraction queue (ADR-0024 decision 4), after anything
     /// in hand. Answers whether the row was still the one it was made for.
-    Extraction(Box<Write>, SyncSender<Result<bool, IndexError>>),
+    Extraction(Box<Write>, SyncSender<Result<Option<bool>, IndexError>>),
     /// Wake the extraction queue after each commit that may have left a row `pending`.
     WatchAssets(Arc<Wake>),
     /// Commit anything in hand, checkpoint, and mark the index as cleanly closed.
@@ -405,7 +405,10 @@ impl WriterHandle {
     }
 
     /// Make one of the extraction queue's writes and wait for its commit.
-    pub(crate) fn write_extraction(&self, write: Write) -> Result<bool, IndexError> {
+    ///
+    /// `None`: the batch the writer holds could not be committed, so the write was not
+    /// tried. That says nothing about what was to be written (#430).
+    pub(crate) fn write_extraction(&self, write: Write) -> Result<Option<bool>, IndexError> {
         let (reply, answer) = sync_channel(1);
         self.tx
             .send(Command::Extraction(Box::new(write), reply))
@@ -732,21 +735,40 @@ fn run(
         // for at most the one in progress (ADR-0021 Amendment 1 §4).
         let waiting = match deferred.take() {
             Some(command) => Some(command),
-            None if session.stale && !session.closed && !bulk_load => {
-                let wait = session.retry_at.map_or(Duration::ZERO, |at| {
-                    at.saturating_duration_since(Instant::now())
-                });
-                match rx.recv_timeout(wait) {
-                    Ok(command) => Some(command),
-                    Err(RecvTimeoutError::Disconnected) => None,
-                    Err(RecvTimeoutError::Timeout) => {
-                        let _busy = health.writer_turn_guard();
-                        recoercion_turn(&conn, &mut session, fault, hooks);
-                        continue;
+            // With no command to prompt it, the writer's own work: a failed batch
+            // first, then a re-coercion.
+            None => {
+                let batch = session.commit_retry.map(|(at, _)| at);
+                let recoercion = (session.stale && !session.closed && !bulk_load)
+                    .then(|| session.retry_at.unwrap_or_else(Instant::now));
+                match batch.or(recoercion) {
+                    Some(at) => {
+                        match rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
+                            Ok(command) => Some(command),
+                            Err(RecvTimeoutError::Disconnected) => None,
+                            Err(RecvTimeoutError::Timeout) => {
+                                let _busy = health.writer_turn_guard();
+                                if batch.is_some() {
+                                    // Nobody waits for it: it stays pending if it fails.
+                                    fault.set_answering(false);
+                                    let _ = retry_commit(
+                                        &conn,
+                                        &mut pending,
+                                        &mut session,
+                                        bulk_load,
+                                        fault,
+                                        hooks,
+                                    );
+                                } else {
+                                    recoercion_turn(&conn, &mut session, fault, hooks);
+                                }
+                                continue;
+                            }
+                        }
                     }
+                    None => None,
                 }
             }
-            None => None,
         };
         let next = match waiting {
             Some(command) => command,
@@ -761,7 +783,8 @@ fn run(
                     // Nobody is waiting on this commit, whatever the last turn's
                     // `continue` arm left `answering` as.
                     fault.set_answering(false);
-                    let _ = commit(&conn, &mut pending, &mut session, bulk_load, fault, hooks);
+                    let _ =
+                        closing_commit(&conn, &mut pending, &mut session, bulk_load, fault, hooks);
                     return;
                 }
             },
@@ -815,7 +838,7 @@ fn run(
             // about all paths; a test claims less and is therefore safe to get partly
             // wrong. FaultInjector is the seam that makes the real route testable.
             Command::BeginBulkLoad(reply) => {
-                let result = commit(&conn, &mut pending, &mut session, bulk_load, fault, hooks)
+                let result = drain(&conn, &mut pending, &mut session, bulk_load, fault, hooks)
                     .and_then(|()| begin_bulk_load(&conn));
                 // Only once the triggers are actually off. Setting it before would
                 // suppress ANALYZE for a bulk load that failed to start.
@@ -824,7 +847,7 @@ fn run(
                 continue;
             }
             Command::EndBulkLoad(triggers, reply) => {
-                let result = commit(&conn, &mut pending, &mut session, bulk_load, fault, hooks)
+                let result = drain(&conn, &mut pending, &mut session, bulk_load, fault, hooks)
                     .and_then(|()| end_bulk_load(&conn, &triggers))
                     .and_then(|()| coerce_after_load(&conn, &mut session));
                 // Cleared either way: a failed end_bulk_load leaves the index without
@@ -835,8 +858,11 @@ fn run(
                 continue;
             }
             Command::CloseClean(reply) => {
-                let result = commit(&conn, &mut pending, &mut session, bulk_load, fault, hooks)
-                    .and_then(|()| schema::end_session(&conn));
+                let result =
+                    closing_commit(&conn, &mut pending, &mut session, bulk_load, fault, hooks)
+                        .and_then(|()| schema::end_session(&conn));
+                // A handle clone may still send work: it waits as usual.
+                let result = schema::wait_for_locks(&conn, false).and(result);
                 if matches!(result, Ok(true)) {
                     session.closed = true;
                 }
@@ -847,7 +873,7 @@ fn run(
             // re-open the clean marker the way a commit after a clean close does. Nothing
             // calls them after `close_clean` today; one that did would need the same latch.
             Command::ResolveLinks(reply) => {
-                let result = commit(&conn, &mut pending, &mut session, bulk_load, fault, hooks)
+                let result = drain(&conn, &mut pending, &mut session, bulk_load, fault, hooks)
                     .and_then(|()| resolve_links(&conn));
                 let _ = reply.send(result);
                 continue;
@@ -855,13 +881,13 @@ fn run(
             // In its own transaction, never folded into a batch of notes: a failure is
             // the queue's alone.
             Command::Extraction(write, reply) => {
-                let result = commit(&conn, &mut pending, &mut session, bulk_load, fault, hooks)
-                    .and_then(|()| {
-                        if session.closed || bulk_load {
-                            return Err(IndexError::WriterStopped);
-                        }
-                        write_extraction(&conn, &write, hooks)
-                    });
+                let result = match drain(&conn, &mut pending, &mut session, bulk_load, fault, hooks)
+                {
+                    // The failure is the batch's, and `commit` has reported it.
+                    Err(_) => Ok(None),
+                    Ok(()) if session.closed || bulk_load => Err(IndexError::WriterStopped),
+                    Ok(()) => write_extraction(&conn, &write, hooks).map(Some),
+                };
                 let _ = reply.send(result);
                 continue;
             }
@@ -870,7 +896,7 @@ fn run(
                 continue;
             }
             Command::Stop => {
-                let _ = commit(&conn, &mut pending, &mut session, bulk_load, fault, hooks);
+                let _ = closing_commit(&conn, &mut pending, &mut session, bulk_load, fault, hooks);
                 return;
             }
         }
@@ -888,7 +914,8 @@ fn run(
                     barrier = Some((reply, Barrier::CaughtUp(from)));
                 }
                 Ok(Command::Stop) => {
-                    let _ = commit(&conn, &mut pending, &mut session, bulk_load, fault, hooks);
+                    let _ =
+                        closing_commit(&conn, &mut pending, &mut session, bulk_load, fault, hooks);
                     return;
                 }
                 Ok(other) => {
@@ -899,8 +926,18 @@ fn run(
             }
         }
 
+        // This commit waits only briefly for a lock if the batch has failed already,
+        // whoever waits for it, or if nobody does and closing is what comes next:
+        // closing would otherwise wait out this commit's whole timeout behind the one
+        // before it.
+        let briefly = session.commit_retry.is_some()
+            || (barrier.is_none() && matches!(deferred, Some(Command::CloseClean(_))));
         fault.set_answering(barrier.is_some());
-        let mut result = commit(&conn, &mut pending, &mut session, bulk_load, fault, hooks);
+        let mut result = if briefly {
+            retry_commit(&conn, &mut pending, &mut session, bulk_load, fault, hooks)
+        } else {
+            commit(&conn, &mut pending, &mut session, bulk_load, fault, hooks)
+        };
         fault.set_answering(false);
 
         // A save stream must not starve the re-coercion.
@@ -1353,7 +1390,27 @@ struct Session {
     retry_at: Option<Instant>,
     /// The extraction queue's wake-up, once one has started.
     assets: Option<Arc<Wake>>,
+    /// A batch failed and is still pending: when to try it again, and how long was
+    /// waited for that.
+    commit_retry: Option<(Instant, Duration)>,
 }
+
+/// A transaction that holds the write lock from its start (#420). Every transaction of
+/// the writer is one: each reads before it writes, and SQLite answers a read
+/// transaction that asks for the write lock while another holds it with an error at
+/// once, without calling the busy handler. Taken at the start, the lock is waited for.
+fn write_transaction(conn: &Connection) -> Result<Transaction<'_>, IndexError> {
+    Transaction::new_unchecked(conn, TransactionBehavior::Immediate).map_err(sqlite)
+}
+
+/// How long the writer waits before it tries a failed batch again by itself, the first
+/// time; doubled after each further failure, up to [`COMMIT_RETRY_CAP`].
+const COMMIT_RETRY_FIRST: Duration = Duration::from_millis(100);
+/// The longest wait between two such tries, so that a permanent error is tried no more
+/// often than this. It is reported by [`commit`] when the batch first fails. Whoever
+/// next asks for an answer gets it too, but in the application that caller only notes
+/// that a rescan is owed and drops the error.
+const COMMIT_RETRY_CAP: Duration = Duration::from_secs(5);
 
 /// How long the writer leaves a failed re-coercion before trying again by itself. A
 /// barrier tries at once.
@@ -1372,7 +1429,7 @@ fn recoercion_step(
         return Ok(Step::Idle);
     }
     fault.fail_step()?;
-    let tx = conn.unchecked_transaction().map_err(sqlite)?;
+    let tx = write_transaction(conn)?;
     if session.types.is_none() {
         session.types = Some(Registry::load(&tx)?);
     }
@@ -1404,7 +1461,8 @@ fn recoercion_step(
 }
 
 /// [`recoercion_step`] with no caller to answer. A failure is reported, the work stays
-/// marked and is retried after [`RECOERCION_RETRY`].
+/// marked and is retried after [`RECOERCION_RETRY`]. It waits for a lock only briefly,
+/// so that a command arriving meanwhile is not held up by it.
 fn recoercion_turn(
     conn: &Connection,
     session: &mut Session,
@@ -1414,7 +1472,11 @@ fn recoercion_turn(
     if session.retry_at.is_some_and(|at| Instant::now() < at) {
         return;
     }
-    if let Err(error) = recoercion_step(conn, session, fault, hooks) {
+    // If a pragma fails, the wait is the usual one: longer, and nothing worse.
+    let _ = schema::wait_for_locks(conn, true);
+    let stepped = recoercion_step(conn, session, fault, hooks);
+    let _ = schema::wait_for_locks(conn, false);
+    if let Err(error) = stepped {
         eprintln!("serat: index: re-coercion failed: {error}");
         session.retry_at = Some(Instant::now() + RECOERCION_RETRY);
     }
@@ -1422,7 +1484,7 @@ fn recoercion_turn(
 
 /// The coercion pass of a rebuild, after the load and with the `fields` indexes back.
 fn coerce_after_load(conn: &Connection, session: &mut Session) -> Result<(), IndexError> {
-    let tx = conn.unchecked_transaction().map_err(sqlite)?;
+    let tx = write_transaction(conn)?;
     let types = Registry::load(&tx)?;
     types.coerce_all(&tx)?;
     tx.commit().map_err(sqlite)?;
@@ -1430,7 +1492,92 @@ fn coerce_after_load(conn: &Connection, session: &mut Session) -> Result<(), Ind
     Ok(())
 }
 
+/// [`try_commit`], and if it leaves the batch pending, when to try again. A batch that
+/// fails is reported once, and once more when it is committed, not at each try.
 fn commit(
+    conn: &Connection,
+    pending: &mut Vec<IndexOp>,
+    session: &mut Session,
+    bulk_load: bool,
+    fault: &FaultInjector,
+    hooks: &CommitHooks,
+) -> Result<(), IndexError> {
+    let failing = session.commit_retry.is_some();
+    let result = try_commit(conn, pending, session, bulk_load, fault, hooks);
+    // No note names or paths: only the error and how much is waiting.
+    match &result {
+        Err(error) if !failing && !pending.is_empty() => eprintln!(
+            "serat: index: a batch of {} operations failed and is kept: {error}",
+            pending.len()
+        ),
+        _ if failing && pending.is_empty() => {
+            eprintln!("serat: index: the batch that had failed is committed");
+        }
+        _ => {}
+    }
+    // An error after COMMIT has emptied the batch, and leaves nothing to try again.
+    session.commit_retry = (result.is_err() && !pending.is_empty()).then(|| {
+        let wait = session
+            .commit_retry
+            .map_or(COMMIT_RETRY_FIRST, |(_, waited)| {
+                (waited * 2).min(COMMIT_RETRY_CAP)
+            });
+        (Instant::now() + wait, wait)
+    });
+    result
+}
+
+/// A commit that must not hold up what comes next: it waits for a lock only briefly,
+/// and the batch stays pending if it fails.
+fn retry_commit(
+    conn: &Connection,
+    pending: &mut Vec<IndexOp>,
+    session: &mut Session,
+    bulk_load: bool,
+    fault: &FaultInjector,
+    hooks: &CommitHooks,
+) -> Result<(), IndexError> {
+    // If a pragma fails, the wait is the usual one: longer, and nothing worse.
+    let _ = schema::wait_for_locks(conn, true);
+    let result = commit(conn, pending, session, bulk_load, fault, hooks);
+    let _ = schema::wait_for_locks(conn, false);
+    result
+}
+
+/// The commit of a held batch before a command that has its own transaction. A batch
+/// that has failed already gets only the brief wait (#430): a close queued behind the
+/// command would otherwise wait out a second timeout.
+fn drain(
+    conn: &Connection,
+    pending: &mut Vec<IndexOp>,
+    session: &mut Session,
+    bulk_load: bool,
+    fault: &FaultInjector,
+    hooks: &CommitHooks,
+) -> Result<(), IndexError> {
+    let commit_held = if session.commit_retry.is_some() {
+        retry_commit
+    } else {
+        commit
+    };
+    commit_held(conn, pending, session, bulk_load, fault, hooks)
+}
+
+/// The last batch of a writer that is closing. It waits for a lock no longer than
+/// closing may: a batch left behind is found by the next open's catch-up.
+fn closing_commit(
+    conn: &Connection,
+    pending: &mut Vec<IndexOp>,
+    session: &mut Session,
+    bulk_load: bool,
+    fault: &FaultInjector,
+    hooks: &CommitHooks,
+) -> Result<(), IndexError> {
+    schema::wait_for_locks(conn, true)?;
+    commit(conn, pending, session, bulk_load, fault, hooks)
+}
+
+fn try_commit(
     conn: &Connection,
     pending: &mut Vec<IndexOp>,
     session: &mut Session,
@@ -1456,7 +1603,7 @@ fn commit(
             .map_err(sqlite)?;
     }
     let committed = (|| -> Result<(usize, Registry), IndexError> {
-        let tx = conn.unchecked_transaction().map_err(sqlite)?;
+        let tx = write_transaction(conn)?;
         let mut touched = 0usize;
         // A working copy, dropped with the transaction if it does not commit.
         let mut types = match &session.types {
@@ -1550,7 +1697,7 @@ fn write_extraction(
     write: &Write,
     hooks: &CommitHooks,
 ) -> Result<bool, IndexError> {
-    let tx = conn.unchecked_transaction().map_err(sqlite)?;
+    let tx = write_transaction(conn)?;
     let (applied, changed) = apply::extraction(&tx, write)?;
     tx.commit().map_err(sqlite)?;
     if let (Some(path), Some(observer)) = (changed, &hooks.observer) {
@@ -1576,7 +1723,7 @@ fn mark_ready(
     vault_root: &str,
     caught_up_from_ms: i64,
 ) -> Result<(), IndexError> {
-    let tx = conn.unchecked_transaction().map_err(sqlite)?;
+    let tx = write_transaction(conn)?;
     apply::sync_note_count(&tx)?;
     apply::mark_ready(&tx, vault_root, caught_up_from_ms)?;
     tx.commit().map_err(sqlite)
@@ -1598,6 +1745,97 @@ mod tests {
                 path,
             },
         }
+    }
+
+    #[test]
+    fn closing_behind_a_queued_save_does_not_wait_out_two_busy_timeouts() {
+        // The save is taken and its commit not yet started when the close is queued
+        // behind it, so the writer finds `CloseClean` next (#420).
+        let dir = tempfile::tempdir().expect("temp");
+        let path = dir.path().join("index.db");
+        let conn = schema::open(&path).expect("open");
+        schema::bootstrap(&conn).expect("bootstrap");
+        let actor = IndexActor::with_connection(conn);
+        let writer = actor.handle();
+        writer.flush().expect("the writer's start-up work");
+
+        let other = schema::open(&path).expect("second connection");
+        other.execute_batch("BEGIN IMMEDIATE").expect("lock");
+        let held = actor.fault_injector().hold();
+        writer.submit(asset("assets/a.pdf")).expect("submit");
+        let closer = writer.clone();
+        let close = std::thread::spawn(move || closer.close_clean());
+        std::thread::sleep(Duration::from_millis(500));
+        let started = Instant::now();
+        drop(held);
+        assert!(
+            close.join().expect("close").is_err(),
+            "the lock is still held"
+        );
+        // Briefly twice, not the 5 s busy timeout and then briefly.
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(4), "closing took {took:?}");
+        other.execute_batch("ROLLBACK").expect("unlock");
+    }
+
+    /// Counts how often it is asked.
+    #[derive(Default)]
+    struct Counting(std::sync::atomic::AtomicUsize);
+
+    impl serat_core::AssetExtractor for Counting {
+        fn claims(&self, _: &str) -> Option<serat_core::ExtractorVersion> {
+            None
+        }
+
+        fn extract(&self, _: &VaultPath, _: ContentHash) -> serat_core::ExtractionOutcome {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            serat_core::ExtractionOutcome::Unavailable
+        }
+
+        fn is_current(&self, _: &str, _: ContentHash) -> bool {
+            true
+        }
+
+        fn shutdown(&self) {}
+    }
+
+    #[test]
+    fn a_batch_that_fails_at_once_does_not_make_the_extraction_queue_spin() {
+        let dir = tempfile::tempdir().expect("temp");
+        let conn = schema::open(&crate::index_path(dir.path())).expect("open");
+        schema::bootstrap(&conn).expect("bootstrap");
+        let actor = IndexActor::with_connection(conn);
+        let writer = actor.handle();
+        writer.submit(asset("assets/a.pdf")).expect("submit");
+        writer.flush().expect("flush");
+        actor.fault_injector().fail_every_commit();
+        writer.submit(asset("assets/b.pdf")).expect("submit");
+        assert!(writer.flush().is_err(), "the batch is held");
+
+        let extractor = Arc::new(Counting::default());
+        let started = Instant::now();
+        let queue = crate::ExtractionQueue::start(
+            dir.path(),
+            writer,
+            extractor.clone(),
+            crate::QueueOptions {
+                workers: 1,
+                retry_after: Duration::ZERO,
+                on_off: None,
+            },
+        )
+        .expect("queue");
+        // Well past the attempts an asset is given.
+        let asked = || extractor.0.load(std::sync::atomic::Ordering::SeqCst);
+        while asked() <= 2 * crate::extraction::MAX_ATTEMPTS as usize {
+            assert!(started.elapsed() < Duration::from_secs(30), "given up");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let (calls, took) = (asked(), started.elapsed());
+        queue.shutdown();
+        // No more than one each 100 ms.
+        let most = took.as_millis() / 100 + 1;
+        assert!(calls as u128 <= most, "{calls} calls in {took:?}");
     }
 
     #[test]
