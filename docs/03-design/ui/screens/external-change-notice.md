@@ -50,6 +50,15 @@ The buffer under the notice is never dimmed, disabled or covered — the user ca
 | **Take theirs** | Replaces the buffer in one **history-recorded** transaction — undo brings back what was typed, per the ADR's explicit guarantee that "nothing is discarded silently in any branch." This one *is* a full replacement: the user's overlapping edit is discarded (recoverably, via undo), not merged. | Secondary-weight button (hairline border, not filled) — visually less default than "Keep mine," a judgement call reflecting that discarding the user's own in-progress typing is the more surprising of the two outcomes, but it is one click, not buried, because it's frequently the right choice (e.g. Claude Code made a substantive edit the user wants). Confirmed inline the same way, and the status strip's undo affordance (already always present) is the stated way back — no extra "Undo this" button duplicating it. |
 | **Compare** | Opens a diff. | Opens a read-only, non-modal diff view **in place of the editor pane's content** (not a new window, not a third overlay stacked on the notice) — old (disk) on the left, current buffer on the right, both scrollable independently with the overlapping range highlighted in both. The notice's three actions remain visible/accessible from the diff view's own header, so choosing after comparing doesn't require navigating back first. `Esc` from the diff view returns to the editor with the notice still present (Compare is inspection, not a fourth outcome). |
 
+## A choice that cannot read the file (#456)
+
+Serves FR-VLT-05, NFR-REL-01, NFR-USE-02; ADR-0016. When `Keep mine`, `Take theirs` or `Compare` on the notice cannot read the file, the notice says so itself, since it covers the place of the editor's short messages.
+
+- **Words:** `Serat could not read the file on disk. Nothing was changed.` The same sentence as in the comparison (below), because it is the same failure.
+- **Place:** inside the notice, on a line of its own under the three buttons, so that none of them moves when it comes or goes. `text-primary` at `typography.small`, wrapping; no icon, no error colour and no button of its own. The choices stay usable, and pressing one again is the retry.
+- **Screen reader:** the line is its own polite `role="status"` node, in the notice and empty before it has words, so that the sentence is read alone and not the whole notice again. It is spoken once for each press that fails. Focus stays where it was.
+- **It goes** at the next press of any of the three (and comes back if that fails too), when the file changes again or the conflict ends, when another note is opened, and when the notice is minimised. There is no timer.
+
 ## The file changes again while the comparison is open (#434)
 
 Serves FR-VLT-05, NFR-REL-01, NFR-USE-02; ADR-0008, ADR-0016. **Not built** (`app/src/editor`).

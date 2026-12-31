@@ -304,7 +304,8 @@ and one button, **`Stay in this vault`**, secondary and at least 24px high. Ther
 
 - **The editor stays writable.** Nothing is read-only before a folder is picked. What is typed meanwhile is saved within the same wait, before the dialog opens.
 - **`Stay in this vault`** ends the switch, not the save: the save goes on, nothing is cancelled or discarded, and no dialog opens when it returns. The line and the panel go, and focus goes to the editor. The note's dirty dot stays until its text is on disk.
-- **Untouched** means that since the command the person has typed nothing, pressed nothing outside this panel and run no other command than `Open vault…`. It decides what may take focus, so that a late answer never takes keys meant for something else.
+- **Choosing a note gives the switch up: the last choice counts.** A note that has to wait for the same save ends the switch as `Stay in this vault` does: no dialog opens later and nothing says `saved now`. *Another note that waits for a save* then takes over, with its times counted from this choice. A file for the viewer, an online-only note whose text is not here yet, and the note already open wait for no save, so the switch goes on waiting; choosing one counts as doing something else (below). An online-only note gives the switch up when its text arrives and has to wait.
+- **Untouched** means that since the command the person has typed nothing, pressed nothing outside this panel and its line in the status strip, and run no other command than `Open vault…`. The line and its panel are one thing: pressing the line to open or close the panel is not doing something else. It decides what may take focus, so that a late answer never takes keys meant for something else.
 
 | Then | Untouched | Otherwise |
 |---|---|---|
