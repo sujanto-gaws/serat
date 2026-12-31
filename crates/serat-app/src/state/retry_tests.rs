@@ -46,15 +46,21 @@ fn damage(root: &Path) -> PathBuf {
 }
 
 fn state_with(hooks: OpenHooks) -> (Arc<AppState>, Log) {
-    let state = Arc::new(
-        AppState::with_settings(
-            Arc::new(Startup::begin()),
-            Boot::default(),
-            Settings::default(),
-        )
-        .with_walk_gate(Duration::ZERO)
-        .with_open_hooks(hooks),
-    );
+    observed(app(hooks))
+}
+
+fn app(hooks: OpenHooks) -> AppState {
+    AppState::with_settings(
+        Arc::new(Startup::begin()),
+        Boot::default(),
+        Settings::default(),
+    )
+    .with_walk_gate(Duration::ZERO)
+    .with_open_hooks(hooks)
+}
+
+fn observed(state: AppState) -> (Arc<AppState>, Log) {
+    let state = Arc::new(state);
     let log: Log = Arc::default();
     let (statuses, changes, opens) = (Arc::clone(&log), Arc::clone(&log), Arc::clone(&log));
     state.events.install(move |status| {
@@ -412,6 +418,10 @@ impl IndexOpen for Counted {
     fn install_commit_observer(&mut self, observer: serat_index::CommitObserver) {
         self.0.install_commit_observer(observer);
     }
+
+    fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
+        self.0.expect_folder(folder);
+    }
 }
 
 // (6)
@@ -507,19 +517,28 @@ fn rename(from: &Path, to: &Path) {
     }
 }
 
+/// Where [`swap`] put the vault's folder. Removed with this, if a failing test leaves it.
+struct Away(PathBuf);
+
+impl Drop for Away {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// Move the vault's folder away and put an empty one in its place.
-fn swap(root: &Path) -> PathBuf {
-    let away = root.with_extension("away");
+fn swap(root: &Path) -> Away {
+    let away = Away(root.with_extension("away"));
     let empty = root.with_extension("empty");
     std::fs::create_dir(&empty).expect("empty");
-    rename(root, &away);
+    rename(root, &away.0);
     rename(&empty, root);
     away
 }
 
-fn swap_back(root: &Path, away: &Path) {
+fn swap_back(root: &Path, away: &Away) {
     std::fs::remove_dir(root).expect("it is empty");
-    rename(away, root);
+    rename(&away.0, root);
 }
 
 fn is_empty(dir: &Path) -> bool {
@@ -539,45 +558,54 @@ fn a_try_makes_no_index_in_another_folder_at_the_same_path() {
     let gone = message(retry(&state, &log, &id));
     assert!(gone.starts_with(NO_FOLDER), "{gone}");
     assert!(!dir.exists());
-    rename(&away, &dir);
+    rename(&away.0, &dir);
     assert_ready(retry(&state, &log, &id));
 }
 
-// (8) The holder lets go inside the pause, before the folder moves: Windows does not
-// rename a folder with an open file in it, and the next look comes before the lock anyway.
+// (8)
 #[test]
 fn a_folder_swapped_during_the_wait_for_the_lock_ends_the_wait() {
     let dir = folder("swapped-waiting");
-    let other = holder(&dir);
+    let other = Mutex::new(Some(holder(&dir)));
     let (state, log) = state_with(OpenHooks::default());
     let id = open(&state, &dir, impatient());
     message(ending(&log, 0));
 
+    let root = dir.to_path_buf();
+    let away = Arc::new(Mutex::new(None));
+    let kept = Arc::clone(&away);
     let from = length(&log);
-    retry_with(
-        &state,
-        &id,
-        // A long pause between two looks, and the folder is swapped inside it. A swap
-        // between a look and the lock is the case the design leaves (architecture §3.4).
-        SeratIndexOpen::default().with_retry(Duration::from_secs(3), Duration::from_secs(60)),
-    );
-    wait_until("the wait", || {
+    // Inside the wait, on the actor's thread: the holder lets go, so that nothing is
+    // open in the folder, and the folder is swapped before the next look.
+    let opener = SeratIndexOpen::default()
+        .with_retry(Duration::from_millis(10), Duration::from_secs(60))
+        .while_waiting(move || {
+            if let Some(other) = other.lock().expect("holder").take() {
+                other.close().expect("close");
+                *kept.lock().expect("away") = Some(swap(&root));
+            }
+        });
+    retry_with(&state, &id, opener);
+    assert_eq!(message(ending(&log, from)), OTHER_FOLDER);
+    assert!(
         statuses_from(&log, from).iter().any(|s| {
             s.state
                 == IndexState::Opening {
                     reason: Some(OpeningReason::IndexHeldByAnotherProcess),
                 }
-        })
-    });
-    other.close().expect("close");
-    let away = swap(&dir);
-    assert_eq!(message(ending(&log, from)), OTHER_FOLDER);
+        }),
+        "it never waited"
+    );
     assert!(is_empty(&dir));
+    let away = away.lock().expect("away").take().expect("swapped");
     swap_back(&dir, &away);
 }
 
-// (8) Unix only: the folder is moved while the try holds `.serat/index.lock` open in it,
-// which Windows refuses, and there is no other moment between the lock and the index files.
+// (8) Unix only, because of how the case is made: the folder is moved while the try holds
+// `.serat/index.lock` open in it, which Windows refuses. A user on Windows can still meet
+// it, with no rename: a drive is pulled and another takes its letter, or a network drive
+// is reconnected elsewhere. That a refusal under the lock touches no index file is tested
+// on every platform in serat-index; that Serat refuses there for another folder, only here.
 #[cfg(unix)]
 #[test]
 fn a_folder_swapped_once_the_lock_is_taken_gets_no_index_file() {
@@ -598,7 +626,7 @@ fn a_folder_swapped_once_the_lock_is_taken_gets_no_index_file() {
     assert!(is_empty(&dir));
     let away = away.lock().expect("away").take().expect("swapped");
     assert_eq!(
-        std::fs::read(away.join(".serat/index.db")).expect("index.db"),
+        std::fs::read(away.0.join(".serat/index.db")).expect("index.db"),
         b"not a database"
     );
     swap_back(&dir, &away);
@@ -650,4 +678,84 @@ fn a_try_starts_the_watch_again() {
     wait_until("the tree to hear of the missed file", || {
         tree.lock().expect("tree").contains("missed.md")
     });
+}
+
+/// [`SeratIndexOpen`], not looking at anything until it is told to.
+struct Paused(SeratIndexOpen, mpsc::Receiver<()>);
+
+impl IndexOpen for Paused {
+    fn open(&mut self, root: &Path, dir: &Path, publish: &dyn Fn(IndexState)) {
+        let _ = self.1.recv();
+        self.0.open(root, dir, publish);
+    }
+
+    fn into_handle(self) -> Option<serat_index::IndexHandle> {
+        self.0.into_handle()
+    }
+
+    fn install_commit_observer(&mut self, observer: serat_index::CommitObserver) {
+        self.0.install_commit_observer(observer);
+    }
+
+    fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
+        self.0.expect_folder(folder);
+    }
+}
+
+// (8), at an ordinary open.
+#[test]
+fn an_open_makes_no_index_in_a_folder_that_took_the_vaults_place() {
+    let dir = folder("swapped-at-open");
+    let (state, log) = state_with(OpenHooks::default());
+    let (go, told) = mpsc::channel();
+    state
+        .open_vault_with(
+            OpenVaultArgs {
+                root: dir.display().to_string(),
+            },
+            Paused(SeratIndexOpen::default(), told),
+        )
+        .expect("open");
+    let away = swap(&dir);
+    go.send(()).expect("go");
+    assert_eq!(message(ending(&log, 0)), OTHER_FOLDER);
+    assert!(is_empty(&dir));
+    state.close_vault();
+    swap_back(&dir, &away);
+}
+
+// The wait for the old actor runs out: it is inside a listener that does not return.
+#[test]
+fn a_try_goes_on_when_the_old_actor_is_held_up_in_a_listener() {
+    let dir = folder("listener");
+    let held = serat_index::rebuild::hold_against_removal(&damage(&dir));
+    let (state, log) =
+        observed(app(OpenHooks::default()).with_actor_deadline(Duration::from_millis(100)));
+    let (release, released) = mpsc::channel::<()>();
+    let released = Mutex::new(Some(released));
+    let seen = Arc::clone(&log);
+    state.events.install(move |status| {
+        seen.lock().expect("log").push(Seen::Status(status.clone()));
+        if matches!(status.state, IndexState::Unavailable { .. }) {
+            let once = released.lock().expect("released").take();
+            if let Some(released) = once {
+                let _ = released.recv();
+            }
+        }
+    });
+    let id = open(&state, &dir, SeratIndexOpen::default());
+    message(ending(&log, 0));
+    drop(held);
+
+    let from = length(&log);
+    let pressing = {
+        let (state, id) = (Arc::clone(&state), id.clone());
+        std::thread::spawn(move || retry_with(&state, &id, SeratIndexOpen::default()))
+    };
+    wait_until("the old actor to be given up on", || {
+        state.detached.live_count() == 1
+    });
+    release.send(()).expect("release");
+    pressing.join().expect("pressed");
+    assert_ready(ending(&log, from));
 }

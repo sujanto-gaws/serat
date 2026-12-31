@@ -260,6 +260,10 @@ fn before_the_index_is_ready_both_report_the_state() {
         fn open(&mut self, _: &Path, _: &Path, _: &dyn Fn(IndexState)) {
             std::thread::sleep(Duration::from_secs(5));
         }
+
+        fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
+            let _ = folder;
+        }
     }
     let dir = vault(&[("a.md", "a\n")]);
     let state = bare_state();
