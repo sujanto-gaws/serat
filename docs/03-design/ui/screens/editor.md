@@ -146,14 +146,30 @@ The three families are bundled with the app as self-hosted variable `woff2` (Sou
 ### States
 | State | Presentation |
 |---|---|
-| Clean, focused | As above. Status strip save state: `Saved`. |
-| Dirty (unsaved change) | Tab dot turns brass. Status strip: `Unsaved` in `text-secondary`, no colour alarm — this is the normal state of writing, not a warning. |
-| Saving (debounced, async, off the keystroke path per §9.3) | Status strip: `Saving…` for the ~200ms round trip; no spinner over the buffer, no blocking. |
+| Clean, focused | As above. The status strip says nothing about saving (*Saving and the status strip*, below). |
+| Dirty (unsaved change) | The brass dot on the note's tree row (and its tab, once there are tabs). No strip text: this is the normal state of writing, not a warning. |
+| Saving (async, off the keystroke path per §9.3; at least every 2 s while typing) | Nothing: no text, no spinner, no blocking. |
 | Save refused (`StaleHash`) | See the dedicated subsection below — this row is intentionally short because the sequencing has enough rules (ADR-0016 §2) to need its own explanation, not a one-line status-table cell. |
 | Link unresolved | Rust-coloured text with dotted underline (components.md §3); hovering shows a tooltip "No note named “X” — click to create" (Enter on it, when focused via keyboard nav of links, offers the same). |
 | Embed loading / embed depth-2 cycle | A cycle renders as a plain link, per architecture.md §9.3, with a small tooltip "embedded here would repeat itself." |
 | Sidecar note open | A sidecar (`x.pdf.md`) is an **ordinary, fully editable note** — nothing distinguishes its editor state from any other note's (US-18/FR-BIN-02 treat it as real frontmatter someone edits directly, and the file-tree's "Edit metadata note" escape hatch would be pointless if this view refused input). There is no "read-only" state modelled here for it. |
 | Genuinely non-writable content (e.g. a future read-only view, out of scope for these nine screens) | Where a view truly cannot accept edits, it **refuses input at the point of typing** — keystrokes simply don't insert, with a one-time tooltip explaining why on the first attempt — rather than accepting text into a buffer whose Save button is then disabled. Accepting typing that can never be saved is a worse lie than not accepting it. |
+
+### Saving and the status strip (#374; NFR-REL-01, US-07)
+
+The editor saves at least every 2 s while the user types, so a success is not news. The strip has no `Saved`, `Unsaved` or `Saving…`; where the rest of this file names one, read "the dot stays" for `Unsaved` and "nothing" for the others.
+
+| Event | Strip | Screen reader |
+|---|---|---|
+| A save succeeds, automatic or by command | No new message. Any "not saved" message still showing is removed; other messages stay | Nothing |
+| The buffer becomes clean without a save (a conflict settled by taking the disk's text) | The same removal | Nothing |
+| A save fails (`rejected`, an I/O error included) or is refused (`refused`) | The message, as today, again at each retry | `Not saved. The status bar says why.` once, politely, per failure episode |
+| A save finds the file changed (`stale`) | The message, as today | Nothing added: a merge is silent, and the conflict notice announces itself |
+
+- **"Not saved" messages** are the ones `onSaveOutcome` puts up for `stale`, `refused` and `rejected`, the "your unsaved text could not be saved" message after a note comes back, and `not opened: the current note has changes that could not be saved yet`. A theme, keybinding, link or "approximate location" message is left alone.
+- **A failure episode** starts at the first failure and ends at the next success or clean buffer. Retries inside it announce nothing, whatever their error text says.
+- **The live region** is its own visually hidden `role="status"` node, always mounted, emptied when the episode ends. The strip's message span is not made a live region.
+- **The lasting sign is the dirty dot.** It shows while text is unsaved, so with no dot and no "not saved" message the text is on disk. No new sign is added. Two gaps are left to P5 (NFR-USE-02): the dot is not seen with the tree hidden or the row scrolled away, and it has no accessible name. A failure does not depend on it, since the strip is always shown.
 
 ### Save refused (`StaleHash`) — the sequencing, restated from ADR-0016 §2, and why it can't hang
 
