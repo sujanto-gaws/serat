@@ -17,7 +17,9 @@
 //! (§3.1.2 step 3). Sync tools touch mtimes constantly without changing bytes, and the
 //! gate discards those for the price of a read and a hash. [`index_paths`] also asks
 //! the caller's echo test first, so a write Serat made itself and has already
-//! submitted is not parsed a second time.
+//! submitted is not parsed a second time. A match alone is not enough to skip it: the
+//! row has to hold those bytes too, since something submitted after the save may have
+//! replaced or removed it (architecture §3.2, task #406).
 //!
 //! # Which side of ADR-0011 each is on
 //!
@@ -36,7 +38,8 @@
 //!
 //! [`index_paths`]: Reconciler::index_paths
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::Bound::{Excluded, Included};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -193,8 +196,9 @@ impl Reconciler {
     /// present means hash it, and parse and submit it only if it is not already what
     /// the index holds. `is_echo` is asked first with the path and the hash, and should
     /// be `|path, hash| vault.echo().take_echo(path, hash)`: it consumes the entry, so
-    /// it is asked once per file, and a `true` answer skips the file because the save
-    /// path already submitted exactly these bytes at exactly this path.
+    /// it is asked once per file. A `true` answer says the save path submitted exactly
+    /// these bytes at exactly this path; the file is skipped if the row still holds
+    /// them, and indexed like any change if not.
     ///
     /// Call it with whatever the queue has accumulated (`WorkQueue::drain`) rather
     /// than once per path. It ends in one `flush`, so when it returns the changes are
@@ -224,6 +228,7 @@ impl Reconciler {
         self.health.set_round_phase(RoundPhase::Lookup);
         // Everything the round needs from the index, read and closed before the first
         // file: a read can take seconds, and a rebuild waits for the connection (#389).
+        // For each path, its own row and what the index holds beneath it.
         let looked_up = {
             let reader = self.reader()?;
             paths
@@ -232,31 +237,55 @@ impl Reconciler {
                 .collect::<Result<Vec<_>, IndexError>>()?
         };
         let mut flushed = 0;
+        // The files this batch has found so far, and what it has removed.
+        let mut found: BTreeMap<&str, &VaultPath> = BTreeMap::new();
+        let mut removed: HashSet<VaultPath> = HashSet::new();
         for (path, (known, mut gone)) in paths.iter().zip(looked_up) {
             self.pace(&outcome, &mut flushed)?;
             self.health.set_round_phase(RoundPhase::Lookup);
-            match self.submit(source, parser, path, known.as_ref(), Some(is_echo))? {
+            // A row this batch has removed is no row: the same bytes back are indexed.
+            let known = known.filter(|_| !removed.contains(path));
+            // Nor can the row vouch for an echo while that removal may be queued.
+            let echo = (!removed.contains(path)).then_some(is_echo);
+            match self.submit(source, parser, path, known.as_ref(), echo)? {
                 Step::Gone { not_found: false } => {
                     // It exists and cannot be read now (permissions, a sharing
                     // violation, a symlink, a directory in its place). That is not a
                     // delete: the row stays, and the next walk decides.
                     outcome.unreadable += 1;
+                    continue;
                 }
                 Step::Gone { not_found: true } => {
-                    // The path itself, and everything beneath it: a directory that
-                    // was deleted or renamed away arrives here as the path of the
-                    // directory, which the index knows only by its children.
-                    if known.is_some() {
+                    if known.is_some() || found.contains_key(path.as_str()) {
                         gone.push(path.clone());
                     }
-                    self.health.set_round_phase(RoundPhase::Submit);
-                    for victim in gone {
-                        self.writer
-                            .submit_blocking(IndexOp::Remove { path: victim })?;
-                        outcome.removed += 1;
-                    }
                 }
-                Step::Done(step) => outcome.absorb(step),
+                Step::Done(step) => {
+                    removed.remove(path);
+                    found.insert(path.as_str(), path);
+                    outcome.absorb(step);
+                }
+            }
+            // Nothing is beneath a path that is gone, or one that is a file: a directory
+            // that was deleted or renamed away arrives as the path of the directory,
+            // which the index knows only by its children.
+            let (from, to) = (format!("{}/", path.as_str()), format!("{}0", path.as_str()));
+            let beneath = (Included(from.as_str()), Excluded(to.as_str()));
+            gone.extend(
+                found
+                    .range::<str, _>(beneath)
+                    .map(|(_, &file)| file.clone()),
+            );
+            // Submitted now, never held back: the writer takes its queue in order, so a
+            // removal sent after later reads would undo a save made during them.
+            for victim in gone {
+                if removed.insert(victim.clone()) {
+                    self.pace(&outcome, &mut flushed)?;
+                    self.health.set_round_phase(RoundPhase::Submit);
+                    self.writer
+                        .submit_blocking(IndexOp::Remove { path: victim })?;
+                    outcome.removed += 1;
+                }
             }
         }
         self.finish(outcome)
@@ -481,6 +510,35 @@ impl Reconciler {
         Ok(outcome)
     }
 
+    /// Whether the row for `path` holds these bytes as this kind. `known`, the row as
+    /// the round first read it, answers for most; else the row is read again, and once
+    /// more after the writer has applied what is queued (architecture §3.2, task #406).
+    fn index_has(
+        &self,
+        path: &VaultPath,
+        known: Option<&Row>,
+        hash: &str,
+        kind: NoteKind,
+    ) -> Result<bool, IndexError> {
+        // The kind is compared as the hash gate compares it: a row of the other kind is
+        // not what indexing this file would give. No test covers that comparison.
+        let holds = |row: Option<&Row>| row.is_some_and(|row| row.hash == hash && row.kind == kind);
+        if holds(known) {
+            return Ok(true);
+        }
+        // Each reader is closed at once, before the flush too (#389). The look before
+        // it spares a flush for each of many saves made since the round read its rows.
+        // No test covers that look: without it the answer is the same, only later.
+        let look =
+            || -> Result<bool, IndexError> { Ok(holds(row(&*self.reader()?, path)?.as_ref())) };
+        if look()? {
+            return Ok(true);
+        }
+        self.health.set_round_phase(RoundPhase::Flush);
+        self.writer.flush()?;
+        look()
+    }
+
     /// Read one path and submit it if it is not already what the index holds.
     fn submit(
         &self,
@@ -515,7 +573,9 @@ impl Reconciler {
         let mut outcome = Outcome::default();
         // The echo is keyed by (path, hash): a copy of a just-saved note at another
         // path carries the same hash and does not match.
-        if is_echo.is_some_and(|is_echo| is_echo(path, hash)) {
+        if is_echo.is_some_and(|is_echo| is_echo(path, hash))
+            && self.index_has(path, known, &hash.to_hex(), loaded.meta.kind)?
+        {
             outcome.unchanged = 1;
             return Ok(Step::Done(outcome));
         }
@@ -999,6 +1059,73 @@ mod tests {
             "accepted {accepted} saves before the refusal"
         );
         drop(held);
+        handle.close().expect("close");
+    }
+
+    /// A source that saves the note it is asked for, as the save path does, and then
+    /// reads it.
+    struct SavesInLoad {
+        vault: DiskVault,
+        root: PathBuf,
+        writer: WriterHandle,
+    }
+
+    impl NoteSource for SavesInLoad {
+        fn entries(&self) -> Result<Vec<SourceEntry>, serat_core::VaultError> {
+            self.vault.entries()
+        }
+
+        fn load(&self, path: &VaultPath) -> Result<serat_core::LoadedNote, serat_core::VaultError> {
+            std::fs::write(self.root.join(path.as_str()), "# A, saved\n").expect("save");
+            let (parser, echo) = (LineParser::default(), SpyEcho::default());
+            crate::incremental::apply(&self.writer, &self.vault, &parser, &echo, path)
+                .expect("apply");
+            self.vault.load(path)
+        }
+    }
+
+    /// Task #406: a round that meets the echo of a save the writer has not committed
+    /// waits for the commit; it does not index the note a second time.
+    #[test]
+    fn an_echo_of_an_uncommitted_save_is_waited_for() {
+        let dir = tempfile::tempdir().expect("temp");
+        let root = dir.path().join("vault");
+        let index = dir.path().join("index");
+        std::fs::create_dir_all(&root).expect("mkdir");
+        std::fs::write(root.join("a.md"), "# A\n").expect("write");
+        let parser = LineParser::default();
+        crate::rebuild::rebuild(&DiskVault::new(&root), &parser, &root, &index).expect("rebuild");
+        let handle = IndexHandle::open(&index).expect("open");
+        let health = handle.wal_health();
+        let reconciler = Reconciler::new(&handle);
+        let source = SavesInLoad {
+            vault: DiskVault::new(&root),
+            root: root.clone(),
+            writer: handle.writer(),
+        };
+        // Declared after the handle: a failed assertion releases it before the close.
+        let held = handle.commit_gate().hold();
+        let round = std::thread::spawn(move || {
+            let a = VaultPath::new("a.md").expect("path");
+            reconciler.index_paths(&source, &LineParser::default(), &|_, _| true, &[a])
+        });
+
+        assert!(
+            held.wait_reached(Duration::from_secs(30)),
+            "the save's commit"
+        );
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while health.activity().round_phase != Some(RoundPhase::Flush) {
+            assert!(Instant::now() < deadline, "the round never waited");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // The phase is set just before the flush. A round that did not wait there
+        // would by now have looked, and found the old row.
+        std::thread::sleep(Duration::from_millis(200));
+        drop(held);
+
+        let outcome = round.join().expect("join").expect("index_paths");
+        assert_eq!(outcome.upserted, 0);
         handle.close().expect("close");
     }
 }

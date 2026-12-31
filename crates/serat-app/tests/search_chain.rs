@@ -532,15 +532,16 @@ fn check(cases: &BTreeMap<&str, Value>) {
     assert!((511..=512).contains(&path.len()), "{}", path.len());
     assert!(path.contains(" \u{203A} é"));
 
-    // TC-200: two rows, two places, the two sheet names cut to the same 255 bytes.
+    // TC-200: two rows, two places; the two sheet names cut to the same 255 bytes, so
+    // the second has its own ending (#383).
     let twins = items(&cases["twin_sheets"]["answer"]);
     let mut places: Vec<_> = twins.iter().map(cells).collect();
     places.sort();
     assert_eq!(
         places,
         [
-            (Some("S".repeat(255)), "A10:B10".to_owned()),
             (Some("S".repeat(255)), "A1:B1".to_owned()),
+            (Some(format!("{}~2", "S".repeat(253))), "A10:B10".to_owned()),
         ]
     );
     assert_ne!(

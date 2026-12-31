@@ -102,6 +102,32 @@ pub struct VaultThread {
     handle: Option<std::thread::JoinHandle<()>>,
     /// The watcher's queue, which the application may also feed.
     queue: Arc<WorkQueue>,
+    watch: Rewatch,
+}
+
+/// Asks the vault thread to start the platform watch again (task #394).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Rewatch {
+    asked: Arc<AtomicBool>,
+    /// Ends the watch without starting another, as an unplugged drive does.
+    #[cfg(test)]
+    end: Arc<AtomicBool>,
+}
+
+impl Rewatch {
+    /// At the top of its next turn, the thread drops its watch, starts a new one and
+    /// has the whole vault compared, unless the folder is no longer the vault's.
+    pub(crate) fn ask(&self) {
+        self.asked.store(true, Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn end_watch(&self) {
+        self.end.store(true, Ordering::SeqCst);
+        while self.end.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
 }
 
 impl VaultThread {
@@ -141,6 +167,8 @@ impl VaultThread {
         let thread_stop = Arc::clone(&stop);
         let queue = Arc::new(WorkQueue::new());
         let thread_queue = Arc::clone(&queue);
+        let watch = Rewatch::default();
+        let thread_watch = watch.clone();
 
         let handle = std::thread::Builder::new()
             .name("serat-vault".to_owned())
@@ -150,6 +178,7 @@ impl VaultThread {
                     &on_stage,
                     &thread_stop,
                     &thread_queue,
+                    &thread_watch,
                     live.as_deref(),
                 );
             })?;
@@ -158,6 +187,7 @@ impl VaultThread {
             stop,
             handle: Some(handle),
             queue,
+            watch,
         })
     }
 
@@ -166,6 +196,11 @@ impl VaultThread {
     #[must_use]
     pub fn queue(&self) -> Arc<WorkQueue> {
         Arc::clone(&self.queue)
+    }
+
+    /// The handle that asks for a new watch.
+    pub(crate) fn rewatch(&self) -> Rewatch {
+        self.watch.clone()
     }
 
     /// Ask the thread to stop and wait for it, for at most `deadline`. Returns whether it
@@ -236,10 +271,10 @@ fn run<F: Fn(Stage)>(
     on_stage: &F,
     stop: &AtomicBool,
     queue: &Arc<WorkQueue>,
+    watch: &Rewatch,
     live: Option<&dyn Live>,
 ) {
-    // 1. Watcher first. A failure is reported and is not fatal.
-    let watcher = match Watcher::start(vault, Arc::clone(queue), WatcherConfig::default()) {
+    let start = || match Watcher::start(vault, Arc::clone(queue), WatcherConfig::default()) {
         Ok(watcher) => {
             on_stage(Stage::WatcherRegistered);
             Some(watcher)
@@ -249,12 +284,29 @@ fn run<F: Fn(Stage)>(
             None
         }
     };
+    // 1. Watcher first. A failure is reported and is not fatal.
+    let mut watcher = start();
 
     // 2. Then consume, so the queue does not fill and latch an overflow that would be
     //    reported as data loss when in fact there is no consumer yet (P0 finding F-11
     //    is about the recovery path; this is about not manufacturing the condition).
     let mut next_due: Option<Instant> = None;
     while !stop.load(Ordering::Relaxed) {
+        #[cfg(test)]
+        if watch.end.load(Ordering::SeqCst) {
+            drop(watcher.take());
+            watch.end.store(false, Ordering::SeqCst);
+        }
+        if watch.asked.swap(false, Ordering::SeqCst)
+            && crate::index::check_folder(vault.root(), vault.identity()).is_ok()
+        {
+            // Watch first, then compare: nothing falls between the two.
+            drop(watcher.take());
+            watcher = start();
+            if let Some(live) = live {
+                live.rescan_required();
+            }
+        }
         let wait = next_due.map_or(IDLE_TICK, |due| {
             due.saturating_duration_since(Instant::now()).min(IDLE_TICK)
         });

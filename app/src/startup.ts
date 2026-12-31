@@ -164,7 +164,7 @@ export function schedulePaintMark(store: VaultStore): Promise<number | null> {
         raf2Ms,
         navDomContentLoadedMs: readNavDomContentLoadedMs(),
       });
-      store.setMark(
+      store.setPaintLine(
         n === 1 ? `painted ${ms.toFixed(1)} ms` : `painted ${ms.toFixed(1)} ms (retried ${n - 1})`,
       );
       return ms;
@@ -177,10 +177,10 @@ export function schedulePaintMark(store: VaultStore): Promise<number | null> {
         // timestamp. That is a refusal of this pair, not of the page; ask for a new
         // pair. The guard is unchanged: each attempt is a command call and the Rust
         // side prints each refusal under the trace env.
-        store.setMark(`paint attempt ${n} refused (frame gate), retrying: ${JSON.stringify(err)}`);
+        store.setPaintLine(`paint attempt ${n} refused (frame gate), retrying: ${JSON.stringify(err)}`);
         return attempt(n + 1);
       }
-      store.setMark(
+      store.setPaintLine(
         `paint mark failed after ${n} attempt${n === 1 ? "" : "s"}: ${JSON.stringify(err)}`,
       );
       return null;
@@ -239,7 +239,7 @@ export async function hydrateBuffer(
     // buffer, so it is legible as one rather than looking like a dropped read.
     await paintMark;
     const ms = await markVaultUsable(null);
-    store.appendMark(`usable ${ms.toFixed(1)} ms`);
+    store.setUsableLine(`usable ${ms.toFixed(1)} ms`);
     return;
   }
 
@@ -255,5 +255,5 @@ export async function hydrateBuffer(
 
   await paintMark;
   const ms = await markVaultUsable(store.openNote);
-  store.appendMark(`usable ${ms.toFixed(1)} ms`);
+  store.setUsableLine(`usable ${ms.toFixed(1)} ms`);
 }

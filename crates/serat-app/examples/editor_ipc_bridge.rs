@@ -17,7 +17,8 @@
 //! Protocol: `POST /invoke/<command>` with the JSON the front end would pass to
 //! `invoke(command, payload)` (`{"args": {...}}`); the answer is `200` with the command's
 //! result as JSON, or `200` with `{"__error": <IpcError>}`. `GET /stats` returns per-command
-//! counts and p50/p95/max milliseconds measured inside the bridge. On start the bridge prints
+//! counts and p50/p95/max milliseconds measured inside the bridge. `GET /events` waits up to 2 s
+//! for `index://changed` and returns the generations not yet taken (task #374). On start the bridge prints
 //! one line, `READY <port> <token>`, to stdout. It exits when stdin closes.
 //!
 //! **It is a write-capable server and is locked down accordingly** (review of task #61):
@@ -30,12 +31,12 @@
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use serat_app::cli::Boot;
 use serat_app::ipc::{
-    FlushAckArgs, IndexState, NoteBufferArgs, NotePathArgs, OpenVaultArgs, ReadFileArgs,
+    FlushAckArgs, IndexState, NoteBufferArgs, NotePathArgs, OpenVaultArgs, QueryArgs, ReadFileArgs,
     RebaseBufferArgs, ResolveLinksArgs, SavePatchArgs, WriteFileArgs,
 };
 use serat_app::settings::Settings;
@@ -45,6 +46,21 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 type Stats = Arc<Mutex<BTreeMap<String, Vec<f64>>>>;
+
+/// The `index://changed` generations not yet collected by the page (task #374). The application
+/// pushes this event to its webview; here the page asks, and the request waits for one.
+type Changed = Arc<(Mutex<Vec<u64>>, Condvar)>;
+
+fn take_changed(changed: &Changed) -> Value {
+    let (queue, arrived) = &**changed;
+    let guard = queue
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (mut guard, _) = arrived
+        .wait_timeout_while(guard, Duration::from_secs(2), |q| q.is_empty())
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    json!(std::mem::take(&mut *guard))
+}
 
 fn args<T: DeserializeOwned>(payload: &Value) -> Result<T, String> {
     serde_json::from_value(payload.get("args").cloned().unwrap_or(Value::Null))
@@ -102,6 +118,16 @@ fn dispatch(state: &AppState, command: &str, payload: &Value) -> Value {
         // Task #181: the editor's link reads are real commands now, so the real-IPC arm
         // runs them through serat-app instead of answering null (which the resolver
         // cannot read as a list).
+        // Task #374: the backlinks pane re-reads its list on every `index://changed`.
+        "backlinks" => match args::<NotePathArgs>(payload) {
+            Ok(a) => answer(state.backlinks(a)),
+            Err(e) => bad(e),
+        },
+        // Task #374: a visible query block runs again on every `index://changed`.
+        "query" => match args::<QueryArgs>(payload) {
+            Ok(a) => answer(state.query(&a)),
+            Err(e) => bad(e),
+        },
         "resolve_links" => match args::<ResolveLinksArgs>(payload) {
             Ok(a) => answer(state.resolve_links(&a)),
             Err(e) => bad(e),
@@ -172,7 +198,14 @@ fn respond(stream: &mut TcpStream, status: &str, body: &str, origin: Option<&str
     let _ = stream.write_all(body.as_bytes());
 }
 
-fn serve(mut stream: TcpStream, state: &AppState, stats: &Stats, token: &str, port: u16) {
+fn serve(
+    mut stream: TcpStream,
+    state: &AppState,
+    stats: &Stats,
+    changed: &Changed,
+    token: &str,
+    port: u16,
+) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let Ok(clone) = stream.try_clone() else {
         return;
@@ -229,6 +262,13 @@ fn serve(mut stream: TcpStream, state: &AppState, stats: &Stats, token: &str, po
             &stats_json(stats).to_string(),
             origin,
         );
+    } else if method == "GET" && path == "/events" {
+        respond(
+            &mut stream,
+            "200 OK",
+            &take_changed(changed).to_string(),
+            origin,
+        );
     } else if let (true, Some(command)) = (method == "POST", path.strip_prefix("/invoke/")) {
         let payload: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
         // Task #172: with `serat-vault`'s `phase-timing` (on in any debug build of the bridge and with
@@ -250,6 +290,27 @@ fn serve(mut stream: TcpStream, state: &AppState, stats: &Stats, token: &str, po
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.entry(command.to_owned()).or_default().push(ms);
+        // Refused saves are counted apart (task #374): a count of calls is not a count of saves.
+        if command == "save_patch" && result.get("__error").is_some() {
+            guard
+                .entry("save_patch.refused".to_owned())
+                .or_default()
+                .push(ms);
+        }
+        // And refused queries: an answer that is an error did not run the statement.
+        if command == "query" && result.get("__error").is_some() {
+            guard
+                .entry("query.refused".to_owned())
+                .or_default()
+                .push(ms);
+        }
+        // And backlinks reads that brought no list: an error, or an index that is not ready.
+        if command == "backlinks" && result["kind"] != "ready" {
+            guard
+                .entry("backlinks.refused".to_owned())
+                .or_default()
+                .push(ms);
+        }
         // A refused save stops part-way; its partial phases would skew the table.
         if result.get("__error").is_none() {
             for (index, phase) in phases.iter().enumerate() {
@@ -295,6 +356,16 @@ fn main() {
         Boot::default(),
         Settings::default(),
     ));
+    let changed: Changed = Arc::default();
+    let sink = Arc::clone(&changed);
+    state.events.install_changed(move |event| {
+        let (queue, arrived) = &*sink;
+        queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(event.generation);
+        arrived.notify_all();
+    });
     state
         .open_vault(OpenVaultArgs { root })
         .expect("open the vault");
@@ -319,6 +390,7 @@ fn main() {
     let stats: Stats = Arc::default();
     for stream in listener.incoming().flatten() {
         let (state, stats, token) = (Arc::clone(&state), Arc::clone(&stats), token.clone());
-        std::thread::spawn(move || serve(stream, &state, &stats, &token, port));
+        let changed = Arc::clone(&changed);
+        std::thread::spawn(move || serve(stream, &state, &stats, &changed, &token, port));
     }
 }

@@ -180,6 +180,27 @@ pub struct OpenVaultArgs {
     pub root: String,
 }
 
+/// Arguments to `retry_index`.
+///
+/// `retry_index(args: RetryIndexArgs) -> Result<(), IpcError>`
+///
+/// Try an unavailable index again, inside the open vault: the vault is not closed, its
+/// id stays, no `vault://opened` is sent and the editor is not touched (task #394;
+/// FR-VLT-04, NFR-REL-01, NFR-USE-02; architecture.md 3.4, *Trying an unavailable index
+/// again*). The reply means the try has started, or that there was nothing to do
+/// because the state is not [`IndexState::Unavailable`]. The first status of a try is
+/// `Opening`; how it ends comes on `index://status`, and a `Ready` is followed by one
+/// `index://changed`.
+///
+/// The only error is [`IpcError::VaultNotFound`]: `vault_id` is not the open vault's.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct RetryIndexArgs {
+    /// The open vault's id, so that a press which arrives after a switch does not
+    /// restart the other vault's index.
+    pub vault_id: String,
+}
+
 // `choose_vault() -> Result<Option<VaultOpened>, IpcError>` (task #151, US-01; takes no
 // arguments, so it has no type of its own).
 //
@@ -421,6 +442,15 @@ pub struct IndexStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub not_local: Option<u32>,
+    // RULED, NOT BUILT (task #402; US-05, FR-NAV-01, FR-VLT-01):
+    //
+    //     /// How many notes the index holds by name only because Serat could not read
+    //     /// them, or could not make sense of what it read (`UnreadReason`). Present only while `state` is `Ready` and the notes have been counted;
+    //     /// absent means "not counted", and `Some(0)` means there are none. Sent again
+    //     /// when it changes.
+    //     #[serde(default, skip_serializing_if = "Option::is_none")]
+    //     #[ts(optional)]
+    //     pub unread_notes: Option<u32>,
     /// Whether text is being extracted from binaries (task #294; FR-BIN-07, FR-BIN-10,
     /// NFR-USE-03, ADR-0024 Amendment 3). Absent until the extraction queue has been
     /// started, which is after the index is `Ready` and caught up, and with no vault
@@ -682,11 +712,12 @@ pub enum IndexState {
         walk_complete: bool,
     },
 
-    /// The index cannot be built here — the directory is read-only, the disk is
-    /// full, or a rebuild has now failed twice in one session (§3.4). Search and
+    /// The index cannot be used: another session or program holds it, the directory
+    /// is read-only, the disk is full, or a rebuild failed (§3.4). Search and
     /// queries are unavailable and the vault remains fully editable, which is
-    /// design goal 1 doing its job. This is the one index state the user has to
-    /// act on, so it carries what they need to act with.
+    /// design goal 1 doing its job. Serat does not try again by itself; the user may,
+    /// with `retry_index`. This is the one index state the user has to act on, so it
+    /// carries what they need to act with.
     Unavailable {
         /// Operator-readable explanation.
         message: String,
@@ -894,6 +925,27 @@ pub enum IpcError {
         path: String,
         /// The operating system's message, for the user.
         message: String,
+        // RULED, NOT BUILT (task #399; NFR-REL-01, FR-VLT-04; architecture.md 3.4, *When the
+        // vault folder goes away while the vault is open*, rules 5 and 6):
+        //
+        //     /// Set only where the page has words of its own for the cause. Absent for every
+        //     /// other error, a full disk for example, which keeps its own words. The page
+        //     /// goes by this field and never by the text of `message`.
+        //     #[serde(default, skip_serializing_if = "Option::is_none")]
+        //     #[ts(optional)]
+        //     cause: Option<IoCause>,
+        //
+        // with, in snake_case on the wire:
+        //
+        //     pub enum IoCause {
+        //         /// There is no folder at the vault's path.
+        //         VaultFolderMissing,
+        //         /// There is one, and Serat cannot tell that it is this vault.
+        //         VaultFolderNotRecognised,
+        //         /// `accept_vault_folder` only (second cut): no open note that was in the
+        //         /// vault, so nothing to check the folder with. Nothing was done.
+        //         NoNoteToCheck,
+        //     }
     },
 
     /// `read_asset_range` only: the asset changed since the load began.
@@ -1857,6 +1909,32 @@ pub struct NotLocalList {
     /// The page asked for.
     pub entries: Vec<NotLocalEntry>,
 }
+
+// ============================================================================
+// Notes Serat could not read. RULED, NOT BUILT (task #402; US-05, FR-NAV-01, FR-VLT-01;
+// architecture.md 3.1.2 *Ruling (task #402)*)
+// ============================================================================
+//
+//     /// The most entries one `unread_notes_list` page holds; a larger `limit` is cut to it.
+//     pub const UNREAD_NOTES_LIST_MAX: u32 = 500;
+//
+//     /// `unread_notes_list(args: UnreadNotesListArgs) -> Result<IndexRead<UnreadNotesList>, IpcError>`
+//     ///
+//     /// The list behind `IndexStatus::unread_notes`, ordered by path in byte order. An
+//     /// index read, so it answers `NotReady` until the index is `Ready`. Reads no note.
+//     /// Two notes can change places while the count stays the same, so an open list is
+//     /// asked for again on `index://changed`, not only when the count moves.
+//     pub struct UnreadNotesListArgs { pub offset: u32, pub limit: u32 }
+//
+//     /// `parser_failed` | `not_utf8` | `not_readable` on the wire. `not_readable`: the disk
+//     /// refused (no permission, a lock, an I/O error; task #404); it may have ended since.
+//     /// Closed: a new reason is a new index version.
+//     pub enum UnreadReason { ParserFailed, NotUtf8, NotReadable }
+//
+//     pub struct UnreadNote { pub path: String, pub reason: UnreadReason }
+//
+//     /// `total` is every such note, from the same read as the page.
+//     pub struct UnreadNotesList { pub total: u32, pub entries: Vec<UnreadNote> }
 
 /// `hydrate(args: HydrateArgs) -> Result<Hydrated, IpcError>` and
 /// `hydrate_cancel(args: HydrateArgs) -> Result<(), IpcError>`

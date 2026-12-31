@@ -79,6 +79,10 @@
 .overlay-row.unavailable[aria-selected="true"] .main {
   color: var(--serat-text-secondary); /* its reason must stay readable on the selected ground */
 }
+/* The matched letters take the row's grey and keep their weight: the accent is for commands that can run. */
+.overlay-row.unavailable .hit {
+  color: inherit;
+}
 .overlay-empty {
   padding: 10px 14px;
   color: var(--serat-text-secondary);

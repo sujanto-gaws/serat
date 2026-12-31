@@ -43,7 +43,7 @@ use std::time::{Duration, Instant};
 use serat_core::{IndexError, LoadedNote, NoteSource, SourceEntry, VaultError, VaultPath};
 use serat_index::external::{CatchUp, ChangeSignal, Outcome, Reconciler};
 use serat_parse::CommonMarkParser;
-use serat_vault::Vault;
+use serat_vault::{BulkRead, Vault};
 
 use crate::index::IndexHandleSlot;
 use crate::ipc::{IndexChanged, IndexState};
@@ -53,6 +53,9 @@ use crate::vault::Latch;
 /// Paths held while the index has no handle, before the consumer gives up listing them
 /// and asks for a catch-up instead.
 const DEFERRED_CAP: usize = 4096;
+
+/// How long after a read gave up on a leased file it is tried again.
+const LEASE_RETRY: Duration = Duration::from_secs(60);
 
 /// `index://changed`, throttled (architecture 3.1 step 6) and numbered.
 ///
@@ -250,7 +253,15 @@ impl Journal {
 struct Stoppable<'a> {
     vault: &'a Vault,
     stop: &'a AtomicBool,
+    /// Set for a catch-up, whose waits for leased files share one allowance.
+    bulk: Option<BulkRead<'a>>,
+    /// Run once, before the next file is read.
+    #[cfg(test)]
+    before_load: &'a Mutex<Option<LoadHook>>,
 }
+
+#[cfg(test)]
+type LoadHook = Box<dyn FnOnce(&Vault) + Send>;
 
 impl NoteSource for Stoppable<'_> {
     fn entries(&self) -> Result<Vec<SourceEntry>, VaultError> {
@@ -264,7 +275,17 @@ impl NoteSource for Stoppable<'_> {
                 message: "the vault is closing".to_owned(),
             });
         }
-        self.vault.load(path)
+        #[cfg(test)]
+        {
+            let hook = self.before_load.lock().expect("hook").take();
+            if let Some(hook) = hook {
+                hook(self.vault);
+            }
+        }
+        match &self.bulk {
+            Some(bulk) => bulk.load(path),
+            None => self.vault.load(path),
+        }
     }
 }
 
@@ -554,6 +575,8 @@ pub struct Indexer {
     /// The catch-up found no index handle yet and owes a rescan; the hook runs once that
     /// rescan has run (task #69), so an unclean open cannot skip its background check.
     hook_owed: AtomicBool,
+    #[cfg(test)]
+    before_load: Mutex<Option<LoadHook>>,
 }
 
 impl std::fmt::Debug for Indexer {
@@ -577,6 +600,8 @@ impl Indexer {
             activity: Arc::new(crate::quick_check::Activity::new()),
             after_catch_up: Mutex::new(None),
             hook_owed: AtomicBool::new(false),
+            #[cfg(test)]
+            before_load: Mutex::new(None),
         }
     }
 
@@ -611,6 +636,26 @@ impl Indexer {
         Stoppable {
             vault: &self.vault,
             stop: &self.stop,
+            bulk: None,
+            #[cfg(test)]
+            before_load: &self.before_load,
+        }
+    }
+
+    fn bulk_source(&self) -> Stoppable<'_> {
+        Stoppable {
+            bulk: Some(self.vault.bulk()),
+            ..self.source()
+        }
+    }
+
+    /// Read again the files that were given up on because another process held a lease
+    /// on them, `age` or longer ago (task #388). Nothing else would: the end of a lease
+    /// changes no file and raises no event.
+    pub(crate) fn retry_leased(&self, age: Duration) {
+        let paths = self.vault.leased_since(age);
+        if !paths.is_empty() {
+            self.index_paths_from(&self.bulk_source(), &paths);
         }
     }
 
@@ -657,6 +702,10 @@ impl Indexer {
 
     /// One drained batch of watcher paths (architecture 3.1.2 step 1).
     pub fn index_paths(&self, paths: &[VaultPath]) {
+        self.index_paths_from(&self.source(), paths);
+    }
+
+    fn index_paths_from(&self, source: &Stoppable<'_>, paths: &[VaultPath]) {
         if paths.is_empty() || self.stopped() {
             return;
         }
@@ -671,7 +720,7 @@ impl Indexer {
         let parser = CommonMarkParser::new();
         let vault = &*self.vault;
         self.settle(reconciler.index_paths(
-            &self.source(),
+            source,
             &parser,
             &|path, hash| vault.echo().take_echo(path, hash),
             paths,
@@ -731,7 +780,7 @@ impl Indexer {
             Ok(entries) => {
                 let parser = CommonMarkParser::new();
                 self.settle(reconciler.catch_up(
-                    &self.source(),
+                    &self.bulk_source(),
                     &parser,
                     &entries,
                     CatchUp::PathsAndMtime,
@@ -760,6 +809,7 @@ impl Indexer {
     /// that a failed reconciliation left owed. Called on the consumer's tick; a no-op
     /// until a handle exists.
     pub fn retry_deferred(&self) {
+        self.retry_leased(LEASE_RETRY);
         {
             let deferred = self.deferred();
             if deferred.paths.is_empty() && !deferred.rescan {
@@ -860,7 +910,7 @@ impl Indexer {
             eprintln!("serat: the previous session did not close cleanly; comparing mtimes");
         }
         self.settle(reconciler.catch_up(
-            &self.source(),
+            &self.bulk_source(),
             &parser,
             entries,
             CatchUp::PathsAndMtime,
@@ -925,6 +975,7 @@ impl Indexer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serat_core::IndexWriter as _;
     use serat_index::IndexHandle;
 
     fn vault_dir(name: &str) -> std::path::PathBuf {
@@ -1057,19 +1108,24 @@ mod tests {
         indexer.catch_up(&walk(&indexer));
         let announced = seen.lock().expect("seen").len();
 
-        std::fs::write(dir.join("a.md"), "# a, saved by us\n").expect("edit");
-        let hash = indexer.vault.read(&p("a.md")).expect("read").meta.hash;
-        // The save path recorded this (path, hash) after its own submit.
-        indexer.vault.echo().record(&p("a.md"), hash);
+        // The save is made after the round has read its rows: committed before it, the
+        // hash gate alone would skip the file.
+        let (slot, saved) = (Arc::clone(&indexer.slot), dir.join("a.md"));
+        *indexer.before_load.lock().expect("hook") = Some(Box::new(move |vault: &Vault| {
+            std::fs::write(&saved, "# a, saved by us\n").expect("edit");
+            let slot = slot.lock().expect("slot");
+            let handle = slot.as_ref().expect("handle");
+            handle
+                .apply(vault, &CommonMarkParser::new(), vault, &p("a.md"))
+                .expect("apply");
+            // A second index of the file would then be a commit of its own.
+            handle.writer().flush().expect("flush");
+        }));
         indexer.index_paths(&[p("a.md")]);
         assert_eq!(
             seen.lock().expect("seen").len(),
-            announced,
-            "the echo was consumed"
-        );
-        assert!(
-            hash_of(&dir, "a.md").is_none_or(|h| h != hash.to_hex()),
-            "nothing was submitted for the echo"
+            announced + 1,
+            "the save's commit is the only one"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

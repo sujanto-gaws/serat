@@ -23,6 +23,7 @@ import type { SwitcherQueryArgs } from "@/ipc/generated/SwitcherQueryArgs";
 import { defaultLinkIpc } from "@/ipc/linkAdapter";
 import { createSwitcherQuerier, type SwitcherQueryFn } from "@/ipc/switcherQuery";
 import { splitBySpans, type Piece } from "@/overlays/fuzzy";
+import { returnFocus } from "@/overlays/returnFocus";
 import { folderOf, titleOf } from "@/panes/text";
 
 const props = withDefaults(
@@ -37,6 +38,8 @@ const props = withDefaults(
 const emit = defineEmits<{
   open: [payload: { path: string; newTab: boolean; heading: { text: string; byteStart: number } | null }];
   close: [];
+  /** Closed, and focus cannot go back where it came from: the host has the editor's own `focus()`. */
+  "focus-document": [];
 }>();
 
 /** Empty query: the core answers with the most frecent notes (most recent by mtime without history). */
@@ -203,12 +206,12 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   alive = false;
-  if (restoreFocus && origin && origin.isConnected) origin.focus();
+  if (restoreFocus && !returnFocus(origin)) emit("focus-document");
 });
 </script>
 
 <template>
-  <div class="overlay-scrim" data-testid="quick-switcher" @mousedown.self="dismiss">
+  <div class="overlay-scrim" data-testid="quick-switcher" @mousedown.self.prevent="dismiss">
     <div ref="card" class="overlay-card" @focusout="onFocusout">
       <input
         ref="input"

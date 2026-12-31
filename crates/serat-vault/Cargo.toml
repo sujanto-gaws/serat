@@ -18,6 +18,11 @@ notify = { workspace = true }
 [target.'cfg(windows)'.dependencies]
 winapi-util = "0.1"
 
+# `O_NONBLOCK`, so that opening a named pipe in the vault does not wait for a writer
+# (task #388). Already in Cargo.lock.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 tempfile = { workspace = true }
 

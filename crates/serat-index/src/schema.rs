@@ -139,7 +139,9 @@ pub(crate) const SYNCHRONOUS_NORMAL: &str = "NORMAL";
 pub(crate) const SYNCHRONOUS_FULL: &str = "FULL";
 /// How long a connection waits on a lock.
 const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(5000);
-/// How long closing waits for a checkpoint that a reader is holding up.
+/// How long closing waits for a lock: for its last batch, and for a checkpoint that a
+/// reader is holding up. Also how long the writer waits when it tries a failed batch
+/// again by itself, so that a command arriving then, closing among them, is not held up.
 const CLOSE_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// The pragmas, applied to every connection, writer and reader alike.
@@ -328,6 +330,17 @@ pub(crate) fn begin_session(conn: &Connection) -> Result<bool, IndexError> {
     Ok(clean != 0)
 }
 
+/// How long `conn` waits on a lock from now: briefly, as closing does and a try that
+/// nobody asked for, or as usual.
+pub(crate) fn wait_for_locks(conn: &Connection, briefly: bool) -> Result<(), IndexError> {
+    let wait = if briefly {
+        CLOSE_BUSY_TIMEOUT
+    } else {
+        BUSY_TIMEOUT
+    };
+    conn.busy_timeout(wait).map_err(sqlite)
+}
+
 /// A session closes the index: checkpoint everything into the database file, and only
 /// if that completed, durably set `clean_close`. Returns whether the marker was set.
 ///
@@ -338,7 +351,7 @@ pub(crate) fn begin_session(conn: &Connection) -> Result<bool, IndexError> {
 pub(crate) fn end_session(conn: &Connection) -> Result<bool, IndexError> {
     // A reader pinning the WAL makes the checkpoint wait; closing must not hang for the
     // connection's usual five seconds on a reader that is not going to leave.
-    conn.busy_timeout(CLOSE_BUSY_TIMEOUT).map_err(sqlite)?;
+    wait_for_locks(conn, true)?;
     let checkpoint = conn
         .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
             Ok((
@@ -348,7 +361,7 @@ pub(crate) fn end_session(conn: &Connection) -> Result<bool, IndexError> {
             ))
         })
         .map_err(sqlite);
-    conn.busy_timeout(BUSY_TIMEOUT).map_err(sqlite)?;
+    wait_for_locks(conn, false)?;
     let (busy, log, moved) = checkpoint?;
     if busy != 0 || log != moved {
         return Ok(false);

@@ -9,6 +9,9 @@
 
 import { defineStore } from "pinia";
 
+import { SEARCH_IS_OFF, SEARCH_STILL_OFF, TRYING_SPOKEN } from "@/index/indexText";
+import { retryIndex } from "@/ipc/client";
+
 import type { ExtractionStatus } from "@/ipc/generated/ExtractionStatus";
 import type { IndexState } from "@/ipc/generated/IndexState";
 import type { IndexStatus } from "@/ipc/generated/IndexStatus";
@@ -70,7 +73,7 @@ export function describeIndexState(state: IndexState): string {
         state.walk_complete ? `${state.done}/${state.total}` : `${state.done}`
       }`;
     case "unavailable":
-      return `index: unavailable — ${state.message}`;
+      return SEARCH_IS_OFF; // the message is the panel's (#394)
     /* c8 ignore next 2 -- IndexState is exhaustive; this is a compile-time backstop */
     default:
       return `index: ${(state as { kind: string }).kind}`;
@@ -144,6 +147,14 @@ export const useVaultStore = defineStore("vault", {
     vaultRoot: null as string | null,
     /** Rendered by `describeIndexState`, updated from the poll and the event both. */
     indexStatusText: "Opening index…",
+    /** The last state applied for the open vault; `null` before the first of an open. */
+    indexState: null as IndexState | null,
+    /** A *Try again* (#394) from the press until the state it leads to is `Ready` or `Unavailable`. `left`:
+     * the state has left `Unavailable`, after which there is nothing to press. */
+    indexTry: null as { seq: number; from: "strip" | "panel"; left: boolean } | null,
+    indexTrySeq: 0,
+    /** A try ended `Unavailable` again; forgotten at `Ready` and with the vault. */
+    indexTryFailed: false,
     /** Tooltip / aria-description of the waiting Opening state; `null` otherwise. */
     indexStatusDetail: null as string | null,
     /** Live-region text: a snapshot, never bound to `indexStatusText` (Rebuilding's done/total would be
@@ -190,8 +201,12 @@ export const useVaultStore = defineStore("vault", {
     notLocal: null as number | null,
     /** An `index://status` event has been applied, so a late poll answer must not overwrite it. */
     statusEventSeen: false,
-    /** Diagnostic status-bar text: paint/usable/save timings. Not a product feature. */
+    /** The strip's transient messages, among them `saved <n> bytes`. */
     marksText: "",
+    /** Developer timings (NFR-PRF-01), kept apart from the messages so no later message removes them;
+     * shown only in the index state's `title`. */
+    paintLine: "",
+    usableLine: "",
   }),
   actions: {
     /** Launch vault: `window.__SERAT_BOOT__.vault_id` (architecture 3.4). Absent/empty adopts nothing. */
@@ -245,6 +260,36 @@ export const useVaultStore = defineStore("vault", {
       this.indexRebuildAnnounced = false;
       this.indexLastKind = "";
       this.indexLastReason = "";
+      this.indexTry = null;
+      this.indexTryFailed = false;
+      if (this.indexState?.kind === "unavailable") this.indexStatusText = "Opening index\u2026"; // not this vault's
+      this.indexState = null;
+    },
+    /** *Try again* (architecture.md §3.4). Does nothing while a press is under way, or where the state is not
+     * `Unavailable`. How it goes arrives on `index://status`; the reply only tells that it was not taken, and
+     * the two come in no order. */
+    async retryIndex(from: "strip" | "panel") {
+      const vaultId = this.vaultId;
+      if (this.indexState?.kind !== "unavailable" || this.indexTry || !vaultId || !this.vaultOpen) return;
+      const seq = ++this.indexTrySeq;
+      this.indexTry = { seq, from, left: false };
+      this.indexAnnouncement = TRYING_SPOKEN;
+      this.indexAnnouncementKind = "opening"; // it stays through the plain Opening that follows at once
+      this.indexAfterWaiting = false;
+      try {
+        await retryIndex({ vault_id: vaultId });
+      } catch {
+        // Not taken (the vault closed or changed, or its folder is not there): no message.
+        if (this.indexTry?.seq !== seq) return;
+        this.indexTry = null;
+        this.indexTryFailed = false;
+        // Left in the live region, the same words for the next press would not be spoken.
+        if (this.indexAnnouncement === TRYING_SPOKEN) {
+          this.indexAnnouncement = "";
+          this.indexAnnouncementKind = "";
+        }
+        if (this.indexState?.kind === "unavailable") this.indexStatusText = SEARCH_IS_OFF;
+      }
     },
     /** True when an `index_status` answer/event belongs to the current vault: never while no vault is open
      * (after a failed open, even for the announced id), never an empty id (a poll computed between a close
@@ -266,7 +311,20 @@ export const useVaultStore = defineStore("vault", {
     },
     setIndexState(state: IndexState) {
       const wasWaiting = this.indexStatusDetail !== null;
-      const text = describeIndexState(state);
+      const attempt = this.indexTry;
+      let ends = false; // this state ends a try
+      if (state.kind === "ready") {
+        ends = attempt !== null;
+        this.indexTry = null;
+        this.indexTryFailed = false;
+      } else if (state.kind !== "unavailable") {
+        if (attempt) attempt.left = true;
+      } else if (attempt?.left) {
+        this.indexTry = null;
+        this.indexTryFailed = true;
+      }
+      this.indexState = state;
+      const text = state.kind === "unavailable" && this.indexTryFailed ? SEARCH_STILL_OFF : describeIndexState(state);
       const detail = describeIndexDetail(state);
       const plainOpening = state.kind === "opening" && detail === null;
       const reasonNow = state.kind === "rebuilding" ? state.reason : "";
@@ -278,8 +336,16 @@ export const useVaultStore = defineStore("vault", {
           this.indexAfterWaiting = false;
           this.indexRebuildAnnounced = true;
         }
-      } else if (this.indexRebuildAnnounced && (state.kind === "ready" || state.kind === "unavailable")) {
-        // The Ready or Unavailable that ends an announced Rebuilding: once, with its visible text.
+      } else if (state.kind === "unavailable") {
+        // Entering it, from whatever state: once, with the strip's words.
+        if (this.indexLastKind !== "unavailable") {
+          this.indexAnnouncement = text;
+          this.indexAnnouncementKind = state.kind;
+          this.indexRebuildAnnounced = false;
+          this.indexAfterWaiting = false;
+        }
+      } else if (state.kind === "ready" && (this.indexRebuildAnnounced || ends)) {
+        // The Ready that ends an announced Rebuilding or a try: once, with its visible text.
         this.indexAnnouncement = text;
         this.indexAnnouncementKind = state.kind;
         this.indexRebuildAnnounced = false;
@@ -353,8 +419,11 @@ export const useVaultStore = defineStore("vault", {
     setBaseHash(hash: string) {
       this.baseHash = hash;
     },
-    appendMark(text: string) {
-      this.marksText = this.marksText ? `${this.marksText} · ${text}` : text;
+    setPaintLine(text: string) {
+      this.paintLine = text;
+    },
+    setUsableLine(text: string) {
+      this.usableLine = text;
     },
     setMark(text: string) {
       this.marksText = text;

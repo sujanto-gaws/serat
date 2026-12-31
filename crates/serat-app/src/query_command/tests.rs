@@ -75,6 +75,13 @@ impl Open {
         }))
     }
 
+    /// Wait until the writer has done its start-up work: it finishes whatever is marked
+    /// in `types_stale` when it first gets to it, which may be after `Ready`. A flush
+    /// is answered after that, so a mark made from here on stays (#431).
+    fn settle_writer(&self) {
+        wait_until("the writer", || self.state.flush_index_for_bench());
+    }
+
     fn database(&self) -> std::path::PathBuf {
         self.dir.path().join(Path::new(".serat/index.db"))
     }
@@ -173,6 +180,7 @@ fn a_link_to_no_note_is_a_warning() {
 fn a_stale_type_refuses_and_runs_once_the_writer_has_finished_it() {
     let open = Open::new();
     let query = "from type:project";
+    open.settle_writer();
     Connection::open(open.database())
         .expect("db")
         .execute("INSERT INTO types_stale (name) VALUES ('project')", [])

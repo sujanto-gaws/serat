@@ -1,7 +1,7 @@
 // The settings notice in the strip (index-state-copy.md "Settings problems"; NFR-USE-03, task #263).
 
 import { flushPromises, mount } from "@vue/test-utils";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import SettingsNotice from "./SettingsNotice.vue";
 
@@ -13,6 +13,8 @@ const at = (id: string) => `[data-testid="${id}"]`;
 
 afterEach(() => {
   document.body.innerHTML = "";
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe("SettingsNotice", () => {
@@ -55,5 +57,36 @@ describe("SettingsNotice", () => {
   it("renders nothing without problems", () => {
     const wrapper = mount(SettingsNotice, { props: { problems: [] } });
     expect(wrapper.find("button").exists()).toBe(false);
+  });
+
+  it("lets go of what placed the panel when dismissed with the panel open (#407)", async () => {
+    // One entry an observer made: the panel is watched for its place and for its overflow (#417).
+    const observers: Array<{ observe: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> }> = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe = vi.fn();
+        disconnect = vi.fn();
+        constructor() {
+          observers.push(this);
+        }
+      },
+    );
+    const added = vi.spyOn(window, "addEventListener");
+    const removed = vi.spyOn(window, "removeEventListener");
+    const strip = document.body.appendChild(document.createElement("footer"));
+    strip.className = "statusbar";
+    const wrapper = mount(SettingsNotice, { props: { problems: two }, attachTo: strip });
+    await wrapper.find(at("settings-problems")).trigger("click");
+    const placed = added.mock.calls.find(([type]) => type === "resize")![1];
+    expect(observers.some((o) => o.observe.mock.calls.some(([target]) => target === strip))).toBe(true);
+    expect(observers).toHaveLength(2);
+
+    removed.mockClear(); // opening lets go of an earlier placement first, which is not what is asked about
+    await wrapper.find(at("settings-dismiss")).trigger("click");
+    await flushPromises();
+    expect(removed).toHaveBeenCalledWith("resize", placed);
+    for (const o of observers) expect(o.disconnect).toHaveBeenCalledOnce();
+    wrapper.unmount();
   });
 });
