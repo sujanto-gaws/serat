@@ -239,7 +239,10 @@ fn a_type_being_recoerced_is_updating_and_the_registry_still_answers() {
         ("a.md", "---\ntype: project\nstatus: later\n---\n"),
     ]);
     assert_eq!(open.warnings("a.md").total, 1);
-    // What the writer leaves while it re-coerces; it is idle, so the mark stays.
+    // The writer finishes whatever is marked when it first gets to it, which may be
+    // after `Ready`. A flush is answered after that (#431).
+    wait_until("the writer", || open.state.flush_index_for_bench());
+    // What the writer leaves while it re-coerces; it is now idle, so the mark stays.
     Connection::open(open.database())
         .expect("db")
         .execute("INSERT INTO types_stale (name) VALUES ('project')", [])
