@@ -150,6 +150,7 @@ As a systems analyst, I want to define the shape of a note type, so that structu
 
 - Given a type note declaring required fields, when a note of that type omits one and I open it, then a warning names the note and the missing field.
 - Given a type note declaring due as a date, when a note of that type sets due to "soon", then the warning names the field, and "soon" is still in the note and searchable.
+- Given a declared field written in a form Serat cannot read, when I open the note, then the warning says it cannot be read, not that it is missing, and plain search for its words finds the note.
 
 The standing violations view is not part of this story in P2; it is FR-STR-13 (P4, US-16).
 
@@ -207,10 +208,10 @@ As a project manager, I want to change a status directly in the table, so that k
 - Given the file changed externally since I read the row, then my write is refused and the view refreshes.
 - Given no other edit since, when I press undo, then the file returns to its previous bytes; other edits are never discarded to undo a cell.
 - Given a value spread over several lines, such as a block list, then the cell tells me it cannot be edited there and nothing changes.
-- Given the note is open in two panes, when I change its cell, then both show the new value, and one undo reverses it in both.
+- (Binds from the moment side-by-side panes ship, FR-EDT-09.) Given the note is open in two panes, when I change its cell, then both show the new value, and one undo reverses it in both.
 
 ### US-15 — Roll up from linked notes  (serves FR-STR-12)
-**Phase:** P3 · **Size:** M
+**Phase:** P2 · **Size:** M
 
 As a project manager, I want totals computed across linked notes, so that a project row shows real remaining effort.
 
@@ -317,7 +318,7 @@ As a vault owner, I want scanned documents to become searchable, so that the old
 
 ## Epic E4 — Lenses, lifecycle and tasks
 
-P3 · The multi-role working model: lenses, tier promotion, tasks, dashboards.
+P2–P3 · The multi-role working model: lenses, tier promotion, tasks, dashboards.
 
 ### US-26 — Switch to my PM head  (serves FR-LNS-01, FR-LNS-02, FR-LNS-08)
 **Phase:** P3 · **Size:** L
@@ -338,13 +339,14 @@ As a systems analyst, I want to promote an inbox note into a project, so that th
 - Given an inbox note with inbound links, when I promote it, then the file moves, frontmatter updates, every link is repaired, and one undo reverses it all.
 
 ### US-28 — See every task in one place  (serves FR-LNS-05, FR-LNS-06, FR-VIW-10, FR-VIW-02, FR-VIW-09)
-**Phase:** P3 · **Size:** M
+**Phase:** P2 → P3 · **Size:** M
 
 As a project manager, I want my checkboxes aggregated across the vault, so that my tasks live where I write instead of in another app.
 
 **Acceptance criteria**
 
-- Given tasks in 30 notes, when I query overdue, then all are returned and tickable from the board.
+- Given tasks in 30 notes, when I query overdue (P2, FR-LNS-06), then all are returned with their source note.
+- Given those results on a board (P3, FR-VIW-02, FR-VIW-10), then each task is tickable there.
 
 ### US-29 — Build a dashboard that stays a file  (serves FR-LNS-07, FR-LNS-09, FR-PLT-05, NFR-CMP-02)
 **Phase:** P3 · **Size:** M

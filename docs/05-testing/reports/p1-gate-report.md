@@ -20,6 +20,8 @@ cites: ADR-0011, ADR-0015, ADR-0016, ADR-0017, F-384, RISK-013, RISK-015
 2. **One P1 budget is attested; the rest are not.** NFR-PRF-03 is attested (17.01 ms p95, `attested 0`), supporting evidence (Linux container), not a gate figure. Every other figure was taken on a shared 4-CPU container under load, at P0 on a different machine, or in one CI run on 2026-11-09 at head `6a608b8` that is not re-run on the current head, and is reported as such.
 3. **No figure here comes from the reference machine** (`docs/05-testing/reference-machine.md`, RM-1, Windows 11 / WebView2). NFR-PRF-02 is gate-eligible only there (PRD v1.6, architecture §9.3). That run has not been done. Three budgets now also carry a figure from a second machine, RM-2, a Linux desktop (2026-11-24): NFR-PRF-04 PASS, NFR-PRF-03 PASS, NFR-PRF-01 Serat term FAIL, each asserted there and none the gate figure; see the budget table's RM-2 column.
 4. **The Demo and Inspect IDs (12 of the 33) cannot be witnessed by this document at all.** Only the owner's week witnesses them (protocol §Demo/Inspect). They are listed as pending, with automated proxies named, and are not counted as witnessed.
+5. **NFR-REL-01 is not met as written for unsaved input** (corrected 2026-12-31, task #374; the finding is PRD v1.25's). This draft marked the whole requirement "tested". Its cited tests cover **saved files**: a stale write, an external edit before the rename, a panic between the temporary file and the rename, and the save on an orderly close. **None ends the app with unsaved text without that close.** From reading the code, not from a run: the editor saves after 1 s without a change, and every change restarts that second (`scheduleAutosave`, `app/src/editor/CodeMirrorEditor.vue`), besides the saves on blur, close and the save command. So typing with no 1 s pause is not saved while it lasts, and a kill or freeze loses it with no time limit. Text whose save was refused or is in conflict is not on disk either. **How much may be lost is the owner's question** (PRD v1.25, Open questions) and is unanswered. The case that will prove a fix is TC-198 in `test-plan.md`; no code has changed.
+6. **FR-STR-03 is not met for some frontmatter forms** (added 2026-12-31; PRD v1.26, task #379). The requirement says keys and values are queryable fields. The architect confirmed by test that a map below a key, and a list with a map, an unquoted `[[Link]]` or an unterminated quote as an item, give **no field** (one such item loses the whole list), and that block text (`key: |`) is stored as the single character `|`. By reading the code, not from a run, a plain value continued on the next line keeps only its first line. That test was not re-run for this draft, and the files cited for this requirement below do not show these forms queryable. **Which forms P2 must read is a question for the owner** (PRD v1.26, Open questions) and is unanswered. Until then the requirement stands as written and is not met for these forms. **A defect besides, which is not the owner's question** (#379): lines that belong to a value are read as keys. `desc: |` with `type: project` indented below sets the note's type (the architect's run, 2026-12-31), and `note: one` with `status: done` indented below creates a `status` field, so a lookup returns notes that never declared it. PRD v1.26 forbids it; the case is TC-207 in `p2-gate-protocol.md` §2.6, drafted, and no code has changed.
 
 ## Scope and integration head
 
@@ -69,7 +71,7 @@ Columns: **Verify** is the PRD method. **Witness** names the test case, bench re
 | FR-NAV-02 | Test | `crates/serat-index/tests/read_paths.rs`, `crates/serat-app/src/reads.rs`, `app/src/panes/panes.test.ts` | tested |
 | FR-NAV-04 | Test | `crates/serat-index/tests/read_paths.rs`, `app/src/panes/panes.test.ts` | tested |
 | FR-NAV-06 | Inspect | proxy: `app/src/editor/commands.test.ts`, `app/src/overlays/overlays.test.ts` | pending the week |
-| FR-STR-03 | Test | `crates/serat-index/tests/read_paths.rs`, `crates/serat-parse/tests/compat_frontmatter.rs` | tested |
+| FR-STR-03 | Test | `crates/serat-index/tests/read_paths.rs`, `crates/serat-parse/tests/compat_frontmatter.rs` | **tested for the forms those files cover; not met for the forms in Read this first, item 6**; which of them must be read awaits the owner |
 | FR-BIN-01 | Test | `crates/serat-index/tests/assets_sidecars.rs` | tested |
 | FR-BIN-02 | Test | `crates/serat-index/tests/assets_sidecars.rs`, `crates/serat-app/src/asset/tests.rs` | tested |
 | FR-BIN-03 | Demo | proxy: `app/src/tree/tree.test.ts`, `crates/serat-index/tests/tree_rows.rs` | pending the week |
@@ -80,7 +82,7 @@ Columns: **Verify** is the PRD method. **Witness** names the test case, bench re
 | NFR-SEC-01 | Test | `crates/serat-app/tests/no_network.rs`, `app/src/security/noNetwork.test.ts`, `docs/05-testing/no-network-evidence.md` (static). The runtime capture (protocol row, once in the week) has not been taken | tested (static); runtime capture pending the week |
 | NFR-SEC-06 | Test | `crates/serat-app/src/asset/tests.rs`, `crates/serat-vault/src/write_race_tests.rs`; Windows twins `crates/serat-app/tests/windows_vault.rs` are written by reading and **have not run** (no runner) | tested on Linux; Windows not witnessed |
 | NFR-SEC-07 | Test | TC-129 (`cargo deny`, `deny.toml`; 2026-11-12 on `5be5605`, exit 0), TC-130 (`bench/npm-deny/`), TC-148; `deny` and `npm-deny` jobs in `.github/workflows/ci.yml` (in `gate.needs`, not recorded as run on a runner) | tested locally |
-| NFR-REL-01 | Test | `crates/serat-vault/src/patch_props.rs`, `crates/serat-vault/src/write_race_tests.rs`, `app/src/editor/reconcile.test.ts`, `app/src/editor/closing.test.ts` | tested |
+| NFR-REL-01 | Test | `crates/serat-vault/src/patch_props.rs`, `crates/serat-vault/src/write_race_tests.rs`, `app/src/editor/reconcile.test.ts`, `app/src/editor/closing.test.ts` | **saved files tested; not met for unsaved input** (Read this first, item 5); the bound awaits the owner |
 | NFR-CMP-01 | Demo | proxy: `crates/serat-vault/tests/obsidian_untouched.rs`, `crates/serat-parse/tests/compat_frontmatter.rs`, `crates/serat-index/tests/compat_fold.rs`, TC-135, TC-143. The criterion is a session on a real Obsidian vault | pending the week |
 | NFR-CMP-02 | Inspect | proxy: `crates/serat-app/tests/app_writes_plain.rs`, `crates/serat-vault/tests/patch_corpus.rs` | pending the week |
 | NFR-CMP-03 | Test | `crates/serat-index/tests/open_or_rebuild.rs`, `crates/serat-index/tests/rebuild_equivalence.rs` | tested |
@@ -92,13 +94,14 @@ Columns: **Verify** is the PRD method. **Witness** names the test case, bench re
 
 | State | Count | IDs |
 |---|---:|---|
-| Tested (automated, recorded green by the merge gate, not re-run here) | 16 | FR-VLT-03, FR-VLT-05, FR-VLT-07, FR-VLT-11, FR-EDT-01, FR-EDT-03, FR-NAV-02, FR-NAV-04, FR-STR-03, FR-BIN-01, FR-BIN-02, NFR-SEC-01 (static half), NFR-SEC-06 (Linux), NFR-SEC-07, NFR-REL-01, NFR-CMP-03 |
+| Tested (automated, recorded green by the merge gate, not re-run here) | 14 | FR-VLT-03, FR-VLT-05, FR-VLT-07, FR-VLT-11, FR-EDT-01, FR-EDT-03, FR-NAV-02, FR-NAV-04, FR-BIN-01, FR-BIN-02, NFR-SEC-01 (static half), NFR-SEC-06 (Linux), NFR-SEC-07, NFR-CMP-03 |
+| **Not met as written** (NFR-REL-01: unsaved input; FR-STR-03: some frontmatter forms) | 2 | NFR-REL-01, FR-STR-03 |
 | Reported, not attested on the current head (bench job exists; a loaded figure or the 2026-11-09 CI result is recorded) | 4 | FR-VLT-01 (CI PASS), FR-VLT-04 (**CI intermittent, last run FAIL**; report-only on hosted Windows (#166); asserted on ubuntu-latest by `p1-external-change-linux` (#168), unrun), FR-NAV-01, NFR-PRF-06 (CI within budget) |
 | **Not witnessed** | 1 | NFR-PRF-02 (budget evidence) |
 | Pending the owner's week (Demo 8: FR-VLT-08, FR-EDT-02, FR-EDT-10, FR-BIN-03, FR-BIN-11, FR-BIN-12, NFR-CMP-01, NFR-CMP-04; Inspect 4: FR-NAV-06, NFR-CMP-02, NFR-USE-01, NFR-MNT-01) | 12 | see the Demo/Inspect section |
 | Non-additive memo (not part of the 33): Bench IDs with attested evidence | 0 of 5 Bench | no Bench ID has attested P1 evidence; NFR-PRF-03 is attested but is a P0-phase ID |
 
-Caveats on the 16: the front-end tests are jsdom/vitest, not a real webview; FR-EDT-01 and FR-NAV-02 cover the P1 note-body scope only (FR-NAV-08 is P2); Windows and macOS paths were verified by reading only (`status-p1-editor.md` §Open risks).
+Caveats on the 14: the front-end tests are jsdom/vitest, not a real webview; FR-EDT-01 and FR-NAV-02 cover the P1 note-body scope only (FR-NAV-08 is P2); Windows and macOS paths were verified by reading only (`status-p1-editor.md` §Open risks).
 
 ## Budgets (NFR-PRF-01..09)
 

@@ -6,6 +6,7 @@ mod support;
 use std::path::Path;
 
 use rusqlite::params;
+use serat_index::note_check;
 use serat_index::read::{HitKind, ParsedQuery, STATEMENTS, parse_query};
 use serat_index::{HitLocation, Reader, SearchOutcome, index_path, rebuild, schema};
 use support::{FakeVault, LineParser};
@@ -539,7 +540,12 @@ fn every_statement_uses_the_index_it_was_designed_for() {
     conn.execute_batch("ANALYZE").expect("analyze");
 
     let plan_of = |name: &str| -> String {
-        let sql = STATEMENTS.iter().find(|(n, _)| *n == name).expect(name).1;
+        let sql = STATEMENTS
+            .iter()
+            .chain(&note_check::STATEMENTS)
+            .find(|(n, _)| *n == name)
+            .expect(name)
+            .1;
         let mut stmt = conn
             .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
             .expect("prepare");
@@ -662,6 +668,31 @@ fn every_statement_uses_the_index_it_was_designed_for() {
             .all(|line| !line.contains("SCAN n") && !line.contains("SCAN b")),
         "R7 scans:\n{plan}"
     );
+
+    // `note_check` and `type_registry` (task #370; architecture §5.6): the note by its
+    // unique path, its values by `(note_id, key)`, declarations by name through the
+    // active rows' index. No statement scans `notes` or `fields`; `types` is one row
+    // per type note and is read through `ux_types_active`.
+    for (name, _) in note_check::STATEMENTS {
+        let needle = match name {
+            "note_check note" => "sqlite_autoindex_notes_1",
+            "note_check values" => "ix_fields_note_key (note_id=? AND key=? AND on_task=?)",
+            "note_check spec" | "note_check names" | "type_registry" => "ux_types_active",
+            "note_check stale" => "SEARCH types_stale USING PRIMARY KEY",
+            "note_check type note" => "SEARCH types USING INTEGER PRIMARY KEY",
+            other => panic!("no expected plan for {other}"),
+        };
+        let plan = plan_of(name);
+        assert!(
+            plan.contains(needle),
+            "{name}: {needle} missing from:\n{plan}"
+        );
+        assert!(
+            plan.lines()
+                .all(|line| { !line.contains("SCAN notes") && !line.contains("SCAN fields") }),
+            "{name} scans:\n{plan}"
+        );
+    }
 }
 
 #[test]

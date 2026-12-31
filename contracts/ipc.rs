@@ -70,6 +70,7 @@
 //! | Switcher + link completion | `switcher_query` | §9.2 |
 //! | Search, property lookup | `search` | §4.5 R1/R3 |
 //! | Backlinks | `backlinks` | §4.5 R2 |
+//! | Declared types, and what a note's type says is wrong with it (P2) | `type_registry`, `note_warnings` | §5.6, ADR-0021, tasks #365, #370 |
 //! | Links in the editor | `resolve_links` (batched per viewport), `note_anchors` | §9.3 |
 //! | Assets | `asset_info`; bytes via the `serat-asset` scheme (not a command); fallback `read_asset_range` (raw bytes) | §7.4, ADR-0017 |
 //! | Settings, command registry | `get_ui_settings`, `set_live_preview`, `set_keybinding`, `set_ui_theme` | §9.3, FR-PLT-05, NFR-USE-03 |
@@ -1154,6 +1155,213 @@ pub struct QueryDiagnostic {
 }
 
 // ============================================================================
+// P2: declared types (tasks #365, #370; architecture.md §5.6)
+// ============================================================================
+//
+// **No name is ever cut.** A type or field name here is whole, so it can be used as a
+// key; an item whose name does not fit is left out. Only a value in a warning and a
+// type note's problem are cut, and neither is a key.
+//
+// A "character" here is a Unicode scalar value (Rust's `char`), not a UTF-16 unit, a
+// byte or a grapheme. In TypeScript, count what `for (const c of text)` yields, not
+// `text.length`.
+
+/// `type_registry() -> Result<IndexRead<TypeRegistry>, IpcError>`
+///
+/// Serves FR-EDT-05, FR-STR-01, FR-STR-02, and the cell editors of FR-VIW-05 and
+/// FR-VIW-08. The declarations in force (ADR-0021), for completion, underlines and
+/// cell editors. The note's own type is not in it: the editor reads that from its
+/// buffer. Fixed statements only (C-03), no file is read.
+///
+/// **Refresh:** on vault open, on `index://status` becoming ready, and on
+/// `index://changed`; one request in flight, and changes that arrive meanwhile give
+/// one more. Redraw only if the answer differs. A declaration is here as soon as its
+/// type note is indexed, also while its notes are still being re-coerced.
+///
+/// Error: `VaultNotFound` (no vault open).
+pub const TYPE_REGISTRY_COMMAND: &str = "type_registry";
+
+/// The declarations in force.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TypeRegistry {
+    /// By name, in byte order. A name whose type notes declare nothing usable is not
+    /// here, nor is one that `truncated` is about.
+    pub types: Vec<TypeDeclaration>,
+    /// At least one type was left out, because the answer holds at most 256 KiB. Types
+    /// are taken in the order of `types`; one that does not fit in what is left is
+    /// skipped, whatever its size, and a later one that fits is still here. A type is
+    /// here whole or not at all. One that is left out is treated as undeclared; the
+    /// core still enforces it on a write.
+    ///
+    /// Counted are the UTF-8 bytes of names, values and defaults, plus 64 for each type
+    /// and each field and 8 for each value and each default item, so that empty strings
+    /// are bounded too.
+    pub truncated: bool,
+}
+
+/// One declared type.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TypeDeclaration {
+    /// Compared exactly with a note's `type`.
+    pub name: String,
+    /// In the order of the type note, which is the field order (FR-VIW-08).
+    pub fields: Vec<TypeField>,
+}
+
+/// One declared field.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TypeField {
+    /// The key, compared exactly.
+    pub name: String,
+    /// The kind of the value, or of each item of a list.
+    pub kind: DeclaredKind,
+    /// Declared `list`.
+    pub list: bool,
+    /// A note without it is reported.
+    pub required: bool,
+    /// The enumeration, in declared order; `null` if there is none, never empty.
+    pub values: Option<Vec<String>>,
+    /// Used only when Serat creates the field; `null` if there is none. One item for a
+    /// scalar.
+    pub default: Option<Vec<String>>,
+}
+
+/// The kind a type note declares. "List" is `TypeField::list`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum DeclaredKind {
+    /// Text.
+    Text,
+    /// A number.
+    Number,
+    /// A date, possibly with a time.
+    Date,
+    /// `true` or `false`.
+    Boolean,
+}
+
+/// `note_warnings(args: NotePathArgs) -> Result<IndexRead<Option<NoteWarnings>>, IpcError>`
+///
+/// Serves FR-STR-01, FR-STR-02, US-09. What the note's type says is wrong with it, as
+/// the note was last indexed: never about unsaved text. Read in one snapshot with
+/// fixed statements (C-03); no file is read. `null` when the index has not read the
+/// note: it is new, or stored online only. It is a command of its own because
+/// `read_file` never waits for the index and so cannot carry an index answer.
+///
+/// **Refresh:** when a note is opened, on `index://status` becoming ready, and on
+/// `index://changed`; one request in flight, and changes that arrive meanwhile give
+/// one more. Drop an answer for a note that is no longer shown. Never awaited by
+/// typing.
+///
+/// Errors: `PathEscapesVault`, `VaultNotFound` (no vault open).
+pub const NOTE_WARNINGS_COMMAND: &str = "note_warnings";
+
+/// What the index knows against one note.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct NoteWarnings {
+    /// The note's hash as indexed, lowercase hex. If it is not the buffer's base hash,
+    /// the answer is about an older save.
+    pub indexed_hash: String,
+    /// The note's `type` as indexed, whole: it is here once, and the note holds it.
+    pub type_name: Option<String>,
+    /// Whether the note was checked. **No warnings means "nothing found" only for
+    /// `checked`**, and never that the note is valid: a property the index could not
+    /// read (a list of unquoted `[[Link]]`, a nested map) gives none of its own yet
+    /// (`TypeCheck::Checked`).
+    pub check: TypeCheck,
+    /// In declared field order; at most 200, and at most 256 KiB. Counted are the UTF-8
+    /// bytes of each warning's strings, a value as cut, plus 64 for each warning. The
+    /// list stops before the first warning that does not fit, so it can be shorter than
+    /// 200, or empty, while `total` is not 0. Only very long names do that.
+    pub warnings: Vec<TypeWarning>,
+    /// How many there are, exactly, also when `warnings` stopped.
+    pub total: u32,
+}
+
+/// Whether, and against what, a note was checked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export)]
+pub enum TypeCheck {
+    /// It has no `type`, or no declaration of that name is in force. Not an error
+    /// (ADR-0021 decision 2). `warnings` can hold one `type_case`.
+    Undeclared,
+    /// Checked against the declaration in force, as far as the index could read both.
+    /// Two things give no warning of their own until task #379 (architecture.md, open
+    /// design questions):
+    ///
+    /// * A frontmatter value the reader refuses, for example a map below the key, or a
+    ///   list with an item that is a map or an unquoted `[[Link]]`. The key then counts
+    ///   as absent: `missing` if it is required, otherwise nothing.
+    /// * A frontmatter value that is read in part, for example one that continues on
+    ///   the next line, plain or quoted, or a block text (`|`, `>`). Only what is on
+    ///   the key's own line is checked.
+    /// * An entry the type note declares wrongly. That field is not checked, and only
+    ///   the type note says so (`type_note`).
+    Checked,
+    /// The type's notes are being re-coerced, so `warnings` is empty and says nothing.
+    /// Ask again on `index://changed`.
+    Updating,
+    /// The note is a type note, and is not checked against a type itself.
+    TypeNote {
+        /// What the index refused or noted in it, in the core's words, for display; at
+        /// most 200, each cut to 500 characters. Empty when it is good.
+        problems: Vec<String>,
+    },
+}
+
+/// One thing a note's type says is wrong with it. Fields on task lines are never
+/// looked at (ADR-0021 Amendment 1 §1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export)]
+pub enum TypeWarning {
+    /// The value is not of the declared kind. It is indexed as text.
+    NotCoercible {
+        /// The key.
+        field: String,
+        /// The literal as written, cut to 256 characters (Unicode scalar values, not
+        /// UTF-16 units). To find it in the buffer, compare with the buffer's literal
+        /// cut the same way.
+        value: String,
+        /// What the type declares.
+        expected: DeclaredKind,
+    },
+    /// A required field the note does not have, or has with a value the index could not
+    /// read (see `TypeCheck::Checked`).
+    Missing {
+        /// The key.
+        field: String,
+    },
+    /// The value is not in the enumeration.
+    NotInValues {
+        /// The key.
+        field: String,
+        /// As in `not_coercible`.
+        value: String,
+    },
+    /// A scalar field with more than one value.
+    SeveralValues {
+        /// The key.
+        field: String,
+        /// How many the note has.
+        count: u32,
+    },
+    /// No type has the note's `type` as its name, but one differs only in case.
+    TypeCase {
+        /// The note's `type`.
+        written: String,
+        /// The declared name.
+        declared: String,
+    },
+}
+
+// ============================================================================
 // P1 (task #7)
 // ============================================================================
 //
@@ -2088,14 +2296,14 @@ pub struct BlockLocation {
 // Backlinks and anchors (§4.5 R2, §9.3)
 // ---------------------------------------------------------------------------
 
-/// Arguments to `backlinks` and `note_anchors`.
+/// Arguments to `backlinks`, `note_anchors` and `note_warnings`.
 ///
 /// `backlinks(args: NotePathArgs) -> Result<IndexRead<Vec<Backlink>>, IpcError>`
 /// `note_anchors(args: NotePathArgs) -> Result<IndexRead<NoteAnchors>, IpcError>`
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct NotePathArgs {
-    /// Vault-relative path of the target note.
+    /// Vault-relative path of the target note, or of the note asked about.
     pub path: String,
 }
 

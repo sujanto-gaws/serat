@@ -13,6 +13,8 @@ import { computed, nextTick, onMounted, onUnmounted, provide, ref, watch } from 
 import BacklinksPane from "@/panes/BacklinksPane.vue";
 import SearchPanel from "@/panes/SearchPanel.vue";
 import { locateBlock } from "@/panes/locate";
+import { textFromString } from "@/editor/patches";
+import type { FileContents } from "@/ipc/generated/FileContents";
 import FileTree from "@/tree/FileTree.vue";
 import ViewerHost from "@/viewers/ViewerHost.vue";
 import { isViewerPath } from "@/viewers/assetKind";
@@ -27,7 +29,7 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 import type { SaveOutcome } from "@/editor/buffer";
 import CodeMirrorEditor from "@/editor/CodeMirrorEditor.vue";
 import type { VaultOpened } from "@/ipc/generated/VaultOpened";
-import { chooseVault, createFolder, indexStatus, isIpcError, onIndexStatus, onVaultOpened, writeFile } from "@/ipc/client";
+import { chooseVault, createFolder, indexStatus, isIpcError, onExternalChange, onIndexStatus, onVaultOpened, writeFile } from "@/ipc/client";
 import { installNativeMenuPolicy } from "@/nativeMenu";
 import { describeCreateError, noteFileName, type CreateRequest } from "@/tree/createEntry";
 import { childPath } from "@/tree/treeModel";
@@ -36,6 +38,8 @@ import { describeIndexCheckDetail, INDEX_CHECK_TEXT, useVaultStore } from "@/sto
 import { NEXT_THEME, THEME_LABELS, useThemeStore } from "@/stores/theme";
 import { CommandRegistry, COMMANDS_KEY } from "@/editor/commands";
 import RefusedNames from "@/refused/RefusedNames.vue";
+import { escapeUntrusted } from "@/refused/refusedText";
+import { defaultEditorIpc, type EditorIpcAdapter } from "@/ipc/editorAdapter";
 import SettingsNotice from "@/settings/SettingsNotice.vue";
 import NotLocalFiles from "@/hydrate/NotLocalFiles.vue";
 import OnlineOnlyPane from "@/hydrate/OnlineOnlyPane.vue";
@@ -71,9 +75,34 @@ let pendingTarget: { block: BlockLocation | null; heading: SwitcherHeading; asse
 };
 /** Downloaded for the current open: still not local after that offers Download, it never loops. */
 let downloaded: string | null = null;
+/** A `loadNote` in flight: which note the editor holds is not settled until it ends. */
+let loading: Promise<unknown> | null = null;
+/** The open note was reported removed since it was loaded: once it reads again, a clean buffer is reloaded. */
+let removedNote: string | null = null;
+/** The note `loadNote` is installing, and whether it was reported removed meanwhile. */
+let incoming: { path: string; removed: boolean } | null = null;
+/** Bumped when the buffer goes from clean to edited, and by every external change reported for the open
+ * note: a reopen's read that either happened during is not installed. */
+let bufferTouched = 0;
+/** The "back, but not saved" line on the strip, to be taken down once that text is saved. */
+let unsavedMark: string | null = null;
+/** The editor's backend. A difference the editor asks for is applied to the buffer with no event of its
+ * own, and may be the only word that the note was removed. */
+const editorIpc: EditorIpcAdapter = {
+  ...defaultEditorIpc,
+  requestExternalDiff: async (args) => {
+    const answer = await defaultEditorIpc.requestExternalDiff(args);
+    if (answer && args.path === store.openNote) {
+      bufferTouched += 1;
+      if (answer.kind === "deleted") removedNote = args.path;
+    }
+    return answer;
+  },
+};
 const editorRef = ref<InstanceType<typeof CodeMirrorEditor> | null>(null);
 let unlistenIndexStatus: UnlistenFn | null = null;
 let unlistenVaultOpened: UnlistenFn | null = null;
+let unlistenExternalChange: UnlistenFn | null = null;
 const searchOpen = ref(false);
 /** The PDF/image open in place of the editor (binary-viewers.md); null = the editor shows. */
 const viewing = ref<string | null>(null);
@@ -111,7 +140,8 @@ let focusBeforeSearch: HTMLElement | null = null;
 
 function onTreeRemoved(path: string): void {
   const open = store.openNote;
-  if (open !== null && (open === path || open.startsWith(`${path}/`))) missingNote.value = open;
+  if (open !== null && (open === path || open.startsWith(`${path}/`))) missingNote.value = removedNote = open;
+  if (incoming && (incoming.path === path || incoming.path.startsWith(`${path}/`))) incoming.removed = true;
 }
 
 /** Delete-then-create saves and git checkouts remove and re-add a path: the note exists again. */
@@ -125,7 +155,7 @@ function onTreeAdded(path: string): void {
  * window the flyover closes after a selection and focus returns to the editor.
  */
 async function onTreeOpen(payload: { path: string; newTab: boolean; keepFocus: boolean }): Promise<void> {
-  await openNote(payload.path);
+  await openNote(payload.path, null, null, null, payload.keepFocus);
   if (treeFlyover.value && !payload.keepFocus) {
     treeFlyover.value = false;
     await nextTick();
@@ -162,6 +192,7 @@ async function createEntry(request: CreateRequest): Promise<string | null> {
     return describeCreateError(error, request.kind, fileName);
   }
   if (request.kind === "note") {
+    onTreeAdded(path); // it exists now, whether or not the watcher has said so
     // The new note opens in the editor and takes focus (US-41).
     if (treeFlyover.value) treeFlyover.value = false;
     if ((await openNote(path)) !== null) {
@@ -210,6 +241,7 @@ async function openNote(
   block: BlockLocation | null = null,
   heading: SwitcherHeading = null,
   asset: AssetHit | null = null,
+  keepFocus = false,
 ): Promise<string | null> {
   clearApproximateMark(); // it was about the place opened before this one
   const waiting = hydration.pane;
@@ -235,25 +267,15 @@ async function openNote(
     showInViewer(path);
     return null;
   }
-  if ((viewing.value !== null || waiting) && path === store.openNote) {
-    // Returning from a viewer to the note still in the editor: its buffer (maybe dirty, with undo
-    // history) is already current; re-reading would race the flush and replace it with stale text.
-    viewing.value = null;
-    const open = editorRef.value;
-    if (!open) return null;
-    const text = open.getText();
-    if (block) {
-      // A block/heading target still reveals, on the existing buffer: exact only while the buffer
-      // is clean (its text is then the file at `baseHash`), by `ord` when it has unsaved edits.
-      const position = locateBlock(text, editorDirty.value ? null : store.baseHash, block);
-      void nextTick(() => open.revealOffset(position.offset));
-      if (position.approximate) store.setMark(APPROXIMATE_NOTE_MARK);
-    } else {
-      void nextTick(() => editorRef.value?.focus());
+  if (loading) {
+    try {
+      await loading;
+    } catch {
+      // The load that failed has said so; this open goes on.
     }
-    if (heading) open.revealOffset(headingDocOffset(text, heading.byteStart, heading.text));
-    return text;
+    if (seq !== openSeq) return null;
   }
+  if (path === store.openNote) return showOpenNote(path, seq, block, heading, keepFocus);
   return readIntoEditor(path, seq);
 }
 
@@ -283,37 +305,100 @@ function downloadShown(path: string, bytes: number): void {
   void startDownload(path, bytes);
 }
 
+/**
+ * The note the editor already holds (NFR-REL-01, FR-VLT-04). With unsaved edits the buffer is current and
+ * nothing is read: a read can return older text, and a reload drops the undo history. A clean buffer is
+ * compared with the file, and loaded from it only if the text differs (an external change that no event
+ * brought) or the note was removed and is back, and only if nothing touched the buffer while the read ran.
+ * A read that fails is said, and the buffer stays.
+ *
+ * A note removed and back also leaves the editor refusing to save, and only `loadNote` lifts that. With
+ * unsaved edits it is called on the buffer's own text: it saves them first, and the compare then installs
+ * what is on disk with its hash.
+ */
+async function showOpenNote(
+  path: string,
+  seq: number,
+  block: BlockLocation | null,
+  heading: SwitcherHeading,
+  keepFocus: boolean,
+): Promise<string | null> {
+  viewing.value = null;
+  const open = editorRef.value;
+  if (!open) return null;
+  if (!block && !heading && !keepFocus) void nextTick(() => editorRef.value?.focus());
+  let file: FileContents | null = null;
+  let failure: unknown = null;
+  const readAgain = async (): Promise<void> => {
+    try {
+      file = await readFile({ path });
+    } catch (error) {
+      file = null;
+      failure = error;
+      if (seq === openSeq) store.setMark(unreadMessage(path, error));
+    }
+  };
+  let touched = bufferTouched;
+  if (!editorDirty.value || removedNote === path) await readAgain();
+  if (seq !== openSeq) return null;
+  const back = file as FileContents | null;
+  let unsaved = false;
+  if (back && editorDirty.value && removedNote === path) {
+    const flushed = (loading = open.loadNote(open.getText(), path, back.hash));
+    try {
+      unsaved = !(await flushed);
+    } finally {
+      if (loading === flushed) loading = null;
+    }
+    if (seq !== openSeq) return null;
+    if (unsaved) {
+      unsavedMark = `${escapeUntrusted(path)} is back, but your unsaved text could not be saved over what is there now: it is kept here`;
+      store.setMark(unsavedMark);
+    } else {
+      touched = bufferTouched;
+      await readAgain();
+      if (seq !== openSeq) return null;
+    }
+  }
+  const read = file as FileContents | null;
+  const text = open.getText();
+  const same = read !== null && textFromString(read.text).toString() === text;
+  // Typed, saved or changed outside during the read: the file as read may be older than the buffer.
+  if (read && !unsaved && touched === bufferTouched && (!same || removedNote === path)) return installFile(read, seq);
+  if (!block && !heading) return text;
+  // The index counts bytes of the file, so a position is exact only in the file's own text.
+  const source = read && same ? read.text : text;
+  await nextTick();
+  if (block) {
+    const position = locateBlock(source, read && same ? read.hash : null, block);
+    open.revealOffset(position.offset);
+    // With no read there is nothing to check the hash against; the failure already on the strip stays.
+    if (position.approximate && failure === null) store.setMark(APPROXIMATE_NOTE_MARK);
+  }
+  if (heading) open.revealOffset(headingDocOffset(source, heading.byteStart, heading.text));
+  return text;
+}
+
+/** Why the open note could not be read again. The buffer stays, so this says what it now is. */
+function unreadMessage(path: string, error: unknown): string {
+  const name = escapeUntrusted(path);
+  const kind = isIpcError(error) ? error.kind : null;
+  const why =
+    kind === "not_local"
+      ? `${name} is online only now`
+      : kind === "not_utf8"
+        ? `${name} is not UTF-8 text now`
+        : `could not read ${name} again (${JSON.stringify(error)})`;
+  return `${why}: the text shown is what was last read`;
+}
+
 /** The ordinary open: `read_file` without `hydrate`, then install the buffer at `pendingTarget`. */
 async function readIntoEditor(path: string, seq: number, afterDownload = false): Promise<string | null> {
-  const editor = editorRef.value;
-  if (!editor) return null;
+  if (!editorRef.value) return null;
   try {
     const file = await readFile({ path });
     if (seq !== openSeq) return null; // a later open has the pane
-    const loaded = await editor.loadNote(file.text, file.path, file.hash);
-    // The wait is over whatever came of it (a superseded download has no pane of its own left).
-    if (seq === openSeq) hydration.reset();
-    if (!loaded) {
-      // A later open supersedes this load, which is not a failed save.
-      if (seq === openSeq) store.setMark("not opened: the current note has changes that could not be saved yet");
-      return null;
-    }
-    // The editor holds this note now, whatever was opened meanwhile.
-    store.setOpenBuffer(file.path, file.hash);
-    missingNote.value = null;
-    if (seq !== openSeq) return null; // a later open has the pane: no switch, caret or message
-    viewing.value = null;
-    const { block, heading } = pendingTarget;
-    if (block) {
-      // Exact while the file still has the hash the block was indexed at; by `ord`
-      // (and said so) when it has changed since (architecture.md §4.5).
-      const position = locateBlock(file.text, file.hash, block);
-      editor.revealOffset(position.offset, !afterDownload);
-      if (position.approximate) store.setMark(APPROXIMATE_NOTE_MARK);
-    } else if (heading) {
-      editor.revealOffset(headingDocOffset(file.text, heading.byteStart, heading.text), !afterDownload);
-    }
-    return file.text;
+    return await installFile(file, seq, afterDownload);
   } catch (error) {
     if (isIpcError(error) && error.kind === "not_local") {
       if (seq !== openSeq) return null;
@@ -329,6 +414,47 @@ async function readIntoEditor(path: string, seq: number, afterDownload = false):
     store.setMark(`could not open ${path}: ${JSON.stringify(error)}`);
     return null;
   }
+}
+
+/** Puts what was read into the editor and lands at `pendingTarget`. */
+async function installFile(file: FileContents, seq: number, afterDownload = false): Promise<string | null> {
+  const editor = editorRef.value;
+  if (!editor) return null;
+  const coming = (incoming = { path: file.path, removed: false });
+  const load = (loading = editor.loadNote(file.text, file.path, file.hash));
+  let loaded: boolean;
+  try {
+    loaded = await load;
+  } finally {
+    if (loading === load) loading = null;
+  }
+  // The wait is over whatever came of it (a superseded download has no pane of its own left).
+  if (seq === openSeq) hydration.reset();
+  if (!loaded) {
+    // A later open supersedes this load, which is not a failed save.
+    if (seq === openSeq) store.setMark("not opened: the current note has changes that could not be saved yet");
+    return null;
+  }
+  // Loading saved whatever the buffer held.
+  if (store.marksText === unsavedMark) store.setMark("");
+  unsavedMark = null;
+  // The editor holds this note now, whatever was opened meanwhile.
+  store.setOpenBuffer(file.path, file.hash);
+  missingNote.value = null;
+  removedNote = coming.removed ? file.path : null;
+  if (seq !== openSeq) return null; // a later open has the pane: no switch, caret or message
+  viewing.value = null;
+  const { block, heading } = pendingTarget;
+  if (block) {
+    // Exact while the file still has the hash the block was indexed at; by `ord`
+    // (and said so) when it has changed since (architecture.md §4.5).
+    const position = locateBlock(file.text, file.hash, block);
+    editor.revealOffset(position.offset, !afterDownload);
+    if (position.approximate) store.setMark(APPROXIMATE_NOTE_MARK);
+  } else if (heading) {
+    editor.revealOffset(headingDocOffset(file.text, heading.byteStart, heading.text), !afterDownload);
+  }
+  return file.text;
 }
 
 /**
@@ -424,9 +550,8 @@ async function openFromPane(hit: { path: string; block: BlockLocation | null; as
 
 /** A link in a query result: open the note and hand it the keyboard. */
 async function onQueryOpen(path: string, subpath: string | null = null): Promise<void> {
-  // A link to the note already in the editor moves the caret there: no reload, the undo history stays.
-  const open = path === store.openNote && viewing.value === null ? editorRef.value : null;
-  const text = open ? open.getText() : await openNote(path);
+  // For the note already in the editor this keeps the buffer and its undo history (`showOpenNote`).
+  const text = await openNote(path);
   if (text === null) return;
   await nextTick();
   const named = subpath !== null && store.openNote === path ? subpath : null;
@@ -771,6 +896,20 @@ onMounted(async () => {
     .then((unlisten) => (unlistenVaultOpened = unlisten))
     .catch(() => undefined);
 
+  // The editor applies these; the shell only keeps track of what they mean for a reopen.
+  void onExternalChange((change) => {
+    if (!store.statusBelongsHere(change.vault_id)) return;
+    if (change.kind === "deleted" && incoming?.path === change.path) incoming.removed = true;
+    if (change.path !== store.openNote) return;
+    bufferTouched += 1;
+    if (change.kind === "deleted") removedNote = change.path;
+  })
+    .then((unlisten) => {
+      if (disposed) unlisten();
+      else unlistenExternalChange = unlisten;
+    })
+    .catch(() => undefined);
+
   unlistenIndexStatus = await onIndexStatus((status) => {
     store.adoptFromIndexStatus(status.vault_id);
     if (!store.statusBelongsHere(status.vault_id)) return; // another vault's, or "" between two vaults
@@ -821,6 +960,7 @@ onUnmounted(() => {
   for (const dispose of disposeCommands.splice(0)) dispose();
   unlistenIndexStatus?.();
   unlistenVaultOpened?.();
+  unlistenExternalChange?.();
   disposed = true;
   unlistenHydrating?.();
   hydration.releaseEmbeds();
@@ -852,6 +992,11 @@ function onFollowLink(link: { target: string; path: string | null }): void {
   store.setMark(link.path ? `link: ${link.path}` : `no note named \u201C${link.target}\u201D`);
 }
 
+function onDirtyChanged(dirty: boolean): void {
+  editorDirty.value = dirty;
+  if (dirty) bufferTouched += 1;
+}
+
 function onSaveOutcome(outcome: SaveOutcome): void {
   switch (outcome.kind) {
     case "saved":
@@ -860,7 +1005,9 @@ function onSaveOutcome(outcome: SaveOutcome): void {
       break;
     case "stale":
       if (isIpcError(outcome.error) && outcome.error.kind === "stale_hash") {
-        store.setMark("changed on disk since it was read — reopen to merge");
+        // Only a buffer with unsaved edits saves, and reopening keeps such a buffer: the editor itself asks
+        // for the difference, then merges it or puts the choice on the note.
+        store.setMark("not saved: changed on disk since it was read — your text is kept; see the notice on the note");
       } else {
         store.setMark(`not saved: ${JSON.stringify(outcome.error)}`);
       }
@@ -928,6 +1075,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
       <CodeMirrorEditor
         v-show="viewing === null && !noVault && !hydration.pane"
         ref="editorRef"
+        :ipc="editorIpc"
         :vault-id="store.vaultId"
         :vault-open="store.vaultOpen"
         :live-preview="livePreview"
@@ -938,7 +1086,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         @save-outcome="onSaveOutcome"
         @follow-link="onFollowLink"
         @open-note="onQueryOpen"
-        @dirty-changed="(d: boolean) => (editorDirty = d)"
+        @dirty-changed="onDirtyChanged"
         @external-merged="onExternalMerged"
         @save-blocked="(b: boolean) => (saveBlocked = b)"
       />
