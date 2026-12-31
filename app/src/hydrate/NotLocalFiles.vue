@@ -50,6 +50,12 @@ const announced = ref<number | null>(props.count);
 let announceTimer: ReturnType<typeof setTimeout> | null = null;
 let refetchTimer: ReturnType<typeof setTimeout> | null = null;
 let fetchSeq = 0;
+/** A request is out. Another asked for meanwhile is made when it has answered, never instead of it, or slow
+ * answers under a changing count would show nothing at all. */
+let loading = false;
+let again = false;
+/** The page last asked for, which a later request is for. */
+let asked = 0;
 
 const sentence = computed(() => {
   const n = page.value?.total ?? 0;
@@ -64,14 +70,37 @@ const range = computed(() => {
 });
 
 async function fetchPage(at: number): Promise<void> {
-  const seq = ++fetchSeq;
+  asked = at;
+  if (loading) {
+    again = true;
+    return;
+  }
+  const seq = fetchSeq;
+  loading = true;
+  do {
+    again = false;
+    await ask(seq);
+  } while (seq === fetchSeq && again && open.value);
+  if (seq === fetchSeq) loading = false;
+}
+
+/** Drops what is on its way. */
+function drop(): void {
+  fetchSeq += 1;
+  loading = again = false;
+}
+
+async function ask(seq: number): Promise<void> {
+  let at = asked;
   const hadFocus = !!dialog.value?.contains(document.activeElement);
   try {
     let read = await props.load({ offset: at, limit: PAGE });
     // The list shrank under this page: show the last page that exists.
     if (read.kind === "ready" && at > 0 && read.value.entries.length === 0) {
-      at = Math.max(0, Math.floor((read.value.total - 1) / PAGE) * PAGE);
       if (seq !== fetchSeq) return;
+      const last = Math.max(0, Math.floor((read.value.total - 1) / PAGE) * PAGE);
+      if (asked === at) asked = last;
+      at = last;
       read = await props.load({ offset: at, limit: PAGE });
     }
     if (seq !== fetchSeq) return;
@@ -87,7 +116,9 @@ async function fetchPage(at: number): Promise<void> {
   }
   await nextTick();
   // A page button or Retry that unmounted must not drop focus to <body>.
-  if (open.value && hadFocus && !dialog.value?.contains(document.activeElement)) dialog.value?.focus();
+  // A button that has just been disabled (`Next` on the last page) holds the focus no longer.
+  const lost = !dialog.value?.contains(document.activeElement) || !!document.activeElement?.matches(":disabled");
+  if (open.value && hadFocus && lost) dialog.value?.focus();
 }
 
 /** Set when something other than the strip or the palette opened the list: what takes focus back. It answers
@@ -105,6 +136,7 @@ async function openPanel(from: (() => HTMLElement | null) | null = null): Promis
   offset.value = 0;
   problem.value = "";
   open.value = true;
+  drop();
   void fetchPage(0);
   await nextTick();
   dialog.value?.focus();
@@ -113,7 +145,7 @@ async function openPanel(from: (() => HTMLElement | null) | null = null): Promis
 function closePanel(restore: boolean): void {
   if (!open.value) return;
   open.value = false;
-  fetchSeq += 1;
+  drop();
   if (refetchTimer) clearTimeout(refetchTimer);
   refetchTimer = null;
   if (!restore) return;
@@ -154,7 +186,7 @@ watch(
     if (!open.value) return;
     if (next === null) return closePanel(true);
     if (refetchTimer) clearTimeout(refetchTimer);
-    refetchTimer = setTimeout(() => void fetchPage(offset.value), REFETCH_DEBOUNCE_MS);
+    refetchTimer = setTimeout(() => void fetchPage(asked), REFETCH_DEBOUNCE_MS);
   },
 );
 

@@ -10,16 +10,30 @@
 
 import type { SyntaxNode } from "@lezer/common";
 
+import { closeOfLink, readLink } from "@/editor/linkText";
 import { seratMarkdown } from "@/editor/markdownLanguage";
 import { byteToUtf16Index, frontmatterSpan, rawIndexToDocOffset } from "@/panes/locate";
 
 const ATX = /^ {0,3}#{1,6}(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
 const SETEXT_UNDERLINE = /^ {0,3}(?:=+|-+)[ \t]*$/;
 
+/** Each link as its display text, or else what it names. */
+function linksAsShown(text: string): string {
+  let shown = "";
+  let done = 0;
+  for (let open = text.indexOf("[["); open >= 0; open = text.indexOf("[[", Math.max(done, open + 1))) {
+    const close = closeOfLink(text, open + 2);
+    if (close <= open + 2) continue;
+    const link = readLink(text.slice(open + 2, close));
+    shown += text.slice(done, open) + (link.display ?? link.target);
+    done = close + 2;
+  }
+  return shown + text.slice(done);
+}
+
 /** Heading text with inline markup reduced to plain text, as the index stores it. */
 export function plainHeadingText(text: string): string {
-  return text
-    .replace(/\[\[(?:[^\]|]*\|)?([^\]]*)\]\]/g, "$1")
+  return linksAsShown(text)
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/(\*\*|__|\*|~~|`)/g, "") // emphasis/code delimiters
     .replace(/(^|[^\w])_+|_+(?=[^\w]|$)/g, "$1") // single `_` emphasis at word edges; snake_case stays
@@ -124,6 +138,12 @@ function blocksOf(node: SyntaxNode): SyntaxNode[] {
 export function blockOffsetsById(raw: string, subpath: string): { caret: number; top: number } | null {
   if (!subpath.startsWith("^")) return null;
   const id = subpath.slice(1);
+  if (raw.startsWith("\uFEFF")) {
+    // The parser takes the mark off before it reads; a space in its place would count as indentation.
+    const found = blockOffsetsById(raw.slice(1), subpath);
+    const past = (at: number): number => (at > 0 ? at + 1 : 0);
+    return found && { caret: past(found.caret), top: past(found.top) };
+  }
   let doc = raw.replace(/\r\n/g, "\n");
   const lines = linesOf(doc);
   const body = lines[bodyStart(doc, lines)]?.start ?? doc.length;

@@ -211,6 +211,40 @@ fn no_literal_or_name_is_spliced() {
     assert!(bound("zq';--") && bound("zq'f/"));
 }
 
+/// A link copied out of a table has its pipe escaped, and names the same note as one
+/// that does not (FR-NAV-04; #408).
+#[test]
+fn a_link_with_an_escaped_pipe_names_the_note_it_names_without_one() {
+    let schema = registry();
+    let target = |link: &str| {
+        let query = format!("from backlinks([[{link}]])");
+        let compiled = run(&schema, &[], &query).expect(&query);
+        compiled
+            .params
+            .into_iter()
+            .find_map(|(_, param)| match param {
+                Param::Link { target, .. } => Some(target),
+                _ => None,
+            })
+    };
+    for link in [
+        "Note",
+        "Note|x",
+        r"Note\|x",
+        r"Note#h\|x",
+        r"Note\|x\|y",
+        "Note^b1",
+        "Note ^b1",
+        "Note^b1|x",
+        "Note#h^x",
+        "Note|a^b",
+    ] {
+        assert_eq!(target(link).as_deref(), Some("Note"), "{link}");
+    }
+    // With a `#`, a `^` before it is part of the name, as the index reads it.
+    assert_eq!(target("No^te#h").as_deref(), Some("No^te"));
+}
+
 fn code_of(schema: &Registry, stale: &[&str], query: &str) -> Option<Code> {
     let stale: Vec<String> = stale.iter().map(|s| (*s).to_owned()).collect();
     let result = run(schema, &stale, query);

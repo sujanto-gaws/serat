@@ -17,6 +17,13 @@ ord: number,
  */
 heading_path: string | null, 
 /**
+ * `true` when the block is the note's property values and not its body
+ * (task #380; FR-STR-01, US-09). The row says "Properties" where a heading path
+ * would stand, and opening it goes to the first line of the properties, not to
+ * `ord`. Absent otherwise.
+ */
+in_properties?: boolean, 
+/**
  * Byte range of the block as indexed.
  */
 byte_start: number, 

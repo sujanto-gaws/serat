@@ -679,6 +679,7 @@ fn every_statement_uses_the_index_it_was_designed_for() {
             "note_check values" => "ix_fields_note_key (note_id=? AND key=? AND on_task=?)",
             "note_check spec" | "note_check names" | "type_registry" => "ux_types_active",
             "note_check stale" => "SEARCH types_stale USING PRIMARY KEY",
+            "note_check refused" => "SEARCH fields_refused USING PRIMARY KEY",
             "note_check type note" => "SEARCH types USING INTEGER PRIMARY KEY",
             other => panic!("no expected plan for {other}"),
         };

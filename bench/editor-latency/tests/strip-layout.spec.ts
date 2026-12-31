@@ -13,9 +13,10 @@ const ORIGIN = "http://serat.test";
 
 /** `all`: every fact of the acceptance's "All of today's facts". `paged`: the same, with more online-only files
  * than one page holds. `notsaved`: the same, the write failing on
- * I/O. `clean`: index ready and the theme. `off`: `all` with the index unavailable (#394). `bom`: a note that
- * starts with a byte order mark, whose saves succeed (#428). */
-type Scenario = "all" | "paged" | "notsaved" | "clean" | "off" | "query" | "rows" | "bom";
+ * I/O. `clean`: index ready and the theme. `off`: `all` with the index unavailable (#394). `unread`: `all` with notes
+ * Serat could not read as well (#402); `query`: a note with a query result. `bom`: a note that starts with a byte
+ * order mark, whose saves succeed (#428). */
+type Scenario = "all" | "paged" | "notsaved" | "clean" | "off" | "unread" | "query" | "rows" | "bom";
 
 /** Runs in the page before the bundle: the backend, as far as the strip needs it. */
 function mock(scenario: Scenario): void {
@@ -44,10 +45,18 @@ function mock(scenario: Scenario): void {
   if (facts) {
     Object.assign(status, { refused_names: 3, not_local: 2, extraction: { state: "off", reason: "confinement_unavailable" } });
   }
+  if (scenario === "unread") Object.assign(status, { unread_notes: 3 });
   const long = "a-single-unbroken-file-name-".repeat(5);
   const answers: Record<string, unknown> = {
     index_status: status,
     refused_names: [1, 2, 3, 4, 5, 6, 7, 8].map((i) => ({ path: `Notes/${long}${i}: next.md`, reason: "contains a `:`" })),
+    unread_notes_list: {
+      kind: "ready",
+      value: {
+        total: 3,
+        entries: ["parser_failed", "not_utf8", "not_readable"].map((reason, i) => ({ path: `Unread/${long}${i}.md`, reason })),
+      },
+    },
     not_local_list: {
       kind: "ready",
       value: { total: scenario === "paged" ? 1200 : 12, entries: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((i) => ({ path: `Projects/${long}${i}.pdf`, size: 123456789, kind: "pdf" })) },
@@ -154,7 +163,7 @@ async function open(page: Page, scenario: Scenario, width: number): Promise<void
   await expect(editor).toContainText("line 1");
   await editor.focus();
   await page.keyboard.press("x");
-  if (scenario === "all" || scenario === "paged" || scenario === "off" || scenario === "rows") {
+  if (scenario !== "notsaved" && scenario !== "query") {
     // A change on disk away from the typing, merged while the buffer is dirty: "Updated externally".
     await page.evaluate(() => {
       const at = { line: 60, col: 0 };
@@ -1021,6 +1030,72 @@ test("search off: the open panel stays inside the window as it narrows and widen
   }
 });
 
+// screens/unread-notes.md (#402; NFR-USE-01): the item shared by names and notes, and its panel with both.
+test("unread notes beside refused names: the strip stays usable, and reads Left out below the compact width", async ({ page }) => {
+  await open(page, "unread", 1280);
+  const button = page.getByTestId("refused-names");
+  for (const width of [1280, 960, 720, 719, 640, 400]) {
+    await resize(page, width);
+    const now = await strip(page);
+    expect(now.buttons, `the buttons at ${width}`).toEqual(BUTTONS);
+    expect(now.wrong, `at ${width}`).toEqual([]);
+    expect(await button.innerText(), `the item at ${width}`).toBe(width < 720 ? "Left out" : "3 names, 3 notes left out");
+    await expect(button).toHaveAttribute("title", "3 names, 3 notes left out");
+  }
+});
+
+for (const [width, height] of [
+  [1280, 720],
+  [640, 260],
+  [400, 320],
+] as const) {
+  test(`unread notes, ${width}x${height}: one scroller under a heading that stays, worked with the keys`, async ({ page }) => {
+    await open(page, "unread", width);
+    await resize(page, width, height);
+    const p = LIST_PANELS[0];
+    await page.getByTestId(p.button).click();
+    await expect.poll(() => inside(page, p.panel, p.button), { message: p.panel }).toEqual([]);
+    await expect(page.getByTestId("unread-row")).toHaveCount(3);
+    await expect(page.locator(p.list)).toBeVisible();
+    const g = await geometry(page, p);
+    const sizes = `${width}x${height}: ${JSON.stringify(g)}`;
+    expect(g.listContent, `the names list does not scroll by itself; ${sizes}`).toBe(g.list);
+    for (const to of ["top", "end"] as const) {
+      await scrollPanel(page, p.panel, to);
+      expect(await heading(page, p), `scrolled to the ${to}; ${sizes}`).toEqual([]);
+    }
+    expect(await endInView(page, p.panel, p.end), `the names' footer can be reached; ${sizes}`).toBe(true);
+    await scrollPanel(page, p.panel, "top");
+    await page.getByTestId(p.panel).focus();
+    // Two Opens (none for bytes that are not UTF-8), then the names list; and back, under the heading row.
+    const stops = ["close", "row 0", "row 1", "list"];
+    const rows = { ...p, list: ".refused-list" };
+    for (const [key, order] of [["Tab", stops], ["Shift+Tab", stops.slice(0, -1).reverse()]] as const) {
+      for (const stop of order) {
+        await page.keyboard.press(key);
+        await settled(page);
+        const at = await page.evaluate(
+          ({ head, list }) => {
+            const element = document.activeElement as HTMLElement;
+            const around = element.closest('[data-testid="refused-panel"]');
+            if (!around) return "outside the panel";
+            if (element.dataset.testid === "refused-close") return "close";
+            if (element.matches(list)) return "list";
+            const r = element.getBoundingClientRect();
+            const top = around.querySelector(head)!.getBoundingClientRect().bottom;
+            if (r.top < top - 0.5 || r.bottom > around.getBoundingClientRect().bottom + 0.5) return "out of view";
+            return `row ${Array.from(around.querySelectorAll('[data-testid="unread-open"]')).indexOf(element)}`;
+          },
+          { head: rows.head, list: rows.list },
+        );
+        expect(at, `${key} to ${stop}; ${sizes}`).toBe(stop);
+      }
+    }
+    await closeListPanel(page, p);
+    await expect(page.getByTestId(p.button)).toBeFocused();
+  });
+}
+
 // #419 (NFR-USE-01, FR-NAV-01, US-05; ADR-0006): Esc in an overlay gives the focus back to where it came from.
 for (const [overlay, chord] of [["the command palette", "Control+k"], ["the quick switcher", "Control+o"]] as const) {
   test(`Esc in ${overlay} returns the focus: the editor, the tree, the backlinks`, async ({ page }) => {
@@ -1343,6 +1418,23 @@ for (const p of RETURNING) {
     await expect(page.getByTestId(p.panel)).toHaveCount(0);
     await page.waitForTimeout(100); // nothing takes it back afterwards
     expect(await focusIn(page)).toBe("pane-context");
+  });
+}
+
+for (const way of ["Escape", "a press on nothing focusable"] as const) {
+  test(`unread notes from the editor's palette, closed by ${way}: typing goes on`, async ({ page }) => {
+    await open(page, "unread", 1280);
+    await page.locator(".cm-content").focus();
+    await page.keyboard.press("Control+k");
+    await page.keyboard.type("Show notes Serat could not read");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("refused-panel")).toBeFocused();
+    if (way === "Escape") await page.keyboard.press("Escape");
+    else await page.getByTestId("index-state").click();
+    await expect(page.getByTestId("refused-panel")).toHaveCount(0);
+    await expect.poll(() => focusIn(page)).toBe("editor");
+    await page.keyboard.type("typed after");
+    await expect(page.locator(".cm-content")).toContainText("typed after");
   });
 }
 

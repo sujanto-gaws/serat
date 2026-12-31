@@ -56,9 +56,9 @@ fn hostile_vault() -> tempfile::TempDir {
          {s}e: |\n  type: {s}\n  {s}k: {s}\n\
          {s}f: {s}\n  {s} more\n\
          {s}g: \"{s}\n  {s}\"\n\
-         {s}h: \"{s}\" {s}\n\
-         {s}i: %{s}\n\
-         {s}j:\n  - &{s} a\n  - !{s} b\n\
+         {s}h: \"{s}\n\
+         {s}i:\n  &{s}\n\
+         {s}j:\n  -\n    &{s}\n  -\n    !{s}\n\
          {s}l: [{s}, [{s}]]\n\
          {s} with space: {s}\n\
          {s}.dot: {s}\n\
@@ -133,7 +133,8 @@ fn the_counts_of_the_hostile_vault() {
     assert_eq!(counts.continued_quoted, pair(1, 0));
     assert_eq!(of(RefusalReason::Quote), pair(1, 0));
     assert_eq!(of(RefusalReason::Syntax), pair(1, 2));
-    assert_eq!(counts.values_without_field, 1);
+    // The map below `c` and the anchor below `i`.
+    assert_eq!(counts.values_without_field, 2);
     assert_eq!(counts.lists_lost, 2);
     assert_eq!(counts.lists_lost_to_one_item, 1);
     assert_eq!(counts.lists_read_in_part, 1);
@@ -147,8 +148,8 @@ fn the_counts_of_the_hostile_vault() {
         (counts.notes_with_false_key, counts.notes_with_false_type),
         (1, 1)
     );
-    // The two items of `b` and the two of `l`; `d` and `j` are lost whole.
-    assert_eq!(counts.read_fields.items, 4);
+    // The two items of `b`; `d`, `j` and `l` are lost whole.
+    assert_eq!(counts.read_fields.items, 2);
 }
 
 #[test]

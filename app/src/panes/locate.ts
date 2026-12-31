@@ -31,7 +31,9 @@ export function rawIndexToDocOffset(text: string, index: number): number {
  * order mark, both delimiter lines are exactly `---`, and the second line never closes: a block that is not
  * closed, or closed by `...` or by `---` with blanks after it, is body, and so is `---` followed by `---`.
  * A closing line that ends the file without a line end counts only if no earlier line starts with `---`.
- * One known difference: with mixed line ends comrak takes a later CRLF closing line over an earlier LF one. */
+ * With mixed line ends the first closing line that has a line end closes the block, whichever it is. That is the
+ * rule to keep (#426): comrak on its own would take a later CRLF closing line over an earlier LF one. The cases
+ * are in bench/compat/corpus/frontmatter-span.json, which the parser's tests read too. */
 export function frontmatterSpan(text: string): { properties: number; body: number } | null {
   const found = /^(\uFEFF?---\r?\n)(?:[\s\S]*?\n---\r?\n)?/.exec(text);
   if (!found) return null;
@@ -40,6 +42,12 @@ export function frontmatterSpan(text: string): { properties: number; body: numbe
   // No closing line with a line end: comrak then looks at the first line that starts with `---`, and only there.
   const last = text.indexOf("\n---", properties);
   return last >= 0 && last + 4 === text.length ? { properties, body: text.length } : null;
+}
+
+/** Raw index of the first line of the properties: the one after the opening `---`. The top of the note when
+ * it has none (any more). */
+function propertiesStart(text: string): number {
+  return frontmatterSpan(text)?.properties ?? 0;
 }
 
 /** Start offsets (raw UTF-16 indices) of blank-line-separated blocks. */
@@ -68,9 +76,11 @@ export interface BlockPosition {
 
 /**
  * Where to put the cursor for `block` in `text` (as `read_file` returned it,
- * hash `currentHash`).
+ * hash `currentHash`). A hit in the properties is their first line, whether or not the note has changed:
+ * neither the byte range nor `ord` is used (architecture.md, "Ruling (task #380)").
  */
 export function locateBlock(text: string, currentHash: string | null, block: BlockLocation): BlockPosition {
+  if (block.in_properties) return { offset: rawIndexToDocOffset(text, propertiesStart(text)), approximate: false };
   if (currentHash !== null && currentHash === block.note_hash) {
     const raw = byteToUtf16Index(text, block.byte_start);
     return { offset: rawIndexToDocOffset(text, raw), approximate: false };

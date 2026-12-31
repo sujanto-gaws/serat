@@ -15,11 +15,13 @@
 // fragment the user typed after `[[`; decorations are display-only.
 
 import { autocompletion, type Completion, type CompletionContext, type CompletionSource } from "@codemirror/autocomplete";
-import { syntaxTree } from "@codemirror/language";
+import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import { type EditorState, type Extension, RangeSetBuilder } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
+import type { SyntaxNode } from "@lezer/common";
 
 import type { LinkResolver } from "@/editor/linkResolver";
+import { closeOfLink } from "@/editor/linkText";
 import {
   hasResolutionEffect,
   innerOfLinkNode,
@@ -95,7 +97,7 @@ function buildDecorations(view: EditorView): DecorationSet {
       const classes = [resolved ? "serat-link-resolved" : "serat-link-unresolved"];
       if (subpathMissing) classes.push("serat-link-subpath-missing");
       const attributes: Record<string, string> = { class: classes.join(" ") };
-      if (!resolved) attributes.title = `No note named “${node.link.note || node.link.target}”`;
+      if (!resolved) attributes.title = `No note named “${node.link.note.trim() || node.link.target}”`;
       builder.add(node.from, node.to, Decoration.mark({ attributes }));
     }
   }
@@ -210,6 +212,29 @@ function insertLinkText(view: EditorView, from: number, to: number, text: string
   });
 }
 
+/**
+ * Writes a heading or a block id after the `#` or `^` that was typed. Spaces before it go, since the index trims
+ * them off the name (#415); a `^` with no `#` before it is written `#^`, which every reader takes.
+ */
+function insertAnchor(view: EditorView, from: number, to: number, text: string): void {
+  const before = view.state.sliceDoc(view.state.doc.lineAt(from).from, from);
+  const [typed, sign] = /\p{White_Space}*(#\^|#|\^)$/u.exec(before)!;
+  insertLinkText(view, from - typed.length, to, `${sign === "^" ? "#^" : sign}${text}`);
+}
+
+/** A bar in a table's row ends the cell, so there it is written `\|`, which every reader takes (#414). A header
+ * row typed before its delimiter row exists is no table yet, so an alias there still gets a plain `|` (#436). */
+function barAt(state: EditorState, pos: number): string {
+  const tree = ensureSyntaxTree(state, pos, 50) ?? syntaxTree(state);
+  for (let node: SyntaxNode | null = tree.resolveInner(pos, -1); node; node = node.parent) {
+    if (node.name === "Table") return "\\|";
+  }
+  return "|";
+}
+
+/** Whether `text`, written between the brackets, is read as one link whole: a `[` or a `]]` in it is not. */
+const writable = (text: string): boolean => closeOfLink(`${text}]]`, 0) === text.length;
+
 /** Prefix matches first, then substring matches, each in document order; case-insensitive. */
 export function rankAnchors(candidates: readonly string[], query: string): string[] {
   const q = query.toLowerCase();
@@ -227,7 +252,7 @@ export function rankAnchors(candidates: readonly string[], query: string): strin
 export function makeLinkCompletionSource(deps: LinkExtensionDeps): CompletionSource {
   const querier = createSwitcherQuerier((args) => deps.ipc.switcherQuery(args));
   return async (context: CompletionContext) => {
-    const before = context.matchBefore(/\[\[[^\]\n]*/);
+    const before = context.matchBefore(/\[\[[^[\]\n]*/);
     if (!before) return null;
     const mode = classifyLinkInput(before.text.slice(2), before.from + 2, context.explicit);
     if (!mode) return null;
@@ -244,16 +269,22 @@ export function makeLinkCompletionSource(deps: LinkExtensionDeps): CompletionSou
       }
       if (context.aborted || results === null) return null; // a newer keystroke wins; discarded = superseded, ignore
       const names = results.corpus === "tree" ? " · file names only" : "";
-      const total = results.items.length;
-      const options: Completion[] = results.items.map((item, index) => {
+      // A name with a `[` in it cannot be linked: what would be written is not read as a link.
+      const items = results.items.filter(
+        (item) => writable(item.link_text) && (item.matched !== "alias" || writable(item.candidate)),
+      );
+      const total = items.length;
+      const options: Completion[] = items.map((item, index) => {
         const isAlias = item.matched === "alias";
-        const text = isAlias ? `${item.link_text}|${item.candidate}` : item.link_text;
         return {
           label: item.candidate,
           detail: (isAlias ? `alias → ${item.title ?? item.path}` : item.path) + names,
           type: "text",
           boost: total - index, // keep the server's ranking
-          apply: (view, _completion, from, to) => insertLinkText(view, from, to, text),
+          apply: (view, _completion, from, to) => {
+            const alias = isAlias ? `${barAt(view.state, from)}${item.candidate}` : "";
+            insertLinkText(view, from, to, `${item.link_text}${alias}`);
+          },
         };
       });
       return { from: mode.from, options, filter: false };
@@ -276,7 +307,7 @@ export function makeLinkCompletionSource(deps: LinkExtensionDeps): CompletionSou
     }
     if (context.aborted || anchors.kind !== "ready") return null;
     const pool = mode.kind === "heading" ? anchors.value.headings : anchors.value.block_ids;
-    const ranked = rankAnchors(pool, mode.query).filter((a) => !/[\]|\n]/.test(a));
+    const ranked = rankAnchors(pool, mode.query).filter((a) => writable(a) && !/[|\n]/.test(a));
     const total = ranked.length;
     return {
       from: mode.from,
@@ -285,7 +316,7 @@ export function makeLinkCompletionSource(deps: LinkExtensionDeps): CompletionSou
         label: mode.kind === "block" ? `^${text}` : text,
         type: mode.kind === "heading" ? "keyword" : "variable",
         boost: total - index,
-        apply: (view, _c, from, to) => insertLinkText(view, from, to, text),
+        apply: (view, _c, from, to) => insertAnchor(view, from, to, text),
       })),
     };
   };
