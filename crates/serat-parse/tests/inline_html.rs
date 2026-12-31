@@ -25,8 +25,13 @@ fn a_link_or_tag_in_inline_html_is_not_one_and_one_behind_it_is() {
         "[^1]: p <!-- [[q]] #q --> [[b]] #t\n",
         "p[^1]\n\n[^1]: p <!-- [[q]] #q --> [[b]] #t\n",
         "p <!-- [[q]]\n#q --> [[b]] #t\n",
-        // Over lines indented unlike the first.
+        // Over lines indented unlike each other, where comrak's end of it is out.
         "> p <!-- [[q]]\n> #q --> #t [[b]]\n",
+        "> p <!-- [[q]]\n#q --> #t [[b]]\n",
+        "- x\n  p <!-- [[q]]\n#q --> #t [[b]]\n",
+        "p\nq <!-- x\n  [[q]] #q --> #t [[b]]\n",
+        "  x\nx <!-- [[q]]\n-->\n#t [[b]]\n",
+        "  p <span\nx=\"#q\"> #t [[b]]\n",
     ] {
         for text in [lines.to_owned(), lines.replace('\n', "\r\n")] {
             let mut read = written(&text);
@@ -51,4 +56,29 @@ fn a_tag_that_comrak_misplaces_hides_nothing() {
         written("- item\n\t- a\n\tb <b>x</b> [[d]] #t\n"),
         ["[[d]]", "#t"]
     );
+}
+
+/// Inline fields skip the same ranges: none is read from inside a tag or comment, and
+/// one behind it is, where comrak's own end of the tag is past it.
+#[test]
+fn an_inline_field_behind_inline_html_is_read_and_one_inside_is_not() {
+    for lines in [
+        "p <!-- [a:: 1] --> [k:: v]\n",
+        "p <b title=\"[a:: 1]\"> [k:: v]\n",
+        "  p\nq <!-- [a:: 1]\n-->\n[k:: v]\n",
+        "  x\nx <!--\n-->\n[k:: v]\n",
+        "> x\n> y <!-- [a:: 1]\nz --> [k:: v]\n",
+        "- x\n\ty <!-- [a:: 1]\n--> [k:: v]\n",
+    ] {
+        for text in [lines.to_owned(), lines.replace('\n', "\r\n")] {
+            let keys: Vec<String> = CommonMarkParser
+                .parse(&VaultPath::new("n.md").expect("path"), text.as_bytes())
+                .expect("parse")
+                .fields
+                .into_iter()
+                .map(|field| field.key)
+                .collect();
+            assert_eq!(keys, ["k"], "{text:?}");
+        }
+    }
 }

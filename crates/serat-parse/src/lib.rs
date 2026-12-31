@@ -279,10 +279,9 @@ impl Regions {
                     regions.inline_code.push(found);
                 }
                 NodeValue::HtmlInline(ref html) => {
-                    regions.inline_code.push(range());
-                    if is_html_at(bytes, range(), html) {
-                        regions.code_spans.push(range());
-                    }
+                    let found = html_from(bytes, range().start, html);
+                    regions.inline_code.extend(found);
+                    regions.code_spans.extend(found);
                 }
                 NodeValue::Link(_) | NodeValue::Image(_) => regions.links.push(range()),
                 NodeValue::Item(_) => regions.items.push(Item {
@@ -325,7 +324,7 @@ fn footnote_code(text: &str, bytes: &[u8], lines: &LineIndex) -> Vec<ByteRange> 
                     Some(found.unwrap_or_else(range))
                 }
                 NodeValue::CodeBlock(_) | NodeValue::HtmlBlock(_) => Some(range()),
-                NodeValue::HtmlInline(ref html) => is_html_at(bytes, range(), html).then(range),
+                NodeValue::HtmlInline(ref html) => html_from(bytes, range().start, html),
                 _ => None,
             }
         })
@@ -391,19 +390,34 @@ fn holds(bytes: &[u8], span: ByteRange, code: &NodeCode) -> bool {
         .eq(literal.bytes().filter(|b| kept(b)))
 }
 
-/// Whether the file has the inline tag or comment `html` at `range`: comrak's positions
-/// are off on some lines that tabs indent, and skipping a wrong range would lose links
-/// and tags that are read without it. Line endings, indentation and the `>` of a quote
-/// are not compared. Where this is false nothing is skipped (#415).
-fn is_html_at(bytes: &[u8], range: ByteRange, html: &str) -> bool {
-    let Some(Ok(found)) = range.slice(bytes).map(std::str::from_utf8) else {
-        return false;
-    };
-    fn bare(line: &str) -> &str {
-        line.trim_start_matches([' ', '\t', '>'])
-            .trim_end_matches('\r')
+/// The inline tag or comment `html` in the file, read from `start`, where comrak
+/// places it: its own text byte for byte, so that it ends where that text ends and not
+/// where comrak says, which is out when it runs over lines indented unlike each other.
+/// At a line ending, spaces, tabs and `>`, which containers put there, are passed over.
+///
+/// `None` at the first other difference, which is what a `start` that is out, as on some
+/// tab-indented lines, gives: then nothing is skipped, and no link, tag or field that
+/// is read without the tag is lost (#415).
+fn html_from(bytes: &[u8], start: usize, html: &str) -> Option<ByteRange> {
+    let indent = |byte: &&u8| matches!(byte, b' ' | b'\t' | b'>');
+    let mut at = start;
+    for (number, line) in html.split('\n').enumerate() {
+        let mut line = line.trim_end_matches('\r').as_bytes();
+        if number > 0 {
+            at += usize::from(bytes.get(at) == Some(&b'\r'));
+            if bytes.get(at) != Some(&b'\n') {
+                return None;
+            }
+            at += 1;
+            at += bytes[at..].iter().take_while(indent).count();
+            line = &line[line.iter().take_while(indent).count()..];
+        }
+        if !bytes.get(at..)?.starts_with(line) {
+            return None;
+        }
+        at += line.len();
     }
-    found.split('\n').map(bare).eq(html.split('\n').map(bare))
+    Some(ByteRange::new(start, at))
 }
 
 /// The box of the task item at `item`, on the first line of its own text that is not a

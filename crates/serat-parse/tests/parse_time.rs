@@ -18,6 +18,11 @@ fn a_note_of_a_megabyte_parses_in_proportion_to_its_size() {
         ("links and tags in list items", "- [[a]] #b [c](d)\n"),
         ("tasks with fields", "- [ ] [[a]] [k:: v] #b\n"),
         ("headings", "# h [[a]] #b\n\ntext\n\n"),
+        // Inline HTML is found again by its text (#415): many of them, and over lines.
+        (
+            "inline html in paragraphs",
+            "a <b k=\"v\">[[a]] <!-- x\n  y --> #b\n\n",
+        ),
     ];
     let repeated = shapes.map(|(name, unit)| (name, unit.repeat(BYTES / unit.len())));
     // One paragraph, each image inside the last and each with an unclosed `[[`.
