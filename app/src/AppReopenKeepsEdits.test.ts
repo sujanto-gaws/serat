@@ -19,6 +19,8 @@ let holdRead = false;
 let releaseRead: () => void = () => {};
 let holdSave = false;
 let releaseSave: () => void = () => {};
+let readError: unknown = null;
+let diffAnswer: unknown = null;
 
 const hashOf = (text: string) => `h:${text}`;
 const offsetOf = (text: string, at: { line: number; col: number }) =>
@@ -33,6 +35,7 @@ vi.mock("@tauri-apps/api/core", () => ({
     const stale = () => Promise.reject({ kind: "stale_hash", path, current_hash: hashOf(now()) });
     switch (cmd) {
       case "read_file": {
+        if (readError) return Promise.reject(readError);
         if (!disk.has(path)) return Promise.reject({ kind: "not_found", path });
         const file = { path, text: now(), hash: hashOf(now()) }; // the disk as it was when asked
         if (!holdRead) return Promise.resolve(file);
@@ -53,7 +56,8 @@ vi.mock("@tauri-apps/api/core", () => ({
           held.get(path)?.push(hashOf(text));
           return Promise.resolve({ path, hash: hashOf(text), mtime_ms: 1, bytes: text.length });
         };
-        if (!holdSave) return apply();
+        // Only this test's editor is held: an unmounted one must not use the hold up.
+        if (!holdSave || !String(args.base_hash).includes(`Title ${run}`)) return apply();
         holdSave = false;
         return new Promise((resolve, reject) => (releaseSave = () => void apply().then(resolve, reject)));
       }
@@ -65,6 +69,7 @@ vi.mock("@tauri-apps/api/core", () => ({
         held.delete(path);
         return Promise.resolve();
       case "request_external_diff":
+        if (diffAnswer) return Promise.resolve(diffAnswer);
         return held.get(path)?.includes(args.base_hash as string) ? Promise.resolve(null) : stale();
       case "write_file":
         disk.set(path, args.text as string);
@@ -98,9 +103,14 @@ const { default: CodeMirrorEditor } = await import("@/editor/CodeMirrorEditor.vu
 const { default: BacklinksPane } = await import("@/panes/BacklinksPane.vue");
 const { default: QuickSwitcher } = await import("@/overlays/QuickSwitcher.vue");
 const { default: FileTree } = await import("@/tree/FileTree.vue");
+const { useVaultStore } = await import("@/stores/vault");
 
-const ORIGINAL = "# Title\n\nfirst\n\nthe last paragraph\n";
+// Its own text in every test: an editor an earlier test unmounted can still save later, and its base must
+// not match this test's disk.
+let ORIGINAL = "";
+let run = 0;
 let wrapper: VueWrapper;
+let pinia: ReturnType<typeof createPinia>;
 const settle = async () => {
   for (let i = 0; i < 6; i += 1) await flushPromises();
 };
@@ -114,6 +124,23 @@ type Editor = {
 const editor = () => wrapper.findComponent(CodeMirrorEditor).vm as unknown as Editor;
 const emitEditor = (name: string, ...args: unknown[]) => wrapper.findComponent(CodeMirrorEditor).vm.$emit(name as never, ...(args as never[]));
 const type = (text: string) => editor().getView().dispatch({ changes: { from: 0, insert: text } });
+
+const emitChange = async (payload: Record<string, unknown>) => {
+  handlers.get("note://external-change")?.forEach((h) => h({ payload: { vault_id: "v1", path: "a.md", ...payload } }));
+  await settle();
+};
+/** serat-app's event for `from` becoming `to` by one line added at the end. */
+const appended = (from: string, to: string, base = from) => {
+  const end = { line: from.split("\n").length - 1, col: 0 };
+  return {
+    kind: "changed",
+    base_hash: hashOf(base),
+    new_hash: hashOf(to),
+    edits: [{ from: end, to: end, insert: to.slice(from.length) }],
+    whole: false,
+  };
+};
+const footer = () => wrapper.find("footer").text();
 
 const noteHit = (path: string, text: string, needle: string, ord: number): SearchHit => ({
   path,
@@ -134,7 +161,8 @@ const noteHit = (path: string, text: string, needle: string, ord: number): Searc
 
 async function start(): Promise<void> {
   window.__SERAT_BOOT__ = { vault: "/vault", vault_id: "v1", open: null, exit_after_ready: false } as never;
-  wrapper = mount(App, { global: { plugins: [createPinia()] }, attachTo: document.body });
+  pinia = createPinia();
+  wrapper = mount(App, { global: { plugins: [pinia] }, attachTo: document.body });
   await settle();
 }
 async function treeClick(path: string): Promise<void> {
@@ -174,6 +202,7 @@ const routes: Array<[string, () => Promise<void>]> = [
 ];
 
 beforeEach(() => {
+  ORIGINAL = `# Title ${(run += 1)}\n\nfirst\n\nthe last paragraph\n`;
   disk.clear();
   disk.set("a.md", ORIGINAL);
   disk.set("b.md", "# B\n");
@@ -183,10 +212,13 @@ beforeEach(() => {
   handlers.clear();
   holdSave = false;
   holdRead = false;
+  readError = null;
+  diffAnswer = null;
   vi.stubGlobal("requestAnimationFrame", () => 0);
 });
-afterEach(() => {
+afterEach(async () => {
   wrapper.unmount();
+  await settle(); // the editor saves on unmount: let it finish before the next test sets up its disk
   vi.unstubAllGlobals();
   document.body.innerHTML = "";
 });
@@ -349,4 +381,386 @@ describe("reopening the open note", () => {
     await settle();
     expect(editor().getText()).toBe(ORIGINAL);
   });
+
+  it("leaves focus in the tree on ArrowRight over the open note", async () => {
+    await start();
+    await treeClick("a.md");
+    const tree = wrapper.find('[role="tree"]');
+    (tree.element as HTMLElement).focus();
+    const reads = of("read_file").length;
+    await tree.trigger("keydown", { key: "ArrowRight" });
+    await settle();
+    expect(of("read_file").length).toBe(reads + 1); // it did reopen
+    expect(document.activeElement).toBe(tree.element);
+  });
+
+  it("does not read a note with unsaved edits", async () => {
+    await start();
+    await treeClick("a.md");
+    type("typed. ");
+    const reads = of("read_file").length;
+    await treeClick("a.md");
+    expect(of("read_file").length).toBe(reads);
+  });
+
+  it("does not install a read that typing, saving and taking it back outlasted", async () => {
+    await start();
+    await treeClick("a.md");
+    disk.set("a.md", "older\n"); // what the read returns
+    holdRead = true;
+    await treeClick("a.md");
+    disk.set("a.md", ORIGINAL);
+    type("x");
+    await editor().triggerSave();
+    editor().getView().dispatch({ changes: { from: 0, to: 1 } });
+    await editor().triggerSave();
+    expect(editor().getText()).toBe(ORIGINAL);
+    releaseRead();
+    await settle();
+    expect(editor().getText()).toBe(ORIGINAL);
+  });
+
+  it("does not install a read that an external change overtook", async () => {
+    await start();
+    await treeClick("a.md");
+    const first = `${ORIGINAL}first\n`;
+    const second = `${first}second\n`;
+    disk.set("a.md", first);
+    holdRead = true;
+    await treeClick("a.md");
+    await emitChange(appended(ORIGINAL, first));
+    disk.set("a.md", second);
+    held.get("a.md")!.push(hashOf(first));
+    await emitChange(appended(first, second));
+    releaseRead();
+    await settle();
+    expect(editor().getText()).toBe(second);
+  });
+
+  it("keeps the undo history after a change the editor already took in", async () => {
+    await start();
+    await treeClick("a.md");
+    type("typed. ");
+    await editor().triggerSave();
+    const saved = `typed. ${ORIGINAL}`;
+    const changed = `${saved}outside\n`;
+    disk.set("a.md", changed);
+    held.get("a.md")!.push(hashOf(changed));
+    await emitChange(appended(saved, changed));
+    await treeClick("a.md");
+    editor().undo();
+    expect(editor().getText()).toBe(`${ORIGINAL}outside\n`);
+  });
+
+  it("loads the file when it went back to the earlier text after a change the shell could not follow", async () => {
+    await start();
+    await treeClick("a.md");
+    const changed = `${ORIGINAL}outside\n`;
+    diffAnswer = { vault_id: "v1", path: "a.md", ...appended(ORIGINAL, changed) };
+    await emitChange(appended(ORIGINAL, changed, "something else")); // the editor asks for the difference
+    expect(editor().getText()).toBe(changed);
+    await treeClick("a.md"); // the disk says ORIGINAL again, with no event
+    expect(editor().getText()).toBe(ORIGINAL);
+  });
+
+  it("leaves a later note in the editor when the read for an earlier reopen returns", async () => {
+    await start();
+    await treeClick("a.md");
+    disk.set("a.md", "older\n");
+    holdRead = true;
+    await treeClick("a.md");
+    await treeClick("b.md");
+    releaseRead();
+    await settle();
+    expect(editor().getText()).toBe("# B\n");
+  });
+
+  it("leaves the viewer chosen last when a reopen was waiting for a load", async () => {
+    disk.set("c.png", "");
+    await start();
+    await treeClick("a.md");
+    type("typed. ");
+    holdSave = true;
+    await treeClick("b.md"); // waits for a to be saved
+    await treeClick("b.md");
+    await treeClick("c.png");
+    releaseSave();
+    await settle();
+    expect(wrapper.find(".editor-column").findComponent({ name: "ViewerHost" }).exists()).toBe(true);
+  });
+
+  it.each([
+    ["the tree reports it", true],
+    ["only the editor hears of it", false],
+  ])("lifts the deleted state of a clean note that came back with the same text, when %s", async (_name, fromTree) => {
+    await start();
+    await treeClick("a.md");
+    const files = wrapper.findComponent(FileTree).vm;
+    await emitChange({ kind: "deleted" });
+    if (fromTree) {
+      files.$emit("removed", "a.md");
+      files.$emit("added", "a.md");
+    }
+    expect(wrapper.text()).toContain("deleted on disk");
+    await treeClick("a.md");
+    expect(wrapper.text()).not.toContain("deleted on disk");
+    type("typed. ");
+    expect((await editor().triggerSave())?.kind).toBe("saved");
+    expect(disk.get("a.md")).toBe(`typed. ${ORIGINAL}`);
+  });
+
+  it.each([
+    [{ kind: "not_local", path: "a.md" }, "a.md is online only now: the text shown is what was last read"],
+    [{ kind: "not_utf8", path: "a.md" }, "a.md is not UTF-8 text now"],
+    [{ kind: "io", message: "denied" }, "could not read a.md again"],
+  ])("says why it could not read the note again, and keeps the buffer (%o)", async (error, message) => {
+    await start();
+    await treeClick("a.md");
+    readError = error;
+    await searchClick(noteHit("a.md", ORIGINAL, "the last paragraph", 2));
+    expect(footer()).toContain(message);
+    expect(editor().getText()).toBe(ORIGINAL);
+    expect(of("read_file").filter((c) => c.args.hydrate === true)).toEqual([]);
+  });
+
+  const viewerShown = () => wrapper.findComponent({ name: "ViewerHost" }).exists();
+  const backlink = async () => {
+    wrapper.findComponent(BacklinksPane).vm.$emit("open", { path: "a.md", block: null });
+    await settle();
+  };
+  const goneAndBack = async (told: boolean, text = ORIGINAL) => {
+    const files = wrapper.findComponent(FileTree).vm;
+    disk.delete("a.md");
+    await emitChange({ kind: "deleted" });
+    if (told) files.$emit("removed", "a.md");
+    disk.set("a.md", text);
+    if (told) files.$emit("added", "a.md");
+    await settle();
+  };
+  const idle = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    await settle();
+  };
+
+  describe("after the open note was deleted and is back (B1)", () => {
+    it("saves what is typed next: clean buffer, same text, the tree silent", async () => {
+      await start();
+      await treeClick("a.md");
+      await goneAndBack(false);
+      await backlink();
+      type("X ");
+      await idle();
+      expect(disk.get("a.md")).toBe(`X ${ORIGINAL}`);
+    });
+
+    it("saves at window close: clean buffer, same text, the tree silent", async () => {
+      await start();
+      await treeClick("a.md");
+      await goneAndBack(false);
+      await backlink();
+      type("X ");
+      handlers.get("app://closing")?.forEach((h) => h({ payload: { vault_id: "v1", deadline_ms: 2000 } }));
+      await settle();
+      expect(disk.get("a.md")).toBe(`X ${ORIGINAL}`);
+    });
+
+    it("saves what is typed next: clean buffer, other text with its event, the tree silent", async () => {
+      await start();
+      await treeClick("a.md");
+      const other = `${ORIGINAL}new\n`;
+      await goneAndBack(false, other);
+      held.get("a.md")!.push(hashOf(other));
+      await emitChange(appended(ORIGINAL, other));
+      await backlink();
+      type("X ");
+      await idle();
+      expect(disk.get("a.md")).toBe(`X ${other}`);
+    });
+
+    it("saves on the save command: unsaved edits, same text, the tree told", async () => {
+      await start();
+      await treeClick("a.md");
+      type("X ");
+      await goneAndBack(true);
+      await backlink();
+      expect(wrapper.text()).not.toContain("deleted on disk");
+      expect(editor().getText()).toBe(`X ${ORIGINAL}`);
+      type("Y ");
+      await editor().triggerSave();
+      await settle();
+      expect(disk.get("a.md")).toBe(`Y X ${ORIGINAL}`);
+    });
+
+    it("says so and keeps the unsaved text when the file came back with other text", async () => {
+      await start();
+      await treeClick("a.md");
+      type("X ");
+      await goneAndBack(true, "other\n");
+      held.clear();
+      await backlink();
+      expect(footer()).toContain("your unsaved text could not be saved over what is there now");
+      expect(editor().getText()).toBe(`X ${ORIGINAL}`);
+      expect(disk.get("a.md")).toBe("other\n");
+    });
+
+    it("does not overwrite what is typed while the second read runs", async () => {
+      await start();
+      await treeClick("a.md");
+      type("X ");
+      await goneAndBack(true);
+      holdSave = true;
+      await backlink(); // waits for the flush
+      holdRead = true;
+      releaseSave();
+      await settle();
+      type("Y ");
+      releaseRead();
+      await settle();
+      expect(editor().getText()).toBe(`Y X ${ORIGINAL}`);
+    });
+  });
+
+  it.each([
+    ["the editor", async () => emitChange({ path: "b.md", kind: "deleted" })],
+    ["the tree", async () => void wrapper.findComponent(FileTree).vm.$emit("removed", "b.md")],
+  ])("records a removal reported by %s while the note is first loading (N3)", async (_name, report) => {
+    await start();
+    await treeClick("a.md");
+    type("typed. ");
+    holdSave = true;
+    await treeClick("b.md");
+    await report();
+    releaseSave();
+    await settle();
+    const loads = of("note_opened").length;
+    await treeClick("b.md"); // same text: read and installed again only because of the removal
+    expect(of("note_opened").length).toBe(loads + 1);
+  });
+
+  it("does not install a note whose read returns after another pane was chosen", async () => {
+    disk.set("c.png", "");
+    await start();
+    await treeClick("a.md");
+    holdRead = true;
+    await treeClick("b.md");
+    await treeClick("c.png");
+    releaseRead();
+    await settle();
+    expect(editor().getText()).toBe(ORIGINAL);
+    expect(viewerShown()).toBe(true);
+  });
+
+  it("records a note whose load was superseded, and leaves the pane chosen since", async () => {
+    disk.set("c.png", "");
+    await start();
+    await treeClick("a.md");
+    type("typed. ");
+    holdSave = true;
+    await treeClick("b.md");
+    await treeClick("c.png");
+    releaseSave();
+    await settle();
+    expect(useVaultStore(pinia).openNote).toBe("b.md");
+    expect(viewerShown()).toBe(true);
+  });
+
+  it("does not say a superseded load was not opened", async () => {
+    disk.set("c.png", "");
+    await start();
+    await treeClick("a.md");
+    type("typed. ");
+    disk.set("a.md", "other\n"); // the flush is refused
+    holdSave = true;
+    await treeClick("b.md");
+    await treeClick("c.png");
+    releaseSave();
+    await settle();
+    expect(footer()).not.toContain("not opened");
+  });
+
+  it("no longer calls the note missing once a note of that name is created", async () => {
+    await start();
+    await treeClick("a.md");
+    type("typed. ");
+    disk.delete("a.md");
+    wrapper.findComponent(FileTree).vm.$emit("removed", "a.md");
+    await settle();
+    const missing = () => wrapper.findComponent(BacklinksPane).props("missing");
+    expect(missing()).toBe(true);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "o", code: "KeyO", ctrlKey: true }));
+    await settle();
+    await (wrapper.findComponent(QuickSwitcher).props("createNote") as (name: string) => Promise<unknown>)("a");
+    await settle();
+    expect(missing()).toBe(false);
+  });
+
+  it("opens the next note after a load that threw", async () => {
+    await start();
+    await treeClick("a.md");
+    const view = editor().getView() as unknown as { setState: (s: unknown) => void };
+    const original = view.setState.bind(view);
+    view.setState = () => {
+      throw new Error("boom");
+    };
+    await treeClick("b.md");
+    view.setState = original;
+    await treeClick("b.md");
+    expect(editor().getText()).toBe("# B\n");
+  });
+
+  it("lets an open that was waiting on a load that threw go on", async () => {
+    disk.set("c.md", "# C\n");
+    await start();
+    await treeClick("a.md");
+    type("typed. ");
+    const view = editor().getView() as unknown as { setState: (s: unknown) => void };
+    const original = view.setState.bind(view);
+    view.setState = () => {
+      view.setState = original;
+      throw new Error("boom");
+    };
+    holdSave = true;
+    await treeClick("b.md");
+    await treeClick("c.md");
+    releaseSave();
+    await settle();
+    expect(editor().getText()).toBe("# C\n");
+  });
+
+  it("still installs what is on disk when an outside change is reported while the edits are flushed", async () => {
+    await start();
+    await treeClick("a.md");
+    type("X ");
+    await goneAndBackHere();
+    holdSave = true;
+    await backlinkHere();
+    await emitChange(appended(ORIGINAL, `${ORIGINAL}late\n`, "something else"));
+    releaseSave();
+    await settle();
+    type("Y ");
+    expect((await editor().triggerSave())?.kind).toBe("saved");
+    expect(disk.get("a.md")).toBe(`Y X ${ORIGINAL}`);
+  });
+
+  it("lifts a deleted state the editor learned by asking, once the tree says the note is back", async () => {
+    await start();
+    await treeClick("a.md");
+    diffAnswer = { kind: "deleted", vault_id: "v1", path: "a.md" };
+    await emitChange(appended(ORIGINAL, `${ORIGINAL}x\n`, "something else")); // the editor asks
+    expect(wrapper.text()).toContain("deleted on disk");
+    const files = wrapper.findComponent(FileTree).vm;
+    files.$emit("removed", "a.md");
+    files.$emit("added", "a.md");
+    await backlinkHere();
+    expect(wrapper.text()).not.toContain("deleted on disk");
+  });
+
+  async function backlinkHere(): Promise<void> {
+    wrapper.findComponent(BacklinksPane).vm.$emit("open", { path: "a.md", block: null });
+    await settle();
+  }
+  async function goneAndBackHere(): Promise<void> {
+    await emitChange({ kind: "deleted" });
+    await settle();
+  }
 });

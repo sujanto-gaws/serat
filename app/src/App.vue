@@ -29,7 +29,7 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 import type { SaveOutcome } from "@/editor/buffer";
 import CodeMirrorEditor from "@/editor/CodeMirrorEditor.vue";
 import type { VaultOpened } from "@/ipc/generated/VaultOpened";
-import { chooseVault, createFolder, indexStatus, isIpcError, onIndexStatus, onVaultOpened, writeFile } from "@/ipc/client";
+import { chooseVault, createFolder, indexStatus, isIpcError, onExternalChange, onIndexStatus, onVaultOpened, writeFile } from "@/ipc/client";
 import { installNativeMenuPolicy } from "@/nativeMenu";
 import { describeCreateError, noteFileName, type CreateRequest } from "@/tree/createEntry";
 import { childPath } from "@/tree/treeModel";
@@ -38,6 +38,7 @@ import { describeIndexCheckDetail, INDEX_CHECK_TEXT, useVaultStore } from "@/sto
 import { NEXT_THEME, THEME_LABELS, useThemeStore } from "@/stores/theme";
 import { CommandRegistry, COMMANDS_KEY } from "@/editor/commands";
 import RefusedNames from "@/refused/RefusedNames.vue";
+import { escapeUntrusted } from "@/refused/refusedText";
 import SettingsNotice from "@/settings/SettingsNotice.vue";
 import NotLocalFiles from "@/hydrate/NotLocalFiles.vue";
 import OnlineOnlyPane from "@/hydrate/OnlineOnlyPane.vue";
@@ -70,13 +71,17 @@ let pendingTarget: { block: BlockLocation | null; heading: SwitcherHeading } = {
 let downloaded: string | null = null;
 /** A `loadNote` in flight: which note the editor holds is not settled until it ends. */
 let loading: Promise<unknown> | null = null;
-/** The open note was removed on disk since it was loaded: once back, a clean buffer is read again. */
+/** The open note was reported removed since it was loaded: once it reads again, a clean buffer is reloaded. */
 let removedNote: string | null = null;
-/** How often the buffer has gone from clean to edited: tells a reopen that something was typed meanwhile. */
-let editsBegun = 0;
+/** The note `loadNote` is installing, and whether it was reported removed meanwhile. */
+let incoming: { path: string; removed: boolean } | null = null;
+/** Bumped when the buffer goes from clean to edited, and by every external change reported for the open
+ * note: a reopen's read that either happened during is not installed. */
+let bufferTouched = 0;
 const editorRef = ref<InstanceType<typeof CodeMirrorEditor> | null>(null);
 let unlistenIndexStatus: UnlistenFn | null = null;
 let unlistenVaultOpened: UnlistenFn | null = null;
+let unlistenExternalChange: UnlistenFn | null = null;
 const searchOpen = ref(false);
 /** The PDF/image open in place of the editor (binary-viewers.md); null = the editor shows. */
 const viewing = ref<string | null>(null);
@@ -113,6 +118,7 @@ let focusBeforeSearch: HTMLElement | null = null;
 function onTreeRemoved(path: string): void {
   const open = store.openNote;
   if (open !== null && (open === path || open.startsWith(`${path}/`))) missingNote.value = removedNote = open;
+  if (incoming && (incoming.path === path || incoming.path.startsWith(`${path}/`))) incoming.removed = true;
 }
 
 /** Delete-then-create saves and git checkouts remove and re-add a path: the note exists again. */
@@ -126,7 +132,7 @@ function onTreeAdded(path: string): void {
  * window the flyover closes after a selection and focus returns to the editor.
  */
 async function onTreeOpen(payload: { path: string; newTab: boolean; keepFocus: boolean }): Promise<void> {
-  await openNote(payload.path);
+  await openNote(payload.path, null, null, payload.keepFocus);
   if (treeFlyover.value && !payload.keepFocus) {
     treeFlyover.value = false;
     await nextTick();
@@ -210,6 +216,7 @@ async function openNote(
   path: string,
   block: BlockLocation | null = null,
   heading: SwitcherHeading = null,
+  keepFocus = false,
 ): Promise<string | null> {
   const waiting = hydration.pane;
   if (waiting?.path === path && waiting.phase === "downloading") {
@@ -233,52 +240,103 @@ async function openNote(
     return null;
   }
   if (loading) {
-    await loading;
+    try {
+      await loading;
+    } catch {
+      // The load that failed has said so; this open goes on.
+    }
     if (seq !== openSeq) return null;
   }
-  const cameBack = removedNote === path && missingNote.value !== path && !editorDirty.value;
-  if (path === store.openNote) return showOpenNote(path, seq, block, heading, cameBack);
+  if (path === store.openNote) return showOpenNote(path, seq, block, heading, keepFocus);
   return readIntoEditor(path, seq);
 }
 
 /**
  * The note the editor already holds (NFR-REL-01, FR-VLT-04). With unsaved edits the buffer is current and
  * nothing is read: a read can return older text, and a reload drops the undo history. A clean buffer is
- * compared with the file, and loaded from it only if they differ (an external change that no event
- * brought) and nothing touched the buffer while the read ran.
+ * compared with the file, and loaded from it only if the text differs (an external change that no event
+ * brought) or the note was removed and is back, and only if nothing touched the buffer while the read ran.
+ * A read that fails is said, and the buffer stays.
+ *
+ * A note removed and back also leaves the editor refusing to save, and only `loadNote` lifts that. With
+ * unsaved edits it is called on the buffer's own text: it saves them first, and the compare then installs
+ * what is on disk with its hash.
  */
 async function showOpenNote(
   path: string,
   seq: number,
   block: BlockLocation | null,
   heading: SwitcherHeading,
-  cameBack: boolean,
+  keepFocus: boolean,
 ): Promise<string | null> {
   viewing.value = null;
   const open = editorRef.value;
   if (!open) return null;
-  const before = open.getText();
-  const edits = editsBegun;
-  if (!block && !heading) void nextTick(() => editorRef.value?.focus());
-  // A failed read (gone, or freed and online only) leaves the buffer as it is.
-  const file = editorDirty.value ? null : await readFile({ path }).catch(() => null);
+  if (!block && !heading && !keepFocus) void nextTick(() => editorRef.value?.focus());
+  let file: FileContents | null = null;
+  let failure: unknown = null;
+  const readAgain = async (): Promise<void> => {
+    try {
+      file = await readFile({ path });
+    } catch (error) {
+      file = null;
+      failure = error;
+      if (seq === openSeq) store.setMark(unreadMessage(path, error));
+    }
+  };
+  let touched = bufferTouched;
+  if (!editorDirty.value || removedNote === path) await readAgain();
   if (seq !== openSeq) return null;
+  const back = file as FileContents | null;
+  let unsaved = false;
+  if (back && editorDirty.value && removedNote === path) {
+    const flushed = (loading = open.loadNote(open.getText(), path, back.hash));
+    try {
+      unsaved = !(await flushed);
+    } finally {
+      if (loading === flushed) loading = null;
+    }
+    if (seq !== openSeq) return null;
+    if (unsaved) {
+      store.setMark(
+        `${escapeUntrusted(path)} is back, but your unsaved text could not be saved over what is there now: it is kept here`,
+      );
+    } else {
+      touched = bufferTouched;
+      await readAgain();
+      if (seq !== openSeq) return null;
+    }
+  }
+  const read = file as FileContents | null;
   const text = open.getText();
-  const same = file !== null && textFromString(file.text).toString() === text;
-  // Typed, saved or merged during the read: the file as read may be older than the buffer.
-  const untouched = edits === editsBegun && !editorDirty.value && text === before;
-  if (file !== null && untouched && (!same || cameBack)) return installFile(file, seq);
+  const same = read !== null && textFromString(read.text).toString() === text;
+  // Typed, saved or changed outside during the read: the file as read may be older than the buffer.
+  if (read && !unsaved && touched === bufferTouched && (!same || removedNote === path)) return installFile(read, seq);
   if (!block && !heading) return text;
   // The index counts bytes of the file, so a position is exact only in the file's own text.
-  const source = same ? file.text : text;
+  const source = read && same ? read.text : text;
   await nextTick();
   if (block) {
-    const position = locateBlock(source, same ? file.hash : null, block);
+    const position = locateBlock(source, read && same ? read.hash : null, block);
     open.revealOffset(position.offset);
-    if (position.approximate) store.setMark("approximate location \u2014 this note has changed since it was indexed");
+    // With no read there is nothing to check the hash against; the failure already on the strip stays.
+    if (position.approximate && failure === null) store.setMark("approximate location \u2014 this note has changed since it was indexed");
   }
   if (heading) open.revealOffset(headingDocOffset(source, heading.byteStart, heading.text));
   return text;
+}
+
+/** Why the open note could not be read again. The buffer stays, so this says what it now is. */
+function unreadMessage(path: string, error: unknown): string {
+  const name = escapeUntrusted(path);
+  const kind = isIpcError(error) ? error.kind : null;
+  const why =
+    kind === "not_local"
+      ? `${name} is online only now`
+      : kind === "not_utf8"
+        ? `${name} is not UTF-8 text now`
+        : `could not read ${name} again (${JSON.stringify(error)})`;
+  return `${why}: the text shown is what was last read`;
 }
 
 /** The ordinary open: `read_file` without `hydrate`, then install the buffer at `pendingTarget`. */
@@ -309,10 +367,14 @@ async function readIntoEditor(path: string, seq: number, afterDownload = false):
 async function installFile(file: FileContents, seq: number, afterDownload = false): Promise<string | null> {
   const editor = editorRef.value;
   if (!editor) return null;
-  const load = editor.loadNote(file.text, file.path, file.hash);
-  loading = load;
-  const loaded = await load;
-  if (loading === load) loading = null;
+  const coming = (incoming = { path: file.path, removed: false });
+  const load = (loading = editor.loadNote(file.text, file.path, file.hash));
+  let loaded: boolean;
+  try {
+    loaded = await load;
+  } finally {
+    if (loading === load) loading = null;
+  }
   // The wait is over whatever came of it (a superseded download has no pane of its own left).
   if (seq === openSeq) hydration.reset();
   if (!loaded) {
@@ -322,7 +384,8 @@ async function installFile(file: FileContents, seq: number, afterDownload = fals
   }
   // The editor holds this note now, whatever was opened meanwhile.
   store.setOpenBuffer(file.path, file.hash);
-  missingNote.value = removedNote = null;
+  missingNote.value = null;
+  removedNote = coming.removed ? file.path : null;
   if (seq !== openSeq) return null; // a later open has the pane: no switch, caret or message
   viewing.value = null;
   const { block, heading } = pendingTarget;
@@ -774,6 +837,20 @@ onMounted(async () => {
     .then((unlisten) => (unlistenVaultOpened = unlisten))
     .catch(() => undefined);
 
+  // The editor applies these; the shell only keeps track of what they mean for a reopen.
+  void onExternalChange((change) => {
+    if (!store.statusBelongsHere(change.vault_id)) return;
+    if (change.kind === "deleted" && incoming?.path === change.path) incoming.removed = true;
+    if (change.path !== store.openNote) return;
+    bufferTouched += 1;
+    if (change.kind === "deleted") removedNote = change.path;
+  })
+    .then((unlisten) => {
+      if (disposed) unlisten();
+      else unlistenExternalChange = unlisten;
+    })
+    .catch(() => undefined);
+
   unlistenIndexStatus = await onIndexStatus((status) => {
     store.adoptFromIndexStatus(status.vault_id);
     if (!store.statusBelongsHere(status.vault_id)) return; // another vault's, or "" between two vaults
@@ -824,6 +901,7 @@ onUnmounted(() => {
   for (const dispose of disposeCommands.splice(0)) dispose();
   unlistenIndexStatus?.();
   unlistenVaultOpened?.();
+  unlistenExternalChange?.();
   disposed = true;
   unlistenHydrating?.();
   hydration.releaseEmbeds();
@@ -857,7 +935,7 @@ function onFollowLink(link: { target: string; path: string | null }): void {
 
 function onDirtyChanged(dirty: boolean): void {
   editorDirty.value = dirty;
-  if (dirty) editsBegun += 1;
+  if (dirty) bufferTouched += 1;
 }
 
 function onSaveOutcome(outcome: SaveOutcome): void {
