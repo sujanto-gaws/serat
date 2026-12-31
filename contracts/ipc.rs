@@ -1364,19 +1364,20 @@ pub enum TypeCheck {
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
 pub enum RefusalReason {
-    /// A map below its key or as a list item, a list inside a list, or uneven
-    /// indentation.
+    /// A list item that is a map or a list, a list item at another indent, or a map
+    /// below its key.
     Nested,
     /// An unquoted `[[Link]]` as a list item.
     UnquotedLink,
     /// A block text, `|` or `>`.
     BlockText,
-    /// A value that continues below its key's line, or a flow list left open.
+    /// A value that continues below its key's line, or a `[` or `{` not closed on its
+    /// line.
     Continued,
-    /// Text after a closing quote, or a quote that never closes.
+    /// A quote that never closes.
     Quote,
-    /// Another form Serat does not read: an anchor, alias or tag in a list item or
-    /// below its key, a reserved first character, or `key:value` with no space.
+    /// An anchor, alias or tag below its key, or `key:value` or a quoted key with no
+    /// space.
     Syntax,
 }
 

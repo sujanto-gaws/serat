@@ -1,6 +1,7 @@
 //! Why a frontmatter value was refused, or read only in part (task #379; FR-STR-01,
-//! FR-STR-03, US-09). [`crate::frontmatter`] decides what is read; nothing here changes
-//! it. An ordinary value costs a look at its first character and at the next line.
+//! FR-STR-03, US-09; architecture §4.5). A value that stands whole on its key's line is
+//! read; it is refused only if a part of it is missing or would be cut wrongly. An
+//! ordinary value costs a look at its first character and at the next line.
 
 use serat_core::{RefusalReason, RefusedKey, RefusedValue};
 
@@ -10,10 +11,88 @@ use crate::inline_fields::split_flow;
 use RefusalReason::{BlockText, Continued, Nested, Quote, Syntax, UnquotedLink};
 
 /// The line, trimmed, on which a `key:` value at `key_indent` goes on, if it does:
-/// the next line that is not blank or a comment, when it is indented deeper.
+/// the next line that is not blank or a comment, when it is indented deeper, or is a
+/// list item at the key's own indent.
 pub(crate) fn continuation<'a>(lines: &[(usize, &'a str)], key_indent: usize) -> Option<&'a str> {
     let (indent, text) = lines.iter().find_map(|&(_, line)| content(line))?;
-    (indent > key_indent).then_some(text)
+    (indent > key_indent || (indent == key_indent && is_item_marker(text))).then_some(text)
+}
+
+/// Whether `line`, which is no key, can have lines of its own below it.
+pub(crate) fn holds_lines(line: &str) -> bool {
+    content(line).is_some()
+}
+
+/// How the bracket a value opens with ends.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Bracket {
+    Open,
+    /// It closes at the value's end.
+    Whole,
+    /// Something follows the closing bracket, or it is a link: text.
+    Text,
+}
+
+/// Where the bracket `text` starts with is closed. One inside a quoted item is not
+/// counted; a quote opens only where an item or a map's value can start.
+fn bracket_end(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let (open, close) = match bytes.first()? {
+        b'[' => (b'[', b']'),
+        _ => (b'{', b'}'),
+    };
+    let (mut depth, mut at, mut start) = (0usize, 0, true);
+    while at < bytes.len() {
+        match bytes[at] {
+            b'"' | b'\'' if start => {
+                if let Some(end) = closing_quote(&text[at..]) {
+                    at += end;
+                }
+                start = false;
+            }
+            b if b == open => {
+                depth += 1;
+                start = true;
+            }
+            b if b == close => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(at);
+                }
+                start = false;
+            }
+            b'[' | b'{' | b',' => start = true,
+            b' ' | b'\t' if at > 0 && bytes[at - 1] == b':' => start = true,
+            b' ' | b'\t' => {}
+            _ => start = false,
+        }
+        at += 1;
+    }
+    None
+}
+
+/// How the `[` or `{` that `value` starts with ends, its comment aside.
+pub(crate) fn bracket(value: &str) -> Bracket {
+    let value = value[..value_end(value)].trim_end();
+    match bracket_end(value) {
+        None => Bracket::Open,
+        Some(end) if end + 1 < value.len() => Bracket::Text,
+        Some(end) if value.starts_with("[[") && bracket_end(&value[1..]) == Some(end - 2) => {
+            Bracket::Text
+        }
+        Some(_) => Bracket::Whole,
+    }
+}
+
+/// Whether an unquoted value is read as a flow list.
+pub(crate) fn is_list(raw: &str) -> bool {
+    raw.starts_with('[')
+        && raw.ends_with(']')
+        && bracket(raw) == Bracket::Whole
+        && (!raw.starts_with("[[")
+            || split_flow(&raw[1..raw.len() - 1])
+                .into_iter()
+                .all(|body| flow_item(body).is_none()))
 }
 
 /// The indent and text of a line that is not blank or a comment.
@@ -29,11 +108,17 @@ fn is_pair(text: &str) -> bool {
     text.ends_with(':') || text.contains(": ") || text.contains(":\t")
 }
 
-fn is_block_header(value: &str) -> bool {
-    value.starts_with(['|', '>'])
-        && value[1..]
-            .chars()
-            .all(|c| matches!(c, '+' | '-' | '0'..='9'))
+/// `|` or `>`, with `+` or `-` or nothing after it.
+pub(crate) fn is_block_header(value: &str) -> bool {
+    matches!(value.trim_end(), "|" | ">" | "|-" | "|+" | ">-" | ">+")
+}
+
+/// The same with an indent written, `>2`: a block text only if lines are below.
+fn is_indent_header(value: &str) -> bool {
+    let rest = value.trim_start_matches(['|', '>']);
+    let digits = rest.chars().filter(|c| matches!(c, '1'..='9')).count();
+    let chomps = rest.chars().filter(|c| matches!(c, '+' | '-')).count();
+    value.len() == rest.len() + 1 && digits == 1 && digits + chomps == rest.len() && chomps <= 1
 }
 
 /// What is wrong with a value written on the `key:` line, comment already removed.
@@ -48,13 +133,12 @@ pub(crate) fn inline(
 ) -> Option<RefusedValue> {
     let whole = |reason| Some(RefusedValue::new(key, reason, true));
     let continued = || next.and_then(|_| whole(Continued));
-    let second = value.as_bytes().get(1).copied();
     match value.as_bytes().first()? {
         b'"' | b'\'' => match quote_len(value) {
-            // Read whole, as `quoted_scalar` reads it.
-            Some(end) if end == value.len() => next.and_then(|_| whole(Quote)),
-            // `"a" b`, or `"a" and "b"`.
-            Some(_) => whole(Quote),
+            Some(end) => continued().map(|mut found| {
+                found.continued_quoted = u32::from(end == value.len());
+                found
+            }),
             None if closes_below(value, rest.iter().map(|&(_, line)| line), key_indent) => {
                 whole(Continued).map(|mut found| {
                     found.continued_quoted = 1;
@@ -64,22 +148,15 @@ pub(crate) fn inline(
             None => whole(Quote),
         },
         b'|' | b'>' if is_block_header(value) => whole(BlockText),
-        b'[' if value.starts_with("[[") => {
-            // One link, or text with links in it, is read whole.
-            if value.starts_with("[[[") {
-                whole(UnquotedLink)
-            } else if value.ends_with(']') && !value.ends_with("]]") {
-                whole(Nested)
-            } else {
-                continued()
+        b'|' | b'>' if next.is_some() && is_indent_header(value) => whole(BlockText),
+        b'[' | b'{' => match bracket(value) {
+            Bracket::Open => whole(Continued),
+            Bracket::Whole if value.starts_with('[') => {
+                flow(key, &value[1..value.len() - 1]).or_else(continued)
             }
-        }
-        b'[' if value.ends_with(']') => flow(key, &value[1..value.len() - 1]).or_else(continued),
-        // A flow list left open.
-        b'[' => whole(Continued),
-        b'|' | b'>' | b'%' | b'@' | b'`' => whole(Syntax),
-        b'-' | b'?' if matches!(second, None | Some(b' ' | b'\t')) => whole(Syntax),
-        // A map, anchor, alias or tag on the key's line is read as the text written.
+            _ => continued(),
+        },
+        // Whole on the key's line: the text written.
         _ => continued(),
     }
 }
@@ -136,7 +213,16 @@ pub(crate) fn key(line: &str) -> Option<RefusedValue> {
     };
     let (name, form) = if text.starts_with(['"', '\'']) {
         let end = quote_len(text)?;
-        separates(text[end..].trim_start()).then_some(())?;
+        let after = text[end..].trim_start();
+        if !separates(after) {
+            // `"due":2026-01-01`
+            let name = &text[1..end - 1];
+            return (after.starts_with(':') && serat_core::is_key(name)).then(|| {
+                let mut found = RefusedValue::new(name, Syntax, false);
+                found.bad_key = Some(RefusedKey::NoSpace);
+                found
+            });
+        }
         (&text[1..end - 1], RefusedKey::Quoted)
     } else {
         let Some((colon, _)) = text
@@ -176,10 +262,16 @@ fn item(body: &str) -> Option<RefusalReason> {
             Some(end) if body[end..].trim_start().starts_with(':') => Nested,
             _ => Quote,
         },
-        b'|' | b'>' => BlockText,
-        b'&' | b'*' | b'!' | b'%' | b'@' | b'`' | b'?' => Syntax,
+        b'|' | b'>' if is_block_header(&body[..value_end(body)]) => BlockText,
         _ => Nested,
     })
+}
+
+/// The same for an item of a flow list: one with a colon or a `-` is text there.
+fn flow_item(body: &str) -> Option<RefusalReason> {
+    let reason = item(body)?;
+    let text = matches!(body.as_bytes()[0], b'[' | b'{') || matches!(reason, Quote);
+    text.then_some(reason)
 }
 
 fn count(items: &mut Vec<(RefusalReason, u32)>, reason: RefusalReason) {
@@ -199,16 +291,13 @@ fn list(key: &str, items: Vec<(RefusalReason, u32)>, stored: bool) -> Option<Ref
 /// The refused items of a flow list's inside. The list is read all the same, each
 /// refused item as the text written.
 fn flow(key: &str, inside: &str) -> Option<RefusedValue> {
-    // Nothing to refuse in `a, b, 2026-01-09`: not split a second time.
-    let suspect = inside.bytes().any(|b| b"[{\"'&*!|>%@`?:".contains(&b))
-        || inside.contains("- ")
-        || inside.split(',').any(|item| item.trim() == "-");
-    if !suspect {
+    // Only a bracket or a quote can be refused: `a, b, 2026-01-09` is not split again.
+    if !inside.bytes().any(|b| b"[{\"'".contains(&b)) {
         return None;
     }
     let mut items = Vec::new();
     for body in split_flow(inside) {
-        if let Some(reason) = item(body) {
+        if let Some(reason) = flow_item(body) {
             count(&mut items, reason);
         }
     }
@@ -222,15 +311,15 @@ fn below(text: &str, closed_below: impl FnOnce() -> bool) -> (RefusalReason, boo
     let reason = match text.as_bytes().first() {
         Some(b'"' | b'\'') => match quote_len(text) {
             Some(end) if text[end..].trim_start().starts_with(':') => Nested,
-            Some(end) if !text[end..value_end(text).max(end)].trim().is_empty() => Quote,
+            Some(end) if !text[end..value_end(text).max(end)].trim().is_empty() => Continued,
             None if !closed_below() => Quote,
             _ => return (Continued, true),
         },
         // A flow list, or a link.
         Some(b'[') => Continued,
         Some(b'{') => Nested,
-        Some(b'|' | b'>') => BlockText,
-        Some(b'&' | b'*' | b'!' | b'%' | b'@' | b'`') => Syntax,
+        Some(b'|' | b'>') if is_block_header(&text[..value_end(text)]) => BlockText,
+        Some(b'&' | b'*' | b'!') => Syntax,
         _ if is_pair(text) => Nested,
         _ => Continued,
     };
@@ -287,7 +376,7 @@ pub(crate) fn block(key: &str, lines: &[(usize, &str)], key_indent: usize) -> Op
                 Item::Refused => continue,
                 Item::Open(quote) if closes(text, quote) => (Continued, true),
                 Item::Open(_) => continue,
-                Item::Quoted => (Quote, false),
+                Item::Quoted => (Continued, true),
                 Item::Empty if is_item_marker(text) => (Nested, false),
                 Item::Empty if text.starts_with(['"', '\'']) && quote_len(text).is_none() => {
                     before = open(text);

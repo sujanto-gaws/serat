@@ -372,11 +372,8 @@ fn inline_value(raw: &str) -> (FieldValue, Vec<String>) {
 /// flow list it would lose the link.
 pub(crate) fn infer_value(raw: &str) -> (FieldValue, Vec<String>) {
     let raw = raw.trim();
-    if !raw.starts_with("[[")
-        && let Some(list) = raw
-            .strip_prefix('[')
-            .and_then(|rest| rest.strip_suffix(']'))
-    {
+    if crate::refusals::is_list(raw) {
+        let list = &raw[1..raw.len() - 1];
         let (values, literals) = split_flow(list)
             .into_iter()
             .map(|item| match crate::frontmatter::item_scalar(item) {

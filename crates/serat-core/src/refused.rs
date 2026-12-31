@@ -21,20 +21,20 @@ pub fn is_key(name: &str) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RefusalReason {
-    /// A map below its key or as a list item, a list inside a list, or uneven
-    /// indentation. A map on the key's own line is read as text.
+    /// A list item that is a map or a list, a list item at another indent, or a map
+    /// below its key.
     Nested,
     /// An unquoted `[[Link]]` as a list item.
     UnquotedLink,
     /// A block text (a YAML block scalar), `|` or `>`.
     BlockText,
-    /// A value that continues below its key's line, plain or quoted, or a flow list
-    /// left open.
+    /// A value that continues below its key's line, plain or quoted, or a `[` or `{`
+    /// not closed on its line.
     Continued,
-    /// Text after a closing quote, or a quote that never closes.
+    /// A quote that never closes.
     Quote,
-    /// Another form outside the subset: an anchor, alias or tag in a list item or
-    /// below its key, a reserved first character, or a key Serat does not accept.
+    /// An anchor, alias or tag below its key, `key:value` or a quoted key with no
+    /// space, or a key Serat does not accept.
     Syntax,
 }
 

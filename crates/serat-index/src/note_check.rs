@@ -408,6 +408,45 @@ mod tests {
         }
     }
 
+    /// #379: a refusal's row goes when the note is fixed or deleted, and follows a
+    /// rename.
+    #[test]
+    fn a_refused_key_is_forgotten_with_its_note_and_moves_with_it() {
+        let broken = |at: &str, hash| {
+            upsert(
+                at,
+                hash,
+                ParsedNote {
+                    refused: vec![serat_core::RefusedValue::new(
+                        "due",
+                        serat_core::RefusalReason::Continued,
+                        true,
+                    )],
+                    ..ParsedNote::default()
+                },
+            )
+        };
+        let f = Fixture::new([broken("a.md", 1), broken("b.md", 2), broken("c.md", 3)]);
+        f.send([
+            note("a.md", 4, None, &[("due", "1")]),
+            IndexOp::Rename {
+                from: path("b.md"),
+                to: path("d.md"),
+            },
+            IndexOp::Remove { path: path("c.md") },
+        ]);
+        let rows: Vec<String> = f
+            .reader()
+            .connection()
+            .prepare("SELECT n.path FROM fields_refused r LEFT JOIN notes n ON n.id = r.note_id")
+            .expect("prepare")
+            .query_map([], |row| row.get(0))
+            .expect("query")
+            .collect::<Result<_, _>>()
+            .expect("rows");
+        assert_eq!(rows, ["d.md"]);
+    }
+
     fn project(at: &str) -> IndexOp {
         type_note(
             at,

@@ -21,13 +21,20 @@
 //!   any other scalar. Quotes are removed, not unescaped. An empty item (`-`) is
 //!   YAML null and is dropped. The field's `value_range` runs from the first `-`
 //!   marker to the end of the last item's text.
-//! * **Refused, whole field, no rows:** a block list whose items are nested
-//!   sequences (`- - a`, or an item at a different indent from the first), maps
-//!   (`- name: x`), flow collections (`- [a]`, `- {a: b}`, which includes an
-//!   unquoted `- [[Wikilink]]`: quote it), block scalars (`|`, `>`), anchors, aliases
-//!   or tags (`&`, `*`, `!`), a quoted item with text after the closing quote, or an
-//!   unterminated quote. A refused field is a skipped field, never an error and
-//!   never a partial list: half an `aliases` list would index as if it were whole.
+//! * **A value that stands whole on its key's line is read,** as text if it is no
+//!   other known form: `@jane`, `>= 3`, `"a" b`, `[Title](url)`, `{a: b}`, `&x one`.
+//!   An item of either kind of list follows the same rule.
+//! * **Refused, whole field, no rows:** a value or item of which a part is missing or
+//!   would be cut wrongly. A list with an item that is a list or a map (`- - a`,
+//!   `- [a]`, `- name: x`, `- {a}`, an item at another indent), an unquoted
+//!   `[[Wikilink]]` item (quote it), a block text (`|`, `>`) or a quote that never
+//!   closes; a `[` or `{` not closed on its line; and a value with lines below that
+//!   belong to it, a list at the key's own indent among them. A refused field is a
+//!   skipped field, never an error and never a partial list: half an `aliases` list
+//!   would index as if it were whole.
+//! * A quoted value that closes only on a line at the key's indent, such as column 0,
+//!   never closes: that line is not the value's, and if it has a key it is read as one.
+//! * Lines indented below a line that is not a key are never keys.
 //! * **Refused the same way:** a nested map under a key (`parent:` followed by
 //!   indented `child: x`). Its children are consumed with it, so they no longer
 //!   surface as top-level fields of their own (before #57 they did: a type note's
@@ -110,6 +117,9 @@ pub(crate) fn parse(bytes: &[u8], content_range: ByteRange) -> Frontmatter {
                 count_false_keys(&mut found, &lines[at..end]);
                 refused.push(found);
                 at = end;
+            } else if refusals::holds_lines(raw_line) {
+                // Not a key: what is indented below it is none either.
+                at = deeper_end(&lines, at, key_indent);
             }
             continue;
         };
@@ -281,6 +291,22 @@ pub(crate) fn continuation_end(lines: &[(usize, &str)], from: usize, key_indent:
     end
 }
 
+/// The index past the last line after `from` that is indented deeper than `indent`.
+fn deeper_end(lines: &[(usize, &str)], from: usize, indent: usize) -> usize {
+    let mut end = from;
+    for (at, (_, raw)) in lines.iter().enumerate().skip(from) {
+        let text = raw.trim_start();
+        if text.trim_end().is_empty() {
+            continue;
+        }
+        if raw.len() - text.len() <= indent {
+            break;
+        }
+        end = at + 1;
+    }
+    end
+}
+
 /// `-` alone or followed by a space/tab: a sequence entry marker.
 pub(crate) fn is_item_marker(trimmed: &str) -> bool {
     let mut chars = trimmed.chars();
@@ -342,23 +368,23 @@ pub(crate) fn item_scalar(body: &str) -> Option<Option<(FieldValue, &str, usize)
         Some('"' | '\'') => {
             let close = closing_quote(body)?;
             let rest = body[close + 1..].trim_start();
-            if !rest.is_empty() && !rest.starts_with('#') {
-                return None;
+            if rest.is_empty() || rest.starts_with('#') {
+                let inner = &body[1..close];
+                return Some(Some((FieldValue::Text(inner.to_owned()), inner, close + 1)));
             }
-            let inner = &body[1..close];
-            return Some(Some((FieldValue::Text(inner.to_owned()), inner, close + 1)));
+            // `"a" b` is the text written.
         }
-        Some('[' | '{' | '&' | '*' | '!' | '|' | '>' | '%' | '@' | '`' | '?') => return None,
+        // `[Title](url)` is text; a list or a link is not.
+        Some('[') if refusals::bracket(body) != refusals::Bracket::Text => return None,
+        Some('[') if body.starts_with("[[") => return None,
+        Some('{') => return None,
+        Some('|' | '>') if refusals::is_block_header(&body[..value_end(body)]) => return None,
         Some('-') if is_item_marker(body) => return None,
         Some(_) => {}
     }
 
     // Plain scalar: ends at ` #` (a comment) or the end of the line.
-    let mut text = body;
-    if let Some(at) = text.find(" #").or_else(|| text.find("\t#")) {
-        text = &text[..at];
-    }
-    let text = text.trim_end();
+    let text = body[..value_end(body)].trim_end();
     // `key: value` is a map item.
     if text.ends_with(':') || text.contains(": ") || text.contains(":\t") {
         return None;
@@ -393,11 +419,11 @@ pub(crate) fn quoted_scalar(value: &str) -> Option<&str> {
 }
 
 /// Where the value on a `key:` line stops: at a `#` that follows a space or tab and
-/// is not inside a quoted scalar (the value's own, or an item of a flow list), else
+/// is not inside a quoted scalar (the value's own, or in a flow list or map), else
 /// at the end.
 pub(crate) fn value_end(value: &str) -> usize {
     let bytes = value.as_bytes();
-    let flow = bytes.first() == Some(&b'[');
+    let flow = matches!(bytes.first(), Some(b'[' | b'{'));
     // Whether a quote here would open a scalar.
     let mut item_start = true;
     let mut at = 0;
@@ -412,7 +438,8 @@ pub(crate) fn value_end(value: &str) -> usize {
                 item_start = false;
             }
             b'#' if at > 0 && matches!(bytes[at - 1], b' ' | b'\t') => return at,
-            b'[' | b',' if flow => item_start = true,
+            b'[' | b'{' | b',' if flow => item_start = true,
+            b' ' | b'\t' if flow && at > 0 && bytes[at - 1] == b':' => item_start = true,
             b' ' | b'\t' => {}
             _ => item_start = false,
         }
