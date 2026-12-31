@@ -88,7 +88,8 @@ describe("the status strip when crowded", () => {
     const source = readFileSync(join(SRC, file), "utf8");
     const short = /^@media \(max-height: 520px\) \{\n([\s\S]*?)^\}/m.exec(source)![1];
     const within = (name: string) => new RegExp(`^ {2}\\.${name} \\{([^}]*)\\}`, "m").exec(short)![1];
-    expect(within(panel)).toContain("scroll-padding-top: 34px;");
+    expect(within(panel)).toContain("scroll-padding-top: 38px;");
+    expect(within(head)).toContain("margin-inline: -12px;");
     expect(within(head)).toContain("position: sticky;");
     expect(within(head)).toContain("background: var(--serat-surface-overlay);");
     expect(within(list)).toContain("overflow: visible;");

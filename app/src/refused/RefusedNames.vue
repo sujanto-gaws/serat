@@ -440,7 +440,7 @@ defineExpose({ open: openPanel, close: () => closePanel(false), isOpen: () => op
 @media (max-height: 520px) {
   .refused-panel {
     padding-top: 0;
-    scroll-padding-top: 34px; /* the heading row: its padding and the 24px button */
+    scroll-padding-top: 38px; /* the heading row (34px) and 4px more, for the focus ring of what is scrolled to */
   }
   .refused-head {
     position: sticky;
@@ -450,6 +450,8 @@ defineExpose({ open: openPanel, close: () => closePanel(false), isOpen: () => op
     box-sizing: border-box;
     height: 34px;
     padding-top: 10px;
+    margin-inline: -12px; /* over the panel's side padding, or a focused list's ring shows beside the row */
+    padding-inline: 12px;
     background: var(--serat-surface-overlay);
   }
   .refused-list {
