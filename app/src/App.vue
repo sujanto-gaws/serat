@@ -236,6 +236,17 @@ function toggleFlyover(id: PaneId): void {
   void nextTick(() => focusPane(id)); // hidden until the class is on
 }
 
+/** A title bar button: below its pane's breakpoint it works the flyover. While the docked pane is closed it docks
+ * it and moves focus into it, and the button goes (#418; components.md, "Three-pane layout"). */
+function onPaneButton(id: PaneId): void {
+  if (collapsed(id)) return toggleFlyover(id);
+  shut[id] = false;
+  void nextTick(() => {
+    focusPane(id);
+    keepFocusOffBody();
+  });
+}
+
 /** The search command itself brought the context flyover up: then one Esc closes both (components.md, "Side
  * panes in a small window"). */
 let searchBrought = false;
@@ -244,7 +255,7 @@ let closedByHit = false;
 
 /** A title bar button the growing window has hidden while it had focus: the focus goes to what is open. */
 function onToggleFocusout(id: PaneId, event: FocusEvent): void {
-  if (event.relatedTarget || collapsed(id)) return;
+  if (event.relatedTarget || collapsed(id) || shut[id]) return; // the button is still there
   void nextTick(() => {
     focusDocument();
     keepFocusOffBody();
@@ -1229,9 +1240,10 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         ref="treeToggle"
         type="button"
         class="tree-toggle"
+        :class="{ 'pane-shut': shut.tree }"
         aria-controls="pane-tree"
         :aria-expanded="flyover === 'tree'"
-        @click="toggleFlyover('tree')"
+        @click="onPaneButton('tree')"
         @keydown="onFlyoverKeydown('tree', $event)"
         @focusout="onToggleFocusout('tree', $event)"
       >
@@ -1241,10 +1253,11 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         ref="contextToggle"
         type="button"
         class="context-toggle"
+        :class="{ 'pane-shut': shut.context }"
         title="Backlinks and search results"
         aria-controls="pane-context"
         :aria-expanded="flyover === 'context'"
-        @click="toggleFlyover('context')"
+        @click="onPaneButton('context')"
         @keydown="onFlyoverKeydown('context', $event)"
         @focusout="onToggleFocusout('context', $event)"
       >

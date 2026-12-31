@@ -1017,3 +1017,91 @@ test("with no note open, focus in a closing pane does not fall to <body>", async
     }
   }
 });
+
+// #418: with both panes closed the title bar says so and brings each back.
+const PANE_BUTTONS = [
+  ["Files", "pane-tree", "Control+b", "Control+1"],
+  ["Context", "pane-context", "Control+Period", "Control+3"],
+] as const;
+const onBody = (page: Page) => page.evaluate(() => document.activeElement === document.body);
+
+test("a closed docked pane shows its title bar button, which docks it and takes focus there", async ({ page }) => {
+  await open(page, "all", 1280);
+  for (const [name, id, key] of PANE_BUTTONS) {
+    const button = page.locator(".pane-toggles").getByRole("button", { name });
+    await expect(button).toBeHidden();
+    for (const by of ["mouse", "Enter", "Space"]) {
+      await page.locator(".cm-content").focus();
+      await page.keyboard.press(key);
+      await expect(button).toBeVisible();
+      await expect(button).toHaveAttribute("aria-expanded", "false");
+      await expect(page.locator(`#${id}`)).toBeHidden();
+      if (by === "mouse") await button.click();
+      else {
+        await button.focus();
+        await page.keyboard.press(by);
+      }
+      await expect(page.locator(`#${id}`)).toBeVisible();
+      await expect(button).toBeHidden();
+      await page.waitForTimeout(100); // the engine's own focus fix-up has run
+      expect(await focusIn(page), `${name} by ${by}`).toBe(id);
+    }
+    // The button also goes by the key, with the focus on it.
+    await page.keyboard.press(key);
+    await button.focus();
+    await page.keyboard.press(key);
+    await expect(button).toBeHidden();
+    await page.waitForTimeout(100);
+    expect(await onBody(page), `${name}, gone by its key`).toBe(false);
+  }
+});
+
+test("a press beside a closed pane's button moves focus nowhere else", async ({ page }) => {
+  await open(page, "all", 1280);
+  await page.keyboard.press("Control+b");
+  const button = page.locator(".pane-toggles").getByRole("button", { name: "Files" });
+  await button.focus();
+  await page.locator(".titlebar .vault").click();
+  await page.waitForTimeout(100);
+  expect(await focusIn(page)).not.toBe("editor");
+});
+
+test("720 to 1000 px: both buttons stay whole in the title bar beside a long vault path", async ({ page }) => {
+  await open(page, "all", 1280);
+  await page.keyboard.press("Control+b");
+  await page.keyboard.press("Control+Period");
+  await page.evaluate(() => (document.querySelector(".titlebar .vault")!.textContent = "/home/a/" + "quarterly-planning-notes-".repeat(12)));
+  for (const width of [720, 800, 959, 960, 1000]) {
+    await resize(page, width);
+    for (const [name] of PANE_BUTTONS) {
+      const box = (await page.locator(".pane-toggles").getByRole("button", { name }).boundingBox())!;
+      expect(box.width >= 24 && box.height >= 24, `${name} at ${width}: ${box.width}x${box.height}`).toBe(true);
+      expect(box.x >= 0 && box.x + box.width <= width, `${name} inside ${width}`).toBe(true);
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  }
+});
+
+test("a half-typed name is still there after the tree is closed and shown", async ({ page }) => {
+  await open(page, "all", 1280);
+  for (const [width, back] of [[1280, "Control+b"], [1280, "button"], [640, "Control+b"]] as const) {
+    await resize(page, width);
+    await page.keyboard.press("Control+n");
+    const input = page.getByTestId("tree-prompt").locator("input");
+    await expect(input).toBeFocused();
+    await input.fill("Half a na");
+    await page.keyboard.press("Control+b");
+    await expect(input).toBeHidden();
+    await page.waitForTimeout(100);
+    expect(await onBody(page)).toBe(false);
+    await page.keyboard.press("Enter"); // does not reach a hidden prompt
+    if (back === "button") await page.locator(".pane-toggles").getByRole("button", { name: "Files" }).click();
+    else await page.keyboard.press(back);
+    await expect(input).toBeVisible();
+    await expect(input).toHaveValue("Half a na");
+    await page.keyboard.press("Control+n");
+    await expect(input).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(input).toHaveCount(0);
+  }
+});

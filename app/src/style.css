@@ -30,6 +30,7 @@ body {
 }
 
 .titlebar {
+  min-width: 0; /* a long vault path is cut, not the buttons pushed out (#418) */
   display: flex;
   align-items: baseline;
   gap: 0.75rem;
@@ -84,6 +85,11 @@ body {
 .context-toggle[aria-expanded="true"] {
   background: var(--serat-titlebar-text);
   color: var(--serat-titlebar-bg);
+}
+/* A docked pane the user has closed: its button is the way back that can be seen (#418). */
+.tree-toggle.pane-shut,
+.context-toggle.pane-shut {
+  display: inline-block;
 }
 .titlebar :focus-visible {
   outline: 2px solid var(--serat-titlebar-text);
