@@ -16,7 +16,7 @@ const ROWS: Record<string, Omit<ExtractionCopy, "key" | "reported">> = {
   "off,confinement_unavailable": {
     text: "Extraction off: documents cannot be read safely; cached documents stay searchable",
     detail:
-      "Serat reads a document only inside a sandbox, and it could not set one up, so it is not reading new documents. Your notes and files are not changed. You can keep editing.",
+      "Serat reads a document only inside a sandbox, and it has none to use here, so it is not reading new documents. Your documents stay listed in Files and are not changed. You can keep editing and searching your notes.",
   },
   "unavailable,workers_missing": {
     text: "Extraction off: the document readers are not installed; cached documents stay searchable",

@@ -519,11 +519,10 @@ fn booleans_and_dates_are_taken_only_whole() {
 }
 
 /// A long string referred to in every cell of many rows costs no copy past a row's room,
-/// and a blank one no copy at all. The second is what the clock proves: kept as it is
-/// written, one row of it took 93 s on a loaded machine, so the 40 rows are far past
-/// the clock, while as built they take seconds. The first does not prove the look
-/// before the copy: without it the file still ends within the clock, about half again
-/// slower (measured, #258).
+/// and a blank one no copy at all. The clock proves the second: kept as it is written,
+/// one row of it took 93 s on a loaded machine, so the 40 rows are far past the clock,
+/// while as built they take seconds. It does not prove the first, which a unit test of
+/// serat-extract-worker's `xlsx.rs` does by counting the bytes copied.
 #[test]
 fn a_string_referred_to_very_often_is_not_copied_for_every_cell() {
     let strings = format!("<si><t>{}</t></si>", "a".repeat(128 * 1024));

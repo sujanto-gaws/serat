@@ -14,7 +14,7 @@ const CASES: Array<[ExtractionStatus, string, string]> = [
   [
     { state: "off", reason: "confinement_unavailable" },
     "Extraction off: documents cannot be read safely; cached documents stay searchable",
-    "Serat reads a document only inside a sandbox, and it could not set one up, so it is not reading new documents. Your notes and files are not changed. You can keep editing.",
+    "Serat reads a document only inside a sandbox, and it has none to use here, so it is not reading new documents. Your documents stay listed in Files and are not changed. You can keep editing and searching your notes.",
   ],
   [
     { state: "unavailable", reason: "workers_missing" },
@@ -146,7 +146,7 @@ describe("what was reported (#386)", () => {
       expect(group.findAll("p").map((p) => p.text())).toEqual([
         "What was reported",
         SERVICE,
-        "If you can put this right, do so, then open the vault again.",
+        "Serat checks again when you open the vault.",
       ]);
       expect(group.findAll("bdi")).toHaveLength(1);
       const parts = [...w.get(panel).element.children];
@@ -170,7 +170,7 @@ describe("what was reported (#386)", () => {
     (status) => {
       const w = strip(status);
       expect(w.find(reported).exists()).toBe(false);
-      expect(w.get(panel).text()).not.toContain("put this right");
+      expect(w.get(panel).text()).not.toContain("checks again");
     },
   );
 

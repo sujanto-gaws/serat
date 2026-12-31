@@ -39,7 +39,8 @@ use crate::contract::Limits;
 pub(super) const SUPPORTED: bool = cfg!(feature = "windows-workers");
 
 /// Why, while not [`SUPPORTED`].
-pub(super) const UNSUPPORTED: &str = "this version of Serat does not read documents on Windows yet";
+pub(super) const UNSUPPORTED: &str =
+    "This version of Serat does not read documents on Windows yet.";
 
 #[cfg(all(feature = "windows-workers", not(debug_assertions)))]
 compile_error!("windows-workers is for tests and the desktop check, never a release build");

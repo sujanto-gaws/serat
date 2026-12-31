@@ -207,11 +207,16 @@ jobs:
           "RESULT: before: $before"
           try {
             netsh advfirewall set allprofiles state off
+            # The probes prove nothing with a profile left on.
+            $on = @(Get-NetFirewallProfile | Where-Object { "$($_.Enabled)" -ne "False" })
+            if ($on) { throw "the firewall is still on for: $($on.Name -join ', ')" }
             try { Stop-Service -Name mpssvc -Force -ErrorAction Stop; "RESULT: mpssvc stopped" }
             catch { "RESULT: mpssvc could not be stopped: $_" }
             "RESULT: during: $(Read-State)"
-            cargo test -p serat-extract --features windows-workers --lib -- loopback_is_refused an_outbound_connection_is_refused a_name_lookup_is_refused --nocapture --test-threads=1
+            cargo test -p serat-extract --features windows-workers --lib -- loopback_is_refused an_outbound_connection_is_refused a_name_lookup_is_refused --nocapture --test-threads=1 | Tee-Object -Variable ran
             if ($LASTEXITCODE -ne 0) { throw "a network probe was not refused with the firewall off" }
+            # A filter that matches nothing passes too.
+            if (-not ($ran -match "test result: ok\. 3 passed")) { throw "not all three network probes ran" }
           } finally {
             if ((Get-Service -Name mpssvc).Status -ne "Running") { Start-Service -Name mpssvc }
             foreach ($p in $was) { Set-NetFirewallProfile -Name $p.Name -Enabled $p.Enabled }
