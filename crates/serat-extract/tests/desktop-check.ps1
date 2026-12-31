@@ -3,12 +3,26 @@
 #
 #   powershell -ExecutionPolicy Bypass -File crates\serat-extract\tests\desktop-check.ps1
 #
-# It needs a checkout, the Rust toolchain and the internet, and prints PASS, FAIL or
-# INCONCLUSIVE. It checks that
+# It needs a checkout, Git, Rust (rustup) with the MSVC build tools, and the internet, and
+# its last line is one of PASS, FAIL or INCONCLUSIVE. It checks that
 #   1. every probe of the confinement passes,
 #   2. each format extracts with the workers in a user folder and under Program Files,
-#   3. a worker that aborts while holding a marker leaves no crash report or dump with it,
-#      at the machine's own settings.
+#   3. at the machine's own settings, a confined probe that aborts while holding a marker on
+#      its stack and heap leaves no dump at all, and no report with the marker. An
+#      unconfined crash of the same kind follows, to see that Windows records one here.
+#
+# Point 3 is inconclusive unless the machine is at its defaults: no LocalDumps key, no error
+# reporting policy or value that changes reporting, no automatic debugger, and optional
+# diagnostic data on (Settings, Privacy & security, Diagnostics & feedback). The script
+# reads these and changes none. It prints the text of the Application log's events 1000 and
+# 1001 for both crashes, with the computer name, the user name and paths masked. Read what
+# it printed before passing it on.
+#
+# If it says that event 1001 lists no files for the unconfined crash, Windows may have sent
+# the report and deleted it before the script looked. Disconnect the machine from every
+# network and run it again with -Offline at the end of the command: it then skips the probes
+# of point 1, which need the internet, and repeats the rest. Do this after a first run,
+# which has downloaded the packages the build needs.
 #
 # It asks for elevation once. An elevated helper makes two things only an administrator
 # can: a folder under Program Files, and LocalDumps\probe.exe in the registry, which makes
@@ -46,7 +60,7 @@
 # desktop run does and takes it through set-up, search, both signals and the undo, on the
 # real registry key and folders.
 
-param([switch] $CrashControlOnly, [switch] $HostedHelperCheck)
+param([switch] $CrashControlOnly, [switch] $HostedHelperCheck, [switch] $Offline)
 
 $ErrorActionPreference = "Stop"
 
@@ -112,7 +126,7 @@ $common = {
     # $plainSince. Reads only. A link is not followed and counts as not searched, and so
     # does a cabinet, which would have to be unpacked somewhere.
     function Search-Report-Folder([string] $root, [string] $marker, [datetime] $since, [datetime] $plainSince, [scriptblock] $stop) {
-        $found = @{ Listed = 1; Files = 0; Holding = 0; Unsearched = 0; Reports = 0 }
+        $found = @{ Listed = 1; Files = 0; Holding = 0; Unsearched = 0; Reports = 0; Dumps = 0; OtherDumps = 0 }
         $queue = New-Object System.Collections.Queue
         try {
             if (-not (Test-Path -LiteralPath $root)) { return $found }
@@ -135,6 +149,10 @@ $common = {
                     $found.Reports += 1
                 }
                 if ($item.LastWriteTimeUtc -lt $since) { continue }
+                # Written between the two crashes: the confined one's time.
+                if ($item.LastWriteTimeUtc -lt $plainSince -and $item.Name -match "\.(dmp|mdmp|hdmp)$") {
+                    if ($item.FullName -match "probe\.exe") { $found.Dumps += 1 } else { $found.OtherDumps += 1 }
+                }
                 $found.Files += 1
                 if ($item.Name -like "*.cab") { $found.Unsearched += 1; continue }
                 $holds = Test-File-Holds $item.FullName $marker $stop
@@ -200,7 +218,7 @@ $helper = {
                     $plainSince = New-Object DateTime $PlainSinceTicks, ([DateTimeKind]::Utc)
                     $lines = foreach ($name in $reportFolders) {
                         $f = Search-Report-Folder (Join-Path $wer $name) $Marker $since $plainSince $stop
-                        "$name $($f.Listed) $($f.Files) $($f.Holding) $($f.Unsearched) $($f.Reports)"
+                        "$name $($f.Listed) $($f.Files) $($f.Holding) $($f.Unsearched) $($f.Reports) $($f.Dumps) $($f.OtherDumps)"
                     }
                     # Whole or not there, for the script that is waiting for it.
                     Set-Content -LiteralPath (Join-Path $installed "answer.tmp") -Value $lines
@@ -297,10 +315,11 @@ function Read-Answer([string] $path) {
     if (-not (Test-Path -LiteralPath $path)) { return $null }
     $answer = @{}
     foreach ($line in Get-Content -LiteralPath $path) {
-        $name, $listed, $files, $holding, $unsearched, $reports = $line -split " "
+        $name, $listed, $files, $holding, $unsearched, $reports, $dumps, $other = $line -split " "
         $answer[$name] = @{
             Listed = [int] $listed; Files = [int] $files; Holding = [int] $holding
             Unsearched = [int] $unsearched; Reports = [int] $reports
+            Dumps = [int] $dumps; OtherDumps = [int] $other
         }
     }
     return $answer
@@ -308,14 +327,20 @@ function Read-Answer([string] $path) {
 
 # The verdicts on the two crashes at the machine's own settings, from what this script saw
 # and what the helper answered. Each is a verdict and its text. A path this script was
-# refused is known only if it lies in a folder the helper listed and searched whole.
-function Get-Default-Verdicts($confined, $plain, $answer, [string] $wer) {
+# refused is known only if it lies in a folder the helper listed and searched whole. With a
+# reason in $changed the machine is not at its defaults, and nothing is passed or failed.
+function Get-Default-Verdicts($confined, $plain, $answer, [string] $wer, $changed, [bool] $offline) {
     $holding = @($confined.Holding)
+    $dumped = @($confined.Dumped)
+    $maybe = @($confined.OtherDumps)
     $reports = $plain.Records
     if ($answer) {
         foreach ($name in $answer.Keys) {
             $f = $answer[$name]
-            if ($f.Holding -gt 0) { $holding += "$($f.Holding) files in $(Join-Path $wer $name)" }
+            $folder = Join-Path $wer $name
+            if ($f.Holding -gt 0) { $holding += "$($f.Holding) files in $folder" }
+            if ($f.Dumps -gt 0) { $dumped += "$($f.Dumps) in $folder" }
+            if ($f.OtherDumps -gt 0) { $maybe += "$($f.OtherDumps) in $folder" }
             $reports += $f.Reports
         }
     }
@@ -330,18 +355,48 @@ function Get-Default-Verdicts($confined, $plain, $answer, [string] $wer) {
         }
         if (-not $known) { $path }
     })
+    $found = @()
+    if ($holding.Count -gt 0) { $found += "the marker is in $($holding -join ', ')" }
+    if ($dumped.Count -gt 0) { $found += "there is a dump of the confined probe: $($dumped -join ', ')" }
     if (-not $confined.Ran) {
         @{ Verdict = "FAIL"; What = "default settings: the confined crash did not happen as expected" }
-    } elseif ($holding.Count -gt 0) {
-        @{ Verdict = "FAIL"; What = "default settings: the marker is in $($holding -join ', ')" }
+    } elseif (@($changed).Count -gt 0) {
+        $seen = if ($found.Count -gt 0) { $found -join "; " } else { "no dump or marker was seen" }
+        @{ Verdict = "INCONCLUSIVE"; What = "default settings: this machine is not at them ($(@($changed) -join '; ')), so this counts neither way: $seen" }
+    } elseif ($found.Count -gt 0) {
+        @{ Verdict = "FAIL"; What = "default settings: $($found -join '; ')" }
     } elseif ($unknown.Count -gt 0) {
         @{ Verdict = "INCONCLUSIVE"; What = "default settings: not searched: $($unknown -join ', ')" }
+    } elseif ($maybe.Count -gt 0) {
+        @{ Verdict = "INCONCLUSIVE"; What = "default settings: a new dump that may or may not be the probe's: $($maybe -join ', ')" }
     } else {
-        @{ Verdict = "PASS"; What = "default settings: no crash report or dump holds the confined worker's marker" }
+        @{ Verdict = "PASS"; What = "default settings: no dump of the confined probe, and no report holds its marker" }
     }
     if ($reports -eq 0) {
         @{ Verdict = "INCONCLUSIVE"; What = "default settings: Windows recorded nothing of an unconfined crash either" }
+    } elseif (-not $offline -and -not $plain.ListsFiles) {
+        @{ Verdict = "INCONCLUSIVE"; What = "default settings: event 1001 lists no files for the unconfined crash; disconnect from every network and run again with -Offline" }
     }
+}
+
+# $text without what names this machine or its user. The check's own two folders keep their
+# names; every other folder is cut off a path.
+function Hide-Private([string] $text) {
+    $kept = [string] [char] 1
+    if ($installed) { $text = [regex]::Replace($text, "(?i)" + [regex]::Escape($installed), $kept) }
+    foreach ($pair in @($work, "<work>"), @($root, "<serat>")) {
+        if ($pair[0]) { $text = [regex]::Replace($text, "(?i)" + [regex]::Escape($pair[0]), $pair[1]) }
+    }
+    # A folder with spaces in its name runs to the last backslash of its line.
+    $text = [regex]::Replace($text, '(?i)(\\\\\?\\)?(\b[a-z]:|\\Device|\\\\[\w.$-]+)[\\/]([^\r\n"<>|]*[\\/])?', '<path>\')
+    foreach ($pair in @($env:USERPROFILE, "<profile>"), @($env:COMPUTERNAME, "<computer>"), @($env:USERNAME, "<user>")) {
+        if ($pair[0]) {
+            $text = [regex]::Replace($text, "(?i)(?<![A-Za-z0-9])" + [regex]::Escape($pair[0]) + "(?![A-Za-z0-9])", $pair[1])
+        }
+    }
+    $text = [regex]::Replace($text, "S-1-(5-21|12-1)-[0-9-]+", "<account id>")
+    if ($installed) { $text = $text.Replace($kept, $installed) }
+    return $text
 }
 
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..")).Path
@@ -353,6 +408,7 @@ $failed = $false
 $unproven = $false
 
 function Add-Result([string] $verdict, [string] $what) {
+    $what = Hide-Private $what
     [void] $results.Add(("{0,-12} {1}" -f $verdict, $what))
     Write-Host ("{0}: {1}" -f $verdict, $what)
     if ($verdict -eq "FAIL") { $script:failed = $true }
@@ -360,7 +416,9 @@ function Add-Result([string] $verdict, [string] $what) {
 }
 
 function Invoke-Cargo([string[]] $arguments) {
-    & cargo @arguments | Out-Host
+    # Cargo writes to standard error, which Windows PowerShell would take for a failure.
+    $ErrorActionPreference = "Continue"
+    & cargo @arguments 2>&1 | ForEach-Object { Write-Host (Hide-Private "$_") }
     return $LASTEXITCODE -eq 0
 }
 
@@ -395,25 +453,95 @@ function Show-Wer-State {
         $key = Get-Item -Path $path
         Write-Host "WER: key $path"
         foreach ($name in $key.GetValueNames()) {
-            Write-Host "WER:   $name = $($key.GetValue($name, $null, 'DoNotExpandEnvironmentNames'))"
+            Write-Host (Hide-Private "WER:   $name = $($key.GetValue($name, $null, 'DoNotExpandEnvironmentNames'))")
         }
-        foreach ($sub in $key.GetSubKeyNames()) { Write-Host "WER:   subkey $sub" }
+        # Under LocalDumps the names are of other programs on the machine: counted only.
+        if ($path -eq $dumpsKey) { Write-Host "WER:   $($key.GetSubKeyNames().Count) subkeys" }
+        else { foreach ($sub in $key.GetSubKeyNames()) { Write-Host "WER:   subkey $sub" } }
     }
 }
 
 # Printed when a crash that must leave a dump left none.
 function Show-Crash-Traces([datetime] $since, [string] $dumpFolder) {
     Show-Wer-State
-    Write-Host "WER: the dump folder $dumpFolder holds:"
+    Write-Host "WER: the dump folder holds:"
     Get-ChildItem -Path $dumpFolder -Force -ErrorAction SilentlyContinue |
-        ForEach-Object { Write-Host "WER:   $($_.Name) ($($_.Length) bytes)" }
+        ForEach-Object { Write-Host (Hide-Private "WER:   $($_.Name) ($($_.Length) bytes)") }
     foreach ($place in "$env:ProgramData\Microsoft\Windows\WER", "$env:LOCALAPPDATA\Microsoft\Windows\WER", "$env:LOCALAPPDATA\CrashDumps") {
         Get-ChildItem -Path $place -Recurse -Force -ErrorAction SilentlyContinue |
             Where-Object { $_.LastWriteTime -ge $since } |
-            ForEach-Object { Write-Host "WER:   new $($_.FullName)" }
+            ForEach-Object { Write-Host (Hide-Private "WER:   new $($_.FullName)") }
     }
     Get-WinEvent -FilterHashtable @{ LogName = "Application"; StartTime = $since } -ErrorAction SilentlyContinue |
         ForEach-Object { Write-Host "WER:   event $($_.ProviderName) $($_.Id)" }
+}
+
+# Why this machine is not at Windows' own defaults, as far as error reporting goes; prints
+# what was read. Empty if nothing was seen that changes reporting. Reads only.
+function Get-Changed-Settings {
+    $v = Get-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+    Write-Host "Windows: $($v.ProductName) $($v.DisplayVersion), build $($v.CurrentBuild).$($v.UBR)"
+    if (Test-Path $dumpsKey) { "the LocalDumps key is there" }
+    foreach ($hive in "HKLM", "HKCU") {
+        $policy = "${hive}:\SOFTWARE\Policies\Microsoft\Windows\Windows Error Reporting"
+        if (Test-Path $policy) {
+            $key = Get-Item -Path $policy
+            if ($key.ValueCount -gt 0 -or $key.SubKeyCount -gt 0) { "a $hive error reporting policy is set" }
+        }
+        $own = "${hive}:\SOFTWARE\Microsoft\Windows\Windows Error Reporting"
+        if (Test-Path $own) {
+            $key = Get-Item -Path $own
+            foreach ($name in "Disabled", "DontShowUI", "ForceQueue", "DontSendAdditionalData", "LoggingDisabled",
+                    "DisableArchive", "DisableQueue", "ConfigureArchive", "AutoApproveOSDumps") {
+                $value = $key.GetValue($name)
+                # 1 is what switches each on; ConfigureArchive has other values.
+                if ($null -ne $value -and ($value -ne 0 -or $name -eq "ConfigureArchive")) { "$hive $name = $value" }
+            }
+        }
+        if (Test-Path "$own\Consent") {
+            $value = (Get-Item -Path "$own\Consent").GetValue("DefaultConsent")
+            if ($null -ne $value) { "$hive Consent\DefaultConsent = $value" }
+        }
+        if (Test-Path "$own\ExcludedApplications") {
+            $names = (Get-Item -Path "$own\ExcludedApplications").GetValueNames()
+            if (@($names | Where-Object { $_ -match "probe\.exe" }).Count -gt 0) { "$hive excludes probe.exe from reporting" }
+        }
+    }
+    $debug = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AeDebug"
+    if (Test-Path $debug) {
+        $key = Get-Item -Path $debug
+        $program = [string] $key.GetValue("Debugger")
+        if ($program -and $program -ne "-" -and "$($key.GetValue('Auto'))" -eq "1") { "an automatic debugger is set (AeDebug)" }
+    }
+    $service = Get-Service -Name WerSvc -ErrorAction SilentlyContinue
+    if (-not $service -or "$($service.StartType)" -eq "Disabled") { "the error reporting service is disabled or missing" }
+    $level = $null
+    foreach ($path in "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\DataCollection",
+            "HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection") {
+        $value = if (Test-Path $path) { (Get-Item -Path $path).GetValue("AllowTelemetry") }
+        Write-Host "diagnostic data: AllowTelemetry under $($path -replace '^HKLM:\\SOFTWARE\\', '') = $value"
+        # The policy, read second, is the one that counts if it is set.
+        if ($null -ne $value) { $level = $value }
+    }
+    if ($level -ne 3) { "optional diagnostic data is not seen to be on" }
+}
+
+# The events of the Application log that record a crash of probe.exe since $since, as text.
+# $known holds the report ids of the other crash, whose late events are left out.
+function Get-Crash-Events([datetime] $since, $known) {
+    $events = Get-WinEvent -FilterHashtable @{ LogName = "Application"; Id = 1000, 1001; StartTime = $since } -ErrorAction SilentlyContinue
+    foreach ($entry in $events) {
+        $text = "$($entry.Message)`n$(@($entry.Properties | ForEach-Object { $_.Value }) -join "`n")"
+        if ($text -notmatch "probe\.exe") { continue }
+        if (@(Get-Report-Ids $text | Where-Object { @($known) -contains $_ }).Count -gt 0) { continue }
+        $shown = if ($entry.Message) { $entry.Message } else { $text }
+        @{ Id = $entry.Id; Source = $entry.ProviderName; Text = $text; Shown = $shown }
+    }
+}
+
+function Get-Report-Ids([string] $text) {
+    [regex]::Matches($text, "[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}") |
+        ForEach-Object { $_.Value.ToLower() } | Where-Object { $_ -match "[1-9a-f]" } | Select-Object -Unique
 }
 
 # Waits up to $seconds for $done to say so.
@@ -552,9 +680,10 @@ function Test-Holds-Marker([string] $path, [string] $marker) {
         if ($path -like "*.cab") {
             $out = Join-Path $work ("cab-" + [guid]::NewGuid().ToString("N"))
             New-Item -ItemType Directory -Path $out | Out-Null
-            & expand.exe $path "-F:*" $out | Out-Null
+            & expand.exe $path "-F:*" $out 2>&1 | Out-Null
             if ($LASTEXITCODE -ne 0) { return $null }
             foreach ($file in Get-ChildItem -Path $out -Recurse -File) {
+                if ($file.Name -match "\.(dmp|mdmp|hdmp)$") { $script:packed += $path }
                 if (Test-Holds-Marker $file.FullName $marker) { return $true }
             }
             return $false
@@ -566,7 +695,8 @@ function Test-Holds-Marker([string] $path, [string] $marker) {
 }
 
 # One crash, confined or not. Returns what it left.
-function Invoke-Crash([string] $arm, [string] $dumpFolder) {
+# With $events the crash's events are waited for and printed; $known as Get-Crash-Events.
+function Invoke-Crash([string] $arm, [string] $dumpFolder, [switch] $events, $known) {
     $marker = "SERATMARK" + [guid]::NewGuid().ToString("N")
     $since = (Get-Date).AddSeconds(-1)
     $env:SERAT_MARKER = $marker
@@ -579,28 +709,50 @@ function Invoke-Crash([string] $arm, [string] $dumpFolder) {
         Start-Sleep -Seconds 1
     }
     Write-Host "WER: waited $(45 + $i) s for reports after the $arm crash"
+    $recorded = @(Get-Crash-Events $since $known)
+    if ($events) {
+        # Event 1001 is written once the report has been handled, which may take longer.
+        for ($i = 0; $i -lt 120 -and @($recorded | Where-Object { $_.Id -eq 1001 }).Count -eq 0; $i++) {
+            Start-Sleep -Seconds 1
+            $recorded = @(Get-Crash-Events $since $known)
+        }
+    }
     $files = @(Get-Crash-Files $since $dumpFolder)
     $holding = @()
     $refused = @($script:refused)
+    $script:packed = @()
     foreach ($file in $files) {
         $holds = Test-Holds-Marker $file.FullName $marker
         if ($null -eq $holds) { $refused += $file.FullName } elseif ($holds) { $holding += $file.FullName }
     }
-    $events = @(Get-WinEvent -FilterHashtable @{ LogName = "Application"; StartTime = $since } -ErrorAction SilentlyContinue |
-        Where-Object { $_.Message -match "probe\.exe" })
+    $dumps = @($files | Where-Object { $_.Name -match "\.(dmp|mdmp|hdmp)$" } | ForEach-Object { $_.FullName }) + $script:packed
+    $dumped = @($dumps | Where-Object { $_ -match "probe\.exe" })
+    $other = @($dumps | Where-Object { $_ -notmatch "probe\.exe" })
+    # A report that was sent and deleted still names what was attached to it.
+    $listed = @($recorded | Where-Object { $_.Id -eq 1001 -and $_.Text -match "\.(dmp|mdmp|hdmp|wer|xml)\b" })
+    if (@($listed | Where-Object { $_.Text -match "\.(dmp|mdmp|hdmp)\b" }).Count -gt 0) {
+        $dumped += "named by event 1001"
+    }
     # Windows' record of this crash, not of anything else that wrote a file meanwhile.
     $reports = @($files | Where-Object { $_.FullName -match "probe\.exe" -and $_.Length -gt 0 })
-    Write-Host "$arm crash: $($files.Count) new files, $($events.Count) events"
-    $files | ForEach-Object { Write-Host "  $($_.FullName) ($($_.Length) bytes)" }
-    $events | ForEach-Object { Write-Host "  event $($_.ProviderName) $($_.Id)" }
+    Write-Host "$arm crash: $($files.Count) new files, $($recorded.Count) events"
+    $files | ForEach-Object { Write-Host (Hide-Private "  $($_.FullName) ($($_.Length) bytes)") }
+    foreach ($entry in $recorded) {
+        Write-Host "  event $($entry.Source) $($entry.Id)"
+        if ($events) { foreach ($line in $entry.Shown -split "`r?`n") { Write-Host (Hide-Private "    $line") } }
+    }
     return @{
         Since      = $since
         Marker     = $marker
         Ran        = $ran
         Holding    = $holding
         Refused    = $refused
-        Records    = $reports.Count + $events.Count
+        Records    = $reports.Count + $recorded.Count
         Dumps      = @($holding | Where-Object { $_ -like "*.dmp" })
+        Dumped     = $dumped
+        OtherDumps = $other
+        ListsFiles = $listed.Count -gt 0
+        ReportIds  = @($recorded | ForEach-Object { Get-Report-Ids $_.Text })
     }
 }
 
@@ -649,14 +801,23 @@ try {
         }
     } else {
         if ($isElevated) { throw "run this without elevation, from a standard account" }
-        # Read, never changed: the check is of the machine's own settings.
-        Show-Wer-State
         if ((Test-Path $installed) -or (Test-Path $probeKey)) {
             # Whether LocalDumps was there before that run is not known here.
             throw ("left by an earlier run. Run, in an elevated command prompt, the command that run printed. Without it: " +
                 "$(Get-Undo-Command $true $installed), then delete the key LocalDumps too if it is empty, " +
                 "because on its own it may turn dumps on for every program")
         }
+        $hadDumpsKey = Test-Path $dumpsKey
+        $undo = Get-Undo-Command $hadDumpsKey $installed
+        Write-Host "This check asks for elevation once, and undoes what that does by itself."
+        Write-Host "If it cannot (power loss, restart, signing out, or an administrator ending it),"
+        Write-Host "run this in an elevated command prompt:"
+        Write-Host "  $undo"
+        Write-Host ""
+        # Read, never changed: the check is of the machine's own settings.
+        $changed = @(Get-Changed-Settings)
+        foreach ($reason in $changed) { Write-Host "not at the defaults: $reason" }
+        Show-Wer-State
         if ((whoami /groups) -match "S-1-5-32-544") {
             Add-Result "INCONCLUSIVE" "this account is an administrator; the check is owed from a standard account"
         }
@@ -668,8 +829,11 @@ try {
             }
         }
         $env:CARGO_TARGET_DIR = Join-Path $work "target"
+        if ($Offline) { $env:CARGO_NET_OFFLINE = "true" }
         try {
-            if (Invoke-Cargo @("test", "-p", "serat-extract", "--lib", "--test", "windows", "--test", "pdf", "--no-fail-fast", "--", "--test-threads=1", "--nocapture")) {
+            if ($Offline) {
+                Add-Result "NOTE" "offline repeat: the probes were not run"
+            } elseif (Invoke-Cargo @("test", "-p", "serat-extract", "--lib", "--test", "windows", "--test", "pdf", "--no-fail-fast", "--", "--test-threads=1", "--nocapture")) {
                 Add-Result "PASS" "the probes and the confined workers' tests"
             } else {
                 Add-Result "FAIL" "the probes and the confined workers' tests"
@@ -688,18 +852,14 @@ try {
             else { Add-Result "FAIL" "seven formats, workers in a user folder" }
 
             # The machine as it is: nothing has been set yet.
-            $confined = Invoke-Crash "confined" ""
-            $plain = Invoke-Crash "unconfined" ""
+            # The confined one first: Windows may collect less for a crash it has just seen.
+            $confined = Invoke-Crash "confined" "" -events
+            $plain = Invoke-Crash "unconfined" "" -events -known $confined.ReportIds
             $answer = $null
             $wer = Join-Path ([Environment]::GetFolderPath("CommonApplicationData")) "Microsoft\Windows\WER"
 
-            $hadDumpsKey = Test-Path $dumpsKey
-            $undo = Get-Undo-Command $hadDumpsKey $installed
             Write-Host ""
-            Write-Host "The next step asks for elevation and changes the machine. It undoes itself."
-            Write-Host "If it cannot (power loss, restart, signing out, or an administrator ending it),"
-            Write-Host "run this in an elevated command prompt:"
-            Write-Host "  $undo"
+            Write-Host "The next step asks for elevation. To undo by hand: $undo"
             Write-Host ""
             $search = Join-Path $work "search-now"
             $done = Join-Path $work "undo-now"
@@ -720,7 +880,7 @@ try {
                 if ($answer) {
                     foreach ($name in $answer.Keys) {
                         $f = $answer[$name]
-                        Write-Host "helper: $name listed $($f.Listed), $($f.Files) new files, $($f.Holding) with the marker, $($f.Unsearched) not searched, $($f.Reports) reports of probe.exe"
+                        Write-Host "helper: $name listed $($f.Listed), $($f.Files) new files, $($f.Holding) with the marker, $($f.Unsearched) not searched, $($f.Reports) reports of probe.exe, $($f.Dumps) dumps of the confined probe, $($f.OtherDumps) other dumps"
                     }
                 } else {
                     Write-Host "helper: no answer from the search of the report folders"
@@ -730,7 +890,7 @@ try {
                 else { Add-Result "FAIL" "seven formats, workers under Program Files" }
                 Test-Dump-Control $dumpFolder
             } finally {
-                foreach ($verdict in Get-Default-Verdicts $confined $plain $answer $wer) {
+                foreach ($verdict in Get-Default-Verdicts $confined $plain $answer $wer $changed $Offline) {
                     Add-Result $verdict.Verdict $verdict.What
                 }
                 if ($asked) {
@@ -750,7 +910,7 @@ try {
             if (-not $had -and -not (Invoke-Cargo @("test", "-p", "serat-extract", "--lib", "--", "--ignored", "delete_the_containers"))) {
                 Add-Result "FAIL" "clean-up: the containers serat.extraction and serat.extraction.test are still there"
             }
-            Remove-Item Env:\SERAT_WORKER_DIR, Env:\CARGO_TARGET_DIR -ErrorAction SilentlyContinue
+            Remove-Item Env:\SERAT_WORKER_DIR, Env:\CARGO_TARGET_DIR, Env:\CARGO_NET_OFFLINE -ErrorAction SilentlyContinue
         }
     }
 } catch {
@@ -759,12 +919,13 @@ try {
     Pop-Location
     # The build and the dumps, which hold the markers and nothing else of anyone's.
     Remove-Item -Path $work -Recurse -Force -ErrorAction SilentlyContinue
-    if (Test-Path $work) { Add-Result "NOTE" "could not remove $work" }
+    if (Test-Path $work) { Add-Result "NOTE" "could not remove the folder serat-check-$id in %TEMP%" }
 }
 
 Write-Host ""
 $results | ForEach-Object { Write-Host $_ }
-if ($failed) { Write-Host "RESULT: FAIL"; exit 1 }
-if ($unproven) { Write-Host "RESULT: INCONCLUSIVE"; exit 2 }
-Write-Host "RESULT: PASS"
+if ($failed) { Write-Host "RESULT: FAIL - see the FAIL lines above"; exit 1 }
+if ($unproven) { Write-Host "RESULT: INCONCLUSIVE - nothing failed, but see the INCONCLUSIVE lines above"; exit 2 }
+$ran = if ($Offline) { " (an offline repeat, without the probes)" } else { "" }
+Write-Host "RESULT: PASS - every check held$ran"
 exit 0

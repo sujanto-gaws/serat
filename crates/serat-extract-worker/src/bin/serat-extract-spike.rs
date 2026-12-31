@@ -89,8 +89,14 @@ fn main() -> ExitCode {
             io::stdin().read_to_string(&mut held).and_then(|_| {
                 writeln!(io::stdout(), "holding {}", held.len())?;
                 io::stdout().flush()?;
+                // On the stack too: a small dump holds the stack and not the heap.
+                let mut on_stack = [0u8; 256];
+                for (to, from) in on_stack.iter_mut().zip(held.bytes()) {
+                    *to = from;
+                }
+                std::hint::black_box(&on_stack);
                 let block = Vec::<u8>::with_capacity(isize::MAX as usize);
-                std::hint::black_box((&block, &held));
+                std::hint::black_box((&block, &held, &on_stack));
                 Ok(())
             })
         }
