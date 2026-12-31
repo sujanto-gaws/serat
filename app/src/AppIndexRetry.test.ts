@@ -6,6 +6,7 @@ import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from "@vue/t
 import { createPinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { invoke } from "@tauri-apps/api/core";
 import type { IndexState } from "@/ipc/generated/IndexState";
 
 const handlers = new Map<string, (e: { payload: unknown }) => void>();
@@ -37,6 +38,7 @@ vi.mock("@/startup", () => ({
 
 const { default: App } = await import("./App.vue");
 const { useVaultStore } = await import("@/stores/vault");
+const { default: CodeMirrorEditor } = await import("@/editor/CodeMirrorEditor.vue");
 
 enableAutoUnmount(afterEach);
 
@@ -210,6 +212,58 @@ describe("a try", () => {
     tries[0].refuse(); // late
     await flushPromises();
     expect(at("index-strip-retry").text()).toBe("Trying again\u2026");
+  });
+});
+
+// architecture.md §3.4: the editor is left alone. Nothing is closed, read again or loaded over the open note.
+describe("the open note across a try", () => {
+  interface Editor {
+    loadNote: (text: string, path: string, hash: string) => Promise<boolean>;
+    getView: () => import("@codemirror/view").EditorView;
+    getText: () => string;
+    isDirty: boolean; // a ref, unwrapped
+    triggerSave: () => Promise<unknown>;
+    undo: () => boolean;
+    redo: () => boolean;
+  }
+
+  it.each(["saved", "unsaved"])("keeps its text, selection and undo history, with %s text", async (how) => {
+    const editor = wrapper.getComponent(CodeMirrorEditor).vm as unknown as Editor;
+    await editor.loadNote("one\ntwo\n", "a.md", "h0");
+    store.setOpenBuffer("a.md", "h0");
+    const view = editor.getView();
+    view.dispatch({ changes: { from: 0, insert: "typed " }, userEvent: "input.type" });
+    // Saved: the write answers. Unsaved: it never does (the mock's default), and the text stays unsaved all through.
+    if (how === "saved") {
+      vi.mocked(invoke).mockResolvedValueOnce({ hash: "h1" });
+      await editor.triggerSave();
+    }
+    view.dispatch({ selection: { anchor: 2, head: 5 } });
+    await flushPromises();
+    const seen = () => ({ text: editor.getText(), selection: view.state.selection.toJSON() });
+    const before = seen();
+    expect(editor.isDirty).toBe(how === "unsaved");
+    const calls = () => vi.mocked(invoke).mock.calls.map(([command]) => command as string);
+    const asked = calls().length;
+
+    // A try that fails, then one that succeeds.
+    await press("index-strip-retry");
+    await send(opening);
+    await send(unavailable);
+    await press("index-strip-retry");
+    await send(opening);
+    await send(ready);
+
+    expect(tries).toHaveLength(2);
+    expect(editor.getView()).toBe(view);
+    expect(seen()).toEqual(before);
+    expect(editor.isDirty).toBe(how === "unsaved");
+    for (const command of ["read_file", "note_opened", "note_closed"]) expect(calls().slice(asked)).not.toContain(command);
+    // The history is the one from before: the same step is there to take, and to take back.
+    expect(editor.undo()).toBe(true);
+    expect(editor.getText()).toBe("one\ntwo\n");
+    expect(editor.redo()).toBe(true);
+    expect(editor.getText()).toBe(before.text);
   });
 });
 
