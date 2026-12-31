@@ -64,9 +64,9 @@ A tooltip and an accessible description are not enough. The menu is opened and w
 | At rest | `text-tertiary`, exempt from contrast as disabled | 3.25 | 6.32 |
 | Active (focus or pointer) | `text-secondary` on `bg-selected`, so it stays readable while it explains itself | 6.83 | 6.09 |
 
-An enabled label is `text-primary`: 17.65 light and 12.55 dark at rest. The step is much smaller in dark, where the two greys are close (`text-secondary` 7.60, `text-tertiary` 6.32 on the menu); no token changes for this. *Not built:* a greyed item is `text-secondary` at rest and its shortcut does not follow the label.
+An enabled label is `text-primary`: 17.65 light and 12.55 dark at rest. The step is much smaller in dark, where the two greys are close (`text-secondary` 7.60, `text-tertiary` 6.32 on the menu); no token changes for this.
 
-**A window shorter than the menu** (#429; NFR-USE-01). The menu scrolls inside the window with its scrollbar hidden, so its width does not change. A cut item is not cue enough, since an edge can fall between two items and nothing is cut. Where there is more above or below, that edge carries a 16px strip on the menu's ground with a centred chevron pointing that way, in `text-secondary` (8.32 light, 7.60 dark), as desktop menus do. It lies over the items and takes no room, so nothing moves when it comes or goes. It is `aria-hidden`, is not a button and a click on it does nothing; the wheel and the arrow keys scroll as they do now. The active item is always scrolled clear of it (`scroll-padding-block: 16px`). *Not built.*
+**A window shorter than the menu** (#429; NFR-USE-01). The menu scrolls inside the window with its scrollbar hidden, so its width does not change. A cut item is not cue enough, since an edge can fall between two items and nothing is cut. Where there is more above or below, that edge carries a 16px strip on the menu's ground with a centred chevron pointing that way, in `text-secondary` (8.32 light, 7.60 dark), as desktop menus do. It lies over the items and takes no room, so nothing moves when it comes or goes. It is `aria-hidden`, is not a button and a click on it does nothing; the wheel and the arrow keys scroll as they do now. The active item is always scrolled clear of it (`scroll-padding-block: 16px`).
 
 ## Paired presentation — sidecar folding (FR-BIN-03)
 

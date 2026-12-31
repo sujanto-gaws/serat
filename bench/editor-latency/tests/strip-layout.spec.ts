@@ -1462,6 +1462,8 @@ for (const [width, height] of [[1280, 720], ...SMALL] as const) {
     await row.evaluate((e, y) => e.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 200, clientY: y })), height - 8);
     const menu = page.getByTestId("tree-context-menu");
     await expect(menu).toBeFocused();
+    const strips = page.locator(".serat-tree-menu-edge");
+    await expect(strips, "all of it fits").toHaveCount(0);
     const wide = (await menu.boundingBox())!.width;
     // Beside the right edge it is as wide, and no label wraps.
     for (const item of await menu.getByRole("menuitem").all()) expect((await item.boundingBox())!.height).toBeLessThan(32);
@@ -1476,7 +1478,20 @@ for (const [width, height] of [[1280, 720], ...SMALL] as const) {
     // In a window too short for all of it the menu scrolls: the line, and the item tried, are what is seen.
     await expect(line).toBeInViewport({ ratio: 1 });
     await expect(menu.locator('[data-item="trash"]')).toBeInViewport({ ratio: 1 });
+    // With the line it is taller than 260 and nothing else here: scrolled to its end, more is above.
+    await expect(page.getByTestId("tree-menu-more-up")).toHaveCount(height === 260 ? 1 : 0);
+    await expect(page.getByTestId("tree-menu-more-down")).toHaveCount(0);
+    if (height === 260) {
+      // Over the items, the menu's width, and a click on it does nothing to what it covers.
+      const strip = (await page.getByTestId("tree-menu-more-up").locator("span").boundingBox())!;
+      const now = (await menu.boundingBox())!;
+      expect([strip.y - now.y, strip.height, strip.width]).toEqual([1, 16, now.width - 2]);
+      await page.mouse.click(strip.x + strip.width / 2, strip.y + strip.height / 2);
+      await expect(menu).toBeVisible();
+      await expect(line).toHaveText(/^Not available yet\./);
+    }
     await page.keyboard.press("Home");
+    await expect(strips).toHaveCount(0);
     await expect(menu.locator('[data-item="insert-link"]')).toBeInViewport({ ratio: 1 });
     await page.keyboard.press("End");
     await page.keyboard.press("Enter");
@@ -1488,6 +1503,125 @@ for (const [width, height] of [[1280, 720], ...SMALL] as const) {
     await expect(menu).toHaveCount(0);
   });
 }
+
+test("a menu taller than the window: a strip at each edge with more beyond, and the active item clear of both", async ({ page }) => {
+  await open(page, "rows", 640);
+  await resize(page, 640, 120);
+  await page.keyboard.press("Control+1");
+  const row = page.locator('[data-path="Other.md"]');
+  await row.evaluate((e) => e.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 200, clientY: 60 })));
+  const menu = page.getByTestId("tree-context-menu");
+  await expect(menu).toBeFocused();
+  const up = page.getByTestId("tree-menu-more-up");
+  const down = page.getByTestId("tree-menu-more-down");
+  await expect(up).toHaveCount(0);
+  await expect(down).toHaveCount(1);
+  await expect(down).toHaveAttribute("aria-hidden", "true");
+  await expect(menu.getByRole("button")).toHaveCount(0);
+
+  // Under the lower strip is an enabled item or a greyed one: neither is reached.
+  const strip = (await down.locator("span").boundingBox())!;
+  await page.mouse.click(strip.x + strip.width / 2, strip.y + strip.height / 2);
+  await expect(menu).toBeVisible();
+  await expect(page.getByTestId("tree-menu-reason")).toHaveText("");
+
+  const clear = async (key: string) => {
+    await page.keyboard.press(key);
+    await expect
+      .poll(
+        () =>
+          menu.evaluate((m) => {
+            const item = m.querySelector(".serat-tree-menu-item.active")!.getBoundingClientRect();
+            const over = [...m.querySelectorAll(".serat-tree-menu-edge span")].map((s) => s.getBoundingClientRect());
+            return over.filter((s) => item.top < s.bottom - 0.5 && item.bottom > s.top + 0.5).length;
+          }),
+        { message: key },
+      )
+      .toBe(0);
+  };
+  for (const key of ["ArrowDown", "ArrowDown", "ArrowDown", "ArrowDown"]) await clear(key);
+  await expect(up).toHaveCount(1);
+  await expect(down).toHaveCount(1);
+  for (const key of ["ArrowDown", "ArrowUp", "ArrowUp", "ArrowUp", "ArrowUp", "ArrowUp", "End"]) await clear(key);
+  await expect(down).toHaveCount(0);
+  // By the wheel too.
+  await menu.evaluate((m) => (m.scrollTop = 0));
+  await expect(up).toHaveCount(0);
+  await expect(down).toHaveCount(1);
+  // The window grows with the menu open: it all fits, and the strips go.
+  await resize(page, 640, 720);
+  await expect(page.locator(".serat-tree-menu-edge")).toHaveCount(0);
+});
+
+// #429: the menu leaves room for its reason when it opens, so nothing moves under a pointer at rest.
+async function menuAt(page: Page, y: number) {
+  await page.locator('[data-path="Other.md"]').evaluate((e, at) => e.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 200, clientY: at })), y);
+  const menu = page.getByTestId("tree-context-menu");
+  await expect(menu).toBeFocused();
+  return menu;
+}
+
+test("near the foot of the window the menu does not move when the reason appears", async ({ page }) => {
+  await open(page, "rows", 1280);
+  const menu = await menuAt(page, 720 - 250);
+  const before = (await menu.boundingBox())!;
+  const item = (await menu.locator('[data-item="rename"]').boundingBox())!;
+  await page.mouse.click(item.x + 20, item.y + item.height / 2);
+  const line = page.getByTestId("tree-menu-reason");
+  await expect(line).toHaveText(/^Not available yet\./);
+  await page.mouse.move(item.x + 21, item.y + item.height / 2);
+  await page.waitForTimeout(100);
+  await expect(line).toHaveText(/^Not available yet\./);
+  const after = (await menu.boundingBox())!;
+  expect([after.x, after.y]).toEqual([before.x, before.y]);
+  expect(after.y + after.height).toBeLessThanOrEqual(720);
+});
+
+for (const [width, height, y] of [[1280, 720, 720 - 200], [640, 260, 200], [640, 200, 150]] as const) {
+  test(`${width}x${height}: a double click on a greyed Insert link runs nothing else`, async ({ page }) => {
+    await open(page, "rows", width);
+    await page.locator('[data-path="pic.png"]').evaluate((e) => (e as HTMLElement).click());
+    await expect(page.locator(".editor-column .cm-editor-host")).toBeHidden();
+    await resize(page, width, height);
+    if (width < 1280) await page.keyboard.press("Control+1");
+    const menu = await menuAt(page, y);
+    const item = menu.locator('[data-item="insert-link"]');
+    await expect(item).toHaveAttribute("aria-disabled", "true");
+    const box = (await item.boundingBox())!;
+    await page.mouse.dblclick(box.x + 20, box.y + box.height / 2);
+    await page.waitForTimeout(100);
+    await expect(menu).toBeVisible();
+    await expect(page.locator("form input")).toHaveCount(0);
+  });
+}
+
+test("a window narrower than the menu keeps it inside", async ({ page }) => {
+  await open(page, "rows", 640);
+  await resize(page, 200, 160);
+  await page.keyboard.press("Control+1");
+  const menu = await menuAt(page, 100);
+  const box = (await menu.boundingBox())!;
+  expect(box.x >= 0 && box.y >= 0 && box.x + box.width <= 200 && box.y + box.height <= 160, JSON.stringify(box)).toBe(true);
+  await expect(menu).toHaveCSS("overscroll-behavior-y", "contain");
+});
+
+test("a greyed menu item and its shortcut are tertiary, secondary while active", async ({ page }) => {
+  await open(page, "rows", 1280);
+  await page.locator('[data-path="Other.md"]').click({ button: "right" });
+  const menu = page.getByTestId("tree-context-menu");
+  const token = (name: string) =>
+    page.evaluate((n) => {
+      const probe = document.body.appendChild(document.createElement("i"));
+      probe.style.color = `var(${n})`;
+      const colour = getComputedStyle(probe).color;
+      probe.remove();
+      return colour;
+    }, name);
+  const item = menu.locator('[data-item="rename"]');
+  for (const part of [item, item.locator("[data-accel]")]) await expect(part).toHaveCSS("color", await token("--serat-text-tertiary"));
+  await item.hover();
+  for (const part of [item, item.locator("[data-accel]")]) await expect(part).toHaveCSS("color", await token("--serat-text-secondary"));
+});
 
 // #427: the browser has its own undo, which reaches the covered note from wherever the focus is. Real keys.
 const noteText = (page: Page) => page.locator(".cm-content").evaluate((e) => e.textContent!.slice(0, 40));

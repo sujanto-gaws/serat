@@ -162,12 +162,15 @@ it("under a viewer the browser's undo is kept from the editor, and not from a fi
   await flushPromises();
   const field = document.createElement("input");
   wrapper.get(".editor-column").element.append(field);
+  const view = vm.getView();
+  const before = view.state.doc.toString();
   const stopped = (target: EventTarget) => {
     const event = new InputEvent("beforeinput", { inputType: "historyUndo", bubbles: true, cancelable: true, composed: true });
     target.dispatchEvent(event);
     return event.defaultPrevented;
   };
-  expect(stopped(vm.getView().contentDOM)).toBe(true);
+  stopped(view.contentDOM); // the editor's own history handler prevents the default too: the text is the proof
+  expect(view.state.doc.toString()).toBe(before);
   expect(stopped(field)).toBe(false);
   field.remove();
 });
