@@ -237,11 +237,19 @@ function openHit(hit: SearchHit, newTab: boolean): void {
 /** Where in an asset the hit is; `null` for a note's own hit and for a property-only one. */
 function placeOf(hit: SearchHit): PlacePart[] | null {
   if (hit.location?.kind === "asset") return placeParts({ ...hit.location, mime: hit.mime ?? null });
-  return hit.location && hit.sidecar_path !== null ? [{ text: "Metadata note", isolate: false }] : null;
+  // "Properties" stands where a heading would (#380); in a sidecar, after what says where the properties are.
+  const parts = [
+    ...(hit.location && hit.sidecar_path !== null ? ["Metadata note"] : []),
+    ...(blockOf(hit)?.in_properties ? ["Properties"] : []),
+  ];
+  return parts.length > 0 ? [{ text: parts.join(" \u00B7 "), isolate: false }] : null;
 }
 
 function approximateText(hit: SearchHit): string | null {
   if (!mayHaveChanged(hit)) return null;
+  // Where a hit in the properties lands does not depend on what was indexed, so its place is not approximate;
+  // the snippet may still be out of date, so the change is said.
+  if (blockOf(hit)?.in_properties) return "this note has changed since it was indexed";
   return hit.location?.kind === "asset" ? APPROXIMATE_FILE : "approximate \u2014 this note has changed since it was indexed";
 }
 

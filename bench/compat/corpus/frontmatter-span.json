@@ -1,0 +1,173 @@
+{
+  "about": "Where the properties block at the top of a note begins and ends. Read by app/src/panes/frontmatterCorpus.test.ts and by serat-parse (task #426), so that the two cannot drift. Offsets are UTF-8 bytes into `text`: properties_start is the first byte after the opening line, body_start the first byte after the closing line and its line end, not counting a blank line that may follow. Both are null when the note has no properties block. A lone CR is not a line end.",
+  "cases": [
+    {
+      "name": "LF",
+      "text": "---\na: 1\n---\nbody\n",
+      "properties_start": 4,
+      "body_start": 13
+    },
+    {
+      "name": "CRLF",
+      "text": "---\r\na: 1\r\n---\r\nbody\r\n",
+      "properties_start": 5,
+      "body_start": 16
+    },
+    {
+      "name": "byte order mark",
+      "text": "\ufeff---\na: 1\n---\nbody\n",
+      "properties_start": 7,
+      "body_start": 16
+    },
+    {
+      "name": "byte order mark and CRLF",
+      "text": "\ufeff---\r\na: 1\r\n---\r\nbody\r\n",
+      "properties_start": 8,
+      "body_start": 19
+    },
+    {
+      "name": "characters of more than one byte",
+      "text": "\ufeff---\na: \u00e9\ud83d\ude00\n---\nbody\n",
+      "properties_start": 7,
+      "body_start": 21
+    },
+    {
+      "name": "a blank line after the closing line is body",
+      "text": "---\na: 1\n---\n\nbody\n",
+      "properties_start": 4,
+      "body_start": 13
+    },
+    {
+      "name": "mixed: LF closing line first, a CRLF one later",
+      "text": "---\r\na: 1\n---\nb: 2\r\n---\r\nbody\r\n",
+      "properties_start": 5,
+      "body_start": 14
+    },
+    {
+      "name": "mixed: CRLF closing line first, an LF one later",
+      "text": "---\na: 1\r\n---\r\nb: 2\n---\nbody\n",
+      "properties_start": 4,
+      "body_start": 15
+    },
+    {
+      "name": "a blank line, then the closing line",
+      "text": "---\n\n---\n",
+      "properties_start": 4,
+      "body_start": 9
+    },
+    {
+      "name": "the second line is ---, a third --- closes",
+      "text": "---\n---\na: 1\n---\nbody\n",
+      "properties_start": 4,
+      "body_start": 17
+    },
+    {
+      "name": "empty block",
+      "text": "---\n---\n",
+      "properties_start": null,
+      "body_start": null
+    },
+    {
+      "name": "empty block with a body",
+      "text": "---\n---\nbody\n",
+      "properties_start": null,
+      "body_start": null
+    },
+    {
+      "name": "lone CR throughout",
+      "text": "---\ra: 1\r---\rbody\r",
+      "properties_start": null,
+      "body_start": null
+    },
+    {
+      "name": "lone CR before the closing ---",
+      "text": "---\na: 1\r---\nbody\n",
+      "properties_start": null,
+      "body_start": null
+    },
+    {
+      "name": "lone CR after the closing --- at the end of the file",
+      "text": "---\na: 1\n---\r",
+      "properties_start": null,
+      "body_start": null
+    },
+    {
+      "name": "closed by dots",
+      "text": "---\na: 1\n...\nbody\n",
+      "properties_start": null,
+      "body_start": null
+    },
+    {
+      "name": "closed with a blank after it",
+      "text": "---\na: 1\n--- \nbody\n",
+      "properties_start": null,
+      "body_start": null
+    },
+    {
+      "name": "closed by four dashes",
+      "text": "---\na: 1\n----\nbody\n",
+      "properties_start": null,
+      "body_start": null
+    },
+    {
+      "name": "opening line with a blank after it",
+      "text": "--- \na: 1\n---\nbody\n",
+      "properties_start": null,
+      "body_start": null
+    },
+    {
+      "name": "unclosed",
+      "text": "---\na: 1\n\nbody\n",
+      "properties_start": null,
+      "body_start": null
+    },
+    {
+      "name": "the opening line alone",
+      "text": "---\n",
+      "properties_start": null,
+      "body_start": null
+    },
+    {
+      "name": "no properties",
+      "text": "body\n---\n",
+      "properties_start": null,
+      "body_start": null
+    },
+    {
+      "name": "empty note",
+      "text": "",
+      "properties_start": null,
+      "body_start": null
+    },
+    {
+      "name": "closing line at the end of the file",
+      "text": "---\na: 1\n---",
+      "properties_start": 4,
+      "body_start": 12
+    },
+    {
+      "name": "four dashes, then a closing line with a line end",
+      "text": "---\na: 1\n----\n---\nbody\n",
+      "properties_start": 4,
+      "body_start": 18
+    },
+    {
+      "name": "closing line at the end of the file after four dashes",
+      "text": "---\na: 1\n----\n---",
+      "properties_start": null,
+      "body_start": null
+    },
+    {
+      "name": "closing line at the end of the file after ---x",
+      "text": "---\na: 1\n---x\n---",
+      "properties_start": null,
+      "body_start": null
+    },
+    {
+      "name": "closing line at the end of the file after --- with a blank",
+      "text": "---\na: 1\n--- \n---",
+      "properties_start": null,
+      "body_start": null
+    }
+  ]
+}
