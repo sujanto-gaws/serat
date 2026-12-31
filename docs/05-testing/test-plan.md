@@ -634,8 +634,6 @@ Not covered by these: a real webview (jsdom; pdf.js is a stand-in, so the PDF's 
 | TC-210 | NFR-REL-01, architecture §3.4: no index is made in another folder, or none, at the vault's path: at an open, at a try, during the wait for the lock, and once the lock is taken. The last is made by a rename and runs on Unix only | the same file; a vault with no identity to compare: `crates/serat-vault/src/identity.rs` |
 | TC-211 | NFR-REL-01: a rebuild or open that failed leaves no lock, reader or file handle behind, and one refused under the lock touches no index file | `crates/serat-index/src/release_tests.rs` |
 
-### A change the index cannot store (task #423): TC-212 to TC-220
-
 ### A change the index cannot store (task #423): TC-212 to TC-243
 
 The ruling is `architecture.md` §3.1.2 *A change the index cannot store* (ADR-0003, ADR-0015). **None of these is built.** Levels: unit and integration, `cargo test`. Common preconditions: a made-up vault in a temporary folder, rebuilt into an index; no wait on real time where a hook or a moved clock can stand in for it. TC-212 to TC-214 and TC-223 to TC-225 also need version 20's `unread_reason`, which is not on `main` yet. Hooks and the movable clock that a row names do not exist yet.
