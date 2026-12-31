@@ -266,6 +266,24 @@ export interface PaintEvidence {
    * ignores this field entirely; it is not a declared parameter of `mark_first_paint`.
    */
   navDomContentLoadedMs: number | null;
+  /*
+   * The page's points of the start (task #219, architecture §3.4). All optional: they only split the trace's two large
+   * terms, and `mark_first_paint` is the same without them. Every `*Ms` but `timeOriginMs` is this page's
+   * `performance.now()`; Rust places them on its own clock as `timeOriginMs + value`.
+   */
+  /** `performance.timeOrigin`: milliseconds since the Unix epoch at the `navigation` point. */
+  timeOriginMs?: number;
+  /** `entry_run`: the first statement of our code. */
+  entryRunMs?: number;
+  /** `modules_run`: all modules have run. */
+  modulesRunMs?: number;
+  /** `mounted`: `mount()` has returned. */
+  mountedMs?: number;
+  /** `frame_1` and `frame_2`: the clock as the two frame callbacks of this attempt run. */
+  frame1Ms?: number;
+  frame2Ms?: number;
+  /** `paint_sent`: the clock as this attempt is sent. */
+  paintSentMs?: number;
 }
 
 /**
@@ -329,8 +347,22 @@ export async function openTree(onMessage: (message: TreeMessage) => void): Promi
   await invoke("open_tree", { onMessage: channel });
 }
 
+/**
+ * The tree's two points of the start (task #219, architecture §3.4), page `performance.now()` values that only the
+ * start-up trace reads. Sent with `first_screen`. Written here until `MarkTreeArgs` carries them (`contracts/ipc.rs`);
+ * the generated type then replaces this.
+ */
+export interface TreePagePoints {
+  /** `root_applied`: the root listing's rows are in the page. */
+  root_applied_ms?: number;
+  /** `tree_sent`: this call. */
+  sent_ms?: number;
+}
+
+export type MarkTreeCall = MarkTreeArgs & TreePagePoints;
+
 /** `mark_tree`: `tree_first_screen` / `tree_complete`, stamped on the Rust clock. */
-export function markTree(args: MarkTreeArgs): Promise<void> {
+export function markTree(args: MarkTreeCall): Promise<void> {
   return invoke("mark_tree", { args });
 }
 

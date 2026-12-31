@@ -11,8 +11,8 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 import { defaultLinkIpc } from "./linkAdapter";
 import type { Backlink } from "./generated/Backlink";
+import type { MarkTreeCall } from "./client";
 import type { IndexRead } from "./generated/IndexRead";
-import type { MarkTreeArgs } from "./generated/MarkTreeArgs";
 import type { NotePathArgs } from "./generated/NotePathArgs";
 import type { SearchArgs } from "./generated/SearchArgs";
 import type { SearchOutcome } from "./generated/SearchOutcome";
@@ -28,7 +28,7 @@ export interface PaneIpcAdapter {
    */
   openTree(onMessage: (message: TreeMessage) => void): Promise<void>;
   /** `mark_tree(args)`: stamps `tree_first_screen` / `tree_complete` on the Rust clock. */
-  markTree(args: MarkTreeArgs): Promise<void>;
+  markTree(args: MarkTreeCall): Promise<void>;
   /** `search(args) -> Result<IndexRead<SearchOutcome>, IpcError>`. */
   search(args: SearchArgs): Promise<IndexRead<SearchOutcome>>;
   /** `backlinks(args) -> Result<IndexRead<Vec<Backlink>>, IpcError>`. */

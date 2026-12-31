@@ -52,5 +52,7 @@ export default defineConfig({
     { name: "theme", testMatch: /theme-cost\.spec\.ts/, use: chromiumUse },
     // Task #410: the crowded status strip's layout, on the committed bundle. Gates (ci.yml job strip-layout).
     { name: "strip", testMatch: /strip-layout\.spec\.ts/, use: chromiumUse },
+    // Task #219, TC-247: where the page's start-up points are, on the committed bundle.
+    { name: "points", testMatch: /startup-points\.spec\.ts/, use: chromiumUse },
   ],
 });

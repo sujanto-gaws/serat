@@ -121,8 +121,51 @@ describe("schedulePaintMark", () => {
 
     const evidence = markFirstPaint.mock.calls[0][0] as Record<string, unknown>;
     expect(Object.keys(evidence).sort()).toEqual(
-      ["firstContentfulPaintMs", "navDomContentLoadedMs", "raf1Ms", "raf2Ms"].sort(),
+      [
+        "firstContentfulPaintMs",
+        "navDomContentLoadedMs",
+        "raf1Ms",
+        "raf2Ms",
+        // Task #219 (architecture §3.4): the page's points, optional to the Rust side.
+        "timeOriginMs",
+        "entryRunMs",
+        "frame1Ms",
+        "frame2Ms",
+        "paintSentMs",
+      ].sort(),
     );
+  });
+
+  it("sends the page's points from its own clock, and leaves out the ones that were not taken (TC-246)", async () => {
+    let clock = 1000;
+    vi.spyOn(performance, "now").mockImplementation(() => (clock += 1));
+    markFirstPaint.mockResolvedValue(1.0);
+    await schedulePaintMark(useVaultStore());
+
+    const sent = markFirstPaint.mock.calls[0][0] as Record<string, number>;
+    expect(sent.timeOriginMs).toBe(performance.timeOrigin);
+    // Read in the callbacks, not taken from their argument (10 and 20 here).
+    expect(sent.frame1Ms).toBeGreaterThan(1000);
+    expect(sent.frame2Ms).toBeGreaterThan(sent.frame1Ms);
+    expect(sent.paintSentMs).toBeGreaterThan(sent.frame2Ms);
+    expect([sent.raf1Ms, sent.raf2Ms]).toEqual([10, 20]);
+    // `main.ts` did not run here, so there is no such key at all.
+    expect(sent).not.toHaveProperty("modulesRunMs");
+    expect(sent).not.toHaveProperty("mountedMs");
+  });
+
+  it("a retried paint mark carries the frames and the send time of the accepted attempt (TC-246)", async () => {
+    let clock = 1000;
+    vi.spyOn(performance, "now").mockImplementation(() => (clock += 1));
+    markFirstPaint
+      .mockRejectedValueOnce({ reason: "the second requestAnimationFrame timestamp did not follow the first" })
+      .mockResolvedValue(1.0);
+    await schedulePaintMark(useVaultStore());
+
+    const [first, second] = markFirstPaint.mock.calls.map((call) => call[0] as Record<string, number>);
+    expect(second.frame1Ms).toBeGreaterThan(first.paintSentMs);
+    expect(second.paintSentMs).toBeGreaterThan(second.frame2Ms);
+    expect(second.entryRunMs).toBe(first.entryRunMs);
   });
 
   it("reports the first-contentful-paint entry, not the frame gate", async () => {
