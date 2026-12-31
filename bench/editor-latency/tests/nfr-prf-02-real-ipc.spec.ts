@@ -182,7 +182,13 @@ const QUERY_ROWS = 100;
 const ROWS = Object.fromEntries(
   Array.from({ length: QUERY_ROWS }, (_, i) => [`rows/row-${String(i).padStart(3, "0")}.md`, `---\nstatus: ${["todo", "doing", "done"][i % 3]}\ndue: 2026-${String((i % 12) + 1).padStart(2, "0")}-15\npriority: ${i % 7}\nowner: person-${i % 19}\n---\n\nRow ${i}.\n`]),
 );
-/** The line typed on; the query block follows it, so both are on screen and the typing is above the block. */
+/** How much of the table must be inside the editor's pane at every frame of the typing: the header and three rows. */
+const TABLE_MIN_VISIBLE_PX = 100;
+/** Room the start position must leave below that: the typed line grows as the 500 keys wrap (252 px in headless
+ * Chromium at 1280 x 720) and pushes the block down by as much. */
+const TABLE_GROWTH_ROOM_PX = 300;
+/** The line typed on; the query block follows it, so both are on screen and the typing is above the block. It is
+ * scrolled to the top of the pane before the typing, or the growth pushes the table off the bottom. */
 const TYPED_LINE = findLine(LINES, 0.5, (l) => /^Paragraph \d+ links/.test(l));
 const QUERY_LINES = [...LINES.slice(0, TYPED_LINE + 1), "", "```sq", 'from folder:"rows" select status, due, priority, owner', "```", ...LINES.slice(TYPED_LINE + 1)];
 
@@ -222,6 +228,7 @@ for (const [arm, title] of [["open", "backlinks pane open"], ["closed", "backlin
       const saved: number[] = [];
       const reruns: { events: number; answered: number }[] = [];
       const readsSeen: number[] = [];
+      let tableNote = "";
       let worst = 1;
       let opened = false;
       for (const [label, cadence] of cadences) {
@@ -257,8 +264,34 @@ for (const [arm, title] of [["open", "backlinks pane open"], ["closed", "backlin
         if (arm === "query") {
           const table = page.locator(`[data-testid="serat-editor"] .serat-query table[aria-rowcount="${QUERY_ROWS + 1}"]`);
           await expect(table, "the query block shows its rows, on screen").toBeInViewport({ timeout: 30_000 });
+          // The typed line to the top of the pane, inside the editor's 24 px scroll margin.
+          await page.locator('[data-testid="serat-editor"] .cm-scroller').evaluate((s, text) => {
+            const typed = [...(s.getRootNode() as ShadowRoot).querySelectorAll(".cm-line")].find((l) => l.textContent === text)!;
+            s.scrollTop += typed.getBoundingClientRect().top - s.getBoundingClientRect().top - 24;
+          }, lines[at]);
         }
         await new Promise((r) => setTimeout(r, 600));
+        if (arm === "query") {
+          // An IntersectionObserver, not a measurement per key: it forces no layout inside the measured keys, and it
+          // reports at every rendered frame in which the visible part crosses a step, so between the keys as well.
+          const room = await page.locator(`[data-testid="serat-editor"] .serat-query table[aria-rowcount="${QUERY_ROWS + 1}"]`).evaluate((table, min) => new Promise<number>((resolve) => {
+            const w = window as any;
+            const seen = (w.__tableSeen = { min: Infinity, last: 0, reports: 0 });
+            const record = (entries: IntersectionObserverEntry[]) => {
+              for (const e of entries) {
+                seen.last = e.isIntersecting ? e.intersectionRect.height : 0;
+                seen.min = Math.min(seen.min, seen.last);
+                seen.reports++;
+              }
+            };
+            const steps = Array.from({ length: 1001 }, (_, i) => i / 1000);
+            const threshold = [...steps, Math.min(1, min / table.getBoundingClientRect().height)].sort((a, b) => a - b);
+            const observer = new IntersectionObserver((entries) => { record(entries); resolve(seen.last); }, { threshold });
+            w.__tableStop = () => { record(observer.takeRecords()); observer.disconnect(); return seen; };
+            observer.observe(table);
+          }), TABLE_MIN_VISIBLE_PX);
+          expect.soft(room, "the start position leaves room for the typed line to grow above the table, px of table visible").toBeGreaterThanOrEqual(TABLE_MIN_VISIBLE_PX + TABLE_GROWTH_ROOM_PX);
+        }
         const before = await stats();
         const eventsBefore = await page.evaluate(() => (window as any).__events as number);
         const framesBefore = await page.evaluate(() => (window as any).__seratCapture.frames.length as number);
@@ -281,9 +314,11 @@ for (const [arm, title] of [["open", "backlinks pane open"], ["closed", "backlin
         readsSeen.push(count("backlinks"));
         reruns.push({ events, answered: arm === "open" ? reads : count("query") - refusedQueries });
         if (pane === "open") await expect.soft(page.locator(".pane-context"), "the pane still shows the whole list").toContainText(String(INBOUND));
-        // Soft, these and the two below: a failure still fails the test, after the figures line is printed.
+        // Soft, as every check here: a failure still fails the test, after the figures line is printed.
         if (arm === "query") {
-          await expect.soft(page.locator(`[data-testid="serat-editor"] .serat-query table[aria-rowcount="${QUERY_ROWS + 1}"]`), "the table is still on screen after the typing").toBeInViewport();
+          const seen = await page.evaluate(() => (window as any).__tableStop() as { min: number; last: number; reports: number });
+          expect.soft(seen.min, "the least of the table visible at any frame of the typing, px").toBeGreaterThanOrEqual(TABLE_MIN_VISIBLE_PX);
+          tableNote = `, table visible at least ${seen.min.toFixed(0)} px`;
         }
         // Everything typed must end up on disk, where it was typed.
         const caret = lines.slice(0, at).reduce((sum, l) => sum + l.length + 1, 0) + lines[at].length;
@@ -293,22 +328,23 @@ for (const [arm, title] of [["open", "backlinks pane open"], ["closed", "backlin
         verdicts.push(summary.verdict);
         const on = percentOnTime(scores);
         worst = Math.min(worst, on);
-        rows.push(`${label}: saves=${saves}, refused=${refused}, events=${events}, backlinks reads=${reads}, refused reads=${refusedReads}, query runs=${count("query") - refusedQueries}, refused queries=${refusedQueries}, load ${loadBefore.toFixed(1)} to ${os.loadavg()[0].toFixed(1)}; keys over budget ${scores.filter((s) => s.framesToPaint > 1).length}/${SUBJECT_KEYS} (${pct(on)} on time, p95 frames=${p95FramesToPaint(scores)}, worst ${Math.max(...scores.map((s) => s.framesToPaint))}); frames longer than 1.5R: ${longFrames.over}/${longFrames.of}, longest ${longFrames.max.toFixed(1)} ms (R=${R.toFixed(2)}); ${summary.verdict}`);
+        rows.push(`${label}: saves=${saves}, refused=${refused}, events=${events}, backlinks reads=${reads}, refused reads=${refusedReads}, query runs=${count("query") - refusedQueries}, refused queries=${refusedQueries}${tableNote}, load ${loadBefore.toFixed(1)} to ${os.loadavg()[0].toFixed(1)}; keys over budget ${scores.filter((s) => s.framesToPaint > 1).length}/${SUBJECT_KEYS} (${pct(on)} on time, p95 frames=${p95FramesToPaint(scores)}, worst ${Math.max(...scores.map((s) => s.framesToPaint))}); frames longer than 1.5R: ${longFrames.over}/${longFrames.of}, longest ${longFrames.max.toFixed(1)} ms (R=${R.toFixed(2)}); frame verdict ${summary.verdict}`);
         await subject.close();
       }
-      console.log(`REAL-IPC ${SUBJECT_LABEL} [saves, ${title}] ${buildIdentity()}; n=${SUBJECT_KEYS} per cadence, load average ${os.loadavg().map((x) => x.toFixed(1)).join("/")} on ${os.cpus().length} CPUs: ${rows.join(" | ")}`);
-      // After the line above, so that a build that does not save while typing (the comparison) still prints its
-      // figures; before the frame verdicts, which would otherwise hide that nothing was saved.
-      expect(Math.min(...saved), `saves while typing, per cadence: ${saved.join(", ")}`).toBeGreaterThanOrEqual(MIN_SAVES);
+      // All soft, so that every check is made and a build that does not save while typing (the comparison) still
+      // prints its figures. The line is printed after them, to end in what the checks said.
+      expect.soft(Math.min(...saved), `saves while typing, per cadence: ${saved.join(", ")}`).toBeGreaterThanOrEqual(MIN_SAVES);
       // One event or one answer is not the thing measured: each save must have reached the page and, with a
       // pane or a block on screen, been answered.
       for (const { events, answered } of reruns) {
-        expect(events, "index events handed to the page").toBeGreaterThanOrEqual(MIN_SAVES);
-        if (arm !== "closed") expect(answered, `answered ${arm === "open" ? "backlinks reads" : "query runs"} on ${events} events`).toBeGreaterThanOrEqual(MIN_SAVES);
+        expect.soft(events, "index events handed to the page").toBeGreaterThanOrEqual(MIN_SAVES);
+        if (arm !== "closed") expect.soft(answered, `answered ${arm === "open" ? "backlinks reads" : "query runs"} on ${events} events`).toBeGreaterThanOrEqual(MIN_SAVES);
       }
-      if (pane === "closed") expect(readsSeen, "no backlinks reads with the pane closed").toEqual([0, 0]);
-      expect(verdicts, "every cadence must be PASS; INDETERMINATE is not a pass").toEqual(["PASS", "PASS"]);
-      expect(worst).toBeGreaterThanOrEqual(SUBJECT_MIN_ON_TIME);
+      if (pane === "closed") expect.soft(readsSeen, "no backlinks reads with the pane closed").toEqual([0, 0]);
+      expect.soft(verdicts, "every cadence must be PASS; INDETERMINATE is not a pass").toEqual(["PASS", "PASS"]);
+      expect.soft(worst).toBeGreaterThanOrEqual(SUBJECT_MIN_ON_TIME);
+      const failed = test.info().errors.map((e) => (e.message ?? "").split("\n")[0].replace(/\u001b\[[0-9;]*m/g, ""));
+      console.log(`REAL-IPC ${SUBJECT_LABEL} [saves, ${title}] ${buildIdentity()}; n=${SUBJECT_KEYS} per cadence, load average ${os.loadavg().map((x) => x.toFixed(1)).join("/")} on ${os.cpus().length} CPUs: ${rows.join(" | ")} | checks: ${failed.length ? `${failed.length} FAILED, so this is not a pass (${failed.join("; ")})` : "none failed"}`);
     } finally {
       await bridge.stop();
     }
