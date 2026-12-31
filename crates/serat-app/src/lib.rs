@@ -1351,6 +1351,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::ipc::PaintPoints;
 
     #[test]
     fn the_event_name_is_the_one_the_contract_declares() {
@@ -1795,12 +1796,12 @@ mod tests {
         let startup = Startup::begin_with(None);
         startup.mark_window_created();
         startup
-            .mark_first_paint(42.0, 20.0)
+            .mark_first_paint(42.0, 20.0, PaintPoints::default())
             .expect("valid paint evidence");
         startup.mark_index_settled();
         startup.mark_watcher(startup::WatcherOutcome::Registered);
         startup.mark_buffer_rendered();
-        startup.mark_tree_first_screen(startup.elapsed_ms());
+        startup.mark_tree_first_screen(startup.elapsed_ms(), None, None);
         let trace = startup.trace().expect("complete");
         write_trace(&trace, None).expect("stdout");
 
@@ -1828,12 +1829,12 @@ mod tests {
         let startup = Startup::begin_with(None);
         startup.mark_window_created();
         startup
-            .mark_first_paint(42.0, 20.0)
+            .mark_first_paint(42.0, 20.0, PaintPoints::default())
             .expect("valid paint evidence");
         startup.mark_index_settled();
         startup.mark_watcher(startup::WatcherOutcome::Registered);
         startup.mark_buffer_rendered();
-        startup.mark_tree_first_screen(startup.elapsed_ms());
+        startup.mark_tree_first_screen(startup.elapsed_ms(), None, None);
         let trace = startup.trace().expect("complete");
 
         let report = BenchmarkExitReport {
@@ -1982,12 +1983,12 @@ mod tests {
         let startup = Startup::begin_with(None);
         startup.mark_window_created();
         startup
-            .mark_first_paint(42.0, 20.0)
+            .mark_first_paint(42.0, 20.0, PaintPoints::default())
             .expect("valid paint evidence");
         startup.mark_index_settled();
         startup.mark_watcher(startup::WatcherOutcome::Registered);
         startup.mark_buffer_rendered();
-        startup.mark_tree_first_screen(startup.elapsed_ms());
+        startup.mark_tree_first_screen(startup.elapsed_ms(), None, None);
         let trace = startup.trace().expect("complete");
         let report = BenchmarkExitReport {
             trace: &trace,

@@ -594,7 +594,7 @@ impl TreeFeed {
                 TreeOut::Op(TreeOp::Listing { dir, .. }) if dir.is_empty()
             );
             paths.apply(&out);
-            sink.push(out);
+            // Before the push: the page may answer, and the trace be written, at once.
             if root && let Some(told) = on_root_sent.get() {
                 told(if from_index.load(Ordering::SeqCst) {
                     ipc::TreeSource::Index
@@ -602,6 +602,7 @@ impl TreeFeed {
                     ipc::TreeSource::Walk
                 });
             }
+            sink.push(out);
         }));
         session.set_not_local(self.not_local().clone());
         {
@@ -825,7 +826,7 @@ impl TreeFeed {
         }
     }
 
-    /// Call `told` with its source when a root listing is sent. Only the first call of
+    /// Call `told` with its source just before a root listing is sent. Only the first call of
     /// this takes effect, and it is to be made before [`TreeFeed::open`].
     pub fn on_root_sent(&self, told: impl Fn(ipc::TreeSource) + Send + Sync + 'static) {
         let _ = self.on_root_sent.set(Box::new(told));
