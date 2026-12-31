@@ -835,7 +835,7 @@ fn run(
             // about all paths; a test claims less and is therefore safe to get partly
             // wrong. FaultInjector is the seam that makes the real route testable.
             Command::BeginBulkLoad(reply) => {
-                let result = commit(&conn, &mut pending, &mut session, bulk_load, fault, hooks)
+                let result = drain(&conn, &mut pending, &mut session, bulk_load, fault, hooks)
                     .and_then(|()| begin_bulk_load(&conn));
                 // Only once the triggers are actually off. Setting it before would
                 // suppress ANALYZE for a bulk load that failed to start.
@@ -844,7 +844,7 @@ fn run(
                 continue;
             }
             Command::EndBulkLoad(triggers, reply) => {
-                let result = commit(&conn, &mut pending, &mut session, bulk_load, fault, hooks)
+                let result = drain(&conn, &mut pending, &mut session, bulk_load, fault, hooks)
                     .and_then(|()| end_bulk_load(&conn, &triggers))
                     .and_then(|()| coerce_after_load(&conn, &mut session));
                 // Cleared either way: a failed end_bulk_load leaves the index without
@@ -870,7 +870,7 @@ fn run(
             // re-open the clean marker the way a commit after a clean close does. Nothing
             // calls them after `close_clean` today; one that did would need the same latch.
             Command::ResolveLinks(reply) => {
-                let result = commit(&conn, &mut pending, &mut session, bulk_load, fault, hooks)
+                let result = drain(&conn, &mut pending, &mut session, bulk_load, fault, hooks)
                     .and_then(|()| resolve_links(&conn));
                 let _ = reply.send(result);
                 continue;
@@ -878,7 +878,7 @@ fn run(
             // In its own transaction, never folded into a batch of notes: a failure is
             // the queue's alone.
             Command::Extraction(write, reply) => {
-                let result = commit(&conn, &mut pending, &mut session, bulk_load, fault, hooks)
+                let result = drain(&conn, &mut pending, &mut session, bulk_load, fault, hooks)
                     .and_then(|()| {
                         if session.closed || bulk_load {
                             return Err(IndexError::WriterStopped);
@@ -1539,6 +1539,25 @@ fn retry_commit(
     let result = commit(conn, pending, session, bulk_load, fault, hooks);
     let _ = schema::wait_for_locks(conn, false);
     result
+}
+
+/// The commit of a held batch before a command that has its own transaction. A batch
+/// that has failed already gets only the brief wait (#430): a close queued behind the
+/// command would otherwise wait out a second timeout.
+fn drain(
+    conn: &Connection,
+    pending: &mut Vec<IndexOp>,
+    session: &mut Session,
+    bulk_load: bool,
+    fault: &FaultInjector,
+    hooks: &CommitHooks,
+) -> Result<(), IndexError> {
+    let commit_held = if session.commit_retry.is_some() {
+        retry_commit
+    } else {
+        commit
+    };
+    commit_held(conn, pending, session, bulk_load, fault, hooks)
 }
 
 /// The last batch of a writer that is closing. It waits for a lock no longer than
