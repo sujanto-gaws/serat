@@ -907,7 +907,7 @@ impl<'a> Checker<'a> {
             };
             let tag = tag.clone();
             let id = self.note_id(span);
-            let sql = self.tagged(&tag, "{0}");
+            let sql = self.tagged(&[tag.as_str()], "{0}");
             return T::new(Node::Call(sql, vec![id]), Ty::Known(Kind::Bool), span);
         }
         let value = self.expr(b, cx);
@@ -933,10 +933,11 @@ impl<'a> Checker<'a> {
         )
     }
 
-    /// The row `id` carries the tag or one of its subtags, in the body or in its own
-    /// `tags` field. `0` is the character after `/`.
-    fn tagged(&mut self, tag: &str, id: &str) -> String {
-        self.probes += 2;
+    /// The row `id` carries one of the tags or a subtag of it, in the body or in its
+    /// own `tags` field. `0` is the character after `/`.
+    fn tagged(&mut self, tags: &[&str], id: &str) -> String {
+        // The estimate keeps two probes for each tag: an upper bound.
+        self.probes += 2 * tags.len();
         self.tables.extend(["fields", "links"]);
         let range = |this: &mut Self, column: &str, tag: String| {
             let exact = this.string(&tag);
@@ -944,8 +945,18 @@ impl<'a> Checker<'a> {
             let to = this.string(&format!("{tag}0"));
             format!("({column} = {exact} OR ({column} >= {from} AND {column} < {to}))")
         };
-        let body = range(self, "l.dst_fold", fold_case(tag));
-        let front = range(self, "lower(x.val_text)", tag.to_ascii_lowercase());
+        let (mut body, mut front) = (Vec::new(), Vec::new());
+        for tag in tags {
+            body.push(range(self, "l.dst_fold", fold_case(tag)));
+            // `NOCASE` folds ASCII letters only, as the parameter does.
+            let column = "x.val_text COLLATE NOCASE";
+            front.push(range(self, column, tag.to_ascii_lowercase()));
+        }
+        let any = |of: Vec<String>| match of.as_slice() {
+            [one] => one.clone(),
+            _ => format!("({})", of.join(" OR ")),
+        };
+        let (body, front) = (any(body), any(front));
         format!(
             "(EXISTS (SELECT 1 FROM links l WHERE l.src_note = {id} AND l.kind = 'tag' AND {body}) \
              OR EXISTS (SELECT 1 FROM fields x WHERE x.note_id = {id} AND x.key = 'tags' \
@@ -1314,7 +1325,7 @@ impl<'a> Checker<'a> {
                 out
             }
             Source::Tag(tag) => {
-                let sql = self.tagged(tag, "n.id");
+                let sql = self.tagged(&[tag.as_str()], "n.id");
                 plain(sql, SourceKind::Tag, &[])
             }
             Source::Folder(folder) => {
@@ -1392,9 +1403,27 @@ impl<'a> Checker<'a> {
                 let mut types: Option<BTreeSet<String>> = None;
                 let mut type_span = None;
                 let mut rows = Vec::new();
+                // The tags of an `or` are looked for together, where the first stands.
+                let mut tags = Vec::new();
+                let mut tags_at = 0;
+                // One tag alone keeps its place, and so its statement.
+                let shared = !and
+                    && !self.general
+                    && of.iter().filter(|p| matches!(p, Source::Tag(_))).count() > 1;
                 for (i, part) in of.iter().enumerate() {
-                    let part = self.source(part, positive);
-                    sql.push(part.sql);
+                    let part = match part {
+                        Source::Tag(tag) if shared => {
+                            if tags.is_empty() {
+                                tags_at = sql.len();
+                            }
+                            tags.push(tag.as_str());
+                            plain(String::new(), SourceKind::Tag, &[])
+                        }
+                        _ => self.source(part, positive),
+                    };
+                    if !part.sql.is_empty() {
+                        sql.push(part.sql);
+                    }
                     rows.push(part.rows);
                     type_span = type_span.or(part.type_span);
                     every &= !part.indexes.is_empty();
@@ -1431,6 +1460,9 @@ impl<'a> Checker<'a> {
                             _ => None,
                         };
                     }
+                }
+                if !tags.is_empty() {
+                    sql.insert(tags_at, self.tagged(&tags, "n.id"));
                 }
                 if !and && !every {
                     indexes.clear();

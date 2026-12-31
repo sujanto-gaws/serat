@@ -61,6 +61,58 @@ mod wire {
 }
 
 #[cfg(test)]
+mod types_wire {
+    //! Tasks #365 and #370: the shapes the front end is written against before
+    //! serat-app sends them (FR-EDT-05, FR-STR-01).
+
+    use crate::ipc::{
+        DeclaredKind, NoteWarnings, TypeCheck, TypeDeclaration, TypeField, TypeRegistry,
+        TypeWarning,
+    };
+
+    #[test]
+    fn a_registry_has_one_wire_shape() {
+        let registry = TypeRegistry {
+            types: vec![TypeDeclaration {
+                name: "project".to_owned(),
+                fields: vec![TypeField {
+                    name: "due".to_owned(),
+                    kind: DeclaredKind::Date,
+                    list: false,
+                    required: true,
+                    values: None,
+                    default: None,
+                }],
+            }],
+            truncated: false,
+        };
+        assert_eq!(
+            serde_json::to_string(&registry).expect("serialises"),
+            r#"{"types":[{"name":"project","fields":[{"name":"due","kind":"date","list":false,"required":true,"values":null,"default":null}]}],"truncated":false}"#
+        );
+    }
+
+    #[test]
+    fn note_warnings_have_one_wire_shape() {
+        let answer = NoteWarnings {
+            indexed_hash: "ab".to_owned(),
+            type_name: Some("project".to_owned()),
+            check: TypeCheck::Checked,
+            warnings: vec![TypeWarning::NotCoercible {
+                field: "due".to_owned(),
+                value: "soon".to_owned(),
+                expected: DeclaredKind::Date,
+            }],
+            total: 1,
+        };
+        assert_eq!(
+            serde_json::to_string(&answer).expect("serialises"),
+            r#"{"indexed_hash":"ab","type_name":"project","check":{"kind":"checked"},"warnings":[{"kind":"not_coercible","field":"due","value":"soon","expected":"date"}],"total":1}"#
+        );
+    }
+}
+
+#[cfg(test)]
 mod extractor_wire {
     //! The worker protocol's wire shape and the locator text the index stores
     //! (FR-BIN-06, FR-BIN-08; ADR-0024).
