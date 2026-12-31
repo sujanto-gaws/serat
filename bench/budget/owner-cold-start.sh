@@ -1,6 +1,7 @@
 #!/bin/sh
 # The one run that splits Serat's start on a Linux computer (task #219, NFR-PRF-01,
-# RISK-016, TC-248). Builds two programs, starts each 20 times in turn and writes one file,
+# RISK-016, TC-248). Builds two programs, takes three kinds of start in turn (Serat, Serat
+# with a built index, an empty window), 20 of each, and writes one file,
 # serat-cold-start.json, at the top of the repository. It holds no path, user name or note
 # name. Reported only.
 set -eu

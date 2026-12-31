@@ -139,6 +139,41 @@ fn in_order(chain: &[(&str, f64)]) -> Result<(), String> {
     Ok(())
 }
 
+/// The parts whose two points stand the other way round, with the difference as measured.
+/// [`split`] shows each as 0: up to the tolerance it is rounding, and before a mark
+/// (`navigation` before `window_created`, tree points before the paint) it is how the two
+/// run side by side.
+#[must_use]
+pub fn below_zero(trace: &StartupTrace) -> Vec<(&'static str, f64)> {
+    let at = trace.points.ms;
+    let mut out = Vec::new();
+    let mut cut_raw = |names: &[&'static str], lo: f64, points: &[Option<f64>], hi: f64| {
+        let ends = points.iter().copied().chain([Some(hi)]);
+        let mut prev = Some(lo);
+        for (name, end) in names.iter().zip(ends) {
+            if let (Some(a), Some(b)) = (prev, end)
+                && b < a
+            {
+                out.push((*name, b - a));
+            }
+            prev = end;
+        }
+    };
+    cut_raw(
+        &SHELL_PARTS,
+        trace.window_created_ms,
+        &at[..SHELL_POINTS],
+        trace.window_visible_ms,
+    );
+    cut_raw(
+        &SETTLE_PARTS,
+        trace.window_visible_ms,
+        &at[SHELL_POINTS..],
+        trace.vault_usable_ms,
+    );
+    out
+}
+
 /// The split of one start, or why it has none. The terms are untouched either way.
 ///
 /// `navigation` may lie before `window_created`, and tree points before the paint: the
@@ -254,62 +289,127 @@ impl EmptyPage {
     }
 }
 
-/// One turn: Serat, then the empty page.
+/// One turn: the three kinds of start, in this order.
 #[derive(Clone, Debug)]
 pub struct Turn {
-    /// `None` when that start failed.
+    /// Serat as the gate starts it (no built index). `None` when that start failed.
     pub serat: Option<StartupTrace>,
-    /// `None` when that start failed.
+    /// Serat on a copy of the vault whose index is built. Report only.
+    pub indexed: Option<StartupTrace>,
+    /// The empty page. `None` when that start failed.
     pub empty: Option<EmptyPage>,
+}
+
+/// A start of Serat that had no split and was taken again.
+#[derive(Clone, Debug)]
+pub struct Repeated {
+    /// `serat` or `indexed`.
+    pub kind: &'static str,
+    /// The turn, from 1.
+    pub start: usize,
+    /// Why it had no split.
+    pub why: String,
+    /// What it measured, kept because the first start cannot be taken twice.
+    pub trace: StartupTrace,
+}
+
+/// A whole series.
+#[derive(Clone, Debug, Default)]
+pub struct Series {
+    /// The turns.
+    pub turns: Vec<Turn>,
+    /// Starts taken again.
+    pub repeated: Vec<Repeated>,
 }
 
 /// After this many failed starts the series stops: something is wrong with the machine.
 const MAX_FAILED_STARTS: usize = 3;
+/// How often one start without a split is taken again.
+pub const MAX_REPEATS: usize = 3;
 
-/// Run `turns` starts of Serat in turn with `turns` of the empty page.
+/// Start Serat until the start has a split, at most [`MAX_REPEATS`] further times. The
+/// last trace is returned whether it has one or not.
+fn until_split(
+    kind: &'static str,
+    n: usize,
+    start: &mut impl FnMut(usize) -> Result<StartupTrace, String>,
+    repeated: &mut Vec<Repeated>,
+) -> Result<StartupTrace, String> {
+    let mut left = MAX_REPEATS;
+    loop {
+        let trace = start(n)?;
+        match split(&trace) {
+            Err(why) if left > 0 => {
+                left -= 1;
+                eprintln!("start {} ({kind}) has no split ({why}): taken again", n + 1);
+                repeated.push(Repeated {
+                    kind,
+                    start: n + 1,
+                    why,
+                    trace,
+                });
+            }
+            _ => return Ok(trace),
+        }
+    }
+}
+
+/// Run `turns` turns of Serat, Serat with a built index, and the empty page.
 ///
-/// `serat` and `empty` start one program each. The first start of each must succeed and
-/// Serat's must have a split, or the run stops at once: a program that cannot answer is
-/// refused before a series is spent on it.
+/// A start of Serat without a split is taken again, up to [`MAX_REPEATS`] times. The first
+/// start of each kind must succeed and Serat's must then have a split, or the run stops at
+/// once: a program that cannot answer is refused before a series is spent on it.
 ///
 /// # Errors
-/// The first start of either fails, Serat's first start has no split, or more than
+/// The first start of a kind fails, a first start of Serat has no split, or more than
 /// [`MAX_FAILED_STARTS`] later starts fail.
 pub fn series(
     turns: usize,
     mut serat: impl FnMut(usize) -> Result<StartupTrace, String>,
+    mut indexed: impl FnMut(usize) -> Result<StartupTrace, String>,
     mut empty: impl FnMut(usize) -> Result<EmptyPage, String>,
-) -> Result<Vec<Turn>, String> {
-    let mut out: Vec<Turn> = Vec::with_capacity(turns);
+) -> Result<Series, String> {
+    let mut out = Series::default();
     let mut failed = 0usize;
-    for n in 0..turns {
-        let trace = serat(n);
-        if n == 0 {
-            let first = trace
-                .as_ref()
-                .map_err(|e| format!("the first start of Serat failed: {e}"))?;
-            split(first).map_err(|why| {
-                format!(
-                    "the first start of Serat has no split ({why}). Build the program and \
-                     the front end beside it from the same commit."
-                )
-            })?;
+    let first_must_split = |kind: &str, n: usize, got: &Result<StartupTrace, String>| {
+        if n > 0 {
+            return Ok(());
         }
+        let trace = got
+            .as_ref()
+            .map_err(|e| format!("the first start ({kind}) failed: {e}"))?;
+        split(trace).map(|_| ()).map_err(|why| {
+            format!(
+                "the first start ({kind}) has no split ({why}), also after {MAX_REPEATS} \
+                 repeats. Build the program and the front end beside it from the same commit."
+            )
+        })
+    };
+    for n in 0..turns {
+        let plain = until_split("serat", n, &mut serat, &mut out.repeated);
+        first_must_split("serat", n, &plain)?;
+        let built = until_split("indexed", n, &mut indexed, &mut out.repeated);
+        first_must_split("indexed", n, &built)?;
         let page = empty(n);
         if n == 0
             && let Err(e) = &page
         {
             return Err(format!("the first start of the empty page failed: {e}"));
         }
-        for e in [trace.as_ref().err(), page.as_ref().err()]
-            .into_iter()
-            .flatten()
+        for e in [
+            plain.as_ref().err(),
+            built.as_ref().err(),
+            page.as_ref().err(),
+        ]
+        .into_iter()
+        .flatten()
         {
             failed += 1;
             eprintln!("start {}: {e}", n + 1);
         }
-        out.push(Turn {
-            serat: trace.ok(),
+        out.turns.push(Turn {
+            serat: plain.ok(),
+            indexed: built.ok(),
             empty: page.ok(),
         });
         if failed > MAX_FAILED_STARTS {
@@ -370,19 +470,55 @@ pub fn empty_page_once(binary: &Path, run: usize) -> Result<EmptyPage, String> {
     EmptyPage::parse(line.trim())
 }
 
-/// The series as the owner's run takes it, on the given vault.
+/// Removes the indexed copy of the vault, on every way out.
+struct Copy(PathBuf);
+
+impl Drop for Copy {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Copy the vault's files, without an index.
+fn copy_vault(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        if entry.file_name() == ".serat" {
+            continue;
+        }
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_vault(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+/// The series as the owner's run takes it, on the given vault: as the gate starts it, on
+/// a copy of it with the index built (beside it, removed afterwards), and the empty page.
 ///
 /// # Errors
-/// As [`series`], or a program is missing or older than the front end beside it.
-pub fn run_series(vault: &Path, turns: usize) -> Result<Vec<Turn>, String> {
+/// As [`series`], the copy or its index cannot be made, or a program is missing or older
+/// than the front end beside it.
+pub fn run_series(vault: &Path, turns: usize) -> Result<Series, String> {
     let app = crate::subject::app_binary()?;
     let empty = empty_page_binary()?;
     refuse_stale(&app, &front_end_dir().join("boot.js"))?;
+    let mut name = vault.file_name().unwrap_or_default().to_owned();
+    name.push("-indexed");
+    let copy = Copy(vault.with_file_name(name));
+    let _ = std::fs::remove_dir_all(&copy.0);
+    copy_vault(vault, &copy.0).map_err(|e| format!("copying the vault: {e}"))?;
+    crate::subject::prewarm_index(&copy.0)?;
     // F-401: `.serat/` is removed after the batch, never between starts.
     let _guard = ColdStartVaultGuard::watch(vault);
     series(
         turns,
         |n| crate::subject::cold_start_once(vault, n),
+        |n| crate::subject::cold_start_once(&copy.0, n),
         |n| empty_page_once(&empty, n),
     )
 }
@@ -425,51 +561,68 @@ fn round(x: f64) -> f64 {
     (x * 10.0).round() / 10.0
 }
 
-/// Every figure of one turn, by name, in a fixed order.
-fn figures(turn: &Turn) -> Vec<(&'static str, f64)> {
+/// The figures of one start of Serat, by name.
+fn serat_figures(trace: &StartupTrace) -> Vec<(&'static str, f64)> {
+    let terms = trace.terms();
+    let mut out = vec![
+        ("serat_term", terms.serat_term_ms()),
+        ("window_visible", trace.window_visible_ms),
+        ("vault_usable", trace.vault_usable_ms),
+        ("S_shell", terms.s_shell_ms),
+        ("S_settle", terms.s_settle_ms),
+    ];
+    if let Ok(split) = split(trace) {
+        out.extend(SHELL_PARTS.iter().copied().zip(split.shell));
+        out.extend(SETTLE_PARTS.iter().copied().zip(split.settle));
+    }
+    out
+}
+
+/// Every figure of one turn. Those of the built-index start begin with `indexed_`.
+fn figures(turn: &Turn) -> Vec<(String, f64)> {
     let mut out = Vec::new();
-    if let Some(trace) = &turn.serat {
-        let terms = trace.terms();
-        out.extend([
-            ("serat_term", terms.serat_term_ms()),
-            ("window_visible", trace.window_visible_ms),
-            ("vault_usable", trace.vault_usable_ms),
-            ("S_shell", terms.s_shell_ms),
-            ("S_settle", terms.s_settle_ms),
-        ]);
-        if let Ok(split) = split(trace) {
-            out.extend(SHELL_PARTS.iter().copied().zip(split.shell));
-            out.extend(SETTLE_PARTS.iter().copied().zip(split.settle));
+    for (prefix, trace) in [("", &turn.serat), ("indexed_", &turn.indexed)] {
+        if let Some(trace) = trace {
+            out.extend(
+                serat_figures(trace)
+                    .into_iter()
+                    .map(|(name, v)| (format!("{prefix}{name}"), v)),
+            );
         }
     }
     if let Some(empty) = &turn.empty {
-        out.extend(empty.parts());
+        out.extend(empty.parts().map(|(name, v)| (name.to_owned(), v)));
     }
     out
 }
 
 /// The order figures are printed and summed up in.
-fn figure_names() -> Vec<&'static str> {
-    let mut names = vec![
+fn figure_names() -> Vec<String> {
+    let mut serat = vec![
         "serat_term",
         "window_visible",
         "vault_usable",
         "S_shell",
         "S_settle",
     ];
-    names.extend(SHELL_PARTS);
-    names.extend(SETTLE_PARTS);
-    names.extend([
-        "empty_process",
-        "empty_to_frame_1",
-        "empty_paint",
-        "empty_delivery",
-    ]);
+    serat.extend(SHELL_PARTS);
+    serat.extend(SETTLE_PARTS);
+    let mut names: Vec<String> = serat.iter().map(|n| (*n).to_owned()).collect();
+    names.extend(serat.iter().map(|n| format!("indexed_{n}")));
+    names.extend(
+        [
+            "empty_process",
+            "empty_to_frame_1",
+            "empty_paint",
+            "empty_delivery",
+        ]
+        .map(str::to_owned),
+    );
     names
 }
 
-fn summary(turns: &[Turn]) -> Vec<(&'static str, Value)> {
-    let mut by_name: BTreeMap<&str, Vec<f64>> = BTreeMap::new();
+fn summary(turns: &[Turn]) -> Vec<(String, Value)> {
+    let mut by_name: BTreeMap<String, Vec<f64>> = BTreeMap::new();
     for turn in turns {
         for (name, value) in figures(turn) {
             by_name.entry(name).or_default().push(value);
@@ -477,53 +630,68 @@ fn summary(turns: &[Turn]) -> Vec<(&'static str, Value)> {
     }
     figure_names()
         .into_iter()
-        .map(|name| (name, stats(by_name.remove(name).unwrap_or_default())))
+        .map(|name| {
+            let values = by_name.remove(&name).unwrap_or_default();
+            (name, stats(values))
+        })
         .collect()
 }
 
 /// The report for the terminal: every start's parts, then median and p95.
 #[must_use]
-pub fn text(turns: &[Turn]) -> String {
+pub fn text(series: &Series) -> String {
     use std::fmt::Write as _;
-    let mut out = String::from("parts of S_shell and S_settle per start (ms), reported only\n");
+    let turns = &series.turns;
+    let mut out = String::from(
+        "parts of S_shell and S_settle per start (ms), reported only; `indexed` is the vault \
+         with its index built\n",
+    );
     for (n, turn) in turns.iter().enumerate() {
         let first = if n == 0 { " (first)" } else { "" };
-        let _ = write!(out, "start {}{first}:", n + 1);
-        match &turn.serat {
-            None => out.push_str(" failed"),
-            Some(trace) => match split(trace) {
-                Err(why) => {
-                    let _ = write!(out, " no split: {why}");
-                }
-                Ok(split) => {
-                    for (name, v) in SHELL_PARTS.iter().zip(split.shell) {
-                        let _ = write!(out, " {name}={v:.1}");
+        for (kind, trace) in [("serat", &turn.serat), ("indexed", &turn.indexed)] {
+            let _ = write!(out, "start {}{first} {kind}:", n + 1);
+            match trace {
+                None => out.push_str(" failed"),
+                Some(trace) => match split(trace) {
+                    Err(why) => {
+                        let _ = write!(out, " no split: {why}");
                     }
-                    for (name, v) in SETTLE_PARTS.iter().zip(split.settle) {
-                        let _ = write!(out, " {name}={v:.1}");
+                    Ok(split) => {
+                        for (name, v) in SHELL_PARTS.iter().zip(split.shell) {
+                            let _ = write!(out, " {name}={v:.1}");
+                        }
+                        for (name, v) in SETTLE_PARTS.iter().zip(split.settle) {
+                            let _ = write!(out, " {name}={v:.1}");
+                        }
+                        let source = trace.points.root_source.as_deref().unwrap_or("unknown");
+                        let _ = write!(out, " root_source={source}");
                     }
-                }
-            },
+                },
+            }
+            out.push('\n');
         }
         if let Some(empty) = &turn.empty {
+            let _ = write!(out, "start {}{first} empty:", n + 1);
             for (name, v) in empty.parts() {
                 let _ = write!(out, " {name}={v:.1}");
             }
+            out.push('\n');
         }
-        out.push('\n');
     }
-    let with_split = turns
-        .iter()
-        .filter(|t| t.serat.as_ref().is_some_and(|s| split(s).is_ok()))
-        .count();
     let _ = writeln!(
         out,
-        "over all starts ({with_split} of {} have a split):",
-        turns.len()
+        "starts taken again for want of a split: {}",
+        series.repeated.len()
     );
+    let _ = writeln!(out, "over all {} turns:", turns.len());
     for (name, v) in summary(turns) {
-        if let (Some(median), Some(p95)) = (v["median"].as_f64(), v["p95"].as_f64()) {
-            let _ = writeln!(out, "  {name:<20} median {median:>8.1}   p95 {p95:>8.1}");
+        if let (Some(median), Some(p95), Some(n)) =
+            (v["median"].as_f64(), v["p95"].as_f64(), v["n"].as_u64())
+        {
+            let _ = writeln!(
+                out,
+                "  {name:<28} median {median:>8.1}   p95 {p95:>8.1}   n {n}"
+            );
         }
     }
     out
@@ -648,46 +816,52 @@ impl Context {
     }
 }
 
+fn serat_value(t: &StartupTrace) -> Value {
+    // Field by field: the trace also names the vault and the open note.
+    let mut points = Map::new();
+    for (name, v) in POINT_NAMES.iter().zip(t.points.ms) {
+        points.insert((*name).to_owned(), json!(v));
+    }
+    let terms = t.terms();
+    let split = split(t);
+    json!({
+        "marks_ms": {
+            "main": t.main_ms,
+            "state_ready": t.state_ready_ms,
+            "runtime_ready": t.runtime_ready_ms,
+            "setup_done": t.setup_done_ms,
+            "window_created": t.window_created_ms,
+            "window_visible": t.window_visible_ms,
+            "vault_usable": t.vault_usable_ms,
+            "tree_first_screen": t.tree_first_screen_ms,
+        },
+        "points_ms": points,
+        "terms_ms": {
+            "P_load": round(terms.p_load_ms),
+            "S_pre": round(terms.s_pre_ms),
+            "P_builder": round(terms.p_builder_ms),
+            "S_setup": round(terms.s_setup_ms),
+            "P_webview": round(terms.p_webview_ms),
+            "S_shell": round(terms.s_shell_ms),
+            "S_settle": round(terms.s_settle_ms),
+        },
+        "parts_ms": split.as_ref().ok().map(|s| {
+            SHELL_PARTS.iter().zip(s.shell).chain(SETTLE_PARTS.iter().zip(s.settle))
+                .map(|(k, v)| ((*k).to_owned(), json!(round(v))))
+                .collect::<Map<_, _>>()
+        }),
+        "no_split": split.err(),
+        "below_zero_ms": below_zero(t).into_iter()
+            .map(|(k, v)| (k.to_owned(), json!(round(v))))
+            .collect::<Map<_, _>>(),
+        "root_source": t.points.root_source,
+        "paint_evidence_ms": t.paint_evidence_ms,
+    })
+}
+
 fn start_value(n: usize, turn: &Turn) -> Value {
-    let serat = turn.serat.as_ref().map_or(Value::Null, |t| {
-        // Field by field: the trace also names the vault and the open note.
-        let mut points = Map::new();
-        for (name, v) in POINT_NAMES.iter().zip(t.points.ms) {
-            points.insert((*name).to_owned(), json!(v));
-        }
-        let terms = t.terms();
-        let split = split(t);
-        json!({
-            "marks_ms": {
-                "main": t.main_ms,
-                "state_ready": t.state_ready_ms,
-                "runtime_ready": t.runtime_ready_ms,
-                "setup_done": t.setup_done_ms,
-                "window_created": t.window_created_ms,
-                "window_visible": t.window_visible_ms,
-                "vault_usable": t.vault_usable_ms,
-                "tree_first_screen": t.tree_first_screen_ms,
-            },
-            "points_ms": points,
-            "terms_ms": {
-                "P_load": round(terms.p_load_ms),
-                "S_pre": round(terms.s_pre_ms),
-                "P_builder": round(terms.p_builder_ms),
-                "S_setup": round(terms.s_setup_ms),
-                "P_webview": round(terms.p_webview_ms),
-                "S_shell": round(terms.s_shell_ms),
-                "S_settle": round(terms.s_settle_ms),
-            },
-            "parts_ms": split.as_ref().ok().map(|s| {
-                SHELL_PARTS.iter().zip(s.shell).chain(SETTLE_PARTS.iter().zip(s.settle))
-                    .map(|(k, v)| ((*k).to_owned(), json!(round(v))))
-                    .collect::<Map<_, _>>()
-            }),
-            "no_split": split.err(),
-            "root_source": t.points.root_source,
-            "paint_evidence_ms": t.paint_evidence_ms,
-        })
-    });
+    let serat = turn.serat.as_ref().map(serat_value);
+    let indexed = turn.indexed.as_ref().map(serat_value);
     let empty = turn.empty.as_ref().map_or(Value::Null, |e| {
         json!({
             "points_ms": {
@@ -702,18 +876,19 @@ fn start_value(n: usize, turn: &Turn) -> Value {
                 .collect::<Map<_, _>>(),
         })
     });
-    json!({ "start": n + 1, "serat": serat, "empty_page": empty })
+    json!({
+        "start": n + 1,
+        "serat": serat,
+        "serat_with_built_index_report_only": indexed,
+        "empty_page": empty,
+    })
 }
 
 /// The one file of a run.
 #[must_use]
-pub fn document(context: &Context, turns: &[Turn]) -> Value {
-    let table = |turns: &[Turn]| -> Map<String, Value> {
-        summary(turns)
-            .into_iter()
-            .map(|(k, v)| (k.to_owned(), v))
-            .collect()
-    };
+pub fn document(context: &Context, series: &Series) -> Value {
+    let turns = &series.turns;
+    let table = |turns: &[Turn]| -> Map<String, Value> { summary(turns).into_iter().collect() };
     let webview = |pick: fn(&Turn) -> Option<&String>| turns.iter().find_map(pick).cloned();
     let starts: Vec<Value> = turns
         .iter()
@@ -721,7 +896,7 @@ pub fn document(context: &Context, turns: &[Turn]) -> Value {
         .map(|(n, t)| start_value(n, t))
         .collect();
     json!({
-        "format": 1,
+        "format": 2,
         "task": "#219 NFR-PRF-01 split of S_shell and S_settle, reported only",
         "commit": context.commit,
         "tracked_files_changed": context.changed,
@@ -739,6 +914,17 @@ pub fn document(context: &Context, turns: &[Turn]) -> Value {
         },
         "environment_before": context.before,
         "environment_after": context.after,
+        "kinds_of_start": {
+            "serat": "as the gate starts it, no built index, comparable with earlier runs",
+            "serat_with_built_index_report_only": "a copy of the vault with its index built, as a user has it",
+            "empty_page": "a window with no code of Serat's",
+        },
+        "repeated_for_want_of_a_split": series.repeated.iter().map(|r| json!({
+            "kind": r.kind,
+            "start": r.start,
+            "why": r.why,
+            "measured": serat_value(&r.trace),
+        })).collect::<Vec<_>>(),
         "first_start": starts.first(),
         "later_starts": starts.get(1..),
         "summary_ms": {
@@ -878,64 +1064,151 @@ mod tests {
         assert!((tree.settle.iter().sum::<f64>() - 228.0).abs() < 1e-9);
     }
 
+    fn indexed_points() -> [Option<f64>; 12] {
+        all()
+    }
+
     #[test]
-    fn tc_248_a_build_without_the_points_stops_at_the_first_start() {
+    fn tc_248_a_build_without_the_points_stops_at_the_first_turn() {
         let mut serat_starts = 0;
-        let mut empty_starts = 0;
+        let mut other_starts = 0;
         let out = series(
             20,
             |_| {
                 serat_starts += 1;
                 Ok(trace(None))
             },
+            |_| unreachable!("the indexed arm is not reached"),
             |_| {
-                empty_starts += 1;
+                other_starts += 1;
                 Ok(empty())
             },
         );
         assert!(out.unwrap_err().contains("no split"));
-        assert_eq!((serat_starts, empty_starts), (1, 0));
+        assert_eq!((serat_starts, other_starts), (1 + MAX_REPEATS, 0));
     }
 
     #[test]
-    fn tc_248_starts_are_taken_in_turn_and_a_later_failure_is_kept() {
-        let order = std::cell::RefCell::new(Vec::new());
-        let turns = series(
+    fn tc_248_a_start_without_a_split_is_taken_again_and_counted() {
+        let mut calls = 0;
+        let got = series(
             3,
-            |n| {
-                order.borrow_mut().push(('s', n));
-                if n == 1 {
-                    Err("x".to_owned())
+            |_| {
+                calls += 1;
+                // The first attempt of turns 1 and 2 loses its split.
+                Ok(if calls == 1 || calls == 3 {
+                    with(10, None)
                 } else {
-                    Ok(trace(Some(&all())))
-                }
+                    trace(Some(&all()))
+                })
             },
             |n| {
-                order.borrow_mut().push(('e', n));
+                // Turn 3 never gets one: the run goes on.
+                Ok(if n == 2 {
+                    with(10, None)
+                } else {
+                    trace(Some(&indexed_points()))
+                })
+            },
+            |_| Ok(empty()),
+        )
+        .unwrap();
+        assert_eq!(got.turns.len(), 3);
+        let kinds: Vec<_> = got.repeated.iter().map(|r| (r.kind, r.start)).collect();
+        assert_eq!(
+            kinds,
+            [
+                ("serat", 1),
+                ("serat", 2),
+                ("indexed", 3),
+                ("indexed", 3),
+                ("indexed", 3)
+            ]
+        );
+        assert!(split(got.turns[2].indexed.as_ref().unwrap()).is_err());
+        let doc = document(&Context::default(), &got);
+        assert_eq!(
+            doc["repeated_for_want_of_a_split"]
+                .as_array()
+                .unwrap()
+                .len(),
+            5
+        );
+        assert_eq!(doc["summary_ms"]["all_starts"]["shell_paint"]["n"], 3);
+        assert_eq!(
+            doc["summary_ms"]["all_starts"]["indexed_shell_paint"]["n"],
+            2
+        );
+    }
+
+    #[test]
+    fn tc_248_the_three_kinds_are_taken_in_turn_and_a_failure_is_kept() {
+        let order = std::cell::RefCell::new(Vec::new());
+        let ok = |kind: char, n: usize| {
+            order.borrow_mut().push((kind, n));
+            Ok(trace(Some(&all())))
+        };
+        let got = series(
+            2,
+            |n| {
+                let t = ok('a', n);
+                if n == 1 { Err("x".to_owned()) } else { t }
+            },
+            |n| ok('b', n),
+            |n| {
+                order.borrow_mut().push(('c', n));
                 Ok(empty())
             },
         )
         .unwrap();
         assert_eq!(
             *order.borrow(),
-            [('s', 0), ('e', 0), ('s', 1), ('e', 1), ('s', 2), ('e', 2)]
+            [('a', 0), ('b', 0), ('c', 0), ('a', 1), ('b', 1), ('c', 1)]
         );
-        assert!(turns[1].serat.is_none());
-        assert!(text(&turns).contains("start 2: failed"));
+        assert!(got.turns[1].serat.is_none());
+        assert!(text(&got).contains("start 2 serat: failed"));
+    }
+
+    #[test]
+    fn tc_246_a_part_below_zero_is_shown_as_0_and_its_value_kept() {
+        // entry_run 2 ms before entry_served.
+        let t = with(2, Some(448.0));
+        assert_eq!(split(&t).unwrap().shell[2], 0.0);
+        assert_eq!(below_zero(&t), [("shell_load", -2.0)]);
+        assert!(below_zero(&trace(Some(&all()))).is_empty());
+    }
+
+    #[test]
+    fn tc_248_the_copy_of_the_vault_has_the_notes_and_no_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("vault");
+        std::fs::create_dir_all(from.join("a/.serat")).unwrap();
+        std::fs::create_dir_all(from.join(".serat")).unwrap();
+        std::fs::write(from.join("a/n.md"), "n").unwrap();
+        std::fs::write(from.join(".serat/index.db"), "x").unwrap();
+        let to = dir.path().join("vault-indexed");
+        copy_vault(&from, &to).unwrap();
+        assert!(to.join("a/n.md").is_file());
+        assert!(!to.join(".serat").exists());
     }
 
     #[test]
     fn tc_248_the_file_holds_the_answers_and_no_path_or_name() {
-        let turns = vec![
-            Turn {
-                serat: Some(trace(Some(&all()))),
-                empty: Some(empty()),
-            },
-            Turn {
-                serat: Some(with(2, Some(100.0))),
-                empty: Some(empty()),
-            },
-        ];
+        let got = Series {
+            turns: vec![
+                Turn {
+                    serat: Some(trace(Some(&all()))),
+                    indexed: Some(trace(Some(&indexed_points()))),
+                    empty: Some(empty()),
+                },
+                Turn {
+                    serat: Some(with(2, Some(100.0))),
+                    indexed: None,
+                    empty: Some(empty()),
+                },
+            ],
+            repeated: Vec::new(),
+        };
         let context = Context {
             settings: BTreeMap::from([(
                 "WEBKIT_EXEC_PATH".to_owned(),
@@ -943,7 +1216,7 @@ mod tests {
             )]),
             ..Context::default()
         };
-        let doc = document(&context, &turns);
+        let doc = document(&context, &got);
         let text = doc.to_string();
         for forbidden in ["/", "\\\\", "somebody", "diary", "private"] {
             assert!(!text.contains(forbidden), "{forbidden} is in {text}");
@@ -954,6 +1227,7 @@ mod tests {
         }
         assert_eq!(summary["empty_paint"]["median"], 10.0);
         assert_eq!(summary["S_shell"]["n"], 2);
+        assert_eq!(summary["indexed_S_shell"]["n"], 1);
         assert_eq!(
             doc["first_start"]["serat"]["points_ms"]["navigation"],
             420.0

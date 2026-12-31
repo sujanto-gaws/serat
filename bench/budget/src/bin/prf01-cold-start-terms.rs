@@ -16,9 +16,10 @@
 //! cargo run --release -p budget --bin prf01-cold-start-terms
 //! ```
 //!
-//! `--split` (task #219, TC-248) takes 20 starts of Serat in turn with 20 of an empty
-//! page (`prf01-empty-page`, built beforehand) and also prints what `S_shell` and
-//! `S_settle` are made of. `--split --out <file>` writes one file that holds the whole
+//! `--split` (task #219, TC-248) takes, in turn, 20 starts of Serat as here, 20 on a copy
+//! of the vault with its index built (report only) and 20 of an empty page
+//! (`prf01-empty-page`, built beforehand), and also prints what `S_shell` and `S_settle`
+//! are made of. The tables above them are of the first kind only. `--split --out <file>` writes one file that holds the whole
 //! run, with no path, user name or note name in it. Reported only (ADR-0019).
 
 use std::process::ExitCode;
@@ -87,11 +88,15 @@ fn main() -> ExitCode {
 
     let iterations = 20;
     let mut context = split_wanted.then(|| Context::detect("20k", &vault.digest));
-    let mut turns = Vec::new();
+    let mut series = budget::split::Series::default();
     let taken = if split_wanted {
-        budget::split::run_series(&vault.path, iterations).map(|series| {
-            turns = series;
-            turns.iter().filter_map(|t| t.serat.clone()).collect()
+        budget::split::run_series(&vault.path, iterations).map(|taken| {
+            series = taken;
+            series
+                .turns
+                .iter()
+                .filter_map(|t| t.serat.clone())
+                .collect()
         })
     } else {
         budget::subject::cold_start_traces(&vault.path, iterations)
@@ -250,9 +255,9 @@ fn main() -> ExitCode {
 
     if let Some(context) = &mut context {
         context.after = budget::split::environment_now();
-        print!("{}", budget::split::text(&turns));
+        print!("{}", budget::split::text(&series));
         if let Some(out) = out {
-            let doc = budget::split::document(context, &turns);
+            let doc = budget::split::document(context, &series);
             let body = serde_json::to_string_pretty(&doc).unwrap_or_else(|_| doc.to_string());
             if let Err(e) = std::fs::write(&out, body + "\n") {
                 eprintln!(
