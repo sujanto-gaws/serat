@@ -83,6 +83,9 @@ enum Command {
     Extraction(Box<Write>, SyncSender<Result<Option<bool>, IndexError>>),
     /// Wake the extraction queue after each commit that may have left a row `pending`.
     WatchAssets(Arc<Wake>),
+    /// Commit anything in hand, then have the next open rebuild the index: the close
+    /// of one known to be damaged (#423).
+    CloseDistrusted(SyncSender<Result<(), IndexError>>),
     /// Commit anything in hand, checkpoint, and mark the index as cleanly closed.
     CloseClean(SyncSender<Result<bool, IndexError>>),
     /// Apply anything in hand and end the loop.
@@ -499,6 +502,17 @@ impl WriterHandle {
             .send(Command::CloseClean(reply))
             .map_err(|_| IndexError::WriterStopped)?;
         answer.recv().map_err(|_| IndexError::WriterStopped)?
+    }
+
+    /// End the session of an index known to be damaged: apply what is queued, if it
+    /// can be, and have the next open rebuild. Waits for a lock only as a close does.
+    ///
+    /// # Errors
+    ///
+    /// Whatever kept the mark from being written. The next open then checks the index
+    /// as after any close without the clean-close marker.
+    pub(crate) fn close_distrusted(&self) -> Result<(), IndexError> {
+        self.round_trip(Command::CloseDistrusted)
     }
 
     /// Make one of the extraction queue's writes and wait for its commit.
@@ -969,6 +983,17 @@ fn run(
                 let _ = reply.send(result);
                 continue;
             }
+            Command::CloseDistrusted(reply) => {
+                // The batch gets its one brief try; the mark is written either way.
+                let _ = closing_commit(&conn, &mut pending, &mut session, bulk_load, fault, hooks);
+                let result = fault
+                    .take_mark()
+                    .and_then(|()| schema::mark_for_rebuild(&conn));
+                let _ = schema::wait_for_locks(&conn, false);
+                session.status.met(&result);
+                let _ = reply.send(result);
+                continue;
+            }
             Command::CloseClean(reply) => {
                 let result =
                     closing_commit(&conn, &mut pending, &mut session, bulk_load, fault, hooks)
@@ -1292,6 +1317,9 @@ struct FaultState {
     /// [`FaultInjector::fail_every_commit_with`], for the extraction queue's writes.
     #[cfg(any(test, feature = "test-hooks"))]
     extraction: std::sync::atomic::AtomicBool,
+    /// [`FaultInjector::fail_rebuild_mark`].
+    #[cfg(any(test, feature = "test-hooks"))]
+    mark: std::sync::atomic::AtomicBool,
     /// [`FaultInjector::fail_inside_transaction`].
     #[cfg(test)]
     in_tx: std::sync::atomic::AtomicBool,
@@ -1375,6 +1403,21 @@ impl FaultInjector {
     pub fn fail_extraction_with(&self, code: i32) {
         self.0.code.store(code, Ordering::SeqCst);
         self.0.extraction.store(true, Ordering::SeqCst);
+    }
+
+    /// Make the write that has the next open rebuild a damaged index fail.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn fail_rebuild_mark(&self) {
+        self.0.mark.store(true, Ordering::SeqCst);
+    }
+
+    /// Writer thread: an error if that write is to fail. Never one in production.
+    fn take_mark(&self) -> Result<(), IndexError> {
+        #[cfg(any(test, feature = "test-hooks"))]
+        if self.0.mark.load(Ordering::SeqCst) {
+            return Err(self.simulated("rebuild mark"));
+        }
+        Ok(())
     }
 
     /// Stop both.

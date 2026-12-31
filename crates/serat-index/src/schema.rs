@@ -296,6 +296,18 @@ fn durably<T>(
     Ok(value)
 }
 
+/// Have the next open rebuild this index: it takes any state but `ready` as a reason
+/// to (architecture 3.1.2, rule 5). Durable, and `clean_close` is left at 0.
+pub(crate) fn mark_for_rebuild(conn: &Connection) -> Result<(), IndexError> {
+    durably(conn, || {
+        conn.execute(
+            "UPDATE index_meta SET state = 'building', clean_close = 0 WHERE id = 1",
+            [],
+        )
+    })?;
+    Ok(())
+}
+
 /// A session opens the index (task #14, architecture §3.1.1 item 6). Returns whether
 /// the previous session closed cleanly, and clears `index_meta.clean_close`.
 ///
