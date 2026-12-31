@@ -11,8 +11,10 @@ export type TypeRegistry = {
  */
 types: Array<TypeDeclaration>, 
 /**
- * The answer stopped at 256 KiB of names, values and defaults. It stops between
- * types: a type is here whole or not at all, and one that is left out is treated
- * as undeclared. The core still enforces it on a write.
+ * The answer stopped at 256 KiB. Counted are the UTF-8 bytes of names, values and
+ * defaults, plus 64 for each type and each field and 8 for each value and each
+ * default item, so that empty strings are bounded too. It stops between types: a
+ * type is here whole or not at all, and one that is left out is treated as
+ * undeclared. The core still enforces it on a write.
  */
 truncated: boolean, };

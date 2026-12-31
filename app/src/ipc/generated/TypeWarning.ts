@@ -11,8 +11,9 @@ export type TypeWarning = { "kind": "not_coercible",
  */
 field: string, 
 /**
- * The literal as written, cut to 256 characters. To find it in the buffer,
- * compare with the buffer's literal cut the same way.
+ * The literal as written, cut to 256 characters (Unicode scalar values, not
+ * UTF-16 units). To find it in the buffer, compare with the buffer's literal
+ * cut the same way.
  */
 value: string, 
 /**

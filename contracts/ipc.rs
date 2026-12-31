@@ -70,7 +70,7 @@
 //! | Switcher + link completion | `switcher_query` | §9.2 |
 //! | Search, property lookup | `search` | §4.5 R1/R3 |
 //! | Backlinks | `backlinks` | §4.5 R2 |
-//! | Declared types, and what a note's type says is wrong with it (P2) | `type_registry`, `note_warnings` | §4.6, ADR-0021, tasks #365, #370 |
+//! | Declared types, and what a note's type says is wrong with it (P2) | `type_registry`, `note_warnings` | §5.6, ADR-0021, tasks #365, #370 |
 //! | Links in the editor | `resolve_links` (batched per viewport), `note_anchors` | §9.3 |
 //! | Assets | `asset_info`; bytes via the `serat-asset` scheme (not a command); fallback `read_asset_range` (raw bytes) | §7.4, ADR-0017 |
 //! | Settings, command registry | `get_ui_settings`, `set_live_preview`, `set_keybinding`, `set_ui_theme` | §9.3, FR-PLT-05, NFR-USE-03 |
@@ -1155,8 +1155,16 @@ pub struct QueryDiagnostic {
 }
 
 // ============================================================================
-// P2: declared types (tasks #365, #370; architecture.md §4.6)
+// P2: declared types (tasks #365, #370; architecture.md §5.6)
 // ============================================================================
+//
+// **No name is ever cut.** A type or field name here is whole, so it can be used as a
+// key; an item whose name does not fit is left out. Only a value in a warning and a
+// type note's problem are cut, and neither is a key.
+//
+// A "character" here is a Unicode scalar value (Rust's `char`), not a UTF-16 unit, a
+// byte or a grapheme. In TypeScript, count what `for (const c of text)` yields, not
+// `text.length`.
 
 /// `type_registry() -> Result<IndexRead<TypeRegistry>, IpcError>`
 ///
@@ -1180,9 +1188,11 @@ pub struct TypeRegistry {
     /// By name, in byte order. A name whose type notes declare nothing usable is not
     /// here.
     pub types: Vec<TypeDeclaration>,
-    /// The answer stopped at 256 KiB of names, values and defaults. It stops between
-    /// types: a type is here whole or not at all, and one that is left out is treated
-    /// as undeclared. The core still enforces it on a write.
+    /// The answer stopped at 256 KiB. Counted are the UTF-8 bytes of names, values and
+    /// defaults, plus 64 for each type and each field and 8 for each value and each
+    /// default item, so that empty strings are bounded too. It stops between types: a
+    /// type is here whole or not at all, and one that is left out is treated as
+    /// undeclared. The core still enforces it on a write.
     pub truncated: bool,
 }
 
@@ -1253,14 +1263,17 @@ pub struct NoteWarnings {
     /// The note's hash as indexed, lowercase hex. If it is not the buffer's base hash,
     /// the answer is about an older save.
     pub indexed_hash: String,
-    /// The note's `type` as indexed.
+    /// The note's `type` as indexed, whole: it is here once, and the note holds it.
     pub type_name: Option<String>,
     /// Whether the note was checked. **No warnings means "nothing wrong" only for
     /// `checked`.**
     pub check: TypeCheck,
-    /// In declared field order; at most 200.
+    /// In declared field order; at most 200, and at most 256 KiB. Counted are the UTF-8
+    /// bytes of each warning's strings, a value as cut, plus 64 for each warning. The
+    /// list stops before the first warning that does not fit, so it can be shorter than
+    /// 200, or empty, while `total` is not 0. Only very long names do that.
     pub warnings: Vec<TypeWarning>,
-    /// How many there are.
+    /// How many there are, exactly, also when `warnings` stopped.
     pub total: u32,
 }
 
@@ -1295,8 +1308,9 @@ pub enum TypeWarning {
     NotCoercible {
         /// The key.
         field: String,
-        /// The literal as written, cut to 256 characters. To find it in the buffer,
-        /// compare with the buffer's literal cut the same way.
+        /// The literal as written, cut to 256 characters (Unicode scalar values, not
+        /// UTF-16 units). To find it in the buffer, compare with the buffer's literal
+        /// cut the same way.
         value: String,
         /// What the type declares.
         expected: DeclaredKind,

@@ -1336,12 +1336,12 @@ NFR-PRF-05 binds every query except one that **must compute a rollup before the 
 
 #### 5.6 Declared types and type warnings over IPC (tasks #365, #370; FR-EDT-05, FR-STR-01, FR-STR-02)
 
-**The contract is in `contracts/ipc.rs`; the commands are not built.** Both read the index with fixed statements, open no file, and answer `NotReady` instead of waiting.
+**The contract is in `contracts/ipc.rs`. The reads are built in serat-index (`Reader::note_check`, `Reader::type_registry`); the commands are not.** Both read the index with fixed statements, open no file, and answer `NotReady` instead of waiting.
 
 | Command | Answers | Limit |
 |---|---|---|
-| `type_registry()` | Every declaration in force: each type's fields in declared order with kind, list, required, `values`, `default` | 256 KiB, cut between types and said so |
-| `note_warnings(path)` | The hash and `type` the note was indexed with, whether it was checked, and the warnings | 200 warnings and the full count; a value is cut to 256 characters |
+| `type_registry()` | Every declaration in force: each type's fields in declared order with kind, list, required, `values`, `default` | 256 KiB, stopped between types and said so |
+| `note_warnings(path)` | The hash and `type` the note was indexed with, whether it was checked, and the warnings | 200 warnings and 256 KiB, stopped between warnings, with the exact count; a value is cut to 256 characters |
 
 - **Two commands, because they change with different things.** The registry belongs to the vault, the warnings to one note. `read_file` cannot carry the warnings, because it never waits for the index.
 - **`default` is in the registry from the start,** though completion does not use it, so that the cell editors need no second change.
@@ -1349,7 +1349,10 @@ NFR-PRF-05 binds every query except one that **must compute a rollup before the 
 - **A type note's own problems are shown on it when it is open,** as `Reader::type_notes` words them. ADR-0021 decision 1 says a refused entry is reported, and no other surface does it. A note of that type does not mention them (§Open design questions).
 - **The front end works out no warning itself.** Its underlines judge the unsaved buffer with the coercion rules of serat-core, held to them by a shared fixture. The warnings are the index's.
 - **Refresh** is by asking again: at open, when the index becomes ready, and on `index://changed`, with one request in flight. That event comes at most ten times a second, which bounds the cost. FR-STR-02's one second is met by the type note's own commit; it has not been measured over IPC.
-- **serat-index owes** `Reader::note_check(path)`: the hash, the type, the check and the violations from one read snapshot. Calling `violations` and then asking for the stale mark would be two snapshots, and could call a note checked that was not.
+- **What the two 256 KiB count** (ruled for #370, against a hostile or generated type note). The UTF-8 bytes of the strings, plus a flat cost per item, so that no item is free: in the registry 64 for each type and each field and 8 for each value and default item, and in the warnings 64 for each warning. Without it, an enumeration of empty strings was bounded only by the size of its type note.
+- **No name is cut; an item that does not fit is left out.** A field name has no length limit in ADR-0021, and 200 bad items of one list repeat it 200 times. A name cut to fit could be taken for another real key by completion or a cell editor, and a mark for "this one is cut" would have to be honoured by every reader. So the list stops before the first warning that does not fit, and `total` stays exact. 200 warnings with values of the greatest length still fit if their field names average up to 222 bytes. **Refusing long names in the type note was rejected:** it would change what an existing vault declares, to solve a problem of one answer.
+- **A character is a Unicode scalar value,** Rust's `char`. JavaScript's `length` counts UTF-16 units, which differ outside the Basic Multilingual Plane, so the front end cuts by code point before it compares a value with the buffer.
+- **`Reader::note_check(path)` is one read snapshot**: the hash, the type, the check and the violations. Calling `violations` and then asking for the stale mark would be two snapshots, and could call a note checked that was not.
 
 ### Write-back
 
@@ -1967,7 +1970,7 @@ A path in the Where column marked *(planned)* names a repo-ready file **that is 
 | Conformance suite                       | grammar/conformance.md (the cases exist; the runner is #278) | FR-STR-06, FR-STR-07, FR-STR-08, FR-STR-10, P2 gate |
 | Write-back patcher, view undo, view-write echo | §6, §3.2, ADR-0008 Amendment 1, narrowed for views by #245 | FR-VIW-05, FR-VIW-06, FR-VIW-07, FR-VIW-08, FR-EDT-08, FR-VLT-06, NFR-MNT-03 |
 | Undo of a view write with one pane, a cell edit still held at close, and one buffer per note, so that panes can be added without a contract change. The two-pane criterion binds when panes ship (PRD v1.24) | §6.4, ADR-0008 Amendment 2 | FR-EDT-08, FR-EDT-09, FR-VIW-05, NFR-REL-01, US-14 |
-| Declared types and type warnings over IPC (contract written, commands not built) | §5.6, contracts/ipc.rs `TypeRegistry`, `NoteWarnings` | FR-EDT-05, FR-STR-01, FR-STR-02, US-09, US-10 |
+| Declared types and type warnings over IPC (contract written, the reads built in serat-index, commands not built) | §5.6, contracts/ipc.rs `TypeRegistry`, `NoteWarnings` | FR-EDT-05, FR-STR-01, FR-STR-02, US-09, US-10 |
 | Extractor contract and worker protocol, with the file sent as bytes on stdin (supervisor and cache implemented, task #256; no parser yet, #257) | §7, contracts/extractor.rs, ADR-0024 with Amendment 1 | FR-BIN-05..10, FR-BIN-16, FR-BIN-19, FR-NAV-08, NFR-SEC-03, NFR-REL-03 |
 | Extraction cache: `.serat/extract/`, by content hash and extractor version | §7.2, §7.3, ADR-0024 with Amendment 3 | FR-BIN-08, FR-BIN-10, C-02 |
 | Assets are ordinary rows: sidecars, and no second query path | §7, §7.3, ADR-05 | FR-BIN-02, FR-BIN-04                                              |
