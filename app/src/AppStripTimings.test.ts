@@ -41,6 +41,8 @@ describe("the developer timings", () => {
     await flushPromises();
     expect(item().attributes("aria-describedby")).toBe("index-state-detail");
     expect(wrapper.get("#index-state-detail").text()).toBe(store.indexStatusText);
+    // It repeats the item's own text, so it must not be read on its own.
+    expect(wrapper.get("#index-state-detail").attributes("hidden")).toBeDefined();
     expect(elsewhere()).not.toContain("paint mark");
   });
 });

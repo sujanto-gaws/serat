@@ -56,6 +56,36 @@ describe("usePanelPlacement", () => {
     wrapper.unmount();
   });
 
+  it("is placed again when the strip changes size, as when it gains a line, and lets go once closed", async () => {
+    let changed: () => void = () => {};
+    const observed: Element[] = [];
+    const disconnect = vi.fn();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: () => void) {
+          changed = callback;
+        }
+        observe(element: Element): void {
+          observed.push(element);
+        }
+        disconnect = disconnect;
+      },
+    );
+    const { wrapper, value } = await opened(100, 690);
+    expect(observed).toEqual([wrapper.element]);
+
+    vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockReturnValue(rect(100, 666));
+    changed();
+    expect([value("bottom"), value("room")]).toEqual(["60px", "652px"]);
+
+    expect(disconnect).not.toHaveBeenCalled();
+    wrapper.vm.open = false;
+    await nextTick();
+    expect(disconnect).toHaveBeenCalledOnce();
+    wrapper.unmount();
+  });
+
   it("is placed again when the window changes size, and no longer once closed", async () => {
     const { wrapper, value } = await opened(100, 690);
     vi.stubGlobal("innerHeight", 900);

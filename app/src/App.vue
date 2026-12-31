@@ -1192,7 +1192,8 @@ function onSaveOutcome(outcome: SaveOutcome): void {
     <span class="index" :title="indexTitle" aria-describedby="index-state-detail" data-testid="index-state">{{
       store.indexStatusText
     }}</span>
-    <span id="index-state-detail" class="sr-only">{{ indexDescription }}</span>
+    <!-- hidden: still the description, and not read a second time when the page is read through. -->
+    <span id="index-state-detail" hidden>{{ indexDescription }}</span>
     <!-- #157: one quiet fact beside the Rebuilding text; no number in the text, the count is in the description. -->
     <template v-if="store.indexCheckProblems !== null">
       <span

@@ -37,6 +37,7 @@ onMounted(async () => {
 });
 
 function dismiss(): void {
+  open.value = false; // the panel goes with the notice, and with it what placed it
   dismissed.value = true;
   announcement.value = "";
   emit("focus-fallback");
