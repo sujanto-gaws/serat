@@ -309,6 +309,11 @@ jobs:
         timeout-minutes: 5
         working-directory: bench/editor-latency
         run: npx playwright test --project=strip
+      # Task #219, TC-247: where the page's start-up points are, on the same bundle and browser.
+      - name: The start-up points (TC-247)
+        timeout-minutes: 5
+        working-directory: bench/editor-latency
+        run: npx playwright test --project=points
 
   # Task #247 (NFR-MNT-01, NFR-PRF-08, C-06; FR-EDT-08, US-14: TC-033's front-end undo cases;
   # NFR-USE-03, US-38: the contrast tests in app/src/styles): type-check and vitest on both OSes.
