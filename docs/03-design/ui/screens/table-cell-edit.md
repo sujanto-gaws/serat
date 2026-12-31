@@ -145,11 +145,11 @@ A refused undo changes nothing and never falls through to an older write on the 
 |---|---|---|
 | Typed in the note since, or unsaved text in a note opened after the write | `You've typed in this note since. Undo in the editor.` with `Open note` | Stays and blocks older ones |
 | `NotLocal` | `Alpha is stored online only, so nothing was undone. Open the note to download it.` | Stays and blocks |
-| `Io` | `Couldn't undo: <message>. Nothing was changed.` | Stays and blocks |
+| `Io` | `Couldn't undo: <message>. Nothing was changed.` with `Skip` | Stays and blocks until it succeeds or `Skip` is pressed |
 | `StaleHash`, or an external change applied to the open note since | `The note has changed since, so nothing was undone.` | Dropped with that note's older entries, which cannot succeed either |
 | `NotFound` | `Alpha is gone, so nothing was undone.` | Dropped likewise |
 
-After a dropped entry the next press takes the newest one left. Redo follows the same rules.
+`Skip` drops that note's entries, as for `StaleHash`: the older ones cannot succeed without the one skipped. It undoes nothing itself. After a dropped entry the next press takes the newest one left. Redo follows the same rules.
 
 ## A note that is open
 
@@ -184,7 +184,7 @@ On closing, Serat first saves typed text, then tries the held edits within the c
                                               [ Dismiss ]
 ```
 
-`Open note` opens the note and leaves the notice. `Dismiss` removes it for good. `Esc`, with the notice focused, returns to the editor and leaves it. Nothing is written by itself: the note may have changed. More than 6 rows scroll. A polite announcement says `1 edit was not written before Serat closed.` (`N edits were`).
+`Open note` opens the note and leaves the notice. `Dismiss` removes it for good. `Esc`, with the notice focused, returns to the editor and leaves it. Nothing is written by itself: the note may have changed. A recorded value is cut at 1,000 characters; a row whose value is that long ends `(only the first 1,000 characters were kept)`. More than 6 rows scroll. A polite announcement says `1 edit was not written before Serat closed.` (`N edits were`).
 
 ## IPC data needed
 

@@ -35,6 +35,8 @@ Not the status strip: it belongs to the window, and FR-STR-01 asks for the warni
 
 **Open** (`Show all`, then `Show fewer`): a heading `Alpha, a project note` and one row per warning. At most 8 rows high, or 40% of the pane if that is less; the list scrolls inside the bar.
 
+**Every `more` counts warnings, never rows.** The closed bar's `N more` is `total` less the warnings its short forms stand for (a short form for five bad values stands for five). The open list's `and N more not listed` is `total` less the warnings received.
+
 **Order:** the type's declared field order, as the index returns it. **Grouping:** one row per field and kind. Several bad items of a list, or several bad values of one key, share a row: `due has 5 values that are not dates: “soon”, “later”, “tbd” and 2 more.`
 
 ## Wording
@@ -51,7 +53,7 @@ The same function words these rows and the tooltips of `inline-fields.md`, so on
 
 A value is cut at 40 characters. Field and type names are as written.
 
-**Task-line fields are never reported** (ADR-0021 Amendment 1 §1). A required field written only on a task is therefore missing, and the row says so: `owner is required and missing. The one on a task belongs to the task.`
+**Task-line fields are never reported** (ADR-0021 Amendment 1 §1). A required field written only on a task is therefore reported as missing, in the ordinary sentence: the answer does not say that a task has one.
 
 A key that the type does not declare is not a warning (FR-STR-01). Its dotted underline says only that.
 
@@ -91,7 +93,7 @@ It moves the caret and writes nothing. Where the field has gone from the buffer 
 
 No bar is not a claim that the note is valid. Asked by the command below, with nothing to show, it says one of: `No type warnings.` (only for `checked`), `This note has no declared type.` (`undeclared`), `Types are updating.`, `This note hasn't been checked yet.` (`null`) or `This note hasn't been checked: the index is not ready.`
 
-`undeclared` can still carry the one `TypeCase` row. The answer holds at most 200 warnings and the full count, so `N more` counts from `total`, and the open list ends with `and N more not listed`.
+`undeclared` can still carry the one `TypeCase` row. The answer holds at most 200 warnings and the full count, so the open list of a longer one ends with `and N more not listed`.
 
 Missing rows for an open note are never invented from the buffer: a new note gets its warnings after its first save. No action dismisses a warning: it goes when the note or the type is fixed.
 

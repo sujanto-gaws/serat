@@ -132,7 +132,9 @@ A popup is **self-opened** when typing opened it, at a line or a bracket positio
 
 On the row that inserts nothing (below), `Enter` and `Tab` close the popup and then do what they normally do.
 
-`Tab` is a new command, `Accept completion` (`editor.completion-accept`), registered with `preventDefault: false`: when it declines (no popup, or the inert row) the key stays native and `Tab` still leaves the editor. A test asserts that. The command is one for the whole popup, so `Tab` will also accept in the `[[` popup, whose other keys are unchanged.
+`Tab` is a new command, `Accept completion` (`editor.completion-accept`), registered with `preventDefault: false`. It declines, so the key stays native and `Tab` leaves the editor, **only when no popup is open or the inert row is showing**. With any other popup open it consumes the key, also in the first 75 ms, when CodeMirror's `acceptCompletion` still declines; nothing is inserted then, and the next `Tab` accepts. A test asserts both.
+
+A highlighted row suggests `Enter`, so in a self-opened popup the selected row carries a `Tab` keybinding chip (components.md §5) at its right end, and its accessible name ends `Tab to insert`. A requested popup has no chip. The command is one for the whole popup, so `Tab` will also accept in the `[[` popup, whose other keys are unchanged.
 
 A pointer click on a row inserts it. Moving the caret away, blur, `⌘` `O` and `⌘` `K` close the popup. It does not open during IME composition.
 
