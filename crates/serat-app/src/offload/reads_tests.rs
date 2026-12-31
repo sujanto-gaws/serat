@@ -116,3 +116,43 @@ fn get_ui_settings_waiting_on_a_slow_settings_write_does_not_hold_the_caller() {
     assert!(started.elapsed() >= Duration::from_millis(500));
     tauri::async_runtime::block_on(write).expect("write");
 }
+
+#[test]
+fn slow_type_reads_do_not_hold_the_caller_or_delay_an_unrelated_read() {
+    let (state, _dir) = open_state(&[("slow.md", "slow\n"), ("fast.md", "fast\n")]);
+    let hold = Duration::from_millis(800);
+    let check = |took: Duration, done: bool| {
+        assert!(!done);
+        assert!(
+            took < Duration::from_millis(200),
+            "the caller was held for {took:?}: the read ran inline"
+        );
+        let other = Instant::now();
+        tauri::async_runtime::block_on(state.read_file_off_thread(read("fast.md")))
+            .expect("fast read");
+        tauri::async_runtime::block_on(state.backlinks_off_thread(NotePathArgs {
+            path: "fast.md".to_string(),
+        }))
+        .expect("fast backlinks");
+        assert!(
+            other.elapsed() < Duration::from_millis(400),
+            "an unrelated read waited {:?}",
+            other.elapsed()
+        );
+    };
+
+    *state.slow_read.lock().expect("seam") = Some(("slow.md".to_string(), hold));
+    let mut warnings = std::pin::pin!(state.note_warnings_off_thread(NotePathArgs {
+        path: "slow.md".to_string()
+    }));
+    let (took, done) = first_poll(warnings.as_mut());
+    check(took, done);
+    tauri::async_runtime::block_on(warnings).expect("note_warnings answers");
+
+    *state.slow_read.lock().expect("seam") =
+        Some((crate::ipc::TYPE_REGISTRY_COMMAND.to_string(), hold));
+    let mut registry = std::pin::pin!(state.type_registry_off_thread());
+    let (took, done) = first_poll(registry.as_mut());
+    check(took, done);
+    tauri::async_runtime::block_on(registry).expect("type_registry answers");
+}

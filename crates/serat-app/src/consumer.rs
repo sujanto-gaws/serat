@@ -809,6 +809,12 @@ impl Indexer {
         self.deferred().rescan
     }
 
+    /// A rebuild that gave up may have cost a round its reader: compare everything on
+    /// the next tick.
+    pub(crate) fn owe_rescan_after_rebuild(&self) {
+        self.deferred().rescan = true;
+    }
+
     /// Record that the open's catch-up did not run and a rescan is owed. The
     /// caught-up hook runs after that rescan.
     pub fn owe_rescan(&self) {

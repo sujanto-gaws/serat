@@ -10,6 +10,7 @@
 
 use std::path::Path;
 
+use crate::in_use::Lease;
 use rusqlite::{Connection, OpenFlags};
 use serat_core::{IndexError, TreeKind};
 
@@ -25,6 +26,7 @@ pub const TREE_ROWS: &str = "SELECT path, kind FROM notes";
 ///
 /// [`IndexError::Sqlite`] if the database cannot be opened or read.
 pub fn read_tree_rows(db_path: &Path) -> Result<Vec<(String, TreeKind)>, IndexError> {
+    let _lease = Lease::take(db_path)?;
     let conn = Connection::open_with_flags(
         db_path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,

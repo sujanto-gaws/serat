@@ -1,7 +1,8 @@
 //! The P1 read paths: four fixed-shape statements, no query language
 //! (architecture §4.5; FR-NAV-02, FR-NAV-04, FR-STR-03, FR-BIN-02; C-03, ADR-0010).
 //!
-//! * **R1** note search: `blocks_fts MATCH` with a snippet and the block's location.
+//! * **R1** search: `blocks_fts MATCH` over notes and text extracted from binaries, with a
+//!   snippet and the block's location (FR-NAV-02, FR-NAV-08).
 //! * **R2** backlinks: one entry per distinct (source note, source block).
 //! * **R3** property lookup: `[key:value]`, a sidecar hit returned as its asset.
 //! * **R4** the `type` filter of R3, which compares **exactly** (not case-folded) so
@@ -34,6 +35,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use crate::in_use::Lease;
 use rusqlite::{Connection, ErrorCode, InterruptHandle, OpenFlags, named_params};
 use serat_core::{IndexError, Violation};
 
@@ -95,6 +97,27 @@ pub struct BlockLocation {
     pub note_hash: String,
 }
 
+/// Where a block of extracted text is in its binary (FR-BIN-06).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtractedLocation {
+    /// `blocks.id`.
+    pub block_id: i64,
+    /// Heading breadcrumb, when the format has headings.
+    pub heading_path: Option<String>,
+    /// `blocks.locator` as stored. Its grammar has one reader, in serat-app
+    /// (`contracts/extractor.rs`).
+    pub locator: String,
+}
+
+/// Where a full-text hit's block is: `blocks` anchors a block by one or the other.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HitLocation {
+    /// In a Markdown file: `sidecar_path` if the hit has one, else `path`.
+    Note(BlockLocation),
+    /// In the binary at `path`.
+    Asset(ExtractedLocation),
+}
+
 /// One search or property-lookup hit.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchHit {
@@ -109,13 +132,14 @@ pub struct SearchHit {
     /// For an asset hit, the sidecar note that matched.
     pub sidecar_path: Option<String>,
     /// The matching block for a full-text hit; `None` for a property-only hit.
-    pub block: Option<BlockLocation>,
+    pub location: Option<HitLocation>,
     /// Snippet with matches between U+0002 and U+0003. Build text nodes only (T-09).
     pub snippet: Option<String>,
     /// FTS5's BM25 rank (lower is better) for a full-text hit; `None` for a
     /// property-only hit.
     pub rank: Option<f64>,
-    /// `notes.mtime` (ms) and `notes.size` of the note the block belongs to, as indexed:
+    /// `notes.mtime` (ms) and `notes.size` of the file the block is in (the note, the
+    /// sidecar, or the binary), as indexed:
     /// what a stat is compared with to say a hit may be stale (task #88, architecture
     /// §4.5). `None` for a property-only hit, which has no block and is never stat-ed.
     pub indexed: Option<IndexedStat>,
@@ -283,19 +307,68 @@ macro_rules! field_filter {
     };
 }
 
+/// R1 + R3's `[type:x]`: the notes the filter selects and the assets whose sidecar is
+/// one of them, so a property reaches a binary's own text (task #363).
+macro_rules! r1_type_filter {
+    () => {
+        " AND fb.note_id IN (SELECT id FROM notes WHERE type = :val
+                             UNION ALL
+                             SELECT x.id FROM notes m
+                               JOIN notes x ON x.sidecar_path = m.path
+                              WHERE m.type = :val)"
+    };
+}
+
+/// R1 + R3's filter for any other key, extended to assets the same way.
+macro_rules! r1_field_filter {
+    () => {
+        " AND fb.note_id IN (SELECT note_id FROM fields
+                              WHERE key = :key AND val_text = :val COLLATE NOCASE
+                                AND source = 'frontmatter'
+                             UNION ALL
+                             SELECT x.id FROM fields f
+                               JOIN notes m ON m.id = f.note_id
+                               JOIN notes x ON x.sidecar_path = m.path
+                              WHERE f.key = :key AND f.val_text = :val COLLATE NOCASE
+                                AND f.source = 'frontmatter')"
+    };
+}
+
+/// R1 (architecture §4.5, ruling of task #363). The page is chosen, by id and rank alone,
+/// in `h`. `blocks_fts` is then read once more, with the same `MATCH`, and `snippet()`
+/// runs for the rows of the page only: made while choosing, it would also run for every
+/// row that enters the page and is pushed out later. The second read is one pass with
+/// `blocks_fts` leading; a probe of `rowid` for each row instead costs three times as much
+/// for two common terms. The block's file, a sidecar's asset (`a`) and an asset's
+/// sidecar (`s`, for its title) are joined for the rows of the page only.
 macro_rules! r1 {
-    ($filter:expr) => {
+    ($join:expr, $filter:expr) => {
         concat!(
-            "SELECT n.path, n.title, n.hash, b.id, b.ord, b.heading_path,
-                    b.byte_start, b.byte_end,
-                    snippet(blocks_fts, 0, char(2), char(3), '…', 16),
-                    blocks_fts.rank, n.mtime, n.size
-               FROM blocks_fts
-               JOIN blocks b ON b.id = blocks_fts.rowid
-               JOIN notes n ON n.id = b.note_id
-              WHERE blocks_fts MATCH :fts AND n.kind = 'note'",
+            "WITH h AS MATERIALIZED (
+             SELECT blocks_fts.rowid AS id, blocks_fts.rank AS rank
+               FROM blocks_fts",
+            $join,
+            " WHERE blocks_fts MATCH :fts",
             $filter,
-            " ORDER BY blocks_fts.rank, b.id LIMIT :limit OFFSET :offset"
+            " ORDER BY blocks_fts.rank, blocks_fts.rowid LIMIT :limit OFFSET :offset)
+             SELECT COALESCE(a.path, n.path),
+                    CASE WHEN n.kind = 'asset' THEN COALESCE(s.title, n.title)
+                         ELSE COALESCE(n.title, a.title) END,
+                    n.kind = 'asset' OR a.id IS NOT NULL,
+                    CASE WHEN a.id IS NOT NULL THEN n.path END,
+                    n.kind = 'asset',
+                    b.id, b.ord, b.heading_path, b.byte_start, b.byte_end, b.locator,
+                    n.hash,
+                    snippet(blocks_fts, 0, char(2), char(3), '…', 16), h.rank,
+                    n.mtime, n.size
+               FROM blocks_fts
+              CROSS JOIN h ON h.id = blocks_fts.rowid
+              CROSS JOIN blocks b ON b.id = h.id
+              CROSS JOIN notes n ON n.id = b.note_id
+               LEFT JOIN notes a ON a.sidecar_path = n.path AND n.kind = 'note'
+               LEFT JOIN notes s ON s.path = n.sidecar_path AND n.kind = 'asset'
+              WHERE blocks_fts MATCH :fts
+              ORDER BY h.rank, h.id"
         )
     };
 }
@@ -314,9 +387,15 @@ macro_rules! r3 {
     };
 }
 
-const R1: &str = r1!("");
-const R1_TYPE: &str = r1!(concat!(" AND ", type_filter!()));
-const R1_FIELD: &str = r1!(concat!(" AND ", field_filter!()));
+const R1: &str = r1!("", "");
+const R1_TYPE: &str = r1!(
+    " JOIN blocks fb ON fb.id = blocks_fts.rowid",
+    r1_type_filter!()
+);
+const R1_FIELD: &str = r1!(
+    " JOIN blocks fb ON fb.id = blocks_fts.rowid",
+    r1_field_filter!()
+);
 const R3_TYPE: &str = r3!(type_filter!());
 const R3_FIELD: &str = r3!(field_filter!());
 
@@ -517,6 +596,8 @@ pub struct Reader {
     /// The vault's search connection. Free-text searches run there when it is set;
     /// without it (tests, benches) they run on `conn` and cannot be superseded.
     search: Option<Arc<SearchConn>>,
+    /// Declared after `conn` (task #389). `None` for a connection handed in.
+    _lease: Option<Lease>,
 }
 
 /// How many files are listed by path only (ADR-0018 item 10).
@@ -562,6 +643,7 @@ impl Reader {
     ///
     /// [`IndexError::Sqlite`] if it cannot be opened.
     pub fn open(db_path: &Path) -> Result<Self, IndexError> {
+        let lease = Lease::take(db_path)?;
         let conn = Connection::open_with_flags(db_path, READ_FLAGS).map_err(sqlite)?;
         conn.set_prepared_statement_cache_capacity(16);
         conn.execute_batch(READ_PRAGMAS).map_err(sqlite)?;
@@ -569,6 +651,7 @@ impl Reader {
             conn,
             rejections: Cell::new(0),
             search: None,
+            _lease: Some(lease),
         })
     }
 
@@ -608,6 +691,7 @@ impl Reader {
             conn,
             rejections: Cell::new(0),
             search: None,
+            _lease: None,
         }
     }
 
@@ -737,7 +821,7 @@ impl Reader {
                     HitKind::Note
                 },
                 sidecar_path: row.get(3)?,
-                block: None,
+                location: None,
                 snippet: None,
                 rank: None,
                 indexed: None,
@@ -987,6 +1071,8 @@ pub struct SearchConn {
     running: Arc<AtomicU64>,
     interrupt: InterruptHandle,
     conn: Mutex<Connection>,
+    /// Declared after `conn` (task #389).
+    _lease: Lease,
     /// Test hook: called after the statement is prepared and bound, before its first step.
     #[cfg(any(test, feature = "test-hooks"))]
     after_prepare: Mutex<Option<TestHook>>,
@@ -1061,6 +1147,7 @@ impl SearchConn {
         db_path: &Path,
         latest: Arc<AtomicU64>,
     ) -> Result<Arc<Self>, IndexError> {
+        let lease = Lease::take(db_path)?;
         let mut conn = Connection::open_with_flags(
             db_path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -1092,6 +1179,7 @@ impl SearchConn {
             running,
             interrupt,
             conn: Mutex::new(conn),
+            _lease: lease,
             #[cfg(any(test, feature = "test-hooks"))]
             after_prepare: Mutex::new(None),
             #[cfg(test)]
@@ -1219,25 +1307,41 @@ fn r1_on(
     let mut rows = stmt.raw_query();
     let mut hits = Vec::new();
     while let Some(row) = rows.next()? {
+        let path: String = row.get(0)?;
+        let is_asset: bool = row.get(2)?;
+        let extracted: bool = row.get(4)?;
+        let location = if extracted {
+            HitLocation::Asset(ExtractedLocation {
+                block_id: row.get(5)?,
+                heading_path: row.get(7)?,
+                locator: row.get::<_, Option<String>>(10)?.unwrap_or_default(),
+            })
+        } else {
+            HitLocation::Note(BlockLocation {
+                block_id: row.get(5)?,
+                ord: row.get(6)?,
+                heading_path: row.get(7)?,
+                byte_start: row.get::<_, Option<i64>>(8)?.unwrap_or(0) as u64,
+                byte_end: row.get::<_, Option<i64>>(9)?.unwrap_or(0) as u64,
+                note_hash: row.get(11)?,
+            })
+        };
         hits.push(SearchHit {
-            path: row.get(0)?,
+            mime: is_asset.then(|| serat_core::mime_for_path(&path).to_owned()),
+            path,
             title: row.get(1)?,
-            kind: HitKind::Note,
-            mime: None,
-            sidecar_path: None,
-            block: Some(BlockLocation {
-                block_id: row.get(3)?,
-                ord: row.get(4)?,
-                heading_path: row.get(5)?,
-                byte_start: row.get::<_, Option<i64>>(6)?.unwrap_or(0) as u64,
-                byte_end: row.get::<_, Option<i64>>(7)?.unwrap_or(0) as u64,
-                note_hash: row.get(2)?,
-            }),
-            snippet: row.get(8)?,
-            rank: row.get(9)?,
+            kind: if is_asset {
+                HitKind::Asset
+            } else {
+                HitKind::Note
+            },
+            sidecar_path: row.get(3)?,
+            location: Some(location),
+            snippet: row.get(12)?,
+            rank: row.get(13)?,
             indexed: Some(IndexedStat {
-                mtime_ms: row.get(10)?,
-                size: row.get(11)?,
+                mtime_ms: row.get(14)?,
+                size: row.get(15)?,
             }),
         });
     }

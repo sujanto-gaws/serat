@@ -23,6 +23,7 @@ Design basis: PRD NFR-CMP-04 ("shall offer to add one; it shall not create or ed
 ```
 
 - Card: `elevation.overlay` (it floats above the tree content it's docked to, so it earns the one elevation exception), `accent-secondary-bg` (brass tint) rather than `bg-surface` — brass here reads as "worth a moment of attention," consistent with its role as the system's one secondary-signal colour (components.md `meta.principles`), and deliberately not `accent-error-bg` (rust), because an untracked index directory is not a problem, it's a housekeeping offer.
+- **Themes.** Not built yet. When it is: the floating-layer hairline (components.md §5) as well as the fill, because dark has no shadow; text is `text-primary` and `text-secondary`, which pass on `accent-secondary-bg` in both themes, and buttons take the focus ring (components.md, *Keyboard focus*).
 - Body copy: two short sentences, plain language, stating exactly what will happen and why, per the writing guidance — no "Recommended" badge, no exclamation.
 
 ## Actions

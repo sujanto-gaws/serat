@@ -67,9 +67,9 @@ use crate::ipc::{
     AssetArgs, AssetInfo, Backlink, CreateFolderArgs, ExternalChange, FileContents, FileWritten,
     FolderCreated, GitignoreAppended, GitignoreOffer, HydrateArgs, Hydrated, IndexRead, IpcError,
     LinkResolution, NotLocalList, NotLocalListArgs, NoteAnchors, NoteBufferArgs, NotePathArgs,
-    OpenVaultArgs, Patch, ReadAssetRangeArgs, ReadFileArgs, RebaseBufferArgs, ResolveLinksArgs,
-    SavePatchArgs, SetKeybindingArgs, SetLivePreviewArgs, SetUiThemeArgs, ThemeSetting, UiSettings,
-    VaultOpened, WriteFileArgs,
+    NoteWarnings, OpenVaultArgs, Patch, ReadAssetRangeArgs, ReadFileArgs, RebaseBufferArgs,
+    ResolveLinksArgs, SavePatchArgs, SetKeybindingArgs, SetLivePreviewArgs, SetUiThemeArgs,
+    ThemeSetting, TypeRegistry, UiSettings, VaultOpened, WriteFileArgs,
 };
 use crate::state::AppState;
 
@@ -323,6 +323,31 @@ impl AppState {
     ) -> Result<IndexRead<NoteAnchors>, IpcError> {
         let state = Arc::clone(self);
         blocking(move || state.note_anchors(args)).await
+    }
+
+    /// [`AppState::type_registry`] on the blocking pool: it opens a SQLite read connection.
+    ///
+    /// # Errors
+    ///
+    /// As [`AppState::type_registry`].
+    pub async fn type_registry_off_thread(
+        self: &Arc<Self>,
+    ) -> Result<IndexRead<TypeRegistry>, IpcError> {
+        let state = Arc::clone(self);
+        blocking(move || state.type_registry()).await
+    }
+
+    /// [`AppState::note_warnings`] on the blocking pool: it opens a SQLite read connection.
+    ///
+    /// # Errors
+    ///
+    /// As [`AppState::note_warnings`].
+    pub async fn note_warnings_off_thread(
+        self: &Arc<Self>,
+        args: NotePathArgs,
+    ) -> Result<IndexRead<Option<NoteWarnings>>, IpcError> {
+        let state = Arc::clone(self);
+        blocking(move || state.note_warnings(args)).await
     }
 
     /// [`AppState::get_ui_settings`] on the blocking pool: the settings lock is held across
