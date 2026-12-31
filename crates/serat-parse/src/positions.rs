@@ -63,20 +63,49 @@ fn place_tables(root: Node<'_>, text: &str) {
             .ancestors()
             .filter(|node| matches!(node.data().value, NodeValue::BlockQuote))
             .count();
+        // A line past the quote markers and indentation the table's containers take.
+        let content = |number: usize| {
+            let mut quoted = quotes;
+            line(number).trim_start_matches(|c| match c {
+                ' ' | '\t' => true,
+                '>' if quoted > 0 => {
+                    quoted -= 1;
+                    true
+                }
+                _ => false,
+            })
+        };
         // comrak splits the lines above the header row off as a paragraph, and
-        // takes the same backslashes out of those.
-        if let Some(above) = table.previous_sibling() {
-            let at = above.data().sourcepos;
-            if matches!(above.data().value, NodeValue::Paragraph)
-                && at.end.line + 1 == table.data().sourcepos.start.line
-            {
-                let removed: Vec<_> = (at.start.line..=at.end.line)
-                    .map(|number| removed_backslashes(line(number).as_bytes(), 1))
+        // takes the same backslashes out of those. It is the paragraph before the
+        // table whose last inline is on the line above the header. Not merely the
+        // sibling before it: a footnote that stood between them is moved away. And
+        // not where the paragraph says it ends, which with CRLF is out by a line or
+        // by most of one (#397).
+        if let Some(above) = table.previous_sibling()
+            && matches!(above.data().value, NodeValue::Paragraph)
+        {
+            let from = above.data().sourcepos.start;
+            let (start, column) = (from.line, from.column.max(1));
+            let header = table.data().sourcepos.start.line;
+            let last = above
+                .last_child()
+                .map(|node| node.data().sourcepos.end.line);
+            if last == Some(header.saturating_sub(1)) {
+                let end = &mut above.data_mut().sourcepos.end;
+                (end.line, end.column) = (header - 1, line(header - 1).len());
+                let removed: Vec<_> = (start..header)
+                    .map(|number| {
+                        // Not what the containers put before the paragraph: a
+                        // footnote's label may hold `\|` too.
+                        let first = if number == start { column } else { 1 };
+                        let written = line(number).as_bytes().get(first - 1..);
+                        removed_backslashes(written.unwrap_or_default(), first)
+                    })
                     .collect();
                 for node in above.descendants().skip(1) {
                     let pos = &mut node.data_mut().sourcepos;
                     for end in [&mut pos.start, &mut pos.end] {
-                        if let Some(removed) = removed.get(end.line.wrapping_sub(at.start.line)) {
+                        if let Some(removed) = removed.get(end.line.wrapping_sub(start)) {
                             end.column = in_the_file(end.column, removed);
                         }
                     }
@@ -85,18 +114,8 @@ fn place_tables(root: Node<'_>, text: &str) {
         }
         for row in table.children() {
             let at = row.data().sourcepos;
-            // Past the quote markers and indentation the row's containers take.
             let own = line(at.start.line);
-            let mut quoted = quotes;
-            let content = own.trim_start_matches(|c| match c {
-                ' ' | '\t' => true,
-                '>' if quoted > 0 => {
-                    quoted -= 1;
-                    true
-                }
-                _ => false,
-            });
-            let column = own.len() - content.len() + 1;
+            let column = own.len() - content(at.start.line).len() + 1;
             let header = matches!(row.data().value, NodeValue::TableRow(true));
             let shift = |from: usize| (from + column).saturating_sub(at.start.column);
             // The header row starts where its line does.

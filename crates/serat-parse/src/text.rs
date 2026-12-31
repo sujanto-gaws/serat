@@ -21,7 +21,12 @@ pub(crate) fn collect<'a>(node: Node<'a>) -> String {
 /// thread's stack holds (task #395).
 pub(crate) fn collect_into<'a>(node: Node<'a>, out: &mut String) {
     for node in node.descendants() {
-        match &node.data().value {
+        let value = &node.data().value;
+        // The words of two blocks, a paragraph and a table or two cells, stay two.
+        if value.block() && !out.is_empty() && !out.ends_with(' ') {
+            out.push(' ');
+        }
+        match value {
             NodeValue::Text(text) => out.push_str(text),
             NodeValue::Code(code) => out.push_str(&code.literal),
             NodeValue::HtmlInline(html) => out.push_str(html),
