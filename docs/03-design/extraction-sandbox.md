@@ -1,29 +1,31 @@
 # Extraction sandbox
 
-**Status:** spike result (task #244). Linux is implemented and tested; Windows and macOS are designed from their documentation and **nothing on either has been run**.
+**Status:** spike result (task #244). Linux is implemented and tested. Windows is implemented (task #258) and **not accepted until its hosted run is green and the owner has agreed to its dependency** (ADR-0024 Amendment 9, proposed). macOS is designed from its documentation and nothing on it has been run.
 **Serves:** NFR-SEC-03, NFR-REL-03, FR-BIN-05, FR-BIN-06, FR-BIN-07, NFR-PRF-09. **Honours:** ADR-0004, ADR-0024, C-02. **Threats:** T-03, T-06.
-**Code:** the PDF parser in `crates/serat-extract-worker` (`pdf`, the protocol loop `worker`, the `serat-extract-pdf` binary, `tests/pdf.rs`; task #257); the CSV reader beside it (`csv`, the `serat-extract-csv` binary; its tests are `crates/serat-extract/tests/csv.rs`; task #292); the DOCX reader (`docx`, the `serat-extract-docx` binary, `crates/serat-extract/tests/docx.rs`; task #307); the PPTX reader (`pptx`, the `serat-extract-pptx` binary, `crates/serat-extract/tests/pptx.rs`; task #320); the EML reader (§EML; task #324); the EPUB reader (`epub`, the `serat-extract-epub` binary, `crates/serat-extract/tests/epub.rs`; task #323); the child's confinement in `crates/serat-extract-worker` (`sandbox`, the `serat-extract-spike` child, `tests/sandbox.rs`); the parent in `crates/serat-extract` (`child`, task #256).
+**Code:** the PDF parser in `crates/serat-extract-worker` (`pdf`, the protocol loop `worker`, the `serat-extract-pdf` binary, `tests/pdf.rs`; task #257); the CSV reader beside it (`csv`, the `serat-extract-csv` binary; its tests are `crates/serat-extract/tests/csv.rs`; task #292); the DOCX reader (`docx`, the `serat-extract-docx` binary, `crates/serat-extract/tests/docx.rs`; task #307); the PPTX reader (`pptx`, the `serat-extract-pptx` binary, `crates/serat-extract/tests/pptx.rs`; task #320); the EML reader (§EML; task #324); the EPUB reader (`epub`, the `serat-extract-epub` binary, `crates/serat-extract/tests/epub.rs`; task #323); the child's confinement in `crates/serat-extract-worker` (`sandbox`, the `serat-extract-spike` child, `tests/sandbox.rs`); the parent in `crates/serat-extract` (`child`, task #256; `windows`, whose probes are `windows_tests` and `tests/windows.rs`, task #258).
 
 ## What the spike shows
 
+This section is about Linux.
+
 The child confines itself, reads one inherited descriptor (fd 0) to its end and writes stdout. The parent puts the memory limit on it before sending any input, and kills it on the clock. The tests show that `openat`, `socket`, `connect` and a read of any other descriptor each kill the child, and that the same calls succeed in an unconfined control arm.
 
-The supervisor is `serat-extract` (ADR-0024, task #256). It speaks `contracts/extractor.rs`, puts the memory limit on the child, keeps the clock and spawns every worker from one thread that outlives them, which `PR_SET_PDEATHSIG` needs. `run` and `ExtractError` are now test support only (`crates/serat-extract-worker/tests/parent/mod.rs`), for the sandbox's own tests. Run through a link named `serat-extract-<format>`, the spike child speaks the protocol and stands in for a worker in the supervisor's tests; no format is parsed by it; the PDF worker is described in [Formats](#formats). The allow-list is pinned beside the extractor versions (`a_changed_allow_list_requires_a_look_at_every_extractor_version`, ADR-0024 Amendment 1 §2). On Linux the supervisor also runs each worker at niceness 10 (ADR-0024 decision 4 item 2). No worker runs on Windows or macOS yet, and the lowered priority there is owed with their confinement (#258, #259).
+The supervisor is `serat-extract` (ADR-0024, task #256). It speaks `contracts/extractor.rs`, puts the memory limit on the child, keeps the clock and spawns every worker from one thread that outlives them, which `PR_SET_PDEATHSIG` needs. `run` and `ExtractError` are now test support only (`crates/serat-extract-worker/tests/parent/mod.rs`), for the sandbox's own tests. Run through a link named `serat-extract-<format>`, the spike child speaks the protocol and stands in for a worker in the supervisor's tests; no format is parsed by it; the PDF worker is described in [Formats](#formats). The allow-list is pinned beside the extractor versions (`a_changed_allow_list_requires_a_look_at_every_extractor_version`, ADR-0024 Amendment 1 §2). On Linux the supervisor also runs each worker at niceness 10 (ADR-0024 decision 4 item 2). On Windows a worker is created at below-normal priority (#258). No worker runs on macOS yet, and the lowered priority there is owed with its confinement (#259).
 
 ## Three operating systems
 
-| | Linux (run) | Windows (not run) | macOS (not run) |
+| | Linux (run) | Windows (built; hosted run pending) | macOS (not run) |
 |---|---|---|---|
-| Network | seccomp allow-list: `socket`, `connect` and `io_uring_setup` are not on it | AppContainer with no capabilities: `CreateAppContainerProfile`, then `CreateProcessW` with `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES`. A job object and a restricted token **do not block the network** | `sandbox_init`, or `/usr/bin/sandbox-exec -p` with `(version 1) (deny default)`; or an XPC service with `com.apple.security.app-sandbox` and no network entitlement |
-| Files | no `openat`; `read` on fd 0 only; `write` on fds 1 and 2; anonymous `mmap` only | AppContainer, plus `CreateRestrictedToken(DISABLE_MAX_PRIVILEGE)` and low integrity | the same profile, allowing only the reads the loader needs |
+| Network | seccomp allow-list: `socket`, `connect` and `io_uring_setup` are not on it | AppContainer with no capabilities, applied by the parent when it creates the process and checked on the token by both sides. A job object and a restricted token **do not block the network**. Whether the block needs the Windows Firewall service is **pending** (ADR-0024 Amendment 9 §5) | `sandbox_init`, or `/usr/bin/sandbox-exec -p` with `(version 1) (deny default)`; or an XPC service with `com.apple.security.app-sandbox` and no network entitlement |
+| Files | no `openat`; `read` on fd 0 only; `write` on fds 1 and 2; anonymous `mmap` only | the same AppContainer, with its own folder made read-only; three standard handles and no other. No `CreateRestrictedToken` (Amendment 9 §1) | the same profile, allowing only the reads the loader needs |
 | New processes | no `clone`, `fork` or `execve` | `JOB_OBJECT_LIMIT_ACTIVE_PROCESS` = 1 | `(deny process-fork)`, `(deny process-exec*)` |
-| Memory | `RLIMIT_AS`, set by the parent with `prlimit` and again by the child with `setrlimit` | `CreateJobObjectW`, `SetInformationJobObject` with `JOB_OBJECT_LIMIT_PROCESS_MEMORY`, `AssignProcessToJobObject` on a `CREATE_SUSPENDED` child | no known kernel cap (below) |
-| Wall clock | parent: deadline, `SIGKILL` | parent: deadline, `TerminateJobObject` | parent: deadline, `SIGKILL` |
+| Memory | `RLIMIT_AS`, set by the parent with `prlimit` and again by the child with `setrlimit` | `JOB_OBJECT_LIMIT_PROCESS_MEMORY`, a limit on committed memory, on a job the child is created inside, suspended | no known kernel cap (below) |
+| Wall clock | parent: deadline, `SIGKILL` | parent: deadline, then the job is terminated | parent: deadline, `SIGKILL` |
 | Parent dies | `PR_SET_PDEATHSIG` | `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` | the child sees EOF or `EPIPE`; a hung child is not killed |
 | Crash dumps | `PR_SET_DUMPABLE` = 0 and `RLIMIT_CORE` = 0 | `JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION`; Windows Error Reporting settings still to be checked | `RLIMIT_CORE` = 0; the system crash reporter still writes a report |
 | Cannot enforce | a share of the CPU; resident memory (the cap is on address space); a total over several workers; anything against a kernel flaw. A kill does not say which call caused it (the audit log does) | a system-call filter: the child can still call any Win32 function its token permits, and read what `ALL APPLICATION PACKAGES` may read | a memory cap: `RLIMIT_AS` is not reliably enforced. `sandbox-exec` and the profile language are deprecated and undocumented. A child using `com.apple.security.inherit` gets the app's rights, network included once P4 adds it, so inheritance is not usable |
 
-The workspace forbids `unsafe`, so each platform needs a maintained crate with a safe API. On Linux these are `seccompiler` and `rustix`. For Windows the candidates are `win32job` (job objects) and `rappct` (AppContainer); for macOS none is named. Neither Windows candidate has been evaluated. Where no safe wrapper exists, an ADR must rule on the exception (ADR-0024 decision 5).
+The workspace forbids `unsafe`, so each platform needs a maintained crate with a safe API. On Linux these are `seccompiler` and `rustix`. On Windows it is `win-custody`, pinned to 0.1.7 (ADR-0024 Amendment 9 §3, with what speaks against it and how it is kept up); for macOS none is named. Where no safe wrapper exists, an ADR must rule on the exception (ADR-0024 decision 5).
 
 ### Why `seccompiler`
 
@@ -85,7 +87,7 @@ PDF failures: a file that needs a password is `encrypted`; a security handler th
 
 ## Dependencies
 
-Third-party parsers in the worker (NFR-SEC-07). The supervisor links none of them.
+Third-party parsers in the worker (NFR-SEC-07). The supervisor links none of them. The crates of the confinement itself are under *Three operating systems*.
 
 | Crate | For | Licence | Maintenance (read 2026-12-25) | Transitive |
 |---|---|---|---|---|
@@ -101,7 +103,7 @@ Rejected: `pdf-extract` (built on `lopdf`, and prints to stdout, which is the pr
 
 ## When the sandbox cannot be set up
 
-Capability degrades and nothing else breaks (design goal 5). The worker reads nothing and reports `ConfinementUnavailable`; on a platform with no implementation the parent does not spawn at all. The supervisor then turns extraction off for the session. Asset rows stay indexed, typed and linkable, and they stay `pending`, because this failure is not cached. The index status must say that extraction is off and why. `contracts/ipc.rs` has no field for that yet.
+Capability degrades and nothing else breaks (design goal 5). The worker reads nothing and reports `ConfinementUnavailable`; on a platform with no implementation the parent does not spawn at all. On Windows the parent refuses first, if any step of creating the confined worker fails. The supervisor then turns extraction off for the session. Asset rows stay indexed, typed and linkable, and they stay `pending`, because this failure is not cached. The index status must say that extraction is off and why. `contracts/ipc.rs` has no field for that yet.
 
 There is no unconfined fallback and no setting that creates one.
 
@@ -153,8 +155,8 @@ ADR-0024 Amendment 2 (task #284) fixes these, so that a format task decides none
 | #255 | Amend `contracts/extractor.rs` for findings 1 and 2 (done: ADR-0024 Amendment 1) | architect | NFR-SEC-03 |
 | #256 | `[P2/impl]` `serat-extract`: supervisor and cache on this sandbox (done) | rust-core-dev | FR-BIN-07, FR-BIN-08, NFR-REL-03 |
 | #257 | `[P2/impl]` PDF worker (done), CSV worker (#292, done), DOCX worker (#307, done), XLSX worker (#314, done), PPTX worker (#320, done), EPUB worker (#323, done), EML worker (#324, done) | rust-core-dev | FR-BIN-05, FR-BIN-06 |
-| #258 | `[P2/impl]` Windows confinement: AppContainer and job object | rust-core-dev | NFR-SEC-03 |
+| #258 | `[P2/impl]` Windows confinement: AppContainer and job object (built; hosted run and owner's word on `win-custody` pending) | rust-core-dev | NFR-SEC-03 |
 | #259 | `[P2/impl]` macOS confinement, including a memory limit | rust-core-dev | NFR-SEC-03 |
 | #260 | `[P2/impl]` the extraction queue in `serat-index` (ADR-0024 decision 4) | rust-core-dev | FR-BIN-09 |
 | #261 | Index status: extraction off, and why | tauri-app-dev | FR-BIN-10 |
-| #262 | Ship and sign the worker binaries with the app | release-engineer | NFR-SEC-03 |
+| #262 | Ship and sign the worker binaries with the app, **and check that `serat-extract-spike` is never among them**: it opens sockets and files on request. On Windows the uninstaller deletes the `serat.extraction` container profile | release-engineer | NFR-SEC-03 |

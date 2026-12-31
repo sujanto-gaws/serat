@@ -3,7 +3,7 @@
 **Status:** proposed (task #235; review by rust-core-dev, tauri-app-dev and test-engineer owed; the supervisor is implemented by #256 and the queue of decision 4 by #260, architecture §7.5) · **Date:** 2026-12-25 · **Serves:** FR-BIN-04, FR-BIN-05, FR-BIN-06, FR-BIN-07, FR-BIN-08, FR-BIN-09, FR-BIN-10, FR-BIN-19, FR-NAV-08, NFR-SEC-03, NFR-REL-03, NFR-PRF-09, US-20, US-21, US-22, US-23
 **Honours:** C-02, C-06, ADR-0001 (one writer), ADR-0002 (rebuild, not migrate), ADR-0004 (a child process), ADR-0005 (sidecars), ADR-0011 (which producer may block), ADR-0018 (online-only files)
 **Defines:** `contracts/extractor.rs`; amends architecture §2.1, §4.6 and §7
-**Amended:** 2026-12-25, Amendment 1 (task #255): the file reaches the worker as bytes on stdin, and a sandbox kill has its own failure kind. It replaces what decisions 5 and 6 say about the worker opening a file. · 2026-12-25, Amendment 2 (task #284): document metadata, block locators per format, the caching of `Encrypted`, and when a version is bumped. · 2026-12-25, Amendment 3 (task #295): cached text is served without a worker and while extraction is off. · 2026-12-25, Amendment 4 (task #311): DOCX sections, heading levels, caps and zip entry names. · 2026-12-25, Amendment 5 (task #316): XLSX ceilings, the budget over all sheets, and time-only and East Asian number formats. · 2026-12-25, Amendment 6 (task #321): PPTX hidden slides, blocks and notes, what is not read, and ceilings. · 2026-12-25, Amendment 7 (task #325): EPUB locators, damaged and skipped spine items, what is not read, and ceilings. · 2026-12-25, Amendment 8 (task #327): EML part numbers, attachments, charsets, what is not read, and ceilings.
+**Amended:** 2026-12-25, Amendment 1 (task #255): the file reaches the worker as bytes on stdin, and a sandbox kill has its own failure kind. It replaces what decisions 5 and 6 say about the worker opening a file. · 2026-12-25, Amendment 2 (task #284): document metadata, block locators per format, the caching of `Encrypted`, and when a version is bumped. · 2026-12-25, Amendment 3 (task #295): cached text is served without a worker and while extraction is off. · 2026-12-25, Amendment 4 (task #311): DOCX sections, heading levels, caps and zip entry names. · 2026-12-25, Amendment 5 (task #316): XLSX ceilings, the budget over all sheets, and time-only and East Asian number formats. · 2026-12-25, Amendment 6 (task #321): PPTX hidden slides, blocks and notes, what is not read, and ceilings. · 2026-12-25, Amendment 7 (task #325): EPUB locators, damaged and skipped spine items, what is not read, and ceilings. · 2026-12-25, Amendment 8 (task #327): EML part numbers, attachments, charsets, what is not read, and ceilings. · 2026-12-31, Amendment 9 (task #258, proposed): the confinement on Windows, its environment, and the crate that makes the calls.
 
 ## Context
 
@@ -114,12 +114,13 @@ The supervisor enforces every limit and kills the child when one is passed. No b
 **Linking no HTTP client does not by itself satisfy NFR-SEC-03**, and architecture §10.2 said it did. The requirement's criterion is that network system calls are unavailable to the child. Memory corruption in a parser can make a system call with no client library present. So the worker states in `Hello` whether the operating system enforces the block:
 
 - **Linux:** a system-call allow-list, applied before a byte of the file is sent (Amendment 1). It leaves out socket creation, and also `io_uring`, which can open a socket without the socket call. If it cannot be applied, the worker reads nothing.
-- **Windows and macOS:** not designed here. The workspace forbids `unsafe`, and whether a safe wrapper gives a no-network child on each is unverified. **`link_only` is not accepted for the P2 gate.** The spike below settles it early, because the owner's PDF demonstration may run on Windows.
+- **Windows:** an AppContainer with no capabilities (Amendment 9, proposed; built, and not accepted until its hosted run is green).
+- **macOS** (and, when this was written, Windows)**:** not designed here. The workspace forbids `unsafe`, and whether a safe wrapper gives a no-network child on each is unverified. **`link_only` is not accepted for the P2 gate.** The spike below settles it early, because the owner's PDF demonstration may run on Windows.
 
 **The memory limit is the supervisor's to set, on every platform.** It applies the limit after spawning the child and before writing the request, so no input arrives until the limit is in force. The worker then lowers its own as the second barrier.
 
 - **Linux:** `RLIMIT_AS`, soft and hard, set on the child with `prlimit`. The kernel enforces it, and an unprivileged process cannot raise a hard limit again. A cgroup was not chosen, because a desktop app cannot count on having one delegated to it.
-- **Windows:** a job object with a memory limit that also ends the child when the app dies.
+- **Windows:** a job object with a memory limit that also ends the child when the app dies. The child is created inside it, so the limit is there before the child runs, and the worker sets none of its own (Amendment 9).
 - **macOS:** no mechanism is named yet.
 
 **All of this is unproven until task #244** (`[P2/impl] extractor sandbox spike: Linux syscall filter and memory cap, Windows job object, macOS sandbox; NFR-SEC-03`; owner rust-core-dev). For each platform it must show a child that tries to open a socket and to pass the memory limit, and is refused both, without `unsafe` in the workspace. Where that is impossible, an ADR rules on the exception. No worker is accepted on a platform before the spike has passed there.
@@ -617,3 +618,80 @@ None. rust-core-dev has not been asked about rulings 3, 7, 9 and 10, which chang
 - **The worker's source and tests** at fc1d5b2, by reading. They cover the numbering (`the_fixture_is_read_part_by_part`), signed and encrypted parts, the unknown charset, and the ceilings on parts, nesting, headers and decoded bodies. The gaps in rulings 3, 7, 9 and 10 were found in the source, and no test there covers them.
 - **The index's tokenizer** in `schema/001_init.sql` (`unicode61`), for the file names of ruling 3, by reading.
 - **Not tested:** nothing was run for this amendment, and no message from a real mailer was read.
+
+## Amendment 9 (2026-12-31, task #258): the confinement on Windows
+
+**Status: proposed.** It is accepted when both of these are there: a green hosted Windows run of the probes, which decision 5 requires, and the owner's word on the new dependency. Until then no Windows release may extract · **Serves:** NFR-SEC-03, NFR-SEC-07, FR-BIN-07, NFR-REL-03 · **Honours:** ADR-0004, C-02, design goal 5
+
+**Context.** Decision 5 left Windows undesigned. rust-core-dev built it on the #258 branch (`crates/serat-extract/src/windows.rs`; the worker's half is `sandbox/windows.rs` in `crates/serat-extract-worker`). The workspace forbids `unsafe`, so the Win32 calls come from a crate.
+
+### 1. The mechanism
+
+- **An AppContainer with no capabilities** refuses the network, and every file, registry key and object that does not grant this container or `ALL APPLICATION PACKAGES`.
+- **A job object the worker is created inside**: one process, a commit limit, and an end when the job's handle closes, which the app's death causes.
+- **A handle list** with the worker's stdin, stdout and a null stderr. There is no console.
+- **The worker is created suspended.** It is resumed only once its token says that it is in a container and has no network capability. It then asks the same of its own token before it sends `Hello`, so a supervisor that skipped the confinement is told `ConfinementUnavailable`.
+- **The container's own folder is made read-only to it,** because Windows would let it write there and a worker writes no file (contract rule 3).
+- **Any step that fails refuses the worker.** There is no weaker fallback.
+
+**No `CreateRestrictedToken`.** The spike's table had one beside the AppContainer. It is dropped: the container's token already runs at low integrity and is already refused what is not granted to the container, and win-custody cannot give one process both. A restricted token alone does not block the network.
+
+### 2. The environment: two variables are allowed
+
+Contract rule 5 asked for an empty environment. Windows does not create a process in an AppContainer without `SystemRoot` and `LOCALAPPDATA` (error 203, reported by rust-core-dev). **Both are allowed, on Windows only, and nothing else is.**
+
+- What rule 5 protects is kept: no `PATH`, no secret in a variable, and nothing that changes the output.
+- `SystemRoot` says nothing about the user. `LOCALAPPDATA` contains the account name, so a subverted worker can learn it. It has no network to send it over, and could only write it into the text of the file it is reading.
+- A worker reads no environment variable. A third name needs an amendment.
+
+### 3. The crate: `win-custody`, pinned to 0.1.7
+
+| Option | Ruling |
+|---|---|
+| `windows-sys` with an `unsafe` exception | **Rejected** while a safe wrapper serves. It would be the first `unsafe` in the workspace, in the sandbox. |
+| `win32job` | **Not enough.** Job objects only. |
+| `rappct` | **Not evaluated** for this amendment. It covers the AppContainer, and is the first place to look if win-custody has to go. |
+| `win-custody` | **Proposed.** One crate gives all of §1 behind a safe API, and depends on `windows-sys` alone, which is in the tree already. |
+
+**What speaks against it, for the owner's decision.** It is a personal project of one maintainer, first published on 2026-10-05, with eight versions by 2026-12-20. Until 0.1.4 a child could outlive its job (GHSA-4cxw-9fpf-wwmp); it was fixed and published openly. Its source has about 5,900 lines and about 180 lines that mention `unsafe`, which the workspace's own lint does not see. A fault in it is a fault in the sandbox.
+
+**Upkeep, which is part of accepting it:**
+
+- **The pin is exact** (`=0.1.7`), and every upgrade is read as a diff before it is taken. The reviewer looks at the container, the job, the handle list and the token checks.
+- **The pin must not go stale.** The project gives security fixes to its newest version only. So each release is looked at when it appears, and taken or declined with a reason.
+- **Its GitHub advisories are watched by hand.** `cargo deny` reads RustSec, and the project says that some of its advisories are published on GitHub alone. A green `cargo deny` is therefore not proof that there is none.
+- rust-core-dev does this, and release-engineer checks it before each release.
+- **The way out:** the crate is used in two files, behind `Spawner` and `confine`. If it is abandoned, extraction on Windows is turned off or the crate is replaced. Nothing else changes.
+
+### 4. What is not covered
+
+- **What `ALL APPLICATION PACKAGES` may read stays readable**: the Windows and Program Files folders, and any file or key that grants it. A Less Privileged AppContainer would refuse most of that, and win-custody does not offer one.
+- **There is no system-call filter.** The worker can call any Win32 function its token allows, so the kernel's surface is wider than under Linux's allow-list.
+- **A refusal is an error and not a kill**, so `SandboxViolation` never appears on Windows (Amendment 1 §2).
+- **All workers share one container.** Whether one running worker can open another's process, and so read another document, was not tested.
+- **An access rule stays behind.** Where the app is not under Program Files, the supervisor grants the container read and execute on each worker's file, and nothing removes the rule but the file's removal. The container's profile also stays until something deletes it; the uninstaller owes that (#262).
+
+### 5. Open: does the network block depend on the Windows Firewall service?
+
+It has not been verified whether an AppContainer's network block still holds when that service is stopped or disabled. rust-core-dev is testing it (#258).
+
+> **Result: PENDING (#258).** Write here the Windows version, the service's state, and what the loopback, outbound and name-lookup probes answered.
+
+**The rule for either answer.** If the block holds without the service, nothing changes. If it does not, the token check of §1 proves too little: the supervisor must then also find the service running before it starts a worker, and otherwise refuse with `ConfinementUnavailable`. That check is part of acceptance in that case.
+
+### Consequences of the amendment
+
+- **Positive.** Extraction, and gate clause 3, become possible on Windows with no `unsafe` in the workspace. The memory limit holds before the worker runs.
+- **Negative.** The sandbox rests on a young crate that needs watching by hand. Windows has a weaker barrier against a kernel flaw than Linux.
+- **The probes need the internet.** The control arm of two of them connects to a public address and looks up a name, so they fail on a machine that is offline. They run on Windows only.
+
+### Objections recorded for the amendment
+
+rust-core-dev built the mechanism and code-reviewer has read it; neither has read this text. The strongest objection is the crate's age. It is left to the owner and not argued away here.
+
+### Amendment tested against
+
+- **The source** of the #258 branch at 4590a39, and win-custody 0.1.7's README, changelog and security policy, by reading. Its publication dates are crates.io's, read on 2026-12-31.
+- **Nothing was run on Windows for this amendment.** The hosted run is the evidence, and is recorded here when it is green:
+
+> **Hosted Windows run: PENDING (#258).** Run number, commit and result.
