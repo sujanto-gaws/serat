@@ -16,8 +16,10 @@ indexed_hash: string,
  */
 type_name: string | null, 
 /**
- * Whether the note was checked. **No warnings means "nothing wrong" only for
- * `checked`.**
+ * Whether the note was checked. **No warnings means "nothing found" only for
+ * `checked`**, and never that the note is valid: a property the index could not
+ * read (a list of unquoted `[[Link]]`, a nested map) gives none of its own yet
+ * (`TypeCheck::Checked`).
  */
 check: TypeCheck, 
 /**

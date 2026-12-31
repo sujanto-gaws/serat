@@ -1269,8 +1269,10 @@ pub struct NoteWarnings {
     pub indexed_hash: String,
     /// The note's `type` as indexed, whole: it is here once, and the note holds it.
     pub type_name: Option<String>,
-    /// Whether the note was checked. **No warnings means "nothing wrong" only for
-    /// `checked`.**
+    /// Whether the note was checked. **No warnings means "nothing found" only for
+    /// `checked`**, and never that the note is valid: a property the index could not
+    /// read (a list of unquoted `[[Link]]`, a nested map) gives none of its own yet
+    /// (`TypeCheck::Checked`).
     pub check: TypeCheck,
     /// In declared field order; at most 200, and at most 256 KiB. Counted are the UTF-8
     /// bytes of each warning's strings, a value as cut, plus 64 for each warning. The
@@ -1289,7 +1291,16 @@ pub enum TypeCheck {
     /// It has no `type`, or no declaration of that name is in force. Not an error
     /// (ADR-0021 decision 2). `warnings` can hold one `type_case`.
     Undeclared,
-    /// Checked against the declaration in force.
+    /// Checked against the declaration in force, as far as the index could read both.
+    /// Two things give no warning of their own yet (architecture.md, open design
+    /// questions):
+    ///
+    /// * A frontmatter value the reader refuses: a map below the key, or a list with an
+    ///   item that is a map, a list or an unquoted `[[Link]]`. The key then counts as
+    ///   absent: `missing` if it is required, otherwise nothing. A block scalar (`|`,
+    ///   `>`) is read as that one character.
+    /// * An entry the type note declares wrongly. That field is not checked, and only
+    ///   the type note says so (`type_note`).
     Checked,
     /// The type's notes are being re-coerced, so `warnings` is empty and says nothing.
     /// Ask again on `index://changed`.
@@ -1319,7 +1330,8 @@ pub enum TypeWarning {
         /// What the type declares.
         expected: DeclaredKind,
     },
-    /// A required field the note does not have.
+    /// A required field the note does not have, or has with a value the index could not
+    /// read (see `TypeCheck::Checked`).
     Missing {
         /// The key.
         field: String,
