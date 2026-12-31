@@ -72,7 +72,8 @@ pub const SIZE_BOUND_FRAMES: i32 = 4_000;
 pub const HARD_BOUND_BYTES: u64 = 64 * 1024 * 1024;
 /// The longest the one `RESTART` may wait for readers. It holds the WAL write lock while
 /// it waits, so a save arriving at that moment waits about this plus the checkpoint's
-/// own work (a probe measured 56.8 ms).
+/// own work (a probe measured 56.8 ms). It waits, and does not fail, because the writer's
+/// transactions take the write lock at their start (#420).
 pub const RESTART_BUSY: Duration = Duration::from_millis(50);
 /// The frames the WAL must have grown by since the last `PASSIVE` before an idle one
 /// runs (task #198 ruling, #199): the batch the auto-checkpoint gave before #56, a

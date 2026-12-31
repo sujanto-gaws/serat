@@ -53,6 +53,25 @@ pub const MAX_ATTEMPTS: u32 = 4;
 /// The delay after the first deferral. Each further one is four times the last.
 const RETRY_AFTER: Duration = Duration::from_secs(2);
 
+/// The least the queue pauses after a write that was not tried, so that a batch that
+/// fails at once cannot turn the pause into a busy loop.
+const BATCH_HELD_PAUSE_MIN: Duration = Duration::from_millis(100);
+
+/// Why a write of the queue's did not happen.
+#[derive(Debug)]
+enum WriteError {
+    /// The writer holds a batch it cannot commit, and did not try this write (#430).
+    BatchHeld,
+    /// The write's own failure.
+    Own(IndexError),
+}
+
+impl From<IndexError> for WriteError {
+    fn from(error: IndexError) -> Self {
+        Self::Own(error)
+    }
+}
+
 /// Why no new extraction is made for the rest of the session. The queue keeps running:
 /// what the cache answers is still served (ADR-0024 Amendment 3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -202,6 +221,8 @@ struct Claims {
     claimed: HashSet<i64>,
     /// By note id and hash: new bytes start afresh.
     deferred: HashMap<(i64, String), Retry>,
+    /// Nothing is claimed before this: the writer is holding a batch.
+    paused_until: Option<Instant>,
 }
 
 struct Shared {
@@ -473,11 +494,22 @@ impl Shared {
         if self.stopped() {
             return Next::Exit;
         }
+        if let Some(left) = claims
+            .paused_until
+            .and_then(|until| until.checked_duration_since(Instant::now()))
+            && !left.is_zero()
+        {
+            return Next::Wait(Some(left));
+        }
         if !claims.reconciled {
             match self.reconcile() {
                 Ok(()) => claims.reconciled = true,
-                Err(IndexError::WriterStopped) => return Next::Exit,
-                Err(error) => {
+                Err(WriteError::Own(IndexError::WriterStopped)) => return Next::Exit,
+                Err(WriteError::BatchHeld) => {
+                    self.pause(&mut claims);
+                    return Next::Wait(Some(self.retry_after.max(BATCH_HELD_PAUSE_MIN)));
+                }
+                Err(WriteError::Own(error)) => {
                     eprintln!("serat: extraction: {error}");
                     return Next::Wait(Some(self.retry_after));
                 }
@@ -585,7 +617,7 @@ impl Shared {
     /// Requeue the rows that disagree with the registry (decision 4 item 3): a format
     /// that has gained an extractor or a newer version, and a failed or cut-short row
     /// whose cache entry no longer answers for it. A complete row is never asked about.
-    fn reconcile(&self) -> Result<(), IndexError> {
+    fn reconcile(&self) -> Result<(), WriteError> {
         // Everything is read and the connection closed before the extractor is asked:
         // its answer may read the cache, and a rebuild waits for the lease (#389).
         let mut stale = Vec::new();
@@ -605,8 +637,7 @@ impl Shared {
             }
         }
         for group in stale.chunks(GROUP_BLOCKS) {
-            self.writer
-                .write_extraction(Write::Requeue(group.to_vec()))?;
+            self.write(Write::Requeue(group.to_vec()))?;
         }
         Ok(())
     }
@@ -687,17 +718,26 @@ impl Shared {
         }
     }
 
-    fn failed_write(&self, key: (i64, String), error: IndexError) {
-        if matches!(error, IndexError::WriterStopped) {
-            self.stop.store(true, Ordering::SeqCst);
-            self.wake.wake();
-        } else {
-            self.defer(key, &error.to_string());
+    fn failed_write(&self, key: (i64, String), error: WriteError) {
+        match error {
+            // No attempt on the file: it was not tried. It stays as it was, and so
+            // does every other until the pause is over.
+            WriteError::BatchHeld => self.pause(&mut lock(&self.claims)),
+            WriteError::Own(IndexError::WriterStopped) => {
+                self.stop.store(true, Ordering::SeqCst);
+                self.wake.wake();
+            }
+            WriteError::Own(error) => self.defer(key, &error.to_string()),
         }
     }
 
+    fn pause(&self, claims: &mut Claims) {
+        let pause = self.retry_after.max(BATCH_HELD_PAUSE_MIN);
+        claims.paused_until = Some(Instant::now() + pause);
+    }
+
     /// Delete the rows an earlier run left. `false` if the queue is stopping first.
-    fn clear(&self, key: &Key) -> Result<bool, IndexError> {
+    fn clear(&self, key: &Key) -> Result<bool, WriteError> {
         while self.write_applied(Write::Clear(key.clone()))? {
             if self.stop.load(Ordering::SeqCst) {
                 return Ok(false);
@@ -707,12 +747,14 @@ impl Shared {
     }
 
     /// Whether the row was still the one the write was made for.
-    fn write_applied(&self, write: Write) -> Result<bool, IndexError> {
+    fn write_applied(&self, write: Write) -> Result<bool, WriteError> {
         let _one = lock(&self.gate);
-        self.writer.write_extraction(write)
+        self.writer
+            .write_extraction(write)?
+            .ok_or(WriteError::BatchHeld)
     }
 
-    fn write(&self, write: Write) -> Result<(), IndexError> {
+    fn write(&self, write: Write) -> Result<(), WriteError> {
         self.write_applied(write).map(|_| ())
     }
 
@@ -723,7 +765,7 @@ impl Shared {
         key: &Key,
         mut blocks: ExtractedBlocks,
         summary: Summary,
-    ) -> Result<(), IndexError> {
+    ) -> Result<(), WriteError> {
         let mut ord = 0;
         let mut ahead = blocks.next();
         loop {

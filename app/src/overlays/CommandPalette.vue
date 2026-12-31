@@ -14,7 +14,12 @@ import { detectPlatform } from "@/editor/codemirrorSetup";
 import { fuzzyMatch, splitBySpans } from "@/overlays/fuzzy";
 import { returnFocus } from "@/overlays/returnFocus";
 
-const props = defineProps<{ registry?: CommandRegistry; mac?: boolean }>();
+const props = defineProps<{
+  registry?: CommandRegistry;
+  mac?: boolean;
+  /** What the host knows that stops a command and the command does not: a cover over the note. */
+  blocked?: (command: Command) => string | null;
+}>();
 const emit = defineEmits<{
   run: [id: string];
   close: [];
@@ -66,7 +71,7 @@ const rows = computed<Row[]>(() => {
       pieces: splitBySpans(command.name, spans),
       chord: binding ? chordGlyphs(binding, mac) : [],
       spoken: binding ? chordSpoken(binding, mac) : [],
-      reason: command.unavailable?.({ focus: origin }) ?? null,
+      reason: props.blocked?.(command) ?? command.unavailable?.({ focus: origin }) ?? null,
     };
   });
 });
