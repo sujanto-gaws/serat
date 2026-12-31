@@ -36,7 +36,8 @@ sidecar_path: string | null,
 location: HitLocation | null, 
 /**
  * Snippet with matches delimited by U+0002 … U+0003. Build text nodes only
- * (T-09); the delimiters can also occur in note text, harmlessly.
+ * (T-09); the delimiters can also occur in note text, harmlessly. At most 1 KiB:
+ * serat-app cuts a longer one around its first match.
  */
 snippet: string | null, 
 /**
@@ -66,8 +67,11 @@ snippet: string | null,
  * end says so on the row and after opening.
  *
  * `None` (absent on the wire) for a property-only hit (it has no block to
- * be approximate about) and whenever it was not computed. The front end
- * shows no marker for `None` and relies on the click-time check.
+ * be approximate about) and whenever it was not computed. **`None` on a hit
+ * with a location means not checked, never unchanged.** For a note the front
+ * end shows no marker and relies on the click-time check. A binary has no
+ * such check, so for an asset location the front end does not present the
+ * location as known to be current.
  *
  * Filled by serat-app (task #88): `None` = property-only hit, or beyond
  * `STAT_HITS_PER_PAGE` (50), or the stat phase ran out of time or was

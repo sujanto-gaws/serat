@@ -319,9 +319,57 @@ fn map_hit(hit: read::SearchHit, changed_since_indexed: Option<bool>) -> SearchH
         mime: hit.mime,
         sidecar_path: hit.sidecar_path,
         location: hit.location.map(map_location),
-        snippet: hit.snippet,
+        snippet: hit.snippet.map(cut_snippet),
         changed_since_indexed,
     }
+}
+
+/// The most bytes of a snippet that cross IPC. FTS5 counts a snippet in tokens, and one
+/// token of extracted text can be a whole 64 KiB block.
+const SNIPPET_BYTES: usize = 1024;
+
+/// How much of a cut snippet comes before its first match.
+const SNIPPET_LEAD: usize = 256;
+
+/// The most bytes of a heading path or a sheet name of a binary that cross IPC.
+const NAME_BYTES: usize = 512;
+
+/// What stands for the text a cut leaves out, as in `snippet()`'s own.
+const ELLIPSIS: &str = "\u{2026}";
+
+/// The longest prefix of `text` of at most `max` bytes, on a character boundary.
+fn cut(mut text: String, max: usize) -> String {
+    text.truncate(text.floor_char_boundary(max));
+    text
+}
+
+/// A snippet of at most [`SNIPPET_BYTES`], around its first match (U+0002 to U+0003).
+/// A highlight that the cut would leave open is closed.
+fn cut_snippet(snippet: String) -> String {
+    if snippet.len() <= SNIPPET_BYTES {
+        return snippet;
+    }
+    let first = snippet.find('\u{2}').unwrap_or(0);
+    // Room for both ellipses and the closing delimiter.
+    let room = SNIPPET_BYTES - 2 * ELLIPSIS.len() - 1;
+    // Near the end the window moves back, so that it is still full.
+    let from = first.saturating_sub(SNIPPET_LEAD).min(snippet.len() - room);
+    let start = snippet.floor_char_boundary(from);
+    let end = snippet.floor_char_boundary(start + room);
+    let part = &snippet[start..end];
+    let mut out = String::with_capacity(SNIPPET_BYTES);
+    if start > 0 {
+        out.push_str(ELLIPSIS);
+    }
+    out.push_str(part);
+    // `rfind` gives `None` for no delimiter, which orders below any position.
+    if part.rfind('\u{2}') > part.rfind('\u{3}') {
+        out.push('\u{3}');
+    }
+    if end < snippet.len() {
+        out.push_str(ELLIPSIS);
+    }
+    out
 }
 
 fn map_location(location: read::HitLocation) -> HitLocation {
@@ -329,7 +377,7 @@ fn map_location(location: read::HitLocation) -> HitLocation {
         read::HitLocation::Note(block) => HitLocation::Note(map_block(block)),
         read::HitLocation::Asset(block) => HitLocation::Asset(ExtractedLocation {
             block_id: block.block_id,
-            heading_path: block.heading_path,
+            heading_path: block.heading_path.map(|h| cut(h, NAME_BYTES)),
             locator: map_locator(block.block_id, &block.locator),
         }),
     }
@@ -348,7 +396,7 @@ fn map_locator(block_id: i64, text: &str) -> Option<Locator> {
         contract::Locator::Slide { slide } => Locator::Slide { slide },
         contract::Locator::Section { section } => Locator::Section { section },
         contract::Locator::Cells { sheet, range } => Locator::Cells {
-            sheet,
+            sheet: sheet.map(|s| cut(s, NAME_BYTES)),
             range: range.to_string(),
         },
     })
@@ -713,6 +761,61 @@ mod tests {
         ] {
             assert_eq!(mapped(text), Some(expected), "{text}");
         }
+    }
+
+    // ---- hostile lengths (NFR-SEC-03; NFR-PRF-06) ----
+
+    fn snippet_of(text: String) -> String {
+        let mut found = hit("a.csv", (0, 0), true);
+        found.snippet = Some(text);
+        map_hit(found, None).snippet.expect("snippet")
+    }
+
+    /// One token as long as a block, before, as and after the match.
+    #[test]
+    fn a_snippet_with_a_huge_word_is_cut_around_the_first_match() {
+        let huge = "\u{e9}".repeat(32 * 1024);
+        for text in [
+            format!("{huge} \u{2}due\u{3} after"),
+            format!("\u{2}{huge}\u{3} after"),
+            format!("\u{2}due\u{3} {huge}"),
+            huge.clone(),
+        ] {
+            let cut = snippet_of(text.clone());
+            assert!(cut.len() <= SNIPPET_BYTES, "{}", cut.len());
+            assert!(cut.len() > SNIPPET_BYTES / 2, "{}", cut.len());
+            assert_eq!(cut.matches('\u{2}').count(), usize::from(text != huge));
+            assert_eq!(cut.matches('\u{2}').count(), cut.matches('\u{3}').count());
+        }
+        let around = snippet_of(format!("{huge} \u{2}due\u{3} {huge}"));
+        assert!(around.contains("\u{e9} \u{2}due\u{3} \u{e9}"));
+        assert!(around.starts_with(ELLIPSIS) && around.ends_with(ELLIPSIS));
+        assert_eq!(snippet_of("\u{2}due\u{3}".into()), "\u{2}due\u{3}");
+    }
+
+    #[test]
+    fn a_huge_heading_path_is_cut_on_a_character_boundary() {
+        let mut location = extracted("p:1");
+        if let read::HitLocation::Asset(at) = &mut location {
+            at.heading_path = Some(format!("a{}", "\u{e9}".repeat(500_000)));
+        }
+        let HitLocation::Asset(at) = map_location(location) else {
+            panic!("an asset location");
+        };
+        let path = at.heading_path.expect("path");
+        assert_eq!(path.len(), NAME_BYTES - 1);
+    }
+
+    #[test]
+    fn a_huge_sheet_name_is_cut_on_a_character_boundary() {
+        let sheet = format!("a{}", "\u{e9}".repeat(500_000));
+        let Some(Locator::Cells { sheet, range }) = mapped(&format!("{sheet}!A1:B2")) else {
+            panic!("cells");
+        };
+        assert_eq!(
+            (sheet.map(|s| s.len()), range.as_str()),
+            (Some(NAME_BYTES - 1), "A1:B2")
+        );
     }
 
     #[test]

@@ -576,14 +576,23 @@ fn every_statement_uses_the_index_it_was_designed_for() {
     );
     assert!(plan_of("R3 field").contains("ix_notes_sidecar"));
     assert!(plan_of("R2").contains("ix_links_dst"), "{}", plan_of("R2"));
-    // R1 and R1 + R3 (task #363): the page comes from the FTS index in a subquery, and
-    // the joins outside it reach `blocks` and `notes` by rowid, a sidecar's asset
+    // R1 and R1 + R3 (task #363): the page comes from the FTS index in `h`; a second read
+    // of the FTS index leads the joins, and makes the snippets of the page's rows. The
+    // joins reach `blocks` and `notes` by rowid, a sidecar's asset
     // through `ix_notes_sidecar` and an asset's sidecar by its unique path.
     for name in ["R1", "R1+type", "R1+field"] {
         let plan = plan_of(name);
+        // Both reads of `blocks_fts` are one pass each: a `rowid` probe for each row of
+        // the page (`=` in the index string) was three times as slow.
+        assert_eq!(
+            plan.matches("SCAN blocks_fts VIRTUAL TABLE INDEX").count(),
+            2,
+            "{name}:\n{plan}"
+        );
+        assert!(!plan.contains("VIRTUAL TABLE INDEX 0:="), "{name}:\n{plan}");
         for needle in [
             "SCAN blocks_fts VIRTUAL TABLE INDEX",
-            "SCAN h",
+            "SEARCH h USING AUTOMATIC COVERING INDEX",
             "SEARCH b USING INTEGER PRIMARY KEY",
             "SEARCH n USING INTEGER PRIMARY KEY",
             "SEARCH a USING INDEX ix_notes_sidecar",

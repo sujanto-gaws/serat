@@ -1955,7 +1955,8 @@ pub struct SearchHit {
     /// hit. One hit is one block, so a sidecar and its asset's text are two hits.
     pub location: Option<HitLocation>,
     /// Snippet with matches delimited by U+0002 … U+0003. Build text nodes only
-    /// (T-09); the delimiters can also occur in note text, harmlessly.
+    /// (T-09); the delimiters can also occur in note text, harmlessly. At most 1 KiB:
+    /// serat-app cuts a longer one around its first match.
     pub snippet: Option<String>,
     /// Whether the file on disk has visibly changed since this hit's block was
     /// indexed, so the result row can say "approximate" **before** the click
@@ -1983,8 +1984,11 @@ pub struct SearchHit {
     /// end says so on the row and after opening.
     ///
     /// `None` (absent on the wire) for a property-only hit (it has no block to
-    /// be approximate about) and whenever it was not computed. The front end
-    /// shows no marker for `None` and relies on the click-time check.
+    /// be approximate about) and whenever it was not computed. **`None` on a hit
+    /// with a location means not checked, never unchanged.** For a note the front
+    /// end shows no marker and relies on the click-time check. A binary has no
+    /// such check, so for an asset location the front end does not present the
+    /// location as known to be current.
     ///
     /// Filled by serat-app (task #88): `None` = property-only hit, or beyond
     /// `STAT_HITS_PER_PAGE` (50), or the stat phase ran out of time or was
@@ -2015,7 +2019,8 @@ pub struct ExtractedLocation {
     /// `blocks.id`, stable until the file is extracted again. A row key, not a handle.
     #[ts(type = "number")]
     pub block_id: i64,
-    /// Enclosing headings, when the format has them. Untrusted text (T-09).
+    /// Enclosing headings, when the format has them. Untrusted text (T-09), cut to
+    /// 512 bytes at a character boundary.
     pub heading_path: Option<String>,
     /// The locator. `None` if the stored text could not be read as one, which is a
     /// defect that serat-app logs: the hit is still shown and opens at the start.
@@ -2041,7 +2046,8 @@ pub enum Locator {
     },
     /// CSV and XLSX: the rows that hold the match, not the matching cell.
     Cells {
-        /// Sheet name, or `None` for CSV. Untrusted text (T-09).
+        /// Sheet name, or `None` for CSV. Untrusted text (T-09), cut to 512 bytes at a
+        /// character boundary.
         sheet: Option<String>,
         /// The rectangle in A1 notation, `A1:D50`.
         range: String,

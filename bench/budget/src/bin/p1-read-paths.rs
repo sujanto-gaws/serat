@@ -19,7 +19,8 @@
 //!
 //! Task #363 (FR-NAV-08) adds a report-only arm over **extracted text**: a copy of the
 //! index, on which the note searches are timed, then given 20,000 page blocks of 3 KB
-//! and 400 table windows of 64 KiB, and timed again. §4.5 expects R1 <= 100 ms p95 for
+//! 400 table windows of 4 to 64 KiB and 1,000 of 64 KiB that each match better than the
+//! one before, and timed again. §4.5 expects R1 <= 100 ms p95 for
 //! terms matching at most 20% of blocks, extracted ones included. The text is the
 //! vault's own, so the vault's common words are on the pages too.
 //!
@@ -323,14 +324,20 @@ const PAGES: usize = 20_000;
 const PAGE_BYTES: usize = 3 * 1024;
 const WINDOWS: usize = 400;
 const WINDOW_BYTES: usize = 64 * 1024;
+/// The windows of the worst case for choosing a page: each is a better match than the one
+/// before it, so every one enters the top 50 as it is read.
+const RISING: usize = 1_000;
+const RISING_WORD: &str = "zzrisingword";
 /// On every fifth page, and on no note.
 const PAGE_WORD: &str = "zzpageword";
-/// In every table window, and nowhere else.
+/// In every table window, from 1 to 40 times, and nowhere else.
 const WINDOW_WORD: &str = "zzwindowword";
 
-/// Give the index at `db` the extracted text of 200 PDFs of 100 pages and 40 tables of
-/// 10 windows, filled from the notes' own blocks. Each PDF gets a note of type
-/// `type_val` as its sidecar, so a property filter reaches it.
+/// Give the index at `db` the extracted text of 200 PDFs of 100 pages, 40 tables of 10
+/// windows and 100 tables of 10 rising windows, filled from the notes' own blocks. The
+/// first tables' windows are of 4 to 64 KiB and hold their word unevenly; the rising ones
+/// are all of 64 KiB. Each PDF gets a note of type `type_val` as its sidecar, so a
+/// property filter reaches it.
 fn add_extracted(db: &Path, type_val: &str) -> Result<(), String> {
     let fail = |e: rusqlite::Error| format!("extracted text: {e}");
     let mut conn = Connection::open(db).map_err(fail)?;
@@ -363,19 +370,14 @@ fn add_extracted(db: &Path, type_val: &str) -> Result<(), String> {
         text
     };
     let tx = conn.transaction().map_err(fail)?;
-    for (files, per_file, ext, mime, kind, bytes) in [
-        (
-            PAGES / 100,
-            100,
-            "pdf",
-            "application/pdf",
-            "para",
-            PAGE_BYTES,
-        ),
-        (WINDOWS / 10, 10, "csv", "text/csv", "table", WINDOW_BYTES),
+    let mut rising = 0;
+    for (files, per_file, stem, ext, mime, kind) in [
+        (PAGES / 100, 100, "x", "pdf", "application/pdf", "para"),
+        (WINDOWS / 10, 10, "x", "csv", "text/csv", "table"),
+        (RISING / 10, 10, "rise", "csv", "text/csv", "table"),
     ] {
         for file in 0..files {
-            let name = format!("x{file}.{ext}");
+            let name = format!("{stem}{file}.{ext}");
             let path = format!("zz-extracted/{name}");
             let sidecar = (ext == "pdf").then(|| sidecars.get(file)).flatten();
             tx.execute(
@@ -392,19 +394,24 @@ fn add_extracted(db: &Path, type_val: &str) -> Result<(), String> {
             )
             .map_err(fail)?;
             for n in 0..per_file {
-                let (marker, locator) = if ext == "pdf" {
+                let cells = || format!("Sheet1!A{}:D{}", n * 500 + 1, n * 500 + 500);
+                let (marker, bytes, locator) = if ext == "pdf" {
                     let marker = if n % 5 == 0 { PAGE_WORD } else { "" };
-                    (marker, format!("p:{}", n + 1))
+                    (marker.to_owned(), PAGE_BYTES, format!("p:{}", n + 1))
+                } else if stem == "rise" {
+                    rising += 1;
+                    let marker = [RISING_WORD].repeat(rising).join(" ");
+                    (marker, WINDOW_BYTES, cells())
                 } else {
-                    (
-                        WINDOW_WORD,
-                        format!("Sheet1!A{}:D{}", n * 500 + 1, n * 500 + 500),
-                    )
+                    // Spread over lengths and counts, the same in every run.
+                    let at = file * 10 + n;
+                    let marker = [WINDOW_WORD].repeat(1 + at * 17 % 40).join(" ");
+                    (marker, 4096 + at * 7919 % (WINDOW_BYTES - 4096), cells())
                 };
                 tx.execute(
                     "INSERT INTO blocks (note_id, ord, kind, text, locator)
                      VALUES (?1, ?2, ?3, ?4, ?5)",
-                    rusqlite::params![id, n, kind, fill(bytes, marker), locator],
+                    rusqlite::params![id, n as i64, kind, fill(bytes, &marker), locator],
                 )
                 .map_err(fail)?;
             }
@@ -457,7 +464,7 @@ fn extracted_rows(
         let reader = Reader::open(&copy).map_err(|e| e.to_string())?;
         let mut all = queries.to_vec();
         all.push(format!("{} [type:{type_val}]", queries[1]));
-        all.extend([PAGE_WORD.to_owned(), WINDOW_WORD.to_owned()]);
+        all.extend([PAGE_WORD, WINDOW_WORD, RISING_WORD].map(str::to_owned));
         for query in &all {
             let (n, blocks) = matching(&copy, query)?;
             rows.push(time(

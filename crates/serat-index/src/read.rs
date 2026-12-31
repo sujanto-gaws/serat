@@ -333,32 +333,40 @@ macro_rules! r1_field_filter {
     };
 }
 
-/// R1 (architecture §4.5, ruling of task #363). The page is chosen, and its snippets
-/// made, in the subquery; the block's file, a sidecar's asset (`a`) and an asset's
-/// sidecar (`s`, for its title) are joined outside it, for those rows only.
+/// R1 (architecture §4.5, ruling of task #363). The page is chosen, by id and rank alone,
+/// in `h`. `blocks_fts` is then read once more, with the same `MATCH`, and `snippet()`
+/// runs for the rows of the page only: made while choosing, it would also run for every
+/// row that enters the page and is pushed out later. The second read is one pass with
+/// `blocks_fts` leading; a probe of `rowid` for each row instead costs three times as much
+/// for two common terms. The block's file, a sidecar's asset (`a`) and an asset's
+/// sidecar (`s`, for its title) are joined for the rows of the page only.
 macro_rules! r1 {
     ($join:expr, $filter:expr) => {
         concat!(
-            "SELECT COALESCE(a.path, n.path),
+            "WITH h AS MATERIALIZED (
+             SELECT blocks_fts.rowid AS id, blocks_fts.rank AS rank
+               FROM blocks_fts",
+            $join,
+            " WHERE blocks_fts MATCH :fts",
+            $filter,
+            " ORDER BY blocks_fts.rank, blocks_fts.rowid LIMIT :limit OFFSET :offset)
+             SELECT COALESCE(a.path, n.path),
                     CASE WHEN n.kind = 'asset' THEN COALESCE(s.title, n.title)
                          ELSE COALESCE(n.title, a.title) END,
                     n.kind = 'asset' OR a.id IS NOT NULL,
                     CASE WHEN a.id IS NOT NULL THEN n.path END,
                     n.kind = 'asset',
                     b.id, b.ord, b.heading_path, b.byte_start, b.byte_end, b.locator,
-                    n.hash, h.snippet, h.rank, n.mtime, n.size
-               FROM (SELECT blocks_fts.rowid AS id,
-                            snippet(blocks_fts, 0, char(2), char(3), '…', 16) AS snippet,
-                            blocks_fts.rank AS rank
-                       FROM blocks_fts",
-            $join,
-            " WHERE blocks_fts MATCH :fts",
-            $filter,
-            " ORDER BY blocks_fts.rank, blocks_fts.rowid LIMIT :limit OFFSET :offset) h
-               JOIN blocks b ON b.id = h.id
-               JOIN notes n ON n.id = b.note_id
+                    n.hash,
+                    snippet(blocks_fts, 0, char(2), char(3), '…', 16), h.rank,
+                    n.mtime, n.size
+               FROM blocks_fts
+              CROSS JOIN h ON h.id = blocks_fts.rowid
+              CROSS JOIN blocks b ON b.id = h.id
+              CROSS JOIN notes n ON n.id = b.note_id
                LEFT JOIN notes a ON a.sidecar_path = n.path AND n.kind = 'note'
                LEFT JOIN notes s ON s.path = n.sidecar_path AND n.kind = 'asset'
+              WHERE blocks_fts MATCH :fts
               ORDER BY h.rank, h.id"
         )
     };
