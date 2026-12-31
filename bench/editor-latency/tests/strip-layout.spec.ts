@@ -45,6 +45,7 @@ function mock(scenario: Scenario): void {
     Object.assign(status, { refused_names: 3, not_local: 2, extraction: { state: "off", reason: "confinement_unavailable" } });
   }
   if (scenario === "unread") Object.assign(status, { unread_notes: 3 });
+  w.__status = status;
   const long = "a-single-unbroken-file-name-".repeat(5);
   const answers: Record<string, unknown> = {
     index_status: status,
@@ -1246,5 +1247,81 @@ for (const [what, target] of [["a cell", ".serat-query tbody td:nth-child(2)"], 
     await expect(page.getByTestId("refused-panel")).toHaveCount(0);
     await page.waitForTimeout(100);
     expect(await focusIn(page)).toBe("editor");
+  });
+}
+
+// "Search is behind" (#423; index-state-copy.md), TC-232: the item in the crowded strip and below the compact width.
+const fallBehind = async (page: Page, behind: string | null = "locked") => {
+  await page.evaluate((cause) => (window as any).__emit("index://status", { ...(window as any).__status, behind: cause }), behind);
+  await settled(page);
+};
+/** The not-saved line: its words and its width. */
+const notSaved = (page: Page) =>
+  page.locator(".statusbar .save-failure").evaluate((e) => ({ words: e.textContent, width: e.getBoundingClientRect().width }));
+const uncut = (page: Page, selector: string) => page.locator(selector).evaluate((e) => e.scrollWidth <= e.clientWidth);
+
+for (const scenario of ["notsaved", "all"] as const) {
+  test(`search behind: the strip stays usable at each width (${scenario})`, async ({ page }) => {
+    await open(page, scenario, 1280);
+    const toggle = page.getByTestId("behind-toggle");
+    for (const width of [1280, 1000, 720, 719, 640, 400, 240]) {
+      const at = `at ${width}`;
+      await fallBehind(page, null);
+      await resize(page, width);
+      const before = scenario === "notsaved" ? await notSaved(page) : null;
+      // Without the item: below the narrowest window the app is laid out for, some of the strip is outside anyway.
+      const wrong = (await strip(page)).wrong;
+      await fallBehind(page);
+      await expect(page.getByTestId("index-state"), at).toHaveCount(0);
+      expect((await strip(page)).wrong, at).toEqual(wrong);
+      if (width > 240) expect(wrong, at).toEqual([]);
+      if (before) {
+        // The same words, on screen, and never narrower than its 14em. The item before it is wider than
+        // "index: ready", so where both are cut it cannot also be exactly as wide as without it.
+        const after = await notSaved(page);
+        expect(after.words, at).toBe(before.words);
+        expect(after.width, at).toBeGreaterThanOrEqual(Math.min(before.width, 14 * 12) - 0.5);
+      }
+      await expect(toggle).toHaveAccessibleDescription("Search may miss your newest changes");
+      await expect(toggle).toHaveAttribute("title", /^Search may miss your newest changes/);
+      if (width >= 720) {
+        expect(await uncut(page, ".index-behind .index-off-what"), at).toBe(true);
+        const words = page.locator(".index-behind .index-off-words");
+        const floor = (await uncut(page, ".index-behind .index-off-words")) ? 0 : 14 * 12;
+        expect((await toggle.boundingBox())!.width, at).toBeGreaterThanOrEqual(floor - 0.5);
+        await expect(words).toBeVisible();
+        await expect(page.locator(".index-behind .index-off-what")).toHaveCSS("text-decoration-line", "underline");
+      } else {
+        await expect(toggle).toHaveAccessibleName("Search behind");
+        await expect(page.locator(".index-behind .index-off-words")).toBeHidden();
+        expect(await uncut(page, ".index-behind .index-off-short"), at).toBe(true);
+      }
+    }
+  });
+}
+
+for (const [width, height] of [[1280, 720], ...SMALL] as const) {
+  test(`search behind, ${width}x${height}: the panel is inside the window, by key, and follows a resize`, async ({ page }) => {
+    await open(page, "notsaved", width);
+    await resize(page, width, height);
+    await fallBehind(page, "read_only");
+    const toggle = page.getByTestId("behind-toggle");
+    const panel = page.getByTestId("behind-panel");
+    for (const key of ["Enter", "Space"]) {
+      await toggle.focus();
+      await page.keyboard.press(key);
+      await expect.poll(() => inside(page, "behind-panel", "behind-toggle"), { message: key }).toEqual([]);
+      await expect(panel).toHaveRole("dialog");
+      await expect(panel).toHaveAccessibleName("Search may miss your newest changes");
+      await page.keyboard.press("Escape");
+      await expect(panel).toBeHidden();
+      await expect(toggle).toBeFocused();
+    }
+    await toggle.click();
+    if (await panel.evaluate((e) => e.scrollHeight > e.clientHeight)) await scrollsTo(page, "behind-panel", "#behind-panel p:last-child");
+    for (const next of [1280, 720, 719, 400, width]) {
+      await resize(page, next, height);
+      await expect.poll(() => inside(page, "behind-panel", "behind-toggle"), { message: `at ${next}` }).toEqual([]);
+    }
   });
 }

@@ -109,10 +109,11 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", onPointerDown,
 </template>
 
 <style>
-/* One button, so the strip's line needs only its 14em; the compact rule of `.index-off` stands below that width. */
+/* One button, so the strip's line needs only its 14em. It takes spare room after the not-saved line, which is the
+   more important (grow 1000), and before the messages (1). The compact rule of `.index-off` stands below. */
 @media (min-width: 720px) {
   .statusbar .index-off.index-behind {
-    flex-basis: 14em;
+    flex: 30 1 14em;
   }
 }
 </style>
