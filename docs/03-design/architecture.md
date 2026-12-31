@@ -1415,9 +1415,9 @@ A rebuild is a status line, not a modal and not an error: *"Rebuilding index —
 
 The states and reasons in this section are the enum the front end renders; they are defined once, in `contracts/ipc.rs`, as `IndexState` and `RebuildReason`.
 
-##### Trying an unavailable index again (ruled 2026-12-31, task #394; not built)
+##### Trying an unavailable index again (ruled 2026-12-31, task #394; built, except the query block's part)
 
-Serves FR-VLT-04, NFR-REL-01, NFR-REL-02 and NFR-USE-02; C-02, ADR-0001, ADR-0015, ADR-0016. It is built after #388 and #389, whose `IndexError::InUse` and test holds it uses. What follows was read in the code at 3f5b0a8; nothing was run.
+Serves FR-VLT-04, NFR-REL-01, NFR-REL-02 and NFR-USE-02; C-02, ADR-0001, ADR-0015, ADR-0016. **Built:** the command, the steps, the watch and the folder check (8143749); the strip's button and panel, the palette command, and the lines of the search panel and the backlinks pane (b9f6afc). **Not built, waits for the owner** (editor work, plan §8 D1): the query block's own words, and its new run when the state or the reason for `Opening` changes. A block that was refused does run again at `Ready`, as before. The reasons below were read in the code at 3f5b0a8, before it was built.
 
 **Ruled: *Try again* starts the index again inside the open vault.** The vault is not closed or opened. The vault id stays, no `vault://opened` is sent, and the editor, its text, its undo history and its registered notes are not touched. Reopening the vault would close and rebuild a dozen parts that work, in order to replace the one that does not, and would cost the undo history.
 
@@ -1437,7 +1437,7 @@ Serves FR-VLT-04, NFR-REL-01, NFR-REL-02 and NFR-USE-02; C-02, ADR-0001, ADR-001
 **The steps of a try,** under `opening`, the lock that serialises open, switch and close:
 
 1. Answer `VaultNotFound` if no vault is open or `vault_id` is not the open one. Answer `Ok` and do nothing if the state is not `Unavailable`.
-2. Wait for the old actor's thread, if there is one. It published its last state as its last work, so this is immediate.
+2. Wait for the old actor's thread, if there is one. It published its last state as its last work, so this is immediate. The wait has the bound of a close all the same (`actor_deadline`): an actor held up past it is recorded in `DetachedWriters`, and the try goes on. If it still had the index lock, the lock would keep the new actor out.
 3. `SearchSlot::close`. A search that began before the failure may have left its connection there, and on Windows that connection would make every later try fail.
 4. `Extraction::resume`: a failed rebuild at run time leaves it paused.
 5. Ask the vault thread to start its watch again, then `owe_rescan`.
@@ -1449,7 +1449,7 @@ The command returns after step 6. The rest is the ordinary sequence of an open: 
 **A folder that went away and came back** (an unplugged drive, a remount; read in the code and in `notify` 8.2.0, not run). The watch is registered once, at the open. When the folder's drive goes, `notify` drops the watch and reports nothing we act on, and it does not come back with the drive. So a try could end `Ready` while every later change from outside is missed. And where the drive was mounted there may now be an empty folder, which would be indexed as an empty vault. Therefore:
 
 - **Is it the same folder?** `SeratIndexOpen` compares the root's `FileIdentity` with the open vault's, at an ordinary open as at a try. It asks **before every attempt to take the lock,** because `IndexLock::acquire` creates `.serat/` and the wait lasts up to 60 s, **and once more when it holds the lock,** before it opens or removes an index file. At a no it lets go of the lock and stops waiting. If the folder differs or is not there, the state is `Unavailable` and no index is made in it. *What remains:* a folder that goes between the question and `acquire` can leave an empty `.serat/` with a lock file in the mount point. Message for a different one: `the folder at this path is not the one that was opened; open the vault again`. Some remounts give the same drive a new identity. That case needs the vault reopened too, and with it #390 for unsaved text.
-- **When there is no identity to compare.** `Vault::open` reads the identity **twice** (once today). If the two differ, or one cannot be read, `Vault::identity()` is `None`: a folder whose identity is not steady, as on some network shares, must not be compared, or search would go off in a healthy vault at every open. Then the only question is whether there is a folder, so that a try can succeed. An empty mount point is then indexed as an empty vault. That loses no note (C-02), and the next open or try puts it right. If the vault has an identity and the folder's cannot be read now, the state is `Unavailable` with the system's message, and the next try asks again. Two missing values are never compared.
+- **When there is no identity to compare.** `Vault::open` reads the identity **twice**. If the two differ, or one cannot be read, `Vault::identity()` is `None`: a folder whose identity is not steady, as on some network shares, must not be compared, or search would go off in a healthy vault at every open. Then the only question is whether there is a folder, so that a try can succeed. An empty mount point is then indexed as an empty vault. That loses no note (C-02), and the next open or try puts it right. If the vault has an identity and the folder's cannot be read now, the state is `Unavailable` with the system's message, and the next try asks again. Two missing values are never compared.
 - **Not caught: an identity that changes later,** after two equal reads. The index then ends `Unavailable` in a healthy vault, with the message above. Opening the vault again takes the new identity and helps, unless it changes again between that opening and the lock. No note is touched. #399's token closes this for a vault that has one.
 - **Once #399's first cut is built,** its check (*When the vault folder goes away while the vault is open*, rule 1) takes the place of this comparison, at the same moments.
 - **Every try starts the watch again,** whatever the cause was. An equal identity does not show that the watch still lives, because the same drive usually returns with the same one. The vault thread does it at the top of its next turn: compare the identity, drop the old `Watcher`, start a new one on the same queue, then call `rescan_required` as after an overflow. The tree is then compared too, and nothing falls between the watch and the comparison. (That path does not read the open notes again; their saves are guarded by the hash, ADR-0016.) If the folder differs, it does neither. If the new watch cannot be started, that is reported as at an open, and the next try does it again.
@@ -1462,7 +1462,7 @@ The command returns after step 6. The rest is the ordinary sequence of an open: 
 - **The three files:** the writer and the checkpointer are joined when their owner is dropped, on errors too. All readers hold a lease, and a rebuild waits up to 10 s for them. The connection of step 3 is the one that could stay.
 - **What is on the disk** may be the old index, a part of the three files, or a half-built database (`state` is `building`). `open_or_rebuild` takes each as a reason to rebuild, or opens the index if it is good after all.
 
-*Open vault…* works for the same reasons. **No test shows any of this today:** `a_lock_held_past_the_bound_ends_in_unavailable_with_the_waited_text` stops at `Unavailable`, and the Windows test that comes with #388 goes on with a handle it was given back.
+*Open vault…* works for the same reasons. The tests are TC-211 for what a failure leaves behind, and TC-209 for the try after it (`docs/05-testing/test-plan.md`).
 
 **The command.** `retry_index(args: RetryIndexArgs { vault_id: String }) -> Result<(), IpcError>`.
 
@@ -1475,18 +1475,18 @@ The command returns after step 6. The rest is the ordinary sequence of an open: 
 
 **The messages** must not say that the state lasts. The panel says the rest. In `crates/serat-app/src/index.rs`:
 
-| Today | Becomes |
+| Before | Now |
 |---|---|
 | `held_gave_up_message` | `Another Serat session still had this vault's index open after waiting {n} seconds.` |
 | "the index could not be opened or rebuilt: … for the rest of this session" | `the index could not be opened or rebuilt: {err}` |
 | "could not reopen the vault to check its index: … if the underlying problem clears" | `the vault folder could not be opened to check its index: {err}` |
 | "the rebuild failed; … for the rest of this session" (`map_open_status`) | `the rebuild of the index failed` |
 
-**The panes while another session holds the lock.** `Building the index — search available shortly` is not true then: nothing is being built, and the wait can last 60 s. For `Opening { reason: IndexHeldByAnotherProcess }` the search panel, the backlinks pane and the query block need a line of their own. The reason is on the wire already. The words, for every index state, are in `ui/index-state-copy.md`, *Panes and query blocks*.
+**The panes while another session holds the lock.** `Building the index — search available shortly` is not true then: nothing is being built, and the wait can last 60 s. For `Opening { reason: IndexHeldByAnotherProcess }` the search panel and the backlinks pane have a line of their own; the query block's is not built. The reason is on the wire already. The words, for every index state, are in `ui/index-state-copy.md`, *Panes and query blocks*.
 
 **Rejected:** reopening the vault, for the reasons above. Calling `rebuild_index`: it needs a handle, which this state does not have, it always rebuilds, and it runs outside the `ActorCell` (its TODO of #96). Trying again on a timer: the rule at the top of this section.
 
-**Briefs for task #394.**
+**Briefs for task #394.** Done, and kept as the list of what the tests must show. Two points differ. In (8), the swap directly after the lock is taken runs on Unix only, because Windows refuses to move a folder with an open file in it; that a refusal under the lock touches no index file is tested on every system in serat-index. And no test of the page yet shows that the text, the selection and undo are the same after a try.
 
 - **tauri-app-dev** (`crates/serat-app`, `contracts/ipc.rs`): the command and the steps above, the watch and the identity check included; the four messages; the doc comments that say "for the rest of this session", "until you reopen the vault" and "failed twice in one session". Tests, in serat-app on Linux and Windows:
   - (1) The open ends `Unavailable` because a file is held (`hold_against_removal`) while the index needs a rebuild. Released, `retry_index`: `Ready`. The vault id is the same, no `vault://opened` was sent, a note registered before is still registered, and one `index://changed` came after `Ready`. The first status after the press is `Opening`, also when a check's problem count was set.
@@ -1574,7 +1574,7 @@ Serves FR-VLT-01, FR-VLT-04, NFR-REL-01, NFR-USE-02 and NFR-PRF-03; C-02, ADR-00
 | The `.gitignore` offer (`append_gitignore_entry`) | The check before it reads, and again directly before the rename: in an empty folder a missing file looks the same twice. At a no: `Io`, nothing written, and the offer stays | First |
 | `.serat/prefs.json` (the declined offer) and `.serat/history.json` (the switcher) | The check before `.serat/` is created, and before the rename. At a no the declined offer answers `Io`, and the offer comes again. The history stays in memory and goes with the next write | First |
 | The token file | Rule 4 | First |
-| The index lock, a rebuild, and what the index writes | *Trying an unavailable index again*, its question before each attempt and under the lock | #394 |
+| The index lock, a rebuild, and what the index writes | *Trying an unavailable index again*, its question before each attempt and under the lock, at an open and at a try. A rebuild while the index is in use (after the background check finds damage) does not ask; rule 3 keeps it from starting while the folder is lost | #394 (built); the rebuild in use: second |
 | The extraction cache | The check before it creates a folder | Second |
 | P2: `write_field` and its copy in `.serat/prewrite/` (ADR-0008 Amendment 1) | As the two write paths above, for the copy and for the note | With C.1 |
 
@@ -1677,7 +1677,7 @@ The folder's words take the place of `Search is off; your notes are not affected
 | Rules | 1 without the walks, the token of 4, and what 5 needs of them | 1 for the walks, 2, 3, the return of 4, the last two rows of 5, 6 |
 | Needs | **Not #394, #374 or #390** | The first cut, and #394 |
 | Editor | No change is needed for safety. With the page's part of the save path (`app/src/save`), the line says `not saved: the vault folder is not there`, or `is not recognised` | The parts named below |
-| Leaves open | What rule 1 names. A dead watch after the return. A rebuild or a rescan of a lost folder can drop rows from the index; the next open's catch-up puts them back. Until #394 is built the index can be made in the wrong place. No words of its own for the user, and no *This is my vault* | What this section calls not covered |
+| Leaves open | What rule 1 names. A dead watch after the return. A rebuild or a rescan of a lost folder can drop rows from the index; the next open's catch-up puts them back. An open and a try make no index in a folder known to be another one (#394, built), but a rebuild while the index is in use does not ask. No words of its own for the user, and no *This is my vault* | What this section calls not covered |
 
 In the second cut:
 
@@ -2564,7 +2564,7 @@ A path in the Where column marked *(planned)* names a repo-ready file **that is 
 | Editor: decorations, link resolution and embeds, preview sanitiser, split preview, command registry, NFR-PRF-02 measurement, scroll ownership and margins | §9.3, threat-model.md T-09 | FR-EDT-01, FR-EDT-02, FR-EDT-03, FR-EDT-10, FR-NAV-06, NFR-PRF-02, NFR-USE-01, NFR-CMP-01, NFR-SEC-01 |
 | Creating a note or folder: a note through `write_file` with `base_hash: None` (the only use ADR-0016 leaves it), a name unique in its folder chosen by the front end (a clash is `StaleHash`, never an overwrite); a folder through `create_folder` (one directory, parent must exist, idempotent, T-07's `VaultPath` boundary, ignored directories refused); both appear in the tree through ADR-0015's live `Upsert`, with no rebuild or rescan | ADR-0016 §2, ADR-0015 §2, contracts/ipc.rs (`write_file`, `create_folder`), threat-model.md T-07 | FR-VLT-11, C-01, NFR-CMP-01 |
 | Extraction state in `IndexStatus.extraction` (additive; `on`, `off` or `unavailable` with a reason) and the queue's start, stop and cache clean-up (task #294) | §7.5, `contracts/ipc.rs` `ExtractionStatus`, `ui/index-state-copy.md` | FR-BIN-07, FR-BIN-10, NFR-PRF-09, NFR-REL-03, NFR-USE-03 |
-| Trying an unavailable index again without reopening the vault: command `retry_index` (task #394; not built) | §3.4 *Trying an unavailable index again*, ADR-0001, ADR-0012, ADR-0015 §2, `ui/index-state-copy.md` | FR-VLT-04, NFR-REL-01, NFR-REL-02, NFR-USE-02 |
+| Trying an unavailable index again without reopening the vault: command `retry_index`, the strip's button and the palette command (task #394; built, except the query block's words and its new run when the state or the reason for `Opening` changes, which wait for the owner) | §3.4 *Trying an unavailable index again*, ADR-0001, ADR-0012, ADR-0015 §2, `ui/index-state-copy.md` | FR-VLT-04, NFR-REL-01, NFR-REL-02, NFR-USE-02 |
 | The vault folder goes away while the vault is open: no "not found" and no write unless the folder is the vault's, a check once a second, the index closed, the return recognised by the folder's identity or a token (task #399; not built, waits for the owner under D1) | §3.4 *When the vault folder goes away while the vault is open*, ADR-0001, ADR-0015, ADR-0016 §2 | FR-VLT-01, FR-VLT-04, NFR-REL-01, NFR-USE-02, NFR-PRF-03 |
 | Cold-start path and phase budgets       | §3.4                       | NFR-PRF-01, FR-VLT-01                                                         |
 | Which vault an event belongs to: `BootInfo::vault_id` at launch, event `vault://opened` before any other event for a later open (task #79) | §3.4 *Which vault an event belongs to*, contracts/ipc.rs (`BootInfo`, `VAULT_OPENED_EVENT`), ADR-0012, ADR-0015, ADR-0016 | FR-VLT-01, FR-VLT-04, FR-VLT-05, NFR-REL-01 |

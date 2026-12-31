@@ -211,7 +211,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="overlay-scrim" data-testid="quick-switcher" @mousedown.self="dismiss">
+  <div class="overlay-scrim" data-testid="quick-switcher" @mousedown.self.prevent="dismiss">
     <div ref="card" class="overlay-card" @focusout="onFocusout">
       <input
         ref="input"
