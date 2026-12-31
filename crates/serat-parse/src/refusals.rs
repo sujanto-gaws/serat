@@ -81,10 +81,12 @@ fn quote_len(text: &str) -> Option<usize> {
 }
 
 /// The report of a line that [`split_key_value`](crate::frontmatter::split_key_value)
-/// refused because of its key: `due date: x`, `a.b: x` or `"due": x`.
+/// refused because of its key: `due date: x`, `a.b: x`, `a/b: x` or `"due": x`. A key
+/// is what a `:` followed by a space, or ending the line, comes after.
 pub(crate) fn key(line: &str) -> Option<RefusedValue> {
     let (_, text) = content(line)?;
-    if is_item_marker(text) {
+    // `{`, `[`, `}` and `]` open or close a flow collection, not a key.
+    if is_item_marker(text) || text.starts_with(['{', '[', '}', ']']) {
         return None;
     }
     // A mapping's colon is followed by a space, or ends the line.
@@ -105,6 +107,8 @@ pub(crate) fn key(line: &str) -> Option<RefusedValue> {
             RefusedKey::Space
         } else if name.contains('.') {
             RefusedKey::Dot
+        } else if !name.is_empty() {
+            RefusedKey::Other
         } else {
             return None;
         };

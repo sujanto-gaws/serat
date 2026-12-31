@@ -54,7 +54,7 @@ impl RefusalReason {
 }
 
 /// Why a key itself gives no field. A quoted key is ruled to be reported as
-/// [`RefusalReason::Syntax`]; a space or a dot is told apart here so that it can be
+/// [`RefusalReason::Syntax`]; the others are told apart here so that they can be
 /// counted while the owner decides (PRD v1.26, open questions).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -65,6 +65,8 @@ pub enum RefusedKey {
     Dot,
     /// `"due":`
     Quoted,
+    /// `a/b:`, `a(b):`: another character, with no space or dot.
+    Other,
 }
 
 /// One frontmatter key whose value was refused or read only in part.

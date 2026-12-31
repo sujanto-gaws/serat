@@ -266,6 +266,55 @@ fn a_key_with_a_space_a_dot_or_quotes_gives_no_field_and_is_told_apart() {
     }
 }
 
+#[test]
+fn a_key_with_any_other_character_is_counted_and_text_with_a_colon_is_not() {
+    for name in ["a/b", "a(b)", "a&b", "a+b", "50%", "<<", "a/b:c", "(x)"] {
+        for yaml in [format!("{name}: 1\n"), format!("{name}:\r\n  - x\r\n")] {
+            let note = parse(&yaml);
+            assert_eq!(note.refused.len(), 1, "{yaml:?}");
+            assert_eq!(
+                (note.refused[0].key.as_str(), note.refused[0].bad_key),
+                (name, Some(RefusedKey::Other)),
+                "{yaml:?}"
+            );
+        }
+    }
+    for yaml in [
+        // URLs and other colons with no space after them.
+        "https://example.com/a?b=c\n",
+        "k: https://example.com/a: b\n",
+        "k:\n  - https://example.com\n",
+        "mailto:a@b.c\n",
+        "a/b:1\n",
+        // Colons inside a value, on its line or below it.
+        "k: see (a/b): then\n",
+        "k: \"x (y): z\"\n",
+        "k: [a, \"(b): c\"]\n",
+        // Flow syntax and a comment.
+        "{a/b: 1}\n",
+        "]: x\n",
+        "# a/b: c\n",
+        ": x\n",
+    ] {
+        assert!(
+            parse(yaml).refused.iter().all(|r| r.bad_key.is_none()),
+            "{yaml:?}"
+        );
+    }
+    // Below a value the line is that value's, and is not counted as a key.
+    for yaml in [
+        "k: |\n  see (a/b): then\n",
+        "k: one\n  see (a/b): then\n",
+        "k: \"one\n  see (a/b): then\"\n",
+        "k:\n  see (a/b): then\n",
+    ] {
+        assert!(
+            parse(yaml).refused.iter().all(|r| r.bad_key.is_none()),
+            "{yaml:?}"
+        );
+    }
+}
+
 /// Today's behaviour, confirmed here and reported, not fixed: a line below a value is
 /// read as a key of its own. **#379 turns these round** in `INDEX_VERSION` 20, when
 /// the fields and the type below must all be absent.

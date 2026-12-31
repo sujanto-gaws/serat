@@ -21,5 +21,6 @@ line, which holds your folder's path.
   lines loses the whole list.
 - "False keys" are lines below a value that Serat reads today as properties of their
   own.
-- Lines under a key with a space, a dot or quotes are not counted by reason. A key
-  with another character Serat does not accept, such as `/` or `(`, is not counted.
+- Lines under a key that Serat does not accept are not counted by reason.
+- "Possible keys": a line of a quoted or `[...]` value that continues without
+  indentation can look like a key, and is then counted as one.
