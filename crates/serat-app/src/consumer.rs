@@ -255,7 +255,13 @@ struct Stoppable<'a> {
     stop: &'a AtomicBool,
     /// Set for a catch-up, whose waits for leased files share one allowance.
     bulk: Option<BulkRead<'a>>,
+    /// Run once, before the next file is read.
+    #[cfg(test)]
+    before_load: &'a Mutex<Option<LoadHook>>,
 }
+
+#[cfg(test)]
+type LoadHook = Box<dyn FnOnce(&Vault) + Send>;
 
 impl NoteSource for Stoppable<'_> {
     fn entries(&self) -> Result<Vec<SourceEntry>, VaultError> {
@@ -268,6 +274,13 @@ impl NoteSource for Stoppable<'_> {
                 path: path.to_string(),
                 message: "the vault is closing".to_owned(),
             });
+        }
+        #[cfg(test)]
+        {
+            let hook = self.before_load.lock().expect("hook").take();
+            if let Some(hook) = hook {
+                hook(self.vault);
+            }
         }
         match &self.bulk {
             Some(bulk) => bulk.load(path),
@@ -562,6 +575,8 @@ pub struct Indexer {
     /// The catch-up found no index handle yet and owes a rescan; the hook runs once that
     /// rescan has run (task #69), so an unclean open cannot skip its background check.
     hook_owed: AtomicBool,
+    #[cfg(test)]
+    before_load: Mutex<Option<LoadHook>>,
 }
 
 impl std::fmt::Debug for Indexer {
@@ -585,6 +600,8 @@ impl Indexer {
             activity: Arc::new(crate::quick_check::Activity::new()),
             after_catch_up: Mutex::new(None),
             hook_owed: AtomicBool::new(false),
+            #[cfg(test)]
+            before_load: Mutex::new(None),
         }
     }
 
@@ -620,6 +637,8 @@ impl Indexer {
             vault: &self.vault,
             stop: &self.stop,
             bulk: None,
+            #[cfg(test)]
+            before_load: &self.before_load,
         }
     }
 
@@ -956,6 +975,7 @@ impl Indexer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serat_core::IndexWriter as _;
     use serat_index::IndexHandle;
 
     fn vault_dir(name: &str) -> std::path::PathBuf {
@@ -1088,19 +1108,24 @@ mod tests {
         indexer.catch_up(&walk(&indexer));
         let announced = seen.lock().expect("seen").len();
 
-        std::fs::write(dir.join("a.md"), "# a, saved by us\n").expect("edit");
-        let hash = indexer.vault.read(&p("a.md")).expect("read").meta.hash;
-        // The save path recorded this (path, hash) after its own submit.
-        indexer.vault.echo().record(&p("a.md"), hash);
+        // The save is made after the round has read its rows: committed before it, the
+        // hash gate alone would skip the file.
+        let (slot, saved) = (Arc::clone(&indexer.slot), dir.join("a.md"));
+        *indexer.before_load.lock().expect("hook") = Some(Box::new(move |vault: &Vault| {
+            std::fs::write(&saved, "# a, saved by us\n").expect("edit");
+            let slot = slot.lock().expect("slot");
+            let handle = slot.as_ref().expect("handle");
+            handle
+                .apply(vault, &CommonMarkParser::new(), vault, &p("a.md"))
+                .expect("apply");
+            // A second index of the file would then be a commit of its own.
+            handle.writer().flush().expect("flush");
+        }));
         indexer.index_paths(&[p("a.md")]);
         assert_eq!(
             seen.lock().expect("seen").len(),
-            announced,
-            "the echo was consumed"
-        );
-        assert!(
-            hash_of(&dir, "a.md").is_none_or(|h| h != hash.to_hex()),
-            "nothing was submitted for the echo"
+            announced + 1,
+            "the save's commit is the only one"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
