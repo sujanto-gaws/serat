@@ -304,6 +304,13 @@ fn serve(
                 .or_default()
                 .push(ms);
         }
+        // And backlinks reads that brought no list: an error, or an index that is not ready.
+        if command == "backlinks" && result["kind"] != "ready" {
+            guard
+                .entry("backlinks.refused".to_owned())
+                .or_default()
+                .push(ms);
+        }
         // A refused save stops part-way; its partial phases would skew the table.
         if result.get("__error").is_none() {
             for (index, phase) in phases.iter().enumerate() {

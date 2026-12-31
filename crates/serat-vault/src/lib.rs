@@ -27,6 +27,20 @@
 
 mod atomic;
 pub mod diff;
+/// How long a read waits for another process to give up its lease on a file.
+const LEASE_WAIT: Duration = Duration::from_secs(5);
+
+/// How long all the reads of one rebuild or catch-up wait together ([`BulkRead`]).
+const BULK_LEASE_WAIT: Duration = Duration::from_secs(10);
+
+/// The files whose reading gave up on a lease, and when first, by vault root. For the
+/// whole process, because the open of an index reads through a [`Vault`] of its own.
+static LEASED: Mutex<BTreeMap<PathBuf, BTreeMap<String, Instant>>> = Mutex::new(BTreeMap::new());
+
+fn leased_files() -> std::sync::MutexGuard<'static, BTreeMap<PathBuf, BTreeMap<String, Instant>>> {
+    LEASED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Whether the `test-hooks` feature is compiled in. serat-app asserts it is not in a
 /// release build, as it does for serat-index.
 pub const TEST_HOOKS: bool = cfg!(feature = "test-hooks");
@@ -58,10 +72,12 @@ pub mod watch;
 #[cfg(test)]
 mod write_race_tests;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::ops::ControlFlow;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use serat_core::verbatim::strip_verbatim;
 use serat_core::{
@@ -334,20 +350,86 @@ impl Vault {
         if let (Hydrate::No, Some(meta)) = (hydrate, before) {
             self.refuse_not_local(rel, meta)?;
         }
-        self.open_tested(absolute, rel, fs::OpenOptions::new().read(true), hydrate)
+        self.open_tested(absolute, rel, 0, hydrate, &mut LEASE_WAIT.clone())
     }
 
     /// The body of the gate: open, then test the handle before any byte is read.
+    ///
+    /// Only a regular file is read (task #388). Opening a named pipe waits for a
+    /// writer, so a reading that never downloads opens with `O_NONBLOCK`; one that may
+    /// download asks before the open instead, leaving the open a sync client sees as it
+    /// was. A file swapped for a pipe between that question and that open can still
+    /// hang it: accepted, the window is small and the vault's owner would have to do it.
+    ///
+    /// `O_NONBLOCK` also refuses at once an ordinary file another process holds a
+    /// lease on (Samba's kernel oplocks), where a blocking open would wait for the
+    /// holder. That is retried for [`LEASE_WAIT`]. A second, blocking open was not
+    /// chosen: it waits as long as the holder likes, up to the kernel's break time (45
+    /// s by default), and for ever if the file has become a pipe.
+    ///
+    /// `left` is what the caller still allows for such waits: the time waited is taken
+    /// from it, and a file given up on is noted for [`Vault::leased_since`].
     fn open_tested(
         &self,
         absolute: &Path,
         rel: &str,
-        options: &fs::OpenOptions,
+        custom_flags: i32,
         hydrate: Hydrate,
+        left: &mut Duration,
     ) -> Result<(fs::File, fs::Metadata), VaultError> {
         let io = |err: std::io::Error| VaultError::io(rel, &err);
-        let file = self.open_counted(absolute, options).map_err(io)?;
+        let not_regular = || io(std::io::Error::other("not a regular file"));
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            let nonblock = if hydrate == Hydrate::No {
+                libc::O_NONBLOCK
+            } else {
+                0
+            };
+            std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, custom_flags | nonblock);
+        }
+        #[cfg(not(unix))]
+        let _ = custom_flags;
+        if hydrate == Hydrate::Yes && fs::metadata(absolute).is_ok_and(|stat| !stat.is_file()) {
+            return Err(not_regular());
+        }
+        let asked = Instant::now();
+        let mut pause = Duration::from_millis(1);
+        let limit = LEASE_WAIT.min(*left);
+        let mut waited = false;
+        let opened = loop {
+            match self.open_counted(absolute, &options) {
+                Err(err)
+                    if err.kind() == std::io::ErrorKind::WouldBlock
+                        && asked.elapsed() < limit
+                        && fs::metadata(absolute).is_ok_and(|stat| stat.is_file()) =>
+                {
+                    std::thread::sleep(pause);
+                    pause = (pause * 2).min(Duration::from_millis(50));
+                    waited = true;
+                }
+                opened => break opened,
+            }
+        };
+        if waited {
+            *left = left.saturating_sub(asked.elapsed());
+        }
+        let file = opened.map_err(|err| {
+            if err.kind() == std::io::ErrorKind::WouldBlock {
+                leased_files()
+                    .entry(self.root.clone())
+                    .or_default()
+                    .entry(rel.to_owned())
+                    .or_insert_with(Instant::now);
+            }
+            io(err)
+        })?;
         let stat = file.metadata().map_err(io)?;
+        if !stat.is_file() {
+            return Err(not_regular());
+        }
         if hydrate == Hydrate::No {
             self.refuse_not_local(rel, &stat)?;
         }
@@ -425,8 +507,9 @@ impl Vault {
 
     /// The echo suppressor the watcher consults.
     ///
-    /// The watcher asks it whether an event carries bytes we just indexed:
-    /// `if vault.echo().take_echo(&path, loaded.meta.hash) { skip }` after the hash gate.
+    /// The consumer of the watcher's events asks it, before the hash gate, whether a
+    /// file holds bytes the save path submitted: `take_echo(&path, loaded.meta.hash)`.
+    /// It skips the file only if the index's row holds them too (task #406).
     /// Recording an entry is [`EchoGuard::record_echo`], which `Vault` implements
     /// below — callers that write through the index's save path use that trait object
     /// rather than reaching in here directly.
@@ -526,14 +609,14 @@ impl Vault {
         rel: &str,
         custom_flags: i32,
     ) -> Result<fs::File, VaultError> {
-        let mut options = fs::OpenOptions::new();
-        options.read(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, custom_flags);
-        #[cfg(not(unix))]
-        let _ = custom_flags;
-        self.open_tested(absolute, rel, &options, Hydrate::No)
-            .map(|(file, _)| file)
+        self.open_tested(
+            absolute,
+            rel,
+            custom_flags,
+            Hydrate::No,
+            &mut LEASE_WAIT.clone(),
+        )
+        .map(|(file, _)| file)
     }
 
     /// Whether the file's bytes are on this machine, without reading it (ADR-0018 item
@@ -674,7 +757,13 @@ impl Vault {
     /// As [`Vault::read`], without `NotLocal`.
     pub fn read_hydrating(&self, path: &VaultPath) -> Result<LoadedNote, VaultError> {
         refuse_index_dir(path)?;
-        self.read_via(path, Hydrate::Yes, || {}, |file| file)
+        self.read_via(
+            path,
+            Hydrate::Yes,
+            &mut LEASE_WAIT.clone(),
+            || {},
+            |file| file,
+        )
     }
 
     /// Download a file the user explicitly opened (ADR-0018 item 5), without holding it
@@ -739,7 +828,13 @@ impl Vault {
         path: &VaultPath,
         after_stat: impl FnOnce(),
     ) -> Result<LoadedNote, VaultError> {
-        self.read_via(path, Hydrate::No, after_stat, |file| file)
+        self.read_via(
+            path,
+            Hydrate::No,
+            &mut LEASE_WAIT.clone(),
+            after_stat,
+            |file| file,
+        )
     }
 
     /// [`Vault::read_hooked`] reading through `wrap(file)`, so a test can hand the read
@@ -752,6 +847,7 @@ impl Vault {
         &self,
         path: &VaultPath,
         hydrate: Hydrate,
+        left: &mut Duration,
         after_stat: impl FnOnce(),
         wrap: impl FnOnce(fs::File) -> R,
     ) -> Result<LoadedNote, VaultError> {
@@ -761,7 +857,10 @@ impl Vault {
         // mtime beside the new hash, which the next mtime comparison catches. The
         // other order records the new mtime beside the old hash and hides the change.
         let io = |err: std::io::Error| VaultError::io(path.as_str(), &err);
-        let (file, stat) = self.open_bytes(&absolute, path.as_str(), meta.as_ref(), hydrate)?;
+        if let (Hydrate::No, Some(meta)) = (hydrate, meta.as_ref()) {
+            self.refuse_not_local(path.as_str(), meta)?;
+        }
+        let (file, stat) = self.open_tested(&absolute, path.as_str(), 0, hydrate, left)?;
         let mut file = wrap(file);
         after_stat();
         let mut bytes = Vec::with_capacity(usize::try_from(stat.len()).unwrap_or(0));
@@ -1997,12 +2096,66 @@ impl serat_core::NoteSource for Vault {
         // old rules during the watcher's window, or a path from a stale queue, is
         // answered as gone, so the consumer removes the row rather than re-adding it.
         // `read` itself is not restricted: the editor may open an ignored note.
+        self.load_within(path, &mut LEASE_WAIT.clone())
+    }
+}
+
+/// The vault as the source of one rebuild or catch-up: however many of its files are
+/// leased, the reads wait [`BULK_LEASE_WAIT`] in all and then stop waiting. Make a new
+/// one for each.
+#[derive(Debug)]
+pub struct BulkRead<'a> {
+    vault: &'a Vault,
+    left: Mutex<Duration>,
+}
+
+impl serat_core::NoteSource for BulkRead<'_> {
+    fn entries(&self) -> Result<Vec<serat_core::SourceEntry>, VaultError> {
+        self.vault.walk()
+    }
+
+    fn load(&self, path: &VaultPath) -> Result<LoadedNote, VaultError> {
+        let mut left = self.left.lock().unwrap_or_else(PoisonError::into_inner);
+        self.vault.load_within(path, &mut left)
+    }
+}
+
+impl Vault {
+    /// See [`BulkRead`].
+    #[must_use]
+    pub fn bulk(&self) -> BulkRead<'_> {
+        BulkRead {
+            vault: self,
+            left: Mutex::new(BULK_LEASE_WAIT),
+        }
+    }
+
+    fn load_within(&self, path: &VaultPath, left: &mut Duration) -> Result<LoadedNote, VaultError> {
+        // The index never holds what the ignore file hides (see `NoteSource::load`).
         if self.ignore.user_ignores_path(path.as_str()) {
             return Err(VaultError::NotFound {
                 path: path.as_str().to_owned(),
             });
         }
-        self.read(path)
+        self.read_via(path, Hydrate::No, left, || {}, |file| file)
+    }
+
+    /// The files whose reading gave up on another process's lease, once the first of
+    /// them did so `age` ago or longer; they are forgotten here. Nothing tells us when
+    /// a lease ends, so the caller reads them again from time to time.
+    #[must_use]
+    pub fn leased_since(&self, age: Duration) -> Vec<VaultPath> {
+        let mut leased = leased_files();
+        let due = |files: &BTreeMap<String, Instant>| files.values().any(|at| at.elapsed() >= age);
+        if !leased.get(&self.root).is_some_and(due) {
+            return Vec::new();
+        }
+        leased
+            .remove(&self.root)
+            .unwrap_or_default()
+            .into_keys()
+            .filter_map(|path| VaultPath::new(&path).ok())
+            .collect()
     }
 }
 

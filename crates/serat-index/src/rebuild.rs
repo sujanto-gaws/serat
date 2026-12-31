@@ -159,19 +159,122 @@ pub(crate) fn rebuild_locked(
     _lock: &crate::lock::IndexLock,
     removal: Removal,
 ) -> Result<RebuildReport, IndexError> {
-    let path = index_path(index_dir);
+    remove_index(&index_path(index_dir)).map_err(|failed| failed.error)?;
+    build_locked(source, parser, vault_root, index_dir, queue_depth, removal)
+}
 
-    // ADR-0002: there is no repair, so an existing index is removed rather than
-    // reconciled. Deleting the WAL and shared-memory files too, because leaving them
-    // beside a new database is how a rebuild inherits the state it was meant to
-    // discard.
-    // `removal` says nobody reads them, and the writer is gone (task #389).
-    for suffix in ["", "-wal", "-shm"] {
+/// How long one rebuild keeps trying to remove files another program holds open. It is
+/// for a scanner or a backup that reads a file the moment the writer closes it; the
+/// length is a guess, not a measurement. Saves and closing do not wait on it: the
+/// handle is out of the application's slot while it runs.
+const REMOVE_LIMIT: Duration = Duration::from_secs(2);
+
+const REMOVE_EVERY: Duration = Duration::from_millis(50);
+
+/// [`remove_index`] failed.
+pub(crate) struct NotRemoved {
+    pub(crate) error: IndexError,
+    /// `index.db` is still there, and whole: nothing that holds a commit has gone.
+    pub(crate) db_left: bool,
+}
+
+/// ADR-0002: there is no repair, so an existing index is removed rather than
+/// reconciled. The WAL and shared-memory files too, because leaving them beside a new
+/// database is how a rebuild inherits the state it was meant to discard.
+///
+/// With no `-wal`, or an empty one, as a writer that closed cleanly leaves, `index.db`
+/// holds everything and goes last: whichever file cannot be removed, the index still
+/// opens. A `-wal` with commits in it belongs to `index.db`, which then goes first.
+///
+/// The caller has stopped the writer and holds the [`Removal`] (task #389).
+pub(crate) fn remove_index(path: &Path) -> Result<(), NotRemoved> {
+    let started = Instant::now();
+    let order = match std::fs::metadata(path.with_file_name("index.db-wal")) {
+        Ok(wal) if wal.len() == 0 => ["-shm", "-wal", ""],
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => ["-shm", "-wal", ""],
+        _ => ["", "-wal", "-shm"],
+    };
+    let mut db_left = true;
+    for suffix in order {
         let victim = path.with_file_name(format!("index.db{suffix}"));
-        if victim.exists() {
-            std::fs::remove_file(&victim).map_err(|err| not_removed(&victim, &err))?;
+        loop {
+            match remove_once(&victim) {
+                Ok(()) => break,
+                Err(IndexError::InUse { .. }) if started.elapsed() < REMOVE_LIMIT => {
+                    std::thread::sleep(REMOVE_EVERY);
+                }
+                Err(error) => return Err(NotRemoved { error, db_left }),
+            }
+        }
+        db_left &= !suffix.is_empty();
+    }
+    Ok(())
+}
+
+fn remove_once(victim: &Path) -> Result<(), IndexError> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    if hold::is_held(victim) {
+        return Err(IndexError::InUse {
+            message: format!("could not remove {}: held by a test", victim.display()),
+        });
+    }
+    if !victim.exists() {
+        return Ok(());
+    }
+    std::fs::remove_file(victim).map_err(|err| not_removed(victim, &err))
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+pub use hold::{Held, hold_against_removal};
+
+/// What a program outside this process does on Windows by holding a file open, on every
+/// platform.
+#[cfg(any(test, feature = "test-hooks"))]
+mod hold {
+    use std::collections::BTreeSet;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
+    use crate::in_use::key;
+
+    static HELD: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+    fn held() -> MutexGuard<'static, BTreeSet<PathBuf>> {
+        HELD.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn is_held(file: &Path) -> bool {
+        held().contains(&key(file))
+    }
+
+    /// `file` cannot be removed until this drops.
+    #[derive(Debug)]
+    pub struct Held(PathBuf);
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            held().remove(&self.0);
         }
     }
+
+    /// See [`Held`].
+    #[must_use]
+    pub fn hold_against_removal(file: &Path) -> Held {
+        held().insert(key(file));
+        Held(key(file))
+    }
+}
+
+/// [`rebuild_locked`] once the old files are gone.
+pub(crate) fn build_locked(
+    source: &dyn NoteSource,
+    parser: &dyn NoteParser,
+    vault_root: &Path,
+    index_dir: &Path,
+    queue_depth: usize,
+    removal: Removal,
+) -> Result<RebuildReport, IndexError> {
+    let path = index_path(index_dir);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|err| IndexError::Corrupt {
             message: format!("could not create {}: {err}", parent.display()),

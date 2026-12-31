@@ -178,6 +178,11 @@ impl Vault {
                 if file_type.is_symlink() {
                     continue;
                 }
+                // As the walk: a named pipe, socket or device is not listed, and there is
+                // no entry in `refusals()` for it (task #388; accepted).
+                if !(file_type.is_file() || file_type.is_dir()) {
+                    continue;
+                }
                 let name = entry.file_name().to_string_lossy().into_owned();
                 let is_dir = file_type.is_dir();
                 if is_dir && self.ignore_rules().is_ignored_dir(&name) {

@@ -434,6 +434,7 @@ fn a_failed_or_interrupted_read_is_an_error_never_zero_bytes() {
             let result = vault.read_via(
                 &path,
                 crate::Hydrate::No,
+                &mut super::LEASE_WAIT.clone(),
                 || {},
                 |inner| FailsAfter { inner, good, kind },
             );
@@ -449,6 +450,7 @@ fn a_failed_or_interrupted_read_is_an_error_never_zero_bytes() {
         .read_via(
             &path,
             crate::Hydrate::No,
+            &mut super::LEASE_WAIT.clone(),
             || {},
             |inner| FailsAfter {
                 inner,

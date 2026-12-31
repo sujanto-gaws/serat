@@ -3632,6 +3632,7 @@ name = "serat-vault"
 version = "0.0.0"
 dependencies = [
  "blake3",
+ "libc",
  "notify",
  "serat-core",
  "tempfile",
