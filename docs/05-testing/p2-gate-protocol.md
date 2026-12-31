@@ -70,7 +70,7 @@ The owner decided that the original stays private and that only copies without n
 |---|---|---|
 | FR-STR-12, US-15: a sum over a project's five linked task notes equals the five estimates | TC-194 (five linked task notes); `rollup-fields` (sum and count over linked notes), `rollup-in`, `rollup-in-where`, `rollup-after-limit`, `rollup-empty`, `rollup-kind-from-filter`, `rollup-count-undeclared`; refused: `two-hops`, `kind-sum-text`, `rollup-sum-undeclared` | Nothing |
 | FR-LNS-06, US-28: tasks in 30 notes, an overdue query returns all of them with their source note | TC-195 (30 notes, overdue, each with its source note); `from-tasks-all`, `from-tasks`, `tasks-inherit-due`, `anchor-task` (`task_id` on every row) | Nothing |
-| FR-LNS-05: status, text, due, owner and estimate reach a query | `from-tasks-all` (status, text, due, owner), `from-tasks` (estimate), `task-done` (done, marker), `task-due-only-dates`, `task-attribute-present`, `note-field-not-from-task` | Nothing at query level. The parser and index tests are not assessed here |
+| FR-LNS-05: status, text, due, owner and estimate reach a query | TC-195 (all five attributes); `from-tasks-all` (status, text, due, owner), `from-tasks` (estimate), `task-done` (done, marker), `task-due-only-dates`, `task-attribute-present`, `note-field-not-from-task` | Nothing at query level. The parser and index tests are not assessed here |
 
 US-28's criterion that a task can be ticked on a board is P3 (FR-VIW-02, FR-VIW-10). This gate does not claim it, and task rows are read-only in P2.
 
@@ -82,7 +82,7 @@ All of these run in `ci.yml` on ubuntu-latest and windows-latest (plan §6.2), a
 |---|---|
 | TC-030, property test (NFR-MNT-03, FR-VIW-06) | For every field write over the corpus of real notes, no byte outside the recorded range changes, **and** the target reads back as the value asked for. The corpus holds trailing comments, a space before the colon, empty keys, continuation lines, quoted values, CRLF, mixed endings and BOMs. The case count and seed are recorded |
 | TC-032, concurrent external edit (FR-VIW-07) | Refused as `StaleHash` or `RangeMoved` with no byte changed, the view refreshes, and the other program's bytes survive. The window between re-hash and rename that ADR-0016 §2 states is reported as a known limit, not as covered |
-| TC-033, undo and redo (FR-EDT-08) | Undo returns the previous bytes exactly and redo reapplies them, with the note open, closed, and open in two panes (the two-pane design is still owed by the architect, ADR-0008 Amendment 1 as narrowed by #245). Other edits since, saved or not, are never lost unasked |
+| TC-033, undo and redo (FR-EDT-08) | Undo returns the previous bytes exactly and redo reapplies them, with the note open and closed. Other edits since, saved or not, are never lost unasked. **The two-pane arm** (the note open in two panes) applies only if side-by-side panes (FR-EDT-09) ship: PRD v1.24 and ADR-0008 Amendment 2 bind that clause of FR-EDT-08 from then. If panes have not shipped, the gate record states that the clause was not tested. **Open item:** the owner has not confirmed that P2 may close without it (PRD, Open questions). Until they confirm in writing, the arm stays an open item for the gate |
 | TC-034, crash mid-write (NFR-REL-01) | A child process killed between temporary write and rename leaves the note at its old or new bytes, never a mix, with at most one spare copy or temporary file |
 
 Also required, from Amendment 1:
@@ -114,6 +114,7 @@ Each of TC-030 and TC-032 to TC-034 has been **seen to fail** with its guard rem
 - **Never blocks** (FR-BIN-09): the asset row appears before extraction ends, and NFR-PRF-02 holds while a 900-page PDF is extracted.
 - **No extractor** (FR-BIN-10): the file is still a typed asset row, linkable and queryable.
 - **Binaries unchanged** (FR-BIN-19): content hashes before and after the full session match, and code-reviewer records that no write path takes a vault path to a binary.
+- **No route presents a non-Markdown file as editable** (FR-BIN-19, verified by inspection and test from PRD v1.24): `app/src/AppNonNoteRoutes.test.ts` *(planned: arrives with #371)* passes on the gate head.
 
 ### 2.4 Budgets (NFR-PRF-05, NFR-PRF-09; C-06, ADR-0019)
 
@@ -172,7 +173,7 @@ A reach for Obsidian or another tool is logged with its reason, as in P1. Reachi
 
 1. No unclassified corpus entry; zero gaps, or every gap accepted by the owner in writing; the Dataview comparison (2.1 item 6) done with no open difference.
 2. The conformance suite and corpus cases pass.
-3. TC-030 and TC-032 to TC-034 and the Amendment 1 items green on Linux and Windows, each hostile test seen to fail.
+3. TC-030 and TC-032 to TC-034 and the Amendment 1 items green on Linux and Windows, each hostile test seen to fail. TC-033's two-pane arm is as its row in 2.2 states: if panes have not shipped, it is an open item until the owner confirms in writing.
 4. The PDF demonstration witnessed, and 2.3's tests green for every shipped format.
 5. For every budget in 2.4, a determinate, gate-eligible RM-1 figure within limit, and CI green where a job asserts that limit. No owed row is left (2.4). A reported row never blocks.
 6. The theme matrix test green.
@@ -183,14 +184,14 @@ A reach for Obsidian or another tool is logged with its reason, as in P1. Reachi
 
 **NO-GO events in the week:** lost or corrupted content; a byte changed outside an edited field; a binary modified; an NFR-CMP-01 failure; a "defect (trust)" reach. The cause is fixed and a new 7-day count starts. The report keeps every attempt.
 
-There is no conditional GO. The only exceptions are written owner rulings: accepted gaps (clause 1), a scope ruling for an extractor format not shipped (2.3), a Should or Could not shipped (item 8), and the P1 and D1 rulings (item 9). Every failure becomes a task for the owning dev, with reproduction steps, the vault state and the exact command.
+There is no conditional GO. The only exceptions are written owner rulings: accepted gaps (clause 1), a scope ruling for an extractor format not shipped (2.3), a Should or Could not shipped (item 8), the P1 and D1 rulings (item 9), and, if panes have not shipped, the confirmation that P2 may close without TC-033's two-pane arm (item 3). Every failure becomes a task for the owning dev, with reproduction steps, the vault state and the exact command.
 
 **Who signs.**
 
 | Role | Signs |
 |---|---|
 | test-engineer | Compiles `docs/05-testing/reports/p2-gate-report.md` *(planned)* from this protocol and states a recommended verdict |
-| code-reviewer | No BLOCKING finding open; the Inspect items (FR-STR-09, FR-BIN-19) |
+| code-reviewer | No BLOCKING finding open; the Inspect items (FR-STR-09, FR-BIN-19; FR-BIN-19 also needs its test, §2.3) |
 | owner | Gap acceptances, scope rulings, the PDF demonstration, the week, **and the verdict** |
 | lead | Records the verdict in the status file and charter |
 
