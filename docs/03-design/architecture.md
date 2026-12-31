@@ -2584,12 +2584,12 @@ Serves FR-EDT-02, FR-NAV-01, NFR-REL-01, NFR-CMP-01. The editor's Markdown parse
 
 | Limit | What counts |
 |---|---|
-| more than 1,000 openers | each `[` or `![`, and each run of `*`, `_` or `~~` that can open; a run counts half its length, since two marks make one level. A `[[wikilink]]` or `[^footnote]` does not count, only marks inside it |
-| more than 5,000 closing marks | each run of `*`, `_` or `~`, whether it opens or closes, and each `]`; nothing of a `[[wikilink]]` or `[^footnote]`, which is read whole |
+| more than 1,000 openers | each `[` or `![`, and each run of `*`, `_` or `~~` that can open; a run counts half its length, since two marks make one level. The brackets of a complete `[[wikilink]]` or `[^footnote]` do not count; marks inside it count like any others. After a backslash neither is a link, and `![^x]` is an image, so their brackets count |
+| more than 5,000 closing marks | each run of `*`, `_` or `~`, whether it opens or closes, and each `]`. The brackets of a complete `[[wikilink]]` or `[^footnote]` count as one mark together, not as none: after a code span, a tag, a highlight or a URL that swallows its start, its `]]` still reaches the parser |
 
 - **Over a limit the whole section is plain text in the editor:** nothing in it is drawn, marked as a link or followed. The sections around it are not affected. Nothing is written differently: the text in the file and in the buffer is the same as ever (C-04).
 - **The index still reads the links and tags in it.** So **a backlink, a search by tag or a query can lead to a link that the editor does not draw.** That is the one exception to *the index and the editor read a link the same way* (#415), and it is accepted: leaving such links out of the index too would hide them from the user, and the index has no trouble with them. Tried with serat-parse on 6,000 marks of each kind, in a paragraph, a heading and a table cell: the link and the tag after them were found each time.
-- **An ordinary note can reach the first limit in one way:** a list of more than 1,000 `[a](b)` links with neither bullets nor blank lines between them is one paragraph. It is then shown as written. A blank line or a bullet makes it several sections again. Wikilinks do not have this limit.
+- **An ordinary note can reach the first limit in one way:** a list of more than 1,000 `[a](b)` links with neither bullets nor blank lines between them is one paragraph. It is then shown as written. A blank line or a bullet makes it several sections again. Wikilinks do not have this limit; more than 5,000 wikilinks and footnotes in one section reach the second.
 - **Lists and quotes are not counted.** From about 3,000 levels of nesting (measured in Chromium), CodeMirror's colouring stops until the note is loaded again. The text is safe, and the index reads such a note too. Accepted as a known limit.
 - *Not measured:* how deep the parsers of WebView2, WKWebView and WebKitGTK can go. If one of them overflows below 1,000 levels, the limit goes down. The read-only preview has a reader of its own, to which these limits do not apply.
 
