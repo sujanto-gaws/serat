@@ -10,11 +10,14 @@ In PowerShell, from the Serat folder:
 cargo run --quiet --release -p refused-values -- 'C:\path\to\vault' | Set-Clipboard
 ```
 
-Put your folder's path in single quotes, with no `\` at the end. The first run builds
-the tool and takes a few minutes.
+Put your folder's path in single quotes, with no `\` at the end. If the path has an
+apostrophe, write it twice: `'C:\Bob''s notes'`. The first run builds the tool and takes
+a few minutes.
 
-Nothing is shown: the counts go to your clipboard, so that your prompt, which holds
-your folder's path and user name, is not copied with them. Paste them as they are. The
+When it works, nothing is shown: the counts go to your clipboard, so that your prompt,
+which holds your folder's path and user name, is not copied with them. **If anything is
+shown, or what you paste does not begin with "Frontmatter values Serat cannot read", send
+nothing and say only that it failed.** Otherwise paste the counts as they are. The
 first line is "Frontmatter values Serat cannot read" and the last is "notes with a
 false type"; send nothing below it. The count shows how many notes your vault has.
 
