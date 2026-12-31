@@ -406,10 +406,10 @@ impl<S: StatusSink> StatusPublisher<S> {
     }
 
     fn extraction(&self) -> Option<ExtractionStatus> {
-        *self
-            .extraction
+        self.extraction
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// Record the extraction queue's state and, if it changed, re-emit the status: it is
@@ -419,7 +419,7 @@ impl<S: StatusSink> StatusPublisher<S> {
             .extraction
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .replace(status);
+            .replace(status.clone());
         if old != Some(status) {
             self.re_emit();
         }

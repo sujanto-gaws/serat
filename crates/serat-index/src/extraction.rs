@@ -86,8 +86,9 @@ pub enum OffReason {
     ConfinementUnavailable,
 }
 
-/// Called once, from a worker thread, when extraction is first found to be off.
-pub type OnOff = Box<dyn Fn(OffReason) + Send + Sync>;
+/// Called once, from a worker thread, when extraction is first found to be off, with the
+/// extractor's account of what failed.
+pub type OnOff = Box<dyn Fn(OffReason, &str) + Send + Sync>;
 
 /// How a queue is started.
 pub struct QueueOptions {
@@ -716,7 +717,7 @@ impl Shared {
         // holds the writer for a whole document.
         if !matches!(
             outcome,
-            ExtractionOutcome::Deferred { .. } | ExtractionOutcome::Off
+            ExtractionOutcome::Deferred { .. } | ExtractionOutcome::Off { .. }
         ) {
             match self.clear(&key) {
                 Ok(true) => {}
@@ -761,7 +762,7 @@ impl Shared {
                 }
                 return;
             }
-            ExtractionOutcome::Off => {
+            ExtractionOutcome::Off { detail } => {
                 // This row needs a worker. It is not tried again this session.
                 lock(&self.claims).deferred.insert(
                     retry,
@@ -770,7 +771,7 @@ impl Shared {
                         at: Instant::now(),
                     },
                 );
-                self.turn_off(OffReason::ConfinementUnavailable);
+                self.turn_off(OffReason::ConfinementUnavailable, &detail);
                 return;
             }
         };
@@ -957,10 +958,10 @@ impl Shared {
         self.wake.wake();
     }
 
-    fn turn_off(&self, reason: OffReason) {
+    fn turn_off(&self, reason: OffReason, detail: &str) {
         let first = lock(&self.off).replace(reason).is_none();
         if first && let Some(on_off) = &self.on_off {
-            on_off(reason);
+            on_off(reason, detail);
         }
     }
 }

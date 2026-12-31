@@ -10,10 +10,40 @@
 mod protocol;
 
 use std::io::{self, Read, Write};
+use std::net::ToSocketAddrs;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use serat_extract_worker::contract::{EXIT_FAILED, Limits};
 use serat_extract_worker::sandbox::confine;
+
+/// What stdin holds, on the heap and its first bytes on the stack, after saying how much
+/// that is: what a parser holds of a document when it crashes. A small dump has the stack
+/// and not the heap.
+#[cfg(windows)]
+fn holding() -> io::Result<(String, [u8; 256])> {
+    let mut held = String::new();
+    io::stdin().read_to_string(&mut held)?;
+    writeln!(io::stdout(), "holding {}", held.len())?;
+    io::stdout().flush()?;
+    let mut on_stack = [0u8; 256];
+    for (to, from) in on_stack.iter_mut().zip(held.bytes()) {
+        *to = from;
+    }
+    Ok((held, *std::hint::black_box(&on_stack)))
+}
+
+/// Recurses until the stack is used up, with a copy of `held` in every frame.
+#[cfg(windows)]
+#[inline(never)]
+fn overflow(depth: u64, held: &[u8; 256]) -> u64 {
+    let frame = *std::hint::black_box(held);
+    // Never true, which the compiler is not let see.
+    if std::hint::black_box(depth) == u64::MAX {
+        return 0;
+    }
+    overflow(depth + 1, &frame) + u64::from(std::hint::black_box(&frame)[0])
+}
 
 fn main() -> ExitCode {
     if let Some(code) = protocol::run_if_linked() {
@@ -25,6 +55,7 @@ fn main() -> ExitCode {
         .next()
         .and_then(|bytes| bytes.parse().ok())
         .unwrap_or_else(|| Limits::default().memory_bytes);
+    let target = args.next().unwrap_or_default();
 
     // Things the next two modes prepare while they still may, so that the call under
     // test is the only forbidden one.
@@ -65,6 +96,53 @@ fn main() -> ExitCode {
                 writeln!(io::stdout(), "{}", std::hint::black_box(&block).len())
             })
         }
+        // A small allocation under the same cap first, so that the end which follows is
+        // the cap's and not any abort.
+        #[cfg(windows)]
+        "allocate-after-small" => io::stdin().read_to_end(&mut Vec::new()).and_then(|_| {
+            let bytes = usize::try_from(memory).unwrap_or(usize::MAX);
+            for size in [bytes / 8, bytes] {
+                let block = vec![1u8; size];
+                writeln!(io::stdout(), "{}", std::hint::black_box(&block).len())?;
+                io::stdout().flush()?;
+            }
+            Ok(())
+        }),
+        // Ends as a worker past its memory cap does, holding what it was sent, so that
+        // crash reports can be searched for it (#375). Confined or not, the allocation
+        // cannot be met.
+        #[cfg(windows)]
+        "abort-holding" => holding().map(|(held, on_stack)| {
+            let block = Vec::<u8>::with_capacity(isize::MAX as usize);
+            std::hint::black_box((&block, &held, &on_stack));
+        }),
+        // The same by an ordinary fault, which takes another way through Windows than the
+        // fast fail of an abort (#258).
+        #[cfg(windows)]
+        "overflow-holding" => holding().map(|(held, on_stack)| {
+            let deep = overflow(0, &on_stack);
+            std::hint::black_box((&held, deep));
+        }),
+        // The names of the environment variables it was given.
+        #[cfg(windows)]
+        "env" => {
+            let mut names: Vec<String> = std::env::vars_os()
+                .map(|(name, _)| name.to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            writeln!(io::stdout(), "{}", names.join(","))
+        }
+        // Another worker of the same container, by process id: may it be asked about,
+        // and may it be ended?
+        #[cfg(windows)]
+        "open-process" => {
+            use win_custody::{Process, ProcessAccess};
+            let pid = target.parse().map_err(io::Error::other);
+            pid.and_then(|pid| {
+                report(Process::open(pid, ProcessAccess::QueryLimited))?;
+                report(Process::open(pid, ProcessAccess::Terminate))
+            })
+        }
         // A worker turns a parser's panic into an answer, so unwinding must not
         // need a call the list lacks.
         "panic" => {
@@ -74,6 +152,26 @@ fn main() -> ExitCode {
                 .map(drop)
                 .ok_or_else(|| io::ErrorKind::Other.into())
         }
+        // The probes of the Windows confinement (#258): each says whether it could.
+        // On Linux the allow-list kills before there is anything to say.
+        "connect-tcp" => report(
+            target
+                .parse()
+                .map_err(io::Error::other)
+                .and_then(|to| std::net::TcpStream::connect_timeout(&to, Duration::from_secs(10))),
+        ),
+        "resolve" => report(target.to_socket_addrs().map(Iterator::count)),
+        "read-file" => report(std::fs::read(&target)),
+        "write-file" => report(std::fs::write(&target, b"probe")),
+        "spawn" => report(
+            std::process::Command::new(&target)
+                .args(["/d", "/c", "exit", "7"])
+                .status()
+                .and_then(|status| match status.code() {
+                    Some(7) => Ok(status),
+                    _ => Err(io::Error::other(format!("ended with {status}"))),
+                }),
+        ),
         "hang" => loop {
             std::hint::spin_loop();
         },
@@ -84,4 +182,13 @@ fn main() -> ExitCode {
     } else {
         ExitCode::FAILURE
     }
+}
+
+/// One line on whether the thing under test was allowed, and if not, what said so.
+fn report<T>(tried: io::Result<T>) -> io::Result<()> {
+    let line = match tried {
+        Ok(_) => "allowed".to_owned(),
+        Err(e) => format!("denied: {:?} (os {:?}) {e}", e.kind(), e.raw_os_error()),
+    };
+    writeln!(io::stdout(), "{line}")
 }

@@ -45,6 +45,12 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      crash_measure:
+        description: "Which part of the Windows crash measure (#258); reports alone skips the job's other steps, and reports and all fail on a hosted runner, which shows no report"
+        type: choice
+        options: [all, dumps, reports]
+        default: dumps
 
 env:
   CARGO_TERM_COLOR: always
@@ -157,6 +163,89 @@ jobs:
           set -euo pipefail
           cargo test -p serat-app --test windows_vault -- --nocapture
           cargo test -p serat-app --lib asset::tests::windows_only -- --nocapture
+          # Extraction as it ships (#258): without `windows-workers`, nothing is started
+          # and no profile is made. Before any step that turns the feature on.
+          cargo test -p serat-extract --test windows_off -- --nocapture
+      # Task #258 (NFR-SEC-03, FR-BIN-07): the extraction confinement's probes and the PDF
+      # worker under it, printing what Windows answered. Only with `windows-workers`: a
+      # build without it starts nothing, which `cargo test --workspace` above holds it to
+      # (tests/windows_off.rs, on a runner that has had no Serat).
+      - name: Windows extraction confinement, with output
+        if: always() && runner.os == 'Windows'
+        env:
+          # A probe with no internet for its control arm fails instead of skipping.
+          SERAT_WINDOWS_STRICT: "1"
+        run: cargo test -p serat-extract --features windows-workers --lib --test windows --test pdf --no-fail-fast -- --nocapture --test-threads=1
+  # Task #258, ADR-0024 Amendment 9 section 5: two measurements that change the machine
+  # they run on, so they have a job and a runner of their own, started by hand only. Not in
+  # `gate`: they are repeated when the image, win-custody or the container's making changes,
+  # and before a Windows release.
+  windows-machine-checks:
+    name: Windows extraction, firewall off and crash reports
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    # A prompt nobody can answer, or a process that never ends, ends here.
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Whether the container's network block holds with the Windows Firewall off. A probe
+      # that connects fails the step, and so does a state that is not put back.
+      - name: Windows extraction network block with the firewall off
+        if: runner.environment == 'github-hosted' && inputs.crash_measure != 'reports'
+        shell: pwsh
+        env:
+          SERAT_WINDOWS_STRICT: "1"
+        run: |
+          function Read-State {
+            $profiles = Get-NetFirewallProfile | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Enabled)" }
+            "$($profiles -join ',') mpssvc=$((Get-Service -Name mpssvc).Status) BFE=$((Get-Service -Name BFE).Status)"
+          }
+          $was = Get-NetFirewallProfile
+          $before = Read-State
+          "RESULT: before: $before"
+          try {
+            netsh advfirewall set allprofiles state off
+            # The probes prove nothing with a profile left on.
+            $on = @(Get-NetFirewallProfile | Where-Object { "$($_.Enabled)" -ne "False" })
+            if ($on) { throw "the firewall is still on for: $($on.Name -join ', ')" }
+            try { Stop-Service -Name mpssvc -Force -ErrorAction Stop; "RESULT: mpssvc stopped" }
+            catch { "RESULT: mpssvc could not be stopped: $_" }
+            "RESULT: during: $(Read-State)"
+            cargo test -p serat-extract --features windows-workers --lib -- loopback_is_refused an_outbound_connection_is_refused a_name_lookup_is_refused --nocapture --test-threads=1 | Tee-Object -Variable ran
+            if ($LASTEXITCODE -ne 0) { throw "a network probe was not refused with the firewall off" }
+            # A filter that matches nothing passes too.
+            if (-not ($ran -match "test result: ok\. 3 passed")) { throw "not all three network probes ran" }
+          } finally {
+            if ((Get-Service -Name mpssvc).Status -ne "Running") { Start-Service -Name mpssvc }
+            foreach ($p in $was) { Set-NetFirewallProfile -Name $p.Name -Enabled $p.Enabled }
+            $after = Read-State
+            "RESULT: after: $after"
+            if ($after -ne $before) { throw "the firewall was not restored: $before, now $after" }
+          }
+      # Which measure leaves nothing of a confined probe that crashes, with full dumps on
+      # and, apart from that, with dumps off and reports kept (ADR-0024 Amendment 9 section
+      # 4). Only the controls and the script's own working are asserted; what each arm
+      # leaves is read from the LEFT and SHOWN lines. A dispatch runs the part "dumps"
+      # unless another is chosen. "reports" and "all" can only fail: the job runs on a
+      # hosted runner alone, which leaves no report even of its unconfined control. They
+      # are kept for the log such a run prints.
+      - name: Windows extraction crash measure
+        if: always() && runner.environment == 'github-hosted'
+        timeout-minutes: 50
+        shell: powershell
+        env:
+          CRASH_MEASURE: ${{ inputs.crash_measure }}
+        run: ./crates/serat-extract/tests/crash-measure.ps1 -Part $(if ($env:CRASH_MEASURE) { $env:CRASH_MEASURE } else { "dumps" })
+      # The desktop check's elevation path, which only a real Windows can show: the helper
+      # started with Start-Process -Verb RunAs, its set-up, search, signals and undo.
+      - name: Windows extraction desktop-check helper
+        if: always() && runner.environment == 'github-hosted' && inputs.crash_measure != 'reports'
+        timeout-minutes: 10
+        # Windows PowerShell 5.1, as the desktop command in the script's header is.
+        shell: powershell
+        run: ./crates/serat-extract/tests/desktop-check.ps1 -HostedHelperCheck
 
   # Task #77: the Windows-only code compiles, from Linux, under the same `-D warnings`. A
   # `cfg(windows)` body is otherwise first compiled on the Windows runner; this found two
@@ -191,6 +280,7 @@ jobs:
           rustup show
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --target x86_64-pc-windows-gnu --workspace --tests
+      - run: cargo check --target x86_64-pc-windows-gnu -p serat-extract --features windows-workers --tests
 
   # Task #119: the npm half of NFR-SEC-07 (US-42, NFR-PRF-08): app/'s dependencies are audited,
   # licence-checked and registry-only, per /npm-deny.json (the npm counterpart of deny.toml).

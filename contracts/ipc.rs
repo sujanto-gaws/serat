@@ -334,7 +334,7 @@ pub struct FileWritten {
 }
 
 /// The extraction queue's state (task #294).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum ExtractionStatus {
@@ -344,6 +344,15 @@ pub enum ExtractionStatus {
     Off {
         /// Why.
         reason: ExtractionReason,
+        /// What could not be applied, in the system's words, for showing beside the
+        /// reason (task #258). At most 512 bytes, cut at a character boundary. No path
+        /// and no account, vault, folder or file name of the user's machine; a name
+        /// inside the container's own folder, which is Serat's, may be in it. No
+        /// document text. Its language is the system's, so no code branches on it: it
+        /// is plain text to show.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        detail: Option<String>,
     },
     /// This installation cannot extract.
     Unavailable {
