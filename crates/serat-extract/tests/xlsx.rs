@@ -518,14 +518,23 @@ fn booleans_and_dates_are_taken_only_whole() {
     );
 }
 
-/// A long string referred to in every cell of many rows costs no copy past a row's room.
+/// A long string referred to in every cell of many rows costs no copy past a row's room,
+/// and a blank one no copy at all. The second is what the clock proves: kept as it is
+/// written, one row of it took 93 s on a loaded machine, so the 40 rows are far past
+/// the clock, while as built they take seconds. The first does not prove the look
+/// before the copy: without it the file still ends within the clock, about half again
+/// slower (measured, #258).
 #[test]
 fn a_string_referred_to_very_often_is_not_copied_for_every_cell() {
     let strings = format!("<si><t>{}</t></si>", "a".repeat(128 * 1024));
     let row = format!("<row>{}</row>", "<c t=\"s\"><v>0</v></c>".repeat(16_000));
-    // A copy for every cell would be some 100 GB: the clock here is the real one.
+    // Five times the limit of a real run, which a machine under load can use up.
     let real = |file: Vec<u8>| {
-        let (_, blocks, truncated) = extracted(&file, Limits::default());
+        let limits = Limits {
+            wall_clock_ms: 300_000,
+            ..Limits::default()
+        };
+        let (_, blocks, truncated) = extracted(&file, limits);
         (blocks, truncated)
     };
     let (blocks, truncated) = real(workbook(&[("R", &row.repeat(100))], &strings, &[]));
