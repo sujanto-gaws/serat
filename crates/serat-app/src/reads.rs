@@ -22,14 +22,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serat_core::{ScalarKind, TypeSpec, Violation};
+use serat_extract::contract;
 use serat_index::read::{HitKind, Reader, SearchConn};
 use serat_index::{NoteCheck, TypeCheck as CoreTypeCheck, TypeList, index_path, read};
 
 use crate::index::{HandleEpoch, index_dir_for};
 use crate::ipc::{
-    Backlink, BlockLocation, DeclaredKind, IndexRead, IndexState, LinkResolution, NotLocalEntry,
-    NotLocalList, NoteAnchors, NoteWarnings, SearchHit, SearchOutcome, SwitcherCorpus,
-    TreeEntryKind, TypeCheck, TypeDeclaration, TypeField, TypeRegistry, TypeWarning,
+    Backlink, BlockLocation, DeclaredKind, ExtractedLocation, HitLocation, IndexRead, IndexState,
+    LinkResolution, Locator, NotLocalEntry, NotLocalList, NoteAnchors, NoteWarnings, SearchHit,
+    SearchOutcome, SwitcherCorpus, TreeEntryKind, TypeCheck, TypeDeclaration, TypeField,
+    TypeRegistry, TypeWarning,
 };
 
 /// A read-only connection to the index of the vault rooted at `root`.
@@ -296,11 +298,14 @@ pub const STAT_HITS_PER_PAGE: usize = 50;
 /// an edit that keeps both size and mtime (a same-size rewrite inside one coarse mtime
 /// tick) reads `Some(false)`. Neither presents a wrong line as exact, because the
 /// authority is the hash check at open, which compares `BlockLocation::note_hash` with
-/// the bytes it reads.
+/// the bytes it reads. A binary is not hashed when it is opened, so for an asset
+/// location this stat is the only check.
 fn changed_since_indexed(hit: &read::SearchHit, stat: &dyn Fn(&str) -> StatResult) -> Option<bool> {
-    hit.block.as_ref()?;
+    hit.location.as_ref()?;
     let indexed = hit.indexed?;
-    let (mtime_ms, size) = match stat(&hit.path) {
+    // The file the block is in: a sidecar hit is under its asset's path.
+    let file = hit.sidecar_path.as_deref().unwrap_or(&hit.path);
+    let (mtime_ms, size) = match stat(file) {
         StatResult::Got(mtime_ms, size) => (mtime_ms, size),
         StatResult::Failed => return Some(true),
         StatResult::Skipped => return None,
@@ -315,10 +320,112 @@ fn map_hit(hit: read::SearchHit, changed_since_indexed: Option<bool>) -> SearchH
         kind: map_kind(hit.kind),
         mime: hit.mime,
         sidecar_path: hit.sidecar_path,
-        block: hit.block.map(map_block),
-        snippet: hit.snippet,
+        location: hit.location.map(map_location),
+        snippet: hit.snippet.map(cut_snippet),
         changed_since_indexed,
     }
+}
+
+/// The most bytes of a snippet that cross IPC. FTS5 counts a snippet in tokens, and one
+/// token of extracted text can be a whole 64 KiB block.
+const SNIPPET_BYTES: usize = 1024;
+
+/// How much of a cut snippet comes before its first match.
+const SNIPPET_LEAD: usize = 256;
+
+/// The most bytes of a heading path or a sheet name of a binary that cross IPC.
+const NAME_BYTES: usize = 512;
+
+/// What stands for the text a cut leaves out, as in `snippet()`'s own.
+const ELLIPSIS: &str = "\u{2026}";
+
+/// The longest prefix of `text` of at most `max` bytes, on a character boundary.
+fn cut(mut text: String, max: usize) -> String {
+    text.truncate(text.floor_char_boundary(max));
+    text
+}
+
+/// The first match of a snippet: from the U+0002 that a U+0003 closes to just past that
+/// U+0003. A mark of the text's own, with no partner, is passed over.
+fn first_match(snippet: &str) -> Option<(usize, usize)> {
+    let mut open = None;
+    for (at, mark) in snippet.match_indices(['\u{2}', '\u{3}']) {
+        if mark == "\u{2}" {
+            open = Some(at);
+        } else if let Some(open) = open {
+            return Some((open, at + mark.len()));
+        }
+    }
+    None
+}
+
+/// A snippet of at most [`SNIPPET_BYTES`], around its first match (U+0002 to U+0003): all
+/// of the match, or its start if the match alone is too long. A highlight that the cut
+/// would leave open is closed.
+fn cut_snippet(snippet: String) -> String {
+    if snippet.len() <= SNIPPET_BYTES {
+        return snippet;
+    }
+    let (first, past) = first_match(&snippet).unwrap_or_else(|| {
+        let at = snippet.find('\u{2}').unwrap_or(0);
+        (at, at)
+    });
+    // Room for both ellipses and the closing delimiter.
+    let room = SNIPPET_BYTES - 2 * ELLIPSIS.len() - 1;
+    // Near the end the window moves back, so that it is still full. It moves forward for
+    // a match that would not fit behind the lead, and never past the match's start.
+    let from = first
+        .saturating_sub(SNIPPET_LEAD)
+        .min(snippet.len() - room)
+        .max(past.saturating_sub(room))
+        .min(first);
+    // Rounded up: rounded down, the end would fall short of the match's.
+    let start = snippet.ceil_char_boundary(from);
+    let end = snippet.floor_char_boundary(start + room);
+    let part = &snippet[start..end];
+    let mut out = String::with_capacity(SNIPPET_BYTES);
+    if start > 0 {
+        out.push_str(ELLIPSIS);
+    }
+    out.push_str(part);
+    // `rfind` gives `None` for no delimiter, which orders below any position.
+    if part.rfind('\u{2}') > part.rfind('\u{3}') {
+        out.push('\u{3}');
+    }
+    if end < snippet.len() {
+        out.push_str(ELLIPSIS);
+    }
+    out
+}
+
+fn map_location(location: read::HitLocation) -> HitLocation {
+    match location {
+        read::HitLocation::Note(block) => HitLocation::Note(map_block(block)),
+        read::HitLocation::Asset(block) => HitLocation::Asset(ExtractedLocation {
+            block_id: block.block_id,
+            heading_path: block.heading_path.map(|h| cut(h, NAME_BYTES)),
+            locator: map_locator(block.block_id, &block.locator),
+        }),
+    }
+}
+
+/// `blocks.locator`, read by the one parser of its grammar. An unreadable one is a
+/// defect: it is logged, and the hit is still shown.
+fn map_locator(block_id: i64, text: &str) -> Option<Locator> {
+    let Ok(locator) = text.parse::<contract::Locator>() else {
+        // Not the text: a sheet's name is the document's.
+        eprintln!("serat: block {block_id} has an unreadable locator");
+        return None;
+    };
+    Some(match locator {
+        contract::Locator::Page { page } => Locator::Page { page },
+        contract::Locator::Slide { slide } => Locator::Slide { slide },
+        contract::Locator::Section { section } => Locator::Section { section },
+        contract::Locator::Cells { sheet, range } => Locator::Cells {
+            sheet: sheet.map(|s| cut(s, NAME_BYTES)),
+            range: range.to_string(),
+        },
+    })
 }
 
 fn map_kind(kind: HitKind) -> TreeEntryKind {
@@ -691,13 +798,15 @@ mod tests {
             kind: HitKind::Note,
             mime: None,
             sidecar_path: None,
-            block: with_block.then(|| read::BlockLocation {
-                block_id: 1,
-                ord: 0,
-                heading_path: None,
-                byte_start: 0,
-                byte_end: 1,
-                note_hash: "h".into(),
+            location: with_block.then(|| {
+                read::HitLocation::Note(read::BlockLocation {
+                    block_id: 1,
+                    ord: 0,
+                    heading_path: None,
+                    byte_start: 0,
+                    byte_end: 1,
+                    note_hash: "h".into(),
+                })
             }),
             snippet: None,
             rank: Some(0.0),
@@ -706,6 +815,204 @@ mod tests {
                 size: i64::try_from(indexed.1).expect("size"),
             }),
         }
+    }
+
+    // ---- locations (task #363; FR-NAV-08, FR-BIN-06) ----
+
+    fn extracted(locator: &str) -> read::HitLocation {
+        read::HitLocation::Asset(read::ExtractedLocation {
+            block_id: 7,
+            heading_path: Some("A > B".into()),
+            locator: locator.into(),
+        })
+    }
+
+    fn mapped(locator: &str) -> Option<Locator> {
+        match map_location(extracted(locator)) {
+            HitLocation::Asset(at) => {
+                assert_eq!(
+                    (at.block_id, at.heading_path.as_deref()),
+                    (7, Some("A > B"))
+                );
+                at.locator
+            }
+            other @ HitLocation::Note(_) => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn every_locator_kind_maps() {
+        let cells = |sheet: Option<&str>, range: &str| Locator::Cells {
+            sheet: sheet.map(str::to_owned),
+            range: range.to_owned(),
+        };
+        for (text, expected) in [
+            ("p:12", Locator::Page { page: 12 }),
+            ("s:3", Locator::Slide { slide: 3 }),
+            ("sec:0", Locator::Section { section: 0 }),
+            ("sec:4", Locator::Section { section: 4 }),
+            ("A1:D50", cells(None, "A1:D50")),
+            ("Data!AA2:AB9", cells(Some("Data"), "AA2:AB9")),
+            // A sheet may be named like a prefix, and may hold the separator.
+            ("p:1!A1:A1", cells(Some("p:1"), "A1:A1")),
+            ("a!b!A1:B2", cells(Some("a!b"), "A1:B2")),
+        ] {
+            assert_eq!(mapped(text), Some(expected), "{text}");
+        }
+    }
+
+    // ---- hostile lengths (NFR-SEC-03; NFR-PRF-06) ----
+
+    fn snippet_of(text: String) -> String {
+        let mut found = hit("a.csv", (0, 0), true);
+        found.snippet = Some(text);
+        map_hit(found, None).snippet.expect("snippet")
+    }
+
+    /// One token as long as a block, before, as and after the match.
+    #[test]
+    fn a_snippet_with_a_huge_word_is_cut_around_the_first_match() {
+        let huge = "\u{e9}".repeat(32 * 1024);
+        for text in [
+            format!("{huge} \u{2}due\u{3} after"),
+            format!("\u{2}{huge}\u{3} after"),
+            format!("\u{2}due\u{3} {huge}"),
+            huge.clone(),
+        ] {
+            let cut = snippet_of(text.clone());
+            assert!(cut.len() <= SNIPPET_BYTES, "{}", cut.len());
+            assert!(cut.len() > SNIPPET_BYTES / 2, "{}", cut.len());
+            assert_eq!(cut.matches('\u{2}').count(), usize::from(text != huge));
+            assert_eq!(cut.matches('\u{2}').count(), cut.matches('\u{3}').count());
+        }
+        let around = snippet_of(format!("{huge} \u{2}due\u{3} {huge}"));
+        assert!(around.contains("\u{e9} \u{2}due\u{3} \u{e9}"));
+        assert!(around.starts_with(ELLIPSIS) && around.ends_with(ELLIPSIS));
+        assert_eq!(snippet_of("\u{2}due\u{3}".into()), "\u{2}due\u{3}");
+    }
+
+    #[test]
+    fn a_match_at_the_very_end_stays_whole() {
+        let lead = "\u{6f22}".repeat(2000);
+        for word in ["\u{e9}", "ab", "a", "abc"] {
+            let found = format!("\u{2}{word}\u{3}");
+            let cut = snippet_of(format!("{lead} {found}"));
+            assert!(cut.ends_with(&found), "{word}: {cut:?}");
+        }
+    }
+
+    #[test]
+    fn a_stray_mark_does_not_take_the_window() {
+        let filler = "x ".repeat(4000);
+        for text in [
+            format!("\u{2} {filler}\u{2}due\u{3} {filler}"),
+            format!("\u{3} {filler}\u{2}due\u{3} {filler}"),
+        ] {
+            assert!(snippet_of(text).contains("\u{2}due\u{3}"));
+        }
+    }
+
+    /// Characters of one to four bytes around a match of any length, at any place.
+    #[test]
+    fn a_cut_snippet_holds_the_whole_first_match_or_its_start() {
+        let mut seed = 0x5eed_u64;
+        let mut below = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            usize::try_from(seed % n as u64).expect("small")
+        };
+        let mut text = |length: usize, of: &[char]| -> String {
+            (0..length).map(|_| of[below(of.len())]).collect()
+        };
+        let around = ['a', ' ', '\u{e9}', '\u{6f22}', '\u{1f600}'];
+        let inside = ['Z', '\u{df}', '\u{20ac}', '\u{1d11e}'];
+        let mut sizes = 0x1234_u64;
+        let mut size = |n: u64| {
+            sizes = sizes
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            usize::try_from((sizes >> 33) % n).expect("small")
+        };
+        let (mut whole, mut started) = (0, 0);
+        for round in 0..4000 {
+            let before = text([size(8), size(1500)][round % 2], &around);
+            let after = text([size(8), size(1500)][round / 2 % 2], &around);
+            let word = text(1 + [size(20), size(900)][round / 4 % 2], &inside);
+            let found = format!("\u{2}{word}\u{3}");
+            let cut = snippet_of(format!("{before}{found}{after}"));
+            assert!(cut.len() <= SNIPPET_BYTES, "round {round}: {}", cut.len());
+            if found.len() <= SNIPPET_BYTES - 2 * ELLIPSIS.len() {
+                assert!(cut.contains(&found), "round {round}");
+                whole += 1;
+            } else {
+                let start: String = found.chars().take(100).collect();
+                assert!(cut.contains(&start), "round {round}");
+                assert!(cut.matches('\u{3}').count() == 1, "round {round}");
+                started += 1;
+            }
+        }
+        assert!(whole > 1000 && started > 100, "{whole} {started}");
+    }
+
+    #[test]
+    fn a_huge_heading_path_is_cut_on_a_character_boundary() {
+        let mut location = extracted("p:1");
+        if let read::HitLocation::Asset(at) = &mut location {
+            at.heading_path = Some(format!("a{}", "\u{e9}".repeat(500_000)));
+        }
+        let HitLocation::Asset(at) = map_location(location) else {
+            panic!("an asset location");
+        };
+        let path = at.heading_path.expect("path");
+        assert_eq!(path.len(), NAME_BYTES - 1);
+    }
+
+    #[test]
+    fn a_huge_sheet_name_is_cut_on_a_character_boundary() {
+        let sheet = format!("a{}", "\u{e9}".repeat(500_000));
+        let Some(Locator::Cells { sheet, range }) = mapped(&format!("{sheet}!A1:B2")) else {
+            panic!("cells");
+        };
+        assert_eq!(
+            (sheet.map(|s| s.len()), range.as_str()),
+            (Some(NAME_BYTES - 1), "A1:B2")
+        );
+    }
+
+    #[test]
+    fn an_unreadable_locator_is_none_and_the_hit_stays() {
+        for text in ["", "p:0", "p:x", "page 3", "A1", "s:-1", "!"] {
+            assert_eq!(mapped(text), None, "{text:?}");
+        }
+    }
+
+    /// The stat is of the file the block is in: a sidecar hit's own note, though the row
+    /// is under its asset's path, and the binary for its own text.
+    #[test]
+    fn the_stat_is_made_on_the_file_the_block_is_in() {
+        let dir = tempfile::tempdir().expect("dir");
+        let vault = Vault::open(dir.path()).expect("vault");
+        std::fs::write(dir.path().join("c.pdf"), "binary").expect("asset");
+        std::fs::write(dir.path().join("c.pdf.md"), "sidecar").expect("sidecar");
+        let of = |p: &str| vault.stat(&VaultPath::new(p).expect("path")).expect("stat");
+
+        let mut sidecar = hit("c.pdf", of("c.pdf.md"), true);
+        sidecar.sidecar_path = Some("c.pdf.md".into());
+        let mut own = hit("c.pdf", of("c.pdf"), true);
+        own.location = Some(extracted("p:1"));
+        let asked = std::cell::RefCell::new(Vec::new());
+        let stat = |p: &str| {
+            asked.borrow_mut().push(p.to_owned());
+            vault_stat(&vault, p)
+        };
+        let outcome = map_outcome(read::SearchOutcome::Hits(vec![sidecar, own]), &stat);
+        assert_eq!(*asked.borrow(), ["c.pdf.md", "c.pdf"]);
+        let SearchOutcome::Hits { items } = outcome else {
+            panic!("{outcome:?}");
+        };
+        let flags: Vec<_> = items.iter().map(|h| h.changed_since_indexed).collect();
+        assert_eq!(flags, [Some(false), Some(false)]);
     }
 
     fn vault_stat(vault: &Vault, p: &str) -> StatResult {

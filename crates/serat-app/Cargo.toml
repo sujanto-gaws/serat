@@ -95,6 +95,9 @@ serat-vault = { path = "../serat-vault", features = ["test-hooks", "phase-timing
 rusqlite = { workspace = true }
 # Test fixtures that clean up after themselves.
 tempfile = { workspace = true }
+# tests/search_chain.rs builds its OOXML and EPUB fixtures. Stored entries only, so no codec;
+# already in the tree through serat-extract-worker.
+zip = { version = "9.10.1", default-features = false }
 # task #189: `nix::unistd::mkfifo` for the FIFO test, so no `mkfifo` child is forked inside the lib
 # test binary (a child between fork and exec holds every index `flock`; same hazard as #182). Safe
 # code (the workspace forbids unsafe_code, so `libc::mkfifo` cannot be called) and it builds on
