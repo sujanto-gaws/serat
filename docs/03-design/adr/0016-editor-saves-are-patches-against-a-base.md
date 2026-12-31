@@ -97,6 +97,8 @@ serat-app records the base bytes and hash of every note open in an editor. When 
 
 A note deleted on disk while open keeps its buffer and shows a notice; the save command then recreates the file through `write_file` with `base_hash: None`.
 
+**A vault switch does not discard a buffer that is not saved (2026-12-31, task #390; NFR-REL-01, FR-EDT-01).** §2 lets the vault close after the flush or after 2 s. For a switch that is no longer enough. The old vault closes only when the editor has confirmed that its flush saved everything. After a conflict, a deleted note, a refused or failed save, or no answer in 2 s, the switch is refused, the old vault stays open and the buffer is as it was. Closing the window keeps §2's rule. The mechanism is in architecture §3.1.1 item 6, *A vault switch may not lose text*.
+
 ## Consequences
 
 **Positive.** C-04 holds for the editor by construction, and it holds for CRLF, mixed endings and BOMs without a single special case. Saves and reconciliation share one coordinate system and one mapping function, so they cannot disagree about where a position is. The stale-hash guard now covers editor saves as well as view writes. A concurrent external edit either merges or becomes a visible conflict — it never becomes a lost update.
