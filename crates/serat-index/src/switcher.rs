@@ -231,7 +231,8 @@ impl Corpus {
         let mut sorted: Vec<String> = paths
             .into_iter()
             .map(|p| p.as_ref().to_owned())
-            .filter(|p| p.len() > 3 && p[p.len() - 3..].eq_ignore_ascii_case(".md"))
+            // Bytes: a name need not have a character boundary three from its end (#400).
+            .filter(|p| p.len() > 3 && p.as_bytes()[p.len() - 3..].eq_ignore_ascii_case(b".md"))
             .collect();
         sorted.sort_unstable();
         sorted.dedup();
@@ -1074,6 +1075,12 @@ mod tests {
 
     fn q(c: &Corpus, query: &str) -> Vec<Hit> {
         c.query(query, 50, &History::default(), NOW)
+    }
+
+    #[test]
+    fn a_name_with_a_character_across_its_last_three_bytes_is_only_skipped() {
+        let corpus = Corpus::from_paths(["ab\u{20ac}\u{e9}", "a.md"]);
+        assert_eq!(corpus.len(), 1);
     }
 
     #[test]
