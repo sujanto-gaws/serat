@@ -1,6 +1,6 @@
 # ADR-0016: Editor saves are patches against a base, and external changes arrive in the same coordinates
 
-**Status:** accepted — code-reviewer approved task #5 (merged at `d0d5300`); these nits folded in afterwards; §2 step 3, §3 and §4 amended from task #33's implementation on 2026-10-20 and after code-reviewer-2's review; §4 amended on 2026-12-31 (task #390, a vault switch) · **Date:** 2026-09-24 · **Serves:** FR-VLT-03, FR-VLT-05, NFR-REL-01, NFR-CMP-01, C-04, US-06, US-07
+**Status:** accepted — code-reviewer approved task #5 (merged at `d0d5300`); these nits folded in afterwards; §2 step 3, §3 and §4 amended from task #33's implementation on 2026-10-20 and after code-reviewer-2's review; §4 amended on 2026-12-31 (task #390, a vault switch), and §3 (task #391, a refused registration) · **Date:** 2026-09-24 · **Serves:** FR-VLT-03, FR-VLT-05, NFR-REL-01, NFR-CMP-01, C-04, US-06, US-07
 **Extended by ADR-0008 Amendment 1 (P2, task #234):** a view's field write enters an open buffer as a history-recorded change, and holds an arriving `ExternalChange` as a save in flight does (§2, §4)
 **Honours:** ADR-0006 (the document stays text), ADR-0008 (no serialiser in any write path — extended here from view writes to editor saves), ADR-0007 (the wire types are generated)
 
@@ -86,6 +86,12 @@ serat-app records the base bytes and hash of every note open in an editor. When 
 **The diff compares the two texts in CodeMirror's line model.** Lines are split on `\r\n`, `\n` and a lone `\r`, terminators excluded, and every `insert` is `\n`-joined. A difference that is only a line ending therefore produces no edit, because the editor's document cannot represent one. **So a disk change that only flips CRLF↔LF yields `edits = []` with a new `new_hash`.** It is still emitted, and the front end moves its base hash to `new_hash` without touching the buffer. The base `Text` is already equal to the disk text in the line model. The next save patches the new bytes and keeps their new endings outside the patched ranges.
 
 **If the edits cover more than half the file**, one whole-document edit is sent, because position is meaningless at that point (§3.3's fallback, kept). "More than half" is measured as `max(bytes removed, bytes added) × 2 > max(base size, other size)`. Removed and added are summed over the hunks' whole lines, each counted with one terminator, before character refinement. Taking the larger of the two sides means a note rewritten from scratch is whole-document whichever version is shorter.
+
+**A refused registration (2026-12-31, task #391; NFR-REL-01, FR-EDT-01).** serat-app records a note when the editor calls `note_opened`. That call is refused with `StaleHash` when the file changed after the editor read it, and until now the editor ignored the answer: it showed old text, got no `ExternalChange` for it, and each of its saves was refused. It now acts on it:
+
+- **Nothing typed yet:** it reads the note again, replaces the text and registers the new hash. After three refusals in a row it stops, and the next save decides.
+- **Something typed:** it calls `request_external_diff` at once, as after a save refused with `StaleHash` (§2). serat-app holds no bytes of that base, so the answer is the conflict path of §4, and the user chooses.
+- **Any other error:** the note stays editable, and is registered after the next save that succeeds, with the hash that save returned.
 
 ### 4. The front end applies one of three outcomes
 
