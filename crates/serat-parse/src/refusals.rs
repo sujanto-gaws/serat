@@ -108,14 +108,14 @@ fn quote_len(text: &str) -> Option<usize> {
     closing_quote(text).map(|close| close + 1)
 }
 
-/// The report of a line read as the field `key` whose first colon YAML would not take
-/// as the end of a key: no space, tab or line end follows it.
-pub(crate) fn no_space(key: &str, line: &str) -> Option<RefusedValue> {
-    let (_, rest) = line.split_once(':')?;
-    if rest.is_empty() || rest.starts_with([' ', '\t', '\r']) {
+/// The report of a line with no colon that ends a key, when what stands before its
+/// first colon could be one: `due:2026-01-01`.
+fn no_space(text: &str) -> Option<RefusedValue> {
+    let name = text.split_once(':')?.0.trim_end();
+    if !serat_core::is_key(name) {
         return None;
     }
-    let mut found = RefusedValue::new(key, Syntax, true);
+    let mut found = RefusedValue::new(name, Syntax, false);
     found.bad_key = Some(RefusedKey::NoSpace);
     Some(found)
 }
@@ -139,9 +139,12 @@ pub(crate) fn key(line: &str) -> Option<RefusedValue> {
         separates(text[end..].trim_start()).then_some(())?;
         (&text[1..end - 1], RefusedKey::Quoted)
     } else {
-        let (colon, _) = text
+        let Some((colon, _)) = text
             .match_indices(':')
-            .find(|&(at, _)| separates(&text[at..]))?;
+            .find(|&(at, _)| separates(&text[at..]))
+        else {
+            return no_space(text);
+        };
         let name = text[..colon].trim_end();
         let form = if name.contains([' ', '\t']) {
             RefusedKey::Space

@@ -1,11 +1,20 @@
 //! Frontmatter values the parser refuses, or reads only in part (FR-STR-01, FR-STR-03,
 //! US-09; task #379).
 //!
-//! serat-parse reports them beside the fields it reads. Nothing stores them yet: what
-//! goes into `fields`, the title and the type is the same with or without this report.
-//! A null value (`key:`, `~`, `null`) is not a refusal.
+//! serat-parse reports them beside the fields it reads. A key reported here gives no
+//! field, no title and no type; the index keeps those a type could declare
+//! (`fields_refused`). A null value (`key:`, `~`, `null`) is not a refusal.
 
 use serde::{Deserialize, Serialize};
+
+/// Whether `name` is a key Serat accepts: what a type can declare.
+#[must_use]
+pub fn is_key(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
+}
 
 /// Why a key's value, or a list item, was not read as written (architecture.md, open
 /// design questions).
@@ -68,9 +77,8 @@ pub enum RefusedKey {
     Quoted,
     /// `a/b:`, `a(b):`: another character, with no space or dot.
     Other,
-    /// `due:2026-01-01`, `a:b/c: 1`: no space, tab or line end after the first colon.
-    /// Read as a field today, so [`RefusedValue::stored`] is true; from
-    /// `INDEX_VERSION` 20 such a line gives no field.
+    /// `due:2026-01-01`: no colon on the line is followed by a space, a tab or its
+    /// end, so it is no property.
     NoSpace,
 }
 
@@ -82,8 +90,8 @@ pub struct RefusedValue {
     /// Why: of the value, or of the first refused item of a list. [`RefusalReason::Syntax`]
     /// when the key itself is refused.
     pub reason: RefusalReason,
-    /// A field was still read for the key, holding less than, or other than, what was
-    /// written. `false`: the key gives no field.
+    /// The reader could take part of what was written, or something other than it;
+    /// it is not kept. `false`: it could take nothing.
     pub stored: bool,
     /// For a list with refused items, how many for each reason, in the order first
     /// met. Empty when it is the key's own value.
@@ -93,14 +101,20 @@ pub struct RefusedValue {
     pub continued_quoted: u32,
     /// Set when the key is refused for how it is written, whatever its value.
     pub bad_key: Option<RefusedKey>,
-    /// Lines below this value that were read as keys of their own, each giving a field
-    /// the author did not write (today's behaviour; #379 ends it).
+    /// Lines below this value that look like keys of their own. They are part of the
+    /// value and give nothing.
     pub false_keys: u32,
     /// How many of those are `type`, and so set the note's type.
     pub false_types: u32,
 }
 
 impl RefusedValue {
+    /// The key a type could declare that this is about, if there is one.
+    #[must_use]
+    pub fn declarable_key(&self) -> Option<&str> {
+        is_key(&self.key).then_some(self.key.as_str())
+    }
+
     /// A report of `key`'s own value, with no item and no false key.
     #[must_use]
     pub fn new(key: &str, reason: RefusalReason, stored: bool) -> Self {

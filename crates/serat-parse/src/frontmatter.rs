@@ -4,7 +4,8 @@
 //! are *queried*, not which YAML is read; this module doc is where that subset is
 //! written down):
 //!
-//! * flat `key: value` pairs, scalars only;
+//! * flat `key: value` pairs, scalars only; a key ends at the first colon that a
+//!   space, a tab or the line's end follows;
 //! * one level of list per key, either flow (`[a, b]`) or block:
 //!
 //!   ```yaml
@@ -46,8 +47,10 @@
 //! goal 5): the frontmatter's *other* keys, and the whole rest of the file, still
 //! index.
 //!
-//! What is refused, or read only in part, is also reported with a reason (`refusals`,
-//! task #379). The report changes nothing that is read.
+//! What is refused, or read only in part, is reported with a reason (`refusals`,
+//! task #379), and its key gives no field, no title and no type.
+
+use std::collections::HashSet;
 
 use serat_core::{ByteRange, Field, FieldOwner, FieldSource, FieldValue, RefusedValue};
 
@@ -96,18 +99,17 @@ pub(crate) fn parse(bytes: &[u8], content_range: ByteRange) -> Frontmatter {
         .collect();
 
     let mut at = 0;
-    // Lines before this one are below a value already reported. The loop reads some of
-    // them as keys of their own: those are counted against it, and not reported again.
-    let mut reported_to = 0;
     while at < lines.len() {
         let (line_start, raw_line) = lines[at];
-        let inside = at < reported_to;
         at += 1;
+        let key_indent = raw_line.len() - raw_line.trim_start().len();
         let Some((key, value_text, value_offset)) = split_key_value(raw_line) else {
-            if !inside && let Some(found) = refusals::key(raw_line) {
+            if let Some(mut found) = refusals::key(raw_line) {
+                // What is below a refused key belongs to it.
+                let end = continuation_end(&lines, at, key_indent);
+                count_false_keys(&mut found, &lines[at..end]);
                 refused.push(found);
-                let key_indent = raw_line.len() - raw_line.trim_start().len();
-                reported_to = continuation_end(&lines, at, key_indent);
+                at = end;
             }
             continue;
         };
@@ -115,17 +117,10 @@ pub(crate) fn parse(bytes: &[u8], content_range: ByteRange) -> Frontmatter {
             // Nothing inline: a block list, a nested map, or a null. Everything
             // indented under it (and any `- item` at the key's own indent) belongs
             // to it, so none of it is read as a key of its own.
-            let key_indent = raw_line.len() - raw_line.trim_start().len();
             let end = continuation_end(&lines, at, key_indent);
             if let Some(field) = block_list(key, line_start, &lines[at..end]) {
                 fields.push(field);
-                if inside {
-                    count_false_key(&mut refused, key);
-                } else {
-                    // `k:#c` above a list.
-                    refused.extend(refusals::no_space(key, raw_line));
-                }
-            } else if !inside {
+            } else {
                 refused.extend(refusals::block(key, &lines[at..end], key_indent));
             }
             at = end;
@@ -153,20 +148,15 @@ pub(crate) fn parse(bytes: &[u8], content_range: ByteRange) -> Frontmatter {
             None => infer_value(value_text),
         };
 
-        if inside {
-            count_false_key(&mut refused, key);
-        } else {
-            let key_indent = raw_line.len() - raw_line.trim_start().len();
-            let next = refusals::continuation(&lines[at..], key_indent);
-            // A refused key is reported for itself, whatever its value.
-            let found = refusals::no_space(key, raw_line)
-                .or_else(|| refusals::inline(key, value_text, next, &lines[at..], key_indent));
-            if let Some(found) = found {
-                refused.push(found);
-                if next.is_some() {
-                    reported_to = continuation_end(&lines, at, key_indent);
-                }
+        let next = refusals::continuation(&lines[at..], key_indent);
+        if let Some(mut found) = refusals::inline(key, value_text, next, &lines[at..], key_indent) {
+            // What is below a value belongs to it, and gives no key.
+            if next.is_some() {
+                let end = continuation_end(&lines, at, key_indent);
+                count_false_keys(&mut found, &lines[at..end]);
+                at = end;
             }
+            refused.push(found);
         }
 
         fields.push(Field {
@@ -181,6 +171,19 @@ pub(crate) fn parse(bytes: &[u8], content_range: ByteRange) -> Frontmatter {
         });
     }
 
+    // A key that is refused, or whose value is read only in part, has no field at all:
+    // half a value would answer queries as if it were whole (task #379).
+    if !refused.is_empty() {
+        let lost: HashSet<&str> = refused.iter().map(|r| r.key.as_str()).collect();
+        fields.retain(|field| !lost.contains(field.key.as_str()));
+        if lost.contains("title") {
+            title = None;
+        }
+        if lost.contains("type") {
+            note_type = None;
+        }
+    }
+
     Frontmatter {
         fields,
         title,
@@ -189,12 +192,15 @@ pub(crate) fn parse(bytes: &[u8], content_range: ByteRange) -> Frontmatter {
     }
 }
 
-/// A line below a reported value gave a field.
-fn count_false_key(refused: &mut [RefusedValue], key: &str) {
-    if let Some(value) = refused.last_mut() {
-        value.false_keys = value.false_keys.saturating_add(1);
-        if key == "type" {
-            value.false_types = value.false_types.saturating_add(1);
+/// Count the lines of `below` that look like keys. Nothing reads them; the count of
+/// refused values (#381) reports them.
+fn count_false_keys(found: &mut RefusedValue, below: &[(usize, &str)]) {
+    for (_, line) in below {
+        if let Some((key, _, _)) = split_key_value(line) {
+            found.false_keys = found.false_keys.saturating_add(1);
+            if key == "type" {
+                found.false_types = found.false_types.saturating_add(1);
+            }
         }
     }
 }
@@ -232,13 +238,15 @@ pub(crate) fn split_key_value(line: &str) -> Option<(&str, &str, usize)> {
     if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('-') {
         return None;
     }
-    let (raw_key, rest) = trimmed.split_once(':')?;
+    // A key ends at the first colon that a space, a tab or the line's end follows,
+    // as YAML reads it: `due:2026-01-01` is not a key and its value.
+    let (colon, _) = trimmed.match_indices(':').find(|&(at, _)| {
+        let after = &trimmed[at + 1..];
+        after.is_empty() || after.starts_with([' ', '\t', '\r'])
+    })?;
+    let (raw_key, rest) = (&trimmed[..colon], &trimmed[colon + 1..]);
     let key = raw_key.trim();
-    if key.is_empty()
-        || !key
-            .chars()
-            .all(|ch| ch.is_alphanumeric() || ch == '_' || ch == '-')
-    {
+    if !serat_core::is_key(key) {
         return None;
     }
     let value_in_rest = rest.len() - rest.trim_start().len();

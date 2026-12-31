@@ -147,8 +147,8 @@ fn the_counts_of_the_hostile_vault() {
         (counts.notes_with_false_key, counts.notes_with_false_type),
         (1, 1)
     );
-    // The two items of `b` and the two of `l`; `d` and `j` are lost whole.
-    assert_eq!(counts.read_fields.items, 4);
+    // The two items of `b`; `d`, `j` and `l` are lost whole.
+    assert_eq!(counts.read_fields.items, 2);
 }
 
 #[test]

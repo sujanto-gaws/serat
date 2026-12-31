@@ -60,7 +60,7 @@ pub use note::{
     IndexOp, LoadedNote, NoteKind, NoteMeta, ParsedNote, Properties, SourceEntry, UnreadReason,
 };
 pub use path::{Platform, VaultPath};
-pub use refused::{RefusalReason, RefusedKey, RefusedValue};
+pub use refused::{RefusalReason, RefusedKey, RefusedValue, is_key};
 pub use schema::{Declaration, FieldSpec, SchemaProvider, TypeSpec, Violation};
 pub use span::ByteRange;
 pub use task::Task;

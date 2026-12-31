@@ -1,12 +1,10 @@
 //! Frontmatter values the parser refuses or reads only in part (task #379; FR-STR-01,
-//! FR-STR-03, US-09). `fields`, the title and the type are pinned beside the report:
-//! adding the report does not change them.
+//! FR-STR-03, US-09). `fields`, the title and the type are pinned beside the report: a
+//! refused key has none of them.
 
 use std::time::{Duration, Instant};
 
-use serat_core::{
-    FieldSource, FieldValue, NoteParser, ParsedNote, RefusalReason, RefusedKey, VaultPath,
-};
+use serat_core::{FieldSource, NoteParser, ParsedNote, RefusalReason, RefusedKey, VaultPath};
 use serat_parse::CommonMarkParser;
 
 use RefusalReason::{BlockText, Continued, Nested, Quote, Syntax, UnquotedLink};
@@ -51,18 +49,14 @@ fn lost(yaml: &str, reason: RefusalReason) {
     assert_eq!(stored(yaml, "k"), None, "{yaml:?}");
 }
 
-/// `yaml` reads `k` in part, as `literal`.
-fn part(yaml: &str, reason: RefusalReason, literal: &str) {
+/// The reader takes part of `k`'s value, so none of it is kept: no field.
+fn part(yaml: &str, reason: RefusalReason) {
     assert_eq!(
         report(yaml),
         [("k".to_owned(), reason, true, vec![])],
         "{yaml:?}"
     );
-    assert_eq!(
-        stored(yaml, "k"),
-        Some(vec![literal.to_owned()]),
-        "{yaml:?}"
-    );
+    assert_eq!(stored(yaml, "k"), None, "{yaml:?}");
 }
 
 /// `yaml` loses the list `k` to these items.
@@ -122,38 +116,38 @@ fn uneven_indentation_is_nested() {
 }
 
 #[test]
-fn a_block_text_is_reported_and_still_stored_as_its_header() {
+fn a_block_text_is_reported_and_gives_no_field() {
     for header in ["|", ">", "|-", ">+", "|2"] {
-        part(&format!("k: {header}\n  one\n  two\n"), BlockText, header);
+        part(&format!("k: {header}\n  one\n  two\n"), BlockText);
     }
-    part("k: |\n", BlockText, "|");
-    part("k: | # note\n  one\n", BlockText, "|");
+    part("k: |\n", BlockText);
+    part("k: | # note\n  one\n", BlockText);
     // The header on the next line.
     lost("k:\n  |\n  one\n", BlockText);
-    part("k: > 5\n", Syntax, "> 5");
+    part("k: > 5\n", Syntax);
 }
 
 #[test]
-fn a_plain_value_that_continues_keeps_its_first_line_only() {
-    part("k: first\n  second\n", Continued, "first");
-    part("k: first\n\n  second\n", Continued, "first");
-    part("k: first\n# c\n  second\n", Continued, "first");
-    part("k: [[A]]\n  more\n", Continued, "[[A]]");
-    part("k: 2026-01-01\n\t and more\n", Continued, "2026-01-01");
-    part("k: first\n  - second\n", Continued, "first");
+fn a_plain_value_that_continues_gives_no_field() {
+    part("k: first\n  second\n", Continued);
+    part("k: first\n\n  second\n", Continued);
+    part("k: first\n# c\n  second\n", Continued);
+    part("k: [[A]]\n  more\n", Continued);
+    part("k: 2026-01-01\n\t and more\n", Continued);
+    part("k: first\n  - second\n", Continued);
     assert_eq!(continued_quoted("k: first\n  second\n"), 0);
     // Starting on the next line, it gives nothing at all.
     lost("k:\n  first\n  second\n", Continued);
     lost("k:\n  only\n", Continued);
     // A flow list left open, with or without more lines.
-    part("k: [a, b\n", Continued, "[a, b");
-    part("k: [a,\n  b]\n", Continued, "[a,");
+    part("k: [a, b\n", Continued);
+    part("k: [a,\n  b]\n", Continued);
 }
 
 #[test]
-fn a_quoted_value_that_continues_is_cut_with_its_opening_quote() {
-    part("k: \"first\n  second\"\n", Continued, "\"first");
-    part("k: 'first\n  second'\n", Continued, "'first");
+fn a_quoted_value_that_continues_gives_no_field() {
+    part("k: \"first\n  second\"\n", Continued);
+    part("k: 'first\n  second'\n", Continued);
     lost("k:\n  \"first\n  second\"\n", Continued);
     lost("k:\n  \"all on the next line\"\n", Continued);
     for yaml in [
@@ -167,17 +161,17 @@ fn a_quoted_value_that_continues_is_cut_with_its_opening_quote() {
 
 #[test]
 fn quotes_that_never_close_or_are_followed_by_text() {
-    part("k: \"abc\n", Quote, "\"abc");
+    part("k: \"abc\n", Quote);
     // Never closed, with lines below: `quote`, not `continued`.
-    part("k: \"abc\n  def\n", Quote, "\"abc");
-    part("k: 'abc\n  it''s\n", Quote, "'abc");
+    part("k: \"abc\n  def\n", Quote);
+    part("k: 'abc\n  it''s\n", Quote);
     lost("k:\n  \"abc\n", Quote);
     lost("k:\n  \"abc\n  def\n", Quote);
     assert_eq!(continued_quoted("k: \"abc\n  def\n"), 0);
-    part("k: \"a\" b\n", Quote, "\"a\" b");
-    part("k: \"yes\" and \"no\"\n", Quote, "\"yes\" and \"no\"");
-    part("k: 'a' 'b'\n", Quote, "'a' 'b'");
-    part("k: \"a\"\n  more\n", Quote, "a");
+    part("k: \"a\" b\n", Quote);
+    part("k: \"yes\" and \"no\"\n", Quote);
+    part("k: 'a' 'b'\n", Quote);
+    part("k: \"a\"\n  more\n", Quote);
     assert_eq!(report("k: \"a # b\" # c\n"), []);
     assert_eq!(report("k: 'it''s'\n"), []);
 }
@@ -191,7 +185,7 @@ fn anchors_tags_and_reserved_characters_are_syntax() {
         assert_eq!(stored(&yaml, "k"), Some(vec![value.to_owned()]), "{value}");
     }
     for value in ["%x", "@x", "`x`", "- a", "? a", "-"] {
-        part(&format!("k: {value}\n"), Syntax, value);
+        part(&format!("k: {value}\n"), Syntax);
     }
     lost("k:\n  [a, b]\n", Continued);
     lost("k:\n  [[A]]\n", Continued);
@@ -212,7 +206,7 @@ fn a_flow_list_reports_the_items_it_does_not_read_as_written() {
             [("k".to_owned(), items[0].0, true, items.to_vec())],
             "{yaml:?}"
         );
-        assert!(stored(yaml, "k").is_some(), "{yaml:?}");
+        assert_eq!(stored(yaml, "k"), None, "{yaml:?}");
     };
     flow("k: [a, [[B]]]\n", &[(UnquotedLink, 1)]);
     flow("k: [a, [b]]\n", &[(Nested, 1)]);
@@ -221,8 +215,8 @@ fn a_flow_list_reports_the_items_it_does_not_read_as_written() {
     flow("k: [\"a\" b, c]\n", &[(Quote, 1)]);
     flow("k: [&a x, *a, -]\n", &[(Syntax, 2), (Nested, 1)]);
     // A list of links written as a value is one text.
-    part("k: [[[A]], [[B]]]\n", UnquotedLink, "[[[A]], [[B]]]");
-    part("k: [[a], b]\n", Nested, "[[a], b]");
+    part("k: [[[A]], [[B]]]\n", UnquotedLink);
+    part("k: [[a], b]\n", Nested);
     for fine in [
         "k: []\n",
         "k: [a, b]\n",
@@ -329,15 +323,20 @@ fn a_key_with_any_other_character_is_counted_and_text_with_a_colon_is_not() {
     }
 }
 
+/// `due:2026-01-01` is not a key and its value, as YAML reads it. It is reported under
+/// the name a type would declare.
 #[test]
-fn a_line_with_no_space_after_the_first_colon_is_marked_and_still_read() {
-    for (yaml, key, literal) in [
-        ("due:2026-01-01\n", "due", "2026-01-01"),
-        ("a:b/c: 1\r\n", "a", "b/c: 1"),
-        ("https://example.com\n", "https", "//example.com"),
-        ("k:\"x\n", "k", "\"x"),
+fn a_line_with_no_space_after_the_first_colon_is_no_property() {
+    for (yaml, key) in [
+        ("due:2026-01-01\n", "due"),
+        ("https://example.com\n", "https"),
+        ("k:\"x\n", "k"),
+        ("k:#c\n", "k"),
+        ("k:#c\n  - a\n", "k"),
+        ("k:#c\n- a\n", "k"),
     ] {
         let note = parse(yaml);
+        assert!(note.fields.is_empty(), "{yaml:?}");
         assert_eq!(note.refused.len(), 1, "{yaml:?}");
         let found = &note.refused[0];
         assert_eq!(
@@ -347,88 +346,67 @@ fn a_line_with_no_space_after_the_first_colon_is_marked_and_still_read() {
                 found.stored,
                 found.bad_key
             ),
-            (key, Syntax, true, Some(RefusedKey::NoSpace)),
-            "{yaml:?}"
-        );
-        assert_eq!(
-            stored(yaml, key),
-            Some(vec![literal.to_owned()]),
+            (key, Syntax, false, Some(RefusedKey::NoSpace)),
             "{yaml:?}"
         );
     }
-    // Type and title are read as before.
     let note = parse("type:meeting\ntitle:T\n");
-    assert_eq!(note.note_type.as_deref(), Some("meeting"));
-    assert_eq!(note.title.as_deref(), Some("T"));
+    // The title falls back to the file's name.
+    assert_eq!((note.note_type, note.title.as_deref()), (None, Some("n")));
     assert_eq!(note.refused.len(), 2);
-    // Lines below belong to it, and are not counted a second time.
-    let note = parse("k:one\n  j:two\n");
-    assert_eq!((note.refused.len(), note.refused[0].false_keys), (1, 1));
+    // A key ends at the first colon that something separates.
+    assert!(parse("a:b/c: 1\r\n").fields.is_empty());
+    assert_eq!(stored("a: b:c\n", "a"), Some(vec!["b:c".to_owned()]));
+    // Lines below belong to it.
+    assert_eq!(parse("k:one\n  j: two\n").fields, []);
     // A space, a tab or the end of the line is enough.
     for fine in ["k: v\n", "k:\tv\n", "k:\r\n", "k : v:w\n", "k:\n  - a:b\n"] {
         assert_eq!(report(fine), [], "{fine:?}");
     }
 }
 
+/// A line below a value is that value's: it gives no field and sets no type.
 #[test]
-fn a_key_with_no_space_above_a_list_is_marked_too() {
-    for yaml in ["k:#c\n  - a\n", "k:#c\n- a\n"] {
-        let note = parse(yaml);
-        assert_eq!(note.refused.len(), 1, "{yaml:?}");
-        assert_eq!(note.refused[0].bad_key, Some(RefusedKey::NoSpace));
-        assert_eq!(stored(yaml, "k"), Some(vec!["a".to_owned()]));
-    }
-    // No field is read, so there is none to lose.
-    assert_eq!(report("k:#c\n"), []);
-    assert_eq!(report("k: #c\n  - a\n"), []);
-}
-
-/// Today's behaviour, confirmed here and reported, not fixed: a line below a value is
-/// read as a key of its own. **#379 turns these round** in `INDEX_VERSION` 20, when
-/// the fields and the type below must all be absent.
-#[test]
-fn lines_below_a_value_still_make_fields_and_set_the_type_today() {
+fn lines_below_a_value_make_no_field_and_set_no_type() {
     let counts = |yaml: &str| {
         let note = parse(yaml);
         assert_eq!(note.refused.len(), 1, "{yaml:?}: {:?}", note.refused);
+        assert!(
+            note.fields.iter().all(|f| f.key == "j"),
+            "{yaml:?}: {:?}",
+            note.fields
+        );
+        assert_eq!(note.note_type, None, "{yaml:?}");
         (note.refused[0].false_keys, note.refused[0].false_types)
     };
 
-    let block_text = "desc: |\n  type: project\n";
-    assert_eq!(parse(block_text).note_type.as_deref(), Some("project"));
-    assert_eq!(stored(block_text, "type"), Some(vec!["project".to_owned()]));
-    assert_eq!(counts(block_text), (1, 1));
-
-    let continued = "note: one\n  status: done\n";
-    assert_eq!(stored(continued, "status"), Some(vec!["done".to_owned()]));
-    assert_eq!(counts(continued), (1, 0));
-
+    assert_eq!(counts("desc: |\n  type: project\n"), (1, 1));
+    assert_eq!(counts("note: one\n  status: done\n"), (1, 0));
     // A list below the value, a bad key, and a line that would itself be refused.
     assert_eq!(counts("d: |\n  k:\n    - a\n  j: [x\n"), (2, 0));
     assert_eq!(counts("due date: |\n  type: t\n"), (1, 1));
     assert_eq!(counts("d: \"a\n  b c: \"y\n  d\"\n"), (0, 0));
+    assert_eq!(counts("k: |\n  a\nj: 1\n"), (0, 0));
+    assert_eq!(counts("m:\n  type: t\n"), (0, 0));
 
     // A key after the value is the author's own.
     assert_eq!(parse("k: |\n  a\nj: %x\n").refused.len(), 2);
-    assert_eq!(counts("k: |\n  a\nj: 1\n"), (0, 0));
-
-    // A map read as nothing makes no field.
-    assert_eq!(counts("m:\n  type: t\n"), (0, 0));
-    assert_eq!(parse("m:\n  type: t\n").note_type, None);
+    assert_eq!(stored("k: |\n  a\nj: 1\n", "j"), Some(vec!["1".to_owned()]));
 }
 
 #[test]
 fn crlf_and_tabs_are_read_alike() {
-    part("k: first\r\n  second\r\n", Continued, "first");
-    part("k: |\r\n  a\r\n", BlockText, "|");
+    part("k: first\r\n  second\r\n", Continued);
+    part("k: |\r\n  a\r\n", BlockText);
     lost("k:\r\n\ta: 1\r\n", Nested);
     list("k:\r\n\t- ok\r\n\t- [[A]]\r\n", &[(UnquotedLink, 1)]);
     assert_eq!(report("k:\r\n  - a\r\n  - b\r\nj: x\r\n"), []);
 }
 
-/// Every row here is what the parser stored before the report existed (555cfb8).
+/// A refused value leaves no field, no title and no type. What is read on the key's
+/// own line as the text written stays.
 #[test]
-fn fields_title_and_type_are_as_before_the_report() {
+fn a_refused_value_leaves_no_field_title_or_type() {
     let note = parse(concat!(
         "a: |\n  x\n",
         "b: \"y\n  z\"\n",
@@ -444,30 +422,14 @@ fn fields_title_and_type_are_as_before_the_report() {
     ));
     assert_eq!(note.note_type.as_deref(), Some("*t"));
     assert_eq!(note.title.as_deref(), Some("!x"));
-    let fields: Vec<(&str, Vec<&str>)> = note
-        .fields
-        .iter()
-        .map(|f| {
-            (
-                f.key.as_str(),
-                f.literals.iter().map(String::as_str).collect(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        fields,
-        [
-            ("a", vec!["|"]),
-            ("b", vec!["\"y"]),
-            ("c", vec!["one"]),
-            ("d", vec!["p", "[q]"]),
-            ("title", vec!["!x"]),
-            ("type", vec!["*t"]),
-            ("j", vec!["{k: 1}"]),
-        ]
-    );
-    assert_eq!(note.fields[0].value, FieldValue::Text("|".to_owned()));
+    let keys: Vec<&str> = note.fields.iter().map(|f| f.key.as_str()).collect();
+    assert_eq!(keys, ["title", "type", "j"]);
     assert_eq!(note.refused.len(), 8);
+
+    let note = parse("title: first\n  more\ntype: |\n  t\n");
+    assert_eq!((note.title.as_deref(), note.note_type), (Some("n"), None));
+    // A key written twice, once refused: neither is kept.
+    assert!(parse("k: ok\nk: %x\n").fields.is_empty());
 }
 
 #[test]
