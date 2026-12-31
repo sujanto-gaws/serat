@@ -2539,12 +2539,12 @@ Everything else opens a tag, as today. Only the bytes in front are looked at, so
 
 **Autocompletion.** `[[` followed by two characters queries the §9.2 switcher in link mode: same corpus, same ranking. Choosing an entry inserts the shortest link that resolves back to it — the file stem if its name is unique, otherwise the vault path without `.md`; *Ruling (task #436)* below has the names for which that is not enough. Then `#` completes that note's headings and `^` its block ids. FR-EDT-03's "inserts a resolving link" is tested by re-resolving every inserted link.
 
-**Ruling (task #436, 2026-12-31, not built): Serat writes a link only if its own reader reads it back as that file.** Serves FR-EDT-03, FR-NAV-04, FR-VLT-08, NFR-CMP-01, US-03; ADR-0008, ADR-0006, C-01.
+**Ruling (task #436, 2026-12-31, built): Serat writes a link only if its own reader reads it back as that file.** Serves FR-EDT-03, FR-NAV-04, FR-VLT-08, NFR-CMP-01, US-03; ADR-0008, ADR-0006, C-01.
 
-*Today* Insert link and completion put the name between the brackets as it is. `C# notes` becomes `[[C# notes]]`, which is note `C`; `x^2` becomes note `x`; `p|q` becomes note `p`. The reader also sees another backlink on the wrong note. Two more were found:
+*Before this* Insert link and completion put the name between the brackets as it is. `C# notes` became `[[C# notes]]`, which is note `C`; `x^2` became note `x`; `p|q` became note `p`. The reader also sees another backlink on the wrong note. Two more were found:
 
-- **A sidecar.** Completing `c.pdf.md` writes `[[c.pdf]]`, which is the PDF. The same happens to `LICENSE.md` beside a file `LICENSE`.
-- **A name used twice.** Insert link calls a name unique if no other *opened* folder has it. A folder that was never opened is not looked at, so the link can go to the other note.
+- **A sidecar.** Completing `c.pdf.md` wrote `[[c.pdf]]`, which is the PDF. The same happened to `LICENSE.md` beside a file `LICENSE`.
+- **A name used twice.** Insert link called a name unique if no other *opened* folder had it. A folder that was never opened was not looked at, so the link could go to the other note.
 
 **The rule, for every place that writes a link:** Insert link, dragging a row into the editor, and completion of notes, aliases, headings and blocks.
 
@@ -2554,7 +2554,8 @@ Everything else opens a tag, as today. Only the bytes in front are looked at, so
    - A second call is made only for notes whose first form names another file.
    - **A link that is written is never decided from a cached answer.** The writer asks `resolve_links` itself and does not read the cache that colours links (above). Answers fetched for a completion list serve that list only. A stale answer in the cache costs a wrong colour; here it would put a wrong link into the file.
    - **An answer from the tree (`via: Tree`) confirms only the file's full path,** with `.md` for a note: `[[c.pdf.md]]`, `[[d/n.md]]`. No shorter form is written then. The tree's list has no attachments, so it confirms `c.pdf` for the note `c.pdf.md`, and that link is the PDF once the index is `Ready`. Until the walk is complete it also lacks notes: `n.md` for `folder/n.md` would go to `a/b/n.md`, a shorter path, if that is listed later. So a form that ends in `.md` is not enough. The full path wins over every name.
-     - For a note the tree must also answer that very file, because another note's path can differ in capitals alone. For an attachment it cannot tell, and such a twin may get the link. That is accepted: it takes two attachments whose paths differ only in capitals, and an index that is not `Ready`.
+     - For a note the tree must also answer that very file, because another note's path can differ in capitals alone.
+     - **Accepted: before the index is `Ready`, the link can go to a twin,** a file whose path differs only in capitals. It takes two attachments, which the tree never lists, or two notes while the walk is not complete. Example: `B.md` and `b.MD` are in one folder, and the walk has listed only `b.MD`. The tree confirms it, `[[b.MD]]` is written, and once the index is `Ready` that link is `B.md`. Writing nothing until the walk is complete would refuse every link in that time, for two names that only a case-sensitive disk can hold side by side.
      - If the full path fails step 2 (`C#/only.md`), nothing is written until the index can answer.
 4. **If no form passes, no link is written,** and the user is told why. When the text is sound, the words depend on what the index answered: a file that differs only in capitals, some other file, or no file (`ui/screens/editor.md`, *When the index does not confirm the link*). An answer from the tree is not the index's, so it counts there as no answer: it blames neither capitals nor a folder.
 
@@ -2861,7 +2862,7 @@ A path in the Where column marked *(planned)* names a repo-ready file **that is 
 | Open-time catch-up compares mtimes after every open (task #64): `PathsOnly` deleted, `notes.size` and the racy window `index_meta.caught_up_from_ms` as further candidate conditions, `Vault::read` stats before reading | §3.1.1 item 6, §3.1.2 step 1, ADR-0015 §2, ADR-0011, ADR-0002 | FR-VLT-04, NFR-REL-02, A-03, C-02 |
 | Ignore rules: built-in list plus `.seratignore` (gitignore syntax; `.gitignore` not read), one `IgnoreRules` for walk and watcher, rescan only when the effective patterns change | §3.1.2 *What the walk and the watcher refuse to index* | FR-VLT-07, NFR-CMP-01, C-02 |
 | A note the parser refuses is a bare row on both build paths, replacing its earlier structure | §3.1.2 step 4, *A note that cannot be parsed is still a note* | NFR-REL-01, C-02 |
-| A link is written only if Serat reads it back as that file: Insert link, dragging, completion (task #436, not built) | §9.3 *Ruling (task #436)*, ADR-0006, ADR-0008 | FR-EDT-03, FR-NAV-04, FR-VLT-08, NFR-CMP-01 |
+| A link is written only if Serat reads it back as that file: Insert link, dragging, completion (task #436, built) | §9.3 *Ruling (task #436)*, ADR-0006, ADR-0008 | FR-EDT-03, FR-NAV-04, FR-VLT-08, NFR-CMP-01 |
 | Notes Serat could not read: the reason on the row, the count and the list, with `INDEX_VERSION` 20 (#402 and #404, built; the line under a query's answer is not; the owner allows it); a failed or late snapshot (built, #402); search also names online-only files (#403, built) | §3.1.2, the rulings for tasks #402, #403 and #404, schema/001_init.sql, contracts/ipc.rs, ADR-0002, ADR-0018 | US-05, FR-NAV-01, FR-VLT-01, FR-VLT-12, C-02 |
 | Indexing pipeline                       | §3, Fig. 2                 | FR-VLT-04, FR-VLT-07, NFR-PRF-02, NFR-PRF-03, NFR-PRF-04                      |
 | NFR-PRF-03's measurable interval, and the branch a serat-index-scoped harness cannot see | §3.1.1 *What NFR-PRF-03's benchmark may enter*, F-382, F-19 | NFR-PRF-03, NFR-PRF-08, C-06 |
