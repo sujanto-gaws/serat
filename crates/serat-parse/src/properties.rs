@@ -5,6 +5,7 @@
 use serat_core::ByteRange;
 
 use crate::frontmatter::{body_lines, closing_quote, is_item_marker, split_key_value, value_end};
+use crate::refusals::{is_block_header, is_indent_header};
 
 /// The values in the frontmatter at `range`, one a line; `None` if there are none.
 pub(crate) fn text(bytes: &[u8], range: ByteRange) -> Option<String> {
@@ -28,7 +29,7 @@ pub(crate) fn text(bytes: &[u8], range: ByteRange) -> Option<String> {
     let mut quote: Option<char> = None;
     // A flow list or map that has not closed yet.
     let mut flow: Option<Flow> = None;
-    for line in lines {
+    for (at, &line) in lines.iter().enumerate() {
         let trimmed = line.trim();
         let indent = indent_of(line);
         if let Some(outer) = block {
@@ -82,17 +83,24 @@ pub(crate) fn text(bytes: &[u8], range: ByteRange) -> Option<String> {
         };
         // Below a key, or in a list, the key is part of what the value holds.
         let key = if indent > base || item { key } else { "" };
-        if value.starts_with(['|', '>']) && uncommented(&value[1..]).chars().all(is_indicator) {
+        if value.starts_with(['|', '>']) {
+            let header = value[..value_end(value)].trim_end();
             // The column of the key, or one left of a header alone on its line: its
             // text need not be indented further than that.
             let column = indent + (trimmed.len() - body.len());
-            block = Some(if key.is_empty() && !item && indent > base {
+            let outer = if key.is_empty() && !item && indent > base {
                 column.saturating_sub(1)
             } else {
                 column
-            });
-            push(&mut out, key);
-            continue;
+            };
+            // With an indent digit, `>5` is a header only if its text is there.
+            if is_block_header(header)
+                || (is_indent_header(header) && goes_deeper(&lines[at + 1..], outer))
+            {
+                block = Some(outer);
+                push(&mut out, key);
+                continue;
+            }
         }
         let value = if value.starts_with(['[', '{']) {
             let mut open = Flow::default();
@@ -184,8 +192,16 @@ fn indent_of(line: &str) -> usize {
     line.len() - line.trim_start().len()
 }
 
-fn is_indicator(c: char) -> bool {
-    matches!(c, '+' | '-' | ' ' | '0'..='9')
+/// Whether the next line that is not blank or a comment is indented more than
+/// `indent`.
+fn goes_deeper(lines: &[&str], indent: usize) -> bool {
+    lines
+        .iter()
+        .find(|line| {
+            let text = line.trim();
+            !text.is_empty() && !text.starts_with('#')
+        })
+        .is_some_and(|line| indent_of(line) > indent)
 }
 
 /// `text`, which follows a value's end, up to its comment.

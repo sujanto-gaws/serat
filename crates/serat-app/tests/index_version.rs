@@ -90,13 +90,13 @@ const NOTES: &[(&str, &[u8])] = &[
     (
         "properties.md",
         b"---\n# gone\nkept: one # gone\nb: |\n  # budget\n  two\nq: \"three\n  # four\" # gone\n\
-          due date: five\nl:\n- six # gone\nf: [a,\n  'x # y'] # gone\n---\n",
+          due date: five\nl:\n- six # gone\nf: [a,\n  'x # y'] # gone\nn: > 50\n---\n",
     ),
     // Refused forms (#379): each gives no property and its key no field.
     (
         "refused.md",
         b"---\ndue:2026-01-01\np:\n- [[A]]\nc: a\n  b\nat: @x\nq: [\"a\" b, [T](u)]\nw: a\n- b\n\
-          just text\n  type: nope\n---\n",
+          just text\n  type: nope\nm: {a\n---\n",
     ),
     // Structure: headings, block refs, tasks, embeds, markdown links.
     (

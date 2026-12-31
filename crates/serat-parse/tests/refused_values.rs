@@ -258,10 +258,14 @@ fn what_is_missing_a_part_is_refused_and_anchors_below_a_key_are_syntax() {
         part(&format!("k: {value}\n"), Continued);
     }
     // The line at the key's indent is not the value's: it is read as its own key.
-    for yaml in ["p: {a: 1,\ntype: evil}\n", "p: [a,\ntype: evil]\n"] {
+    for (yaml, own) in [
+        ("p: {a: 1,\ntype: evil}\n", "evil}"),
+        ("p: [a,\ntype: evil]\n", "evil]"),
+    ] {
         let note = parse(yaml);
         assert_eq!(stored(yaml, "p"), None, "{yaml:?}");
         assert_eq!(note.refused[0].reason, Continued, "{yaml:?}");
+        assert_eq!(stored(yaml, "type"), Some(vec![own.to_owned()]), "{yaml:?}");
     }
     lost("k:\n  [a, b]\n", Continued);
     lost("k:\n  [[A]]\n", Continued);

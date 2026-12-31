@@ -409,6 +409,8 @@ Without extracted text the ruled form costs the same as today (98 and 99 ms for 
 - **`"due":2026-01-01`** is reported as `syntax` under `due`, as `due:2026-01-01` is, if the text in the quotes is a key Serat accepts.
 - **A quoted value that closes only on a line at the key's own indent,** such as column 0, is `quote`. Such a line never belongs to the value: if it did, one forgotten quote would swallow the keys up to the next one. If the line has a key, it is read as that key.
 
+`[[[A]]]` alone stays text, while `[[[A]], [[B]]]` is reported per item; rare, and as on `main`.
+
 *A link in a refused value* is still a link: it gives a backlink, without the property's name, because the property has no field.
 
 *What this does not decide:* the forms the owner is asked about (PRD, Open questions, v1.26) stay refused: links as items, block text, continued values, quoted keys. *Views:* the planner of ADR-0008 Amendment 1 keeps its own list of values it does not write to.
