@@ -626,6 +626,37 @@ The chain in two halves joined by one committed file. `crates/serat-app/tests/se
 
 Not covered by these: a real webview (jsdom; pdf.js is a stand-in, so the PDF's page is the viewer's page field, not drawn pixels); the Tauri `invoke` layer and its ACL (the answers are `serde_json` of the command's result, as Tauri encodes it, but did not pass through it); Windows and macOS extraction; the 50 ms limit running out by itself (TC-201 runs a copy of the same steps with a limit of zero, not `AppState::search`); formats other than PDF have no viewer yet, so "opens at" means the pane names the place.
 
+### A change the index cannot store (task #423): TC-212 to TC-220
+
+The ruling is `architecture.md` §3.1.2 *A change the index cannot store* (ADR-0003, ADR-0015). **None of these is built.** Levels: unit and integration, `cargo test`. Common preconditions: a made-up vault in a temporary folder, rebuilt into an index; no wait on real time where a hook or a moved clock can stand in for it. TC-212 to TC-214 also need version 20's `unread_reason`.
+
+| Test ID | Verifies | Preconditions | Steps | Expected | Where | Status |
+|---|---|---|---|---|---|---|
+| TC-212 | NFR-REL-01, FR-VLT-04: one bad operation is set aside and the rest is committed | Triggers with `RAISE(ABORT, ...)` on `notes`, one for each kind of operation, keyed so that the fallback passes: note upsert, `BEFORE INSERT` for the path with a `hash` that is not 64 zeros; binary, `BEFORE INSERT` for its path; `Remove`, `BEFORE DELETE`; `TouchMtime`, `BEFORE UPDATE`. A trigger on the path alone would refuse the bare row too | Submit a batch of several with one bad operation, then with two, then flush. For a note also: run `note_check`; drop the trigger and compare, and in a second case reopen, the file keeping its size and time | The others are stored; `flush` is `Ok`; no rescan is owed. The note has the bare row, counts as unread, its old text is not found, `note_check` says not checked. The binary has no row. `Remove` and `TouchMtime` leave the old row. After the trigger is gone, the comparison and the opening store the note | serat-index; the owed rescan in serat-app `consumer.rs` | not built |
+| TC-213 | NFR-REL-01, NFR-MNT-01: a bad operation does not fail a rebuild | A test hook that fails one path's operation with *Row* (a trigger does not survive the new database) | Rebuild; then compare | `Ready`; that note by name only; the others found; the comparison tries it again | serat-index | not built |
+| TC-214 | NFR-REL-01, FR-VLT-04: a gap is not marked closed | A completed catch-up, so `caught_up_from_ms` is set. A file changed after it, same size and time as its row (so it lies inside the window). Its operation and its bare row both fail | Flush, send `CaughtUp`, close; reopen with the fault gone and compare | `clean_close` is 0; `caught_up_from_ms` has not moved; the change is stored | serat-index | not built |
+| TC-215 | NFR-REL-01: a full or locked store sets nothing aside | `max_page_count` at the current page count on a connection the test hands to the writer, with no free pages and a batch that must grow the file; separately, a second connection holding the write lock past the busy timeout | Submit a batch, flush; lift the limit or release the lock | No row changes, no note becomes unread; the batch is committed whole afterwards | serat-index (`writer.rs`, which can hand in the connection) | not built |
+| TC-216 | NFR-REL-01, FR-VLT-04: a held batch bounds what is queued and starts no walk | A batch held by a lock or a fault; a counter of walks | `submit`; report 5,000 changed paths and a saved note; tick; close in one run, release in another | `submit` refuses; one rescan is owed and no walk runs while held; exactly one afterwards; every change is found, the refused save too. The close stays within #420's bound and leaves `clean_close` 0 | `consumer.rs`, serat-index | not built |
+| TC-217 | NFR-REL-01, NFR-MNT-01: errors outside a batch | Hooks for a reader that does not open and a walk that fails; a clock the test moves; a failing re-coercion | Tick through several failures, then a success, then a failure; separately `flush`, `CaughtUp`, `MarkReady` | Tries 1, 2 and 4 s apart, from 1 s again after a success. `flush` and `CaughtUp` are `Ok` and owe no rescan; `MarkReady` is an error | `consumer.rs`, `writer.rs` | not built |
+| TC-218 | FR-BIN-07, NFR-REL-01: a lock uses up no extraction attempt | An extractor that counts its calls | (a) hold the lock longer than four attempts take, no batch failed; (b) hold a batch; (c) a trigger that fails the queue's own write | (a) no attempt counted, extracted afterwards; (b) the extractor is not called; (c) an attempt is counted | `extraction_queue.rs`, `write_lock_overlap.rs` | not built |
+| TC-219 | NFR-REL-01, C-02: a damaged index is rebuilt once | A hook that makes the writer meet `CORRUPT`; one that fails the rebuild | Damage; damage again; separately damage with the rebuild failing, then *Try again* | One rebuild with reason `Corrupt`, then `Ready`; the second time none and `behind` is `other`; a failed rebuild is `Unavailable` and *Try again* works | serat-app `state.rs` | not built |
+| TC-220 | NFR-REL-01: `IndexStatus::behind` | A clock the test moves; each cause: locked, disk full, read only, other | Hold under 10 s; hold longer; end it; repeat with the state not `Ready` | Nothing under 10 s; then sent once with the cause, and once more without it at the end; absent when not `Ready` | serat-app `index.rs`, `state.rs` | not built |
+
+**In the ruling and in none of TC-212 to TC-220** (not numbered; for the architect):
+
+- A vault switch while a batch is held: the other vault has no `holding`, no `behind` and none of the deferred paths, and reopening the first finds its changes.
+- A save through the command while the store is full: the file is written, the save reports success, no echo is recorded and the path is deferred (TC-216 stops at `consumer.rs` and serat-index).
+- The second pass (rule 2) meeting *Locked* or `FULL` after a *Row* operation, and an error at `COMMIT`: nothing is set aside and the batch is kept whole.
+- A type note among the bad operations: the registry does not keep the rolled-back declaration.
+- `Rename` and `UpsertNotLocal` set aside (rule 2 names them; TC-212 has no case).
+- The table of rule 1: each code to its kind, and an unnamed code to *Store*.
+- The open's catch-up meeting a held batch: the window does not move and the walk is made once, later.
+- The waits' upper limits (60 s for rescans and for extraction) and the extraction's doubling from 2 s.
+- *Damaged* met by the consumer's read, and a second opening of the same vault rebuilding once again.
+- A note set aside is not `behind`; a committed batch ends the extraction's `behind`.
+- The log line of rule 2 carries no file names.
+- The front end: `behind` in the status strip and in search (waits for the designer's words).
+
 ## Flake log
 
 ### 2026-11-12, task #131: `npm test` in `app/` exits 1 with `[vitest-worker]: Timeout calling "onTaskUpdate"` (NFR-MNT-01, NFR-PRF-08)
