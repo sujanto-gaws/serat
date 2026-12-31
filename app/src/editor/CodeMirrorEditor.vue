@@ -176,8 +176,9 @@ async function performSave(explicit = false): Promise<SaveOutcome | null> {
   if (!buffer) return null;
   if (deleted.value) {
     // The note was deleted on disk (ADR-0016 §4): only the save command
-    // recreates it, never an idle or blur trigger.
-    if (!explicit) return null;
+    // recreates it, never an idle or blur trigger. Not during a switch either: once the new vault is installed, a
+    // write of this path would create the old note there.
+    if (!explicit || frozen) return null;
     const before = recreations.get(buffer);
     const recreated = recreateDeletedNote();
     recreations.set(buffer, Promise.all([before, recreated]).then(([done, now]) => done === true || now?.kind === "saved"));
@@ -798,6 +799,8 @@ function onClosingCancelled(cancelled: ClosingCancelled): void {
   if (cancelled.attempt !== closingAttempt || cancelled.attempt <= cancelledAttempt) return;
   cancelledAttempt = cancelled.attempt;
   thaw();
+  // "The caret stays" (editor.md): the focus goes back, unless something else has taken it meanwhile.
+  if (hadFocus && (document.activeElement === null || document.activeElement === document.body)) view?.focus();
   emit("closing-cancelled");
 }
 
@@ -983,8 +986,13 @@ const freezeCompartment = new Compartment();
 const darkCompartment = new Compartment();
 const FROZEN_EXTENSIONS: Extension = Prec.highest([EditorState.readOnly.of(true), EditorView.editable.of(false)]);
 
+/** Whether the note had the focus when it became read-only, which takes it away (`editable: false`). */
+let hadFocus = false;
+
 /** Read-only until `thaw` or the buffer is closed. */
 function freeze(): void {
+  // Not `view.hasFocus`, which is false while the folder dialog holds the window's.
+  if (!frozen) hadFocus = view !== null && view.root.activeElement === view.contentDOM;
   frozen = true;
   view?.dispatch({ effects: freezeCompartment.reconfigure(FROZEN_EXTENSIONS) });
 }
@@ -1269,8 +1277,11 @@ async function loadNote(text: string, path: string, baseHash: string): Promise<b
       // The same note was saved meanwhile: `text` was read before that, so the buffer is the newer of the two and
       // stays, with its undo history (#392). What any load clears is cleared.
       conflict.value = null;
-      deleted.value = false;
-      notice.value = null;
+      // A deletion reported during this load's own flush is newer than what was written: it stays, with its notice.
+      if (deletions === reported) {
+        deleted.value = false;
+        notice.value = null;
+      }
       comparing.value = null;
       blocked.value = false;
       markDirty();

@@ -346,3 +346,148 @@ describe("a note that starts with a byte order mark", () => {
     expectMarkKept(h, "YXone");
   });
 });
+
+// Review of #390 (S2 to S4): each test fails without the line it names.
+describe("what holds during a switch and after it", () => {
+  const BOM = "\uFEFF";
+  type Read = { path: string; text: string; hash: string; mtime_ms: number };
+  const file = (text: string, hash: string): Read => ({ path: "a.md", text, hash, mtime_ms: 0 });
+  /** Positions that are not in the base: a conflict with no edit script, so that the buttons read the disk. */
+  const conflicting = () =>
+    ({ ...changed("h2", "h0", 0, "Y"), edits: [{ from: { line: 9, col: 0 }, to: { line: 9, col: 0 }, insert: "Y" }] }) as ExternalChange;
+  const vm = (h: ReturnType<typeof harness>) => h.wrapper.vm as unknown as { triggerSave(): Promise<unknown>; baseHash(): string };
+
+  it("the save command recreates no deleted note until the switch is over (S2)", async () => {
+    const h = harness({ writeFile: vi.fn().mockResolvedValue(written("h2")) });
+    await h.open();
+    h.type("!");
+    await h.close();
+    expect(h.acks()).toEqual([true]);
+    await h.external({ kind: "deleted", path: "a.md", vault_id: "vA" });
+    await vm(h).triggerSave();
+    expect(h.ipc.writeFile).not.toHaveBeenCalled();
+    await h.cancel();
+    await vm(h).triggerSave();
+    expect(h.ipc.writeFile).toHaveBeenCalledTimes(1);
+  });
+
+  it("a deletion reported while a reload waits for its save is not forgotten (S3)", async () => {
+    const slow = deferred<FileWritten>();
+    const h = harness({ savePatch: vi.fn().mockReturnValueOnce(slow.promise) });
+    await h.open();
+    h.type("!");
+    const loaded = h.api.loadNote("one", "a.md", "h0");
+    await tick();
+    await h.external({ kind: "deleted", path: "a.md", vault_id: "vA" });
+    slow.resolve(written("h1"));
+    expect(await loaded).toBe(true);
+    await tick();
+    expect(h.wrapper.get('[data-testid="external-notice"]').text()).toContain("deleted on disk");
+    await h.close();
+    expect(h.acks()).toEqual([false]);
+  });
+
+  it("*Keep mine* asks again for what was typed while it was asking (S4a)", async () => {
+    const first = deferred<never[]>();
+    const second = [{ from: { line: 0, col: 1 }, to: { line: 0, col: 7 }, insert: "XoneZ" }];
+    const h = harness({
+      readFile: vi.fn().mockResolvedValue(file(`${BOM}theirs`, "h2")),
+      rebaseBuffer: vi.fn().mockReturnValueOnce(first.promise).mockResolvedValueOnce(second),
+    });
+    await h.open(`${BOM}one`);
+    h.type("X", 1);
+    await h.external(conflicting());
+    await h.click("keep-mine");
+    h.type("Z");
+    first.resolve([]);
+    await tick();
+    expect(vi.mocked(h.ipc.rebaseBuffer).mock.calls.map(([a]) => a.buffer)).toEqual([`${BOM}Xone`, `${BOM}XoneZ`]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(vi.mocked(h.ipc.savePatch).mock.calls.at(-1)![0].patches).toEqual(second);
+  });
+
+  it("a registration that reads the file waits for the save that is running (S4c)", async () => {
+    const read = deferred<Read>();
+    const slow = deferred<FileWritten>();
+    const h = harness({
+      noteOpened: vi.fn().mockRejectedValueOnce(STALE).mockResolvedValue(undefined),
+      readFile: vi.fn().mockReturnValueOnce(read.promise),
+      savePatch: vi.fn().mockReturnValueOnce(slow.promise),
+    });
+    await h.open();
+    h.type("!");
+    await vi.advanceTimersByTimeAsync(1000);
+    read.resolve(file("one!", "h1"));
+    await tick();
+    expect(h.wrapper.find('[data-testid="external-conflict"]').exists()).toBe(false);
+    slow.resolve(written("h1"));
+    await tick();
+    expect(h.wrapper.find('[data-testid="external-conflict"]').exists()).toBe(false);
+    expect(vi.mocked(h.ipc.noteOpened).mock.calls.at(-1)![0].base_hash).toBe("h1");
+  });
+
+  it("a registration refused during a switch reads nothing and changes nothing (S4d)", async () => {
+    const refused = deferred<void>();
+    const h = harness({
+      noteOpened: vi.fn().mockReturnValueOnce(refused.promise).mockResolvedValue(undefined),
+      readFile: vi.fn().mockResolvedValue(file("two", "h9")),
+    });
+    await h.open();
+    await h.close();
+    refused.reject(STALE);
+    await tick();
+    expect(h.ipc.readFile).not.toHaveBeenCalled();
+    expect(h.api.getText()).toBe("one");
+  });
+
+  it("*Keep mine* answered during a switch leaves the conflict as it was (S4e)", async () => {
+    const rebased = deferred<never[]>();
+    const h = harness({
+      readFile: vi.fn().mockResolvedValue(file("theirs", "h2")),
+      rebaseBuffer: vi.fn().mockReturnValueOnce(rebased.promise),
+      savePatch: vi.fn().mockRejectedValue(STALE),
+    });
+    await h.open();
+    h.type("X", 0);
+    await h.external(conflicting());
+    await h.click("keep-mine");
+    await h.close();
+    rebased.resolve([]);
+    await tick();
+    expect(vm(h).baseHash()).toBe("h0");
+    expect(h.wrapper.find('[data-testid="external-conflict"]').exists()).toBe(true);
+  });
+
+  it.each([
+    ["gains", "one", `${BOM}two`],
+    ["loses", `${BOM}one`, "two"],
+  ])("newer text that %s the byte order mark, taken at registration, is the base and nothing is unsaved", async (_, text, disk) => {
+    const h = harness({
+      noteOpened: vi.fn().mockRejectedValueOnce(STALE).mockResolvedValue(undefined),
+      readFile: vi.fn().mockResolvedValue(file(disk, "h9")),
+    });
+    await h.open(text);
+    await tick();
+    expect(h.api.getText()).toBe(disk);
+    expect(vm(h).baseHash()).toBe("h9");
+    await vi.advanceTimersByTimeAsync(2000);
+    await h.close();
+    expect(h.acks()).toEqual([true]);
+    expect(h.ipc.savePatch).not.toHaveBeenCalled();
+  });
+
+  it("a word deleted and typed again counts as saved, and the caret stays behind the mark", async () => {
+    const h = harness();
+    await h.open(`${BOM}one`);
+    h.view.dispatch({ changes: { from: 1, to: 4 }, selection: { anchor: 1 }, userEvent: "delete" });
+    h.type("one", 1);
+    await h.close();
+    expect(h.acks()).toEqual([true]);
+    h.view.dispatch({ selection: { anchor: 0 } });
+    expect(h.view.state.selection.main.head).toBe(1);
+    await h.cancel();
+    h.view.dispatch({ selection: { anchor: 0 } });
+    expect(h.view.state.selection.main.head).toBe(1);
+    expect(h.api.getText()).toBe(`${BOM}one`);
+  });
+});

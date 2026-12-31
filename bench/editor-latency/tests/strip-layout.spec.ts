@@ -1754,6 +1754,31 @@ test("a note with a byte order mark keeps it first, and the caret has one stop a
   expect(end.lastIndexOf("\uFEFF")).toBe(0);
 });
 
+// #390 (FR-EDT-01, US-06; editor.md, "A refused vault switch": the caret stays): read-only takes the focus from the
+// note in a real engine, which jsdom does not show. A cancelled switch gives it back, unless it has gone elsewhere.
+test("a cancelled vault switch gives the note its focus back, and takes it from nothing else", async ({ page }) => {
+  await serve(page, "bom", 1280);
+  const first = page.locator(".cm-line").first();
+  const content = page.locator(".cm-content");
+  const emit = (event: string, attempt: number) =>
+    page.evaluate(([name, n]) => (window as any).__emit(name, { vault_id: "v1", attempt: n, deadline_ms: 2000 }), [event, attempt] as const);
+  await first.click();
+  await page.keyboard.press("End");
+  await emit("app://closing", 1);
+  await expect(content).toHaveAttribute("contenteditable", "false");
+  await expect.poll(() => page.evaluate(() => document.activeElement === document.body)).toBe(true);
+  await emit("app://closing-cancelled", 1);
+  await page.keyboard.type("x");
+  await expect(first).toHaveText(/Titlex$/);
+  await emit("app://closing", 2);
+  await expect(content).toHaveAttribute("contenteditable", "false");
+  const theme = page.locator(".theme-switch");
+  await theme.focus();
+  await emit("app://closing-cancelled", 2);
+  await expect(content).toHaveAttribute("contenteditable", "true");
+  await expect(theme).toBeFocused();
+});
+
 // #422 (FR-EDT-01, FR-VLT-05, NFR-REL-01, NFR-USE-01): what the compare view covers takes no key, and closing the
 // view gives the note its caret back. Real Tab order and real keys: jsdom does not know `inert`.
 const noteLines = (page: Page) => page.locator(".cm-line").evaluateAll((lines) => lines.slice(0, 6).map((l) => l.textContent));
