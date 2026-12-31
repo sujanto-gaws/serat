@@ -23,6 +23,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use crate::in_use::Leased;
 use rusqlite::{Connection, OpenFlags};
 use serat_core::{
     AssetExtractor, ContentHash, ExtractedBlock, ExtractedBlocks, ExtractionOutcome,
@@ -483,12 +484,14 @@ impl Shared {
         }
     }
 
-    fn read(&self) -> Result<Connection, IndexError> {
-        let conn = Connection::open_with_flags(
-            &self.index,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(sqlite)?;
+    fn read(&self) -> Result<Leased, IndexError> {
+        let conn = Leased::new(&self.index, || {
+            Connection::open_with_flags(
+                &self.index,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )
+            .map_err(sqlite)
+        })?;
         conn.execute_batch(READ_PRAGMAS).map_err(sqlite)?;
         Ok(conn)
     }
