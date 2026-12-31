@@ -72,6 +72,17 @@ fn values_are_kept_as_written_without_keys_or_comments() {
         ("l:\n- > 7\n- |9 9\n", "> 7\n|9 9"),
         ("b: |2\n  x\nk: >-\n  y\nm: >\nn: 1\n", "x\ny\n1"),
         ("b:\n  >2\n  x\n", "x"),
+        // A `#` line in a block text is text: after an indent digit too, and under a
+        // `-` with no key, where the text need only be further in than the `-`.
+        ("k: >2\n  # budget\n", "# budget"),
+        ("l:\n- |\n  # budget\n", "# budget"),
+        ("l:\n- |\n  # budget\n  more\n", "# budget\nmore"),
+        ("l:\n  - - >2\n      # budget\n", "# budget"),
+        ("k: >\n  # budget\n    more\n", "# budget\nmore"),
+        ("k: >\n# gone\n  x\n", "x"),
+        ("k: > 50\n  # gone\n# gone\n", "> 50"),
+        ("k: >5\n# gone\nm: 1\n", ">5\n1"),
+        ("l:\n- |\n- two\n", "two"),
         // A key Serat does not accept leaves the line whole.
         ("due date: 2026-01-01\n", "due date: 2026-01-01"),
     ] {
