@@ -39,10 +39,10 @@ function mock(scenario: Scenario): void {
   const long = "a-single-unbroken-file-name-".repeat(5);
   const answers: Record<string, unknown> = {
     index_status: status,
-    refused_names: [1, 2, 3].map((i) => ({ path: `Notes/${long}${i}: next.md`, reason: "contains a `:`" })),
+    refused_names: [1, 2, 3, 4, 5, 6, 7, 8].map((i) => ({ path: `Notes/${long}${i}: next.md`, reason: "contains a `:`" })),
     not_local_list: {
       kind: "ready",
-      value: { total: 4, entries: [1, 2, 3, 4].map((i) => ({ path: `Projects/${long}${i}.pdf`, size: 123456789, kind: "pdf" })) },
+      value: { total: 12, entries: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((i) => ({ path: `Projects/${long}${i}.pdf`, size: 123456789, kind: "pdf" })) },
     },
     read_file: { path: "Note.md", hash: "h0", text: Array.from({ length: 80 }, (_, i) => `line ${i + 1}\n`).join("") },
     mark_first_paint: 12.5,
@@ -359,3 +359,182 @@ for (const [scenario, panels] of [
     }
   });
 }
+
+// components.md, "The two list panels in a short window" (#407; NFR-USE-01, FR-VLT-12): at 520px and lower the
+// panel is the only scroller and its heading row stays.
+const LIST_PANELS = [
+  { button: "refused-names", panel: "refused-panel", head: ".refused-head", list: ".refused-list", close: "refused-close",
+    end: ".refused-foot", rowButtons: 0 },
+  { button: "not-local-count", panel: "not-local-panel", head: ".not-local-head", list: ".not-local-rows", close: "not-local-close",
+    end: ".not-local-row button", rowButtons: 12 },
+] as const;
+type ListPanel = (typeof LIST_PANELS)[number];
+
+/** Heights for a failure message, and for the log: a CI failure then explains itself. */
+const geometry = (page: Page, p: ListPanel) =>
+  page.getByTestId(p.panel).evaluate(
+    (panel, { head, list }) => {
+      const rows = panel.querySelector(list)!;
+      const under = panel.getBoundingClientRect().bottom - 1 - panel.querySelector(head)!.getBoundingClientRect().bottom;
+      return {
+        strip: document.querySelector(".statusbar")!.getBoundingClientRect().height,
+        panel: panel.clientHeight,
+        panelContent: panel.scrollHeight,
+        list: rows.clientHeight,
+        listContent: rows.scrollHeight,
+        under,
+      };
+    },
+    { head: p.head, list: p.list },
+  );
+
+/** Whether the end of the last `item` of the panel is inside it and is what a click there hits. */
+const endInView = (page: Page, panel: string, item: string) =>
+  page.getByTestId(panel).locator(item).last().evaluate((element) => {
+    const r = element.getBoundingClientRect();
+    const around = element.closest(".strip-panel")!.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.bottom - 3);
+    return r.bottom <= around.bottom + 0.5 && r.bottom > around.top && !!hit && element.contains(hit);
+  });
+
+/** What is wrong with the heading row where the panel is scrolled to now. */
+const heading = (page: Page, p: ListPanel) =>
+  page.getByTestId(p.panel).evaluate(
+    (panel, { head, close }) => {
+      const around = panel.getBoundingClientRect();
+      const row = panel.querySelector(head)!;
+      const button = panel.querySelector(`[data-testid="${close}"]`)!;
+      const wrong: string[] = [];
+      for (const [name, element] of [["the heading row", row], ["Close", button]] as const) {
+        const r = element.getBoundingClientRect();
+        if (r.top < around.top - 0.5 || r.bottom > around.bottom + 0.5) wrong.push(`${name} is not wholly in view`);
+      }
+      const r = button.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      if (!(hit && button.contains(hit))) wrong.push("Close is covered");
+      // Nothing shows above the row or through it.
+      const above = document.elementFromPoint(around.left + around.width / 2, around.top + 3);
+      if (!(above && row.contains(above))) wrong.push("something shows above the heading row");
+      const ground = getComputedStyle(row).backgroundColor;
+      if (ground === "transparent" || /, 0\)$/.test(ground)) wrong.push("the heading row has no background");
+      return wrong;
+    },
+    { head: p.head, close: p.close },
+  );
+
+/** To the top or the end, again after layout: a row that was skipped may grow once it is near. */
+async function scrollPanel(page: Page, panel: string, to: "top" | "end"): Promise<void> {
+  for (let turn = 0; turn < 3; turn++) {
+    await page.getByTestId(panel).evaluate((element, to) => (element.scrollTop = to === "top" ? 0 : element.scrollHeight), to);
+    await settled(page);
+  }
+}
+
+async function openListPanel(page: Page, p: ListPanel): Promise<void> {
+  await page.getByTestId(p.button).click();
+  await expect.poll(() => inside(page, p.panel, p.button), { message: p.panel }).toEqual([]);
+  await expect(page.getByTestId(p.panel).locator(p.list)).toBeVisible();
+}
+
+async function closeListPanel(page: Page, p: ListPanel): Promise<void> {
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId(p.panel)).toBeHidden();
+}
+
+/** Width, height, and whether 66px must show under the heading row (not below the floor of 400x320). */
+for (const [width, height, floor] of [
+  [640, 260, true],
+  [400, 320, true],
+  [640, 220, false],
+] as const) {
+  test(`a short window, ${width}x${height}: the list panels have one scroller under a heading that stays`, async ({ page }) => {
+    await open(page, "all", width);
+    await resize(page, width, height);
+    for (const p of LIST_PANELS) {
+      await openListPanel(page, p);
+      const g = await geometry(page, p);
+      const sizes = `${p.panel} at ${width}x${height}: ${JSON.stringify(g)}`;
+      console.log(sizes);
+      expect(g.listContent, `the list scrolls by itself; ${sizes}`).toBe(g.list);
+      if (floor) expect(g.under, `under the heading row; ${sizes}`).toBeGreaterThanOrEqual(66);
+      for (const to of ["top", "end"] as const) {
+        await scrollPanel(page, p.panel, to);
+        expect(await heading(page, p), `scrolled to the ${to}; ${sizes}`).toEqual([]);
+      }
+      await closeListPanel(page, p);
+    }
+  });
+
+  test(`a short window, ${width}x${height}: the list panels are worked with the keys`, async ({ page }) => {
+    await open(page, "all", width);
+    await resize(page, width, height);
+    for (const p of LIST_PANELS) {
+      // End, with the panel focused as it is on opening.
+      await openListPanel(page, p);
+      const sizes = `${p.panel} at ${width}x${height}: ${JSON.stringify(await geometry(page, p))}`;
+      await expect(page.getByTestId(p.panel)).toBeFocused();
+      expect(await endInView(page, p.panel, p.end), `starts out of view; ${sizes}`).toBe(false);
+      await page.keyboard.press("End");
+      await expect.poll(() => endInView(page, p.panel, p.end), { message: `End; ${sizes}` }).toBe(true);
+      await closeListPanel(page, p);
+
+      // Tab through, and back: going back is where a button would come to lie under the heading row.
+      await openListPanel(page, p);
+      for (const key of ["Tab", "Shift+Tab"]) {
+        let rowButtons = 0;
+        for (let presses = 0; presses < p.rowButtons + 2; presses++) {
+          await page.keyboard.press(key);
+          await settled(page);
+          const now = await page.getByTestId(p.panel).evaluate(
+            (panel, { head, close }) => {
+              const element = document.activeElement as HTMLElement;
+              if (!panel.contains(element) || element === panel) return null;
+              if (element.tagName !== "BUTTON" || element.dataset.testid === close) return { row: false, wrong: "" };
+              const r = element.getBoundingClientRect();
+              const top = panel.querySelector(head)!.getBoundingClientRect().bottom;
+              const bottom = panel.getBoundingClientRect().bottom;
+              const out = r.top < top - 0.5 || r.bottom > bottom + 0.5;
+              return { row: true, wrong: out ? `a button from ${r.top} to ${r.bottom}, room ${top} to ${bottom}` : "" };
+            },
+            { head: p.head, close: p.close },
+          );
+          if (!now) break; // past the last control, or before the first
+          expect(now.wrong, `${key}; ${sizes}`).toBe("");
+          if (now.row) rowButtons++;
+          // Stop on the last control, before focus leaves the panel and closes it.
+          if (key === "Tab" && rowButtons === p.rowButtons && (p.rowButtons > 0 || presses === 1)) break;
+          if (key === "Shift+Tab" && (await page.getByTestId(p.close).evaluate((e) => e === document.activeElement))) break;
+        }
+        // Going back starts from the last button, which is not reached again.
+        const expected = key === "Tab" ? p.rowButtons : Math.max(0, p.rowButtons - 1);
+        expect(rowButtons, `${key} reaches each row's button; ${sizes}`).toBe(expected);
+      }
+
+      // An arrow key, with the list focused, scrolls the panel.
+      await page.getByTestId(p.panel).locator(p.list).focus();
+      await scrollPanel(page, p.panel, "top");
+      await page.keyboard.press("ArrowDown");
+      await expect
+        .poll(() => page.getByTestId(p.panel).evaluate((e) => e.scrollTop), { message: `ArrowDown on the list; ${sizes}` })
+        .toBeGreaterThan(0);
+      await closeListPanel(page, p);
+    }
+  });
+}
+
+test("a tall window, 1280x720: the list panels are as built, only the list scrolls", async ({ page }) => {
+  await open(page, "all", 1280);
+  for (const p of LIST_PANELS) {
+    await openListPanel(page, p);
+    const g = await geometry(page, p);
+    const sizes = `${p.panel}: ${JSON.stringify(g)}`;
+    expect(g.listContent, `the list scrolls; ${sizes}`).toBeGreaterThan(g.list);
+    expect(g.panelContent, `the panel does not; ${sizes}`).toBeLessThanOrEqual(g.panel);
+    const still = [p.head, `[data-testid="${p.panel.replace("-panel", "")}-sentence"]`];
+    if (p.panel === "refused-panel") still.push(".refused-foot");
+    for (const item of still) {
+      expect(await endInView(page, p.panel, item), `${item} in view; ${sizes}`).toBe(true);
+    }
+    await closeListPanel(page, p);
+  }
+});
