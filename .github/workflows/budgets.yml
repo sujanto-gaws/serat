@@ -55,6 +55,7 @@ jobs:
   serat-app-release-guard:
     name: "serat-app release guard: no test-hooks, bench-bridge confined, timing off is inert"
     runs-on: windows-latest
+    timeout-minutes: 20
     if: ${{ !inputs.prf01_diagnostic }}
     steps:
       - uses: actions/checkout@v4
@@ -107,6 +108,7 @@ jobs:
   vault:
     name: "NFR-MNT-02 · benchmark vault is deterministic"
     runs-on: windows-latest
+    timeout-minutes: 10
     if: ${{ !inputs.prf01_diagnostic }}
     steps:
       - uses: actions/checkout@v4
@@ -137,6 +139,7 @@ jobs:
   build-app:
     name: "serat-app release binary for the app-driving budgets (no test-hooks)"
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -172,6 +175,7 @@ jobs:
     name: "NFR-PRF-04 · full rebuild of 20k notes < 30 s (report-only on hosted windows; asserted on the reference machine)"
     needs: vault
     runs-on: windows-latest
+    timeout-minutes: 15
     if: ${{ !inputs.prf01_diagnostic }}
     steps:
       - uses: actions/checkout@v4
@@ -197,6 +201,7 @@ jobs:
     name: "NFR-PRF-04 · full rebuild of 20k notes < 30 s, asserted on ubuntu-latest (a regression gate; the gate figure is RM-1's)"
     needs: vault
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     if: ${{ !inputs.prf01_diagnostic }}
     steps:
       - uses: actions/checkout@v4
@@ -214,6 +219,7 @@ jobs:
     name: "NFR-PRF-03 · save to index < 50 ms p95 over 1000 saves"
     needs: [vault, build-app]
     runs-on: windows-latest
+    timeout-minutes: 45
     if: ${{ !inputs.prf01_diagnostic }}
     steps:
       - uses: actions/checkout@v4
@@ -267,6 +273,7 @@ jobs:
     # assertion that vault size does not move the critical path.
     needs: [vault, build-app]
     runs-on: windows-latest
+    timeout-minutes: 30
     if: ${{ !inputs.prf01_diagnostic }}
     steps:
       - uses: actions/checkout@v4
@@ -306,6 +313,7 @@ jobs:
     name: "NFR-PRF-01 · Serat term < 350 ms p95 (report-only on hosted windows; asserted on the reference machine)"
     needs: [vault, build-app]
     runs-on: windows-latest
+    timeout-minutes: 15
     if: ${{ !inputs.prf01_diagnostic }}
     steps:
       - uses: actions/checkout@v4
@@ -437,6 +445,7 @@ jobs:
     name: "FR-NAV-02 / NFR-PRF-03 · P1 read paths and link-resolving saves (report only)"
     needs: vault
     runs-on: windows-latest
+    timeout-minutes: 15
     if: ${{ !inputs.prf01_diagnostic }}
     steps:
       - uses: actions/checkout@v4
@@ -483,6 +492,7 @@ jobs:
     name: "FR-VLT-01 · file tree complete < 2 s p95 at 20k, Rust-side lower bound (ADR-0015)"
     needs: vault
     runs-on: windows-latest
+    timeout-minutes: 15
     if: ${{ !inputs.prf01_diagnostic }}
     steps:
       - uses: actions/checkout@v4
@@ -518,6 +528,7 @@ jobs:
     name: "FR-VLT-04 · external change visible in the index < 500 ms p95 over 100 single-note changes (report-only on hosted windows; asserted on the reference machine; PRD v1.9; max and 100-file batch reported)"
     needs: vault
     runs-on: windows-latest
+    timeout-minutes: 20
     if: ${{ !inputs.prf01_diagnostic }}
     steps:
       - uses: actions/checkout@v4
@@ -551,6 +562,7 @@ jobs:
     name: "FR-VLT-04 · external change visible in the index < 500 ms p95 over 100 single-note changes, asserted on ubuntu-latest (a regression gate; the gate figure is RM-1's)"
     needs: vault
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     if: ${{ !inputs.prf01_diagnostic }}
     steps:
       - uses: actions/checkout@v4
@@ -583,6 +595,7 @@ jobs:
     name: "NFR-PRF-06 · Switcher::query < 50 ms p95 at 20k, default and heading mode (20 ms allocation, 50k, stress reported)"
     needs: vault
     runs-on: windows-latest
+    timeout-minutes: 20
     if: ${{ !inputs.prf01_diagnostic }}
     steps:
       - uses: actions/checkout@v4
@@ -624,6 +637,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.92
@@ -664,6 +678,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.92
@@ -694,6 +709,7 @@ jobs:
     needs: vault
     if: ${{ !inputs.prf01_diagnostic }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.92
@@ -712,6 +728,7 @@ jobs:
     needs: vault
     if: ${{ !inputs.prf01_diagnostic }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.92
@@ -753,6 +770,7 @@ jobs:
   every-budget-has-a-job:
     name: "NFR-PRF-08 · every budget has an asserting job"
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     if: ${{ !inputs.prf01_diagnostic }}
     steps:
       - uses: actions/checkout@v4
@@ -787,11 +805,16 @@ jobs:
             app/package-lock.json
             bench/editor-latency/package-lock.json
       - name: Build the bench bundle
+        timeout-minutes: 15
         working-directory: app
         run: |
           npm ci
           npm run build:bench
+      - name: Drop third-party apt sources before Playwright installs system packages (#228, #385)
+        timeout-minutes: 5
+        uses: ./.github/actions/apt-install
       - name: Install the harness and Chromium only
+        timeout-minutes: 25
         working-directory: bench/editor-latency
         run: |
           npm ci
@@ -898,11 +921,13 @@ jobs:
             app/package-lock.json
             bench/editor-latency/package-lock.json
       - name: Build the bench bundle
+        timeout-minutes: 15
         working-directory: app
         run: |
           npm ci
           npm run build:bench
       - name: Install Tauri's Linux build dependencies
+        timeout-minutes: 30
         uses: ./.github/actions/apt-install
         with:
           packages: libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev
@@ -910,7 +935,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build the IPC bridge
         run: cargo build --example editor_ipc_bridge -p serat-app
+      - name: Drop third-party apt sources before Playwright installs system packages (#228, #385)
+        timeout-minutes: 5
+        uses: ./.github/actions/apt-install
       - name: Install the harness and Chromium only
+        timeout-minutes: 25
         working-directory: bench/editor-latency
         run: |
           npm ci
@@ -965,6 +994,7 @@ jobs:
       - sq-lowering-diff
       - every-budget-has-a-job
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Fail unless every gating job succeeded
         shell: bash

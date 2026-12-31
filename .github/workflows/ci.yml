@@ -54,6 +54,7 @@ jobs:
   fmt:
     name: cargo fmt --all --check
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -69,6 +70,7 @@ jobs:
   deny:
     name: cargo deny check (licences, advisories, bans, sources)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     continue-on-error: false
     steps:
       - uses: actions/checkout@v4
@@ -82,9 +84,11 @@ jobs:
   clippy:
     name: cargo clippy --workspace --all-targets -- -D warnings
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Install Tauri's Linux build dependencies
+        timeout-minutes: 30
         uses: ./.github/actions/apt-install
         with:
           packages: libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev
@@ -108,9 +112,11 @@ jobs:
         # adding it now would buy a third copy of the same failure.
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Install Tauri's Linux build dependencies
+        timeout-minutes: 30
         if: runner.os == 'Linux'
         uses: ./.github/actions/apt-install
         with:
@@ -160,10 +166,12 @@ jobs:
   windows-compile:
     name: windows code compiles (x86_64-pc-windows-gnu, check only)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     continue-on-error: false
     steps:
       - uses: actions/checkout@v4
       - name: Install a MinGW toolchain (C compiler and windres for build scripts)
+        timeout-minutes: 30
         uses: ./.github/actions/apt-install
         with:
           packages: gcc-mingw-w64-x86-64
@@ -192,6 +200,7 @@ jobs:
   npm-deny:
     name: npm audit, licences, sources (app/)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -211,6 +220,7 @@ jobs:
   ipc-types:
     name: generated IPC types are current
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -242,6 +252,7 @@ jobs:
   frontend-bundle:
     name: committed webview bundle matches app/ source
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -252,6 +263,7 @@ jobs:
           cache: npm
           cache-dependency-path: app/package-lock.json
       - name: Install exactly what the lockfile says
+        timeout-minutes: 10
         run: npm ci
         working-directory: app
       - name: Rebuild the bundle over an empty directory and require no change
@@ -294,6 +306,7 @@ jobs:
           cache: npm
           cache-dependency-path: app/package-lock.json
       - name: Install exactly what the lockfile says
+        timeout-minutes: 10
         run: npm ci
         working-directory: app
       - name: Type-check
@@ -334,6 +347,7 @@ jobs:
   members:
     name: enumerate workspace members
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       names: ${{ steps.list.outputs.names }}
     steps:
@@ -356,9 +370,11 @@ jobs:
       matrix:
         crate: ${{ fromJSON(needs.members.outputs.names) }}
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Install Tauri's Linux build dependencies
+        timeout-minutes: 30
         uses: ./.github/actions/apt-install
         with:
           packages: libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev
@@ -369,12 +385,14 @@ jobs:
   location-independence:
     name: the suite passes outside the repository root
     runs-on: ubuntu-latest
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
         with:
           # A worktree needs real history; the default shallow clone has none.
           fetch-depth: 0
       - name: Install Tauri's Linux build dependencies
+        timeout-minutes: 30
         uses: ./.github/actions/apt-install
         with:
           packages: libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev
@@ -430,6 +448,7 @@ jobs:
     needs: [fmt, clippy, workspace, crate, location-independence, deny, ipc-types, npm-deny, frontend-bundle, windows-compile, vitest, sq-conformance]
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Fail if any required job did not succeed
         shell: bash
