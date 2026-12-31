@@ -1393,3 +1393,34 @@ for (const p of RETURNING) {
     await expect(page.locator(".cm-content")).toContainText("typed after");
   });
 }
+
+// The editor's scroller is a box around the document: the document takes the focus however the panel was opened.
+const OPENED_ELSEWHERE = [
+  { from: "its strip button", panel: "refused-panel", open: (page: Page) => page.getByTestId("refused-names").click() },
+  { from: "its strip button", panel: "not-local-panel", open: (page: Page) => page.getByTestId("not-local-count").click() },
+  {
+    from: "a line of the search panel",
+    panel: "not-local-panel",
+    open: async (page: Page) => {
+      await page.keyboard.press("Control+Shift+F");
+      await page.locator("#pane-context input").fill("budget");
+      await page.keyboard.press("Enter");
+      await page.getByTestId("search-online-only-show").click();
+    },
+  },
+];
+for (const c of OPENED_ELSEWHERE) {
+  test(`${c.panel} opened from ${c.from}, a press that focuses the editor's scroller: typing goes on`, async ({ page }) => {
+    await open(page, "all", 1280);
+    await page.locator(".cm-scroller").evaluate((scroller) => scroller.setAttribute("tabindex", "-1"));
+    await page.locator(".cm-content").focus();
+    await c.open(page);
+    await expect(page.getByTestId(c.panel)).toBeFocused();
+    const box = (await page.locator(".cm-scroller").boundingBox())!;
+    await page.mouse.click(box.x + 4, box.y + box.height / 2);
+    await expect(page.getByTestId(c.panel)).toHaveCount(0);
+    await expect
+      .poll(() => page.evaluate(() => document.querySelector(".cm-editor-host")!.shadowRoot!.activeElement?.classList.contains("cm-content")))
+      .toBe(true);
+  });
+}
