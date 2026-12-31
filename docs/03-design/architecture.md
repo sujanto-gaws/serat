@@ -2610,20 +2610,33 @@ Capitals do not count (`fold_case`), and each path is tried with `.md` added too
 
 - The address itself never becomes a URL, a path on the disk or an attribute of the page. It is only compared with the paths the index or the tree has. `../../etc/x.png` and `..%2F..%2Fx.png` name nothing.
 - The only `src` is `assetUrl(path)` with the path that came back. The scheme handler checks containment again, as for `![[…]]` (ADR-0017).
-- An outside address is not even sent to `resolve_links`; a `data:` address can be megabytes.
-- The CSP and the sanitiser stay as they are, behind this. `![a](serat-asset://localhost/x.png)`, which the split preview draws today, gets the mark.
+- An outside address is not even sent to `resolve_links`: the front end knows it by rule 1 alone, and a `data:` address can be megabytes.
+- The CSP and the sanitiser stay as they are, behind this. `![a](serat-asset://localhost/x.png)`, which the split preview draws today, gets the second mark below.
 
-**What is shown:**
+**What is shown.** The words, the look and what a screen reader hears are in `ui/screens/editor.md`, *Pictures*, which leads for them.
 
 | Case | Shown |
 |---|---|
-| The path is an image of the vault | the picture, by the same `mountEmbed` as `![[picture.png]]`, with the alt text as `alt` |
+| The path is an image of the vault | the picture, by the same `mountEmbed` as `![[picture.png]]`. Its `alt` is the alt text, or with none the name of the file that was found |
 | It is stored online only | the marker `![[…]]` has, with *Download*. Drawing it downloads nothing (ADR-0018, FR-VLT-12) |
-| Outside, no such file, a file that is no image, or the picture fails to load | `[image not loaded: …]` with the alt text, or the address if there is none; cut after 120 characters and escaped as untrusted text (`escapeUntrusted`) |
-| Not answered yet | the alt text, without the mark |
-| Before the index is `Ready` | as for `![[picture.png]]`: the tree knows no attachments, so the mark; the picture comes when the index is ready |
+| Outside, on the web: the address starts with `//`, `http:` or `https:`, capitals or not | `[web image, never downloaded: …]` |
+| Outside, any other scheme: `data:`, `file:`, `serat-asset:`, a drive letter | `[image not shown, not a file of this vault: …]` |
+| Not outside, but no such file, a way out of the vault, an empty address, a file that is no image, or a picture that fails to load | `[image not loaded: …]` |
+| Not outside, and not answered yet | the alt text, without a mark |
+| Before the index is `Ready` | as for `![[picture.png]]`: the tree knows no attachments, so `[image not loaded: …]`; the picture comes when the index is ready |
 | The selection touches one of its lines (live preview) | the source |
 | In a table or callout of the live preview | as written (FR-EDT-02, the owner's open question) |
+
+`…` is the alt text, or the address as written if there is none, cut after 120 characters and escaped as untrusted text (`escapeUntrusted`). With neither (`![]()`) it is `[image not loaded]`.
+
+**The three marks need nothing but the address and the answer.** The first two are read from the address, before anything is asked, and are final. Only the third depends on `resolve_links`: `path` is null or no image, or the `<img>` fails. The command does not have to say why, so the contract gets no reason field. The test is one small function without imports, tried on 20 addresses:
+
+```ts
+const pictureAddress = (a: string): "web" | "other" | "vault" =>
+  /^(?:\/\/|https?:)/i.test(a) ? "web" : /^[a-z][a-z0-9+.-]*:/i.test(a) ? "other" : "vault";
+```
+
+`logo@2x.png` and `www.x.png` are `vault`. "Outside" in serat-core means the first two together; the shared list holds both sides to it.
 
 `![a](my pic.png)`, with a bare space, is no image in CommonMark and stays text. A number in the alt text (`![a|300](x.png)`) is not read as a width.
 
@@ -2639,9 +2652,15 @@ Capitals do not count (`fold_case`), and each path is tried with `.md` added too
 *Brief 2, one app PR: vue-frontend-dev, after Brief 1 and #452, whose `fillEmbed` it extends.*
 
 - **`LinkResolver`** gets a second list for addresses, sent in the same call as the targets. Its key is the address as it is, not trimmed and not folded, apart from the wikilinks' keys: `[[b.png]]` and `(b.png)` can differ. Answers are told apart by their place in the list, not by `target`. The editor's state gets a field of its own for them, and an answer rebuilds the widgets as `setResolutions` does.
-- **Do not use `readAddress` to tell what is outside.** It takes `logo@2x.png` for a mail address and `www.x.png` for a web one. The test is rule 1 and nothing else.
-- **Live preview:** `blockWidgets.ts` takes the `Image` node of the Lezer tree beside `SeratEmbed`. The address is its `URL` child, without `<>`, through `destination`, which also has to read `&#…;`, `&lt;`, `&gt;` and `&quot;`. Other named entities may stay unread there. No `URL` child but a `(` after the text is an empty address: the mark. Neither is a reference or plain text: left alone. The scan in `links.ts` collects the addresses after the pause, never on a keystroke (NFR-PRF-02). Nothing new is loaded at the start: markdown-it stays out of `boot.js`.
-- **Split preview:** markdown-it's `image` rule writes no `<img>` but a marker with the nonce, holding the address and the alt text, as `serat_embed` does; `Preview.vue` fills it like an embed. markdown-it takes `![a](file:///x.png)`, `javascript:` and most `data:` for plain text. A small rule before `image` gives them the mark too; `validateLink` is not loosened.
+- **Do not use `readAddress` to tell what is outside.** It takes `logo@2x.png` for a mail address and `www.x.png` for a web one. `pictureAddress` above is the only test; what is not `vault` gets its mark at once and is never sent.
+- **Live preview:** `blockWidgets.ts` takes the `Image` node of the Lezer tree beside `SeratEmbed`. The address is its `URL` child, without `<>`, through `destination`, which also has to read `&#…;`, `&lt;`, `&gt;` and `&quot;`. Other named entities may stay unread there. No `URL` child but a `(` after the text is an empty address: `[image not loaded: …]`. Neither is a reference or plain text: left alone. The scan in `links.ts` collects the addresses after the pause, never on a keystroke (NFR-PRF-02). Nothing new is loaded at the start: markdown-it stays out of `boot.js`.
+- **Split preview:** no `<img>` comes from markdown-it, only a marker with the nonce that holds the address and the alt text, as `serat_embed` does; `Preview.vue` fills it like an embed. A rule of its own before `image` reads the inline form with markdown-it's `parseLinkLabel`, `parseLinkDestination` and `parseLinkTitle`. Two reasons:
+  - The `image` rule gives an encoded address (`é.png` becomes `%C3%A9.png`), so a mark would show something else than the live preview. The helper gives it as written.
+  - It takes `![a](file:///x.png)`, `javascript:` and most `data:` for plain text, so they would get no mark. `validateLink` is not loosened for that.
+
+  The reference form stays with the `image` rule; only its output changes to the marker.
+- **`mountEmbed`** has one `label` for the `alt` and for the mark. It gets the two apart, because without an alt text the `alt` is the file's name and the mark shows the address. For `![[…]]` both stay as today.
+- **The command *Download online-only file*** takes the new form too, and so does cancelling. `onlineEmbedAtCaret` looks for wikilinks only; it also takes the innermost `Image` at the caret, and finds its path in the field for addresses. It works only for a file already known to be online only, and a picture is found out when its `<img>` fails. On the caret's line none is drawn, so in a note that opens there the command would find nothing. `embedProbePlugin` therefore also asks about pictures on a line whose source shows, in both spellings: once per path, after the pause, without `hydrate`.
 - **Asked again.** When `index.changed` comes, and when the index becomes `Ready` (#436 drops the answers then), both views ask again, for `![[…]]` too. The split preview does not do that today, so a picture that is added later would stay "not loaded" until the next key.
 - C-01, C-04: nothing is written, and no undo step is made.
 
@@ -2663,18 +2682,19 @@ Capitals do not count (`fold_case`), and each path is tried with `.md` added too
 | `pic.png#x`; `pic.png "title"` | `pic.png` | it |
 | `pic.png?x=1`, `..\..\pic.png`, an empty address | `pic.png` | none |
 | `doc.pdf`; `n2` | `doc.pdf`; `n2.md` | none: no image |
-| `https://x.org/pic.png`, `//x.org/pic.png`, `data:image/png;base64,AA`, `data:image/svg+xml,x`, `file:///pic.png`, `C:/pic.png`, `serat-asset://localhost/pic.png` | `pic.png` | none, and not asked for |
+| `https://x.org/pic.png`, `//x.org/pic.png`, `data:image/png;base64,AA`, `data:image/svg+xml,x`, `file:///pic.png`, `C:/pic.png`, `serat-asset://localhost/pic.png` | `pic.png` | none, and not asked for: the first two `web`, the others `other` |
 
-- For every "none": the mark is there, there is no `<img>`, and the browser made no request. In a browser test, not in jsdom.
+- For every "none": the right one of the three marks is there, the same words in both views, there is no `<img>`, and the browser made no request. In a browser test, not in jsdom.
 - For `./pic.png` in a note at the top of the vault with only `x/pic.png`: none. This is the case the name lookup would get wrong.
-- An online-only picture: its marker, no `<img>`, no download. A picture that appears while the note is open is drawn in both views without a key press. A note with a remote picture sends nothing to the network when it is opened, typed in or shown in the split preview.
+- `![](pic.png)`: the `alt` is `pic.png`; if the file is missing, the mark shows the address.
+- An online-only picture: its marker, no download. With the caret in `![a](cloud.png)`, also in a note that opened there, *Download online-only file* fetches it. A picture that appears while the note is open is drawn in both views without a key press. A note with a remote picture sends nothing to the network when it is opened, typed in or shown in the split preview.
 
 **What #437 must keep, so that no picture changes when version 21 comes:**
 
 1. The same function in serat-core, with the same order of places. If the owner's check in Obsidian turns the order round, it is turned in that one function, for links and pictures together.
 2. The pair statement and `PathResolver`'s pair. The pass that fills `dst_near` must choose the same file; a test compares the two over the shared lists.
 3. Pictures go on asking `resolve_links`, and are never drawn from a stored row of `links` (C-02).
-4. The marks and what counts as outside. #437's own list and this one are both run.
+4. The three marks and what counts as outside. #437's own list and this one are both run.
 
 *When the branches meet:* the address rules then stand twice, here and in *Ruling (task #437)*. That ruling keeps the full table, for headings too, and this section points to it. From *Brief for version 21* go the address function, R6 and `PathResolver`, which exist by then; from #437's front-end brief goes the point *Images*.
 
