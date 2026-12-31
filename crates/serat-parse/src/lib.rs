@@ -42,7 +42,7 @@ use serat_core::{
     Task, VaultPath,
 };
 
-use inline_fields::Item;
+use inline_fields::{Enclosing, Item};
 use line_index::LineIndex;
 use wikilinks::Ranges;
 
@@ -171,11 +171,7 @@ impl NoteParser for CommonMarkParser {
         let mut fields = fm_fields;
         fields.extend(inline);
 
-        for link in &mut links {
-            if link.block_ord.is_none() {
-                link.block_ord = containing_block(&walker.blocks, link.range);
-            }
-        }
+        attach_blocks(&walker.blocks, &mut links);
 
         if title.is_none() {
             title = walker
@@ -229,15 +225,22 @@ fn node_kind<'a>(node: Node<'a>) -> (NodeValue, comrak::nodes::Sourcepos) {
     (ast.value.clone(), ast.sourcepos)
 }
 
-/// The innermost block whose range contains `range`, if any — used to attach a
-/// wikilink/embed/tag (found by scanning raw text, not the AST) to the block it
-/// occurred in, the same way an inline field is attached.
-fn containing_block(blocks: &[Block], range: ByteRange) -> Option<u32> {
-    blocks
-        .iter()
-        .filter(|block| block.range.contains(range))
-        .min_by_key(|block| block.range.len())
-        .map(|block| block.ord)
+/// Give each wikilink, embed and tag (found by scanning raw text, not the AST) the
+/// innermost block whose range contains it, if any, as an inline field is attached.
+/// Of several blocks with one range, the first. One sweep in byte order, so the cost
+/// does not grow as blocks times links (#396).
+fn attach_blocks(blocks: &[Block], links: &mut [Link]) {
+    let mut unattached: Vec<&mut Link> = links
+        .iter_mut()
+        .filter(|link| link.block_ord.is_none())
+        .collect();
+    unattached.sort_by_key(|link| link.range.start);
+    let mut open = Enclosing::new(blocks, |block: &Block| block.range);
+    for link in unattached {
+        link.block_ord = open
+            .outermost_of_smallest(link.range)
+            .map(|block| block.ord);
+    }
 }
 
 /// What the field scan needs from the whole tree, at every depth: the walker only
@@ -708,6 +711,132 @@ mod tests {
         parser
             .parse(&VaultPath::new("note.md").expect("path"), text.as_bytes())
             .expect("parse")
+    }
+
+    #[test]
+    fn of_blocks_with_one_range_a_link_takes_the_first() {
+        let block = |ord, start, end| Block {
+            ord,
+            kind: BlockKind::Paragraph,
+            range: ByteRange::new(start, end),
+            text: String::new(),
+            heading_path: Vec::new(),
+            block_ref: None,
+        };
+        let blocks = [block(0, 0, 40), block(1, 2, 20), block(2, 2, 20)];
+        let mut open = Enclosing::new(&blocks, |block: &Block| block.range);
+        let ord = |found: Option<&Block>| found.map(|block| block.ord);
+        assert_eq!(
+            ord(open.outermost_of_smallest(ByteRange::new(3, 8))),
+            Some(1)
+        );
+        assert_eq!(
+            ord(open.outermost_of_smallest(ByteRange::new(9, 30))),
+            Some(0)
+        );
+        assert_eq!(
+            ord(open.outermost_of_smallest(ByteRange::new(38, 41))),
+            None
+        );
+    }
+
+    #[test]
+    fn a_link_found_after_one_that_starts_later_still_gets_its_block() {
+        // Markdown links are collected first, so the list of links is not in byte order.
+        let parsed = parse("[[a]]\n\n[x](u)\n");
+        let mut attached: Vec<(&str, Option<u32>)> = parsed
+            .links
+            .iter()
+            .map(|link| (link.target.note.as_str(), link.block_ord))
+            .collect();
+        attached.sort_unstable();
+        assert_eq!(attached, [("a", Some(0)), ("u", Some(1))]);
+    }
+
+    /// The search `attach_blocks` replaced: every block for every link.
+    fn containing_block(blocks: &[Block], range: ByteRange) -> Option<u32> {
+        blocks
+            .iter()
+            .filter(|block| block.range.contains(range))
+            .min_by_key(|block| block.range.len())
+            .map(|block| block.ord)
+    }
+
+    /// Blocks within `start..end`, a parent before its children: nested, side by
+    /// side, sometimes of no length, sometimes with the very range of their parent.
+    fn nest(
+        start: usize,
+        end: usize,
+        depth: u8,
+        next: &mut impl FnMut(usize) -> usize,
+        ranges: &mut Vec<ByteRange>,
+    ) {
+        let mut from = start;
+        while ranges.len() < 40 && from <= end && next(4) != 0 {
+            let lo = from + next((end - from).min(3) + 1);
+            let hi = lo + next(end - lo + 1);
+            ranges.push(ByteRange::new(lo, hi));
+            if next(5) == 0 {
+                ranges.push(ByteRange::new(lo, hi));
+            }
+            if depth < 4 {
+                nest(lo, hi, depth + 1, next, ranges);
+            }
+            from = hi;
+        }
+    }
+
+    #[test]
+    fn links_are_attached_as_a_search_of_every_block_would() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % below as u64) as usize
+        };
+        for _ in 0..3_000 {
+            let mut ranges = Vec::new();
+            nest(0, 60, 0, &mut next, &mut ranges);
+            let blocks: Vec<Block> = ranges
+                .iter()
+                .enumerate()
+                .map(|(ord, &range)| Block {
+                    ord: ord as u32,
+                    kind: BlockKind::Paragraph,
+                    range,
+                    text: String::new(),
+                    heading_path: Vec::new(),
+                    block_ref: None,
+                })
+                .collect();
+            // In no order, and none of them empty, as no link is.
+            let mut links: Vec<Link> = (0..30)
+                .map(|_| {
+                    let start = next(60);
+                    Link {
+                        kind: LinkKind::Wikilink,
+                        target: LinkTarget {
+                            note: String::new(),
+                            heading: None,
+                            block_ref: None,
+                            alias: None,
+                        },
+                        range: ByteRange::new(start, start + 1 + next(8)),
+                        block_ord: None,
+                    }
+                })
+                .collect();
+            attach_blocks(&blocks, &mut links);
+            for link in &links {
+                assert_eq!(
+                    link.block_ord,
+                    containing_block(&blocks, link.range),
+                    "{:?} in {ranges:?}",
+                    link.range
+                );
+            }
+        }
     }
 
     fn field<'a>(parsed: &'a ParsedNote, key: &str) -> &'a Field {
