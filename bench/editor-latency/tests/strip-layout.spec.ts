@@ -125,6 +125,7 @@ function mock(scenario: Scenario): void {
       return command in answers ? answers[command] : null;
     },
   };
+  w.__disk = (hash: string, text: string) => Object.assign(answers.read_file as object, { hash, text });
   w.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   w.__emit = (event: string, payload: unknown) =>
     (listeners.get(event) ?? []).forEach((handler) => callbacks.get(handler)!({ event, id: handler, payload }));
@@ -1846,6 +1847,31 @@ test("a note with a byte order mark keeps it first, and the caret has one stop a
   expect(end.lastIndexOf("\uFEFF")).toBe(0);
 });
 
+// #390 (FR-EDT-01, US-06; editor.md, "A refused vault switch": the caret stays): read-only takes the focus from the
+// note in a real engine, which jsdom does not show. A cancelled switch gives it back, unless it has gone elsewhere.
+test("a cancelled vault switch gives the note its focus back, and takes it from nothing else", async ({ page }) => {
+  await serve(page, "bom", 1280);
+  const first = page.locator(".cm-line").first();
+  const content = page.locator(".cm-content");
+  const emit = (event: string, attempt: number) =>
+    page.evaluate(([name, n]) => (window as any).__emit(name, { vault_id: "v1", attempt: n, deadline_ms: 2000 }), [event, attempt] as const);
+  await first.click();
+  await page.keyboard.press("End");
+  await emit("app://closing", 1);
+  await expect(content).toHaveAttribute("contenteditable", "false");
+  await expect.poll(() => page.evaluate(() => document.activeElement === document.body)).toBe(true);
+  await emit("app://closing-cancelled", 1);
+  await page.keyboard.type("x");
+  await expect(first).toHaveText(/Titlex$/);
+  await emit("app://closing", 2);
+  await expect(content).toHaveAttribute("contenteditable", "false");
+  const theme = page.locator(".theme-switch");
+  await theme.focus();
+  await emit("app://closing-cancelled", 2);
+  await expect(content).toHaveAttribute("contenteditable", "true");
+  await expect(theme).toBeFocused();
+});
+
 // #422 (FR-EDT-01, FR-VLT-05, NFR-REL-01, NFR-USE-01): what the compare view covers takes no key, and closing the
 // view gives the note its caret back. Real Tab order and real keys: jsdom does not know `inert`.
 const noteLines = (page: Page) => page.locator(".cm-line").evaluateAll((lines) => lines.slice(0, 6).map((l) => l.textContent));
@@ -1939,3 +1965,46 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(view).toHaveCSS("outline-offset", "-2px");
   });
 }
+
+// #434 (FR-VLT-05, NFR-REL-01, NFR-USE-02; TC-264, TC-267): the file changes again under the compare view. What
+// only a browser can tell: no header button moves, and each column keeps its scroll position, or its end.
+test("compare: a change under the view moves no button, and Show newer text keeps each column's place", async ({ page }) => {
+  await open(page, "all", 1280);
+  await page.getByTestId("blocked-compare").click();
+  const buttons = () => page.locator(".serat-compare-header button").evaluateAll((all) => all.map((b) => b.getBoundingClientRect().toJSON()));
+  const columns = page.locator(".serat-compare-col");
+  const places = () => columns.evaluateAll((all) => all.map((c) => c.scrollTop));
+  await columns.evaluateAll((all) => all.forEach((c) => (c.scrollTop = 600)));
+  const before = { buttons: await buttons(), places: await places() };
+  expect(before.places).toEqual([600, 600]);
+  const changeDisk = (base: string, hash: string, lines: number) =>
+    page.evaluate(
+      ({ base, hash, lines }) => {
+        const w = window as any;
+        w.__disk(hash, Array.from({ length: lines }, (_, i) => `newer ${i + 1}\n`).join(""));
+        const at = { line: 70, col: 0 };
+        w.__emit("note://external-change", {
+          kind: "changed", vault_id: "v1", path: "Note.md", base_hash: base, new_hash: hash, whole: false,
+          edits: [{ from: at, to: at, insert: "outside " }],
+        });
+      },
+      { base, hash, lines },
+    );
+  await changeDisk("h1", "h5", 80);
+  const show = page.getByTestId("compare-show-newer");
+  await expect(show).toBeVisible();
+  await expect(page.getByTestId("compare-status")).toHaveText("The file changed on disk again. This is the older text.");
+  expect(await buttons()).toEqual(before.buttons);
+  expect(await places()).toEqual(before.places);
+  await show.focus();
+  await page.keyboard.press("Enter");
+  await expect(show).toHaveCount(0);
+  await expect(page.getByTestId("external-compare")).toBeFocused();
+  await expect(columns.first()).toContainText("newer 1");
+  expect(await places()).toEqual(before.places);
+  // Shorter than the place: the column goes to its end.
+  await changeDisk("h5", "h6", 5);
+  await show.click();
+  await expect(show).toHaveCount(0);
+  expect((await places())[0]).toBe(0);
+});

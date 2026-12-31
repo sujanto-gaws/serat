@@ -51,6 +51,7 @@ export default defineConfig({
     // Task #369: theme-switch cost and the first frame's ground colour, about 30 s. Report only.
     { name: "theme", testMatch: /theme-cost\.spec\.ts/, use: chromiumUse },
     // Task #410: the crowded status strip's layout, on the committed bundle. Gates (ci.yml job strip-layout).
-    { name: "strip", testMatch: /strip-layout\.spec\.ts/, use: chromiumUse },
+    // Task #370: the type warning bar's layout runs with it, so that the same CI job holds it.
+    { name: "strip", testMatch: /(strip-layout|type-warnings)\.spec\.ts/, use: chromiumUse },
   ],
 });

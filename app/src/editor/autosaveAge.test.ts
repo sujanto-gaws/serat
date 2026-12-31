@@ -51,6 +51,7 @@ const ipc = (): EditorIpcAdapter => ({
   readFile: vi.fn(),
   writeFile: vi.fn(),
   onExternalChange: vi.fn(async (handler) => ((external = handler), () => undefined)),
+  onClosingCancelled: vi.fn().mockResolvedValue(() => undefined),
   onClosing: vi.fn(async (handler) => ((closing = handler), () => undefined)),
   flushAck: vi.fn().mockResolvedValue(undefined),
 });
@@ -239,7 +240,7 @@ describe("text that cannot be saved is not retried on the clock", () => {
     const { view, adapter } = await open();
     key(view);
     refusal = { kind: "io", message: "full" };
-    closing({ vault_id: "v-close", deadline_ms: 2000 });
+    closing({ vault_id: "v-close", deadline_ms: 2000, attempt: 1 });
     await vi.advanceTimersByTimeAsync(10_000);
     expect(adapter.savePatch).toHaveBeenCalledTimes(1);
   });
@@ -317,7 +318,7 @@ describe("unsaved text after an I/O failure", () => {
     refusal = io;
     const { view, api } = await open();
     key(view);
-    closing({ vault_id: "v-called-off", deadline_ms: 2000 });
+    closing({ vault_id: "v-called-off", deadline_ms: 2000, attempt: 1 });
     await vi.advanceTimersByTimeAsync(100);
     refusal = null;
     api.thaw();

@@ -411,6 +411,7 @@ describe("#heading link targets", () => {
       noteOpened: vi.fn().mockResolvedValue(undefined),
       noteClosed: vi.fn(),
       onExternalChange: async () => () => undefined,
+      onClosingCancelled: vi.fn().mockResolvedValue(() => undefined),
       onClosing: async () => () => undefined,
     } as unknown as EditorIpcAdapter;
     const linkIpc = {

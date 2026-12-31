@@ -241,7 +241,7 @@ describe("hydrateBuffer", () => {
       resolvePaint = resolve;
     });
 
-    const editor = { setText: vi.fn(), loadNote: vi.fn().mockResolvedValue(true) };
+    const editor = { setText: vi.fn(), loadNote: vi.fn().mockResolvedValue(true), holdsNote: () => false };
     const store = useVaultStore();
     const done = hydrateBuffer(store, editor, paintMark);
 
@@ -267,7 +267,7 @@ describe("hydrateBuffer", () => {
     });
     markVaultUsable.mockResolvedValue(31);
 
-    const editor = { setText: vi.fn(), loadNote: vi.fn().mockResolvedValue(true) };
+    const editor = { setText: vi.fn(), loadNote: vi.fn().mockResolvedValue(true), holdsNote: () => false };
     const store = useVaultStore();
     await hydrateBuffer(store, editor, Promise.resolve(9.0));
 
@@ -285,7 +285,7 @@ describe("hydrateBuffer", () => {
     readFile.mockResolvedValue({ path: "a.md", text: "# hello", hash: "deadbeef", mtime_ms: 0, bytes: 7 });
     markVaultUsable.mockResolvedValue(31);
     const paintMark = new Promise<number | null>(() => {}); // never resolves
-    const editor = { setText: vi.fn(), loadNote: vi.fn().mockResolvedValue(true) };
+    const editor = { setText: vi.fn(), loadNote: vi.fn().mockResolvedValue(true), holdsNote: () => false };
     void hydrateBuffer(useVaultStore(), editor, paintMark);
     await vi.waitFor(() => expect(editor.loadNote).toHaveBeenCalledWith("# hello", "a.md", "deadbeef"));
     expect(markVaultUsable).not.toHaveBeenCalled();
@@ -296,7 +296,7 @@ describe("hydrateBuffer", () => {
     readFile.mockRejectedValue({ kind: "not_found", path: "missing.md" });
     markVaultUsable.mockResolvedValue(5);
 
-    const editor = { setText: vi.fn(), loadNote: vi.fn().mockResolvedValue(true) };
+    const editor = { setText: vi.fn(), loadNote: vi.fn().mockResolvedValue(true), holdsNote: () => false };
     const store = useVaultStore();
     await hydrateBuffer(store, editor, Promise.resolve(1.0));
 

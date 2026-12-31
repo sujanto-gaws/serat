@@ -608,6 +608,7 @@ describe("in CodeMirrorEditor", () => {
       noteClosed: vi.fn().mockResolvedValue(undefined),
       flushAck: vi.fn(),
       onExternalChange: none,
+      onClosingCancelled: vi.fn().mockResolvedValue(() => undefined),
       onClosing: none,
     } as unknown as EditorIpcAdapter;
     const linkIpc: LinkIpcAdapter = {
