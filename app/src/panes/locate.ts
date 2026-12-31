@@ -31,7 +31,8 @@ export function rawIndexToDocOffset(text: string, index: number): number {
  * order mark, both delimiter lines are exactly `---`, and the second line never closes: a block that is not
  * closed, or closed by `...` or by `---` with blanks after it, is body, and so is `---` followed by `---`.
  * A closing line that ends the file without a line end counts only if no earlier line starts with `---`.
- * One known difference: with mixed line ends comrak takes a later CRLF closing line over an earlier LF one. */
+ * With mixed line ends the first closing line closes the block, whatever its line end. That is the rule to keep
+ * (#426): comrak on its own would take a later CRLF closing line over an earlier LF one. */
 export function frontmatterSpan(text: string): { properties: number; body: number } | null {
   const found = /^(\uFEFF?---\r?\n)(?:[\s\S]*?\n---\r?\n)?/.exec(text);
   if (!found) return null;
