@@ -497,19 +497,29 @@ fn a_vault_closed_and_opened_again_during_a_try_waits_for_it() {
     assert!(statuses_from(&log, from).iter().all(|s| s.vault_id == new));
 }
 
+/// Rename a folder, again while Windows refuses because a file in it is open for a
+/// moment (the walk reading a note, for one).
+fn rename(from: &Path, to: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while let Err(err) = std::fs::rename(from, to) {
+        assert!(Instant::now() < deadline, "{}: {err}", from.display());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// Move the vault's folder away and put an empty one in its place.
 fn swap(root: &Path) -> PathBuf {
     let away = root.with_extension("away");
     let empty = root.with_extension("empty");
     std::fs::create_dir(&empty).expect("empty");
-    std::fs::rename(root, &away).expect("away");
-    std::fs::rename(&empty, root).expect("in its place");
+    rename(root, &away);
+    rename(&empty, root);
     away
 }
 
 fn swap_back(root: &Path, away: &Path) {
     std::fs::remove_dir(root).expect("it is empty");
-    std::fs::rename(away, root).expect("back");
+    rename(away, root);
 }
 
 fn is_empty(dir: &Path) -> bool {
@@ -529,12 +539,12 @@ fn a_try_makes_no_index_in_another_folder_at_the_same_path() {
     let gone = message(retry(&state, &log, &id));
     assert!(gone.starts_with(NO_FOLDER), "{gone}");
     assert!(!dir.exists());
-    std::fs::rename(&away, &*dir).expect("back");
+    rename(&away, &dir);
     assert_ready(retry(&state, &log, &id));
 }
 
-// (8) Unix only, here and below: Windows does not rename a folder with an open file in it.
-#[cfg(unix)]
+// (8) The holder lets go inside the pause, before the folder moves: Windows does not
+// rename a folder with an open file in it, and the next look comes before the lock anyway.
 #[test]
 fn a_folder_swapped_during_the_wait_for_the_lock_ends_the_wait() {
     let dir = folder("swapped-waiting");
@@ -549,7 +559,7 @@ fn a_folder_swapped_during_the_wait_for_the_lock_ends_the_wait() {
         &id,
         // A long pause between two looks, and the folder is swapped inside it. A swap
         // between a look and the lock is the case the design leaves (architecture §3.4).
-        SeratIndexOpen::default().with_retry(Duration::from_secs(1), Duration::from_secs(60)),
+        SeratIndexOpen::default().with_retry(Duration::from_secs(3), Duration::from_secs(60)),
     );
     wait_until("the wait", || {
         statuses_from(&log, from).iter().any(|s| {
@@ -559,13 +569,15 @@ fn a_folder_swapped_during_the_wait_for_the_lock_ends_the_wait() {
                 }
         })
     });
+    other.close().expect("close");
     let away = swap(&dir);
     assert_eq!(message(ending(&log, from)), OTHER_FOLDER);
     assert!(is_empty(&dir));
-    other.close().expect("close");
     swap_back(&dir, &away);
 }
 
+// (8) Unix only: the folder is moved while the try holds `.serat/index.lock` open in it,
+// which Windows refuses, and there is no other moment between the lock and the index files.
 #[cfg(unix)]
 #[test]
 fn a_folder_swapped_once_the_lock_is_taken_gets_no_index_file() {
