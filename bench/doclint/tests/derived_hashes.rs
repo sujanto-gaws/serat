@@ -156,7 +156,7 @@ fn no_pair_on_main_passes_and_says_so() {
 }
 
 #[test]
-fn a_form_that_cannot_be_read_fails_on_either_side() {
+fn a_form_that_cannot_be_read_fails_here_and_is_noted_on_main() {
     for text in [
         schema("(INDEX_VERSION, \"aa\")"),
         schema("(20, OTHER)"),
@@ -164,7 +164,7 @@ fn a_form_that_cannot_be_read_fails_on_either_side() {
         format!("{}{}", one(A), one(B)),
     ] {
         fails_with(run(Some(&one(A)), &text), "here:");
-        fails_with(run(Some(&text), &one(A)), "of origin/main:");
+        says(run(Some(&text), &one(A)), "not read");
     }
 }
 
@@ -302,6 +302,56 @@ fn an_older_commit_that_cannot_be_read_does_not_keep_main_red() {
     fails_with(check(dir, &DISPATCHED), "cannot read the list");
     commit(dir, SCHEMA_PATH, &one(A));
     says(check(dir, &DISPATCHED), "not read");
+}
+
+#[test]
+fn a_new_version_below_the_highest_is_red_in_the_gate_and_on_main() {
+    let dir = repo(Some(&one(A)));
+    let dir = dir.path();
+    publish(dir);
+    let before = head(dir);
+    let below = schema(&format!("(20, \"{A}\"), (19, \"{B}\")"));
+    commit(dir, SCHEMA_PATH, &below);
+    fails_with(check(dir, &Mode::Gate), "below 20");
+    fails_with(check(dir, &push_after(&before)), "below 20");
+    fails_with(check(dir, &DISPATCHED), "below 20");
+    publish(dir);
+    commit(dir, SCHEMA_PATH, &one(A));
+    says(check(dir, &Mode::Gate), "unchanged");
+    publish(dir);
+    says(check(dir, &DISPATCHED), "unchanged");
+}
+
+#[test]
+fn an_unreadable_list_on_main_can_be_repaired() {
+    let dir = repo(Some(&one(A)));
+    let dir = dir.path();
+    let good = head(dir);
+    commit(dir, SCHEMA_PATH, &schema("(20, OTHER)"));
+    // Pushed as it is: HEAD's own list, red.
+    fails_with(check(dir, &push_after(&good)), "cannot read the list");
+    publish(dir);
+    let broken = head(dir);
+    commit(dir, SCHEMA_PATH, &one(A));
+    says(check(dir, &Mode::Branch), "not read");
+    says(check(dir, &Mode::Gate), "not read");
+    says(check(dir, &push_after(&broken)), "not read");
+}
+
+#[test]
+fn a_merge_in_the_wrong_direction_is_red_in_the_gate_and_on_the_push() {
+    let dir = repo(Some(&one(A)));
+    let dir = dir.path();
+    git(dir, &["checkout", "-q", "-b", "work"]);
+    commit(dir, "work", "w");
+    git(dir, &["checkout", "-q", "-b", "main-moves", "origin/main"]);
+    commit(dir, "other", "o");
+    publish(dir);
+    let before = head(dir);
+    git(dir, &["checkout", "-q", "work"]);
+    git(dir, &["merge", "-q", "--no-ff", "-m", "main", "main-moves"]);
+    fails_with(check(dir, &Mode::Gate), "first-parent line");
+    fails_with(check(dir, &push_after(&before)), "first-parent line");
 }
 
 #[test]

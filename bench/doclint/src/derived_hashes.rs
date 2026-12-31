@@ -8,7 +8,8 @@
 //! as current and keeps the old rows. Only a comparison with `main` sees it.
 //!
 //! **The rule.** Each version keeps the first hash it had on any commit of `main`'s
-//! first-parent history, and a new version is higher than all of them. So a bad edit
+//! first-parent history, and a version that came after a higher one is not counted as one
+//! `main` had, so it is red as long as it is listed. So a bad edit
 //! stays red on every later run until it is put back, not only on the push that made it.
 //!
 //! **It errs red in one case.** Git does not record where a push began and ended. A pair
@@ -19,9 +20,14 @@
 //! before the push. Edits inside a branch that is merged with a merge commit are not on
 //! the first-parent history and are not seen.
 //!
+//! In `--gate` and on a push, the commit `main` was at must be on HEAD's first-parent
+//! line: after a merge in the wrong direction `main`'s own commits would leave it.
+//!
 //! Green with nothing compared, and the report says so: `main` has had no pair yet, or
-//! the commit is already on `main` (on another ref than `main`). A shallow clone, or a
-//! commit or file that cannot be read, is a failure.
+//! the commit is already on `main` (on another ref than `main`). A shallow clone, a
+//! commit or file that cannot be read, or an unreadable list at HEAD is a failure. A list
+//! that cannot be read on an earlier commit, `main`'s tip included, is skipped with a
+//! note, or `main` could not be repaired; a pair only that list held is not seen.
 
 use std::path::Path;
 use std::process::Command;
@@ -277,6 +283,13 @@ fn is_ancestor(root: &Path, commit: &str, of: &str) -> Result<bool, String> {
     }
 }
 
+fn resolve(root: &Path, rev: &str) -> Result<Vec<u8>, String> {
+    git(
+        root,
+        &["rev-parse", "--verify", &format!("{rev}^{{commit}}")],
+    )
+}
+
 /// What `main` has published, gathered from the first-parent history of its tips.
 #[derive(Default)]
 struct Published {
@@ -302,24 +315,27 @@ impl Published {
             SCHEMA_PATH,
         ];
         let listed = String::from_utf8_lossy(&git(root, &range)?).into_owned();
+        let is_head = resolve(root, tip)? == resolve(root, "HEAD")?;
         let commits: Vec<&str> = listed.lines().collect();
         for (i, commit) in commits.iter().enumerate() {
             let Some(source) = at_revision(root, commit)? else {
                 continue;
             };
-            let found = match pairs(&source) {
+            let mut found = match pairs(&source) {
                 Ok(found) => found,
-                // The tip must be readable. An older commit that is not was red when it
-                // came, and would otherwise stay red with no way to repair it.
-                Err(e) if i + 1 < commits.len() => {
+                // Only HEAD's own list must be readable: one that came before it could
+                // not be repaired otherwise.
+                Err(e) if i + 1 < commits.len() || !is_head => {
                     self.notes.push(format!("not read, {commit}: {e}"));
                     continue;
                 }
                 Err(e) => return Err(format!("{commit} of {tip}: {e}")),
             };
+            found.sort_by_key(|(version, _)| *version);
             self.commits += 1;
             for pair in found {
-                if !self.first.iter().any(|((v, _), _)| *v == pair.0) {
+                // One below the highest so far is left out, and so is red while listed.
+                if self.first.iter().all(|((v, _), _)| *v < pair.0) {
                     self.first.push((pair, (*commit).to_owned()));
                 }
             }
@@ -381,8 +397,22 @@ pub fn check(root: &Path, mode: &Mode) -> Result<Vec<String>, Vec<String>> {
         Mode::Gate => vec!["origin/main", "HEAD"],
     };
     let mut main = Published::default();
-    for tip in tips {
+    for &tip in &tips {
         main.read(root, tip).map_err(one)?;
+    }
+    // With two tips the first is where `main` was.
+    if let [was, _] = tips[..] {
+        let line = git(root, &["rev-list", "--first-parent", "HEAD"]).map_err(one)?;
+        let at = resolve(root, was).map_err(one)?;
+        if !line
+            .split(|c| *c == b'\n')
+            .any(|c| c == at.trim_ascii_end())
+        {
+            return Err(one(format!(
+                "{was} is not on HEAD's first-parent line: merge the branch into main, \
+                 not main into the branch (or main was rewritten)"
+            )));
+        }
     }
     let base: Vec<Pair> = main.first.iter().map(|(pair, _)| pair.clone()).collect();
     let mut wrong = problems(&base, &head);
