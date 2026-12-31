@@ -466,7 +466,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # origin/main and the first parent; a shallow clone has neither and the check fails.
+          # main's first-parent history; a shallow clone does not hold it and the check fails.
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2

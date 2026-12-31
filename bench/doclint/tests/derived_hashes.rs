@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use doclint::derived_hashes::{SCHEMA_PATH, bases, check, pairs, problems};
+use doclint::derived_hashes::{Mode, SCHEMA_PATH, check, pairs, problems};
 use tempfile::TempDir;
 
 const A: &str = "1c0247d44262dccf99b600b83a6802592b8b0fded241941797bbdf1d3982f8dd";
@@ -58,7 +58,8 @@ fn commit(dir: &Path, path: &str, text: &str) -> String {
     git(dir, &["rev-parse", "HEAD"])
 }
 
-/// A repository whose first commit holds `main`'s schema file.
+/// A repository whose first commit holds `main`'s schema file, with a branch checked out
+/// one commit ahead of `origin/main`.
 fn repo(main: Option<&str>) -> TempDir {
     let dir = tempfile::tempdir().expect("dir");
     git(dir.path(), &["init", "-q"]);
@@ -66,20 +67,47 @@ fn repo(main: Option<&str>) -> TempDir {
         Some(text) => commit(dir.path(), SCHEMA_PATH, text),
         None => commit(dir.path(), "README", "r"),
     };
-    git(dir.path(), &["branch", "-f", "base"]);
+    publish(dir.path());
+    commit(dir.path(), "branch", "b");
     dir
+}
+
+/// Make `origin/main` this commit.
+fn publish(dir: &Path) {
+    git(dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
 }
 
 /// The verdict on a branch holding `head`, against `main`.
 fn run(main: Option<&str>, head: &str) -> Result<Vec<String>, Vec<String>> {
     let dir = repo(main);
     write(dir.path(), SCHEMA_PATH, head);
-    check(dir.path(), &["base".to_owned()])
+    check(dir.path(), &Mode::Branch)
 }
 
 fn fails_with(result: Result<Vec<String>, Vec<String>>, words: &str) {
     let problems = result.expect_err("should fail");
     assert!(problems.iter().any(|p| p.contains(words)), "{problems:?}");
+}
+
+fn says(result: Result<Vec<String>, Vec<String>>, words: &str) {
+    let lines = result.expect("should pass");
+    assert!(lines.iter().any(|l| l.contains(words)), "{lines:?}");
+}
+
+fn push_after(before: &str) -> Mode {
+    Mode::Main {
+        push: true,
+        before: Some(before.to_owned()),
+    }
+}
+
+const DISPATCHED: Mode = Mode::Main {
+    push: false,
+    before: None,
+};
+
+fn head(dir: &Path) -> String {
+    git(dir, &["rev-parse", "HEAD"])
 }
 
 #[test]
@@ -108,7 +136,7 @@ fn a_removed_pair_fails_however_it_goes() {
     fails_with(run(Some(&one(A)), &commented), "is gone");
     let dir = repo(Some(&one(A)));
     std::fs::remove_file(dir.path().join(SCHEMA_PATH)).expect("remove");
-    fails_with(check(dir.path(), &["base".to_owned()]), "is gone");
+    fails_with(check(dir.path(), &Mode::Branch), "is gone");
 }
 
 #[test]
@@ -123,7 +151,7 @@ fn a_second_pair_cannot_hide_the_first_and_an_old_number_cannot_come_back() {
 fn no_pair_on_main_passes_and_says_so() {
     for main in [None, Some("pub const INDEX_VERSION: i64 = 19;\n")] {
         let lines = run(main, &one(A)).expect("nothing to compare");
-        assert!(lines[0].starts_with("no pair at base yet"), "{lines:?}");
+        assert!(lines[0].starts_with("no pair on main yet"), "{lines:?}");
     }
 }
 
@@ -136,20 +164,28 @@ fn a_form_that_cannot_be_read_fails_on_either_side() {
         format!("{}{}", one(A), one(B)),
     ] {
         fails_with(run(Some(&one(A)), &text), "here:");
-        fails_with(run(Some(&text), &one(A)), "base:");
+        fails_with(run(Some(&text), &one(A)), "of origin/main:");
     }
 }
 
 #[test]
-fn a_commit_that_cannot_be_read_fails() {
+fn a_commit_or_a_file_that_cannot_be_read_fails() {
+    let dir = repo(Some(&one(A)));
+    git(
+        dir.path(),
+        &["update-ref", "-d", "refs/remotes/origin/main"],
+    );
+    fails_with(check(dir.path(), &Mode::Branch), "no origin/main");
     let dir = repo(Some(&one(A)));
     fails_with(
-        check(dir.path(), &["origin/main".to_owned()]),
+        check(
+            dir.path(),
+            &push_after("0123456789012345678901234567890123456789"),
+        ),
         "there is no commit",
     );
-    fails_with(check(dir.path(), &[]), "nothing to compare with");
     // The commit and its tree are there; the file's own object is not.
-    let blob = git(dir.path(), &["rev-parse", &format!("base:{SCHEMA_PATH}")]);
+    let blob = git(dir.path(), &["rev-parse", &format!("HEAD:{SCHEMA_PATH}")]);
     let object = dir
         .path()
         .join(".git/objects")
@@ -157,15 +193,19 @@ fn a_commit_that_cannot_be_read_fails() {
         .join(&blob[2..]);
     // Moved, not removed: Windows may refuse to delete git's read-only files.
     std::fs::rename(object, dir.path().join("moved-object")).expect("move the object");
-    fails_with(check(dir.path(), &["base".to_owned()]), "cat-file");
+    fails_with(check(dir.path(), &Mode::Branch), "cat-file");
 }
 
 #[test]
-fn a_shallow_checkout_of_main_fails_and_a_full_one_compares_with_the_first_parent() {
+fn a_shallow_clone_and_a_push_without_before_fail() {
     let dir = repo(Some(&one(A)));
-    commit(dir.path(), SCHEMA_PATH, &one(B));
-    let main = bases(Some("refs/heads/main"), None);
-    fails_with(check(dir.path(), &main), "against HEAD^1");
+    let no_before = Mode::Main {
+        push: true,
+        before: None,
+    };
+    fails_with(check(dir.path(), &no_before), "without BEFORE_SHA");
+    // All zeros: the push that created main.
+    says(check(dir.path(), &push_after("0000")), "unchanged");
 
     let shallow = tempfile::tempdir().expect("dir");
     let url = format!(
@@ -173,32 +213,113 @@ fn a_shallow_checkout_of_main_fails_and_a_full_one_compares_with_the_first_paren
         dir.path().display().to_string().replace('\\', "/")
     );
     git(shallow.path(), &["clone", "-q", "--depth", "1", &url, "c"]);
-    fails_with(check(&shallow.path().join("c"), &main), "shallow");
+    for mode in [Mode::Branch, DISPATCHED, Mode::Gate] {
+        fails_with(check(&shallow.path().join("c"), &mode), "shallow");
+    }
 }
 
 #[test]
-fn an_edit_below_the_head_of_a_push_is_seen_against_what_main_was_before() {
+fn a_bad_edit_stays_red_until_it_is_repaired_and_the_repair_is_green() {
     let dir = repo(Some(&one(A)));
-    let before = git(dir.path(), &["rev-parse", "HEAD"]);
-    commit(dir.path(), SCHEMA_PATH, &one(B));
-    commit(dir.path(), "README", "later");
-    check(dir.path(), &bases(Some("refs/heads/main"), None)).expect("the parent has B too");
-    let both = bases(Some("refs/heads/main"), Some(&before));
-    fails_with(check(dir.path(), &both), "was edited");
+    let dir = dir.path();
+    let good = head(dir);
+    commit(dir, SCHEMA_PATH, &one(B));
+    fails_with(check(dir, &push_after(&good)), "was edited");
+    // The next push touches something else; the one after it, nothing of this either.
+    let bad = head(dir);
+    commit(dir, "README", "later");
+    publish(dir);
+    fails_with(check(dir, &push_after(&bad)), "was edited");
+    fails_with(check(dir, &DISPATCHED), "was edited");
+    fails_with(check(dir, &DISPATCHED), "was first 1c0247d4");
+    // The repair, as a branch, in the gate, as a push and dispatched.
+    let broken = head(dir);
+    commit(dir, SCHEMA_PATH, &one(A));
+    says(check(dir, &Mode::Branch), "unchanged");
+    says(check(dir, &Mode::Gate), "unchanged");
+    says(check(dir, &push_after(&broken)), "unchanged");
+    publish(dir);
+    says(check(dir, &DISPATCHED), "unchanged");
 }
 
 #[test]
-fn what_is_compared_with_depends_on_the_ref() {
-    assert_eq!(bases(None, None), ["origin/main"]);
+fn a_commit_already_on_main_is_not_compared_with_itself() {
+    let dir = repo(Some(&one(A)));
+    let dir = dir.path();
+    let branch = head(dir);
+    // Merged, and main has moved on with a new pair.
+    let two = schema(&format!("(20, \"{A}\"), (21, \"{B}\")"));
+    commit(dir, SCHEMA_PATH, &two);
+    publish(dir);
+    says(check(dir, &Mode::Branch), "already on main");
+    git(dir, &["checkout", "-q", &branch]);
+    says(check(dir, &Mode::Branch), "already on main");
+    // A change that is not committed is still compared.
+    write(dir, SCHEMA_PATH, &one(B));
+    fails_with(check(dir, &Mode::Branch), "was edited");
+}
+
+/// `main` with a merge commit that brings the branch `name` in.
+fn merge(dir: &Path, name: &str, list: &str) {
+    let main = git(dir, &["symbolic-ref", "--short", "HEAD"]);
+    git(dir, &["checkout", "-q", "-b", name]);
+    commit(dir, SCHEMA_PATH, list);
+    git(dir, &["checkout", "-q", &main]);
+    git(dir, &["merge", "-q", "--no-ff", "-m", name, name]);
+}
+
+#[test]
+fn a_correction_inside_a_merged_branch_is_green_and_one_between_two_merges_is_red() {
+    let dir = repo(Some(&one(A)));
+    let dir = dir.path();
+    let before = head(dir);
+    let new = |hash: &str| schema(&format!("(20, \"{A}\"), (21, \"{hash}\")"));
+    let (wrong, right) = ("aaaa", "bbbb");
+    // Two commits of one branch, then its merge: main's first-parent history has the
+    // second only.
+    git(dir, &["checkout", "-q", "-b", "one"]);
+    commit(dir, SCHEMA_PATH, &new(wrong));
+    commit(dir, SCHEMA_PATH, &new(right));
+    git(dir, &["checkout", "-q", "-"]);
+    git(dir, &["merge", "-q", "--no-ff", "-m", "one", "one"]);
+    says(check(dir, &push_after(&before)), "unchanged");
+    says(check(dir, &Mode::Gate), "unchanged");
+    // A second merge of the same push that changes the new pair: red, before the push.
+    merge(dir, "two", &new("cccc"));
+    fails_with(check(dir, &Mode::Gate), "version 21 was first bbbb");
+    fails_with(check(dir, &push_after(&before)), "was edited");
+    // The way out that the message gives.
+    let out = schema(&format!("(20, \"{A}\"), (21, \"bbbb\"), (22, \"cccc\")"));
+    commit(dir, SCHEMA_PATH, &out);
+    says(check(dir, &Mode::Gate), "unchanged");
+}
+
+#[test]
+fn an_older_commit_that_cannot_be_read_does_not_keep_main_red() {
+    let dir = repo(Some(&one(A)));
+    let dir = dir.path();
+    commit(dir, SCHEMA_PATH, &schema("(20, OTHER)"));
+    fails_with(check(dir, &DISPATCHED), "cannot read the list");
+    commit(dir, SCHEMA_PATH, &one(A));
+    says(check(dir, &DISPATCHED), "not read");
+}
+
+#[test]
+fn the_mode_follows_the_flag_and_the_ref() {
+    let main = Some("refs/heads/main");
+    assert_eq!(Mode::of(true, main, Some("push"), Some("a")), Mode::Gate);
+    assert_eq!(Mode::of(false, None, None, None), Mode::Branch);
     assert_eq!(
-        bases(Some("refs/pull/1/merge"), Some("abc")),
-        ["origin/main"]
+        Mode::of(false, Some("refs/pull/1/merge"), None, None),
+        Mode::Branch
     );
-    assert_eq!(bases(Some("refs/heads/main"), Some("")), ["HEAD^1"]);
-    assert_eq!(bases(Some("refs/heads/main"), Some("0000")), ["HEAD^1"]);
     assert_eq!(
-        bases(Some("refs/heads/main"), Some("ab0")),
-        ["HEAD^1", "ab0"]
+        Mode::of(false, main, Some("push"), Some("a")),
+        push_after("a")
+    );
+    assert_eq!(
+        Mode::of(false, main, Some("workflow_dispatch"), Some("")),
+        DISPATCHED
     );
 }
 
