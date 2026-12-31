@@ -491,6 +491,11 @@ pub(crate) struct OpenHooks {
     /// Called on the thread that rebuilds a damaged index, before it looks at the vault.
     #[cfg(test)]
     pub(crate) before_damage_rebuild: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Called on that thread when it has done what it does.
+    #[cfg(test)]
+    pub(crate) after_damage_rebuild: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Called by the background index check once it has looked, before it acts on that.
+    pub(crate) after_check: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Runs on a download's thread before each chunk, with the bytes read so far.
     #[cfg(test)]
     pub(crate) hydrate_chunk: Option<crate::hydrate::ChunkHook>,
@@ -1277,10 +1282,14 @@ impl AppState {
         let (damaged, damaged_checks) = (weak_parts.clone(), Arc::clone(&checks));
         #[cfg(test)]
         let held = self.hooks.before_damage_rebuild.clone();
-        indexer.on_damage(move || {
+        #[cfg(test)]
+        let done = self.hooks.after_damage_rebuild.clone();
+        indexer.on_damage(move |met| {
             let (weak, checks) = (damaged.clone(), Arc::clone(&damaged_checks));
             #[cfg(test)]
             let held = held.clone();
+            #[cfg(test)]
+            let done = done.clone();
             let spawned = std::thread::Builder::new()
                 .name("serat-damage-rebuild".to_owned())
                 .spawn(move || {
@@ -1292,17 +1301,23 @@ impl AppState {
                     let Some(parts) = weak.live(&checks) else {
                         return;
                     };
-                    if let Err(err) = rebuild_open_index(&parts, crate::ipc::RebuildReason::Corrupt)
-                    {
+                    let reason = crate::ipc::RebuildReason::Corrupt;
+                    if let Err(err) = rebuild_open_index(&parts, reason, Some(&met)) {
                         eprintln!("serat: the damaged index was not rebuilt: {err:?}");
                     }
+                    #[cfg(test)]
+                    if let Some(hook) = done {
+                        hook();
+                    }
                 });
-            if let Err(err) = spawned {
+            if let Err(err) = &spawned {
                 eprintln!("serat: the rebuild of the damaged index could not start: {err}");
             }
+            spawned.is_ok()
         });
         let hook_checks = Arc::clone(&checks);
         let timing = self.check_timing;
+        let checked = self.hooks.after_check.clone();
         let extracting = Arc::downgrade(&extraction);
         indexer.on_caught_up(move |unclean| {
             if let Some(extraction) = extracting.upgrade() {
@@ -1312,9 +1327,12 @@ impl AppState {
                 return;
             }
             let (weak, checks) = (weak_parts.clone(), Arc::clone(&hook_checks));
+            let checked = checked.clone();
             let spawned = std::thread::Builder::new()
                 .name("serat-quick-check".to_owned())
-                .spawn(move || background_index_check(&weak, &checks, timing));
+                .spawn(move || {
+                    background_index_check(&weak, &checks, timing, checked.as_deref());
+                });
             if let Err(err) = spawned {
                 eprintln!("serat: the background index check could not start: {err}");
             }
@@ -2851,6 +2869,7 @@ impl AppState {
         rebuild_open_index(
             &self.rebuild_parts()?,
             crate::ipc::RebuildReason::UserRequested,
+            None,
         )
     }
 
@@ -3237,9 +3256,9 @@ struct RebuildHooks {
 
 /// The rebuild's source, with [`RebuildHooks::loading`] in front of each read.
 #[cfg(test)]
-struct Hooked<'a>(
-    &'a dyn serat_core::NoteSource,
-    Option<Arc<dyn Fn() + Send + Sync>>,
+pub(crate) struct Hooked<'a>(
+    pub(crate) &'a dyn serat_core::NoteSource,
+    pub(crate) Option<Arc<dyn Fn() + Send + Sync>>,
 );
 
 #[cfg(test)]
@@ -3261,9 +3280,13 @@ impl serat_core::NoteSource for Hooked<'_> {
 
 /// `AppState::rebuild_index`'s work, for `reason`. Holds the check runner's guard for its whole
 /// duration, so it waits for a background index check that is running and none starts under it.
+///
+/// `damaged`: the status of the writer whose index was found damaged. Where the slot holds
+/// another writer by now, that index has been dealt with, and nothing is done.
 fn rebuild_open_index(
     parts: &RebuildParts,
     reason: crate::ipc::RebuildReason,
+    damaged: Option<&Arc<serat_index::WriterStatus>>,
 ) -> Result<(), IpcError> {
     let _exclusive = parts.checks.exclusive();
     let (vault, publisher, slot, search, indexer) = (
@@ -3274,6 +3297,16 @@ fn rebuild_open_index(
         &parts.indexer,
     );
     let index_dir = index_dir_for(vault.root());
+    // Asked under the guard: another rebuild for the same damage has let go of it.
+    let replaced = damaged.is_some_and(|met| {
+        slot.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|handle| !Arc::ptr_eq(&handle.writer_status(), met))
+    });
+    if replaced {
+        return Ok(());
+    }
     // Before the handle is taken, and before it (and so dropped after): from here until
     // this returns, an opening of this vault waits.
     let _registered = Rebuild::register(&parts.detached, vault);
@@ -3426,6 +3459,7 @@ fn background_index_check(
     weak: &WeakParts,
     checks: &Arc<crate::quick_check::QuickCheckRunner>,
     timing: (std::time::Duration, std::time::Duration),
+    checked: Option<&(dyn Fn() + Send + Sync)>,
 ) {
     let (idle, spacing) = timing;
     let Some(index_dir) = weak
@@ -3438,6 +3472,8 @@ fn background_index_check(
     let poll = crate::quick_check::POLL
         .min(idle / 4)
         .max(std::time::Duration::from_millis(5));
+    // The writer of the index the check looks at.
+    let looked_at = std::cell::RefCell::new(None);
     let ran = checks.run_when_idle(
         idle,
         spacing,
@@ -3453,8 +3489,20 @@ fn background_index_check(
                         .is_some()
             })
         },
-        &|| serat_index::quick_check(&index_dir),
+        &|| {
+            *looked_at.borrow_mut() = weak.live(checks).and_then(|parts| {
+                let slot = parts
+                    .slot
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                slot.as_ref().map(serat_index::IndexHandle::writer_status)
+            });
+            serat_index::quick_check(&index_dir)
+        },
     );
+    if let Some(hook) = checked {
+        hook();
+    }
     match ran {
         crate::quick_check::Ran::Checked(Ok(serat_index::QuickCheck::Problems(found))) => {
             eprintln!(
@@ -3469,8 +3517,11 @@ fn background_index_check(
                 .publisher
                 .set_check_problems(Some(u32::try_from(found.len()).unwrap_or(u32::MAX)));
             // The fact stays while the rebuild runs, and goes with it.
-            let rebuilt = rebuild_open_index(&parts, crate::ipc::RebuildReason::Corrupt);
-            if rebuilt.is_ok() {
+            let looked_at = looked_at.into_inner();
+            let reason = crate::ipc::RebuildReason::Corrupt;
+            let rebuilt = rebuild_open_index(&parts, reason, looked_at.as_ref());
+            // Also where another had rebuilt it first, unless that one kept the index.
+            if rebuilt.is_ok() && !parts.indexer.damage_stands() {
                 parts.publisher.set_check_problems(None);
             }
         }
@@ -6537,7 +6588,7 @@ mod tests {
         let held = serat_index::Reader::open(&serat_index::index_path(&index_dir)).expect("reader");
 
         let parts = state.rebuild_parts().expect("open");
-        let error = rebuild_open_index(&parts, RebuildReason::Corrupt).expect_err("held");
+        let error = rebuild_open_index(&parts, RebuildReason::Corrupt, None).expect_err("held");
         assert!(
             format!("{error:?}").contains("still being read"),
             "{error:?}"
@@ -6604,8 +6655,6 @@ mod tests {
         state.close_vault();
     }
 
-    /// Task #389: the vault closing while a damage-triggered rebuild is still trying
-    /// does not mark the damaged index as cleanly closed.
     /// Overwrite the root page of `links`, which `quick_check` finds and an open does not.
     fn damage_the_links_page(index_db: &Path) {
         let conn = rusqlite::Connection::open(index_db).expect("open");
@@ -6690,6 +6739,13 @@ mod tests {
         state.close_vault();
         assert_eq!(index_left(&index_db), ("building".to_owned(), 0));
 
+        // Still held: the rebuild cannot be made, and *Try again* is offered.
+        let (state, _) = checking_and_logging(&dir);
+        wait_until("Unavailable", || {
+            matches!(state.index_status().state, IndexState::Unavailable { .. })
+        });
+        state.close_vault();
+
         drop(held);
         let (state, seen) = checking_and_logging(&dir);
         wait_ready(&state);
@@ -6760,6 +6816,8 @@ mod tests {
         }
     }
 
+    /// Task #389: the vault closing while a damage-triggered rebuild is still trying
+    /// does not mark the damaged index as cleanly closed.
     #[test]
     fn a_vault_closed_during_a_damage_rebuild_leaves_the_next_open_to_check() {
         let (state, dir) = quiet_state("retired-during-rebuild");
@@ -6767,7 +6825,7 @@ mod tests {
         let held = serat_index::rebuild::hold_against_removal(&serat_index::index_path(&index_dir));
         let parts = state.rebuild_parts().expect("open");
         let rebuild =
-            std::thread::spawn(move || rebuild_open_index(&parts, RebuildReason::Corrupt));
+            std::thread::spawn(move || rebuild_open_index(&parts, RebuildReason::Corrupt, None));
         wait_until("the rebuild to start", || {
             matches!(state.index_status().state, IndexState::Rebuilding { .. })
         });
@@ -8300,6 +8358,8 @@ mod tests {
         };
         let file = || std::fs::read_to_string(dir.join("10-projects/serat.md")).expect("read");
         // SQLITE_FULL.
+        let indexer = Arc::clone(&state.open_lock().as_ref().expect("open").indexer);
+        let walked = indexer.walk_count();
         faults.fail_every_commit_with(13);
         save_serat(&state, "# Serat\n\nfirst\n");
         wait_until("the batch to be held", || status.holding());
@@ -8317,8 +8377,14 @@ mod tests {
         let after = state.save_path_outcomes();
         assert_eq!(after.writer_refused, before.writer_refused + 2);
         assert_eq!(after.submitted, before.submitted);
+        assert_eq!(indexer.walk_count(), walked, "no walk while held");
         faults.stop_failing();
         wait_until("the batch to be stored", || !status.holding());
+        // One comparison makes up for what was refused.
+        wait_until("the comparison", || {
+            indexer.walk_count() > walked && !indexer.rescan_owed()
+        });
+        assert_eq!(indexer.walk_count(), walked + 1);
         state.close_vault();
         let _ = std::fs::remove_dir_all(&dir);
     }

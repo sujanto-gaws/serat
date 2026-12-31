@@ -3,11 +3,13 @@
 //! file stays sound.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::{AppState, OpenHooks, index_dir_for};
+use serat_core::{IndexOp, IndexWriter as _, VaultPath};
+
 use crate::cli::Boot;
 use crate::consumer::Indexer;
 use crate::ipc::{BehindCause, IndexState, IndexStatus, OpenVaultArgs, RebuildReason};
@@ -316,8 +318,9 @@ fn try_again_forgets_the_wait_and_the_time_behind() {
     indexer.stop_clock();
     indexer.fail_walks(true);
     indexer.owe_rescan_after_rebuild();
-    let second = Duration::from_secs(1);
-    wait_until("failing", || indexer.failing_wait() == Some(second));
+    // The watcher may ask for a rescan beside the owed one, and so double the wait before
+    // it is seen: the later steps are made from the value read.
+    wait_until("failing", || indexer.failing_wait().is_some());
     loop {
         let wait = indexer.failing_wait().expect("failing");
         if wait == Duration::from_secs(60) {
@@ -337,18 +340,265 @@ fn try_again_forgets_the_wait_and_the_time_behind() {
         .retry_index(&crate::ipc::RetryIndexArgs { vault_id: id })
         .expect("try again");
     wait_until("Ready", || ready(&state));
-    wait_until("the new failure", || indexer.failing_wait() == Some(second));
-    indexer.advance(Duration::from_secs(9));
+    wait_until("the new failure", || {
+        indexer
+            .failing_wait()
+            .is_some_and(|wait| wait < Duration::from_secs(60))
+    });
+    let wait = indexer.failing_wait().expect("failing");
+    let nine = Duration::from_secs(9);
+    assert!(wait <= nine, "the new failure waits {wait:?}");
+    indexer.advance(nine);
     wait_until("a try after nine seconds", || {
-        indexer.failing_wait() == Some(second * 2)
+        indexer.failing_wait() != Some(wait)
     });
     assert!(
         log.lock().expect("log").iter().all(|s| s.behind.is_none()),
         "behind was sent within ten seconds of the new failure"
     );
-    indexer.advance(second);
+    indexer.advance(Duration::from_secs(1));
     wait_until("behind again", || {
         behind(&state) == Some(BehindCause::Other)
     });
     state.close_vault();
+}
+
+/// A hook that says it was reached and waits to be let go.
+fn held_at() -> (Arc<dyn Fn() + Send + Sync>, Receiver<()>, Sender<()>) {
+    let (reach, reached) = channel();
+    let (release, released) = channel::<()>();
+    let released = Mutex::new(released);
+    let hook: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        reach.send(()).expect("the test is waiting");
+        let _ = released.lock().expect("released").recv();
+    });
+    (hook, reached, release)
+}
+
+fn arrives(reached: &Receiver<()>) {
+    reached
+        .recv_timeout(Duration::from_secs(60))
+        .expect("not reached");
+}
+
+/// The damage thread's rebuild finds another writer in the slot: that index has been dealt
+/// with, and is not rebuilt a second time.
+#[test]
+fn damage_dealt_with_meanwhile_is_not_rebuilt_again() {
+    let (before, reached, release) = held_at();
+    let (done, finished) = channel();
+    let done = Mutex::new(done);
+    let hooks = OpenHooks {
+        before_damage_rebuild: Some(before),
+        after_damage_rebuild: Some(Arc::new(move || {
+            done.lock().expect("done").send(()).expect("waiting");
+        })),
+        ..OpenHooks::default()
+    };
+    let (state, _dir, log) = opened_with("dealt-with", hooks);
+    damage_read(&state);
+    arrives(&reached);
+    state.rebuild_index().expect("another rebuild");
+    release.send(()).expect("release");
+    arrives(&finished);
+    assert_eq!(rebuilds(&log), 0, "rebuilt again");
+    assert_eq!(behind(&state), None);
+    assert!(ready(&state));
+    state.close_vault();
+}
+
+/// The same for the background index check, which then drops its problems from the status.
+#[test]
+fn damage_the_check_found_and_another_rebuilt_is_not_rebuilt_again() {
+    let (after, reached, release) = held_at();
+    let hooks = OpenHooks {
+        after_check: Some(after),
+        ..OpenHooks::default()
+    };
+    let dir = crate::test_temp_dir().join(format!("serat-health-checked-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("fixture");
+    std::fs::write(dir.join("a.md"), "# a\n\n[[b]]\n").expect("fixture");
+    let dir = crate::TestDir::new(dir);
+    let quiet = AppState::with_settings(
+        Arc::new(Startup::begin()),
+        Boot::default(),
+        Settings::default(),
+    )
+    .with_walk_gate(Duration::ZERO);
+    open(&quiet, &dir);
+    quiet.close_vault();
+    drop(quiet);
+    {
+        // As a crash leaves it, with a page the check finds and an open does not read.
+        let conn = rusqlite::Connection::open(database(&dir)).expect("db");
+        conn.execute("UPDATE index_meta SET clean_close = 0", [])
+            .expect("unclean");
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+            .expect("checkpoint");
+        let number = |sql: &str| {
+            let value: i64 = conn.query_row(sql, [], |row| row.get(0)).expect("number");
+            usize::try_from(value).expect("size")
+        };
+        let root = number("SELECT rootpage FROM sqlite_master WHERE name = 'links'");
+        let page = number("PRAGMA page_size");
+        drop(conn);
+        let mut bytes = std::fs::read(database(&dir)).expect("read");
+        bytes[(root - 1) * page..root * page].fill(0xFF);
+        std::fs::write(database(&dir), bytes).expect("damage");
+    }
+    let state = AppState::with_settings(
+        Arc::new(Startup::begin()),
+        Boot::default(),
+        Settings::default(),
+    )
+    .with_walk_gate(Duration::ZERO)
+    .with_check_timing(Duration::from_millis(100), Duration::from_millis(100))
+    .with_open_hooks(hooks);
+    let log = Log::default();
+    let sink = Arc::clone(&log);
+    state
+        .events
+        .install(move |status| sink.lock().expect("log").push(status.clone()));
+    open(&state, &dir);
+    arrives(&reached);
+    state.rebuild_index().expect("another rebuild");
+    release.send(()).expect("release");
+    wait_until("the problems to go", || {
+        log.lock()
+            .expect("log")
+            .iter()
+            .any(|s| s.index_check_problems.is_some())
+            && state.index_status().index_check_problems.is_none()
+    });
+    assert_eq!(rebuilds(&log), 0, "rebuilt again");
+    state.close_vault();
+}
+
+/// TC-241: damage the writer met and no tick has seen is remembered by the close.
+#[test]
+fn a_close_remembers_damage_that_no_tick_has_seen() {
+    let (state, dir, log) = opened_with("unseen", OpenHooks::default());
+    // No more ticks look at the writer.
+    indexer(&state).stop();
+    let writer = {
+        let guard = state.open_lock();
+        let slot = guard
+            .as_ref()
+            .expect("open")
+            .index_handle
+            .lock()
+            .expect("slot");
+        let handle = slot.as_ref().expect("a handle");
+        handle.fault_injector().fail_every_commit_with(11);
+        handle.writer()
+    };
+    writer
+        .submit(IndexOp::Remove {
+            path: VaultPath::new("a.md").expect("path"),
+        })
+        .expect("taken");
+    assert!(writer.flush().is_err());
+    assert_eq!(rebuilds(&log), 0);
+    state.close_vault();
+    assert_eq!(left(&dir), ("building".to_owned(), 0));
+}
+
+/// TC-221: a held batch belongs to one opening of one vault. `cause_gone`: the cause has
+/// ended when the first vault is opened again; otherwise it ends after that opening.
+fn a_held_batch_stays_with_its_vault(cause_gone: bool) {
+    let name = if cause_gone { "switch-gone" } else { "switch" };
+    let (state, first, log) = opened_with(name, OpenHooks::default());
+    let (other_state, second, _) = opened_with(&format!("{name}-other"), OpenHooks::default());
+    other_state.close_vault();
+    drop(other_state);
+    let writer_of = |state: &AppState| {
+        let guard = state.open_lock();
+        let slot = guard
+            .as_ref()
+            .expect("open")
+            .index_handle
+            .lock()
+            .expect("slot");
+        let handle = slot.as_ref().expect("a handle");
+        (handle.fault_injector(), handle.writer())
+    };
+    let nothing = || IndexOp::Remove {
+        path: VaultPath::new("nothing.md").expect("path"),
+    };
+    let save = |dir: &Path, file: &str| {
+        std::fs::write(dir.join(file), format!("# {file}\n\nheld\n")).expect("write");
+    };
+    let stored = |dir: &Path, file: &str| {
+        let conn = rusqlite::Connection::open(database(dir)).expect("db");
+        conn.query_row(
+            "SELECT count(*) FROM notes WHERE path = ?1",
+            [file],
+            |row| row.get::<_, i64>(0),
+        )
+        .expect("count")
+            == 1
+    };
+
+    let held = indexer(&state);
+    held.stop_clock();
+    let (faults, writer) = writer_of(&state);
+    faults.fail_every_commit_with(13);
+    save(&first, "held.md");
+    wait_until("held", || writer.flush().is_err());
+    held.advance(Duration::from_secs(3600));
+    wait_until("behind", || behind(&state) == Some(BehindCause::DiskFull));
+    // A change the consumer must defer, one refused at the writer.
+    save(&first, "deferred.md");
+    save(&first, "refused.md");
+    assert!(writer.submit(nothing()).is_err());
+
+    log.lock().expect("log").clear();
+    open(&state, &second);
+    let other = indexer(&state);
+    let (_, writer) = writer_of(&state);
+    writer.submit(nothing()).expect("accepted");
+    save(&second, "own.md");
+    wait_until("the second vault's save", || stored(&second, "own.md"));
+    assert!(!other.rescan_owed());
+    assert_eq!(behind(&state), None);
+    let second_id = state.index_status().vault_id;
+    assert!(
+        log.lock()
+            .expect("log")
+            .iter()
+            .filter(|s| s.vault_id == second_id)
+            .all(|s| s.behind.is_none()),
+        "behind was sent for the other vault"
+    );
+    for file in ["held.md", "deferred.md", "refused.md"] {
+        assert!(
+            !stored(&second, file),
+            "{file} is in the other vault's index"
+        );
+    }
+
+    open(&state, &first);
+    if !cause_gone {
+        let (faults, writer) = writer_of(&state);
+        faults.fail_every_commit_with(13);
+        save(&first, "after.md");
+        wait_until("held again", || writer.flush().is_err());
+        faults.stop_failing();
+        wait_until("after.md", || stored(&first, "after.md"));
+    }
+    for file in ["held.md", "deferred.md", "refused.md"] {
+        wait_until(file, || stored(&first, file));
+    }
+    state.close_vault();
+}
+
+#[test]
+fn a_held_batch_stays_with_its_vault_when_the_cause_ends_meanwhile() {
+    a_held_batch_stays_with_its_vault(true);
+}
+
+#[test]
+fn a_held_batch_stays_with_its_vault_when_the_cause_is_still_there() {
+    a_held_batch_stays_with_its_vault(false);
 }

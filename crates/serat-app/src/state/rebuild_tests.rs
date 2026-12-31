@@ -70,7 +70,7 @@ fn hold() -> Hold {
 }
 
 fn start(parts: RebuildParts) -> std::thread::JoinHandle<Result<(), crate::ipc::IpcError>> {
-    std::thread::spawn(move || rebuild_open_index(&parts, RebuildReason::UserRequested))
+    std::thread::spawn(move || rebuild_open_index(&parts, RebuildReason::UserRequested, None))
 }
 
 /// The second opening's actor, noting whether the rebuild had been let go when it ran.
@@ -192,7 +192,7 @@ fn a_rebuild_for_a_vault_that_has_just_closed_only_closes_the_index() {
         }
         // As a close does, before it takes the handle.
         publisher.retire();
-        rebuild_open_index(&parts, reason).expect("nothing to do");
+        rebuild_open_index(&parts, reason, None).expect("nothing to do");
         assert!(slot.lock().expect("slot").is_none());
         assert!(!parts.extraction.is_running(), "left over a closed writer");
         assert!(matches!(

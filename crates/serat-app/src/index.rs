@@ -762,6 +762,9 @@ pub struct SeratIndexOpen {
     after_lock: Option<Hook>,
     #[cfg(test)]
     while_waiting: Option<Hook>,
+    /// Before each file a rebuild at this opening reads.
+    #[cfg(test)]
+    loading: Option<Hook>,
 }
 
 /// The `Unavailable` text once the wait for another holder of the index writer lock is over
@@ -795,6 +798,8 @@ impl Default for SeratIndexOpen {
             after_lock: None,
             #[cfg(test)]
             while_waiting: None,
+            #[cfg(test)]
+            loading: None,
         }
     }
 }
@@ -892,10 +897,14 @@ impl IndexOpen for SeratIndexOpen {
                 publish(unavailable(message));
                 return;
             }
+            let bulk = source.bulk();
+            #[cfg(test)]
+            let bulk =
+                crate::state::Hooked(&bulk, self.loading.as_ref().map(|hook| Arc::clone(&hook.0)));
             let attempt = serat_index::open_or_rebuild_confirmed(
                 vault_root,
                 index_dir,
-                &source.bulk(),
+                &bulk,
                 &parser,
                 &|status| {
                     // `Ready` is deliberately not published from here: `open_or_rebuild`
@@ -1448,6 +1457,10 @@ mod tests {
         publisher.set_behind(Some(Locked));
         publisher.publish(rebuilding(0));
         assert_eq!(publisher.status().behind, None);
+        // What was behind went with that index: the next `Ready` does not bring it back.
+        publisher.publish(IndexState::Ready { note_count: 1 });
+        assert_eq!(publisher.status().behind, None);
+        publisher.publish(rebuilding(0));
         publisher.set_behind(Some(Locked));
         assert_eq!(publisher.status().behind, None);
     }
@@ -2151,5 +2164,48 @@ mod tests {
             index_dir_for(Path::new("/vault")),
             PathBuf::from("/vault").join(".serat")
         );
+    }
+
+    /// TC-228: the rebuild an opening makes is told when the vault closes, so it does not
+    /// sit out its wait for a held batch. The batch is held by a lock on the new index,
+    /// taken as the first file is read. Nothing here waits for a time to pass: the wait
+    /// either asks whether to end, or it does not.
+    #[test]
+    fn a_close_ends_the_held_wait_of_an_openings_rebuild() {
+        let dir = crate::test_temp_dir().join(format!("serat-open-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("fixture");
+        std::fs::write(dir.join("a.md"), "# a\n").expect("fixture");
+        let index_dir = dir.join(".serat");
+        let db = serat_index::index_path(&index_dir);
+        let lock: Arc<Mutex<Option<rusqlite::Connection>>> = Arc::default();
+        let locked = Arc::new(AtomicBool::new(false));
+        let (taking, taken) = (Arc::clone(&lock), Arc::clone(&locked));
+        let mut opener = SeratIndexOpen {
+            loading: Some(Hook(Arc::new(move || {
+                let mut held = taking.lock().expect("lock");
+                if held.is_none() {
+                    let conn = rusqlite::Connection::open(&db).expect("db");
+                    conn.busy_timeout(Duration::from_secs(5)).expect("timeout");
+                    conn.execute_batch("BEGIN IMMEDIATE").expect("locked");
+                    *held = Some(conn);
+                    taken.store(true, Ordering::SeqCst);
+                }
+            }))),
+            ..SeratIndexOpen::default()
+        };
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        let closed = || {
+            let held = locked.load(Ordering::SeqCst);
+            if held {
+                asked.fetch_add(1, Ordering::SeqCst);
+            }
+            held
+        };
+        opener.open_cancellable(&dir, &index_dir, &|_| {}, &closed);
+        lock.lock().expect("lock").take();
+        assert!(asked.load(Ordering::SeqCst) > 0, "the wait never asked");
+        assert!(opener.into_handle().is_none(), "nothing was built");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
