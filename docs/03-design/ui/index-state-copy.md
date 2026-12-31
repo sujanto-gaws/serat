@@ -192,7 +192,7 @@ Serves NFR-USE-01, FR-BIN-05, FR-VLT-12. It holds for every width and every set 
 | Not-saved line (#374) | Shrinks by ellipsis to 14em; `and N more` is never cut |
 | Transient messages | Always present, also when empty; 12em at least, takes what is left of its line, ellipsis |
 
-A fact wraps when it does not fit at the width in this table; spare room on a line then goes to the facts that were cut, up to their full text. Because the messages' room is always kept, a message that comes or goes never changes the strip's height.
+A fact wraps when it does not fit at the width in this table; spare room on a line then goes to the facts that were cut, up to their full text. Because the messages' room is always kept, a message that comes or goes never changes the strip's height. A fact wider than a whole line, in a very narrow window, is cut by ellipsis, never pushed outside it.
 
 **Short forms,** below `layout.breakpoint-compact` only, as already ruled: `Theme: System`, `Left out` (both kinds, `screens/unread-notes.md`), `Search off` (#394), `Cannot save` (#399), `Not saved` or `Changes lost` (#374). No new one is added.
 
@@ -208,7 +208,7 @@ A fact wraps when it does not fit at the width in this table; spare room on a li
 
 **Screen reader.** Nothing is announced when a fact is cut, wraps or takes its short form, and no live region's text depends on width. A cut fact keeps its full text as its accessible name. A fact in a short form is named by the short text it shows and described (`aria-describedby`, and `title`) by the full one; the theme control keeps its longer name.
 
-**Developer timings leave the strip.** `painted … ms`, `usable … ms` and the paint mark's retry and failure lines are diagnostics (the store says so: "not a product feature"). The measurements go to the backend by `mark_first_paint` and `mark_vault_usable`, and no test or benchmark reads them from the page. They go to the console instead.
+**Developer timings leave the strip.** `painted … ms`, `usable … ms` and the paint mark's retry and failure lines are diagnostics (the store says so: "not a product feature"). The measurements go to the backend by `mark_first_paint` and `mark_vault_usable`, and no benchmark reads them from the page; unit tests in `app/src/startup.test.ts` read them from the store and change with this. They go to the console instead. `saved N bytes` stays, until the owner says otherwise.
 
 ### Acceptance (#407)
 
