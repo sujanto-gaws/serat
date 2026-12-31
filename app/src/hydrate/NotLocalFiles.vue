@@ -11,7 +11,7 @@ import type { IndexRead } from "@/ipc/generated/IndexRead";
 import type { NotLocalList } from "@/ipc/generated/NotLocalList";
 import type { NotLocalListArgs } from "@/ipc/generated/NotLocalListArgs";
 import { ANNOUNCE_DEBOUNCE_MS, escapeUntrusted, REFETCH_DEBOUNCE_MS } from "@/refused/refusedText";
-import { returnAfterPress, returnFromPanel } from "@/overlays/returnFocus";
+import { returnAfterPress, returnFocus, returnFromPanel } from "@/overlays/returnFocus";
 import CloudGlyph from "./CloudGlyph.vue";
 import { formatBytes, notLocalCountText } from "./notLocalText";
 import { usePanelPlacement } from "@/strip/panelPlacement";
@@ -127,8 +127,9 @@ function giveBack(): void {
   opener = null;
   if (!returnTo && returnFromPanel(origin, () => emit("focus-document"))) return;
   const target = returnTo?.() ?? button.value;
-  if (target) target.focus();
-  else emit("focus-fallback");
+  if (!target) emit("focus-fallback");
+  // It may be in a pane that has closed since: what takes no focus leaves it to the document (#418).
+  else if (!returnFocus(target)) emit("focus-document");
 }
 
 function toggle(): void {
@@ -171,7 +172,7 @@ function onPointerDown(event: Event): void {
   if (!open.value || root.value?.contains(event.target as Node)) return;
   const hadFocus = !!root.value?.contains(document.activeElement);
   closePanel(false);
-  if (hadFocus) returnAfterPress(giveBack);
+  if (hadFocus) returnAfterPress(opener, giveBack, () => emit("focus-document"));
 }
 document.addEventListener("pointerdown", onPointerDown, true);
 onBeforeUnmount(() => {
