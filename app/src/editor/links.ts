@@ -15,9 +15,10 @@
 // fragment the user typed after `[[`; decorations are display-only.
 
 import { autocompletion, type Completion, type CompletionContext, type CompletionSource } from "@codemirror/autocomplete";
-import { syntaxTree } from "@codemirror/language";
+import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import { type EditorState, type Extension, RangeSetBuilder } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
+import type { SyntaxNode } from "@lezer/common";
 
 import type { LinkResolver } from "@/editor/linkResolver";
 import { closeOfLink } from "@/editor/linkText";
@@ -211,13 +212,23 @@ function insertLinkText(view: EditorView, from: number, to: number, text: string
   });
 }
 
-/** After a `^` with no `#` before it, the block id is written `#^id`, which every reader takes (#415). Spaces
- * before the `^` go with it: the index would keep one before a `#` as part of the note's name. */
-function insertBlockId(view: EditorView, from: number, to: number, id: string): void {
+/**
+ * Writes a heading or a block id after the `#` or `^` that was typed. Spaces before it go, since the index trims
+ * them off the name (#415); a `^` with no `#` before it is written `#^`, which every reader takes.
+ */
+function insertAnchor(view: EditorView, from: number, to: number, text: string): void {
   const before = view.state.sliceDoc(view.state.doc.lineAt(from).from, from);
-  const bare = /[ \t]*(?<!#)\^$/.exec(before);
-  if (bare) insertLinkText(view, from - bare[0].length, to, `#^${id}`);
-  else insertLinkText(view, from, to, id);
+  const [typed, sign] = /\p{White_Space}*(#\^|#|\^)$/u.exec(before)!;
+  insertLinkText(view, from - typed.length, to, `${sign === "^" ? "#^" : sign}${text}`);
+}
+
+/** A bar in a table's row ends the cell, so there it is written `\|`, which every reader takes (#414). */
+function barAt(state: EditorState, pos: number): string {
+  const tree = ensureSyntaxTree(state, pos, 50) ?? syntaxTree(state);
+  for (let node: SyntaxNode | null = tree.resolveInner(pos, -1); node; node = node.parent) {
+    if (node.name === "Table") return "\\|";
+  }
+  return "|";
 }
 
 /** Whether `text`, written between the brackets, is read as one link whole: a `[` or a `]]` in it is not. */
@@ -264,13 +275,15 @@ export function makeLinkCompletionSource(deps: LinkExtensionDeps): CompletionSou
       const total = items.length;
       const options: Completion[] = items.map((item, index) => {
         const isAlias = item.matched === "alias";
-        const text = isAlias ? `${item.link_text}|${item.candidate}` : item.link_text;
         return {
           label: item.candidate,
           detail: (isAlias ? `alias → ${item.title ?? item.path}` : item.path) + names,
           type: "text",
           boost: total - index, // keep the server's ranking
-          apply: (view, _completion, from, to) => insertLinkText(view, from, to, text),
+          apply: (view, _completion, from, to) => {
+            const alias = isAlias ? `${barAt(view.state, from)}${item.candidate}` : "";
+            insertLinkText(view, from, to, `${item.link_text}${alias}`);
+          },
         };
       });
       return { from: mode.from, options, filter: false };
@@ -302,8 +315,7 @@ export function makeLinkCompletionSource(deps: LinkExtensionDeps): CompletionSou
         label: mode.kind === "block" ? `^${text}` : text,
         type: mode.kind === "heading" ? "keyword" : "variable",
         boost: total - index,
-        apply: (view, _c, from, to) =>
-          mode.kind === "block" ? insertBlockId(view, from, to, text) : insertLinkText(view, from, to, text),
+        apply: (view, _c, from, to) => insertAnchor(view, from, to, text),
       })),
     };
   };

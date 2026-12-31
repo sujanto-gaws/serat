@@ -340,12 +340,12 @@
    ]
   },
   {
-   "name": "a space before a # stays in the name",
+   "name": "a space before a # is no part of the name",
    "text": "[[a #H]]",
    "links": [
     {
      "embed": false,
-     "note": "a ",
+     "note": "a",
      "heading": "H",
      "block": null,
      "alias": null

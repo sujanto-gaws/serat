@@ -5,9 +5,10 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { innerOfLinkNode } from "@/editor/linkState";
-import { readLink, type ParsedLink } from "@/editor/linkText";
+import { readLink, wholeLink, type ParsedLink } from "@/editor/linkText";
 import { seratMarkdown } from "@/editor/markdownLanguage";
 import { renderMarkdownToFragment } from "@/editor/preview";
+import { plainHeadingText } from "@/overlays/headingTarget";
 
 interface Read {
   embed: boolean;
@@ -69,10 +70,10 @@ const previewed = (links: Read[]) =>
     return { embed, target: target.trim(), shown: embed ? null : (alias ?? target.trim()) };
   });
 
-/** A target written `a^x` is the same link as `a#^x`: the list cannot tell which was written. */
+/** `a^x` is the same link as `a#^x`, and `a #H` as `a#H`: the list cannot tell which was written. */
 const sameForm = (read: { embed: boolean; target: string; shown: string | null }) => {
   const written = readLink(read.target);
-  const target = written.subpath?.startsWith("^") ? `${written.note}#${written.subpath}` : read.target;
+  const target = written.subpath === null ? read.target : `${written.note}#${written.subpath}`;
   return { ...read, target, shown: read.shown === read.target ? target : read.shown };
 };
 
@@ -91,5 +92,16 @@ describe("the split preview reads the shared list", () => {
 describe("a difference is written down", () => {
   it.each(cases.filter((c) => c.editor || c.preview))("$name", ({ why }) => {
     expect(why).toBeTruthy();
+  });
+});
+
+describe("the other readers of a link", () => {
+  it("takes a value that is one link and nothing else", () => {
+    expect(["[[a]]", "![[a|b]]", "[[a]b]]"].map(wholeLink)).toEqual(["a", "a|b", "a]b"]);
+    expect(["[[a]] x", "[[a]] [[b]]", "[[a [[b]]", "[[]]", "[[a\nb]]", "a"].map(wholeLink)).toEqual(Array(6).fill(null));
+  });
+
+  it("reduces the links of a heading to what they show", () => {
+    expect(plainHeadingText("See [[a\\|b]], [[c|]], [[d#e]] and [[f [[g]]")).toBe("See b, c, d#e and [[f g");
   });
 });

@@ -175,7 +175,9 @@ function footnoteRefPlugin(md: MarkdownIt): void {
     if (!label || /\s/.test(label)) {
       return false;
     }
+    // As for a wikilink above: silent mode must move the position too.
     if (silent) {
+      state.pos = close + 1;
       return true;
     }
     const token = state.push("serat_footnote_ref", "", 0);

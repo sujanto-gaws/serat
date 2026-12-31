@@ -526,3 +526,30 @@ describe("tasks #414 and #415: links are read as the index reads them", () => {
     expect(result!.options.map((o) => o.label)).toEqual(["a]b"]);
   });
 });
+
+describe("#414 round 2: what completion writes reads back where it is written", () => {
+  const table = "| a | b |\n| - | - |\n";
+
+  it.each([
+    ["in a table row", table + "| [[Fir", table + "| [[Alpha\\|First]]"],
+    ["in a row without a leading pipe", table + "[[Fir", table + "[[Alpha\\|First]]"],
+    ["outside a table", "- [[Fir", "- [[Alpha|First]]"],
+  ])("an alias %s", async (_, typed, written) => {
+    const { view, result } = await complete(typed, fakeLinks());
+    apply(view, result!.options[0]!, result!.from, typed.length);
+    expect(view.state.doc.toString()).toBe(written);
+    expect(linkNodeAt(view.state, written.indexOf("Alpha"))!.link).toMatchObject({ target: "Alpha", display: "First" });
+  });
+
+  it.each([
+    ["[[Alpha #In", "Intro", "[[Alpha#Intro]]"],
+    ["[[Alpha\u00a0 #In", "Intro", "[[Alpha#Intro]]"],
+    ["[[Alpha #^b", "^b1", "[[Alpha#^b1]]"],
+    ["[[Alpha\u00a0^b", "^b1", "[[Alpha#^b1]]"],
+    ["see [[ #In", "Intro", "see [[#Intro]]"],
+  ])("drops the spaces before the sign: %s", async (typed, label, written) => {
+    const { view, result } = await complete(typed, fakeLinks(), { source: "notes/Alpha.md" });
+    apply(view, result!.options.find((o) => o.label === label)!, result!.from, typed.length);
+    expect(view.state.doc.toString()).toBe(written);
+  });
+});

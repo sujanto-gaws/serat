@@ -5,6 +5,7 @@
 import { describeIndexState, describeRebuildReason } from "@/stores/vault";
 import type { DrawStep } from "@/editor/queryDraw";
 import { parseLinkInner } from "@/editor/linkState";
+import { wholeLink } from "@/editor/linkText";
 import type { BlockMemory, QueryState } from "@/editor/queryRunner";
 import { numericValue, sortRows } from "@/editor/querySort";
 import { RowWindow, type Section, WINDOW_AFTER_LINES } from "@/editor/queryWindow";
@@ -48,7 +49,6 @@ const MONTHS = ["January", "February", "March", "April", "May", "June", "July", 
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 /** Columns that name the row, in order of preference, for the link to the row's note. */
 const NAMING_COLUMNS = ["title", "text", "file.name", "file.path"];
-export const WIKILINK = /^!?\[\[([^[\]\n]+)\]\]$/;
 /** Rows a calendar day shows before `+N more`. */
 const DAY_ROWS = 3;
 /** A literal that did not coerce, by the column's kind. */
@@ -104,9 +104,9 @@ function appendValue(parent: HTMLElement, value: QueryValue, kind: QueryColumnKi
     return;
   }
   const text = String(value);
-  const wiki = typeof value === "string" ? WIKILINK.exec(value) : null;
-  if (wiki) {
-    const parsed = parseLinkInner(wiki[1]);
+  const wiki = typeof value === "string" ? wholeLink(value) : null;
+  if (wiki !== null) {
+    const parsed = parseLinkInner(wiki);
     const a = link(parsed.display ?? parsed.target, () => ctx.actions.openLink(parsed.target, ctx.fromPath));
     a.dataset.target = parsed.target;
     parent.append(a);
@@ -138,7 +138,7 @@ function needsNoteLink(answer: QueryAnswer, row: QueryRow): boolean {
   if (!row.source) return false;
   const at = namingColumn(answer);
   const value = row.cells[at]?.value;
-  return at < 0 || (typeof value === "string" && WIKILINK.test(value));
+  return at < 0 || (typeof value === "string" && wholeLink(value) !== null);
 }
 
 const fileName = (path: string): string => path.split("/").pop() ?? path;
@@ -207,8 +207,8 @@ function groups(rows: QueryRow[]): Array<{ label: string; rows: QueryRow[] }> {
     if (!group) {
       const value = row.group;
       const label = value === null ? "No value" : Array.isArray(value) ? value.join(", ") : String(value);
-      const wiki = WIKILINK.exec(label);
-      found.set(key, (group = { label: wiki ? (parseLinkInner(wiki[1]).display ?? parseLinkInner(wiki[1]).target) : label, rows: [] }));
+      const wiki = wholeLink(label);
+      found.set(key, (group = { label: wiki ? (parseLinkInner(wiki).display ?? parseLinkInner(wiki).target) : label, rows: [] }));
     }
     group.rows.push(row);
   }
@@ -346,9 +346,9 @@ function textLength(value: QueryValue): number {
   if (value === null) return 0;
   if (Array.isArray(value)) return value.reduce<number>((sum, item) => sum + textLength(item) + 2, 0);
   const text = String(value);
-  const wiki = WIKILINK.exec(text);
-  if (!wiki) return text.length;
-  const parsed = parseLinkInner(wiki[1]);
+  const wiki = wholeLink(text);
+  if (wiki === null) return text.length;
+  const parsed = parseLinkInner(wiki);
   return (parsed.display ?? parsed.target).length;
 }
 
@@ -539,16 +539,16 @@ function title(answer: QueryAnswer, row: QueryRow): string {
   const value = row.cells[namingColumn(answer)]?.value ?? null;
   if (value === null) return row.source ? fileName(row.source.path) : "";
   const text = Array.isArray(value) ? value.join(", ") : String(value);
-  const wiki = WIKILINK.exec(text);
-  return wiki ? (parseLinkInner(wiki[1]).display ?? parseLinkInner(wiki[1]).target) : text;
+  const wiki = wholeLink(text);
+  return wiki ? (parseLinkInner(wiki).display ?? parseLinkInner(wiki).target) : text;
 }
 
 /** The link targets that could be a card's cover, in column order. */
 function coverCandidates(row: QueryRow): string[] {
   return row.cells.flatMap((cell) =>
     (Array.isArray(cell.value) ? cell.value : [cell.value]).flatMap((item) => {
-      const wiki = typeof item === "string" ? WIKILINK.exec(item) : null;
-      return wiki ? [parseLinkInner(wiki[1]).target] : [];
+      const wiki = typeof item === "string" ? wholeLink(item) : null;
+      return wiki ? [parseLinkInner(wiki).target] : [];
     }),
   );
 }

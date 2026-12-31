@@ -27,6 +27,17 @@ export function closeOfLink(text: string, from: number): number {
   return -1;
 }
 
+/**
+ * The inside of `text` where it is one link or embed and nothing else, as a value in a query's answer is; null
+ * otherwise.
+ */
+export function wholeLink(text: string): string | null {
+  const open = text.startsWith("![[") ? 3 : text.startsWith("[[") ? 2 : 0;
+  if (!open || text.includes("\n")) return null;
+  const close = closeOfLink(text, open);
+  return close > open && close + 2 === text.length ? text.slice(open, close) : null;
+}
+
 /** Unicode `White_Space`, which is what the index trims; `String.trim` takes a byte order mark too. */
 const SPACE = /\p{White_Space}/u;
 function trimEnd(text: string): string {
@@ -50,7 +61,7 @@ export function readLink(inner: string): ParsedLink {
   const display = bar >= 0 ? trim(text.slice(bar + 1)) || null : null;
   const target = trim(named);
   const hash = target.indexOf("#");
-  if (hash >= 0) return { target, note: target.slice(0, hash), subpath: target.slice(hash + 1), display };
+  if (hash >= 0) return { target, note: trimEnd(target.slice(0, hash)), subpath: target.slice(hash + 1), display };
   // Without a `#`, the first `^` starts a block id.
   const caret = target.indexOf("^");
   if (caret >= 0) return { target, note: trimEnd(target.slice(0, caret)), subpath: target.slice(caret), display };
