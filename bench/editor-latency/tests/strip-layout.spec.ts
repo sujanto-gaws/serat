@@ -109,6 +109,7 @@ function mock(scenario: Scenario): void {
       return command in answers ? answers[command] : null;
     },
   };
+  w.__disk = (hash: string, text: string) => Object.assign(answers.read_file as object, { hash, text });
   w.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   w.__emit = (event: string, payload: unknown) =>
     (listeners.get(event) ?? []).forEach((handler) => callbacks.get(handler)!({ event, id: handler, payload }));
@@ -1779,3 +1780,46 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(view).toHaveCSS("outline-offset", "-2px");
   });
 }
+
+// #434 (FR-VLT-05, NFR-REL-01, NFR-USE-02; TC-264, TC-267): the file changes again under the compare view. What
+// only a browser can tell: no header button moves, and each column keeps its scroll position, or its end.
+test("compare: a change under the view moves no button, and Show newer text keeps each column's place", async ({ page }) => {
+  await open(page, "all", 1280);
+  await page.getByTestId("blocked-compare").click();
+  const buttons = () => page.locator(".serat-compare-header button").evaluateAll((all) => all.map((b) => b.getBoundingClientRect().toJSON()));
+  const columns = page.locator(".serat-compare-col");
+  const places = () => columns.evaluateAll((all) => all.map((c) => c.scrollTop));
+  await columns.evaluateAll((all) => all.forEach((c) => (c.scrollTop = 600)));
+  const before = { buttons: await buttons(), places: await places() };
+  expect(before.places).toEqual([600, 600]);
+  const changeDisk = (base: string, hash: string, lines: number) =>
+    page.evaluate(
+      ({ base, hash, lines }) => {
+        const w = window as any;
+        w.__disk(hash, Array.from({ length: lines }, (_, i) => `newer ${i + 1}\n`).join(""));
+        const at = { line: 70, col: 0 };
+        w.__emit("note://external-change", {
+          kind: "changed", vault_id: "v1", path: "Note.md", base_hash: base, new_hash: hash, whole: false,
+          edits: [{ from: at, to: at, insert: "outside " }],
+        });
+      },
+      { base, hash, lines },
+    );
+  await changeDisk("h1", "h5", 80);
+  const show = page.getByTestId("compare-show-newer");
+  await expect(show).toBeVisible();
+  await expect(page.getByTestId("compare-status")).toHaveText("The file changed on disk again. This is the older text.");
+  expect(await buttons()).toEqual(before.buttons);
+  expect(await places()).toEqual(before.places);
+  await show.focus();
+  await page.keyboard.press("Enter");
+  await expect(show).toHaveCount(0);
+  await expect(page.getByTestId("external-compare")).toBeFocused();
+  await expect(columns.first()).toContainText("newer 1");
+  expect(await places()).toEqual(before.places);
+  // Shorter than the place: the column goes to its end.
+  await changeDisk("h5", "h6", 5);
+  await show.click();
+  await expect(show).toHaveCount(0);
+  expect((await places())[0]).toBe(0);
+});

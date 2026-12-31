@@ -363,22 +363,23 @@ describe("the note under the compare view", () => {
     h.wrapper.unmount();
   });
 
-  it("is uncovered after a choice that failed and closed the view", async () => {
+  it("stays covered after a *Keep mine* that could not read the file, which says so in the view (#434)", async () => {
     const h = await comparing({ rebaseBuffer: vi.fn().mockRejectedValue({ kind: "io" }) });
     await find(h.wrapper, "compare-keep-mine").trigger("click");
     await flush();
-    expect(find(h.wrapper, "external-compare").exists()).toBe(false);
-    expect(covered(h.wrapper)).toEqual([]);
+    expect(find(h.wrapper, "external-compare").exists()).toBe(true);
+    expect(find(h.wrapper, "compare-status").text()).toBe("Serat could not read the file on disk. Nothing was changed.");
+    expect(covered(h.wrapper)).toContain("cm-editor-host");
     h.wrapper.unmount();
   });
 
   it("stays covered while an error leaves the view up, and Esc still uncovers it", async () => {
-    // The conflict has no edit script (the base is gone), so each choice reads the disk, and the second read fails.
-    const readFile = vi.fn().mockResolvedValueOnce({ path: "a.md", text: "disk", hash: "h2" }).mockRejectedValue({ kind: "io" });
-    const h = await comparing({ requestExternalDiff: vi.fn().mockRejectedValue({ kind: "stale_hash", current_hash: "h2" }), readFile });
+    // Patches that fit no line of the disk text: the choice throws after its wait.
+    const at = { line: 9, col: 0 };
+    const h = await comparing({ rebaseBuffer: vi.fn().mockResolvedValue([{ from: at, to: at, insert: "x" }]) });
     const failed = vi.fn();
     h.wrapper.vm.$.appContext.config.errorHandler = failed;
-    await find(h.wrapper, "compare-take-theirs").trigger("click");
+    await find(h.wrapper, "compare-keep-mine").trigger("click");
     await flush();
     expect(failed, "the choice threw").toHaveBeenCalled();
     expect(find(h.wrapper, "external-compare").exists()).toBe(true);
