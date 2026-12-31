@@ -37,6 +37,8 @@ pub(crate) fn scan(text: &str, exclude: &[ByteRange]) -> Vec<Link> {
     let bytes = text.as_bytes();
     let mut links = Vec::new();
     let mut i = 0;
+    // Where the last tag ended: a `#` there opens the next one.
+    let mut tag_end = 0;
     while i < bytes.len() {
         if excluded(exclude, i) {
             i += 1;
@@ -48,6 +50,7 @@ pub(crate) fn scan(text: &str, exclude: &[ByteRange]) -> Vec<Link> {
             continue;
         }
         if bytes[i] == b'#'
+            && (i == tag_end || may_open_tag(&bytes[..i]))
             && let Some((tag, end)) = tag_at(bytes, i)
         {
             links.push(Link {
@@ -57,6 +60,7 @@ pub(crate) fn scan(text: &str, exclude: &[ByteRange]) -> Vec<Link> {
                 block_ord: None,
             });
             i = end;
+            tag_end = end;
             continue;
         }
         if bytes[i] == b'['
@@ -105,6 +109,17 @@ fn merged(exclude: &[ByteRange]) -> Vec<ByteRange> {
         }
     }
     out
+}
+
+/// Whether a `#` after `before` can open a tag (architecture §9.3, ruling for task
+/// #402). Not after an ASCII letter or digit, `/`, `&` or `](`, which is where the
+/// part after `#` in an address stands. A letter outside ASCII does not count: Chinese
+/// and Japanese are written without spaces.
+fn may_open_tag(before: &[u8]) -> bool {
+    let joined = before
+        .last()
+        .is_some_and(|&byte| byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'&'));
+    !joined && !before.ends_with(b"](")
 }
 
 /// A tag starting at `text[start]` (which is `#`), or `None` if what follows is not
@@ -225,10 +240,12 @@ fn find_close(bytes: &[u8], inner_start: usize) -> Option<usize> {
 /// path resolves to nothing today (self-references are a later phase).
 fn split_target(target: &str) -> (String, Option<String>, Option<String>) {
     match target.split_once('#') {
-        Some((note, fragment)) if fragment.starts_with('^') => {
-            (note.to_owned(), None, Some(fragment[1..].to_owned()))
-        }
-        Some((note, fragment)) => (note.to_owned(), Some(fragment.to_owned()), None),
+        Some((note, fragment)) if fragment.starts_with('^') => (
+            note.trim_end().to_owned(),
+            None,
+            Some(fragment[1..].to_owned()),
+        ),
+        Some((note, fragment)) => (note.trim_end().to_owned(), Some(fragment.to_owned()), None),
         None => match target.split_once('^') {
             Some((note, id)) => (note.trim_end().to_owned(), None, Some(id.to_owned())),
             None => (target.to_owned(), None, None),
