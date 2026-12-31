@@ -81,6 +81,27 @@ let incoming: { path: string; removed: boolean } | null = null;
 let bufferTouched = 0;
 /** The "back, but not saved" line on the strip, to be taken down once that text is saved. */
 let unsavedMark: string | null = null;
+const NOT_OPENED = "not opened: the current note has changes that could not be saved yet";
+/** The last "not saved" line a save put on the strip (editor.md, "Saving and the status strip"). */
+let saveFailure: string | null = null;
+/** Said once per failure episode, to screen readers only: empty between episodes. */
+const saveFailureSaid = ref("");
+
+function showSaveFailure(message: string): void {
+  saveFailure = message;
+  store.setMark(message);
+}
+
+/** The text is safe again: takes the "not saved" lines off the strip and leaves the others. */
+function clearSaveFailure(): void {
+  let marks = ` \u00b7 ${store.marksText} \u00b7 `;
+  for (const mark of [saveFailure, unsavedMark, NOT_OPENED]) {
+    if (mark !== null) marks = marks.split(` \u00b7 ${mark} \u00b7 `).join(" \u00b7 ");
+  }
+  const kept = marks.slice(3, -3);
+  if (kept !== store.marksText) store.setMark(kept);
+  saveFailureSaid.value = "";
+}
 /** The editor's backend. A difference the editor asks for is applied to the buffer with no event of its
  * own, and may be the only word that the note was removed. */
 const editorIpc: EditorIpcAdapter = {
@@ -394,7 +415,7 @@ async function installFile(file: FileContents, seq: number, afterDownload = fals
   if (seq === openSeq) hydration.reset();
   if (!loaded) {
     // A later open supersedes this load, which is not a failed save.
-    if (seq === openSeq) store.setMark("not opened: the current note has changes that could not be saved yet");
+    if (seq === openSeq) store.setMark(NOT_OPENED);
     return null;
   }
   // Loading saved whatever the buffer held.
@@ -952,6 +973,7 @@ function onFollowLink(link: { target: string; path: string | null }): void {
 }
 
 function onDirtyChanged(dirty: boolean): void {
+  if (!dirty) clearSaveFailure();
   editorDirty.value = dirty;
   if (dirty) bufferTouched += 1;
 }
@@ -960,22 +982,21 @@ function onSaveOutcome(outcome: SaveOutcome): void {
   switch (outcome.kind) {
     case "saved":
       store.setBaseHash(outcome.written.hash);
-      store.setMark(`saved ${outcome.written.bytes} bytes`);
+      clearSaveFailure();
       break;
     case "stale":
       if (isIpcError(outcome.error) && outcome.error.kind === "stale_hash") {
         // Only a buffer with unsaved edits saves, and reopening keeps such a buffer: the editor itself asks
         // for the difference, then merges it or puts the choice on the note.
-        store.setMark("not saved: changed on disk since it was read — your text is kept; see the notice on the note");
+        showSaveFailure("not saved: changed on disk since it was read — your text is kept; see the notice on the note");
       } else {
-        store.setMark(`not saved: ${JSON.stringify(outcome.error)}`);
+        showSaveFailure(`not saved: ${JSON.stringify(outcome.error)}`);
       }
       break;
     case "refused":
-      store.setMark(refusalMessage(outcome.error));
-      break;
     case "rejected":
-      store.setMark(`not saved: ${JSON.stringify(outcome.error)}`);
+      showSaveFailure(outcome.kind === "refused" ? refusalMessage(outcome.error) : `not saved: ${JSON.stringify(outcome.error)}`);
+      saveFailureSaid.value = "Not saved. The status bar says why.";
       break;
     case "noop":
     case "coalesced":
@@ -1100,6 +1121,8 @@ function onSaveOutcome(outcome: SaveOutcome): void {
       <button type="button" data-testid="blocked-compare" @click="editorRef?.compareWithDisk()">Compare</button>
     </span>
     <span class="marks" :title="store.marksText">{{ store.marksText }}</span>
+    <!-- Always mounted: a save failure is spoken once, however often it is retried. -->
+    <span class="sr-only" role="status" aria-atomic="true" data-testid="save-failure-live">{{ saveFailureSaid }}</span>
     <button
       type="button"
       class="theme-switch"
