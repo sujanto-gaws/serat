@@ -131,11 +131,8 @@ fn bracket_link(text: &str, start: usize, embed: bool) -> Option<(Link, usize)> 
     let inner_start = start + 2;
     let close = find_close(bytes, inner_start)?;
     let inner = &text[inner_start..close];
-    if inner.is_empty() || inner.contains('[') {
-        // An empty [[]] names nothing; a stray "[" inside means this was not a
-        // wikilink to begin with (most often two adjacent single-bracket links,
-        // "[a][[b]]", which this scanner is not the parser for — comrak's own Link
-        // handling owns single-bracket links).
+    if inner.is_empty() {
+        // An empty [[]] names nothing.
         return None;
     }
 
@@ -172,11 +169,19 @@ fn bracket_link(text: &str, start: usize, embed: bool) -> Option<(Link, usize)> 
 /// newlines end a wikilink search the same way they end a paragraph, so an
 /// unrelated `[[` early in a file cannot swallow everything after it looking for a
 /// `]]` that was never meant to close it.
+///
+/// A `[` before the `]]` also ends the search: that was not a wikilink (most often two
+/// adjacent single-bracket links, "[a][[b]]", which are comrak's). Ending there, and
+/// not rejecting what was found, keeps [`scan`] linear: no byte is searched from two
+/// openers that have another `[` between them (task #387).
 fn find_close(bytes: &[u8], inner_start: usize) -> Option<usize> {
     let mut i = inner_start;
     let mut consecutive_newlines = 0;
     while i + 1 < bytes.len() {
+        #[cfg(test)]
+        tests::SEARCHED.with(|n| n.set(n.get() + 1));
         match bytes[i] {
+            b'[' => return None,
             b']' if bytes[i + 1] == b']' => return Some(i),
             b'\n' => {
                 consecutive_newlines += 1;
@@ -208,6 +213,40 @@ fn split_target(target: &str) -> (String, Option<String>, Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// Bytes [`find_close`] has looked at on this thread.
+        pub(super) static SEARCHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// The bytes searched for a `]]` while `text` is scanned.
+    fn searched(text: &str) -> usize {
+        SEARCHED.set(0);
+        scan(text, &[]);
+        SEARCHED.get()
+    }
+
+    /// Task #387 (NFR-REL-01, NFR-PRF-04): 200 KB of `[` took 9 s. Work is counted, not
+    /// time: at most two looks at a byte, at any size.
+    #[test]
+    fn the_search_for_a_close_is_linear_in_the_text() {
+        type Shape = fn(usize) -> String;
+        let shapes: [Shape; 6] = [
+            |n| "[".repeat(n),
+            |n| "[[".repeat(n / 2),
+            |n| "![[".repeat(n / 3),
+            |n| format!("{}{}", "[".repeat(n / 2), "]".repeat(n / 2)),
+            |n| "[[a ".repeat(n / 4),
+            |n| format!("[[{}", "a ".repeat(n / 2)),
+        ];
+        for (nth, shape) in shapes.iter().enumerate() {
+            for n in [1_000, 100_000] {
+                let text = shape(n);
+                let work = searched(&text);
+                assert!(work <= 2 * text.len(), "shape {nth}, {n} bytes: {work}");
+            }
+        }
+    }
 
     #[test]
     fn a_bare_wikilink_names_a_note() {
