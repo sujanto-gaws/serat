@@ -59,6 +59,13 @@ Cited requirement IDs are the ones a component exists to satisfy; screen specs i
 
 The other strip panels already scroll as one. The settings panel and the not-saved panel are each a tab stop with a name while their content overflows, and only then (#417): the settings panel is named by its strip button's text, the not-saved panel `Not saved`, or `Changes lost` when it holds a loss. **The smallest windows these two must work in** are 640 by 260px and 400 by 320px, with all of today's facts in the strip: at least 66px shows under the heading row, and any longer name is read by scrolling. In a smaller window the panel stays inside the window and everything in it can still be reached, with no promise of how much shows at once.
 
+| Check | Window | Must hold |
+|---|---|---|
+| Short | 640×260, 400×320, both panels | The panel is inside the window and above the strip. The list's `scrollHeight` is its `clientHeight`. At least 66px of the panel shows under the heading row. Scrolled to the top and to the end, the heading and close button are wholly in view and the close button is hit at its centre |
+| Short, keys | the same | With the panel focused, `End` brings the last of its content into view. `Tab` through it leaves each focused button wholly in view under the heading row. With the list focused, an arrow key scrolls the panel |
+| Below the floor | 640×220 | As *Short*, without the 66px |
+| Normal | 1280×720 | As built: the list is the only part that scrolls, and the heading, sentence and footnote are in view |
+
 **Where focus returns from a strip panel** (NFR-USE-02, FR-NAV-01, #421). It is about the panels that take focus on opening, *Names not shown* and *Files online only*. `Esc` or `×` gives focus back to where it was:
 
 | Opened from | Focus returns to |
@@ -68,13 +75,6 @@ The other strip panels already scroll as one. The settings panel and the not-sav
 | The command palette | What had focus before the palette. With the caret in the editor that is the editor, asked through its own `focus()`, since the element the document names there cannot take focus; with no note open, the workspace |
 
 If what it would return to has gone, or nothing had focus, the strip button takes it, and after that each panel's existing fallback; never `<body>`. Closing with the strip button leaves focus on the button, and a panel closed because focus moved or a press landed elsewhere leaves it there. The panels that do not move focus on opening are unchanged. **Built** for *Names not shown* (ae1d14d). *Files online only* opened from the palette still ends on its strip button: *to change*.
-
-| Check | Window | Must hold |
-|---|---|---|
-| Short | 640×260, 400×320, both panels | The panel is inside the window and above the strip. The list's `scrollHeight` is its `clientHeight`. At least 66px of the panel shows under the heading row. Scrolled to the top and to the end, the heading and close button are wholly in view and the close button is hit at its centre |
-| Short, keys | the same | With the panel focused, `End` brings the last of its content into view. `Tab` through it leaves each focused button wholly in view under the heading row. With the list focused, an arrow key scrolls the panel |
-| Below the floor | 640×220 | As *Short*, without the 66px |
-| Normal | 1280×720 | As built: the list is the only part that scrolls, and the heading, sentence and footnote are in view |
 
 ---
 
