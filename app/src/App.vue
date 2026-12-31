@@ -12,6 +12,7 @@ import { computed, nextTick, onMounted, onUnmounted, provide, ref, watch, type R
 
 import { usePaneFlyovers, type PaneId } from "@/layout/usePaneFlyovers";
 import IndexUnavailable from "@/index/IndexUnavailable.vue";
+import SearchBehind from "@/index/SearchBehind.vue";
 import BacklinksPane from "@/panes/BacklinksPane.vue";
 import SearchPanel from "@/panes/SearchPanel.vue";
 import { locateBlock } from "@/panes/locate";
@@ -1348,6 +1349,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         v-if="searchOpen"
         :not-local="store.notLocal"
         :index-state="store.indexState"
+        :behind="store.behind !== null"
         :unread-notes="store.unreadNotes"
         @show-unread-notes="(returnTo) => refusedRef?.open({ forNotes: true, returnTo })"
         @open="openFromPane"
@@ -1391,8 +1393,15 @@ function onSaveOutcome(outcome: SaveOutcome): void {
       @retry="(from) => store.retryIndex(from)"
       @focus-fallback="focusAfterRetry"
     />
+    <!-- In the index state's place while it is behind (#423): "index: ready" would read as all is well. -->
+    <SearchBehind
+      :cause="store.behind"
+      :unsaved="failureLines.length > 0 || saveBlocked"
+      :timings="[store.paintLine, store.usableLine]"
+      @focus-fallback="focusAfterRetry"
+    />
     <span
-      v-if="store.indexState?.kind !== 'unavailable'"
+      v-if="store.indexState?.kind !== 'unavailable' && store.behind === null"
       class="index"
       :title="indexTitle"
       aria-describedby="index-state-detail"
@@ -1415,6 +1424,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
     <ExtractionNotice :status="store.extraction" @focus-fallback="focusAfterRefused" />
     <!-- One-shot snapshot on entering and on leaving the waiting state (index-state-copy.md: announced once). -->
     <span class="sr-only" role="status" aria-live="polite" data-testid="index-live">{{ store.indexAnnouncement }}</span>
+    <span class="sr-only" role="status" aria-atomic="true" data-testid="behind-live">{{ store.behindSpeech.text }}</span>
     <span class="sr-only" role="status" aria-atomic="true" data-testid="theme-live">{{ themeAnnouncement }}</span>
     <RefusedNames
       ref="refusedRef"

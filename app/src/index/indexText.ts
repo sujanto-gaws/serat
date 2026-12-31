@@ -1,6 +1,7 @@
 // Copy for an unavailable index and for the panes that need one: docs/03-design/ui/index-state-copy.md,
 // "Index unavailable" (#394; FR-VLT-04, NFR-REL-01, NFR-USE-01). The words are the ruling's.
 
+import type { BehindCause } from "@/index/behind";
 import type { IndexState } from "@/ipc/generated/IndexState";
 
 export const SEARCH_IS_OFF = "Search is off; your notes are not affected";
@@ -30,4 +31,30 @@ export function paneLine(state: IndexState | null | undefined, off: string, buil
   if (state.kind === "unavailable") return off;
   const reason = state.kind === "opening" ? state.reason : null;
   return typeof reason === "string" && Object.hasOwn(WAITING, reason) ? WAITING[reason] : building;
+}
+
+// "Search is behind" (#423; FR-NAV-02, FR-VLT-04, NFR-USE-01, NFR-REL-01).
+export const SEARCH_MAY_MISS = "Search may miss your newest changes";
+/** Below `layout.breakpoint-compact`. */
+export const SEARCH_BEHIND_SHORT = "Search behind";
+export const BEHIND_SPOKEN = "Search may miss your newest changes.";
+export const CAUGHT_UP_SPOKEN = "Search has caught up.";
+export const BEHIND_IN_SEARCH = "Your newest changes may be missing. See the status bar.";
+export const BEHIND_BODY =
+  "Search, backlinks and query blocks still work, but may show notes as they were before. Serat cannot update its index, a copy it makes from your notes.";
+export const BEHIND_UNSAVED =
+  "A note is not saved. See to that first, in the status bar, and do not close Serat before it is saved.";
+export const BEHIND_CAUSE: Record<BehindCause, string> = {
+  locked:
+    "Another program is using the index, such as a virus scanner, a backup tool or a second Serat. Close it if you can. Serat catches up by itself when the index is free.",
+  disk_full: "The disk is full. Make room, and Serat catches up by itself.",
+  read_only: "Serat cannot write to the .serat folder in your vault. Once it can be written to, Serat catches up by itself.",
+  other: "The index is not taking changes. If this stays, open the vault again.",
+};
+
+/** The line about the notes while none is unsaved. Where writing is what fails, saving may fail too. */
+export function behindSafeLine(cause: BehindCause): string {
+  return cause === "disk_full" || cause === "read_only"
+    ? "The notes Serat has saved are safe. Saving may fail too: if the status bar says a note is not saved, deal with that first."
+    : "The notes Serat has saved are safe: the index is only a copy of them.";
 }

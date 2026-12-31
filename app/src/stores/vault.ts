@@ -14,7 +14,8 @@ import { retryIndex } from "@/ipc/client";
 
 import type { ExtractionStatus } from "@/ipc/generated/ExtractionStatus";
 import type { IndexState } from "@/ipc/generated/IndexState";
-import type { IndexStatus } from "@/ipc/generated/IndexStatus";
+import { behindCause, type BehindCause, type IndexStatusWithBehind } from "@/index/behind";
+import { behindAppeared, behindEnded, SILENT, type BehindSpeech } from "@/index/behindSpeech";
 import type { VaultOpened } from "@/ipc/generated/VaultOpened";
 import type { RebuildReason } from "@/ipc/generated/RebuildReason";
 
@@ -202,6 +203,10 @@ export const useVaultStore = defineStore("vault", {
     /** `IndexStatus.unread_notes` (#402, US-05): notes Serat could not read, while the index is `Ready`; `null` =
      * not counted (never zero, which means there are none). */
     unreadNotes: null as number | null,
+    /** `IndexStatus.behind` (#423), while the index is `Ready`; `null` = not behind. */
+    behind: null as BehindCause | null,
+    /** What is said of it, to screen readers only (behindSpeech.ts). */
+    behindSpeech: { ...SILENT } as BehindSpeech,
     /** An `index://status` event has been applied, so a late poll answer must not overwrite it. */
     statusEventSeen: false,
     /** The strip's transient messages, among them `saved <n> bytes`. */
@@ -261,6 +266,8 @@ export const useVaultStore = defineStore("vault", {
     /** What the strip remembers about one index session: the check fact and what has been announced. */
     resetIndexSession() {
       this.extraction = null;
+      this.behind = null;
+      this.behindSpeech = { ...SILENT };
       this.indexCheckProblems = null;
       this.indexRebuildAnnounced = false;
       this.indexLastKind = "";
@@ -393,7 +400,7 @@ export const useVaultStore = defineStore("vault", {
     /** One entry for an `index://status` event and the late-subscriber poll alike (architecture 3.4): the state
      * text and the refused-names count, which is `null` when the status omits it (`None`: not counting yet, or
      * no vault open; never zero, FR-VLT-01). */
-    applyIndexStatus(status: Pick<IndexStatus, "state" | "refused_names" | "index_check_problems" | "extraction" | "not_local" | "unread_notes">, source: "event" | "poll") {
+    applyIndexStatus(status: Pick<IndexStatusWithBehind, "state" | "refused_names" | "index_check_problems" | "extraction" | "not_local" | "unread_notes" | "behind">, source: "event" | "poll") {
       // The poll is not ordered against events: once an event has spoken, its (newer) facts win.
       if (source === "poll" && this.statusEventSeen) return;
       if (source === "event") this.statusEventSeen = true;
@@ -402,7 +409,15 @@ export const useVaultStore = defineStore("vault", {
       this.notLocal = status.not_local ?? null;
       this.unreadNotes = status.state.kind === "ready" ? (status.unread_notes ?? null) : null;
       this.extraction = status.extraction ?? null;
+      this.setBehind(status.state.kind === "ready" ? behindCause(status.behind) : null, status.state.kind === "ready");
       this.setIndexCheckProblems(status.index_check_problems ?? null, status.state.kind);
+    },
+    setBehind(cause: BehindCause | null, ready: boolean) {
+      const was = this.behind !== null;
+      this.behind = cause;
+      // A change of cause is not spoken, and nothing is while it lasts.
+      if (!was && cause !== null) this.behindSpeech = behindAppeared(this.behindSpeech, Date.now());
+      else if (was && cause === null) this.behindSpeech = behindEnded(this.behindSpeech, ready);
     },
     /** The quiet "index check found problems" fact. Announced once when it appears (it replaces whatever the
      * state change just queued: it is the more specific news), never again on progress events; cleared when

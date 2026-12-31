@@ -1,0 +1,118 @@
+<!--
+  An index that has fallen behind, in the status strip (index-state-copy.md, "Search is behind"; #423;
+  FR-NAV-02, FR-VLT-04, NFR-USE-01, NFR-REL-01). In the index state's place: a disclosure with the non-modal
+  panel, built as that of an unavailable index is, with the same classes (IndexUnavailable.vue has their
+  styles). There is nothing to do but read, so no button but this one. The panel never opens by itself.
+-->
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+
+import type { BehindCause } from "@/index/behind";
+import * as text from "@/index/indexText";
+import { usePanelPlacement } from "@/strip/panelPlacement";
+import { useScrollFocus } from "@/strip/useScrollFocus";
+
+const props = defineProps<{
+  /** `null`: not behind, and then nothing is drawn. */
+  cause: BehindCause | null;
+  /** A `not saved` line stands on the strip: no line may then say that the notes are safe. */
+  unsaved: boolean;
+  /** The developer timings, after the words in the `title` (as on the index state). */
+  timings: string[];
+}>();
+
+const emit = defineEmits<{
+  /** The item left while it held focus: the host picks where focus goes. */
+  "focus-fallback": [];
+}>();
+
+const title = computed(() => [text.SEARCH_MAY_MISS, ...props.timings].filter(Boolean).join("\n"));
+
+const open = ref(false);
+const root = ref<HTMLElement | null>(null);
+const button = ref<HTMLButtonElement | null>(null);
+const panel = ref<HTMLElement | null>(null);
+usePanelPlacement(() => open.value, button, panel);
+const overflows = useScrollFocus(panel);
+
+watch(
+  () => props.cause === null,
+  (gone) => {
+    if (!gone) return;
+    open.value = false;
+    // Runs before the DOM update, so the focused element is still there to be asked about.
+    if (root.value?.contains(document.activeElement)) void nextTick(() => emit("focus-fallback"));
+  },
+);
+
+function toggle(event: Event): void {
+  // A click does not focus a button in every engine, and Esc is heard only with focus in here.
+  (event.currentTarget as HTMLElement).focus();
+  open.value = !open.value;
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  if (!open.value || event.key !== "Escape") return;
+  event.preventDefault();
+  event.stopPropagation();
+  open.value = false;
+  button.value?.focus();
+}
+
+/** Focus moved elsewhere: close and leave focus where it went. */
+function onFocusout(event: FocusEvent): void {
+  const next = event.relatedTarget as Node | null;
+  if (next && !root.value?.contains(next)) open.value = false;
+}
+
+function onPointerDown(event: Event): void {
+  if (open.value && !root.value?.contains(event.target as Node)) open.value = false;
+}
+document.addEventListener("pointerdown", onPointerDown, true);
+onBeforeUnmount(() => document.removeEventListener("pointerdown", onPointerDown, true));
+</script>
+
+<template>
+  <span v-if="cause !== null" ref="root" class="index-off index-behind" @focusout="onFocusout" @keydown="onKeydown">
+    <button
+      ref="button"
+      type="button"
+      class="index-off-toggle strip-button"
+      :title="title"
+      aria-describedby="index-behind-words"
+      :aria-expanded="open"
+      aria-controls="behind-panel"
+      data-testid="behind-toggle"
+      @click="toggle"
+    >
+      <span id="index-behind-words" class="index-off-words">{{ text.SEARCH_MAY_MISS }}</span>
+      <span class="index-off-short">{{ text.SEARCH_BEHIND_SHORT }}</span>
+      <span class="index-off-what">{{ text.WHAT_TO_DO }}</span>
+    </button>
+    <div
+      v-show="open"
+      ref="panel"
+      id="behind-panel"
+      class="index-off-panel strip-panel"
+      role="dialog"
+      aria-labelledby="behind-panel-title"
+      :tabindex="overflows ? 0 : -1"
+      data-testid="behind-panel"
+    >
+      <h2 id="behind-panel-title">{{ text.SEARCH_MAY_MISS }}</h2>
+      <p v-if="unsaved" data-testid="behind-unsaved">{{ text.BEHIND_UNSAVED }}</p>
+      <p>{{ text.BEHIND_BODY }}</p>
+      <p data-testid="behind-cause">{{ text.BEHIND_CAUSE[cause] }}</p>
+      <p v-if="!unsaved" data-testid="behind-safe">{{ text.behindSafeLine(cause) }}</p>
+    </div>
+  </span>
+</template>
+
+<style>
+/* One button, so the strip's line needs only its 14em; the compact rule of `.index-off` stands below that width. */
+@media (min-width: 720px) {
+  .statusbar .index-off.index-behind {
+    flex-basis: 14em;
+  }
+}
+</style>

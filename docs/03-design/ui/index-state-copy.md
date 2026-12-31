@@ -134,7 +134,7 @@ At `Ready` they refresh by themselves: no key, press or edit is needed. Results 
 
 ## Search is behind (#423)
 
-Serves: FR-NAV-02, FR-VLT-04, NFR-USE-01, NFR-USE-02, NFR-REL-01. Behaviour: architecture.md §3.1.2, *A change the index cannot store*. **Not built.**
+Serves: FR-NAV-02, FR-VLT-04, NFR-USE-01, NFR-USE-02, NFR-REL-01. Behaviour: architecture.md §3.1.2, *A change the index cannot store*. The front end is built; nothing sends `behind` yet.
 
 `IndexStatus::behind` says that the index has not taken in changes for 10 seconds, while its state is still `Ready`. Search, backlinks and queries answer, from what was stored before. The front end does not time anything itself to decide this.
 
