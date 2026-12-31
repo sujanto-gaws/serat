@@ -363,4 +363,5 @@ No new token. Reused: the completion popup of `[[`, the status dot (§6), the ov
 | Cell editor | text, number, date (one-line input in the row); choice list (enumeration, boolean) |
 | Cell mark | writing (brass dot), refused (rust dot and dashed underline), read-only (dashed focus ring) |
 | Cell message | the full-text box of a windowed table, in refusal colours, with action buttons |
+| Completion entry that cannot be linked | `screens/editor.md`, *A link that cannot be written*: two lines (name, then the reason, wrapped), `text-secondary` unless selected; chosen, it writes nothing and says why on the strip |
 | Type warnings bar | `screens/type-warnings.md`: the query warning band docked at the bottom of the editor pane; closed, open, types updating, as last saved |
