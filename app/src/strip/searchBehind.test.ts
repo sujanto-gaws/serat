@@ -240,17 +240,111 @@ describe("search is behind", () => {
     expect(wrapper.get(".marks").text()).toBe("");
   });
 
-  it("TC-237: ending in a rebuild or with the vault is not said to have caught up", async () => {
+  const REBUILDING = { kind: "rebuilding", reason: "corrupt", done: 0, total: 1, walk_complete: false };
+  const WARNING = `${MAY_MISS}.`;
+  const CAUGHT_UP = "Search has caught up.";
+  const behind = { behind: "locked" };
+  const words = { vault_folder: "missing" };
+  const openAt = async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(0);
     await open();
-    await status({ behind: "locked" });
-    expect(said()).toBe(`${MAY_MISS}.`);
-    await status({ state: { kind: "rebuilding", reason: "corrupt", done: 0, total: 1, walk_complete: false } });
+    await status(behind);
+    expect(said()).toBe(WARNING);
+  };
+  /** A status, and what the region then holds. */
+  const then = async (extra: object, text: string) => {
+    await status(extra);
+    expect(said()).toBe(text);
+  };
+
+  it.each([
+    ["inside", 60_000, ""],
+    ["after", 5 * 60_000, WARNING],
+  ])("TC-237: leaving Ready drops the answer for good, and the five minutes still run (%s them)", async (_, at, warning) => {
+    await openAt();
+    await then({ state: REBUILDING }, "");
+    await then({}, "");
+    vi.setSystemTime(at);
+    await then(behind, warning);
+    await then({}, warning && CAUGHT_UP);
+  });
+
+  it.each(["B", "A"])("TC-237: opening vault %s forgets the five minutes and the answer owed", async (vault) => {
+    await openAt();
+    handlers.get("vault://opened")!({ payload: { vault_id: vault, root: "/w", index: null } });
+    await flushPromises();
+    expect(toggle().exists()).toBe(false);
     expect(said()).toBe("");
-    handlers.get("vault://opened")!({ payload: { vault_id: "B", root: "/w", index: null } });
-    await flushPromises();
-    handlers.get("index://status")!({ payload: { vault_id: "B", state: READY, behind: "locked" } });
-    await flushPromises();
-    expect(said()).toBe(`${MAY_MISS}.`); // another vault: its own five minutes
+    const put = async (extra: object) => {
+      handlers.get("index://status")!({ payload: { vault_id: vault, state: READY, ...extra } });
+      await flushPromises();
+    };
+    await put({});
+    expect(said()).toBe(""); // nothing for the one left behind
+    await put(behind);
+    expect(said()).toBe(WARNING);
+  });
+
+  it("TC-235: under the vault folder's words there is no item, no line and nothing spoken", async () => {
+    await openAt();
+    expect(toggle().exists()).toBe(true);
+    await then({ ...behind, ...words }, "");
+    expect(toggle().exists()).toBe(false);
+    expect(panel().exists()).toBe(false);
+    // `behind` gone meanwhile: the answer is dropped, also for the next time it clears.
+    await then(words, "");
+    await then({}, "");
+    await then(behind, "");
+    await then({}, "");
+  });
+
+  it("TC-235: still behind when the words leave: on screen again, silent within five minutes, and answered", async () => {
+    await openAt();
+    await then({ ...behind, ...words }, "");
+    vi.setSystemTime(60_000);
+    await then(behind, "");
+    expect(toggle().exists()).toBe(true);
+    await then({}, CAUGHT_UP);
+  });
+
+  it("TC-235: the words and behind leaving in one status speak nothing", async () => {
+    await openAt();
+    await then({ ...behind, ...words }, "");
+    await then({}, "");
+  });
+
+  it("TC-235: a warning never yet spoken is spoken when the words leave", async () => {
+    await open();
+    await then({ ...behind, ...words }, "");
+    expect(toggle().exists()).toBe(false);
+    await then(behind, WARNING);
+    expect(toggle().exists()).toBe(true);
+  });
+
+  const goings: [string, () => Promise<void>][] = [
+    ["behind clearing", () => status()],
+    ["the state leaving Ready", () => status({ ...behind, state: REBUILDING })],
+    ["the vault folder's words", () => status({ ...behind, ...words })],
+    [
+      "another vault",
+      async () => {
+        handlers.get("vault://opened")!({ payload: { vault_id: "B", root: "/w", index: null } });
+        await flushPromises();
+      },
+    ],
+  ];
+  it.each(goings)("TC-238: with focus in the panel, %s closes it and leaves focus off <body>", async (name, go) => {
+    await open();
+    await status(behind);
+    await toggle().trigger("click");
+    (panel().element as HTMLElement).focus();
+    expect(document.activeElement).toBe(panel().element);
+    await go();
+    expect(panel().exists()).toBe(false);
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement!.matches("main.workspace")).toBe(true); // no note is open
+    if (name === "behind clearing") expect(find("index-state").exists()).toBe(true);
   });
 
   it.each([

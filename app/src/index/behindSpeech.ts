@@ -1,13 +1,11 @@
 // What is spoken of an index that has fallen behind (index-state-copy.md, "Search is behind", *Spoken*; #423;
-// NFR-USE-02). Pure, so that the rules are in one place, the four the designer has still to settle included.
-// As built until then:
-//   1. `behind` ending because of a rebuild or a vault switch: "Search has caught up." is not said, it would
-//      be false (`behindEnded`, `caughtUp`).
-//   2. The five minutes are not carried over to another vault (`SILENT`, which a new index session takes).
-//   3. Spoken under the vault folder's words (#399): nothing of those is built in the front end, so `behind`
-//      alone decides.
-//   4. Focus when the item goes under those words: as when it clears (App.vue, `SearchBehind`'s
-//      `focus-fallback`).
+// NFR-USE-02). Pure, so that the rules are in one place:
+// - The warning is spoken when the item comes on screen, unless it was less than five minutes ago.
+// - "Search has caught up." only when `behind` goes from a `Ready` status with the item on screen, and the
+//   warning is still unanswered. Leaving `Ready` drops the answer for good; the five minutes still run.
+// - Under the vault folder's words (#399) the item is not there and nothing is spoken: an answer owed stays
+//   owed, is dropped if `behind` goes meanwhile, and if it is still there afterwards it comes on screen again.
+// - Another opening of a vault forgets both (`SILENT`, which a new index session takes).
 
 import { BEHIND_SPOKEN, CAUGHT_UP_SPOKEN } from "@/index/indexText";
 
@@ -18,7 +16,7 @@ export const BEHIND_QUIET_MS = 5 * 60_000;
 export interface BehindSpeech {
   /** The live region's text. */
   text: string;
-  /** The appearance now standing was spoken, so its end may be too. */
+  /** The warning has been spoken and not yet answered by "caught up". */
   spoken: boolean;
   /** When an appearance was last spoken. */
   spokenAt: number | null;
@@ -28,10 +26,15 @@ export const SILENT: Readonly<BehindSpeech> = { text: "", spoken: false, spokenA
 
 export function behindAppeared(speech: BehindSpeech, now: number): BehindSpeech {
   const speak = speech.spokenAt === null || now - speech.spokenAt >= BEHIND_QUIET_MS;
-  return { text: speak ? BEHIND_SPOKEN : "", spoken: speak, spokenAt: speak ? now : speech.spokenAt };
+  return { text: speak ? BEHIND_SPOKEN : "", spoken: speak || speech.spoken, spokenAt: speak ? now : speech.spokenAt };
 }
 
-/** `caughtUp`: the index is still `Ready` and no longer behind. */
+/** The item left the screen with `behind` still there: an answer owed stays owed. */
+export function behindHidden(speech: BehindSpeech): BehindSpeech {
+  return { ...speech, text: "" };
+}
+
+/** `caughtUp`: `behind` went from a `Ready` status with the item on screen. */
 export function behindEnded(speech: BehindSpeech, caughtUp: boolean): BehindSpeech {
   return { text: speech.spoken && caughtUp ? CAUGHT_UP_SPOKEN : "", spoken: false, spokenAt: speech.spokenAt };
 }

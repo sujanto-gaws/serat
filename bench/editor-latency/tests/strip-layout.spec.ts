@@ -1307,6 +1307,8 @@ for (const [width, height] of [[1280, 720], ...SMALL] as const) {
     await fallBehind(page, "read_only");
     const toggle = page.getByTestId("behind-toggle");
     const panel = page.getByTestId("behind-panel");
+    // TC-238: in the index state's place in the Tab order.
+    await expect(page.locator(".statusbar button").first()).toHaveAttribute("data-testid", "behind-toggle");
     for (const key of ["Enter", "Space"]) {
       await toggle.focus();
       await page.keyboard.press(key);
