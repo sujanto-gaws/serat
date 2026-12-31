@@ -183,6 +183,7 @@ Opening it has no default chord: `↵`/`Space` on the focused strip count, or th
 | `⌘↵` | Follow link/URL under cursor — wikilink resolves in-app; `http(s)://` opens in the system browser (`editor.md`) |
 | `[` `[` + 2 chars | Opens the switcher inline, in link mode |
 | `Tab` | Accept completion, only while a completion popup is open (`screens/inline-fields.md`) |
+| `F8` `⇧F8` | Next / previous type warning (`screens/type-warnings.md`) |
 
 ### Local to a query table cell (`when` a cell is focused; `screens/table-cell-edit.md`, not built yet)
 
@@ -274,7 +275,7 @@ The rendered `sq` fence. All text is in the `ui` family except the quoted source
 
 ---
 
-## 9. Fields and cells (`screens/inline-fields.md`, `screens/table-cell-edit.md`; FR-EDT-05, FR-VIW-05, NFR-USE-02)
+## 9. Fields and cells (`screens/inline-fields.md`, `screens/table-cell-edit.md`, `screens/type-warnings.md`; FR-EDT-05, FR-VIW-05, NFR-USE-02)
 
 No new token. Reused: the completion popup of `[[`, the status dot (§6), the overlay recipe (§5), the cloud mark (§1), `serat-marker`. New because nothing fitted:
 
@@ -285,3 +286,4 @@ No new token. Reused: the completion popup of `[[`, the status dot (§6), the ov
 | Cell editor | text, number, date (one-line input in the row); choice list (enumeration, boolean) |
 | Cell mark | writing (brass dot), refused (rust dot and dashed underline), read-only (dashed focus ring) |
 | Cell message | the full-text box of a windowed table, in refusal colours, with action buttons |
+| Type warnings bar | `screens/type-warnings.md`: the query warning band docked at the bottom of the editor pane; closed, open, types updating, as last saved; hidden, as a status strip count with a brass dot |

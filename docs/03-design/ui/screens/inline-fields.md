@@ -42,8 +42,8 @@ Live preview and source mode use the same classes. Markers and brackets are neve
 |---|---|---|
 | Declared key | weight 600 | none |
 | Undeclared key | dotted underline | `statsu is not a field of project` |
-| Not coercible | wavy underline | `due is a date, and “next week” is not one. It is kept as text.` (`a number`, `true or false` likewise) |
-| Not in values | wavy underline | `status is one of active, waiting, done. “activ” is not in the list.` More than six values: the first five, then `and 7 others` |
+| Not coercible | wavy underline | the `NotCoercible` sentence of `type-warnings.md` |
+| Not in values | wavy underline | its `NotInValues` sentence |
 
 The weight change does not reflow: JetBrains Mono has the same advance width at 400 and 600. Underlines take no room.
 
@@ -51,7 +51,7 @@ The weight change does not reflow: JetBrains Mono has the same advance width at 
 
 **While the caret is inside a value**, or at its end, that value has no wavy underline. `2026-0` on the way to a date is not an error. It appears when the caret leaves, with no timer.
 
-**Not covered here.** A missing required field and several values for one scalar field are facts about the note, not about a span. FR-STR-01 asks for them to be shown on the open note; that needs its own surface and is not part of FR-EDT-05.
+**The note's warnings.** `type-warnings.md` lists what is wrong with the note, the facts that have no span included (a missing required field, several values). The tooltips below use its sentences.
 
 Contrast (both themes, `theme-matrix.md`): `text-primary` and `text-secondary` pass 4.5:1 on every editor ground including `selection`; `accent-error` as an underline is over 3:1 on `surface` and `surface-sunken` (6.08 and 4.94 light, 7.78 and 8.40 dark).
 
