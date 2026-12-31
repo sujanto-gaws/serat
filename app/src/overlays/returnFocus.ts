@@ -23,16 +23,31 @@ export function returnFromPanel(origin: HTMLElement | null, focusDocument: () =>
   return origin !== document.body && returnFocus(origin);
 }
 
+/** A box around `place` that is not `place`: it takes no typing. WebKit focuses a scroll container on a press on
+ * its scrollbar. */
+function surrounds(box: Element, place: Element | null): boolean {
+  return !!place && box !== place && box.contains(place);
+}
+
+/** The editor's text, inside the shadow root of `host`. */
+const textIn = (host: Element | null | undefined): Element | null => host?.shadowRoot?.querySelector("[contenteditable]") ?? null;
+
 /**
  * A press outside has closed a panel that had the focus. The browser then focuses what was pressed; where that
- * takes no focus, `giveBack` returns it as `Esc` would, so that typing still goes somewhere (#421). After a
- * timeout, not a tick: the browser moves focus only when the press has been dispatched.
+ * takes no focus, `giveBack` returns it as `Esc` would, so that typing still goes somewhere (#421). The same
+ * for a box around where the focus came from. A box around the document (the editor's scroller) says the reader
+ * is there: `toDocument`, however the panel was opened. After a timeout, not a tick: the browser moves focus
+ * only when the press has been dispatched; and focusing during a drag of that scrollbar does not end the drag.
  */
-export function returnAfterPress(giveBack: () => void): void {
+export function returnAfterPress(origin: HTMLElement | null, giveBack: () => void, toDocument: () => void): void {
   setTimeout(() => {
-    const at = document.activeElement;
+    // Through shadow roots: the document names the editor's host for the scroller and the text alike.
+    let at = document.activeElement;
+    while (at?.shadowRoot?.activeElement) at = at.shadowRoot.activeElement;
+    const host = document.querySelector(".editor-column .cm-editor-host");
+    if (at && at !== document.body && (surrounds(at, textIn(host)) || surrounds(at, host))) return toDocument();
     // A panel that fades out is inert and keeps the focus until the next frame, if the press moved it nowhere:
     // a link of a query result, which cancels the press, or the scrollbar of a box that takes no focus.
-    if (!at || at === document.body || at.closest("[inert]")) giveBack();
+    if (!at || at === document.body || at.closest("[inert]") || surrounds(at, textIn(origin) ?? origin)) giveBack();
   });
 }

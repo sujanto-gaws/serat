@@ -30,6 +30,7 @@ body {
 }
 
 .titlebar {
+  min-width: 0; /* a long vault path is cut, not the buttons pushed out (#418) */
   display: flex;
   align-items: baseline;
   gap: 0.75rem;
@@ -85,6 +86,11 @@ body {
   background: var(--serat-titlebar-text);
   color: var(--serat-titlebar-bg);
 }
+/* A docked pane the user has closed: its button is the way back that can be seen (#418). */
+.tree-toggle.pane-shut,
+.context-toggle.pane-shut {
+  display: inline-block;
+}
 .titlebar :focus-visible {
   outline: 2px solid var(--serat-titlebar-text);
   outline-offset: 2px;
@@ -130,6 +136,27 @@ body {
   }
   .context-open .pane-context {
     visibility: visible;
+  }
+}
+
+/* A docked pane the user has closed (#418): out of the flow and unseen, not `display: none`, so that it keeps its
+   scroll position and its rows.
+   Not while its flyover is up: as the window grows, the engine would take the focus from it before the
+   class is gone. */
+@media not all and (max-width: 719px) {
+  .tree-shut:not(.tree-open) .pane-tree {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 260px;
+    visibility: hidden;
+  }
+}
+@media not all and (max-width: 959px) {
+  .context-shut:not(.context-open) .pane-context {
+    position: absolute;
+    inset: 0 0 0 auto;
+    width: 300px;
+    visibility: hidden;
   }
 }
 

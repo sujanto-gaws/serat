@@ -377,7 +377,7 @@ function onPointerDown(event: Event): void {
   if (!open.value || root.value?.contains(event.target as Node)) return;
   const hadFocus = !!root.value?.contains(document.activeElement);
   closePanel(false);
-  if (hadFocus) returnAfterPress(giveBack);
+  if (hadFocus) returnAfterPress(opener, giveBack, () => emit("focus-document"));
 }
 document.addEventListener("pointerdown", onPointerDown, true);
 onBeforeUnmount(() => {

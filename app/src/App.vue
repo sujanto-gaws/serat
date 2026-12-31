@@ -8,7 +8,7 @@
   `CodeMirrorEditor.vue` rather than driven from here.
 -->
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, provide, ref, watch, type Ref } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, provide, reactive, ref, watch, type Ref } from "vue";
 
 import { usePaneFlyovers, type PaneId } from "@/layout/usePaneFlyovers";
 import IndexUnavailable from "@/index/IndexUnavailable.vue";
@@ -39,7 +39,7 @@ import { childPath } from "@/tree/treeModel";
 import { hydrateBuffer, schedulePaintMark } from "@/startup";
 import { describeIndexCheckDetail, INDEX_CHECK_TEXT, useVaultStore } from "@/stores/vault";
 import { NEXT_THEME, THEME_LABELS, useThemeStore } from "@/stores/theme";
-import { CommandRegistry, COMMANDS_KEY } from "@/editor/commands";
+import { CommandRegistry, COMMANDS_KEY, type Command } from "@/editor/commands";
 import RefusedNames from "@/refused/RefusedNames.vue";
 import { escapeUntrusted } from "@/refused/refusedText";
 import SaveFailureNotice from "@/save/SaveFailureNotice.vue";
@@ -56,6 +56,7 @@ import { registerTreeInsertLink, TREE_INSERT_LINK_ID } from "@/tree/insertLinkCo
 import { detectPlatform } from "@/editor/codemirrorSetup";
 import { blockOffsetsById, headingDocOffset, headingOffsetByName } from "@/overlays/headingTarget";
 import CommandPalette from "@/overlays/CommandPalette.vue";
+import { COVER_INSERT_LINE, COVER_REASON, coveredReason, type NoteCover } from "@/overlays/noteCover";
 import QuickSwitcher from "@/overlays/QuickSwitcher.vue";
 import { getUiSettings, setLivePreview } from "@/ipc/client";
 
@@ -189,7 +190,36 @@ const searchRef = ref<InstanceType<typeof SearchPanel> | null>(null);
 const treePane = ref<HTMLElement | null>(null);
 const contextPane = ref<HTMLElement | null>(null);
 const paneRefs: Record<PaneId, Ref<HTMLElement | null>> = { tree: treePane, context: contextPane };
-const { flyover, collapsed, show, hide, keepFocused } = usePaneFlyovers((id) => paneRefs[id].value);
+/* Docked panes the user has closed (#418; components.md, "Three-pane layout"). Kept for this run only. Below its
+   breakpoint a pane is a flyover and this is not looked at. */
+const shut = reactive<Record<PaneId, boolean>>({ tree: false, context: false });
+const { flyover, collapsed, show, hide, keepFocused } = usePaneFlyovers(
+  (id) => paneRefs[id].value,
+  (id) => (shut[id] = false),
+);
+
+/** Brings a pane into view for what is about to use it: docked again, or its flyover up in a small window. */
+function reveal(id: PaneId): void {
+  if (collapsed(id)) show(id);
+  else shut[id] = false;
+}
+
+/** ⌘B and ⌘. : the docked pane, or in a small window its flyover. Focus inside a pane that goes, goes to what is
+ * open (as for any focus that cannot stay, #419). */
+function togglePane(id: PaneId): void {
+  // Not under an overlay (the switcher, the palette, the tree's menu): what it would hide may be where it returns.
+  if (switcherOpen.value || paletteOpen.value || document.activeElement?.closest('[role="menu"]')) return;
+  const small = collapsed(id);
+  if (small ? flyover.value !== id : shut[id]) return small ? toggleFlyover(id) : void (shut[id] = false);
+  const held = paneRefs[id].value?.contains(document.activeElement);
+  if (small) hide(id);
+  else shut[id] = true;
+  if (!held) return;
+  // Let go first: the engine drops focus from a hidden element only later, and with no note open nothing takes
+  // it at once, so the look for <body> would still see it there.
+  (document.activeElement as HTMLElement).blur();
+  focusWhatIsOpen();
+}
 const treeToggle = ref<HTMLButtonElement | null>(null);
 const contextToggle = ref<HTMLButtonElement | null>(null);
 
@@ -209,6 +239,17 @@ function toggleFlyover(id: PaneId): void {
   void nextTick(() => focusPane(id)); // hidden until the class is on
 }
 
+/** A title bar button: below its pane's breakpoint it works the flyover. While the docked pane is closed it docks
+ * it and moves focus into it, and the button goes (#418; components.md, "Three-pane layout"). */
+function onPaneButton(id: PaneId): void {
+  if (collapsed(id)) return toggleFlyover(id);
+  shut[id] = false;
+  void nextTick(() => {
+    focusPane(id);
+    keepFocusOffBody();
+  });
+}
+
 /** The search command itself brought the context flyover up: then one Esc closes both (components.md, "Side
  * panes in a small window"). */
 let searchBrought = false;
@@ -217,7 +258,7 @@ let closedByHit = false;
 
 /** A title bar button the growing window has hidden while it had focus: the focus goes to what is open. */
 function onToggleFocusout(id: PaneId, event: FocusEvent): void {
-  if (event.relatedTarget || collapsed(id)) return;
+  if (event.relatedTarget || collapsed(id) || shut[id]) return; // the button is still there
   void nextTick(() => {
     focusDocument();
     keepFocusOffBody();
@@ -303,7 +344,7 @@ async function createEntry(request: CreateRequest): Promise<string | null> {
     hide("tree");
     if ((await openNote(path)) !== null) {
       await nextTick();
-      editorRef.value?.focus();
+      focusDocument();
     }
   }
   return null;
@@ -316,7 +357,7 @@ function createNoteFromSwitcher(typed: string): Promise<string | null> {
 }
 
 function startCreate(kind: "note" | "folder"): void {
-  show("tree");
+  reveal("tree");
   switcherOpen.value = false;
   paletteOpen.value = false;
   void nextTick(() => (kind === "note" ? treeRef.value?.newNote() : treeRef.value?.newFolder()));
@@ -326,10 +367,12 @@ function openSearch(): void {
   // Open or focus; never toggles closed (search-panel.md). Esc closes.
   // Where Esc goes back to: from before the panel opened, or before this press brought its hidden pane up.
   const brings = collapsed("context") && flyover.value !== "context";
-  if (!searchOpen.value || brings) focusBeforeSearch = document.activeElement as HTMLElement | null;
+  // A docked pane the user had closed: what had focus when the panel opened before is not where it is now.
+  const wasShut = !collapsed("context") && shut.context;
+  if (!searchOpen.value || brings || wasShut) focusBeforeSearch = document.activeElement as HTMLElement | null;
   if (brings) searchBrought = true;
   searchOpen.value = true;
-  show("context");
+  reveal("context");
   void nextTick(() => searchRef.value?.focus());
 }
 
@@ -452,7 +495,7 @@ async function showOpenNote(
   viewing.value = null;
   const open = editorRef.value;
   if (!open) return null;
-  if (!block && !heading && !keepFocus) void nextTick(() => editorRef.value?.focus());
+  if (!block && !heading && !keepFocus) void nextTick(focusDocument);
   let file: FileContents | null = null;
   let failure: unknown = null;
   const readAgain = async (): Promise<void> => {
@@ -497,11 +540,11 @@ async function showOpenNote(
   await nextTick();
   if (block) {
     const position = locateBlock(source, read && same ? read.hash : null, block);
-    open.revealOffset(position.offset);
+    jumpTo(open, position.offset);
     // With no read there is nothing to check the hash against; the failure already on the strip stays.
     if (position.approximate && failure === null) store.setMark(APPROXIMATE_NOTE_MARK);
   }
-  if (heading) open.revealOffset(headingDocOffset(source, heading.byteStart, heading.text));
+  if (heading) jumpTo(open, headingDocOffset(source, heading.byteStart, heading.text));
   return text;
 }
 
@@ -587,10 +630,10 @@ async function installFile(file: FileContents, seq: number, afterDownload = fals
     // (and said so) when it has changed since (architecture.md §4.5).
     // A kept text is not the file's own bytes (its line ends are `\n`), so no position in it is exact.
     const position = locateBlock(file.text, kept ? null : file.hash, block);
-    editor.revealOffset(position.offset, !afterDownload);
+    jumpTo(editor, position.offset, !afterDownload);
     if (position.approximate) store.setMark(APPROXIMATE_NOTE_MARK);
   } else if (heading) {
-    editor.revealOffset(headingDocOffset(file.text, heading.byteStart, heading.text), !afterDownload);
+    jumpTo(editor, headingDocOffset(file.text, heading.byteStart, heading.text), !afterDownload);
   }
   return file.text;
 }
@@ -661,7 +704,54 @@ async function openUnreadNote(path: string, fromSearch: boolean): Promise<void> 
 function focusDocument(): void {
   if (hydration.pane) onlineOnlyRef.value?.focus();
   else if (viewing.value !== null) viewerRef.value?.focus();
-  else editorRef.value?.focus();
+  else {
+    // The compare view lies over the editor: what is typed there would change a note nobody sees (#418).
+    const compare = compareView();
+    if (compare) compare.focus();
+    else editorRef.value?.focus();
+  }
+}
+
+/* The browser runs its own undo wherever the focus is, and sends the editor `beforeinput` for it: with the note
+   covered that would change what nobody sees (#427). Only what is sent to the editor is stopped: a text field
+   anywhere else, the viewers' own in the editor column included, keeps its undo. */
+function onHistoryInput(event: InputEvent): void {
+  if (!event.inputType.startsWith("history") || !noteCover()) return;
+  if (!(event.target as Element | null)?.closest?.(".cm-editor-host")) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+}
+
+/* The compare view is the editor's own and says nothing when it closes. While the palette is open, a change in
+   the editor column makes it ask again. */
+const columnChanges = ref(0);
+let columnWatch: MutationObserver | null = null;
+
+/** What the editor column shows in the note's place, if anything: the one answer to "is the note covered". */
+function noteCover(): NoteCover | null {
+  void columnChanges.value;
+  if (hydration.pane || viewing.value !== null) return "replaced";
+  return compareView() ? "compare" : null;
+}
+
+const blockedByCover = (command: Command): string | null => coveredReason(command, noteCover());
+
+/** The tree's menu asks as the palette does. */
+function insertLinkBlocked(): string | null {
+  const cover = noteCover();
+  return cover && COVER_REASON[cover];
+}
+
+/** The editor's compare view while it is open; it is in the light DOM of the editor column. */
+function compareView(): HTMLElement | null {
+  return document.querySelector<HTMLElement>('.editor-column [data-testid="external-compare"]');
+}
+
+/** A jump within a note takes the editor's focus; with the compare view open, the view has it back. */
+type Jumper = Pick<InstanceType<typeof CodeMirrorEditor>, "revealOffset">;
+function jumpTo(editor: Jumper, ...to: Parameters<Jumper["revealOffset"]>): void {
+  editor.revealOffset(...to);
+  if (to[1] !== false) compareView()?.focus();
 }
 
 // The host note was closed or replaced: nothing waits in its placeholders any more.
@@ -724,9 +814,9 @@ async function onQueryOpen(path: string, subpath: string | null = null): Promise
   const named = subpath !== null && store.openNote === path ? subpath : null;
   const block = named === null ? null : blockOffsetsById(text, named);
   const at = named === null ? null : headingOffsetByName(text, named);
-  if (block) editorRef.value?.revealOffset(block.caret, true, block.top);
-  else if (at !== null) editorRef.value?.revealOffset(at);
-  else editorRef.value?.focus();
+  if (block && editorRef.value) jumpTo(editorRef.value, block.caret, true, block.top);
+  else if (at !== null && editorRef.value) jumpTo(editorRef.value, at);
+  else focusDocument();
 }
 
 /*
@@ -757,6 +847,13 @@ const treeMenuBindings = computed(() => {
 const mac = detectPlatform() === "mac";
 const switcherOpen = ref(false);
 const paletteOpen = ref(false);
+watch(paletteOpen, (open) => {
+  columnWatch?.disconnect();
+  const column = document.querySelector(".editor-column");
+  if (!open || !column) return;
+  columnWatch = new MutationObserver(() => (columnChanges.value += 1));
+  columnWatch.observe(column, { childList: true, subtree: true });
+});
 const livePreview = ref(true);
 
 function openSwitcher(): void {
@@ -783,7 +880,9 @@ async function onSwitcherOpen(payload: {
 async function onPaletteRun(id: string): Promise<void> {
   paletteOpen.value = false;
   await nextTick(); // focus returns to the opener first; the command may then move it
-  const reason = await commands.execute(id, editorRef.value?.getView() ?? null);
+  const command = commands.get(id);
+  // Asked again: the cover may have come while the palette was open.
+  const reason = (command && blockedByCover(command)) ?? (await commands.execute(id, editorRef.value?.getView() ?? null));
   if (reason !== null) store.setMark(reason);
 }
 
@@ -901,7 +1000,7 @@ function registerCommands(): Array<() => void> {
       name: "Focus file tree",
       defaultBinding: "Mod-1",
       exec: () => {
-        show("tree"); // docked, this only focuses
+        reveal("tree");
         void nextTick(() => treeRef.value?.focusTree());
       },
     }),
@@ -936,6 +1035,8 @@ function registerCommands(): Array<() => void> {
       unavailable: () => (!store.notLocal ? "No online-only files to show" : null),
       exec: () => void notLocalRef.value?.open(),
     }),
+    commands.register({ id: "view.toggle-tree", name: "Toggle file tree", defaultBinding: "Mod-b", exec: () => togglePane("tree") }),
+    commands.register({ id: "view.toggle-context", name: "Toggle context pane", defaultBinding: "Mod-.", exec: () => togglePane("context") }),
     commands.register({
       id: "vault.retry-index",
       name: "Try the search index again",
@@ -976,7 +1077,7 @@ function registerCommands(): Array<() => void> {
       name: "Focus backlinks",
       defaultBinding: "Mod-3",
       exec: () => {
-        show("context");
+        reveal("context");
         void nextTick(() => backlinksRef.value?.focus());
       },
     }),
@@ -994,7 +1095,7 @@ function focusAfterRetry(): void {
 /** The panel's button is gone (the count fell to none): focus goes to the tree's selected row, or the editor when compact. */
 function focusAfterRefused(): void {
   // the tree has no collapse control yet; below the compact breakpoint it is hidden unless its flyover is open
-  if (collapsed("tree") && flyover.value !== "tree") editorRef.value?.focus();
+  if (collapsed("tree") ? flyover.value !== "tree" : shut.tree) focusDocument();
   else treeRef.value?.focusTree();
   keepFocusOffBody();
 }
@@ -1014,7 +1115,10 @@ function keepFocusOffBody(): void {
 }
 
 function onInsertLink(payload: { path: string; text: string }): void {
-  if (!editorRef.value?.insertAtCursor(payload.text)) store.setMark("Open a note first to insert a link.");
+  const cover = noteCover();
+  // By chord or menu: nothing is inserted, opened or closed, and focus stays where it is, in the tree.
+  if (cover) store.setMark(COVER_INSERT_LINE[cover]);
+  else if (!editorRef.value?.insertAtCursor(payload.text)) store.setMark("Open a note first to insert a link.");
 }
 
 /**
@@ -1029,6 +1133,7 @@ function onGlobalKeydown(event: KeyboardEvent): void {
   const command = commands.matchGlobal(event, mac);
   if (command) {
     event.preventDefault();
+    if (event.repeat && command.id.startsWith("view.toggle-")) return; // held down, a pane would flicker
     void commands.execute(command.id, null);
     return;
   }
@@ -1081,6 +1186,7 @@ onMounted(async () => {
   // concurrently with the rAF pair above, not before it: nothing here can delay a
   // mark that was already scheduled on the line above.
   window.addEventListener("keydown", onGlobalKeydown);
+  window.addEventListener("beforeinput", onHistoryInput, true);
   stopWatchingSystemTheme = theme.watchSystem();
 
   // `editor.live_preview` and the user's `[keybindings]` (FR-PLT-05, NFR-USE-01). Until the
@@ -1166,6 +1272,8 @@ onUnmounted(() => {
   unsubscribeBindings();
   stopWatchingSystemTheme?.();
   window.removeEventListener("keydown", onGlobalKeydown);
+  window.removeEventListener("beforeinput", onHistoryInput, true);
+  columnWatch?.disconnect();
   for (const dispose of disposeCommands.splice(0)) dispose();
   unlistenIndexStatus?.();
   unlistenVaultOpened?.();
@@ -1250,9 +1358,10 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         ref="treeToggle"
         type="button"
         class="tree-toggle"
+        :class="{ 'pane-shut': shut.tree }"
         aria-controls="pane-tree"
         :aria-expanded="flyover === 'tree'"
-        @click="toggleFlyover('tree')"
+        @click="onPaneButton('tree')"
         @keydown="onFlyoverKeydown('tree', $event)"
         @focusout="onToggleFocusout('tree', $event)"
       >
@@ -1262,10 +1371,11 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         ref="contextToggle"
         type="button"
         class="context-toggle"
+        :class="{ 'pane-shut': shut.context }"
         title="Backlinks and search results"
         aria-controls="pane-context"
         :aria-expanded="flyover === 'context'"
-        @click="toggleFlyover('context')"
+        @click="onPaneButton('context')"
         @keydown="onFlyoverKeydown('context', $event)"
         @focusout="onToggleFocusout('context', $event)"
       >
@@ -1274,7 +1384,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
     </div>
   </header>
 
-  <main class="workspace" :class="{ 'tree-open': flyover === 'tree', 'context-open': flyover === 'context' }">
+  <main class="workspace" :class="{ 'tree-open': flyover === 'tree', 'context-open': flyover === 'context', 'tree-shut': shut.tree, 'context-shut': shut.context }">
     <aside id="pane-tree" ref="treePane" class="pane pane-tree" aria-label="File tree" @keydown="onFlyoverKeydown('tree', $event)" @focusout="keepFocused('tree', $event)">
       <FileTree
         ref="treeRef"
@@ -1284,6 +1394,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         :vault-open="store.vaultOpen"
         :create-entry="createEntry"
         :bindings="treeMenuBindings"
+        :insert-blocked="insertLinkBlocked"
         @open="onTreeOpen"
         @insert-link="onInsertLink"
         @rename="onTreeRename"
@@ -1375,6 +1486,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
   />
   <CommandPalette
     v-if="paletteOpen"
+    :blocked="blockedByCover"
     :registry="commands"
     @run="onPaletteRun"
     @close="paletteOpen = false"
