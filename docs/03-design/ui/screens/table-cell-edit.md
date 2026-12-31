@@ -1,6 +1,6 @@
 # Screen: Editing a table cell
 
-Serves: FR-VIW-01, FR-VIW-05, FR-VIW-06, FR-VIW-07, FR-VIW-08, FR-EDT-08, FR-VLT-06, FR-VLT-12, FR-BIN-19, NFR-USE-01, NFR-USE-02, NFR-PRF-02 · US-13, US-14, US-43
+Serves: FR-VIW-01, FR-VIW-05, FR-VIW-06, FR-VIW-07, FR-VIW-08, FR-EDT-08, FR-VLT-06, FR-VLT-12, FR-BIN-19, NFR-USE-01, NFR-USE-02, NFR-PRF-02, NFR-REL-01 · US-13, US-14, US-43
 Design basis: ADR-0008 Amendment 1, its narrowing for views and Amendment 2 (in review), architecture.md §6 and §9.1, `contracts/ipc.rs` `QueryAnswer` and `CellAnchor`, `../query-block.md`, components.md §9.
 
 **Status: design only.** Building waits for the owner's P1 week (P2 plan §8, D1). It no longer waits for two panes (ADR-0008 Amendment 2 §1). This file extends the table of `query-block.md`; list, board, calendar and gallery stay read-only.
@@ -173,18 +173,68 @@ A cell write never downloads (ADR-0018: only an explicit open does). The cell is
 
 As `query-block.md`: no column is hidden. The message and choice list are at most `min(24em, block width)` and are kept inside the block's width.
 
-## At the next open: edits that were not written
+## Edits that were not written
 
-On closing, Serat first saves typed text, then tries the held edits within the close's existing 2 s. What is left is recorded (ADR-0008 Amendment 2 §3). The next open of that vault shows one non-modal notice (components.md §5) that takes no focus:
+On closing, Serat first saves typed text, then tries the held edits within the close's existing 2 s. What is left is recorded in a new file outside the vault (ADR-0008 Amendment 2 §3). Nothing is written to a note by itself: it may have changed. Serat never deletes one of these files; only `Dismiss` and `Remove` do.
+
+The notices below are non-modal (components.md §5), take no focus and are announced politely. They say the **file's place**, its full path, in mono, wrapping, selectable, with a `Copy path` button.
+
+### This vault's edits
+
+Shown at each open of the vault until dismissed.
 
 ```
   Not written before Serat closed
   Alpha: status was not set to “done”.        [ Open note ]
   Beta: due was not cleared.                  [ Open note ]
+  2 more edits did not fit and were not kept.
+  Kept in /…/Serat Unwritten Edits/1a2b….json  [ Copy path ]
+                              Dismiss deletes this record.
                                               [ Dismiss ]
 ```
 
-`Open note` opens the note and leaves the notice. `Dismiss` removes it for good. `Esc`, with the notice focused, returns to the editor and leaves it. Nothing is written by itself: the note may have changed. A recorded value is cut at 1,000 characters; a row whose value is that long ends `(only the first 1,000 characters were kept)`. More than 6 rows scroll. A polite announcement says `1 edit was not written before Serat closed.` (`N edits were`).
+- **Values are whole.** One 256 KiB bound covers a close's edits together, and no value is cut. A long value shows three lines and `Show all`; its text is selectable, so it can be copied before dismissing.
+- **Edits that did not fit** get the line above, only when the number is above 0 (`1 more edit did not fit and was not kept.`).
+- **Several files** (one per close) share one notice, each file's rows above its own place. `Dismiss` deletes exactly the files shown.
+- `Open note` leaves the notice. `Esc`, with the notice focused, returns to the editor and leaves it. More than 6 rows scroll.
+- Announced as `1 edit was not written before Serat closed.` (`N edits were`), counting those that did not fit.
+- **If the file could not be saved** and serat-app holds the list in memory, the place line reads `Not saved to a file. Copy what you need before quitting Serat.`
+
+### A file that cannot be read
+
+It stays where it is, and the user is told: `Serat couldn't read a file of unwritten edits. It has been left as it is.`, then the place, `Remove` and `Not now`.
+
+### A vault that is not at its old folder
+
+One line per old folder, once per run of Serat, in whatever vault opens first. No values: another vault's text is not given to this window.
+
+```
+  2 table edits belong to a vault that isn't at /Volumes/Work/Notes.
+  If its drive isn't connected, choose Not now: they are offered when you open it.
+  Kept in <path>  [ Copy path ]                  [ Remove ]  [ Not now ]
+```
+
+A folder that was moved, renamed or deleted does not get its edits back by itself. The user opens the file, which is readable text, and types them again.
+
+### Remove and Not now
+
+- **`Remove` does not delete at once.** The line becomes `Remove the only copy of 2 edits for /Volumes/Work/Notes? Open the file first if you need the values.` with `Delete` and `Keep`; focus goes to `Keep`, and `Esc` keeps. For an unreadable file: `Remove this file? Serat couldn't read it, so what will be lost is unknown.`
+- **`Not now` keeps the file and stops the launch line for it**, at this and later launches. It does not delete, and it does not hide anything elsewhere: the command still lists the file, and opening its vault at the old folder still shows the notice above. A later close that leaves a new file is reported once, for that file. Beside the buttons: `Not now keeps the file. Show unwritten table edits lists it.`
+
+### Show unwritten table edits
+
+A palette command (`edits.unwritten`), with no default chord. It opens a non-modal dialog, as the refused-names panel does, listing every file in the folder, also those put off with `Not now`.
+
+| File's vault | The row shows | Actions |
+|---|---|---|
+| This one | The edits, as in the notice; omitted count; place | `Open note`, `Dismiss` |
+| Another, folder present | Folder, number of edits and of omitted ones, place; `Open that vault to see them.` | `Remove` |
+| Another, folder not found | The same without that sentence; `Vault not found at this folder.` | `Remove` |
+| Unreadable | `Couldn't read this file.`, place | `Remove` |
+
+Values from another vault are not shown. Empty: `No unwritten table edits.` `Tab` reaches every action; `Esc` closes and returns focus. `Remove` confirms as above.
+
+**Untrusted text.** Note names follow the file-name rule of `search-panel.md`, *Hits in binaries*; values and keys follow its prose rule, each in its own `<bdi>`.
 
 ## IPC data needed
 
@@ -197,7 +247,10 @@ Ruled in architecture.md §6.4; they land with `write_field`.
 | The file a write goes to (an asset's sidecar) | `QueryRowSource.note_path`; `WriteFieldArgs.path` is this, never `path` | No |
 | Whether that file is local, and its type | `QueryRowSource.note_local`, `type_name` | No |
 | Undo that never downloads | `SavePatchArgs.local_only` | No |
-| Edits not written at close, and the notice | `FlushAckArgs.unwritten` (`path`, `field_key`, `value`; at most 100), `unwritten_edits`, `dismiss_unwritten_edits` | No |
+| Edits not written at close | `FlushAckArgs.unwritten` (`path`, `field_key`, `value`, whole, 256 KiB together) and `unwritten_omitted` | No |
+| The notices and the command's list | `unwritten_edits` (per file: `id`, place, vault folder, open vault or not, present, readable, counts; edits for the open vault only) | No |
+| `Dismiss` and `Remove` | `dismiss_unwritten_edits(ids)` | No |
+| `Not now`, remembered across launches | **Not ruled.** The ids put off; an id carries no note text | No |
 | Kind, `values`, `default` | `type_registry` | Yes; the command is not built |
 | Anchor (`base_hash`, `field_id`, `raw`, `count`), `patchable`, `save_patch` | as today | Yes |
 
