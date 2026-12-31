@@ -105,7 +105,7 @@ The place line wraps. A second hit in the file already open replaces the line in
 
 **A PDF opened from a hit and then freed under the viewer** shows the online-only pane. After `Download` it opens at the hit's page again, not at the page last read, and at the last page if it is now shorter. A PDF that changed on disk but stayed local keeps the page being read (*States*, above).
 
-**Approximate.** A changed file gets the status-strip message in `search-panel.md`; the pane adds no second notice.
+**Approximate.** A file that changed, or was not checked, gets the status-strip message in `search-panel.md`; the pane adds no second notice.
 
 ## Responsive rules
 
