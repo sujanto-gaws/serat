@@ -126,22 +126,24 @@ PRAGMA synchronous = NORMAL;
 -- user_version 19 (task #343; NFR-PRF-05, NFR-PRF-03, NFR-PRF-04, FR-STR-06; ADR-0022
 -- Amendment 4): ix_fields_note_key is (note_id, key, on_task, val_text). Amendment 5
 -- (task #346): the partial ix_links_tag, under the same version. No derivation change.
--- user_version 20 (tasks #379, #380, #397 and #402, merged to main together so that every
--- vault is re-indexed once).
--- Built: notes.unread_reason and the partial ix_notes_unread (#402; US-05, FR-NAV-01,
--- FR-VLT-01; architecture.md 3.1.2, *Ruling (task #402)*); a note that cannot be read from
--- disk gets a row by name only (#404), so an empty hash means "never read", not only
--- "online only"; and derivation only, from parser fixes (#400, #408, #409, #413). Beside
--- INDEX_VERSION a list of version and hash of what a fixed set of notes derives; a test
--- compares it.
--- Built too: the words of frontmatter values in full-text search, one `frontmatter` block a
--- note (#380; FR-STR-01, US-09). fields_refused, the key that ends at a colon followed by
--- a space, and typed problems_json (#379; FR-STR-01, FR-STR-05, US-09).
--- Built, from #401's branch: #397 (with CRLF line endings a wikilink no longer runs across a blank line;
--- derivation only; FR-NAV-01, FR-STR-04), and #415, also derivation only (FR-NAV-01,
--- FR-EDT-04; architecture.md 9.3): \[[a]] and \#t are text, [[a^x]] is block x of note a,
--- and a link or tag inside an inline HTML tag or comment is none, which no longer hides a
--- field behind it.
+-- user_version 20, merged to main as one so that every vault is re-indexed once:
+-- * notes.unread_reason and the partial ix_notes_unread (#402; US-05, FR-NAV-01,
+--   FR-VLT-01; architecture.md 3.1.2, *Ruling (task #402)*). A note that cannot be read from
+--   disk gets a row by name only (#404), so an empty hash means "never read", not only
+--   "online only".
+-- * The words of frontmatter values in full-text search, one `frontmatter` block a note
+--   (#380; FR-STR-01, US-09).
+-- * fields_refused, the key that ends at a colon followed by a space, and typed
+--   problems_json (#379; FR-STR-01, FR-STR-05, US-09).
+-- * Derivation only, from parser fixes: #400, #408, #409 and #413; #397, with CRLF line
+--   endings a wikilink no longer runs across a blank line (FR-NAV-01, FR-STR-04); #401, a
+--   task's box is stored where it is or not at all (ADR-0008); #426, the first line that is
+--   exactly `---` closes the frontmatter, whatever its line ending (FR-NAV-01).
+-- * Derivation only, #415 (FR-NAV-01, FR-EDT-04; architecture.md 9.3): \[[a]] and \#t are
+--   text, [[a^x]] is block x of note a, and a link or tag inside an inline HTML tag or
+--   comment is none, which no longer hides a field behind it.
+-- Beside INDEX_VERSION stands a list of version and hash of what a fixed set of notes
+-- derives; a test compares it.
 PRAGMA user_version = 20;
 
 -- ============================================================================
@@ -318,9 +320,11 @@ CREATE TABLE blocks (
                  -- embedded callout — and dropping it silently costs full-text
                  -- hits, which design goal 5 forbids. A thematic break holds
                  -- nothing, so a row per '---' across 20,000 notes is pure cost
-                 -- and serat-parse emits none. Frontmatter is likewise not a
-                 -- block: its fields carry their own byte ranges, and the CHECK
-                 -- on fields already says a frontmatter field has no block.
+                 -- and serat-parse emits none. 'frontmatter' (#380) is one row
+                 -- a note, after its body blocks: the words of its property
+                 -- values, for full-text search only. No field, link or task
+                 -- names it: fields carry their own byte ranges, and the CHECK
+                 -- on fields says a frontmatter field has no block.
                  -- Finding F-20, raised by rust-core-dev before I3 emitted a
                  -- single row.
     block_ref    TEXT,                     -- author-supplied ^id
@@ -432,7 +436,8 @@ CREATE TABLE links (
     dst_block_ref TEXT,                    -- targeted ^id
     kind          TEXT NOT NULL CHECK (kind IN ('wiki','embed','md','tag','unresolved')),
     alias         TEXT,
-    field_key     TEXT,                    -- frontmatter key containing the link; NULL in the body
+    field_key     TEXT,                    -- frontmatter key containing the link; NULL in the body,
+                                           -- and in a value with no row in fields (refused, #379)
     -- A tag names no note and never will, so it can never carry a dst_note.
     -- Structural rather than remembered: see the note below.
     CHECK (kind <> 'tag' OR dst_note IS NULL)
@@ -474,7 +479,8 @@ CREATE TABLE tasks (
     due        TEXT,                       -- from due::   (ISO-8601 date, or NULL)
     owner      TEXT,                       -- from owner::
     est        REAL,                       -- from est::   (the usual rollup target)
-    byte_start INTEGER,                    -- just the marker byte: the patch target
+    byte_start INTEGER,                    -- just the marker byte: the patch target; NULL if
+                                           -- the parser could not tell where it is (#401)
     byte_end   INTEGER,
     CHECK ((byte_start IS NULL) = (byte_end IS NULL)),
     CHECK (byte_start IS NULL OR byte_end >= byte_start)
@@ -491,7 +497,7 @@ CREATE TABLE tasks (
 -- brackets, the smallest possible instance of ADR-0008 (F-237). Mirrors fields'
 -- pair rather than inventing a second shape for the same idea: a recorded range
 -- lets §6.1 step 3 verify the byte it is about to patch still holds what it
--- claims, the same way it does for a field, instead of the P2 patcher re-locating
+-- claims (Task::is_box), the same way it does for a field, instead of the P2 patcher re-locating
 -- a task marker by rescanning the block — a second definition of where it is.
 --
 -- Why both status and done: status keeps the author's marker, because a vault
