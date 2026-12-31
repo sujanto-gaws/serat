@@ -33,6 +33,11 @@ export const NO_WARNINGS = "No type warnings.";
 export const NO_DECLARED_TYPE = "This note has no declared type.";
 export const NOT_CHECKED_YET = "This note hasn't been checked yet.";
 export const NOT_CHECKED_NOT_READY = "This note hasn't been checked: the index is not ready.";
+export const NOT_CHECKED_CHANGED = "This note hasn't been checked since its last change.";
+export const CHECK_FAILED = "Serat couldn't check this note. Run Show type warnings to try again.";
+export const TYPE_NOTE_NO_PROBLEMS = "This type note has no problems.";
+/** A line about the saved note, said while the buffer has unsaved edits: the mark is part of the sentence. */
+export const ofTheSaved = (line: string): string => `${line.slice(0, -1)} ${AS_LAST_SAVED}.`;
 export const LEFT_OUT = "Queries leave it out and the note is unchanged.";
 export const LEFT_OUT_ALL = "Queries leave out values that can't be read. The note is unchanged.";
 const NO_TYPE = "Until it can, the note has no type and is not checked. The note is unchanged.";
@@ -154,8 +159,9 @@ function row(key: string, group: TypeWarning[], type: string | null, types: Type
       const list = allowed(types, type, first.field);
       const said =
         values.length === 1 ? `${field} is ${quoted(first.value)}.` : `${field} has ${values.length} values that are not listed: ${listed(values)}.`;
-      // The registry can leave a type out (too large): then no list, and the sentence still says what is wrong.
-      return of(`${field} is not a listed value`, list ? `${said} ${canBe(list)}` : `${said} ${field} takes only listed values.`);
+      // The registry can leave a type out (too large), or the request fail: then no list.
+      const unlisted = values.length === 1 ? `${field} is ${quoted(first.value)}, which is not a listed value.` : said;
+      return of(`${field} is not a listed value`, list ? `${said} ${canBe(list)}` : unlisted);
     }
     case "several_values":
       return of(

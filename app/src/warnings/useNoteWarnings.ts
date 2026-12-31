@@ -33,7 +33,9 @@ const afterPaint = (run: () => void): void => {
   requestAnimationFrame(() => setTimeout(run, 0));
 };
 
-export function useNoteWarnings(source: WarningsSource, ipc: WarningsIpc = defaultWarningsIpc) {
+/** `after`: nothing is asked before it settles. The app gives the first paint mark: the bar is not needed in the
+ * first frame, and no question of its own stands before it (NFR-PRF-01). */
+export function useNoteWarnings(source: WarningsSource, ipc: WarningsIpc = defaultWarningsIpc, after: Promise<unknown> | null = null) {
   const answer = shallowRef<NoteWarnings | null>(null);
   const types = shallowRef<TypeRegistry | null>(null);
   /** The note `answer` is about. */
@@ -45,8 +47,9 @@ export function useNoteWarnings(source: WarningsSource, ipc: WarningsIpc = defau
   const stale = ref(false);
 
   let generation = 0;
-  let inFlight = false;
-  let again = false;
+  let asking = false;
+  /** One for each call of `refresh` that no request has answered yet. */
+  let waiting: (() => void)[] = [];
   let disposed = false;
   let off: (() => void) | null = null;
 
@@ -62,14 +65,29 @@ export function useNoteWarnings(source: WarningsSource, ipc: WarningsIpc = defau
     stale.value = answer.value !== null && (failed.value || source.dirty() || answer.value.indexed_hash !== source.baseHash());
   }
 
-  async function refresh(): Promise<void> {
+  /** Resolves when a request made at or after this call has been answered. One request is in flight at a time, and
+   * calls that wait for it share the next one. */
+  function refresh(): Promise<void> {
+    const answered = new Promise<void>((done) => waiting.push(done));
+    void pump();
+    return answered;
+  }
+
+  async function pump(): Promise<void> {
+    if (asking) return;
+    asking = true;
+    if (after) await after.catch(() => undefined);
+    while (waiting.length > 0) {
+      const served = waiting.splice(0);
+      await ask();
+      served.forEach((done) => done());
+    }
+    asking = false;
+  }
+
+  async function ask(): Promise<void> {
     const path = source.path();
     if (path === null || disposed) return;
-    if (inFlight) {
-      again = true;
-      return;
-    }
-    inFlight = true;
     const mine = generation;
     try {
       const read = await ipc.noteWarnings({ path });
@@ -100,12 +118,6 @@ export function useNoteWarnings(source: WarningsSource, ipc: WarningsIpc = defau
         failed.value = true;
         judge();
       }
-    } finally {
-      inFlight = false;
-      if (again) {
-        again = false;
-        void refresh();
-      }
     }
   }
 
@@ -122,10 +134,9 @@ export function useNoteWarnings(source: WarningsSource, ipc: WarningsIpc = defau
   );
   watch(
     () => source.indexKind(),
-    (kind, was) => {
-      if (kind === "ready") {
-        if (was !== null) void refresh();
-      } else if (kind !== null) {
+    (kind) => {
+      if (kind === "ready") void refresh();
+      else if (kind !== null) {
         generation += 1;
         clear("not_ready");
         judge();
@@ -155,5 +166,5 @@ export function useNoteWarnings(source: WarningsSource, ipc: WarningsIpc = defau
     off?.();
   });
 
-  return { answer, types, answerPath, checked, updating, stale };
+  return { answer, types, answerPath, checked, updating, failed, stale, refresh };
 }

@@ -16,9 +16,11 @@ const many = Array.from({ length: 30 }, (_, i) => missing(`field-${i}`));
 /** Runs in the page before the bundle. No warnings until `__warn` gives some. */
 function mock(): void {
   const w = window as any;
-  w.__SERAT_BOOT__ = { vault: "/demo/vault", vault_id: "v1", open: "A note with a fairly long name.md", settings_problems: [] };
+  const note = w.__name ?? "A note with a fairly long name.md";
+  w.__SERAT_BOOT__ = { vault: "/demo/vault", vault_id: "v1", open: note, settings_problems: [] };
   w.__warnings = [];
   w.__asked = 0;
+  w.__hash = "h0";
   let id = 0;
   const callbacks = new Map<number, (event: unknown) => void>();
   const listeners = new Map<string, number[]>();
@@ -27,7 +29,7 @@ function mock(): void {
     mark_first_paint: 1,
     mark_vault_usable: 2,
     resolve_links: [],
-    read_file: { path: "A note with a fairly long name.md", hash: "h0", text: Array.from({ length: 200 }, (_, i) => `line ${i + 1}`).join("\n") },
+    read_file: { path: note, hash: "h0", text: Array.from({ length: 200 }, (_, i) => `line ${i + 1}`).join("\n") },
   };
   w.__TAURI_INTERNALS__ = {
     metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
@@ -43,26 +45,29 @@ function mock(): void {
         w.__asked += 1;
         return {
           kind: "ready",
-          value: { indexed_hash: "h0", type_name: "project", check: { kind: "checked" }, warnings: w.__warnings, total: w.__warnings.length },
+          value: { indexed_hash: w.__hash, type_name: "project", check: { kind: "checked" }, warnings: w.__warnings, total: w.__warnings.length },
         };
       }
       // For the compare view: the save is refused as stale, and the difference cannot be read.
       if (command === "save_patch" && w.__stale) throw { kind: "stale_hash", path: "x", current_hash: "h9" };
       if (command === "request_external_diff") throw { kind: "io", path: "x", message: "unreadable" };
-      if (command === "save_patch") return { path: "A note with a fairly long name.md", hash: "h0", mtime_ms: 1, bytes: 1 };
+      if (command === "save_patch") return { path: note, hash: "h0", mtime_ms: 1, bytes: 1 };
       return command in answers ? answers[command] : null;
     },
   };
   w.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
-  w.__warn = (warnings: unknown[]) => {
+  // A hash other than the file's makes the answer one of another version: "(as last saved)".
+  w.__warn = (warnings: unknown[], hash = "h0") => {
     w.__warnings = warnings;
+    w.__hash = hash;
     for (const handler of listeners.get("index://changed") ?? []) {
       callbacks.get(handler)!({ event: "index://changed", id: handler, payload: { vault_id: "v1", generation: 1 } });
     }
   };
 }
 
-async function open(page: Page, width = 1100, height = 700): Promise<void> {
+async function open(page: Page, width = 1100, height = 700, name?: string): Promise<void> {
+  if (name) await page.addInitScript((n) => ((window as any).__name = n), name);
   await page.route(`${ORIGIN}/**`, (route) => {
     const file = path.join(DIST, decodeURIComponent(new URL(route.request().url()).pathname));
     return route.fulfill({ path: fs.existsSync(file) && fs.statSync(file).isFile() ? file : path.join(DIST, "index.html") });
@@ -83,7 +88,8 @@ async function open(page: Page, width = 1100, height = 700): Promise<void> {
   await expect(page.locator(".cm-content")).toContainText("line 1");
 }
 
-const warn = (page: Page, warnings: unknown[]) => page.evaluate((w) => (window as any).__warn(w), warnings);
+const warn = (page: Page, warnings: unknown[], hash = "h0") =>
+  page.evaluate(([w, h]) => (window as any).__warn(w, h), [warnings, hash] as const);
 const bar = (page: Page) => page.getByTestId("type-warnings");
 
 /** Where the caret, the scroller and a first line stand. */
@@ -217,7 +223,7 @@ test("every width: the first field is named whole, the second warning goes first
   expect(seen).toEqual({ widths: 901, levels: ["0", "1", "2"], wrong: [] });
 });
 
-test("the compare view hides the bar with the note, and closing it brings both back", async ({ page }) => {
+test("the bar stays in sight below the compare view, and the command works there", async ({ page }) => {
   await open(page);
   await warn(page, WARNINGS);
   await expect(bar(page)).toBeVisible();
@@ -225,10 +231,140 @@ test("the compare view hides the bar with the note, and closing it brings both b
   await page.locator(".cm-line").nth(2).click();
   await page.keyboard.press("x");
   await page.getByTestId("blocked-compare").click();
-  await expect(page.getByTestId("external-compare")).toBeVisible();
-  await expect(bar(page)).toBeHidden();
-  await page.getByTestId("compare-close").click();
+  const compare = page.getByTestId("external-compare");
+  await expect(compare).toBeVisible();
   await expect(bar(page)).toBeVisible();
+  const [under, over] = [(await bar(page).boundingBox())!, (await compare.boundingBox())!];
+  expect(under.y).toBeGreaterThanOrEqual(over.y + over.height - 0.5);
+  await page.keyboard.press("Control+k");
+  await page.keyboard.type("type warnings");
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".type-warnings-list li").first()).toBeFocused();
+  // Esc closes the list, then gives the keys back to the compare view, never to the note under it.
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await expect(compare).toBeFocused();
+});
+
+/** The closed bar at every width: where everything in it stands, and where the mark is. */
+const everyWidth = (page: Page) =>
+  page.evaluate(async () => {
+    const pane = document.querySelector<HTMLElement>(".note-pane")!;
+    const next = () => new Promise((done) => requestAnimationFrame(() => setTimeout(done, 0)));
+    pane.style.flex = "none";
+    const layouts: string[] = [];
+    const wrong: string[] = [];
+    let drawn = 0;
+    let hidden = 0;
+    for (let px = 200; px <= 1100; px++) {
+      pane.style.width = `${px}px`;
+      await next();
+      const box = pane.querySelector<HTMLElement>(".type-warnings")!;
+      const mark = box.querySelector<HTMLElement>(".type-warnings-mark");
+      const parts = [...box.querySelectorAll<HTMLElement>("p, p > span, button")].filter((e) => getComputedStyle(e).display !== "none");
+      const at = (r: DOMRect) => [r.x, r.y, r.width, r.height].map((n) => Math.round(n * 10) / 10).join(" ");
+      layouts.push(`${px}: ${box.clientHeight}/${box.scrollHeight} ${parts.map((e) => at(e.getBoundingClientRect())).join("; ")}`);
+      if (!mark) continue;
+      if (!mark.hasAttribute("data-drawn")) {
+        hidden += 1;
+        continue;
+      }
+      drawn += 1;
+      const m = mark.getBoundingClientRect();
+      const b = box.getBoundingClientRect();
+      if (m.left < b.left || m.right > b.right + 0.5 || m.bottom > b.bottom + 0.5) wrong.push(`${px}: the mark leaves the bar`);
+      const others: DOMRect[] = [];
+      const walk = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+      for (let node = walk.nextNode(); node; node = walk.nextNode()) {
+        const parent = node.parentElement!;
+        if (mark.contains(parent) || !node.textContent!.trim() || getComputedStyle(parent).display === "none") continue;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const clip = parent.closest(".tw-name")?.getBoundingClientRect();
+        for (const r of range.getClientRects()) others.push(clip ? new DOMRect(r.x, r.y, Math.min(r.right, clip.right) - r.x, r.height) : r);
+      }
+      const button = box.querySelector("button");
+      if (button) others.push(button.getBoundingClientRect());
+      if (others.some((r) => r.right > m.left + 0.5 && r.left < m.right - 0.5 && r.bottom > m.top + 2 && r.top < m.bottom - 2)) {
+        wrong.push(`${px}: the mark covers something`);
+      }
+    }
+    pane.style.width = "";
+    pane.style.flex = "";
+    return { layouts, wrong: wrong.slice(0, 10), drawn, hidden };
+  });
+
+for (const [name, warnings] of [
+  ["several warnings", WARNINGS],
+  ["one warning", [missing("a-rather-long-field-name")]],
+] as const) {
+  test(`(as last saved) takes no room at any width: ${name}`, async ({ page }) => {
+    await open(page);
+    await warn(page, [...warnings]);
+    await expect(bar(page)).toBeVisible();
+    const clean = await everyWidth(page);
+    await warn(page, [...warnings], "h9");
+    await expect(bar(page)).toContainText("(as last saved)");
+    const stale = await everyWidth(page);
+    expect(stale.layouts).toEqual(clean.layouts);
+    expect(stale.wrong).toEqual([]);
+    expect(stale.drawn).toBeGreaterThan(0);
+    console.log(`${name}: the mark is drawn at ${stale.drawn} widths, hidden at ${stale.hidden}`);
+    // The open list always shows it.
+    if (warnings.length > 1) {
+      await page.getByTestId("type-warnings-toggle").click();
+      await expect(page.getByText("(as last saved)")).toBeVisible();
+    }
+  });
+}
+
+test("a short name takes no more than its own width", async ({ page }) => {
+  await open(page, 1100, 700, "A.md");
+  await warn(page, WARNINGS);
+  for (const width of ["", "260px"]) {
+    const gap = await page.evaluate(async (w) => {
+      const pane = document.querySelector<HTMLElement>(".note-pane")!;
+      pane.style.flex = w ? "none" : "";
+      pane.style.width = w;
+      await new Promise((done) => requestAnimationFrame(() => setTimeout(done, 0)));
+      const name = pane.querySelector<HTMLElement>(".tw-name")!;
+      const next = [...name.parentElement!.children].slice(1).find((e) => getComputedStyle(e).display !== "none")!;
+      const range = document.createRange();
+      range.selectNodeContents(name);
+      return next.getBoundingClientRect().left - range.getBoundingClientRect().right;
+    }, width);
+    expect(Math.abs(gap), width || "wide").toBeLessThanOrEqual(1);
+  }
+});
+
+test("a short window: the closed bar scrolls, by keyboard too, and cuts nothing", async ({ page }) => {
+  await open(page, 400, 320);
+  await warn(page, [{ kind: "unreadable", field: "a-field-with-a-long-name", reason: "continued" }], "h9");
+  await expect(bar(page)).toBeVisible();
+  const sizes = () =>
+    bar(page).evaluate((box) => ({
+      height: box.getBoundingClientRect().height,
+      pane: document.querySelector(".note-pane")!.getBoundingClientRect().height,
+      client: box.clientHeight,
+      content: box.scrollHeight,
+      top: box.scrollTop,
+      first: box.querySelector("p")!.getBoundingClientRect().top - box.getBoundingClientRect().top,
+    }));
+  const before = await sizes();
+  expect(before.height).toBeLessThanOrEqual(before.pane * 0.4 + 0.5);
+  expect(before.content).toBeGreaterThan(before.client);
+  expect(before.top).toBe(0);
+  expect(before.first).toBeGreaterThanOrEqual(0);
+  await expect(bar(page)).toHaveAttribute("tabindex", "0");
+  await bar(page).focus();
+  await page.keyboard.press("End");
+  await expect.poll(async () => (await sizes()).top).toBeGreaterThanOrEqual(before.content - before.client - 1);
+  // New words start at the top.
+  await warn(page, [{ kind: "unreadable", field: "another-field-with-a-long-name", reason: "continued" }]);
+  await expect.poll(async () => (await sizes()).top).toBe(0);
+  // Where it all fits, it is no tab stop.
+  await page.setViewportSize({ width: 1100, height: 700 });
+  await expect(bar(page)).toHaveAttribute("tabindex", "-1");
 });
 
 test("typing with the bar open asks nothing and changes nothing in it", async ({ page }) => {

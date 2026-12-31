@@ -292,6 +292,100 @@ describe("open and closed, by keyboard", () => {
   });
 });
 
+describe("focus when an answer takes away what has it", () => {
+  const rows = () => wrapper.findAll(".type-warnings-list li");
+
+  it("goes to another row when the focused row goes", async () => {
+    await open();
+    await command();
+    await flushPromises();
+    await key(document.activeElement!, "ArrowDown");
+    expect(document.activeElement).toBe(rows()[1]!.element);
+    await indexed("Alpha.md", ready(answer([missing("owner"), missing("x")])));
+    await flushPromises();
+    expect(document.activeElement).toBe(rows()[1]!.element);
+    expect(rows()[1]!.text()).toBe("x is required and missing.");
+  });
+
+  it("stays on the bar when two warnings become one and `Show all` had it", async () => {
+    await open();
+    (find("type-warnings-toggle").element as HTMLElement).focus();
+    await indexed("Alpha.md", ready(answer([missing("owner")])));
+    await flushPromises();
+    expect(find("type-warnings-toggle").exists()).toBe(false);
+    expect(document.activeElement).toBe(bar().element);
+  });
+});
+
+describe("a bar with no button", () => {
+  it.each<[string, NoteWarnings]>([
+    ["one warning", answer([missing("owner")])],
+    ["none that can be listed", answer([], { total: 3 })],
+  ])("is described by its sentence: %s", async (_, value) => {
+    answers["Alpha.md"] = ready(value);
+    await open("Alpha.md", { dirty: true });
+    await settle();
+    const sentence = document.getElementById(bar().attributes("aria-describedby")!)!;
+    expect(sentence.textContent).toContain("Alpha, project:");
+    expect(sentence.textContent).not.toContain("(as last saved)");
+    expect(words()).toContain("(as last saved)");
+  });
+
+  it("is not where there is a button", async () => {
+    await open();
+    expect(bar().attributes("aria-describedby")).toBeUndefined();
+  });
+});
+
+describe("the first question", () => {
+  it("waits for what it is told to wait for, and is one however many asked", async () => {
+    let release!: () => void;
+    const after = new Promise<void>((done) => (release = done));
+    await open("Alpha.md", { after, indexKind: null });
+    changed({ vault_id: "A", generation: 1 });
+    await wrapper.setProps({ indexKind: "ready" });
+    await flushPromises();
+    expect(noteWarnings).not.toHaveBeenCalled();
+    release();
+    await flushPromises();
+    expect(noteWarnings).toHaveBeenCalledTimes(1);
+    expect(bar().exists()).toBe(true);
+  });
+
+  it("is asked again when the first index state the page sees is ready", async () => {
+    answers["Alpha.md"] = { kind: "not_ready", state: { kind: "opening" } };
+    await open("Alpha.md", { indexKind: null });
+    expect(bar().exists()).toBe(false);
+    answers["Alpha.md"] = ready(answer([missing("owner")]));
+    await wrapper.setProps({ indexKind: "ready" });
+    await flushPromises();
+    expect(bar().exists()).toBe(true);
+  });
+});
+
+describe("what is announced under a cover", () => {
+  it("says an answer that came under a viewer when the note comes back", async () => {
+    await open();
+    await wrapper.setProps({ covered: true });
+    await indexed("Alpha.md", ready(answer([missing("owner")])));
+    expect(live()).toBe("Alpha: owner is missing. due is missing. x is missing.");
+    await wrapper.setProps({ covered: false });
+    expect(live()).toBe("Alpha: owner is missing.");
+  });
+
+  it("says nothing by itself under the compare view, and still answers the command", async () => {
+    let compare = true;
+    await open("Alpha.md", { quiet: () => compare });
+    expect(live()).toBe("");
+    answers["Alpha.md"] = ready(answer([]));
+    await indexed("Alpha.md", answers["Alpha.md"]);
+    await command();
+    await flushPromises();
+    expect(live()).toBe("No type warnings.");
+    compare = false;
+  });
+});
+
 describe("the command", () => {
   it("opens the bar and focuses its first row", async () => {
     await open();
@@ -307,18 +401,63 @@ describe("the command", () => {
     expect(document.activeElement).toBe(bar().element);
   });
 
-  it.each<[string, unknown, object]>([
-    ["No type warnings.", ready(answer([])), {}],
-    ["This note has no declared type.", ready(answer([], { check: { kind: "undeclared" } })), {}],
-    ["Types are updating.", ready(answer([], { check: { kind: "updating" } })), {}],
-    ["This note hasn't been checked yet.", ready(null), {}],
-    ["This note hasn't been checked: the index is not ready.", ready(null), { indexKind: "rebuilding" }],
-  ])("with nothing to show says: %s", async (message, value, props) => {
-    answers["Alpha.md"] = value;
-    await open("Alpha.md", props);
+  const said = async (message: string) => {
     await command();
     await flushPromises();
     expect(live()).toBe(message);
-    expect(wrapper.emitted("say")).toEqual([[message]]);
+    expect(wrapper.emitted("say")!.at(-1)).toEqual([message]);
+  };
+  const typeNote = ready(answer([], { type_name: null, check: { kind: "type_note", problems: [] } }));
+  const undeclared = ready(answer([], { check: { kind: "undeclared" } }));
+
+  it.each<[string, unknown, object]>([
+    ["No type warnings.", ready(answer([])), {}],
+    ["No type warnings (as last saved).", ready(answer([])), { dirty: true }],
+    ["This note has no declared type.", undeclared, {}],
+    ["This note has no declared type (as last saved).", undeclared, { dirty: true }],
+    ["This type note has no problems.", typeNote, {}],
+    ["This type note has no problems (as last saved).", typeNote, { dirty: true }],
+    ["Types are updating.", ready(answer([], { check: { kind: "updating" } })), {}],
+    ["This note hasn't been checked yet.", ready(null), {}],
+    ["This note hasn't been checked since its last change.", ready(answer([], { indexed_hash: "old" })), {}],
+    ["This note hasn't been checked since its last change.", ready(answer([], { indexed_hash: "old" })), { dirty: true }],
+    ["This note hasn't been checked: the index is not ready.", ready(null), { indexKind: "rebuilding" }],
+  ])("with nothing to show says: %s (%#)", async (message, value, props) => {
+    answers["Alpha.md"] = value;
+    await open("Alpha.md", props);
+    await said(message);
+  });
+
+  it("after a failed request asks once more, and says so if that fails too", async () => {
+    answers["Alpha.md"] = () => Promise.reject(new Error("no"));
+    await open();
+    await said("Serat couldn't check this note. Run Show type warnings to try again.");
+    expect(noteWarnings).toHaveBeenCalledTimes(2);
+  });
+
+  it("after a failed request opens the bar from the second answer", async () => {
+    answers["Alpha.md"] = () => Promise.reject(new Error("no"));
+    await open();
+    answers["Alpha.md"] = ready(answer([missing("owner"), missing("due")]));
+    await command();
+    await flushPromises();
+    expect(noteWarnings).toHaveBeenCalledTimes(2);
+    expect(document.activeElement).toBe(wrapper.get(".type-warnings-list li").element);
+  });
+
+  it("after a failed request waits past a request already in flight", async () => {
+    answers["Alpha.md"] = () => Promise.reject(new Error("no"));
+    await open();
+    let release!: (value: unknown) => void;
+    answers["Alpha.md"] = () => new Promise((done) => (release = done));
+    changed({ vault_id: "A", generation: 2 });
+    await flushPromises();
+    const asked = command();
+    answers["Alpha.md"] = ready(answer([missing("owner")]));
+    release(ready(answer([])));
+    await asked;
+    await flushPromises();
+    expect(noteWarnings).toHaveBeenCalledTimes(3);
+    expect(document.activeElement).toBe(bar().element);
   });
 });

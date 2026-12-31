@@ -9,7 +9,7 @@
 -->
 <script setup lang="ts">
 import type { EditorView } from "@codemirror/view";
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
 
 import type { IndexState } from "@/ipc/generated/IndexState";
 import { keepCaretInView } from "./keepCaret";
@@ -26,10 +26,14 @@ const props = withDefaults(
     baseMoved?: string | null;
     /** A viewer or the online-only pane stands in the note's place. */
     covered?: boolean;
+    /** The compare view lies over the editor: the bar stays, and nothing is announced by itself. */
+    quiet?: () => boolean;
+    /** Nothing is asked before this settles: the first paint mark. */
+    after?: Promise<unknown> | null;
     view: () => EditorView | null;
     ipc?: WarningsIpc;
   }>(),
-  { baseMoved: null, covered: false, ipc: () => defaultWarningsIpc },
+  { baseMoved: null, covered: false, quiet: () => false, after: null, ipc: () => defaultWarningsIpc },
 );
 
 const emit = defineEmits<{
@@ -49,8 +53,9 @@ const warnings = useNoteWarnings(
     baseMoved: () => props.baseMoved,
   },
   props.ipc,
+  props.after,
 );
-const { answer, types, answerPath, checked, updating, stale } = warnings;
+const { answer, types, answerPath, checked, updating, failed, stale } = warnings;
 
 const content = computed(() => {
   if (answer.value === null || answerPath.value === null || answerPath.value !== props.path) return null;
@@ -73,6 +78,10 @@ const region = ref<HTMLElement | null>(null);
 const line = ref<HTMLElement | null>(null);
 const toggle = ref<HTMLButtonElement | null>(null);
 const list = ref<HTMLElement | null>(null);
+const mark = ref<HTMLElement | null>(null);
+/** The bar is taller than it may be and scrolls: it is then a tab stop. */
+const scrolls = ref(false);
+const sentenceId = useId();
 
 const hasFocus = () => !!bar.value?.contains(document.activeElement);
 
@@ -96,14 +105,27 @@ watch(
     if (gone && hasFocus()) void nextTick(() => emit("focus-editor"));
   },
 );
+// An answer can take away what has the focus: the focused row, or `Show all`. Before `rows` is looked at below.
+watch(
+  () => [rows.value, listable.value],
+  () => {
+    if (!hasFocus()) return;
+    void nextTick(() => {
+      if (document.activeElement !== document.body || !shown.value) return;
+      if (open.value) focusRow(current.value);
+      else (toggle.value ?? region.value)?.focus();
+    });
+  },
+);
 watch(rows, (now) => {
   if (current.value >= now.length) current.value = Math.max(0, now.length - 1);
 });
 
 /* What is read aloud comes once: when the words for a note's warnings change, not on a redraw, and not on coming
-   back to a note. */
+   back to a note. What arrives while the note is covered is said when it comes back. */
 const live = ref("");
 const saidOf = new Map<string, string>();
+const SAID_NOTES = 200;
 watch(
   () => props.vaultId,
   () => saidOf.clear(),
@@ -113,13 +135,15 @@ watch(
   () => (live.value = ""),
 );
 watch(
-  () => [answer.value, content.value] as const,
+  () => [answer.value, content.value, props.covered] as const,
   ([given, now]) => {
     const path = answerPath.value;
-    if (given === null || path === null || path !== props.path || props.covered) return;
+    if (given === null || path === null || path !== props.path || props.covered || props.quiet()) return;
     const words = now ? text.spoken(now) : "";
     if (saidOf.get(path) === words) return;
+    saidOf.delete(path); // the newest last, so that the oldest goes first
     saidOf.set(path, words);
+    if (saidOf.size > SAID_NOTES) saidOf.delete(saidOf.keys().next().value!);
     live.value = words;
   },
 );
@@ -127,15 +151,84 @@ watch(
 /* The closed bar's line: the second warning goes first, then the type; below that the name is cut and the first
    warning wraps (the style's `data-level="2"`). Read and set on the element itself, within the one frame. */
 const NARROW_EM = 32;
-function fit(): void {
+function fitLine(): void {
   const element = line.value;
   if (!element || element.dataset.level === undefined) return;
   const narrow = element.clientWidth < NARROW_EM * parseFloat(getComputedStyle(element).fontSize || "0");
   let level = narrow ? 2 : 0;
   element.dataset.level = `${level}`;
   while (level < 2 && element.scrollWidth > element.clientWidth) element.dataset.level = `${(level += 1)}`;
+  // A cut name keeps at least 4em; a shorter one takes no more than its own width.
+  const name = element.querySelector<HTMLElement>(".tw-name")!;
+  name.style.minWidth = "0";
+  name.style.minWidth = `min(4em, ${name.scrollWidth}px)`;
+}
+
+/* `(as last saved)` takes no room: the closed bar is laid out without it (it is out of the flow), and it is drawn
+   only where it covers nothing, at the end of the last line or beside the button. Elsewhere it is hidden from sight
+   only, and stays in the bar's text. */
+const MARK_GAP = 8;
+function textBoxes(box: HTMLElement, skip: HTMLElement): DOMRect[] {
+  const boxes: DOMRect[] = [];
+  const walk = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+  const range = document.createRange();
+  for (let node = walk.nextNode(); node; node = walk.nextNode()) {
+    const parent = node.parentElement!;
+    if (skip.contains(parent) || parent.closest("button") || !node.textContent!.trim()) continue;
+    range.selectNodeContents(node);
+    const clip = parent.closest(".tw-name")?.getBoundingClientRect(); // a cut name ends at its box
+    for (const r of range.getClientRects()) {
+      boxes.push(clip ? new DOMRect(r.x, r.y, Math.min(r.right, clip.right) - r.x, r.height) : r);
+    }
+  }
+  return boxes;
+}
+
+function placeMark(): void {
+  const box = region.value;
+  const element = mark.value;
+  if (!box || !element) return;
+  delete element.dataset.drawn;
+  element.style.left = element.style.top = "";
+  if (!box.clientWidth) return; // not laid out
+  const content = textBoxes(box, element);
+  const button = toggle.value?.getBoundingClientRect();
+  const middle = (r: DOMRect) => r.top + r.height / 2;
+  const lowest = (button ? [...content, button] : content).reduce((a, b) => (middle(b) > middle(a) ? b : a));
+  const centre = middle(lowest);
+  element.dataset.drawn = "";
+  const size = element.getBoundingClientRect();
+  const style = getComputedStyle(box);
+  const outer = box.getBoundingClientRect();
+  const origin = outer.left + box.clientLeft;
+  let end = origin + box.clientWidth - parseFloat(style.paddingRight);
+  if (button && button.top < centre + size.height / 2 && button.bottom > centre - size.height / 2) end = button.left - MARK_GAP;
+  const taken = content
+    .filter((r) => r.top < centre + size.height / 2 && r.bottom > centre - size.height / 2)
+    .reduce((right, r) => Math.max(right, r.right + MARK_GAP), origin + parseFloat(style.paddingLeft));
+  if (end - size.width < taken - 0.5) {
+    delete element.dataset.drawn;
+    return;
+  }
+  element.style.left = `${end - size.width - origin}px`;
+  element.style.top = `${centre - size.height / 2 - outer.top - box.clientTop + box.scrollTop}px`;
+}
+
+function fit(): void {
+  fitLine();
+  placeMark();
+  const box = region.value;
+  scrolls.value = !!box && box.scrollHeight > box.clientHeight + 1;
 }
 watch([shown, open, stale, updating], () => fit(), { flush: "post" });
+// From the top for each note and each new set of words.
+watch(
+  () => (content.value ? JSON.stringify([props.path, content.value]) : null),
+  () => {
+    if (region.value) region.value.scrollTop = 0;
+  },
+  { flush: "post" },
+);
 
 let height = 0;
 let observer: ResizeObserver | null = null;
@@ -181,21 +274,30 @@ function onKeydown(event: KeyboardEvent): void {
   focusRow(to);
 }
 
-const NOTHING: Record<typeof checked.value, string> = {
-  checked: text.NO_WARNINGS,
-  type_note: text.NO_WARNINGS,
-  undeclared: text.NO_DECLARED_TYPE,
-  updating: text.TYPES_UPDATING,
-  unread: text.NOT_CHECKED_YET,
-  unasked: text.NOT_CHECKED_YET,
-  not_ready: text.NOT_CHECKED_NOT_READY,
-};
+/** What the command says when no bar is shown (type-warnings.md "With nothing to show": the first that applies). */
+function nothingToSay(): string {
+  if (props.indexKind !== null && props.indexKind !== "ready") return text.NOT_CHECKED_NOT_READY;
+  if (failed.value) return text.CHECK_FAILED;
+  const last = checked.value;
+  if (last === "updating") return text.TYPES_UPDATING;
+  if (last === "not_ready") return text.NOT_CHECKED_NOT_READY;
+  if (last === "unread" || last === "unasked" || !answer.value) return text.NOT_CHECKED_YET;
+  if (answer.value.indexed_hash !== props.baseHash()) return text.NOT_CHECKED_CHANGED;
+  const line = { checked: text.NO_WARNINGS, undeclared: text.NO_DECLARED_TYPE, type_note: text.TYPE_NOTE_NO_PROBLEMS }[last];
+  return props.dirty ? text.ofTheSaved(line) : line;
+}
 
-/** The command `note.type-warnings`: opens the bar and focuses it, or says why there is none (`blocked`: the
- * host's reason, when something covers the note). */
-async function show(blocked: string | null = null): Promise<void> {
-  if (blocked !== null || !shown.value) {
-    const message = blocked ?? NOTHING[props.indexKind !== null && props.indexKind !== "ready" ? "not_ready" : checked.value];
+/** The command `note.type-warnings`: opens the bar and focuses it, or says why there is none. After a failed
+ * request, or before the first answer, it asks and answers from what comes back. */
+async function show(): Promise<void> {
+  if (props.covered) return; // the command is greyed there
+  if (!shown.value && (failed.value || checked.value === "unasked")) {
+    const path = props.path;
+    await warnings.refresh();
+    if (path !== props.path || props.covered) return;
+  }
+  if (!shown.value) {
+    const message = nothingToSay();
     live.value = ""; // said again each time it is asked
     await nextTick();
     live.value = message;
@@ -222,21 +324,20 @@ defineExpose({ show });
       :class="{ open }"
       role="region"
       :aria-label="`Type warnings, ${shown.name}`"
-      tabindex="-1"
+      :tabindex="scrolls ? 0 : -1"
+      :aria-describedby="listable ? undefined : sentenceId"
       data-testid="type-warnings"
       @keydown="onKeydown"
     >
       <template v-if="!open">
-        <p v-if="rows.length === 0" class="type-warnings-text">
+        <p v-if="rows.length === 0" :id="sentenceId" class="type-warnings-text">
           {{ shown.name }}<template v-if="shown.type !== null">, {{ shown.type }}</template>: {{ text.notListed(shown.total) }}
           <span v-if="updating" class="type-warnings-note">{{ text.TYPES_UPDATING }}</span>
-          <span v-if="stale" class="type-warnings-note">{{ text.AS_LAST_SAVED }}</span>
         </p>
-        <p v-else-if="whole" class="type-warnings-text">
+        <p v-else-if="whole" :id="sentenceId" class="type-warnings-text">
           {{ shown.name }}<template v-if="shown.type !== null">, {{ shown.type }}</template>:
           <template v-for="(part, i) in rows[0]!.sentence" :key="i"><code v-if="part.mono">{{ part.text }}</code><template v-else>{{ part.text }}</template></template>
           <span v-if="updating" class="type-warnings-note">{{ text.TYPES_UPDATING }}</span>
-          <span v-if="stale" class="type-warnings-note">{{ text.AS_LAST_SAVED }}</span>
         </p>
         <p v-else ref="line" class="type-warnings-line" data-level="0">
           <span class="tw-name">{{ shown.name }}</span>
@@ -248,9 +349,8 @@ defineExpose({ show });
           <span v-if="text.moreThan(shown, 1) > 0" class="tw-more-one">; {{ text.moreThan(shown, 1) }} more</span>
         </p>
         <!-- Outside the line, so that it never takes the first warning's room. -->
-        <span v-if="rows.length > 0 && !whole && (updating || stale)" class="type-warnings-note">
-          <span v-if="updating">{{ text.TYPES_UPDATING }} </span><span v-if="stale">{{ text.AS_LAST_SAVED }}</span>
-        </span>
+        <span v-if="rows.length > 0 && !whole && updating" class="type-warnings-note">{{ text.TYPES_UPDATING }}</span>
+        <span v-if="stale" ref="mark" class="type-warnings-note type-warnings-mark">{{ text.AS_LAST_SAVED }}</span>
       </template>
       <template v-else>
         <h2 class="type-warnings-heading">{{ shown.heading }}</h2>
@@ -296,6 +396,8 @@ defineExpose({ show });
 /* The warning band of the query block. */
 .type-warnings {
   container: type-warnings / inline-size;
+  position: relative;
+  overflow-y: auto;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -318,6 +420,7 @@ defineExpose({ show });
   flex-direction: column;
   flex-wrap: nowrap;
   align-items: stretch;
+  justify-content: flex-start;
 }
 .type-warnings:focus-visible,
 .type-warnings li:focus-visible,
@@ -348,6 +451,22 @@ defineExpose({ show });
 }
 .type-warnings-note {
   color: var(--serat-text-secondary);
+}
+/* Out of the flow: hidden from sight until `placeMark` finds it a place. */
+.type-warnings-mark {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.type-warnings-mark[data-drawn] {
+  width: auto;
+  height: auto;
+  clip-path: none;
 }
 .type-warnings-list {
   flex: 0 1 auto;

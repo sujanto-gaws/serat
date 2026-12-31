@@ -59,7 +59,11 @@ describe("one sentence and one short form for each thing the index says", () => 
     ]);
     const twelve = Array.from({ length: 12 }, (_, i) => `v${i}`);
     expect(said([wrong], types(twelve))[0]![0]).toBe("status is \u201Cactiv\u201D. It can be v0, v1, v2, v3, v4 or one of 7 others.");
-    expect(said([wrong], null)[0]![0]).toBe("status is \u201Cactiv\u201D. status takes only listed values.");
+    expect(said([wrong], null)[0]![0]).toBe("status is \u201Cactiv\u201D, which is not a listed value.");
+    // No list and several values: nothing after the sentence.
+    const two: TypeWarning[] = [{ kind: "not_in_values", field: "status", value: "a" }, { kind: "not_in_values", field: "status", value: "b" }];
+    expect(said(two, null)[0]![0]).toBe("status has 2 values that are not listed: \u201Ca\u201D and \u201Cb\u201D.");
+    expect(said(two, types(["c"]))[0]![0]).toBe("status has 2 values that are not listed: \u201Ca\u201D and \u201Cb\u201D. It can be c.");
   });
 
   it("cuts a value at 40 characters and shows what is hidden in it", () => {

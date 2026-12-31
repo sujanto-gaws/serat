@@ -70,6 +70,9 @@ const hydration = useHydrationStore();
 const onlineOnlyRef = ref<InstanceType<typeof OnlineOnlyPane> | null>(null);
 const viewerRef = ref<InstanceType<typeof ViewerHost> | null>(null);
 const warningsRef = ref<InstanceType<typeof TypeWarningBar> | null>(null);
+/** Settles with the first paint mark: the warning bar asks nothing before it (NFR-PRF-01). */
+let releaseAfterPaint: () => void;
+const firstPaintMarked = new Promise<void>((resolve) => (releaseAfterPaint = resolve));
 /** Unmounted: a listener that resolves late is released at once. */
 let disposed = false;
 const notLocalRef = ref<InstanceType<typeof NotLocalFiles> | null>(null);
@@ -1017,17 +1020,13 @@ function registerCommands(): Array<() => void> {
       unavailable: () => (store.refusedNames === null ? "Open a vault first" : store.refusedNames === 0 ? "Every name can be shown" : null),
       exec: () => void refusedRef.value?.open(),
     }),
-    // No default chord (type-warnings.md "Keyboard"). It changes no note, so a cover greys it no more than any
-    // other command that does not (command-palette.md); under one the bar is hidden, and the command says why.
+    // No default chord (type-warnings.md "The command"). Under the compare view the bar stays in sight; a viewer or
+    // the online-only pane hides it with the note, and there is then nothing to show.
     commands.register({
       id: "note.type-warnings",
       name: "Show type warnings",
-      unavailable: () => (store.openNote === null ? "Open a note first" : null),
-      exec: () =>
-        void nextTick(() => {
-          const cover = noteCover();
-          void warningsRef.value?.show(cover ? COVER_REASON[cover] : null);
-        }),
+      unavailable: () => (store.openNote === null || noteCover() === "replaced" ? COVER_REASON.replaced : null),
+      exec: () => void nextTick(() => void warningsRef.value?.show()),
     }),
     commands.register({
       id: "vault.unread-notes",
@@ -1190,6 +1189,7 @@ onMounted(async () => {
   // is synchronous (the rAF pair is registered before this call returns); only
   // *waiting* on the promise it returns happens later, in `hydrateBuffer` below.
   const paintMark = schedulePaintMark(store);
+  void paintMark.finally(releaseAfterPaint);
   store.adoptBoot(window.__SERAT_BOOT__?.vault_id);
   store.setVaultRoot(window.__SERAT_BOOT__?.vault ?? null);
   bootRead.value = true;
@@ -1469,6 +1469,8 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         :base-hash="() => editorRef?.baseHash() ?? null"
         :base-moved="store.baseHash"
         :covered="viewing !== null || noVault || !!hydration.pane"
+        :quiet="() => noteCover() === 'compare'"
+        :after="firstPaintMarked"
         :view="() => editorRef?.getView() ?? null"
         @focus-editor="focusWhatIsOpen"
         @say="(message: string) => store.setMark(message)"

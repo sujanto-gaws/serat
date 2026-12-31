@@ -25,8 +25,10 @@ vi.mock("@tauri-apps/api/core", () => ({
   },
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(() => Promise.resolve(() => undefined)) }));
+/** Answers the paint mark; the bar asks nothing before it. */
+let painted: (ms: number | null) => void;
 vi.mock("@/startup", () => ({
-  schedulePaintMark: vi.fn(() => new Promise<number | null>(() => {})),
+  schedulePaintMark: vi.fn(() => new Promise<number | null>((done) => (painted = done))),
   hydrateBuffer: vi.fn(() => new Promise<void>(() => {})),
 }));
 
@@ -39,11 +41,13 @@ enableAutoUnmount(afterEach);
 
 const chord = (key: string) => window.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey: true, bubbles: true, cancelable: true }));
 
-async function app() {
+async function app({ paint = true } = {}) {
+  calls.length = 0;
   window.__SERAT_BOOT__ = { vault: "/v", vault_id: "A", open: null, exit_after_ready: false };
   vi.stubGlobal("requestAnimationFrame", () => 0);
   const pinia = createPinia();
   const wrapper = mount(App, { global: { plugins: [pinia] }, attachTo: document.body });
+  if (paint) painted(1);
   await flushPromises();
   const editor = wrapper.getComponent(CodeMirrorEditor).vm as unknown as { loadNote: (t: string, p: string, h: string) => Promise<boolean> };
   return { wrapper, editor, store: useVaultStore(pinia), hydration: useHydrationStore(pinia) };
@@ -68,17 +72,27 @@ describe("the type warning bar in the app", () => {
     expect(wrapper.find(".statusbar").element.contains(bar)).toBe(false);
   });
 
-  it("goes under the online-only pane, and the command then says why there is nothing to open", async () => {
+  it("asks nothing before the first paint is marked", async () => {
+    const { wrapper, store } = await app({ paint: false });
+    store.setOpenBuffer("Alpha.md", "h0");
+    await flushPromises();
+    expect(calls).not.toContain("note_warnings");
+    painted(1);
+    await flushPromises();
+    expect(calls.filter((c) => c === "note_warnings")).toHaveLength(1);
+    expect(wrapper.find('[data-testid="type-warnings"]').exists()).toBe(true);
+  });
+
+  it("goes under the online-only pane, and the command is then greyed with why", async () => {
     const { wrapper, store, hydration } = await app();
     store.setOpenBuffer("Alpha.md", "h0");
     await flushPromises();
     hydration.offer("far.md");
     await flushPromises();
     expect(wrapper.find('[data-testid="type-warnings"]').exists()).toBe(false);
-    await (await command(wrapper)).trigger("click");
-    await flushPromises();
-    expect(wrapper.get('[data-testid="type-warnings-live"]').text()).toBe("Open a note first");
-    expect(wrapper.get(".marks").text()).toBe("Open a note first");
+    const row = await command(wrapper);
+    expect(row.classes()).toContain("unavailable");
+    expect(row.attributes("aria-label")).toContain("unavailable: Open a note first");
   });
 
   it("is greyed with no note open", async () => {
