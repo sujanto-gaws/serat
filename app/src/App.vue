@@ -335,9 +335,11 @@ function closeSearch(): void {
   searchOpen.value = false;
   const back = focusBeforeSearch;
   focusBeforeSearch = null;
+  const brought = searchBrought; // both are about this search only: the next one starts clean
+  searchBrought = closedByHit = false;
   if (flyover.value === "context") {
     // A flyover that was already up stays: only the search closes, and focus returns to the backlinks.
-    if (!searchBrought) return void nextTick(() => backlinksRef.value?.focus());
+    if (!brought) return void nextTick(() => backlinksRef.value?.focus());
     hide("context");
   }
   void nextTick(() => {
