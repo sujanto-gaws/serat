@@ -814,6 +814,7 @@ const repeats = Prec.highest(
   EditorView.domEventObservers({
     keydown: (event) => void (heldDown = event.repeat),
     keyup: () => void (heldDown = false),
+    blur: () => void (heldDown = false), // the key may come up elsewhere
   }),
 );
 

@@ -114,3 +114,32 @@ describe("what a mail link may carry, and its hint (#440; NFR-SEC-01; architectu
     "mailto:a@b.example?body=%1B",
   ])("%s opens nothing", (written) => expect(href(written)).toBe("bad"));
 });
+
+describe("who a mail link writes to cannot be taken for another (#440; NFR-SEC-01)", () => {
+  const to = (written: string) => {
+    const address = readAddress(written);
+    if (address.kind !== "web") throw new Error(address.kind);
+    return { href: address.href, shown: addressTooltip(address.href).split("\n")[1] };
+  };
+
+  it("a domain that is not ASCII stands beside its xn-- form, and what is handed over is unchanged", () => {
+    const { href, shown } = to("mailto:billing@p\u0430ypal.com?cc=a@b\u00FCcher.example");
+    expect(href).toBe("mailto:billing@p%D0%B0ypal.com?cc=a@b%C3%BCcher.example");
+    expect(shown).toBe("To: billing@p\u0430ypal.com (xn--pypal-4ve.com)");
+    expect(addressTooltip(href)).toContain("Cc: a@b\u00FCcher.example (xn--bcher-kva.example)");
+  });
+
+  it.each([
+    ["a@pay\u200Bpal.com", "To: a@pay%E2%80%8Bpal.com"],
+    ["a@\uFF50aypal.com", "To: a@%EF%BD%90aypal.com"],
+    ["a@\u0430%2Fb.com", "To: a@%D0%B0/b.com"],
+  ])("a domain with no xn-- form to show keeps its odd characters encoded: %s", (written, shown) => {
+    expect(to(`mailto:${written}`).shown).toBe(shown);
+  });
+
+  it("runs of blanks, no-break spaces included, are one space", () => {
+    const { href, shown } = to(`mailto:?to=friend@a.example${"%C2%A0%20".repeat(40)}%E3%80%80<x@evil.example>`);
+    expect(shown).toBe("To: friend@a.example <x@evil.example>");
+    expect(href).toContain("%C2%A0%20%C2%A0");
+  });
+});

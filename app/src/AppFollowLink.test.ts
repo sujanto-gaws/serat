@@ -296,23 +296,29 @@ describe("FR-EDT-03: following a link", () => {
     }
   });
 
-  it("a held Mod-Enter follows once", async () => {
-    view().dispatch({ selection: { anchor: view().state.doc.toString().indexOf("[[Target]]") + 2 } });
-    const held = new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, repeat: true, bubbles: true, cancelable: true });
-    view().contentDOM.dispatchEvent(held);
-    await settle();
-    expect(openPath()).toBe("Home.md");
-    expect(held.defaultPrevented).toBe(true);
+  it("a held Mod-Enter follows once: the first press opens, the repeats do not", async () => {
+    view().dispatch({ changes: { from: view().state.doc.length, insert: "\nhttps://held.example/" } });
+    view().dispatch({ selection: { anchor: view().state.doc.length - 3 } });
+    const press = async (repeat: boolean) => {
+      view().contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, repeat, bubbles: true, cancelable: true }));
+      await settle();
+    };
+    await press(false);
+    expect(of("plugin:opener|open_url")).toHaveLength(1);
+    for (let i = 0; i < 3; i += 1) await press(true);
+    expect(of("plugin:opener|open_url")).toHaveLength(1);
   });
 
   it("an unanswered request and a file asked for before the index is ready say so", async () => {
-    view().dispatch({ changes: { from: view().state.doc.length, insert: "\n[[scan.pdf]]\n[[Lost]]\nend" } });
+    view().dispatch({ changes: { from: view().state.doc.length, insert: "\n[[scan.pdf]]\nend" } });
     view().dispatch({ selection: { anchor: 0 } });
     via = "tree";
     click(linkShown("scan.pdf"));
     await settle();
     expect(marks()).toBe("files can be followed once the index is ready");
     resolveFails = true;
+    view().dispatch({ changes: { from: view().state.doc.length, insert: "\n[[Lost]]\nmore" } });
+    view().dispatch({ selection: { anchor: 0 } });
     click(linkShown("Lost"));
     await settle();
     expect(marks()).toBe("couldn't follow the link: the index didn't answer");

@@ -1,7 +1,8 @@
 // What a written address is, and the one string that is handed to the system (task #440; FR-EDT-02, NFR-SEC-01;
 // threat T-09; architecture.md §9.3). Only `http`, `https` and `mailto` ever leave the app, and what is shown is
-// exactly what is handed over: the parsed `URL.href`, so a look-alike domain reads as `xn--...`. Pure; nothing
-// here opens or fetches.
+// made from what is handed over, the parsed `URL.href`. In a web address a look-alike domain reads as `xn--...`
+// there already. A mail address's hint is decoded for reading, so it puts the `xn--...` form beside a domain
+// that is not ASCII. Pure; nothing here opens or fetches.
 
 import { escapeUntrusted } from "@/refused/refusedText";
 
@@ -108,6 +109,36 @@ export function shownAddress(href: string): string {
 /** How much of a subject or a message a mail link's hint shows. */
 const TEXT_MAX = 60;
 
+const NOT_ASCII = /[^\x00-\x7f]/g;
+/** Spaces of every width, and the letters that draw as one. */
+const BLANKS = /[\s\u115F\u1160\u2800\u3164\uFFA0]+/g;
+
+/** The `xn--` form of a domain that is not ASCII, or null where there is none to show. */
+function asciiDomain(domain: string): string | null {
+  if (/[/\\?#:%]/.test(domain)) return null; // `URL` would read only part of it
+  try {
+    const { hostname } = new URL(`http://${domain}`);
+    // Mapped to a plain name (full-width or invisible characters), it would pass for the real one.
+    return /(^|\.)xn--/.test(hostname) ? hostname : null;
+  } catch {
+    return null;
+  }
+}
+
+/** One recipient as the hint shows it: blanks run together, so that nothing is pushed out of sight, and no
+ * domain that is not ASCII reads as if it were: `a@pаypal.com (xn--pypal-4ve.com)`. */
+function shownRecipient(address: string): string {
+  const beside: string[] = [];
+  const shown = address.replace(BLANKS, " ").trim().replace(/@([^@\s<>()",;]+)/g, (all, domain: string) => {
+    if (domain.search(NOT_ASCII) < 0) return all;
+    const ascii = asciiDomain(domain);
+    if (ascii === null) return `@${domain.replace(NOT_ASCII, (c) => encodeURIComponent(c))}`;
+    beside.push(ascii);
+    return all;
+  });
+  return escapeUntrusted(shown) + beside.map((ascii) => ` (${ascii})`).join("");
+}
+
 /** The lines of a mail link's hint, and how many it writes to (editor.md, "A mail link's hint"), read from the
  * address as `mailHref` built it, never from the note's text. Recipients are never cut. */
 function mailHint(href: string): { lines: string[]; count: number } {
@@ -117,7 +148,7 @@ function mailHint(href: string): { lines: string[]; count: number } {
     [first, ...headers.filter(([n]) => n === name).map(([, v]) => v)]
       // Each `,` or `;` begins another one, so that the number is never too small.
       .flatMap((value) => decodeURIComponent(value).split(/[,;]/))
-      .map((address) => escapeUntrusted(address.trim()))
+      .map(shownRecipient)
       .filter((address) => address !== "");
   const to = listed("to", path);
   const cc = listed("cc");
