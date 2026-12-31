@@ -222,6 +222,7 @@ for (const [arm, title] of [["open", "backlinks pane open"], ["closed", "backlin
     const lines = arm === "query" ? QUERY_LINES : LINES;
     const text = lines.join("\n");
     const bridge = await startBridge(arm === "query" ? ROWS : LINKERS);
+    let figures = "";
     try {
       const rows: string[] = [];
       const verdicts: string[] = [];
@@ -273,7 +274,8 @@ for (const [arm, title] of [["open", "backlinks pane open"], ["closed", "backlin
         await new Promise((r) => setTimeout(r, 600));
         if (arm === "query") {
           // An IntersectionObserver, not a measurement per key: it forces no layout inside the measured keys, and it
-          // reports at every rendered frame in which the visible part crosses a step, so between the keys as well.
+          // reports at every rendered frame in which the visible part crosses a step, so between the keys as well. It
+          // sees clipping by the pane and the window, not something else drawn over the table.
           const room = await page.locator(`[data-testid="serat-editor"] .serat-query table[aria-rowcount="${QUERY_ROWS + 1}"]`).evaluate((table, min) => new Promise<number>((resolve) => {
             const w = window as any;
             const seen = (w.__tableSeen = { min: Infinity, last: 0, reports: 0 });
@@ -343,10 +345,12 @@ for (const [arm, title] of [["open", "backlinks pane open"], ["closed", "backlin
       if (pane === "closed") expect.soft(readsSeen, "no backlinks reads with the pane closed").toEqual([0, 0]);
       expect.soft(verdicts, "every cadence must be PASS; INDETERMINATE is not a pass").toEqual(["PASS", "PASS"]);
       expect.soft(worst).toBeGreaterThanOrEqual(SUBJECT_MIN_ON_TIME);
-      const failed = test.info().errors.map((e) => (e.message ?? "").split("\n")[0].replace(/\u001b\[[0-9;]*m/g, ""));
-      console.log(`REAL-IPC ${SUBJECT_LABEL} [saves, ${title}] ${buildIdentity()}; n=${SUBJECT_KEYS} per cadence, load average ${os.loadavg().map((x) => x.toFixed(1)).join("/")} on ${os.cpus().length} CPUs: ${rows.join(" | ")} | checks: ${failed.length ? `${failed.length} FAILED, so this is not a pass (${failed.join("; ")})` : "none failed"}`);
+      figures = `REAL-IPC ${SUBJECT_LABEL} [saves, ${title}] ${buildIdentity()}; n=${SUBJECT_KEYS} per cadence, load average ${os.loadavg().map((x) => x.toFixed(1)).join("/")} on ${os.cpus().length} CPUs: ${rows.join(" | ")}`;
     } finally {
       await bridge.stop();
     }
+    // Printed once the bridge has stopped, so that no failure can come after a line that says there was none.
+    const failed = test.info().errors.map((e) => (e.message ?? "").split("\n")[0].replace(/\u001b\[[0-9;]*m/g, ""));
+    console.log(`${figures} | checks: ${failed.length ? `${failed.length} FAILED, so this is not a pass (${failed.join("; ")})` : "none failed"}`);
   });
 }
