@@ -273,7 +273,8 @@ describe("online-only embeds", () => {
     expect(of("hydrate")).toHaveLength(1);
     await arrive("away.md");
     expect(document.querySelector('.serat-preview [data-testid="online-embed"]')).toBeNull();
-    expect(document.querySelector(".serat-preview")!.textContent).toContain("[[embed: away]]");
+    expect(document.querySelector(".serat-preview")!.textContent).toContain("away");
+    expect(document.querySelector('.serat-preview a[data-wikilink="away"]')).not.toBeNull();
   });
 
   /** Types at the end and waits for split preview to draw it. */

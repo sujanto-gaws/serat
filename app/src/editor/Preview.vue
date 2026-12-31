@@ -35,10 +35,12 @@ import type { Text } from "@codemirror/state";
 import { onBeforeUnmount, ref, watch } from "vue";
 
 import { addressTooltip, readAddress } from "@/editor/address";
+import { isImageTarget } from "@/editor/assetUrl";
+import { readLink } from "@/editor/linkText";
 import { clickFollowed, describeLink, keyboardFocus, type FollowHost } from "@/editor/follow";
 import { chunkMarkdownSource, renderMarkdownToFragment } from "@/editor/preview";
 import { plainHeadingText } from "@/overlays/headingTarget";
-import { mountEmbed, probeEmbed, type MountedEmbed } from "@/hydrate/onlineEmbed";
+import { imageNotLoaded, mountEmbed, probeEmbed, type MountedEmbed } from "@/hydrate/onlineEmbed";
 
 const props = defineProps<{
   /**
@@ -73,23 +75,44 @@ function releaseEmbeds(): void {
   mounted = [];
 }
 
-/** Stands the placeholder in an embed's span if its file is online only. Downloads nothing. */
-async function decorateEmbed(span: HTMLElement, token: number): Promise<void> {
-  const embeds = props.embeds;
-  if (!embeds) return;
+/**
+ * Fills an embed's span (#452; FR-EDT-02, FR-EDT-03, FR-BIN-01; ADR-0004). An image is drawn as in the live
+ * preview: the same `serat-asset:` address, and the same marker while its file is online only. Anything else is
+ * a link to it, or that marker. Nothing here downloads, and a note's content is not shown in place.
+ */
+function fillEmbed(span: HTMLElement, token: number): void {
   const target = span.getAttribute("data-embed-placeholder") ?? "";
+  const image = isImageTarget(target);
+  if (!image) {
+    const a = document.createElement("a");
+    a.href = "#";
+    a.setAttribute("data-wikilink", target);
+    a.textContent = span.textContent;
+    span.replaceChildren(a);
+  }
+  if (props.embeds) void decorateEmbed(props.embeds, span, target, image, token);
+}
+
+async function decorateEmbed(embeds: PreviewEmbeds, span: HTMLElement, target: string, image: boolean, token: number): Promise<void> {
   const path = await embeds.resolve(target);
-  if (!path || token !== renderToken) return;
+  if (token !== renderToken) return;
+  const label = readLink(target).note || target;
+  if (!path) {
+    if (image) span.replaceChildren(imageNotLoaded(label));
+    return;
+  }
+  // Asked before anything is requested: an online-only file gets its marker and no `<img>`.
   if (!embeds.host.store.embeds[path]) await probeEmbed(embeds.host, path);
-  if (token !== renderToken || !embeds.host.store.embeds[path]) return;
+  if (token !== renderToken || (!image && !embeds.host.store.embeds[path])) return;
   const original = Array.from(span.childNodes, (node) => node.cloneNode(true));
   const content = (): Node => {
     const fragment = document.createDocumentFragment();
     fragment.append(...original.map((node) => node.cloneNode(true)));
     return fragment;
   };
-  const kind = path.toLowerCase().endsWith(".pdf") ? "pdf" : "file";
-  const embed = mountEmbed({ path, label: target, kind, content }, embeds.host);
+  const kind = image ? "image" : path.toLowerCase().endsWith(".pdf") ? "pdf" : "file";
+  const width = span.getAttribute("data-embed-width");
+  const embed = mountEmbed({ path, label: image ? label : target, kind, content, width }, embeds.host);
   mounted.push(embed);
   span.replaceChildren(embed.dom);
 }
@@ -126,9 +149,9 @@ async function renderNow(input: string | Text): Promise<void> {
     if (token !== renderToken || !container.value) return;
     if (index >= rendered.length) return;
     const spans = Array.from(rendered[index].querySelectorAll<HTMLElement>("[data-embed-placeholder]"));
+    for (const span of spans) fillEmbed(span, token);
     const anchors = Array.from(rendered[index].querySelectorAll("a"));
     container.value.appendChild(rendered[index]);
-    for (const span of spans) void decorateEmbed(span, token);
     // A dragged link would be a drag of its address, not a selection from where it was pressed.
     for (const a of anchors) {
       a.draggable = false;

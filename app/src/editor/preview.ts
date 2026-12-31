@@ -71,9 +71,8 @@ async function getMarkdownIt(): Promise<MarkdownIt> {
 /** A minimal `markdown-it` inline rule for `[[target]]` / `[[target|text]]`
  * / `![[target]]`, ahead of task #22's real resolver landing. Renders an
  * `<a data-wikilink="…">` (resolved styling/interaction is `Preview.vue`'s
- * job) or, for an embed, a `<span data-embed="…">` placeholder — turning it
- * into a real `<img>` happens through the same `serat-asset:` rule
- * `sanitize.ts` already enforces once #22 supplies a resolved path.
+ * job) or, for an embed, a `<span data-embed-placeholder="…">` holding its
+ * name, which `Preview.vue` fills with the image or a link (#452).
  */
 function wikiLinkPlugin(md: MarkdownIt): void {
   md.inline.ruler.before("link", "serat_wikilink", (state: StateInline, silent: boolean) => {
@@ -119,12 +118,11 @@ function wikiLinkPlugin(md: MarkdownIt): void {
   };
 
   md.renderer.rules.serat_embed = (tokens: Token[], idx: number, _o: unknown, env?: RenderEnv) => {
-    const { target } = tokens[idx].meta as { target: string; display: string };
-    const escapedTarget = md.utils.escapeHtml(target);
-    // Not an <img> here — the module note's "no resolver yet" case. Once
-    // #22 supplies a `serat-asset:` path this becomes a real <img> through
-    // the ordinary sanitiser rule (never a second, embed-specific one).
-    return `<span title="${markerPrefix(env)}embed:${encodeURIComponent(target)}">[[embed: ${escapedTarget}]]</span>`;
+    const { target, display } = tokens[idx].meta as { target: string; display: string };
+    // Not an <img> here: the file is found, and asked about, by the pane that shows it. A number after the
+    // bar is an image's width, not a name.
+    const width = /^\d+$/.test(display) ? `:${display}` : "";
+    return `<span title="${markerPrefix(env)}embed:${encodeURIComponent(target)}${width}">${md.utils.escapeHtml(width ? target : display)}</span>`;
   };
 }
 
