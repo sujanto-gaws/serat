@@ -53,5 +53,8 @@ export default defineConfig({
     // Task #410: the crowded status strip's layout, on the committed bundle. Gates (ci.yml job strip-layout).
     // Task #370: the type warning bar's layout runs with it, so that the same CI job holds it.
     { name: "strip", testMatch: /(strip-layout|type-warnings)\.spec\.ts/, use: chromiumUse },
+    // Tasks #439, #440: following a link with real mouse gestures, on the committed bundle. No timing is asserted.
+    // Gates (ci.yml job strip-layout).
+    { name: "follow", testMatch: /follow-link\.spec\.ts/, use: chromiumUse },
   ],
 });

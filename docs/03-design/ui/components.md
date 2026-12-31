@@ -105,6 +105,7 @@ If what it would return to has gone, or nothing had focus, the strip button take
 - Headings render in the `ui` family (Bricolage), deliberately breaking from the serif body: a heading is the app's structure imposed on the prose, not more prose. H1 `display`, H2 `heading-lg`, H3 `heading-md`, H4 `heading-sm`, H5 and H6 `heading-xs`. Full inline, block and Mode 2 rules: `screens/editor.md`, Live-preview typography; implementation reference: `live-preview.css`.
 - Inline code / fenced code blocks: `mono-source`, on `bg-surface-sunken`, no border — a filled band reads as "this is data" without adding a rule.
 - Wikilinks (resolved): `color.role.text-link`, a quiet 1px underline at rest (70% alpha) that goes solid on hover/focus; indigo against ink body text is 1.9:1, so colour alone cannot carry a link. Unresolved: `color.role.unresolved-link` (rust) with a dotted underline — colour alone is not the only signal (colour-blindness; NFR-USE-02 is P5 but the habit starts now).
+- **Following** (`screens/editor.md`, *Following a link*; #439): what is drawn as a link opens on a click and has the pointer; raw text takes the text cursor and opens on `⌘` / `Ctrl`+click. A heading or block arrived at carries the **arrival mark** for 1.5 s: the `bg-selected` ground with a 2px `accent-interactive` rail, removed without a fade.
 - Block reference / inline field markers (`^id`, `key:: value`): `mono-source`, `text-secondary`, always visible (never hidden by the reveal rule — they are structurally load-bearing, not typographic decoration). A field key that the note's type declares is weight 600 in `text-primary`; the other field marks are in §9.
 - **Foldable callout** (`> [!tip]- Title` collapsed, `+` expanded; #152): a disclosure control on the title row. Leading CSS chevron (7 px box, 1.5 px borders in `currentColor`, 24 x 24 px hit target), `text-secondary` at rest, `accent-interactive` on hover and focus, hover fill `bg-surface-sunken` with `radius.sm`. Right-pointing when collapsed, turned 90 degrees when expanded, over `motion.duration.micro` (1 ms under reduced motion); the body is never animated. Collapsed shows a trailing `N lines hidden` in `typography.small`, `text-secondary`. The title row is `role="button"`, `tabindex="0"`, `aria-expanded`, `aria-controls` the body; the glyph is `aria-hidden`. A click on the glyph toggles the view only (no document change, no caret move); a click elsewhere reveals the source. Full rules and acceptance list: `screens/editor.md`, Callouts and the fold marker.
 **Split-preview pane**: read-only render of the same document, `body-serif`, in a sibling pane separated by a hairline. See `editor.md`.
@@ -228,7 +229,7 @@ Opening it has no default chord: `↵`/`Space` on the focused strip count, or th
 
 | Binding | Command |
 |---|---|
-| `⌘↵` | Follow link/URL under cursor — wikilink resolves in-app; `http(s)://` opens in the system browser (`editor.md`) |
+| `⌘↵` | Follow link/URL under cursor — wikilink resolves in-app; web and email addresses open outside Serat (`screens/editor.md`, *Following a link*) |
 | `[` `[` + 2 chars | Opens the switcher inline, in link mode |
 | `Tab` | Accept completion, only while a completion popup is open (`screens/inline-fields.md`) |
 

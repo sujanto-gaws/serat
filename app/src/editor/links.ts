@@ -21,6 +21,7 @@ import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate
 import type { SyntaxNode } from "@lezer/common";
 
 import type { LinkResolver } from "@/editor/linkResolver";
+import { escapeUntrusted } from "@/refused/refusedText";
 import { closeOfLink } from "@/editor/linkText";
 import {
   hasResolutionEffect,
@@ -97,7 +98,7 @@ function buildDecorations(view: EditorView): DecorationSet {
       const classes = [resolved ? "serat-link-resolved" : "serat-link-unresolved"];
       if (subpathMissing) classes.push("serat-link-subpath-missing");
       const attributes: Record<string, string> = { class: classes.join(" ") };
-      if (!resolved) attributes.title = `No note named “${node.link.note.trim() || node.link.target}” — click to create`;
+      if (!resolved) attributes.title = `No note named “${escapeUntrusted(node.link.note.trim() || node.link.target)}”`;
       builder.add(node.from, node.to, Decoration.mark({ attributes }));
     }
   }
