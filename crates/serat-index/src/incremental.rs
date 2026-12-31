@@ -139,7 +139,7 @@ impl IndexHandle {
     ) -> Result<Self, IndexError> {
         let path = crate::index_path(index_dir);
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|err| IndexError::Corrupt {
+            std::fs::create_dir_all(parent).map_err(|err| IndexError::Io {
                 message: format!("could not create {}: {err}", parent.display()),
             })?;
         }

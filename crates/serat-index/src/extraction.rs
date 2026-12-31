@@ -27,12 +27,12 @@ use crate::in_use::Leased;
 use rusqlite::{Connection, OpenFlags};
 use serat_core::{
     AssetExtractor, ContentHash, ExtractedBlock, ExtractedBlocks, ExtractionOutcome,
-    ExtractorVersion, IndexError, VaultPath,
+    ExtractorVersion, IndexCause, IndexError, IndexErrorKind, VaultPath,
 };
 
 use crate::read::READ_PRAGMAS;
 use crate::schema::sqlite;
-use crate::writer::WriterHandle;
+use crate::writer::{WriterHandle, Written};
 
 /// The most assets in flight at once (ADR-0024 decision 4 item 2). `extract` runs on
 /// the caller's thread, so this is also the most workers that run.
@@ -63,8 +63,10 @@ const PAUSE_CAP: Duration = Duration::from_secs(60);
 /// Why a write of the queue's did not happen.
 #[derive(Debug)]
 enum WriteError {
-    /// Not written, and no fault of the file's: see `write_extraction`.
-    NotNow,
+    /// [`Written::NotNow`].
+    NotNow(Option<IndexCause>),
+    /// What was read for the write could not be: the file's own failure.
+    Unreadable(String),
     /// The write's own failure.
     Own(IndexError),
 }
@@ -164,6 +166,25 @@ pub(crate) enum Write {
     },
 }
 
+impl Write {
+    /// Whether nothing more is to be written for the row once this has been.
+    pub(crate) fn finishes(&self) -> bool {
+        !matches!(self, Self::Clear(_) | Self::Blocks { done: None, .. })
+    }
+
+    /// Whether it is for the note `id`.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub(crate) fn is_for(&self, id: i64) -> bool {
+        match self {
+            Self::Requeue(rows) => rows.iter().any(|(note, _)| *note == id),
+            Self::Clear(key)
+            | Self::Unavailable(key)
+            | Self::Failed { key, .. }
+            | Self::Blocks { key, .. } => key.note_id == id,
+        }
+    }
+}
+
 /// How the writer tells the queue that there may be new rows. Its lock is held only to
 /// read or bump a number, so the writer never waits for a claim.
 #[derive(Debug, Default)]
@@ -207,6 +228,15 @@ struct Settled {
     cut: bool,
 }
 
+/// How long the pause after `before` pauses in a row is.
+fn pause_length(retry_after: Duration, before: u32) -> Duration {
+    let factor = 2_u32.saturating_pow(before);
+    retry_after
+        .max(PAUSE_MIN)
+        .saturating_mul(factor)
+        .min(PAUSE_CAP)
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -215,6 +245,15 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 struct Retry {
     attempts: u32,
     at: Instant,
+}
+
+/// A row whose last write was turned away. It goes behind every row that was not, and
+/// the longest waiting of these goes first, so that one file cannot stop the others.
+#[derive(Debug, Clone, Copy)]
+struct TurnedAway {
+    order: u64,
+    /// The writer's commits then. More of them since mean the store works.
+    commits: u64,
 }
 
 #[derive(Debug, Default)]
@@ -228,6 +267,13 @@ struct Claims {
     paused_until: Option<Instant>,
     /// How many pauses in a row, which sets the length of the next.
     pauses: u32,
+    turned_away: HashMap<(i64, String), TurnedAway>,
+    /// Orders [`Claims::turned_away`].
+    turns: u64,
+    /// The writer's commits when [`Shared::reconcile`]'s write was last turned away,
+    /// and how often it has counted.
+    reconcile_turned_away: Option<u64>,
+    reconcile_attempts: u32,
 }
 
 struct Shared {
@@ -514,13 +560,11 @@ impl Shared {
             match self.reconcile() {
                 Ok(()) => claims.reconciled = true,
                 Err(WriteError::Own(IndexError::WriterStopped)) => return Next::Exit,
-                Err(WriteError::NotNow) => {
-                    self.pause(&mut claims);
-                    return Next::Wait(Some(self.retry_after.max(PAUSE_MIN)));
-                }
-                Err(WriteError::Own(error)) => {
-                    eprintln!("serat: extraction: {error}");
-                    return Next::Wait(Some(self.retry_after));
+                Err(error) => {
+                    if let Some(wait) = self.reconcile_failed(&mut claims, error) {
+                        return Next::Wait(Some(wait));
+                    }
+                    claims.reconciled = true;
                 }
             }
         }
@@ -564,6 +608,7 @@ impl Shared {
         let mut rows = statement.query([]).map_err(sqlite)?;
         let now = Instant::now();
         let mut due: Option<Duration> = None;
+        let mut again: Option<(u64, Job)> = None;
         while let Some(row) = rows.next().map_err(sqlite)? {
             let key = Key {
                 note_id: row.get(0).map_err(sqlite)?,
@@ -588,9 +633,19 @@ impl Shared {
             else {
                 continue;
             };
-            return Ok((Some(Job { key, path, hash }), due));
+            let turned_away = claims.turned_away.get(&(key.note_id, key.hash.clone()));
+            let job = Job { key, path, hash };
+            let Some(turned_away) = turned_away else {
+                return Ok((Some(job), due));
+            };
+            if again
+                .as_ref()
+                .is_none_or(|(order, _)| turned_away.order < *order)
+            {
+                again = Some((turned_away.order, job));
+            }
         }
-        Ok((None, due))
+        Ok((again.map(|(_, job)| job), due))
     }
 
     /// Every local asset that is not waiting to be extracted.
@@ -724,6 +779,7 @@ impl Shared {
                 let mut claims = lock(&self.claims);
                 claims.pauses = 0;
                 claims.deferred.remove(&retry);
+                claims.turned_away.remove(&retry);
             }
             Err(error) => self.failed_write(retry, error),
         }
@@ -731,9 +787,8 @@ impl Shared {
 
     fn failed_write(&self, key: (i64, String), error: WriteError) {
         match error {
-            // No attempt on the file: it was not tried. It stays as it was, and so
-            // does every other until the pause is over.
-            WriteError::NotNow => self.pause(&mut lock(&self.claims)),
+            WriteError::NotNow(cause) => self.turned_away(key, cause),
+            WriteError::Unreadable(why) => self.defer(key, &why),
             WriteError::Own(IndexError::WriterStopped) => {
                 self.stop.store(true, Ordering::SeqCst);
                 self.wake.wake();
@@ -742,15 +797,77 @@ impl Shared {
         }
     }
 
+    /// A write for the row was not made. That is no attempt on the file, and the
+    /// whole queue pauses, unless the cause is none that is known and the writer has
+    /// committed something since the last time: then the store works, the attempt
+    /// counts, and the file waits by itself.
+    fn turned_away(&self, key: (i64, String), cause: Option<IndexCause>) {
+        let status = self.writer.status();
+        let commits = status.commits();
+        let mut claims = lock(&self.claims);
+        claims.turns += 1;
+        let turn = TurnedAway {
+            order: claims.turns,
+            commits,
+        };
+        let before = claims.turned_away.insert(key.clone(), turn);
+        let counts = cause == Some(IndexCause::Other)
+            && before.is_some_and(|before| commits > before.commits);
+        if counts {
+            drop(claims);
+            status.file_at_fault();
+            self.defer(key, "the index takes other writes and not this one");
+        } else {
+            self.pause(&mut claims);
+        }
+    }
+
+    /// [`Shared::reconcile`] failed. How long to wait before it is tried again, or
+    /// `None` to go on without it until the next open: its write has counted, by the
+    /// rule for a file's, or failed for its row, [`MAX_ATTEMPTS`] times.
+    fn reconcile_failed(&self, claims: &mut Claims, error: WriteError) -> Option<Duration> {
+        let counts = match error {
+            WriteError::NotNow(cause) => {
+                let commits = self.writer.status().commits();
+                let before = claims.reconcile_turned_away.replace(commits);
+                let counts = cause == Some(IndexCause::Other)
+                    && before.is_some_and(|before| commits > before);
+                if !counts {
+                    self.pause(claims);
+                    return Some(self.retry_after.max(PAUSE_MIN));
+                }
+                self.writer.status().file_at_fault();
+                true
+            }
+            WriteError::Own(error) => {
+                eprintln!("serat: extraction: {error}");
+                error.kind() == IndexErrorKind::Row
+            }
+            WriteError::Unreadable(why) => {
+                eprintln!("serat: extraction: {why}");
+                false
+            }
+        };
+        if !counts {
+            return Some(self.retry_after);
+        }
+        claims.reconcile_attempts += 1;
+        if claims.reconcile_attempts >= MAX_ATTEMPTS {
+            return None;
+        }
+        let factor = 4_u32.saturating_pow(claims.reconcile_attempts - 1);
+        let wait = self.retry_after.saturating_mul(factor).max(PAUSE_MIN);
+        claims.paused_until = Some(Instant::now() + wait);
+        Some(wait)
+    }
+
     fn pause(&self, claims: &mut Claims) {
         let now = Instant::now();
         // Several threads turned away at once are one pause.
         if claims.paused_until.is_some_and(|until| until > now) {
             return;
         }
-        let factor = 2_u32.saturating_pow(claims.pauses);
-        let pause = self.retry_after.max(PAUSE_MIN).saturating_mul(factor);
-        claims.paused_until = Some(now + pause.min(PAUSE_CAP));
+        claims.paused_until = Some(now + pause_length(self.retry_after, claims.pauses));
         claims.pauses = claims.pauses.saturating_add(1);
     }
 
@@ -767,9 +884,10 @@ impl Shared {
     /// Whether the row was still the one the write was made for.
     fn write_applied(&self, write: Write) -> Result<bool, WriteError> {
         let _one = lock(&self.gate);
-        self.writer
-            .write_extraction(write)?
-            .ok_or(WriteError::NotNow)
+        match self.writer.write_extraction(write)? {
+            Written::Done(applied) => Ok(applied),
+            Written::NotNow(cause) => Err(WriteError::NotNow(cause)),
+        }
     }
 
     fn write(&self, write: Write) -> Result<(), WriteError> {
@@ -792,8 +910,8 @@ impl Shared {
             while group.len() < GROUP_BLOCKS
                 && let Some(block) = ahead.take()
             {
-                let block = block.map_err(|e| IndexError::Corrupt {
-                    message: format!("the cache entry could not be read: {e}"),
+                let block = block.map_err(|e| {
+                    WriteError::Unreadable(format!("the cache entry could not be read: {e}"))
                 })?;
                 if !group.is_empty() && bytes + block.text.len() > GROUP_BYTES {
                     ahead = Some(Ok(block));
@@ -844,5 +962,19 @@ impl Shared {
         if first && let Some(on_off) = &self.on_off {
             on_off(reason);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// TC-218: the pause starts at `retry_after`, doubles, and stops at the cap.
+    #[test]
+    fn the_pause_starts_at_two_seconds_and_doubles_to_a_minute() {
+        let seconds = |before| pause_length(RETRY_AFTER, before).as_secs();
+        let lengths: Vec<_> = (0..7).map(seconds).collect();
+        assert_eq!(lengths, [2, 4, 8, 16, 32, 60, 60]);
+        assert_eq!(pause_length(RETRY_AFTER, u32::MAX), PAUSE_CAP);
     }
 }

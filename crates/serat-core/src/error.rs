@@ -260,14 +260,23 @@ pub enum IndexError {
         path: String,
     },
 
-    /// The index's writer lock could not be created or taken here, for a reason other
-    /// than a holder (a read-only directory, a filesystem without locking).
+    /// A file or folder of the index could not be used: the writer lock could not be
+    /// created or taken, for a reason other than a holder (a read-only directory, a
+    /// filesystem without locking), a folder not made or a file not removed.
     ///
     /// Task #154. Not corruption: nothing in the index is wrong. The caller treats it as
     /// "no index this session", like any open that fails.
-    #[error("the index could not be locked here: {message}")]
+    #[error("the index's files could not be used: {message}")]
     Io {
         /// What failed, with the path.
+        message: String,
+    },
+
+    /// The vault could not be listed, so there was nothing to build an index from
+    /// (#423). Nothing is wrong with the index.
+    #[error("the vault could not be listed: {message}")]
+    Vault {
+        /// What the walk said.
         message: String,
     },
 
