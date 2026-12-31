@@ -21,15 +21,17 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use serat_core::{ScalarKind, TypeSpec, Violation};
 use serat_extract::contract;
 use serat_index::read::{HitKind, Reader, SearchConn};
-use serat_index::{index_path, read};
+use serat_index::{NoteCheck, TypeCheck as CoreTypeCheck, TypeList, index_path, read};
 
 use crate::index::{HandleEpoch, index_dir_for};
 use crate::ipc::{
-    Backlink, BlockLocation, ExtractedLocation, HitLocation, IndexRead, IndexState, LinkResolution,
-    Locator, NotLocalEntry, NotLocalList, NoteAnchors, SearchHit, SearchOutcome, SwitcherCorpus,
-    TreeEntryKind,
+    Backlink, BlockLocation, DeclaredKind, ExtractedLocation, HitLocation, IndexRead, IndexState,
+    LinkResolution, Locator, NotLocalEntry, NotLocalList, NoteAnchors, NoteWarnings, SearchHit,
+    SearchOutcome, SwitcherCorpus, TreeEntryKind, TypeCheck, TypeDeclaration, TypeField,
+    TypeRegistry, TypeWarning,
 };
 
 /// A read-only connection to the index of the vault rooted at `root`.
@@ -625,6 +627,78 @@ pub fn map_anchors(anchors: read::Anchors) -> NoteAnchors {
     NoteAnchors {
         headings: anchors.headings.into_iter().map(|h| h.text).collect(),
         block_ids: anchors.block_ids,
+    }
+}
+
+/// The declarations in force in the contract's terms. The limit of the answer is applied
+/// by `serat_index`, which also says whether it left a type out.
+#[must_use]
+pub fn map_type_registry(list: TypeList) -> TypeRegistry {
+    TypeRegistry {
+        types: list.types.into_iter().map(map_type).collect(),
+        truncated: list.truncated,
+    }
+}
+
+fn map_type(spec: TypeSpec) -> TypeDeclaration {
+    TypeDeclaration {
+        name: spec.name,
+        fields: spec
+            .fields
+            .into_iter()
+            .map(|field| TypeField {
+                name: field.name,
+                kind: map_declared(field.kind),
+                list: field.list,
+                required: field.required,
+                values: field.values,
+                default: field.default,
+            })
+            .collect(),
+    }
+}
+
+fn map_declared(kind: ScalarKind) -> DeclaredKind {
+    match kind {
+        ScalarKind::Text => DeclaredKind::Text,
+        ScalarKind::Number => DeclaredKind::Number,
+        ScalarKind::Date => DeclaredKind::Date,
+        ScalarKind::Boolean => DeclaredKind::Boolean,
+    }
+}
+
+/// One note's check in the contract's terms. Every limit on it is `serat_index`'s.
+#[must_use]
+pub fn map_note_check(found: NoteCheck) -> NoteWarnings {
+    NoteWarnings {
+        indexed_hash: found.hash,
+        type_name: found.type_name,
+        check: match found.check {
+            CoreTypeCheck::Undeclared => TypeCheck::Undeclared,
+            CoreTypeCheck::Checked => TypeCheck::Checked,
+            CoreTypeCheck::Updating => TypeCheck::Updating,
+            CoreTypeCheck::TypeNote { problems } => TypeCheck::TypeNote { problems },
+        },
+        warnings: found.warnings.into_iter().map(map_violation).collect(),
+        total: found.total,
+    }
+}
+
+fn map_violation(violation: Violation) -> TypeWarning {
+    match violation {
+        Violation::NotCoercible {
+            field,
+            value,
+            expected,
+        } => TypeWarning::NotCoercible {
+            field,
+            value,
+            expected: map_declared(expected),
+        },
+        Violation::Missing { field } => TypeWarning::Missing { field },
+        Violation::NotInValues { field, value } => TypeWarning::NotInValues { field, value },
+        Violation::SeveralValues { field, count } => TypeWarning::SeveralValues { field, count },
+        Violation::TypeCase { written, declared } => TypeWarning::TypeCase { written, declared },
     }
 }
 

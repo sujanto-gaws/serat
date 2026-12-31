@@ -120,6 +120,8 @@ fn open_vault_is_refused_and_the_five_granted_commands_are_not() {
             commands::query,
             commands::resolve_links,
             commands::note_anchors,
+            commands::type_registry,
+            commands::note_warnings,
             commands::not_local_list,
             commands::hydrate,
             commands::hydrate_cancel,
@@ -270,6 +272,11 @@ fn open_vault_is_refused_and_the_five_granted_commands_are_not() {
         ),
         ("backlinks", json!({ "args": { "path": "existing.md" } })),
         ("note_anchors", json!({ "args": { "path": "existing.md" } })),
+        ("type_registry", json!({})),
+        (
+            "note_warnings",
+            json!({ "args": { "path": "existing.md" } }),
+        ),
         (
             "query",
             json!({ "args": { "text": "from notes", "this_path": Value::Null } }),

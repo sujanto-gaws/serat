@@ -2,9 +2,15 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { assetUrl } from "./client";
+import { assetUrl, noteWarnings, typeRegistry } from "./client";
+
+const invoke = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/api/core", async (original) => ({
+  ...(await original<typeof import("@tauri-apps/api/core")>()),
+  invoke,
+}));
 
 /**
  * The IPC surface against the ACL that admits it (#125, F-467, ADR-0012).
@@ -106,6 +112,32 @@ describe("the IPC client stays inside ADR-0012's grant", () => {
   it("wraps both asset commands (FR-BIN-01, ADR-0017) and both are granted", () => {
     expect(invokedCommands()).toEqual(expect.arrayContaining(["asset_info", "read_asset_range"]));
     expect(grantedCommands()).toEqual(expect.arrayContaining(["asset_info", "read_asset_range"]));
+  });
+});
+
+describe("the declared type wrappers (FR-STR-01, US-09)", () => {
+  beforeEach(() => {
+    invoke.mockReset();
+  });
+
+  it("typeRegistry invokes type_registry with no arguments and passes the answer on", async () => {
+    const answer = { kind: "ready", value: { types: [], truncated: false } };
+    invoke.mockResolvedValue(answer);
+    await expect(typeRegistry()).resolves.toBe(answer);
+    expect(invoke.mock.calls).toEqual([["type_registry"]]);
+  });
+
+  it("noteWarnings wraps the path in args and passes on an unread note", async () => {
+    const answer = { kind: "ready", value: null };
+    invoke.mockResolvedValue(answer);
+    await expect(noteWarnings({ path: "a/b.md" })).resolves.toBe(answer);
+    expect(invoke.mock.calls).toEqual([["note_warnings", { args: { path: "a/b.md" } }]]);
+  });
+
+  it("noteWarnings rejects with the command's error", async () => {
+    const error = { kind: "path_escapes_vault", path: "../x.md" };
+    invoke.mockRejectedValue(error);
+    await expect(noteWarnings({ path: "../x.md" })).rejects.toBe(error);
   });
 });
 
