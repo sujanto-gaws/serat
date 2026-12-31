@@ -467,11 +467,13 @@ impl IndexHandle {
             });
         }
         let report = crate::rebuild::build_locked(
-            source,
-            parser,
-            vault_root,
-            &index_dir,
-            DEFAULT_QUEUE_DEPTH,
+            &crate::rebuild::Build {
+                source,
+                parser,
+                vault_root,
+                index_dir: &index_dir,
+                queue_depth: DEFAULT_QUEUE_DEPTH,
+            },
             removal,
             closing,
         )?;

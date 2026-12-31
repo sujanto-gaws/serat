@@ -163,12 +163,14 @@ fn an_open_refused_under_the_lock_touches_no_index_file() {
         &NoParser,
         &|_| {},
         None,
-        &|| {
-            Err(serat_core::IndexError::Io {
-                message: "another folder".to_owned(),
-            })
+        &crate::OpenAsks {
+            confirm: &|| {
+                Err(serat_core::IndexError::Io {
+                    message: "another folder".to_owned(),
+                })
+            },
+            closing: &|| false,
         },
-        &|| false,
     );
     assert!(
         matches!(&refused, Err(serat_core::IndexError::Io { message }) if message == "another folder"),

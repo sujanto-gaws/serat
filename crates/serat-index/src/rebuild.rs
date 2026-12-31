@@ -17,6 +17,15 @@ use serat_core::{
 use crate::schema;
 use crate::writer::{DEFAULT_QUEUE_DEPTH, IndexActor, WriterHandle};
 
+/// What to build an index from, and where.
+pub(crate) struct Build<'a> {
+    pub(crate) source: &'a dyn NoteSource,
+    pub(crate) parser: &'a dyn NoteParser,
+    pub(crate) vault_root: &'a Path,
+    pub(crate) index_dir: &'a Path,
+    pub(crate) queue_depth: usize,
+}
+
 /// What a rebuild produced.
 ///
 /// Counted from the database after the writer has drained, not accumulated as we go:
@@ -137,14 +146,15 @@ pub fn rebuild_with_queue_depth(
     let lock = crate::lock::IndexLock::acquire(index_dir)?;
     let removal = Removal::take(&index_path(index_dir), crate::in_use::LIMIT)?;
     rebuild_locked(
-        source,
-        parser,
-        vault_root,
-        index_dir,
-        queue_depth,
+        &Build {
+            source,
+            parser,
+            vault_root,
+            index_dir,
+            queue_depth,
+        },
         &lock,
-        removal,
-        // Nothing closes a rebuild that has no handle.
+        removal, // Nothing closes a rebuild that has no handle.
         &|| false,
     )
 }
@@ -153,25 +163,13 @@ pub fn rebuild_with_queue_depth(
 /// (`open_or_rebuild`, `IndexHandle::rebuild_in_place`), which keeps it across the
 /// rebuild and the open of the handle that follows.
 pub(crate) fn rebuild_locked(
-    source: &dyn NoteSource,
-    parser: &dyn NoteParser,
-    vault_root: &Path,
-    index_dir: &Path,
-    queue_depth: usize,
+    build: &Build<'_>,
     _lock: &crate::lock::IndexLock,
     removal: Removal,
     closing: &dyn Fn() -> bool,
 ) -> Result<RebuildReport, IndexError> {
-    remove_index(&index_path(index_dir)).map_err(|failed| failed.error)?;
-    build_locked(
-        source,
-        parser,
-        vault_root,
-        index_dir,
-        queue_depth,
-        removal,
-        closing,
-    )
+    remove_index(&index_path(build.index_dir)).map_err(|failed| failed.error)?;
+    build_locked(build, removal, closing)
 }
 
 /// How long one rebuild keeps trying to remove files another program holds open. It is
@@ -288,37 +286,27 @@ mod hold {
 
 /// [`rebuild_locked`] once the old files are gone.
 pub(crate) fn build_locked(
-    source: &dyn NoteSource,
-    parser: &dyn NoteParser,
-    vault_root: &Path,
-    index_dir: &Path,
-    queue_depth: usize,
+    build: &Build<'_>,
     removal: Removal,
     closing: &dyn Fn() -> bool,
 ) -> Result<RebuildReport, IndexError> {
-    build_waiting(
+    build_waiting(build, removal, HOLD_WAIT, closing)
+}
+
+/// [`build_locked`], with how long it waits for a held batch.
+fn build_waiting(
+    build: &Build<'_>,
+    removal: Removal,
+    hold_wait: Duration,
+    closing: &dyn Fn() -> bool,
+) -> Result<RebuildReport, IndexError> {
+    let &Build {
         source,
         parser,
         vault_root,
         index_dir,
         queue_depth,
-        removal,
-        HOLD_WAIT,
-        closing,
-    )
-}
-
-/// [`build_locked`], with how long it waits for a held batch.
-fn build_waiting(
-    source: &dyn NoteSource,
-    parser: &dyn NoteParser,
-    vault_root: &Path,
-    index_dir: &Path,
-    queue_depth: usize,
-    removal: Removal,
-    hold_wait: Duration,
-    closing: &dyn Fn() -> bool,
-) -> Result<RebuildReport, IndexError> {
+    } = build;
     let path = index_path(index_dir);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|err| IndexError::Io {
@@ -662,7 +650,7 @@ mod tests {
             (0..NOTES)
                 .map(|n| {
                     Ok(SourceEntry {
-                        path: VaultPath::new(&format!("{n:05}.md"))?,
+                        path: VaultPath::new(format!("{n:05}.md"))?,
                         kind: NoteKind::Note,
                         size: 1,
                         mtime_ms: 0,
@@ -716,7 +704,16 @@ mod tests {
         let removal = Removal::take(&index_path(dir), crate::in_use::LIMIT)?;
         let depth = DEFAULT_QUEUE_DEPTH;
         build_waiting(
-            source, &Plain, dir, index_dir, depth, removal, wait, closing,
+            &Build {
+                source,
+                parser: &Plain,
+                vault_root: dir,
+                index_dir,
+                queue_depth: depth,
+            },
+            removal,
+            wait,
+            closing,
         )
         .map(|report| report.notes)
     }
