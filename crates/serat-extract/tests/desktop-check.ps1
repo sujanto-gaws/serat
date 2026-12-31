@@ -122,6 +122,59 @@ function Invoke-Cargo([string[]] $arguments) {
     return $LASTEXITCODE -eq 0
 }
 
+$werRoot = "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting"
+
+# A process started by a build tool or a CI agent may have inherited an error mode that
+# keeps Windows Error Reporting away from a crash (SEM_NOGPFAULTERRORBOX, 0x2), and hands
+# it on to cargo, the test and the probe. A program a person starts has none. Printed,
+# then cleared for this script and its children.
+function Reset-Error-Mode {
+    Add-Type -Namespace SeratCheck -Name Native -MemberDefinition @"
+[System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern uint GetErrorMode();
+[System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern uint SetErrorMode(uint mode);
+"@
+    Write-Host ("WER: inherited error mode 0x{0:x}, now cleared" -f [SeratCheck.Native]::GetErrorMode())
+    [void] [SeratCheck.Native]::SetErrorMode(0)
+}
+
+# What decides whether Windows reports a crash and keeps a dump. Prints only.
+function Show-Wer-State {
+    Get-Service -Name WerSvc -ErrorAction SilentlyContinue |
+        ForEach-Object { Write-Host "WER: service WerSvc $($_.Status), start type $($_.StartType)" }
+    $keys = @(
+        $werRoot,
+        $werKey,
+        "HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Error Reporting",
+        "HKCU:\SOFTWARE\Microsoft\Windows\Windows Error Reporting",
+        "HKCU:\SOFTWARE\Policies\Microsoft\Windows\Windows Error Reporting",
+        "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AeDebug"
+    )
+    foreach ($path in $keys) {
+        if (-not (Test-Path $path)) { Write-Host "WER: no key $path"; continue }
+        $key = Get-Item -Path $path
+        Write-Host "WER: key $path"
+        foreach ($name in $key.GetValueNames()) {
+            Write-Host "WER:   $name = $($key.GetValue($name, $null, 'DoNotExpandEnvironmentNames'))"
+        }
+        foreach ($sub in $key.GetSubKeyNames()) { Write-Host "WER:   subkey $sub" }
+    }
+}
+
+# Printed when a crash that must leave a dump left none.
+function Show-Crash-Traces([datetime] $since, [string] $dumpFolder) {
+    Show-Wer-State
+    Write-Host "WER: the dump folder $dumpFolder holds:"
+    Get-ChildItem -Path $dumpFolder -Force -ErrorAction SilentlyContinue |
+        ForEach-Object { Write-Host "WER:   $($_.Name) ($($_.Length) bytes)" }
+    foreach ($place in "$env:ProgramData\Microsoft\Windows\WER", "$env:LOCALAPPDATA\Microsoft\Windows\WER", "$env:LOCALAPPDATA\CrashDumps") {
+        Get-ChildItem -Path $place -Recurse -Force -ErrorAction SilentlyContinue |
+            Where-Object { $_.LastWriteTime -ge $since } |
+            ForEach-Object { Write-Host "WER:   new $($_.FullName)" }
+    }
+    Get-WinEvent -FilterHashtable @{ LogName = "Application"; StartTime = $since } -ErrorAction SilentlyContinue |
+        ForEach-Object { Write-Host "WER:   event $($_.ProviderName) $($_.Id)" }
+}
+
 # Every file a crash may have been written to, changed since $since.
 function Get-Crash-Files([datetime] $since, [string] $dumpFolder) {
     $places = @(
@@ -174,8 +227,12 @@ function Invoke-Crash([string] $arm, [string] $dumpFolder) {
     $env:SERAT_CRASH_ARM = $arm
     $ran = Invoke-Cargo @("test", "-p", "serat-extract", "--lib", "--", "--ignored", "an_abort_holding_a_marker", "--nocapture")
     Remove-Item Env:\SERAT_MARKER, Env:\SERAT_CRASH_ARM
-    # Windows Error Reporting works after the process has ended.
+    # Windows Error Reporting may still be writing after the process has ended.
     Start-Sleep -Seconds 45
+    for ($i = 0; $i -lt 180 -and (Get-Process -Name WerFault -ErrorAction SilentlyContinue); $i++) {
+        Start-Sleep -Seconds 1
+    }
+    Write-Host "WER: waited $(45 + $i) s for reports after the $arm crash"
     $files = @(Get-Crash-Files $since $dumpFolder)
     $holding = @()
     $unreadable = $script:unread
@@ -189,6 +246,7 @@ function Invoke-Crash([string] $arm, [string] $dumpFolder) {
     $files | ForEach-Object { Write-Host "  $($_.FullName) ($($_.Length) bytes)" }
     $events | ForEach-Object { Write-Host "  event $($_.ProviderName) $($_.Id)" }
     return @{
+        Since      = $since
         Ran        = $ran
         Holding    = $holding
         Unreadable = $unreadable
@@ -202,6 +260,7 @@ function Test-Dump-Control([string] $dumpFolder) {
     if (-not $control.Ran) {
         Add-Result "FAIL" "control: the unconfined crash did not happen as expected"
     } elseif ($control.Dumps.Count -eq 0) {
+        Show-Crash-Traces $control.Since $dumpFolder
         Add-Result "INCONCLUSIVE" "control: an unconfined crash left no dump holding the marker, so finding none proves nothing"
     } else {
         Add-Result "PASS" "control: with full dumps on, an unconfined crash leaves a dump holding the marker"
@@ -223,17 +282,31 @@ try {
     $dumpFolder = Join-Path $work "dumps"
     New-Item -ItemType Directory -Path $dumpFolder | Out-Null
 
+    Reset-Error-Mode
+
     if ($CrashControlOnly) {
         if (-not $isElevated) { throw "-CrashControlOnly needs an elevated shell" }
         $state = Get-Dumps-Setting
+        # A hosted image may have reporting switched off, which a desktop has not.
+        $disabled = (Get-ItemProperty -Path $werRoot -Name Disabled -ErrorAction SilentlyContinue).Disabled
         try {
             Set-Dumps-Setting $dumpFolder
+            Show-Wer-State
+            if ($disabled) { Set-ItemProperty -Path $werRoot -Name Disabled -Value 0 }
             Test-Dump-Control $dumpFolder
         } finally {
+            if ($disabled) {
+                Set-ItemProperty -Path $werRoot -Name Disabled -Value $disabled
+                if ((Get-ItemProperty -Path $werRoot -Name Disabled).Disabled -ne $disabled) {
+                    throw "error reporting was not switched off again: look at $werRoot"
+                }
+            }
             Restore-Dumps-Setting $state
         }
     } else {
         if ($isElevated) { throw "run this without elevation, from a standard account" }
+        # Read, never changed: the check is of the machine's own settings.
+        Show-Wer-State
         if ((whoami /groups) -match "S-1-5-32-544") {
             Add-Result "INCONCLUSIVE" "this account is an administrator; the check is owed from a standard account"
         }
