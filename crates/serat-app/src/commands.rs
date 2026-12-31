@@ -18,12 +18,12 @@ use tauri::ipc::Channel;
 use crate::ipc::{
     AssetArgs, AssetInfo, Backlink, CreateFolderArgs, ExternalChange, FileContents, FileWritten,
     FlushAckArgs, FolderCreated, GitignoreAppended, GitignoreOffer, HydrateArgs, Hydrated,
-    IndexRead, IndexStatus, IpcError, LinkResolution, MarkTreeArgs, NotLocalList, UnreadNotesList, NotLocalListArgs, UnreadNotesListArgs,
+    IndexRead, IndexStatus, IpcError, LinkResolution, MarkTreeArgs, NotLocalList, NotLocalListArgs,
     NoteAnchors, NoteBufferArgs, NotePathArgs, NoteWarnings, OpenVaultArgs, Patch, QueryAnswer,
     QueryArgs, ReadAssetRangeArgs, ReadFileArgs, RebaseBufferArgs, RefusedName, ResolveLinksArgs,
     SavePatchArgs, SearchArgs, SearchOutcome, SetKeybindingArgs, SetLivePreviewArgs,
     SetUiThemeArgs, SwitcherQueryArgs, SwitcherResults, TreeMessage, TypeRegistry, UiSettings,
-    VaultOpened, WriteFileArgs,
+    UnreadNotesList, UnreadNotesListArgs, VaultOpened, WriteFileArgs,
 };
 use crate::offload;
 use crate::startup;

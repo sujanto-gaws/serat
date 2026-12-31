@@ -29,9 +29,9 @@ use serat_index::{NoteCheck, TypeCheck as CoreTypeCheck, TypeList, index_path, r
 use crate::index::{HandleEpoch, index_dir_for};
 use crate::ipc::{
     Backlink, BlockLocation, DeclaredKind, ExtractedLocation, HitLocation, IndexRead, IndexState,
-    LinkResolution, Locator, NotLocalEntry, NotLocalList, UnreadNote, UnreadNotesList, UnreadReason, NoteAnchors, NoteWarnings, SearchHit,
+    LinkResolution, Locator, NotLocalEntry, NotLocalList, NoteAnchors, NoteWarnings, SearchHit,
     SearchOutcome, SwitcherCorpus, TreeEntryKind, TypeCheck, TypeDeclaration, TypeField,
-    TypeRegistry, TypeWarning,
+    TypeRegistry, TypeWarning, UnreadNote, UnreadNotesList, UnreadReason,
 };
 
 /// A read-only connection to the index of the vault rooted at `root`.

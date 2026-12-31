@@ -66,10 +66,11 @@ use std::sync::Arc;
 use crate::ipc::{
     AssetArgs, AssetInfo, Backlink, CreateFolderArgs, ExternalChange, FileContents, FileWritten,
     FolderCreated, GitignoreAppended, GitignoreOffer, HydrateArgs, Hydrated, IndexRead, IpcError,
-    LinkResolution, NotLocalList, UnreadNotesList, NotLocalListArgs, UnreadNotesListArgs, NoteAnchors, NoteBufferArgs, NotePathArgs,
+    LinkResolution, NotLocalList, NotLocalListArgs, NoteAnchors, NoteBufferArgs, NotePathArgs,
     NoteWarnings, OpenVaultArgs, Patch, ReadAssetRangeArgs, ReadFileArgs, RebaseBufferArgs,
     ResolveLinksArgs, SavePatchArgs, SetKeybindingArgs, SetLivePreviewArgs, SetUiThemeArgs,
-    ThemeSetting, TypeRegistry, UiSettings, VaultOpened, WriteFileArgs,
+    ThemeSetting, TypeRegistry, UiSettings, UnreadNotesList, UnreadNotesListArgs, VaultOpened,
+    WriteFileArgs,
 };
 use crate::state::AppState;
 

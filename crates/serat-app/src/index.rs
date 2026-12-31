@@ -253,9 +253,7 @@ impl<S: StatusSink> StatusPublisher<S> {
                 if let Some(publisher) = weak.upgrade() {
                     // Cleared before the status is built: a change after this point
                     // schedules the next flush, one before it is in the count read below.
-                    publisher
-                        .flush_pending
-                        .store(false, Ordering::SeqCst);
+                    publisher.flush_pending.store(false, Ordering::SeqCst);
                     publisher.re_emit();
                 }
             });
