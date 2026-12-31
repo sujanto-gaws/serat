@@ -108,7 +108,8 @@ No spinner, no toast, no modal (architecture.md §9.1). The dot is drawn over th
 - A query re-run that arrives while an editor is open is drawn after it closes. **A commit sends the anchor the editor opened with**, never a re-run's, so a change made meanwhile is refused and not overwritten. The one exception is a held edit, re-anchored as ADR-0008 §3 says.
 - After the re-run a saved row may sort elsewhere: focus follows the row. If it no longer matches the query, focus stays at its position and the block says `Saved. Alpha no longer matches this query.` in the line under the table until the next action.
 - Held edits, drafts and refusals are kept by (block, note path, task id, field key), not by column name (names are not unique) or DOM node, so scrolling a windowed table, sorting, or the caret passing through the block loses none. The row with an open editor stays in the DOM, as the row with the tab stop does. A refusal whose row has left the result is listed under the table with its note's name and `Discard`.
-- Kept text lives for the session. An uncommitted draft and a refusal already shown are lost on close without a prompt. An edit still held, or refused during the close, is recorded (*At the next open*, below).
+- **While Serat is closing** (from `app://closing`, a vault switch included), cells take no new edit, as the editor takes no typing: no key or press opens an editor or toggles a value, and an editor already open takes no more input. No message is shown.
+- Kept text lives for the session. An uncommitted draft and a refusal already shown are lost on close without a prompt. An edit still held or still being written, or refused during the close, is recorded (*Edits that were not written*, below).
 
 ## Refusals and failures
 
@@ -175,7 +176,7 @@ As `query-block.md`: no column is hidden. The message and choice list are at mos
 
 ## Edits that were not written
 
-On closing, Serat first saves typed text, then tries the held edits within the close's existing 2 s. What is left is recorded in a new file outside the vault (ADR-0008 Amendment 2 §3). Nothing is written to a note by itself: it may have changed. Serat never deletes one of these files; only `Dismiss` and `Remove` do.
+On closing, Serat first saves typed text, then tries the held edits within the close's existing 2 s. The front end sends the list of held edits each time it changes, so serat-app has it before a close begins. What is left is recorded in a new file outside the vault (ADR-0008 Amendment 2 §3). Nothing is written to a note by itself: it may have changed. Serat never deletes one of these files; only `Dismiss` and `Remove` do.
 
 The notices below are non-modal (components.md §5), take no focus and are announced politely. They say the **file's place**, its full path, in mono, wrapping, selectable, with a `Copy path` button. The one exception is the card for a list that could not be saved, after a vault switch: it is announced with `role="alert"` and has no place.
 
@@ -193,6 +194,7 @@ Shown at each open of the vault until dismissed.
                                               [ Dismiss ]
 ```
 
+- **An edit that may have been written** (`maybe_written`: the write was still running when Serat closed) does not say "was not". Its row reads `Alpha: status may or may not have been set to “done”. Check the note.`, or `Beta: due may or may not have been cleared. Check the note.` `Open note` is the way to check. A notice with such a row is titled `Check these table edits`, and announced as `1 table edit needs checking.` (`N table edits need`).
 - **Values are whole.** One 256 KiB bound covers a close's edits together, and no value is cut. A long value shows three lines and `Show all`; its text is selectable, so it can be copied before dismissing.
 - **Edits that did not fit** get the line above, only when the number is above 0 (`1 more edit did not fit and was not kept.`).
 - **Several files** (one per close) share one notice, each file's rows above its own place. `Dismiss` deletes exactly the files shown.
@@ -202,7 +204,7 @@ Shown at each open of the vault until dismissed.
 
 ### A file that cannot be read
 
-It stays where it is, and the user is told: `Serat couldn't read a file of unwritten edits. It has been left as it is.`, then the place, `Remove` and `Not now`.
+It stays where it is. It is reported once per run of Serat, at launch, in whatever vault opens first, until `Not now` or `Remove`. Which vault it belongs to and what it holds cannot be known, so the line gives no folder and no counts: `Serat couldn't read a file of unwritten edits. It has been left as it is.`, then the place, `Remove` and `Not now`.
 
 ### A vault that is not at its old folder
 
@@ -260,8 +262,8 @@ Ruled in architecture.md §6.4; they land with `write_field`.
 | The file a write goes to (an asset's sidecar) | `QueryRowSource.note_path`; `WriteFieldArgs.path` is this, never `path` | No |
 | Whether that file is local, and its type | `QueryRowSource.note_local`, `type_name` | No |
 | Undo that never downloads | `SavePatchArgs.local_only` | No |
-| Edits not written at close | `FlushAckArgs.unwritten` (`path`, `field_key`, `value`, whole, 256 KiB together) and `unwritten_omitted` | No |
-| The notices and the command's list | `unwritten_edits` (per file: `id`, place, vault folder, open vault or not, present, readable, counts; edits for the open vault only) | No |
+| Held edits, reported before a close | `report_held_edits { vault_id, edits }` (`path`, `field_key`, `value`, null for a cleared cell): the whole list each time it changes, one call at a time | No |
+| The notices and the command's list | `unwritten_edits` (per file: `id`, place, vault folder, open vault or not, present, readable, counts, the omitted count among them; folder and counts null when unreadable; edits for the open vault only, each with `maybe_written`) | No |
 | `Dismiss` and `Remove` | `dismiss_unwritten_edits(ids)` | No |
 | `Not now`, remembered across launches | `put_off_unwritten_edits(ids)`, and `put_off` on each entry (ADR-0008 Amendment 2 §3: an empty marker beside the file) | No |
 | A list that could not be saved to a file | An entry of `unwritten_edits` whose place is null | No |
