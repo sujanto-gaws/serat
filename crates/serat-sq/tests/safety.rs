@@ -724,3 +724,36 @@ fn group_keys_and_aggregates_may_be_combined() {
     .expect_err("refused");
     assert_eq!(errors.len(), 1, "{errors:?}");
 }
+
+#[test]
+fn the_tags_of_an_or_are_looked_for_together() {
+    let schema = registry();
+    let compiled = |q: &str| run(&schema, &[], q).expect(q);
+    for (query, subqueries, probes) in [
+        ("from #x", 1, 2),
+        ("from #x or folder:\"f\"", 1, 2),
+        ("from #x or #y or #z", 1, 6),
+        ("from not (#x or #y)", 1, 4),
+        ("from #x or folder:\"f\" or #y", 1, 4),
+        ("from (#x or #y) and (#z or #w)", 2, 8),
+        ("from #x and #y", 2, 4),
+    ] {
+        let c = compiled(query);
+        for table in [
+            "FROM links l",
+            "FROM fields x WHERE x.note_id = n.id AND x.key = 'tags'",
+        ] {
+            assert_eq!(
+                c.sql.matches(table).count(),
+                subqueries,
+                "{query}: {}",
+                c.sql
+            );
+        }
+        // The estimate still counts two for each tag.
+        assert_eq!(c.plan.probes, probes, "{query}");
+    }
+    // One tag in an `or` stays where it stands, so its statement is unchanged.
+    let one = compiled("from #x or folder:\"f\"").sql;
+    assert!(one.contains("l.dst_fold = :p1 "), "{one}");
+}
