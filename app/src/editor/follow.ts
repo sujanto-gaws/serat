@@ -506,6 +506,9 @@ function widgetLink(view: EditorView, host: FollowHost, root: HTMLElement, ref: 
   const from = host.getPath();
   if (from !== null) {
     resolveSoon(host, from, ref.target, (answer) => {
+      // The link's description from the start, so that a link to nothing says so before it is pointed at.
+      const told = wikiTooltip(ref.target, answer);
+      if (told !== null) a.title = told;
       a.classList.toggle("serat-widget-missing", answer?.path === null);
       a.classList.toggle("serat-widget-missing-part", !!answer?.path && answer.subpath_found === false);
     });

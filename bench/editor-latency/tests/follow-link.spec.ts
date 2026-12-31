@@ -16,7 +16,7 @@ const HOME = [
   "# Home", "",
   "to [[Target#Risks]] and [[Target]] end", "",
   "to [[Nobody]] here", "",
-  "| a | b |", "|---|---|", "| [[Target#^abc]] | plain |", "",
+  "| a | b |", "|---|---|", "| [[Target#^abc]] | plain |", "| [[Target\\|the alias]] | two |", "",
   "> [!note] Title [[Target]]", "> body [[Target#Risks]] here", "",
   "see [site](https://b\u00FCcher.example/a) <mailto:a@example.com> https://bare.example/x end", "",
   "| web |", "|---|", "| https://cell.example/t |", "",
@@ -264,4 +264,12 @@ test("the split preview: a web link opens by click and by keyboard, shows its ad
   await expect.poll(() => opened(page)).toEqual(Array(3).fill("https://xn--bcher-kva.example/a"));
   expect(page.context().pages()).toHaveLength(1);
   expect((await state(page)).url).toBe(`${ORIGIN}/index.html`);
+});
+
+test("an aliased link in a table is named by its alias and opens its note", async ({ page }) => {
+  const aliased = page.locator("table a", { hasText: "the alias" });
+  await expect(aliased).toHaveText("the alias");
+  await expect(aliased).toHaveAttribute("title", "Target.md");
+  await aliased.click();
+  await expect.poll(async () => (await state(page)).note).toBe("# Target");
 });

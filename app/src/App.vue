@@ -60,6 +60,7 @@ import QuickSwitcher from "@/overlays/QuickSwitcher.vue";
 import { getUiSettings, openUrl, setLivePreview } from "@/ipc/client";
 import { readAddress } from "@/editor/address";
 import { focusedLine } from "@/editor/follow";
+import { parseLinkInner } from "@/editor/linkState";
 
 const store = useVaultStore();
 const theme = useThemeStore();
@@ -1346,7 +1347,7 @@ function refusalMessage(error: unknown): string {
 /** A wikilink was followed: by click, or by Mod-Enter. */
 function onFollowLink(link: FollowLinkTarget): void {
   if (link.path !== null) return void followTo(link.path, link.subpath);
-  const note = link.target.split(/[#^]/, 1)[0] || link.target;
+  const note = parseLinkInner(link.target).note || link.target;
   store.setMark(
     link.failed
       ? "couldn't follow the link: the index didn't answer"

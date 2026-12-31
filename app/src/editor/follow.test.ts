@@ -305,3 +305,73 @@ describe("web and email links (#440; FR-EDT-02)", () => {
     w.unmount();
   });
 });
+
+describe("an aliased link in a table (`\\|`, read by the rule of #414)", () => {
+  const TABLE = "start\n\n| a | b |\n|---|---|\n| [[Alpha\\|the alpha]] | [[Alpha#Risks\\|r]] |\n\nend";
+
+  beforeEach(async () => {
+    await api().loadNote(TABLE, "table.md", "h2");
+    await settle();
+  });
+
+  it("drawn: the name is the alias and the target has no backslash", async () => {
+    const links = () => [...view().contentDOM.querySelectorAll("td a")] as HTMLAnchorElement[];
+    expect(links().map((a) => a.textContent)).toEqual(["the alpha", "r"]);
+    expect(links().map((a) => a.title)).toEqual(["notes/Alpha.md", "notes/Alpha.md \u203A Risks"]);
+    for (const at of [0, 1]) await click(links()[at]);
+    expect(followed()).toEqual(["Alpha", "Alpha#Risks"]);
+  });
+
+  it("raw row: the same targets", async () => {
+    view().dispatch({ selection: { anchor: TABLE.indexOf("[[") } });
+    await settle();
+    expect(view().contentDOM.querySelector("table")).toBeNull();
+    const raw = [...view().contentDOM.querySelectorAll(".cm-line .serat-wikilink")] as Element[];
+    for (const el of [raw[0], raw[raw.length - 1]]) await click(el, { ctrlKey: true });
+    expect(followed()).toEqual(["Alpha", "Alpha#Risks"]);
+  });
+});
+
+it("a widget link to nothing or to a missing heading says so before it is pointed at", async () => {
+  linkIpc.resolveLinks = vi.fn(async ({ targets }: { targets: string[] }) =>
+    targets.map((target) => ({ target, path: target.startsWith("Alpha") ? "notes/Alpha.md" : null, subpath_found: target.includes("#") ? false : null, via: "index" as const })),
+  ) as never;
+  await api().loadNote("x\n\n| a | b |\n|---|---|\n| [[Nobody]] | [[Alpha#Gone]] |\n", "said.md", "h3");
+  await settle();
+  expect([...view().contentDOM.querySelectorAll("td a")].map((a) => (a as HTMLElement).title)).toEqual([
+    "No note named \u201CNobody\u201D",
+    "notes/Alpha.md has no heading \u201CGone\u201D",
+  ]);
+});
+
+describe("the split preview (round 2)", () => {
+  const rendered = async (props: Record<string, unknown>) => {
+    const w = mount(Preview, { attachTo: document.body, props: { debounceMs: 0, ...props } as never });
+    await vi.waitFor(() => expect(w.element.querySelector("p, a")).not.toBeNull());
+    return w;
+  };
+
+  it("a Markdown link to a note, or to a place in this one, is handed on as a link with no scheme", async () => {
+    const w = await rendered({ source: "[n](Other.md) [h](#part) [s](obsidian://x)" });
+    for (const a of w.element.querySelectorAll("a")) await click(a);
+    expect(w.emitted("external-link-click")).toEqual([["#"], ["#"], ["refused:"]]);
+    w.unmount();
+  });
+
+  it("forgets a place it did not find, so that later typing scrolls nothing", async () => {
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    try {
+      const w = await rendered({ source: "text", place: { subpath: "Risks" } });
+      await w.setProps({ source: "text\n\n## Risks" });
+      await vi.waitFor(() => expect(w.element.querySelector("h2")).not.toBeNull());
+      expect(scrolled).not.toHaveBeenCalled();
+      // Another note's place is looked for in that note, not in what still stands in the pane.
+      await w.setProps({ source: "## Other\n\nnew", place: { subpath: "Other" } });
+      await vi.waitFor(() => expect(scrolled).toHaveBeenCalledTimes(1));
+      w.unmount();
+    } finally {
+      delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    }
+  });
+});

@@ -135,8 +135,10 @@ async function renderNow(input: string | Text): Promise<void> {
       if (address.kind === "web") a.title = addressTooltip(address.href);
       else a.removeAttribute("title");
     }
-    standAtPlace();
     index += 1;
+    const whole = index >= rendered.length;
+    if (whole) stale = false;
+    standAtPlace(whole);
     if (index < rendered.length) {
       idleSchedule(appendNext);
     }
@@ -145,14 +147,17 @@ async function renderNow(input: string | Text): Promise<void> {
 }
 
 let pendingPlace: { subpath: string | null } | null = null;
+/** The pane does not show the current source yet: a place is looked for once it does. */
+let stale = true;
 watch(
   () => props.place,
   (place) => (pendingPlace = place ?? null),
   { immediate: true },
 );
 
-/** Stands at the place asked for, once it has been rendered. */
-function standAtPlace(): void {
+/** Stands at the place asked for. With the whole note `rendered`, a place it does not have is forgotten, so that
+ * later typing scrolls nothing. */
+function standAtPlace(rendered: boolean): void {
   const host = container.value;
   if (!host || !pendingPlace) return;
   const { subpath } = pendingPlace;
@@ -165,20 +170,21 @@ function standAtPlace(): void {
   const found = subpath.startsWith("^")
     ? [...host.querySelectorAll("p, li, td")].find((el) => el.textContent?.trimEnd().endsWith(subpath))
     : [...host.querySelectorAll("h1, h2, h3, h4, h5, h6")].find((el) => fold(el.textContent ?? "") === fold(subpath.split("#").pop()!));
-  if (!found) return;
-  found.scrollIntoView?.({ block: "center" });
-  pendingPlace = null;
+  found?.scrollIntoView?.({ block: "center" });
+  if (found || rendered) pendingPlace = null;
 }
 // A jump within the note renders nothing.
 watch(
   () => props.place,
   () => {
-    if (props.place?.subpath != null) standAtPlace();
+    // Another note is still to be drawn: what is in the pane is the old one.
+    if (props.place?.subpath != null && !stale) standAtPlace(true);
   },
   { flush: "post" },
 );
 
 function scheduleRender(source: string | Text): void {
+  stale = true;
   if (debounceTimer) clearTimeout(debounceTimer);
   debounceTimer = setTimeout(() => {
     void renderNow(source);
@@ -223,9 +229,12 @@ function onContainerClick(event: MouseEvent): void {
     emit("wikilink-click", wikilinkTarget);
     return;
   }
-  // A refused anchor kept nothing of its address: it is handed on as some other scheme.
-  const refused = anchor.hasAttribute("data-refused") ? "refused:" : null;
-  const address = anchor.getAttribute("data-external") === "true" ? anchor.getAttribute("href") : refused;
+  // A dropped address left only its kind: any other scheme, or a Markdown link to a note (#437), which an
+  // in-page `#` link of the note's own is too.
+  const external = anchor.getAttribute("data-external");
+  const dropped = anchor.getAttribute("data-refused") ?? (external === "false" ? "path" : null);
+  const stand = dropped === null ? null : dropped === "scheme" ? "refused:" : "#";
+  const address = external === "true" ? anchor.getAttribute("href") : stand;
   if (!address) return;
   if (event.detail > 0) clickFollowed();
   emit("external-link-click", address);

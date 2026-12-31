@@ -53,6 +53,7 @@ export default defineConfig({
     // Task #410: the crowded status strip's layout, on the committed bundle. Gates (ci.yml job strip-layout).
     { name: "strip", testMatch: /strip-layout\.spec\.ts/, use: chromiumUse },
     // Tasks #439, #440: following a link with real mouse gestures, on the committed bundle. No timing is asserted.
+    // Gates (ci.yml job strip-layout).
     { name: "follow", testMatch: /follow-link\.spec\.ts/, use: chromiumUse },
   ],
 });
