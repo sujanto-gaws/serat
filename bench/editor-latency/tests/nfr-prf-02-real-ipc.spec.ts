@@ -49,13 +49,14 @@ function bridgePath(): string {
 
 interface Bridge { url: string; token: string; vault: string; stop: () => Promise<void> }
 
-async function startBridge(): Promise<Bridge> {
+async function startBridge(others: Record<string, string> = {}): Promise<Bridge> {
   const exe = bridgePath();
   if (!fs.existsSync(exe)) {
     throw new Error(`no IPC bridge at ${exe}. Build it: cargo build --example editor_ipc_bridge -p serat-app (or set SERAT_IPC_BRIDGE).`);
   }
   const vault = fs.mkdtempSync(path.join(os.tmpdir(), "serat-prf02-vault-"));
   fs.writeFileSync(path.join(vault, NOTE), TEXT);
+  for (const [name, text] of Object.entries(others)) fs.writeFileSync(path.join(vault, name), text);
   const child: ChildProcess = spawn(exe, [vault], { stdio: ["pipe", "pipe", "inherit"] });
   const ready = await new Promise<{ port: number; token: string }>((resolve, reject) => {
     let buf = "";
@@ -156,6 +157,83 @@ for (const arm of ["stub", "real"] as const) {
       expect(worst).toBeGreaterThanOrEqual(SUBJECT_MIN_ON_TIME);
     } finally {
       await bridge?.stop();
+    }
+  });
+}
+
+// Task #374 (NFR-PRF-02, FR-NAV-08; ADR-0016, ADR-0019): typing with no pause at all, so that a save lands
+// inside the measured keys only if the editor saves while typing, each commit's `index://changed` handed to
+// the page, and the backlinks pane reading a note with 679 inbound links ("open") or no note ("closed": the
+// shell restores nothing, so the pane stays idle; P1 has no command that hides it).
+const INBOUND = 679;
+const LINKERS = Object.fromEntries(
+  Array.from({ length: INBOUND }, (_, i) => [`link-${String(i).padStart(3, "0")}.md`, `# Note ${i}\n\nThis paragraph of note ${i} points at [[bench]] and says a little more about why.\n`]),
+);
+
+for (const pane of ["open", "closed"] as const) {
+  test(`NFR-PRF-02 real-IPC saves while typing, backlinks pane ${pane}: >= 95% in the first frame`, async ({ page }) => {
+    test.setTimeout(900_000);
+    const bridge = await startBridge(LINKERS);
+    try {
+      const rows: string[] = [];
+      const verdicts: string[] = [];
+      let worst = 1;
+      let opened = false;
+      for (const [label, cadence] of cadences) {
+        if (opened) await invoke(bridge, "note_closed", { path: NOTE, base_hash: "" }).catch(() => undefined);
+        fs.writeFileSync(path.join(bridge.vault, NOTE), TEXT);
+        await new Promise((r) => setTimeout(r, 1500));
+        const read = await invoke<{ hash: string; text: string }>(bridge, "read_file", { path: NOTE });
+        const stats = async () => (await (await fetch(`${bridge.url}/stats`, { headers: { "x-serat-bridge-token": bridge.token } })).json()) as Record<string, { count: number; p95_ms: number }>;
+        const subject = await openNoteForLatencyTest(page, { text: TEXT, ipcBridge: bridge.url, ipcToken: bridge.token, note: { path: NOTE, hash: read.hash }, bootOpen: pane === "open" ? NOTE : undefined });
+        opened = true;
+        if (pane === "open") await expect(page.locator(".pane-context")).toContainText(String(INBOUND), { timeout: 30_000 });
+        // What the application does by itself: hand each index://changed to the page.
+        await page.evaluate(({ url, token }) => {
+          const w = window as any;
+          w.__events = 0;
+          void (async () => {
+            for (;;) {
+              const generations: number[] = await (await fetch(`${url}/events`, { headers: { "x-serat-bridge-token": token } })).json();
+              for (const generation of generations) {
+                w.__events++;
+                w.__SERAT_STUB_EMIT__("index://changed", { vault_id: "bench-vault-id", generation });
+              }
+            }
+          })().catch(() => undefined);
+        }, { url: bridge.url, token: bridge.token });
+        const { refreshIntervalMs: R } = await installCapture(page);
+        const at = findLine(LINES, 0.5, (l) => /^Paragraph \d+ links/.test(l));
+        const n = /^Paragraph (\d+) /.exec(LINES[at])![1];
+        const line = await goToLine(page, subject.editor, LINES, at, `Paragraph ${n} links`);
+        await placeOnLine(page, subject.editor, line, `Paragraph ${n} links`, "end", LINES[at].length);
+        await new Promise((r) => setTimeout(r, 600));
+        const before = await stats();
+        const eventsBefore = await page.evaluate(() => (window as any).__events as number);
+        const framesBefore = await page.evaluate(() => (window as any).__seratCapture.frames.length as number);
+        const { scores, summary } = await runKeystrokes(page, subject.editor, SUBJECT_KEYS, { cadence, bar: SUBJECT_MIN_ON_TIME });
+        const after = await stats();
+        const events = (await page.evaluate(() => (window as any).__events as number)) - eventsBefore;
+        const longFrames = await page.evaluate(({ from, r }) => {
+          const f: number[] = (window as any).__seratCapture.frames.slice(from);
+          const gaps = f.slice(1).map((t, i) => t - f[i]);
+          return { over: gaps.filter((g) => g > 1.5 * r).length, of: gaps.length, max: Math.max(...gaps) };
+        }, { from: framesBefore, r: R });
+        const count = (c: string) => (after[c]?.count ?? 0) - (before[c]?.count ?? 0);
+        const saves = count("save_patch");
+        if (saves > 1) expect(events, "the saves' index://changed reached the page").toBeGreaterThan(0);
+        if (pane === "open" && events > 0) expect(count("backlinks"), "the pane re-read on the events").toBeGreaterThan(0);
+        verdicts.push(summary.verdict);
+        const on = percentOnTime(scores);
+        worst = Math.min(worst, on);
+        rows.push(`${label}: saves=${saves}, events=${events}, backlinks reads=${count("backlinks")}; keys over budget ${scores.filter((s) => s.framesToPaint > 1).length}/${SUBJECT_KEYS} (${pct(on)} on time, p95 frames=${p95FramesToPaint(scores)}, worst ${Math.max(...scores.map((s) => s.framesToPaint))}); frames longer than 1.5R: ${longFrames.over}/${longFrames.of}, longest ${longFrames.max.toFixed(1)} ms (R=${R.toFixed(2)}); ${summary.verdict}`);
+        await subject.close();
+      }
+      console.log(`REAL-IPC ${SUBJECT_LABEL} [saves, pane ${pane}] n=${SUBJECT_KEYS} per cadence, load average ${os.loadavg().map((x) => x.toFixed(1)).join("/")} on ${os.cpus().length} CPUs: ${rows.join(" | ")}`);
+      expect(verdicts, "every cadence must be PASS; INDETERMINATE is not a pass").toEqual(["PASS", "PASS"]);
+      expect(worst).toBeGreaterThanOrEqual(SUBJECT_MIN_ON_TIME);
+    } finally {
+      await bridge.stop();
     }
   });
 }

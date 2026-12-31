@@ -381,6 +381,19 @@ New tests and the mutants that show each can fail (task #27):
 
 **Not shown.** Anything on Windows: the script and the workflow have never run there. A real keyboard or an input method (the keys are WebDriver's). A large note, a large vault or a slow disk, where a save takes longer. Loss of power or of the operating system. Text whose save was refused or is in conflict, and a table cell edit still held (ADR-0008 Amendment 2): the owner has not been asked, and each needs its own arm.
 
+### Typing while saves happen, with the backlinks pane open (task #374): TC-208
+
+**TC-208** (NFR-PRF-02, FR-NAV-08; ADR-0016, ADR-0019). Asked for by the architect: with a save every 2 s, each save's `index://changed` makes the backlinks pane read its list again. The `real-ipc` arm of `bench/editor-latency` delivered no events until now; the bridge (`editor_ipc_bridge`) now hands them to the page by a long poll. The new arm types 500 keys 100 ms apart with no pause, strict and swept, on a note with 679 inbound links (679 source notes, one link each), with the pane reading ("open") and with no note restored ("closed": P1 has no command that hides the pane). Limits unchanged: at least 95% of keys in the first frame. Report only, as the rest of the job is (`continue-on-error`).
+
+**Results (headless Chromium, the same Linux container, 4 cores, load average 5 to 15, two rounds, controls not run). Keys over budget out of 500, strict and swept.**
+
+| Build | Pane open | Longest frame, pane open | Pane closed |
+|---|---|---|---|
+| `main` 5524ac7 (no save happens while typing) | 21 and 6; 27 and 14 | 50 ms or less | 8 and 16; 5 and 10 |
+| 58d0261 (task #374, not merged) | 132 and 127; 102 and 99 (**fails**, 74 to 80% in the first frame) | 0.70 to 1.45 s | 20 and 59; 5 and 10 |
+
+On 58d0261 each save brought about two events (47 to 54 saves, 89 to 108 events a run), and with the pane open each event read the list again (89 to 108 reads). Under this load the harness calls most other runs INDETERMINATE, and one pane-closed run on 58d0261 failed (88.2%), so these are not budget evidence; the pane-open failure is far outside that spread. Not shown: any reference machine, Windows or WebView2, Tauri's own transport, and whether leaving an unchanged list alone is enough (the read itself would remain).
+
 ## P2 coverage
 
 Requirements with P2 tests on the tree. Rows are added as the work lands.
