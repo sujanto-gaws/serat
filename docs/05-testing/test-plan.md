@@ -280,7 +280,7 @@ A vitest title in quotes is a prefix of the full title. Where a requirement's cr
 | NFR-PRF-06 | COVERED | budget `p1-switcher` (50 ms per mode, asserted at 20k); `overlays.test.ts` ("500 keystrokes: result arrival to DOM update") |
 | NFR-SEC-01 | COVERED | `serat-app/tests/no_network.rs`; `app/src/security/noNetwork.test.ts`; `serat-app/src/security_config.rs`; `docs/05-testing/no-network-evidence.md`. Not covered: a runtime network capture (the evidence file says so) |
 | NFR-SEC-06 | COVERED | `serat-core/src/path.rs` (all `new_for_platform` cases); `serat-app/src/asset/tests.rs` (symlink, swap, FIFO, encoded traversal, Windows name rules by platform); `serat-vault/src/write_race_tests.rs`; `serat-vault/src/gitignore.rs`; `app/src/viewers/viewers.test.ts`. UNC and drive-relative roots: see the hostile section |
-| NFR-REL-01 | PARTIAL: saved files only; **not met for unsaved input** (PRD v1.25; TC-198, bound awaits the owner) | `serat-vault/src/patch_props.rs` (stale base, external write before rename, crash after temp); `write_race_tests.rs`; `reconcile.test.ts`; `closing.test.ts`; `serat-app/src/state.rs::a_save_after_the_closing_event_and_before_the_ack_lands_on_disk` |
+| NFR-REL-01 | PARTIAL: saved files. Unsaved typing (2 s, owner, PRD v1.27): TC-198 **fails on `main`** and passes on Linux on 59ae04a (and earlier heads), not merged; Windows not run. A held cell edit and refused or conflicting text are not covered, and the check-to-rename window is open | `bench/save-loss/tc198.mjs` (TC-198); `serat-vault/src/patch_props.rs` (stale base, external write before rename, crash after temp); `write_race_tests.rs`; `reconcile.test.ts`; `closing.test.ts`; `serat-app/src/state.rs::a_save_after_the_closing_event_and_before_the_ack_lands_on_disk` |
 | NFR-CMP-01 | PARTIAL | `serat-vault/tests/obsidian_untouched.rs::a_session_leaves_obsidian_config_and_untouched_files_byte_identical_and_writes_plain_text` (added in task #27; a vault with `.obsidian/` config, plugins and theme is opened, walked, read, written, patched, gitignore-appended; every `.obsidian/` byte and mtime and every untouched file is unchanged and the only new paths are the note, `.gitignore` and `.serat/`); `serat-parse/tests/compat_frontmatter.rs`; `serat-index/tests/compat_fold.rs`; `serat-core/src/fold.rs`. Gap: the criterion is a Demo on a real Obsidian vault used for a session; `obsidian_untouched.rs` is a proxy on a synthetic one. Closed by the P1 gate protocol's manual week (`p1-gate-protocol.md`), not by a unit test |
 | NFR-CMP-02 | COVERED | `serat-app/tests/app_writes_plain.rs::what_serat_app_writes_is_plain_utf8_in_the_vaults_own_line_endings_and_nothing_obsidian_would_refuse` (task #121: on a vault with `.obsidian/`, `.git/`, a CRLF `.gitignore` and a CRLF note it drives `create_folder`, `write_file` create (empty and non-empty), `save_patch`, the `.gitignore` offer (decline, then append), the index build and a clean close, and `Settings::save_to`; every path outside `.serat/` other than the asked-for ones is byte-identical, every written file is UTF-8 with no added BOM and no bare LF in a CRLF file, a created note is exactly the caller's bytes with no Serat-only key or marker, what is new outside `.serat/` is a note, a folder or the `.gitignore` entry, `.serat/` holds only `index.db*` and JSON that parses, the vault reopens and re-indexes with `.serat/` deleted and every note unchanged, the settings file is UTF-8 TOML); `serat-vault/tests/obsidian_untouched.rs`; `serat-vault/src/patch_props.rs`; `serat-vault/tests/patch_corpus.rs`. Out of scope for P1: rename and move (P3, FR-VLT-09), delete, and the AI review-queue apply (P2): none of those writers exist yet. Not covered: the webview's own writes (none exist: the front end writes only through these commands) |
 | NFR-CMP-03 | COVERED | `serat-index/tests/open_or_rebuild.rs::an_absent_index_is_built_and_the_reason_says_so`, `::an_index_describing_a_tree_that_is_not_there_is_rebuilt`; `rebuild_equivalence.rs` |
@@ -359,17 +359,71 @@ New tests and the mutants that show each can fail (task #27):
 | `ipc-types` job | a field added to `AppClosing` in `contracts/ipc.rs`: regeneration leaves `M app/src/ipc/generated/AppClosing.ts` |
 | `app_writes_plain.rs` | `write_file` appends a `0xFF` byte to what the caller sent: fails ("Untitled.md is not UTF-8"). `write_file` prefixes `---\nserat-id: 1\n---\n`: fails (the created note is not exactly the caller's bytes; the Serat-only-markup scan is the second line of defence). `serat-vault` `.gitignore` append always writes `\n`: fails ("a bare LF in a CRLF .gitignore") |
 
-### The unsaved-input case (task #374): drafted, not written
+### The unsaved-input case (task #374): TC-198
 
-**TC-198** (NFR-REL-01, US-07; PRD v1.25's open question). **Planned: no test or code exists, and the bound is the owner's to set.**
+**TC-198** (NFR-REL-01, US-07; ADR-0016; PRD v1.27). The owner chose *"Save every 2 seconds"*, so typing not yet saved may be lost for at most 2 s. "Plus the time of a save already in progress" is our addition, not the owner's, and awaits the owner's confirmation (PRD v1.27). `bench/save-loss/tc198.mjs` drives the built application and its real webview on a temporary vault over WebDriver (`tauri-driver`; WebKitWebDriver on Linux, `msedgedriver` on Windows).
 
-- **Subject.** The built application with its real webview, on a temporary vault. A jsdom or vitest test cannot stand in: the kill has to take the webview and its unsaved buffer with it.
-- **Typing.** Open a note and type numbered tokens without pause: the gap between keys stays under the 1 s idle time, no blur, no save command, no close. Record the time of every token. Type for several times the bound, once it is set.
-- **Kill.** End every process of the application at once (`SIGKILL` on Linux, `TerminateProcess` on the process tree on Windows). Repeat at several instants, including just before and just after a save. A second arm suspends the processes first, for a freeze.
-- **Count.** Read the note from disk. Report the tokens lost, and the time from the oldest lost token to the kill.
-- **Must show.** The file is whole (never torn), holds an unbroken prefix of what was typed, and the oldest lost token is no older than **N seconds (open: the owner's answer)**, on every repetition, on Linux and Windows.
-- **Seen to fail.** On today's editor the loss should grow with the length of the typing, with no limit. That is read from the code and has not been run; the case must show it before the fix is accepted.
-- **Not covered by this case.** Text whose save was refused or is in conflict, and a table cell edit still held (ADR-0008 Amendment 2). Each waits on the same answer and needs its own arm.
+- **Typing.** Numbered tokens without pause: a gap of 900 ms or more between keys, which could let the 1 s idle save run, makes the trial invalid. No blur, save command or close. Each token's time is taken in the page, at the `keydown` that starts it.
+- **Kill.** Every process descended from the application is ended by its own id (`SIGKILL` on Linux, `Process.Kill` on Windows), at 3, 6, 7.3 and 12 s, as a save lands, and just before the next save is due. Two trials suspend all of them first (`SIGSTOP`, `NtSuspendProcess`), wait 4 s, check that the file did not change, then kill.
+- **Count.** The note is read from disk. It must be whole and hold an unbroken prefix of what was typed. Reported: tokens lost, the time from the oldest lost token to the kill or freeze, the longest save, and the save in progress at the kill. A save is timed in the page from its `fetch` to the answer.
+- **Control.** 1.5 s of typing and then a 2.5 s pause must lose nothing and show one save. Text lost is a FAIL; a save not seen means nothing was measured.
+- **Judging.** Each trial is held to 2 s, plus the time so far of a save in progress at the kill (none: zero), plus 50 ms for what the script cannot measure (the page is read a few ms before the kill). A torn file, a change while frozen or a loss over the bound is a FAIL. A pass over 2 s prints what it rests on: "within the resolution", "needs the save in progress (our addition)", or both, so these can be found if the owner says no to the addition. The loss is timed to just before the kill or freeze signal is sent, so it reads low by up to the time printed beside it ("signal sent, ms later"; through PowerShell on Windows); those notes allow for it, the FAIL rule does not. A trial with a save over 1 s, an idle-length gap between keys (the last one before the kill included) or a token not timed cannot pass (INVALID). Exit 1 for any FAIL, else 2 for any INVALID or a trial that could not run, else 0. Invented trials check these rules at every start (`--self-test` runs only them), among them a slow early save and a hung save, which the first version of the script let pass.
+- **Recording.** Every run of the script is recorded here or in the gate report, whatever it says; none is repeated until it passes. An INVALID because a save took over 1 s (the verdict prints the loss beside it) is a finding to explain, not a run to replace.
+- **Run.** Linux: `cargo build --release -p serat-app --bin serat`, then `xvfb-run -a node bench/save-loss/tc198.mjs --app <serat> --driver <tauri-driver>`. About 95 s. Windows: the manually started workflow `.github/workflows/save-loss.yml`, which can be started once it is on `main`.
+
+**Results (Linux, 4 shared cores, load average 7 to 12, webkit2gtk 2.52.6, 2026-12-31).** These runs were printed by the first version of the script, which held a trial to 2 s plus its longest save. By the rules above every verdict is the same: no save was over 0.23 s and no passing trial lost more than 2.01 s. The runs on 59ae04a, below, use the rules above.
+
+| Build | Oldest lost token at the kill | Lost | Verdict |
+|---|---|---|---|
+| `main` 5524ac7 | 3.0 to 12.1 s: the whole typing time, growing with it | every token | fails all 8 kill and freeze trials |
+| 58d0261 (task #374, **not merged**) | 0.06 to 2.01 s over three runs (24 kill and freeze trials); longest save 0.23 s | 1 to 20 tokens | passes, three runs of three |
+| 2abc81e (the same branch, later, with the retry after a failed write; **not merged**) | 0 to 1.82 s, one run (8 trials); longest save 0.06 s | 0 to 17 tokens | passes |
+
+**Margin, and the 2010 ms trial.** 58d0261 starts its save 2.0 s after the oldest unsent change, so a late timer is spent from the bound. One trial (kill at 6 s) lost 2010 ms. No save was running at the kill, as far as the record shows: two saves had started, about 2 and 4 s into the typing, and both had been answered (the longest took 27 ms); the third, due at about the moment of the kill, had not started when the page was read. So it is 10 ms over the 2 s, inside the 50 ms the script can resolve: not a pass by the strict words, and not shown to be a breach. The editor has since moved its timer to 1.8 s.
+
+**Results on 59ae04a** (`task/p1-374-save-failure-item` with `main` 7720228 merged, timer 1.8 s, **not merged into `main`**; release build of the app; same container). Every run of the script on this head (there were three; the first was the smoke run for the new columns):
+
+| Run | Load average at start and end (1 min) | Oldest lost token at the kill, 8 trials | Lost | Longest save | Verdict |
+|---|---|---|---|---|---|
+| 1 (first run of the new columns) | 6.4 and 6.0 | 0 to 1.43 s | 0 to 15 tokens | 48 ms | passes |
+| 2 | 1.5 and 3.3 | 0 to 1.43 s | 0 to 15 tokens | 42 ms | passes |
+| 3 | 3.3 and 4.0 | 0 to 1.44 s | 0 to 15 tokens | 21 ms | passes |
+
+No save was in progress at any kill, no pass rests on the resolution or on our addition, and the signal was sent within 8 ms of the reading. The runs are repeated on the head that is to merge: 9d8c458 changes the save made when another note is opened and adds one after a recreation.
+
+**Not shown.** Anything on Windows: the script and the workflow have never run there. A real keyboard or an input method (the keys are WebDriver's). A large note, a large vault or a slow disk, where a save takes longer. Loss of power or of the operating system. Text whose save was refused or is in conflict, and a table cell edit still held (ADR-0008 Amendment 2): the owner has not been asked, and each needs its own arm.
+
+### Typing while saves happen, with the backlinks pane open or a query block on screen (task #374): TC-208
+
+**TC-208** (NFR-PRF-02, FR-NAV-08; ADR-0016, ADR-0019). Asked for by the architect: with a save every 2 s, each save's `index://changed` makes the backlinks pane read its list again. The `real-ipc` arm of `bench/editor-latency` delivered no events until now; the bridge (`editor_ipc_bridge`) now hands them to the page by a long poll. The new arm (TC-208 in `nfr-prf-02-real-ipc.spec.ts`) types 500 keys 100 ms apart with no pause, strict and swept, on a note with 679 inbound links (679 source notes, one link each), with the pane reading ("open") and with no note restored ("closed": P1 has no command that hides the pane). Limits unchanged: at least 95% of keys in the first frame. It also requires the note on disk to hold the typed text, and at least 15 saves that were not refused in each cadence, so a build that does not save while typing (`main`) prints its figures and fails. A third arm types on a line with a query block on screen under it (`from folder:"rows" select status, due, priority, owner`, 100 notes, backlinks pane closed), because every index change runs each visible block again; its line says how many times the query ran and how many runs were refused, and the arm fails if a cadence with index events saw no answered run, or if the table has left the screen by the end of the typing. Report only, as the rest of the job is (`continue-on-error`).
+
+**Results on the first head, 58d0261, before the pane was changed (headless Chromium, the same Linux container, 4 cores, load average 5 to 15, two rounds, controls not run). Keys over budget out of 500, strict and swept.**
+
+| Build | Pane open | Longest frame, pane open | Pane closed |
+|---|---|---|---|
+| `main` 5524ac7 (no save happens while typing) | 21 and 6; 27 and 14 | 50 ms or less | 8 and 16; 5 and 10 |
+| 58d0261 (task #374, not merged) | 132 and 127; 102 and 99 (**fails**, 74 to 80% in the first frame) | 0.70 to 1.45 s | 20 and 59; 5 and 10 |
+
+On 58d0261 each save brought about two events (47 to 54 saves, 89 to 108 events a run), and with the pane open each event read the list again (89 to 108 reads). Under this load the harness calls most other runs INDETERMINATE, and one pane-closed run on 58d0261 failed (88.2%), so these are not budget evidence; the pane-open failure is far outside that spread. Not shown: any reference machine, Windows or WebView2, Tauri's own transport, and whether leaving an unchanged list alone is enough (the read itself would remain).
+
+**Results on 59ae04a** (against `main` 7720228; the builds took turns, arm by arm; 500 keys, strict and swept; release bench bundles, debug build of the bridge, as the CI job builds it). The harness controls passed before and after (66 of 66). Each cell: keys over budget, strict and swept; then the harness's verdicts, and the 1-minute load over the two cadences.
+
+| Round | Arm | `main` 7720228 | 59ae04a |
+|---|---|---|---|
+| 1 (machine busy) | pane closed | 10 and 8; INDETERMINATE, PASS; load 3.6 to 2.6 | 35 and 56; INDETERMINATE twice; load 2.6 to 8.9 |
+| 1 | pane open | 70 and 45; FAIL twice; load 9.2 to 6.6 | 32 and 3; INDETERMINATE twice; load 6.3 to 2.5 |
+| 1 | query block | no figures (harness error) | no figures (harness error) |
+| 2 (machine quiet) | pane closed | 0 and 0; PASS; load 0.7 to 0.2 | 0 and 0; PASS; load 0.3 to 0.7 |
+| 2 | pane open | 1 and 0; PASS; load 0.8 to 0.2 | 1 and 0; PASS; load 0.3 to 0.8 |
+| 2 | query block | 2 and 2; PASS; load 1.1 to 0.2 | 2 and 1; PASS; load 2.4 to 1.2 |
+
+- **Round 1's query arm is not a product result.** The query written into the spec was not valid SQ (`table ... from "rows"`; the language has `from folder:"rows" select ...`), so neither build drew a table. It was corrected between the rounds; that arm therefore has one round.
+- **In round 2** 59ae04a made 29 to 31 saves and 58 to 61 events a cadence; with the pane open the list was read 58 and 61 times, and with the query block on screen the query ran 58 and 60 times. No frame was longer than 1.5 refresh intervals on either build.
+- **`main` saves nothing while typing**, so its tests fail on the 15-save minimum, as intended; its frame figures are still the comparison.
+- **Round 1** is recorded because it was run. Its worst figures on both builds came at the higher loads, and it is not budget evidence. With the pane closed and similar starting loads in the strict cadence (3.6 for `main`, 2.6 for 59ae04a), 59ae04a had 35 late keys and `main` 10; the load rose during the 59ae04a run, and the quiet round shows no difference.
+- **Not shown:** WebView2 or Windows, Tauri's own transport (headless Chromium with a bridge process), the reference machine, a slow disk, a larger query result, more than one visible query block. **A table drawn again is not measured:** the answer never changed, so `queryBlock.ts` returned early (`signature === shown`), and the arm measures the query and its answer arriving. The draw of a changed table is measured by `sq-fresh-500` in `nfr-prf-02-sq-widget.spec.ts`, with a mocked query.
+
+The editor head has since moved to 9d8c458 (deleted notes, wording, the save made when another note is opened, a save after a recreation); nothing here was measured on it. The runs are repeated on the head that is to merge.
 
 ## P2 coverage
 

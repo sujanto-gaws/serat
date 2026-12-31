@@ -156,6 +156,8 @@ export interface OpenOptions {
   ipcBridge?: string;
   /** The per-run token the bridge printed on its READY line; sent as `x-serat-bridge-token`. */
   ipcToken?: string;
+  /** `window.__SERAT_BOOT__.open`: the note the shell restores, so that its panes have a path to read. */
+  bootOpen?: string;
   /** With a bridge: the note's vault path and its real content hash (from `read_file`). */
   note?: { path: string; hash: string };
 }
@@ -178,6 +180,7 @@ export async function openNoteForLatencyTest(page: Page, options: OpenOptions = 
     await page.addInitScript({ content: `window.__SERAT_IPC_BRIDGE__ = ${JSON.stringify(options.ipcBridge)}; window.__SERAT_IPC_BRIDGE_TOKEN__ = ${JSON.stringify(options.ipcToken ?? "")};` });
   }
   await page.addInitScript({ content: TAURI_STUB });
+  if (options.bootOpen) await page.addInitScript({ content: `window.__SERAT_BOOT__.open = ${JSON.stringify(options.bootOpen)};` });
   // Starvation repro for the harness (task #202): SERAT_CPU_THROTTLE=6 slows the page 6x. Never set in CI.
   const throttle = Number(process.env.SERAT_CPU_THROTTLE ?? "1");
   if (throttle > 1) await (await page.context().newCDPSession(page)).send("Emulation.setCPUThrottlingRate", { rate: throttle });
