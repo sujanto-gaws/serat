@@ -40,6 +40,7 @@ import SettingsNotice from "@/settings/SettingsNotice.vue";
 import NotLocalFiles from "@/hydrate/NotLocalFiles.vue";
 import OnlineOnlyPane from "@/hydrate/OnlineOnlyPane.vue";
 import { useHydrationStore } from "@/stores/hydration";
+import type { AssetHit } from "@/panes/hitPlace";
 import { onHydrating } from "@/ipc/client";
 import ExtractionNotice from "@/extraction/ExtractionNotice.vue";
 import { registerTreeInsertLink, TREE_INSERT_LINK_ID } from "@/tree/insertLinkCommand";
@@ -63,7 +64,11 @@ let unlistenHydrating: UnlistenFn | null = null;
 /** Bumped by every open: a finished download of a superseded one opens nothing. */
 let openSeq = 0;
 /** Where the file being downloaded was to be opened (backlink, search hit, switcher heading). */
-let pendingTarget: { block: BlockLocation | null; heading: SwitcherHeading } = { block: null, heading: null };
+let pendingTarget: { block: BlockLocation | null; heading: SwitcherHeading; asset: AssetHit | null } = {
+  block: null,
+  heading: null,
+  asset: null,
+};
 /** Downloaded for the current open: still not local after that offers Download, it never loops. */
 let downloaded: string | null = null;
 const editorRef = ref<InstanceType<typeof CodeMirrorEditor> | null>(null);
@@ -72,6 +77,8 @@ let unlistenVaultOpened: UnlistenFn | null = null;
 const searchOpen = ref(false);
 /** The PDF/image open in place of the editor (binary-viewers.md); null = the editor shows. */
 const viewing = ref<string | null>(null);
+/** The search hit the viewer was last opened at: a new object per open, so the same hit lands again. */
+const viewerHit = ref<AssetHit | null>(null);
 const editorDirty = ref(false);
 /** "Updated externally" in the status strip for 3 s after a disjoint external edit was merged
  * into unsaved work (external-change-notice.md, outcome table). */
@@ -195,32 +202,35 @@ function closeSearch(): void {
 /**
  * Opens `path` in the editor, optionally at a located block (backlinks and
  * search jump-to-block). The previous note's unsaved edits are flushed first by
- * `loadNote`; if they cannot be saved the note is not replaced.
+ * `loadNote`; if they cannot be saved the note is not replaced. An `asset`
+ * hit opens in the viewer pane whatever its format (FR-BIN-06, FR-BIN-19).
  */
 async function openNote(
   path: string,
   block: BlockLocation | null = null,
   heading: SwitcherHeading = null,
+  asset: AssetHit | null = null,
 ): Promise<string | null> {
   const waiting = hydration.pane;
   if (waiting?.path === path && waiting.phase === "downloading") {
     // Already on its way (or being read on arrival): only where to land changes. Bumping `openSeq` here
     // would discard that read and leave the pane waiting for ever.
-    pendingTarget = { block, heading };
+    pendingTarget = { block, heading, asset };
     return null;
   }
   const seq = ++openSeq;
   downloaded = null;
-  pendingTarget = { block, heading };
-  if (waiting?.path === path) {
+  pendingTarget = { block, heading, asset };
+  // Nothing to fetch for a format with no viewer: its pane says so without the file's bytes.
+  if (waiting?.path === path && (asset === null || isViewerPath(path))) {
     // Opening it again is an explicit open: one download, not a second one while it runs.
     void startDownload(path);
     return null;
   }
   if (waiting) hydration.close();
-  if (isViewerPath(path)) {
+  if (asset !== null || isViewerPath(path)) {
     // FR-BIN-11/12: a PDF or image opens in the viewer; the editor (and its buffer) stay mounted.
-    viewing.value = path;
+    showInViewer(path);
     return null;
   }
   if ((viewing.value !== null || waiting) && path === store.openNote) {
@@ -243,6 +253,14 @@ async function openNote(
     return text;
   }
   return readIntoEditor(path, seq);
+}
+
+/** The viewer pane for `path`, at `pendingTarget`'s hit if it has one. */
+function showInViewer(path: string): void {
+  const hit = pendingTarget.asset;
+  viewing.value = path;
+  viewerHit.value = hit && { ...hit };
+  if (hit?.place && hit.approximate) store.setMark("approximate location \u2014 this file has changed since it was indexed");
 }
 
 /** The ordinary open: `read_file` without `hydrate`, then install the buffer at `pendingTarget`. */
@@ -298,8 +316,8 @@ async function startDownload(path: string, size: number | null = null): Promise<
   // `true` only while this is still the pane waited on: every other open closes or replaces it.
   if (!(await hydration.download(path, size))) return;
   downloaded = path;
-  if (isViewerPath(path)) {
-    viewing.value = path;
+  if (pendingTarget.asset !== null || isViewerPath(path)) {
+    showInViewer(path);
     hydration.reset(); // the viewer mounts afresh and reads `asset_info`
     return;
   }
@@ -328,7 +346,7 @@ function openListed(path: string, size: number): void {
   }
   ++openSeq;
   downloaded = null;
-  pendingTarget = { block: null, heading: null };
+  pendingTarget = { block: null, heading: null, asset: null };
   void startDownload(path, size);
 }
 
@@ -369,10 +387,13 @@ watch(
   },
 );
 
-/** A backlink or search hit: with a block it would have put the caret in the editor. */
-async function openFromPane(hit: { path: string; block: BlockLocation | null }): Promise<void> {
-  await openNote(hit.path, hit.block);
-  if (hit.block && hydration.pane) {
+/** A backlink or search hit: one that names a place takes focus to it. */
+async function openFromPane(hit: { path: string; block: BlockLocation | null; asset?: AssetHit | null }): Promise<void> {
+  await openNote(hit.path, hit.block, null, hit.asset ?? null);
+  if (hit.asset?.place) {
+    await nextTick();
+    focusDocument();
+  } else if (hit.block && hydration.pane) {
     await nextTick();
     onlineOnlyRef.value?.focus();
   }
@@ -875,6 +896,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         ref="viewerRef"
         v-if="viewing !== null && !hydration.pane"
         :path="viewing"
+        :hit="viewerHit"
         @not-local="onViewerNotLocal"
         @open-note="(p: string) => openNote(p)"
         @reveal="treeRef?.focusTree()"

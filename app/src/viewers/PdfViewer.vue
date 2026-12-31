@@ -105,6 +105,11 @@ function goTo(n: number): void {
   void draw();
 }
 
+/** A search hit's page: the last one if the file is now shorter. Until the file arrives, `startPage` covers it. */
+function showPage(n: number): void {
+  if (doc.value) goTo(Math.min(n, numPages.value));
+}
+
 function commitField(): void {
   goTo(Number(pageField.value.trim() === "" ? NaN : pageField.value));
 }
@@ -151,7 +156,7 @@ onBeforeUnmount(() => {
   doc.value?.destroy();
 });
 watch(() => props.path, () => void open());
-defineExpose({ goTo });
+defineExpose({ goTo, showPage });
 </script>
 
 <template>

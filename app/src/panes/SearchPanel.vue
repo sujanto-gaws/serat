@@ -6,6 +6,7 @@
   - A not-`Ready` index replaces the results entirely ("Building the index"),
     and the pending query re-runs when the index changes.
   - Snippets are split on the match delimiters into text nodes; never innerHTML.
+  - A hit in a sidecar or in a binary's extracted text says where it is (FR-NAV-08, FR-BIN-06).
 -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
@@ -13,6 +14,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { defaultPaneIpc, type PaneIpcAdapter } from "@/ipc/paneAdapter";
 import type { BlockLocation } from "@/ipc/generated/BlockLocation";
 import type { SearchHit } from "@/ipc/generated/SearchHit";
+import { APPROXIMATE_FILE, assetHitOf, placeText, type AssetHit } from "@/panes/hitPlace";
 import { CASE_SENSITIVE_HINT, checkQuery, SECOND_FILTER_MESSAGE, UNBALANCED_QUOTE_MESSAGE } from "@/panes/searchQuery";
 import { folderOf, plainSnippet, splitSnippet, titleOf } from "@/panes/text";
 
@@ -37,7 +39,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   // `newTab` is carried for the contract's sake; there are no tabs in P1, so hosts ignore it.
-  open: [payload: { path: string; block: BlockLocation | null; newTab: boolean }];
+  open: [payload: { path: string; block: BlockLocation | null; asset: AssetHit | null; newTab: boolean }];
   close: [];
 }>();
 
@@ -188,7 +190,32 @@ function removeFilter(): void {
 }
 
 function openHit(hit: SearchHit, newTab: boolean): void {
-  emit("open", { path: hit.path, block: hit.location?.kind === "note" ? hit.location : null, newTab });
+  const block = hit.location?.kind === "note" ? hit.location : null;
+  // A block in a sidecar is opened in the sidecar, where the text is; the row names the asset.
+  const path = block ? (hit.sidecar_path ?? hit.path) : hit.path;
+  emit("open", { path, block, asset: assetHitOf(hit), newTab });
+}
+
+/** Where in an asset the hit is; `null` for a note's own hit and for a property-only one. */
+function placeOf(hit: SearchHit): string | null {
+  if (hit.location?.kind === "asset") return placeText(hit.location);
+  return hit.location && hit.sidecar_path !== null ? "Metadata note" : null;
+}
+
+function approximateText(hit: SearchHit): string | null {
+  if (hit.changed_since_indexed !== true) return null;
+  return hit.location?.kind === "asset" ? APPROXIMATE_FILE : "approximate \u2014 this note has changed since it was indexed";
+}
+
+function rowName(hit: SearchHit): string {
+  const place = placeOf(hit);
+  const approximate = approximateText(hit);
+  return (
+    titleOf(hit.path, hit.title) +
+    (place ? `, ${place}` : "") +
+    (hit.snippet ? `: ${plainSnippet(hit.snippet)}` : "") +
+    (approximate ? `, ${approximate}` : "")
+  );
 }
 
 function onResultsKeydown(event: KeyboardEvent): void {
@@ -331,7 +358,7 @@ defineExpose({ input, run, focus });
             role="listitem"
             class="serat-hit"
             :class="{ 'serat-hit-focused': i === focusedIndex }"
-            :aria-label="titleOf(hit.path, hit.title) + (hit.snippet ? ': ' + plainSnippet(hit.snippet) : '') + (hit.changed_since_indexed === true ? ', approximate — this note has changed since it was indexed' : '')"
+            :aria-label="rowName(hit)"
             @click="moveTo(i); openHit(hit, false)"
           >
             <div class="serat-hit-head">
@@ -339,6 +366,7 @@ defineExpose({ input, run, focus });
               <span v-if="hit.kind === 'asset'" class="serat-hit-kind">{{ hit.mime ?? "file" }}</span>
               <span class="serat-hit-folder">{{ folderOf(hit.path) }}</span>
             </div>
+            <div v-if="placeOf(hit)" class="serat-hit-place" data-testid="hit-place">{{ placeOf(hit) }}</div>
             <div v-if="hit.snippet" class="serat-hit-snippet">
               <template v-for="(seg, k) in splitSnippet(hit.snippet)" :key="k"
                 ><b v-if="seg.match">{{ seg.text }}</b
@@ -346,8 +374,8 @@ defineExpose({ input, run, focus });
               >
             </div>
             <div v-else-if="view.filter" class="serat-hit-field">{{ view.filter.slice(1, -1).replace(':', ': ') }}</div>
-            <div v-if="hit.changed_since_indexed === true" class="serat-hit-approx" data-testid="hit-approximate">
-              approximate — this note has changed since it was indexed
+            <div v-if="approximateText(hit)" class="serat-hit-approx" data-testid="hit-approximate">
+              {{ approximateText(hit) }}
             </div>
           </div>
         </div>
@@ -390,7 +418,9 @@ defineExpose({ input, run, focus });
   font-size: 11px;
   color: var(--serat-text-secondary);
 }
+.serat-hit-place,
 .serat-hit-approx {
+  overflow-wrap: anywhere;
   font-size: 11px;
   color: var(--serat-text-secondary);
 }
