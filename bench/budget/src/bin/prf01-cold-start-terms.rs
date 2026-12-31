@@ -15,9 +15,15 @@
 //! ```text
 //! cargo run --release -p budget --bin prf01-cold-start-terms
 //! ```
+//!
+//! `--split` (task #219, TC-248) takes 20 starts of Serat in turn with 20 of an empty
+//! page (`prf01-empty-page`, built beforehand) and also prints what `S_shell` and
+//! `S_settle` are made of. `--split --out <file>` writes one file that holds the whole
+//! run, with no path, user name or note name in it. Reported only (ADR-0019).
 
 use std::process::ExitCode;
 
+use budget::split::Context;
 use budget::{Samples, ensure_vault, median_duration};
 use std::time::Duration;
 
@@ -45,7 +51,32 @@ fn report_line(name: &str, xs: &[f64]) {
     );
 }
 
+/// `--split` and `--out <file>`.
+fn options(
+    mut args: impl Iterator<Item = String>,
+) -> Result<(bool, Option<std::path::PathBuf>), String> {
+    let (mut split, mut out) = (false, None);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--split" => split = true,
+            "--out" => out = Some(args.next().ok_or("--out needs a file")?.into()),
+            other => return Err(format!("unknown argument {other}")),
+        }
+    }
+    if out.is_some() && !split {
+        return Err("--out is only for --split".to_owned());
+    }
+    Ok((split, out))
+}
+
 fn main() -> ExitCode {
+    let (split_wanted, out) = match options(std::env::args().skip(1)) {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("prf01-cold-start-terms: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
     let vault = match ensure_vault("20k") {
         Ok(v) => v,
         Err(e) => {
@@ -55,7 +86,18 @@ fn main() -> ExitCode {
     };
 
     let iterations = 20;
-    let traces = match budget::subject::cold_start_traces(&vault.path, iterations) {
+    let mut context =
+        split_wanted.then(|| Context::detect("20k", &vault.digest));
+    let mut turns = Vec::new();
+    let taken = if split_wanted {
+        budget::split::run_series(&vault.path, iterations).map(|series| {
+            turns = series;
+            turns.iter().filter_map(|t| t.serat.clone()).collect()
+        })
+    } else {
+        budget::subject::cold_start_traces(&vault.path, iterations)
+    };
+    let traces: Vec<_> = match taken {
         Ok(t) => t,
         Err(e) => {
             if let Some(code) = budget::subject::absent_app_exit(&e) {
@@ -205,6 +247,23 @@ fn main() -> ExitCode {
             "prf01-cold-start-terms: could not write {}: {e}",
             out_path.display()
         ),
+    }
+
+    if let Some(context) = &mut context {
+        context.after = budget::split::environment_now();
+        print!("{}", budget::split::text(&turns));
+        if let Some(out) = out {
+            let doc = budget::split::document(context, &turns);
+            let body = serde_json::to_string_pretty(&doc).unwrap_or_else(|_| doc.to_string());
+            if let Err(e) = std::fs::write(&out, body + "\n") {
+                eprintln!(
+                    "prf01-cold-start-terms: could not write {}: {e}",
+                    out.display()
+                );
+                return ExitCode::FAILURE;
+            }
+            println!("the run is in {}", out.display());
+        }
     }
 
     ExitCode::SUCCESS

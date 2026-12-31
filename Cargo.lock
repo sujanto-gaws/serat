@@ -378,6 +378,8 @@ dependencies = [
  "serat-parse",
  "serat-sq",
  "serat-vault",
+ "serde_json",
+ "tauri",
  "tempfile",
  "vaultgen",
  "zip",

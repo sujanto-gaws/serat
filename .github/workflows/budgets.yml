@@ -34,6 +34,11 @@ on:
         description: "Diagnostic only, gates nothing: run just the NFR-PRF-01 app launches with per-launch WebView2 data folders"
         type: boolean
         default: false
+      # Task #219 (NFR-PRF-01, RISK-016). Report only: adds the prf01-split-linux job.
+      prf01_split:
+        description: "Report only, gates nothing: the split of S_shell and S_settle on Linux (task #219)"
+        type: boolean
+        default: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -964,6 +969,33 @@ jobs:
           name: editor-latency-real-ipc
           path: bench/editor-latency/out/
           if-no-files-found: ignore
+
+  # Task #219, TC-248 (NFR-PRF-01, NFR-PRF-08, RISK-016; ADR-0014, ADR-0019). Started by hand only
+  # (input prf01_split), REPORT ONLY, asserts nothing and is not in budgets-gate. It runs the very
+  # script the owner is asked to run, on a virtual display, so that its file can be read first.
+  # The display draws in software: no number here says anything about the owner's graphics card.
+  prf01-split-linux:
+    name: "NFR-PRF-01 · split of S_shell and S_settle on Linux (by hand, report only)"
+    if: ${{ inputs.prf01_split }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Tauri's Linux build dependencies and a virtual display
+        timeout-minutes: 55
+        uses: ./.github/actions/apt-install
+        with:
+          packages: libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev xvfb
+      - uses: dtolnay/rust-toolchain@1.92
+      - uses: Swatinem/rust-cache@v2
+      - name: The owner's command, on a virtual display
+        timeout-minutes: 30
+        run: xvfb-run -a sh bench/budget/owner-cold-start.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prf01-split-linux
+          path: serat-cold-start.json
+          if-no-files-found: error
 
   # A job skipped because a `needs` failed (build-app failing skips the three
   # app-driving jobs) is reported as skipped, and branch protection treats a skipped

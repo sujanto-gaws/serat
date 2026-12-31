@@ -1,0 +1,10 @@
+#!/bin/sh
+# The one run that splits Serat's start on a Linux computer (task #219, NFR-PRF-01,
+# RISK-016, TC-248). Builds two programs, starts each 20 times in turn and writes one file,
+# serat-cold-start.json, at the top of the repository. It holds no path, user name or note
+# name. Reported only.
+set -eu
+cd "$(dirname "$0")/../.."
+cargo build --release -p serat-app
+cargo build --release -p budget --features empty-page --bin prf01-empty-page
+cargo run --release -p budget --bin prf01-cold-start-terms -- --split --out serat-cold-start.json
