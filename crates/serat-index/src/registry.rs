@@ -12,7 +12,7 @@
 //! vault's largest type held a queued save past NFR-PRF-03). The mark is on disk, so an
 //! interrupted re-coercion is finished by the next writer.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -27,6 +27,17 @@ struct Active {
     spec: Arc<TypeSpec>,
     hash: Arc<str>,
 }
+
+/// The declaration in force for one name.
+pub(crate) const SPEC: &str = "SELECT spec_json FROM types WHERE name = ?1 AND active = 1";
+/// The names that have a declaration in force.
+pub(crate) const ACTIVE_NAMES: &str = "SELECT name FROM types WHERE active = 1 ORDER BY name";
+/// A note's own values of one key.
+pub(crate) const NOTE_VALUES: &str =
+    "SELECT val_text, val_num IS NULL, val_date IS NULL, val_bool IS NULL
+       FROM fields WHERE note_id = ?1 AND key = ?2 AND on_task = 0 ORDER BY id";
+/// Whether a type is being re-coerced.
+pub(crate) const STALE: &str = "SELECT 1 FROM types_stale WHERE name = ?1";
 
 /// How many notes one re-coercion transaction covers.
 pub(crate) const STEP_NOTES: usize = 512;
@@ -77,7 +88,7 @@ pub struct TypeNote {
     pub problems: Vec<String>,
 }
 
-fn json_error(err: serde_json::Error) -> IndexError {
+pub(crate) fn json_error(err: serde_json::Error) -> IndexError {
     IndexError::Corrupt {
         message: format!("a stored declaration could not be read: {err}"),
     }
@@ -421,7 +432,7 @@ pub(crate) fn rename(
 }
 
 fn stale(conn: &Connection, name: &str) -> Result<bool, IndexError> {
-    conn.prepare_cached("SELECT 1 FROM types_stale WHERE name = ?1")
+    conn.prepare_cached(STALE)
         .map_err(sqlite)?
         .exists([name])
         .map_err(sqlite)
@@ -464,91 +475,198 @@ pub(crate) fn check(
     Ok(Staleness::Current)
 }
 
-/// What the note at `path`'s type says is wrong with it (FR-STR-01). Read from `types`
-/// and `fields`; task-line fields are not the note's and are not looked at. Nothing is
-/// reported for a type that is being re-coerced.
+/// What the note at `path`'s type says is wrong with it (FR-STR-01), all of it and
+/// uncut. Read from `types` and `fields`; task-line fields are not the note's and are
+/// not looked at. Nothing is reported for a type that is being re-coerced, or for a type
+/// note.
 pub(crate) fn violations(conn: &Connection, path: &str) -> Result<Vec<Violation>, IndexError> {
     // One snapshot for every statement: a save between two of them would report a
     // field missing that neither version of the note lacks.
     let tx = conn.unchecked_transaction().map_err(sqlite)?;
-    violations_in(&tx, path)
-}
-
-fn violations_in(conn: &Connection, path: &str) -> Result<Vec<Violation>, IndexError> {
-    let note: Option<(i64, Option<String>)> = conn
+    let note: Option<(i64, Option<String>)> = tx
         .prepare_cached("SELECT id, type FROM notes WHERE path = ?1")
         .map_err(sqlite)?
         .query_row([path], |row| Ok((row.get(0)?, row.get(1)?)))
         .optional()
         .map_err(sqlite)?;
-    let Some((note_id, Some(written))) = note else {
-        return Ok(Vec::new());
-    };
-    let registry = Registry::load(conn)?;
-    let Some(spec) = registry.type_spec(&written) else {
-        let folded = fold_case(&written);
-        return Ok(registry
-            .active
-            .keys()
-            .find(|name| fold_case(name) == folded)
-            .map(|declared| Violation::TypeCase {
-                written: written.clone(),
-                declared: declared.clone(),
-            })
-            .into_iter()
-            .collect());
-    };
-    if stale(conn, &written)? {
-        return Ok(Vec::new());
+    let mut found = Found::new(usize::MAX, usize::MAX);
+    if let Some((note_id, written)) = note {
+        assess(&tx, note_id, written.as_deref(), &mut found)?;
+    }
+    Ok(found.kept)
+}
+
+/// The violations kept so far, and how many there are.
+pub(crate) struct Found {
+    pub(crate) kept: Vec<Violation>,
+    pub(crate) total: u64,
+    /// At most this many are kept; the rest are only counted.
+    keep: usize,
+    /// A value is cut to this many characters.
+    value_chars: usize,
+}
+
+impl Found {
+    pub(crate) fn new(keep: usize, value_chars: usize) -> Self {
+        Self {
+            kept: Vec::new(),
+            total: 0,
+            keep,
+            value_chars,
+        }
     }
 
-    let mut select = conn
-        .prepare_cached(
-            "SELECT val_text, val_num IS NULL, val_date IS NULL, val_bool IS NULL
-               FROM fields WHERE note_id = ?1 AND key = ?2 AND on_task = 0 ORDER BY id",
-        )
+    fn room(&self) -> usize {
+        self.keep - self.kept.len()
+    }
+
+    fn push(&mut self, violation: impl FnOnce() -> Violation) {
+        self.total += 1;
+        if self.room() > 0 {
+            self.kept.push(violation());
+        }
+    }
+}
+
+/// The first `chars` characters of `text`.
+pub(crate) fn cut(text: &str, chars: usize) -> &str {
+    text.char_indices()
+        .nth(chars)
+        .map_or(text, |(end, _)| &text[..end])
+}
+
+/// Whether, and against what, a note was checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Assessed {
+    /// No `type`, or no declaration of that name in force.
+    Undeclared,
+    Checked,
+    /// The type is being re-coerced: nothing was looked at.
+    Updating,
+    /// A type note is not checked against a type.
+    TypeNote,
+}
+
+/// Check the note `note_id`, of type `written`, against the declaration in force. Only
+/// that declaration is read. The caller owns the read transaction: these are several
+/// statements.
+pub(crate) fn assess(
+    conn: &Connection,
+    note_id: i64,
+    written: Option<&str>,
+    found: &mut Found,
+) -> Result<Assessed, IndexError> {
+    let Some(written) = written else {
+        return Ok(Assessed::Undeclared);
+    };
+    if written == TYPE_NOTE {
+        return Ok(Assessed::TypeNote);
+    }
+    let json: Option<String> = conn
+        .prepare_cached(SPEC)
+        .map_err(sqlite)?
+        .query_row([written], |row| row.get(0))
+        .optional()
         .map_err(sqlite)?;
-    let mut found = Vec::new();
-    for field in &spec.fields {
-        let rows = select
-            .query_map(params![note_id, field.name], |row| {
-                let untyped = match field.kind {
-                    ScalarKind::Text => false,
-                    ScalarKind::Number => row.get(1)?,
-                    ScalarKind::Date => row.get(2)?,
-                    ScalarKind::Boolean => row.get(3)?,
-                };
-                Ok((row.get::<_, String>(0)?, untyped))
-            })
-            .map_err(sqlite)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(sqlite)?;
-        let name = || field.name.clone();
-        if rows.is_empty() && field.required {
-            found.push(Violation::Missing { field: name() });
-        }
-        if !field.list && rows.len() > 1 {
-            found.push(Violation::SeveralValues {
-                field: name(),
-                count: u32::try_from(rows.len()).unwrap_or(u32::MAX),
-            });
-        }
-        for (value, untyped) in rows {
-            if untyped {
-                found.push(Violation::NotCoercible {
-                    field: name(),
-                    value,
-                    expected: field.kind,
+    let Some(json) = json else {
+        let folded = fold_case(written);
+        let mut stmt = conn.prepare_cached(ACTIVE_NAMES).map_err(sqlite)?;
+        let mut rows = stmt.query([]).map_err(sqlite)?;
+        while let Some(row) = rows.next().map_err(sqlite)? {
+            let declared: String = row.get(0).map_err(sqlite)?;
+            if fold_case(&declared) == folded {
+                found.push(|| Violation::TypeCase {
+                    written: written.to_owned(),
+                    declared,
                 });
-            } else if field.values.as_ref().is_some_and(|v| !v.contains(&value)) {
-                found.push(Violation::NotInValues {
-                    field: name(),
-                    value,
+                break;
+            }
+        }
+        return Ok(Assessed::Undeclared);
+    };
+    if stale(conn, written)? {
+        return Ok(Assessed::Updating);
+    }
+    #[cfg(test)]
+    pause::at(pause::Point::AfterStaleCheck);
+    let spec: TypeSpec = serde_json::from_str(&json).map_err(json_error)?;
+
+    let mut select = conn.prepare_cached(NOTE_VALUES).map_err(sqlite)?;
+    for field in &spec.fields {
+        // A set: a long enumeration against a long list must not be their product.
+        let allowed: Option<HashSet<&str>> = field
+            .values
+            .as_ref()
+            .map(|values| values.iter().map(String::as_str).collect());
+        // The wrong values that may be kept. `SeveralValues` precedes them and needs the
+        // count of rows, so they wait; a value is only copied, cut, if it can be kept.
+        let mut wrong = Vec::new();
+        let mut wrong_total = 0u64;
+        let mut count = 0u32;
+        let mut rows = select.query(params![note_id, field.name]).map_err(sqlite)?;
+        while let Some(row) = rows.next().map_err(sqlite)? {
+            count = count.saturating_add(1);
+            let untyped: bool = match field.kind {
+                ScalarKind::Text => false,
+                ScalarKind::Number => row.get(1).map_err(sqlite)?,
+                ScalarKind::Date => row.get(2).map_err(sqlite)?,
+                ScalarKind::Boolean => row.get(3).map_err(sqlite)?,
+            };
+            // Borrowed from SQLite: the literal may be as long as the note.
+            let literal = row
+                .get_ref(0)
+                .map_err(sqlite)?
+                .as_str()
+                .map_err(|e| sqlite(e.into()))?;
+            if !untyped && allowed.as_ref().is_none_or(|a| a.contains(literal)) {
+                continue;
+            }
+            wrong_total += 1;
+            if wrong.len() < found.room() {
+                let value = cut(literal, found.value_chars).to_owned();
+                let kind = field.kind;
+                let field = field.name.clone();
+                wrong.push(if untyped {
+                    Violation::NotCoercible {
+                        field,
+                        value,
+                        expected: kind,
+                    }
+                } else {
+                    Violation::NotInValues { field, value }
                 });
             }
         }
+        if count == 0 && field.required {
+            found.push(|| Violation::Missing {
+                field: field.name.clone(),
+            });
+        }
+        if !field.list && count > 1 {
+            found.push(|| Violation::SeveralValues {
+                field: field.name.clone(),
+                count,
+            });
+        }
+        wrong.truncate(found.room());
+        found.total += wrong_total;
+        found.kept.append(&mut wrong);
     }
-    Ok(found)
+    Ok(Assessed::Checked)
+}
+
+/// Why a type note is not in force although nothing in it was refused. `shadowed`: its
+/// declaration is valid and not the active one.
+pub(crate) fn derived_problem(name: &str, shadowed: bool) -> Option<String> {
+    if name == TYPE_NOTE {
+        Some(format!("the name `{TYPE_NOTE}` is reserved"))
+    } else if shadowed {
+        Some(format!(
+            "another type note with a lower path declares `{name}`"
+        ))
+    } else {
+        None
+    }
 }
 
 /// Every type note, by path, with its problems. A valid declaration that is not in
@@ -571,18 +689,53 @@ pub(crate) fn type_notes(conn: &Connection) -> Result<Vec<TypeNote>, IndexError>
             active: row.get(2).map_err(sqlite)?,
             problems: serde_json::from_str(&problems).map_err(json_error)?,
         };
-        if note.name == TYPE_NOTE {
-            note.problems
-                .push(format!("the name `{TYPE_NOTE}` is reserved"));
-        } else if row.get(4).map_err(sqlite)? {
-            note.problems.push(format!(
-                "another type note with a lower path declares `{}`",
-                note.name
-            ));
+        if let Some(problem) = derived_problem(&note.name, row.get(4).map_err(sqlite)?) {
+            note.problems.push(problem);
         }
         found.push(note);
     }
     Ok(found)
+}
+
+/// A place for a test to commit a change between two statements of one read.
+#[cfg(test)]
+pub(crate) mod pause {
+    use std::cell::RefCell;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Point {
+        AfterNoteRead,
+        AfterStaleCheck,
+    }
+
+    type Armed = Option<(Point, Box<dyn FnOnce()>)>;
+
+    thread_local! {
+        static ARMED: RefCell<Armed> = const { RefCell::new(None) };
+    }
+
+    /// Run `f` once, when this thread next reaches `point`.
+    pub(crate) fn arm(point: Point, f: impl FnOnce() + 'static) {
+        ARMED.with(|armed| *armed.borrow_mut() = Some((point, Box::new(f))));
+    }
+
+    pub(crate) fn armed() -> bool {
+        ARMED.with(|armed| armed.borrow().is_some())
+    }
+
+    pub(crate) fn at(point: Point) {
+        let run = ARMED.with(|armed| {
+            let mut armed = armed.borrow_mut();
+            if armed.as_ref().is_some_and(|(p, _)| *p == point) {
+                armed.take()
+            } else {
+                None
+            }
+        });
+        if let Some((_, f)) = run {
+            f();
+        }
+    }
 }
 
 #[cfg(test)]
