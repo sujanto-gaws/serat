@@ -92,6 +92,12 @@ const NOTES: &[(&str, &[u8])] = &[
         b"---\n# gone\nkept: one # gone\nb: |\n  # budget\n  two\nq: \"three\n  # four\" # gone\n\
           due date: five\nl:\n- six # gone\nf: [a,\n  'x # y'] # gone\nn: > 50\n---\n",
     ),
+    // A `#` line in a block text is in search (#380): after an indent digit, and in an
+    // item without a key.
+    (
+        "block-comments.md",
+        b"---\nk: >2\n  # budget\nl:\n- |\n  # forecast\n  two\n---\n",
+    ),
     // Refused forms (#379): each gives no property and its key no field.
     (
         "refused.md",

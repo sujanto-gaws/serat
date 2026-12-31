@@ -42,7 +42,7 @@ pub const INDEX_VERSION: i64 = 20;
 /// `main` is never edited.
 pub const DERIVED_HASHES: &[(i64, &str)] = &[(
     20,
-    "3a272698e162e09feb57fdf7187633eb1df55440290f5546ae5d2fe8f70a0c00",
+    "4df73cfd60c4edb9aaeec02cd0f2da76fb6f625230a0c2b675b514b327a9ec65",
 )];
 
 /// What an existing database turned out to be.
