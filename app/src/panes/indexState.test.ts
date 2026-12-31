@@ -68,6 +68,63 @@ describe("the panes and the index state", () => {
     wrapper.unmount();
   });
 
+  it("a query typed while the index was off runs once at Ready", async () => {
+    // The run at Ready is still in flight when `index://changed` arrives.
+    const search = vi.fn().mockResolvedValueOnce({ kind: "not_ready" }).mockReturnValue(new Promise(() => {}));
+    let changed = (): void => undefined;
+    const ipc = {
+      search,
+      onIndexChanged: (handler: () => void) => {
+        changed = handler;
+        return Promise.resolve(() => undefined);
+      },
+    } as unknown as PaneIpcAdapter;
+    const wrapper = mount(SearchPanel, { props: { ipc, indexState: unavailable }, attachTo: document.body });
+    await wrapper.get('[data-testid="search-input"]').setValue("budget");
+    await wrapper.get('[data-testid="search-input"]').trigger("keydown", { key: "Enter" });
+    await flushPromises();
+    await wrapper.setProps({ indexState: ready });
+    changed();
+    await flushPromises();
+    expect(search).toHaveBeenCalledTimes(2); // once while off, once at Ready
+    wrapper.unmount();
+  });
+
+  it("a focused recent search that gives way to the line leaves focus in the search field", async () => {
+    const search = vi.fn().mockResolvedValue({ kind: "ready", value: { kind: "hits", items: [] } });
+    const ipc = { search, onIndexChanged: () => Promise.resolve(() => undefined) } as unknown as PaneIpcAdapter;
+    const wrapper = mount(SearchPanel, { props: { ipc, indexState: ready }, attachTo: document.body });
+    const input = wrapper.get('[data-testid="search-input"]');
+    await input.setValue("budget");
+    await input.trigger("keydown", { key: "Enter" });
+    await flushPromises();
+    await input.setValue(""); // back to the recent searches
+    await input.trigger("keydown", { key: "Enter" });
+    await flushPromises();
+    (wrapper.get('[data-testid="search-idle"] button').element as HTMLElement).focus();
+    await wrapper.setProps({ indexState: unavailable });
+    await flushPromises();
+    expect(document.activeElement).toBe(input.element);
+    wrapper.unmount();
+  });
+
+  it("focus outside the panel is not taken when the results give way", async () => {
+    const item = { path: "A.md", title: "A", snippet: "x", kind: "note", location: null, sidecar_path: null };
+    const search = vi.fn().mockResolvedValue({ kind: "ready", value: { kind: "hits", items: [item] } });
+    const ipc = { search, onIndexChanged: () => Promise.resolve(() => undefined) } as unknown as PaneIpcAdapter;
+    const wrapper = mount(SearchPanel, { props: { ipc, indexState: ready }, attachTo: document.body });
+    const outside = document.body.appendChild(document.createElement("button"));
+    await wrapper.get('[data-testid="search-input"]').setValue("budget");
+    await wrapper.get('[data-testid="search-input"]').trigger("keydown", { key: "Enter" });
+    await flushPromises();
+    outside.focus();
+    await wrapper.setProps({ indexState: unavailable });
+    await flushPromises();
+    expect(document.activeElement).toBe(outside);
+    wrapper.unmount();
+    outside.remove();
+  });
+
   it("search runs the query again at Ready, with no key or press", async () => {
     const search = vi.fn().mockResolvedValue({ kind: "ready", value: { kind: "hits", items: [] } });
     const ipc = { search, onIndexChanged: () => Promise.resolve(() => undefined) } as unknown as PaneIpcAdapter;

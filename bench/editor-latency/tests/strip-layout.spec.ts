@@ -1006,3 +1006,11 @@ for (const [overlay, chord] of [["the command palette", "Control+k"], ["the quic
     await expect(page.getByTestId("backlinks")).toBeFocused();
   });
 }
+
+test("search off: narrowing under a focused Try again does not leave focus on <body>", async ({ page }) => {
+  await open(page, "off", 1280);
+  await page.getByTestId("index-strip-retry").focus();
+  await resize(page, 640);
+  await expect(page.getByTestId("index-strip-retry")).toBeHidden();
+  await expect.poll(() => focusIn(page)).toBe("editor");
+});

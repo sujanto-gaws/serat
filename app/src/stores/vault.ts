@@ -283,6 +283,11 @@ export const useVaultStore = defineStore("vault", {
         if (this.indexTry?.seq !== seq) return;
         this.indexTry = null;
         this.indexTryFailed = false;
+        // Left in the live region, the same words for the next press would not be spoken.
+        if (this.indexAnnouncement === TRYING_SPOKEN) {
+          this.indexAnnouncement = "";
+          this.indexAnnouncementKind = "";
+        }
         if (this.indexState?.kind === "unavailable") this.indexStatusText = SEARCH_IS_OFF;
       }
     },

@@ -56,6 +56,13 @@ function press(from: "strip" | "panel", event: Event): void {
   if (props.trying === null) emit("retry", from);
 }
 
+/** The window narrowed under the strip's `Try again`, which hides it: its focus would be left on <body>, so it
+ * goes where the host puts it, as for the title bar's buttons (#412). */
+function onStripRetryFocusout(event: FocusEvent): void {
+  if (event.relatedTarget || !window.matchMedia?.("(max-width: 719px)").matches) return;
+  void nextTick(() => emit("focus-fallback"));
+}
+
 function onKeydown(event: KeyboardEvent): void {
   if (!open.value || event.key !== "Escape") return;
   event.preventDefault();
@@ -127,6 +134,7 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", onPointerDown,
       :aria-disabled="trying !== null || undefined"
       data-testid="index-strip-retry"
       @click="press('strip', $event)"
+      @focusout="onStripRetryFocusout"
     >
       {{ trying === "strip" ? text.TRYING_AGAIN : text.TRY_AGAIN }}
     </button>

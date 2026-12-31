@@ -124,7 +124,10 @@ async function run(more: boolean): Promise<void> {
   }
   if (c.kind !== "ok") return; // refused before sending; the message is already showing
   const query = more ? (lastQuery as string) : input.value.trim();
-  if (!more) lastQuery = query;
+  if (!more) {
+    lastQuery = query;
+    pendingQuery = null; // this is the run it waited for: `index://changed` must not start a second
+  }
   const mine = ++seq;
   const offset = more ? hits.value.length : 0;
   if (!more) {
@@ -327,18 +330,15 @@ const onlineOnly = computed(() => {
   };
 });
 const panelEl = ref<HTMLElement | null>(null);
-// Focus is not lost with a list (#394): if what had it goes when the results give way, the search field takes
-// it, where Esc still closes the panel. Asked before the page is redrawn.
-watch(
-  () => offLine.value === null && view.value.kind === "results",
-  (shown) => {
-    const at = document.activeElement;
-    if (shown || !at || !panelEl.value?.contains(at)) return;
-    void nextTick(() => {
-      if (!at.isConnected) inputEl.value?.focus();
-    });
-  },
-);
+// Focus is not lost with a list (#394): if what had it goes when the results or the recent searches give way,
+// the search field takes it, where Esc still closes the panel. Asked before the page is redrawn.
+watch([offLine, () => view.value.kind], () => {
+  const at = document.activeElement;
+  if (!at || !panelEl.value?.contains(at)) return;
+  void nextTick(() => {
+    if (!at.isConnected) inputEl.value?.focus();
+  });
+});
 
 const onlineOnlyButton = ref<HTMLButtonElement | null>(null);
 /** Both refs are null once what they name is unmounted. */

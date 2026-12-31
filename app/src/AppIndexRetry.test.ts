@@ -186,6 +186,22 @@ describe("a try", () => {
     expect(at("index-off-toggle").find(".index-off-words").text()).toBe(OFF);
   });
 
+  // The try has not left `Unavailable` yet, so the same state again says nothing about how it went.
+  it("is not ended by `Unavailable` sent again before `Opening`", async () => {
+    await press("index-strip-retry");
+    await send(unavailable);
+    expect(at("index-strip-retry").text()).toBe("Trying again\u2026");
+    expect(at("index-strip-retry").attributes("aria-disabled")).toBe("true");
+  });
+
+  it("that is refused leaves the live region empty, so that the next press is spoken", async () => {
+    await press("index-strip-retry");
+    expect(live()).toBe("Trying the search index again.");
+    tries[0].refuse();
+    await flushPromises();
+    expect(live()).toBe("");
+  });
+
   it("that is not accepted shows no message and offers the press again", async () => {
     await press("index-strip-retry");
     await send(opening);
@@ -289,6 +305,7 @@ describe("focus when the item goes", () => {
   });
 
   it("stays where it is when it was not on the item", async () => {
+    store.setOpenBuffer("a.md", "h"); // with a note open there is somewhere focus could be taken to
     chord("f", true);
     await flushPromises();
     const input = element("search-input");
