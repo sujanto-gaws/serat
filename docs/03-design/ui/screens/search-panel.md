@@ -55,7 +55,9 @@ Notes and binaries share one ranked list. A binary's row has, top to bottom: the
 - **Section and part.** The contract's one `section` means three things, so the word is chosen from `SearchHit::mime`. "Section" is wrong for an EPUB and an email (ADR-0024 Amendment 7 ruling 1 and Amendment 8 ruling 1).
 - **Cells** are the rows that hold the match, not the matching cell. The wording claims no more than that.
 - **Heading path.** When there is one it follows the place: `Section 2 · Payment terms`.
-- **Untrusted text (T-09).** Sheet name, range and heading path are each cut to 120 characters (code points) with `…`, and then control, format (including bidi) and line-separator characters are shown as `⟨U+202E⟩`. The cut comes first, so an escape is never cut in half.
+- **Untrusted text (T-09).** Sheet name, range and heading path are each cut to 120 characters (code points) with `…`, before anything is shown as a code, so a code is never cut in half.
+- **Codes in prose** (snippets, heading paths, sheet names, titles): show `⟨U+202E⟩` only for overrides, embeddings and isolates (U+202A to U+202E, U+2066 to U+2069) and for control characters; tab and newline stay white space. The zero-width non-joiner and the LRM, RLM and ALM marks are ordinary spelling and pass through. Each piece is isolated in its own `<bdi>` (a whole snippet is one piece, so matched terms do not break it).
+- **Codes in file and folder names**, including a title that is the file name: show them for all control, format (every bidi mark) and line-separator characters, because a mark there can move a dot or an extension.
 - **A property-only hit** has no place and no snippet.
 - **A sidecar's row** whose match is in the metadata note carries `Metadata note` where the place goes. The asset's own match, if any, is a second row.
 
