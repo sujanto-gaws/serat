@@ -383,6 +383,7 @@ All in `bench/sq-conformance`, CI job `sq-conformance` (gates on ubuntu and Wind
 | TC-187 | FR-STR-06..09, US-11, US-12, NFR-MNT-01 — every case of `grammar/conformance.md` §3 and §4 and a pair for each limit of `grammar/lowering.md` §8 | `bench/sq-conformance/tests/conformance.rs::tc_187_every_conformance_case_holds` |
 | TC-188 | FR-STR-08, ADR-0010 — a second statement is seen, a `;` in a literal, name or comment is not one | `...::tc_188_the_one_statement_pin_counts_outside_literals` |
 | TC-189 | NFR-MNT-01 — a wrong row, position or owed mark, or a §4 case with no assertion, fails its case (the guard seen to fail) | `...::tc_189_a_wrong_expectation_fails_its_case`, `...::tc_189_an_unimplemented_provenance_case_fails` |
+| TC-193 | FR-STR-06, US-11, ADR-0022, C-03 (task #367; `p2-gate-protocol.md` §1.1) — the Dataview export on a synthetic vault: no name, path or string reaches a copy; the backwards proof; the leak check over names and originals, whatever their case or normalisation; the review before any copy; refused output folders; the vault unchanged | `bench/dataview-export/tests/export.rs` |
 | TC-190 | FR-STR-08, design goal 4 — the depth cap's pair: 400 deep runs, 401 is `too-large` | `...::tc_190_the_depth_cap_pair` |
 
 ### The `sq` block widget's draw cost (task #290)

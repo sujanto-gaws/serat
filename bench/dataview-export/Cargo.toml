@@ -1,0 +1,28 @@
+# dataview-export: the owner's local tool for the D2 export (task #367). Serves
+# FR-STR-06, US-11 and the first clause of the P2 gate; honours ADR-0022, C-03.
+# See README.md. It makes no network request and writes nothing into the vault.
+[package]
+name = "dataview-export"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Exports a vault's Dataview queries without note names or paths"
+
+[dependencies]
+# The Markdown parser serat-parse already uses: it knows fences in lists, quotes
+# and callouts, and does not look inside another fence.
+comrak = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+# The leak check must find a name whatever its normalisation form. Already in
+# Cargo.lock.
+unicode-normalization = "0.1.25"
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

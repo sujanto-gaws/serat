@@ -841,6 +841,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dataview-export"
+version = "0.0.0"
+dependencies = [
+ "comrak",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "dbus"
 version = "0.9.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
