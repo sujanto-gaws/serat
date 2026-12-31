@@ -8,8 +8,9 @@
 //! [`Lease`] for as long as it is open, and a rebuild takes the [`Removal`] of the file:
 //! it refuses new leases and waits for the ones there are, up to [`LIMIT`].
 //!
-//! Per process, keyed by the database path as it is written. Another process cannot
-//! write the index (the writer lock) and this waits for none.
+//! Per process, keyed by the database path without Windows' `\\?\` prefix ([`key`]):
+//! `canonicalize` yields that spelling and the vault's root does not have it. Another
+//! process cannot write the index (the writer lock) and this waits for none.
 
 use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
@@ -19,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
 use serat_core::IndexError;
+use serat_core::verbatim::strip_verbatim;
 
 /// How long a rebuild waits for the readers. Nobody keeps a connection while reading a
 /// vault file, a search is superseded and a query is held to its time budget. The one
@@ -42,6 +44,11 @@ fn refused(message: String) -> IndexError {
     IndexError::InUse { message }
 }
 
+/// What readers and removers of `db` are counted under, however either spells it.
+fn key(db: &Path) -> PathBuf {
+    strip_verbatim(db)
+}
+
 /// Held while a connection that reads `db` is open. Take it before opening, and drop it
 /// after the connection.
 #[derive(Debug)]
@@ -52,15 +59,16 @@ impl Lease {
     ///
     /// [`IndexError::InUse`] while a rebuild is removing the file.
     pub(crate) fn take(db: &Path) -> Result<Self, IndexError> {
+        let key = key(db);
         {
             let mut files = files();
-            let file = files.entry(db.to_path_buf()).or_default();
+            let file = files.entry(key.clone()).or_default();
             if file.removing {
                 return Err(refused("the index is being rebuilt".to_owned()));
             }
             file.readers += 1;
         }
-        let lease = Self(db.to_path_buf());
+        let lease = Self(key);
         #[cfg(test)]
         tests::taken(db);
         Ok(lease)
@@ -127,16 +135,17 @@ impl Removal {
     /// removing it. Nothing has been removed.
     pub(crate) fn take(db: &Path, limit: Duration) -> Result<Self, IndexError> {
         let started = Instant::now();
+        let key = key(db);
         let mut files = files();
-        let file = files.entry(db.to_path_buf()).or_default();
+        let file = files.entry(key.clone()).or_default();
         if file.removing {
             return Err(refused("the index is already being rebuilt".to_owned()));
         }
         file.removing = true;
         // From here, dropping it reopens the file to readers.
-        let removal = Self(db.to_path_buf());
+        let removal = Self(key.clone());
         loop {
-            let readers = files.get(db).map_or(0, |file| file.readers);
+            let readers = files.get(&key).map_or(0, |file| file.readers);
             if readers == 0 {
                 return Ok(removal);
             }

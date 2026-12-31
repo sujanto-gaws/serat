@@ -353,3 +353,45 @@ fn a_round_holds_no_connection_while_it_reads_files() {
     assert_eq!(*source.free.lock().expect("lock"), [true, true]);
     handle.close().expect("close");
 }
+
+/// A reader and a remover may spell one file differently: `canonicalize` gives Windows'
+/// verbatim form and the vault's root does not have it. Nothing is read or written here,
+/// so the two forms are tried on every platform.
+#[test]
+fn a_reader_is_seen_under_either_spelling_of_the_file() {
+    for (verbatim, plain) in [
+        (
+            r"\\?\C:\spelled\.serat\index.db",
+            r"C:\spelled\.serat\index.db",
+        ),
+        (
+            r"\\?\UNC\host\share\.serat\index.db",
+            r"\\host\share\.serat\index.db",
+        ),
+    ] {
+        for (read, removed) in [(verbatim, plain), (plain, verbatim)] {
+            let held = Lease::take(Path::new(read)).expect("lease");
+            let error = Removal::take(Path::new(removed), Duration::ZERO).expect_err(read);
+            assert!(error.to_string().contains("1 open"), "{error}");
+            drop(held);
+            let removal = Removal::take(Path::new(removed), Duration::ZERO).expect("free");
+            assert!(Lease::take(Path::new(read)).is_err(), "{read}");
+            drop(removal);
+        }
+    }
+}
+
+/// The same, with the spelling Windows really gives.
+#[cfg(windows)]
+#[test]
+fn a_reader_of_the_canonical_path_is_seen() {
+    let (dir, db) = built();
+    let canonical = std::fs::canonicalize(&db).expect("canonical");
+    assert!(canonical.to_string_lossy().starts_with(r"\\?\"));
+    let plain = serat_core::verbatim::strip_verbatim(&canonical);
+    let held = crate::read::Reader::open(&canonical).expect("reader");
+    assert!(Removal::take(&plain, Duration::ZERO).is_err());
+    drop(held);
+    drop(Removal::take(&plain, Duration::ZERO).expect("free"));
+    drop(dir);
+}
