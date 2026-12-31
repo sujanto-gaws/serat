@@ -336,10 +336,12 @@ fn footnote_code(text: &str, bytes: &[u8], lines: &LineIndex) -> Vec<ByteRange> 
 ///
 /// comrak's end position is out by the indentation of another line when a span runs
 /// over lines, short of the closing backticks or past them onto the next line, so it
-/// is not taken on trust. Nor is its start: on some tab-indented lines it is past the
-/// opening backtick, and the next pair from there is the text between two spans. So a
-/// pair is taken only if it holds the span's text: the pair at `from`, or else the one
-/// that opens a run earlier. `None` if neither does (#397).
+/// is not taken on trust. Nor is its start: comrak puts it past the opening backtick on
+/// some tab-indented lines (`positions` now puts those right that are known), and the
+/// next pair from there is the text between two spans. So a pair is taken only if it
+/// holds the span's text: of the pair at `from` and the one that opens a run earlier,
+/// the first that holds it space for space, or else the first that holds it but for
+/// spaces and what containers add. `None` if neither does (#397).
 fn code_span(bytes: &[u8], from: usize, code: &NodeCode) -> Option<ByteRange> {
     let ticks = code.num_backticks;
     // How far back a misplaced start is looked behind.
@@ -355,9 +357,14 @@ fn code_span(bytes: &[u8], from: usize, code: &NodeCode) -> Option<ByteRange> {
             }
             start
         });
-    std::iter::once(from)
-        .chain(earlier)
-        .find_map(|at| backtick_pair(bytes, at, ticks).filter(|&at| holds(bytes, at, code)))
+    let pairs = [Some(from), earlier].map(|at| backtick_pair(bytes, at?, ticks));
+    let exactly =
+        |at: &ByteRange| bytes[at.start + ticks..at.end - ticks] == *code.literal.as_bytes();
+    let pairs = pairs.into_iter().flatten();
+    pairs
+        .clone()
+        .find(exactly)
+        .or_else(|| pairs.clone().find(|&at| holds(bytes, at, code)))
 }
 
 /// From the first run of `ticks` backticks at or after `from` to the end of the next.
@@ -842,6 +849,26 @@ pub(crate) mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Given a start past the opening backtick, the pair from there is the text between
+    /// two spans. It may equal this span's text but for spaces (#397).
+    #[test]
+    fn a_code_span_is_the_pair_that_holds_its_text() {
+        let code = |literal: &str| NodeCode {
+            num_backticks: 1,
+            literal: literal.to_owned(),
+        };
+        let found = |text: &str, from, literal| {
+            code_span(text.as_bytes(), from, &code(literal)).map(|at| (at.start, at.end))
+        };
+        assert_eq!(found("`[[d]]` [[d]] `e`", 1, "[[d]]"), Some((0, 7)));
+        // Both pairs hold it but for spaces, the one a run earlier space for space.
+        assert_eq!(found("`[[d]]` [[d]] `e`", 2, "[[d]]"), Some((0, 7)));
+        assert_eq!(found("`c` and `e`", 1, "c"), Some((0, 3)));
+        // No pair space for space: a space at each end is comrak's to strip.
+        assert_eq!(found("` c ` x", 0, "c"), Some((0, 5)));
+        assert_eq!(found("`a` b", 0, "z"), None);
+    }
     use serat_core::{Field, VaultPath};
 
     fn parse(text: &str) -> ParsedNote {

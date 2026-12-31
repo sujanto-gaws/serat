@@ -32,7 +32,8 @@ fn what_is_between_two_code_spans_on_a_tab_indented_line_is_read() {
 }
 
 /// The links read are the ones comrak's own HTML has outside code, however the lines
-/// are indented.
+/// are indented. Notes in which comrak has a code block are left out, so about 22,000
+/// of the 40,000 are compared.
 #[test]
 fn random_tab_indented_notes_lose_no_link_after_a_code_span() {
     const PREFIXES: [&str; 12] = [

@@ -97,6 +97,16 @@ fn an_html_block_on_a_tab_indented_line_ends_on_its_own_line() {
     assert_eq!((crlf.start, crlf.end), (lf.start, lf.end + 1));
 }
 
+/// The block that comrak ends out took the line after it, outside the quote, with it.
+#[test]
+fn a_link_after_an_html_block_on_a_tab_indented_line_is_read() {
+    for text in [">\t<div> \n[[d]] \n", ">\t<!--  \ta \n[[d]] </div>\n\n"] {
+        for text in [text.to_owned(), text.replace('\n', "\r\n")] {
+            assert_eq!(parse(&text).links.len(), 1, "{text:?}");
+        }
+    }
+}
+
 /// These were recorded as links lost to a wrong position. They are indented code
 /// blocks, to comrak and to cmark-gfm.
 #[test]

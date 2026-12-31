@@ -281,9 +281,14 @@ fn random_notes_read_the_same_with_crlf_as_with_lf() {
         }
         let mut found = read(&crlf);
         // A code span that opens with a space and a line ending: comrak's text of it
-        // with CRLF does not show whether it stripped that space, so the words are
-        // compared without their spaces.
-        if lf.contains("` \n") {
+        // with CRLF does not show whether it stripped that space, so where the words
+        // differ they are compared without their spaces.
+        let words = |note: &ParsedNote| {
+            let blocks: Vec<&str> = note.blocks.iter().map(|b| b.text.as_str()).collect();
+            let tasks: Vec<&str> = note.tasks.iter().map(|t| t.text.as_str()).collect();
+            format!("{blocks:?}{tasks:?}")
+        };
+        if lf.contains("` \n") && words(&found) != words(&expected) {
             for note in [&mut found, &mut expected] {
                 note.blocks
                     .iter_mut()
