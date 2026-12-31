@@ -1683,6 +1683,8 @@ pub enum TreeSource {
 /// monotonic clock like `mark_first_paint`: after the tree component's
 /// post-flush watcher for the commit, on the second `requestAnimationFrame`.
 /// `FirstScreen` is also NFR-PRF-01's tree precondition (ADR-0015 §5).
+/// Ruled, not built (task #219, architecture §3.4): optional `root_applied_ms` and
+/// `sent_ms`, page times that only the startup trace reads.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct MarkTreeArgs {
