@@ -99,6 +99,8 @@ pub struct StatusPublisher<S> {
     /// never calls back into this publisher; the state lock is taken inside it, never the
     /// other way round, and a poll takes only the state lock.
     emit_lock: Mutex<()>,
+    /// See [`StatusPublisher::once_ready`].
+    on_ready: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 /// Sentinel for `last_refused`: above [`REFUSED_NAMES_CAP`], so no count equals it.
@@ -174,6 +176,7 @@ impl<S: StatusSink> StatusPublisher<S> {
             not_local: std::sync::atomic::AtomicU64::new(u64::MAX),
             extraction: Mutex::new(None),
             emit_lock: Mutex::new(()),
+            on_ready: Mutex::new(None),
         }
     }
 
@@ -311,6 +314,15 @@ impl<S: StatusSink> StatusPublisher<S> {
             .observer
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(observer));
+    }
+
+    /// Run `then` once, after the next `Ready` has been stored and emitted, on the thread
+    /// that published it. An `Unavailable` that comes first drops it.
+    pub(crate) fn once_ready(&self, then: impl FnOnce() + Send + 'static) {
+        *self
+            .on_ready
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(then));
     }
 
     /// The current status, without blocking and without touching SQLite.
@@ -473,6 +485,7 @@ impl<S: StatusSink> StatusPublisher<S> {
         }
 
         let _emitting = self.emit_guard();
+        let ended = is_terminal(&state).then_some(matches!(state, IndexState::Ready { .. }));
         let status = {
             let mut inner = self.lock();
             // A change of `Opening`'s reason is a transition too: a reason that clears
@@ -512,6 +525,16 @@ impl<S: StatusSink> StatusPublisher<S> {
             return false;
         }
         self.sink.emit(&status);
+        if let Some(ready) = ended {
+            let then = self
+                .on_ready
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some(then) = then.filter(|_| ready) {
+                then();
+            }
+        }
         true
     }
 }
@@ -595,6 +618,54 @@ pub trait IndexOpen: Send + 'static {
     /// forward it and leave its vault announcing nothing; a test double that builds no
     /// writer writes `let _ = observer;`.
     fn install_commit_observer(&mut self, observer: serat_index::CommitObserver);
+
+    /// The identity the folder at the vault's path had when the vault was opened (task
+    /// #394): an opener that makes an index makes none in another folder. Called once,
+    /// before the actor thread starts.
+    fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
+        let _ = folder;
+    }
+}
+
+/// Whether the folder at `root` may be taken for the vault's (architecture §3.4, *A folder
+/// that went away and came back*). Without an identity to compare with, any folder is;
+/// two missing values are never compared.
+///
+/// # Errors
+///
+/// The sentence for the user: there is no folder, its identity cannot be read now, or it
+/// is another one.
+pub(crate) fn check_folder(
+    root: &Path,
+    expected: Option<serat_vault::FileIdentity>,
+) -> Result<(), String> {
+    let unopened = |err: &dyn std::fmt::Display| {
+        format!("the vault folder could not be opened to check its index: {err}")
+    };
+    let meta = std::fs::metadata(root).map_err(|err| unopened(&err))?;
+    if !meta.is_dir() {
+        return Err(unopened(&"it is not a folder"));
+    }
+    match expected.map(|was| (was, serat_vault::FileIdentity::of_dir(root))) {
+        None => Ok(()),
+        Some((was, Some(is))) if was == is => Ok(()),
+        Some((_, Some(_))) => Err("the folder at this path is not the one that was opened; \
+                                   open the vault again"
+            .to_owned()),
+        Some((_, None)) => Err(unopened(&"its identity could not be read")),
+    }
+}
+
+/// A test hook run once the writer lock is held.
+#[cfg(test)]
+#[derive(Clone)]
+pub(crate) struct LockHook(pub(crate) Arc<dyn Fn() + Send + Sync>);
+
+#[cfg(test)]
+impl std::fmt::Debug for LockHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LockHook")
+    }
 }
 
 /// Where [`AppState::write_file`](crate::state::AppState::write_file) finds the
@@ -644,6 +715,10 @@ pub struct SeratIndexOpen {
     retry_every: Duration,
     /// How long to keep trying before reporting `Unavailable`.
     retry_bound: Duration,
+    /// The identity of the folder that was opened as the vault.
+    folder: Option<serat_vault::FileIdentity>,
+    #[cfg(test)]
+    after_lock: Option<LockHook>,
 }
 
 /// The `Unavailable` text once the wait for another holder of the index writer lock is over
@@ -651,9 +726,7 @@ pub struct SeratIndexOpen {
 /// benchmark run, another open in this process, or a lock the operating system has not released.
 pub(crate) fn held_gave_up_message(bound: Duration) -> String {
     format!(
-        "Another Serat session still has this vault's index open after waiting {} seconds. \
-         Search and queries are unavailable until you reopen the vault after that session \
-         ends. You can keep editing.",
+        "Another Serat session still had this vault's index open after waiting {} seconds.",
         bound.as_secs()
     )
 }
@@ -674,6 +747,9 @@ impl Default for SeratIndexOpen {
             commit_observer: None,
             retry_every: HELD_RETRY_EVERY,
             retry_bound: HELD_RETRY_BOUND,
+            folder: None,
+            #[cfg(test)]
+            after_lock: None,
         }
     }
 }
@@ -685,6 +761,13 @@ impl SeratIndexOpen {
     pub(crate) fn with_retry(mut self, every: Duration, bound: Duration) -> Self {
         self.retry_every = every;
         self.retry_bound = bound;
+        self
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn after_lock(mut self, hook: impl Fn() + Send + Sync + 'static) -> Self {
+        self.after_lock = Some(LockHook(Arc::new(hook)));
         self
     }
 }
@@ -710,9 +793,7 @@ impl IndexOpen for SeratIndexOpen {
                 // gap, which is design goal 5's territory, not a bug to unwrap past.
                 publish(IndexState::Unavailable {
                     message: format!(
-                        "could not reopen the vault to check its index: {err}. Search and \
-                         queries are unavailable; the vault may still be editable if the \
-                         underlying problem clears."
+                        "the vault folder could not be opened to check its index: {err}"
                     ),
                     path: index_dir.display().to_string(),
                 });
@@ -734,8 +815,30 @@ impl IndexOpen for SeratIndexOpen {
                 publish(IndexState::Opening { reason: None });
             }
         };
+        let unavailable = |message: String| IndexState::Unavailable {
+            message,
+            path: index_dir.display().to_string(),
+        };
+        // Task #394: asked before every attempt, because taking the lock creates
+        // `.serat/`, and again once it is held.
+        let refused = std::cell::RefCell::new(None);
+        let confirm = || {
+            #[cfg(test)]
+            if let Some(hook) = &self.after_lock {
+                (hook.0)();
+            }
+            check_folder(vault_root, self.folder).map_err(|message| {
+                refused.replace(Some(message.clone()));
+                serat_core::IndexError::Io { message }
+            })
+        };
         let result = loop {
-            let attempt = serat_index::open_or_rebuild_observed(
+            if let Err(message) = check_folder(vault_root, self.folder) {
+                clear_reason();
+                publish(unavailable(message));
+                return;
+            }
+            let attempt = serat_index::open_or_rebuild_confirmed(
                 vault_root,
                 index_dir,
                 &source.bulk(),
@@ -763,6 +866,7 @@ impl IndexOpen for SeratIndexOpen {
                     }
                 },
                 self.commit_observer.clone(),
+                &confirm,
             );
             match attempt {
                 Err(serat_core::IndexError::HeldByAnotherProcess { .. })
@@ -788,6 +892,11 @@ impl IndexOpen for SeratIndexOpen {
                 other => break other,
             }
         };
+        if let Some(message) = refused.take() {
+            clear_reason();
+            publish(unavailable(message));
+            return;
+        }
 
         match result {
             Ok((handle, _report)) => match handle.note_count() {
@@ -815,11 +924,7 @@ impl IndexOpen for SeratIndexOpen {
                 });
             }
             Err(err) => publish(IndexState::Unavailable {
-                message: format!(
-                    "the index could not be opened or rebuilt: {err}. Search and queries \
-                     are unavailable for the rest of this session; the vault remains fully \
-                     editable."
-                ),
+                message: format!("the index could not be opened or rebuilt: {err}"),
                 path: index_dir.display().to_string(),
             }),
         }
@@ -831,6 +936,10 @@ impl IndexOpen for SeratIndexOpen {
 
     fn install_commit_observer(&mut self, observer: serat_index::CommitObserver) {
         self.commit_observer = Some(observer);
+    }
+
+    fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
+        self.folder = folder;
     }
 }
 
@@ -864,9 +973,7 @@ fn map_open_status(status: serat_index::IndexStatus, index_dir: &Path) -> Option
         }),
         serat_index::IndexStatus::Ready => None,
         serat_index::IndexStatus::Unavailable => Some(IndexState::Unavailable {
-            message: "the rebuild failed; search and queries are unavailable for the rest \
-                       of this session, and the vault remains fully editable"
-                .to_owned(),
+            message: "the rebuild of the index failed".to_owned(),
             path: index_dir.display().to_string(),
         }),
     }
