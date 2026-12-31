@@ -2524,7 +2524,7 @@ A path in the Where column marked *(planned)* names a repo-ready file **that is 
 | NFR-PRF-03's measurable interval, and the branch a serat-index-scoped harness cannot see | §3.1.1 *What NFR-PRF-03's benchmark may enter*, F-382, F-19 | NFR-PRF-03, NFR-PRF-08, C-06 |
 | Save-path threading: read and parse on the command thread, the slot lock dropped before the parse, a save's `index.changed` after its commit (task #173) | §3.1.1 *Where the parse runs*, ADR-0020 | NFR-PRF-03, FR-VLT-04, US-01 |
 | Links read alike by the index and the editor (ruled, #415, not built) | §9.3 | FR-NAV-01, FR-NAV-04, FR-EDT-02, FR-EDT-03, FR-EDT-04, NFR-CMP-01 |
-| Echo suppression, keyed by (path, hash), and only while the row has that hash (the second half ruled, #406, not built) | §3.2                       | FR-VLT-06, FR-VLT-04, NFR-REL-01                                              |
+| Echo suppression, keyed by (path, hash), and only while the row has that hash (the second half ruled, #406, built) | §3.2                       | FR-VLT-06, FR-VLT-04, NFR-REL-01                                              |
 | Diff-based reconciliation               | §3.3                       | FR-VLT-05                                                                     |
 | Editor saves as patch sets; reconciliation with unsaved edits; the conflict path | §3.3, ADR-0016 | FR-VLT-03, FR-VLT-05, NFR-REL-01, NFR-CMP-01, C-04 |
 | Editor: decorations, link resolution and embeds, preview sanitiser, split preview, command registry, NFR-PRF-02 measurement, scroll ownership and margins | §9.3, threat-model.md T-09 | FR-EDT-01, FR-EDT-02, FR-EDT-03, FR-EDT-10, FR-NAV-06, NFR-PRF-02, NFR-USE-01, NFR-CMP-01, NFR-SEC-01 |

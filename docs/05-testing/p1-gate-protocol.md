@@ -14,6 +14,8 @@ This is not a benchmark. There is no synthetic vault, no CI runner, and — whil
 
 **Precondition to starting the week:** tasks #9–#20 (bench jobs, Obsidian corpus, fault injection, IPC types, asset serving) have landed enough of the P1 scope that a real week of use is possible — not that every ID in scope is done. Starting the week early to find out what is missing is itself useful data and is not a protocol violation; what would be a violation is *reporting* the gate met on a week that ran against a stub.
 
+**Condition on the build the owner gets for the week: it contains index version 20** (`INDEX_VERSION` 20 or higher; added 2026-12-31, the lead's condition). A new index version makes the vault be read again once. That has to happen before the week and not during it, and version 20 carries the fixes for notes and links that search misses (architecture §3.1.2; FR-EDT-03's block links, PRD v1.30). A build without it does not start the week.
+
 ## What counts as "needing Obsidian"
 
 A bright line, decided now rather than argued case-by-case during the week, because the case-by-case version always resolves in favour of whichever answer is more comfortable that day.
