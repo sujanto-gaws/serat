@@ -10,8 +10,9 @@ use std::time::{Duration, Instant};
 use super::{AppState, OpenHooks};
 use crate::cli::Boot;
 use crate::ipc::{
-    AppClosing, ClosingCancelled, FlushAckArgs, IndexState, IndexStatus, IpcError, NoteBufferArgs,
-    OpenVaultArgs, Patch, Pos, ReadFileArgs, SavePatchArgs,
+    AppClosing, ClosingCancelled, FlushAckArgs, IndexRead, IndexState, IndexStatus, IpcError,
+    NoteBufferArgs, OpenVaultArgs, Patch, Pos, ReadFileArgs, SavePatchArgs, SearchArgs,
+    SearchOutcome,
 };
 use crate::settings::Settings;
 use crate::startup::Startup;
@@ -630,4 +631,51 @@ fn a_status_is_sent_after_the_install_for_which_index_status_names_the_vault() {
     });
     assert_eq!(state.index_status().vault_id, opened.vault_id);
     state.close_vault();
+}
+
+/// A refusal touches nothing of a rebuild that is running (#423): the save lands, and the
+/// rebuild then gives the index back to the vault that stayed.
+#[test]
+fn a_switch_refused_during_a_rebuild_leaves_the_rebuild_and_the_vault() {
+    let switch = Switch::new(LONG, Editor::Says(false));
+    let remembered = switch.last_vault();
+    let (reach, reached) = channel();
+    let (release, released) = channel::<()>();
+    let released = Mutex::new(released);
+    let mut parts = switch.state.rebuild_parts().expect("open");
+    parts.hooks.taken = Some(Arc::new(move || {
+        reach.send(()).expect("the test is waiting");
+        let _ = released.lock().expect("released").recv();
+    }));
+    let rebuild = std::thread::spawn(move || {
+        super::rebuild_open_index(&parts, crate::ipc::RebuildReason::UserRequested)
+    });
+    reached.recv().expect("the rebuild has the handle");
+
+    assert!(matches!(switch.choose_b(), Err(IpcError::VaultNotClosed)));
+    switch.assert_a_untouched(remembered);
+
+    release.send(()).expect("release");
+    rebuild.join().expect("join").expect("rebuilt");
+    assert!(matches!(
+        switch.state.index_status().state,
+        IndexState::Ready { .. }
+    ));
+    assert_eq!(switch.state.detached.live_count(), 0);
+    switch
+        .state
+        .save_patch(&switch.patch("wombatterm "))
+        .expect("saved");
+    wait_until("the save in the rebuilt index", || {
+        matches!(
+            switch.state.search(SearchArgs {
+                query: "wombatterm".into(),
+                offset: 0,
+                limit: 10,
+            }),
+            Ok(IndexRead::Ready {
+                value: SearchOutcome::Hits { items },
+            }) if !items.is_empty()
+        )
+    });
 }

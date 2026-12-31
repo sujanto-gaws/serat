@@ -1319,6 +1319,7 @@ impl AppState {
             search: Arc::downgrade(&search),
             indexer: Arc::downgrade(&indexer),
             extraction: Arc::downgrade(&extraction),
+            detached: Arc::clone(&self.detached),
         };
         let hook_checks = Arc::clone(&checks);
         let timing = self.check_timing;
@@ -2874,11 +2875,11 @@ impl AppState {
     /// the rebuild failed: the index is then still there and `Ready` when the file was
     /// in use, and `Unavailable` otherwise, until [`AppState::retry_index`].
     pub fn rebuild_index(&self) -> Result<(), IpcError> {
-        // TODO(S7, task #96): this runs `rebuild_in_place` on the caller's thread,
-        // outside the index actor and `ActorCell`, so a close during it registers
-        // nothing and a re-open can remove the db under it. Before it is wired to a
-        // command it must run on the actor, or hold an exit flag in `DetachedWriters`
-        // under this root for its whole duration.
+        // TODO(S7, task #96): this runs `rebuild_in_place` on the caller's thread, outside
+        // the index actor and `ActorCell`. An opening of the same vault waits for it
+        // (`Rebuild`, #423). Before it is wired to a command it must run off that thread.
+        // An exit waits neither for this nor for the background check's rebuild
+        // (`rebuild_open_index`), which is the one that runs today.
         rebuild_open_index(
             &self.rebuild_parts()?,
             crate::ipc::RebuildReason::UserRequested,
@@ -2983,6 +2984,9 @@ impl AppState {
             indexer: Arc::clone(&open.indexer),
             checks: Arc::clone(&open.checks),
             extraction: Arc::clone(&open.extraction),
+            detached: Arc::clone(&self.detached),
+            #[cfg(test)]
+            hooks: RebuildHooks::default(),
         })
     }
 
@@ -3236,6 +3240,65 @@ struct RebuildParts {
     indexer: Arc<Indexer>,
     checks: Arc<crate::quick_check::QuickCheckRunner>,
     extraction: Arc<Extraction>,
+    /// Where a rebuild says it has the index, for an opening of the same vault.
+    detached: Arc<DetachedWriters>,
+    #[cfg(test)]
+    hooks: RebuildHooks,
+}
+
+/// A rebuild's flag in [`DetachedWriters`] (#423): the rebuild runs outside the index
+/// actor, and a close registers nothing for it. Fired when dropped, so on every way out
+/// and on a panic.
+struct Rebuild(Arc<std::sync::atomic::AtomicBool>);
+
+impl Rebuild {
+    fn register(detached: &DetachedWriters, vault: &Vault) -> Self {
+        let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        detached.register(vault.identity(), Arc::clone(&ended));
+        Self(ended)
+    }
+}
+
+impl Drop for Rebuild {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Put a rebuild's handle back, then see whether the vault closed meanwhile, and close it
+/// if so: in the other order a close between the two leaves a handle in a slot nobody
+/// looks at. `false` when the vault is closed.
+fn put_back(parts: &RebuildParts, handle: serat_index::IndexHandle) -> bool {
+    let slot = || {
+        parts
+            .slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    *slot() = Some(handle);
+    #[cfg(test)]
+    if let Some(hook) = &parts.hooks.ending {
+        hook();
+    }
+    if !parts.publisher.is_retired() {
+        return true;
+    }
+    // Empty if the close came after the handle was back: then it has closed it.
+    let left = slot().take();
+    if let Some(Err(err)) = left.map(serat_index::IndexHandle::close) {
+        eprintln!("serat: the index did not close cleanly: {err}");
+    }
+    false
+}
+
+/// Where a test holds a rebuild.
+#[cfg(test)]
+#[derive(Clone, Default)]
+struct RebuildHooks {
+    /// The handle is out of the slot, and nothing is removed yet.
+    taken: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// In the middle of putting the handle back.
+    ending: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 /// `AppState::rebuild_index`'s work, for `reason`. Holds the check runner's guard for its whole
@@ -3253,7 +3316,10 @@ fn rebuild_open_index(
         &parts.indexer,
     );
     let index_dir = index_dir_for(vault.root());
-    let handle = slot
+    // Before the handle is taken, and before it (and so dropped after): from here until
+    // this returns, an opening of this vault waits.
+    let _registered = Rebuild::register(&parts.detached, vault);
+    let mut handle = slot
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .take()
@@ -3261,6 +3327,21 @@ fn rebuild_open_index(
             path: index_dir.display().to_string(),
             message: "there is no open index to rebuild".to_owned(),
         })?;
+    // Closed just now: nobody to rebuild for, and the next opening is waiting.
+    if publisher.is_retired() {
+        // A damaged index is not marked clean.
+        if matches!(reason, crate::ipc::RebuildReason::Corrupt) {
+            handle.distrust();
+        }
+        if let Err(err) = handle.close() {
+            eprintln!("serat: the index did not close cleanly: {err}");
+        }
+        return Ok(());
+    }
+    #[cfg(test)]
+    if let Some(hook) = &parts.hooks.taken {
+        hook();
+    }
     // The queue holds this writer and reads this database: stopped before either goes.
     parts.extraction.pause();
     publisher.publish(IndexState::Rebuilding {
@@ -3274,15 +3355,10 @@ fn rebuild_open_index(
     let rebuilt = handle.rebuild_in_place(&|| search.close(), &vault.bulk(), &parser, vault.root());
     match rebuilt {
         Ok((handle, _report)) => {
-            if publisher.is_retired() {
-                // The vault closed while this ran: nothing will look in the slot again.
-                let _ = handle.close();
+            let note_count = handle.note_count().unwrap_or(0);
+            if !put_back(parts, handle) {
                 return Ok(());
             }
-            let note_count = handle.note_count().unwrap_or(0);
-            *slot
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(handle);
             search.epoch.fetch_add(1, Ordering::SeqCst);
             search.resume();
             // `Ready` after `Rebuilding` starts a new queue.
@@ -3303,14 +3379,10 @@ fn rebuild_open_index(
                 // again.
                 handle.distrust();
             }
-            if publisher.is_retired() {
-                let _ = handle.close();
+            let note_count = handle.note_count().unwrap_or(0);
+            if !put_back(parts, *handle) {
                 return Ok(());
             }
-            let note_count = handle.note_count().unwrap_or(0);
-            *slot
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(*handle);
             // The writer may be a new one, over the old file.
             search.epoch.fetch_add(1, Ordering::SeqCst);
             search.resume();
@@ -3351,6 +3423,7 @@ struct WeakParts {
     search: std::sync::Weak<crate::reads::SearchSlot>,
     indexer: std::sync::Weak<Indexer>,
     extraction: std::sync::Weak<Extraction>,
+    detached: Arc<DetachedWriters>,
 }
 
 impl WeakParts {
@@ -3364,6 +3437,9 @@ impl WeakParts {
             indexer: self.indexer.upgrade()?,
             extraction: self.extraction.upgrade()?,
             checks: Arc::clone(checks),
+            detached: Arc::clone(&self.detached),
+            #[cfg(test)]
+            hooks: RebuildHooks::default(),
         };
         (!parts.indexer.stopped() && !parts.publisher.is_retired()).then_some(parts)
     }
@@ -8850,5 +8926,7 @@ mod tests {
 mod hydrate_tests;
 #[cfg(test)]
 mod not_local_tests;
+#[cfg(test)]
+mod rebuild_tests;
 #[cfg(test)]
 mod retry_tests;
