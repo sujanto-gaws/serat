@@ -13,6 +13,7 @@ import type { NotLocalListArgs } from "@/ipc/generated/NotLocalListArgs";
 import { ANNOUNCE_DEBOUNCE_MS, escapeUntrusted, REFETCH_DEBOUNCE_MS } from "@/refused/refusedText";
 import CloudGlyph from "./CloudGlyph.vue";
 import { formatBytes, notLocalCountText } from "./notLocalText";
+import { usePanelPlacement } from "@/strip/panelPlacement";
 
 const props = withDefaults(
   defineProps<{
@@ -39,6 +40,7 @@ const problem = ref<"" | "failed" | "not-ready">("");
 const root = ref<HTMLElement | null>(null);
 const button = ref<HTMLButtonElement | null>(null);
 const dialog = ref<HTMLElement | null>(null);
+usePanelPlacement(() => open.value, button, dialog);
 
 const text = computed(() => notLocalCountText(props.count));
 const announced = ref<number | null>(props.count);
@@ -85,8 +87,13 @@ async function fetchPage(at: number): Promise<void> {
   if (open.value && hadFocus && !dialog.value?.contains(document.activeElement)) dialog.value?.focus();
 }
 
-async function openPanel(): Promise<void> {
-  if (open.value) return;
+/** Set when something other than the strip or the palette opened the list: what takes focus back. It answers
+ * `null` once its own surface has gone, and focus then goes where it does for the strip. */
+let returnTo: (() => HTMLElement | null) | null = null;
+
+async function openPanel(from: (() => HTMLElement | null) | null = null): Promise<void> {
+  returnTo = from;
+  if (open.value) return void dialog.value?.focus();
   page.value = null;
   offset.value = 0;
   problem.value = "";
@@ -103,12 +110,19 @@ function closePanel(restore: boolean): void {
   if (refetchTimer) clearTimeout(refetchTimer);
   refetchTimer = null;
   if (!restore) return;
-  void nextTick(() => (button.value ? button.value.focus() : emit("focus-fallback")));
+  // Asked after the tick: what opened the list may be going in the same update.
+  void nextTick(() => {
+    const target = returnTo?.() ?? button.value;
+    if (target) target.focus();
+    else emit("focus-fallback");
+  });
 }
 
 function toggle(): void {
-  if (open.value) closePanel(true);
-  else void openPanel();
+  if (open.value) {
+    returnTo = null; // closed from the strip button: focus stays on it
+    closePanel(true);
+  } else void openPanel();
 }
 
 function openRow(path: string, size: number): void {
@@ -160,7 +174,7 @@ defineExpose({ open: openPanel, close: () => closePanel(false) });
       v-if="text !== null"
       ref="button"
       type="button"
-      class="not-local-count"
+      class="not-local-count strip-button"
       data-testid="not-local-count"
       aria-haspopup="dialog"
       :aria-expanded="open"
@@ -171,7 +185,7 @@ defineExpose({ open: openPanel, close: () => closePanel(false) });
     <div
       v-if="open"
       ref="dialog"
-      class="not-local-panel"
+      class="not-local-panel strip-panel"
       role="dialog"
       aria-modal="false"
       aria-labelledby="not-local-title"
@@ -226,10 +240,6 @@ defineExpose({ open: openPanel, close: () => closePanel(false) });
 </template>
 
 <style scoped>
-.not-local {
-  position: relative;
-  display: inline-block;
-}
 .not-local-count {
   display: inline-flex;
   align-items: center;
@@ -247,12 +257,8 @@ defineExpose({ open: openPanel, close: () => closePanel(false) });
   text-decoration: underline;
 }
 .not-local-panel {
-  position: absolute;
-  bottom: calc(100% + 6px);
-  left: 0;
-  z-index: 40;
   width: min(440px, 90vw);
-  max-height: 50vh;
+  --panel-cap: 50vh;
   display: flex;
   flex-direction: column;
   padding: 10px 12px;
@@ -296,7 +302,7 @@ defineExpose({ open: openPanel, close: () => closePanel(false) });
 }
 .not-local-row {
   display: flex;
-  align-items: center;
+  align-items: baseline; /* size and button stay level with the path's first line, however far it wraps */
   gap: 8px;
   padding: 4px 0;
   border-top: 1px solid var(--serat-border-hairline);
@@ -307,6 +313,15 @@ defineExpose({ open: openPanel, close: () => closePanel(false) });
   min-width: 0;
   font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   overflow-wrap: anywhere;
+}
+/* the size stays on one line; the path takes the wrapping */
+.not-local-row .not-local-secondary {
+  flex-shrink: 0;
+  margin: 0;
+  white-space: nowrap;
+}
+.not-local-row .not-local-button {
+  align-self: baseline;
 }
 .not-local-button {
   align-self: flex-start;
@@ -323,14 +338,33 @@ defineExpose({ open: openPanel, close: () => closePanel(false) });
   cursor: default;
 }
 @media (max-width: 719px) {
-  .not-local {
-    position: static;
-  }
   .not-local-panel {
-    right: 0;
-    bottom: 36px; /* the 30px strip and the same 6px gap as on wide windows */
-    width: auto;
-    max-height: 60vh;
+    --panel-cap: 60vh;
+  }
+}
+/* A short window has one scroller, the panel: the list is as tall as its rows, and the heading row, with Close,
+   stays on top (components.md, "The two list panels in a short window"; #407). The panel's top padding moves
+   into the heading, so nothing can show above it. */
+@media (max-height: 520px) {
+  .not-local-panel {
+    padding-top: 0;
+    scroll-padding-top: 38px; /* the heading row (34px) and 4px more, for the focus ring of what is scrolled to */
+  }
+  .not-local-head {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    flex-shrink: 0;
+    box-sizing: border-box;
+    height: 34px;
+    padding-top: 10px;
+    margin-inline: -12px; /* over the panel's side padding, or a focused list's ring shows beside the row */
+    padding-inline: 12px;
+    background: var(--serat-surface-overlay);
+  }
+  .not-local-rows {
+    flex-shrink: 0;
+    overflow: visible;
   }
 }
 </style>

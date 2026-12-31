@@ -190,8 +190,12 @@ export const useVaultStore = defineStore("vault", {
     notLocal: null as number | null,
     /** An `index://status` event has been applied, so a late poll answer must not overwrite it. */
     statusEventSeen: false,
-    /** Diagnostic status-bar text: paint/usable/save timings. Not a product feature. */
+    /** The strip's transient messages, among them `saved <n> bytes`. */
     marksText: "",
+    /** Developer timings (NFR-PRF-01), kept apart from the messages so no later message removes them;
+     * shown only in the index state's `title`. */
+    paintLine: "",
+    usableLine: "",
   }),
   actions: {
     /** Launch vault: `window.__SERAT_BOOT__.vault_id` (architecture 3.4). Absent/empty adopts nothing. */
@@ -353,8 +357,11 @@ export const useVaultStore = defineStore("vault", {
     setBaseHash(hash: string) {
       this.baseHash = hash;
     },
-    appendMark(text: string) {
-      this.marksText = this.marksText ? `${this.marksText} · ${text}` : text;
+    setPaintLine(text: string) {
+      this.paintLine = text;
+    },
+    setUsableLine(text: string) {
+      this.usableLine = text;
     },
     setMark(text: string) {
       this.marksText = text;

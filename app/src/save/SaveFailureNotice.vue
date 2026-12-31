@@ -8,6 +8,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 
 import { LOST_AFTER, LOST_BEFORE, lostLine } from "@/save/saveFailureText";
+import { usePanelPlacement } from "@/strip/panelPlacement";
 
 const props = defineProps<{
   /** Notes of a closed vault whose last changes were not written, as escaped paths. */
@@ -31,6 +32,8 @@ const more = computed(() => lines.value.length - 1);
 const open = ref(false);
 const root = ref<HTMLElement | null>(null);
 const button = ref<HTMLButtonElement | null>(null);
+const panel = ref<HTMLElement | null>(null);
+usePanelPlacement(() => open.value, button, panel);
 
 watch(
   () => lines.value.length,
@@ -74,7 +77,7 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", onPointerDown,
     <button
       ref="button"
       type="button"
-      class="save-failure"
+      class="save-failure strip-button"
       :title="lines.join('\n')"
       :aria-expanded="open"
       aria-controls="save-failure-panel"
@@ -92,7 +95,7 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", onPointerDown,
     </button>
     <span id="save-failure-lines" class="sr-only" data-testid="save-failure-lines">{{ lines.join("\n") }}</span>
     <!-- Focusable by pointer only, so that selecting text keeps Esc working. -->
-    <div v-show="open" id="save-failure-panel" class="save-failure-panel" tabindex="-1" data-testid="save-failure-panel">
+    <div v-show="open" ref="panel" id="save-failure-panel" class="save-failure-panel strip-panel" tabindex="-1" data-testid="save-failure-panel">
       <p v-for="path in lost" :key="path">{{ LOST_BEFORE }}<bdi>{{ path }}</bdi>{{ LOST_AFTER }}</p>
       <button v-if="lost.length" type="button" class="save-failure-dismiss" data-testid="save-failure-dismiss" @click="dismiss">
         Dismiss
@@ -108,19 +111,12 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", onPointerDown,
 </template>
 
 <style>
-/* Giving way (editor.md): the messages go first, then this line's end, down to 14em. */
+/* Crowded strip (index-state-copy.md): cut by ellipsis down to 14em; "and N more" is never cut. */
 .statusbar .save-failure-item {
-  position: relative;
   display: flex;
-  flex: 0 10 auto;
-  min-width: 14em;
-}
-.statusbar:has(.save-failure-item) .marks {
-  flex-shrink: 1000;
-}
-.statusbar:has(.save-failure-item) .index {
-  flex-shrink: 0;
-  max-width: 40%;
+  flex: 1000 1 14em;
+  min-width: 0;
+  max-width: max-content;
 }
 /* Padding cancelled by margin: a 24px target without growing the strip. */
 .save-failure {
@@ -128,9 +124,7 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", onPointerDown,
   align-items: center;
   gap: 6px;
   min-width: 0;
-  min-height: 24px;
-  padding: 3px 0;
-  margin: -3px 0;
+  padding-inline: 0;
   border: 0;
   background: none;
   font: inherit;
@@ -167,13 +161,8 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", onPointerDown,
   white-space: nowrap;
 }
 .save-failure-panel {
-  position: absolute;
-  bottom: calc(100% + 6px);
-  right: 0;
-  z-index: 40;
-  width: min(440px, 90vw);
-  max-height: calc(100vh - 36px); /* the window's limit, and no other */
-  overflow: auto;
+  width: min(440px, 90vw); /* no height cap of its own: the room above the strip is the limit */
+  overflow-x: hidden;
   padding: 10px 12px;
   background: var(--serat-surface-overlay);
   color: var(--serat-text-primary);
@@ -182,8 +171,6 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", onPointerDown,
   box-shadow: var(--serat-elevation-overlay);
   overflow-wrap: anywhere;
   user-select: text;
-  text-align: left;
-  white-space: normal;
 }
 .save-failure-panel p {
   margin: 0 0 8px;
@@ -212,24 +199,13 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", onPointerDown,
 }
 @media (max-width: 719px) {
   .statusbar .save-failure-item {
-    position: static;
-    flex-shrink: 0;
-    min-width: auto;
+    flex: 0 0 auto; /* the short form is its own text */
   }
   .save-failure-first {
     display: none;
   }
   .save-failure-short {
     display: inline;
-  }
-  /* A long index state gives way too, so that the theme control stays in the window. */
-  .statusbar:has(.save-failure-item) .index {
-    flex-shrink: 1;
-  }
-  .save-failure-panel {
-    left: 0;
-    bottom: 36px;
-    width: auto;
   }
 }
 </style>
