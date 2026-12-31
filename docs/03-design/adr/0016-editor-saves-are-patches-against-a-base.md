@@ -90,17 +90,24 @@ serat-app records the base bytes and hash of every note open in an editor. When 
 **A refused registration (2026-12-31, task #391; amended the same day after review; NFR-REL-01, FR-EDT-01).** serat-app records a note when the editor calls `note_opened`. That call is refused with `StaleHash` when the file changed after the editor read it, and until now the editor ignored the answer: it showed old text, got no `ExternalChange` for it, and each of its saves was refused. It now registers in steps. **Every decision is made after the last wait and carried out in the same turn, so nothing typed or saved meanwhile is missed.**
 
 1. Call `note_opened` with the buffer's base hash of this moment. Wait for the answer, and then until no save of this buffer is running.
-2. End here if the note is no longer the one in the editor, if a refused save, a conflict or a deletion is already being handled (§2, §4), or if the editor is read-only for a vault switch or a closing window.
-3. **The base is no longer the hash that was sent:** the editor's own save moved it. Go to 1, whatever the answer was. An accepted call is released with `note_closed` first, because serat-app counts the opens.
-4. Accepted: the note is registered. Refused with anything but `StaleHash`: end, not registered.
-5. `StaleHash`: read the file, and wait again until no save is running. Look again at 2 and 3. Then:
+2. End here if the note is no longer the one in the editor. If the call was accepted, look at the base first, before anything else can end the run:
+   - *it is still the hash that was sent:* the note is registered. Done, also if the editor has become read-only or a conflict is open meanwhile. No later run calls again.
+   - *it has moved:* release the note with `note_closed`, because serat-app counts the opens, and go on as not registered.
+3. End here, not registered, if a refused save, a conflict or a deletion is already being handled (§2, §4), or if the editor is read-only for a vault switch or a closing window.
+4. The base is no longer the hash that was sent: the editor's own save moved it. Go to 1, whatever the answer was. Otherwise, refused with anything but `StaleHash`: end, not registered.
+5. `StaleHash`: read the file, and wait again until no save is running. End as in 2 and 3, and go to 1 if the base has moved. Otherwise:
    - *the file has the base's hash again:* go to 1;
    - *nothing unsaved:* apply the difference between the base and the file as §4 applies an external change to a clean buffer, in place and outside the undo history, take the hash that was read as the base, and go to 1;
    - *something unsaved:* the conflict path of §4, at the hash that was read. The text stays, and the user chooses. serat-app holds no bytes of that base, so there is nothing to ask `request_external_diff` for.
 
 A run calls `note_opened` at most three times, and a failed read ends it. The note then stays editable and is not registered. A new run starts when its base next moves (a save, *Keep mine*, *Take theirs*), when the window gets the focus, or when a refused vault switch gives the editor back. One run at a time for each buffer.
 
-**The same look before any conflict.** When `request_external_diff` answers `StaleHash`, the editor waits until no save is running. If `current_hash` is then the buffer's base, the disk holds the editor's own text: that is no conflict, and the note is registered again. If the base moved but is another hash, it asks once more with the new base.
+Two consequences for the rest of the app:
+
+- **The read of step 5 counts as a change to the buffer for the shell,** as an answer of `request_external_diff` does (`bufferTouched` in `App.vue`). Otherwise a reopen of the same note whose own read began earlier could install the older text.
+- **A release and repeat counts as one more open in the quick switcher,** because each accepted `note_opened` does. That is accepted: it needs a save to land inside one call, and it moves one note slightly up a list.
+
+**The same look before any conflict.** When `request_external_diff` answers `StaleHash`, the editor waits until no save is running. If `current_hash` is then the buffer's base, the disk equals the base, and that is no conflict. It is handled exactly as the answer "no difference" is today (`resumeAfterDiskMatches`): **the stale block of a refused save is lifted,** unsaved text is scheduled to be saved again, and the message is shown. Then a new run registers the note. Without lifting the block, no later save would go out, and nothing would say so. If the base moved but is another hash, it asks once more with the new base.
 
 *Rejected:* going through `loadNote`, the path that opens a note. It saves first and then installs a text that was read before that save, so a save that goes through would be followed by older text in the editor. It also drops the undo history.
 
