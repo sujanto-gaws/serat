@@ -195,6 +195,24 @@ fn embeds_resolve_to_the_asset_or_the_note_and_the_width_is_display_only() {
     );
 }
 
+/// FR-NAV-04, NFR-CMP-01, task #408: a link in a table, its pipe written `\|`, resolves.
+#[test]
+fn table_links_resolve_without_the_backslash() {
+    let vault = corpus_vault();
+    let rows = rows_of(vault.path());
+    let resolved: Vec<_> = from(&rows, "table-links.md")
+        .iter()
+        .map(|r| (r.dst_path.as_str(), r.resolved_to.as_deref()))
+        .collect();
+    assert_eq!(
+        resolved,
+        [
+            ("heading-and-block-target", Some(TARGET)),
+            ("asset-image.png", Some("asset-image.png")),
+        ]
+    );
+}
+
 /// FR-NAV-01, architecture §9.2: aliases are quick-switcher candidates only. A link
 /// written with an alias stays unresolved (and is recorded, not dropped); the same
 /// note reached by its file name resolves. If aliases ever become link targets this

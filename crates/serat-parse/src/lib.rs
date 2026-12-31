@@ -297,10 +297,13 @@ impl Regions {
     }
 }
 
-/// The code of every footnote definition, which no wikilink or tag is read from. A
-/// footnote is not indexed, but the scan for them runs over the whole text, and the
-/// parse of the note drops a definition nothing refers to. So a note that may hold one
-/// is parsed a second time to find them (#409).
+/// The code of a note whose footnote definitions are all kept, which no wikilink or tag
+/// is read from. A footnote is not indexed, but the scan for them runs over the whole
+/// text, and the parse of the note drops a definition nothing refers to. So a note that
+/// may hold one is parsed a second time to find their code (#409).
+///
+/// The whole tree is walked once: definitions nest, and a walk of each one's own would
+/// collect the innermost code once for every definition around it.
 fn footnote_code(text: &str, bytes: &[u8], lines: &LineIndex) -> Vec<ByteRange> {
     if !text.contains("[^") {
         return Vec::new();
@@ -308,8 +311,6 @@ fn footnote_code(text: &str, bytes: &[u8], lines: &LineIndex) -> Vec<ByteRange> 
     let arena = Arena::new();
     positions::parse_keeping_footnotes(&arena, text)
         .descendants()
-        .filter(|node| matches!(node.data().value, NodeValue::FootnoteDefinition(_)))
-        .flat_map(|footnote| footnote.descendants())
         .filter_map(|node| {
             let data = node.data();
             matches!(
@@ -1141,5 +1142,14 @@ mod tests {
         let texts: Vec<&str> = parsed.blocks.iter().map(|b| b.text.as_str()).collect();
         assert!(texts.contains(&"Before."));
         assert!(texts.contains(&"After."));
+    }
+
+    /// Definitions hold one another, and the code inside is still one range and not
+    /// one for every definition around it, which takes gigabytes (#409; NFR-REL-01).
+    #[test]
+    fn code_in_footnotes_that_hold_one_another_is_collected_once() {
+        let text = format!("{}`a` `b`\n", "[^1]: ".repeat(99));
+        let lines = LineIndex::new(text.as_bytes());
+        assert_eq!(footnote_code(&text, text.as_bytes(), &lines).len(), 2);
     }
 }

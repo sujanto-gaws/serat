@@ -129,6 +129,48 @@ fn an_inline_code_span_holds_no_tag_and_no_wikilink() {
 }
 
 #[test]
+fn table_fixture_drops_the_backslash_of_an_escaped_pipe() {
+    // Task #408, NFR-CMP-01: the pipe of a link in a table is written `\|`.
+    assert_eq!(
+        links_of("table-links.md"),
+        vec![
+            (
+                LinkKind::Wikilink,
+                s("heading-and-block-target"),
+                None,
+                None,
+                Some(s("the target"))
+            ),
+            (
+                LinkKind::Embed,
+                s("asset-image.png"),
+                None,
+                None,
+                Some(s("100"))
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_footnote_holds_no_tag_and_no_wikilink_in_its_code() {
+    // Task #409, NFR-CMP-01.
+    assert_eq!(
+        links_of("footnote-code.md"),
+        vec![
+            (LinkKind::Tag, s("real"), None, None, None),
+            (
+                LinkKind::Wikilink,
+                s("heading-and-block-target"),
+                None,
+                None,
+                None
+            ),
+        ]
+    );
+}
+
+#[test]
 fn nested_list_fixture_has_one_link_per_occurrence() {
     let mut targets: Vec<(LinkKind, String)> = links_of("nested-list-links.md")
         .into_iter()

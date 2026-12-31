@@ -35,16 +35,38 @@ fn a_note_of_a_megabyte_parses_in_proportion_to_its_size() {
             "a[^{n}] `#c`\n\n[^{n}]: `#d` #e\n\n[^u{n}]: `#f`\n\n"
         ));
     }
+    // Code inside footnote definitions that hold one another, as many on a line as comrak
+    // opens: collected once for every definition around it, it takes gigabytes (#409).
+    let inside = "`a` ".repeat(BYTES / 4);
+    let held = format!("{}{inside}\n", "[^1]: ".repeat(99));
+    // And deeper, each line indented past the definitions of the ones before.
+    let deeper: String = (0..30)
+        .map(|line| format!("{}{}\n", " ".repeat(4 * 99 * line), "[^1]: ".repeat(99)))
+        .chain([format!(
+            "{}{}\n",
+            " ".repeat(4 * 99 * 30),
+            "`a` ".repeat(75_000)
+        )])
+        .collect();
     let path = VaultPath::new("note.md").expect("path");
     let shaped = [("nested images", nested), ("footnotes", footnotes)];
-    for (name, text) in repeated.into_iter().chain(shaped) {
+    let coded = [
+        ("footnotes in one another", held),
+        ("deeper footnotes", deeper),
+    ];
+    for (name, text) in repeated.into_iter().chain(shaped).chain(coded) {
         let started = Instant::now();
         let parsed = CommonMarkParser::new()
             .parse(&path, text.as_bytes())
             .expect("parse");
         let taken = started.elapsed();
         eprintln!("{name}: {taken:?}, {} blocks", parsed.blocks.len());
-        assert!(parsed.blocks.len() + parsed.links.len() > 1_000, "{name}");
+        // A footnote is not indexed, so a note that is all footnote has nothing to count.
+        let footnote_only = name.ends_with("in one another") || name == "deeper footnotes";
+        assert!(
+            footnote_only || parsed.blocks.len() + parsed.links.len() > 1_000,
+            "{name}"
+        );
         assert!(taken < LIMIT, "{name}: {taken:?}");
     }
 }
