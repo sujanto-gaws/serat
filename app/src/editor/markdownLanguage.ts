@@ -29,17 +29,46 @@
 
 import { commonmarkLanguage, deleteMarkupBackward, insertNewlineContinueMarkup } from "@codemirror/lang-markdown";
 import { Language, LanguageSupport } from "@codemirror/language";
-import { GFM, type MarkdownParser } from "@lezer/markdown";
+import { Tree } from "@lezer/common";
+import { GFM, type MarkdownConfig, type MarkdownParser } from "@lezer/markdown";
 
 import { seratInlineSyntax } from "@/editor/mdExtensions";
 
 export { deleteMarkupBackward, insertNewlineContinueMarkup };
+
+/**
+ * A parse that throws answers with an empty document: the text shows as plain, and every keystroke is still
+ * applied and saved (#398; NFR-REL-01, FR-EDT-01). Without it the throw ends the transaction that carried the
+ * typing. A wrapper, so that it holds wherever the parse runs: a load, a key press, the background parse.
+ */
+const neverThrows: MarkdownConfig = {
+  wrap: (inner, _input, _fragments, ranges) => ({
+    advance() {
+      try {
+        return inner.advance();
+      } catch (error) {
+        console.warn("The Markdown parser failed; the text is shown as plain.", error);
+        const from = ranges[0]!.from;
+        const to = inner.stoppedAt ?? ranges[ranges.length - 1]!.to;
+        const document = (commonmarkLanguage.parser as MarkdownParser).nodeSet.types.find((t) => t.name === "Document")!;
+        return new Tree(document, [], [], Math.max(0, to - from));
+      }
+    },
+    get parsedPos() {
+      return inner.parsedPos;
+    },
+    get stoppedAt() {
+      return inner.stoppedAt;
+    },
+    stopAt: (pos) => inner.stopAt(pos),
+  }),
+};
 
 /** The one Markdown language configuration used everywhere a Lezer parse of
  * a note happens: the live editor and the reveal-rule decorator. (The
  * preview renderer — split mode and embeds — uses `markdown-it` instead,
  * per §9.3's "three Markdown parsers" note; this module is not that one.) */
 export function seratMarkdown(): LanguageSupport {
-  const parser = (commonmarkLanguage.parser as MarkdownParser).configure([GFM, seratInlineSyntax]);
+  const parser = (commonmarkLanguage.parser as MarkdownParser).configure([GFM, seratInlineSyntax, neverThrows]);
   return new LanguageSupport(new Language(commonmarkLanguage.data, parser, [], "markdown"));
 }

@@ -1,0 +1,108 @@
+// #398 (NFR-REL-01, FR-EDT-01; ADR-0016): a throw in the editor that is not the parser's never leaves one note on
+// screen with another's buffer, or text on screen that no save will carry.
+
+import { StateEffect, StateField } from "@codemirror/state";
+import { Decoration, EditorView, WidgetType } from "@codemirror/view";
+import { mount } from "@vue/test-utils";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import CodeMirrorEditor from "@/editor/CodeMirrorEditor.vue";
+import type { EditorIpcAdapter } from "@/ipc/editorAdapter";
+import type { FileWritten } from "@/ipc/generated/FileWritten";
+import type { Patch } from "@/ipc/generated/Patch";
+import type { LinkIpcAdapter } from "@/ipc/linkAdapter";
+
+vi.mock("@/editor/links", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/editor/links")>();
+  const { StateField } = await import("@codemirror/state");
+  const failing = StateField.define({
+    create(state) {
+      if (state.doc.toString().includes("BOOM398")) throw new Error("stub, #398");
+      return 0;
+    },
+    update: (value) => value,
+  });
+  return { ...actual, linkExtensions: (deps: Parameters<typeof actual.linkExtensions>[0]) => [actual.linkExtensions(deps), failing] };
+});
+
+if (!Range.prototype.getClientRects) {
+  Range.prototype.getClientRects = () =>
+    ({ length: 0, item: () => null, [Symbol.iterator]: [][Symbol.iterator] }) as unknown as DOMRectList;
+  Range.prototype.getBoundingClientRect = () => new DOMRect(0, 0, 0, 0);
+}
+
+function harness() {
+  const saved: Array<{ path: string; patches: Patch[] }> = [];
+  const ipc = {
+    noteOpened: vi.fn().mockResolvedValue(undefined),
+    noteClosed: vi.fn().mockResolvedValue(undefined),
+    savePatch: vi.fn(async (args: { path: string; patches: Patch[] }): Promise<FileWritten> => {
+      saved.push(args);
+      return { path: args.path, hash: `h${saved.length}`, mtime_ms: 0, bytes: 0 };
+    }),
+    requestExternalDiff: vi.fn().mockResolvedValue(null),
+    rebaseBuffer: vi.fn().mockResolvedValue([]),
+    readFile: vi.fn(),
+    writeFile: vi.fn(),
+    onExternalChange: vi.fn(async () => () => undefined),
+    onClosing: vi.fn(async () => () => undefined),
+    onClosingCancelled: vi.fn(async () => () => undefined),
+    flushAck: vi.fn(),
+  } as unknown as EditorIpcAdapter;
+  const linkIpc = {
+    resolveLinks: vi.fn().mockResolvedValue([]),
+    noteAnchors: vi.fn(),
+    switcherQuery: vi.fn(),
+    onIndexChanged: vi.fn().mockResolvedValue(() => undefined),
+  } as unknown as LinkIpcAdapter;
+  const wrapper = mount(CodeMirrorEditor, { props: { ipc, linkIpc }, attachTo: document.body });
+  const host = wrapper.find(".cm-editor-host").element as HTMLElement;
+  const view = EditorView.findFromDOM(host.shadowRoot!.querySelector(".cm-content") as HTMLElement)!;
+  const api = wrapper.vm as unknown as { loadNote(t: string, p: string, h: string): Promise<boolean>; triggerSave(): Promise<unknown> };
+  return { view, api, saved };
+}
+
+beforeEach(() => void vi.spyOn(console, "warn").mockImplementation(() => undefined));
+afterEach(() => {
+  vi.restoreAllMocks();
+  document.body.innerHTML = "";
+});
+
+const typed = (saved: Array<{ path: string; patches: Patch[] }>) => saved.map((s) => [s.path, s.patches.map((p) => p.insert)]);
+
+describe("#398: a throw that is not the parser's", () => {
+  it("while a note is laid out: the note is shown as plain text, and keys go into it", async () => {
+    const { view, api, saved } = harness();
+    await api.loadNote("alpha\n", "a.md", "h");
+    expect(await api.loadNote("# BOOM398\n", "b.md", "h")).toBe(true);
+    expect(view.state.doc.toString()).toBe("# BOOM398\n");
+    view.dispatch({ changes: { from: 0, insert: "ZZ" } });
+    await api.triggerSave();
+    expect(typed(saved)).toEqual([["b.md", ["ZZ"]]]);
+    // And the next note is laid out as usual.
+    await api.loadNote("# gamma\n", "c.md", "h");
+    expect(view.contentDOM.querySelector(".serat-heading-1, .cm-line span")).not.toBeNull();
+  });
+
+  class Failing extends WidgetType {
+    toDOM(): HTMLElement {
+      throw new Error("stub, #398");
+    }
+  }
+
+  it("while a key press is drawn: the typed text is saved, and typing goes on", async () => {
+    const { view, api, saved } = harness();
+    await api.loadNote("alpha\n", "a.md", "h");
+    const failing = StateField.define({
+      create: () => Decoration.set([Decoration.widget({ widget: new Failing() }).range(0)]),
+      update: (value, tr) => value.map(tr.changes),
+      provide: (field) => EditorView.decorations.from(field),
+    });
+    view.dispatch({ changes: { from: 0, insert: "ZZ" }, effects: StateEffect.appendConfig.of(failing) });
+    expect(view.contentDOM.textContent).toBe("ZZalpha");
+    view.dispatch({ changes: { from: 2, insert: "Y" } });
+    await api.triggerSave();
+    expect(view.state.doc.toString()).toBe("ZZYalpha\n");
+    expect(typed(saved)).toEqual([["a.md", ["ZZY"]]]);
+  });
+});

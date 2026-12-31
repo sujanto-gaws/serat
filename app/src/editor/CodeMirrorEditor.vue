@@ -1043,7 +1043,12 @@ function adoptVaultId(id: string): void {
   if (buffer) bufferVaultId = id;
 }
 
-function buildExtensions(livePreview: boolean): Extension[] {
+/** Set while the open note is shown as plain text because something in the editor failed on it (#398). */
+let plainOnly = false;
+
+/** `plain`: the text and the keys only, nothing that reads the note's structure (#398). */
+function buildExtensions(livePreview: boolean, plain = false): Extension[] {
+  const parsed = <T extends Extension>(extension: T): Extension => (plain ? [] : extension);
   return [
     freezeCompartment.of(frozen ? FROZEN_EXTENSIONS : []),
     // Read-only until `loadNote` installs a buffer: text typed in any earlier
@@ -1051,14 +1056,14 @@ function buildExtensions(livePreview: boolean): Extension[] {
     EditorState.readOnly.of(!buffer),
     EditorView.editable.of(!!buffer),
     byteOrderMark,
-    seratMarkdown(),
-    queryHost.of(queryBlocks),
-    embeds ? embedHost.of(embeds) : [],
+    parsed(seratMarkdown()),
+    parsed(queryHost.of(queryBlocks)),
+    embeds && !plain ? embedHost.of(embeds) : [],
     darkCompartment.of(EditorView.darkTheme.of(props.dark)),
-    revealCompartment.of(livePreview ? liveExtensions : []),
+    revealCompartment.of(livePreview && !plain ? liveExtensions : []),
     modeCompartment.of(modeClass(livePreview ? "live" : "source")),
     ...typographyExtensions(),
-    ...linkExtensions({ ipc: props.linkIpc, resolver, getSourcePath: () => buffer?.path ?? null }),
+    parsed(linkExtensions({ ipc: props.linkIpc, resolver, getSourcePath: () => buffer?.path ?? null })),
     keymapCompartment.of(buildEditorExtensions(registry)),
     EditorView.lineWrapping,
     ...editorScrollExtensions(), // NFR-PRF-02: CM owns the scroll; see codemirrorSetup.ts
@@ -1072,10 +1077,7 @@ function buildExtensions(livePreview: boolean): Extension[] {
     EditorView.updateListener.of((update) => {
       if (update.docChanged) {
         if (!suppressChangeTracking) {
-          const composed = update.transactions.map((tr) => tr.changes).reduce((acc, cs) => acc.compose(cs));
-          buffer?.recordChange(composed);
-          markDirty();
-          scheduleAutosave();
+          recordEdit(update.transactions);
         }
         previewSource.value = update.state.doc;
       }
@@ -1156,7 +1158,7 @@ onMounted(() => {
     // that code dispatches, and a change filter does not see undo and redo.
     dispatchTransactions: (transactions, target) => {
       const change = frozen ? transactions.findIndex((tr) => tr.docChanged) : -1;
-      target.update(change < 0 ? transactions : transactions.slice(0, change));
+      applyTransactions(change < 0 ? transactions : transactions.slice(0, change), target);
     },
     state: EditorState.create({
       doc: "",
@@ -1193,7 +1195,7 @@ watch(
   (enabled) => {
     view?.dispatch({
       effects: [
-        revealCompartment.reconfigure(enabled ? liveExtensions : []),
+        revealCompartment.reconfigure(enabled && !plainOnly ? liveExtensions : []),
         modeCompartment.reconfigure(modeClass(enabled ? "live" : "source")),
       ],
     });
@@ -1204,6 +1206,13 @@ watch(
   () => props.dark,
   (dark) => view?.dispatch({ effects: darkCompartment.reconfigure(EditorView.darkTheme.of(dark)) }),
 );
+
+/** Puts a change made in the editor into the buffer, to be saved. */
+function recordEdit(transactions: readonly Transaction[]): void {
+  buffer?.recordChange(transactions.map((tr) => tr.changes).reduce((acc, cs) => acc.compose(cs)));
+  markDirty();
+  scheduleAutosave();
+}
 
 /** Latest `loadNote` call; a load superseded while it awaited the flush must
  * not install its (now stale) text. */
@@ -1220,15 +1229,44 @@ let loadToken = 0;
  */
 function replaceState(text: string): void {
   if (!view) return;
+  const install = (plain: boolean): void => {
+    plainOnly = plain;
+    view!.setState(
+      EditorState.create({ doc: text, selection: { anchor: startOfText(text) }, extensions: buildExtensions(props.livePreview, plain) }),
+    );
+  };
   suppressChangeTracking = true;
   try {
-    view.setState(
-      EditorState.create({ doc: text, selection: { anchor: startOfText(text) }, extensions: buildExtensions(props.livePreview) }),
-    );
+    install(false);
+  } catch (error) {
+    // The buffer is already this note's: left as it was, the screen would still show the one before, and the
+    // keys typed there would be written into this one (#398; NFR-REL-01). Show this note, as plain text.
+    console.warn("The editor could not lay out this note; it is shown as plain text.", error);
+    install(true);
   } finally {
     suppressChangeTracking = false;
   }
   previewSource.value = view.state.doc;
+}
+
+/**
+ * Applies `transactions`. A throw while the view draws them leaves the state changed and the update listeners
+ * unrun: the change is recorded here, so that no text on screen goes unsaved, and the note goes on as plain
+ * text, without the undo history of the view that failed (#398; NFR-REL-01, FR-EDT-01).
+ */
+function applyTransactions(transactions: readonly Transaction[], target: EditorView): void {
+  const before = target.state;
+  try {
+    target.update(transactions);
+  } catch (error) {
+    if (target.state === before) throw error; // nothing was taken
+    console.warn("The editor could not draw this note; it is shown as plain text.", error);
+    if (!suppressChangeTracking && transactions.some((tr) => tr.docChanged)) recordEdit(transactions);
+    plainOnly = true;
+    const { doc, selection } = target.state;
+    target.setState(EditorState.create({ doc, selection, extensions: buildExtensions(props.livePreview, true) }));
+    previewSource.value = doc;
+  }
 }
 
 /**

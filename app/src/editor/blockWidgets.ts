@@ -695,7 +695,13 @@ function decorationsInRange(state: EditorState, from: number, to: number, select
           return; // any touched line reveals the whole construct's source
         }
       }
-      const built = decorationForNode(state, node.node);
+      let built: BlockDecoration | null = null;
+      try {
+        built = decorationForNode(state, node.node);
+      } catch (error) {
+        // The block stays as its source. A throw here would end the transaction, and the key in it (#398).
+        console.warn("A block could not be drawn; its source is shown.", error);
+      }
       if (built) {
         results.push(built);
         return false; // do not also decorate nested nodes (e.g. a table's own cells)
