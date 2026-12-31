@@ -194,6 +194,35 @@ The loss comes first in the sentence, so that cutting the end never hides it. It
 
 **Speech.** A failure episode says `Not saved. The status bar says why.` once. **Each new loss is spoken,** also after an earlier one, and names the note: the live region's text is the new loss line itself. The two live regions stay separate and always mounted.
 
+### The reason words (#374; FR-EDT-01, NFR-REL-01, NFR-USE-02)
+
+A failure says why in Serat's words, chosen by the error's kind. No error object is printed. The line is `not saved: <reason>`; a refusal is `the save was refused; nothing was written: <reason>`.
+
+| Error kind | Reason after `not saved:` |
+|---|---|
+| `io` | `the system would not write the file` |
+| `vault_not_found` | `no vault is open` |
+| `path_escapes_vault` | `this path is not allowed in the vault` |
+| `not_local` | `the note is stored online only` |
+| `not_found` | `the note is no longer there` |
+| `not_writable` (the target is not a `.md` file) | `Serat does not write this kind of file` |
+| `not_utf8` | `the file is not UTF-8 text` |
+| `stale_hash` | `the file changed on disk`. The usual stale line is unchanged |
+| `invalid_patch`, `malformed_hash` | `Serat could not prepare the save` |
+| Anything else | `an unexpected error` |
+
+**The system's own message** is never the reason: it can be in another language, is technical and can carry a full path. It is kept, because it is what tells a full disk from a refused permission. For `io` only, the panel shows it under the failure's line as `System message: <message>`, in `text-secondary`, unaltered apart from the file-name rule of `search-panel.md`, inside `<bdi>`, wrapping and selectable. No line when the message is empty. It is not in the strip, the item's `title` or description, or the live region. It goes when the failure's line goes.
+
+**Messages outside the save** take their words from the same table. **Not built; a later change.**
+
+| Message | `io` | `vault_not_found` |
+|---|---|---|
+| `could not open <path>: <reason>` | `the system would not read the file` | `no vault is open` |
+| `<path> could not be read again (<reason>): the text shown is what was last read` | `the system would not read the file` | `no vault is open` |
+| `could not open the vault: <reason>` | `Serat could not start its background work` | `the folder is missing or cannot be read` |
+
+Other kinds read as in the first table, and anything else is `an unexpected error`. `<path>` follows the file-name rule. For `io`, the message's `title` is its text, then `System message: <message>` on a second line. `title` reaches the mouse only; a way to it by keyboard is not designed here. The lines `<path> is online only now` and `<path> is not UTF-8 text now` are unchanged, and so is the download offer for `not_local` on opening.
+
 ### Save refused (`StaleHash`) — the sequencing, restated from ADR-0016 §2, and why it can't hang
 
 A `StaleHash` refusal is never followed by a blind retry or an indefinite "waiting" state. ADR-0016 §2 gives the front end exactly four rules for ordering a save against an `ExternalChange`, and the UI is built to make all four observable rather than silent:
