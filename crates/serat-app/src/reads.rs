@@ -343,18 +343,42 @@ fn cut(mut text: String, max: usize) -> String {
     text
 }
 
-/// A snippet of at most [`SNIPPET_BYTES`], around its first match (U+0002 to U+0003).
-/// A highlight that the cut would leave open is closed.
+/// The first match of a snippet: from the U+0002 that a U+0003 closes to just past that
+/// U+0003. A mark of the text's own, with no partner, is passed over.
+fn first_match(snippet: &str) -> Option<(usize, usize)> {
+    let mut open = None;
+    for (at, mark) in snippet.match_indices(['\u{2}', '\u{3}']) {
+        if mark == "\u{2}" {
+            open = Some(at);
+        } else if let Some(open) = open {
+            return Some((open, at + mark.len()));
+        }
+    }
+    None
+}
+
+/// A snippet of at most [`SNIPPET_BYTES`], around its first match (U+0002 to U+0003): all
+/// of the match, or its start if the match alone is too long. A highlight that the cut
+/// would leave open is closed.
 fn cut_snippet(snippet: String) -> String {
     if snippet.len() <= SNIPPET_BYTES {
         return snippet;
     }
-    let first = snippet.find('\u{2}').unwrap_or(0);
+    let (first, past) = first_match(&snippet).unwrap_or_else(|| {
+        let at = snippet.find('\u{2}').unwrap_or(0);
+        (at, at)
+    });
     // Room for both ellipses and the closing delimiter.
     let room = SNIPPET_BYTES - 2 * ELLIPSIS.len() - 1;
-    // Near the end the window moves back, so that it is still full.
-    let from = first.saturating_sub(SNIPPET_LEAD).min(snippet.len() - room);
-    let start = snippet.floor_char_boundary(from);
+    // Near the end the window moves back, so that it is still full. It moves forward for
+    // a match that would not fit behind the lead, and never past the match's start.
+    let from = first
+        .saturating_sub(SNIPPET_LEAD)
+        .min(snippet.len() - room)
+        .max(past.saturating_sub(room))
+        .min(first);
+    // Rounded up: rounded down, the end would fall short of the match's.
+    let start = snippet.ceil_char_boundary(from);
     let end = snippet.floor_char_boundary(start + room);
     let part = &snippet[start..end];
     let mut out = String::with_capacity(SNIPPET_BYTES);
@@ -791,6 +815,70 @@ mod tests {
         assert!(around.contains("\u{e9} \u{2}due\u{3} \u{e9}"));
         assert!(around.starts_with(ELLIPSIS) && around.ends_with(ELLIPSIS));
         assert_eq!(snippet_of("\u{2}due\u{3}".into()), "\u{2}due\u{3}");
+    }
+
+    #[test]
+    fn a_match_at_the_very_end_stays_whole() {
+        let lead = "\u{6f22}".repeat(2000);
+        for word in ["\u{e9}", "ab", "a", "abc"] {
+            let found = format!("\u{2}{word}\u{3}");
+            let cut = snippet_of(format!("{lead} {found}"));
+            assert!(cut.ends_with(&found), "{word}: {cut:?}");
+        }
+    }
+
+    #[test]
+    fn a_stray_mark_does_not_take_the_window() {
+        let filler = "x ".repeat(4000);
+        for text in [
+            format!("\u{2} {filler}\u{2}due\u{3} {filler}"),
+            format!("\u{3} {filler}\u{2}due\u{3} {filler}"),
+        ] {
+            assert!(snippet_of(text).contains("\u{2}due\u{3}"));
+        }
+    }
+
+    /// Characters of one to four bytes around a match of any length, at any place.
+    #[test]
+    fn a_cut_snippet_holds_the_whole_first_match_or_its_start() {
+        let mut seed = 0x5eed_u64;
+        let mut below = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            usize::try_from(seed % n as u64).expect("small")
+        };
+        let mut text = |length: usize, of: &[char]| -> String {
+            (0..length).map(|_| of[below(of.len())]).collect()
+        };
+        let around = ['a', ' ', '\u{e9}', '\u{6f22}', '\u{1f600}'];
+        let inside = ['Z', '\u{df}', '\u{20ac}', '\u{1d11e}'];
+        let mut sizes = 0x1234_u64;
+        let mut size = |n: u64| {
+            sizes = sizes
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            usize::try_from((sizes >> 33) % n).expect("small")
+        };
+        let (mut whole, mut started) = (0, 0);
+        for round in 0..4000 {
+            let before = text([size(8), size(1500)][round % 2], &around);
+            let after = text([size(8), size(1500)][round / 2 % 2], &around);
+            let word = text(1 + [size(20), size(900)][round / 4 % 2], &inside);
+            let found = format!("\u{2}{word}\u{3}");
+            let cut = snippet_of(format!("{before}{found}{after}"));
+            assert!(cut.len() <= SNIPPET_BYTES, "round {round}: {}", cut.len());
+            if found.len() <= SNIPPET_BYTES - 2 * ELLIPSIS.len() {
+                assert!(cut.contains(&found), "round {round}");
+                whole += 1;
+            } else {
+                let start: String = found.chars().take(100).collect();
+                assert!(cut.contains(&start), "round {round}");
+                assert!(cut.matches('\u{3}').count() == 1, "round {round}");
+                started += 1;
+            }
+        }
+        assert!(whole > 1000 && started > 100, "{whole} {started}");
     }
 
     #[test]
