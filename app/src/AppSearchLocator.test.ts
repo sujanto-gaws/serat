@@ -554,6 +554,34 @@ describe("App: a hit in the properties", () => {
     expect(of("read_file").length).toBeGreaterThan(0);
   });
 
+  it("opens at the first property line of a note that starts with a byte order mark", async () => {
+    texts.set("n.md", `\uFEFF${PROPS}`);
+    await start();
+    await search([inProperties()]);
+    await open();
+    expect(editor().getText().slice(caret()).startsWith("due: soon")).toBe(true);
+  });
+
+  it.each([
+    ["is never closed", "---\ndue: soon\n\nbody\n"],
+    ["is closed by dots", "---\ndue: soon\n...\nbody\n"],
+    ["is closed with a blank after it", "---\ndue: soon\n--- \nbody\n"],
+  ])("opens at the top when the block %s: the parser reads no properties there", async (_how, text) => {
+    texts.set("n.md", text);
+    await start();
+    await search([inProperties()]);
+    await open();
+    expect(caret()).toBe(0);
+  });
+
+  it("takes a closing line that ends the file", async () => {
+    texts.set("n.md", "---\ndue: soon\n---");
+    await start();
+    await search([inProperties()]);
+    await open();
+    expect(caret()).toBe(4);
+  });
+
   it("opens at the top of a note whose properties are gone", async () => {
     await start();
     await search([inProperties()]);

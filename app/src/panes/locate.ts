@@ -27,9 +27,10 @@ export function rawIndexToDocOffset(text: string, index: number): number {
 }
 
 /** Raw index of the first line of the properties: the one after the opening `---`. The top of the note when
- * it has none (any more). */
+ * it has none (any more). As the parser reads them (comrak's front matter): both delimiter lines are exactly
+ * `---`, so a block that is never closed, or closed by `...` or by `---` with blanks after it, is body. */
 function propertiesStart(text: string): number {
-  return /^\uFEFF?---\r?\n/.exec(text)?.[0].length ?? 0;
+  return /^(\uFEFF?---\r?\n)(?:[\s\S]*?\n)?---(?:\r?\n|$)/.exec(text)?.[1].length ?? 0;
 }
 
 /** Start offsets (raw UTF-16 indices) of blank-line-separated blocks. */
