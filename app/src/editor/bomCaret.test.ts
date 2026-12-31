@@ -12,7 +12,9 @@ import {
   deleteCharForward,
   deleteLine,
   deleteLineBoundaryBackward,
+  indentLess,
   indentMore,
+  isolateHistory,
   insertNewlineAndIndent,
   moveLineDown,
   moveLineUp,
@@ -22,8 +24,10 @@ import {
   selectLineBoundaryBackward,
   splitLine,
   toggleBlockComment,
+  transposeChars,
   undo,
 } from "@codemirror/commands";
+import { Annotation, StateEffect, type Transaction } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { flushPromises, mount } from "@vue/test-utils";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -309,6 +313,113 @@ describe("#428: every way of changing the start of the note", () => {
     expect(doc(h.view)).toBe(theirs);
     undo(h.view);
     expect(doc(h.view)).toBe(mine.slice(0, start) + "typed " + mine.slice(start));
+  });
+});
+
+// The review of the first round: a mark that is text stays text, a second mark never lands beside the note's own,
+// and the ways an edit can reach the start of the note that the first round did not cover.
+describe("#428: other marks, and other ways to the start", () => {
+  afterEach(() => {
+    document.body.innerHTML = "";
+  });
+  const MID = `${BOM}a\nb\nc${BOM}d\n`;
+
+  it.each([
+    ["copy down a line with a mark inside", MID, (v: EditorView) => (at(v, 6), copyLineDown(v)), `a\nb\nc${BOM}d\nc${BOM}d\n`],
+    ["copy up a line with a mark inside", MID, (v: EditorView) => (at(v, 6), copyLineUp(v)), `a\nb\nc${BOM}d\nc${BOM}d\n`],
+    ["move down a line onto one with a mark inside", MID, (v: EditorView) => (at(v, 4), moveLineDown(v)), `a\nc${BOM}d\nb\n`],
+    ["move up a line with a mark inside", MID, (v: EditorView) => (at(v, 6), moveLineUp(v)), `a\nc${BOM}d\nb\n`],
+    ["move the first line down, a mark inside it", `${BOM}a${BOM}b\nc`, (v: EditorView) => moveLineDown(v), `c\na${BOM}b`],
+    ["move the second line up, marks inside both", `${BOM}a${BOM}b\nc${BOM}`, (v: EditorView) => (at(v, 6), moveLineUp(v)), `c${BOM}\na${BOM}b`],
+    ["select all, paste text that has a mark", NOTE, (v: EditorView) => (selectAll(v), paste(v, `${BOM}new`)), "new"],
+    ["paste text that has a mark at the start", NOTE, (v: EditorView) => paste(v, `${BOM}new `), "new # Title\n\nbody\n"],
+    ["drop text that has a mark at the start", NOTE, (v: EditorView) => v.dispatch({ changes: { from: 0, insert: `${BOM}new ` }, userEvent: "input.drop" }), "new # Title\n\nbody\n"],
+    ["transpose at the start", `${BOM}one`, (v: EditorView) => transposeChars(v), "one"],
+    ["transpose after the first character", `${BOM}one`, (v: EditorView) => (at(v, 2), transposeChars(v)), "noe"],
+  ])("%s", async (_, text, act, rest) => {
+    const view = await load(text);
+    act(view);
+    expectMarkFirst(view, rest);
+  });
+
+  it.each([
+    ["outside the undo history, from a change on disk", false],
+    ["by Take theirs", true],
+  ])("undo never puts text before a mark that came %s", async (_, theirs) => {
+    const h = await open("abc def\nx\n", theirs ? { savePatch: vi.fn().mockResolvedValueOnce({ path: "a.md", hash: "h9", mtime_ms: 0, bytes: 0 }).mockRejectedValue({ kind: "stale_hash", current_hash: "h2" }) } : {});
+    h.view.dispatch({ changes: { from: 0, to: 4 }, userEvent: "delete" });
+    await h.saved();
+    if (theirs) {
+      h.view.dispatch({ changes: { from: 0, to: 3, insert: "MINE" }, userEvent: "input", annotations: isolateHistory.of("full") });
+      await h.fromDisk("h9", "h2", [patch(0, 0, 0, 3, `${BOM}DEF`)]);
+      await h.wrapper.find('[data-testid="take-theirs"]').trigger("click");
+      await flushPromises();
+      expectMarkFirst(h.view, "DEF\nx\n");
+      undo(h.view);
+      expect(doc(h.view)).toBe("MINE\nx\n");
+      undo(h.view);
+      undo(h.view);
+    } else {
+      await h.fromDisk("h9", "h1", [patch(0, 0, 0, 3, `${BOM}DEF`)]);
+      expectMarkFirst(h.view, "DEF\nx\n");
+      undo(h.view);
+      expectMarkFirst(h.view, "abc DEF\nx\n");
+    }
+    expect(doc(h.view).lastIndexOf(BOM)).toBeLessThan(1);
+    redo(h.view);
+    expect(doc(h.view).lastIndexOf(BOM)).toBeLessThan(1);
+  });
+
+  it.each([
+    ["---", "---"],
+    ["plain text", "title"],
+    ["text indented by two", "  two"],
+  ])("Enter after %s on line 1 indents as in a note without a mark", async (_, line) => {
+    const made: string[] = [];
+    for (const mark of ["", BOM]) {
+      const view = await load(`${mark}${line}\nz`);
+      at(view, mark.length + line.length);
+      insertNewlineAndIndent(view);
+      type(view, "new: 1");
+      made.push(doc(view).slice(mark.length));
+      document.body.innerHTML = "";
+    }
+    expect(made[1]).toBe(made[0]);
+  });
+
+  it.each(["    four", "  two", " one", "none"])("outdent %j on line 1 as in a note without a mark", async (line) => {
+    const made: string[] = [];
+    for (const mark of ["", BOM]) {
+      const view = await load(`${mark}${line}\n  z`);
+      at(view, mark.length + line.length);
+      indentLess(view);
+      made.push(doc(view).slice(mark.length));
+      expect(doc(view).startsWith(mark)).toBe(true);
+      document.body.innerHTML = "";
+    }
+    expect(made[1]).toBe(made[0]);
+  });
+
+  it("outdent over several lines from the first", async () => {
+    const view = await load(`${BOM}    a\n    b\n`);
+    selectAll(view);
+    indentLess(view);
+    expectMarkFirst(view, "  a\n  b\n");
+  });
+
+  it("a change that is rewritten keeps its annotations, and its effects keep their places", async () => {
+    const view = await load(NOTE);
+    const tag = Annotation.define<string>();
+    const here = StateEffect.define<number>({ map: (pos, changes) => changes.mapPos(pos) });
+    let seen: Transaction | undefined;
+    view.dispatch({
+      effects: StateEffect.appendConfig.of(EditorView.updateListener.of((u) => (seen = u.transactions.find((t) => t.docChanged) ?? seen))),
+    });
+    // Inserted at the very start: the mark stays before it, so what follows the insertion does not move.
+    view.dispatch({ changes: { from: 0, insert: "ab" }, annotations: [tag.of("kept"), isolateHistory.of("full")], effects: here.of(5), userEvent: "input" });
+    expect(seen?.annotation(tag)).toBe("kept");
+    expect(seen?.annotation(isolateHistory)).toBe("full");
+    expect(seen?.effects.find((e) => e.is(here))?.value).toBe(5);
   });
 });
 

@@ -46,7 +46,7 @@ import type { PreviewEmbeds } from "@/editor/Preview.vue";
 import { useHydrationStore } from "@/stores/hydration";
 import { minimalReplacement, patchesToChangeSet, planExternal, externalChangeSet } from "@/editor/reconcile";
 import { textFromString } from "@/editor/patches";
-import { byteOrderMark, fromDisk, startOfText } from "@/editor/byteOrderMark";
+import { byteOrderMark, fromDisk, newMarkFirst, startOfText } from "@/editor/byteOrderMark";
 import type { AppClosing } from "@/ipc/generated/AppClosing";
 import type { ExternalChange } from "@/ipc/generated/ExternalChange";
 import { LinkResolver } from "@/editor/linkResolver";
@@ -278,7 +278,9 @@ function dispatchExternal(changes: ChangeSet): void {
   if (!view || changes.empty) return;
   suppressChangeTracking = true;
   try {
-    view.dispatch({ changes, annotations: [Transaction.addToHistory.of(false), fromDisk.of(true)] });
+    for (const step of newMarkFirst(view.state.doc, changes)) {
+      view.dispatch({ changes: step, annotations: [Transaction.addToHistory.of(false), fromDisk.of(true)] });
+    }
   } finally {
     suppressChangeTracking = false;
   }
