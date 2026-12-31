@@ -82,7 +82,7 @@ function onFocusout(event: FocusEvent): void {
         ref="panel"
         class="settings-panel strip-panel"
         data-testid="settings-panel"
-        :tabindex="overflows ? 0 : undefined"
+        :tabindex="overflows ? 0 : -1"
         :role="overflows ? 'group' : undefined"
         :aria-labelledby="overflows ? 'settings-toggle' : undefined"
       >

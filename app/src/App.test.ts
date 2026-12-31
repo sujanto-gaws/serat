@@ -1,5 +1,5 @@
 import type { EditorView } from "@codemirror/view";
-import { enableAutoUnmount, mount } from "@vue/test-utils";
+import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
 import { createPinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -178,6 +178,30 @@ describe("App", () => {
     await vi.waitFor(() => expect(wrapper.get(".workspace").classes()).not.toContain("context-open"));
     const host = wrapper.get(".cm-editor-host").element;
     await vi.waitFor(() => expect(host === document.activeElement || host.contains(document.activeElement)).toBe(true));
+    wrapper.unmount();
+  });
+
+  it.each([
+    ["the tree", "719px", "1", "tree-open"],
+    ["the context pane", "959px", "3", "context-open"],
+  ])("a note refused because the open one cannot be saved leaves %s's flyover up (#412)", async (pane, width, key, up) => {
+    vi.stubGlobal("matchMedia", (q: string) => mq(q.includes(width)));
+    const wrapper = mount(App, { global: { plugins: [createPinia()] }, attachTo: document.body });
+    const editor = wrapper.getComponent(CodeMirrorEditor).vm.$.exposed as { loadNote: unknown };
+    const refused = vi.fn(async () => false);
+    editor.loadNote = refused;
+    window.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey: true, bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(wrapper.get(".workspace").classes()).toContain(up));
+    if (pane === "the tree") {
+      treePush({ kind: "listing", dir: "", entries: [ent("a.md", "note")] });
+      await wrapper.vm.$nextTick();
+      await wrapper.get('[data-path="a.md"]').trigger("click");
+    } else {
+      wrapper.getComponent(BacklinksPane).vm.$emit("open", { path: "a.md", block: null });
+    }
+    await vi.waitFor(() => expect(refused).toHaveBeenCalled());
+    await flushPromises();
+    expect(wrapper.get(".workspace").classes()).toContain(up);
     wrapper.unmount();
   });
 
