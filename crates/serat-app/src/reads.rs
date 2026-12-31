@@ -21,13 +21,15 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use serat_extract::contract;
 use serat_index::read::{HitKind, Reader, SearchConn};
 use serat_index::{index_path, read};
 
 use crate::index::{HandleEpoch, index_dir_for};
 use crate::ipc::{
-    Backlink, BlockLocation, HitLocation, IndexRead, IndexState, LinkResolution, NotLocalEntry, NotLocalList,
-    NoteAnchors, SearchHit, SearchOutcome, SwitcherCorpus, TreeEntryKind,
+    Backlink, BlockLocation, ExtractedLocation, HitLocation, IndexRead, IndexState, LinkResolution,
+    Locator, NotLocalEntry, NotLocalList, NoteAnchors, SearchHit, SearchOutcome, SwitcherCorpus,
+    TreeEntryKind,
 };
 
 /// A read-only connection to the index of the vault rooted at `root`.
@@ -294,11 +296,14 @@ pub const STAT_HITS_PER_PAGE: usize = 50;
 /// an edit that keeps both size and mtime (a same-size rewrite inside one coarse mtime
 /// tick) reads `Some(false)`. Neither presents a wrong line as exact, because the
 /// authority is the hash check at open, which compares `BlockLocation::note_hash` with
-/// the bytes it reads.
+/// the bytes it reads. A binary is not hashed when it is opened, so for an asset
+/// location this stat is the only check.
 fn changed_since_indexed(hit: &read::SearchHit, stat: &dyn Fn(&str) -> StatResult) -> Option<bool> {
-    hit.block.as_ref()?;
+    hit.location.as_ref()?;
     let indexed = hit.indexed?;
-    let (mtime_ms, size) = match stat(&hit.path) {
+    // The file the block is in: a sidecar hit is under its asset's path.
+    let file = hit.sidecar_path.as_deref().unwrap_or(&hit.path);
+    let (mtime_ms, size) = match stat(file) {
         StatResult::Got(mtime_ms, size) => (mtime_ms, size),
         StatResult::Failed => return Some(true),
         StatResult::Skipped => return None,
@@ -313,10 +318,40 @@ fn map_hit(hit: read::SearchHit, changed_since_indexed: Option<bool>) -> SearchH
         kind: map_kind(hit.kind),
         mime: hit.mime,
         sidecar_path: hit.sidecar_path,
-        location: hit.block.map(|block| HitLocation::Note(map_block(block))),
+        location: hit.location.map(map_location),
         snippet: hit.snippet,
         changed_since_indexed,
     }
+}
+
+fn map_location(location: read::HitLocation) -> HitLocation {
+    match location {
+        read::HitLocation::Note(block) => HitLocation::Note(map_block(block)),
+        read::HitLocation::Asset(block) => HitLocation::Asset(ExtractedLocation {
+            block_id: block.block_id,
+            heading_path: block.heading_path,
+            locator: map_locator(block.block_id, &block.locator),
+        }),
+    }
+}
+
+/// `blocks.locator`, read by the one parser of its grammar. An unreadable one is a
+/// defect: it is logged, and the hit is still shown.
+fn map_locator(block_id: i64, text: &str) -> Option<Locator> {
+    let Ok(locator) = text.parse::<contract::Locator>() else {
+        // Not the text: a sheet's name is the document's.
+        eprintln!("serat: block {block_id} has an unreadable locator");
+        return None;
+    };
+    Some(match locator {
+        contract::Locator::Page { page } => Locator::Page { page },
+        contract::Locator::Slide { slide } => Locator::Slide { slide },
+        contract::Locator::Section { section } => Locator::Section { section },
+        contract::Locator::Cells { sheet, range } => Locator::Cells {
+            sheet,
+            range: range.to_string(),
+        },
+    })
 }
 
 fn map_kind(kind: HitKind) -> TreeEntryKind {
@@ -617,13 +652,15 @@ mod tests {
             kind: HitKind::Note,
             mime: None,
             sidecar_path: None,
-            block: with_block.then(|| read::BlockLocation {
-                block_id: 1,
-                ord: 0,
-                heading_path: None,
-                byte_start: 0,
-                byte_end: 1,
-                note_hash: "h".into(),
+            location: with_block.then(|| {
+                read::HitLocation::Note(read::BlockLocation {
+                    block_id: 1,
+                    ord: 0,
+                    heading_path: None,
+                    byte_start: 0,
+                    byte_end: 1,
+                    note_hash: "h".into(),
+                })
             }),
             snippet: None,
             rank: Some(0.0),
@@ -632,6 +669,85 @@ mod tests {
                 size: i64::try_from(indexed.1).expect("size"),
             }),
         }
+    }
+
+    // ---- locations (task #363; FR-NAV-08, FR-BIN-06) ----
+
+    fn extracted(locator: &str) -> read::HitLocation {
+        read::HitLocation::Asset(read::ExtractedLocation {
+            block_id: 7,
+            heading_path: Some("A > B".into()),
+            locator: locator.into(),
+        })
+    }
+
+    fn mapped(locator: &str) -> Option<Locator> {
+        match map_location(extracted(locator)) {
+            HitLocation::Asset(at) => {
+                assert_eq!(
+                    (at.block_id, at.heading_path.as_deref()),
+                    (7, Some("A > B"))
+                );
+                at.locator
+            }
+            other @ HitLocation::Note(_) => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn every_locator_kind_maps() {
+        let cells = |sheet: Option<&str>, range: &str| Locator::Cells {
+            sheet: sheet.map(str::to_owned),
+            range: range.to_owned(),
+        };
+        for (text, expected) in [
+            ("p:12", Locator::Page { page: 12 }),
+            ("s:3", Locator::Slide { slide: 3 }),
+            ("sec:0", Locator::Section { section: 0 }),
+            ("sec:4", Locator::Section { section: 4 }),
+            ("A1:D50", cells(None, "A1:D50")),
+            ("Data!AA2:AB9", cells(Some("Data"), "AA2:AB9")),
+            // A sheet may be named like a prefix, and may hold the separator.
+            ("p:1!A1:A1", cells(Some("p:1"), "A1:A1")),
+            ("a!b!A1:B2", cells(Some("a!b"), "A1:B2")),
+        ] {
+            assert_eq!(mapped(text), Some(expected), "{text}");
+        }
+    }
+
+    #[test]
+    fn an_unreadable_locator_is_none_and_the_hit_stays() {
+        for text in ["", "p:0", "p:x", "page 3", "A1", "s:-1", "!"] {
+            assert_eq!(mapped(text), None, "{text:?}");
+        }
+    }
+
+    /// The stat is of the file the block is in: a sidecar hit's own note, though the row
+    /// is under its asset's path, and the binary for its own text.
+    #[test]
+    fn the_stat_is_made_on_the_file_the_block_is_in() {
+        let dir = tempfile::tempdir().expect("dir");
+        let vault = Vault::open(dir.path()).expect("vault");
+        std::fs::write(dir.path().join("c.pdf"), "binary").expect("asset");
+        std::fs::write(dir.path().join("c.pdf.md"), "sidecar").expect("sidecar");
+        let of = |p: &str| vault.stat(&VaultPath::new(p).expect("path")).expect("stat");
+
+        let mut sidecar = hit("c.pdf", of("c.pdf.md"), true);
+        sidecar.sidecar_path = Some("c.pdf.md".into());
+        let mut own = hit("c.pdf", of("c.pdf"), true);
+        own.location = Some(extracted("p:1"));
+        let asked = std::cell::RefCell::new(Vec::new());
+        let stat = |p: &str| {
+            asked.borrow_mut().push(p.to_owned());
+            vault_stat(&vault, p)
+        };
+        let outcome = map_outcome(read::SearchOutcome::Hits(vec![sidecar, own]), &stat);
+        assert_eq!(*asked.borrow(), ["c.pdf.md", "c.pdf"]);
+        let SearchOutcome::Hits { items } = outcome else {
+            panic!("{outcome:?}");
+        };
+        let flags: Vec<_> = items.iter().map(|h| h.changed_since_indexed).collect();
+        assert_eq!(flags, [Some(false), Some(false)]);
     }
 
     fn vault_stat(vault: &Vault, p: &str) -> StatResult {
