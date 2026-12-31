@@ -17,11 +17,20 @@ crates/serat-app/examples/editor_ipc_bridge.rs:TcpStream
 crates/serat-app/examples/editor_ipc_bridge.rs:TcpListener
 crates/serat-app/examples/editor_ipc_bridge.rs:net (braced import)
 
-# Task #244: the sandbox spike child, serat-extract-spike. Remove the spike and these entries
-# when the first real worker lands (#257). It tries to open sockets so the tests can watch seccomp kill
-# it (NFR-SEC-03). Its unconfined control arm binds a loopback UDP socket and connects a unix
-# datagram socket to a path that does not exist; nothing leaves the machine. Not shipped.
+# Tasks #244 and #258: the sandbox probe child, serat-extract-spike, never shipped. It tries to
+# open sockets so the tests can watch the confinement stop it (NFR-SEC-03), and the bench runs
+# it too. On Linux the unconfined control arm binds a loopback UDP socket and connects a unix
+# datagram socket to a path that does not exist. The last two entries are reached on Windows only:
+# there the control arms do connect to 1.1.1.1 and look up example.com.
 crates/serat-extract-worker/src/bin/serat-extract-spike.rs:std::os::unix::net
 crates/serat-extract-worker/src/bin/serat-extract-spike.rs:UnixDatagram
 crates/serat-extract-worker/src/bin/serat-extract-spike.rs:std::net
 crates/serat-extract-worker/src/bin/serat-extract-spike.rs:UdpSocket
+crates/serat-extract-worker/src/bin/serat-extract-spike.rs:ToSocketAddrs
+crates/serat-extract-worker/src/bin/serat-extract-spike.rs:TcpStream
+
+# Task #258: the probes of the Windows confinement, tests compiled on Windows only and never
+# shipped. A loopback listener that must hear nothing from a confined probe; the control arms
+# do connect to 1.1.1.1 and look up example.com.
+crates/serat-extract/src/windows_tests.rs:std::net
+crates/serat-extract/src/windows_tests.rs:TcpListener
