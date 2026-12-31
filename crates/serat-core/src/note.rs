@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     block::Block, field::Field, hash::ContentHash, link::Link, path::VaultPath,
-    schema::Declaration, task::Task,
+    refused::RefusedValue, schema::Declaration, task::Task,
 };
 
 /// Whether a vault file is parsed or extracted.
@@ -63,6 +63,9 @@ pub struct ParsedNote {
     pub tasks: Vec<Task>,
     /// What the note declares, if it is a type note (ADR-0021).
     pub declaration: Option<Box<Declaration>>,
+    /// Frontmatter values that were refused or read only in part. Not indexed.
+    #[serde(default)]
+    pub refused: Vec<RefusedValue>,
 }
 
 /// One unit of work for the index writer.
