@@ -65,7 +65,7 @@ The note is covered when the editor column shows something else in its place: th
 - **`Insert link` from the tree,** by its chord or its context menu, inserts nothing and opens or closes nothing. Focus stays in the tree. The menu item is greyed with the palette's reason, and the chord puts the line above on the status strip.
 - **Where the check belongs.** One answer to "is the note covered", asked by the palette and by `Insert link`, not a test in each command, so a command added later is covered too.
 
-Not built. #422 builds it.
+**Built** (#427) for the palette and `Insert link`. Still open (#422): with the compare view up, `Tab` or `Shift+Tab` reaches the note behind it, where its keys act and typing changes it.
 
 ## Keyboard map
 
