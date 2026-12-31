@@ -97,7 +97,7 @@ While the vault folder cannot be used, *The vault folder cannot be used* (below)
 
 It calls `retry_index` with the vault id, which starts the index again inside the open vault. Nothing is closed, so it works with unsaved text and during a conflict. It is never automatic and may be pressed any number of times.
 
-- **Accepted.** The panel closes. The note, its text, undo history and scroll position stay. Focus stays where it is, unless it was on either `Try again` or in the panel: then it goes to the editor, or to the workspace when no note is open, never to `<body>`.
+- **Accepted.** The panel closes. The note, its text, undo history and scroll position stay. Focus stays where it is, unless it was on either `Try again` or in the panel: then it goes to the document (components.md, *Where the document is*), or to the workspace when nothing is open there, never to `<body>`.
 - **While it runs.** From the press until the state leaves `Unavailable` or the call is rejected, the pressed button reads `Trying again…` and keeps focus; both `Try again` buttons are `aria-disabled`, the other keeping its words, and a further press does nothing. The index state then takes the item's place, with its ordinary opening and rebuilding words, so there is nothing left to press. No spinner, overlay or message of its own.
 - **Fails again.** The item returns with the `still off` words and is announced again. The panel stays closed, because a try can take a minute and the user may be typing. A vault folder that has gone ends here too. The mark is forgotten when the index is `Ready` or another vault is opened.
 - **Not accepted** (`VaultNotFound`: the vault has been closed or changed; or an error because the folder is not there, *The vault folder cannot be used*). No message is shown.
@@ -166,7 +166,7 @@ The panel follows the strip while it is open: the `not saved` line coming or goi
 
 **Beside the other facts.**
 
-- The `not saved` line (#374) is the more important one. It keeps its own place and words, is never narrower than with `index: ready` beside it, and nothing covers it.
+- The `not saved` line (#374) is the more important one. It keeps its own place and words, is never narrower than with `index: ready` beside it, and nothing covers it. For that, while such a line stands the item keeps the width the index state would have, and gives way as it would, though `Search behind` is shorter: the state's text holds the place, not visible and `aria-hidden`. The empty space after the words is accepted. It is not part of the button.
 - `Search is off` (#394) and the rebuilding and opening words never show with this: `behind` is sent only in `Ready`. While the vault folder cannot be used (#399), that section's words take the place and this is not shown. Until #399 is built the field must not be sent: it would leave `index: ready` standing over an index that is behind.
 - The count of notes Serat could not read (#402) and the other counts stay as they are. A note set aside is in that count and does not make search behind.
 - In *The strip when crowded* it is a button: its own text, never shrinking, and it wraps like the others.
@@ -176,6 +176,7 @@ The panel follows the strip while it is open: the `not saved` line coming or goi
 **Spoken,** politely. The line in the search panel is not a live region.
 
 - `Search may miss your newest changes.` when the item comes on screen, unless it was spoken less than five minutes ago, so a lock that comes and goes does not talk over the writing. A change of cause is not spoken, and nothing is while the item stays.
+- **A warning held back by the five minutes is spoken when they end,** once, if the item is still on screen and no warning is owed an answer, so that the last thing heard is not `Search has caught up.` while search is behind. The item going for any reason, or another opening of a vault, cancels it. Spoken this way it starts a new five minutes and is owed its answer like any other.
 - `Search has caught up.` only when `behind` goes from a status of the same vault that is still `Ready`, with the item on screen, and the warning has been spoken and not yet answered by this line.
 - **The state leaving `Ready`** (a rebuild after damage, say) drops the answer still owed: nothing is spoken for `behind`, then or later. That state has its own announcements. The five minutes still run.
 - **Another opening of a vault,** the same one or another, forgets both the five minutes and the answer owed.
@@ -183,7 +184,7 @@ The panel follows the strip while it is open: the `not saved` line coming or goi
 
 **When it clears,** the item becomes the ordinary index state again, and the search panel's line goes. There is no message on screen beyond that. Results already shown stay until the search runs again, as after any change.
 
-**An open panel closes** whenever its item goes, whatever the reason: caught up, the state leaving `Ready`, the vault-folder words, another vault. If it had the focus, focus goes to the document (components.md, *Where the document is*), or to the workspace when no note is open, never to `<body>`. Focus elsewhere is not moved.
+**An open panel closes** whenever its item goes, whatever the reason: caught up, the state leaving `Ready`, the vault-folder words, another vault. If it had the focus, focus goes to the document (components.md, *Where the document is*: a viewer or the online-only pane counts, with or without a note), or to the workspace when nothing is open there, never to `<body>`. Focus elsewhere is not moved.
 
 **Keyboard.** `Tab` reaches the button in the index state's place; `Enter` or `Space` opens the panel and `Esc` returns to the button. No palette command: there is nothing to do but read.
 
