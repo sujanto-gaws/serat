@@ -479,7 +479,8 @@ fn allocating_past_the_cap_ends_the_process() {
     assert_eq!(ran.said, small, "{ran:?}");
 }
 
-/// One arm of the crash-report check of `tests/desktop-check.ps1` (#375), which makes
+/// One crash of `tests/crash-measure.ps1` (#258) or `tests/desktop-check.ps1` (#375): by
+/// an abort, or by a stack overflow (`SERAT_CRASH_KIND=overflow`). The script makes
 /// the marker (`SERAT_MARKER`), picks the arm (`SERAT_CRASH_ARM`) and searches the
 /// reports afterwards. The marker reaches the probe as a document does, on stdin.
 #[test]
@@ -487,12 +488,17 @@ fn allocating_past_the_cap_ends_the_process() {
 fn an_abort_holding_a_marker() {
     let marker = std::env::var("SERAT_MARKER").expect("SERAT_MARKER");
     let arm = std::env::var("SERAT_CRASH_ARM").expect("SERAT_CRASH_ARM");
+    let (mode, ends) = match std::env::var("SERAT_CRASH_KIND").as_deref() {
+        Err(_) | Ok("abort") => ("abort-holding", 0xc000_0409),
+        Ok("overflow") => ("overflow-holding", 0xc000_00fd),
+        Ok(other) => panic!("SERAT_CRASH_KIND={other}"),
+    };
     let memory = MEMORY.to_string();
     let probe = probe();
     let (code, said) = match arm.as_str() {
         "unconfined" => {
             let mut child = Command::new(&probe.exe)
-                .args(["abort-holding-unconfined", &memory])
+                .args([&format!("{mode}-unconfined"), &memory])
                 .env_clear()
                 .envs(
                     ENVIRONMENT
@@ -519,7 +525,7 @@ fn an_abort_holding_a_marker() {
                 mut stdin,
                 mut stdout,
             } = spawner
-                .launch(&probe.exe, &["abort-holding", &memory], MEMORY)
+                .launch(&probe.exe, &[mode, &memory], MEMORY)
                 .unwrap_or_else(|(step, e)| panic!("no confined probe ({step}): {e}"));
             stdin.write_all(marker.as_bytes()).expect("marker");
             drop(stdin);
@@ -540,7 +546,7 @@ fn an_abort_holding_a_marker() {
     };
     println!("{arm}: exit {code:#x}, said {said:?}");
     assert_eq!(said, format!("holding {}\n", marker.len()));
-    assert_eq!(code, 0xc000_0409);
+    assert_eq!(code, ends);
 }
 
 /// The clean-up of `tests/desktop-check.ps1`: both containers, the app's and the tests',

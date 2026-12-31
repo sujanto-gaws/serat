@@ -17,6 +17,34 @@ use std::time::Duration;
 use serat_extract_worker::contract::{EXIT_FAILED, Limits};
 use serat_extract_worker::sandbox::confine;
 
+/// What stdin holds, on the heap and its first bytes on the stack, after saying how much
+/// that is: what a parser holds of a document when it crashes. A small dump has the stack
+/// and not the heap.
+#[cfg(windows)]
+fn holding() -> io::Result<(String, [u8; 256])> {
+    let mut held = String::new();
+    io::stdin().read_to_string(&mut held)?;
+    writeln!(io::stdout(), "holding {}", held.len())?;
+    io::stdout().flush()?;
+    let mut on_stack = [0u8; 256];
+    for (to, from) in on_stack.iter_mut().zip(held.bytes()) {
+        *to = from;
+    }
+    Ok((held, *std::hint::black_box(&on_stack)))
+}
+
+/// Recurses until the stack is used up, with a copy of `held` in every frame.
+#[cfg(windows)]
+#[inline(never)]
+fn overflow(depth: u64, held: &[u8; 256]) -> u64 {
+    let frame = *std::hint::black_box(held);
+    // Never true, which the compiler is not let see.
+    if std::hint::black_box(depth) == u64::MAX {
+        return 0;
+    }
+    overflow(depth + 1, &frame) + u64::from(std::hint::black_box(&frame)[0])
+}
+
 fn main() -> ExitCode {
     if let Some(code) = protocol::run_if_linked() {
         return code;
@@ -84,16 +112,17 @@ fn main() -> ExitCode {
         // crash reports can be searched for it (#375). Confined or not, the allocation
         // cannot be met.
         #[cfg(windows)]
-        "abort-holding" => {
-            let mut held = String::new();
-            io::stdin().read_to_string(&mut held).and_then(|_| {
-                writeln!(io::stdout(), "holding {}", held.len())?;
-                io::stdout().flush()?;
-                let block = Vec::<u8>::with_capacity(isize::MAX as usize);
-                std::hint::black_box((&block, &held));
-                Ok(())
-            })
-        }
+        "abort-holding" => holding().map(|(held, on_stack)| {
+            let block = Vec::<u8>::with_capacity(isize::MAX as usize);
+            std::hint::black_box((&block, &held, &on_stack));
+        }),
+        // The same by an ordinary fault, which takes another way through Windows than the
+        // fast fail of an abort (#258).
+        #[cfg(windows)]
+        "overflow-holding" => holding().map(|(held, on_stack)| {
+            let deep = overflow(0, &on_stack);
+            std::hint::black_box((&held, deep));
+        }),
         // The names of the environment variables it was given.
         #[cfg(windows)]
         "env" => {

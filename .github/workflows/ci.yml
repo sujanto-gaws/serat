@@ -203,13 +203,14 @@ jobs:
             "RESULT: after: $after"
             if ($after -ne $before) { throw "the firewall was not restored: $before, now $after" }
           }
-      # Whether a confined worker that aborts leaves a dump or a report with what it held.
-      # Its control, an unconfined crash that must leave such a dump, is asserted; what the
-      # confined one leaves is recorded. The registry key is put back and checked.
-      - name: Windows extraction crash reports
+      # Which measure leaves nothing of a confined probe that crashes with full dumps on
+      # (ADR-0024 Amendment 9 section 4). Only its controls and its own working are
+      # asserted; what each arm leaves is read from the LEFT lines.
+      - name: Windows extraction crash measure
         if: always() && runner.environment == 'github-hosted'
+        timeout-minutes: 30
         shell: powershell
-        run: ./crates/serat-extract/tests/desktop-check.ps1 -CrashControlOnly
+        run: ./crates/serat-extract/tests/crash-measure.ps1
       # The desktop check's elevation path, which only a real Windows can show: the helper
       # started with Start-Process -Verb RunAs, its set-up, search, signals and undo.
       - name: Windows extraction desktop-check helper
