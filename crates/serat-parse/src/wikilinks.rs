@@ -122,10 +122,9 @@ fn tag_at(bytes: &[u8], start: usize) -> Option<(String, usize)> {
     Some((tag, end))
 }
 
-/// A `[[...]]` occurrence starting at `text[start]` (the first `[`), or `None` if it
-/// is never closed on the same... anywhere in `text` — Obsidian wikilinks do not
-/// span paragraph breaks in practice, but nothing here assumes single-line, only
-/// that a closing `]]` exists at all.
+/// A `[[...]]` occurrence starting at `text[start]` (the first `[`), or `None` if no
+/// `]]` comes before the next `[`, the next blank line or the end of `text`. It may
+/// run over a single line break.
 fn bracket_link(text: &str, start: usize, embed: bool) -> Option<(Link, usize)> {
     let bytes = text.as_bytes();
     let inner_start = start + 2;
@@ -243,9 +242,26 @@ mod tests {
             for n in [1_000, 100_000] {
                 let text = shape(n);
                 let work = searched(&text);
-                assert!(work <= 2 * text.len(), "shape {nth}, {n} bytes: {work}");
+                // Above zero: the count is of the search that runs, not of one left
+                // unused.
+                assert!(
+                    work > 0 && work <= 2 * text.len(),
+                    "shape {nth}, {n} bytes: {work}"
+                );
             }
         }
+    }
+
+    /// The count above sees only [`find_close`]'s own loop, so one look at the clock
+    /// too: 2 MB of `[[` is milliseconds when linear and minutes when not, whatever
+    /// does the searching.
+    #[test]
+    fn two_megabytes_of_openers_are_scanned_in_seconds() {
+        let text = "[[".repeat(1 << 20);
+        let started = std::time::Instant::now();
+        assert!(scan(&text, &[]).is_empty());
+        let taken = started.elapsed();
+        assert!(taken < std::time::Duration::from_secs(20), "{taken:?}");
     }
 
     #[test]
