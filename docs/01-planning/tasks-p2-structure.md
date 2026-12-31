@@ -11,10 +11,10 @@ owner: lead
 
 **Entry decision (owner, 2026-12-25, D1):** P2 design work, theming tasks and #230 start with the P1 gate not yet run; implementation that changes the editor or the write path (workstream C) waits for the owner's week in the vault. Same precedent as P0→P1.
 
-**Decisions in force (owner, 2026-12-25):** D1–D7 as the plan §8 records them; the Dataview export (D2) is owed by the owner before M1 closes.
+**Decisions in force (owner, 2026-12-25):** D1–D7 as the plan §8 records them; the Dataview export (D2) is owed by the owner before M1 closes. **And of 2026-12-31 (#362):** `status-p2-structure.md`, *Owner decisions recorded during P2*, items 8 to 13.
 
-**Requirements in scope (47; 43 at kickoff, then FR-BIN-20, and FR-STR-12, FR-LNS-05 and FR-LNS-06 by owner decision 2026-12-31, #362):** FR-VLT-06/12 · FR-EDT-04/05/06/08/09 · FR-NAV-03/05/08 · FR-STR-01/02/04/05/06/07/08/09/10/12 · FR-VIW-01/05/06/07/08 · FR-BIN-04/05/06/07/08/09/10/13/14/19/20 · FR-LNS-05/06/08/09 · FR-PLT-05 · NFR-PRF-05/09 · NFR-SEC-03 · NFR-REL-03 · NFR-USE-03 · NFR-MNT-03.
-**Stories:** US-02, US-03, US-05, US-09..14, US-18..23, US-26, US-29, US-38, US-43. **ADRs:** 0001, 0002, 0003, 0004, 0005, 0008, 0010, 0016, 0017, 0018, 0019, 0020 (+ new ones from #232, #234, #235). Each row's FR/NFR IDs are on the shared task list and in the plan §4; the design tasks' IDs: #232 FR-STR-01/02/04/05, #233 FR-STR-06..10 and NFR-PRF-05, #234 FR-VIW-05..08, FR-EDT-08, FR-VLT-06, NFR-MNT-03, #235 FR-BIN-04..10/19, FR-NAV-08, NFR-SEC-03, NFR-REL-03, NFR-PRF-09, #230 NFR-USE-02/03.
+**Requirements in scope (47; 43 at kickoff, then FR-BIN-20, and FR-STR-12, FR-LNS-06 and the part of FR-LNS-05 they read by owner decision 2026-12-31, #362; PRD v1.23 finds that part is the whole row):** FR-VLT-06/12 · FR-EDT-04/05/06/08/09 · FR-NAV-03/05/08 · FR-STR-01/02/04/05/06/07/08/09/10/12 · FR-VIW-01/05/06/07/08 · FR-BIN-04/05/06/07/08/09/10/13/14/19/20 · FR-LNS-05/06/08/09 · FR-PLT-05 · NFR-PRF-05/09 · NFR-SEC-03 · NFR-REL-03 · NFR-USE-03 · NFR-MNT-03.
+**Stories:** US-02, US-03, US-05, US-09..15, US-18..23, US-26, US-28, US-29, US-38, US-43. **ADRs:** 0001, 0002, 0003, 0004, 0005, 0008, 0010, 0016, 0017, 0018, 0019, 0020 (+ new ones from #232, #234, #235). Each row's FR/NFR IDs are on the shared task list and in the plan §4; the design tasks' IDs: #232 FR-STR-01/02/04/05, #233 FR-STR-06..10 and NFR-PRF-05, #234 FR-VIW-05..08, FR-EDT-08, FR-VLT-06, NFR-MNT-03, #235 FR-BIN-04..10/19, FR-NAV-08, NFR-SEC-03, NFR-REL-03, NFR-PRF-09, #230 NFR-USE-02/03.
 
 **Working rules:** as P1 (`tasks-p1-editor.md`): one worktree per teammate; branch `task/p2-<nn>-<slug>` from `main`; lead merges only after code-reviewer approval and the full local gate, and a merge is done only when its hosted `ci` run on `main` passes (since #337); every gated merge pushes to `main` and `claude/great-mccarthy-jywddn`; nobody commits another teammate's work; numbers continue the permanent scheme (#230 and #231 predate this list).
 
@@ -50,7 +50,7 @@ owner: lead
 | 255 | `[P2/design] ADR-0024 Amendment 1: extractor input as bytes on stdin, FailureKind::SandboxViolation` (from #244) | architect | 244 | **merged** 4d737e7 (with #252) |
 | 256 | `[P2/impl] serat-extract supervisor and extraction cache on the sandboxed child` (D.2) | rust-core-dev | 255 | **merged** b8438cf (limits in the cache header; no fsync, a damaged entry is a miss; `extract` runs on the caller's thread, so #260 enforces the cap of four) |
 | 257 | `[P2/impl] PDF worker, then one task per format in the D6 order` (D.3) | rust-core-dev | 256 | **merged** f745f7d (re-authored -r) |
-| 258 | `[P2/impl] Windows confinement: AppContainer plus job object` | rust-core-dev | 256 | pending (needs a Windows CI run) |
+| 258 | `[P2/impl] Windows confinement: AppContainer plus job object` | rust-core-dev | 256 | in progress (needed for gate clause 3 on Windows; proven by a hosted run) |
 | 259 | `[P2/impl] macOS confinement including a memory limit` | rust-core-dev | 256 | pending (needs a macOS run) |
 | 260 | `[P2/impl] Extraction queue in serat-index (ADR-0024 decision 4)` (D.4) | rust-core-dev | 256, 240 | **merged** d3e465d |
 | 261 | `[P2/impl] Index status shows extraction off and why` (FR-BIN-10) | tauri-app-dev, vue-frontend-dev | 256 | **merged** 7a05992 (with #306) |
@@ -135,8 +135,28 @@ owner: lead
 | 340 | `[P2/impl] zbus 5.19.2 and zvariant 5.15.2: RUSTSEC-2026-0724, 0740, 0741` (NFR-SEC-07) | rust-core-dev | — | **merged** 9d5643f |
 | 341 | `[P2/lead] Combined branch of #337, #340 and #342 for one hosted ci run` | lead | 337, 340, 342 | **merged** 9d5643f |
 | 342 | `[P2/test] watcher coalescing tests independent of the clock` (FR-VLT-04, NFR-MNT-01; ADR-0015) | test-engineer | — | **merged** 9d5643f |
-| 343 | `[P2/impl] Widen ix_fields_note_key to (note_id, key, on_task, val_text), INDEX_VERSION 19` (Amendment 4; NFR-PRF-05, NFR-PRF-03, NFR-PRF-04) | rust-core-dev | 339 | in progress |
-| 344 | `[P2/impl] tag query at 100.5 ms p95 on hosted Windows` (NFR-PRF-05; run 52800681610) | rust-core-dev | 338 | in progress |
-| 345 | `[P2/lead] Status refresh 10 and task list at 1b84779, with the hosted-runs correction` | lead | — | this change |
+| 343 | `[P2/impl] Widen ix_fields_note_key to (note_id, key, on_task, val_text), INDEX_VERSION 19` (Amendment 4; NFR-PRF-05, NFR-PRF-03, NFR-PRF-04) | rust-core-dev | 339 | **merged** ccf5102 with `ix_links_tag` (Amendment 5); save condition missed and waived by the owner, 2026-12-31 |
+| 344 | `[P2/impl] tag query at 100.5 ms p95 on hosted Windows` (NFR-PRF-05; run 52800681610) | rust-core-dev | 338 | closed: superseded by Amendment 5, built in #343 (branch not merged) |
+| 345 | `[P2/lead] Status refresh 10 and task list at 1b84779, with the hosted-runs correction` | lead | — | **merged** |
+| 346 | `[P2/design] ADR-0022 Amendment 5: an index of each note's tags` (NFR-PRF-05) | architect | 344 | **merged** |
+| 347 | `[P2/test] Benchmark inline tags and unresolved links` (NFR-PRF-05, FR-STR-06) | test-engineer | 343 | **merged** ccf5102 |
+| 348 | `[P2/design] Tag cases missing from grammar/conformance.md` (FR-STR-06) | architect | — | **merged** |
+| 349 | `[P2/impl] Tags joined by "or" looked up together` (NFR-PRF-05; Amendment 6) | rust-core-dev | 343 | approved; merge after two hosted Windows runs of the merge head |
+| 350 | `[P2/req] Whether a task has tags of its own in SQ` (FR-LNS-05) | product-analyst | — | **merged** |
+| 353 | `[P2/impl] Tag index follow-ups from review` (NFR-PRF-03, NFR-PRF-05) | rust-core-dev | 343 | approved, checked, next to merge (branch `task/p2-361-tag-followups-combined`) |
+| 354 | `[P2/test] Case folding of tags in lowering_diff` (FR-STR-06) | test-engineer | 343 | as #353 |
+| 355 | `[P2/test] The startup scale check prints its evidence on a FAIL` (NFR-PRF-01) | test-engineer | — | as #353 |
+| 357 | `[P2/req] Whether the cost estimate follows the plan for tag queries` (NFR-PRF-05) | product-analyst | 349 | pending |
+| 358 | `[P2/impl] Measure #338's task sort on done tasks` (NFR-PRF-05) | rust-core-dev | 338 | measured, no fix needed; closes with #349's Amendment 6 |
+| 359 | `[P2/test] The checkpoint test no longer assumes an idle writer` (NFR-MNT-01; ADR-0014) | test-engineer | — | as #353 |
+| 360 | `[P2/impl] Open tasks filtered by the note's tag` (NFR-PRF-05) | rust-core-dev | 349 | parked: misses its limit; the owner decides after #349 |
+| 362 | `[P2/lead] Record the owner's decisions of 2026-12-31` (FR-STR-12, FR-LNS-05, FR-LNS-06) | lead | — | this change |
+| 363 | `[P2/design+impl] Search returns extracted text with its locator` (FR-NAV-08, FR-BIN-06; ADR-0024) | architect, rust-core-dev, tauri-app-dev | — | in progress |
+| 364 | `[P2/impl] Opening a hit opens the viewer at its locator` (FR-BIN-06, FR-NAV-08; ADR-0017) | vue-frontend-dev | 363 | pending |
+| 365 | `[P2/design] Field assistance and table cell-edit specs` (FR-EDT-05, FR-VIW-05, FR-VIW-07, FR-VIW-08, FR-EDT-08; ADR-0008, ADR-0021) | frontend-designer | — | in progress |
+| 366 | `[P2/impl] Field highlighting and field-name completion` (FR-EDT-05, NFR-PRF-02) | vue-frontend-dev, tauri-app-dev | 365 | pending |
+| 367 | `[P2/test] The owner's Dataview export tool, copies without names or paths` (FR-STR-06, US-11) | test-engineer | 362 | in progress |
+| 368 | `[P2/test] Conformance cases for criteria new to P2` (FR-STR-12, FR-LNS-05, FR-LNS-06, FR-BIN-04) | test-engineer | 362 | pending |
+| 369 | `[P2/impl] Theming study tasks 7, 8 and 9` (NFR-USE-03, NFR-USE-02) | vue-frontend-dev, test-engineer, frontend-designer | — | pending |
 
 B.2 (#267, #276, #280), B.3 (#278), B.4 (#285), B.5 (#288, #291) and A.4 (#266) are merged; the query-block spec (#289) is merged; the widget's draw breached NFR-PRF-02 on the #290 harness; the chunked draw (#309) and the windowed rows (#319, with the #326 rulings) are merged and the scenarios pass on a quiet machine and on hosted runners, so NFR-PRF-02 waits only on its RM-1 run; B.6 waits on the D2 export (#237); C.2 onward waits for the P1 week (D1); D.2 (#256, #257, #287), the queue (#260), its app wiring (#294), the strip's extraction state (#261) and the CSV worker (#292) are merged, the DOCX, XLSX, PPTX, EPUB and EML workers (#307, #314, #320, #323, #324) are merged under ADR-0024 Amendments 4–8 (#311, #316, #321, #325, #327), so all seven D6 formats are in; F.2 briefs A, B and C (#268, #274, #275, #296) are merged with the online-only spec (#304, #312), the embed marker (#303), the flag retirement (#299) and the size line (#305) merged; F.4 (#242) is merged with 22 gated rows; cargo-deny is clean on main (#310, #313); the two timing races found by the gates are fixed (#317, #318).

@@ -20,7 +20,7 @@ status: adopted — owner "go" 2026-12-25 with D1–D7 decided as recommended (m
 
 ## 2. Scope: the PRD's P2 items
 
-The PRD (v1.23) tags 47 requirements P2: 33 Must, 13 Should, 1 Could. At kickoff it was 43; FR-BIN-20 was added later, and the owner moved FR-STR-12, FR-LNS-05 and FR-LNS-06 in from P3 (2026-12-31, #362). By area:
+The PRD (v1.23) tags 47 requirements P2: 33 Must, 13 Should, 1 Could. At kickoff it was 43; FR-BIN-20 was added later, and the owner moved FR-STR-12, FR-LNS-06 and the part of FR-LNS-05 they read in from P3 (2026-12-31, #362); PRD v1.23 finds that this part is the whole row. By area:
 
 | Area | Must | Should / Could | Gate clause served |
 |---|---|---|---|

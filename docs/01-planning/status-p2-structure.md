@@ -14,6 +14,8 @@ status: in progress — 2026-12-30 (refresh 10, main 1b84779, #345) — M1 reach
 
 `main` == integration branch `claude/great-mccarthy-jywddn` == **1b84779**. Every merge goes through the local gate first: fmt, clippy `--all-targets -D warnings`, the windows-gnu compile check (added with #337), `cargo test --workspace`, the five doclint bins, the generated-TypeScript drift check, `vue-tsc`, `vitest` and the webview bundle rebuild. It then pushes to both branches. The local gate runs on Linux only, so a merge counts as done only when its hosted `ci` run on `main` passes.
 
+**Since refresh 10.** This file's figures and milestone rows are of 1b84779. The tag index and its benchmark (#343, #347) merged at ccf5102 on 2026-12-31, which supersedes #344. Three P2 Musts had no task until 2026-12-31: search over extracted text with its locator, opening a hit at that locator (FR-NAV-08, FR-BIN-06; #363, #364) and field assistance in the editor (FR-EDT-05; #365, #366). Extraction on Windows also stays off until #258 lands, so gate clause 3 cannot pass there yet. `tasks-p2-structure.md` has the current rows.
+
 ## Correction: hosted runs, 2026-12-24 to 2026-12-30
 
 **The refreshes up to 9 called merges verified while hosted `ci` was failing on every push to `main`.** The last green run was 499 (34cfcb8, 2026-11-27); run 500 (5a5064e, 2026-12-24) and every later one failed, until run 52796541463 on 9d5643f. The lead read only the local Linux gate. Those refreshes were also wrong that a first hosted `budgets.yml` dispatch was owed: `ci.yml` and `budgets.yml` run on every push to `main`.
@@ -29,7 +31,7 @@ What the hosted budgets show (NFR-PRF-05, 100 ms p95 on 20k notes, windows-lates
 | Row | Run and commit | p95 | State |
 |---|---|---|---|
 | `open-tasks-sort-by-note-field` | 566, 569, 571 and 572, before #338 | 125–153 ms | fixed by #338; 76.5 ms in run 52800681610 on bd49bb9 |
-| `tag` | 52800681610 on bd49bb9 | 100.5 ms | **red on main**, #344 |
+| `tag` | 52800681610 on bd49bb9 | 100.5 ms | fixed by the tag index (#343, ccf5102): 32.9 and 49.4 ms on the merged branch |
 | `range-sum-rollup-inbox`, `-meetings` | 52800681610 on bd49bb9 | 352.2, 288.0 ms | reported, not yet asserted; #343, then #332 |
 | `all-notes-sort-by-field`, `group-by-two-keys` | 52800681610 on bd49bb9 | 92.9, 91.0 ms | pass, near the limit; #344 checks them |
 
