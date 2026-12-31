@@ -147,7 +147,7 @@ The three families are bundled with the app as self-hosted variable `woff2` (Sou
 
 ## Following a link (#439, #440; FR-EDT-03, FR-EDT-02, FR-NAV-04, NFR-USE-01, NFR-USE-02; US-03, ADR-0008)
 
-**Not built yet** beyond `⌘` `↵` on a viewer file and clicks in a query result. A link is **drawn** when its markers are hidden: in live preview on a line the selection does not touch, and always in a widget (table, callout, embedded note, query result) and in the split preview. A link is **raw** on a revealed line and in the source pane.
+**Built** (#439, #440). **To fix before it merges:** an aliased link in a table, the description of a widget link to nothing, a Markdown link to a note in the split preview, and the preview's forgetting of a place it did not find. A link is **drawn** when its markers are hidden: in live preview on a line the selection does not touch, and always in a widget (table, callout, query result) and in the split preview. A link is **raw** on a revealed line and in the source pane.
 
 **The rule: what is drawn as a link opens on a click; raw text is text.** `⌘`-click (`Ctrl`+click elsewhere) opens in both. Web links and addresses written bare or in `<…>` follow the same rule.
 
@@ -166,7 +166,8 @@ The three families are bundled with the app as self-hosted variable `woff2` (Sou
 - **Opens on release,** on the same link as the press, so a press that becomes a drag opens nothing. A click is never held back to see whether a second follows.
 - **Reaching the raw text of a drawn link:** click anywhere else on its line, or past its end, or move the caret in with the keyboard. The line is then raw and the link is text.
 - **A link to nothing** is not opened: a plain click places the caret in it, which reveals it for correction, and the strip says so.
-- **Table, callout, embedded note:** a click on a link opens it; a click anywhere else in the widget reveals the source, as now, and the fold marker still folds. A link inside an embedded note is resolved from that note, not from the note around it.
+- **Table, callout:** a click on a link opens it; a click anywhere else in the widget reveals the source, as now, and the fold marker still folds. The widgets draw links and no other inline formatting yet. In a table row the bar before an alias is written `\|`; the backslash is no part of the name.
+- **Embedded notes** are not rendered yet, so `![[Note]]` is drawn and followed as a link. When they are rendered, a link inside one is resolved from that note, not from the note around it.
 - **Query result:** as it is now (links open; a cell is focused and edited as `table-cell-edit.md` says). `⌘` / `Ctrl`+click on a link is the same as a click.
 - **Split preview:** a click opens. Every other anchor does what it does now, nothing, except as *Web links* says.
 - **Under the compare view** the links of the covered note do nothing.
@@ -192,7 +193,7 @@ A raw link that resolves adds a second line, `⌘-click to open` or `Ctrl+click 
 | A note | It opens in the editor, at its top |
 | A heading or block | The note opens, the target is centred as a search hit is, with the caret at its start, and it is marked for a moment |
 | A heading or block that is not there | The note opens at its top and the strip says `Alpha has no heading “Risks”` (or `no block “^abc”`) |
-| The note already open, and `[[#Heading]]` | Nothing is read again: the buffer and its undo history stay. The caret moves to the target. Without a heading or block nothing moves and the strip says `this note is already open`; with one that is missing, nothing moves either |
+| The note already open, and `[[#Heading]]` | The buffer and its undo history stay. With unsaved text nothing is read; a clean note is compared with the file and takes what was changed outside. The caret moves to the target. Without a heading or block nothing moves and the strip says `this note is already open`; with one that is missing, nothing moves either |
 | A PDF, an image or another file | The viewer pane, as from the tree, including its pane for a format it cannot show. A part after `#` is not read yet and draws no message |
 | An online-only file | The online-only pane with `Download`, as from the tree. The heading or block is kept and applied when the file arrives |
 | Nothing | `no note named “Alpha”` on the strip, as now. Nothing is created |
@@ -201,9 +202,9 @@ A raw link that resolves adds a second line, `⌘-click to open` or `Ctrl+click 
 
 **The arrival mark.** The heading line, or the block's lines, get the `bg-selected` ground with a 2px `accent-interactive` rail at the left for 1.5 s, then lose it at once; typing or a click removes it sooner. It does not fade, so there is nothing to reduce for reduced motion. It is a decoration: nothing in the note changes.
 
-**Focus** goes to what opened: the editor with the caret at the target, the viewer, or the online-only pane. It goes there whether the link was clicked in the editor, the preview, a widget or a result. In split mode the preview then shows the new note at the same place. A second follow before the first has arrived wins; the first moves nothing. There is no "go back" yet: the quick switcher's empty query lists recent notes.
+**Focus** goes to what opened: the editor with the caret at the target, the viewer, or the online-only pane. It goes there whether the link was clicked in the editor, the preview, a widget or a result. In split mode the preview then shows the new note at its top, or at the heading or block, which it finds by its text: the first match, as in the editor. Where it finds none it forgets the place, so that later typing scrolls nothing. A second follow before the first has arrived wins; the first moves nothing. There is no "go back" yet: the quick switcher's empty query lists recent notes.
 
-**Unsaved text is saved first,** by the same path as a click in the tree. If it cannot be saved the note is not replaced, and the not-saved line says why.
+**Unsaved text is saved first,** by the same path as a click in the tree. If it cannot be saved the note is not replaced and the not-saved line says `not opened: the current note has changes that could not be saved yet`. It gives the reason where a save has reported one. **Not built:** the save made by the open itself does not report its failure, from the tree as from a link.
 
 ### Web links
 
@@ -212,12 +213,17 @@ The gestures are those above. Nothing is fetched or checked before the person op
 - **Seen before it is opened:** the tooltip on hover; in the editor, the raw line, where the address is text; and, while a web link in the preview or a widget has keyboard focus, `opens https://…` on the strip. What is shown is what is handed to the system, escaped as untrusted text; a long one is cut in the middle, keeping the scheme and host.
 - **No confirmation step** and no message on success: the browser appearing is the answer.
 - **It fails:** `couldn't open the link; copy its address from the note`.
+- **A Markdown link to a note** (`[text](Note.md)`) is not followed yet (#437). A click, or `⌘` `↵`, says `Markdown links to notes cannot be followed yet`, in the split preview as in the editor.
 - **Any other scheme** (`file:`, `obsidian:` and the rest) is not opened: `Serat opens only web and email links`.
 - The note, its unsaved text and the focus are untouched.
 
 ### By keyboard
 
-`⌘` `↵` (`editor.follow-link`, also in the palette) with the caret in or beside a link opens it, drawn or not; elsewhere it does what it does now. Moving the caret onto a link reveals the line, so its address is readable first. In the preview, a result and a focused widget link, `Tab` reaches a link and `↵` opens it. A link's role is `link`; its accessible name is its text, and the tooltip's words are its description.
+`⌘` `↵` (`editor.follow-link`, also in the palette) with the caret in or beside a link opens it, drawn or not; elsewhere it does what it does now. Moving the caret onto a link reveals the line, so its address is readable first. `↵` opens a focused link in the preview, a result or a widget.
+
+**`Tab` is not the guarantee.** Every link can be followed with the caret and `⌘` `↵`, which is what NFR-USE-01 asks. `Tab` reaching a link in the preview, a result or a widget is welcome where the webview does it, and is not tested on the three webviews.
+
+**Screen readers.** A link in the preview, a result or a widget is a `link` named by its text, with the tooltip's words as its description, set when it is drawn and not only on hover or focus, so that a link to nothing or to a missing heading says so. In the editor's own text there is no link element: the caret reveals the line, and its source is what is read.
 
 ### States
 | State | Presentation |
