@@ -621,7 +621,7 @@ None. rust-core-dev has not been asked about rulings 3, 7, 9 and 10, which chang
 
 ## Amendment 9 (2026-12-31, task #258): the confinement on Windows
 
-**Status: proposed.** It is accepted when all of these are there: a green hosted Windows run of the probes, which decision 5 requires; the owner's word on the new dependency; the two blockers of §4 closed; and §5 answered. Until then no Windows release may extract. The code may merge before that · **Serves:** NFR-SEC-03, NFR-SEC-07, FR-BIN-07, NFR-REL-03 · **Honours:** ADR-0004, C-02, design goal 5
+**Status: proposed.** It is accepted when all of these are there: a green hosted Windows run of the probes, which decision 5 requires; the owner's word on the new dependency; the two blockers of §4 closed; and the service check of §5 built, with its `detail` shown. Until then no Windows release may extract. The code may merge before that · **Serves:** NFR-SEC-03, NFR-SEC-07, FR-BIN-07, NFR-REL-03 · **Honours:** ADR-0004, C-02, design goal 5
 
 **Context.** Decision 5 left Windows undesigned. rust-core-dev built it on the #258 branch (`crates/serat-extract/src/windows.rs`; the worker's half is `sandbox/windows.rs` in `crates/serat-extract-worker`). The workspace forbids `unsafe`, so the Win32 calls come from a crate.
 
@@ -681,23 +681,35 @@ Contract rule 5 asked for an empty environment. Windows does not create a proces
 
 One session on a desktop Windows with a standard account can close both blockers. A user who has turned on full local dumps (`LocalDumps`) gets them for every program, Serat's window included. That is the user's choice and not a blocker.
 
-### 5. Open: does the network block depend on the Windows Firewall service?
+### 5. The network block and the Windows Firewall service: the supervisor checks the service
 
-It has not been verified whether an AppContainer's network block still holds when that service is stopped or disabled. rust-core-dev is testing it (#258).
+**Measured, with the firewall's profiles off and its service running: the block holds.** Hosted run 52879602678 at b03207a, Windows Server 2025 (10.0.26100.34034), elevated, all three profiles off. The confined probe was refused loopback (the listener heard nothing), an outbound connection (error 10013) and a name lookup (error 11001). Unconfined, each was allowed.
 
-**These are two questions, and the first does not answer the second:** the firewall's profiles turned off while the service runs, and the service itself not running. Windows may refuse to stop the service on a running machine. The second is then measured with the service disabled and the machine restarted, or it counts as "does not hold".
+**Not measured: the service not running.** Windows refused to stop `mpssvc`, even to an administrator. The rule set before the measurement counts that as "does not hold", and it stays. The architect recalls, and has not checked, that this service is what sets up a container's network block.
 
-> **Result: PENDING (#258).** Write here the Windows version, the service's state, and what the loopback, outbound and name-lookup probes answered.
+**Ruling (2026-12-31, task #258): the supervisor finds both services running before it starts a worker, or it starts none.**
 
-**The rule for either answer.** If the block holds without the service, nothing changes. If it does not, the token check of §1 proves too little: the supervisor must then also find the service running before it starts a worker, and otherwise refuse with `ConfinementUnavailable`. That check is part of acceptance in that case.
+- **What:** `mpssvc` (Windows Defender Firewall) and `BFE` (Base Filtering Engine), which applies network filters and which `mpssvc` depends on. Each must answer `Running`. Any other state, a missing service or a query that fails refuses the worker. The firewall's profiles are not looked at, because the block holds without them.
+- **When:** before each worker, as the first step of `launch`, so that the reason is not hidden behind a later step's error. A worker reads one document and ends, so this is also a check per document. Once per vault open is not enough: a session can last for days.
+- **If a service stops while a worker runs,** that worker is not stopped. It ends with its document, at the latest at its time limit (60 s by default), and the next one is refused. Stopping either service takes an administrator, and a worker has no way to do it. This is accepted and recorded.
+- **How:** the `windows-service` crate (Mullvad; 0.8.1; MIT or Apache-2.0; published since 2018), used only to connect to the service manager and to query a state. It is a safe API over `windows-sys`, and adds `widestring` to the tree. Running `sc.exe` and reading its text is rejected: it starts a program for each document and depends on the output's form. The registry says how a service starts and not whether it runs.
+- **What it proves:** that this machine is in the state that was measured. It does not look at the filters themselves.
+- **The query must work without administrator rights.** The desktop session of §4 shows it, because every probe there starts through `launch`.
+
+**What the user sees.** Extraction is off until the vault is opened again, with `ConfinementUnavailable` and this `detail` (§6), which names the service that is not running: `The Windows Defender Firewall service (mpssvc) is not running. Serat needs it to keep a document's reader off the network. Start it and open the vault again.` For the other service it says `The Base Filtering Engine service (BFE)`. No new reason is added to the contract. **The app does not show `detail` yet** (`app/src/extraction/extractionText.ts` has only the reason's own copy). It must here, because this is a case the user can put right, and the present copy says that the system provides no sandbox.
+
+**Refusing is right for a user with another firewall product.** Such a product is expected to turn Windows' own profiles off or take them over, and to leave the service running. That is the measured case, so extraction works. No such product was tested. Extraction is refused only where someone disabled the service itself. There Serat has no evidence that a hostile document's reader is off the network, NFR-SEC-03 is a Must, and there is no setting to go on without it. Notes, search and text already extracted are not affected.
+
+**A measurement could lift the check, and acceptance does not wait for it.** On a spare machine or a virtual one: disable `mpssvc` (`Start` = 4 under its key in `HKLM\SYSTEM\CurrentControlSet\Services`), restart, run the three network probes with the check bypassed for the test, and restore it. It would be needed on every Windows version Serat supports, and a hosted runner cannot restart. The check costs one local query per document, so it is the cheaper answer.
+
+**Tests:** both services running lets a worker start; a stopped state, a missing service and a failed query each refuse it with the `detail` above; and a refusal starts no process.
 
 **The CI step is a measurement, not a regression test.** It turns the runner's firewall off, runs the network probes and turns it on again.
 
 - **It does not stay in every `ci` run.** The answer is a property of Windows and not of Serat's code. What our code could break is caught by the same probes with the firewall on, and those stay in every run.
 - **It moves to a job of its own that starts only by `workflow_dispatch`,** so that no other step runs on a machine whose firewall was changed. The crash-report step moves with it, because it changes the machine too and asserts nothing.
 - **It is repeated** when the hosted image moves to another Windows version, when `win-custody` is upgraded, when `windows.rs` changes how the container is made, and before each Windows release. release-engineer checks the last.
-- **It may stay where it is until its first result is recorded above.** It leaves before the branch merges.
-- **It restores what it found.** The step now turns every profile on without having read the state before, and does not check that it worked. It should read the state first and fail if that state is not back.
+- **It has moved** (`windows-machine-checks` in `ci.yml`), and it restores what it found and fails if that is not back. It should also print the state of `BFE`, which the first run did not record.
 
 ### 6. `ExtractionStatus::Off` says what could not be applied
 
@@ -724,4 +736,4 @@ rust-core-dev built the mechanism and code-reviewer has read it; neither has rea
 - **A first hosted run, which is not the green one:** run 52872404004 at 4590a39, Windows Server 2025 (10.0.26100.34034), elevated, firewall and its service on. In the step for the confinement, 14 library tests, 3 supervisor tests and 5 PDF tests passed. The probes were refused loopback, an outbound connection, a name lookup, reading and writing files outside, writing the container's folder, and a second process. The job failed on something else: the socket allow-list of `no_network.rs` lacked the new entries.
 - **Nothing was run on Windows by the architect.** The hosted run is the evidence, and is recorded here when it is green:
 
-> **Hosted Windows run: PENDING (#258).** Run number, commit and result.
+> **Hosted Windows run: green.** Run 52879602678 at b03207a, 2026-12-31, the same Windows version, elevated: all 18 library tests of `serat-extract` passed, the probes among them. The service check of §5 is newer than this run and needs one of its own.

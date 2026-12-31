@@ -1,6 +1,6 @@
 # Extraction sandbox
 
-**Status:** spike result (task #244). Linux is implemented and tested. Windows is implemented (task #258) and **not accepted until its hosted run is green and the owner has agreed to its dependency** (ADR-0024 Amendment 9, proposed). macOS is designed from its documentation and nothing on it has been run.
+**Status:** spike result (task #244). Linux is implemented and tested. Windows is implemented (task #258), its hosted run is green, and it is **not accepted until the conditions of ADR-0024 Amendment 9 are met** (proposed). macOS is designed from its documentation and nothing on it has been run.
 **Serves:** NFR-SEC-03, NFR-REL-03, FR-BIN-05, FR-BIN-06, FR-BIN-07, NFR-PRF-09. **Honours:** ADR-0004, ADR-0024, C-02. **Threats:** T-03, T-06.
 **Code:** the PDF parser in `crates/serat-extract-worker` (`pdf`, the protocol loop `worker`, the `serat-extract-pdf` binary, `tests/pdf.rs`; task #257); the CSV reader beside it (`csv`, the `serat-extract-csv` binary; its tests are `crates/serat-extract/tests/csv.rs`; task #292); the DOCX reader (`docx`, the `serat-extract-docx` binary, `crates/serat-extract/tests/docx.rs`; task #307); the PPTX reader (`pptx`, the `serat-extract-pptx` binary, `crates/serat-extract/tests/pptx.rs`; task #320); the EML reader (§EML; task #324); the EPUB reader (`epub`, the `serat-extract-epub` binary, `crates/serat-extract/tests/epub.rs`; task #323); the child's confinement in `crates/serat-extract-worker` (`sandbox`, the `serat-extract-spike` child, `tests/sandbox.rs`); the parent in `crates/serat-extract` (`child`, task #256; `windows`, whose probes are `windows_tests` and `tests/windows.rs`, task #258).
 
@@ -14,9 +14,9 @@ The supervisor is `serat-extract` (ADR-0024, task #256). It speaks `contracts/ex
 
 ## Three operating systems
 
-| | Linux (run) | Windows (built; hosted run pending) | macOS (not run) |
+| | Linux (run) | Windows (built; hosted run green) | macOS (not run) |
 |---|---|---|---|
-| Network | seccomp allow-list: `socket`, `connect` and `io_uring_setup` are not on it | AppContainer with no capabilities, applied by the parent when it creates the process and checked on the token by both sides. A job object and a restricted token **do not block the network**. Whether the block needs the Windows Firewall service is **pending** (ADR-0024 Amendment 9 §5) | `sandbox_init`, or `/usr/bin/sandbox-exec -p` with `(version 1) (deny default)`; or an XPC service with `com.apple.security.app-sandbox` and no network entitlement |
+| Network | seccomp allow-list: `socket`, `connect` and `io_uring_setup` are not on it | AppContainer with no capabilities, applied by the parent when it creates the process and checked on the token by both sides. A job object and a restricted token **do not block the network**. The block holds with the firewall's profiles off. With its service stopped it is unmeasured, so the parent finds `mpssvc` and `BFE` running before each worker or starts none: ruled, **not built yet** (ADR-0024 Amendment 9 §5) | `sandbox_init`, or `/usr/bin/sandbox-exec -p` with `(version 1) (deny default)`; or an XPC service with `com.apple.security.app-sandbox` and no network entitlement |
 | Files | no `openat`; `read` on fd 0 only; `write` on fds 1 and 2; anonymous `mmap` only | the same AppContainer, with its own folder made read-only; three standard handles and no other. No `CreateRestrictedToken` (Amendment 9 §1) | the same profile, allowing only the reads the loader needs |
 | New processes | no `clone`, `fork` or `execve` | `JOB_OBJECT_LIMIT_ACTIVE_PROCESS` = 1 | `(deny process-fork)`, `(deny process-exec*)` |
 | Memory | `RLIMIT_AS`, set by the parent with `prlimit` and again by the child with `setrlimit` | `JOB_OBJECT_LIMIT_PROCESS_MEMORY`, a limit on committed memory, on a job the child is created inside, suspended | no known kernel cap (below) |
@@ -155,7 +155,7 @@ ADR-0024 Amendment 2 (task #284) fixes these, so that a format task decides none
 | #255 | Amend `contracts/extractor.rs` for findings 1 and 2 (done: ADR-0024 Amendment 1) | architect | NFR-SEC-03 |
 | #256 | `[P2/impl]` `serat-extract`: supervisor and cache on this sandbox (done) | rust-core-dev | FR-BIN-07, FR-BIN-08, NFR-REL-03 |
 | #257 | `[P2/impl]` PDF worker (done), CSV worker (#292, done), DOCX worker (#307, done), XLSX worker (#314, done), PPTX worker (#320, done), EPUB worker (#323, done), EML worker (#324, done) | rust-core-dev | FR-BIN-05, FR-BIN-06 |
-| #258 | `[P2/impl]` Windows confinement: AppContainer and job object (built; hosted run and owner's word on `win-custody` pending) | rust-core-dev | NFR-SEC-03 |
+| #258 | `[P2/impl]` Windows confinement: AppContainer and job object (built; the service check, the desktop checks and the owner's word on `win-custody` pending) | rust-core-dev | NFR-SEC-03 |
 | #259 | `[P2/impl]` macOS confinement, including a memory limit | rust-core-dev | NFR-SEC-03 |
 | #260 | `[P2/impl]` the extraction queue in `serat-index` (ADR-0024 decision 4) | rust-core-dev | FR-BIN-09 |
 | #261 | Index status: extraction off, and why | tauri-app-dev | FR-BIN-10 |
