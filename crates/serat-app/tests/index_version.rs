@@ -110,6 +110,11 @@ const NOTES: &[(&str, &[u8])] = &[
         b"# A\n## B\ntext ^ref\n\n![[doc.pdf]] [m](lf-link.md) [[frontmatter#Body]] [[body#^ref]]\n\n\
           - [x] done owner:: me est:: 2\n- [ ] open [[missing]]\n\n```\n#no\n```\n",
     ),
+    // When a `#` opens a tag, and the space before a link's `#` (#402).
+    (
+        "tags.md",
+        b"[[a #H]] foo#bar [t](b.md#sec) https://x/y#sec (#tag)\n",
+    ),
     ("latin1.md", b"# caf\xe9\n"),
     ("empty.md", b""),
     (
