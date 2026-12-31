@@ -1,6 +1,6 @@
 # Screen: Search panel — snippet, jump-to-location, one [key:value] filter
 
-Serves: FR-NAV-02 (P1 half: notes only — PDF-content search is P2/out of scope here) · US-05
+Serves: FR-NAV-02 (this spec covers notes; hits in binaries, FR-NAV-08, are ruled in architecture.md §4.5 *Ruling (task #363)* and their row is specified with #364) · US-05
 Design basis: architecture.md §4.5 (R1 search, R3 property lookup, R1+R3)
 
 ## Layout
@@ -33,7 +33,7 @@ A docked panel (not an overlay like the switcher/palette — search results are 
 - Results paginate at 50 (R1's `LIMIT`); a "Load more" row at the bottom fetches the next page with the same query — no infinite auto-scroll, so the result count stays a stable, readable number rather than growing under the cursor.
 - **R1+R3** (free text plus one property filter): identical row layout; the filter chip stays visible above the results the whole time so it's never ambiguous what's constraining the list.
 - **Filter-only search** (a `[key:value]` term with no free text — pure R3): rows show the matching notes/assets with no snippet (there's no text match to excerpt) — instead a small `mono`/`micro` line showing the matched field and value, e.g. `type: project`.
-- **A sidecar hit is returned as its asset** (architecture.md §4.5): the row shows the asset's name and format glyph, not the `.md` sidecar's filename — consistent with the tree's folding rule, so the two surfaces don't disagree about what a paired asset "is."
+- **A sidecar hit is returned as its asset** (architecture.md §4.5): the row shows the asset's name and format glyph, not the `.md` sidecar's filename — consistent with the tree's folding rule, so the two surfaces don't disagree about what a paired asset "is." **A free-text match inside a sidecar opens the sidecar at that block** (`SearchHit::location` is `note` and `sidecar_path` is set), because the matched text is there; a property-only hit opens the asset.
 
 ## Jump-to-location
 

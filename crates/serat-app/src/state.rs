@@ -4403,7 +4403,7 @@ mod tests {
         };
         assert_eq!(items.len(), 1, "{items:?}");
         assert_eq!(items[0].path, "beta.md");
-        assert!(items[0].block.is_some() && items[0].snippet.is_some());
+        assert!(items[0].location.is_some() && items[0].snippet.is_some());
 
         let nothing = state
             .search(SearchArgs {

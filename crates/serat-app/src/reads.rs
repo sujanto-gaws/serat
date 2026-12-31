@@ -26,7 +26,7 @@ use serat_index::{index_path, read};
 
 use crate::index::{HandleEpoch, index_dir_for};
 use crate::ipc::{
-    Backlink, BlockLocation, IndexRead, IndexState, LinkResolution, NotLocalEntry, NotLocalList,
+    Backlink, BlockLocation, HitLocation, IndexRead, IndexState, LinkResolution, NotLocalEntry, NotLocalList,
     NoteAnchors, SearchHit, SearchOutcome, SwitcherCorpus, TreeEntryKind,
 };
 
@@ -313,7 +313,7 @@ fn map_hit(hit: read::SearchHit, changed_since_indexed: Option<bool>) -> SearchH
         kind: map_kind(hit.kind),
         mime: hit.mime,
         sidecar_path: hit.sidecar_path,
-        block: hit.block.map(map_block),
+        location: hit.block.map(|block| HitLocation::Note(map_block(block))),
         snippet: hit.snippet,
         changed_since_indexed,
     }

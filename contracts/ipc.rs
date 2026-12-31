@@ -1869,7 +1869,8 @@ pub struct HeadingRef {
 ///
 /// `search(args: SearchArgs) -> Result<IndexRead<SearchOutcome>, IpcError>`
 ///
-/// Serves FR-NAV-02 (note bodies; FR-NAV-08 is P2), FR-STR-03, FR-BIN-02. The
+/// Serves FR-NAV-02 (note bodies), FR-NAV-08 (text extracted from binaries, in the
+/// same ranked list; architecture §4.5, task #363), FR-STR-03, FR-BIN-02. The
 /// query is free text, `"phrases"` and at most one `[key:value]` (§4.5); it is
 /// parsed in Rust into one of three fixed statements and never reaches FTS5 as
 /// syntax.
@@ -1937,18 +1938,22 @@ pub enum SearchOutcome {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct SearchHit {
-    /// Vault-relative path. For a sidecar hit, the **asset's** path (FR-BIN-02).
+    /// Vault-relative path of the note or asset the row names. For a sidecar hit,
+    /// the **asset's** path (FR-BIN-02). It is not always the file to open: see
+    /// [`HitLocation::Note`].
     pub path: String,
-    /// Note title, when known.
+    /// Title, when known. For an asset, its sidecar's title first.
     pub title: Option<String>,
     /// `note` or `asset`.
     pub kind: TreeEntryKind,
     /// For an asset hit, its MIME type.
     pub mime: Option<String>,
-    /// For an asset hit, the sidecar note that matched.
+    /// For an asset hit, the sidecar note that matched. `None` when the match is in
+    /// the asset's own extracted text.
     pub sidecar_path: Option<String>,
-    /// The matching block for a full-text hit; `None` for a property-only hit.
-    pub block: Option<BlockLocation>,
+    /// Where the matching block is, for a full-text hit; `None` for a property-only
+    /// hit. One hit is one block, so a sidecar and its asset's text are two hits.
+    pub location: Option<HitLocation>,
     /// Snippet with matches delimited by U+0002 … U+0003. Build text nodes only
     /// (T-09); the delimiters can also occur in note text, harmlessly.
     pub snippet: Option<String>,
@@ -1958,9 +1963,10 @@ pub struct SearchHit {
     /// Serves FR-NAV-02, US-05.
     ///
     /// Computed by serat-app after the statement returns, for hits with a
-    /// `block` only (at most 50 per page, R1's ceiling), as one `stat` per hit
-    /// compared with the `notes.mtime` and `notes.size` the row was indexed
-    /// with. `Some(true)` when either differs or the stat fails; `Some(false)`
+    /// `location` only (at most 50 per page, R1's ceiling), as one `stat` per hit
+    /// of the file the block is in (the sidecar for a sidecar hit, otherwise
+    /// `path`), compared with the `notes.mtime` and `notes.size` the row was
+    /// indexed with. `Some(true)` when either differs or the stat fails; `Some(false)`
     /// when both match. It never reads or hashes the file.
     ///
     /// **A hint, not the authority.** The authority stays the hash compare at
@@ -1971,6 +1977,10 @@ pub struct SearchHit {
     /// hash matches (a `touch`, a checkout of identical bytes) jumps exactly,
     /// and the row's marker was merely cautious. Neither case presents a wrong
     /// line as exact.
+    ///
+    /// **For a [`HitLocation::Asset`] it is the only check.** Opening a binary does
+    /// not hash it, so on `Some(true)` the location is approximate and the front
+    /// end says so on the row and after opening.
     ///
     /// `None` (absent on the wire) for a property-only hit (it has no block to
     /// be approximate about) and whenever it was not computed. The front end
@@ -1984,7 +1994,71 @@ pub struct SearchHit {
     pub changed_since_indexed: Option<bool>,
 }
 
-/// Where a block is, as indexed.
+/// Where a full-text hit is: by bytes in a Markdown file, or by locator in a binary.
+/// Never both, as `blocks` itself has it (FR-NAV-02, FR-NAV-08; task #363).
+///
+/// Until task #363's Rust part lands, serat-app sends only `note`.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export)]
+pub enum HitLocation {
+    /// A block of a Markdown file. **The file is `SearchHit::sidecar_path` when that
+    /// is set, and `SearchHit::path` otherwise**; it opens in the editor.
+    Note(BlockLocation),
+    /// A block of text extracted from the binary at `SearchHit::path`. It never opens
+    /// in the editor, whatever the format (FR-BIN-19).
+    Asset(ExtractedLocation),
+}
+
+/// Where a block of extracted text is in its binary (FR-BIN-06).
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ExtractedLocation {
+    /// `blocks.id`, stable until the file is extracted again. A row key, not a handle.
+    #[ts(type = "number")]
+    pub block_id: i64,
+    /// Enclosing headings, when the format has them. Untrusted text (T-09).
+    pub heading_path: Option<String>,
+    /// The locator. `None` if the stored text could not be read as one, which is a
+    /// defect that serat-app logs: the hit is still shown and opens at the start.
+    pub locator: Option<Locator>,
+}
+
+/// A position in a binary, as the front end needs it. serat-app makes it from
+/// `blocks.locator` with the one parser of that grammar, `contracts/extractor.rs`'s
+/// `Locator`; the front end never parses a locator string.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export)]
+pub enum Locator {
+    /// PDF: the physical page from 1, which the viewer opens at.
+    Page {
+        /// Page number.
+        page: u32,
+    },
+    /// PPTX: the slide from 1, hidden ones counted.
+    Slide {
+        /// Slide number.
+        slide: u32,
+    },
+    /// CSV and XLSX: the rows that hold the match, not the matching cell.
+    Cells {
+        /// Sheet name, or `None` for CSV. Untrusted text (T-09).
+        sheet: Option<String>,
+        /// The rectangle in A1 notation, `A1:D50`.
+        range: String,
+    },
+    /// DOCX: the nth heading, 0 before the first. EPUB: the item's place in the
+    /// spine. EML: the MIME part, the message being 1; an attachment's name is found
+    /// at its own part. `SearchHit::mime` tells them apart, and "section" is the
+    /// wrong word for the last two (ADR-0024 Amendment 8, ruling 1).
+    Section {
+        /// Section number.
+        section: u32,
+    },
+}
+
+/// Where a block of a Markdown file is, as indexed.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct BlockLocation {

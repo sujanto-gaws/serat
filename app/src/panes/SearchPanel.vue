@@ -188,7 +188,7 @@ function removeFilter(): void {
 }
 
 function openHit(hit: SearchHit, newTab: boolean): void {
-  emit("open", { path: hit.path, block: hit.block, newTab });
+  emit("open", { path: hit.path, block: hit.location?.kind === "note" ? hit.location : null, newTab });
 }
 
 function onResultsKeydown(event: KeyboardEvent): void {
@@ -325,7 +325,7 @@ defineExpose({ input, run, focus });
         >
           <div
             v-for="(hit, i) in hits"
-            :key="hit.path + ':' + (hit.block ? hit.block.block_id : i)"
+            :key="hit.path + ':' + (hit.location ? hit.location.block_id : i)"
             :id="`serat-hit-${i}`"
             tabindex="-1"
             role="listitem"
