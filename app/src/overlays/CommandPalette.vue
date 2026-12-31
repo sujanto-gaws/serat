@@ -12,9 +12,15 @@ import { computed, inject, onBeforeUnmount, onMounted, ref, shallowRef, watch } 
 import { chordGlyphs, chordSpoken, CommandRegistry, COMMANDS_KEY, type Command } from "@/editor/commands";
 import { detectPlatform } from "@/editor/codemirrorSetup";
 import { fuzzyMatch, splitBySpans } from "@/overlays/fuzzy";
+import { returnFocus } from "@/overlays/returnFocus";
 
 const props = defineProps<{ registry?: CommandRegistry; mac?: boolean }>();
-const emit = defineEmits<{ run: [id: string]; close: [] }>();
+const emit = defineEmits<{
+  run: [id: string];
+  close: [];
+  /** Closed, and focus cannot go back where it came from: the host has the editor's own `focus()`. */
+  "focus-document": [];
+}>();
 
 const registry = props.registry ?? inject(COMMANDS_KEY, undefined) ?? new CommandRegistry();
 const mac = props.mac ?? detectPlatform() === "mac";
@@ -129,7 +135,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   unsubscribe();
-  if (restoreFocus && origin && origin.isConnected) origin.focus();
+  if (restoreFocus && !returnFocus(origin)) emit("focus-document");
 });
 </script>
 

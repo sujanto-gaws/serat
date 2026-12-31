@@ -896,3 +896,27 @@ test("a panel that does not overflow is not a tab stop", async ({ page }) => {
   await expect(page.getByTestId("settings-panel")).toHaveAttribute("tabindex", "-1");
   await expect(page.getByTestId("settings-panel")).toBeFocused();
 });
+
+// #419 (NFR-USE-01, FR-NAV-01, US-05; ADR-0006): Esc in an overlay gives the focus back to where it came from.
+for (const [overlay, chord] of [["the command palette", "Control+k"], ["the quick switcher", "Control+o"]] as const) {
+  test(`Esc in ${overlay} returns the focus: the editor, the tree, the backlinks`, async ({ page }) => {
+    await open(page, "all", 1280);
+    const roundTrip = async (from: string) => {
+      await page.keyboard.press(chord);
+      await expect.poll(() => focusIn(page), { message: `${overlay} opened from ${from}` }).not.toBe(from);
+      await page.keyboard.press("Escape");
+      await expect.poll(() => focusIn(page), { message: `Esc, back to ${from}` }).toBe(from);
+    };
+    await page.locator(".cm-content").focus();
+    await roundTrip("editor");
+    await page.keyboard.type("typed after");
+    await expect(page.locator(".cm-content")).toContainText("typed after");
+    await page.keyboard.press("Control+1");
+    await expect.poll(() => focusIn(page)).toBe("pane-tree");
+    await roundTrip("pane-tree");
+    await page.keyboard.press("Control+3");
+    await expect.poll(() => focusIn(page)).toBe("pane-context");
+    await roundTrip("pane-context");
+    await expect(page.getByTestId("backlinks")).toBeFocused();
+  });
+}
