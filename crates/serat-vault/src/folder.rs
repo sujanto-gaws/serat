@@ -90,6 +90,12 @@ pub(crate) fn create_below(root: &Path, dir: &Path) -> io::Result<()> {
 /// same moment is a success (#405): at the first open of a vault the index lock does.
 /// `true` if this call made it.
 pub(crate) fn serat_dir(dir: &Path) -> io::Result<bool> {
+    serat_dir_with(dir, || {})
+}
+
+/// [`serat_dir`] with a hook between the look and the creation, which is where the
+/// other thread gets in.
+pub(crate) fn serat_dir_with(dir: &Path, between: impl FnOnce()) -> io::Result<bool> {
     let real = |meta: fs::Metadata| {
         if meta.file_type().is_symlink() {
             Err(io::Error::other(".serat is a symbolic link"))
@@ -100,8 +106,15 @@ pub(crate) fn serat_dir(dir: &Path) -> io::Result<bool> {
     match fs::symlink_metadata(dir) {
         Ok(meta) => real(meta),
         Err(err) if err.kind() == ErrorKind::NotFound => {
-            fs::create_dir(dir)?;
-            Ok(true)
+            between();
+            match fs::create_dir(dir) {
+                Ok(()) => Ok(true),
+                Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+                    let meta = fs::symlink_metadata(dir)?;
+                    if meta.is_dir() { real(meta) } else { Err(err) }
+                }
+                Err(err) => Err(err),
+            }
         }
         Err(err) => Err(err),
     }
@@ -316,10 +329,7 @@ impl Vault {
     fn write_token(&self, stop: &Stop, hook: &dyn Fn(Step), path: &Path) -> io::Result<()> {
         let dir = self.root.join(SERAT_DIR);
         stop.at(Step::Directory, hook)?;
-        let made = match serat_dir(&dir) {
-            Err(err) if err.kind() == ErrorKind::AlreadyExists => serat_dir(&dir)?,
-            made => made?,
-        };
+        let made = serat_dir(&dir)?;
         stop.at(Step::File, hook)?;
         // Flushed, with its folders: a drive pulled out early is the case it is for.
         atomic::create_empty(path)?;

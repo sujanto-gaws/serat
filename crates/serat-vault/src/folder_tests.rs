@@ -11,7 +11,9 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use crate::folder::{NOT_RECOGNISED, NOT_THERE, Step, TokenKeeper, create_below, is_token_name};
+use crate::folder::{
+    NOT_RECOGNISED, NOT_THERE, Step, TokenKeeper, create_below, is_token_name, serat_dir_with,
+};
 use crate::{Edit, Expect, Position, Vault, VaultError, hash_bytes};
 
 const NOTES: [&str; 2] = ["top.md", "notes/a.md"];
@@ -255,6 +257,28 @@ fn a_vault_without_an_identity_asks_only_for_a_folder() {
     f.new_note("new.md").expect("cannot tell");
     fs::remove_dir_all(&f.root).expect("gone");
     assert_eq!(said(f.new_note("other.md")), NOT_THERE);
+}
+
+/// #405: at the first open of a vault the index lock makes `.serat/` while prefs or
+/// history are about to.
+#[test]
+fn serat_made_by_another_thread_between_the_look_and_the_creation_is_a_success() {
+    let dir = tempfile::tempdir().expect("fixture");
+    let serat = dir.path().join(".serat");
+    let made = serat_dir_with(&serat, || fs::create_dir(&serat).expect("the other thread"));
+    assert!(!made.expect("there"), "this call did not make it");
+
+    // Only a real folder: a link or a file that appeared there is not one.
+    let file = dir.path().join("file");
+    serat_dir_with(&file, || fs::write(&file, "x").expect("a file")).expect_err("a file");
+    #[cfg(unix)]
+    {
+        let link = dir.path().join("link");
+        serat_dir_with(&link, || {
+            std::os::unix::fs::symlink(&serat, &link).expect("a link");
+        })
+        .expect_err("a link");
+    }
 }
 
 // --- The token. ---
