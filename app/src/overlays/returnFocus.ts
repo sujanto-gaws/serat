@@ -30,6 +30,9 @@ export function returnFromPanel(origin: HTMLElement | null, focusDocument: () =>
  */
 export function returnAfterPress(giveBack: () => void): void {
   setTimeout(() => {
-    if (!document.activeElement || document.activeElement === document.body) giveBack();
+    const at = document.activeElement;
+    // A panel that fades out is inert and keeps the focus until the next frame, if the press moved it nowhere:
+    // a link of a query result, which cancels the press, or the scrollbar of a box that takes no focus.
+    if (!at || at === document.body || at.closest("[inert]")) giveBack();
   });
 }
