@@ -588,12 +588,22 @@ async function diskTextFor(b: EditorBuffer, c: ExternalConflict): Promise<{ text
   return { text: file.text, hash: file.hash };
 }
 
-/** *Keep mine* (§4): re-base the buffer onto the disk version. The edit script
- * from disk to the buffer is computed in Rust by `rebase_buffer`; adopting the
- * disk hash over the old-base ChangeSet would corrupt the file. */
 type DiskText = { text: string; hash: string };
 
-/** `shown` is the text under *On disk* when the choice is made in the compare view: it acts on that text and no
+/** A change reported while an answer was awaited is newer than that answer (#434): the conflict stays at it, so
+ * that the view holds the choices over the older text. `seen` is `diskSeen` from before the wait. */
+function reportedSince(seen: string | null, answered: string): boolean {
+  const newest = diskSeen.value;
+  if (newest === null || newest === seen || newest === answered) return false;
+  if (conflict.value && conflict.value.newHash !== newest) conflict.value = { change: null, newHash: newest };
+  return true;
+}
+
+/** *Keep mine* (§4): re-base the buffer onto the disk version. The edit script
+ * from disk to the buffer is computed in Rust by `rebase_buffer`; adopting the
+ * disk hash over the old-base ChangeSet would corrupt the file.
+ *
+ * `shown` is the text under *On disk* when the choice is made in the compare view: it acts on that text and no
  * other. Resolves `true` when it was carried out. */
 async function keepMine(shown?: DiskText): Promise<boolean> {
   const b = buffer;
@@ -676,6 +686,8 @@ async function refreshConflict(b: EditorBuffer, c: ExternalConflict): Promise<Ex
   }
   if (b !== buffer) return null;
   if (answer === null) {
+    // A change reported while this was asked is newer than "nothing differs".
+    if (diskSeen.value !== null && diskSeen.value !== b.baseHash) return c;
     conflict.value = null; // disk equals the base: nothing diverged after all
     resumeAfterDiskMatches(b);
     return null;
@@ -697,9 +709,12 @@ async function compareExternal(): Promise<void> {
   diskSeen.value = null;
   const c = await refreshConflict(b, c0);
   if (!c || b !== buffer || !view) return;
-  conflict.value = c;
+  if (!reportedSince(null, c.newHash)) conflict.value = c;
+  else if (!conflict.value) return; // merged meanwhile: nothing left to compare
+  const seen = diskSeen.value;
   const disk = await diskTextFor(b, c);
   if (!disk || b !== buffer || !view) return;
+  reportedSince(seen, disk.hash);
   const mine = view.state.doc.toString();
   emit("compare-external", { path: b.path, mine, disk: disk.text });
   comparing.value = { path: b.path, mine, disk: disk.text, hash: disk.hash, resolvable: true };
@@ -738,6 +753,7 @@ async function showNewer(): Promise<void> {
   if (!b || !shown || !view || frozen || showingNewer) return;
   showingNewer = true;
   try {
+    const seen = diskSeen.value;
     let file;
     try {
       file = await props.ipc.readFile({ path: b.path });
@@ -746,19 +762,23 @@ async function showNewer(): Promise<void> {
       return;
     }
     if (b !== buffer || comparing.value !== shown || !view || frozen) return;
-    // Not for the view from the *Not saved* line: a change that was merged under it also leaves the base at the
-    // disk's text, and that view is there to show it.
-    if (shown.resolvable && file.hash === b.baseHash) {
-      resumeAfterDiskMatches(b); // back at the last save: nothing to compare
-      return;
-    }
-    diskSeen.value = file.hash;
-    // A change not reported yet: the choices are to act on what is now shown.
-    if (shown.resolvable && conflict.value && conflict.value.newHash !== file.hash) {
-      conflict.value = { change: null, newHash: file.hash };
+    // A newer change was reported while the file was read: what was read is shown, and stays the older text.
+    const older = reportedSince(seen, file.hash);
+    if (!older) {
+      // Not for the view from the *Not saved* line: a change that was merged under it also leaves the base at the
+      // disk's text, and that view is there to show it.
+      if (shown.resolvable && file.hash === b.baseHash) {
+        resumeAfterDiskMatches(b); // back at the last save: nothing to compare
+        return;
+      }
+      diskSeen.value = file.hash;
+      // A change not reported yet: the choices are to act on what is now shown.
+      if (shown.resolvable && conflict.value && conflict.value.newHash !== file.hash) {
+        conflict.value = { change: null, newHash: file.hash };
+      }
     }
     comparing.value = { ...shown, mine: view.state.doc.toString(), disk: file.text, hash: file.hash };
-    reportCompare("shown");
+    if (!older) reportCompare("shown");
   } finally {
     showingNewer = false;
   }
