@@ -57,9 +57,15 @@ body {
   position: relative;
 }
 
-.tree-toggle {
-  display: none;
+.pane-toggles {
+  display: flex;
+  flex: none;
+  gap: 0.5rem;
   margin-left: auto;
+}
+.tree-toggle,
+.context-toggle {
+  display: none;
 }
 
 /* file-tree.md, Responsive: below breakpoint-compact (720px) the tree is a flyover. */
@@ -79,6 +85,26 @@ body {
   }
   .tree-open .pane-tree {
     transform: none;
+    visibility: visible;
+  }
+}
+
+/* components.md, Three-pane layout: below breakpoint-narrow (960px) the context pane is a flyover too (#412).
+   No transform: a hidden box pushed past the right edge would give the window a sideways scroll. */
+@media (max-width: 959px) {
+  .context-toggle {
+    display: inline-block;
+  }
+  .pane-context {
+    position: absolute;
+    inset: 0 0 0 auto;
+    z-index: 10;
+    width: 300px;
+    max-width: 85vw;
+    background: var(--serat-surface-app);
+    visibility: hidden;
+  }
+  .context-open .pane-context {
     visibility: visible;
   }
 }
@@ -179,9 +205,16 @@ body {
   margin-block: -3px;
 }
 
-.statusbar .blocked-compare {
+/* The panel button style, within the strip's line: 16px of text, 2px padding and the border make 24px. */
+.statusbar button.blocked-compare {
+  padding-block: 2px;
+  border: 1px solid var(--serat-border-hairline);
+  border-radius: var(--serat-radius-sm);
+  background: transparent;
+  color: inherit;
   font: inherit;
   line-height: 16px;
+  cursor: pointer;
 }
 
 /* Every panel opened from the strip: fixed to the window, 6px above the strip and inside the window.
@@ -196,6 +229,11 @@ body {
   line-height: 1.5;
   text-align: left;
   white-space: normal; /* the strip is nowrap, and that would be inherited */
+}
+/* A panel that scrolls is a tab stop (#417): its ring is inside it, so the window's edge does not cut it. */
+.statusbar .strip-panel:focus-visible {
+  outline: var(--serat-focus-ring);
+  outline-offset: -2px;
 }
 /* layout.breakpoint-compact: a panel spans the window. `footer` outranks a component's scoped width. */
 @media (max-width: 719px) {

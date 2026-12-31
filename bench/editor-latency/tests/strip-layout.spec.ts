@@ -1,5 +1,6 @@
 // The status strip when crowded (task #410; index-state-copy.md, "The strip when crowded", Acceptance cases
-// 1, 3, 4, 5 and 7; NFR-USE-01, FR-VLT-12, FR-BIN-05). A correctness check, not a budget: jsdom lays nothing
+// 1, 3, 4, 5 and 7; NFR-USE-01, FR-VLT-12, FR-BIN-05), and in the same small windows the collapsed side panes
+// (#412, FR-NAV-04) and the panels that scroll by keyboard (#417). A correctness check, not a budget: jsdom lays nothing
 // out, so the built bundle (crates/serat-app/webview) is looked at in Chromium against a mocked backend.
 // It says nothing of WebKitGTK or WebView2.
 import { test, expect, type Page } from "@playwright/test";
@@ -28,7 +29,8 @@ function mock(scenario: Scenario): void {
     open: facts ? "Note.md" : null,
     settings_problems: facts
       ? [
-          { key: "ui.theme", found: '"purple"', replaced_with: "system" },
+          // `notsaved` has a value long enough for the settings panel to overflow a short window.
+          { key: "ui.theme", found: scenario === "notsaved" ? '"purple" '.repeat(60) : '"purple"', replaced_with: "system" },
           { key: "editor.font_size", found: '"huge"', replaced_with: "14" },
         ]
       : [],
@@ -556,6 +558,7 @@ test("a tall window, 1280x720: the list panels are as built, only the list scrol
     const g = await geometry(page, p);
     const sizes = `${p.panel}: ${JSON.stringify(g)}`;
     expect(g.listContent, `the list scrolls; ${sizes}`).toBeGreaterThan(g.list);
+    expect(g.list, `the list is not squashed; ${sizes}`).toBeGreaterThan(100);
     expect(g.panelContent, `the panel does not; ${sizes}`).toBeLessThanOrEqual(g.panel);
     const still = [p.head, `[data-testid="${p.panel.replace("-panel", "")}-sentence"]`];
     if (p.panel === "refused-panel") still.push(".refused-foot");
@@ -595,4 +598,154 @@ test("a short window with more than a page of online-only files: the pager scrol
   // Previous is disabled on the first page, so Next is the only stop of the pager.
   await openListPanel(page, p);
   await tabThrough(page, p, "Tab", tabStops(p, p.rowButtons, ["not-local-next"]), sizes);
+});
+
+const editorWidth = (page: Page) => page.locator(".editor-column").evaluate((e) => e.getBoundingClientRect().width);
+/** The id of the pane holding focus, or what has it instead. */
+const focusIn = (page: Page) =>
+  page.evaluate(() => {
+    const at = document.activeElement as HTMLElement;
+    return at.closest(".pane")?.id ?? (at.closest(".editor-column") ? "editor" : (at.getAttribute("aria-label") ?? at.tagName));
+  });
+
+const SMALL = [
+  [640, 260],
+  [400, 320],
+] as const;
+
+// components.md, "Three-pane layout" (#412; NFR-USE-01, FR-NAV-04): below 960px the context pane, and below
+// 720px the tree too, are flyovers over the editor.
+for (const [width, height] of SMALL) {
+  test(`${width}x${height}: the editor has the window, and each side pane is a flyover over it`, async ({ page }) => {
+    await open(page, "all", width);
+    await resize(page, width, height);
+    console.log(`editor at ${width}x${height}: ${await editorWidth(page)}px`);
+    expect(await editorWidth(page), "the editor's width").toBe(width);
+    await expect(page.locator("#pane-tree")).toBeHidden();
+    await expect(page.locator("#pane-context")).toBeHidden();
+
+    for (const [id, name, uncovered] of [
+      ["pane-tree", "Toggle file tree", width - 10],
+      ["pane-context", "Toggle context pane", 10],
+    ] as const) {
+      const button = page.getByRole("button", { name });
+      const pane = page.locator(`#${id}`);
+      const opened = async () => {
+        await button.click();
+        await expect(pane).toBeVisible();
+        await expect(button).toHaveAttribute("aria-expanded", "true");
+        await expect.poll(() => focusIn(page), { message: `${id}: focus moves in` }).toBe(id);
+      };
+      const closed = async (focus: string) => {
+        await expect(pane).toBeHidden();
+        await expect(button).toHaveAttribute("aria-expanded", "false");
+        await expect.poll(() => focusIn(page), { message: `${id}: focus after closing` }).toBe(focus);
+      };
+
+      await opened();
+      const box = (await pane.boundingBox())!;
+      expect(box.x >= 0 && box.x + box.width <= width, `${id} from ${box.x}, ${box.width} wide`).toBe(true);
+      expect(await editorWidth(page), `${id} is over the editor, not beside it`).toBe(width);
+      await page.keyboard.press("Escape");
+      await closed(name);
+
+      await opened();
+      await button.click();
+      await closed(name);
+
+      await opened();
+      const editor = (await page.locator(".editor-column").boundingBox())!;
+      await page.mouse.click(uncovered, editor.y + editor.height / 2);
+      await closed("editor");
+    }
+
+    // The commands that go to a pane bring it up.
+    await page.keyboard.press("Control+1");
+    await expect.poll(() => focusIn(page)).toBe("pane-tree");
+    await page.keyboard.press("Control+2");
+    await expect(page.locator("#pane-tree")).toBeHidden();
+    await page.keyboard.press("Control+3");
+    await expect.poll(() => focusIn(page)).toBe("pane-context");
+    await page.keyboard.press("Control+2");
+    await expect(page.locator("#pane-context")).toBeHidden();
+    // One Esc closes the search and the flyover it was in.
+    await page.keyboard.press("Control+Shift+F");
+    await expect(page.locator("#pane-context input")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#pane-context")).toBeHidden();
+    await expect.poll(() => focusIn(page)).toBe("editor");
+  });
+}
+
+test("a window that grows back docks the panes, and one that shrinks keeps the pane that has focus", async ({ page }) => {
+  await open(page, "all", 1280);
+  const tree = page.locator("#pane-tree");
+  const context = page.locator("#pane-context");
+  await resize(page, 640, 320);
+  await page.getByRole("button", { name: "Toggle context pane" }).click();
+  await expect(context).toBeVisible();
+  await resize(page, 1280);
+  await expect(tree).toBeVisible();
+  await expect(context).toBeVisible();
+  expect(await editorWidth(page)).toBe(1280 - 260 - 300);
+  await page.keyboard.press("Control+2");
+  await resize(page, 400, 320);
+  await expect(tree).toBeHidden();
+  await expect(context).toBeHidden();
+
+  for (const [id, chord] of [["pane-tree", "Control+1"], ["pane-context", "Control+3"]] as const) {
+    await resize(page, 1280);
+    await page.keyboard.press(chord);
+    await expect.poll(() => focusIn(page)).toBe(id);
+    await resize(page, 640, 320);
+    await expect(page.locator(`#${id}`)).toBeVisible();
+    expect(await focusIn(page)).toBe(id);
+  }
+});
+
+// #417 (NFR-USE-01): a panel that overflows is reached and scrolled with the keys.
+const SCROLLING = [
+  { toggle: "settings-problems", panel: "settings-panel", name: /^Settings: 2 values/, tabs: 2 },
+  { toggle: "save-failure-toggle", panel: "save-failure-panel", name: /^Not saved$/, tabs: 1 },
+] as const;
+
+for (const [width, height] of SMALL) {
+  test(`${width}x${height}: the settings and not-saved panels are scrolled with the keys`, async ({ page }) => {
+    await open(page, "notsaved", width);
+    await resize(page, width, height);
+    for (const p of SCROLLING) {
+      const panel = page.getByTestId(p.panel);
+      await page.getByTestId(p.toggle).focus();
+      await page.keyboard.press("Enter");
+      await settled(page);
+      const over = await panel.evaluate((e) => e.scrollHeight - e.clientHeight);
+      expect(over, `${p.panel} overflows`).toBeGreaterThan(0);
+      for (let i = 0; i < p.tabs; i++) await page.keyboard.press("Tab");
+      await expect(panel, `${p.panel} is a tab stop`).toBeFocused();
+      await expect(panel).toHaveRole("group");
+      await expect(panel).toHaveAccessibleName(p.name);
+      await page.keyboard.press("ArrowDown");
+      await expect.poll(() => panel.evaluate((e) => e.scrollTop), { message: `${p.panel}: ArrowDown` }).toBeGreaterThan(0);
+      await page.keyboard.press("End");
+      await expect
+        .poll(() => panel.evaluate((e) => e.scrollHeight - e.clientHeight - e.scrollTop), { message: `${p.panel}: End` })
+        .toBeLessThan(1);
+      await page.keyboard.press("Escape");
+      await expect(panel).toBeHidden();
+      await expect(page.getByTestId(p.toggle)).toBeFocused();
+    }
+  });
+}
+
+test("a panel that does not overflow is not a tab stop", async ({ page }) => {
+  await open(page, "all", 1280);
+  await page.getByTestId("settings-problems").click();
+  await settled(page);
+  await expect(page.getByTestId("settings-panel")).not.toHaveAttribute("tabindex");
+  await expect(page.getByTestId("blocked-compare")).toHaveCSS("border-top-style", "solid");
+  // The same panel, open, as the window shortens and lengthens (its cap is half the window).
+  await resize(page, 1280, 100);
+  await expect(page.getByTestId("settings-panel")).toHaveAttribute("tabindex", "0");
+  await resize(page, 1280, 720);
+  await expect(page.getByTestId("settings-panel")).not.toHaveAttribute("tabindex");
 });

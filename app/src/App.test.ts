@@ -45,6 +45,7 @@ vi.mock("@/startup", () => ({
 }));
 
 const { default: App } = await import("./App.vue");
+const { default: BacklinksPane } = await import("./panes/BacklinksPane.vue");
 const { default: CodeMirrorEditor } = await import("./editor/CodeMirrorEditor.vue");
 
 // A leaked mount keeps its window keydown listener, and a handler that already preventDefault()ed
@@ -163,6 +164,18 @@ describe("App", () => {
     await wrapper.vm.$nextTick();
     await wrapper.get('[data-path="a.md"]').trigger("click");
     await vi.waitFor(() => expect(wrapper.get(".workspace").classes()).not.toContain("tree-open"));
+    const host = wrapper.get(".cm-editor-host").element;
+    await vi.waitFor(() => expect(host === document.activeElement || host.contains(document.activeElement)).toBe(true));
+    wrapper.unmount();
+  });
+
+  it("flyover below 960 px: a hit opened from the context pane closes it and focuses the editor (#412)", async () => {
+    vi.stubGlobal("matchMedia", (q: string) => mq(q.includes("959px")));
+    const wrapper = mount(App, { global: { plugins: [createPinia()] }, attachTo: document.body });
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "3", ctrlKey: true, bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(wrapper.get(".workspace").classes()).toContain("context-open"));
+    wrapper.getComponent(BacklinksPane).vm.$emit("open", { path: "a.md", block: null });
+    await vi.waitFor(() => expect(wrapper.get(".workspace").classes()).not.toContain("context-open"));
     const host = wrapper.get(".cm-editor-host").element;
     await vi.waitFor(() => expect(host === document.activeElement || host.contains(document.activeElement)).toBe(true));
     wrapper.unmount();

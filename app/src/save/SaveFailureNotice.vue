@@ -9,6 +9,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 
 import { LOST_AFTER, LOST_BEFORE, lostLine } from "@/save/saveFailureText";
 import { usePanelPlacement } from "@/strip/panelPlacement";
+import { useScrollFocus } from "@/strip/useScrollFocus";
 
 const props = defineProps<{
   /** Notes of a closed vault whose last changes were not written, as escaped paths. */
@@ -34,6 +35,7 @@ const root = ref<HTMLElement | null>(null);
 const button = ref<HTMLButtonElement | null>(null);
 const panel = ref<HTMLElement | null>(null);
 usePanelPlacement(() => open.value, button, panel);
+const overflows = useScrollFocus(panel);
 
 watch(
   () => lines.value.length,
@@ -94,8 +96,18 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", onPointerDown,
       <span v-if="more" class="save-failure-more">and {{ more }} more</span>
     </button>
     <span id="save-failure-lines" class="sr-only" data-testid="save-failure-lines">{{ lines.join("\n") }}</span>
-    <!-- Focusable by pointer only, so that selecting text keeps Esc working. -->
-    <div v-show="open" ref="panel" id="save-failure-panel" class="save-failure-panel strip-panel" tabindex="-1" data-testid="save-failure-panel">
+    <!-- Focusable by pointer, so that selecting text keeps Esc working; a tab stop, with a name, while it
+         overflows (#417). The name is the strip's own short form. -->
+    <div
+      v-show="open"
+      ref="panel"
+      id="save-failure-panel"
+      class="save-failure-panel strip-panel"
+      :tabindex="overflows ? 0 : -1"
+      :role="overflows ? 'group' : undefined"
+      :aria-label="overflows ? (lost.length ? 'Changes lost' : 'Not saved') : undefined"
+      data-testid="save-failure-panel"
+    >
       <p v-for="path in lost" :key="path">{{ LOST_BEFORE }}<bdi>{{ path }}</bdi>{{ LOST_AFTER }}</p>
       <button v-if="lost.length" type="button" class="save-failure-dismiss" data-testid="save-failure-dismiss" @click="dismiss">
         Dismiss
