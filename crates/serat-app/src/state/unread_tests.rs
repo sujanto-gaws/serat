@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use super::AppState;
 use crate::cli::Boot;
 use crate::ipc::{
-    IndexRead, IndexState, IpcError, OpenVaultArgs, ReadFileArgs, UnreadNote,
-    UnreadNotesListArgs, UnreadReason,
+    IndexRead, IndexState, IpcError, OpenVaultArgs, ReadFileArgs, UnreadNote, UnreadNotesListArgs,
+    UnreadReason,
 };
 use crate::settings::Settings;
 use crate::startup::Startup;
@@ -24,56 +24,69 @@ fn wait_until(what: &str, mut ok: impl FnMut() -> bool) {
     }
 }
 
-/// A file in the vault that the disk refuses until [`Refused::free`].
-struct Refused {
+/// A file that the disk refuses until [`Refused::free`].
+pub(crate) struct Refused {
     /// Held without sharing.
     #[cfg(windows)]
     lock: Option<std::fs::File>,
-    /// The file's other name, outside the vault: rights changed through it raise no event
-    /// in the vault.
     #[cfg(unix)]
-    outside: PathBuf,
+    path: PathBuf,
 }
 
 impl Refused {
-    /// `None`, with a line saying so, where rights do not stop a read (run as root).
-    fn new(outside: &Path, vault: &Path, name: &str) -> Option<Self> {
-        let inside = vault.join(name);
+    /// Refuse the file at `path`. `None`, with a line saying so, where rights do not stop
+    /// a read (run as root).
+    pub(crate) fn hold(path: &Path) -> Option<Self> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            let outside = outside.join(name);
-            std::fs::write(&outside, "# Refused\n").expect("fixture");
-            std::fs::hard_link(&outside, &inside).expect("link");
-            std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o000))
-                .expect("chmod");
-            if std::fs::read(&inside).is_ok() {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+            if std::fs::read(path).is_ok() {
                 eprintln!("serat: skipped, this user reads files without the right to");
                 return None;
             }
-            Some(Self { outside })
+            Some(Self {
+                path: path.to_path_buf(),
+            })
         }
         #[cfg(windows)]
         {
             use std::os::windows::fs::OpenOptionsExt as _;
-            let _ = outside;
-            std::fs::write(&inside, "# Refused\n").expect("fixture");
             let lock = std::fs::OpenOptions::new()
                 .read(true)
                 .share_mode(0)
-                .open(&inside)
+                .open(path)
                 .expect("lock");
             Some(Self { lock: Some(lock) })
         }
     }
 
-    fn free(&mut self) {
+    /// A new refused file `name` in `vault`, freed without an event there: on Unix it is
+    /// held through its other name in `outside`.
+    pub(crate) fn new(outside: &Path, vault: &Path, name: &str) -> Option<Self> {
+        let inside = vault.join(name);
+        #[cfg(unix)]
+        {
+            let outside = outside.join(name);
+            std::fs::write(&outside, "# Refused\n").expect("fixture");
+            std::fs::hard_link(&outside, &inside).expect("link");
+            Self::hold(&outside)
+        }
+        #[cfg(windows)]
+        {
+            let _ = outside;
+            std::fs::write(&inside, "# Refused\n").expect("fixture");
+            Self::hold(&inside)
+        }
+    }
+
+    pub(crate) fn free(&mut self) {
         #[cfg(windows)]
         drop(self.lock.take());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&self.outside, std::fs::Permissions::from_mode(0o644))
+            std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o644))
                 .expect("chmod");
         }
     }
@@ -86,10 +99,8 @@ struct Dirs {
 
 fn dirs(name: &str) -> Dirs {
     let make = |part: &str| {
-        let dir = crate::test_temp_dir().join(format!(
-            "serat-unread-{name}-{part}-{}",
-            std::process::id()
-        ));
+        let dir = crate::test_temp_dir()
+            .join(format!("serat-unread-{name}-{part}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("fixture");
         std::fs::write(dir.join("a.md"), "# a\n").expect("fixture");

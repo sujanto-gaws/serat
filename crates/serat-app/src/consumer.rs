@@ -35,7 +35,7 @@
 //! hash-gated entry points when it is done. The replay reads the disk as it is now, so
 //! a file that was created is re-added and a file that was deleted is removed again.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -110,6 +110,14 @@ impl LaterTry {
 
 /// Which notes the last index snapshot has as `not_readable`.
 type RefusedNotes = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
+
+/// The most refused reads one tick tries again, so that events go in between.
+const REFUSED_BATCH: usize = 256;
+
+/// The paths a watcher round was refused, each with the time of its last refusal: the end
+/// of a lock raises no event, so each is read once more after [`LEASE_RETRY`] (#404;
+/// FR-VLT-04, FR-VLT-12, NFR-REL-01; architecture 3.1.2). At most [`DEFERRED_CAP`].
+type RefusedReads = Mutex<HashMap<VaultPath, Instant>>;
 
 /// `index://changed`, throttled (architecture 3.1 step 6) and numbered.
 ///
@@ -309,6 +317,12 @@ struct Stoppable<'a> {
     stop: &'a AtomicBool,
     /// Set for a catch-up, whose waits for leased files share one allowance.
     bulk: Option<BulkRead<'a>>,
+    refused: &'a RefusedReads,
+    /// Whether a refusal is entered there: only for a round of `Indexer::index_paths`.
+    record: bool,
+    /// Loads that shared a catch-up's allowance for leased files.
+    #[cfg(test)]
+    bulk_loads: &'a std::sync::atomic::AtomicUsize,
     /// Run once, before the next file is read.
     #[cfg(test)]
     before_load: &'a Mutex<Option<LoadHook>>,
@@ -335,10 +349,28 @@ impl NoteSource for Stoppable<'_> {
                 hook(self.vault);
             }
         }
-        match &self.bulk {
+        #[cfg(test)]
+        if self.bulk.is_some() {
+            self.bulk_loads.fetch_add(1, Ordering::SeqCst);
+        }
+        let loaded = match &self.bulk {
             Some(bulk) => bulk.load(path),
             None => self.vault.load(path),
+        };
+        let mut refused = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
+        match &loaded {
+            Ok(_) => {
+                refused.remove(path);
+            }
+            Err(VaultError::Io { .. })
+                if self.record && (refused.len() < DEFERRED_CAP || refused.contains_key(path)) =>
+            {
+                refused.insert(path.clone(), Instant::now());
+            }
+            Err(_) => {}
         }
+        drop(refused);
+        loaded
     }
 }
 
@@ -608,6 +640,9 @@ type CaughtUpHook = Arc<dyn Fn(bool) + Send + Sync>;
 pub struct Indexer {
     later: Arc<LaterTry>,
     refused: Mutex<Option<RefusedNotes>>,
+    refused_reads: RefusedReads,
+    #[cfg(test)]
+    bulk_loads: std::sync::atomic::AtomicUsize,
     vault: Arc<Vault>,
     slot: IndexHandleSlot,
     notifier: Arc<ChangeNotifier>,
@@ -647,6 +682,9 @@ impl Indexer {
         Self {
             later: Arc::default(),
             refused: Mutex::new(None),
+            refused_reads: Mutex::default(),
+            #[cfg(test)]
+            bulk_loads: Default::default(),
             vault,
             slot,
             notifier,
@@ -694,6 +732,10 @@ impl Indexer {
             vault: &self.vault,
             stop: &self.stop,
             bulk: None,
+            refused: &self.refused_reads,
+            record: false,
+            #[cfg(test)]
+            bulk_loads: &self.bulk_loads,
             #[cfg(test)]
             before_load: &self.before_load,
         }
@@ -775,6 +817,35 @@ impl Indexer {
         self.later.lock().due.is_some()
     }
 
+    /// Read once more the files a watcher round was refused `age` or longer ago. A path
+    /// refused now is not entered again: it waits for its next event or comparison. Only
+    /// with an index handle, and through the bulk source, so that leased files share one
+    /// wait.
+    fn retry_refused(&self, age: Duration) {
+        let refused = || {
+            self.refused_reads
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        };
+        if refused().is_empty() || self.reconciler().is_none() {
+            return;
+        }
+        let paths: Vec<VaultPath> = {
+            let mut refused = refused();
+            let due: Vec<VaultPath> = refused
+                .iter()
+                .filter(|(_, at)| at.elapsed() >= age)
+                .take(REFUSED_BATCH)
+                .map(|(path, _)| path.clone())
+                .collect();
+            for path in &due {
+                refused.remove(path);
+            }
+            due
+        };
+        self.index_paths_from(&self.bulk_source(), &paths);
+    }
+
     /// The change notifier, shared with the save path.
     #[must_use]
     pub fn notifier(&self) -> &Arc<ChangeNotifier> {
@@ -818,7 +889,11 @@ impl Indexer {
 
     /// One drained batch of watcher paths (architecture 3.1.2 step 1).
     pub fn index_paths(&self, paths: &[VaultPath]) {
-        self.index_paths_from(&self.source(), paths);
+        let source = Stoppable {
+            record: true,
+            ..self.source()
+        };
+        self.index_paths_from(&source, paths);
     }
 
     fn index_paths_from(&self, source: &Stoppable<'_>, paths: &[VaultPath]) {
@@ -927,6 +1002,7 @@ impl Indexer {
     /// until a handle exists.
     pub fn retry_deferred(&self) {
         self.retry_leased(LEASE_RETRY);
+        self.retry_refused(LEASE_RETRY);
         {
             let deferred = self.deferred();
             if deferred.paths.is_empty() && !deferred.rescan {
@@ -1097,6 +1173,7 @@ impl Indexer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::unread_tests::Refused;
     use serat_core::IndexWriter as _;
     use serat_index::IndexHandle;
 
@@ -1146,6 +1223,191 @@ mod tests {
         indexer.stop();
         assert_eq!(indexer.try_refused(after()), None);
         assert_eq!(*asked.lock().expect("asked"), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn reconciler_flush(indexer: &Indexer) {
+        let slot = indexer.slot.lock().expect("slot");
+        let handle = slot.as_ref().expect("handle");
+        handle.writer().flush().expect("flush");
+    }
+
+    fn waiting(indexer: &Indexer) -> usize {
+        indexer.refused_reads.lock().expect("refused").len()
+    }
+
+    /// Nothing is read: the hook set for the next read is still there.
+    fn reads_nothing(indexer: &Indexer, round: impl FnOnce()) -> bool {
+        *indexer.before_load.lock().expect("hook") = Some(Box::new(|_: &Vault| {}));
+        round();
+        indexer.before_load.lock().expect("hook").take().is_some()
+    }
+
+    // #404. Mutants, run by hand: no `record` in `index_paths`, or no retry from the tick,
+    // leaves the old row; `record` in `source()` or `bulk_source()` enters a path again;
+    // the retry through `source()` counts no bulk load.
+    #[test]
+    fn a_file_refused_in_a_watcher_round_is_read_once_more() {
+        let dir = vault_dir("refused-note");
+        let outside = vault_dir("refused-note-outside");
+        let (indexer, _) = indexer(&dir, slot_with(&dir));
+        let a = VaultPath::new("a.md").expect("path");
+        let c = VaultPath::new("c.md").expect("path");
+        indexer.index_paths(std::slice::from_ref(&a));
+        reconciler_flush(&indexer);
+        let old = hash_of(&dir, "a.md").expect("row");
+
+        std::fs::write(dir.join("a.md"), "# a, edited\n").expect("edit");
+        let Some(mut edited) = Refused::hold(&dir.join("a.md")) else {
+            return;
+        };
+        let mut new = Refused::new(&outside, &dir, "c.md").expect("refused");
+        indexer.index_paths(&[a.clone(), c.clone()]);
+        reconciler_flush(&indexer);
+        assert_eq!(waiting(&indexer), 2);
+        assert_eq!(
+            hash_of(&dir, "a.md"),
+            Some(old.clone()),
+            "the text from before"
+        );
+        assert_eq!(hash_of(&dir, "c.md"), None);
+        // Not yet due.
+        assert!(reads_nothing(&indexer, || {
+            indexer.tick(Instant::now());
+        }));
+
+        edited.free();
+        new.free();
+        let bulk = indexer.bulk_loads.load(Ordering::SeqCst);
+        // Sixty seconds on: the tick does it.
+        let then = Instant::now()
+            .checked_sub(LEASE_RETRY)
+            .expect("the clock has run that long");
+        for at in indexer.refused_reads.lock().expect("refused").values_mut() {
+            *at = then;
+        }
+        indexer.tick(Instant::now());
+        reconciler_flush(&indexer);
+        assert_ne!(hash_of(&dir, "a.md"), Some(old));
+        assert!(hash_of(&dir, "c.md").is_some());
+        assert_eq!(indexer.bulk_loads.load(Ordering::SeqCst), bulk + 2);
+        assert_eq!(waiting(&indexer), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn a_file_still_refused_is_not_read_a_third_time_and_only_a_watcher_round_enters_one() {
+        let dir = vault_dir("refused-again");
+        let outside = vault_dir("refused-again-outside");
+        let (indexer, _) = indexer(&dir, slot_with(&dir));
+        let c = VaultPath::new("c.md").expect("path");
+        let Some(mut held) = Refused::new(&outside, &dir, "c.md") else {
+            return;
+        };
+
+        // Comparisons, and the 30 s try, enter nothing.
+        indexer.rescan();
+        indexer.walk_started();
+        indexer.dir_changed(&VaultPath::new("sub").expect("path"));
+        let entries = indexer.vault.walk().expect("walk");
+        indexer.catch_up(&entries);
+        assert_eq!(waiting(&indexer), 0);
+        indexer.refused_notes_from(|| vec!["c.md".to_owned()]);
+        indexer.later.arm();
+        indexer.try_refused(Instant::now() + LATER_TRY * 2);
+        assert_eq!(waiting(&indexer), 0);
+
+        indexer.index_paths(std::slice::from_ref(&c));
+        assert_eq!(waiting(&indexer), 1);
+        indexer.retry_refused(Duration::ZERO);
+        assert_eq!(waiting(&indexer), 0, "refused again, and not entered");
+        assert!(reads_nothing(&indexer, || indexer.retry_refused(Duration::ZERO)));
+
+        // A path that a later read does not refuse is taken off.
+        indexer.index_paths(std::slice::from_ref(&c));
+        held.free();
+        indexer.rescan();
+        assert_eq!(waiting(&indexer), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn an_online_only_binary_refused_on_the_disk_is_indexed_by_the_retry() {
+        let dir = vault_dir("refused-binary");
+        std::fs::write(dir.join("doc.pdf"), "%PDF").expect("fixture");
+        let away = Arc::new(AtomicBool::new(true));
+        let marked = Arc::clone(&away);
+        let vault = Vault::open(&dir)
+            .expect("vault")
+            .with_not_local(move |rel| rel == "doc.pdf" && marked.load(Ordering::SeqCst));
+        let notifier = Arc::new(ChangeNotifier::new(
+            "v1".to_owned(),
+            Arc::new(Events::default()),
+        ));
+        let indexer = Indexer::new(Arc::new(vault), slot_with(&dir), notifier);
+        let online_only = || {
+            reconciler_flush(&indexer);
+            let conn = rusqlite::Connection::open(dir.join(".serat").join("index.db")).expect("db");
+            conn.query_row("SELECT count(*) FROM notes WHERE local = 0", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .expect("count")
+        };
+        let pdf = VaultPath::new("doc.pdf").expect("path");
+        indexer.index_paths(std::slice::from_ref(&pdf));
+        assert_eq!(online_only(), 1);
+
+        away.store(false, Ordering::SeqCst);
+        let Some(mut held) = Refused::hold(&dir.join("doc.pdf")) else {
+            return;
+        };
+        indexer.index_paths(std::slice::from_ref(&pdf));
+        assert_eq!(online_only(), 1, "the row stays");
+        assert_eq!(waiting(&indexer), 1);
+
+        held.free();
+        indexer.retry_refused(Duration::ZERO);
+        assert_eq!(online_only(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn refused_reads_are_tried_in_batches_and_at_most_so_many_are_held() {
+        let dir = vault_dir("refused-many");
+        let (indexer, _) = indexer(&dir, slot_with(&dir));
+        let path = |i: usize| VaultPath::new(format!("{i}.md")).expect("path");
+        indexer
+            .refused_reads
+            .lock()
+            .expect("refused")
+            .extend((0..300).map(|i| (path(i), Instant::now())));
+        // With no index handle they are kept for when there is one.
+        let handle = indexer.slot.lock().expect("slot").take();
+        indexer.retry_refused(Duration::ZERO);
+        assert_eq!(waiting(&indexer), 300);
+        *indexer.slot.lock().expect("slot") = handle;
+        indexer.retry_refused(Duration::ZERO);
+        assert_eq!(waiting(&indexer), 300 - REFUSED_BATCH);
+        // An event between two ticks is handled, ahead of the rest.
+        std::fs::write(dir.join("event.md"), "# event\n").expect("new");
+        indexer.index_paths(&[VaultPath::new("event.md").expect("path")]);
+        reconciler_flush(&indexer);
+        assert!(hash_of(&dir, "event.md").is_some());
+        assert_eq!(waiting(&indexer), 300 - REFUSED_BATCH);
+        indexer.retry_refused(Duration::ZERO);
+        assert_eq!(waiting(&indexer), 0);
+
+        indexer
+            .refused_reads
+            .lock()
+            .expect("refused")
+            .extend((0..DEFERRED_CAP).map(|i| (path(i), Instant::now())));
+        // A folder reported as a path is refused too.
+        std::fs::create_dir(dir.join("folder.md")).expect("folder");
+        indexer.index_paths(&[VaultPath::new("folder.md").expect("path")]);
+        assert_eq!(waiting(&indexer), DEFERRED_CAP);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

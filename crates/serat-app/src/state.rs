@@ -27,7 +27,7 @@ use serat_parse::CommonMarkParser;
 use serat_vault::Vault;
 
 use crate::cli::Boot;
-use crate::consumer::{LaterTry, ChangeNotifier, Indexer, OpenCatchUp, SETTLE_BOUND, TREE_GRACE};
+use crate::consumer::{ChangeNotifier, Indexer, LaterTry, OpenCatchUp, SETTLE_BOUND, TREE_GRACE};
 use crate::editor::Editor;
 use crate::error::from_vault_error;
 use crate::extraction::Extraction;
@@ -40,12 +40,13 @@ use crate::ipc::{
     AppClosing, AssetArgs, AssetInfo, Backlink, CreateFolderArgs, ExternalChange, FileContents,
     FileWritten, FlushAckArgs, FolderCreated, GitignoreAppended, GitignoreOffer, HydrateArgs,
     Hydrated, HydrationProgress, IndexChanged, IndexRead, IndexState, IndexStatus, IpcError,
-    KeybindingChange, KeybindingOverride, LinkResolution, MarkTreeArgs, NOT_LOCAL_LIST_MAX, UNREAD_NOTES_LIST_MAX, UnreadNotesList, UnreadNotesListArgs,
+    KeybindingChange, KeybindingOverride, LinkResolution, MarkTreeArgs, NOT_LOCAL_LIST_MAX,
     NotLocalList, NotLocalListArgs, NoteAnchors, NoteBufferArgs, NotePathArgs, NoteWarnings,
     OpenVaultArgs, Patch, REFUSED_NAMES_CAP, ReadAssetRangeArgs, ReadFileArgs, RebaseBufferArgs,
     RefusedName, ResolveLinksArgs, SavePatchArgs, SearchArgs, SearchOutcome, SetKeybindingArgs,
     SetLivePreviewArgs, SetUiThemeArgs, SwitcherQueryArgs, SwitcherResults, ThemeSetting,
-    TreeStatus, TypeRegistry, UiSettings, VaultOpened, WriteFileArgs,
+    TreeStatus, TypeRegistry, UNREAD_NOTES_LIST_MAX, UiSettings, UnreadNotesList,
+    UnreadNotesListArgs, VaultOpened, WriteFileArgs,
 };
 use crate::settings::{MAX_BINDING_TEXT, Settings};
 use crate::startup::{self, PaintEvidenceRejected, Startup, WatcherOutcome};
@@ -8594,4 +8595,4 @@ mod hydrate_tests;
 #[cfg(test)]
 mod not_local_tests;
 #[cfg(test)]
-mod unread_tests;
+pub(crate) mod unread_tests;
