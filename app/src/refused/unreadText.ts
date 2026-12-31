@@ -21,6 +21,13 @@ export function leftOutText(names: number | null, unread: number | null): { visi
   return { visible: said(`${REFUSED_NAMES_CAP}+`), spoken: said(`${REFUSED_NAMES_CAP} or more`) };
 }
 
+export const NOT_COUNTED = "Notes are not counted yet.";
+export const NOTHING_LEFT = "Nothing to show here.";
+
+/** A first load that failed, or a later one with the rows of the last good load still up. */
+export const unreadFailure = (rows: boolean): string =>
+  rows ? "Couldn't refresh the list. It may be out of date." : "Couldn't load the list.";
+
 export function unreadSentence(n: number): string {
   return n === 1
     ? "Serat could not read the text in this note. Search, backlinks and queries may miss it. It is in the file tree. Reading it changed nothing."

@@ -18,13 +18,14 @@ import { defaultPaneIpc } from "@/ipc/paneAdapter";
 import type { RefusedName } from "@/ipc/generated/RefusedName";
 import {
   ANNOUNCE_DEBOUNCE_MS,
+  ANNOUNCE_DELAY_MS,
   escapeUntrusted,
   LOADING_DELAY_MS,
   REFETCH_DEBOUNCE_MS,
   REFUSED_NAMES_CAP,
 } from "@/refused/refusedText";
 import UnreadSection from "@/refused/UnreadSection.vue";
-import { leftOutText } from "@/refused/unreadText";
+import { leftOutText, NOT_COUNTED, NOTHING_LEFT, unreadFailure, unreadSentence } from "@/refused/unreadText";
 import { useUnreadNotes } from "@/refused/useUnreadNotes";
 import { usePanelPlacement } from "@/strip/panelPlacement";
 
@@ -54,7 +55,7 @@ const emit = defineEmits<{
   /** Focus has nowhere of its own to return to (the button is gone): the host picks the tree row or the editor. */
   "focus-fallback": [];
   /** `Open` on a note's row; the panel has closed. */
-  "open-note": [path: string];
+  "open-note": [path: string, fromSearch: boolean];
 }>();
 
 const open = ref(false);
@@ -83,6 +84,27 @@ const unreadShown = unread.shown;
 const namesPart = ref(true);
 /** The panel was opened by the notes command or by the search line. */
 const forNotes = ref(false);
+
+/** The line that stands for the notes' sentence, or says that nothing is left; empty while there is neither. */
+const notesLine = computed(() => {
+  if (uncounted.value) return NOT_COUNTED;
+  if (unread.failed.value) return unreadFailure((unreadPage.value?.total ?? 0) > 0);
+  return nothingLeft.value ? NOTHING_LEFT : "";
+});
+/** The notes' half of the panel's one live region. The panel mounts it empty; it is filled a moment later, or a
+ * screen reader may not speak it. */
+const notesSaid = ref("");
+const listening = ref(false);
+let listenTimer: ReturnType<typeof setTimeout> | null = null;
+/** The sentence as first said since the panel opened; a changed number is not said again. */
+let saidSentence: string | null = null;
+
+/** The first section's sentence, or the line standing in its place. */
+const describedBy = computed(() => {
+  if (nothingLeft.value) return "unread-nothing";
+  if (!notesPart.value) return "refused-sentence";
+  return uncounted.value || (unreadPage.value?.total ?? 0) > 0 ? "unread-sentence" : "unread-failure";
+});
 
 // The button text follows the count at once. The screen-reader announcement lives in its own visually
 // hidden status node and is coalesced by a 1 s trailing debounce (a walk raising the count name by name
@@ -114,6 +136,22 @@ const nothingLeft = computed(
 );
 const showNames = computed(() => namesPart.value && !nothingLeft.value);
 const headed = computed(() => notesPart.value && namesPart.value && (props.count ?? 0) > 0);
+watch(
+  [listening, notesLine, () => unreadPage.value?.total ?? 0],
+  ([now, line, total]) => {
+    if (!now) return;
+    if (line) notesSaid.value = line;
+    else if (total > 0 && saidSentence === null) notesSaid.value = saidSentence = unreadSentence(total);
+    else if (notesSaid.value !== saidSentence) notesSaid.value = ""; // a later good load is silent
+  },
+);
+function sayNothingYet(): void {
+  if (listenTimer) clearTimeout(listenTimer);
+  listenTimer = null;
+  listening.value = false;
+  notesSaid.value = "";
+  saidSentence = null;
+}
 /** Kept when neither kind is left, so an open panel does not change its name under the user. */
 const title = ref("Names not shown");
 watchEffect(() => {
@@ -202,6 +240,8 @@ async function openPanel(options: { forNotes?: boolean; returnTo?: () => HTMLEle
   forNotes.value = options.forNotes === true;
   namesPart.value = (props.count ?? 0) > 0 || !(forNotes.value || (props.notes ?? 0) > 0);
   title.value = forNotes.value || !namesPart.value ? "Notes Serat could not read" : "Names not shown";
+  sayNothingYet();
+  listenTimer = setTimeout(() => (listening.value = true), ANNOUNCE_DELAY_MS);
   list.value = null;
   failed.value = false;
   slow.value = false;
@@ -227,6 +267,8 @@ function closePanel(restore: boolean): void {
   refetchTimer = null;
   fetchSeq += 1; // a late answer must not repaint a closed panel
   unread.stop();
+  if (listenTimer) clearTimeout(listenTimer);
+  listening.value = false;
   clearSlow();
   if (!restore) return;
   void nextTick(() => {
@@ -254,7 +296,7 @@ function onBeforeLeave(el: Element): void {
 
 function openRow(path: string): void {
   closePanel(false);
-  emit("open-note", path);
+  emit("open-note", path, returnTo !== null); // only the search line says where focus returns
 }
 
 watch(
@@ -366,12 +408,16 @@ defineExpose({ open: openPanel, close: () => closePanel(false), isOpen: () => op
         role="dialog"
         aria-modal="false"
         aria-labelledby="refused-title"
-        :aria-describedby="notesPart ? 'unread-sentence' : 'refused-sentence'"
+        :aria-describedby="describedBy"
         tabindex="-1"
         data-testid="refused-panel"
         @keydown="onKeydown"
       >
-        <span role="status" aria-live="polite" aria-atomic="true" class="sr-only" data-testid="refused-panel-status">{{ panelStatus }}</span>
+        <!-- One region for both kinds; not atomic, so that news of one does not repeat the other's. -->
+        <span role="status" aria-live="polite" aria-atomic="false" class="sr-only" data-testid="refused-panel-status"
+          ><span>{{ notesSaid }}</span
+          ><span>{{ panelStatus }}</span></span
+        >
         <div class="refused-head">
           <h2 id="refused-title">{{ title }}</h2>
           <button type="button" class="refused-close" aria-label="Close" data-testid="refused-close" @click="closePanel(true)">&times;</button>
@@ -387,7 +433,7 @@ defineExpose({ open: openPanel, close: () => closePanel(false), isOpen: () => op
           @open="openRow"
           @fetch="unread.fetchPage"
         />
-        <p v-if="nothingLeft" class="refused-secondary" data-testid="unread-nothing">Nothing to show here.</p>
+        <p v-if="nothingLeft" id="unread-nothing" class="refused-secondary" data-testid="unread-nothing">{{ NOTHING_LEFT }}</p>
         <h3 v-if="headed && showNames" class="refused-section-head">Not shown</h3>
 
         <template v-if="!showNames"></template>

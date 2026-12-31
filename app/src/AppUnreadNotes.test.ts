@@ -14,12 +14,22 @@ let notes: UnreadNote[] = [];
 let names: Array<{ path: string; reason: string }> = [];
 let listFails = false;
 let listNotReady = false;
+/** Answers kept back, to be given when the test says. */
+let held: Array<{ resolve(v: unknown): void; reject(e: unknown): void }> | null = null;
+let savesRefused = false;
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn((cmd: string, raw: Record<string, unknown> = {}) => {
     const args = (raw.args ?? raw) as Record<string, unknown>;
     calls.push([cmd, args]);
+    if (held && (cmd === "unread_notes_list" || cmd === "not_local_list")) {
+      return new Promise((resolve, reject) => held!.push({ resolve, reject }));
+    }
     switch (cmd) {
+      case "save_patch":
+        return savesRefused ? Promise.reject({ kind: "not_writable", path: args.path }) : new Promise(() => {});
+      case "not_local_list":
+        return Promise.resolve({ kind: "ready", value: { total: 1, entries: [{ path: "new.jpg", size: 1, kind: "asset" }] } });
       case "unread_notes_list": {
         if (listFails) return Promise.reject({ kind: "io", path: "", message: "no" });
         if (listNotReady) return Promise.resolve({ kind: "not_ready" });
@@ -115,6 +125,8 @@ beforeEach(async () => {
   notes = [note("a/one.md"), note("b.md", "not_utf8"), note("c.md", "not_readable")];
   names = [{ path: "x:y.md", reason: "contains a `:`" }];
   listFails = listNotReady = false;
+  held = null;
+  savesRefused = false;
   window.__SERAT_BOOT__ = { vault: "/vault", vault_id: "v1", open: null, exit_after_ready: false } as never;
   vi.stubGlobal("requestAnimationFrame", () => 0);
   wrapper = mount(App, { global: { plugins: [createPinia()] }, attachTo: document.body });
@@ -126,6 +138,11 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
+/** Every window is small: both side panes are flyovers. */
+function smallWindow(): void {
+  window.matchMedia = ((query: string) => ({ matches: query.includes("max-width"), media: query, addEventListener() {}, removeEventListener() {} })) as never;
+}
+afterEach(() => delete (window as unknown as { matchMedia?: unknown }).matchMedia);
 
 describe("the strip item", () => {
   it.each([
@@ -446,5 +463,160 @@ describe("the line under search results", () => {
     await wait();
     await escape();
     expect(document.activeElement).toBe(button().element);
+  });
+});
+
+// The designer's rulings on what the spec left open (unread-notes.md, "Loading and failure, notes",
+// "Announcements", "The panel's description", `Open`).
+describe("as ruled", () => {
+  const inPanel = () => find("refused-panel-status").text();
+  const described = () => wrapper.find(`#${panel().attributes("aria-describedby")}`);
+  const rebuilding = { kind: "rebuilding", reason: "user_requested", done: 1, total: 2, walk_complete: true };
+
+  it("says a later failed load could not refresh the list, over its rows", async () => {
+    await status({ unread_notes: 3 });
+    await openPanel();
+    listFails = true;
+    await changed();
+    expect(find("unread-failed").text()).toBe("Couldn't refresh the list. It may be out of date.");
+    expect(all("unread-row")).toHaveLength(3);
+    expect(find("unread-retry").exists()).toBe(true);
+    await wait(200);
+    expect(inPanel()).toBe("Couldn't refresh the list. It may be out of date.");
+    listFails = false;
+    await changed();
+    expect(inPanel()).toBe("");
+  });
+
+  it("has one region, mounted empty and filled afterwards, that does not repeat a changed number", async () => {
+    await status({ unread_notes: 3 });
+    await button().trigger("click");
+    await flushPromises();
+    expect(all("unread-row")).toHaveLength(3); // the answer is here already
+    expect(inPanel()).toBe("");
+    const region = find("refused-panel-status").element;
+    await wait(200);
+    expect(inPanel()).toContain("in 3 notes");
+    expect(panel().findAll('[role="status"]')).toHaveLength(1);
+    notes = notes.slice(1);
+    await status({ unread_notes: 2 });
+    await wait(600);
+    expect(find("unread-sentence").text()).toContain("in 2 notes");
+    expect(inPanel()).toContain("in 3 notes"); // the same text: nothing new is spoken
+    notes = [];
+    await status({ unread_notes: 0 });
+    await wait(600);
+    expect(inPanel()).toBe("Nothing to show here.");
+    expect(find("refused-panel-status").element).toBe(region);
+  });
+
+  it("fills the region later with what the panel opens on", async () => {
+    await status({ unread_notes: undefined, refused_names: 0 }, rebuilding);
+    await status({ unread_notes: undefined });
+    await chord("k");
+    const input = wrapper.find('[data-testid="command-palette"] input');
+    await input.setValue("Show notes Serat could not read");
+    await input.trigger("keydown", { key: "Enter" });
+    await flushPromises();
+    // The command is unavailable with no count; the panel is opened as the search line would.
+    (wrapper.findComponent({ name: "RefusedNames" }).vm as unknown as { open(o: object): void }).open({ forNotes: true });
+    await flushPromises();
+    expect(find("unread-uncounted").exists()).toBe(true);
+    expect(inPanel()).toBe("");
+    await wait(200);
+    expect(inPanel()).toBe("Notes are not counted yet.");
+  });
+
+  it("is described by the line on screen: a failed first load", async () => {
+    listFails = true;
+    await status({ unread_notes: 3 });
+    await openPanel();
+    expect(described().text()).toBe("Couldn't load the list.");
+  });
+
+  it("is described by the line on screen: nothing left", async () => {
+    await status({ unread_notes: 3 });
+    await openPanel();
+    expect(described().text()).toContain("in 3 notes");
+    notes = [];
+    await status({ unread_notes: 0 });
+    await wait(600);
+    expect(described().text()).toBe("Nothing to show here.");
+  });
+
+  it("leaves the flyover open when the open note refuses the switch", async () => {
+    smallWindow();
+    wrapper.unmount();
+    wrapper = mount(App, { global: { plugins: [createPinia()] }, attachTo: document.body });
+    await wait();
+    type Editor = { loadNote(t: string, p: string, h: string): Promise<boolean>; getView(): { dispatch(s: object): void }; getText(): string };
+    const editor = wrapper.findComponent(CodeMirrorEditor).vm as unknown as Editor;
+    await editor.loadNote("mine\n", "mine.md", "h0");
+    editor.getView().dispatch({ changes: { from: 0, insert: "x" } });
+    savesRefused = true;
+    await status({ unread_notes: 3 });
+    await search("needle");
+    expect(wrapper.find("main").classes()).toContain("context-open");
+    await find("search-unread-show").trigger("click");
+    await wait();
+    await all("unread-open")[0].trigger("click");
+    await wait(50);
+    expect(editor.getText()).toBe("xmine\n");
+    expect(wrapper.find("main").classes()).toContain("context-open");
+    expect(document.activeElement).not.toBe(document.body);
+  });
+});
+
+// The lists' answers carry no vault id: one that arrives after a switch is dropped.
+describe("an answer of the vault that was left", () => {
+  const switchVault = async () => {
+    emit("vault://opened", { vault_id: "v2", vault: "/w", root: "/w", name: "w" });
+    await wait(200);
+  };
+  const inNewVault = async (facts: Facts) => {
+    emit("index://status", { vault_id: "v2", state: { kind: "ready", note_count: 1 }, ...facts });
+    await wait(200);
+  };
+  const oldNotes = { kind: "ready", value: { total: 1, entries: [{ path: "old-secret.md", reason: "parser_failed" }] } };
+  const oldFiles = { kind: "ready", value: { total: 1, entries: [{ path: "old-secret.jpg", size: 1, kind: "asset" }] } };
+
+  it.each(["answers", "fails"])("is dropped by the notes' page when it %s late", async (how) => {
+    await status({ unread_notes: 3 });
+    held = [];
+    await openPanel();
+    const late = held!;
+    expect(late).toHaveLength(1);
+    held = null;
+    await switchVault();
+    await inNewVault({ unread_notes: 1 });
+    notes = [note("new.md")];
+    await openPanel();
+    if (how === "answers") late[0].resolve(oldNotes);
+    else late[0].reject({ kind: "io", path: "", message: "closed" });
+    await wait(200);
+    expect(wrapper.text()).not.toContain("old-secret");
+    expect(find("unread-failed").exists()).toBe(false);
+    expect(all("unread-path").map((p) => p.text())).toEqual(["new.md"]);
+  });
+
+  it.each(["answers", "fails"])("is dropped by the online-only page when it %s late", async (how) => {
+    await status({ not_local: 3 });
+    held = [];
+    await find("not-local-count").trigger("click");
+    await wait();
+    const late = held!;
+    expect(late).toHaveLength(1);
+    held = null;
+    await switchVault();
+    expect(find("not-local-panel").exists()).toBe(false);
+    await inNewVault({ not_local: 1 });
+    await find("not-local-count").trigger("click");
+    await wait();
+    if (how === "answers") late[0].resolve(oldFiles);
+    else late[0].reject({ kind: "io", path: "", message: "closed" });
+    await wait(200);
+    expect(wrapper.text()).not.toContain("old-secret");
+    expect(find("not-local-failed").exists()).toBe(false);
+    expect(wrapper.findAll('[data-testid="not-local-path"]').map((p) => p.text())).toEqual(["new.jpg"]);
   });
 });

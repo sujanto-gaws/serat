@@ -7,7 +7,7 @@ import { computed } from "vue";
 
 import type { UnreadNotesList } from "@/ipc/generated/UnreadNotesList";
 import { escapeUntrusted } from "@/refused/refusedText";
-import { unreadReason, unreadSentence } from "@/refused/unreadText";
+import { NOT_COUNTED, unreadFailure, unreadReason, unreadSentence } from "@/refused/unreadText";
 import { UNREAD_PAGE } from "@/refused/useUnreadNotes";
 
 const props = defineProps<{
@@ -32,13 +32,10 @@ const range = computed(() => {
 <template>
   <section class="unread-section" data-testid="unread-section">
     <h3 v-if="headed">Not read</h3>
-    <span role="status" aria-live="polite" aria-atomic="true" class="sr-only" data-testid="unread-live">{{
-      uncounted ? "Notes are not counted yet." : failed ? "Couldn't load the list." : sentence
-    }}</span>
-    <p v-if="uncounted" id="unread-sentence" class="refused-secondary" data-testid="unread-uncounted">Notes are not counted yet.</p>
+    <p v-if="uncounted" id="unread-sentence" class="refused-secondary" data-testid="unread-uncounted">{{ NOT_COUNTED }}</p>
     <template v-else>
       <div v-if="failed" class="unread-failed">
-        <p class="refused-secondary" data-testid="unread-failed">Couldn't load the list.</p>
+        <p id="unread-failure" class="refused-secondary" data-testid="unread-failed">{{ unreadFailure((page?.total ?? 0) > 0) }}</p>
         <button type="button" class="unread-button" data-testid="unread-retry" @click="emit('fetch', offset)">Retry</button>
       </div>
       <template v-if="page && page.total > 0">

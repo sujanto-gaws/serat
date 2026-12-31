@@ -635,8 +635,16 @@ function openListed(path: string, size: number): void {
 
 /** `Open` in the list of notes Serat could not read (#402): the note, with focus in the editor. */
 async function openUnreadNote(path: string): Promise<void> {
-  hide("context"); // opened from the search line in a small window: the flyover would cover the note
+  const refusals = refusedOpens;
   if (path !== store.openNote || viewing.value !== null || hydration.pane) await openNote(path);
+  if (refusals !== refusedOpens) {
+    // The open note cannot be saved: nothing was opened, and a flyover stays, with the focus.
+    if (flyover.value === "context") focusPane("context");
+    else focusDocument();
+    keepFocusOffBody();
+    return;
+  }
+  hide("context"); // in a small window the flyover would cover the note
   await nextTick();
   focusDocument();
   keepFocusOffBody();
