@@ -160,12 +160,12 @@ It calls `accept_vault_folder` with the vault id. Above the button, in the panel
 |---|---|
 | Where to look, the one place a full path is shown | `Folder: <path of the vault folder>`, under the file-name rule, inside `<bdi>`, wrapping and selectable |
 | What the press does | `If this folder is your vault, you can tell Serat so. Serat then saves here again, creates new notes here and rebuilds its search index here.` |
-| The risk | `Serat cannot check this. If it is another drive, or a copy of your vault, your changes go there and not into your vault, and its notes can be merged with what is on screen. Look in the folder first. If you are not sure, do not press: connect your drive, or copy your text to another app.` |
+| The risk | `Serat cannot check this. If it is another drive, or a copy of your vault, your changes go there and not into your vault. If the open note has other text there, Serat asks you first and merges nothing by itself. Look in the folder first. If you are not sure, do not press: connect your drive, or copy your text to another app.` |
 
 It is in the panel only, with no palette command and no key of its own, so that it is not pressed without these words in view. It never has the focus when the panel opens. There is no second confirmation.
 
 - **While it runs** the button reads `Checking…`, is `aria-disabled` and keeps focus. A second press does nothing.
-- **Accepted.** The folder counts as back (*The folder is back*, below). Each save still needs its base.
+- **Accepted.** The folder counts as back (*The folder is back*, below). Each save still needs its base. An open note with other text in that folder is always shown as a conflict, with or without unsaved text, until it has been saved or reloaded there once.
 - **Refused** (`NotFound`: the open note is not in that folder). The panel stays. This line comes above the buttons, is announced once, and goes when the panel closes: `Serat did not accept this folder: <path> is not in it. Nothing was written. Connect the right drive, or copy your text to another app.` `<path>` is the note's, under the file-name rule. The button can be pressed again.
 - **`VaultNotFound`:** nothing on the page changes.
 
@@ -196,7 +196,7 @@ No write lands in the wrong place, and there is no new screen: no folder item, p
 | A new note | `Could not create the note: the vault folder is not there` | Yes. No change |
 | A new folder | `Could not create the folder: the vault folder is not there` | Yes. No change |
 
-**Proposed for the save, and needs the editor part** (the save path: `app/src/save`): when an `io` failure's message is exactly `the vault folder is not there`, the line is `not saved: the vault folder is not there`, with no `System message:` line. The second cut takes its reason from `vault_folder` instead. Without #374 the line prints the error as data, `the vault folder is not there` included, which #374 replaces.
+**Proposed for the save, and needs the editor part** (the save path: `app/src/save`): when an `io` failure has the cause `vault_folder` (`IpcError::Io.cause`, architecture §3.4, rule 5), the line is `not saved: the vault folder is not there`, with no `System message:` line. The message's text is not compared. The second cut takes its reason from `vault_folder` instead. Without #374 the line prints the error as data, `the vault folder is not there` included, which #374 replaces.
 
 ## Extraction off or unavailable (#294, renderer #261)
 

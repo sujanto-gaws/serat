@@ -1367,7 +1367,7 @@ Serves FR-VLT-01, FR-VLT-04, NFR-REL-01, NFR-USE-02 and NFR-PRF-03; C-02, ADR-00
 
 *By reading:* a watcher path or a walk that finds nothing becomes a deleted row and a removed tree entry. `.serat/` would be created in the wrong place by the index lock and by the extraction cache.
 
-**1. Rule: serat-vault says "not found" only of a folder that is still the vault's.** `Vault` has one check, *is this the vault's folder?*. A read, a write or a stat that is about to answer `NotFound` makes it, and so do `walk` and `walk_dir` at their end. If the answer is no, the result is `VaultError::Io` with `the vault folder is not there`. Reads of a note that is open make it too before they return bytes (`read`, `read_hydrating`, `diff_against_disk`), so that a stranger's note is never shown as a change or a conflict.
+**1. Rule: serat-vault says "not found" only of a folder that is still the vault's.** `Vault` has one check, *is this the vault's folder?*. A read, a write or a stat that is about to answer `NotFound` makes it, and so do `walk` and `walk_dir` at their end. If the answer is no, the result is `VaultError::VaultFolder { path }`, which reaches the page as `Io` with the message `the vault folder is not there` and the cause of rule 5. Reads of a note that is open make it too before they return bytes (`read`, `read_hydrating`, `diff_against_disk`), so that a stranger's note is never shown as a change or a conflict.
 
 **The check:**
 
@@ -1384,7 +1384,7 @@ A no is remembered until the next yes, and counted. The count only grows, and th
 
 **The window that remains.** The rename needs the temporary file, which lies in the folder where it was written. So a wrong write reported as saved would need the folder to go before the temporary file is made, to be back for the second check, and to go again before the rename. That is accepted. A drive that goes between the first check and the creation of folders can leave empty folders in the mount point, and nothing is reported as saved. The other gap is a **different drive with the same identity,** put in while no operation and no check of rule 2 falls into the change: step 2 of the check then says yes. A save against a base still needs the exact old text there. A new note would be written. Without the thread of rule 2 that gap can be long; with it, one second.
 
-- `Io` already means the right thing everywhere: the reconciler keeps the row (`unreadable`), a failed walk leaves a rescan owed, and the editor sends no `Deleted`. **So a note is deleted if it is not found in a folder that is still there, and only then.**
+- Everything that is not `NotFound` already means the right thing: the reconciler keeps the row (`unreadable`), a failed walk leaves a rescan owed, and the editor sends no `Deleted`. **So a note is deleted if it is not found in a folder that is still there, and only then.**
 - The file tree looks for itself, so it asks the same question before it removes an entry or sends a listing. So do `create_folder`, the `.gitignore` writer and the extraction cache.
 - **Cost for a save:** two stats on Linux and macOS (under 1 µs each on the test machine's local disk). On Windows six calls, because the folder is opened, asked and closed twice; not measured. No fsync and no read of the token in the usual case. prf03 must show it on both systems before the merge (NFR-PRF-03).
 - **A folder whose identity cannot be used:** it is read twice at the opening. If the two differ or cannot be read, the check only asks whether there is a folder. Some network shares may be like that, and there the hazard stays.
@@ -1429,14 +1429,19 @@ When it is back: let the vault thread start a new watch; send `rescan_required`;
 | The file then holds | What happens |
 |---|---|
 | The base | The save goes through. No `StaleHash`, nothing is merged |
-| A change made elsewhere | ADR-0016 §4, unchanged: changes in other places are merged, and in the same place Serat asks. (This rule said that it always asks.) |
+| A change made elsewhere, in a folder that Serat recognised itself | ADR-0016 §4, unchanged: changes in other places are merged, and in the same place Serat asks. (This rule said that it always asks.) |
 | **An older version of this session's own:** the drive lost a write, or an older copy was put back | **Never merged.** It would put old text back on the screen, and for a clean note without undo. Serat asks, also when nothing is unsaved |
+| **Any other text, in a folder the user vouched for** (`accept_vault_folder`, rule 6) | **Never merged,** wherever the changes are. The folder may be another drive or a copy, so its text is not known to be a later version of this note. Serat asks, also when nothing is unsaved |
 
-For the last row serat-app remembers for each open note the hashes that its own saves replaced, the last 64. Once the folder has been lost, a file with one of them gets no `ExternalChange`, and `request_external_diff` answers `StaleHash`, which the editor already treats as a conflict (ADR-0016 §2). Without a loss nothing changes, so an ordinary restore of an older version still arrives as today. *Gap until the editor's part is built:* a clean note shows its newer text and says nothing until the next edit.
+**How Serat asks.** In both of the last rows the note gets no `ExternalChange`, and `request_external_diff` answers `StaleHash`, which the editor already treats as a conflict (ADR-0016 §2). For the older version serat-app remembers for each open note the hashes that its own saves replaced, the last 64, and uses them once the folder has been lost. For the vouched folder it marks every note that is open at that moment and whose file differs from its base. The mark goes when the note is first saved there, *Keep mine* included, or read again from there (*Take theirs*, or opened anew). After that, and for every note opened later, ADR-0016 §4 holds again. Without a loss nothing changes, so an ordinary restore of an older version still arrives as today. *Gap until the editor's part is built:* a clean note shows its newer text and says nothing until the next edit.
 
 ***Keep mine* against a stranger's note** of the same name is covered. `rebase_buffer` reads the file, and that read makes the check. It answers `Io`, the buffer keeps its base, and the notice stays. The save after it would be refused too. The exception is the drive with the same identity, above.
 
-*Rejected:* a new error kind. The editor does not repeat an unknown kind, so the text would stay unsaved after the return.
+**How the page knows the cause: a named field, in the first cut.** `IpcError::Io` gains an optional `cause: IoCause`, absent for everything else, with one member, `vault_folder`. The not-saved line takes its words from it. Serat's other words for this error stay as they are.
+
+- *Rejected: recognising the message's text.* A changed word would silently bring back the wrong reason, and no compiler sees it.
+- *Rejected: a new error kind.* The page repeats a failed save only for the kind `io` (`isIoError` in `app/src/editor/buffer.ts` on the #374 branch). With a new kind and an unchanged page, the text would stay unsaved after the return, and nothing would report the mismatch: the table of reasons is not complete by type. With the field, a page that does not know it still repeats the save and only shows the general words.
+- *Price:* the generated type gets one optional field, and about 30 places in the Rust code that build an `Io` add `cause: None`.
 
 **6. What the front end is told.** `IndexStatus` gains an optional `vault_folder: VaultFolderProblem`, which is absent when all is well: `missing`, `not_answering` or `not_recognised`. It is sent again whenever it changes, as `extraction` is, so a reloaded page has it too. The words are frontend-designer's. States to word:
 
@@ -1455,7 +1460,8 @@ The folder's words take the place of `Search is off; your notes are not affected
 **The way out of `not_recognised` with unsaved text.** *Open vault…* is refused then (#390), which left only copying the text and restarting. **Ruled: a button with the meaning "this is my vault".** The user says what Serat cannot know, so nothing is written into a folder that nobody has vouched for.
 
 - Command `accept_vault_folder(args: { vault_id })`. The page passes no path: it is the folder at the path the user opened. Errors: `VaultNotFound`, and `NotFound` with the path of an open note that is not in that folder. This refuses the empty mount point. With no note open there is nothing to lose, and *Open vault…* is offered instead.
-- Then the folder counts as returned: its identity is stored, the index is opened or rebuilt there, and a new token is written. **Each save still needs its base.** A note with other text is a conflict and is not overwritten.
+- Then the folder counts as returned: its identity is stored, the index is opened or rebuilt there, and a new token is written. **Each save still needs its base.** An open note whose file there has other text is always a conflict: nothing is merged and nothing is overwritten until the user has chosen (rule 5).
+- The button is not shipped before the editor can ask for a clean note too. Otherwise such a note would keep its text on the screen and not say that the file is another.
 - If it is not the user's vault, copying the text stays the way out. Saving a copy to a place the user picks would be better, but it is a new function and needs a requirement first (product-analyst).
 
 **7. What can be built when.** Nothing before the owner's answer (D1, above).
@@ -1464,7 +1470,7 @@ The folder's words take the place of `Search is off; your notes are not affected
 |---|---|---|
 | Rules | 1, the token of 4, and what 5 needs of them | 2, 3, the return of 4, the older version of 5, 6 |
 | Needs | **Not #394, #374 or #390** | The first cut, and #394 |
-| Editor | No change | The parts named below |
+| Editor | No change is needed for safety. With the page's part of the save path (`app/src/save`), the line says `not saved: the vault folder is not there` | The parts named below |
 | Leaves open | A dead watch after the return, an index that may drop rows or be made in the wrong place, and no words of its own for the user | What this section calls not covered |
 
 In the second cut:
@@ -1472,13 +1478,13 @@ In the second cut:
 
 - **In Rust alone:** everything but the words, the button and the last row of rule 5 for a clean note. Without any front-end change the user already gets `Search is off`, the details line, and `not saved: the system would not write the file` with the system message. No text is lost and nothing is written in the wrong place.
 - **Front end, outside the editor:** the strip, its panel, the search panel and the backlinks pane.
-- **Editor work:** the reason in the not-saved line (`app/src/save` and `App.vue`, which count as the save path), the query block's line, and asking when a clean note's file is older.
+- **Editor work:** the reason in the not-saved line (`app/src/save` and `App.vue`, which count as the save path), the query block's line, and asking when a clean note's file is older, or is other text in a folder the user vouched for.
 
 **8. Tests.**
 
 | Where | What |
 |---|---|
-| `cargo test`, Linux and macOS | (1) The root is renamed away, with and without an empty folder in its place. A save, a create, a `create_folder` and a cache write each fail with `Io`; the folder in its place stays empty and none is made at a missing path; rows and tree are unchanged; no `Deleted` is sent. (2) It is renamed back: the index is `Ready`, a note changed meanwhile is found, a later change from outside is found, the pending save succeeds, and the vault id is the same. (3) A note changed meanwhile that also has unsaved text: a conflict. (4) The root is deleted: rows stay. One note deleted in a root that is there: its row goes and `Deleted` is sent. (5) A folder with the wrong token or none: `not_recognised`, untouched. (6) A changed identity through a test hook, with the right token: back |
+| `cargo test`, Linux and macOS | (1) The root is renamed away, with and without an empty folder in its place. A save, a create, a `create_folder` and a cache write each fail with `Io`; the folder in its place stays empty and none is made at a missing path; rows and tree are unchanged; no `Deleted` is sent. (2) It is renamed back: the index is `Ready`, a note changed meanwhile is found, a later change from outside is found, the pending save succeeds, and the vault id is the same. (3) A note changed meanwhile that also has unsaved text: a conflict if both changed the same place, otherwise merged. (4) The root is deleted: rows stay. One note deleted in a root that is there: its row goes and `Deleted` is sent. (5) A folder with the wrong token or none: `not_recognised`, untouched. (6) A changed identity through a test hook, with the right token: back |
 | The same, on every system, through test hooks | (7) The check hangs: `not_answering` after 5 s, typing and other commands still answer, no second thread. (8) The folder goes in the middle of a walk: no row is removed. (9) *Try again* meanwhile answers `Io` |
 | Linux CI, a step with `sudo unshare -m` | (10) An ext4 image: forced unmount and the same image again, on the same and on another loop device; then a different image with the same identity. This is the only test of a watch that dies without a word |
 | Windows, elevated, in the machine-checks job | (11) A virtual disk mounted in a folder, detached and attached again. (12) A share on the runner itself, stopped and started. Whether the runner allows both is not verified |
@@ -1497,10 +1503,13 @@ Each of (1) to (6) must fail without its rule. For (1) that is the test that the
 - Tests: the six of 464a54a without `ignore`, the mount one in the CI step with `sudo`. A swap through the hook before the rename, for a note in the root and one in a folder: `Io`, no note and no temporary file in the wrong folder. The same swap before `create_folder`'s second check. Another identity with the right token: saved. With a wrong token, none, or no token in the session: refused, and saved again once the first identity is back. `.serat/` deleted by the user under an open vault: saves still work. *Keep mine* against a stranger's note: `Io`, base unchanged. A note really deleted in a folder that is there: `NotFound` as today. Two stats a save and the same fsyncs as before. Each check taken out turns a test red.
 - prf03 before and after, on Linux and Windows, in the PR.
 
+- `contracts/ipc.rs`, `crates/serat-core` and `crates/serat-app/src/error.rs`: `IoCause`, `VaultError::VaultFolder` and its mapping, and the generated types. Tests: this error is an `io` with the cause; a full disk is an `io` without one; the field is absent on the wire when empty.
+- **vue-frontend-dev,** when the save path is free and #374 is merged: the reason from the cause, with no `System message:` line. Tests: with the cause, without it, and the save is repeated in both cases.
+
 *Second cut, after #394:*
 
 - **rust-core-dev:** the check at the end of both walks and in the extraction cache before it creates a folder. Tests 4 and 8, and the cache part of 1.
-- **tauri-app-dev** (`crates/serat-app`, `contracts/ipc.rs`), after that: the checking thread, the order of rule 3, the return, the check in the file tree, the older version of rule 5, `retry_index` meanwhile, `accept_vault_folder` with its access rule, the field. Close, switch and window close end the thread without waiting for a check that hangs. Tests 2, 3, 5, 6, 7 and 9; an older version after a return, with and without unsaved text; `accept_vault_folder` on an empty folder (refused), on a copy (saved), and on a folder with another text (a conflict).
+- **tauri-app-dev** (`crates/serat-app`, `contracts/ipc.rs`), after that: the checking thread, the order of rule 3, the return, the check in the file tree, the older version of rule 5, `retry_index` meanwhile, `accept_vault_folder` with its access rule, the field. Close, switch and window close end the thread without waiting for a check that hangs. Tests 2, 3, 5, 6, 7 and 9; an older version after a return, with and without unsaved text; `accept_vault_folder` on an empty folder (refused), on a copy (saved), and on a folder where the open note has other text, in the same place and in another place, with and without unsaved text (always a conflict; after *Keep mine* or *Take theirs* a later change from outside is merged again).
 - **test-engineer:** tests 10 to 12 and the list by hand.
 - **frontend-designer:** the words for `This is my vault` and for its refusal, in place of the advice to copy and restart, and `If the note changed somewhere else meanwhile, Serat asks you first`, which is true only for changes in the same place. Then **vue-frontend-dev:** strip and panes. The editor's part is held.
 
