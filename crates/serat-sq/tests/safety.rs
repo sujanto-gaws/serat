@@ -312,6 +312,35 @@ fn the_plan_says_what_a_query_costs() {
 }
 
 #[test]
+fn a_tag_query_lists_the_tag_index_and_is_no_less_a_scan() {
+    let schema = registry();
+    let plan = |query: &str| run(&schema, &[], query).expect(query).plan;
+    // ADR-0022 Amendment 5: the index finds a note's tags and drives no source.
+    for (query, full_scan) in [
+        ("from #x", true),
+        ("from not #x", true),
+        ("from #x or #y", true),
+        ("from type:project and #x", false),
+        ("from tasks in #x", true),
+        ("from tasks where not done and note.file.tags has #x", false),
+        ("from notes where file.tags has #x", true),
+        ("from notes select file.tags", true),
+    ] {
+        let p = plan(query);
+        let listed = p.indexes.iter().filter(|i| **i == "ix_links_tag").count();
+        assert_eq!(listed, 1, "{query}: {:?}", p.indexes);
+        assert_eq!(p.full_scan, full_scan, "{query}");
+    }
+    for query in [
+        "from notes",
+        "from folder:\"f\" let n = rollup(out, count) select n",
+    ] {
+        let p = plan(query);
+        assert!(!p.indexes.contains(&"ix_links_tag"), "{query}");
+    }
+}
+
+#[test]
 fn the_plan_says_how_to_count_the_source() {
     let schema = registry();
     let rows = |q: &str| run(&schema, &[], q).expect(q).plan.source_rows;
@@ -422,12 +451,45 @@ fn the_early_fields_of_a_task_query_are_joined_once_per_note() {
     );
     assert!(
         c.sql
-            .contains("FROM tasks WHERE done = 0) AS t0 LEFT JOIN fields")
+            .contains("FROM tasks k WHERE (k.done = 0)) AS t0 LEFT JOIN fields"),
+        "{}",
+        c.sql
     );
-    assert!(c.sql.contains("LEFT JOIN nf ON nf.note_id = n.id"));
+    // The notes drive (task #338), and no row is copied out for each task.
+    assert!(c.sql.contains("base AS NOT MATERIALIZED ("), "{}", c.sql);
+    assert!(
+        c.sql
+            .contains("FROM nf CROSS JOIN notes n ON n.id = nf.note_id")
+            && c.sql.contains("CROSS JOIN tasks k ON k.note_id = n.id"),
+        "{}",
+        c.sql
+    );
     // Without `not done` the done tasks' notes are needed too.
     let all = compiled("from tasks sort note.status");
-    assert!(all.sql.contains("FROM tasks) AS t0"), "{}", all.sql);
+    assert!(all.sql.contains("FROM tasks k) AS t0"), "{}", all.sql);
+    // `nf` asks what reads the task alone (task #338): not a condition on the note,
+    // nor an `or` across the two.
+    let inner = |q: &str| {
+        let sql = compiled(q).sql;
+        let from = sql.find("FROM tasks k").expect("tasks");
+        let to = sql.find(") AS t0").expect("t0");
+        sql[from..to].to_owned()
+    };
+    let mixed = inner(
+        "from tasks where not done and note.status = \"a\" and text = \"b\" \
+         sort note.status",
+    );
+    assert!(
+        mixed.contains("k.done = 0") && mixed.contains("k.text"),
+        "{mixed}"
+    );
+    assert!(!mixed.contains("nf.") && !mixed.contains("f1."), "{mixed}");
+    for q in [
+        "from tasks where text = \"b\" or note.status = \"a\" sort note.status",
+        "from tasks where note.status = \"a\" sort note.status",
+    ] {
+        assert_eq!(inner(q), "FROM tasks k", "{q}");
+    }
     // Nothing decides by a field, or the query is folded: no CTE.
     for q in [
         "from tasks where not done select text, note.status sort due",
@@ -661,4 +723,37 @@ fn group_keys_and_aggregates_may_be_combined() {
     )
     .expect_err("refused");
     assert_eq!(errors.len(), 1, "{errors:?}");
+}
+
+#[test]
+fn the_tags_of_an_or_are_looked_for_together() {
+    let schema = registry();
+    let compiled = |q: &str| run(&schema, &[], q).expect(q);
+    for (query, subqueries, probes) in [
+        ("from #x", 1, 2),
+        ("from #x or folder:\"f\"", 1, 2),
+        ("from #x or #y or #z", 1, 6),
+        ("from not (#x or #y)", 1, 4),
+        ("from #x or folder:\"f\" or #y", 1, 4),
+        ("from (#x or #y) and (#z or #w)", 2, 8),
+        ("from #x and #y", 2, 4),
+    ] {
+        let c = compiled(query);
+        for table in [
+            "FROM links l",
+            "FROM fields x WHERE x.note_id = n.id AND x.key = 'tags'",
+        ] {
+            assert_eq!(
+                c.sql.matches(table).count(),
+                subqueries,
+                "{query}: {}",
+                c.sql
+            );
+        }
+        // The estimate still counts two for each tag.
+        assert_eq!(c.plan.probes, probes, "{query}");
+    }
+    // One tag in an `or` stays where it stands, so its statement is unchanged.
+    let one = compiled("from #x or folder:\"f\"").sql;
+    assert!(one.contains("l.dst_fold = :p1 "), "{one}");
 }

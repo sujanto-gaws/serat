@@ -70,7 +70,7 @@ A comparison between different kinds is `kind-mismatch`. A Text field compared w
 | the same under `not`, or as a value | `ifnull(..., 0)` | So `not (due < x)` keeps undated notes, and the cell of a comparison is never blank |
 | a Bool field alone, as a condition | `val_bool`, wrapped as above | Missing is not true. As a value it is not wrapped: see *Bool cells* |
 | `list has v` | `EXISTS` on `fields`, with `on_task = 0` | A join would multiply the row. On an undeclared field it looks at every occurrence outside task lines |
-| `file.tags has #t`, `from #t` | `EXISTS` on body tags or the note's own `tags` field (`on_task = 0`); equal to `t`, or from `t/` up to `t0` | `0` is the character after `/`, so the range is exactly the subtags |
+| `file.tags has #t`, `from #t` | `EXISTS` on body tags or the note's own `tags` field (`on_task = 0`); equal to `t`, or from `t/` up to `t0`. The field is compared `COLLATE NOCASE` with the lower-case parameters, which folds ASCII letters only | `0` is the character after `/`, so the range is exactly the subtags. The body lookup is answered from `ix_links_tag`, the partial index of each note's tags, without visiting a `links` row (ADR-0022 Amendment 5). The tags that one `or` of a `from` joins are looked for together, in one `EXISTS` on body tags and one on the `tags` field, each over all the ranges (NFR-PRF-05, task #349) |
 | `folder:"f"` | `path >= 'f/' AND path < 'f0'` | The same device, on the path index. Case-sensitive |
 | `date + 7d` | `date(x, '+7 day')` | The modifier is built from the parsed number and bound |
 | `date + 1mo`, `1y` | the same with `'floor'` | 31 January plus a month is 28 February. **Needs SQLite 3.46 or later** |
@@ -122,7 +122,7 @@ Text comparison is exact. `contains`, `starts_with` and `ends_with`, tags in fro
 
 None of them loops over anything but the query's own text.
 
-**1. Resolve the source.** Rows come from `notes n`, or from `tasks k JOIN notes n`. A sidecar row stands for its asset (ADR-0005): `LEFT JOIN notes a ON a.sidecar_path = n.path` supplies the asset's path, name, size and date, and an asset that has a sidecar is not returned a second time. `notes` selects every Markdown file, sidecars included; `assets` selects every binary; type, tag, folder and link sources select both, except that only a Markdown file has a type or a tag. The fields are the sidecar's, and so are the bytes a write would patch.
+**1. Resolve the source.** Rows come from `notes n`, or from `tasks k JOIN notes n`. A sidecar row stands for its asset (ADR-0005): `LEFT JOIN notes a ON a.sidecar_path = n.path` supplies the asset's path, name, size and date, and an asset that has a sidecar is not returned a second time. `notes` selects every Markdown file, sidecars included; `assets` selects every binary; type, tag, folder and link sources select both, except that only a Markdown file has a type or a tag. A tag anywhere in the body, on a task line too, is the note's, so `tasks in #t` gives every task of a tagged note; a `tags` *field* on a task line is not (section 3). `not` is the complement: `not #t` also gives untagged notes and assets with no sidecar. The fields are the sidecar's, and so are the bytes a write would patch.
 
 **2. Collect the referenced field keys**, once each, per row source. The main query and each rollup have their own set.
 
@@ -177,23 +177,26 @@ nbo AS MATERIALIZED (              -- each (row, neighbour) once; one per direct
   FROM base AS s CROSS JOIN links l ON l.src_note = s.note_id WHERE l.dst_note IS NOT NULL),
 nv1 AS MATERIALIZED (              -- each distinct neighbour is read once
   SELECT t.id AS other, <conditions on joined fields> AS keep, r1f1.val_num AS v
-  FROM (SELECT DISTINCT other AS id FROM nbo) AS t
-  LEFT JOIN fields r1f1 ON ...     -- the joins of pass 3 on t.id
-  WHERE <the other conditions>),   -- see below
+  FROM (SELECT other AS id FROM nbo GROUP BY other) AS t   -- in id order
+  CROSS JOIN fields r1f1 ON ...    -- the value's own field, first
+  LEFT JOIN fields r1f2 ON ...     -- every other joined field
+  WHERE <the other conditions> AND r1f1.val_num IS NOT NULL),   -- see below
 rv1 AS MATERIALIZED (
   SELECT nb.note_id, total(nv.v ORDER BY nv.other) AS v
   FROM nbo AS nb CROSS JOIN nv1 AS nv ON nv.other = nb.other
-  WHERE nb.other <> nb.note_id AND nv.keep AND nv.v IS NOT NULL GROUP BY nb.note_id)
+  WHERE nb.other <> nb.note_id AND nv.keep GROUP BY nb.note_id)
 -- the let, in l1: ifnull((SELECT v FROM rv1 WHERE rv1.note_id = s.note_id), 0.0)
 ```
 
 - `nbi` is the `in` side: `links l ON l.dst_note IN (s.note_id, <the row's asset>)`, taking `l.src_note`.
 - A rollup over tasks joins `tasks` in `nv`, one row for each task, and orders by `other`, then the task's id.
 - `notes` is joined in `nv` only where the field or filter reads an attribute of the note, and the asset only where it reads one of the asset.
+- **The neighbours are read in id order** (`GROUP BY other`), so that the rows of one page are read together (ADR-0022 Amendment 4 decision 2). Only the speed depends on it.
 - `total` and `avg` add in the order the subquery does, so their last digits are the same.
-- A neighbour that the filter refuses, or that lacks the field, is left out in `rv`; a `count` that names no field keeps every neighbour with a true filter and counts rows.
+- A neighbour that lacks the value is dropped in `nv`; one that the filter refuses is left out in `rv`. A `count` that names no field keeps every neighbour with a true filter and counts rows.
+- **The value's field is joined by `CROSS JOIN`, ahead of the other joins**, with `<value> IS NOT NULL` in `nv`'s `WHERE` (Amendment 4 decision 5). `CROSS JOIN` fixes the order, so the neighbours lead. A value read from a task or a note attribute has no join of its own and needs only the condition. The filter's fields stay `LEFT JOIN`, because a missing field can satisfy a filter.
 - **The filter is split at its top-level `and`.** A condition that reads no joined field (on the note, the asset or the task, or by a subquery of its own) goes in `nv`'s `WHERE`, so that only the neighbours it keeps are joined. Without this a selective `in` sum read 56 ms p50 over one folder against 24 correlated.
-- **A condition on a joined field never goes there.** It lets SQLite start from a value index and read every row of that key in the vault. That made a bound `in` sum slower than the subquery: 92 to 164 ms p50 over one folder, 0.5 to 42 ms over a five-note source.
+- **No other condition on a joined field goes there.** It lets SQLite start from a value index and read every row of that key in the vault. That made a bound `in` sum slower than the subquery: 92 to 164 ms p50 over one folder, 0.5 to 42 ms over a five-note source.
 - Over nothing, the let reads 0 for `sum` and `count` and is missing for `min`, `max` and `avg`.
 - In `from tasks`, `nb` starts from the distinct notes of the rows.
 
@@ -207,9 +210,9 @@ It is still one statement (ADR-0010), and the query's text alone decides its sha
 
 **A field that is only shown is joined after the limit** (NFR-PRF-05, ADR-0022 Amendment 2). Each field is taken by itself. One that a `where`, `sort`, view `group by` or `on` reads, directly or through a let, is joined in `base`. Any other is joined on the page: `pg` sorts and limits, and `pv` then makes those joins for its rows, on `note_id`. `d1` and the final `SELECT` read `pv`. The rows and their order are those of the statement that joins every field first. A folded query is never paged: every field it reads is joined early. Without a field to defer there is no `pv`.
 
-**In `from tasks`, the early fields of the task's note are joined once for each note**, not once for each of its tasks: a CTE `nf` joins them over the distinct `note_id` of `tasks` (of the open tasks, if the query keeps only those), and `base` joins `nf`. A folded query joins them per task.
+**In `from tasks`, the early fields of the task's note are joined once for each note**, not once for each of its tasks: a CTE `nf` joins them over the distinct `note_id` of `tasks` (only the tasks that pass every `where` condition that `and` joins at the top and that reads task attributes and values alone, so `not done` keeps the open ones; a condition on the note, a let or an `or` across task and note is not asked there, and a `where` that reads a let anywhere gives `nf` none of its conditions, not even `not done`), and `base` joins `nf` and applies every condition. A folded query joins them per task. `base` then reads `nf` first (`nf CROSS JOIN notes CROSS JOIN tasks`), so a note and its sidecar are looked up once for the note (NFR-PRF-05, task #338). The rows are those of the other order.
 
-The CTEs are `MATERIALIZED`, because otherwise SQLite may copy a rollup into each place that names it.
+The CTEs are `MATERIALIZED`, because otherwise SQLite may copy a rollup into each place that names it. The exception is a `base` that joins `nf` when no rollup is computed in the grouped pass: it is `NOT MATERIALIZED` (the grouped pass reads `base` at least twice; ADR-0022 Amendment 6). It holds no rollup and the next stage alone reads it, and copying out a row for every task costs more than the sort.
 
 **6. Choose the value column** from the kind (§3).
 
@@ -335,7 +338,7 @@ serat-index adds an estimate from the row counts of its tables, counted once and
 
     S x (1 + E)  +  J x 2P_early  +  Q x 2P_late  +  sum over rollups of R x (1 + D x (3 + 2 x pivots of the rollup + T))
 
-index lookups, where Q is `row_cap` (at most S), J is S, or with `per_note` the smaller of S and the number of notes, and R is S for a rollup that runs before the limit and `row_cap` for one that runs after. T is the mean number of tasks per note, rounded up as D is, and counts only for a rollup that reads tasks. A rollup that reads `links` alone costs `R x (1 + D)`. A grouped rollup is priced as the correlated form, though it reads each linked note once: ADR-0022 Amendment 3 keeps the price, so that the exemption line does not move with the lowering, and task #333 replaces `S x D` by the source's real links. E stays at S even in a paged statement, where the per-cell counts and list cells run only for the page: an upper bound. Nothing in it depends on the data except S, D and T, because the grammar has no recursion and a rollup is one hop. It is an estimate and not a promise: D is a mean, and a hub note exceeds it. The inspector shows the plan, the estimate and the real statement. Queries run on the read-only pool, never on the writer or the editor's path (ADR-0001, design goal 2).
+index lookups. A tag counts two probes for each row, one seek in `ix_links_tag` and one in `ix_fields_note_key` (ADR-0022 Amendment 5); tags looked for together still count two each, an upper bound. Here Q is `row_cap` (at most S), J is S, or with `per_note` the smaller of S and the number of notes, and R is S for a rollup that runs before the limit and `row_cap` for one that runs after. T is the mean number of tasks per note, rounded up as D is, and counts only for a rollup that reads tasks. A rollup that reads `links` alone costs `R x (1 + D)`. A grouped rollup is priced as the correlated form, though it reads each linked note once: ADR-0022 Amendment 3 keeps the price, so that the exemption line does not move with the lowering, and task #333 replaces `S x D` by the source's real links. E stays at S even in a paged statement, where the per-cell counts and list cells run only for the page: an upper bound. Nothing in it depends on the data except S, D and T, because the grammar has no recursion and a rollup is one hop. It is an estimate and not a promise: D is a mean, and a hub note exceeds it. The inspector shows the plan, the estimate and the real statement. Queries run on the read-only pool, never on the writer or the editor's path (ADR-0001, design goal 2).
 
 **`deps`.** ADR-0021 has the executor compare the `spec_hash` of each type the query consulted. An untyped source consults every type: a new type that declares `rating` changes the kind of `rating`. So `deps` also lists each field looked up on an untyped source, with the kind found (or undeclared, or conflicting), and the executor compares those too. It also refuses a query that consulted a type listed in `types_stale`, whose rows are still being re-coerced; on an untyped source, any row there refuses it (ADR-0021 Amendment 1 §4).
 

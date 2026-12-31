@@ -6,7 +6,7 @@
 import { mount } from "@vue/test-utils";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { ensureSyntaxTree, forceParsing, syntaxTree } from "@codemirror/language";
+import { syntaxTree } from "@codemirror/language";
 import { highlightingFor } from "@codemirror/language";
 import { describe, expect, it, vi } from "vitest";
 
@@ -19,6 +19,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { EditorIpcAdapter } from "@/ipc/editorAdapter";
 import type { LinkIpcAdapter } from "@/ipc/linkAdapter";
+import { finishParse, PARSE_DEADLINE_MS, parsed } from "@/test/parse";
 import { tags } from "@lezer/highlight";
 
 if (!Range.prototype.getClientRects) {
@@ -47,23 +48,6 @@ const linkIpc = {
 } as unknown as LinkIpcAdapter;
 
 const DOC = readFileSync(join(__dirname, "__fixtures__/live-preview-all.md"), "utf8");
-
-// Task #300 (NFR-REL): CodeMirror stops a parse after 20 ms of wall time and finishes it later, so on a
-// loaded machine a new state or view can hold a partial tree. Every test that reads the tree, or
-// decorations built from it, finishes the parse first. The deadline only bounds a parser that hangs.
-const PARSE_DEADLINE_MS = 30_000;
-const PARSE_INCOMPLETE = `parse incomplete after ${PARSE_DEADLINE_MS / 1000} s`;
-
-/** A copy of `state` whose `syntaxTree` covers the document (`ensureSyntaxTree` alone leaves the field stale). */
-function parsed(state: EditorState): EditorState {
-  expect(ensureSyntaxTree(state, state.doc.length, PARSE_DEADLINE_MS), PARSE_INCOMPLETE).not.toBeNull();
-  return state.update({}).state;
-}
-
-/** Finishes the view's parse and dispatches, so that the plugins redecorate. */
-function finishParse(view: EditorView): void {
-  expect(forceParsing(view, view.state.doc.length, PARSE_DEADLINE_MS), PARSE_INCOMPLETE).toBe(true);
-}
 
 function mountWith(props: { livePreview: boolean }) {
   const wrapper = mount(CodeMirrorEditor, { props: { ipc, linkIpc, ...props }, attachTo: document.body });

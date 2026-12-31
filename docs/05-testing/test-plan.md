@@ -219,6 +219,7 @@ The P0 gate is: full index of 20,000 notes < 30 s · save→index < 50 ms p95 ·
 | TC-036-ROLL-TASKS | NFR-PRF-05 (PRD v1.20, #298) — `folder:"notes"`, sort by `rollup(out.tasks[status != "done"].est, sum)`: exempt, **report, do not assert** | P2 | As TC-036-ROLL-SUM. If its estimate is at or below the warn tier, the row asserts. `p2-query` rows `folder-sort-by-task-sum-rollup` (reported) and `folder-sort-by-task-sum-rollup-remainder` (asserted), task #242; no CI run yet. |
 | TC-036-ROLL-FILTER | NFR-PRF-05 (PRD v1.20, #298) — `folder:"notes"`, sort by `rollup(out[type = "meeting"], count)`: exempt, **report, do not assert** | P2 | As TC-036-ROLL-SUM. Unfiltered `count` rollups (`folder:` by `out` or `in`, `type:project` by `in`) are not this class: they are bound and asserted (#297). `p2-query` rows `folder-sort-by-filtered-count` (reported) and `folder-sort-by-filtered-count-remainder` (asserted), task #242; no CI run yet. |
 | TC-036-RANGE | FR-STR-05, NFR-PRF-05 — a typed range over 10,000 notes is an indexed range scan under 100 ms p95 | P2 | `bench/budget/tests/range_scan.rs` (task #272), job `prf05-range-scan`, asserting on ubuntu-latest and windows-latest (ADR-0019); no CI run yet. 12,000 of the 20k notes declare a number and a date; 500 rows. The plan must be a range search on the typed index for `from notes`, and no judged plan may scan `notes` or `fields`. A range on an undeclared text field, itself indexed, is printed, not judged. |
+| TC-036-TAG | NFR-PRF-05, NFR-MNT-01, NFR-MNT-02, FR-STR-06 (task #347; ADR-0022 Amendment 5) — tag sources where the vault has inline tags and unresolved links: **report, not asserted** | P2 | The 20k vault has neither, so `tag` in TC-036 reads no tag row of `links`. `bench/budget/src/tag_overlay.rs` adds them as the rebuild reads each note: no file is written, the canonical digest is unchanged, and the variant has its own pinned digest. `p2-query` prints 14 `tagged-*` rows with pinned row counts after the gated ones. `lowering_diff.rs` runs the two lowerings over a small fixture and over the variant (task-line and sidecar tags, `tasks in #t`, `or` with type, link and folder sources, `not #t`, the subtag boundaries), checks `or` and `not` as set identities, and checks that the variant holds the cases of Amendment 5. The small fixture pins hand-written paths for `#hot`, `#hot/sub` and `not #hot`, since both lowerings share the tag condition. The rows of the other cases are in `grammar/conformance.md` (task #348). Not asserted until the PRD and ADR-0019 say the variant binds; two rows were over 100 ms p95 locally without the tag index (`main` before #343 merged). No CI run is recorded in this row. |
 
 ## Continuous integration
 
@@ -367,7 +368,10 @@ Requirements with P2 tests on the tree. Rows are added as the work lands.
 | FR-STR-01 | COVERED (index side) | `bench/budget/tests/type_registry.rs` (declarations, violations); `bench/budget/tests/coercion_table.rs` |
 | FR-STR-02 | COVERED (index side) | `bench/budget/tests/registry_reload.rs` (a type note edited on disk is in force within 1 s on the 20k vault, through watcher, queue and reconciler; asserted on Linux, reported elsewhere, ADR-0019); `type_registry.rs` (history equals rebuild); `p2-type-registry` reports the timing in release. The SQ typechecker does not exist yet, so the dependent query is stood in for by `check_types` and the typed column |
 | FR-STR-04 | COVERED | TC-031; `crates/serat-parse/tests/inline_fields.rs`; `bench/budget/tests/inline_fields.rs` (task-line ownership) |
-| FR-STR-06 | COVERED (the conformance file); Dataview corpus owed (D2) | TC-187, TC-189 |
+| FR-STR-06 | COVERED (the conformance file); Dataview corpus owed (D2; copies only, `p2-gate-protocol.md` §1.1) | TC-187, TC-189 |
+| FR-STR-12 (P2 by owner decision 2026-12-31, #362) | COVERED | TC-194; TC-187: the `rollup-*` cases listed in `p2-gate-protocol.md` §2.1 |
+| FR-LNS-06 (P2, same decision) | COVERED | TC-195; TC-187: `from-tasks-all`, `from-tasks`, `tasks-inherit-due`, `anchor-task` |
+| FR-LNS-05 (P2, same decision; PRD v1.23 takes the whole row) | COVERED at query level; parser and index tests not assessed | TC-187: `from-tasks-all`, `from-tasks`, `task-done`, `task-due-only-dates`, `task-attribute-present` |
 | FR-STR-07 | COVERED (compiler side) | TC-187: every refused and warning case by code and byte range; TC-189 |
 | FR-STR-08 | COVERED | TC-187, TC-188: one statement in every compiled case and limit pair |
 | FR-STR-09 | COVERED for bound literals and names; the no-execution inspection stays owed | TC-187: the `injection*` cases of conformance.md §3.1; `crates/serat-sq/tests/safety.rs` |
@@ -383,6 +387,9 @@ All in `bench/sq-conformance`, CI job `sq-conformance` (gates on ubuntu and Wind
 | TC-188 | FR-STR-08, ADR-0010 — a second statement is seen, a `;` in a literal, name or comment is not one | `...::tc_188_the_one_statement_pin_counts_outside_literals` |
 | TC-189 | NFR-MNT-01 — a wrong row, position or owed mark, or a §4 case with no assertion, fails its case (the guard seen to fail) | `...::tc_189_a_wrong_expectation_fails_its_case`, `...::tc_189_an_unimplemented_provenance_case_fails` |
 | TC-190 | FR-STR-08, design goal 4 — the depth cap's pair: 400 deep runs, 401 is `too-large` | `...::tc_190_the_depth_cap_pair` |
+| TC-194 | FR-STR-12, US-15 (task #368) — a project linking five task notes: the sum rollup equals the five estimates; a linked note that is no task, an unlinked task and a repeated link change nothing | `bench/sq-conformance/tests/acceptance.rs::tc_194_a_sum_rollup_over_five_linked_task_notes` |
+| TC-195 | FR-LNS-06, FR-LNS-05, US-28 (task #368) — tasks in 30 notes: the overdue query returns all 31 open tasks due before today, each with its source note, due, estimate, owner and status, and none that is done, due today, later or undated | `bench/sq-conformance/tests/acceptance.rs::tc_195_overdue_tasks_from_thirty_notes` |
+| TC-196 | FR-BIN-04 (task #368) — a date range over the `expires` of typed PDFs returns the PDFs inside it, ends included, and not a note of the same type | `bench/sq-conformance/tests/acceptance.rs::tc_196_a_date_range_over_typed_pdfs` |
 
 ### The `sq` block widget's draw cost (task #290)
 
@@ -435,7 +442,15 @@ I did not run the uncapped default (three workers) 10 times on vitest 5, so whet
 
 **Fix.** The tests finish the parse before reading the tree or its decorations (`ensureSyntaxTree` followed by an empty update, or `forceParsing` on a view), with a 30 s bound that only a hung parser reaches. 30 of 30 runs of the file passed beside a `cargo check -p serat-app` loop (4 cores, load 43 or more).
 
-**Open (#329).** The same stub fails tests in `blockWidgets.test.ts` and `queryCallout.test.ts`.
+**#329.** `blockWidgets.test.ts` and `queryCallout.test.ts` had the same cause. The wait is now shared (`app/src/test/parse.ts`), and its bound is read from `performance.now`, so a stubbed `Date.now` cannot use it up. The edit sweeps in `blockWidgets.test.ts` finish a partial reparse instead of skipping the edit, so their 1% skip budget is gone. The three files pass with every parse slice of 50 ms or less forced to expire and with the 25 ms stub, and 30 of 30 runs each beside a `cargo check -p serat-app` loop.
+
+### 2026-12-30, task #342: five writes 20 ms apart gave 3 units of work in `serat-vault` (FR-VLT-04, NFR-MNT-01)
+
+**Symptom.** `watch::tests::repeated_writes_inside_one_window_are_pushed_once` (then named `..._reach_a_draining_consumer_once`) failed once on hosted Ubuntu; the same code had passed in the run before.
+
+**Diagnosis.** The window runs from when the coalescer handles an event, and the test assumed real writes and handling both fit in it. Reproduced two ways, each giving 3 units: the writer sleeping 200 ms after writes 2 and 4 (those writes are in separate windows, so 3 is correct), and the writes left 20 ms apart with the coalescer thread sleeping 200 ms twice while events were pending. So a stalled coalescer can split writes made within one window. The cost is an extra reparse of current content; no change is lost, and the watcher is unchanged. The CI log has no timestamps, so which of the two happened there is not known.
+
+**Fix.** Tests only. This test injects five events into `coalesce` with a window that cannot close, and counts pushes. `the_coalescing_window_actually_delays_the_enqueue` had the same hazard (depth 0 after a 400 ms sleep) and now asserts only that the path arrives no sooner than one window after the write. `a_file_written_continuously_is_still_indexed_rather_than_starved` assumed one second of writes would span two windows; it now sends events until the path has been enqueued twice. Mutants: no window, a zero default window, and pushing per event each fail the first test; extending the deadline on each event fails the third.
 
 ## Reports
 

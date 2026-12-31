@@ -43,6 +43,8 @@ Users write queries into their notes, so SQ is a file format: changing what a qu
 6. `limit` is added to the clauses FR-STR-06 lists, because Dataview queries use it and it bounds the result. FR-STR-06 must list it; that is product-analyst's change, in #236.
 7. Every query is compiled whole, including rollups and `from tasks`, whose requirements (FR-STR-12, FR-LNS-06) are P3. Leaving them out of the grammar would mean widening it after queries exist, which is what ADR-0010's *Tested against* warns about.
 
+   *Note (2026-12-31, task #362): the decision stands, and the phase in its reason is out of date. The owner decided that rollups and task queries belong in P2. FR-STR-12 and FR-LNS-06, and FR-LNS-05 whose task rows they read, are P2 Must from PRD v1.23. Ticking a task from a result stays P3 (FR-VIW-10).*
+
 ## Consequences
 
 Positive: a query means the same thing in every vault and on every machine; an unsupported query fails visibly; `serat-sq` needs no database.
@@ -265,7 +267,7 @@ With real counts the three rows remain exempt, by lowering.md §8 with D = 11 an
 
 ## Amendment 3 (2026-12-25, task #331): rollups that run before the limit are computed in one grouped pass
 
-**Status:** ruled by the architect; the grouped pass is built (#332), with the hosted run owed and its two rows reported until then; the price (#333) is not built. **Serves:** NFR-PRF-05, FR-STR-06, FR-STR-12, C-06, design goal 4. **Honours:** C-02, C-03, ADR-0002, ADR-0003, ADR-0010. It takes up Amendment 2's deferred option 3.
+**Status:** ruled by the architect, not built on `main`. The grouped pass is on #332's branch, unmerged; it misses on hosted windows-latest, which Amendment 4 answers. **Serves:** NFR-PRF-05, FR-STR-06, FR-STR-12, C-06, design goal 4. **Honours:** C-02, C-03, ADR-0002, ADR-0003, ADR-0010. It takes up Amendment 2's deferred option 3.
 
 **The gap.** Since #301 a sum rollup sorted over a mid-size folder is estimated under the warn tier, so NFR-PRF-05 binds it, and it misses. The review of #301 read 139 and 183 ms p95 over 1,794 and 2,792 notes (PRD v1.21), and a later run 177 and 187.
 
@@ -370,3 +372,552 @@ Every miss comes back here with its figures. Next levers: fewer reads in `nv`, t
 ### Objections recorded
 
 None yet; no teammate was consulted. To confirm: rust-core-dev the figures through the compiler and the bundled SQLite (the ordered aggregate needs 3.44 or later), test-engineer the row near the tier and who adds it, product-analyst that decision 4 moves some hub-heavy queries above the tier with no change to the PRD's wording. The PRD's open question *Bound rollup sorts over mid-size folders miss 100ms* stays open until #333 lands; #334 closes it, citing this amendment.
+
+## Amendment 4 (2026-12-30, task #339): the grouped pass reads fewer pages, through a changed index and a sorted visit
+
+**Status:** ruled by the architect. Decision 1 is built by #343 and on `main` since 2026-12-31 (merge ccf5102); it merged with the index of Amendment 5, whose save condition was missed and waived by the owner for that merge (*Outcome* there). The rest is not on `main`. **The grouped pass of Amendment 3 is on #332's branch, `task/p2-332-grouped-rollup-lowering`, and is not merged**; everything below about its rows is about that branch. **Serves:** NFR-PRF-05, NFR-PRF-03, NFR-PRF-04, FR-STR-08, FR-STR-12, C-06. **Honours:** C-02, C-03, ADR-0002, ADR-0003, ADR-0010, ADR-0013, ADR-0019. Answers the miss that Amendment 3 sends back here.
+
+**The miss.** Hosted run 52781415522, #332 at 69fd4ba. All p95 in ms, limit 100.
+
+| Row | ubuntu-latest | windows-latest |
+|---|---|---|
+| `range-sum-rollup-meetings` | 55.7 | 118.5 |
+| `range-sum-rollup-inbox` | 63.5 | 131.6 |
+| `range-sum-rollup-inbox-in` | 52.8 | 118.5 |
+| `range-sum-rollup-meetings-in` | 25.4 | 58.8 |
+
+On windows-latest the three misses have medians of 110 to 123 ms, so they are not noise. Hosted windows-latest read 293 and 338 for the first two rows on `main`, without #332.
+
+### Where the time goes
+
+- **In `nv`.** For the inbox sum it takes about 31 of 52 ms, and 13,600 of the statement's 14,500 page reads. `base`, which #338 found costly for tasks, takes about 1 ms here, so not materialising it would gain nothing.
+- **On Windows, partly in page reads.** A page read is a miss in the connection's 2 MB cache. Over 23 rows of the two hosted logs, `Windows p50 = 1.47 x ubuntu p50 + 1.74 ms per 1,000 page reads` fits with an rms error of 7% and a worst error of 16%. A plain ratio fits worse (12% and 25%). The page counts are from a local copy of the same vault. This is a fit, not a trace of the runner.
+- **Two causes make the reads.**
+  1. **`ix_fields_note_key(note_id, key, val_text)` does not hold `on_task`.** Since `INDEX_VERSION` 14 every pivot tests `on_task = 0`, so finding the governing row visits the table once, and reading its value visits it again. The index no longer covers what it was built to cover. **Every pivot in SQ pays this**, which is why the slow rows of both classes read `fields`.
+  2. **`nv` visits the neighbours in the order the links name them**, so it returns to the same pages after they have left the cache.
+
+### Decision
+
+1. **`ix_fields_note_key` becomes `fields(note_id, key, on_task, val_text)`**, under the same name. `INDEX_VERSION` becomes 19, which costs one rebuild (ADR-0002). No statement changes.
+2. **`nv` reads the distinct neighbours in id order**: `SELECT other AS id FROM nb GROUP BY other` in place of `SELECT DISTINCT other`. SQLite groups through a sort. If it ever did not, only the speed would change, because `total` and `avg` carry their own order.
+3. **The reader's `cache_size` stays at 2 MB and `mmap_size` at 0** (architecture §2.2). See *Options considered*.
+4. **No threshold, warn tier or row's gating changes.** The rows are asserted on Amendment 3's terms.
+5. **A neighbour that lacks the value is dropped in `nv`, not in `rv`.** The join of the value's own field becomes `CROSS JOIN fields`, with `<value> IS NOT NULL` in `nv`'s `WHERE`. See *Is a second lever added now?*
+
+### Measured, indicative only
+
+The 20k benchmark vault, the statements the compiler emits on #332's branch, and the SQLite that rusqlite bundles; Linux container, 2 MB cache. Each cell is p50 ms, then page reads. Other work shared the machine, so the figure is from the quietest sitting; **the page counts are exact and repeat.** Every variant returned the same rows in the same order.
+
+| Row | Today | Decision 2 | Decisions 1 and 2 |
+|---|---|---|---|
+| meetings, `out` | 46 · 13,558 | 35 · 5,912 | 32 · 4,035 |
+| inbox, `out` | 52 · 14,460 | 40 · 6,144 | 38 (fastest run) · 4,303 |
+| meetings, `in` | 21 · 7,325 | 16 · 4,661 | 13 · 3,044 |
+| inbox, `in` | 42 · 15,247 | 30 · 6,176 | 24 · 4,116 |
+| `type:project`, `in` | 65 · 23,989 | 47 · 6,547 | 38 · 4,612 |
+
+Decision 1 alone, on rows whose statement does not change:
+
+| Row | Today | Decision 1 |
+|---|---|---|
+| `all-notes-sort-by-field` | 45 · 8,603 | 30 · 6,209 |
+| `tag` | 46 · 10,130 | 43 · 8,588 |
+| `group-by-two-keys` | 48 · 7,559 | 43 to 48 · 7,117 |
+| `group-by` | 32 · 6,788 | 29 to 32 · 6,810 |
+| `open-tasks-sort-by-note-field`, with #338 | 36 · 10,092 | 34 to 38 · 9,917 |
+
+**One lever serves both classes, unevenly.** The index helps every pivot, but #338's shape gains little from it: its own change took it from about 57 to 34 ms, and what is left is mostly tasks and the sort. #338 does not wait for this amendment.
+
+**Cost.**
+
+| Budget | Before | After |
+|---|---|---|
+| Index size | 8.27 MB of a 164 MB database | 8.57 MB |
+| NFR-PRF-04, full rebuild, median of 3, three alternating sittings | 7.7 / 7.0 / 8.7 s | 7.5 / 6.6 / 7.8 s |
+| NFR-PRF-03's interval, the 679-link hub note, 150 saves, p95, three alternating sittings | 15.7 / 23.2 / 20.8 ms | 27.3 / 22.6 / 18.5 ms |
+| WAL frames per hub save | 684 | 684 |
+| The same interval, `notes/Deprecating credential 2.md` (168 `fields` rows; the hub has 8), p50 | 22.2 / 18.5 / 18.5 ms | 22.6 / 18.4 / 20.5 ms |
+| The same, p95 | 32.8 / 32.2 / 24.9 ms | 37.1 / 29.6 / 30.1 ms |
+| WAL frames per save of that note | 481 | 481 |
+
+The frames are equal, and they are the figure that load cannot move. The times differ by no more than the baseline differs from itself. That is a wide floor, so it does not exclude a cost of a few milliseconds. `prf03-save-to-index` itself was not run, because it needs the packaged application; it must pass before the index merges (*Acceptance*).
+
+### Does it reach 100 ms on windows-latest?
+
+**It is expected to, and it is not shown. If the runner behaves as the plain ratio says, there is no margin.** Local times are carried to ubuntu-latest by each row's own ratio in the run above (1.16 to 1.22), then to Windows in two ways: by the fit, and by the row's plain ratio in that run, as if fewer page reads bought nothing extra there. The tail, p95 over the median, was 1.07 for these rows in that run. The review found means of 1.07 to 1.14 over hosted Windows runs, and 1.37 for the inbox row in one (#338's branch).
+
+| Row | ubuntu p50 | By the fit: tail 1.07 / 1.14 | By the ratio: tail 1.07 / 1.14 |
+|---|---|---|---|
+| meetings, `out` | 38 | 66 / 71 | 83 / 88 |
+| inbox, `out` | 44 | 78 / 83 | 95 / **101** |
+| inbox, `in` | 29 | 54 / 58 | 68 / 73 |
+
+At the 1.37 tail the inbox row reads about 100 by the fit and 121 by the ratio.
+
+**The acceptance rule is stricter than this table.** It scales a run to the slowest machine seen, and the run above was not quite that: its control read 38.1 ms against 39.6, a factor of 1.04. Under the rule the inbox row's 95 becomes about 98 and its 101 about 105.
+
+- **Decision 2 alone is not enough:** the inbox row would read about 86 by the fit and 101 by the ratio.
+- **The run above is of the slower class of runner,** so its speed is already in these figures. `folder-sort-by-in-rollup`, which reads no `fields`, had a median of 38 ms in it; the six hosted Windows logs read span 29.4 to 39.6. rust-core-dev reports a spread of up to 1.6 times on #338's shape.
+- **`tag` stays close to the limit.** It read 97.8 ms p95 there and gains about 6% here. It may still go red on a slow runner; nothing in this amendment rules on it.
+- The near-tier row of Amendment 3 was not measured with these changes.
+
+### Is a second lever added now?
+
+**Yes, one: decision 5.** The predicted margin is about zero, so each saving is judged by its risk and correctness, not its size. With decisions 1 and 2 in place the inbox row takes about 38 ms here, and the three candidates would save about 3.5 of it together. That would take the worst case above from 101 to about 92 ms.
+
+| Candidate | Saving, inbox `out` | Correct in every case? | Risk | Ruling |
+|---|---|---|---|---|
+| Drop neighbours without a value in `nv` | 1.1 to 1.2 ms, and 0.7 to 1.2 on the other three rows | Yes, for a rollup that names a value: `rv` drops the same neighbours today. All four rows returned the same result. It does not apply to a `count` that names no field | The planner. The review of #332 found that a condition on a joined field in this `WHERE` let SQLite start from a value index. `CROSS JOIN` fixes the order, so the neighbours always lead; a plan test pins it | **In #332's brief** |
+| No sidecar lookup for each link in `nb` | At most 1.5 ms | **No.** The form tried returned different rows: a link to an asset must count as its sidecar, once, and never as the row itself. A correct form maps after the pairs are distinct and removes repeats again; it is not measured | Wrong totals | Rejected: correctness |
+| `ix_links_src(src_note, dst_note)` | About 1 ms, by the fit | Yes, an index changes no rows | NFR-PRF-03: 1,105 WAL frames for a hub save in place of 645, and 29 ms in place of 19 (Amendment 2). Hub saves here already read up to 27 ms p95 of the 50 | Rejected: risk to the save budget |
+
+Decision 5 takes the inbox row to about 80 ms p95 by the fit and 98 by the ratio, at the 1.14 tail; scaled by the acceptance rule, 84 and 101. The margin is still thin, so the hosted run is the test.
+
+### Acceptance
+
+`folder-sort-by-in-rollup` is the **control**: it reads no `fields`, so neither decision changes it, and its median in a run tells how fast that run's machine was. The runner cannot be chosen, so every line below is judged with the control of the same run. *The three rows* are those that missed.
+
+1. **Before the index merges:** `prf03-save-to-index` and `prf04-full-rebuild` pass. An A/B against the commit before it, at least three alternating sittings on one machine, covers the rebuild and a save of two notes: the 679-link hub and `notes/Deprecating credential 2.md`. WAL frames per save do not rise. **The noise floor is the range of the baseline's own medians across the sittings, and the PR states it.** The median of the new medians is above the old by no more than that floor. A floor over 5 ms for a save, or 2 s for the rebuild, proves nothing, and the A/B is repeated on a quieter machine. Above, the floors were 3.7 ms and 1.7 s.
+2. **Hosted ubuntu-latest, #332's merge head:** besides the 100 ms assertion, the p95 of each of the three rows is at most **2.0 times the control's median**. That is 48 ms on the machine of the run above, whose control read 24.2, and 42 on one that reads 21.1.
+3. **Hosted windows-latest, #332's merge head: two consecutive runs, and both pass.**
+   - Every asserted row is at or below 100 ms p95 in both.
+   - **On a fast runner the three rows are also scaled.** If the control's median `c` is below 39.6 ms, the slowest seen (job 160295088959, `main`), then `p95 x 39.6 / c` is also at or below 100. So a lucky machine cannot pass a row that a slow one would fail.
+   - **They are the first two runs of that head.** The PR quotes every run of it, with its control. A run that misses is a miss: it is not repeated until it passes, and it comes back here. Only a run that produced no figures is replaced. A new commit on the head starts the count again.
+
+### Does #332 merge now?
+
+**No. It waits.** Its branch asserts `range-sum-rollup-inbox-in`, which is red on windows-latest.
+
+- **ADR-0013 does not let it through.** Condition 4 admits a correctness fix, and this is an optimisation.
+- **The owed list does not either.** ADR-0019's amendment of task #297 needs a PR that changes no product code.
+- **Turning the row back to reported is barred** by Amendment 3 and ADR-0019 §2.
+
+It is a real improvement, 2.5 times on these rows, and waiting costs little because the levers are small. Order: **#338**, which clears the row that is red on `main`; **this amendment and the index**; then **#332**, rebased, with decisions 2 and 5 in it.
+
+### If it still misses
+
+Then no lever that is safe and measured is left, and the choice is the owner's, with the product-analyst. The options:
+
+1. **Keep the 100 ms and leave the phase NO-GO** until a faster form is found.
+2. **Lower the warn tier,** so that these queries warn and are exempt. It changes the PRD, and it exempts other shapes that pass today.
+3. **Change the rule that hosted windows-latest asserts this budget.** *A question for the owner. The rule is in force until it is answered, and nothing here relaxes it.*
+   - **The rule today:** `prf05-query-shapes` is `Always` on ubuntu-latest and windows-latest (ADR-0019, note of task #242), and the gate protocol has no conditional GO. **So a red on hosted windows-latest is a failed gate job**, and the phase is NO-GO while it lasts.
+   - **What bears on changing it:** hosted windows-latest is not gate eligible, so a green there is not the gate figure either; RM-1's, scanner on, is still owed. But report-only is earned under ADR-0019 §2 by three conditions on recorded runs, and only (a), the runner's eligibility, is on record. A median above the limit is not run-to-run spread, so this miss would not support (b).
+
+An RM-1 run of `p2-query` would inform that choice more than another hosted run.
+
+### Options considered
+
+1. **A larger page cache for the reader.** Rejected. The application opens a connection for each query (`open_reader`), so its cache starts empty, while the benchmark keeps one warm. At 64 MB the warm inbox row fell from 52 to 47 ms and to no page reads. On a new connection 16 MB gave no gain in time and still read 6,840 pages. It would improve the benchmark and not the product. The benchmark's figures otherwise hold for a new connection: about 1 ms more, with these changes too.
+2. **`mmap_size`.** Rejected. It gave no gain here on a new connection. Its gain on Windows is unmeasured and could be real, but §2.2's objections stand: an I/O error becomes a crash, and a mapped file gets in the way of the rebuild that replaces it.
+3. **`fields(note_id, key, on_task)`, without `val_text`.** Smaller (5.2 MB) and slightly faster for rollups. Rejected: `tag` compares `val_text`, so it rose from 46 to 50 ms and from 10,130 to 11,845 page reads, on the row nearest the limit.
+4. **An index that holds every value column, with a one-seek read.** Rejected. At 12.5 MB it gave the rollup rows no clear gain over the smaller indexes, and every coercion that rewrites a value would write it.
+5. **`ix_links_src(src_note, dst_note)`.** Still rejected, as in Amendment 2: it saved about 500 more page reads and costs a hub save about 460 WAL frames.
+
+### Task text (rust-core-dev)
+
+> **[P2/impl] Index the task flag in `ix_fields_note_key`.** Serves NFR-PRF-05, NFR-PRF-03, NFR-PRF-04. Honours ADR-0022 Amendment 4 decision 1, ADR-0002, ADR-0003. Crate serat-index. Not blocked by #332; after #338, so that `main` is green first. `ix_fields_note_key` becomes `fields(note_id, key, on_task, val_text)`; `user_version` and `INDEX_VERSION` 19, with the version note and the index comment in `001_init.sql`; the architecture §4.6 version row and §3's index table. Tests: the index columns, the rebuild from 18, and a plan pin that the subquery for the governing row uses the index as a **covering** index, so that a later column cannot undo this unseen. **Done when** acceptance 1 holds and no asserted row regresses in an A/B.
+
+> **[P2/impl] #332, continued: visit the neighbours in id order.** Serves NFR-PRF-05, FR-STR-12. Honours ADR-0022 Amendments 3 and 4. Blocked by the index task. Crate serat-sq, `emit.rs`, with lowering.md §5 pass 4. `nv` reads `SELECT other AS id FROM nb GROUP BY other`. **Decision 5:** where the rollup names a value, that value's field is joined by `CROSS JOIN`, ahead of the other joins, with `<value> IS NOT NULL` in `nv`'s `WHERE`, and `rv` no longer tests it. It is the one exception to the rule that no condition on a joined field goes there. The filter's fields stay `LEFT JOIN`, because a missing field can satisfy a filter; a value read from `tasks` needs only the condition. A plan test on the 20k vault pins that `nv` starts from the neighbours and never from a value index, for `in` and `out`. On merging #338, `base` is `NOT MATERIALIZED` only when no grouped pass reads it (`per_note && grouped_ctes.is_empty()`). `lowering_diff.rs` covers all three: a neighbour with no value, one whose value did not coerce, a filter that a missing field satisfies, a filter on the value's own field, and every aggregate; with a `from tasks` query that has an early rollup and an early note field. **Done when** acceptance 2 and 3 hold, both `out` rows are asserted, and every run of the head is quoted in the PR.
+
+### Objections recorded
+
+None yet. rust-core-dev supplied #338's figures and the spread between runners. To confirm: rust-core-dev the index through the real writer and `prf03-save-to-index`; test-engineer the control row and the lines drawn from it (2.0 times and 39.6 ms), which are this amendment's and not budgets. The review of this amendment (task #339) found that two passes could be collected by reruns, that the tail was optimistic, that 48 ms fitted one machine, that the hub note has few fields, and that a sentence understated a hosted red; the text above answers each.
+
+## Amendment 5 (2026-12-30, task #346): a tag is looked up in a small index of each note's tags
+
+**Status:** ruled by the architect; built by #343 and on `main` since 2026-12-31 (merge ccf5102, with the tag test #347). **Item 4 of *Before merge* was missed, and the owner waived it for that merge only** (*Outcome of items 3 and 4*). **Serves:** NFR-PRF-05, NFR-PRF-03, NFR-PRF-04, FR-STR-06, C-06. **Honours:** C-02, C-03, ADR-0002, ADR-0010, ADR-0019.
+
+**The question.** `from #permanent` read 97.8 to 100.5 ms p95 on hosted windows-latest: to find a note's inline tags the statement reads every link of the note. #344 (branch `task/p2-344-tag-query`, unmerged) lists the tag links once instead. It read 49.5 ms there, but its review found it much slower where a vault has inline tags and unresolved links, which the benchmark vault has not. The review tried an index led by the tag.
+
+### Decision
+
+1. **A new partial index, led by the note:** `CREATE INDEX ix_links_tag ON links(src_note, dst_fold) WHERE kind = 'tag'`.
+2. **The lowering does not change.** Every tag condition keeps today's `EXISTS`, which SQLite then answers from this index alone. #344's listing is not merged.
+3. **It ships in #343's change,** under the same `INDEX_VERSION` 19.
+
+It is disjoint from `ix_links_unresolved(dst_fold)`, whose predicate is `dst_note IS NULL AND kind <> 'tag'`: a tag is only ever in the new one, and an unresolved link only in the old. Link resolution never reads or writes the new one, because it changes `dst_note` alone and skips tags.
+
+### One form for every case
+
+| Where the tag stands | Form |
+|---|---|
+| Alone; under `and`, `or` or `not`; beside a selective `where` | `EXISTS`, one seek in `ix_links_tag` for each note that the statement tests, then that note's own tags |
+| `file.tags has #t`, `note.file.tags has #t` in `from tasks` | The same |
+| `file.tags` as a cell | Its own subquery, which now finds the tag links by the index and visits only their rows |
+
+**Why no case is slower than `main`.** The statement is the same and tests the same notes in the same order. Only the lookup inside changes: it reads a note's tag entries where it read all of the note's links and visited each one's row. There is no list to build first, so a selective query pays nothing for a common tag.
+
+### Folding
+
+The index stores `dst_fold`, which `fold_case` wrote, and the query compares it with `fold_case` of the tag, in SQLite's binary order. That is the comparison of today, so no result changes. Subtags are the range from `t/` up to `t0`, on the same folded text: `#hot` finds `hot/x` and not `hotel` or `hot-x`.
+
+Two limits exist already, and the index neither causes nor cures them. A frontmatter tag is compared with ASCII folding only (lowering.md §4). The parser reads inline tags in ASCII letters only, so an inline `#über` is not a tag today, although SQ accepts it in a query.
+
+### Measured, indicative only
+
+SQLite as rusqlite bundles it, 2 MB cache, Linux container with other work on it. Fastest of 11 runs, in ms. All columns have #343's `fields` index. The *mixed* vault is the 20k benchmark vault with 1/6 of its links turned into tags (`hot` in about half of the notes) and 1/6 into unresolved links. All forms returned the same rows.
+
+| Query, *mixed* vault | `main` | #344's listing | Listing, index led by the tag | **Ruled** |
+|---|---|---|---|---|
+| `from #permanent` | 44.0 | 34.3 | 21.6 | **24.7** |
+| `from #hot` | 36.9 | 36.4 | 23.5 | **22.3** |
+| `from #hot where due = ...` | 0.43 | 16.3 | 3.4 | **0.39** |
+| `from #hot where type = "project"` | 4.6 | 19.9 | 7.0 | **3.8** |
+| `from #hot and folder:"notes"` | 21.5 | 30.0 | 15.9 | **13.9** |
+| four tags by `or` | 70.7 | 99.8 | 42.4 | **42.7** |
+| `from not #hot` | 35.8 | 36.2 | 23.1 | **21.3** |
+| `type:project and not #hot` | 3.7 | 18.9 | 5.8 | **2.9** |
+| open tasks, `note.file.tags has #hot` | 78.3 | 56.4 | 42.9 | **44.2** |
+
+- **22 queries on three vaults** (benchmark, mixed, and one with a single tag family) were compared, 66 cases. The ruled form was faster than `main` in 65. The other, `#hot where due = ...` on the third vault, read 0.48 ms against 0.45 by the fastest run and 0.48 against 0.49 by the median, which is noise.
+- **On the benchmark vault `from #permanent` fell from 43 to 21 ms,** within 4% of #344's listing and with the same 4,023 to 4,026 page reads. The fit of Amendment 4 then gives about 46 ms on hosted windows-latest. That is a prediction.
+- The planner chose the index with current statistics, with none, and with statistics from before the vault had any tag.
+
+### Cost
+
+| | Without | Led by the tag | **Ruled** |
+|---|---|---|---|
+| WAL frames of a whole save through the writer, note with 10 tags | 24 to 28 | +8 to +9 | **+1** |
+| The same, 50 tags | 25 to 31 | +3 to +32 | **+1 to +5** |
+| The same, 200 tags | 40 to 67 | +4 to +63 | **+5 to +8** |
+| Index size, 36,700 tags | none | 0.59 MB | **0.59 MB** of 163 MB |
+
+A note's tags lie together in this index, so what a save adds follows the size of that note's own tags. Led by the tag, the cost follows how far apart the tags sort: at 200 tags the reviewer measured +59 to +63 frames when they are scattered, and +4 to +19 when they are clustered. That is what ruled out a wider `ix_links_src`, whose frames came from re-resolving a hub note's inbound links, which no tag takes part in. Building the index took 10 to 17 ms in two runs and 235 in a third. The frames combine the review with a second run: 22 notes, 100 saves each, every save adding or removing one tag, on the benchmark vault with 1/6 of its links turned into tags. The ranges are over notes with short and long tag names, of the median for each note; the review's figures are 59 to 67 without the index at 200 tags, and led by the tag +32 at 50 scattered tags and +4 to +63 at 200, the last over single saves.
+
+**What the extra frames cost.** A frame is 4,120 bytes. Over six alternating sittings of 150 saves, on a loaded Linux container:
+
+| Note | Added frames, median | Added bytes | Median save, without and with | p95, median of the sittings, without and with |
+|---|---|---|---|---|
+| 10 long tags | 1 | 4 KB | 1.33 and 1.30 ms | 5.6 and 6.1 ms |
+| 50 short tags | 1 | 4 KB | 1.65 and 1.68 ms | 3.6 and 6.1 ms |
+| 50 long tags | 5 | 21 KB | 1.78 and 1.89 ms | 5.6 and 5.9 ms |
+| 200 short tags | 5 | 21 KB | 3.27 and 3.44 ms | 8.2 and 9.5 ms |
+| 200 long tags | 7 | 29 KB | 3.75 and 4.01 ms | 9.3 and 7.4 ms |
+
+The differences between the medians are smaller than the noise floors, 0.3 to 1.6 ms, and the p95 values move both ways. The estimate they give is 0.02 to 0.04 ms for a frame, about 0.25 ms for the dearest note. With or without the index, no sitting's p95 was above 11.5 ms, against the 50 of NFR-PRF-03. Windows was not measured; condition 4 of *Before merge* covers it.
+
+### The estimate
+
+**It needs no new term.** The review was right that §8 omitted the cost of #344's listing. With no listing there is nothing to add: a tag counts two probes for each row, one seek in `ix_links_tag` and one in `ix_fields_note_key`, and that is now what it does. Before, the first one stood for about eleven link rows. lowering.md §8 says so when the index lands.
+
+### Before merge
+
+1. `prf03-save-to-index` and `prf04-full-rebuild` pass. The A/B of Amendment 4's acceptance 1, with its noise floor, also saves a note with 50 inline tags and one with 200, through the real writer. The same edits run with and without the index, at least 100 saves for each note. **The median rise is at most 10 WAL frames for a note with inline tags, and 0 for the hub and for `notes/Deprecating credential 2.md`.** The PR also states the largest rise of a single save.
+   - **Why there is a cap.** The time check cannot see a cost below its noise floor, which may be up to 5 ms. Frames hardly depend on the load of the machine, so they show a small cost, and one that grows with something other than the note itself, as the wider `ix_links_src` did with about 460.
+   - **Why 10.** The index may take 1% of NFR-PRF-03, 0.5 ms, from a save; that share is a judgement. At 0.035 ms a frame it is 14 frames. The cap is 10, about 0.35 ms and 41 KB, so that it still holds on a machine where a frame costs 1.4 times as much. It is one number for every size, because the budget is.
+   - **It was 5 at first.** That came from plain SQL, which showed +1, +1 and +4, without the writer. Through the writer, 200 tags add 5 to 8 by the median and up to 10 in one save, and 50 long tags add 5, up to 7 in one save. So 5 had no margin at 50 tags and failed at 200, for a cost of about 0.25 ms. At 10 the margin is 5 frames at 50 tags and 2 at 200.
+   - **What it does not do.** It does not prove the column order, since clustered tags pass it in either order. The schema and the plan pins do that.
+2. On the fixture below, no query of the table is slower than `main` by more than the noise floor.
+3. Hosted: `tag` is at or below 100 ms p95 on windows-latest in the first two runs of the merge head, every run quoted.
+4. Hosted windows-latest, first completed run of the merge head: the note with 200 long inline tags is saved through the real writer, with and without the index, in one job on one machine, in three alternating sittings of at least 100 saves for each arm. All three must hold:
+   - the median rise is at most 10 WAL frames, as in condition 1;
+   - with the index, the p95 of every sitting is at or below NFR-PRF-03's 50 ms;
+   - the median of the three sitting medians with the index is at most 5 ms above that without.
+
+   A miss blocks the merge and is not rerun away; the PR quotes both arms. The 5 ms is a coarse limit, about ten times the expected cost, so that a noisy runner can still decide it: it catches a gross slowdown on Windows, and the frames catch a small one.
+
+#### Outcome of items 3 and 4 (2026-12-31, task #362)
+
+**Item 4 was missed. The index and the tag test merged because the owner waived the miss, not because the condition was met.** The items above are unchanged. The owner's decision of 2026-12-31:
+
+> Tag index (#343) and tag test (#347): yes, merge both into main despite the missed save condition, and record both misses (64.8 ms and 52.2 ms, against 50 ms).
+
+The note with 200 tags on hosted windows-latest, p95 of each of the three sittings, in ms:
+
+| Run | Commit | With the index | Without | Item 4 |
+|---|---|---|---|---|
+| 52826174913 | aa577ac, the merge head | 24.3 / 17.3 / 16.9 | 28.4 / 17.2 / 17.0 | Held |
+| 52826203772 | aa577ac | **64.8** / 24.7 / 24.2 | 68.1 / 22.0 / 23.3 | **Missed** |
+| 52847591229 | 1f551e9, the follow-ups of #353 | **52.2** / 28.8 / 34.9 | 52.5 / 27.7 / 33.7 | **Missed** |
+| 52833725742 | e460f94, the same branch | void | void | None: the method had been changed, and it distorted the figures |
+
+- **What was missed** is the second line of item 4, the p95 of every sitting, by the first sitting of each run. The other two lines held in all three valid runs: a median rise of 5 frames, and a rise of the median save of +0.16, +0.77 and -0.02 ms.
+- **The run that held does not cancel the misses.** It was the first of the merge head to finish, and the second is the same commit. A miss is not rerun away, in either order.
+- **The second run's step timed out** after these figures were printed, during the notes that follow.
+- **The cause is not known.** In both sittings that missed, the arm without the index was over 50 ms too. That is evidence that the index is not the cause, and not proof.
+- **One more set in run 52847591229** left out the WAL truncate that the harness makes before every save. With the index it read 21.2 / 19.8 / 17.6 ms. It is another method, so it is not a pass of item 4.
+
+**Item 3 held.** `tag` read 32.9 and 49.4 ms p95 on hosted windows-latest in the first two runs of the merge head (52826174913 and 52826203772), against 100.
+
+**The waiver covers this one merge.** It does not change item 4, its limits or NFR-PRF-03, and a later change that misses a condition cannot cite it.
+
+**The fixture (#347) must contain:**
+- **Frequency:** an inline tag in at least half of the notes, one in about 500, one in none, and at least 1/6 of all links unresolved.
+- **Boundaries of the range:** `hot`, `hot/sub`, `hot/sub/x`, `hot-x`, `hotel`, `hot0`; `#Hot` beside `#hot`.
+- **Place:** a tag only inline, only in frontmatter, in both, twice in one note, on a task line, in a sidecar.
+- **Not tags:** `[[hot]]` resolved and unresolved, `[[hot/sub]]`, `#hot` in code.
+- **Size:** one note with 50 inline tags and one with 200.
+- **Its own digest,** apart from the 20k vault, whose digest is pinned and whose figures would otherwise lose their history.
+
+### Options considered
+
+1. **#344's listing.** Rejected: under a selective condition it took 0.4 ms to 16, because it reads every link without a target.
+2. **The index led by the tag, with a listing.** Rejected, though it is faster for a rare tag over a wide source: by up to 3.5 ms for the tag alone, and by 13 for open tasks (44 ms against 56, and 119 on `main`). The compiler cannot tell a selective `where` from a wide one, and there the list costs 2 to 5 ms against 0.4; it also writes more on a save, and needs a second form for `and` and `not`.
+3. **Both indexes.** Rejected: two indexes to write on each save and two forms to keep equal, for the gains of option 2 on queries that the ruled form already puts well under the limit.
+4. **A second branch under version 19.** Rejected. An index built between the two merges would already say 19, so it would never be rebuilt and would lack the second index without any sign. One change, or two versions.
+
+### Task text (rust-core-dev), for #343's branch
+
+> **[P2/impl] #343, extended: index each note's tags.** Serves NFR-PRF-05, NFR-PRF-03, NFR-PRF-04, FR-STR-06. Honours ADR-0022 Amendments 4 and 5, ADR-0002, C-03. Crate serat-index, as its own commit on #343's branch, merged with it. `ix_links_tag` as in decision 1, in `001_init.sql` with the version 19 note; add it to the indexes that the writer drops and rebuilds around a bulk load; the architecture §3 index table and §4.6 version row; lowering.md §4 (tags) and §8 (`probes`). serat-sq's SQL does not change; its plan lists the index. Take #344's cases for `lowering_diff.rs` and its fixture notes, not its lowering. Tests: the bulk load restores the index; opening an index of version 18 rebuilds it to 19 **with** `ix_links_tag` (an index already built from this branch says 19 and may lack it, so developers delete theirs by hand); plan pins that a tag alone, under `and`, `or` and `not`, in `file.tags has` and in `from tasks` searches `ix_links_tag` as a **covering** index, before and after `ANALYZE`; the boundary tags of the fixture. **Done when** *Before merge* holds.
+
+### Objections recorded
+
+**code-reviewer, on the first text:** the cap of 5 frames fails through the writer, no test covered the step from 18 to 19, and the cost of the tag-led index held for scattered tags only. All three accepted; see *Cost* and *Before merge*. No other teammate was consulted. This rules against the shape the reviewer of #344 tried, on the figures above. To confirm: code-reviewer the selective cases, rust-core-dev the save figures on #343's own build, test-engineer the fixture.
+
+## Amendment 6 (2026-12-30, task #356): an `or`'s tags are looked for together (#349); some task queries are to start from the notes (#360, not built)
+
+**Status:** ruled by the architect, and split in two on 2026-12-30:
+
+| Decision | Task | State |
+|---|---|---|
+| 1, one lookup for an `or`'s tags, and 3, `NOCASE` | #349 | This text merges with their code |
+| 2, a task's note is asked once | #360 | **Not built.** Task queries keep the statement of before, but for decision 3 |
+| 4, when `base` is copied | whichever of #332 and #360 needs it | A rule for both |
+
+The sections below were written before the split, when #349 held all of it: `c0e82f1`, `28e1151` and `fceed09` are its earlier commits, and none of them merges as it was. **Serves:** NFR-PRF-05, FR-STR-06, C-06. **Honours:** C-03, ADR-0010, ADR-0019. **Replaces** decision 2 of Amendment 5 ("the lowering does not change"): for these two shapes, and for the comparison of the `tags` field in every tag condition. There is still no listing.
+
+**The question.** With `ix_links_tag`, hosted windows-latest read `tagged-four-tags-or` at 95.3 and 121.3 ms p95 and `tagged-open-tasks-note-tag` at 87.5 and 115.8, in two runs. #349 changes the first statement, and #360 is to change the second.
+
+### Decision
+
+1. **One `or`, one lookup: accepted.** The tags that one `or` of a `from` joins share one `EXISTS` on body tags and one on the `tags` field. A note's tag entries are read at most once each, where they were read once for each tag that failed to match. No case found reads more than before.
+2. **(#360, not built.) The note is asked once in a task query: accepted, but narrowed, and under `not done` the list of notes comes from the open tasks.** All of these must hold:
+   - a `where` condition, joined by `and` at the top, looks something up about the note and reads no column of the task;
+   - every other such condition is a lookup of that kind, or reads `done` alone;
+   - **the query reads no early field,** a field of the note that a `where`, `sort`, view `group by` or `on` needs, directly or through any chain of lets. With one, the statement of `main` stays, and only decision 3 changes it: see *With a sort by a note field*;
+   - **no index can drive the `from` source:** there is none, or its `indexes` are empty. A `type:`, `folder:`, `backlinks` or `outlinks`, alone, under `and`, or in an `or` of nothing else, keeps the order of before.
+
+   **The last condition is missing in `c0e82f1`,** which looks at `where` only. `from tasks in backlinks([[x]])` therefore lists the notes of every task first, and a selective source takes 8 ms in place of 0.3.
+
+   **The notes drive in every case. How they are listed depends on `done`:**
+
+   | The `where` asks | The list |
+   |---|---|
+   | `not done` | From `ix_tasks_open`, named with `INDEXED BY`, grouped by `+note_id`. See below |
+   | `done` | `SELECT DISTINCT +note_id`. The `+` keeps SQLite from walking `ix_tasks_note` and visiting every task |
+   | neither | `SELECT DISTINCT note_id`, as in `c0e82f1` |
+
+   ```sql
+   nf AS MATERIALIZED (              -- each note with an open task, asked once
+     SELECT n.id AS note_id, <the note's columns that the query reads>
+     FROM (SELECT note_id FROM tasks k INDEXED BY ix_tasks_open
+           WHERE (k.done = 0) GROUP BY +note_id) AS t0
+     CROSS JOIN notes n ON n.id = t0.note_id
+     LEFT JOIN notes a ON a.sidecar_path = n.path
+     WHERE <the source> AND <the lookups about the note>),
+   base AS NOT MATERIALIZED (        -- the tasks of the notes that passed, note by note
+     SELECT ... FROM nf CROSS JOIN tasks k ON k.note_id = nf.note_id WHERE (k.done = 0))
+   ```
+
+   **Lets are allowed,** in `select`, `where` and `sort`, unless they reach an early field. A condition that reads a let is applied after `base` in every form, so it does not count among the conditions above. See *One task for each note, and lets*.
+3. **The `tags` field is compared with `COLLATE NOCASE`** in place of `lower(x.val_text)`, against the same lower-case parameters. Both fold ASCII letters only. They agreed on 300,000 random pairs, and differ only for a value that holds a NUL character, where `lower` stops. This is the further lever that `tagged-four-tags-or` needs; see *Is the margin enough*.
+4. **`base` is `NOT MATERIALIZED` only when exactly one later CTE or the final `SELECT` reads it.** See *The grouped pass*.
+
+### Measured, indicative only
+
+The tagged variant of #347, Linux container under load. Median p50 / p95 in ms, five alternating sittings. `aa577ac` is the state before #349. All forms returned the same rows in the same order.
+
+The narrowed column has the source condition of decision 2 and the statement of `c0e82f1`; the list for `not done` is measured in the next two sections.
+
+| Query | `aa577ac` | `c0e82f1` | Narrowed |
+|---|---|---|---|
+| four tags by `or` | 62.0 / 75.5 | 43.1 / 49.0 | 38.8 / 47.5 |
+| open tasks, `note.file.tags has #hot` | 59.4 / 67.7 | 31.0 / 36.5 | 31.7 / 38.9 |
+| the same, in `not type:area` | 56.3 / 67.8 | 31.7 / 36.5 | 29.2 / 40.1 |
+| the same, in `type:note`, a third of the notes | 16.8 / 21.0 | 19.1 / 24.6 | 19.9 / 21.8 |
+| the same, in `folder:"notes"`, half of the notes | 20.8 / 25.8 | 20.4 / 24.1 | 24.8 / 29.8 |
+| the same, in `type:area` | 1.2 / 1.5 | **9.8 / 13.6** | 1.2 / 5.3 |
+| the same, in `backlinks([[Activation 16]])` | 0.3 / 0.4 | **8.2 / 12.1** | 0.3 / 0.4 |
+
+- The narrowed column does not have decision 3. Where the statement is the same as in another column, the difference is noise. By the fastest run the wide sources read 15.9 and 20.1 before and 16.9 and 19.0 with the notes driving, so the narrowing gives nothing up.
+- A selective `where` (`due = ...`, `note.title = ...`) read the same before and after, 1.6 and 3.8 ms.
+- **Decision 3,** as SQL by hand on four tags by `or`, two sittings of 41 runs: 41.6 / 46.8 and 41.3 / 47.7 before, 30.6 / 38.0 and 28.1 / 33.7 after.
+
+### One task for each note, and lets
+
+**The second text of this amendment let the open tasks drive** and join the list, so that no done task was read. The review of `fceed09` found two faults. They have one cause: the tasks then arrive in the order of `due`, so neighbours belong to different notes, and all work for each task, the join as well as a let, misses the page cache. Read note by note, the tasks of a note come together. The note-driven form now has the pinned list, which was what it lacked when few tasks are open.
+
+SQL by hand, `sort due` unless said, fastest / median of 21 runs in ms (9 for lets), all rows equal:
+
+| Vault and query | Before | Open tasks drive | **Ruled** |
+|---|---|---|---|
+| Benchmark, 50,372 open | 47.4 / 48.6 | 30.1 / 31.1 | **31.4 / 32.0** |
+| One open task in each of 10,595 notes | 16.4 / 16.8 | 32.0 / 33.7 | **19.4 / 20.0** |
+| One in each of 20,002 notes | 28.7 / 29.1 | 53.3 / 54.5 | **29.0 / 29.3** |
+| 59 open, in 20 notes, no statistics | 0.3 / 0.3 | 0.3 / 0.4 | **0.3 / 0.3** |
+| 60 open, one in a note with 30,000 done | 0.5 / 0.6 | 0.6 / 0.6 | **3.0 / 3.1** |
+| Benchmark, sort by `let d = due` | 58.4 / 58.9 | 67.3 / 68.9 | **43.1 / 44.0** |
+| Benchmark, sort by a rollup let | 398 / 418 | 842 / 991 | **380 / 403** |
+
+- **One task for each note is accepted, within the limit of #360's condition 2.** The list saves nothing there, and the compiler cannot know that without reading the data. A slow Windows runner took about 2.2 times the time measured here for the target row (109.3 ms against 48.6), so that is about 44 ms against 37, and about 64 in both forms with a task in every note. With the open tasks driving it was about 120, over the limit.
+- **A note with 30,000 done tasks costs 3 ms,** about 7 on that runner, because its done tasks are read. Accepted, for the same reason as *With a sort by a note field*.
+- **A let read by `where` or `sort`** runs for every open task, in either form. Note by note it was no slower than before on the benchmark, and up to 5 ms slower with one task for each note; see *What a rise may cost*. **A let that only `select` reads** runs after the limit, for 500 rows, so it never mattered: through the compiler, 55 ms before and 28 to 40 at `fceed09`.
+- **Sorts other than `due`** gain from the change too: by text, 49 ms before, 56 with the open tasks driving, 33 as ruled.
+
+### What a rise may cost (#360)
+
+This text first accepted up to 5 ms here and forbade any rise above the noise in its conditions. Settled: **a rise is accepted, up to a limit.** rust-core-dev measured the ruled form through the compiler, with one task in each of 10,595 notes. Fastest run in ms, noise 0.3 to 1.4:
+
+| `not done`, a note tag, sorted by | `aa577ac` | Ruled |
+|---|---|---|
+| `due` | 24 | 27.5 |
+| a let | 28 | 31 |
+| a let of that let | 32 | 36 |
+| a rollup let | 76 | 81 |
+
+**Why a rise is right.** On this vault the reader waits 3 to 5 ms longer for an answer that stays well inside the budget, except by the rollup. On an ordinary vault, with several tasks for each note, the same change takes the target row from 87.5 and 115.8 ms p95 to an expected 76 to 92. The first is not noticed; the second is the budget.
+
+**The limit, for #360 only, set on 2026-12-30.** Both parts bind:
+
+- **The fastest run rises by no more than 4.5 ms.** That is a tenth of the 100 ms of NFR-PRF-05 on a slow Windows runner, 10 ms, divided by the 2.2 by which that runner is slower than this machine. The budget and the 2.2 are given; the tenth is a judgement.
+- **A case whose p95, scaled to the slow runner, was at or below 84 ms before is still at or below 84 after.** Proposed by code-reviewer and adopted: the first part alone would let a case that meets the budget leave it.
+
+**The figures above were known when the limit was set.** `due` and the first two lets pass the first part, the let of a let by only 0.5 ms, which is within the noise. The second part has not been measured. **The rollup let, at 5 ms, misses.** An earlier text of the same day also allowed 10% of the time before, which only the rollup needed. No reason for it was found that does not rest on that case, and a query already over the budget has the least claim to more time, so it is removed.
+
+**The limit does not change after the next measurement.** A miss changes the code. For the rollup, the compiler can see a sort by a rollup and keep the statement of before; that gives up little, 398 ms against 380 on the benchmark.
+
+**The rollup is over the budget on a slow runner either way,** at about 167 ms before and 178 after. This change neither causes nor cures that; the grouped pass of #332 is what does.
+
+### Few open tasks among many done
+
+`not done` is selective in a vault that has been used for some years, and that case must be served. The review of `c0e82f1` found `from tasks where not done and note.file.tags has #hot` going from 355 to 116,578 pages, and from 0.2 to 24 ms, with 59 open tasks among 77,530, in 20 notes: the note-driven form read every done task.
+
+Measured on copies of the tagged variant with `done` changed. Fastest / median of 15 runs in ms, one sitting, written as SQL by hand, decision 3 in every column, all rows equal. *No statistics* means an empty `sqlite_stat1`.
+
+*The last column is the second text's form, with the open tasks driving. The form ruled now reads the same 0.3 ms for the 59, 7.1 and 4.8 ms for the 1% (6.5 and 4.5 before, in that sitting), and 3.0 and 2.0 ms for the note with 30,000 done.*
+
+| Open tasks | Before | `c0e82f1` | Open tasks drive |
+|---|---|---|---|
+| 50,372 of 77,530, the benchmark | 46.4 / 46.9 | 26.5 / 27.6 | **28.2 / 28.7** |
+| 59, in 20 notes, fresh statistics | 0.3 / 0.3 | 0.3 / 0.3 | **0.3 / 0.3** |
+| the same, no statistics | 0.3 / 0.3 | 4.0 / 4.2 | **0.3 / 0.4** |
+| the same, statistics from before the change | 4.2 / 4.3 | 3.9 / 3.9 | **0.3 / 0.4** |
+| 775 (1%), spread over 735 notes | 4.6 / 4.6 | 5.3 / 5.4 | **5.1 / 5.1** |
+| the same, no statistics | 4.5 / 4.6 | 8.4 / 8.6 | **5.0 / 5.2** |
+| 60, one of them in a note with 30,000 done | 0.3 / 0.4 | 2.4 / 2.4 | **0.3 / 0.4** |
+| that, no statistics | 0.3 / 0.3 | 7.4 / 7.6 | **0.3 / 0.4** |
+
+- **The list never depends on the statistics:** it is read from `ix_tasks_open`, which holds open tasks only. The done tasks read are those of the notes that pass. The sizes differ from the review's 24 ms, which this copy did not reproduce; the cause is the same.
+- **`done` needs no such list.** No index holds the done tasks, so every form reads all tasks, about 7 ms. With 775 done tasks: 7.7 ms before, 8.3 in `c0e82f1`, 7.3 with the `+`. With 27,158: 31.6, 24.3 and 24.2.
+- **`tagged-open-tasks-note-tag` on a slow Windows runner,** 109.3 / 115.8 ms before. The ruled form takes 0.66 of the time here, which gives about 72 / 76 ms. Scaled from the hosted run of `c0e82f1` by the control rows below, and 1.10 times as slow as that form, it is about 92 ms p95. Both are predictions, and they lie on either side of the 84 of its hosted condition: that run decides. Keeping the order of before leaves the row over 100.
+
+**A source that no index drives is accepted.** `tasks in not notes` goes from 5 ms to 11 beside `not done`, and from 5 to 7 beside `done`: the list of notes costs that much whatever the source is. But `not notes` can never return a task, since every task is in a note. The sources of this kind that do, `assets` for a sidecar's tasks, a tag, or `not type:`, gain: `assets` went from 30 to 23 ms and, in the form of `c0e82f1`, `#seldom` from 52 to 23 and `not type:area` from 52 to 28. Excluding `not notes` by name would add a rule for a query with no answer.
+
+### With a sort by a note field
+
+**An early field keeps `main`'s lowering (#338), with or without a lookup beside it.** `main` already lists each note once there, to join its fields, and asks the lookup once for each note. So the ruled form has nothing left to save when most tasks are open, and it pays for a join of 50,000 tasks to a wide list, in the order of `due`.
+
+`where not done and note.file.tags has #hot ... sort note.status`, p50 / p95 in ms, measured by #349's author:
+
+The last column, here and in the two tables below, is the form with the open tasks driving, which has since been replaced. Nearly the form ruled now (`DISTINCT` with an order, for `GROUP BY`) was run on this query too, on a busy machine: 50 ms against 40 for `main`'s, by the fastest run. So the rule stands.
+
+| Vault | `aa577ac`, as `main` | The form for `not done` |
+|---|---|---|
+| Most tasks open | **37.6 / 42.4** | 51.6 / 58.8 |
+| the same, no statistics, p50 | **42.6** | 53.9 |
+| 59 open among many | **8.2 / 9.5** | 0.4 / 0.5 |
+
+**Against the 100 ms, on a slow Windows runner.** The closest hosted row, `open-tasks-sort-by-note-field`, reads about 1.9 times its local p50 there (67.8 ms against 36). By that factor, which is an estimate:
+
+| | Most tasks open | 59 open |
+|---|---|---|
+| `main`'s form | 71 / 81 | 16 / 18 |
+| The form for `not done` | **98 / 112** | 1 / 1 |
+
+One choice risks the budget on an ordinary vault; the other costs some milliseconds where the query is cheap. A second run, on a busier machine, gave the same order: 47 and 67 ms p50 with most tasks open. With few open, the worst p95 of `main`'s form was 14 ms, for a note with 30,000 done tasks and no statistics.
+
+**The same without a lookup (#358): no change.** rust-core-dev measured `main` as it is, p50 in ms:
+
+| `not done`, sorted by a note field | Before #338 | `main` | The form for `not done` |
+|---|---|---|---|
+| Most tasks open | 58 | **36** | 64 |
+| the same, with a text condition | 44 | **29** | 86 |
+| 59 open, one note with 30,000 done tasks | 0.5 | **4.5** | 0.6 |
+
+`main` does read the done tasks of its notes, as was suspected. The worst p95 with few open tasks was 13 ms, so it needs no fix.
+
+**A third form was tried:** `main`'s order, with the lookup asked before the fields are joined. It read 40 ms p50 against 47 with most tasks open, and no better than `main` with few open and no statistics. Not taken: it is a third statement to keep equal, for a row already under the limit. It is the first candidate if a hosted run shows this shape over it.
+
+### Is the margin enough for four tags by `or`?
+
+**Not with `c0e82f1` alone.** Run 52834715290 read 43.1 / 52.9 ms on windows-latest, and 34.5 / 42.5 for the open tasks, but its runner was faster. Over 13 rows that #349 does not mean to change, the slow run 52826203772 took 1.82 times as long at p50 and 1.85 at p95. Scaled to it, four tags are at about 78 / 98 ms and the open tasks at about 63 / 79: a gain at p50 of about 32% and 43%, as here. These are estimates. The ratio ranged from 1.61 to 2.20 between rows, so 98 may as well be over 100.
+
+Decision 3 took another 26% to 32% off the p50 here, and 19% to 29% off the p95. That would put four tags at about 70 to 80 ms p95 on that slow runner. It is a prediction, and the hosted condition of #349 tests it.
+
+### The grouped pass (#332)
+
+With a list of notes, `nf`, `base` is `NOT MATERIALIZED`, because one stage reads it once. The grouped pass of Amendment 3 reads it at least twice: once for each direction (`nbo`, `nbi`), and again in `l1`. Hence, for the rebase of #332:
+
+> `base` is `NOT MATERIALIZED` if the statement has `nf` **and** no rollup is computed in the grouped pass. Otherwise it is `MATERIALIZED`.
+
+It holds for either reason to have `nf`, an early field (#338) or a lookup (#360), and whichever table drives. The rows are the same in both forms, so no differential test finds a mistake here; a test must read the SQL. By hand, a pass of that shape over the open tasks read 125 and 130 ms p50 with a copied `base` and 132 and 141 without. Without the pass, the copy costs about 12 ms.
+
+### The estimate and the tiers
+
+**The formula stays, as an upper bound; it no longer describes these two plans closely.**
+
+| Row | Estimate | Lookups the plan makes, about |
+|---|---|---|
+| four tags by `or` | 203,022 | 82,000: two for each note, not eight |
+| open tasks, note tag (#360) | 232,590 | 118,000 at most: the tag is asked once for each note |
+
+- **It is safe:** too high a price never lets an expensive query through. The refusal at 5,000,000 is far off for either shape.
+- **The cost is a false `expensive` warning** on both, which the statements of before give too. Neither #349 nor #360 adds or removes one.
+- **It is not lowered here.** The price also decides which queries with an early rollup are outside NFR-PRF-05, and FR-STR-06 fixes the warning, so a lower one changes what users see and what the budget binds. That needs the product-analyst, as a task of its own. Amendment 3 kept its price for the same reason.
+
+### Before #349 merges (decisions 1 and 3)
+
+1. Both are in the code and in lowering.md §4. lowering.md does not describe decision 2, and no task query changes but for `NOCASE`.
+2. `lowering_diff` compares the `or` sources, and a frontmatter tag in capitals, with a non-ASCII letter, and at each edge of the subtag range.
+3. Hosted windows-latest, the first two runs of the merge head, both quoted: **`tagged-four-tags-or` is at or below 100 ms p95, and at or below 84 when scaled** as below. A miss is not rerun away: it comes back here.
+
+`tagged-open-tasks-note-tag` is **not** a condition of #349. It stays over the limit on a slow runner until #360 merges: 87.5 and 115.8 ms p95 in the two runs before.
+
+### Before #360 merges (decision 2)
+
+1. It is in the code and in lowering.md §5.
+2. **Cost, through the compiler, against the commit before it,** by the fastest of at least 21 runs, in alternating sittings:
+   - with one open task in each of 10,595 notes, and with one in each of 20,002: a note tag beside `not done`, sorted by `due`, by `let d = due`, by a let of that let, and by a rollup let, each rise by **at most 4.5 ms,** and each whose scaled p95 was **at or below 84 ms** before still is. Here the scale is 115.8 ms, the target row's p95 in slow run 52826203772, divided by its p95 on the benchmark in the same sitting, at the commit before;
+   - on the benchmark, none of these four is slower by more than the noise floor;
+   - with 59 open tasks among 77,530, sorted by `due`: at most 1 ms in all, with fresh statistics, with none, and with stale ones;
+   - with one open task in a note with 30,000 done: a rise of at most 4.5 ms.
+3. **Tests.** Without an early field, `per_note` is false for a note tag beside each of `type:`, `folder:`, `backlinks`, `outlinks` and `#x and type:`, and true for no source, `not type:`, `#x` and `#x or type:`. `not done`, `done` or neither, with a note tag **and** a sort by a note field, gives the statement of before. The `not done` list is read from `ix_tasks_open`, and the tasks from `ix_tasks_note`, in all three states of the statistics. `lowering_diff` runs the task queries with those sources, and also on an index with few open tasks.
+4. Hosted windows-latest, the first two runs of the merge head, both quoted: **`tagged-open-tasks-note-tag` is at or below 100 ms p95, and at or below 84 when scaled.** A miss comes back here; option 8 is the next lever.
+
+### How a hosted figure is scaled
+
+The PR multiplies the row's p95 by the median p95 ratio of the control rows, slow run 52826203772 over its own run. **84 is 100 divided by 1.19,** the spread of those ratios.
+
+**The control rows,** named on 2026-12-30, before any hosted figure of the new head was read. The 13 rows of the first text do not serve: decision 3 changes every statement with a tag. These ten have no tag and read 20 to 100 ms p50 in the slow run, so that neither timer noise nor an exempt rollup decides:
+- `all-notes-paged`, `all-notes-sort-by-field`, `all-notes-shown-rollup`, `all-notes-sort-by-rollup-remainder`;
+- `group-by`, `group-by-two-keys`;
+- `folder-sort-by-rollup`, `folder-sort-by-in-rollup`;
+- `open-tasks`, `open-tasks-sort-by-note-field`.
+
+Their SQL is the same, byte for byte, in `aa577ac` and `28e1151`; each PR shows that it still is at its own merge head. A row whose SQL differs is left out, and named.
+
+**The limit stays at 84,** set before these rows were chosen. In the two earlier runs their p95 ratios had a median of 1.34 and 1.98, and the largest was 1.18 and 1.12 times the median, so 1.19 still covers them. They scale `c0e82f1` higher than the 13 rows did: four tags to about 105 ms p95 and the open tasks to about 84. So the first is over the limit without decision 3, and the second has little room.
+
+### Options considered
+
+1. **`c0e82f1` as it is.** Rejected for the selective sources above.
+2. **Let the notes drive only for a source that is wide by its row count.** Rejected: the compiler would read the data, and the figures for `type:note` and `folder:"notes"` show nothing to win.
+3. **Share the lookup in `where` as well,** for `file.tags has #x or file.tags has #y`. Not now: no measured row needs it, and `from` says the same.
+4. **Ask a tag of the source once for each note,** `from tasks in #hot`. Not now: it read 53 ms p50 here before and 54 after, so it gains nothing from #349. It is the next candidate if a hosted run shows it over the limit; no hosted row measures it.
+
+5. **Keep the order of before whenever `done` or `not done` is asked.** Rejected: the row that misses asks `not done`, and would stay at about 109 / 116 ms on the slow runner.
+6. **An index `tasks(note_id, done)`.** Rejected: with it, the form of `c0e82f1` gained 3 ms on the benchmark and nothing for the note with 30,000 done tasks (2.4 ms). It would be `INDEX_VERSION` 20, so one more rebuild for every vault, and an entry to write for each task of a saved note. That cost was not measured, since the ruled form needs no index.
+7. **Drop the note drive.** Rejected for the reason of option 5.
+
+8. **Read the open tasks in the order of `due` and stop at the limit.** Not now. With a sort by `due` and a common tag it read 4 ms on the benchmark, against 31. With another sort, or a rare tag, it read 62 to 93 and 33 to 65, against 24 to 33. It is the lever for the target row if a hosted run misses, only for a sort by `due`, and it would need a ruling on rare tags.
+
+### Objections recorded
+
+**code-reviewer, on `fceed09`:** the form of the second text doubles the time with one task for each note, and slows lets that a `where` or `sort` reads. Both accepted, and the form is replaced; see *One task for each note, and lets*. The second text did not exclude such lets: it named early fields only.
+
+**code-reviewer, on `c0e82f1` and the first text:** `done` can itself be selective, and the first text of decision 2 let the notes drive beside it. Accepted; see *Few open tasks among many done*. The review also confirmed decisions 1 and 3: the shared `EXISTS` was never slower (four tags by `or` fell from 111,000 pages to 52,000), 17,998 fuzzed comparisons were equal, and `NOCASE` agreed with `lower` on 16 tags as the parser stores them.
+
+**rust-core-dev, building #349:** the ruled form is slower for a query that also sorts by a note field. Accepted; see *With a sort by a note field*. The measurement of #358 settles the case without a lookup, which the text before this left open.
+
+No other teammate was consulted beyond the author's note on `base`. To confirm: rust-core-dev decisions 2 and 3, code-reviewer the selective sources, product-analyst whether the price should follow the plan.

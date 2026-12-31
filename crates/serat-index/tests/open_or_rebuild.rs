@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use serat_index::{IndexStatus, RebuildReason, open_or_rebuild, schema};
-use support::{FakeVault, LineParser, vault_fixture};
+use support::{DiskVault, FakeVault, LineParser, vault_fixture};
 
 /// Every status published, in order, so a test can assert what a consumer saw rather
 /// than only where things ended up. The order is the requirement.
@@ -248,7 +248,7 @@ fn a_version_17_index_is_rebuilt_with_the_version_18_indexes() {
 
     let conn = schema::open(&path).expect("open");
     let value = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).expect(sql) };
-    assert_eq!(value("PRAGMA user_version"), 18);
+    assert_eq!(value("PRAGMA user_version"), 19);
     assert_eq!(
         value("SELECT count(*) FROM pragma_index_info('ix_links_dst')"),
         2
@@ -256,6 +256,82 @@ fn a_version_17_index_is_rebuilt_with_the_version_18_indexes() {
     assert_eq!(
         value("SELECT count(*) FROM sqlite_master WHERE name = 'ix_notes_not_local'"),
         1
+    );
+}
+
+/// Each file of a flat vault with its bytes and mtime.
+fn vault_files(root: &Path) -> Vec<(std::path::PathBuf, Vec<u8>, std::time::SystemTime)> {
+    let mut found: Vec<_> = fs::read_dir(root)
+        .expect("read dir")
+        .map(|entry| {
+            let path = entry.expect("entry").path();
+            let bytes = fs::read(&path).expect("read");
+            let mtime = fs::metadata(&path).and_then(|m| m.modified());
+            (path, bytes, mtime.expect("mtime"))
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+#[test]
+fn a_version_18_index_is_rebuilt_with_the_version_19_fields_index_and_no_file_changes() {
+    // ADR-0022 Amendment 4 decision 1 (task #343): 19 puts on_task in ix_fields_note_key.
+    // The file is put back to 18's shape, so only a rebuild can give it the new one. The
+    // vault is real files on disk, apart from the index, and the rebuild leaves every one
+    // of them alone (C-02).
+    let root = tempfile::tempdir().expect("vault");
+    fs::write(root.path().join("a.md"), "# A\n\n[[b]]\n").expect("a");
+    fs::write(root.path().join("b.md"), "---\ntype: x\n---\nB\n").expect("b");
+    let index = tempfile::tempdir().expect("index");
+    let vault = DiskVault::new(root.path());
+    let parser = LineParser::default();
+    let recorder = Recorder::default();
+    let reopen = || {
+        let (handle, report) =
+            open_or_rebuild(root.path(), index.path(), &vault, &parser, &recorder.sink())
+                .expect("open");
+        handle.close().expect("close");
+        report.map(|report| report.notes)
+    };
+    assert_eq!(reopen(), Some(2));
+    let path = serat_index::index_path(index.path());
+    {
+        let conn = schema::open(&path).expect("open");
+        conn.execute_batch(
+            "DROP INDEX ix_links_tag;
+             DROP INDEX ix_fields_note_key;
+             CREATE INDEX ix_fields_note_key ON fields(note_id, key, val_text);
+             PRAGMA user_version = 18;",
+        )
+        .expect("18");
+    }
+    let before = vault_files(root.path());
+
+    assert_eq!(reopen(), Some(2));
+    assert!(recorder.seen().contains(&IndexStatus::Rebuilding {
+        reason: RebuildReason::SchemaChanged
+    }));
+    assert_eq!(vault_files(root.path()), before);
+
+    let conn = schema::open(&path).expect("open");
+    let value = |sql: &str| -> String { conn.query_row(sql, [], |r| r.get(0)).expect(sql) };
+    assert_eq!(
+        value("SELECT CAST(user_version AS TEXT) FROM pragma_user_version"),
+        "19"
+    );
+    assert_eq!(
+        value(
+            "SELECT group_concat(name, ',' ORDER BY seqno)
+               FROM pragma_index_info('ix_fields_note_key')"
+        ),
+        "note_id,key,on_task,val_text"
+    );
+    assert_eq!(
+        value(
+            "SELECT group_concat(name, ',' ORDER BY seqno) FROM pragma_index_info('ix_links_tag')"
+        ),
+        "src_note,dst_fold"
     );
 }
 

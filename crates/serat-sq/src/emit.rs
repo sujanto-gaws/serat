@@ -185,6 +185,31 @@ fn asks_open(t: &T, scope: &Scope) -> bool {
     }
 }
 
+/// The conditions that `and` joins at the top of `t`.
+fn conjuncts<'a>(t: &'a T, out: &mut Vec<&'a T>) {
+    match &t.node {
+        Node::Chain(" AND ", of) => of.iter().for_each(|t| conjuncts(t, out)),
+        Node::Nullable(inner) => conjuncts(inner, out),
+        _ => out.push(t),
+    }
+}
+
+/// `t` reads no row but the task's: its columns and values, no let and no subquery.
+fn task_only(t: &T, scope: &Scope) -> bool {
+    match &t.node {
+        Node::Col(at) => {
+            let sql = &scope.cols[*at].0;
+            let column = sql.strip_prefix("CASE WHEN ").unwrap_or(sql);
+            column
+                .strip_prefix(scope.task)
+                .is_some_and(|rest| rest.starts_with('.'))
+        }
+        Node::Let(_) | Node::Agg(..) | Node::Open { .. } | Node::Invalid => false,
+        Node::Call(template, _) if template.contains("SELECT") => false,
+        _ => t.children().into_iter().all(|c| task_only(c, scope)),
+    }
+}
+
 /// The first field or let that `t` reads without being a key or inside an aggregate.
 fn ungrouped(t: &T, keys: &[T]) -> Option<ByteRange> {
     if keys.contains(t) {
@@ -646,6 +671,7 @@ fn assemble(
     let mut order_tail = Vec::new();
 
     // Pass 5: the lets, level by level.
+    let grouped_pass = !grouped_ctes.is_empty();
     let mut ctes = grouped_ctes;
     let mut previous = "base".to_owned();
     let stage = |ctes: &mut Vec<String>, previous: &mut String, name: String, body: String| {
@@ -659,6 +685,24 @@ fn assemble(
         .filter(|(_, l)| **l == 0)
     {
         base_where.push(e.emit(t, &mut Mode::Direct, true));
+    }
+    // What `nf` can ask of the tasks before it joins a note to them. `base` asks it
+    // again, of each task.
+    let mut task_where: Vec<String> = Vec::new();
+    if per_note {
+        let mut parts = Vec::new();
+        for (t, _) in conditions
+            .iter()
+            .zip(&condition_levels)
+            .filter(|(_, l)| **l == 0)
+        {
+            conjuncts(t, &mut parts);
+        }
+        for t in parts {
+            if task_only(t, e.scope) {
+                task_where.push(e.emit(t, &mut Mode::Direct, true));
+            }
+        }
     }
     let let_stage = |e: &mut Emitter<'_>,
                      ctes: &mut Vec<String>,
@@ -905,16 +949,20 @@ fn assemble(
         };
         stage.push(format!("{sql} AS b{}", at + 1));
     }
-    let base_joins = if per_note {
-        " LEFT JOIN nf ON nf.note_id = n.id"
-    } else {
-        early_joins.as_str()
+    // With `nf`, the notes drive: the sidecar is looked up once for a note, not once
+    // for a task. `CROSS JOIN` fixes that order (lowering.md §5 pass 5).
+    let from = match (tasks, per_note) {
+        (true, true) => {
+            "nf CROSS JOIN notes n ON n.id = nf.note_id \
+             LEFT JOIN notes a ON a.sidecar_path = n.path \
+             CROSS JOIN tasks k ON k.note_id = n.id"
+        }
+        (true, false) => {
+            "tasks k JOIN notes n ON n.id = k.note_id LEFT JOIN notes a ON a.sidecar_path = n.path"
+        }
+        (false, _) => "notes n LEFT JOIN notes a ON a.sidecar_path = n.path",
     };
-    let from = if tasks {
-        "tasks k JOIN notes n ON n.id = k.note_id LEFT JOIN notes a ON a.sidecar_path = n.path"
-    } else {
-        "notes n LEFT JOIN notes a ON a.sidecar_path = n.path"
-    };
+    let base_joins = if per_note { "" } else { early_joins.as_str() };
     let mut wheres = Vec::new();
     if !tasks {
         // A sidecar stands for its asset (ADR-0005), which is not returned twice.
@@ -935,7 +983,15 @@ fn assemble(
             format!("pv AS MATERIALIZED (SELECT {columns} FROM pg AS s{late_joins})"),
         );
     }
-    ctes.insert(0, format!("base AS MATERIALIZED ({base})"));
+    // Over `nf` the base is one row per task and read once, so it is not copied out.
+    // The grouped pass reads it at least twice (ADR-0022 Amendment 6, *The grouped
+    // pass*).
+    let materialized = if per_note && !grouped_pass {
+        "NOT MATERIALIZED"
+    } else {
+        "MATERIALIZED"
+    };
+    ctes.insert(0, format!("base AS {materialized} ({base})"));
     if per_note {
         let columns: String = note_columns
             .iter()
@@ -943,12 +999,16 @@ fn assemble(
             .map(|(at, sql)| format!(", {sql} AS b{}", at + 1))
             .collect();
         // Only the notes with a task the query can return.
-        let done = if open_tasks { " WHERE done = 0" } else { "" };
+        let tasks_asked = if task_where.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", task_where.join(" AND "))
+        };
         ctes.insert(
             0,
             format!(
                 "nf AS MATERIALIZED (SELECT t0.note_id{columns} \
-                 FROM (SELECT DISTINCT note_id FROM tasks{done}) AS t0{early_joins})"
+                 FROM (SELECT DISTINCT note_id FROM tasks k{tasks_asked}) AS t0{early_joins})"
             ),
         );
     }
@@ -967,6 +1027,12 @@ fn assemble(
 
     let mut indexes = source.as_ref().map_or_else(Vec::new, |s| s.indexes.clone());
     let full_scan = indexes.is_empty() && !open_tasks;
+    // A tag condition and `file.tags` read a note's own entries of this index
+    // (ADR-0022 Amendment 5). It drives no source, so it is listed only after
+    // `full_scan` is settled. No text of the query is in the SQL.
+    if sql.contains("l.kind = 'tag'") {
+        indexes.push("ix_links_tag");
+    }
     if open_tasks {
         indexes.push("ix_tasks_open");
     }
@@ -1069,17 +1135,20 @@ fn group_rollups(
         // `notes` and the asset are joined only for an attribute that needs them.
         let text = || {
             let filters = part.narrow.iter().chain(&part.keep);
-            let rest = part.value.iter().chain([&part.joins]);
+            let rest = part.value.iter().chain([&part.value_join, &part.joins]);
             filters.chain(rest).map(String::as_str)
         };
         let of_asset = text().any(|sql| reads(sql, "ta", None));
         let of_note = of_asset || text().any(|sql| reads(sql, "t", Some("id")));
-        let mut from = format!("(SELECT DISTINCT other AS id FROM {nb})");
+        // In id order, so that the reads of one page come together (Amendment 4
+        // decision 2).
+        let mut from = format!("(SELECT other AS id FROM {nb} GROUP BY other)");
         if of_note {
             from.push_str(" AS q CROSS JOIN notes t ON t.id = q.id");
         } else {
             from.push_str(" AS t");
         }
+        from.push_str(&part.value_join);
         if of_asset {
             from.push_str(" LEFT JOIN notes ta ON ta.sidecar_path = t.path");
         }
@@ -1091,23 +1160,25 @@ fn group_rollups(
         let mut select = "SELECT t.id AS other".to_owned();
         // No condition on a joined field goes in `nv`'s `WHERE`: it would let SQLite
         // start from a value index and read the whole vault's rows of that key. The
-        // other conditions do, so that only the rows they keep are joined.
+        // other conditions do, so that only the rows they keep are joined. The one
+        // exception is the value, whose own join is a `CROSS JOIN` that fixes the order.
         let mut tests = vec!["nb.other <> nb.note_id"];
         if !part.keep.is_empty() {
             select.push_str(&format!(", ({}) AS keep", part.keep.join(" AND ")));
             tests.push("nv.keep");
         }
+        let mut narrow = part.narrow.clone();
         if let Some(value) = &part.value {
             select.push_str(&format!(", {value} AS v"));
-            tests.push("nv.v IS NOT NULL");
+            narrow.push(format!("{value} IS NOT NULL"));
         }
         if plan.tasks {
             select.push_str(", tk.id AS task_id");
         }
         let n = at + 1;
         let mut body = format!("{select} FROM {from}");
-        if !part.narrow.is_empty() {
-            body.push_str(&format!(" WHERE {}", part.narrow.join(" AND ")));
+        if !narrow.is_empty() {
+            body.push_str(&format!(" WHERE {}", narrow.join(" AND ")));
         }
         ctes.push(format!("nv{n} AS MATERIALIZED ({body})"));
 

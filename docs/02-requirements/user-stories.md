@@ -210,7 +210,7 @@ As a project manager, I want to change a status directly in the table, so that k
 - Given the note is open in two panes, when I change its cell, then both show the new value, and one undo reverses it in both.
 
 ### US-15 — Roll up from linked notes  (serves FR-STR-12)
-**Phase:** P3 · **Size:** M
+**Phase:** P2 · **Size:** M
 
 As a project manager, I want totals computed across linked notes, so that a project row shows real remaining effort.
 
@@ -317,7 +317,7 @@ As a vault owner, I want scanned documents to become searchable, so that the old
 
 ## Epic E4 — Lenses, lifecycle and tasks
 
-P3 · The multi-role working model: lenses, tier promotion, tasks, dashboards.
+P2–P3 · The multi-role working model: lenses, tier promotion, tasks, dashboards.
 
 ### US-26 — Switch to my PM head  (serves FR-LNS-01, FR-LNS-02, FR-LNS-08)
 **Phase:** P3 · **Size:** L
@@ -338,13 +338,14 @@ As a systems analyst, I want to promote an inbox note into a project, so that th
 - Given an inbox note with inbound links, when I promote it, then the file moves, frontmatter updates, every link is repaired, and one undo reverses it all.
 
 ### US-28 — See every task in one place  (serves FR-LNS-05, FR-LNS-06, FR-VIW-10, FR-VIW-02, FR-VIW-09)
-**Phase:** P3 · **Size:** M
+**Phase:** P2 → P3 · **Size:** M
 
 As a project manager, I want my checkboxes aggregated across the vault, so that my tasks live where I write instead of in another app.
 
 **Acceptance criteria**
 
-- Given tasks in 30 notes, when I query overdue, then all are returned and tickable from the board.
+- Given tasks in 30 notes, when I query overdue (P2, FR-LNS-06), then all are returned with their source note.
+- Given those results on a board (P3, FR-VIW-02, FR-VIW-10), then each task is tickable there.
 
 ### US-29 — Build a dashboard that stays a file  (serves FR-LNS-07, FR-LNS-09, FR-PLT-05, NFR-CMP-02)
 **Phase:** P3 · **Size:** M

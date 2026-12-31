@@ -2,7 +2,7 @@
 // NFR-PRF-02, architecture.md §9.3. Widgets only change what is displayed;
 // the document is never touched (C-04).
 
-import { ensureSyntaxTree, syntaxTree, syntaxTreeAvailable } from "@codemirror/language";
+import { syntaxTree, syntaxTreeAvailable } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import { describe, expect, it, vi } from "vitest";
 
@@ -19,6 +19,7 @@ import { assetUrl, isSeratAssetUrl } from "@/editor/assetUrl";
 import { setResolutions } from "@/editor/linkState";
 import { seratMarkdown } from "@/editor/markdownLanguage";
 import type { LinkResolution } from "@/ipc/generated/LinkResolution";
+import { parsed } from "@/test/parse";
 
 function resolution(target: string, path: string | null): LinkResolution {
   return { target, path, subpath_found: null, via: "index" };
@@ -30,9 +31,8 @@ function makeState(doc: string, anchor = 0, resolutions: LinkResolution[] = []):
     selection: { anchor },
     extensions: [seratMarkdown(), blockWidgetsExtension()],
   });
-  ensureSyntaxTree(state, state.doc.length, 5000);
   // `create` may have parsed only a prefix; rebuild the field against the full tree.
-  return state.update({ selection: { anchor }, effects: setResolutions.of(resolutions) }).state;
+  return parsed(state).update({ selection: { anchor }, effects: setResolutions.of(resolutions) }).state;
 }
 
 function widgets(state: EditorState): Array<{ from: number; to: number; widget: unknown; block: boolean }> {
@@ -195,10 +195,10 @@ describe("blockWidgetsField", () => {
     const s0 = makeState(doc, 0);
     const w0 = s0.field(blockWidgetsField).examined;
     expect(w0).toBe(doc.length);
-    const s1 = s0.update({ changes: { from: 0, insert: "xx" }, selection: { anchor: 2 } }).state;
+    const s1 = parsed(s0.update({ changes: { from: 0, insert: "xx" }, selection: { anchor: 2 } }).state);
     expect(s1.field(blockWidgetsField).examined).toBe(doc.length + 2);
     // Deleting before the watermark pulls it back by exactly that much, not further.
-    const s2 = s1.update({ changes: { from: 0, to: 2 } }).state;
+    const s2 = parsed(s1.update({ changes: { from: 0, to: 2 } }).state);
     expect(s2.field(blockWidgetsField).examined).toBe(doc.length);
   });
 
@@ -259,8 +259,7 @@ describe("blockWidgetsField", () => {
       selection: { anchor, head },
       extensions: [seratMarkdown(), blockWidgetsExtension()],
     });
-    ensureSyntaxTree(state, state.doc.length, 5000);
-    return state.update({ selection: { anchor, head }, effects: setResolutions.of([]) }).state;
+    return parsed(state).update({ selection: { anchor, head }, effects: setResolutions.of([]) }).state;
   }
   const shapeOf = (st: EditorState) => widgets(st).map((w) => [w.from, w.to]);
 
@@ -357,38 +356,21 @@ describe("blockWidgetsField", () => {
   // document, and the sweeps use 2 start states and a stride of 8.
   /** Fresh-build shapes keyed by (resulting doc, selection): many edits produce the same result. */
   const freshCache = new Map<string, string>();
-  interface SweepTally {
-    total: number;
-    skipped: number;
-  }
 
   /**
    * Applies `spec` to `state` incrementally and compares with a fresh build of the result.
    *
-   * Under heavy CPU load CodeMirror's incremental reparse of a changed doc can be partial
-   * (time-sliced; the partial tree still reports the full length) and the field cannot tell
-   * until a later edit (#109). So the SAME update is retried from the same start state up to
-   * 3 times while the tree is partial. Only the property sweeps pass `sweep`, which lets a
-   * still-partial tree be counted as skipped (they assert a skip budget); everywhere else a
-   * partial tree fails with the label.
+   * Under CPU load CodeMirror's reparse of a changed doc can be partial (time-sliced). The SAME update
+   * is retried from the same start state up to 3 times, so that the change transaction itself is what
+   * gets compared; a tree still partial then is finished (#329) and the field catches up in the
+   * completion transaction (#109). No edit is skipped.
    */
-  function expectChangeMatchesFresh(
-    state: EditorState,
-    spec: { from: number; to?: number; insert?: string },
-    label: string,
-    sweep?: SweepTally,
-  ): EditorState {
-    if (sweep) sweep.total += 1;
+  function expectChangeMatchesFresh(state: EditorState, spec: { from: number; to?: number; insert?: string }, label: string): EditorState {
     let next = state.update({ changes: spec }).state;
     for (let retry = 0; retry < 3 && !syntaxTreeAvailable(next, next.doc.length); retry += 1) {
       next = state.update({ changes: spec }).state;
     }
-    if (!syntaxTreeAvailable(next, next.doc.length)) {
-      if (!sweep) throw new Error(`${label}: the reparse stayed partial after 3 retries (machine too loaded?)`);
-      // TODO(#109): remove this skip when the field notices a completed parse by itself.
-      sweep.skipped += 1;
-      return next;
-    }
+    next = parsed(next);
     const sel = next.selection.main;
     const docText = next.doc.toString();
     const key = `${sel.anchor}:${sel.head}:${docText}`;
@@ -399,11 +381,6 @@ describe("blockWidgetsField", () => {
     }
     expect(JSON.stringify(shapeOf(next)), label).toEqual(fresh);
     return next;
-  }
-
-  function expectSkipBudget(sweep: SweepTally, name: string): void {
-    console.info(`${name}: ${sweep.total} edits, ${sweep.skipped} skipped (partial reparse)`);
-    expect(sweep.skipped).toBeLessThanOrEqual(Math.floor(sweep.total * 0.01));
   }
 
   it("deleting the text before a table brings it back to a widget/raw state equal to a fresh build", () => {
@@ -437,11 +414,10 @@ describe("blockWidgetsField", () => {
   });
 
   // The sweeps are split per start state (deletion) and per block end x start state (block end)
-  // so each case is short under load, with its own tally and skip budget.
+  // so each case is short under load.
   const DEL_DOC = `p one\n\n${TABLE}\n\np two\n\n> [!note] T\n> body\n\nend`;
   it.each([0, DEL_DOC.length])("property: deleting [min, max] of each sampled pair, from a cursor at %i, equals a fresh build of the result", (cursor) => {
     const doc = DEL_DOC;
-    const sweep: SweepTally = { total: 0, skipped: 0 };
     const start = makeState(doc, cursor);
     const positions = new Set<number>([0, 1, doc.length - 1, doc.length]);
     for (let i = 0; i <= doc.length; i += 8) positions.add(i);
@@ -450,10 +426,9 @@ describe("blockWidgetsField", () => {
     for (const a of list) {
       for (const b of list) {
         if (b <= a) continue;
-        expectChangeMatchesFresh(start, { from: a, to: b }, `delete ${a}-${b} from cursor ${cursor}`, sweep);
+        expectChangeMatchesFresh(start, { from: a, to: b }, `delete ${a}-${b} from cursor ${cursor}`);
       }
     }
-    expectSkipBudget(sweep, `deletion sweep (cursor ${cursor})`);
   });
 
   it("deleting a table's last row (cursor elsewhere) keeps a widget for the shortened table", () => {
@@ -483,13 +458,11 @@ describe("blockWidgetsField", () => {
     const doc = BE_DOC;
     const list: number[] = [];
     for (let d = -12; d <= 3; d += 1) if (end + d >= 0 && end + d <= doc.length) list.push(end + d);
-    const sweep: SweepTally = { total: 0, skipped: 0 };
     const st = makeState(doc, cursor);
     for (const a of list) {
-      for (const ins of ["\n", "\n> [!tip] x\n"]) expectChangeMatchesFresh(st, { from: a, insert: ins }, `insert ${JSON.stringify(ins)} at ${a}`, sweep);
-      for (const b of list) if (b > a && b - a <= 8) expectChangeMatchesFresh(st, { from: a, to: b }, `delete ${a}-${b}`, sweep);
+      for (const ins of ["\n", "\n> [!tip] x\n"]) expectChangeMatchesFresh(st, { from: a, insert: ins }, `insert ${JSON.stringify(ins)} at ${a}`);
+      for (const b of list) if (b > a && b - a <= 8) expectChangeMatchesFresh(st, { from: a, to: b }, `delete ${a}-${b}`);
     }
-    expectSkipBudget(sweep, `block-end sweep (end ${end}, cursor ${cursor})`);
   });
 
   // ---- partial reparses (task #109) ----
@@ -529,8 +502,7 @@ describe("blockWidgetsField", () => {
       total += 1;
       const s2 = updateWithPartialParse(base, { from: at, insert });
       if (!syntaxTreeAvailable(s2, s2.doc.length)) partials += 1;
-      ensureSyntaxTree(s2, s2.doc.length, 5000);
-      const s3 = s2.update({}).state; // the completion transaction: no change, tree identity differs
+      const s3 = parsed(s2); // the completion transaction: no change, tree identity differs
       const fresh = s3.update({ effects: setResolutions.of([]) }).state;
       expect(shapeOf(s3), `insert ${JSON.stringify(insert)} at ${at}`).toEqual(shapeOf(fresh));
     }
@@ -549,8 +521,7 @@ describe("blockWidgetsField", () => {
       const s2 = updateWithPartialParse(base, { from: at, insert });
       if (!syntaxTreeAvailable(s2, s2.doc.length)) partials += 1;
       const rebuilt = s2.update({ effects: setResolutions.of([]) }).state;
-      ensureSyntaxTree(rebuilt, rebuilt.doc.length, 5000);
-      const s3 = rebuilt.update({}).state;
+      const s3 = parsed(rebuilt);
       const fresh = s3.update({ effects: setResolutions.of([]) }).state;
       expect(shapeOf(s3), `insert ${JSON.stringify(insert)} at ${at}`).toEqual(shapeOf(fresh));
     }
@@ -577,7 +548,7 @@ describe("blockWidgetsField", () => {
   it("a finished parse keeps examined at the document end", () => {
     const doc = `intro\n\n${TABLE}\n\nend`;
     const s0 = makeState(doc, 0);
-    const s1 = s0.update({ changes: { from: 2, insert: "x" }, selection: { anchor: 3 } }).state;
+    const s1 = parsed(s0.update({ changes: { from: 2, insert: "x" }, selection: { anchor: 3 } }).state);
     expect(s1.field(blockWidgetsField).examined).toBe(s1.doc.length);
   });
 });

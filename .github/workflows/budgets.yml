@@ -233,6 +233,19 @@ jobs:
           name: prf03-save-to-index
           path: bench/out/budgets/
           if-no-files-found: ignore
+      # ADR-0022 Amendment 5: the save cost of ix_links_tag, measured here because the
+      # condition is Windows's too. Report-only, after the asserted measurement and its
+      # upload, so it disturbs neither: it cannot turn this job red. The PASS or MISS of
+      # "Before merge" item 4 is read from its log.
+      - name: Save cost of the tag index (report-only)
+        id: tag_save
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 30
+        run: cargo run --release -p budget --bin p2-tag-save
+      - name: The tag-index measurement did not complete
+        if: ${{ !cancelled() && steps.tag_save.outcome != 'success' }}
+        run: echo "::warning::p2-tag-save DID NOT COMPLETE. This is not a pass."
 
   prf01-cold-start:
     name: "NFR-PRF-01 · scale independence on the Serat term; the two aggregates reported"

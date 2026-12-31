@@ -4,7 +4,8 @@
 //! `links` alone, the split of field joins into early and late, and the grouped pass
 //! for rollups that run before the limit.
 //!
-//! The small fixture runs with the workspace tests. The benchmark vault runs on demand:
+//! The small fixtures run with the workspace tests. The benchmark vault, and its tagged
+//! variant (task #347, `budget::tag_overlay`), run on demand:
 //!
 //! ```text
 //! cargo test --release -p budget --test lowering_diff -- --ignored --nocapture
@@ -131,6 +132,20 @@ const QUERIES: &[&str] = &[
     "from type:{type} select title, status, owner, due, est sort status",
     // The early fields of a task's note, joined once per note.
     "from tasks where not done select text, note.title, note.status sort note.status",
+    // Task #338: the notes drive. Done tasks, both directions, and task conditions.
+    "from tasks where done select text, note.status sort note.status desc",
+    "from tasks where not done and text != \"one\" select text, note.status sort note.status",
+    "from tasks where not done and text = \"seven\" select text, note.status sort note.status",
+    "from tasks where due = 1999-01-01 select text, note.status sort note.status",
+    "from tasks where done and text = \"eight\" select text, note.status sort note.status",
+    "from tasks where due >= 2026-03-01 and due < 2026-03-08 select text, due, note.status \
+     sort note.status, due",
+    "from tasks where due != 2026-03-02 and contains(text, \"o\") select text, note.status \
+     sort note.status",
+    "from tasks where not done and due >= 2026-03-01 and note.status = \"active\" \
+     select text, note.status sort note.status",
+    "from tasks where text = \"seven\" or note.status = \"done\" select text, note.status \
+     sort note.status",
     "from tasks select text, done, note.status, note.owner sort note.status desc, due",
     "from tasks where not done and note.status = \"active\" select text, note.owner",
     "from tasks where note.status != \"done\" select text, note.due sort note.owner, text",
@@ -291,7 +306,8 @@ fn the_lowered_statement_returns_the_rows_of_the_general_one() {
             "f/a.md",
             "---\ntype: project\nstatus: active\ndue: 2026-01-02\nowner: Ada\nest: 0.1\n---\n\
              [[f/b]] [[f/b]] [[f/a]] [[paired.pdf]] [[paired.pdf.md]] [[lone.pdf]] \
-             [[Nobody]] #t\n- [ ] one [est:: 0.1]\n- [ ] two [est:: 0.2]\n- [x] three [est:: 0.3]\n",
+             [[Nobody]] #t\n- [ ] one [due:: 2026-03-02] [est:: 0.1]\n\
+             - [ ] two [due:: 2026-03-07] [est:: 0.2]\n- [x] three [est:: 0.3]\n",
         ),
         (
             "f/b.md",
@@ -306,7 +322,8 @@ fn the_lowered_statement_returns_the_rows_of_the_general_one() {
         ("paired.pdf", "%PDF"),
         (
             "paired.pdf.md",
-            "---\nstatus: active\nest: 0.7\n---\n[[f/a]] [[paired.pdf]]\n",
+            // Its tasks are listed under the asset's path.
+            "---\nstatus: active\nest: 0.7\n---\n[[f/a]] [[paired.pdf]]\n- [ ] seven\n- [x] eight\n",
         ),
         // No link to or from it.
         (
@@ -457,5 +474,373 @@ fn the_two_statements_agree_over_the_benchmark_vault() {
             println!("{:6} rows  disturbed {disturbed}  {text}", rows.len());
         }
         println!("disturbed {disturbed}: {compared} queries, {early} with a grouped pass");
+    }
+}
+
+/// Tag sources (task #347; NFR-PRF-05, FR-STR-06): every place a tag can stand, the
+/// sources `or` can join to it, and `not`. `{tag}` is a tag with subtags.
+const TAG_QUERIES: &[&str] = &[
+    "from #{tag} select title, status",
+    "from #{tag}/sub select title, status",
+    "from #absent select title, status",
+    "from not #{tag} select title, status",
+    "from #{tag} where status = \"active\" select title",
+    "from #{tag} where due = 2026-03-05 select title, status",
+    "from #{tag} and folder:\"{folder}\" select title",
+    "from #{tag} or type:{type} select title, status sort status",
+    "from #{tag} or backlinks([[{hub}]]) select title, status",
+    "from #{tag} or outlinks([[{hub}]]) select title",
+    "from #{tag} or folder:\"{folder}\" select title, status",
+    "from #{tag} or #permanent or type:{type} select title, status",
+    "from type:{type} and not #{tag} select title, status",
+    "from tasks in #{tag} select text, note.title sort note.title",
+    "from tasks in not #{tag} where not done select text, note.title",
+    "from tasks where not done and note.file.tags has #{tag} select text, due sort due",
+    "from notes where file.tags has #{tag} select title, file.tags",
+    // Task #349: the tags of an `or` are looked for together, each in the body and in
+    // the frontmatter.
+    "from #hotel or #{tag}/sub or #absent select title",
+    "from not (#hotel or #{tag}/sub) select title",
+    "from (#hotel or #{tag}/sub) and folder:\"{folder}\" select title",
+    "from #hot-x or folder:\"{folder}\" or #{tag} select title",
+    "from tasks in #hotel or #{tag} select text",
+    // Task #349: tag conditions on the note of a task.
+    "from tasks where note.file.tags has #{tag} select text",
+    "from tasks where done and note.file.tags has #{tag} select text, note.title \
+     sort note.title",
+    "from tasks where not note.file.tags has #{tag} and not done select text",
+    "from tasks where not done and (note.file.tags has #hotel or note.file.tags has #{tag}) \
+     select text, due sort due",
+    "from tasks where note.file.tags has #{tag} and text != \"one\" select text",
+    "from #{tag} and #permanent select title",
+    "from #{tag} and #hotel select title",
+    "from tasks in #{tag} and #{tag}/sub select text",
+    "from tasks in #{tag} where note.file.tags has #permanent select text",
+    // Task #349: each kind of `in` source beside a tag of the note.
+    "from tasks in notes where note.file.tags has #{tag} select text",
+    "from tasks in not type:{type} where note.file.tags has #{tag} select text",
+    "from tasks in #{tag} where note.file.tags has #{tag} select text",
+    "from tasks in #{tag} or type:{type} where note.file.tags has #{tag} select text",
+    "from tasks in type:{type} where note.file.tags has #{tag} select text",
+    "from tasks in folder:\"{folder}\" where note.file.tags has #{tag} select text",
+    "from tasks in backlinks([[{hub}]]) where note.file.tags has #{tag} select text",
+    "from tasks in outlinks([[{hub}]]) where note.file.tags has #{tag} select text",
+    "from tasks in #{tag} and type:{type} where note.file.tags has #{tag} select text",
+];
+
+/// The `file.path` of every row of a source.
+fn paths(vault: &Vaulted, source: &str) -> std::collections::BTreeSet<String> {
+    let (rows, _) = same(vault, &format!("from {source} select file.path"));
+    rows.iter()
+        .map(|r| match &r[4] {
+            Value::Text(path) => path.clone(),
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+/// What `or` and `not` must do with a tag, whatever the tag matches.
+fn set_algebra(vault: &Vaulted, tag: &str, hub: &str, folder: &str) {
+    let tagged = paths(vault, &format!("#{tag}"));
+    assert!(!tagged.is_empty(), "#{tag} matches nothing");
+    for other in [
+        "type:project".to_owned(),
+        format!("backlinks([[{hub}]])"),
+        format!("folder:\"{folder}\""),
+    ] {
+        let union: std::collections::BTreeSet<String> =
+            tagged.union(&paths(vault, &other)).cloned().collect();
+        assert_eq!(
+            paths(vault, &format!("#{tag} or {other}")),
+            union,
+            "{other}"
+        );
+    }
+    let not = paths(vault, &format!("not #{tag}"));
+    assert!(tagged.is_disjoint(&not), "#{tag}");
+    let all = paths(vault, &format!("#{tag} or not #{tag}"));
+    assert_eq!(
+        tagged
+            .union(&not)
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>(),
+        all
+    );
+}
+
+#[test]
+fn the_two_statements_agree_on_tag_sources() {
+    let vault = tempfile::tempdir().expect("vault");
+    let index = tempfile::tempdir().expect("index");
+    let fifty: String = (0..50).map(|i| format!("#many-{i} ")).collect();
+    let two_hundred: String = (0..200).map(|i| format!("#many-{i} ")).collect();
+    let (fifty, two_hundred) = (format!("#hot {fifty}\n"), format!("{two_hundred}#hot\n"));
+    // Many tasks in one note, few of them open.
+    let many: String = (0..60)
+        .map(|i| format!("- [{}] task {i}\n", if i % 20 == 0 { " " } else { "x" }))
+        .collect();
+    let many = format!("#hot\n{many}");
+    let files: &[(&str, &str)] = &[
+        ("g/many.md", &many),
+        (
+            "_types/project.md",
+            "---\ntype: type\nname: project\nfields:\n  - name: status\n    type: text\n  \
+             - name: due\n    type: date\n---\n",
+        ),
+        // The tag's place.
+        ("f/inline.md", "#hot\n"),
+        ("f/front.md", "---\ntags: [hot]\nstatus: active\n---\n"),
+        ("f/both.md", "---\ntags:\n  - Hot\n---\n#hot #Hot #hot\n"),
+        ("f/task.md", "- [ ] one #hot\n- [x] two\n"),
+        // Capitals only, so that each arm has to fold.
+        ("f/capital.md", "#Hot\n"),
+        ("f/capital-front.md", "---\ntags: [Hot]\n---\n"),
+        ("paired.pdf", "%PDF"),
+        ("paired.pdf.md", "#hot\n- [ ] three\n"),
+        ("lone.pdf", "%PDF"),
+        ("lone.pdf.md", "---\ntags: [hot/sub]\n---\n"),
+        // The edges of the subtag range.
+        ("g/sub.md", "#hot/sub\n- [ ] four\n"),
+        ("g/deeper.md", "#hot/sub/x\n"),
+        ("g/near.md", "#hot-x #hotel #hot0\n- [ ] five\n"),
+        // Not tags.
+        ("hot.md", "A note named as the tag is.\n"),
+        (
+            "g/links.md",
+            "[[hot]] [[nowhere/hot]] [[hot/sub]] `#hot`\n\n```\n#hot\n```\n",
+        ),
+        // Linked, typed and tagged in every mix.
+        (
+            "g/project.md",
+            "---\ntype: project\ndue: 2026-03-05\n---\n[[f/inline]] #permanent\n",
+        ),
+        (
+            "g/tagged-project.md",
+            "---\ntype: project\ndue: 2026-03-05\n---\n#hot [[g/links]]\n- [ ] six\n",
+        ),
+        ("g/fifty.md", &fifty),
+        ("g/two-hundred.md", &two_hundred),
+    ];
+    for (path, text) in files {
+        let full = vault.path().join(path);
+        std::fs::create_dir_all(full.parent().expect("parent")).expect("dirs");
+        std::fs::write(full, text).expect("write");
+    }
+    let built = indexed(vault.path(), index.path());
+    let fill = |query: &str| filled(query, "g", "f/inline", "project").replace("{tag}", "hot");
+    // Written by hand from the fixture: both statements share the tag condition, so
+    // comparing them cannot see a fault in it.
+    let under_hot = ["g/deeper.md", "g/sub.md", "lone.pdf"];
+    let hot = [
+        "f/both.md",
+        "f/capital-front.md",
+        "f/capital.md",
+        "f/front.md",
+        "f/inline.md",
+        "f/task.md",
+        "g/deeper.md",
+        "g/fifty.md",
+        "g/many.md",
+        "g/sub.md",
+        "g/tagged-project.md",
+        "g/two-hundred.md",
+        "lone.pdf",
+        "paired.pdf",
+    ];
+    let not_hot = [
+        "_types/project.md",
+        "g/links.md",
+        "g/near.md",
+        "g/project.md",
+        "hot.md",
+    ];
+    let set = |of: &[&str]| -> std::collections::BTreeSet<String> {
+        of.iter().map(|p| (*p).to_owned()).collect()
+    };
+    let check = |target_deleted: bool| {
+        let mut without = set(&not_hot);
+        if target_deleted {
+            without.remove("hot.md");
+        }
+        assert_eq!(paths(&built, "#hot"), set(&hot));
+        assert_eq!(paths(&built, "#HOT"), set(&hot));
+        assert_eq!(paths(&built, "#hot/sub"), set(&under_hot));
+        assert_eq!(paths(&built, "not #hot"), without);
+        for query in TAG_QUERIES {
+            let (every, _) = same(&built, &fill(query));
+            for cap in SMALL_CAPS {
+                let (rows, _) = same_capped(&built, &fill(query), cap);
+                let kept = every.len().min(cap as usize + 1);
+                assert_eq!(rows, every[..kept], "cap {cap}: {query}");
+            }
+        }
+        set_algebra(&built, "hot", "f/inline", "g");
+    };
+    check(false);
+    // `[[hot]]` was resolved; without its target it is an unresolved link named as the
+    // tag is.
+    built
+        .conn
+        .execute_batch("DELETE FROM notes WHERE path = 'hot.md'")
+        .expect("delete");
+    check(true);
+}
+
+/// The `tags` field's edges (ADR-0022 Amendment 6): case, a letter outside ASCII, and
+/// each end of the subtag range. The expected rows are written by hand, since both
+/// statements share the tag condition.
+#[test]
+fn a_frontmatter_tag_matches_it_and_its_subtags_only() {
+    let vault = tempfile::tempdir().expect("vault");
+    let index = tempfile::tempdir().expect("index");
+    for (name, tag) in [
+        ("exact", "edge"),
+        ("capitals", "EDGE"),
+        ("slash", "edge/"),
+        ("sub", "edge/a"),
+        ("sub-capitals", "Edge/A"),
+        ("zero", "edge0"),
+        ("hyphen", "edge-x"),
+        ("longer", "edgex"),
+        ("shorter", "edg"),
+        ("umlaut", "\u{dc}ber"),
+        ("umlaut-sub", "\u{dc}BER/x"),
+        ("umlaut-small", "\u{fc}ber"),
+    ] {
+        let text = format!("---\ntags: [\"{tag}\"]\n---\n- [ ] one\n");
+        std::fs::write(vault.path().join(format!("{name}.md")), text).expect("write");
+    }
+    let built = indexed(vault.path(), index.path());
+    for (tag, expected) in [
+        (
+            "edge",
+            &["capitals", "exact", "slash", "sub", "sub-capitals"][..],
+        ),
+        ("EdGe/a", &["sub", "sub-capitals"]),
+        ("\u{dc}ber", &["umlaut", "umlaut-sub"]),
+        ("\u{fc}ber", &["umlaut-small"]),
+    ] {
+        let expected: std::collections::BTreeSet<String> =
+            expected.iter().map(|n| format!("{n}.md")).collect();
+        for source in [
+            format!("#{tag}"),
+            format!("#{tag} or #absent"),
+            format!("notes and #{tag}"),
+        ] {
+            assert_eq!(paths(&built, &source), expected, "{source}");
+        }
+        let (rows, _) = same(
+            &built,
+            &format!("from tasks where note.file.tags has #{tag} select note.file.path"),
+        );
+        assert_eq!(rows.len(), expected.len(), "#{tag} on tasks");
+    }
+}
+
+/// The fixture cases of ADR-0022 Amendment 5 hold on the tagged variant.
+fn holds_the_cases(conn: &Connection) {
+    let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).expect(sql) };
+    let notes = count("SELECT count(*) FROM notes WHERE kind = 'note'");
+    let with = |tag: &str| {
+        count(&format!(
+            "SELECT count(DISTINCT src_note) FROM links WHERE kind = 'tag' AND dst_fold = '{tag}'"
+        ))
+    };
+    assert!(with("hot") * 2 >= notes, "{} of {notes}", with("hot"));
+    assert!((400..600).contains(&with("seldom")), "{}", with("seldom"));
+    assert_eq!(with("absent"), 0);
+    for tag in ["hot/sub", "hot/sub/x", "hot-x", "hotel", "hot0"] {
+        assert!(with(tag) > 50, "{tag}");
+    }
+    let unresolved = count("SELECT count(*) FROM links WHERE dst_note IS NULL AND kind <> 'tag'");
+    let links = count("SELECT count(*) FROM links");
+    assert!(unresolved * 6 >= links, "{unresolved} of {links}");
+    for (what, sql) in [
+        (
+            "#Hot beside #hot",
+            "SELECT count(*) FROM links a JOIN links b ON b.src_note = a.src_note
+              AND b.kind = 'tag' AND b.dst_path = 'hot'
+              WHERE a.kind = 'tag' AND a.dst_path = 'Hot'",
+        ),
+        (
+            "frontmatter only",
+            "SELECT count(*) FROM fields f WHERE key = 'tags' AND val_text = 'hot' AND NOT EXISTS
+              (SELECT 1 FROM links l WHERE l.src_note = f.note_id AND l.kind = 'tag'
+                 AND l.dst_fold = 'hot')",
+        ),
+        (
+            "frontmatter and inline",
+            "SELECT count(*) FROM fields f JOIN links l ON l.src_note = f.note_id
+              WHERE f.key = 'tags' AND f.val_text = 'hot' AND l.kind = 'tag' AND l.dst_fold = 'hot'",
+        ),
+        (
+            "twice in one note",
+            "SELECT count(*) FROM (SELECT src_note FROM links
+              WHERE kind = 'tag' AND dst_path = 'hot' GROUP BY src_note HAVING count(*) > 1)",
+        ),
+        (
+            "[[hot]], unresolved",
+            "SELECT count(*) FROM links
+              WHERE kind = 'wiki' AND dst_path = 'hot' AND dst_note IS NULL",
+        ),
+        (
+            "[[hot/sub]]",
+            "SELECT count(*) FROM links WHERE kind = 'wiki' AND dst_path = 'hot/sub'",
+        ),
+        (
+            "#hot in a code span",
+            "SELECT count(*) FROM blocks WHERE kind = 'para' AND text LIKE 'Write %#hot% for it.%'",
+        ),
+        (
+            "#hot in a code fence",
+            "SELECT count(*) FROM blocks
+              WHERE kind = 'code' AND trim(text, char(10) || char(13)) = '#hot'",
+        ),
+        (
+            "on a task line",
+            "SELECT count(*) FROM tasks WHERE text LIKE '%#hot%'",
+        ),
+        (
+            "in a sidecar",
+            "SELECT count(*) FROM links l JOIN notes n ON n.sidecar_path IS NULL
+              AND n.id = l.src_note WHERE l.kind = 'tag' AND n.path LIKE 'assets/%.md'",
+        ),
+    ] {
+        assert!(count(sql) > 0, "{what}");
+    }
+    let from_code = count(
+        "SELECT count(*) FROM links l JOIN blocks b ON b.id = l.src_block
+          WHERE l.kind = 'tag' AND b.kind = 'code'",
+    );
+    assert_eq!(from_code, 0, "a tag read from code");
+    for (path, tags) in [("overlay/fifty.md", 50), ("overlay/two-hundred.md", 200)] {
+        let held = count(&format!(
+            "SELECT count(*) FROM links l JOIN notes n ON n.id = l.src_note
+              WHERE l.kind = 'tag' AND n.path = '{path}'"
+        ));
+        assert_eq!(held, tags, "{path}");
+    }
+}
+
+#[test]
+#[ignore = "builds and indexes the tagged 20k variant; run it with --release"]
+fn the_two_statements_agree_over_the_tagged_variant() {
+    let vault = budget::ensure_vault("20k").expect("vault");
+    let index = tempfile::tempdir().expect("index");
+    budget::tag_overlay::rebuild_20k(&vault.path, index.path()).expect("tagged variant");
+    let conn = schema::open(&index_path(index.path())).expect("open");
+    let registry = Registry::load(&conn).expect("registry");
+    let built = Vaulted { conn, registry };
+    holds_the_cases(&built.conn);
+    let one = |sql: &str| -> String { built.conn.query_row(sql, [], |r| r.get(0)).expect(sql) };
+    let folder = one("SELECT substr(path, 1, instr(path, '/') - 1) FROM notes
+          WHERE instr(path, '/') > 1 GROUP BY 1 ORDER BY count(*) DESC, 1 LIMIT 1");
+    let hub = one("SELECT substr(n.path, 1, length(n.path) - 3) FROM links l
+           JOIN notes n ON n.id = l.dst_note WHERE n.path LIKE '%.md'
+          GROUP BY n.id ORDER BY count(DISTINCT l.src_note) DESC, n.path LIMIT 1");
+    for query in TAG_QUERIES {
+        let text = filled(query, &folder, &hub, "project").replace("{tag}", "hot");
+        let (rows, _) = same(&built, &text);
+        println!("{:6} rows  tagged  {text}", rows.len());
     }
 }

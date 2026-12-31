@@ -22,6 +22,7 @@ pub mod env;
 pub mod gate;
 pub mod save_tags;
 pub mod subject;
+pub mod tag_overlay;
 pub mod trace;
 
 use env::Environment;
@@ -320,14 +321,19 @@ pub const SCALE_TOLERANCE: f64 = 0.20;
 /// (341.9 / 477.3 ms, against a window-painted p95 near 1,046 ms in the same log).
 ///
 /// # Errors
-/// A sentence naming both figures when it did.
+/// A sentence naming both figures when it did. It states what was measured and not why:
+/// two p95s cannot tell growth with the vault from a slow spell on the machine (task #355).
 pub fn assert_scale_independent(small_ms: f64, large_ms: f64) -> Result<(), String> {
     let ceiling = small_ms * (1.0 + SCALE_TOLERANCE);
     if large_ms <= ceiling {
         return Ok(());
     }
     Err(format!(
-        "the Serat term (p95) at 50,000 notes is {large_ms:.1} ms against {small_ms:.1} ms at 20,000          — {:.0}% growth, over the {:.0}% tolerance. Architecture §3.4 says nothing on the          critical path is proportional to vault size; something on it now is.",
+        "the Serat term (p95) at 50,000 notes is {large_ms:.1} ms against {small_ms:.1} ms at \
+         20,000: {:.0}% growth, over the {:.0}% tolerance. This is what was measured, not its \
+         cause. Architecture §3.4 says nothing on the critical path is proportional to vault \
+         size; a path that is would read like this, and so could slow launches that fell more \
+         on one arm than on the other.",
         (large_ms / small_ms - 1.0) * 100.0,
         SCALE_TOLERANCE * 100.0
     ))
@@ -2630,10 +2636,28 @@ pub struct ScaleSample {
     pub window_visible_ms: f64,
     /// The pre-split vault-usable aggregate. Reported, never asserted.
     pub vault_usable_ms: f64,
+    /// `P = P_load + P_builder + P_webview`. Listed on a FAIL, never asserted.
+    pub platform_term_ms: f64,
+    /// The window build inside `P`: `P_webview`, `WebviewWindowBuilder::build`. Listed on
+    /// a FAIL, never asserted.
+    pub window_build_ms: f64,
 }
 
 impl ScaleSample {
-    /// A sample whose three series are the same number.
+    /// The sample one launch's trace gives.
+    #[must_use]
+    pub fn from_trace(trace: &trace::StartupTrace) -> ScaleSample {
+        let terms = trace.terms();
+        ScaleSample {
+            serat_term_ms: terms.serat_term_ms(),
+            window_visible_ms: trace.window_visible_ms,
+            vault_usable_ms: trace.vault_usable_ms,
+            platform_term_ms: terms.platform_term_ms(),
+            window_build_ms: terms.p_webview_ms,
+        }
+    }
+
+    /// A sample whose series are all the same number.
     ///
     /// For tests about the pairing, the drift cancellation or the judgement --
     /// none of which are about *which* series is the subject. A test that is
@@ -2645,6 +2669,8 @@ impl ScaleSample {
             serat_term_ms: ms,
             window_visible_ms: ms,
             vault_usable_ms: ms,
+            platform_term_ms: ms,
+            window_build_ms: ms,
         }
     }
 }
@@ -2738,8 +2764,13 @@ pub fn equal_index_start(small: &Path, large: &Path) -> Result<IndexStartState, 
 }
 
 /// The asserted mark at two vault sizes, measured in interleaved pairs.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct ScaleCheck {
+    /// Each launch at the 20k vault, in pair order.
+    pub small_launches: Vec<ScaleSample>,
+    /// The same at the 50k vault. Pair `i` is `small_launches[i]` and `large_launches[i]`,
+    /// and [`small_arm_first`] says which of the two was launched first.
+    pub large_launches: Vec<ScaleSample>,
     /// Median at the 20k vault.
     pub small_ms: f64,
     /// Median at the 50k vault.
@@ -2807,6 +2838,11 @@ pub fn sign_test_p(pairs: usize, successes: usize) -> f64 {
     ((2.0 * tail) / total).min(1.0)
 }
 
+/// Whether pair `pair` (from 0) launches the 20k arm first. The leading arm alternates.
+fn small_arm_first(pair: usize) -> bool {
+    pair.is_multiple_of(2)
+}
+
 /// Measure the window-painted mark at both vault sizes, **interleaved**.
 ///
 /// Lifted out of `prf01-cold-start.rs` because P0 finding **F-81** was
@@ -2854,14 +2890,14 @@ where
     for i in 0..pairs {
         // Alternate which arm goes first, so any within-pair ordering effect —
         // a warm page cache, a thermal ramp — falls on both arms equally.
-        let (a, b) = if i % 2 == 0 {
+        let (a, b) = if small_arm_first(i) {
             (small_vault, large_vault)
         } else {
             (large_vault, small_vault)
         };
         let first = measure_one(a, i)?;
         let second = measure_one(b, i)?;
-        let (s, l) = if i % 2 == 0 {
+        let (s, l) = if small_arm_first(i) {
             (first, second)
         } else {
             (second, first)
@@ -2903,6 +2939,8 @@ where
             small_p95_ms: percentile_of(&pick(&small, |x| x.vault_usable_ms), 0.95),
             large_p95_ms: percentile_of(&pick(&large, |x| x.vault_usable_ms), 0.95),
         },
+        small_launches: small,
+        large_launches: large,
     })
 }
 
@@ -2931,10 +2969,13 @@ fn median_of(xs: &[f64]) -> f64 {
     percentile_of(xs, 0.50)
 }
 
-/// Turn a scale measurement into the line a gate report carries.
+/// Turn a scale measurement into the lines a gate report carries.
+///
+/// Both verdicts print the same evidence; a FAIL adds the Serat term of every launch in
+/// run order, so that slow launches can be seen where they fell (task #355).
 ///
 /// # Errors
-/// When the critical path grew with the vault.
+/// When the p95 grew by more than [`SCALE_TOLERANCE`] with the vault.
 pub fn judge_scale(check: &ScaleCheck) -> Result<String, String> {
     // The comparison is on p95, because that is the statistic the budget
     // asserts. The median and the sign test are reported beside it: they are
@@ -2942,15 +2983,35 @@ pub fn judge_scale(check: &ScaleCheck) -> Result<String, String> {
     // against NFR-PRF-01. Judging on the mean would under-detect on these
     // heavy-tailed distributions, and judging on the median alone would assert
     // something the budget does not care about.
-    assert_scale_independent(check.small_p95_ms, check.large_p95_ms)?;
-    Ok(format!(
-        "PASS  NFR-PRF-01 · scale independence\n  subject     the Serat term (ADR-0014 \
+    match assert_scale_independent(check.small_p95_ms, check.large_p95_ms) {
+        Ok(()) => Ok(format!(
+            "PASS  NFR-PRF-01 · scale independence\n{}",
+            scale_evidence(
+                check,
+                &format!(
+                    " — vault size does not inflate the mark beyond the {:.0}% tolerance \
+                     (§3.4). This bounds the effect; it does not claim there is none.",
+                    SCALE_TOLERANCE * 100.0
+                )
+            )
+        )),
+        Err(measured) => Err(format!(
+            "{measured}\n{}\n{}",
+            scale_evidence(check, ""),
+            launches_in_run_order(check)
+        )),
+    }
+}
+
+/// What both verdicts print. `reading` follows the paired figures.
+fn scale_evidence(check: &ScaleCheck, reading: &str) -> String {
+    format!(
+        "  subject     the Serat term (ADR-0014 \
          §Decision 3's S_pre+S_setup+S_shell+S_settle) — task #118 moved the assertion here \
          from window_visible_ms; §3.4 has the five grounds\n  Serat term p95 {:.1} ms at 20k, \
          {:.1} ms at 50k over {} interleaved pairs (median {:.1} / {:.1})\n  paired median \
-         difference {:+.1} ms, larger vault slower in {}/{} pairs, sign test p = {:.3} — vault \
-         size does not inflate the mark beyond the {:.0}% tolerance (§3.4). This bounds the \
-         effect; it does not claim there is none.\n  spread      the asserted series moved \
+         difference {:+.1} ms, larger vault slower in {}/{} pairs, sign test p = {:.3}{reading}\
+         \n  spread      the asserted series moved \
          {:.1}% within the 20k arm and {:.1}% within the 50k arm against a {:.0}% tolerance. \
          §3.4 requires this beside the verdict because the tolerance was sized against the \
          effect and never against this series' noise; a spread not comfortably inside it is a \
@@ -2967,7 +3028,6 @@ pub fn judge_scale(check: &ScaleCheck) -> Result<String, String> {
         check.larger_slower,
         check.pairs,
         check.sign_test_p,
-        SCALE_TOLERANCE * 100.0,
         check.small_spread_pct,
         check.large_spread_pct,
         SCALE_TOLERANCE * 100.0,
@@ -2980,7 +3040,36 @@ pub fn judge_scale(check: &ScaleCheck) -> Result<String, String> {
         check.vault_usable.large_p95_ms,
         check.vault_usable.growth_pct(),
         check.index_start.describe(),
-    ))
+    )
+}
+
+/// Each launch of the check, pair by pair, in the order launched: its Serat term and,
+/// apart from the asserted figure, its platform term and window build.
+fn launches_in_run_order(check: &ScaleCheck) -> String {
+    let mut out = "  launches    in ms, in run order (launch number within this check): the Serat \
+                   term, then after `|` the platform term (window build), neither part of the \
+                   asserted figure\n  read with   vault-driven contention can also land in the \
+                   platform term (§3.4), so a slow one there does not prove a slow machine"
+        .to_string();
+    let launches = check.small_launches.iter().zip(&check.large_launches);
+    for (pair, (small, large)) in launches.enumerate() {
+        let mut arms = [("20k", small), ("50k", large)];
+        if !small_arm_first(pair) {
+            arms.swap(0, 1);
+        }
+        let _ = write!(out, "\n    pair {:2}", pair + 1);
+        for (at, (arm, launch)) in arms.iter().enumerate() {
+            let _ = write!(
+                out,
+                "   #{:<2} {arm} {:7.1} | {:7.1} ({:6.1})",
+                2 * pair + 1 + at,
+                launch.serat_term_ms,
+                launch.platform_term_ms,
+                launch.window_build_ms,
+            );
+        }
+    }
+    out
 }
 
 /// Measure both vaults and judge the result, as one composable step.
@@ -3007,6 +3096,15 @@ where
     let (small, large) = vaults()?;
     let check = measure_scale_independence(&small, &large, iterations, index_start, measure)?;
     judge_scale(&check)
+}
+
+/// What the `FAIL` heading says when a launch failed. An absent application keeps its
+/// own message, which [`subject::absent_app_exit`] reads from its first words.
+fn launch_failed(error: String) -> String {
+    if error.starts_with(subject::APP_ABSENT_TAG) {
+        return error;
+    }
+    format!("a launch failed, so nothing was compared: {error}")
 }
 
 /// Architecture §3.4's load-bearing claim, measured and judged.
@@ -3044,14 +3142,9 @@ pub fn run_scale_check(iterations: usize) -> std::process::ExitCode {
                 // Task #118: three series off one spawn. The Serat term is
                 // asserted; the two aggregates are reported beside it. Same
                 // trace, same validation, no second measurement (F-446).
-                subject::cold_start_once(&vault.path, run).map(|trace| {
-                    let terms = trace.terms();
-                    ScaleSample {
-                        serat_term_ms: terms.serat_term_ms(),
-                        window_visible_ms: trace.window_visible_ms,
-                        vault_usable_ms: trace.vault_usable_ms,
-                    }
-                })
+                subject::cold_start_once(&vault.path, run)
+                    .map(|trace| ScaleSample::from_trace(&trace))
+                    .map_err(launch_failed)
             },
         )
     });
@@ -4134,6 +4227,8 @@ mod tests {
         // subject. This check reproduces 437's shape: Serat term +40%, aggregates flat and
         // near 1,000 ms (as in the log), so a message naming the aggregate is a wrong one.
         let check = ScaleCheck {
+            small_launches: vec![ScaleSample::flat(300.0); 20],
+            large_launches: vec![ScaleSample::flat(310.0); 20],
             small_ms: 300.0,
             large_ms: 310.0,
             small_p95_ms: 341.9,
@@ -4163,7 +4258,10 @@ mod tests {
         );
         assert!(err.contains("341.9 ms at 20,000"), "{err}");
         assert!(err.contains("40% growth"), "{err}");
-        assert!(!err.contains("window painted"), "{err}");
+        // The aggregates are in the evidence below (task #355), never in the statement
+        // of what failed.
+        let statement = err.lines().next().expect("a first line");
+        assert!(!statement.contains("window painted"), "{statement}");
         // And the converse: a flat Serat term passes whatever the aggregates did.
         let flat = ScaleCheck {
             large_p95_ms: 341.9,
@@ -4174,6 +4272,122 @@ mod tests {
             ..check
         };
         assert!(judge_scale(&flat).is_ok());
+    }
+
+    /// Task #355 (NFR-PRF-01, NFR-PRF-08): a FAIL shows what was measured, the same
+    /// evidence as a PASS and every launch in run order; a PASS lists no launches.
+    #[test]
+    fn a_scale_fail_prints_the_evidence_and_the_launches_in_run_order() {
+        let small = a_vault();
+        let mut large = a_vault();
+        large.notes = 50_000;
+        // The shape of run 52826203772: three launches in a row are slow, two of them
+        // at 50k, and two slow launches are enough to set a p95 of twenty.
+        let run = |slow: std::ops::RangeInclusive<usize>| {
+            let mut launch = 0;
+            let check = measure_scale_independence(
+                &small,
+                &large,
+                20,
+                IndexStartState::ColdBoth,
+                |_: &VaultUnderTest, _| {
+                    launch += 1;
+                    let slow = slow.contains(&launch);
+                    Ok(ScaleSample {
+                        platform_term_ms: if slow { 1_100.0 } else { 800.0 },
+                        window_build_ms: if slow { 660.0 } else { 440.0 },
+                        ..ScaleSample::flat(if slow { 430.0 } else { 300.0 })
+                    })
+                },
+            )
+            .expect("twenty pairs");
+            judge_scale(&check)
+        };
+        // Launches 2 to 4: pair 1's 50k, then pair 2 with its 50k arm first.
+        let fail = run(2..=4).expect_err("two slow launches at 50k set its p95");
+        let pass = run(2..=2).expect("one slow launch is below the p95 of twenty");
+        for evidence in [
+            "Serat term p95",
+            "interleaved pairs (median 300.0 / 300.0)",
+            "paired median difference +0.0 ms",
+            "sign test p = ",
+            "within the 20k arm",
+            "window painted p95",
+            "index state both arms started COLD",
+        ] {
+            assert!(fail.contains(evidence), "{evidence}: {fail}");
+            assert!(pass.contains(evidence), "{evidence}: {pass}");
+        }
+        assert!(
+            fail.contains("This is what was measured, not its cause."),
+            "{fail}"
+        );
+        assert!(!fail.contains("does not inflate"), "{fail}");
+        assert!(
+            fail.contains("neither part of the asserted figure"),
+            "{fail}"
+        );
+        assert!(fail.contains("does not prove a slow machine"), "{fail}");
+        assert!(
+            fail.contains(
+                "pair  1   #1  20k   300.0 |   800.0 ( 440.0)   #2  50k   430.0 |  1100.0 ( 660.0)"
+            ),
+            "{fail}"
+        );
+        assert!(
+            fail.contains("pair  2   #3  50k   430.0 |  1100.0 ( 660.0)   #4  20k   430.0"),
+            "{fail}"
+        );
+        assert!(
+            fail.contains("pair 20   #39 50k   300.0 |   800.0 ( 440.0)   #40 20k   300.0"),
+            "{fail}"
+        );
+        assert!(pass.starts_with("PASS"), "{pass}");
+        assert!(!pass.contains("launches"), "{pass}");
+    }
+
+    /// Task #355: the listed window build is `P_webview`, read from a trace's own marks,
+    /// and not `P_builder`.
+    #[test]
+    fn the_listed_launch_takes_its_window_build_from_the_webview_mark() {
+        // P_builder is 13 ms and P_webview 725 ms.
+        let sample = |visible: u32| {
+            let line = format!(
+                "{{\"t0_to_window_visible_ms\": {visible}.0, \"t0_to_vault_usable_ms\": 950.0, \
+                 \"t0_to_main_ms\": 41.0, \"t0_to_state_ready_ms\": 45.0, \
+                 \"t0_to_runtime_ready_ms\": 58.0, \"t0_to_setup_done_ms\": 90.0, \
+                 \"t0_to_window_created_ms\": 815.0, \"t0_source\": \"harness\", \
+                 \"profile\": \"release\", \"vault\": \"v\", \"last_open\": \"a.md\", \
+                 \"notes_walked\": null, \"schema_version\": 1}}"
+            );
+            ScaleSample::from_trace(&trace::StartupTrace::parse(&line).expect("valid trace"))
+        };
+        let check = measure_scale_independence(
+            &a_vault(),
+            &a_vault(),
+            1,
+            IndexStartState::WarmBoth,
+            |_, _| Ok(sample(900)),
+        )
+        .expect("one pair");
+        let listed = launches_in_run_order(&check);
+        // P = 41 + 13 + 725; S = 4 + 32 + 85 + 50.
+        assert!(
+            listed.contains("#1  20k   171.0 |   779.0 ( 725.0)"),
+            "{listed}"
+        );
+    }
+
+    /// Task #355: a failed launch is not reported as a comparison, and an absent
+    /// application keeps the message its exit code is read from.
+    #[test]
+    fn a_failed_launch_says_that_nothing_was_compared() {
+        assert_eq!(
+            launch_failed("no trace".to_owned()),
+            "a launch failed, so nothing was compared: no trace"
+        );
+        let absent = format!("{}build it", subject::APP_ABSENT_TAG);
+        assert_eq!(launch_failed(absent.clone()), absent);
     }
 
     #[test]
@@ -5545,6 +5759,8 @@ mod tests {
 
         // The shape a path proportional to vault size would produce.
         let grew = ScaleCheck {
+            small_launches: vec![ScaleSample::flat(300.0); 30],
+            large_launches: vec![ScaleSample::flat(750.0); 30],
             small_ms: 300.0,
             large_ms: 750.0,
             small_p95_ms: 300.0,
@@ -5653,6 +5869,8 @@ mod tests {
                     // 2.5x: the platform term did, which is not ours to gate.
                     window_visible_ms: if big { 3_750.0 } else { 1_500.0 },
                     vault_usable_ms: if big { 4_000.0 } else { 1_600.0 },
+                    platform_term_ms: 1_200.0,
+                    window_build_ms: 440.0,
                 })
             },
         )

@@ -368,6 +368,7 @@ fn limit_memory(_: &Child, _: u64) -> bool {
 }
 
 /// The niceness a worker runs at (ADR-0024 decision 4 item 2).
+#[cfg(target_os = "linux")]
 const WORKER_NICE: i32 = 10;
 
 /// Before it has input. A worker that could not be lowered still runs: this is about

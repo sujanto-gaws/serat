@@ -228,6 +228,7 @@ fn begin_bulk_load_drops_ix_links_unresolved_and_end_bulk_load_restores_it() {
     // once after the load.
     let names = [
         "ix_links_unresolved",
+        "ix_links_tag",
         "ix_links_src_block",
         "ix_fields_block",
         "ix_tasks_block",

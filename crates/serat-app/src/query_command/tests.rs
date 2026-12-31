@@ -252,7 +252,11 @@ fn a_compile_error_carries_its_code_and_range_in_bytes_and_utf16() {
 #[test]
 fn an_index_that_is_not_ready_and_no_vault_are_errors() {
     let open = Open::new();
-    std::fs::remove_file(open.database()).expect("remove");
+    open.state.release_index();
+    // Retried: on Windows a catch-up's short-lived reader may still hold the file.
+    wait_until("the index removed", || {
+        std::fs::remove_file(open.database()).is_ok()
+    });
     assert!(matches!(
         open.query("from notes"),
         Err(IpcError::IndexUnavailable {
