@@ -6,6 +6,7 @@ import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { createPinia } from "pinia";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { IndexStatus } from "@/ipc/generated/IndexStatus";
 import type { PaneIpcAdapter } from "@/ipc/paneAdapter";
 
 const handlers = vi.hoisted(() => new Map<string, (event: { payload: unknown }) => void>());
@@ -32,22 +33,22 @@ const { default: SearchPanel } = await import("@/panes/SearchPanel.vue");
 const { default: FileTree } = await import("@/tree/FileTree.vue");
 const { useHydrationStore } = await import("@/stores/hydration");
 
-const MAY_MISS = "Search may miss your newest changes";
+const MAY_MISS = "Search may miss some changes";
 const IS_BEHIND = "Search is behind";
 const SECOND =
-  "Search, backlinks and query blocks still work, but may show notes as they were before. Serat cannot update its index, a copy it makes from your notes.";
+  "Search, backlinks and query blocks still work, but may show a note as it was before, or leave it out. Serat could not put every change into its index, a copy it makes from your notes.";
 const CAUSES = {
   locked:
     "Another program is using the index, such as a virus scanner, a backup tool or a second Serat. Close it if you can. Serat catches up by itself when the index is free.",
   disk_full: "The disk is full. Make room, and Serat catches up by itself.",
   read_only: "Serat cannot write to the .serat folder in your vault. Once it can be written to, Serat catches up by itself.",
-  other: "The index is not taking changes. If this stays, open the vault again.",
+  other: "This may be one note or every change. If this stays, open the vault again. If it comes back, search may go on missing that change.",
 };
 const SAFE = "The notes Serat has saved are safe: the index is only a copy of them.";
 const SAFE_WRITING =
   "The notes Serat has saved are safe. Saving may fail too: if the status bar says a note is not saved, deal with that first.";
 const UNSAVED = "A note is not saved. See to that first, in the status bar, and do not close Serat before it is saved.";
-const IN_SEARCH = "Your newest changes may be missing. See the status bar.";
+const IN_SEARCH = "Some changes may be missing. See the status bar.";
 
 const READY = { kind: "ready", note_count: 12 };
 let wrapper: VueWrapper;
@@ -208,6 +209,21 @@ describe("search is behind", () => {
     await status({ ...counts, behind: "other" });
     expect(toggle().exists()).toBe(true);
     expect(strip()).toEqual(before);
+  });
+
+  it("TC-235: a status as the contract has it shows search behind and the unread notes, both", async () => {
+    await open();
+    const sent: IndexStatus = {
+      vault_id: "A",
+      state: { kind: "ready", note_count: 12 },
+      since_process_start_ms: 1,
+      behind: "other",
+      unread_notes: 3,
+    };
+    handlers.get("index://status")!({ payload: sent });
+    await flushPromises();
+    expect(toggle().get(".index-off-words").text()).toBe(IS_BEHIND);
+    expect(wrapper.get(".refused-count").text()).toContain("3 notes not read");
   });
 
   it("TC-236: one quiet line above the results and above No matches, which goes without them going", async () => {

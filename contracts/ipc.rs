@@ -474,9 +474,11 @@ pub struct IndexStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub unread_notes: Option<u32>,
-    /// Search is behind (task #423; FR-VLT-04, FR-NAV-02, NFR-USE-01): the index has not
-    /// taken in changes for 10 seconds, or is damaged, and still answers from what it
-    /// stored before. Present only while `state` is `Ready`; absent means it is not behind.
+    /// Search is behind (task #423; FR-VLT-04, FR-NAV-02, NFR-USE-01): changes on disk,
+    /// one note's or all of them, have not reached the index for 10 seconds, or the index
+    /// is damaged. Search, backlinks and queries still answer from what it stored before,
+    /// and may miss some changes. Says nothing about whether a note is saved. Present only
+    /// while `state` is `Ready`; absent means it is not behind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub behind: Option<BehindCause>,

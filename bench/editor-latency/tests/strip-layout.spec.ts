@@ -2044,8 +2044,8 @@ for (const scenario of ["clean", "notsaved", "all"] as const) {
       after.forEach((line, i) => expect(line.width, `${at}: ${line.words}`).toBeGreaterThanOrEqual(before[i].width - 0.5));
       const short = scenario !== "clean" || width < 720;
       await expect(toggle).toHaveAccessibleName(short ? "Search behind" : "Search is behind What to do");
-      await expect(toggle).toHaveAccessibleDescription("Search may miss your newest changes");
-      await expect(toggle).toHaveAttribute("title", /^Search may miss your newest changes/);
+      await expect(toggle).toHaveAccessibleDescription("Search may miss some changes");
+      await expect(toggle).toHaveAttribute("title", /^Search may miss some changes/);
       for (const part of short ? [".index-off-short"] : [".index-off-words", ".index-off-what"]) {
         expect(await uncut(page, `.index-behind ${part}`), `${at} ${part}`).toBe(true);
       }
@@ -2068,7 +2068,7 @@ for (const [width, height] of [[1280, 720], ...SMALL] as const) {
       await page.keyboard.press(key);
       await expect.poll(() => inside(page, "behind-panel", "behind-toggle"), { message: key }).toEqual([]);
       await expect(panel).toHaveRole("dialog");
-      await expect(panel).toHaveAccessibleName("Search may miss your newest changes");
+      await expect(panel).toHaveAccessibleName("Search may miss some changes");
       await page.keyboard.press("Escape");
       await expect(panel).toBeHidden();
       await expect(toggle).toBeFocused();

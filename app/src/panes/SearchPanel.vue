@@ -47,7 +47,7 @@ const props = withDefaults(
     indexState?: IndexState | null;
     /** `IndexStatus.unread_notes`; `null` = not counted. */
     unreadNotes?: number | null;
-    /** `IndexStatus.behind` is present (#423): results may miss the newest changes. */
+    /** `IndexStatus.behind` is present (#423): results may miss some changes. */
     behind?: boolean;
   }>(),
   { ipc: () => defaultPaneIpc, settleMs: 250, skeletonAfterMs: 150, notLocal: null, indexState: null, unreadNotes: null, behind: false },

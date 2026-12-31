@@ -37,14 +37,14 @@ export function paneLine(state: IndexState | null | undefined, off: string, buil
 /** The strip's words. */
 export const SEARCH_IS_BEHIND = "Search is behind";
 /** The panel's heading, and the description and `title` of the strip's button. */
-export const SEARCH_MAY_MISS = "Search may miss your newest changes";
+export const SEARCH_MAY_MISS = "Search may miss some changes";
 /** In the strip's place for both, below `layout.breakpoint-compact` and while a `not saved` line stands. */
 export const SEARCH_BEHIND_SHORT = "Search behind";
-export const BEHIND_SPOKEN = "Search may miss your newest changes.";
+export const BEHIND_SPOKEN = "Search may miss some changes.";
 export const CAUGHT_UP_SPOKEN = "Search has caught up.";
-export const BEHIND_IN_SEARCH = "Your newest changes may be missing. See the status bar.";
+export const BEHIND_IN_SEARCH = "Some changes may be missing. See the status bar.";
 export const BEHIND_BODY =
-  "Search, backlinks and query blocks still work, but may show notes as they were before. Serat cannot update its index, a copy it makes from your notes.";
+  "Search, backlinks and query blocks still work, but may show a note as it was before, or leave it out. Serat could not put every change into its index, a copy it makes from your notes.";
 export const BEHIND_UNSAVED =
   "A note is not saved. See to that first, in the status bar, and do not close Serat before it is saved.";
 export const BEHIND_CAUSE: Record<BehindCause, string> = {
@@ -52,7 +52,7 @@ export const BEHIND_CAUSE: Record<BehindCause, string> = {
     "Another program is using the index, such as a virus scanner, a backup tool or a second Serat. Close it if you can. Serat catches up by itself when the index is free.",
   disk_full: "The disk is full. Make room, and Serat catches up by itself.",
   read_only: "Serat cannot write to the .serat folder in your vault. Once it can be written to, Serat catches up by itself.",
-  other: "The index is not taking changes. If this stays, open the vault again.",
+  other: "This may be one note or every change. If this stays, open the vault again. If it comes back, search may go on missing that change.",
 };
 
 /** The line about the notes while none is unsaved. Where writing is what fails, saving may fail too. */
