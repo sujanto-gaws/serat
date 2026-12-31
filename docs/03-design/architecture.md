@@ -1406,7 +1406,7 @@ The owner ruled on 2026-09-08 that NFR-PRF-01 is re-baselined **with** the webvi
 
 The first three push the number the same way. **A re-baseline attested on this basis is a bounded claim and is written as one.** It is the bound on which NFR-PRF-01 was deliberately not re-baselined earlier; the ruling is to proceed, so the bound is recorded rather than resolved.
 
-##### What `S_shell` and `S_settle` are made of (ruled 2026-12-31, task #219, step 1; not built)
+##### What `S_shell` and `S_settle` are made of (ruled 2026-12-31, task #219, step 1; built, the owner's run not taken yet)
 
 On the owner's Linux desktop Serat's own part of a start is 1,130.8 ms (median of 20, 2026-11-26): `S_shell` 885 ms, `S_settle` 228 ms, Rust under 1 ms. `S_shell` is one number from the window being made to the paint mark, so nobody can say what to change. This step only splits the two. It serves NFR-PRF-01, NFR-PRF-08 and US-35 (RISK-016), under ADR-0014, ADR-0017 and ADR-0019. The 350 ms bind Windows only; Linux is reported.
 
@@ -1442,7 +1442,7 @@ The first contentful paint stays a separate value and is no point: WebKit gives 
 
 `S_settle` is cut in the same way by `tree_asked` (`open_tree` arrives), `root_sent` (Rust sends the root listing, with its source, `index` or `walk`), `root_applied` (the rows are in the page) and `tree_sent` (the page calls `mark_tree`). The source matters: if the index is not ready when the tree is asked for, the listing comes from the walk, and that waits for the paint.
 
-**One clock.** A page time becomes `timeOrigin + value`, and Rust turns that into time since `t0` with the wall-clock reading it already takes in `Startup::begin`. No clock is read a second time. Here the page's navigation start and WebKit's own load event on our clock differed by at most 1 ms in 12 of 13 starts, and by 8.5 ms in one, which the event's own way through the main loop can explain. WebKit rounds page times to 1 ms. Points must be in order: a step back of more than 2 ms drops the split of that start and says so, never the start itself. `navigation` may lie before `window_created` on Windows, where `build` waits for the process; the part is then 0. The same holds for tree points that lie before the paint.
+**One clock.** A page time becomes `timeOrigin + value`, and Rust turns that into time since `t0` with the wall-clock reading it already takes in `Startup::begin`. No clock is read a second time. Here the page's navigation start and WebKit's own load event on our clock differed by at most 1 ms in 12 of 13 starts, and by 8.5 ms in one, which the event's own way through the main loop can explain. WebKit rounds page times to 1 ms. Points must be in order: a step back of more than 2 ms drops the split of that start and says so, never the start itself. A smaller one gives a part of 0, and the file keeps the difference as measured beside it. `navigation` may lie before `window_created` on Windows, where `build` waits for the process; the part is then 0. The same holds for tree points that lie before the paint.
 
 **The trace and ADR-0014.** The points are extra optional fields (`t0_to_navigation_ms` and so on, `root_source`, `webview_version`). The seven marks, the seven terms, their sum and every check on them stay as they are, and `prf01-serat-term` does not read the new fields. The parts of a term add up to that term, taken from the same two marks. None of them is a budget, and `shell_process` is not moved to the platform's side here: whether Linux needs that is a change of ADR-0014 and a question for the owner, once it is measured there.
 
@@ -1455,10 +1455,14 @@ The first contentful paint stays a separate value and is no point: WebKit gives 
 | Here, or GitHub's Linux machines, with a virtual display | Whether all points arrive and in order. How `shell_load`, `shell_evaluate` and `shell_mount` change between two builds, run in turn on one machine. How much of them is the editor (a trial build without it, never merged) | The milliseconds of the owner's machine; anything of the graphics card (`shell_paint`), as a virtual display draws in software |
 | The owner's computer | The size of each part, the first start after a while, the graphics part, where the root listing comes from | Whether a later change helped: that would need a second run, which we do not ask for. It is read at the next gate run |
 
-**The owner's one run** is one command that writes one file: `prf01-cold-start-terms --split --out <file>`.
+**The owner's one run** is one command that writes one file: `bench/budget/owner-cold-start.sh`. It builds the two programs and calls `prf01-cold-start-terms --split --out serat-cold-start.json`.
 
 - It stops at once if the program is not a release build of the front end beside it, or the first start gives no split.
-- 20 starts of Serat, in turn with 20 of an empty page in the same kind of window. The empty page is the floor: what a start costs with no code of ours. It is a small program of its own under `bench/`, not a switch in Serat. The first start is listed apart.
+- **Three kinds of start in turn, 20 of each:** Serat as the gate starts it, with no index; Serat on a copy of the vault whose index is already built; and an empty page in the same kind of window.
+  - *The second kind is only reported.* It is the start a user has every day. In the first kind the root listing comes from the walk, so without the second the run could not say what `S_settle` is when the listing comes from the index. No budget, term or verdict reads it, the gate does not take it, and its figures begin with `indexed_`.
+  - *A start without a split is taken again,* at most three times, and counted. More than three failed starts end the run.
+  - *The machine rests directly before the first start,* after the vault, its copy and that copy's index are made, because the first start is one of the questions. At fbc7679 it still rests too early (review of #219, S1).
+- The empty page is the floor: what a start costs with no code of ours. It is a small program of its own under `bench/`, not a switch in Serat. The first start is listed apart.
 - The file has every point of every start, the median and p95 of each part, the environment before and after (`environment`), the WebKitGTK version, X11 or Wayland, the `WEBKIT_*` and `GDK_BACKEND` settings, the size of `boot.js` and `shell.css`, and the commit. It uses the generated 20k vault and holds no user name, host name or path.
 - It has run on GitHub's Linux machines first, and its file has been read by test-engineer, before the owner is asked.
 
@@ -2873,7 +2877,7 @@ A path in the Where column marked *(planned)* names a repo-ready file **that is 
 | Frontmatter values in full-text search: one block of values per note, with #379 in `INDEX_VERSION` 20 (#380, built) | §4.5 *Ruling (task #380)* | FR-STR-01, FR-NAV-02, US-09 |
 | Cold-start term split: the seven-term partition, the attribution rule, and which terms bind | §3.4 *The split*, ADR-0014, `crates/serat-app/src/startup.rs` | NFR-PRF-01, NFR-PRF-08, C-06, C-07 |
 | Scale independence: which series carries the 20,000-vs-50,000 assertion, and which is reported beside it | §3.4 *Ruling (task #118)*, ADR-0014 §Decision 3, `bench/budget/src/lib.rs` | NFR-PRF-01, NFR-PRF-08, C-06 |
-| What `S_shell` and `S_settle` are made of, and how it is measured on Linux (task #219, RISK-016, not built) | §3.4 *What `S_shell` and `S_settle` are made of*, ADR-0014, ADR-0019 | NFR-PRF-01, NFR-PRF-08, US-35 |
+| What `S_shell` and `S_settle` are made of, and how it is measured on Linux (task #219, RISK-016; built, the owner's run not taken yet) | §3.4 *What `S_shell` and `S_settle` are made of*, ADR-0014, ADR-0019 | NFR-PRF-01, NFR-PRF-08, US-35 |
 | The paint mark evidence: what makes `S_shell` non-forgeable, and which of its five properties are enforced, unenforced or demoted | §3.4 *The split*, ADR-0014 *(the four-property table and #106 closure)*, `app/src/startup.ts`, `crates/serat-app/src/startup.rs`, `bench/budget/src/trace.rs` | NFR-PRF-01, NFR-PRF-08, C-06 |
 | File tree: directory listings, two sources, the FR-VLT-01 interval and marks, open-path catch-up | §3.5, ADR-0015 | FR-VLT-01, FR-VLT-04, NFR-PRF-01, NFR-CMP-03 |
 | Index open check and rebuild trigger    | §3.4, schema/001_init.sql (index_meta), ADR-02 | NFR-REL-02                                                |
