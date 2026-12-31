@@ -199,6 +199,9 @@ export const useVaultStore = defineStore("vault", {
     refusedNames: null as number | null,
     /** `IndexStatus.not_local` (FR-VLT-12): files stored online only; `null` = absent (not counting). */
     notLocal: null as number | null,
+    /** `IndexStatus.unread_notes` (#402, US-05): notes Serat could not read, while the index is `Ready`; `null` =
+     * not counted (never zero, which means there are none). */
+    unreadNotes: null as number | null,
     /** An `index://status` event has been applied, so a late poll answer must not overwrite it. */
     statusEventSeen: false,
     /** The strip's transient messages, among them `saved <n> bytes`. */
@@ -223,6 +226,7 @@ export const useVaultStore = defineStore("vault", {
       if (opened.vault_id !== this.vaultId) {
         this.refusedNames = null; // another vault: the old count is not its count
         this.notLocal = null;
+        this.unreadNotes = null;
       }
       this.resetIndexSession(); // every open is a new session: its Rebuilding is an entry, its Ready is not an ending
       this.vaultId = opened.vault_id;
@@ -248,6 +252,7 @@ export const useVaultStore = defineStore("vault", {
       this.vaultOpen = false;
       this.refusedNames = null; // no vault, nothing to count
       this.notLocal = null;
+      this.unreadNotes = null;
       this.resetIndexSession();
       this.vaultRoot = null;
       this.openNote = null;
@@ -388,13 +393,14 @@ export const useVaultStore = defineStore("vault", {
     /** One entry for an `index://status` event and the late-subscriber poll alike (architecture 3.4): the state
      * text and the refused-names count, which is `null` when the status omits it (`None`: not counting yet, or
      * no vault open; never zero, FR-VLT-01). */
-    applyIndexStatus(status: Pick<IndexStatus, "state" | "refused_names" | "index_check_problems" | "extraction" | "not_local">, source: "event" | "poll") {
+    applyIndexStatus(status: Pick<IndexStatus, "state" | "refused_names" | "index_check_problems" | "extraction" | "not_local" | "unread_notes">, source: "event" | "poll") {
       // The poll is not ordered against events: once an event has spoken, its (newer) facts win.
       if (source === "poll" && this.statusEventSeen) return;
       if (source === "event") this.statusEventSeen = true;
       this.setIndexState(status.state);
       this.setRefusedNames(status.refused_names ?? null);
       this.notLocal = status.not_local ?? null;
+      this.unreadNotes = status.state.kind === "ready" ? (status.unread_notes ?? null) : null;
       this.extraction = status.extraction ?? null;
       this.setIndexCheckProblems(status.index_check_problems ?? null, status.state.kind);
     },

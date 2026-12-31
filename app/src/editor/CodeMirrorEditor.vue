@@ -46,6 +46,7 @@ import type { PreviewEmbeds } from "@/editor/Preview.vue";
 import { useHydrationStore } from "@/stores/hydration";
 import { minimalReplacement, patchesToChangeSet, planExternal, externalChangeSet } from "@/editor/reconcile";
 import { textFromString } from "@/editor/patches";
+import { byteOrderMark, fromDisk, newMarkFirst, startOfText } from "@/editor/byteOrderMark";
 import type { AppClosing } from "@/ipc/generated/AppClosing";
 import type { ClosingCancelled } from "@/ipc/generated/ClosingCancelled";
 import type { NotSavedCause } from "@/save/switchRefusalText";
@@ -175,8 +176,9 @@ async function performSave(explicit = false): Promise<SaveOutcome | null> {
   if (!buffer) return null;
   if (deleted.value) {
     // The note was deleted on disk (ADR-0016 §4): only the save command
-    // recreates it, never an idle or blur trigger.
-    if (!explicit) return null;
+    // recreates it, never an idle or blur trigger. Not during a switch either: once the new vault is installed, a
+    // write of this path would create the old note there.
+    if (!explicit || frozen) return null;
     const before = recreations.get(buffer);
     const recreated = recreateDeletedNote();
     recreations.set(buffer, Promise.all([before, recreated]).then(([done, now]) => done === true || now?.kind === "saved"));
@@ -420,7 +422,9 @@ function dispatchExternal(changes: ChangeSet): void {
   if (!view || changes.empty) return;
   suppressChangeTracking = true;
   try {
-    view.dispatch({ changes, annotations: Transaction.addToHistory.of(false) });
+    for (const step of newMarkFirst(view.state.doc, changes)) {
+      view.dispatch({ changes: step, annotations: [Transaction.addToHistory.of(false), fromDisk.of(true)] });
+    }
   } finally {
     suppressChangeTracking = false;
   }
@@ -637,7 +641,7 @@ async function takeTheirs(shown?: DiskText): Promise<boolean> {
   suppressChangeTracking = true;
   try {
     // History-recorded on purpose, and isolated so one undo reverts exactly this step.
-    view.dispatch({ changes: replacement, annotations: isolateHistory.of("full") });
+    view.dispatch({ changes: replacement, annotations: [isolateHistory.of("full"), fromDisk.of(true)] });
   } finally {
     suppressChangeTracking = false;
   }
@@ -875,6 +879,8 @@ function onClosingCancelled(cancelled: ClosingCancelled): void {
   if (cancelled.attempt !== closingAttempt || cancelled.attempt <= cancelledAttempt) return;
   cancelledAttempt = cancelled.attempt;
   thaw();
+  // "The caret stays" (editor.md): the focus goes back, unless something else has taken it meanwhile.
+  if (hadFocus && (document.activeElement === null || document.activeElement === document.body)) view?.focus();
   emit("closing-cancelled");
 }
 
@@ -1060,8 +1066,13 @@ const freezeCompartment = new Compartment();
 const darkCompartment = new Compartment();
 const FROZEN_EXTENSIONS: Extension = Prec.highest([EditorState.readOnly.of(true), EditorView.editable.of(false)]);
 
+/** Whether the note had the focus when it became read-only, which takes it away (`editable: false`). */
+let hadFocus = false;
+
 /** Read-only until `thaw` or the buffer is closed. */
 function freeze(): void {
+  // Not `view.hasFocus`, which is false while the folder dialog holds the window's.
+  if (!frozen) hadFocus = view !== null && view.root.activeElement === view.contentDOM;
   frozen = true;
   view?.dispatch({ effects: freezeCompartment.reconfigure(FROZEN_EXTENSIONS) });
 }
@@ -1119,6 +1130,7 @@ function buildExtensions(livePreview: boolean): Extension[] {
     // window would have no base to be a patch against (C-04, NFR-REL-01).
     EditorState.readOnly.of(!buffer),
     EditorView.editable.of(!!buffer),
+    byteOrderMark,
     seratMarkdown(),
     queryHost.of(queryBlocks),
     embeds ? embedHost.of(embeds) : [],
@@ -1279,7 +1291,7 @@ let loadToken = 0;
 
 /**
  * Replaces the whole editor state: new document, no undo history, selection
- * at 0. `view.setState` (not a dispatch) is what guarantees nothing of the
+ * at the start of the text (after a byte order mark). `view.setState` (not a dispatch) is what guarantees nothing of the
  * old document can be undone into the new one — a dispatched replacement
  * lands in CodeMirror's history, and Mod-z would then walk the document back
  * to "" or to the previous note's text, which `recordChange` would record as
@@ -1290,7 +1302,9 @@ function replaceState(text: string): void {
   if (!view) return;
   suppressChangeTracking = true;
   try {
-    view.setState(EditorState.create({ doc: text, extensions: buildExtensions(props.livePreview) }));
+    view.setState(
+      EditorState.create({ doc: text, selection: { anchor: startOfText(text) }, extensions: buildExtensions(props.livePreview) }),
+    );
   } finally {
     suppressChangeTracking = false;
   }
@@ -1343,8 +1357,11 @@ async function loadNote(text: string, path: string, baseHash: string): Promise<b
       // The same note was saved meanwhile: `text` was read before that, so the buffer is the newer of the two and
       // stays, with its undo history (#392). What any load clears is cleared.
       conflict.value = null;
-      deleted.value = false;
-      notice.value = null;
+      // A deletion reported during this load's own flush is newer than what was written: it stays, with its notice.
+      if (deletions === reported) {
+        deleted.value = false;
+        notice.value = null;
+      }
       comparing.value = null;
       blocked.value = false;
       markDirty();

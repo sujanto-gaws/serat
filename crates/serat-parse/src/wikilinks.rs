@@ -14,6 +14,8 @@
 //! a code span). The exclusion applies at a match's *start*: `[[a `b` c]]` still links,
 //! with the span inside the link text, because the link begins outside any span.
 
+use std::borrow::Cow;
+
 use serat_core::{ByteRange, Link, LinkKind, LinkTarget};
 
 /// A set of byte ranges, asked whether it covers an offset.
@@ -35,12 +37,20 @@ pub(crate) fn scan(text: &str, exclude: &[ByteRange]) -> Vec<Link> {
     let bytes = text.as_bytes();
     let mut links = Vec::new();
     let mut i = 0;
+    // Where the last tag ended: a `#` there opens the next one.
+    let mut tag_end = 0;
     while i < bytes.len() {
         if excluded(exclude, i) {
             i += 1;
             continue;
         }
+        // An escaped character opens nothing.
+        if bytes[i] == b'\\' && bytes.get(i + 1).is_some_and(u8::is_ascii_punctuation) {
+            i += 2;
+            continue;
+        }
         if bytes[i] == b'#'
+            && (i == tag_end || may_open_tag(&bytes[..i]))
             && let Some((tag, end)) = tag_at(bytes, i)
         {
             links.push(Link {
@@ -50,6 +60,7 @@ pub(crate) fn scan(text: &str, exclude: &[ByteRange]) -> Vec<Link> {
                 block_ord: None,
             });
             i = end;
+            tag_end = end;
             continue;
         }
         if bytes[i] == b'['
@@ -100,6 +111,17 @@ fn merged(exclude: &[ByteRange]) -> Vec<ByteRange> {
     out
 }
 
+/// Whether a `#` after `before` can open a tag (architecture §9.3, ruling for task
+/// #402). Not after an ASCII letter or digit, `/`, `&` or `](`, which is where the
+/// part after `#` in an address stands. A letter outside ASCII does not count: Chinese
+/// and Japanese are written without spaces.
+fn may_open_tag(before: &[u8]) -> bool {
+    let joined = before
+        .last()
+        .is_some_and(|&byte| byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'&'));
+    !joined && !before.ends_with(b"](")
+}
+
 /// A tag starting at `text[start]` (which is `#`), or `None` if what follows is not
 /// tag-shaped — most commonly an ATX heading (`# Heading`, a literal space right
 /// after `#`) or a bare `#` followed by a digit (Obsidian tags may not be entirely
@@ -129,15 +151,27 @@ fn bracket_link(text: &str, start: usize, embed: bool) -> Option<(Link, usize)> 
     let bytes = text.as_bytes();
     let inner_start = start + 2;
     let close = find_close(bytes, inner_start)?;
+    // A link written over a line break says the same with CRLF as with LF.
     let inner = &text[inner_start..close];
+    let inner = if inner.contains('\r') {
+        Cow::Owned(inner.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        Cow::Borrowed(inner)
+    };
     if inner.is_empty() {
         // An empty [[]] names nothing.
         return None;
     }
 
     let (target_part, alias) = match inner.split_once('|') {
-        Some((target, alias)) => (target, Some(alias.trim().to_owned())),
-        None => (inner, None),
+        // A table cell writes the pipe as `\|`, and that backslash is not part of the
+        // target. Outside a table it is read the same, so that moving a link in or
+        // out of one does not change what it names. The range stays the file's bytes.
+        Some((target, alias)) => (
+            target.strip_suffix('\\').unwrap_or(target),
+            Some(alias.trim().to_owned()),
+        ),
+        None => (&*inner, None),
     };
 
     let (note, heading, block_ref) = split_target(target_part.trim());
@@ -164,10 +198,11 @@ fn bracket_link(text: &str, start: usize, embed: bool) -> Option<(Link, usize)> 
 }
 
 /// The byte offset of the `]]` closing a wikilink opened at `inner_start`, if one
-/// exists before the text ends. Does not cross a blank line: two consecutive
-/// newlines end a wikilink search the same way they end a paragraph, so an
-/// unrelated `[[` early in a file cannot swallow everything after it looking for a
-/// `]]` that was never meant to close it.
+/// exists before the text ends. Does not cross a blank line, which ends a wikilink
+/// search as it ends a paragraph, so an unrelated `[[` early in a file cannot swallow
+/// everything after it looking for a `]]` that was never meant to close it. A line
+/// ends with LF, CRLF or a lone CR, and is blank if it holds nothing but spaces, tabs
+/// and the `>` of a quote (#397).
 ///
 /// A `[` before the `]]` also ends the search: that was not a wikilink (most often two
 /// adjacent single-bracket links, "[a][[b]]", which are comrak's). Ending there, and
@@ -175,20 +210,24 @@ fn bracket_link(text: &str, start: usize, embed: bool) -> Option<(Link, usize)> 
 /// openers that have another `[` between them (task #387).
 fn find_close(bytes: &[u8], inner_start: usize) -> Option<usize> {
     let mut i = inner_start;
-    let mut consecutive_newlines = 0;
+    // Whether the line so far is blank. The one the link opens on is not.
+    let mut blank = false;
     while i + 1 < bytes.len() {
         #[cfg(test)]
         tests::SEARCHED.with(|n| n.set(n.get() + 1));
         match bytes[i] {
             b'[' => return None,
             b']' if bytes[i + 1] == b']' => return Some(i),
-            b'\n' => {
-                consecutive_newlines += 1;
-                if consecutive_newlines >= 2 {
+            // The LF after it ends the line.
+            b'\r' if bytes[i + 1] == b'\n' => {}
+            b'\n' | b'\r' => {
+                if blank {
                     return None;
                 }
+                blank = true;
             }
-            _ => consecutive_newlines = 0,
+            b' ' | b'\t' | b'>' => {}
+            _ => blank = false,
         }
         i += 1;
     }
@@ -201,11 +240,16 @@ fn find_close(bytes: &[u8], inner_start: usize) -> Option<usize> {
 /// path resolves to nothing today (self-references are a later phase).
 fn split_target(target: &str) -> (String, Option<String>, Option<String>) {
     match target.split_once('#') {
-        Some((note, fragment)) if fragment.starts_with('^') => {
-            (note.to_owned(), None, Some(fragment[1..].to_owned()))
-        }
-        Some((note, fragment)) => (note.to_owned(), Some(fragment.to_owned()), None),
-        None => (target.to_owned(), None, None),
+        Some((note, fragment)) if fragment.starts_with('^') => (
+            note.trim_end().to_owned(),
+            None,
+            Some(fragment[1..].to_owned()),
+        ),
+        Some((note, fragment)) => (note.trim_end().to_owned(), Some(fragment.to_owned()), None),
+        None => match target.split_once('^') {
+            Some((note, id)) => (note.trim_end().to_owned(), None, Some(id.to_owned())),
+            None => (target.to_owned(), None, None),
+        },
     }
 }
 
@@ -291,6 +335,39 @@ mod tests {
             links[0].target.alias.as_deref(),
             Some("last week's meeting")
         );
+    }
+
+    /// Task #408: a table cell writes the alias's pipe as `\|`, and the backslash is no
+    /// part of the name. It is read so wherever the link stands.
+    #[test]
+    fn the_backslash_of_an_escaped_pipe_is_not_part_of_the_target() {
+        for (text, note, heading, block_ref, alias) in [
+            (r"[[Note\|name]]", "Note", None, None, Some("name")),
+            (r"![[x.png\|100]]", "x.png", None, None, Some("100")),
+            (r"[[N#H\|al]]", "N", Some("H"), None, Some("al")),
+            (r"[[N#^id\|al]]", "N", None, Some("id"), Some("al")),
+            (r"[[Note \|name]]", "Note", None, None, Some("name")),
+            // Only the one that escapes the pipe: the other belongs to the name.
+            (r"[[Note\\|name]]", r"Note\", None, None, Some("name")),
+            // With no alias no pipe is escaped, so a name may end in one.
+            (r"[[Note\]]", r"Note\", None, None, None),
+            // A backslash that does not stand before the pipe stays.
+            (r"[[Note\ |name]]", r"Note\", None, None, Some("name")),
+        ] {
+            let links = scan(text, &[]);
+            let target = &links[0].target;
+            assert_eq!(
+                (
+                    target.note.as_str(),
+                    target.heading.as_deref(),
+                    target.block_ref.as_deref(),
+                    target.alias.as_deref(),
+                ),
+                (note, heading, block_ref, alias),
+                "{text}"
+            );
+            assert_eq!(links[0].range, ByteRange::new(0, text.len()), "{text}");
+        }
     }
 
     #[test]
@@ -381,5 +458,51 @@ mod tests {
         let links = scan("[[note\n\nmore text]] and [[a real one]]", &[]);
         assert_eq!(links.len(), 1);
         assert_eq!(links[0].target.note, "a real one");
+    }
+
+    /// Each row of the ruling of task #415: what is written, and the links and tags
+    /// read from it as `note#heading^block`.
+    #[test]
+    fn an_escaped_bang_leaves_a_link_not_an_embed() {
+        assert_eq!(scan(r"\![[a]]", &[])[0].kind, LinkKind::Wikilink);
+    }
+
+    #[test]
+    fn escapes_block_ids_and_open_brackets_read_as_ruled() {
+        let rows: [(&str, &[&str]); 16] = [
+            (r"\[[a]]", &[]),
+            (r"\![[a]]", &["a"]),
+            (r"!\[[a]]", &[]),
+            (r"\#t", &[]),
+            (r"\\[[a]]", &["a"]),
+            (r"\\#t", &["t"]),
+            (r"| x\|[[a]] |", &["a"]),
+            (r"\\\[[a]]", &[]),
+            ("[[a^x]]", &["a^x"]),
+            ("[[a ^x]]", &["a^x"]),
+            ("[[a^x|al]]", &["a^x"]),
+            ("[[^x]]", &["^x"]),
+            ("[[a#b^x]]", &["a#b^x"]),
+            ("[[a^x#b]]", &["a^x#b"]),
+            ("[[a#^x]]", &["a^x"]),
+            ("[[a [[b]]", &["b"]),
+        ];
+        for (text, expected) in rows {
+            let read: Vec<String> = scan(text, &[])
+                .into_iter()
+                .map(|link| {
+                    let target = link.target;
+                    let mut read = target.note;
+                    if let Some(heading) = target.heading {
+                        read = format!("{read}#{heading}");
+                    }
+                    if let Some(block) = target.block_ref {
+                        read = format!("{read}^{block}");
+                    }
+                    read
+                })
+                .collect();
+            assert_eq!(read, expected, "{text:?}");
+        }
     }
 }

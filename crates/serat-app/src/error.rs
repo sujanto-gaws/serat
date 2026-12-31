@@ -32,6 +32,11 @@ pub fn from_vault_error(error: VaultError) -> IpcError {
         VaultError::MalformedHash { value } => IpcError::MalformedHash { value },
         VaultError::NotLocal { path, .. } => IpcError::NotLocal { path },
         VaultError::Io { path, message } => IpcError::Io { path, message },
+        // Only the vault thread's reads are stopped, and none of them answers a command.
+        VaultError::Stopped { path } => IpcError::Io {
+            path,
+            message: "the vault is closing".to_owned(),
+        },
         // An atomic write that failed left the original file intact (§6.1 step 5), so
         // there is nothing for the user to recover — it is an I/O failure with a better
         // message.

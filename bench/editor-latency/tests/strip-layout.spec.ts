@@ -13,8 +13,10 @@ const ORIGIN = "http://serat.test";
 
 /** `all`: every fact of the acceptance's "All of today's facts". `paged`: the same, with more online-only files
  * than one page holds. `notsaved`: the same, the write failing on
- * I/O. `clean`: index ready and the theme. `off`: `all` with the index unavailable (#394). */
-type Scenario = "all" | "paged" | "notsaved" | "clean" | "off" | "query" | "rows";
+ * I/O. `clean`: index ready and the theme. `off`: `all` with the index unavailable (#394). `unread`: `all` with notes
+ * Serat could not read as well (#402); `query`: a note with a query result. `bom`: a note that starts with a byte
+ * order mark, whose saves succeed (#428). */
+type Scenario = "all" | "paged" | "notsaved" | "clean" | "off" | "unread" | "query" | "rows" | "bom";
 
 /** Runs in the page before the bundle: the backend, as far as the strip needs it. */
 function mock(scenario: Scenario): void {
@@ -43,10 +45,18 @@ function mock(scenario: Scenario): void {
   if (facts) {
     Object.assign(status, { refused_names: 3, not_local: 2, extraction: { state: "off", reason: "confinement_unavailable" } });
   }
+  if (scenario === "unread") Object.assign(status, { unread_notes: 3 });
   const long = "a-single-unbroken-file-name-".repeat(5);
   const answers: Record<string, unknown> = {
     index_status: status,
     refused_names: [1, 2, 3, 4, 5, 6, 7, 8].map((i) => ({ path: `Notes/${long}${i}: next.md`, reason: "contains a `:`" })),
+    unread_notes_list: {
+      kind: "ready",
+      value: {
+        total: 3,
+        entries: ["parser_failed", "not_utf8", "not_readable"].map((reason, i) => ({ path: `Unread/${long}${i}.md`, reason })),
+      },
+    },
     not_local_list: {
       kind: "ready",
       value: { total: scenario === "paged" ? 1200 : 12, entries: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((i) => ({ path: `Projects/${long}${i}.pdf`, size: 123456789, kind: "pdf" })) },
@@ -71,6 +81,7 @@ function mock(scenario: Scenario): void {
   if (scenario === "query") {
     Object.assign(answers.read_file as object, { text: 'line 1\n\n```sq\ntable owner from "bench"\n```\n\nline 2\n' });
   }
+  if (scenario === "bom") Object.assign(answers.read_file as object, { text: "\uFEFF# Title\n\nbody\n" });
   let id = 0;
   const callbacks = new Map<number, (event: unknown) => void>();
   const listeners = new Map<string, number[]>();
@@ -99,6 +110,11 @@ function mock(scenario: Scenario): void {
       }
       if (scenario === "rows" && command === "read_file" && (args as any).args.path === "Far.md") throw { kind: "not_local", path: "Far.md", size: 120 };
       if (scenario === "rows" && command === "hydrate") return new Promise(() => {});
+      if (scenario === "bom" && command === "save_patch") {
+        const saves = (w.__saves ||= []) as unknown[];
+        saves.push((args as any).args);
+        return { path: "Note.md", hash: `s${saves.length}`, mtime_ms: 0, bytes: 0 };
+      }
       if (command === "save_patch" || command === "write_file") {
         // A long system message: the not-saved panel then needs more than a short window has.
         throw scenario === "notsaved"
@@ -129,7 +145,7 @@ async function resize(page: Page, width: number, height = 720): Promise<void> {
   await settled(page);
 }
 
-async function open(page: Page, scenario: Scenario, width: number): Promise<void> {
+async function serve(page: Page, scenario: Scenario, width: number): Promise<void> {
   await page.route(`${ORIGIN}/**`, (route) => {
     const file = path.join(DIST, decodeURIComponent(new URL(route.request().url()).pathname));
     return route.fulfill({ path: fs.existsSync(file) && fs.statSync(file).isFile() ? file : path.join(DIST, "index.html") });
@@ -137,6 +153,10 @@ async function open(page: Page, scenario: Scenario, width: number): Promise<void
   await page.addInitScript(mock, scenario);
   await page.setViewportSize({ width, height: 720 });
   await page.goto(`${ORIGIN}/index.html`);
+}
+
+async function open(page: Page, scenario: Scenario, width: number): Promise<void> {
+  await serve(page, scenario, width);
   await expect(page.getByTestId(scenario === "off" ? "index-off-toggle" : "index-state")).toHaveAttribute("title", /usable/);
   if (scenario === "clean") return;
 
@@ -144,7 +164,7 @@ async function open(page: Page, scenario: Scenario, width: number): Promise<void
   await expect(editor).toContainText("line 1");
   await editor.focus();
   await page.keyboard.press("x");
-  if (scenario === "all" || scenario === "paged" || scenario === "off" || scenario === "rows") {
+  if (scenario !== "notsaved" && scenario !== "query") {
     // A change on disk away from the typing, merged while the buffer is dirty: "Updated externally".
     await page.evaluate(() => {
       const at = { line: 60, col: 0 };
@@ -1011,6 +1031,72 @@ test("search off: the open panel stays inside the window as it narrows and widen
   }
 });
 
+// screens/unread-notes.md (#402; NFR-USE-01): the item shared by names and notes, and its panel with both.
+test("unread notes beside refused names: the strip stays usable, and reads Left out below the compact width", async ({ page }) => {
+  await open(page, "unread", 1280);
+  const button = page.getByTestId("refused-names");
+  for (const width of [1280, 960, 720, 719, 640, 400]) {
+    await resize(page, width);
+    const now = await strip(page);
+    expect(now.buttons, `the buttons at ${width}`).toEqual(BUTTONS);
+    expect(now.wrong, `at ${width}`).toEqual([]);
+    expect(await button.innerText(), `the item at ${width}`).toBe(width < 720 ? "Left out" : "3 names, 3 notes left out");
+    await expect(button).toHaveAttribute("title", "3 names, 3 notes left out");
+  }
+});
+
+for (const [width, height] of [
+  [1280, 720],
+  [640, 260],
+  [400, 320],
+] as const) {
+  test(`unread notes, ${width}x${height}: one scroller under a heading that stays, worked with the keys`, async ({ page }) => {
+    await open(page, "unread", width);
+    await resize(page, width, height);
+    const p = LIST_PANELS[0];
+    await page.getByTestId(p.button).click();
+    await expect.poll(() => inside(page, p.panel, p.button), { message: p.panel }).toEqual([]);
+    await expect(page.getByTestId("unread-row")).toHaveCount(3);
+    await expect(page.locator(p.list)).toBeVisible();
+    const g = await geometry(page, p);
+    const sizes = `${width}x${height}: ${JSON.stringify(g)}`;
+    expect(g.listContent, `the names list does not scroll by itself; ${sizes}`).toBe(g.list);
+    for (const to of ["top", "end"] as const) {
+      await scrollPanel(page, p.panel, to);
+      expect(await heading(page, p), `scrolled to the ${to}; ${sizes}`).toEqual([]);
+    }
+    expect(await endInView(page, p.panel, p.end), `the names' footer can be reached; ${sizes}`).toBe(true);
+    await scrollPanel(page, p.panel, "top");
+    await page.getByTestId(p.panel).focus();
+    // Two Opens (none for bytes that are not UTF-8), then the names list; and back, under the heading row.
+    const stops = ["close", "row 0", "row 1", "list"];
+    const rows = { ...p, list: ".refused-list" };
+    for (const [key, order] of [["Tab", stops], ["Shift+Tab", stops.slice(0, -1).reverse()]] as const) {
+      for (const stop of order) {
+        await page.keyboard.press(key);
+        await settled(page);
+        const at = await page.evaluate(
+          ({ head, list }) => {
+            const element = document.activeElement as HTMLElement;
+            const around = element.closest('[data-testid="refused-panel"]');
+            if (!around) return "outside the panel";
+            if (element.dataset.testid === "refused-close") return "close";
+            if (element.matches(list)) return "list";
+            const r = element.getBoundingClientRect();
+            const top = around.querySelector(head)!.getBoundingClientRect().bottom;
+            if (r.top < top - 0.5 || r.bottom > around.getBoundingClientRect().bottom + 0.5) return "out of view";
+            return `row ${Array.from(around.querySelectorAll('[data-testid="unread-open"]')).indexOf(element)}`;
+          },
+          { head: rows.head, list: rows.list },
+        );
+        expect(at, `${key} to ${stop}; ${sizes}`).toBe(stop);
+      }
+    }
+    await closeListPanel(page, p);
+    await expect(page.getByTestId(p.button)).toBeFocused();
+  });
+}
+
 // #419 (NFR-USE-01, FR-NAV-01, US-05; ADR-0006): Esc in an overlay gives the focus back to where it came from.
 for (const [overlay, chord] of [["the command palette", "Control+k"], ["the quick switcher", "Control+o"]] as const) {
   test(`Esc in ${overlay} returns the focus: the editor, the tree, the backlinks`, async ({ page }) => {
@@ -1333,6 +1419,23 @@ for (const p of RETURNING) {
     await expect(page.getByTestId(p.panel)).toHaveCount(0);
     await page.waitForTimeout(100); // nothing takes it back afterwards
     expect(await focusIn(page)).toBe("pane-context");
+  });
+}
+
+for (const way of ["Escape", "a press on nothing focusable"] as const) {
+  test(`unread notes from the editor's palette, closed by ${way}: typing goes on`, async ({ page }) => {
+    await open(page, "unread", 1280);
+    await page.locator(".cm-content").focus();
+    await page.keyboard.press("Control+k");
+    await page.keyboard.type("Show notes Serat could not read");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("refused-panel")).toBeFocused();
+    if (way === "Escape") await page.keyboard.press("Escape");
+    else await page.getByTestId("index-state").click();
+    await expect(page.getByTestId("refused-panel")).toHaveCount(0);
+    await expect.poll(() => focusIn(page)).toBe("editor");
+    await page.keyboard.type("typed after");
+    await expect(page.locator(".cm-content")).toContainText("typed after");
   });
 }
 
@@ -1685,6 +1788,88 @@ test("the palette stops greying when the compare view closes under it", async ({
   await page.getByTestId("compare-close").dispatchEvent("click");
   await expect(page.getByTestId("external-compare")).toHaveCount(0);
   await expect(row).not.toHaveClass(/unavailable/);
+});
+
+// #428 (FR-EDT-01, NFR-REL-01; ADR-0016 §1): a note that starts with a byte order mark. Real keys, real caret: the
+// patches the editor saves are applied here to the file as it was, as the backend would.
+test("a note with a byte order mark keeps it first, and the caret has one stop at its start", async ({ page }) => {
+  await serve(page, "bom", 1280);
+  const first = page.locator(".cm-line").first();
+  await expect(first).toContainText("Title");
+  let file = "\uFEFF# Title\n\nbody\n";
+  let applied = 0;
+  /** The file once everything typed so far is saved. */
+  const saved = async (): Promise<string> => {
+    await page.keyboard.press("Control+s");
+    await settled(page);
+    const saves = await page.evaluate(() => ((window as any).__saves ?? []) as { patches: any[] }[]);
+    for (const save of saves.slice(applied)) {
+      const lines = file.split("\n");
+      const offset = (at: { line: number; col: number }) => lines.slice(0, at.line).reduce((n, l) => n + l.length + 1, 0) + at.col;
+      for (const p of [...save.patches].reverse()) file = file.slice(0, offset(p.from)) + p.insert + file.slice(offset(p.to));
+    }
+    applied = saves.length;
+    return file;
+  };
+  const box = (await first.boundingBox())!;
+  // Left of the first character, then each way there is to the start.
+  await page.mouse.click(box.x + 1, box.y + box.height / 2);
+  await page.keyboard.type("A");
+  await expect.poll(saved).toBe("\uFEFFA# Title\n\nbody\n");
+  for (const [keys, typed] of [[["Control+Home"], "B"], [["Home", "ArrowLeft"], "C"], [["Home", "ArrowLeft", "ArrowRight"], "D"]] as const) {
+    for (const key of keys) await page.keyboard.press(key);
+    await page.keyboard.type(typed);
+  }
+  // `D` is one ArrowRight from the start: after `C`, not before it.
+  await expect.poll(saved).toBe("\uFEFFCDBA# Title\n\nbody\n");
+  await page.keyboard.press("Control+Home");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("Delete");
+  await expect.poll(saved).toBe("\uFEFFDBA# Title\n\nbody\n");
+  await page.keyboard.press("Control+a");
+  await page.keyboard.press("Control+x");
+  await expect.poll(saved).toBe("\uFEFF");
+  await page.keyboard.press("Control+v");
+  await expect.poll(saved).toBe("\uFEFFDBA# Title\n\nbody\n");
+  await page.keyboard.press("Control+a");
+  await page.keyboard.type("Z");
+  await expect.poll(saved).toBe("\uFEFFZ");
+  await page.keyboard.press("Control+z");
+  await page.keyboard.press("Control+y");
+  await expect.poll(saved).toBe("\uFEFFZ");
+  // A line cut and copied whole, the first one: the mark neither goes with it nor comes back twice.
+  await page.keyboard.press("Control+x");
+  await expect.poll(saved).toBe("\uFEFF");
+  await page.keyboard.press("Control+v");
+  await page.keyboard.press("Control+v");
+  const end = await saved();
+  expect(end.startsWith("\uFEFF")).toBe(true);
+  expect(end.lastIndexOf("\uFEFF")).toBe(0);
+});
+
+// #390 (FR-EDT-01, US-06; editor.md, "A refused vault switch": the caret stays): read-only takes the focus from the
+// note in a real engine, which jsdom does not show. A cancelled switch gives it back, unless it has gone elsewhere.
+test("a cancelled vault switch gives the note its focus back, and takes it from nothing else", async ({ page }) => {
+  await serve(page, "bom", 1280);
+  const first = page.locator(".cm-line").first();
+  const content = page.locator(".cm-content");
+  const emit = (event: string, attempt: number) =>
+    page.evaluate(([name, n]) => (window as any).__emit(name, { vault_id: "v1", attempt: n, deadline_ms: 2000 }), [event, attempt] as const);
+  await first.click();
+  await page.keyboard.press("End");
+  await emit("app://closing", 1);
+  await expect(content).toHaveAttribute("contenteditable", "false");
+  await expect.poll(() => page.evaluate(() => document.activeElement === document.body)).toBe(true);
+  await emit("app://closing-cancelled", 1);
+  await page.keyboard.type("x");
+  await expect(first).toHaveText(/Titlex$/);
+  await emit("app://closing", 2);
+  await expect(content).toHaveAttribute("contenteditable", "false");
+  const theme = page.locator(".theme-switch");
+  await theme.focus();
+  await emit("app://closing-cancelled", 2);
+  await expect(content).toHaveAttribute("contenteditable", "true");
+  await expect(theme).toBeFocused();
 });
 
 // #422 (FR-EDT-01, FR-VLT-05, NFR-REL-01, NFR-USE-01): what the compare view covers takes no key, and closing the
