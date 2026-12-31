@@ -729,6 +729,105 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_link_found_after_one_that_starts_later_still_gets_its_block() {
+        // Markdown links are collected first, so the list of links is not in byte order.
+        let parsed = parse("[[a]]\n\n[x](u)\n");
+        let mut attached: Vec<(&str, Option<u32>)> = parsed
+            .links
+            .iter()
+            .map(|link| (link.target.note.as_str(), link.block_ord))
+            .collect();
+        attached.sort_unstable();
+        assert_eq!(attached, [("a", Some(0)), ("u", Some(1))]);
+    }
+
+    /// The search `attach_blocks` replaced: every block for every link.
+    fn containing_block(blocks: &[Block], range: ByteRange) -> Option<u32> {
+        blocks
+            .iter()
+            .filter(|block| block.range.contains(range))
+            .min_by_key(|block| block.range.len())
+            .map(|block| block.ord)
+    }
+
+    /// Blocks within `start..end`, a parent before its children: nested, side by
+    /// side, sometimes of no length, sometimes with the very range of their parent.
+    fn nest(
+        start: usize,
+        end: usize,
+        depth: u8,
+        next: &mut impl FnMut(usize) -> usize,
+        ranges: &mut Vec<ByteRange>,
+    ) {
+        let mut from = start;
+        while ranges.len() < 40 && from <= end && next(4) != 0 {
+            let lo = from + next((end - from).min(3) + 1);
+            let hi = lo + next(end - lo + 1);
+            ranges.push(ByteRange::new(lo, hi));
+            if next(5) == 0 {
+                ranges.push(ByteRange::new(lo, hi));
+            }
+            if depth < 4 {
+                nest(lo, hi, depth + 1, next, ranges);
+            }
+            from = hi;
+        }
+    }
+
+    #[test]
+    fn links_are_attached_as_a_search_of_every_block_would() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % below as u64) as usize
+        };
+        for _ in 0..3_000 {
+            let mut ranges = Vec::new();
+            nest(0, 60, 0, &mut next, &mut ranges);
+            let blocks: Vec<Block> = ranges
+                .iter()
+                .enumerate()
+                .map(|(ord, &range)| Block {
+                    ord: ord as u32,
+                    kind: BlockKind::Paragraph,
+                    range,
+                    text: String::new(),
+                    heading_path: Vec::new(),
+                    block_ref: None,
+                })
+                .collect();
+            // In no order, and none of them empty, as no link is.
+            let mut links: Vec<Link> = (0..30)
+                .map(|_| {
+                    let start = next(60);
+                    Link {
+                        kind: LinkKind::Wikilink,
+                        target: LinkTarget {
+                            note: String::new(),
+                            heading: None,
+                            block_ref: None,
+                            alias: None,
+                        },
+                        range: ByteRange::new(start, start + 1 + next(8)),
+                        block_ord: None,
+                    }
+                })
+                .collect();
+            attach_blocks(&blocks, &mut links);
+            for link in &links {
+                assert_eq!(
+                    link.block_ord,
+                    containing_block(&blocks, link.range),
+                    "{:?} in {ranges:?}",
+                    link.range
+                );
+            }
+        }
+    }
+
     fn field<'a>(parsed: &'a ParsedNote, key: &str) -> &'a Field {
         parsed
             .fields

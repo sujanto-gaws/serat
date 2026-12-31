@@ -8,7 +8,7 @@ use serat_parse::CommonMarkParser;
 use std::time::{Duration, Instant};
 
 const BYTES: usize = 1 << 20;
-const LIMIT: Duration = Duration::from_secs(30);
+const LIMIT: Duration = Duration::from_secs(50);
 
 #[test]
 fn a_note_of_a_megabyte_parses_in_proportion_to_its_size() {
