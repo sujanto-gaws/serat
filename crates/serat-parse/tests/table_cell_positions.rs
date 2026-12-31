@@ -203,3 +203,14 @@ fn the_blocks_of_an_item_do_not_run_together() {
         assert_eq!(note.blocks[0].text, expected, "{text:?}");
     }
 }
+
+/// A table's last cell that is only `^2` is its text, not the table's block id.
+#[test]
+fn a_tables_last_cell_is_not_taken_for_a_block_id() {
+    let note = parse("| a | b |\n|-|-|\n| m | ^2 |\n");
+    assert_eq!(note.blocks[0].text, "a b m ^2");
+    assert_eq!(note.blocks[0].block_ref, None);
+    let note = parse("| a | b |\n|-|-|\n| m | n ^id |\n");
+    assert_eq!(note.blocks[0].text, "a b m n");
+    assert_eq!(note.blocks[0].block_ref.as_deref(), Some("id"));
+}

@@ -32,7 +32,7 @@ mod text;
 mod type_note;
 mod wikilinks;
 
-use comrak::nodes::{Node, NodeValue};
+use comrak::nodes::{Node, NodeCode, NodeValue};
 use comrak::{Arena, Options, parse_document};
 use std::sync::Arc;
 
@@ -273,7 +273,7 @@ impl Regions {
                     regions.code_blocks.push(range());
                 }
                 NodeValue::Code(ref code) => {
-                    let found = code_span(bytes, range().start, code.num_backticks);
+                    let found = code_span(bytes, range().start, code);
                     let found = found.unwrap_or_else(range);
                     regions.code_spans.push(found);
                     regions.inline_code.push(found);
@@ -316,7 +316,7 @@ fn footnote_code(text: &str, bytes: &[u8], lines: &LineIndex) -> Vec<ByteRange> 
             let range = || lines.range(bytes, data.sourcepos);
             match data.value {
                 NodeValue::Code(ref code) => {
-                    let found = code_span(bytes, range().start, code.num_backticks);
+                    let found = code_span(bytes, range().start, code);
                     Some(found.unwrap_or_else(range))
                 }
                 NodeValue::CodeBlock(_) | NodeValue::HtmlBlock(_) => Some(range()),
@@ -326,13 +326,37 @@ fn footnote_code(text: &str, bytes: &[u8], lines: &LineIndex) -> Vec<ByteRange> 
         .collect()
 }
 
-/// The code span that opens at or after `from` with a run of `ticks` backticks and
-/// ends with the next run of that length.
+/// The code span `code`, which comrak places at or about `from`: a run of its number
+/// of backticks, up to the next run of that length, around its text.
 ///
 /// comrak's end position is out by the indentation of another line when a span runs
 /// over lines, short of the closing backticks or past them onto the next line, so it
-/// is not taken on trust.
-fn code_span(bytes: &[u8], from: usize, ticks: usize) -> Option<ByteRange> {
+/// is not taken on trust. Nor is its start: on some tab-indented lines it is past the
+/// opening backtick, and the next pair from there is the text between two spans. So a
+/// pair is taken only if it holds the span's text: the pair at `from`, or else the one
+/// that opens a run earlier. `None` if neither does (#397).
+fn code_span(bytes: &[u8], from: usize, code: &NodeCode) -> Option<ByteRange> {
+    let ticks = code.num_backticks;
+    // How far back a misplaced start is looked behind.
+    const BACK: usize = 64;
+    let from = from.min(bytes.len());
+    let earlier = bytes[from.saturating_sub(BACK)..from]
+        .iter()
+        .rposition(|&b| b == b'`')
+        .map(|at| {
+            let mut start = from.saturating_sub(BACK) + at;
+            while start > 0 && bytes[start - 1] == b'`' {
+                start -= 1;
+            }
+            start
+        });
+    std::iter::once(from)
+        .chain(earlier)
+        .find_map(|at| backtick_pair(bytes, at, ticks).filter(|&at| holds(bytes, at, code)))
+}
+
+/// From the first run of `ticks` backticks at or after `from` to the end of the next.
+fn backtick_pair(bytes: &[u8], from: usize, ticks: usize) -> Option<ByteRange> {
     let mut runs = bytes
         .get(from..)?
         .chunk_by(|a, b| (*a == b'`') == (*b == b'`'))
@@ -345,6 +369,20 @@ fn code_span(bytes: &[u8], from: usize, ticks: usize) -> Option<ByteRange> {
     let (start, _) = runs.next()?;
     let (close, run) = runs.next()?;
     Some(ByteRange::new(start, close + run.len()))
+}
+
+/// Whether what is between the backticks of `span` is the text of `code`, apart from
+/// what comrak changes in it: line endings and what containers put after them, the
+/// space it strips at each end, the backslash of a table's `\|` and NUL.
+fn holds(bytes: &[u8], span: ByteRange, code: &NodeCode) -> bool {
+    let kept = |&b: &u8| !matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'\\' | 0);
+    let written = &bytes[span.start + code.num_backticks..span.end - code.num_backticks];
+    let literal = code.literal.replace('\u{fffd}', "");
+    let written = String::from_utf8_lossy(written).replace('\u{fffd}', "");
+    written
+        .bytes()
+        .filter(|b| kept(b))
+        .eq(literal.bytes().filter(|b| kept(b)))
 }
 
 /// A task's display text with the fields the scan found taken out, or `None` if it
@@ -485,7 +523,23 @@ impl<'b> Walker<'b> {
             }
             NodeValue::Table(_) => {
                 self.collect_markdown_links(node);
-                let (text, block_ref) = strip_block_ref(text::collect(node));
+                let text = text::collect(node);
+                // A `^id` ends a table only if its last cell ends with one after a
+                // space: a cell that is only `^2` keeps its text.
+                let id_in_last_cell = node
+                    .last_child()
+                    .and_then(|row| row.last_child())
+                    .is_some_and(|cell| {
+                        matches!(
+                            strip_block_ref(text::collect(cell)),
+                            (rest, Some(_)) if !rest.is_empty()
+                        )
+                    });
+                let (text, block_ref) = if id_in_last_cell {
+                    strip_block_ref(text)
+                } else {
+                    (text, None)
+                };
                 let heading_path = self.current_heading_path();
                 self.push_block(BlockKind::Table, range, text, heading_path)
                     .block_ref = block_ref;
