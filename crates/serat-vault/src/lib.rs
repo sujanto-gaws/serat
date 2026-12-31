@@ -524,8 +524,9 @@ impl Vault {
 
     /// The echo suppressor the watcher consults.
     ///
-    /// The watcher asks it whether an event carries bytes we just indexed:
-    /// `if vault.echo().take_echo(&path, loaded.meta.hash) { skip }` after the hash gate.
+    /// The consumer of the watcher's events asks it, before the hash gate, whether a
+    /// file holds bytes the save path submitted: `take_echo(&path, loaded.meta.hash)`.
+    /// It skips the file only if the index's row holds them too (task #406).
     /// Recording an entry is [`EchoGuard::record_echo`], which `Vault` implements
     /// below — callers that write through the index's save path use that trait object
     /// rather than reaching in here directly.
