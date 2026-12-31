@@ -319,26 +319,33 @@ fn a_saved_editor_lets_the_switch_happen_with_its_last_save_in_the_old_vault() {
 
 #[test]
 fn the_first_answer_of_an_attempt_stands() {
-    let switch = Switch::new(LONG, Editor::Silent);
-    let answer = |saved| FlushAckArgs {
-        vault_id: switch.a_id.clone(),
-        attempt: 1,
-        saved,
-    };
-    // Both from inside the sink, before the switch looks at either.
-    let acker = Arc::downgrade(&switch.state);
-    let (first, second) = (answer(false), answer(true));
-    switch.state.events.install_closing(move |_| {
-        let state = acker.upgrade().expect("state");
-        state.flush_ack(&first);
-        state.flush_ack(&second);
-        true
-    });
-    assert!(matches!(switch.choose_b(), Err(IpcError::VaultNotClosed)));
-    assert_eq!(
-        switch.state.vault_id().as_deref(),
-        Some(switch.a_id.as_str())
-    );
+    // Both orders, so that "first" is not mistaken for "`false` wins".
+    for first in [false, true] {
+        let switch = Switch::new(LONG, Editor::Silent);
+        let answer = |saved| FlushAckArgs {
+            vault_id: switch.a_id.clone(),
+            attempt: 1,
+            saved,
+        };
+        // Both from inside the sink, before the switch looks at either.
+        let acker = Arc::downgrade(&switch.state);
+        let (one, two) = (answer(first), answer(!first));
+        switch.state.events.install_closing(move |_| {
+            let state = acker.upgrade().expect("state");
+            state.flush_ack(&one);
+            state.flush_ack(&two);
+            true
+        });
+        let switched = switch.choose_b();
+        let kept = switch.state.vault_id().as_deref() == Some(switch.a_id.as_str());
+        if first {
+            switched.expect("switched");
+            assert!(!kept);
+        } else {
+            assert!(matches!(switched, Err(IpcError::VaultNotClosed)));
+            assert!(kept);
+        }
+    }
 }
 
 #[test]
