@@ -27,6 +27,7 @@ mod frontmatter;
 mod inline_fields;
 mod line_index;
 mod positions;
+mod refusals;
 mod text;
 mod type_note;
 mod wikilinks;
@@ -88,6 +89,7 @@ impl NoteParser for CommonMarkParser {
         let mut title = None;
         let mut note_type = None;
         let mut declaration = None;
+        let mut refused = Vec::new();
 
         for child in root.children() {
             let (value, sourcepos) = node_kind(child);
@@ -99,8 +101,13 @@ impl NoteParser for CommonMarkParser {
                 fm_fields = parsed.fields;
                 title = parsed.title;
                 note_type = parsed.note_type;
+                refused = parsed.refused;
                 if note_type.as_deref() == Some(serat_core::schema::TYPE_NOTE) {
                     let raw = type_note::read(bytes, range);
+                    // A type note's `fields` is read by its own reader.
+                    if raw.fields.is_some() {
+                        refused.retain(|value| value.key != "fields" || value.bad_key.is_some());
+                    }
                     declaration = Some(Box::new(serat_core::schema::declare(&raw, path.stem())));
                 }
             } else {
@@ -189,6 +196,7 @@ impl NoteParser for CommonMarkParser {
             links,
             tasks: walker.tasks,
             declaration,
+            refused,
         })
     }
 }

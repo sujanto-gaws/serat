@@ -267,7 +267,7 @@ Ruled in architecture.md §6.4; they land with `write_field`.
 | `Dismiss` and `Remove` | `dismiss_unwritten_edits(ids)` | No |
 | `Not now`, remembered across launches | `put_off_unwritten_edits(ids)`, and `put_off` on each entry (ADR-0008 Amendment 2 §3: an empty marker beside the file) | No |
 | A list that could not be saved to a file | An entry of `unwritten_edits` whose place is null | No |
-| Kind, `values`, `default` | `type_registry` | Yes; the command is not built |
+| Kind, `values`, `default` | `type_registry` | Yes; the command is built, and nothing in the front end calls it yet |
 | Anchor (`base_hash`, `field_id`, `raw`, `count`), `patchable`, `save_patch` | as today | Yes |
 
 The query refreshes on `index://changed` as now; the registry as in `inline-fields.md`.

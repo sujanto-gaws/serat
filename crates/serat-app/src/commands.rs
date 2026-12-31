@@ -19,11 +19,11 @@ use crate::ipc::{
     AssetArgs, AssetInfo, Backlink, CreateFolderArgs, ExternalChange, FileContents, FileWritten,
     FlushAckArgs, FolderCreated, GitignoreAppended, GitignoreOffer, HydrateArgs, Hydrated,
     IndexRead, IndexStatus, IpcError, LinkResolution, MarkTreeArgs, NotLocalList, NotLocalListArgs,
-    NoteAnchors, NoteBufferArgs, NotePathArgs, OpenVaultArgs, Patch, QueryAnswer, QueryArgs,
-    ReadAssetRangeArgs, ReadFileArgs, RebaseBufferArgs, RefusedName, ResolveLinksArgs,
+    NoteAnchors, NoteBufferArgs, NotePathArgs, NoteWarnings, OpenVaultArgs, Patch, QueryAnswer,
+    QueryArgs, ReadAssetRangeArgs, ReadFileArgs, RebaseBufferArgs, RefusedName, ResolveLinksArgs,
     SavePatchArgs, SearchArgs, SearchOutcome, SetKeybindingArgs, SetLivePreviewArgs,
-    SetUiThemeArgs, SwitcherQueryArgs, SwitcherResults, TreeMessage, UiSettings, VaultOpened,
-    WriteFileArgs,
+    SetUiThemeArgs, SwitcherQueryArgs, SwitcherResults, TreeMessage, TypeRegistry, UiSettings,
+    VaultOpened, WriteFileArgs,
 };
 use crate::offload;
 use crate::startup;
@@ -293,6 +293,35 @@ pub async fn note_anchors(
     args: NotePathArgs,
 ) -> Result<IndexRead<NoteAnchors>, IpcError> {
     state.note_anchors_off_thread(args).await
+}
+
+/// `type_registry() -> Result<IndexRead<TypeRegistry>, IpcError>`
+///
+/// Never waits for the index. Off the webview thread, like `backlinks`.
+///
+/// # Errors
+///
+/// As [`AppState::type_registry`].
+#[tauri::command]
+pub async fn type_registry(
+    state: State<'_, Arc<AppState>>,
+) -> Result<IndexRead<TypeRegistry>, IpcError> {
+    state.type_registry_off_thread().await
+}
+
+/// `note_warnings(args) -> Result<IndexRead<Option<NoteWarnings>>, IpcError>`
+///
+/// Never waits for the index. Off the webview thread, like `backlinks`.
+///
+/// # Errors
+///
+/// As [`AppState::note_warnings`].
+#[tauri::command]
+pub async fn note_warnings(
+    state: State<'_, Arc<AppState>>,
+    args: NotePathArgs,
+) -> Result<IndexRead<Option<NoteWarnings>>, IpcError> {
+    state.note_warnings_off_thread(args).await
 }
 
 /// `create_folder(args) -> Result<FolderCreated, IpcError>`

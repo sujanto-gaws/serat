@@ -1185,8 +1185,9 @@ pub const TYPE_REGISTRY_COMMAND: &str = "type_registry";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct TypeRegistry {
-    /// By name, in byte order. A name whose type notes declare nothing usable is not
-    /// here, nor is one that `truncated` is about.
+    /// By name, in byte order. A name whose type notes have no readable `fields` list is
+    /// not here, nor is one that `truncated` is about. One whose entries are all refused
+    /// is here, with no fields (ADR-0021).
     pub types: Vec<TypeDeclaration>,
     /// At least one type was left out, because the answer holds at most 256 KiB. Types
     /// are taken in the order of `types`; one that does not fit in what is left is
@@ -1292,7 +1293,7 @@ pub enum TypeCheck {
     /// (ADR-0021 decision 2). `warnings` can hold one `type_case`.
     Undeclared,
     /// Checked against the declaration in force, as far as the index could read both.
-    /// Two things give no warning of their own until task #379 (architecture.md, open
+    /// Three things give no warning of their own until task #379 (architecture.md, open
     /// design questions):
     ///
     /// * A frontmatter value the reader refuses, for example a map below the key, or a

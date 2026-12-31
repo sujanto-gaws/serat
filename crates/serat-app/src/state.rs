@@ -41,11 +41,11 @@ use crate::ipc::{
     FileWritten, FlushAckArgs, FolderCreated, GitignoreAppended, GitignoreOffer, HydrateArgs,
     Hydrated, HydrationProgress, IndexChanged, IndexRead, IndexState, IndexStatus, IpcError,
     KeybindingChange, KeybindingOverride, LinkResolution, MarkTreeArgs, NOT_LOCAL_LIST_MAX,
-    NotLocalList, NotLocalListArgs, NoteAnchors, NoteBufferArgs, NotePathArgs, OpenVaultArgs,
-    Patch, REFUSED_NAMES_CAP, ReadAssetRangeArgs, ReadFileArgs, RebaseBufferArgs, RefusedName,
-    ResolveLinksArgs, SavePatchArgs, SearchArgs, SearchOutcome, SetKeybindingArgs,
+    NotLocalList, NotLocalListArgs, NoteAnchors, NoteBufferArgs, NotePathArgs, NoteWarnings,
+    OpenVaultArgs, Patch, REFUSED_NAMES_CAP, ReadAssetRangeArgs, ReadFileArgs, RebaseBufferArgs,
+    RefusedName, ResolveLinksArgs, SavePatchArgs, SearchArgs, SearchOutcome, SetKeybindingArgs,
     SetLivePreviewArgs, SetUiThemeArgs, SwitcherQueryArgs, SwitcherResults, ThemeSetting,
-    TreeStatus, UiSettings, VaultOpened, WriteFileArgs,
+    TreeStatus, TypeRegistry, UiSettings, VaultOpened, WriteFileArgs,
 };
 use crate::settings::{MAX_BINDING_TEXT, Settings};
 use crate::startup::{self, PaintEvidenceRejected, Startup, WatcherOutcome};
@@ -2098,6 +2098,51 @@ impl AppState {
             IndexRead::Ready { value: None } => Err(IpcError::NotFound { path: args.path }),
             IndexRead::NotReady { state } => Ok(IndexRead::NotReady { state }),
         }
+    }
+
+    /// `type_registry`. FR-EDT-05, FR-STR-01, FR-STR-02. The declarations in force.
+    ///
+    /// # Errors
+    ///
+    /// [`IpcError::VaultNotFound`] with no vault open.
+    pub fn type_registry(&self) -> Result<IndexRead<TypeRegistry>, IpcError> {
+        #[cfg(test)]
+        self.slow_read_seam(crate::ipc::TYPE_REGISTRY_COMMAND);
+        let (root, state, _, _) = self.read_context()?;
+        Ok(crate::reads::read_when_ready(
+            state,
+            &root,
+            None,
+            |reader| reader.type_registry().map(crate::reads::map_type_registry),
+        ))
+    }
+
+    /// `note_warnings`. FR-STR-01, FR-STR-02, US-09. What the note's type says is wrong
+    /// with it, as last indexed. `None` when the index has not read the note. A type
+    /// being re-coerced is [`crate::ipc::TypeCheck::Updating`], not an error.
+    ///
+    /// # Errors
+    ///
+    /// [`IpcError::PathEscapesVault`] for a bad path; [`IpcError::VaultNotFound`] with
+    /// no vault open.
+    pub fn note_warnings(
+        &self,
+        args: NotePathArgs,
+    ) -> Result<IndexRead<Option<NoteWarnings>>, IpcError> {
+        let path = Self::vault_path(&args.path)?;
+        #[cfg(test)]
+        self.slow_read_seam(path.as_str());
+        let (root, state, _, _) = self.read_context()?;
+        Ok(crate::reads::read_when_ready(
+            state,
+            &root,
+            None,
+            |reader| {
+                reader
+                    .note_check(path.as_str())
+                    .map(|found| found.map(crate::reads::map_note_check))
+            },
+        ))
     }
 
     /// The root, the last published index state and the query service, read without
