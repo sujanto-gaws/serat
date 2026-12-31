@@ -38,7 +38,8 @@ import { assetUrl, isImageTarget } from "@/editor/assetUrl";
 export { isImageTarget };
 import { hasResolutionEffect, innerOfLinkNode, linkKey, parseLinkInner, resolutionsField } from "@/editor/linkState";
 import { linkNodeAt } from "@/editor/links";
-import { appendLinked, ignoresLink } from "@/editor/follow";
+import { ignoresLink } from "@/editor/follow";
+import { appendInline } from "@/editor/widgetInline";
 import {
   calloutFences,
   calloutFolded,
@@ -96,9 +97,7 @@ export interface TableModel {
 /** Reads a parsed `Table` node's cells into a plain model, from the
  * document text directly — no re-parsing of pipe syntax, so it can never
  * disagree with what Lezer already decided is a table. Cell text is taken
- * verbatim (inline Markdown *inside* a cell is not further rendered in
- * P1 — a documented scope trim, not a data loss: the source is unaffected
- * and split-preview renders it in full via `markdown-it`). */
+ * verbatim; `widgetInline.ts` draws the inline Markdown in it. */
 export function readTableModel(doc: Text, tableNode: SyntaxNode): TableModel {
   const header: string[] = [];
   const rows: string[][] = [];
@@ -141,7 +140,7 @@ class TableWidget extends WidgetType {
       const tr = document.createElement("tr");
       for (const cell of this.model.header) {
         const th = document.createElement("th");
-        appendLinked(th, cell, view, table);
+        appendInline(th, cell, view, table, true);
         tr.appendChild(th);
       }
       thead.appendChild(tr);
@@ -152,7 +151,7 @@ class TableWidget extends WidgetType {
       const tr = document.createElement("tr");
       for (const cell of row) {
         const td = document.createElement("td");
-        appendLinked(td, cell, view, table);
+        appendInline(td, cell, view, table, true);
         tr.appendChild(td);
       }
       tbody.appendChild(tr);
@@ -348,15 +347,10 @@ export interface CalloutQueries {
 /** The query blocks drawn inside a callout's DOM, to be destroyed with it. */
 const calloutBlocks = new WeakMap<HTMLElement, Array<[QueryWidget, HTMLElement]>>();
 
-/** Text nodes and <br>, no HTML parsing at all: full inline-Markdown rendering inside a callout body is
- * split-preview's job for now, the same trade-off `readTableModel` documents for table cells. */
+/** One run of a callout's body, between its queries. */
 function appendLines(body: HTMLElement, lines: string[], view: EditorView | undefined, root: HTMLElement): void {
   const text = lines.join("\n").trim();
-  if (text === "") return;
-  text.split("\n").forEach((line, index) => {
-    if (index > 0) body.appendChild(document.createElement("br"));
-    appendLinked(body, line, view, root);
-  });
+  if (text !== "") appendInline(body, text, view, root);
 }
 
 class CalloutWidget extends WidgetType {
@@ -449,7 +443,7 @@ class CalloutWidget extends WidgetType {
     title.className = "serat-callout-title";
     const titleText = document.createElement("span");
     titleText.className = "serat-callout-title-text";
-    appendLinked(titleText, this.header.title, view, container);
+    appendInline(titleText, this.header.title, view, container);
 
     let body: HTMLElement | null = null;
     if (this.lines > 0) {

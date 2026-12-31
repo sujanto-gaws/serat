@@ -16,7 +16,7 @@ const HOME = [
   "# Home", "",
   "to [[Target#Risks]] and [[Target]] end", "",
   "to [[Nobody]] here", "",
-  "| a | b |", "|---|---|", "| [[Target#^abc]] | plain |", "| [[Target\\|the alias]] | two |", "",
+  "| a | b |", "|---|---|", "| [[Target#^abc]] | plain |", "| [[Target\\|the alias]] | two |", "| **bold** *it* ~~gone~~ ==hi== `code` | three |", "",
   "> [!note] Title [[Target]]", "> body [[Target#Risks]] here", "",
   "see [site](https://b\u00FCcher.example/a) <mailto:a@example.com> https://bare.example/x end", "",
   "| web |", "|---|", "| https://cell.example/t |", "",
@@ -272,4 +272,16 @@ test("an aliased link in a table is named by its alias and opens its note", asyn
   await expect(aliased).toHaveAttribute("title", "Target.md");
   await aliased.click();
   await expect.poll(async () => (await state(page)).note).toBe("# Target");
+});
+
+// Task #448 (FR-EDT-02): what a paragraph shows as formatted, a drawn table does too (livePreview.css).
+test("inline formatting is drawn in a table cell", async ({ page }) => {
+  const cell = page.locator("table td", { hasText: "bold" });
+  await expect(cell).toHaveText("bold it gone hi code");
+  await expect(cell.locator("strong")).toHaveCSS("font-weight", "700");
+  await expect(cell.locator("em")).toHaveCSS("font-style", "italic");
+  await expect(cell.locator("del")).toHaveCSS("text-decoration-line", "line-through");
+  const plain = await cell.evaluate((el) => getComputedStyle(el).fontFamily);
+  await expect(cell.locator("code")).not.toHaveCSS("font-family", plain);
+  await expect(cell.locator("mark")).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
 });

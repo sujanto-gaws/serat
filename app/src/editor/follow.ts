@@ -16,7 +16,6 @@ import { addressTooltip, readAddress } from "@/editor/address";
 
 import { linkNodeAt } from "@/editor/links";
 import { linkKey, parseLinkInner } from "@/editor/linkState";
-import { seratMarkdown } from "@/editor/markdownLanguage";
 import { selectedLineNumbers } from "@/editor/reveal";
 import { escapeUntrusted } from "@/refused/refusedText";
 import type { LinkResolution } from "@/ipc/generated/LinkResolution";
@@ -124,7 +123,7 @@ interface TextLink {
 }
 
 /** The destination written in a `URL` node: without backslash escapes, `&amp;` read. */
-const destination = (text: string): string => text.replace(/\\([!-/:-@[-`{-~])/g, "$1").replace(/&amp;/g, "&");
+export const destination = (text: string): string => text.replace(/\\([!-/:-@[-`{-~])/g, "$1").replace(/&amp;/g, "&");
 
 /** The Markdown link or address a node is, or is in. An image is none. */
 function urlLink(state: EditorState, start: SyntaxNode): TextLink | null {
@@ -360,66 +359,8 @@ const arrivalTimer = ViewPlugin.fromClass(
 );
 
 // ---------------------------------------------------------------------------
-// Links drawn inside widgets (table cells, callouts)
+// Links drawn inside widgets (table cells, callouts); what else is drawn there is `widgetInline.ts`'s
 // ---------------------------------------------------------------------------
-
-const parser = seratMarkdown().language.parser;
-
-interface WrittenLink {
-  from: number;
-  to: number;
-  ref: LinkRef;
-  label: string;
-}
-
-/** The links of a widget's text, which is shown without any other inline rendering. A Markdown link to a
- * note stays as written (#437). */
-export function linksIn(text: string): WrittenLink[] {
-  if (!/\[\[|\]\(|<|:\/\/|www\.|@/.test(text)) return [];
-  const found: WrittenLink[] = [];
-  parser.parse(text).iterate({
-    enter(node) {
-      const { name, from, to } = node;
-      if (name === "SeratWikiLink") {
-        const parsed = parseLinkInner(text.slice(from + 2, to - 2));
-        const ref: LinkRef = { kind: "wiki", target: parsed.target, isEmbed: false };
-        found.push({ from, to, ref, label: parsed.display ?? parsed.target });
-        return false;
-      }
-      if (name === "Image") return false;
-      if (name !== "Link" && name !== "Autolink" && name !== "URL") return true;
-      const url = name === "URL" ? node.node : node.node.getChild("URL");
-      if (!url) return true;
-      const address = destination(text.slice(url.from, url.to));
-      if (readAddress(address).kind === "path") return false;
-      const marks = node.node.getChildren("LinkMark");
-      const label = name === "Link" && marks.length > 1 ? text.slice(marks[0].to, marks[1].from) : text.slice(url.from, url.to);
-      found.push({ from, to, ref: { kind: "url", address }, label });
-      return false;
-    },
-  });
-  return found;
-}
-
-/**
- * Appends `text` to `parent` with its links drawn as links. `root` is the widget, whose place in the note is
- * asked at the moment of a gesture (a widget outlives edits above it).
- */
-export function appendLinked(parent: Node, text: string, view: EditorView | undefined, root: HTMLElement): void {
-  const host = view?.state.facet(followHost);
-  const links = host ? linksIn(text) : [];
-  if (!view || !host || links.length === 0) {
-    parent.appendChild(document.createTextNode(text));
-    return;
-  }
-  let at = 0;
-  for (const link of links) {
-    if (link.from > at) parent.appendChild(document.createTextNode(text.slice(at, link.from)));
-    parent.appendChild(widgetLink(view, host, root, link.ref, link.label, text.slice(link.from, link.to)));
-    at = link.to;
-  }
-  if (at < text.length) parent.appendChild(document.createTextNode(text.slice(at)));
-}
 
 type Told = (answer: LinkResolution | undefined) => void;
 let batch: { host: FollowHost; from: string; waiting: Array<[string, Told]> } | null = null;
@@ -448,12 +389,12 @@ export function keyboardFocus(element: Element): boolean {
   }
 }
 
-function widgetLink(view: EditorView, host: FollowHost, root: HTMLElement, ref: LinkRef, label: string, raw: string): HTMLElement {
+/** A link of a widget, without its label. `raw` is how it is written. */
+export function widgetLink(view: EditorView, host: FollowHost, root: HTMLElement, ref: LinkRef, raw: string): HTMLElement {
   const a = document.createElement("a");
   a.className = "serat-widget-link";
   a.href = "#";
   a.draggable = false;
-  a.textContent = label;
   /** Where the link is written: its first occurrence from the widget's start. */
   const source = (): number => {
     const start = view.posAtDOM(root);
