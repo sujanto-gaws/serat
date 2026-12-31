@@ -185,7 +185,7 @@ No state in this sequence is a spinner or a toast that disappears before it's re
 
 architecture.md §3.1.1 item 6 rules that the vault is not changed unless the open note is saved, and that there is no "switch anyway". This confirms the behaviour and replaces the proposed sentence. It has no style of its own: it is a line in **the not-saved line** of #374 (`screens/editor.md` on that branch, *The not-saved line*), with that item's dot, panel and compact form, and it is built on it.
 
-**While the switch waits.** The editor is read-only for up to 2 s and looks as before: no overlay, no spinner, no dimming, and the caret stays. Keys that would change the text do nothing. Only if the wait passes 500 ms does the strip's message say `Saving before switching vaults…`, once, in its own polite `role="status"` node, and it goes with the answer.
+**While the switch waits.** The editor is read-only for up to 2 s and looks as before: no overlay, no spinner, no dimming, and the caret stays. Nothing changes the note: typing, *Insert link*, undo and the conflict notice's *Keep mine* and *Take theirs* do nothing. Only if the wait passes 500 ms does the strip's message say `Saving before switching vaults…`, once, in its own polite `role="status"` node, and it goes with the answer.
 
 **When it is refused**, before the dialog or after it, the same line:
 
@@ -195,10 +195,11 @@ architecture.md §3.1.1 item 6 rules that the vault is not changed unless the op
 
 | Why | Under the line |
 |---|---|
-| The note could not be written (read-only, disk full, another write error) | `Serat could not write it. Free disk space or make the file writable, then save and open the vault again. Or undo your changes and save. If neither works, copy the text before closing Serat: closing discards it.` |
+| The note could not be saved (read-only file, full disk, any other refused save, mixed line endings included) | `Serat could not save it. Fix the cause and save, or undo what you typed since it stopped saving, then open the vault again. If neither works, copy the text before closing Serat: closing discards it.` |
 | It has a conflict with the file on disk | `Choose a version in the notice on the note, then open the vault again.` |
-| It was deleted on disk | `Save to recreate it, then open the vault again. If it cannot be saved, copy the text before closing Serat: closing discards it.` |
-| Its save is still running | `Its save is taking too long. Wait a moment, then open the vault again.` |
+| It was deleted on disk, and nothing was typed | `It was deleted on disk. Save to recreate it, or open another note to leave it. Then open the vault again.` |
+| It was deleted on disk, with typed text | `It was deleted on disk. Save to recreate it, then open the vault again. If it cannot be saved, copy the text before closing Serat: closing discards it.` |
+| Its save is still running, or no other cause is known | `It is not saved yet. Wait a moment, then open the vault again.` |
 
 - **The panel opens by itself here,** the one exception to #374's rule, because the user has just asked for something that did not happen. Focus moves to the panel (`role="dialog"`, `aria-modal="false"`, `tabindex="-1"`, named by the line and described by the text under it), which is how a screen reader hears it, at every attempt. `Esc` closes it and returns to the editor, which is writable with its text, selection and undo history.
 - **The line goes** when the note's text is safe, or when a switch succeeds. There is no `Dismiss`. Closing the panel leaves the line in the strip.
@@ -206,9 +207,10 @@ architecture.md §3.1.1 item 6 rules that the vault is not changed unless the op
 
 **The way out** exists in every case, but it is not always a good one:
 
-- A conflict, a passing write error and a slow save end inside Serat.
-- A file that stays unwritable ends by putting the text back and saving, which writes nothing.
-- **A deleted note that cannot be recreated** has no way out inside Serat. The user copies the text and closes the window, which the ruling never blocks and which discards without asking.
+- A conflict, a passing write error, a slow save and a deleted note with nothing typed end inside Serat.
+- A file that stays unwritable ends by putting the text back to what was last saved, which counts as saved and writes nothing.
+- **A deleted note with typed text that cannot be recreated** has no way out that the panel can offer. The user copies the text and closes the window, which the ruling never blocks and which discards without asking.
+- **Undo is not offered for that last case,** though it can work (read from the code at 53040f3, not run). Undoing back to exactly the last saved text leaves a buffer with nothing to save, and opening another note then leaves the deleted one. But a deleted note is not saved by the timers, so the dirty dot does not go to say when that point is reached, and undoing everything passes it if the note was saved since it was opened.
 
 ### States (split mode)
 | State | Presentation |
