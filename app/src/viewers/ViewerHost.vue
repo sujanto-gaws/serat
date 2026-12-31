@@ -14,7 +14,7 @@ import { assetUrl } from "@/editor/assetUrl";
 import { assetInfo, isIpcError, writeFile } from "@/ipc/client";
 import type { AssetInfo } from "@/ipc/generated/AssetInfo";
 import { hitPage, placeParts, placeText, type AssetHit } from "@/panes/hitPlace";
-import { escapeName } from "@/refused/refusedText";
+import { escapeUntrusted } from "@/refused/refusedText";
 
 import ImageViewer from "./ImageViewer.vue";
 import PdfViewer from "./PdfViewer.vue";
@@ -43,7 +43,7 @@ const resumePage = ref(1);
 const changedNotice = ref(false);
 let noticeTimer: ReturnType<typeof setTimeout> | null = null;
 
-const name = computed(() => escapeName(props.path.slice(props.path.lastIndexOf("/") + 1)));
+const name = computed(() => escapeUntrusted(props.path.slice(props.path.lastIndexOf("/") + 1)));
 const kind = computed(() => openKind(props.path));
 const place = computed(() => (props.hit?.place ? placeText(props.hit.place) : null));
 const unreadable = computed(() => props.hit?.place?.locator === null);
@@ -187,7 +187,7 @@ async function editMetadata(): Promise<void> {
       </button>
     </header>
     <div v-if="metaOpen && state !== 'missing'" class="sidecar" data-testid="viewer-sidecar">
-      <span v-if="info?.sidecar_path" class="mono" data-testid="viewer-sidecar-path"><bdi>{{ escapeName(info.sidecar_path) }}</bdi></span>
+      <span v-if="info?.sidecar_path" class="mono" data-testid="viewer-sidecar-path"><bdi>{{ escapeUntrusted(info.sidecar_path) }}</bdi></span>
       <span v-else class="hint">No metadata note yet.</span>
       <button type="button" data-testid="viewer-edit-meta" :disabled="!info" @click="editMetadata">
         {{ info?.sidecar_path ? "Edit metadata note" : "Create metadata note" }}

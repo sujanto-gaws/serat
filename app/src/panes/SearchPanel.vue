@@ -17,7 +17,7 @@ import type { SearchHit } from "@/ipc/generated/SearchHit";
 import { APPROXIMATE_FILE, assetHitOf, blockOf, placeParts, type AssetHit, type PlacePart } from "@/panes/hitPlace";
 import { CASE_SENSITIVE_HINT, checkQuery, SECOND_FILTER_MESSAGE, UNBALANCED_QUOTE_MESSAGE } from "@/panes/searchQuery";
 import { folderOf, plainSnippet, splitSnippet, titleOf } from "@/panes/text";
-import { escapeName, escapeProse } from "@/refused/refusedText";
+import { escapeProse, escapeUntrusted } from "@/refused/refusedText";
 import { extensionOf } from "@/viewers/assetKind";
 
 const PAGE = 50;
@@ -211,12 +211,12 @@ function approximateText(hit: SearchHit): string | null {
 
 function title(hit: SearchHit): string {
   // A frontmatter title is prose; without one the row shows the file's name.
-  return hit.title?.trim() ? escapeProse(hit.title) : escapeName(titleOf(hit.path, null));
+  return hit.title?.trim() ? escapeProse(hit.title) : escapeUntrusted(titleOf(hit.path, null));
 }
 
 /** The format as the file's extension, never the MIME type (search-panel.md, *Hits in binaries*). */
 function formatLabel(path: string): string {
-  return escapeName(extensionOf(path).toUpperCase()) || "file";
+  return escapeUntrusted(extensionOf(path).toUpperCase()) || "file";
 }
 
 function rowName(hit: SearchHit): string {
@@ -376,7 +376,7 @@ defineExpose({ input, run, focus });
             <div class="serat-hit-head">
               <span class="serat-hit-title"><bdi>{{ title(hit) }}</bdi></span>
               <span v-if="hit.kind === 'asset'" class="serat-hit-kind"><bdi>{{ formatLabel(hit.path) }}</bdi></span>
-              <span class="serat-hit-folder"><bdi>{{ escapeName(folderOf(hit.path)) }}</bdi></span>
+              <span class="serat-hit-folder"><bdi>{{ escapeUntrusted(folderOf(hit.path)) }}</bdi></span>
             </div>
             <div v-if="placeOf(hit)" class="serat-hit-place" data-testid="hit-place">
               <template v-for="(part, k) in placeOf(hit)" :key="k"
