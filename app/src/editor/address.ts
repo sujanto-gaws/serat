@@ -109,7 +109,8 @@ export function shownAddress(href: string): string {
 /** How much of a subject or a message a mail link's hint shows. */
 const TEXT_MAX = 60;
 
-const NOT_ASCII = /[^\x00-\x7f]/g;
+/** `u`: a character outside the BMP is one match, not two halves that cannot be encoded. */
+const NOT_ASCII = /[^\x00-\x7f]/gu;
 /** Spaces of every width, and the letters that draw as one. */
 const BLANKS = /[\s\u115F\u1160\u2800\u3164\uFFA0]+/g;
 
