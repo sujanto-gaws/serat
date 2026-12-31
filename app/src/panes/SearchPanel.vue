@@ -7,12 +7,16 @@
     and the pending query re-runs when the index changes.
   - Snippets are split on the match delimiters into text nodes; never innerHTML.
   - A hit in a sidecar or in a binary's extracted text says where it is (FR-NAV-08, FR-BIN-06).
+  - The results of a search that ran say how many online-only files it did not look inside
+    (unread-notes.md, *Search and online-only files*; US-05, FR-VLT-12).
 -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
+import { paneLine } from "@/index/indexText";
 import { defaultPaneIpc, type PaneIpcAdapter } from "@/ipc/paneAdapter";
 import type { BlockLocation } from "@/ipc/generated/BlockLocation";
+import type { IndexState } from "@/ipc/generated/IndexState";
 import type { SearchHit } from "@/ipc/generated/SearchHit";
 import { APPROXIMATE_FILE, assetHitOf, blockOf, mayHaveChanged, placeParts, type AssetHit, type PlacePart } from "@/panes/hitPlace";
 import { CASE_SENSITIVE_HINT, checkQuery, SECOND_FILTER_MESSAGE, UNBALANCED_QUOTE_MESSAGE } from "@/panes/searchQuery";
@@ -35,20 +39,28 @@ const props = withDefaults(
     settleMs?: number;
     /** A wait longer than this shows skeleton rows. */
     skeletonAfterMs?: number;
+    /** `IndexStatus.not_local`; `null` = absent (not counting, and on Linux). */
+    notLocal?: number | null;
+    /** The index as it is now (#394); `null` = nothing heard of it. */
+    indexState?: IndexState | null;
   }>(),
-  { ipc: () => defaultPaneIpc, settleMs: 250, skeletonAfterMs: 150 },
+  { ipc: () => defaultPaneIpc, settleMs: 250, skeletonAfterMs: 150, notLocal: null, indexState: null },
 );
 
 const emit = defineEmits<{
   // `newTab` is carried for the contract's sake; there are no tabs in P1, so hosts ignore it.
   open: [payload: { path: string; block: BlockLocation | null; asset: AssetHit | null; newTab: boolean }];
   close: [];
+  /** Asks the host for the online-only list. `returnTo` answers, when the list closes, with what in this panel
+   * takes focus back; `null` once the panel has gone. */
+  "show-online-only": [returnTo: () => HTMLElement | null];
 }>();
 
 type View =
   | { kind: "idle" }
   | { kind: "waiting" }
-  | { kind: "results"; query: string; filter: string | null }
+  /** `ran` is false when the backend refused the query or found nothing to search for. */
+  | { kind: "results"; query: string; filter: string | null; ran: boolean }
   | { kind: "not-ready" }
   | { kind: "error" };
 
@@ -61,6 +73,8 @@ const recent = ref<string[]>([]);
 const focusedIndex = ref(0);
 /** The query waiting for the index to become `Ready`. */
 let pendingQuery: string | null = null;
+/** `index://changed` arrived since the last run of the query was started. */
+let changedMeanwhile = false;
 let settleTimer: ReturnType<typeof setTimeout> | null = null;
 let skeletonTimer: ReturnType<typeof setTimeout> | null = null;
 let seq = 0;
@@ -112,7 +126,11 @@ async function run(more: boolean): Promise<void> {
   }
   if (c.kind !== "ok") return; // refused before sending; the message is already showing
   const query = more ? (lastQuery as string) : input.value.trim();
-  if (!more) lastQuery = query;
+  if (!more) {
+    lastQuery = query;
+    pendingQuery = null; // this is the run it waited for: `index://changed` must not start a second
+    changedMeanwhile = false;
+  }
   const mine = ++seq;
   const offset = more ? hits.value.length : 0;
   if (!more) {
@@ -139,6 +157,8 @@ async function run(more: boolean): Promise<void> {
     hits.value = [];
     hasMore.value = false;
     view.value = { kind: "not-ready" };
+    // The change it would have waited for came while it was asking.
+    if (changedMeanwhile) void run(false);
     return;
   }
   pendingQuery = null;
@@ -146,23 +166,33 @@ async function run(more: boolean): Promise<void> {
   if (value.kind === "hits") {
     hits.value = more ? [...hits.value, ...value.items] : value.items;
     hasMore.value = value.items.length === PAGE;
-    view.value = { kind: "results", query, filter: c.filter };
+    view.value = { kind: "results", query, filter: c.filter, ran: true };
     if (!more) {
       focusedIndex.value = 0;
       recent.value = [query, ...recent.value.filter((q) => q !== query)].slice(0, 5);
     }
   } else if (value.kind === "too_many_property_terms") {
     hits.value = [];
-    view.value = { kind: "results", query, filter: c.filter };
+    view.value = { kind: "results", query, filter: c.filter, ran: false };
     refusalFromBackend.value = true;
   } else {
     // nothing_to_search / unbalanced_quote answered anyway: an ordinary empty result.
     hits.value = [];
     hasMore.value = false;
-    view.value = { kind: "results", query, filter: c.filter };
+    view.value = { kind: "results", query, filter: c.filter, ran: false };
   }
 }
 const refusalFromBackend = ref(false);
+
+const BUILDING = "Building the index — search available shortly";
+const offLine = computed(() => paneLine(props.indexState, "Search is off. See the status bar.", BUILDING));
+// Ready again: the waiting query, or the one whose results were replaced, runs with no key or press.
+watch(
+  () => props.indexState?.kind,
+  (kind, was) => {
+    if (kind === "ready" && was !== undefined && lastQuery !== null) void run(false);
+  },
+);
 watch(input, () => {
   refusalFromBackend.value = false;
 });
@@ -171,6 +201,7 @@ onMounted(() => {
   props.ipc
     .onIndexChanged(() => {
       // The index changed: a query that was waiting for Ready runs now.
+      changedMeanwhile = true;
       if (pendingQuery !== null) void run(false);
     })
     .then((off) => {
@@ -296,11 +327,34 @@ const noResultsMessage = computed(() => {
     : `No matches for “${v.query}”`;
 });
 
+const onlineOnly = computed(() => {
+  const n = props.notLocal;
+  if (view.value.kind !== "results" || !view.value.ran || n === null || n <= 0) return null;
+  return {
+    sentence: `Search does not look inside ${n} online-only ${n === 1 ? "file" : "files"}.`,
+    button: n === 1 ? "Show it" : "Show them",
+  };
+});
+const panelEl = ref<HTMLElement | null>(null);
+// Focus is not lost with a list (#394): if what had it goes when the results or the recent searches give way,
+// the search field takes it, where Esc still closes the panel. Asked before the page is redrawn.
+watch([offLine, () => view.value.kind], () => {
+  const at = document.activeElement;
+  if (!at || !panelEl.value?.contains(at)) return;
+  void nextTick(() => {
+    if (!at.isConnected) inputEl.value?.focus();
+  });
+});
+
+const onlineOnlyButton = ref<HTMLButtonElement | null>(null);
+/** Both refs are null once what they name is unmounted. */
+const onlineOnlyReturn = (): HTMLElement | null => onlineOnlyButton.value ?? inputEl.value;
+
 defineExpose({ input, run, focus });
 </script>
 
 <template>
-  <section class="serat-search" aria-label="Search" data-testid="search-panel" @keydown="onPanelKeydown">
+  <section ref="panelEl" class="serat-search" aria-label="Search" data-testid="search-panel" @keydown="onPanelKeydown">
     <div class="serat-search-bar">
       <input
         ref="inputEl"
@@ -331,7 +385,8 @@ defineExpose({ input, run, focus });
       {{ SECOND_FILTER_MESSAGE(filterChip ?? "[filter]") }}
     </p>
 
-    <div v-if="view.kind === 'idle'" class="serat-search-empty" data-testid="search-idle">
+    <p v-if="offLine" class="serat-search-note" data-testid="search-off">{{ offLine }}</p>
+    <div v-else-if="view.kind === 'idle'" class="serat-search-empty" data-testid="search-idle">
       <template v-if="recent.length === 0">Search note text, or narrow with <code>[key:value]</code>.</template>
       <ul v-else>
         <li v-for="q in recent" :key="q"><button type="button" @click="useRecent(q)">{{ q }}</button></li>
@@ -344,7 +399,7 @@ defineExpose({ input, run, focus });
       </div>
     </div>
     <p v-else-if="view.kind === 'not-ready'" class="serat-search-note" data-testid="search-not-ready">
-      Building the index — search available shortly
+      {{ BUILDING }}
     </p>
     <p v-else-if="view.kind === 'error'" class="serat-search-note">Search could not be run.</p>
     <div v-else-if="view.kind === 'results'">
@@ -402,6 +457,20 @@ defineExpose({ input, run, focus });
           Load more
         </button>
       </template>
+      <!-- The last thing in the results. The line for files left out (#402) goes just before this one. -->
+      <p v-if="onlineOnly" class="serat-search-online" data-testid="search-online-only">
+        <span id="serat-search-online-only">{{ onlineOnly.sentence }}</span>
+        {{ " " }}
+        <button
+          ref="onlineOnlyButton"
+          type="button"
+          aria-describedby="serat-search-online-only"
+          data-testid="search-online-only-show"
+          @click="emit('show-online-only', onlineOnlyReturn)"
+        >
+          {{ onlineOnly.button }}
+        </button>
+      </p>
     </div>
   </section>
 </template>
@@ -423,6 +492,20 @@ defineExpose({ input, run, focus });
 .serat-search-hint,
 .serat-search-note {
   color: var(--serat-text-secondary);
+}
+.serat-search-online {
+  color: var(--serat-text-secondary);
+  overflow-wrap: anywhere;
+}
+.serat-search-online button {
+  min-height: 24px;
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: var(--serat-text-primary);
+  text-decoration: underline;
+  cursor: pointer;
 }
 .serat-hit {
   cursor: pointer;

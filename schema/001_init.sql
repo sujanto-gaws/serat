@@ -138,7 +138,10 @@ PRAGMA synchronous = NORMAL;
 -- note (#380; FR-STR-01, US-09). fields_refused, the key that ends at a colon followed by
 -- a space, and typed problems_json (#379; FR-STR-01, FR-STR-05, US-09).
 -- NOT BUILT: #397 (with CRLF line endings a wikilink no longer runs across a blank line;
--- derivation only; FR-NAV-01, FR-STR-04).
+-- derivation only; FR-NAV-01, FR-STR-04), and #415, also derivation only (FR-NAV-01,
+-- FR-EDT-04; architecture.md 9.3): \[[a]] and \#t are text, [[a^x]] is block x of note a,
+-- and a link or tag inside an inline HTML tag or comment is none, which no longer hides a
+-- field behind it.
 PRAGMA user_version = 20;
 
 -- ============================================================================

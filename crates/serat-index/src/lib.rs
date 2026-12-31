@@ -33,6 +33,8 @@ pub mod query;
 pub mod read;
 pub mod rebuild;
 mod registry;
+#[cfg(test)]
+mod release_tests;
 mod resolve;
 pub mod schema;
 pub mod switcher;
@@ -48,7 +50,10 @@ pub use fts_probe::FtsProbe;
 pub use identity::canonical_root;
 pub use incremental::{IndexHandle, RebuildFailed, apply, parse_pool_threads};
 pub use note_check::{NoteCheck, TypeCheck, TypeList};
-pub use open::{IndexStatus, RebuildReason, open_or_rebuild, open_or_rebuild_observed};
+pub use open::{
+    IndexStatus, RebuildReason, open_or_rebuild, open_or_rebuild_confirmed,
+    open_or_rebuild_observed,
+};
 pub use read::{
     Attachment, Backlink, ExtractedLocation, HitLocation, IndexedStat, Reader, SearchConn,
     SearchHit, SearchOutcome, UnreadNote, UnreadPage,

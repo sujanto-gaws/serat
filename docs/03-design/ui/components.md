@@ -14,15 +14,33 @@ Cited requirement IDs are the ones a component exists to satisfy; screen specs i
 - **P1 scope: vault name only.** architecture.md §9 places a lens switcher and a proposal-count badge in the title bar, but lenses beyond `Notes` are P3 and the AI review queue is P2 — both are **absent from every P1 screen in this set**, including this title bar. Left: window controls (platform-native). Centre/right: vault name, and the `.serat/` gitignore offer when eligible (`gitignore-offer.md`, docked to the tree, not the title bar itself). No default keybinding in the `⌘1..9` range is claimed for a lens switcher in P1 — that range is fully available and is spent instead on pane focus, below.
 - When a lens switcher ships (P3), it will need its own keybinding scheme designed against whatever P1/P2 have claimed by then; this file does not reserve one in advance.
 
-**Three-pane layout**: file tree (`layout.tree-pane-width-*`) | editor | context pane (`layout.context-pane-width-*`). Panes are separated by a 1px hairline (`color.role.border-hairline`), never a shadow. Each pane is independently collapsible (`Cmd/Ctrl+B` tree, `Cmd/Ctrl+.` context pane). Below `layout.breakpoint-narrow` the context pane collapses to a flyover triggered by its own toolbar icon; below `layout.breakpoint-compact` the tree does the same and the editor becomes the only persistent pane (see each screen's Responsive section).
+**Three-pane layout**: file tree (`layout.tree-pane-width-*`) | editor | context pane (`layout.context-pane-width-*`). Panes are separated by a 1px hairline (`color.role.border-hairline`), never a shadow. Each pane is to be independently collapsible at any width (`Cmd/Ctrl+B` tree, `Cmd/Ctrl+.` context pane): **not built**. Below `layout.breakpoint-narrow` the context pane is a flyover, and below `layout.breakpoint-compact` the tree is one too and the editor is the only docked pane (*Side panes in a small window*, below).
 
-**Status strip** (bottom of window, `typography.small`, mono for the hash/position fields): cursor `line:col` (mono), word count, index state (`Opening…`, with its reason when it has one / `Ready` / `Rebuilding…` / `Unavailable`; copy for `Opening` in `index-state-copy.md`, task #115 — never a blocking spinner over content, per architecture.md §9.1 "extraction/index state is shown on the file, not a global bar"), a failed save (never a successful one: `screens/editor.md`, *Saving and the status strip* and *The not-saved line*, the one strip item led by an `accent-error` dot besides the refused names), and two facts present only when true: the **refused-names count** (below) and **`index WAL pinned`** with its size (`IndexStatus.wal_pinned_bytes`; a quiet `text-secondary` fact, never an error, modal or colour alarm, and absent at `None`; NFR-PRF-03, NFR-REL-01). Facts read from the left; transient messages and the **theme control** (below) sit at the right end, the control last.
+**Side panes in a small window** (NFR-USE-01, FR-NAV-04; ADR-0014, #412). A collapsed pane shows only as a flyover over the editor, never beside it, and one at a time. It has the pane's width (at most 85vw), its own side of the window and `elevation.overlay`: it lies over text, so the no-shadow rule for docked panes does not apply.
+
+| Event | What happens |
+|---|---|
+| The title bar button, `Files` (below compact) or `Context` (below narrow) | Opens its pane's flyover, closing the other, and moves focus into it: the tree; or the search panel when it is open, else the backlinks |
+| The button again, or an `Esc` that nothing in the pane takes for itself, pressed in the pane or on its button | Closes it; focus is on the button |
+| A press or focus in the editor column | Closes it and moves nothing. Focus elsewhere (title bar, status strip) leaves it open: it is not modal |
+| `Cmd/Ctrl+1`, `Cmd/Ctrl+3`, search | Brings the pane up first. `Cmd/Ctrl+2` closes it by going to the editor |
+| An overlay (switcher, palette) over it | `Esc` there returns to the pane, which stays |
+| A note opened from the tree, a backlink or a search hit | Closes it and focuses what was opened. The tree's explicit "keep focus" open keeps it. The search panel stays open inside the context pane, so `Context` shows the results again |
+| `Esc` in a search panel whose flyover the search itself opened | One press closes both. If the flyover was already open, it closes the search only and focus returns to the backlinks. When a hit opened from the search closed that flyover and `Context` shows the results again, one press still closes both |
+| Focus that cannot return (the search panel or a name prompt closes, and where focus came from is hidden or was nowhere) | Goes to the editor, or to what stands in its place |
+| A note that cannot be opened because the open one cannot be saved | The flyover stays open |
+| The window grows past the pane's breakpoint | The pane docks; the flyover is forgotten, so the next shrink does not bring it up. Focus that was on the pane's title bar button, which goes, moves to the editor |
+| The window shrinks while focus is in the pane | The pane stays up as its flyover, with focus where it was. Otherwise it collapses |
+
+**The two buttons** are text, not icons: `Files` and `Context`, at the right end of the title bar. `Context` is the pane's name wherever it is named, and it holds more than one thing (backlinks, search, later the outline), so no content word would stay true; its `title` is `Backlinks and search results`. The accessible name is the visible word, with no `aria-label` (`aria-expanded` already says it opens and closes). Each is at least 24 by 24px, `small` in the `ui` face, `titlebar-text` on a transparent ground with a 1px border of that colour at 40%. While its flyover is open it is filled: `titlebar-text` ground, `titlebar-bg` text. Its focus ring is 2px of `titlebar-text` at a 2px offset, since the indigo ring does not show on the indigo bar.
+
+**Status strip** (bottom of window, `typography.small`, mono for the hash/position fields): cursor `line:col` (mono), word count, index state (`Opening…`, with its reason when it has one / `Ready` / `Rebuilding…` / `Unavailable`; copy for `Opening` in `index-state-copy.md`, task #115 — never a blocking spinner over content, per architecture.md §9.1 "extraction/index state is shown on the file, not a global bar"; when `Unavailable` it is a button with a panel and `Try again`, `index-state-copy.md`, section *Index unavailable*), a failed save (never a successful one: `screens/editor.md`, *Saving and the status strip* and *The not-saved line*, the one strip item led by an `accent-error` dot besides the refused names), and two facts present only when true: the **refused-names count** (below) and **`index WAL pinned`** with its size (`IndexStatus.wal_pinned_bytes`; a quiet `text-secondary` fact, never an error, modal or colour alarm, and absent at `None`; NFR-PRF-03, NFR-REL-01). Facts read from the left; transient messages and the **theme control** (below) sit at the right end, the control last.
 
 **Theme control** (`typography.small`, `ui`; specified in `index-state-copy.md`, section *The theme control*; NFR-USE-03, NFR-USE-01, NFR-USE-02, US-38). A text button, the last item at the right end of the strip: `Theme: System (dark)`, `Theme: System (light)`, `Theme: Light` or `Theme: Dark`. Each activation moves to the next of System, Light, Dark, and its accessible name says which comes next. No icon, menu or default binding; palette command `Theme: System / Light / Dark` (`theme.cycle`).
 
 **Refused-names count and panel** (`typography.small`, `ui`; specified in `screens/file-tree.md`, section *Names not shown*; FR-VLT-01, NFR-SEC-06, US-01). A text button in the strip, `N names not shown` (`1000+` at the cap, nothing at none or absent), led by a 6px `accent-error` dot, announced through a separate visually hidden polite `role="status"` node (1s-debounced; the button text itself updates immediately and is not inside the region). It toggles a non-modal `role="dialog"` panel (overlay chrome per §5: `bg-overlay`, hairline, `radius.md`, `elevation.overlay`) listing each refused path (mono) with its reason (ui, `text-secondary`). It lives in the strip rather than the tree because the tree can be collapsed and the strip cannot. Once #402 is built it also carries notes, with other text while there are any (`screens/unread-notes.md`); with refused names alone it is as written here. Palette command `Show names not shown` (`vault.refused-names`), no default binding.
 
-**Extraction off or unavailable** (`typography.small`, `ui`; copy in `index-state-copy.md`, section *Extraction off or unavailable*; FR-BIN-07..10, NFR-USE-03, ADR-0024 Amendment 3). One quiet `text-secondary` fact beside the index state (`ExtractionNotice.vue`), absent for `on` or an absent field. A disclosure button (`aria-expanded`) opens a non-modal panel (overlay chrome per §5) with the whole line, its description and `Hide until Serat closes`, which hides that reason only, for this run. `Esc`, focus leaving or a press outside closes it. Announced once through its own polite `role="status"` node. On a narrow window it ellipsises like the index state; below `layout.breakpoint-compact` the panel spans the window.
+**Extraction off or unavailable** (`typography.small`, `ui`; copy in `index-state-copy.md`, section *Extraction off or unavailable*; FR-BIN-07..10, NFR-USE-03, ADR-0024 Amendment 3). One quiet `text-secondary` fact beside the index state (`ExtractionNotice.vue`), absent for `on` or an absent field. A disclosure button (`aria-expanded`) opens a non-modal panel (overlay chrome per §5) with the whole line, its description and `Hide until Serat closes`, which hides that reason only, for this run. `Esc`, focus leaving or a press outside closes it. Announced once through its own polite `role="status"` node. When the strip is crowded it is cut to no less than 10em, then wraps; its panel is placed as every strip panel (`index-state-copy.md`, *The strip when crowded*).
 
 **Online-only count, list, mark and pane** (`typography.small`, `ui`; specified in `online-only-files.md`; copy in `index-state-copy.md`, section *Online-only files*; FR-VLT-12, US-43, NFR-USE-01). In the strip after the refused-names count: a text button with the cloud mark, absent at none or zero, toggling the same non-modal dialog chrome with paths (mono), sizes and one `Open` per row, in pages of 500. Palette command `Show files online only` (`vault.online-only`), no default binding. The components:
 
@@ -32,6 +50,31 @@ Cited requirement IDs are the ones a component exists to satisfy; screen specs i
 | Online-only pane | waiting, downloading (indeterminate, determinate), failed, gone, error |
 | Online-only placeholder (embed, transclusion, preview) | online only, downloading, failed |
 | Online-only list | loaded, empty, paged, index not ready, failed |
+
+**The two list panels in a short window** (*Names not shown* and *Files online only*; NFR-USE-01, FR-VLT-12, #407). In a window taller than 520px nothing changes: the list scrolls and the rest of the panel stands still. At 520px and lower (`max-height: 520px`, a media query and no measuring) there is **one scroller, the panel**:
+
+- The list does not scroll by itself and does not shrink: it is as tall as its rows. The sentence, the rows, the footnote and the pager scroll together.
+- The heading row, with its close button, stays at the top of the panel, on the overlay background, with nothing showing above or through it. The panel's scroll padding is the row's height and 4px more, so neither a control reached by `Tab` nor its focus ring is under it: WebKitGTK scrolls to the control's box, not to the ring around it.
+- **Keyboard:** nothing changes in what takes focus. The panel has it on opening, and arrows, `Page Up`, `Page Down`, `Home` and `End` scroll it. `Tab` goes to the close button, the list, then each row's control and the pager; on the list the same keys still scroll the panel. There is no inner scroller to get out of. `Esc` closes as before.
+
+The other strip panels already scroll as one. The settings panel and the not-saved panel are each a tab stop with a name while their content overflows, and only then (#417): the settings panel is named by its strip button's text, the not-saved panel `Not saved`, or `Changes lost` when it holds a loss. **The smallest windows these two must work in** are 640 by 260px and 400 by 320px, with all of today's facts in the strip: at least 66px shows under the heading row, and any longer name is read by scrolling. In a smaller window the panel stays inside the window and everything in it can still be reached, with no promise of how much shows at once.
+
+| Check | Window | Must hold |
+|---|---|---|
+| Short | 640×260, 400×320, both panels | The panel is inside the window and above the strip. The list's `scrollHeight` is its `clientHeight`. At least 66px of the panel shows under the heading row. Scrolled to the top and to the end, the heading and close button are wholly in view and the close button is hit at its centre |
+| Short, keys | the same | With the panel focused, `End` brings the last of its content into view. `Tab` through it leaves each focused button wholly in view under the heading row. With the list focused, an arrow key scrolls the panel |
+| Below the floor | 640×220 | As *Short*, without the 66px |
+| Normal | 1280×720 | As built: the list is the only part that scrolls, and the heading, sentence and footnote are in view |
+
+**Where focus returns from a strip panel** (NFR-USE-02, FR-NAV-01, #421). It is about the panels that take focus on opening, *Names not shown* and *Files online only*. `Esc` or `×` gives focus back to where it was:
+
+| Opened from | Focus returns to |
+|---|---|
+| Its strip button | That button |
+| A line in the search panel | That line's button (`screens/unread-notes.md`) |
+| The command palette | What had focus before the palette. With the caret in the editor that is the editor, asked through its own `focus()`, since the element the document names there cannot take focus. That holds for the empty editor too, when no note is open |
+
+If what it would return to has gone, or nothing had focus, the strip button takes it, and after that each panel's existing fallback; never `<body>`. Closing with the strip button leaves focus on the button, and a panel closed because focus moved elsewhere leaves it there. **A press outside** closes the panel, and what was pressed takes focus if it can; if it cannot, and the panel had the focus, focus returns as on `Esc`, so that typing still goes somewhere. The panels that do not move focus on opening are unchanged. **Built** for both panels (#421).
 
 ---
 
@@ -120,8 +163,8 @@ Every P1 default binding, in one place, so it can be checked once for the regist
 | `⌘S` | Save now | `editor.md` |
 | `⌘⇧F` | Open/focus search panel (vault-wide) | `search-panel.md` |
 | `⌘⇧↵` | Focus query result; from a result, edit its query | `query-block.md` |
-| `⌘B` | Toggle tree pane | §1 above |
-| `⌘.` | Toggle context pane | §1 above |
+| `⌘B` | Toggle tree pane | §1 above. **Not built** |
+| `⌘.` | Toggle context pane | §1 above. **Not built** |
 | `⌘1` | Focus tree pane | `editor.md`, `file-tree.md` |
 | `⌘2` | Focus editor pane | `editor.md` |
 | `⌘3` | Focus context pane (outline/backlinks) | `editor.md`, `backlinks-pane.md` |
@@ -272,7 +315,7 @@ Opening it has no default chord: `↵`/`Space` on the focused strip count, or th
 | Surface | Rule | Today |
 |---|---|---|
 | Everything focusable | One global rule in `style.css`: `:focus-visible` draws the ring | Not built. Unstyled controls show the webview's default ring, whose contrast nobody has checked |
-| Title bar | `.titlebar :focus-visible` takes `outline-color: var(--serat-titlebar-text)` | Not built; the light ring would be the bar's own indigo |
+| Title bar | `.titlebar :focus-visible` takes `outline-color: var(--serat-titlebar-text)` | Built |
 | Scrolling or clipped containers and rows: viewer pane, PDF and image viewers, online-only pane, compare view, backlinks list | `outline-offset: -2px`, so the ring is not clipped | The PDF and image viewers and the compare view have `outline: none` and nothing in its place; so does the backlinks list while it is the tab stop |
 | Tree (`aria-activedescendant`) | While the tree has `:focus-visible`, the active row takes the ring, inset. The rail alone stays when focus is elsewhere | Not built: the rail looks the same with and without focus |
 | Selected or active row in an overlay, the tree context menu, search results and backlinks | The 2px `accent-interactive` rail on the `bg-selected` wash | Not built: the wash alone, 1.10 to 1.51:1 against its ground. A row that takes DOM focus also shows the webview's ring |

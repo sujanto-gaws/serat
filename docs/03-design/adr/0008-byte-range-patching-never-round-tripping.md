@@ -289,7 +289,7 @@ A second edit to a row waits until the index has re-read the first (§3). If the
 - **serat-app writes the record outside the vault**, in a new file of its own (*Where the list is kept*, below), **when the wait ends and before it asks for the open-vault lock.** A hung save holds that lock, and closing the vault waits for it.
 - **At the next open of that vault** a notice, not a modal, names the note, the field and the value, and offers to open the note. **Nothing is written by itself:** the note may have changed.
 - **If the file cannot be written** (no such folder, no permission, a full disk), the close goes on and is not delayed. The reason goes to stderr, without the values. serat-app keeps the list in memory, so after a vault switch the notice still comes when that vault is opened again in the same run. If the application is exiting, the edit is lost.
-- **`app://closing` is sent more often.** Today it needs a note open in the editor. It must also be sent if a `write_field` was accepted since the vault opened, because the table's note may have been closed since (architecture.md §3.1.1 item 6).
+- **`app://closing` is sent more often.** When this was written it needed a note open in the editor, and a `write_field` accepted since the vault opened was to be a second reason, because the table's note may have been closed since. Since task #391 it is sent whenever a vault is open, which includes that case (architecture.md §3.1.1 item 6).
 
 #### Where the list is kept
 

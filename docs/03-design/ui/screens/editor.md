@@ -166,7 +166,7 @@ The editor saves at least every 2 s while the user types, so a success is not ne
 | A save succeeds, automatic or by command | No new message. Any "not saved" message still showing is removed; other messages stay | Nothing |
 | The buffer becomes clean without a save (a conflict settled by taking the disk's text) | The same removal | Nothing |
 | A save fails (`rejected`, an I/O error included) or is refused (`refused`) | The message, as today, again at each retry | `Not saved. The status bar says why.` once, politely, per failure episode |
-| A save finds the file changed (`stale`) | The message, as today | Nothing added: a merge is silent, and the conflict notice announces itself |
+| A save finds the file changed (`stale`) | The message, as today | Nothing added: a merge is silent, and the conflict notice announces itself. The save-blocked case is the exception (*The not-saved line*) |
 
 - **"Not saved" messages** are the ones `onSaveOutcome` puts up for `stale`, `refused` and `rejected`, the "your unsaved text could not be saved" message after a note comes back, and `not opened: the current note has changes that could not be saved yet`. A theme, keybinding, link or "approximate location" message is left alone. They have their own place (*The not-saved line*, below), and `not opened` and "is back" are spoken as a failure is.
 - **A failure episode** starts at the first failure and ends at the next success or clean buffer. Retries inside it announce nothing, whatever their error text says.
@@ -184,13 +184,15 @@ One item in the status strip, after the messages and before the theme control, a
 | `last changes lost: <path> was not saved before its vault closed`, one per note of a closed vault that still held unwritten text once nothing was writing it any more: a save failed, never ran, or left newer typing behind | `Dismiss`, or Serat closing. No timer and no other event removes it |
 | The failed save's message, the "is back" message, `not opened: …` | When the open note's text is safe, as above |
 
+**While the save-blocked line shows** (`Not saved — file changed on disk` with `Compare`: the difference could not be asked for), this item leaves out the open note's stale line. There is no notice on the note for that line to point to, and the save-blocked line says the same and has the action. The item's other lines stay, and it is absent if it has none. `Not saved. The status bar says why.` is said once per failure episode, since no notice announces this case. **Not built:** the change is in the save path (`App.vue`).
+
 The loss comes first in the sentence, so that cutting the end never hides it. It is not worded `not saved`, because nothing will retry it. It says "its vault closed" and not "the previous vault", which would be wrong after a second switch. The path follows the file-name rule of `search-panel.md`, *Hits in binaries*.
 
 **In the strip** it is a text button: a 6px `accent-error` dot (decorative), the first line in `text-primary`, cut with an ellipsis, and `and N more` for the other lines, never cut. Below `layout.breakpoint-compact` the line is replaced by `Changes lost` if there is a loss and `Not saved` if not, followed by the same `and N more`.
 
 **The panel.** The button (`aria-expanded`) opens a non-modal panel, built as the extraction panel is (components.md §5 chrome, `Esc`, focus leaving or a press outside closes it, spanning the window below the compact width). Every line is there in full, wrapping (`overflow-wrap: anywhere`) and selectable. Under the loss lines is one `Dismiss` button, secondary, at least 24px high; it removes all loss lines. If other lines are left, focus moves to the item's button. If nothing is left, the panel and the item go and focus moves to the editor, or to the workspace when no note is open, never to `<body>`. The panel never opens by itself and has no scroll limit but the window's.
 
-**Giving way** while this item is shown, first to last: the messages (to nothing; their `title` keeps the text), then this line's end, by ellipsis, down to 14em. The index state keeps its text up to 40% of the strip. Below the compact width the item does not shrink, and the index state gives way after the messages, by ellipsis, as far as it takes to keep the theme control in the window; its `title` keeps the text.
+**When the strip is crowded** it wraps, and this item is cut by ellipsis down to 14em while `and N more` is never cut (`index-state-copy.md`, *The strip when crowded*).
 
 **Keyboard and screen reader.** `Tab` reaches the button in the strip's order, `Enter` or `Space` opens the panel, `Tab` goes to `Dismiss`. The button's accessible name is its visible text, and its description (`aria-describedby`) is every line in full; `title` has the same, one line each, for the mouse. The dot is `aria-hidden`.
 
@@ -251,6 +253,37 @@ No state in this sequence is a spinner or a toast that disappears before it's re
 - Preview re-renders 150ms after the last keystroke, scheduled in idle time (§9.3) — this is deliberately *not* instant, and the spec calls that out so a reviewer doesn't read the 150ms lag as a bug.
 - Switching between modes is instant (no reflow delay) and is itself a palette command (`Toggle live preview`) with a default binding — see `command-palette.md`. It is also exposed as a toolbar toggle icon at the top-right of the editor pane, because US-08's whole premise is "available when hybrid preview misbehaves," which argues for a control that doesn't depend on the palette working.
 
+### A refused vault switch (#390; FR-EDT-01, FR-VLT-01, NFR-REL-01, NFR-USE-02)
+
+architecture.md §3.1.1 item 6 rules that the vault is not changed unless the open note is saved, and that there is no "switch anyway". This confirms the behaviour and replaces the proposed sentence. It has no style of its own: it is a line in **the not-saved line** of #374 (`screens/editor.md` on that branch, *The not-saved line*), with that item's dot, panel and compact form, and it is built on it.
+
+**While the switch waits.** The editor is read-only for up to 2 s and looks as before: no overlay, no spinner, no dimming, and the caret stays. Nothing changes the note: typing, *Insert link*, undo and the conflict notice's *Keep mine* and *Take theirs* do nothing. Only if the wait passes 500 ms does the strip's message say `Saving before switching vaults…`, once, in its own polite `role="status"` node, and it goes with the answer.
+
+**When it is refused**, before the dialog or after it, the same line:
+
+`vault not switched: <path> is not saved`
+
+`<path>` follows the file-name rule of `search-panel.md`, *Hits in binaries*. The panel shows the line and, under it, what to do:
+
+| Why | Under the line |
+|---|---|
+| The note could not be saved (read-only file, full disk, any other refused save, mixed line endings included) | `Serat could not save it. Fix the cause and save, or undo what you typed since it stopped saving, then open the vault again. If neither works, copy the text before closing Serat: closing discards it.` |
+| It has a conflict with the file on disk | `Choose a version in the notice on the note, then open the vault again.` |
+| It was deleted on disk, and nothing was typed | `It was deleted on disk. Save to recreate it, or open another note to leave it. Then open the vault again.` |
+| It was deleted on disk, with typed text | `It was deleted on disk. Save to recreate it, then open the vault again. If it cannot be saved, copy the text before closing Serat: closing discards it.` |
+| Its save is still running, or no other cause is known | `It is not saved yet. Wait a moment, then open the vault again.` |
+
+- **The panel opens by itself here,** the one exception to #374's rule, because the user has just asked for something that did not happen. Focus moves to the panel (`role="dialog"`, `aria-modal="false"`, `tabindex="-1"`, named by the line and described by the text under it), which is how a screen reader hears it, at every attempt. `Esc` closes it and returns to the editor, which is writable with its text, selection and undo history.
+- **The line goes** when the note's text is safe, or when a switch succeeds. There is no `Dismiss`. Closing the panel leaves the line in the strip.
+- **If the slow save has finished by the time of the refusal,** nothing is unsaved and there is no line: the strip message says `vault not switched: saving took too long. It is saved now, so try again.`, announced by the same `role="status"` node.
+
+**The way out** exists in every case, but it is not always a good one:
+
+- A conflict, a passing write error, a slow save and a deleted note with nothing typed end inside Serat.
+- A file that stays unwritable ends by putting the text back to what was last saved, which counts as saved and writes nothing.
+- **A deleted note with typed text that cannot be recreated** has no way out that the panel can offer. The user copies the text and closes the window, which the ruling never blocks and which discards without asking.
+- **Undo is not offered for that last case,** though it can work (read from the code at 53040f3, not run). Undoing back to exactly the last saved text leaves a buffer with nothing to save, and opening another note then leaves the deleted one. But a deleted note is not saved by the timers, so the dirty dot does not go to say when that point is reached, and undoing everything passes it if the note was saved since it was opened.
+
 ### States (split mode)
 | State | Presentation |
 |---|---|
@@ -287,8 +320,8 @@ This table is a subset of the single authoritative binding set in `components.md
 ## Responsive rules
 
 - ≥ `breakpoint-narrow` (960px): three-pane layout as drawn.
-- `breakpoint-compact`–`breakpoint-narrow` (720–960px): context pane collapses to a flyover (icon in the editor toolbar reopens it over the editor, not beside it); tree stays docked.
-- < `breakpoint-compact` (720px): tree also collapses to a flyover; editor is the only persistent pane; split-preview mode stacks the two panes vertically instead of side-by-side (dragging a horizontal divider instead of vertical) because a sub-720px window has no width to spare for two side-by-side prose columns.
+- `breakpoint-compact`–`breakpoint-narrow` (720–960px): context pane collapses to a flyover, opened by the title bar's `Context` button over the editor, not beside it; tree stays docked.
+- < `breakpoint-compact` (720px): tree also collapses to a flyover (the `Files` button); editor is the only persistent pane (focus, `Esc` and resizing: components.md, *Side panes in a small window*); split-preview mode stacks the two panes vertically instead of side-by-side (dragging a horizontal divider instead of vertical) because a sub-720px window has no width to spare for two side-by-side prose columns.
 - Prose measure (72ch) never exceeds the available width; below it the measure shrinks with the pane rather than the type shrinking, down to `measure.prose-min-comfortable` (52ch), below which the app relies on the flyover behaviour above rather than compressing further.
 
 ## Accessibility

@@ -15,6 +15,7 @@ import { WINDOW_AFTER_LINES } from "@/editor/queryWindow";
 import type { LinkResolution } from "@/ipc/generated/LinkResolution";
 import type { QueryAnswer } from "@/ipc/generated/QueryAnswer";
 import type { QueryValue } from "@/ipc/generated/QueryValue";
+import { PARSE_DEADLINE_MS } from "@/test/parse";
 
 const DOC = "intro\n\n```sq\nfrom type:project\nselect title, n, who\n```\n\nend";
 const ROW = 23;
@@ -133,9 +134,10 @@ describe("a long query table", () => {
   });
 
   it("moves the focus over rows not drawn, with one tab stop", async () => {
-    // It waits on nothing: its cost is the key presses, each of which walks every row of the answer, so
-    // 60 of them over 500 rows outran the test limit on a slow machine (#377). 101 rows are still windowed,
-    // and row 40 is past what is drawn at first.
+    // It waits on nothing: the timers are fake and each key press is handled before `press` returns. Its cost is
+    // the presses, over a second of processor time, which on a loaded machine passed Vitest's 5 s (#377). Most
+    // of it is fixed per press; walking the rows of the answer is about a third at 101 rows. So the limit below
+    // only bounds a hang. 101 rows are still windowed, and row 40 is past what is drawn at first.
     const { block, lines } = await open(answer(101));
     expect(lines()).not.toContain(40);
     block().querySelector<HTMLElement>("tbody tr[data-line] td")!.focus();
@@ -152,7 +154,7 @@ describe("a long query table", () => {
     press("ArrowDown");
     expect(document.activeElement!.textContent).toBe("t0");
     expect(tabStops(block())).toHaveLength(1);
-  });
+  }, PARSE_DEADLINE_MS);
 
   it("keeps the focused row, the same node, while the reader scrolls away from it", async () => {
     const { block, lines, scroll } = await open(answer(500));

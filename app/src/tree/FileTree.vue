@@ -85,6 +85,8 @@ const emit = defineEmits<{
   removed: [path: string];
   /** An entry was created or re-created at this path (an upsert); clears a "removed" the host was holding. */
   added: [path: string];
+  /** The name prompt is gone and focus came from outside the tree, to where it cannot simply be put back. */
+  "focus-document": [];
 }>();
 
 const model = new TreeModel();
@@ -455,8 +457,11 @@ let promptOrigin: HTMLElement | null = null;
 function restoreFocus(): void {
   const back = promptOrigin;
   promptOrigin = null;
-  if (back && back.isConnected) back.focus();
-  else focusTree();
+  if (!back || !back.isConnected) return focusTree();
+  // With the caret in the editor the document names the editor's shadow host, which takes no focus itself; the
+  // host has the editor's own focus(). The same where the element is now hidden.
+  if (!back.shadowRoot) back.focus();
+  if (document.activeElement !== back || back.shadowRoot) emit("focus-document");
 }
 
 function startCreate(kind: CreateKind, dir: string = currentDir()): void {
