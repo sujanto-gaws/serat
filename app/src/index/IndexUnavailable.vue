@@ -139,15 +139,14 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", onPointerDown,
   display: flex;
   align-items: center;
   gap: 1rem;
-  flex: 1000 1 19em;
-  min-width: 0;
+  flex: 1000 1 19em; /* never narrower than the two buttons: 14em of words and "Try again" */
   max-width: max-content;
 }
 .statusbar button.index-off-toggle {
   display: flex;
   align-items: center;
   gap: 0.5em;
-  min-width: 0;
+  min-width: 14em;
   padding-inline: 0;
   border: 0;
   background: none;
@@ -225,6 +224,9 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", onPointerDown,
 @media (max-width: 719px) {
   .statusbar .index-off {
     flex: 0 0 auto; /* the short form is its own text */
+  }
+  .statusbar button.index-off-toggle {
+    min-width: 24px;
   }
   .index-off-words,
   .index-off-what,
