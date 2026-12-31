@@ -1,0 +1,776 @@
+{
+  "assets": {
+    "book.epub": {
+      "bytes": 1302,
+      "mime": "application/epub+zip",
+      "path": "book.epub",
+      "sidecar_path": null,
+      "viewable": false
+    },
+    "hidden.xlsx": {
+      "bytes": 2651,
+      "mime": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "path": "hidden.xlsx",
+      "sidecar_path": null,
+      "viewable": false
+    },
+    "hostile.csv": {
+      "bytes": 5025,
+      "mime": "text/csv",
+      "path": "hostile.csv",
+      "sidecar_path": null,
+      "viewable": false
+    },
+    "hostile.docx": {
+      "bytes": 1270,
+      "mime": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "path": "hostile.docx",
+      "sidecar_path": null,
+      "viewable": false
+    },
+    "hostile.xlsx": {
+      "bytes": 6667,
+      "mime": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "path": "hostile.xlsx",
+      "sidecar_path": null,
+      "viewable": false
+    },
+    "letter.docx": {
+      "bytes": 499,
+      "mime": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "path": "letter.docx",
+      "sidecar_path": null,
+      "viewable": false
+    },
+    "list.csv": {
+      "bytes": 467,
+      "mime": "text/csv",
+      "path": "list.csv",
+      "sidecar_path": null,
+      "viewable": false
+    },
+    "mail.eml": {
+      "bytes": 252,
+      "mime": "message/rfc822",
+      "path": "mail.eml",
+      "sidecar_path": null,
+      "viewable": false
+    },
+    "pantry.csv": {
+      "bytes": 20,
+      "mime": "text/csv",
+      "path": "pantry.csv",
+      "sidecar_path": null,
+      "viewable": false
+    },
+    "report.pdf": {
+      "bytes": 1531,
+      "mime": "application/pdf",
+      "path": "report.pdf",
+      "sidecar_path": "report.pdf.md",
+      "viewable": true
+    },
+    "stock.xlsx": {
+      "bytes": 6821,
+      "mime": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "path": "stock.xlsx",
+      "sidecar_path": null,
+      "viewable": false
+    },
+    "talk.pptx": {
+      "bytes": 1841,
+      "mime": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      "path": "talk.pptx",
+      "sidecar_path": null,
+      "viewable": false
+    },
+    "twins.xlsx": {
+      "bytes": 2871,
+      "mime": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "path": "twins.xlsx",
+      "sidecar_path": null,
+      "viewable": false
+    }
+  },
+  "cases": {
+    "csv": {
+      "answer": {
+        "kind": "ready",
+        "value": {
+          "items": [
+            {
+              "changed_since_indexed": false,
+              "kind": "asset",
+              "location": {
+                "block_id": 1,
+                "heading_path": null,
+                "kind": "asset",
+                "locator": {
+                  "kind": "cells",
+                  "range": "A51:B60",
+                  "sheet": null
+                }
+              },
+              "mime": "text/csv",
+              "path": "list.csv",
+              "sidecar_path": null,
+              "snippet": "k51\tv51\nk52\tv52\nk53\tv53\nk54\tv54\nk55\t\u0002turmeric\u0003\nk56\tv56\nk57\tv57\nk58\tv58…",
+              "title": null
+            }
+          ],
+          "kind": "hits"
+        }
+      },
+      "query": "turmeric"
+    },
+    "csv_beside_huge_word": {
+      "answer": {
+        "kind": "ready",
+        "value": {
+          "items": [
+            {
+              "changed_since_indexed": false,
+              "kind": "asset",
+              "location": {
+                "block_id": 2,
+                "heading_path": null,
+                "kind": "asset",
+                "locator": {
+                  "kind": "cells",
+                  "range": "A1:B2",
+                  "sheet": null
+                }
+              },
+              "mime": "text/csv",
+              "path": "hostile.csv",
+              "sidecar_path": null,
+              "snippet": "…qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\t\u0002covenant\u0003 clause",
+              "title": null
+            }
+          ],
+          "kind": "hits"
+        }
+      },
+      "query": "covenant"
+    },
+    "csv_huge_word": {
+      "answer": {
+        "kind": "ready",
+        "value": {
+          "items": [
+            {
+              "changed_since_indexed": false,
+              "kind": "asset",
+              "location": {
+                "block_id": 2,
+                "heading_path": null,
+                "kind": "asset",
+                "locator": {
+                  "kind": "cells",
+                  "range": "A1:B2",
+                  "sheet": null
+                }
+              },
+              "mime": "text/csv",
+              "path": "hostile.csv",
+              "sidecar_path": null,
+              "snippet": "one\ttwo\n\u0002qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\u0003…",
+              "title": null
+            }
+          ],
+          "kind": "hits"
+        }
+      },
+      "query": "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"
+    },
+    "docx": {
+      "answer": {
+        "kind": "ready",
+        "value": {
+          "items": [
+            {
+              "changed_since_indexed": false,
+              "kind": "asset",
+              "location": {
+                "block_id": 3,
+                "heading_path": "Kitchen",
+                "kind": "asset",
+                "locator": {
+                  "kind": "section",
+                  "section": 2
+                }
+              },
+              "mime": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+              "path": "letter.docx",
+              "sidecar_path": null,
+              "snippet": "Buy \u0002lemongrass\u0003.",
+              "title": null
+            }
+          ],
+          "kind": "hits"
+        }
+      },
+      "query": "lemongrass"
+    },
+    "docx_huge_headings": {
+      "answer": {
+        "kind": "ready",
+        "value": {
+          "items": [
+            {
+              "changed_since_indexed": false,
+              "kind": "asset",
+              "location": {
+                "block_id": 4,
+                "heading_path": "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh‮​hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh › ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé › éééé",
+                "kind": "asset",
+                "locator": {
+                  "kind": "section",
+                  "section": 3
+                }
+              },
+              "mime": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+              "path": "hostile.docx",
+              "sidecar_path": null,
+              "snippet": "The \u0002warranty\u0003 lapses.",
+              "title": null
+            }
+          ],
+          "kind": "hits"
+        }
+      },
+      "query": "warranty"
+    },
+    "eml_message": {
+      "answer": {
+        "kind": "ready",
+        "value": {
+          "items": [
+            {
+              "changed_since_indexed": false,
+              "kind": "asset",
+              "location": {
+                "block_id": 5,
+                "heading_path": null,
+                "kind": "asset",
+                "locator": {
+                  "kind": "section",
+                  "section": 1
+                }
+              },
+              "mime": "message/rfc822",
+              "path": "mail.eml",
+              "sidecar_path": null,
+              "snippet": "\u0002Rapat\u0003 pagi",
+              "title": null
+            }
+          ],
+          "kind": "hits"
+        }
+      },
+      "query": "Rapat"
+    },
+    "eml_part": {
+      "answer": {
+        "kind": "ready",
+        "value": {
+          "items": [
+            {
+              "changed_since_indexed": false,
+              "kind": "asset",
+              "location": {
+                "block_id": 6,
+                "heading_path": "Rapat pagi",
+                "kind": "asset",
+                "locator": {
+                  "kind": "section",
+                  "section": 3
+                }
+              },
+              "mime": "message/rfc822",
+              "path": "mail.eml",
+              "sidecar_path": null,
+              "snippet": "The \u0002candlenut\u0003 order is late.",
+              "title": null
+            }
+          ],
+          "kind": "hits"
+        }
+      },
+      "query": "candlenut"
+    },
+    "epub": {
+      "answer": {
+        "kind": "ready",
+        "value": {
+          "items": [
+            {
+              "changed_since_indexed": false,
+              "kind": "asset",
+              "location": {
+                "block_id": 7,
+                "heading_path": "Two",
+                "kind": "asset",
+                "locator": {
+                  "kind": "section",
+                  "section": 2
+                }
+              },
+              "mime": "application/epub+zip",
+              "path": "book.epub",
+              "sidecar_path": null,
+              "snippet": "A \u0002tamarind\u0003 tree.",
+              "title": null
+            }
+          ],
+          "kind": "hits"
+        }
+      },
+      "query": "tamarind"
+    },
+    "hidden_at_cut": {
+      "answer": {
+        "kind": "ready",
+        "value": {
+          "items": [
+            {
+              "changed_since_indexed": false,
+              "kind": "asset",
+              "location": {
+                "block_id": 8,
+                "heading_path": null,
+                "kind": "asset",
+                "locator": {
+                  "kind": "cells",
+                  "range": "A1:B1",
+                  "sheet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa‮​⁦txt.exe"
+                }
+              },
+              "mime": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+              "path": "hidden.xlsx",
+              "sidecar_path": null,
+              "snippet": "\u0002vanilla\u0003\t1",
+              "title": null
+            }
+          ],
+          "kind": "hits"
+        }
+      },
+      "query": "vanilla"
+    },
+    "hidden_short": {
+      "answer": {
+        "kind": "ready",
+        "value": {
+          "items": [
+            {
+              "changed_since_indexed": false,
+              "kind": "asset",
+              "location": {
+                "block_id": 9,
+                "heading_path": null,
+                "kind": "asset",
+                "locator": {
+                  "kind": "cells",
+                  "range": "A1:B1",
+                  "sheet": "Q3‮xslx​󠁁­end"
+                }
+              },
+              "mime": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+              "path": "hidden.xlsx",
+              "sidecar_path": null,
+              "snippet": "\u0002clove\u0003\t1",
+              "title": null
+            }
+          ],
+          "kind": "hits"
+        }
+      },
+      "query": "clove"
+    },
+    "note_and_binary": {
+      "answer": {
+        "kind": "ready",
+        "value": {
+          "items": [
+            {
+              "changed_since_indexed": false,
+              "kind": "note",
+              "location": {
+                "block_id": 10,
+                "byte_end": 28,
+                "byte_start": 10,
+                "heading_path": "Pantry",
+                "kind": "note",
+                "note_hash": "a4aac5c501efbc428530157517fb3de682c65e1cc70b24ba332606d72c430407",
+                "ord": 1
+              },
+              "mime": null,
+              "path": "pantry.md",
+              "sidecar_path": null,
+              "snippet": "\u0002cinnamon\u0003 in a note",
+              "title": "Pantry"
+            },
+            {
+              "changed_since_indexed": false,
+              "kind": "asset",
+              "location": {
+                "block_id": 11,
+                "heading_path": null,
+                "kind": "asset",
+                "locator": {
+                  "kind": "cells",
+                  "range": "A1:B2",
+                  "sheet": null
+                }
+              },
+              "mime": "text/csv",
+              "path": "pantry.csv",
+              "sidecar_path": null,
+              "snippet": "item\tqty\n\u0002cinnamon\u0003\t2",
+              "title": null
+            }
+          ],
+          "kind": "hits"
+        }
+      },
+      "query": "cinnamon"
+    },
+    "out_of_time": {
+      "answer": {
+        "kind": "ready",
+        "value": {
+          "items": [
+            {
+              "kind": "note",
+              "location": {
+                "block_id": 10,
+                "byte_end": 28,
+                "byte_start": 10,
+                "heading_path": "Pantry",
+                "kind": "note",
+                "note_hash": "a4aac5c501efbc428530157517fb3de682c65e1cc70b24ba332606d72c430407",
+                "ord": 1
+              },
+              "mime": null,
+              "path": "pantry.md",
+              "sidecar_path": null,
+              "snippet": "\u0002cinnamon\u0003 in a note",
+              "title": "Pantry"
+            },
+            {
+              "kind": "asset",
+              "location": {
+                "block_id": 11,
+                "heading_path": null,
+                "kind": "asset",
+                "locator": {
+                  "kind": "cells",
+                  "range": "A1:B2",
+                  "sheet": null
+                }
+              },
+              "mime": "text/csv",
+              "path": "pantry.csv",
+              "sidecar_path": null,
+              "snippet": "item\tqty\n\u0002cinnamon\u0003\t2",
+              "title": null
+            }
+          ],
+          "kind": "hits"
+        }
+      },
+      "query": "cinnamon"
+    },
+    "override_at_worker_cut": {
+      "answer": {
+        "kind": "ready",
+        "value": {
+          "items": [
+            {
+              "changed_since_indexed": false,
+              "kind": "asset",
+              "location": {
+                "block_id": 12,
+                "heading_path": null,
+                "kind": "asset",
+                "locator": {
+                  "kind": "cells",
+                  "range": "A1:B1",
+                  "sheet": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                }
+              },
+              "mime": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+              "path": "hidden.xlsx",
+              "sidecar_path": null,
+              "snippet": "\u0002pandan\u0003\t1",
+              "title": null
+            }
+          ],
+          "kind": "hits"
+        }
+      },
+      "query": "pandan"
+    },
+    "pdf": {
+      "answer": {
+        "kind": "ready",
+        "value": {
+          "items": [
+            {
+              "changed_since_indexed": false,
+              "kind": "asset",
+              "location": {
+                "block_id": 13,
+                "heading_path": null,
+                "kind": "asset",
+                "locator": {
+                  "kind": "page",
+                  "page": 3
+                }
+              },
+              "mime": "application/pdf",
+              "path": "report.pdf",
+              "sidecar_path": null,
+              "snippet": "\u0002Third\u0003 page\ninside a form",
+              "title": "Report"
+            }
+          ],
+          "kind": "hits"
+        }
+      },
+      "query": "Third"
+    },
+    "pptx": {
+      "answer": {
+        "kind": "ready",
+        "value": {
+          "items": [
+            {
+              "changed_since_indexed": false,
+              "kind": "asset",
+              "location": {
+                "block_id": 14,
+                "heading_path": null,
+                "kind": "asset",
+                "locator": {
+                  "kind": "slide",
+                  "slide": 2
+                }
+              },
+              "mime": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+              "path": "talk.pptx",
+              "sidecar_path": null,
+              "snippet": "Where the \u0002galangal\u0003 grows.",
+              "title": null
+            }
+          ],
+          "kind": "hits"
+        }
+      },
+      "query": "galangal"
+    },
+    "sidecar_and_asset": {
+      "answer": {
+        "kind": "ready",
+        "value": {
+          "items": [
+            {
+              "changed_since_indexed": false,
+              "kind": "asset",
+              "location": {
+                "block_id": 13,
+                "heading_path": null,
+                "kind": "asset",
+                "locator": {
+                  "kind": "page",
+                  "page": 3
+                }
+              },
+              "mime": "application/pdf",
+              "path": "report.pdf",
+              "sidecar_path": null,
+              "snippet": "Third page\ninside a \u0002form\u0003",
+              "title": "Report"
+            },
+            {
+              "changed_since_indexed": false,
+              "kind": "asset",
+              "location": {
+                "block_id": 15,
+                "byte_end": 52,
+                "byte_start": 26,
+                "heading_path": "Report",
+                "kind": "note",
+                "note_hash": "10d3fb6e8f1952d5e92ed84f5d1dd2a418afa5d1d465631961107576c1fd932a",
+                "ord": 2
+              },
+              "mime": "application/pdf",
+              "path": "report.pdf",
+              "sidecar_path": "report.pdf.md",
+              "snippet": "The \u0002form\u0003 is signed by Ayu.",
+              "title": "Report"
+            }
+          ],
+          "kind": "hits"
+        }
+      },
+      "query": "form"
+    },
+    "twin_sheets": {
+      "answer": {
+        "kind": "ready",
+        "value": {
+          "items": [
+            {
+              "changed_since_indexed": false,
+              "kind": "asset",
+              "location": {
+                "block_id": 16,
+                "heading_path": null,
+                "kind": "asset",
+                "locator": {
+                  "kind": "cells",
+                  "range": "A1:B1",
+                  "sheet": "SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS"
+                }
+              },
+              "mime": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+              "path": "twins.xlsx",
+              "sidecar_path": null,
+              "snippet": "\u0002saffron\u0003 first\tx",
+              "title": null
+            },
+            {
+              "changed_since_indexed": false,
+              "kind": "asset",
+              "location": {
+                "block_id": 17,
+                "heading_path": null,
+                "kind": "asset",
+                "locator": {
+                  "kind": "cells",
+                  "range": "A10:B10",
+                  "sheet": "SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS"
+                }
+              },
+              "mime": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+              "path": "twins.xlsx",
+              "sidecar_path": null,
+              "snippet": "\u0002saffron\u0003 second\ty",
+              "title": null
+            }
+          ],
+          "kind": "hits"
+        }
+      },
+      "query": "saffron"
+    },
+    "xlsx": {
+      "answer": {
+        "kind": "ready",
+        "value": {
+          "items": [
+            {
+              "changed_since_indexed": false,
+              "kind": "asset",
+              "location": {
+                "block_id": 18,
+                "heading_path": null,
+                "kind": "asset",
+                "locator": {
+                  "kind": "cells",
+                  "range": "A51:B60",
+                  "sheet": "Stock"
+                }
+              },
+              "mime": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+              "path": "stock.xlsx",
+              "sidecar_path": null,
+              "snippet": "k51\tv51\nk52\tv52\nk53\tv53\nk54\tv54\nk55\t\u0002nutmeg\u0003\nk56\tv56\nk57\tv57\nk58\tv58…",
+              "title": null
+            }
+          ],
+          "kind": "hits"
+        }
+      },
+      "query": "nutmeg"
+    },
+    "xlsx_beside_huge_word": {
+      "answer": {
+        "kind": "ready",
+        "value": {
+          "items": [
+            {
+              "changed_since_indexed": false,
+              "kind": "asset",
+              "location": {
+                "block_id": 19,
+                "heading_path": null,
+                "kind": "asset",
+                "locator": {
+                  "kind": "cells",
+                  "range": "A1:B1",
+                  "sheet": "SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS"
+                }
+              },
+              "mime": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+              "path": "hostile.xlsx",
+              "sidecar_path": null,
+              "snippet": "…zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\t\u0002indemnity\u0003 clause",
+              "title": null
+            }
+          ],
+          "kind": "hits"
+        }
+      },
+      "query": "indemnity"
+    },
+    "xlsx_huge_word": {
+      "answer": {
+        "kind": "ready",
+        "value": {
+          "items": [
+            {
+              "changed_since_indexed": false,
+              "kind": "asset",
+              "location": {
+                "block_id": 19,
+                "heading_path": null,
+                "kind": "asset",
+                "locator": {
+                  "kind": "cells",
+                  "range": "A1:B1",
+                  "sheet": "SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS"
+                }
+              },
+              "mime": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+              "path": "hostile.xlsx",
+              "sidecar_path": null,
+              "snippet": "\u0002zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\u0003…",
+              "title": null
+            }
+          ],
+          "kind": "hits"
+        }
+      },
+      "query": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+    }
+  },
+  "notes": {
+    "pantry.md": {
+      "bytes": 29,
+      "hash": "a4aac5c501efbc428530157517fb3de682c65e1cc70b24ba332606d72c430407",
+      "mtime_ms": 0,
+      "path": "pantry.md",
+      "text": "# Pantry\n\ncinnamon in a note\n"
+    },
+    "report.pdf.md": {
+      "bytes": 53,
+      "hash": "10d3fb6e8f1952d5e92ed84f5d1dd2a418afa5d1d465631961107576c1fd932a",
+      "mtime_ms": 0,
+      "path": "report.pdf.md",
+      "text": "# Report\n\nOpening words.\n\nThe form is signed by Ayu.\n"
+    }
+  }
+}
