@@ -46,6 +46,7 @@ import type { PreviewEmbeds } from "@/editor/Preview.vue";
 import { useHydrationStore } from "@/stores/hydration";
 import { minimalReplacement, patchesToChangeSet, planExternal, externalChangeSet } from "@/editor/reconcile";
 import { textFromString } from "@/editor/patches";
+import { byteOrderMark, fromDisk, newMarkFirst, startOfText } from "@/editor/byteOrderMark";
 import type { AppClosing } from "@/ipc/generated/AppClosing";
 import type { ExternalChange } from "@/ipc/generated/ExternalChange";
 import { LinkResolver } from "@/editor/linkResolver";
@@ -297,7 +298,9 @@ function dispatchExternal(changes: ChangeSet): void {
   if (!view || changes.empty) return;
   suppressChangeTracking = true;
   try {
-    view.dispatch({ changes, annotations: Transaction.addToHistory.of(false) });
+    for (const step of newMarkFirst(view.state.doc, changes)) {
+      view.dispatch({ changes: step, annotations: [Transaction.addToHistory.of(false), fromDisk.of(true)] });
+    }
   } finally {
     suppressChangeTracking = false;
   }
@@ -479,7 +482,7 @@ async function takeTheirs(): Promise<void> {
   suppressChangeTracking = true;
   try {
     // History-recorded on purpose, and isolated so one undo reverts exactly this step.
-    view.dispatch({ changes: replacement, annotations: isolateHistory.of("full") });
+    view.dispatch({ changes: replacement, annotations: [isolateHistory.of("full"), fromDisk.of(true)] });
   } finally {
     suppressChangeTracking = false;
   }
@@ -861,6 +864,7 @@ function buildExtensions(livePreview: boolean): Extension[] {
     // window would have no base to be a patch against (C-04, NFR-REL-01).
     EditorState.readOnly.of(!buffer),
     EditorView.editable.of(!!buffer),
+    byteOrderMark,
     seratMarkdown(),
     queryHost.of(queryBlocks),
     embeds ? embedHost.of(embeds) : [],
@@ -1002,7 +1006,7 @@ let loadToken = 0;
 
 /**
  * Replaces the whole editor state: new document, no undo history, selection
- * at 0. `view.setState` (not a dispatch) is what guarantees nothing of the
+ * at the start of the text (after a byte order mark). `view.setState` (not a dispatch) is what guarantees nothing of the
  * old document can be undone into the new one — a dispatched replacement
  * lands in CodeMirror's history, and Mod-z would then walk the document back
  * to "" or to the previous note's text, which `recordChange` would record as
@@ -1013,7 +1017,9 @@ function replaceState(text: string): void {
   if (!view) return;
   suppressChangeTracking = true;
   try {
-    view.setState(EditorState.create({ doc: text, extensions: buildExtensions(props.livePreview) }));
+    view.setState(
+      EditorState.create({ doc: text, selection: { anchor: startOfText(text) }, extensions: buildExtensions(props.livePreview) }),
+    );
   } finally {
     suppressChangeTracking = false;
   }

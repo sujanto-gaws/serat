@@ -92,6 +92,12 @@ const NOTES: &[(&str, &[u8])] = &[
         b"---\n# gone\nkept: one # gone\nb: |\n  # budget\n  two\nq: \"three\n  # four\" # gone\n\
           due date: five\nl:\n- six # gone\nf: [a,\n  'x # y'] # gone\nn: > 50\n---\n",
     ),
+    // A `#` line in a block text is in search (#380): after an indent digit, and in an
+    // item without a key.
+    (
+        "block-comments.md",
+        b"---\nk: >2\n  # budget\nl:\n- |\n  # forecast\n  two\n---\n",
+    ),
     // Refused forms (#379): each gives no property and its key no field.
     (
         "refused.md",
@@ -103,6 +109,11 @@ const NOTES: &[(&str, &[u8])] = &[
         "body.md",
         b"# A\n## B\ntext ^ref\n\n![[doc.pdf]] [m](lf-link.md) [[frontmatter#Body]] [[body#^ref]]\n\n\
           - [x] done owner:: me est:: 2\n- [ ] open [[missing]]\n\n```\n#no\n```\n",
+    ),
+    // When a `#` opens a tag, and the space before a link's `#` (#402).
+    (
+        "tags.md",
+        b"[[a #H]] foo#bar [t](b.md#sec) https://x/y#sec (#tag)\n",
     ),
     ("latin1.md", b"# caf\xe9\n"),
     ("empty.md", b""),

@@ -85,13 +85,14 @@ pub(crate) fn text(bytes: &[u8], range: ByteRange) -> Option<String> {
         let key = if indent > base || item { key } else { "" };
         if value.starts_with(['|', '>']) {
             let header = value[..value_end(value)].trim_end();
-            // The column of the key, or one left of a header alone on its line: its
-            // text need not be indented further than that.
+            // The column of the key; of the last `-` in an item without one; or one
+            // left of a header alone on its line: its text need not be indented
+            // further than that.
             let column = indent + (trimmed.len() - body.len());
-            let outer = if key.is_empty() && !item && indent > base {
-                column.saturating_sub(1)
-            } else {
-                column
+            let outer = match trimmed[..trimmed.len() - body.len()].rfind('-') {
+                Some(dash) if key.is_empty() => indent + dash,
+                None if key.is_empty() && indent > base => column.saturating_sub(1),
+                _ => column,
             };
             // With an indent digit, `>5` is a header only if its text is there.
             if is_block_header(header)
@@ -192,15 +193,12 @@ fn indent_of(line: &str) -> usize {
     line.len() - line.trim_start().len()
 }
 
-/// Whether the next line that is not blank or a comment is indented more than
-/// `indent`.
+/// Whether the next line that is not blank is indented more than `indent`. A `#`
+/// line counts: in a block text it is text.
 fn goes_deeper(lines: &[&str], indent: usize) -> bool {
     lines
         .iter()
-        .find(|line| {
-            let text = line.trim();
-            !text.is_empty() && !text.starts_with('#')
-        })
+        .find(|line| !line.trim().is_empty())
         .is_some_and(|line| indent_of(line) > indent)
 }
 
