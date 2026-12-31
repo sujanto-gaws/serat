@@ -241,6 +241,11 @@ function endWait(): void {
   for (const name of TOUCHES) window.removeEventListener(name, onTouch, true);
 }
 
+/** Ends the wait for another note; a vault switch goes on waiting for its save. */
+function endNoteWait(): void {
+  if (wait && wait.next !== null) endWait();
+}
+
 /** The note chosen is given up: the one in the editor stays, and its save goes on. */
 function giveUpNote(): void {
   ++openSeq;
@@ -606,6 +611,8 @@ async function openNote(
 ): Promise<string | null> {
   clearApproximateMark(); // it was about the place opened before this one
   if (wait && wait.next !== null) chooseWhileWaiting(path, asset, keepFocus);
+  // A switch waits on: a note that needs no save is something else done. One that needs it gives it up (installFile).
+  else if (wait) wait.untouched = false;
   chosenKeepingFocus = keepFocus;
   const waiting = hydration.pane;
   if (waiting?.path === path && waiting.phase === "downloading") {
@@ -780,7 +787,7 @@ async function readIntoEditor(path: string, seq: number, afterDownload = false):
     if (seq !== openSeq) return null; // a later open has the pane
     return await installFile(file, seq, afterDownload);
   } catch (error) {
-    if (seq === openSeq) endWait(); // the note chosen cannot be read: nothing waits for the save any more
+    if (seq === openSeq) endNoteWait(); // the note chosen cannot be read: nothing waits for the save for it
     if (isIpcError(error) && error.kind === "not_local") {
       if (seq !== openSeq) return null;
       if (afterDownload) hydration.offer(path);
@@ -828,7 +835,7 @@ async function installFile(file: FileContents, seq: number, afterDownload = fals
   // The wait is over whatever came of it (a superseded download has no pane of its own left).
   if (seq === openSeq) {
     hydration.reset();
-    endWait();
+    endNoteWait();
   }
   if (!loaded && declined) {
     const held = declined as SaveWait;

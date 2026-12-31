@@ -122,6 +122,7 @@ function mock(scenario: Scenario): void {
           ? { kind: "io", path: "Note.md", message: "Permission denied (os error 13). ".repeat(60) }
           : { kind: "stale_hash", path: "Note.md", current_hash: "h9" };
       }
+      if (command === "rebase_buffer") throw { kind: "io", path: "Note.md", message: "unreadable" };
       if (command === "request_external_diff") throw { kind: "io", path: "Note.md", message: "unreadable" };
       return command in answers ? answers[command] : null;
     },
@@ -1872,6 +1873,25 @@ test("a cancelled vault switch gives the note its focus back, and takes it from 
   await expect(content).toHaveAttribute("contenteditable", "true");
   await expect(theme).toBeFocused();
 });
+
+// #456 (FR-VLT-05, NFR-USE-02; external-change-notice.md, "A choice that cannot read the file"): the sentence goes
+// under the buttons, and none of them moves when it comes.
+for (const width of [1280, 400]) {
+  test(`a choice that cannot read the file says so under the buttons, at ${width}px`, async ({ page }) => {
+    await open(page, "all", width);
+    await overlap(page);
+    const boxes = () => Promise.all(["keep-mine", "take-theirs", "compare"].map((id) => page.getByTestId(id).boundingBox()));
+    const before = await boxes();
+    await page.getByTestId("keep-mine").click();
+    const line = page.getByTestId("external-read-failed");
+    await expect(line).toHaveText("Serat could not read the file on disk. Nothing was changed.");
+    expect(await boxes()).toEqual(before);
+    const box = (await line.boundingBox())!;
+    expect(box.y).toBeGreaterThanOrEqual(Math.max(...before.map((b) => b!.y + b!.height)));
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(width);
+  });
+}
 
 // #441 (FR-VLT-01, NFR-REL-01, NFR-USE-01; editor.md, "A switch that waits for a save"): a save that never returns,
 // with real keys and real focus, in the smallest window the panes collapse in.

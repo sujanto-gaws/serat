@@ -403,6 +403,41 @@ describe("a switch that waits for a save", () => {
     expect(disk.get("a.md")).toBe("a!");
   });
 
+  describe("a choice that needs no save does not give the switch up: it counts as something else done", () => {
+    beforeEach(() => {
+      replies.read_file = ({ path }: never) =>
+        path === "d.md"
+          ? Promise.reject({ kind: "not_local", path, size: 3 })
+          : Promise.resolve({ path, text: disk.get(path), hash: "h0", mtime_ms: 0 });
+    });
+    it.each([
+      ["a file for the viewer", "p.png"],
+      ["an online-only note not yet downloaded", "d.md"],
+      ["the note already open", "a.md"],
+    ])("%s", async (_, path) => {
+      await waiting(100);
+      await choose(path);
+      await idle(400);
+      expect(said()).toBe(MESSAGE);
+      await idle(1500);
+      expect(lines()).toContain(LINE);
+      expect(panelHasFocus()).toBe(false);
+      await release();
+      expect(dialogs()).toBe(0);
+      expect(said()).toBe(SAVED_NOW);
+      expect(disk.get("a.md")).toBe("a!");
+    });
+
+    it.each(["p.png", "d.md", "a.md"])("%s chosen with the line up leaves it up", async (path) => {
+      await waiting(2000);
+      await choose(path);
+      expect(lines()).toContain(LINE);
+      await release();
+      expect(dialogs()).toBe(0);
+      expect(said()).toBe(SAVED_NOW);
+    });
+  });
+
   it("a note with nothing unsaved goes to the dialog with nothing said", async () => {
     await start();
     await openVault();

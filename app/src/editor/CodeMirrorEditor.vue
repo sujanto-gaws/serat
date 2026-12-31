@@ -319,9 +319,14 @@ function dropFalseConflict(b: EditorBuffer): void {
   if (b === buffer && conflict.value?.newHash === b.baseHash) resumeAfterDiskMatches(b);
 }
 
-/** A choice could not read the file: said in the notice, which covers the status line. */
+/** A choice could not read the file: said in the notice, which covers the status line. Cleared at the next press,
+ * by a further change or the conflict's end, and when the notice is minimised. */
+const READ_FAILED = "Serat could not read the file on disk. Nothing was changed.";
 const readFailed = ref(false);
 watch(conflict, () => (readFailed.value = false));
+watch(minimised, (folded) => {
+  if (folded) readFailed.value = false;
+});
 
 /** A short status line that clears itself (confirmations, "disk matches again"). */
 function flashNotice(text: string): void {
@@ -457,6 +462,7 @@ async function onExternalChange(change: ExternalChange): Promise<void> {
     return;
   }
   liftDeletion();
+  readFailed.value = false; // the file has changed again
   diskSeen.value = change.new_hash; // at once: a choice pressed from here on must not act on older text
   if (b.isSaving) {
     held.push(change);
@@ -596,7 +602,6 @@ async function diskTextFor(b: EditorBuffer, c: ExternalConflict): Promise<{ text
       /* fall through to a read */
     }
   }
-  readFailed.value = false;
   let file;
   try {
     file = await props.ipc.readFile({ path: b.path });
@@ -634,6 +639,7 @@ function reportedSince(seen: string | null, answered: string): boolean {
  * `shown` is the text under *On disk* when the choice is made in the compare view: it acts on that text and no
  * other. Resolves `true` when it was carried out. */
 async function keepMine(shown?: DiskText): Promise<boolean> {
+  readFailed.value = false;
   const b = buffer;
   const c = conflict.value;
   if (!b || !c || !view || frozen) return false;
@@ -672,6 +678,7 @@ async function keepMine(shown?: DiskText): Promise<boolean> {
  * so undo brings back what was typed. Trimmed to the changed middle so a cursor
  * outside it stays put. */
 async function takeTheirs(shown?: DiskText): Promise<boolean> {
+  readFailed.value = false;
   const b = buffer;
   const c = conflict.value;
   if (!b || !c || !view || frozen) return false;
@@ -733,6 +740,7 @@ async function refreshConflict(b: EditorBuffer, c: ExternalConflict): Promise<Ex
 
 /** *Compare*: hands both texts to the host; nothing is changed or discarded. */
 async function compareExternal(): Promise<void> {
+  readFailed.value = false;
   const b = buffer;
   const c0 = conflict.value;
   if (!b || !c0 || !view) return;
@@ -1587,18 +1595,21 @@ defineExpose({
     <div ref="host" class="cm-editor-host" :inert="underCompare"></div>
     <div
       v-if="conflict && !minimised"
-      class="serat-external-notice"
+      class="serat-external-notice serat-external-conflict"
       role="status"
       tabindex="0"
       :inert="underCompare"
       data-testid="external-conflict"
       @keydown.esc.stop.prevent="minimised = true"
     >
-      <span>This note changed on disk and your unsaved edits overlap the change. Nothing has been discarded.</span>
-      <span v-if="readFailed" data-testid="external-read-failed">Could not read the file on disk.</span>
-      <button type="button" data-testid="keep-mine" @click="keepMine()">Keep mine</button>
-      <button type="button" data-testid="take-theirs" @click="takeTheirs()">Take theirs</button>
-      <button type="button" data-testid="compare" @click="compareExternal">Compare</button>
+      <div class="serat-external-row">
+        <span>This note changed on disk and your unsaved edits overlap the change. Nothing has been discarded.</span>
+        <button type="button" data-testid="keep-mine" @click="keepMine()">Keep mine</button>
+        <button type="button" data-testid="take-theirs" @click="takeTheirs()">Take theirs</button>
+        <button type="button" data-testid="compare" @click="compareExternal">Compare</button>
+      </div>
+      <!-- Its own live region, in the card before it has words, so that the sentence is read alone (#456). -->
+      <div class="serat-external-failed" role="status" data-testid="external-read-failed">{{ readFailed ? READ_FAILED : "" }}</div>
     </div>
     <button
       v-else-if="conflict"
@@ -1651,6 +1662,25 @@ defineExpose({
   background: var(--serat-surface-overlay);
   box-shadow: var(--serat-elevation-overlay);
   font-size: 0.9em;
+}
+.serat-external-conflict {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+}
+.serat-external-row {
+  display: flex;
+  gap: 0.5em;
+  align-items: center;
+}
+/* It adds nothing to the card's width, so that no button moves when the words come or go. */
+.serat-external-failed {
+  width: 0;
+  min-width: 100%;
+  color: var(--serat-text-primary);
+}
+.serat-external-failed:not(:empty) {
+  margin-top: 4px;
 }
 .serat-external-dot {
   position: absolute;

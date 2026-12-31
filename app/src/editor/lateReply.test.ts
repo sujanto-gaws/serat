@@ -196,6 +196,9 @@ describe("a conflict whose new hash is the base is none (#456)", () => {
   });
 });
 
+const SENTENCE = "Serat could not read the file on disk. Nothing was changed.";
+const failed = (h: ReturnType<typeof harness>) => h.wrapper.get('[data-testid="external-read-failed"]');
+
 describe("a choice that cannot be carried out (#456, N1 and N2)", () => {
   /** A conflict with no edit script for the base, so that a choice reads the file. */
   async function reading() {
@@ -215,17 +218,59 @@ describe("a choice that cannot be carried out (#456, N1 and N2)", () => {
     const { h, f } = await reading();
     f.readFile.mockRejectedValueOnce({ kind: "io" });
     await h.click(button);
-    expect(h.wrapper.get('[data-testid="external-read-failed"]').text()).toBe("Could not read the file on disk.");
+    expect(failed(h).text()).toBe(SENTENCE);
+    expect(failed(h).attributes("role")).toBe("status");
     expect(h.api.getText()).toBe("!one");
     await h.click(button);
     expect(card(h)).toBe(false);
+  });
+
+  it("the line is in the card before it has words, and is written once for each press that fails", async () => {
+    const { h, f } = await reading();
+    const node = failed(h).element;
+    expect(node.textContent).toBe("");
+    const written: string[] = [];
+    new MutationObserver(() => written.push(node.textContent!)).observe(node, { childList: true, characterData: true, subtree: true });
+    for (let press = 0; press < 2; press += 1) {
+      let refuse!: (e: unknown) => void;
+      f.readFile.mockImplementationOnce(() => new Promise((_, reject) => (refuse = reject)));
+      await h.click("take-theirs");
+      expect(node.textContent).toBe(""); // gone at the press
+      refuse({ kind: "io" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(node.textContent).toBe(SENTENCE);
+    }
+    expect(written.filter((words) => words === SENTENCE)).toHaveLength(2);
+  });
+
+  it.each([
+    ["*Compare* is pressed", async (h: ReturnType<typeof harness>) => h.click("compare")],
+    ["the file changes again", async (h: ReturnType<typeof harness>) => h.external(difference("one", "h0", "again", "h4"))],
+    ["another note is opened", async (h: ReturnType<typeof harness>) => void (await h.api.loadNote("b", "b.md", "h0"))],
+    [
+      "the notice is minimised",
+      async (h: ReturnType<typeof harness>) => {
+        await h.wrapper.get('[data-testid="external-conflict"]').trigger("keydown", { key: "Escape" });
+        await h.click("external-dot");
+      },
+    ],
+  ])("the line goes when %s", async (_, then) => {
+    const { h, f } = await reading();
+    f.savePatch.mockResolvedValue(written("h9")); // so that the note can be left
+    f.readFile.mockRejectedValueOnce({ kind: "io" });
+    await h.click("take-theirs");
+    expect(failed(h).text()).toBe(SENTENCE);
+    await then(h);
+    await vi.advanceTimersByTimeAsync(0);
+    const line = h.wrapper.find('[data-testid="external-read-failed"]');
+    expect(line.exists() ? line.text() : "").toBe("");
   });
 
   it("*Keep mine* whose rebase cannot read the file says so", async () => {
     const { h, f } = await reading();
     f.rebaseBuffer.mockRejectedValueOnce({ kind: "io" });
     await h.click("keep-mine");
-    expect(h.wrapper.find('[data-testid="external-read-failed"]').exists()).toBe(true);
+    expect(failed(h).text()).toBe(SENTENCE);
     expect(card(h)).toBe(true);
   });
 
