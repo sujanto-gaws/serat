@@ -261,8 +261,10 @@ fn a_vault_opened_again_while_a_rebuild_waits_for_a_held_batch_does_not_wait() {
         .expect("the actor ran");
     let waited = closed.elapsed();
     lock.lock().expect("lock").take();
+    // The wait the close ends is 30 s long. The bound only tells the two apart, and says
+    // nothing of how soon a loaded machine gets there.
     assert!(
-        waited < Duration::from_secs(1),
+        waited < Duration::from_secs(20),
         "the actor started after {waited:?}"
     );
     assert!(rebuild.join().expect("join").is_err(), "nothing was built");

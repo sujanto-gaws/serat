@@ -1428,6 +1428,30 @@ mod tests {
         (publisher, recorder)
     }
 
+    /// TC-220: sent once with the cause, again when it changes, once more without it at
+    /// the end, and never for a state that is not `Ready`.
+    #[test]
+    fn behind_is_sent_when_it_changes_and_only_while_ready() {
+        use crate::ipc::BehindCause::{DiskFull, Locked};
+        // No throttle: the sends counted are the ones asked for.
+        let (publisher, recorder) = publisher(Duration::ZERO);
+        publisher.publish(IndexState::Ready { note_count: 1 });
+        let sent = || {
+            let all = recorder.0.lock().expect("not poisoned");
+            all.iter().skip(1).map(|s| s.behind).collect::<Vec<_>>()
+        };
+        for cause in [None, Some(Locked), Some(Locked), Some(DiskFull), None, None] {
+            publisher.set_behind(cause);
+        }
+        assert_eq!(sent(), [Some(Locked), Some(DiskFull), None]);
+
+        publisher.set_behind(Some(Locked));
+        publisher.publish(rebuilding(0));
+        assert_eq!(publisher.status().behind, None);
+        publisher.set_behind(Some(Locked));
+        assert_eq!(publisher.status().behind, None);
+    }
+
     fn rebuilding(done: u32) -> IndexState {
         IndexState::Rebuilding {
             reason: RebuildReason::NoIndex,

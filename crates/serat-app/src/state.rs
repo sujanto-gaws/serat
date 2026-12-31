@@ -6606,6 +6606,160 @@ mod tests {
 
     /// Task #389: the vault closing while a damage-triggered rebuild is still trying
     /// does not mark the damaged index as cleanly closed.
+    /// Overwrite the root page of `links`, which `quick_check` finds and an open does not.
+    fn damage_the_links_page(index_db: &Path) {
+        let conn = rusqlite::Connection::open(index_db).expect("open");
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+            .expect("checkpoint");
+        let root: i64 = conn
+            .query_row(
+                "SELECT rootpage FROM sqlite_master WHERE name = 'links'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("rootpage");
+        let page: i64 = conn
+            .query_row("PRAGMA page_size", [], |r| r.get(0))
+            .expect("page size");
+        drop(conn);
+        let mut bytes = std::fs::read(index_db).expect("read");
+        let start = usize::try_from((root - 1) * page).expect("offset");
+        bytes[start..start + usize::try_from(page).expect("size")].fill(0xFF);
+        std::fs::write(index_db, bytes).expect("damage");
+    }
+
+    /// `index_meta.state` and `clean_close`, as a close left them.
+    fn index_left(index_db: &Path) -> (String, i64) {
+        rusqlite::Connection::open(index_db)
+            .expect("open")
+            .query_row("SELECT state, clean_close FROM index_meta", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .expect("meta")
+    }
+
+    type Statuses = Arc<Mutex<Vec<crate::ipc::IndexStatus>>>;
+
+    /// [`checking_state`], with every status it sends.
+    fn checking_and_logging(dir: &Path) -> (AppState, Statuses) {
+        let seen = Statuses::default();
+        let state = AppState::with_settings(
+            Arc::new(Startup::begin()),
+            Boot::default(),
+            Settings::default(),
+        )
+        .with_walk_gate(Duration::ZERO)
+        .with_check_timing(Duration::from_millis(100), Duration::from_millis(100));
+        let sink = Arc::clone(&seen);
+        state
+            .events
+            .install(move |status| sink.lock().expect("seen").push(status.clone()));
+        state
+            .open_vault(OpenVaultArgs {
+                root: dir.display().to_string(),
+            })
+            .expect("open");
+        (state, seen)
+    }
+
+    fn rebuilt_for(seen: &Statuses, wanted: RebuildReason) -> bool {
+        seen.lock()
+            .expect("seen")
+            .iter()
+            .any(|s| matches!(s.state, IndexState::Rebuilding { reason, .. } if reason == wanted))
+    }
+
+    /// TC-229: damage the background check finds, with the files held so that the rebuild
+    /// keeps them. `behind` at once; the next opening rebuilds without running the check.
+    #[test]
+    fn damage_the_check_finds_in_an_index_that_is_kept_is_rebuilt_at_the_next_open() {
+        let dir = unclean_vault("check-kept");
+        let index_db = dir.join(".serat").join("index.db");
+        damage_the_links_page(&index_db);
+        let held = serat_index::rebuild::hold_against_removal(&index_db);
+        let (state, _) = checking_and_logging(&dir);
+        wait_until("behind", || {
+            state.index_status().behind == Some(crate::ipc::BehindCause::Other)
+        });
+        let status = state.index_status();
+        assert!(matches!(status.state, IndexState::Ready { .. }));
+        assert!(
+            status.index_check_problems.is_some(),
+            "not the check's find"
+        );
+        state.close_vault();
+        assert_eq!(index_left(&index_db), ("building".to_owned(), 0));
+
+        drop(held);
+        let (state, seen) = checking_and_logging(&dir);
+        wait_ready(&state);
+        assert!(rebuilt_for(&seen, RebuildReason::Interrupted));
+        assert_eq!(check_runs(&state), 0);
+        state.close_vault();
+    }
+
+    /// TC-229: the write that has the next open rebuild fails. The check then runs, and
+    /// rebuilds a file it finds damaged and leaves a sound one.
+    #[test]
+    fn a_damage_mark_that_is_not_written_leaves_the_next_open_to_check() {
+        for damaged in [false, true] {
+            let dir = fixture(if damaged {
+                "mark-damaged"
+            } else {
+                "mark-sound"
+            });
+            let index_db = dir.join(".serat").join("index.db");
+            let (state, _) = checking_and_logging(&dir);
+            wait_ready(&state);
+            let held = serat_index::rebuild::hold_against_removal(&index_db);
+            {
+                let guard = state.open_lock();
+                let indexer = &guard.as_ref().expect("open").indexer;
+                indexer.fail_next_round(serat_core::IndexError::Corrupt {
+                    message: "injected".to_owned(),
+                });
+                indexer.owe_rescan_after_rebuild();
+            }
+            wait_until("behind", || {
+                state.index_status().behind == Some(crate::ipc::BehindCause::Other)
+            });
+            state
+                .open_lock()
+                .as_ref()
+                .expect("open")
+                .index_handle
+                .lock()
+                .expect("slot")
+                .as_ref()
+                .expect("the kept handle")
+                .fault_injector()
+                .fail_rebuild_mark();
+            state.close_vault();
+            let (left, clean) = index_left(&index_db);
+            assert_ne!(left, "building", "the mark was written");
+            assert_eq!(clean, 0);
+            drop(held);
+
+            if damaged {
+                damage_the_links_page(&index_db);
+            }
+            let (state, seen) = checking_and_logging(&dir);
+            wait_until("the check", || check_runs(&state) == 1);
+            if damaged {
+                wait_until("its rebuild", || rebuilt_for(&seen, RebuildReason::Corrupt));
+                wait_ready(&state);
+            } else {
+                wait_ready(&state);
+                // Waits for the check to have let go.
+                let checks = Arc::clone(&state.open_lock().as_ref().expect("open").checks);
+                drop(checks.exclusive());
+                assert!(!rebuilt_for(&seen, RebuildReason::Corrupt));
+            }
+            assert!(!rebuilt_for(&seen, RebuildReason::Interrupted));
+            state.close_vault();
+        }
+    }
+
     #[test]
     fn a_vault_closed_during_a_damage_rebuild_leaves_the_next_open_to_check() {
         let (state, dir) = quiet_state("retired-during-rebuild");

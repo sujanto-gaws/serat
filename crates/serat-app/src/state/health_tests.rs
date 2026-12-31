@@ -244,6 +244,8 @@ fn behind_is_sent_when_it_changes() {
         let handle = slot.as_ref().expect("a handle");
         (handle.fault_injector(), handle.writer_status())
     };
+    // Stopped, so that nothing is behind until the clock is moved.
+    indexer(&state).stop_clock();
     // SQLITE_FULL.
     faults.fail_every_commit_with(13);
     std::fs::write(dir.join("a.md"), "# a, changed\n").expect("write");
@@ -254,7 +256,8 @@ fn behind_is_sent_when_it_changes() {
         let log = log.lock().expect("log");
         log.iter().filter_map(|s| s.behind).collect::<Vec<_>>()
     };
-    indexer(&state).advance(Duration::from_secs(10));
+    // Far past ten seconds after the writer's own stamp.
+    indexer(&state).advance(Duration::from_secs(3600));
     wait_until("behind", || behind(&state).is_some());
     assert_eq!(sent().first(), Some(&BehindCause::DiskFull));
 
@@ -266,6 +269,86 @@ fn behind_is_sent_when_it_changes() {
                 .expect("log")
                 .last()
                 .is_some_and(|s| s.behind.is_none())
+    });
+    state.close_vault();
+}
+
+/// TC-216: a close while a batch is held does not wait for the cause to end, which here
+/// never does, and does not mark the close clean. How long it takes is not measured: the
+/// bound only tells a close that waits for the batch from one that does not.
+#[test]
+fn a_close_while_a_batch_is_held_ends_and_is_not_marked_clean() {
+    let (state, dir, _log) = opened_with("close-held", OpenHooks::default());
+    let (faults, writer) = {
+        let guard = state.open_lock();
+        let slot = guard
+            .as_ref()
+            .expect("open")
+            .index_handle
+            .lock()
+            .expect("slot");
+        let handle = slot.as_ref().expect("a handle");
+        (handle.fault_injector(), handle.writer_status())
+    };
+    faults.fail_every_commit_with(13);
+    std::fs::write(dir.join("a.md"), "# a, changed\n").expect("write");
+    wait_until("a held batch", || writer.holding());
+
+    let (closed, ended) = channel();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            state.close_vault();
+            let _ = closed.send(());
+        });
+        ended
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the close waits for the held batch");
+    });
+    assert_eq!(left(&dir).1, 0, "clean_close");
+}
+
+/// TC-242: *Try again* starts afresh, however long the old waits had grown.
+#[test]
+fn try_again_forgets_the_wait_and_the_time_behind() {
+    let (state, dir, log) = opened_with("afresh", OpenHooks::default());
+    let id = state.index_status().vault_id;
+    let indexer = indexer(&state);
+    indexer.stop_clock();
+    indexer.fail_walks(true);
+    indexer.owe_rescan_after_rebuild();
+    let second = Duration::from_secs(1);
+    wait_until("failing", || indexer.failing_wait() == Some(second));
+    loop {
+        let wait = indexer.failing_wait().expect("failing");
+        if wait == Duration::from_secs(60) {
+            break;
+        }
+        indexer.advance(wait);
+        wait_until("the next try", || indexer.failing_wait() != Some(wait));
+    }
+    indexer.advance(Duration::from_secs(10));
+    wait_until("behind", || behind(&state) == Some(BehindCause::Other));
+
+    let refused = serat_index::rebuild::refuse_builds(&database(&dir));
+    state.rebuild_index().expect_err("refused");
+    drop(refused);
+    log.lock().expect("log").clear();
+    state
+        .retry_index(&crate::ipc::RetryIndexArgs { vault_id: id })
+        .expect("try again");
+    wait_until("Ready", || ready(&state));
+    wait_until("the new failure", || indexer.failing_wait() == Some(second));
+    indexer.advance(Duration::from_secs(9));
+    wait_until("a try after nine seconds", || {
+        indexer.failing_wait() == Some(second * 2)
+    });
+    assert!(
+        log.lock().expect("log").iter().all(|s| s.behind.is_none()),
+        "behind was sent within ten seconds of the new failure"
+    );
+    indexer.advance(second);
+    wait_until("behind again", || {
+        behind(&state) == Some(BehindCause::Other)
     });
     state.close_vault();
 }

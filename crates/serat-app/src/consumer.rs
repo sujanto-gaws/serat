@@ -91,6 +91,28 @@ struct Health {
     stuck: bool,
 }
 
+const FAILED_LINE: &str = "the index could not be brought up to date; trying again";
+const RECOVERED_LINE: &str = "the index is up to date again";
+
+/// Of what has stood for [`BEHIND_AFTER`] at `now`, the cause of the first in rule 6's
+/// order: the held batch, `failing`, re-coercion, extraction.
+fn first_standing(
+    troubles: serat_index::Troubles,
+    failing: Option<(Instant, IndexCause)>,
+    now: Instant,
+) -> Option<IndexCause> {
+    [
+        troubles.batch.map(|t| (t.since, t.cause)),
+        failing,
+        troubles.recoercion.map(|t| (t.since, t.cause)),
+        troubles.extraction.map(|t| (t.since, t.cause)),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|(since, _)| now.saturating_duration_since(*since) >= BEHIND_AFTER)
+    .map(|(_, cause)| cause)
+}
+
 /// Told that the index is damaged and is to be rebuilt.
 type OnDamage = Arc<dyn Fn() + Send + Sync>;
 /// Told on every tick why the index is behind, if it is.
@@ -597,6 +619,12 @@ pub struct Indexer {
     on_behind: Mutex<Option<OnBehind>>,
     /// Added to the clock `failing` and `behind` are timed by. Zero but in tests.
     moved: Mutex<Duration>,
+    /// Where a test has stopped that clock.
+    #[cfg(test)]
+    stopped_at: Mutex<Option<Instant>>,
+    /// What was logged of the index's health. For tests.
+    #[cfg(test)]
+    said: Mutex<Vec<&'static str>>,
     /// Whole-vault walks started. For tests.
     #[cfg(test)]
     walks: std::sync::atomic::AtomicUsize,
@@ -647,6 +675,10 @@ impl Indexer {
             on_damage: Mutex::new(None),
             on_behind: Mutex::new(None),
             moved: Mutex::default(),
+            #[cfg(test)]
+            stopped_at: Mutex::default(),
+            #[cfg(test)]
+            said: Mutex::default(),
             #[cfg(test)]
             walks: std::sync::atomic::AtomicUsize::default(),
             #[cfg(test)]
@@ -748,7 +780,35 @@ impl Indexer {
     }
 
     fn now(&self) -> Instant {
-        Instant::now() + *self.moved.lock().unwrap_or_else(PoisonError::into_inner)
+        let now = Instant::now();
+        #[cfg(test)]
+        let now = self.stopped_at.lock().expect("clock").unwrap_or(now);
+        now + *self.moved.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Stop the clock, so that only [`Indexer::advance`] moves it. For tests.
+    #[cfg(test)]
+    pub(crate) fn stop_clock(&self) {
+        *self.stopped_at.lock().expect("clock") = Some(Instant::now());
+    }
+
+    /// Make every walk fail, or no longer. For tests.
+    #[cfg(test)]
+    pub(crate) fn fail_walks(&self, fail: bool) {
+        self.walk_fails.store(fail, Ordering::SeqCst);
+    }
+
+    /// The wait `failing` stands with. For tests.
+    #[cfg(test)]
+    pub(crate) fn failing_wait(&self) -> Option<Duration> {
+        self.health().failing.map(|failing| failing.wait)
+    }
+
+    /// Log `line`, of the index's health.
+    fn say(&self, line: &'static str) {
+        #[cfg(test)]
+        self.said.lock().expect("said").push(line);
+        eprintln!("serat: {line}");
     }
 
     /// Move the clock on. For tests.
@@ -884,16 +944,7 @@ impl Indexer {
         if health.stuck {
             return Some(IndexCause::Other);
         }
-        [
-            troubles.batch.map(|t| (t.since, t.cause)),
-            health.failing.map(|f| (f.since, f.cause)),
-            troubles.recoercion.map(|t| (t.since, t.cause)),
-            troubles.extraction.map(|t| (t.since, t.cause)),
-        ]
-        .into_iter()
-        .flatten()
-        .find(|(since, _)| now.saturating_duration_since(*since) >= BEHIND_AFTER)
-        .map(|(_, cause)| cause)
+        first_standing(troubles, health.failing.map(|f| (f.since, f.cause)), now)
     }
 
     fn report_behind(&self) {
@@ -937,7 +988,7 @@ impl Indexer {
                 }
             }
             None => {
-                eprintln!("serat: the index could not be brought up to date; trying again");
+                self.say(FAILED_LINE);
                 health.failing = Some(Failing {
                     since: now,
                     cause,
@@ -951,7 +1002,7 @@ impl Indexer {
     /// A comparison went through: nothing is left to make up for.
     fn compared(&self) {
         if self.health().failing.take().is_some() {
-            eprintln!("serat: the index is up to date again");
+            self.say(RECOVERED_LINE);
         }
     }
 
@@ -1993,6 +2044,7 @@ mod tests {
         #[test]
         fn failing_rescans_wait_longer_each_time_up_to_a_minute() {
             let (dir, indexer, _) = caught_up("backoff");
+            indexer.stop_clock();
             indexer.walk_fails.store(true, Ordering::SeqCst);
             indexer.rescan();
             assert_eq!(failing(&indexer), Some((SECOND, IndexCause::Other)));
@@ -2029,6 +2081,7 @@ mod tests {
         #[test]
         fn a_round_over_paths_neither_lengthens_nor_ends_the_wait() {
             let (dir, indexer, _) = caught_up("paths");
+            indexer.stop_clock();
             std::fs::write(dir.join("a.md"), "# a, once\n").expect("write");
             indexer.fail_next_round(locked());
             indexer.index_paths(&[p("a.md")]);
@@ -2086,6 +2139,78 @@ mod tests {
             let _ = std::fs::remove_dir_all(&dir);
         }
 
+        /// TC-217: the first failure and the recovery are logged once each.
+        #[test]
+        fn the_first_failure_and_the_recovery_are_logged_once() {
+            let (dir, indexer, _) = caught_up("logged");
+            indexer.stop_clock();
+            let said = |i: &Indexer| i.said.lock().expect("said").clone();
+            indexer.fail_walks(true);
+            for _ in 0..3 {
+                indexer.rescan();
+            }
+            indexer.fail_next_round(locked());
+            indexer.index_paths(&[p("a.md")]);
+            assert_eq!(said(&indexer), [FAILED_LINE]);
+
+            indexer.fail_walks(false);
+            indexer.rescan();
+            indexer.rescan();
+            assert_eq!(said(&indexer), [FAILED_LINE, RECOVERED_LINE]);
+
+            indexer.fail_walks(true);
+            indexer.rescan();
+            assert_eq!(said(&indexer), [FAILED_LINE, RECOVERED_LINE, FAILED_LINE]);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// TC-220: two troubles past ten seconds, for each pair of neighbours in the order,
+        /// and one that has not stood that long does not count.
+        #[test]
+        fn the_first_in_the_order_of_what_has_stood_wins() {
+            use serat_index::{Trouble, Troubles};
+            let since = Instant::now();
+            let now = since + BEHIND_AFTER;
+            let trouble = |cause| Some(Trouble { since, cause });
+            let failing = |cause| Some((since, cause));
+            let (locked, full, read_only, other) = (
+                IndexCause::Locked,
+                IndexCause::DiskFull,
+                IndexCause::ReadOnly,
+                IndexCause::Other,
+            );
+            let of = |batch, recoercion, extraction| Troubles {
+                batch,
+                recoercion,
+                extraction,
+            };
+            let first = |troubles, failing| first_standing(troubles, failing, now);
+            assert_eq!(
+                first(of(trouble(locked), None, None), failing(full)),
+                Some(locked)
+            );
+            assert_eq!(
+                first(of(None, trouble(read_only), None), failing(full)),
+                Some(full)
+            );
+            assert_eq!(
+                first(of(None, trouble(read_only), trouble(other)), None),
+                Some(read_only)
+            );
+            assert_eq!(first(of(None, None, trouble(other)), None), Some(other));
+            assert_eq!(first(of(None, None, None), None), None);
+
+            let young = Some(Trouble {
+                since: since + Duration::from_millis(1),
+                cause: locked,
+            });
+            assert_eq!(
+                first(of(young, None, trouble(other)), None),
+                Some(other),
+                "a batch not yet 10 s old"
+            );
+        }
+
         /// TC-227: the opening's catch-up does not run over a held batch, and the window
         /// stays where it was.
         #[test]
@@ -2115,6 +2240,7 @@ mod tests {
         #[test]
         fn behind_is_said_after_ten_seconds_and_in_order() {
             let (dir, indexer, faults) = caught_up("behind");
+            indexer.stop_clock();
             assert_eq!(indexer.behind(), None);
             indexer.fail_next_round(locked());
             indexer.index_paths(&[p("a.md")]);
@@ -2125,6 +2251,8 @@ mod tests {
 
             // A held batch is first in the order, once it has stood as long.
             hold(&dir, &indexer, &faults);
+            // The writer stamps with its own clock, a moment after this one stopped.
+            indexer.advance(Duration::from_secs(3600));
             assert_eq!(indexer.behind(), Some(IndexCause::DiskFull));
             faults.stop_failing();
             wait_stored(&status(&indexer));
