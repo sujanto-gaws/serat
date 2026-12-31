@@ -7,7 +7,8 @@
  *
  * The answer to one `app://closing`: the flush is over, and `saved` says how it went.
  * It ends the wait. An ack for a vault that is not closing, or for another attempt, is
- * ignored. Never fails. Serves NFR-REL-01, NFR-SEC-06.
+ * ignored, and so is a second one for the same attempt: the first answer stands. Never
+ * fails. Serves NFR-REL-01, NFR-SEC-06.
  */
 export type FlushAckArgs = { 
 /**
