@@ -83,6 +83,7 @@ As a vault owner, I want a crash to cost me nothing, so that I can trust the app
 
 - Given a forced kill mid-write, when I inspect the file, then it is either wholly old or wholly new.
 - Given unsaved changes and a crash, when I restart, then recovery is offered.
+- Given I am typing without pausing and saves are succeeding, when the app is killed or freezes, then the file is whole and at most the last 2 s of typing, plus a save already in progress (our addition, awaiting the owner's confirmation), is missing (NFR-REL-01).
 
 ### US-08 — Fall back when preview misbehaves  (serves FR-EDT-10)
 **Phase:** P1 · **Size:** S

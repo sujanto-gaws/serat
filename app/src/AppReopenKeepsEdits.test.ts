@@ -616,6 +616,20 @@ describe("reopening the open note", () => {
       expect(disk.get("a.md")).toBe("other\n");
     });
 
+    it("takes that line down once a save goes through", async () => {
+      await start();
+      await treeClick("a.md");
+      type("X ");
+      await goneAndBack(true, "other\n");
+      held.clear();
+      await backlink();
+      expect(footer()).toContain("is back, but");
+      expect(wrapper.find('[data-testid="save-failure-live"]').text()).toBe("Not saved. The status bar says why.");
+      emitEditor("save-outcome", { kind: "saved", written: { path: "a.md", hash: "h", mtime_ms: 0, bytes: 0 } });
+      await settle();
+      expect(footer()).not.toContain("is back, but");
+    });
+
     it("does not overwrite what is typed while the second read runs", async () => {
       await start();
       await treeClick("a.md");
@@ -675,6 +689,19 @@ describe("reopening the open note", () => {
     await settle();
     expect(useVaultStore(pinia).openNote).toBe("b.md");
     expect(viewerShown()).toBe(true);
+  });
+
+  it("takes \"not opened\" down once the text is safe", async () => {
+    await start();
+    await treeClick("a.md");
+    type("typed. ");
+    disk.set("a.md", "other\n"); // the flush is refused
+    await treeClick("b.md");
+    expect(footer()).toContain("not opened");
+    expect(wrapper.find('[data-testid="save-failure-live"]').text()).toBe("Not saved. The status bar says why.");
+    emitEditor("dirty-changed", false);
+    await settle();
+    expect(footer()).not.toContain("not opened");
   });
 
   it("does not say a superseded load was not opened", async () => {

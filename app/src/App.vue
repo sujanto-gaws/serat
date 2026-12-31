@@ -39,6 +39,8 @@ import { NEXT_THEME, THEME_LABELS, useThemeStore } from "@/stores/theme";
 import { CommandRegistry, COMMANDS_KEY } from "@/editor/commands";
 import RefusedNames from "@/refused/RefusedNames.vue";
 import { escapeUntrusted } from "@/refused/refusedText";
+import SaveFailureNotice from "@/save/SaveFailureNotice.vue";
+import { lostLine, NOT_SAVED_SAID, saveErrorReason, saveSystemMessage } from "@/save/saveFailureText";
 import { defaultEditorIpc, type EditorIpcAdapter } from "@/ipc/editorAdapter";
 import SettingsNotice from "@/settings/SettingsNotice.vue";
 import NotLocalFiles from "@/hydrate/NotLocalFiles.vue";
@@ -84,8 +86,55 @@ let incoming: { path: string; removed: boolean } | null = null;
 /** Bumped when the buffer goes from clean to edited, and by every external change reported for the open
  * note: a reopen's read that either happened during is not installed. */
 let bufferTouched = 0;
-/** The "back, but not saved" line on the strip, to be taken down once that text is saved. */
-let unsavedMark: string | null = null;
+const NOT_OPENED = "not opened: the current note has changes that could not be saved yet";
+// The "not saved" lines have their own place on the strip, so no other message can take one down
+// (editor.md, "Saving and the status strip"). Each holds until the open note's text is safe.
+/** What the last failed save said, and what the system said of it (the panel's alone). */
+const saveFailure = ref<{ text: string; system: string | null } | null>(null);
+/** The "back, but not saved" line: a note that came back and could not take the unsaved text. */
+const keptMark = ref<string | null>(null);
+/** Another note was asked for and this one could not be saved first. */
+const notOpened = ref(false);
+/** Said once per failure episode, to screen readers only: empty between episodes. */
+const saveFailureSaid = ref("");
+/** Notes of a closed vault whose last changes were never written. Nothing done in the open one clears these. */
+const lostSaves = ref<string[]>([]);
+const lostSaveSaid = ref("");
+/** The open note's lines on the strip, in the spec's order. */
+const failureLines = computed(() =>
+  [saveFailure.value?.text ?? null, keptMark.value, notOpened.value ? NOT_OPENED : null].filter((line) => line !== null),
+);
+
+function clearSaveFailure(): void {
+  saveFailure.value = null;
+  keptMark.value = null;
+  notOpened.value = false;
+  saveFailureSaid.value = "";
+}
+
+function onSaveLost(path: string): void {
+  const name = escapeUntrusted(path);
+  // One line per path: the same path lost from two vaults shares it, and is spoken both times.
+  if (!lostSaves.value.includes(name)) lostSaves.value.push(name);
+  const line = lostLine(name);
+  if (lostSaveSaid.value !== line) lostSaveSaid.value = line;
+  else {
+    // The same note lost again: emptied first, so that it is spoken again.
+    lostSaveSaid.value = "";
+    void nextTick(() => (lostSaveSaid.value = line));
+  }
+}
+
+/** The editor takes focus after the last line is dismissed; with no note open it cannot. */
+function focusAfterDismiss(): void {
+  focusDocument();
+  keepFocusOffBody();
+}
+
+function dismissLostSaves(): void {
+  lostSaves.value = [];
+  lostSaveSaid.value = "";
+}
 /** The editor's backend. A difference the editor asks for is applied to the buffer with no event of its
  * own, and may be the only word that the note was removed. */
 const editorIpc: EditorIpcAdapter = {
@@ -352,8 +401,8 @@ async function showOpenNote(
     }
     if (seq !== openSeq) return null;
     if (unsaved) {
-      unsavedMark = `${escapeUntrusted(path)} is back, but your unsaved text could not be saved over what is there now: it is kept here`;
-      store.setMark(unsavedMark);
+      keptMark.value = `${escapeUntrusted(path)} is back, but your unsaved text could not be saved over what is there now: it is kept here`;
+      saveFailureSaid.value = NOT_SAVED_SAID;
     } else {
       touched = bufferTouched;
       await readAgain();
@@ -432,12 +481,19 @@ async function installFile(file: FileContents, seq: number, afterDownload = fals
   if (seq === openSeq) hydration.reset();
   if (!loaded) {
     // A later open supersedes this load, which is not a failed save.
-    if (seq === openSeq) store.setMark("not opened: the current note has changes that could not be saved yet");
+    if (seq === openSeq) {
+      notOpened.value = true;
+      saveFailureSaid.value = NOT_SAVED_SAID;
+    }
     return null;
   }
+  // The editor keeps its own text when that was written while the file was being loaded over it.
+  const held = editor.baseHash();
+  const kept = held !== null && held !== file.hash;
+  if (kept) file = { ...file, text: editor.getText(), hash: held };
   // Loading saved whatever the buffer held.
-  if (store.marksText === unsavedMark) store.setMark("");
-  unsavedMark = null;
+  keptMark.value = null;
+  notOpened.value = false;
   // The editor holds this note now, whatever was opened meanwhile.
   store.setOpenBuffer(file.path, file.hash);
   missingNote.value = null;
@@ -448,7 +504,8 @@ async function installFile(file: FileContents, seq: number, afterDownload = fals
   if (block) {
     // Exact while the file still has the hash the block was indexed at; by `ord`
     // (and said so) when it has changed since (architecture.md §4.5).
-    const position = locateBlock(file.text, file.hash, block);
+    // A kept text is not the file's own bytes (its line ends are `\n`), so no position in it is exact.
+    const position = locateBlock(file.text, kept ? null : file.hash, block);
     editor.revealOffset(position.offset, !afterDownload);
     if (position.approximate) store.setMark(APPROXIMATE_NOTE_MARK);
   } else if (heading) {
@@ -678,6 +735,7 @@ function resetForNewVault(): void {
   store.setOpenBuffer(null, null);
   viewing.value = null;
   editorDirty.value = false;
+  clearSaveFailure(); // the old note's lines; text it could not write is reported as lost
 }
 
 /** The one adopt path, shared by `vault://opened` and `choose_vault`'s own answer (either may arrive first). */
@@ -791,9 +849,13 @@ function focusAfterRefused(): void {
   // the tree has no collapse control yet; below the compact breakpoint it is hidden unless its flyover is open
   if (window.matchMedia?.("(max-width: 719px)").matches && !treeFlyover.value) editorRef.value?.focus();
   else treeRef.value?.focusTree();
-  // Focus is never dropped to <body>: if the tree could not take it, the workspace itself can. It is made
-  // focusable only for this, so a click on blank workspace never lands on it (that would change the
-  // relatedTarget overlays see).
+  keepFocusOffBody();
+}
+
+/** Focus is never dropped to <body>: if what was asked to take it could not, the workspace itself does. It is
+ * made focusable only for this, so a click on blank workspace never lands on it (that would change the
+ * relatedTarget overlays see). */
+function keepFocusOffBody(): void {
   void nextTick(() => {
     if (document.activeElement !== document.body && document.activeElement) return;
     const main = document.querySelector<HTMLElement>("main.workspace");
@@ -979,7 +1041,7 @@ function refusalMessage(error: unknown): string {
   if (isIpcError(error) && error.kind === "line_endings_would_fuse") {
     return `the save was refused because the note mixes line-ending styles at line ${error.line + 1}; nothing was written`;
   }
-  return `the save was refused; nothing was written: ${JSON.stringify(error)}`;
+  return `the save was refused; nothing was written: ${saveErrorReason(error)}`;
 }
 
 /** Mod-Enter on a link. Opening notes needs the file tree and tabs (tasks #1-#4);
@@ -993,30 +1055,37 @@ function onFollowLink(link: { target: string; path: string | null }): void {
 }
 
 function onDirtyChanged(dirty: boolean): void {
+  if (!dirty) clearSaveFailure();
   editorDirty.value = dirty;
   if (dirty) bufferTouched += 1;
+}
+
+function showSaveFailure(text: string, system: string | null = null): void {
+  saveFailure.value = { text, system };
 }
 
 function onSaveOutcome(outcome: SaveOutcome): void {
   switch (outcome.kind) {
     case "saved":
       store.setBaseHash(outcome.written.hash);
-      store.setMark(`saved ${outcome.written.bytes} bytes`);
+      clearSaveFailure();
       break;
     case "stale":
       if (isIpcError(outcome.error) && outcome.error.kind === "stale_hash") {
         // Only a buffer with unsaved edits saves, and reopening keeps such a buffer: the editor itself asks
         // for the difference, then merges it or puts the choice on the note.
-        store.setMark("not saved: changed on disk since it was read — your text is kept; see the notice on the note");
+        showSaveFailure("not saved: changed on disk since it was read — your text is kept; see the notice on the note");
       } else {
-        store.setMark(`not saved: ${JSON.stringify(outcome.error)}`);
+        showSaveFailure(`not saved: ${saveErrorReason(outcome.error)}`);
       }
       break;
     case "refused":
-      store.setMark(refusalMessage(outcome.error));
-      break;
     case "rejected":
-      store.setMark(`not saved: ${JSON.stringify(outcome.error)}`);
+      showSaveFailure(
+        outcome.kind === "refused" ? refusalMessage(outcome.error) : `not saved: ${saveErrorReason(outcome.error)}`,
+        saveSystemMessage(outcome.error),
+      );
+      saveFailureSaid.value = NOT_SAVED_SAID;
       break;
     case "noop":
     case "coalesced":
@@ -1084,6 +1153,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         placeholder="No note open."
         @toggle-live-preview="toggleLivePreview"
         @save-outcome="onSaveOutcome"
+        @save-lost="onSaveLost"
         @follow-link="onFollowLink"
         @open-note="onQueryOpen"
         @dirty-changed="onDirtyChanged"
@@ -1143,6 +1213,16 @@ function onSaveOutcome(outcome: SaveOutcome): void {
       <button type="button" data-testid="blocked-compare" @click="editorRef?.compareWithDisk()">Compare</button>
     </span>
     <span class="marks" :title="store.marksText">{{ store.marksText }}</span>
+    <SaveFailureNotice
+      :lost="lostSaves"
+      :failures="failureLines"
+      :system="saveFailure?.system"
+      @dismiss="dismissLostSaves"
+      @focus-editor="focusAfterDismiss"
+    />
+    <!-- Always mounted: a save failure is spoken once, however often it is retried. -->
+    <span class="sr-only" role="status" aria-atomic="true" data-testid="save-failure-live">{{ saveFailureSaid }}</span>
+    <span class="sr-only" role="status" aria-atomic="true" data-testid="save-lost-live">{{ lostSaveSaid }}</span>
     <button
       type="button"
       class="theme-switch"

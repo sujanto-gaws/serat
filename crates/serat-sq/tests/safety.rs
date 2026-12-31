@@ -753,10 +753,10 @@ fn the_tags_of_an_or_are_looked_for_together() {
     for (query, subqueries, probes) in [
         ("from #x", 1, 2),
         ("from #x or folder:\"f\"", 1, 2),
-        ("from #x or #y or #z", 1, 6),
-        ("from not (#x or #y)", 1, 4),
-        ("from #x or folder:\"f\" or #y", 1, 4),
-        ("from (#x or #y) and (#z or #w)", 2, 8),
+        ("from #x or #y or #z or #w", 1, 2),
+        ("from not (#x or #y)", 1, 2),
+        ("from #x or folder:\"f\" or #y", 1, 2),
+        ("from (#x or #y) and (#z or #w)", 2, 4),
         ("from #x and #y", 2, 4),
     ] {
         let c = compiled(query);
@@ -771,8 +771,14 @@ fn the_tags_of_an_or_are_looked_for_together() {
                 c.sql
             );
         }
-        // The estimate still counts two for each tag.
+        // The estimate counts two for every four tags of an `or`, or part of four.
         assert_eq!(c.plan.probes, probes, "{query}");
+    }
+    for (tags, probes) in [(5, 4), (8, 4), (9, 6), (200, 100)] {
+        let or: Vec<String> = (0..tags).map(|n| format!("#t{n}")).collect();
+        let c = compiled(&format!("from {}", or.join(" or ")));
+        assert_eq!(c.sql.matches("FROM links l").count(), 1, "{tags} tags");
+        assert_eq!(c.plan.probes, probes, "{tags} tags");
     }
     // One tag in an `or` stays where it stands, so its statement is unchanged.
     let one = compiled("from #x or folder:\"f\"").sql;
