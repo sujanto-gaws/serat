@@ -909,6 +909,27 @@ pub enum IpcError {
         path: String,
         /// The operating system's message, for the user.
         message: String,
+        // RULED, NOT BUILT (task #399; NFR-REL-01, FR-VLT-04; architecture.md 3.4, *When the
+        // vault folder goes away while the vault is open*, rules 5 and 6):
+        //
+        //     /// Set only where the page has words of its own for the cause. Absent for every
+        //     /// other error, a full disk for example, which keeps its own words. The page
+        //     /// goes by this field and never by the text of `message`.
+        //     #[serde(default, skip_serializing_if = "Option::is_none")]
+        //     #[ts(optional)]
+        //     cause: Option<IoCause>,
+        //
+        // with, in snake_case on the wire:
+        //
+        //     pub enum IoCause {
+        //         /// There is no folder at the vault's path.
+        //         VaultFolderMissing,
+        //         /// There is one, and Serat cannot tell that it is this vault.
+        //         VaultFolderNotRecognised,
+        //         /// `accept_vault_folder` only (second cut): no open note that was in the
+        //         /// vault, so nothing to check the folder with. Nothing was done.
+        //         NoNoteToCheck,
+        //     }
     },
 
     /// `read_asset_range` only: the asset changed since the load began.
