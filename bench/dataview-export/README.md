@@ -1,21 +1,27 @@
 # Exporting your Dataview queries
 
 This tool copies the Dataview queries of your vault into the Serat repository with
-note names, folder names, paths and the text in your queries replaced. It runs on
-your computer, only reads your vault, and makes no network request. Nothing leaves
-your computer until you commit and push.
+note names, folder names, paths and the text in your queries replaced by numbered
+names such as `Name0017`. It runs on your computer, only reads your vault, and
+sends nothing anywhere. Nothing leaves your computer until you commit and push.
+(The first build may download Rust libraries.)
 
 You need what you already need to build Serat: the Rust toolchain.
 
-Pick a folder for the private files, outside your vault and outside any copy of a
-git repository, for example `C:\Users\you\serat-export`. It holds your real names.
-Do not put it in a shared or published place, and keep it: it is the only way back
-from a number to a note.
+Pick a folder for the private files, outside your vault, outside any other
+Obsidian vault and outside any copy of a git repository, for example
+`C:\Users\you\serat-export`. It holds your real names. Do not put it in a shared
+or synced place, and keep it: it is the only way back from a number to a note.
 
-Run both commands from the Serat folder.
+Run the commands from the Serat folder, in PowerShell.
 
-If your sync program keeps some notes online only, make the whole vault available
-offline first. Reading such a note would otherwise make the sync program download it.
+**First make the whole vault available on this computer** if your sync program
+keeps some notes online only. The tool cannot tell that a OneDrive or Dropbox
+file is online only, and reading it makes the sync program download it. iCloud
+files that are not here are skipped and reported.
+
+**The tool's messages can show your real file names and text.** Do not paste its
+output, or its error messages, into an issue, a chat or a commit message.
 
 ## 1. Export
 
@@ -23,19 +29,47 @@ offline first. Reading such a note would otherwise make the sync program downloa
 cargo run --release -p dataview-export -- export "C:\path\to\vault" "C:\Users\you\serat-export"
 ```
 
-It prints counts. Then look at these, in the folder you picked:
+It prints counts. Then, in the folder you picked:
 
-1. **`review.txt`**: everything that stays readable in the copies, apart from
-   Dataview's own words. That is your field names, numbers, dates and formats. If
-   one of them should not be public, add a line `hide THE-WORD` to
-   `judgements.txt` and run the command again.
-2. **`copies/`**: what would become public. Open a few and read them.
-3. **The counts.** Search your vault for `dataview` with any text search. The
-   number of `dataview` fences should match. Explain any difference (a block
-   shown inside another code block is not a query). Only you can check this.
+1. **Read `review.txt`, every line.** It lists what stays readable in the copies
+   apart from Dataview's own words: field names, numbers, dates, formats and
+   symbols. A line marked `SHARES A WORD WITH A VAULT NAME` needs a close look.
+   If something should not be public and it is one word or number, add
+   `hide THE-WORD` to `judgements.txt` and run the command again. If it is not one
+   word (for example a sentence that was taken for field names), do not publish.
+   The questions at the end are places where a copy may no longer mean what your
+   query meant. Tell the test engineer the query numbers, without names.
+2. **Open some of `copies/`.** That is what would become public.
+3. **Check that no query was missed.** Count the `dataview` fence lines yourself:
 
-The "backwards proof" line must read all of all, for example `12 of 12`: each copy,
-with your names put back, is your query exactly.
+```
+(Get-ChildItem "C:\path\to\vault" -Recurse -File -Filter *.md |
+  Select-String -CaseSensitive '^[\s>*+-]*(```+|~~~+)\s*dataview(\s|$)' |
+  Measure-Object).Count
+```
+
+   It should equal `dataview fence lines by plain text search` in the summary, and
+   `dataview blocks` should equal it too, less the blocks you show inside another
+   code block as examples (Canvas cards are not in your count). Then count the
+   inline expressions:
+
+```
+(Get-ChildItem "C:\path\to\vault" -Recurse -File -Filter *.md |
+  Select-String -SimpleMatch -AllMatches '`=' |
+  ForEach-Object { $_.Matches.Count } | Measure-Object -Sum).Sum
+```
+
+   Compare with `inline DQL expressions`. If you changed Dataview's inline prefix,
+   search for yours. Folders whose name starts with a dot, such as `.trash`, are not
+   read by the tool. Explain any difference. Only you can do this.
+
+The `backwards proof` line must read all of all, for example `12 of 12`: each
+copy, with your names put back, is your query as it stands in the note.
+
+The export stops, and writes no copy, if a `dataview` block is never closed or
+holds another code fence. Close the block in the note it names. A block whose
+closing line was lost and that runs into a later bare fence cannot be detected:
+its text would show in `review.txt` as field names, which is why you read it all.
 
 ## 2. Publish into the repository
 
@@ -44,33 +78,71 @@ cargo run --release -p dataview-export -- publish "C:\Users\you\serat-export" .
 ```
 
 The first time it copies nothing. It searches the copies for every name in your
-vault and every text it replaced.
+vault as it is now, every word of three letters or more in those names, and every
+text it replaced.
 
 - If it lists **private text found**, judge each line in `judgements.txt`:
-  `keep THE-TEXT` if it may be public (for example a field called `status` when a
-  note is also called `status`), or `hide THE-TEXT` and go back to step 1.
-- When nothing is left, it prints what stays readable and a code. Run it again with
-  `--reviewed CODE`. Only then are the copies written to `bench/compat/dataview/`.
+  `keep THE-TEXT` (the text on the left) if it may be public anywhere, for example
+  a field called `status` when a note is also called `status`; or `hide THE-WORD`
+  (the whole word on the right) and go back to step 1. A large vault can give many
+  hits on ordinary words.
+- When nothing is left, it prints what stays readable and a code. Read it, then run
+  the same command with that code:
 
-Commit only that folder. Do not paste the list of hits, anything from `private/` or
-your text search into a commit message, an issue or a chat.
+```
+cargo run --release -p dataview-export -- publish "C:\Users\you\serat-export" . --reviewed 1a2b3c4d
+```
+
+Only now are the copies written to `bench\compat\dataview\`. Commit that folder
+and nothing else:
+
+```
+git checkout -b dataview-copies
+git add bench/compat/dataview
+git status
+git commit -m "test: add the Dataview query copies"
+git push -u origin dataview-copies
+```
+
+Before `git commit`, `git status` must list only files under
+`bench/compat/dataview/` to be committed.
 
 ## Before anything else becomes public
 
-Commit messages, branch and pull request text, and files written from the copies
-must use numbers (`q001`) and placeholders only. To check one, save it to a file and
-run:
+Commit messages, branch names, pull request text and files written from the copies
+must use numbers (`q001`) and placeholders only. To check one, save it to a file
+and run:
 
 ```
 cargo run --release -p dataview-export -- check "C:\Users\you\serat-export" "C:\path\to\file-or-folder"
 ```
 
-Run it on `bench/compat/dataview` again once the SQ versions of your queries are
+Run it on `bench\compat\dataview` again once the SQ versions of your queries are
 there.
+
+## What the search cannot see
+
+A clean result is not proof. It does not find:
+
+- a name misspelt, abbreviated, translated, or broken in the middle of a word by a
+  new line or a hyphen;
+- a name of one or two characters inside a longer word, or a word of fewer than
+  three letters taken from a longer name;
+- private text that is no note, folder, alias, title or tag name and was not in a
+  query: a person or project you only mention in the body of a note;
+- names that are only inside a linked folder or a file that could not be read;
+- look-alike letters from another alphabet, pictures, or files that are not text.
+
+It reads UTF-8 and UTF-16 (what `>` writes in Windows PowerShell 5.1) and refuses
+anything else.
 
 ## Later
 
-- New queries: run step 1 and step 2 again. Old numbers stay.
+- New or changed queries: run step 1 and step 2 again. Old numbers stay. A changed
+  query gets a new number.
+- If `publish` says published copies belong to queries your vault no longer has,
+  remove each one it names (`git rm bench/compat/dataview/q012.dql`), tell the
+  test engineer the numbers, and run `publish` again.
 - Comparing results in Obsidian and Serat: this prints an SQ file with your real
   names put back. What it prints is private.
 

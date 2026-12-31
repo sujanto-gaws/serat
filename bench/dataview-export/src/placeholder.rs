@@ -1,9 +1,9 @@
-//! The private map from vault text to placeholders. One original always gets the
-//! same placeholder and two originals never share one. A placeholder mirrors its
-//! original character by character: a space, a punctuation mark or a quote stays,
-//! a letter or digit becomes a different one, a non-ASCII character becomes a
-//! different non-ASCII one, and an upper-case position stays upper case. A text
-//! that contains another is built around that one's placeholder.
+//! The private map from vault text to placeholders. A placeholder is a neutral
+//! numbered name (`Name0017`), numbered in an order drawn from the operating
+//! system, so it says nothing about the letters, the length, the capitals or the
+//! place in the alphabet of its original. It keeps only what a query can depend
+//! on: equality, case variants, which text contains which, and whether there is a
+//! space, a quote or a non-ASCII letter.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -12,9 +12,11 @@ use crate::dql::Kind;
 /// How a placeholder is built.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Class {
-    /// Names, tags, words, numbers and dates.
+    /// Names, tags, words and dates.
     Text,
-    /// A comment body, which changes no result and keeps no shape.
+    /// A number the owner hid, which has to stay a number.
+    Number,
+    /// A comment body.
     Comment,
 }
 
@@ -22,6 +24,7 @@ impl From<Kind> for Class {
     fn from(kind: Kind) -> Self {
         match kind {
             Kind::Comment => Self::Comment,
+            Kind::Number => Self::Number,
             _ => Self::Text,
         }
     }
@@ -32,178 +35,198 @@ impl From<Kind> for Class {
 pub struct Placeholders {
     /// Original text to its placeholder.
     pub forward: BTreeMap<String, String>,
-    draws: u64,
-    comments: u32,
-    dates: u32,
+    /// Lower-case original to its number.
+    numbers: BTreeMap<String, u32>,
 }
 
-const NON_ASCII: [char; 24] = [
-    'à', 'á', 'â', 'ã', 'ä', 'å', 'ç', 'è', 'é', 'ê', 'ë', 'ì', 'í', 'î', 'ï', 'ñ', 'ò', 'ó', 'ô',
-    'õ', 'ö', 'ù', 'ú', 'û',
-];
-const MARKS: [char; 5] = ['\u{300}', '\u{301}', '\u{302}', '\u{303}', '\u{308}'];
-const QUOTES: &str = "“”‘’«»";
-
-fn lower(c: char) -> char {
-    c.to_lowercase().next().unwrap_or(c)
+fn shuffle<T>(items: &mut [T]) -> Result<(), String> {
+    for i in (1..items.len()).rev() {
+        let mut bytes = [0; 8];
+        getrandom::fill(&mut bytes).map_err(|e| format!("no random numbers: {e}"))?;
+        let j = u64::from_le_bytes(bytes) % (i as u64 + 1);
+        items.swap(i, usize::try_from(j).unwrap_or(0));
+    }
+    Ok(())
 }
 
-fn fold(text: &str) -> Vec<char> {
-    text.chars().map(lower).collect()
+/// Shuffles in the operating system's random order.
+pub fn shuffled<T>(mut items: Vec<T>) -> Result<Vec<T>, String> {
+    shuffle(&mut items)?;
+    Ok(items)
 }
 
-/// `original`'s upper-case positions, applied to `base`.
-fn cased(base: &[char], original: &str) -> String {
-    let mut upper = original.chars().map(char::is_uppercase);
-    base.iter()
-        .map(|&c| {
-            if upper.next() == Some(true) {
-                c.to_uppercase().next().unwrap_or(c)
-            } else {
-                c
-            }
+fn date(n: u32) -> String {
+    format!(
+        "{}-{:02}-{:02}",
+        1901 + n / 336,
+        1 + n / 28 % 12,
+        1 + n % 28
+    )
+}
+
+fn is_day(s: &str) -> bool {
+    s.len() == 10
+        && s.bytes().enumerate().all(|(i, b)| match i {
+            4 | 7 => b == b'-',
+            _ => b.is_ascii_digit(),
         })
-        .collect()
 }
 
-fn position(haystack: &[char], needle: &[char]) -> Vec<usize> {
-    haystack
-        .windows(needle.len())
-        .enumerate()
-        .filter_map(|(at, w)| (w == needle).then_some(at))
-        .collect()
+/// The stand-in for a stretch of text that holds no other original.
+fn own(number: u32, text: &str) -> String {
+    let space = if text.chars().any(char::is_whitespace) {
+        " "
+    } else {
+        ""
+    };
+    let letter = if text.chars().any(|c| !c.is_ascii() && c.is_alphabetic()) {
+        "é"
+    } else {
+        ""
+    };
+    // An escaped quote stays escaped, so the string around it stays whole.
+    let quote = if text.contains("\\\"") {
+        "\\\"q"
+    } else if text.contains("\\'") {
+        "\\'q"
+    } else if text.chars().any(|c| "\"'“”‘’«»".contains(c)) {
+        "’q"
+    } else {
+        ""
+    };
+    format!("Name{space}{number:04}{letter}{quote}")
 }
 
 impl Placeholders {
-    fn draw(&mut self) -> usize {
-        // splitmix64: spread, repeatable, and unrelated to the original.
-        self.draws += 1;
-        let mut z = self.draws.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        usize::try_from((z ^ (z >> 31)) >> 40).unwrap_or(0)
-    }
-
-    fn other(&mut self, pool: &[char], not: char) -> char {
-        loop {
-            let c = pool[self.draw() % pool.len()];
-            if c != not {
-                return c;
-            }
-        }
-    }
-
-    fn stand_in(&mut self, c: char) -> char {
-        const LETTERS: [char; 26] = [
-            'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q',
-            'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z',
-        ];
-        const DIGITS: [char; 10] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
-        if c.is_ascii_alphabetic() {
-            self.other(&LETTERS, c)
-        } else if c.is_ascii_digit() {
-            self.other(&DIGITS, c)
-        } else if c.is_ascii() || c.is_whitespace() || QUOTES.contains(c) {
-            c
-        } else if ('\u{300}'..='\u{36f}').contains(&c) {
-            self.other(&MARKS, c)
-        } else {
-            self.other(&NON_ASCII, c)
-        }
-    }
-
-    /// Gives every new piece a placeholder. `taken` holds, in lower case, what a
-    /// placeholder must not equal: the vault's names, what stays in clear and
-    /// DQL's own words.
-    pub fn assign(&mut self, pieces: &BTreeSet<(Class, String)>, taken: &BTreeSet<String>) {
-        let mut taken = taken.clone();
-        taken.extend(pieces.iter().map(|(_, p)| p.to_lowercase()));
-        taken.extend(self.forward.keys().map(|o| o.to_lowercase()));
-        let mut new: Vec<&(Class, String)> = pieces
+    /// Gives every new piece a placeholder. `taken` is all the text of the export
+    /// that a placeholder must not repeat, in lower case.
+    pub fn assign(
+        &mut self,
+        pieces: &BTreeSet<(Class, String)>,
+        taken: &str,
+    ) -> Result<(), String> {
+        let new: Vec<&(Class, String)> = pieces
             .iter()
             .filter(|(_, text)| !self.forward.contains_key(text))
             .collect();
-        // Shortest first, so a text can be built around the ones it contains.
-        new.sort_by_key(|(_, text)| (text.chars().count(), text.to_lowercase(), text.clone()));
-        for (class, original) in new {
-            if self.forward.contains_key(original) {
-                continue;
-            }
-            let placeholder = match class {
-                Class::Comment => {
-                    self.comments += 1;
-                    format!("comment {}", self.comments)
+        let mut new = shuffled(new)?;
+        let keys: BTreeSet<String> = new.iter().map(|(_, t)| t.to_lowercase()).collect();
+        let keys: Vec<String> = keys
+            .into_iter()
+            .filter(|k| !self.numbers.contains_key(k))
+            .collect();
+        let mut next = self.numbers.values().copied().max().unwrap_or(0);
+        for key in shuffled(keys)? {
+            loop {
+                next += 1;
+                let number = format!("{next:04}");
+                let clash = [format!("name{number}"), format!("name {number}")]
+                    .iter()
+                    .chain(&[format!("9{number}"), format!("comment {next}")])
+                    .any(|p| taken.contains(p.as_str()))
+                    || (is_day(&key) && taken.contains(&date(next)));
+                if !clash {
+                    break;
                 }
-                Class::Text => self.make(original, &taken),
-            };
-            self.forward.insert(original.clone(), placeholder);
+            }
+            self.numbers.insert(key, next);
         }
+        // Shortest first, so a text can be built around the ones it contains. The
+        // sort is stable: among equals the random order stands.
+        new.sort_by_key(|(_, text)| text.chars().count());
+        for (class, original) in new {
+            if !self.forward.contains_key(original) {
+                let placeholder = self.make(*class, original);
+                self.forward.insert(original.clone(), placeholder);
+            }
+        }
+        Ok(())
     }
 
-    fn make(&mut self, original: &str, taken: &BTreeSet<String>) -> String {
-        let key = fold(original);
-        // The same text in another case keeps its letters and changes only case.
-        let same = self
+    /// The placeholder around the originals that `original` contains, and the
+    /// positions of its own letters.
+    fn compose(&self, original: &str, number: u32) -> (String, Vec<usize>) {
+        let mut inner: Vec<(&str, &str)> = self
             .forward
             .iter()
-            .find(|(o, _)| fold(o) == key)
-            .map(|(_, p)| fold(p));
-        if let Some(base) = same {
-            return cased(&base, original);
-        }
-        let used: BTreeSet<Vec<char>> = self.forward.values().map(|p| fold(p)).collect();
-        if is_day(original) {
-            loop {
-                let n = self.dates;
-                self.dates += 1;
-                let date = format!(
-                    "{}-{:02}-{:02}",
-                    1901 + n / 336,
-                    1 + n / 28 % 12,
-                    1 + n % 28
-                );
-                if !taken.contains(&date) && !used.contains(&fold(&date)) {
-                    return date;
-                }
-            }
-        }
-        let mut parts: Vec<(Vec<char>, Vec<char>)> = self
-            .forward
-            .iter()
-            .filter(|(_, p)| !p.starts_with("comment "))
-            .map(|(o, p)| (fold(o), fold(p)))
-            .filter(|(o, _)| o.len() >= 2 && o.len() < key.len())
+            .filter(|(o, p)| {
+                o.chars().count() >= 2 && o.len() < original.len() && !p.starts_with("comment ")
+            })
+            .map(|(o, p)| (o.as_str(), p.as_str()))
             .collect();
-        // Longer parts last, so they win where two overlap.
-        parts.sort_by_key(|(o, _)| o.len());
-        for attempt in 0_u32.. {
-            let mut base: Vec<char> = key.iter().map(|&c| self.stand_in(c)).collect();
-            for (part, stand) in &parts {
-                for at in position(&key, part) {
-                    base[at..at + part.len()].copy_from_slice(stand);
+        inner.sort_by_key(|(o, _)| std::cmp::Reverse(o.len()));
+        let mut found: Vec<(usize, usize, &str)> = Vec::new();
+        for (o, p) in inner {
+            for (at, _) in original.match_indices(o) {
+                if found.iter().all(|&(a, b, _)| at + o.len() <= a || at >= b) {
+                    found.push((at, at + o.len(), p));
                 }
             }
-            // A short text can run out of stand-ins: then it grows.
-            for _ in 0..attempt / 200 {
-                base.push(self.stand_in('x'));
-            }
-            let text: String = base.iter().collect();
-            // No containment the originals do not have.
-            let invents = attempt < 100
-                && self.forward.iter().any(|(o, p)| {
-                    let (o, p) = (fold(o), fold(p));
-                    (p.len() >= 3
-                        && !position(&base, &p).is_empty()
-                        && position(&key, &o).is_empty())
-                        || (base.len() >= 3
-                            && !position(&p, &base).is_empty()
-                            && position(&o, &key).is_empty())
-                });
-            if !invents && !taken.contains(&text) && !used.contains(&base) {
-                return cased(&base, original);
-            }
         }
-        unreachable!("the attempts have no end")
+        found.sort_unstable_by_key(|f| f.0);
+        let mut out = String::new();
+        let mut mine = Vec::new();
+        let mut done = 0;
+        for (start, end, placeholder) in
+            found
+                .into_iter()
+                .chain([(original.len(), original.len(), "")])
+        {
+            if start > done {
+                let from = out.chars().count();
+                out.push_str(&own(number, &original[done..start]));
+                mine.extend(from..out.chars().count());
+            }
+            out.push_str(placeholder);
+            done = end;
+        }
+        (out, mine)
+    }
+
+    fn make(&mut self, class: Class, original: &str) -> String {
+        let key = original.to_lowercase();
+        let number = self.numbers.get(&key).copied().unwrap_or(0);
+        match class {
+            Class::Comment => return format!("comment {number}"),
+            Class::Number => return format!("9{number:04}"),
+            Class::Text if is_day(original) => return date(number),
+            Class::Text => {}
+        }
+        let used: BTreeSet<&str> = self.forward.values().map(String::as_str).collect();
+        // The same text in another case differs from it only in case.
+        let variant = self
+            .forward
+            .iter()
+            .find(|(o, p)| o.to_lowercase() == key && !p.starts_with("comment "))
+            .map(|(_, p)| p.clone());
+        let (base, mine) = match variant {
+            Some(p) => (p, Vec::new()),
+            None => self.compose(original, number),
+        };
+        let letters: Vec<usize> = base
+            .chars()
+            .enumerate()
+            .filter(|&(i, c)| c.is_ascii_alphabetic() && (mine.is_empty() || mine.contains(&i)))
+            .map(|(i, _)| i)
+            .collect();
+        (0_u32..1 << letters.len().min(16))
+            .map(|mask| {
+                base.chars()
+                    .enumerate()
+                    .map(|(i, c)| match letters.iter().position(|&l| l == i) {
+                        Some(k) if k < 16 && mask & (1 << k) != 0 => {
+                            if c.is_ascii_lowercase() {
+                                c.to_ascii_uppercase()
+                            } else {
+                                c.to_ascii_lowercase()
+                            }
+                        }
+                        _ => c,
+                    })
+                    .collect::<String>()
+            })
+            .find(|p| !used.contains(p.as_str()))
+            .unwrap_or(base)
     }
 
     /// Placeholder to original.
@@ -214,27 +237,20 @@ impl Placeholders {
             .collect()
     }
 
-    /// Pairs where one original contains another and the placeholders do not.
-    pub fn lost_containments(&self) -> usize {
+    /// Pairs where containment differs between the originals and the
+    /// placeholders, either way.
+    pub fn wrong_containments(&self) -> usize {
         let text: Vec<_> = self
             .forward
             .iter()
-            .filter(|(o, p)| o.chars().count() >= 2 && !p.starts_with("comment "))
+            .filter(|(o, p)| o.chars().count() >= 2 && p.to_lowercase().starts_with("name"))
             .collect();
         text.iter()
             .map(|(a, pa)| {
                 text.iter()
-                    .filter(|(b, pb)| a != b && a.contains(b.as_str()) && !pa.contains(pb.as_str()))
+                    .filter(|(b, pb)| a != b && a.contains(b.as_str()) != pa.contains(pb.as_str()))
                     .count()
             })
             .sum()
     }
-}
-
-fn is_day(s: &str) -> bool {
-    s.len() == 10
-        && s.bytes().enumerate().all(|(i, b)| match i {
-            4 | 7 => b == b'-',
-            _ => b.is_ascii_digit(),
-        })
 }

@@ -65,8 +65,16 @@ pub struct Vault {
     pub names: BTreeSet<String>,
     /// Lines that open a `dataview` fence by a plain text search.
     pub raw_fences: usize,
+    /// Lines of inline DQL by a plain text search.
+    pub raw_inline: usize,
     /// Notes that could not be read as text.
     pub unreadable: Vec<String>,
+    /// Links to folders, which are not followed.
+    pub linked: Vec<String>,
+    /// Files that are only in iCloud.
+    pub not_local: Vec<String>,
+    /// Query fences that never close, or that hold another fence.
+    pub broken: Vec<String>,
 }
 
 struct Settings {
@@ -122,11 +130,27 @@ fn walk(dir: &Path, prefix: &str, settings: &Settings, vault: &mut Vault) -> io:
     entries.sort_by_key(fs::DirEntry::file_name);
     for entry in entries {
         let name = entry.file_name().to_string_lossy().into_owned();
+        let rel = format!("{prefix}{name}");
+        // iCloud leaves `.Name.md.icloud` where a file is not on this computer.
+        if let Some(real) = name
+            .strip_prefix('.')
+            .and_then(|n| n.strip_suffix(".icloud"))
+        {
+            let stem = real.rsplit_once('.').map_or(real, |(stem, _)| stem);
+            vault.names.insert(stem.to_owned());
+            vault.not_local.push(rel);
+            continue;
+        }
         if name.starts_with('.') {
             continue;
         }
-        let rel = format!("{prefix}{name}");
-        if entry.file_type()?.is_dir() {
+        let kind = entry.file_type()?;
+        if kind.is_symlink() && entry.path().is_dir() {
+            vault.names.insert(name);
+            vault.linked.push(rel);
+            continue;
+        }
+        if kind.is_dir() {
             vault.names.insert(name);
             vault.folders.insert(rel.clone());
             walk(&entry.path(), &format!("{rel}/"), settings, vault)?;
@@ -139,7 +163,10 @@ fn walk(dir: &Path, prefix: &str, settings: &Settings, vault: &mut Vault) -> io:
         if ext != "md" && ext != "canvas" {
             continue;
         }
-        let Ok(text) = fs::read_to_string(entry.path()) else {
+        let Ok(text) = fs::read(entry.path())
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| crate::text::decode(&bytes))
+        else {
             vault.unreadable.push(rel);
             continue;
         };
@@ -169,6 +196,8 @@ fn note(path: &str, text: &str, settings: &Settings, vault: &mut Vault) {
         if start.len() - info.len() >= 3 && info.split_whitespace().next() == Some("dataview") {
             vault.raw_fences += 1;
         }
+        let inline = format!("`{}", settings.inline);
+        vault.raw_inline += line.matches(&inline).count();
         for word in line.split_whitespace() {
             if let Some(tag) = word.strip_prefix('#') {
                 add_tag(tag, &mut vault.names);
@@ -186,6 +215,18 @@ fn note(path: &str, text: &str, settings: &Settings, vault: &mut Vault) {
         let line = offset + data.sourcepos.start.line;
         let (source, text) = match &data.value {
             NodeValue::CodeBlock(block) if block.fenced => {
+                let first = block.info.split_whitespace().next();
+                let query = first == Some("dataview") || first == Some(&settings.js_keyword);
+                let inside = block.literal.lines().any(|l| {
+                    let l = l.trim_start_matches([' ', '\t', '>']);
+                    l.starts_with("```") || l.starts_with("~~~")
+                });
+                let holds_query =
+                    block.literal.contains("```dataview") || block.literal.contains("~~~dataview");
+                if (query && (inside || !block.closed)) || (!block.closed && holds_query) {
+                    vault.broken.push(format!("{path} line {line}"));
+                    continue;
+                }
                 match block.info.split_whitespace().next() {
                     Some("dataview") => (Source::Block, block.literal.trim_end().to_owned()),
                     Some(word) if word == settings.js_keyword => (Source::JsBlock, String::new()),

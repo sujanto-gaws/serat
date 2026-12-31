@@ -15,6 +15,9 @@ description = "Exports a vault's Dataview queries without note names or paths"
 # The Markdown parser serat-parse already uses: it knows fences in lists, quotes
 # and callouts, and does not look inside another fence.
 comrak = { workspace = true }
+# The operating system's random numbers, so placeholder numbers reveal no order.
+# Already in Cargo.lock.
+getrandom = "0.3.4"
 serde = { workspace = true }
 serde_json = { workspace = true }
 # The leak check must find a name whatever its normalisation form. Already in

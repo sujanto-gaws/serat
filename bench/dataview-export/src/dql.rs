@@ -51,11 +51,11 @@ pub fn is_keyword(word: &str) -> bool {
     has(KEYWORDS, word)
 }
 
-/// DQL's own words, which no placeholder may equal.
-pub fn reserved() -> impl Iterator<Item = &'static str> {
+/// Whether `word` is one of DQL's own keywords, functions or attributes.
+pub fn is_own(word: &str) -> bool {
     [KEYWORDS, FUNCTIONS, FILE_ATTRIBUTES, TIME_WORDS, TYPE_NAMES]
-        .into_iter()
-        .flat_map(str::split_whitespace)
+        .iter()
+        .any(|list| has(list, word))
 }
 
 /// The quoted source strings of a query's `FROM` clause, as written.
@@ -86,6 +86,22 @@ pub fn sources(query: &str) -> Vec<String> {
         }
     }
     found
+}
+
+/// Whether the result can depend on how replaced names sort, which placeholders
+/// do not keep.
+pub fn depends_on_order(query: &str) -> bool {
+    let words = query
+        .split(|c: char| !word_char(c))
+        .any(|w| has("sort min max minby maxby", w));
+    let squeezed: String = query
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '=')
+        .collect();
+    words
+        || [">\"", "<\"", "\">", "\"<", ">[[", "<[[", "]]>", "]]<"]
+            .iter()
+            .any(|p| squeezed.contains(p))
 }
 
 /// Whether the query reads the note it stands in.
@@ -126,31 +142,13 @@ pub type Replace<'a> = dyn FnMut(Kind, &str) -> Option<String> + 'a;
 /// Rewrites `query`, passing every piece that may hold vault text to `f`.
 pub fn rewrite(query: &str, f: &mut Replace<'_>) -> String {
     let mut out = String::new();
-    let lines: Vec<&str> = query.split('\n').collect();
-    let mut code = String::new();
-    for (n, line) in lines.iter().enumerate() {
-        let newline = if n + 1 < lines.len() { "\n" } else { "" };
-        let Some(body) = line.trim_start().strip_prefix("//") else {
-            code.push_str(line);
-            code.push_str(newline);
-            continue;
-        };
-        rewrite_code(&code, &mut out, f);
-        code.clear();
-        out.push_str(&line[..line.len() - body.len()]);
-        let text = body.trim();
-        if text.is_empty() {
-            out.push_str(body);
-        } else {
-            let start = body.len() - body.trim_start().len();
-            out.push_str(&body[..start]);
-            put(Kind::Comment, text, &mut out, f);
-            out.push_str(&body[start + text.len()..]);
-        }
-        out.push_str(newline);
-    }
-    rewrite_code(&code, &mut out, f);
+    rewrite_code(query, &mut out, f);
     out
+}
+
+/// Whether `c` could be part of a name: not ASCII punctuation or white space.
+fn name_char(c: char) -> bool {
+    !(c.is_ascii_punctuation() || c.is_whitespace())
 }
 
 fn put(kind: Kind, piece: &str, out: &mut String, f: &mut Replace<'_>) {
@@ -168,6 +166,28 @@ fn rewrite_code(s: &str, out: &mut String, f: &mut Replace<'_>) {
     let mut i = 0;
     while let Some(c) = s[i..].chars().next() {
         let rest = &s[i..];
+        // A comment is a line that starts with `//`, outside any string.
+        if rest.starts_with("//")
+            && s[..i]
+                .rsplit('\n')
+                .next()
+                .is_some_and(|line| line.trim().is_empty())
+        {
+            let len = rest.find('\n').unwrap_or(rest.len());
+            let body = &rest[2..len];
+            let text = body.trim();
+            let start = body.len() - body.trim_start().len();
+            out.push_str("//");
+            if text.is_empty() {
+                out.push_str(body);
+            } else {
+                out.push_str(&body[..start]);
+                put(Kind::Comment, text, out, f);
+                out.push_str(&body[start + text.len()..]);
+            }
+            i += len;
+            continue;
+        }
         let close = match c {
             '"' | '\'' => Some(c),
             '“' => Some('”'),
@@ -180,7 +200,14 @@ fn rewrite_code(s: &str, out: &mut String, f: &mut Replace<'_>) {
             let end = string_end(s, start, close);
             out.push(c);
             let call = calls.last().map(String::as_str).unwrap_or("");
-            string(&s[start..end], call, out, f);
+            let text = &s[start..end];
+            if matches!(call, "regexmatch" | "regextest" | "regexreplace") {
+                pattern(text, out, f);
+            } else if dataview_constant(s, i, text) {
+                put(Kind::Literal, text, out, f);
+            } else {
+                string(text, call, out, f);
+            }
             i = end;
             if end < s.len() {
                 out.push(close);
@@ -241,6 +268,88 @@ fn rewrite_code(s: &str, out: &mut String, f: &mut Replace<'_>) {
     }
 }
 
+/// A value Dataview itself gives: a file extension, or the type of a link.
+fn dataview_constant(s: &str, at: usize, text: &str) -> bool {
+    let before = s[..at]
+        .trim_end()
+        .trim_end_matches(['=', '!', ','])
+        .trim_end()
+        .to_ascii_lowercase();
+    (before.ends_with("file.ext") && has(EXTENSIONS, text))
+        || (before.ends_with(".type") && s.contains("meta(") && has("header block file", text))
+}
+
+/// The length of a backslash escape. A letter after it is kept only if it is one
+/// of the usual classes; any other could be the start of a name.
+fn escape(rest: &str) -> usize {
+    let slashes = rest.len() - rest.trim_start_matches('\\').len();
+    slashes
+        + match rest[slashes..].chars().next() {
+            Some(c) if c.is_ascii_punctuation() => 1,
+            Some(c) if slashes <= 2 && "dDwWsSbBntr".contains(c) => 1,
+            _ => 0,
+        }
+}
+
+/// The length of a `[...]` made of ranges, classes and punctuation only, else 1.
+fn class(rest: &str) -> usize {
+    let Some(end) = rest.find(']') else {
+        return 1;
+    };
+    let mut body = rest[1..end].to_owned();
+    for own in ["a-z", "A-Z", "0-9", "\\d", "\\w", "\\s"] {
+        body = body.replace(own, "");
+    }
+    if body.chars().any(name_char) {
+        1
+    } else {
+        end + 1
+    }
+}
+
+/// The length of a `{2,5}`, else 1.
+fn count(rest: &str) -> usize {
+    match rest.find('}') {
+        Some(end) if rest[1..end].chars().all(|c| c.is_ascii_digit() || c == ',') => end + 1,
+        _ => 1,
+    }
+}
+
+/// A regular expression: its escapes, operators, counts and ranges stay, and each
+/// run of letters and digits between them is replaced.
+fn pattern(text: &str, out: &mut String, f: &mut Replace<'_>) {
+    let mut i = 0;
+    while let Some(c) = text[i..].chars().next() {
+        let rest = &text[i..];
+        let kept = if c == '\\' {
+            escape(rest)
+        } else if c == '[' {
+            class(rest)
+        } else if c == '{' {
+            count(rest)
+        } else if c == '$' {
+            1 + rest[1..].len()
+                - rest[1..]
+                    .trim_start_matches(|d: char| d.is_ascii_digit())
+                    .len()
+        } else if rest.starts_with("(?i)") {
+            4
+        } else if name_char(c) {
+            0
+        } else {
+            c.len_utf8()
+        };
+        if kept > 0 {
+            out.push_str(&rest[..kept]);
+            i += kept;
+        } else {
+            let len = rest.find(|n: char| !name_char(n)).unwrap_or(rest.len());
+            put(Kind::Text, &rest[..len], out, f);
+            i += len;
+        }
+    }
+}
+
 /// `2026-03`, `2026-03-01` and `2026-03-01T09:00`.
 fn is_date(s: &str) -> bool {
     let shape: String = s
@@ -264,6 +373,7 @@ fn is_duration(s: &str) -> bool {
 
 /// Whether a string is left in clear by rule.
 fn clear_literal(text: &str, call: &str) -> bool {
+    // Symbols alone: replaced if they are a vault name, else shown in the review.
     !text.chars().any(char::is_alphanumeric)
         || is_date(text)
         || is_duration(text)
@@ -354,8 +464,9 @@ fn path(text: &str, out: &mut String, f: &mut Replace<'_>) {
         };
         if stem.chars().any(char::is_alphanumeric) {
             put(Kind::Text, stem, out, f);
-        } else {
-            out.push_str(stem);
+        } else if !stem.is_empty() {
+            // Symbols alone can still be a folder's name.
+            put(Kind::Literal, stem, out, f);
         }
         out.push_str(&segment[start + stem.len()..]);
     }

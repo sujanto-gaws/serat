@@ -5,15 +5,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use dataview_export::{Publish, check, export, publish, unmap};
+use dataview_export::{Checked, Publish, check, export, publish, unmap};
 
 /// Every name, path and private string below is invented and must not reach a copy.
 const SECRETS: &[&str] = &[
     "Acme",
-    "acme",
-    "ACME",
     "Meet",
-    "meet",
     "Zürich",
     "ü",
     "O'Brien",
@@ -75,38 +72,55 @@ dv.list(\"Acme\")\r\n\
 ```\r\n";
 
 struct Setup {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     vault: PathBuf,
     out: PathBuf,
     repo: PathBuf,
 }
 
-fn setup() -> Setup {
+/// An empty vault, a repository and a place for the private folder.
+fn bare() -> Setup {
     let dir = tempfile::tempdir().expect("tempdir");
     let vault = dir.path().join("vault");
-    put(&vault, "Home.md", HOSTILE);
-    put(&vault, "Clients/Acme/Vertrag Zürich.md", "x");
-    put(&vault, "Clients/Meeting Acme.md", "## Q3 goals\n");
-    put(&vault, "Clients/meet.md", "#kraken/salary-talk\n");
-    put(
-        &vault,
-        "Daily/2026-01-05.md",
-        "```dataview\nLIST WHERE file.name = \"2026-01-05\" OR file.name = \"ACME\" OR x = \"acme\"\n```\n",
-    );
-    // Note names equal to a field name and to a keyword.
-    put(&vault, "status.md", "x");
-    put(&vault, "from.md", "x");
-    put(&vault, "O'Brien.md", "x");
+    fs::create_dir_all(vault.join(".obsidian")).expect("vault");
     let out = dir.path().join("out");
     let repo = dir.path().join("repo");
     fs::create_dir_all(repo.join("bench/compat")).expect("repo");
     fs::create_dir_all(repo.join(".git")).expect("git");
     Setup {
-        _dir: dir,
+        dir,
         vault,
         out,
         repo,
     }
+}
+
+fn setup() -> Setup {
+    let s = bare();
+    put(&s.vault, "Home.md", HOSTILE);
+    put(&s.vault, "Clients/Acme/Vertrag Zürich.md", "x");
+    put(&s.vault, "Clients/Meeting Acme.md", "## Q3 goals\n");
+    put(&s.vault, "Clients/meet.md", "#kraken/salary-talk\n");
+    put(
+        &s.vault,
+        "Daily/2026-01-05.md",
+        "```dataview\nLIST WHERE file.name = \"2026-01-05\" OR file.name = \"ACME\" OR x = \"acme\"\n```\n",
+    );
+    // Note names equal to a field name and to a keyword.
+    put(&s.vault, "status.md", "x");
+    put(&s.vault, "from.md", "x");
+    put(&s.vault, "O'Brien.md", "x");
+    s
+}
+
+/// One block query in a vault with the given other notes.
+fn one(query: &str, notes: &[&str]) -> Setup {
+    let s = bare();
+    put(&s.vault, "Q.md", &format!("```dataview\n{query}\n```\n"));
+    for note in notes {
+        put(&s.vault, &format!("{note}.md"), "x");
+    }
+    s
 }
 
 fn snapshot(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
@@ -129,22 +143,61 @@ fn text(path: PathBuf) -> String {
     fs::read_to_string(path).expect("read")
 }
 
+fn copy(s: &Setup, number: u32) -> String {
+    text(s.out.join(format!("copies/q{number:03}.dql")))
+}
+
+/// The file name of one copy. Numbers are random, and a `dataviewjs` entry has one
+/// and no file.
+fn some_copy(folder: &Path) -> PathBuf {
+    snapshot(folder)
+        .into_keys()
+        .find(|p| p.extension().is_some_and(|e| e == "dql"))
+        .expect("a copy")
+}
+
+/// The copy of the query that holds `marker`, a text that stays in clear.
+fn copy_with(s: &Setup, marker: &str) -> String {
+    snapshot(&s.out.join("copies"))
+        .into_iter()
+        .filter(|(p, _)| p.extension().is_some_and(|e| e == "dql"))
+        .map(|(_, b)| String::from_utf8(b).expect("utf-8"))
+        .find(|c| c.contains(marker))
+        .expect(marker)
+}
+
 fn quoted(query: &str) -> Vec<&str> {
     query.split('"').skip(1).step_by(2).collect()
 }
 
-/// Spaces, punctuation and upper case stand where they stood, and non-ASCII
-/// stays non-ASCII but is another character.
-fn assert_mirrors(original: &str, placeholder: &str) {
-    assert_eq!(original.chars().count(), placeholder.chars().count());
-    for (a, b) in original.chars().zip(placeholder.chars()) {
-        if a.is_alphanumeric() {
-            assert_ne!(a, b, "{original} -> {placeholder}");
-            assert_eq!(a.is_ascii(), b.is_ascii(), "{original} -> {placeholder}");
-            assert_eq!(a.is_uppercase(), b.is_uppercase());
-        } else {
-            assert_eq!(a, b, "{original} -> {placeholder}");
+fn judge(s: &Setup, lines: &str) {
+    fs::write(s.out.join("judgements.txt"), lines).expect("judge");
+}
+
+fn names(checked: &Checked) -> BTreeSet<&str> {
+    checked.hits.iter().map(|h| h.name.as_str()).collect()
+}
+
+/// The names the check finds in `content`, saved to a file.
+fn found(s: &Setup, content: &[u8]) -> BTreeSet<String> {
+    let file = s.dir.path().join("message.txt");
+    fs::write(&file, content).expect("write");
+    let checked = check(&s.out, &file).expect("check");
+    checked.hits.into_iter().map(|h| h.name).collect()
+}
+
+/// Keeps every hit, then returns the review and its code.
+fn review(s: &Setup) -> (String, String) {
+    if let Publish::Hits(checked) = publish(&s.out, &s.repo, None).expect("publish") {
+        let mut lines = text(s.out.join("judgements.txt"));
+        for name in names(&checked) {
+            lines.push_str(&format!("keep {name}\n"));
         }
+        judge(s, &lines);
+    }
+    match publish(&s.out, &s.repo, None).expect("publish") {
+        Publish::Review { review, code, .. } => (review, code),
+        other => panic!("{other:?}"),
     }
 }
 
@@ -158,6 +211,7 @@ fn counts_the_population_and_leaves_the_vault_alone() {
     assert_eq!(summary.proved, 5);
     // The fence quoted inside another fence is in the text search only.
     assert_eq!(summary.raw_fences, 5);
+    assert_eq!(summary.raw_inline, 2);
     assert_eq!(before, snapshot(&s.vault));
 }
 
@@ -167,46 +221,87 @@ fn no_copy_holds_a_name_or_a_private_string_and_the_shape_stays() {
     export(&s.vault, &s.out).expect("export");
     let copies: String = snapshot(&s.out.join("copies"))
         .values()
-        .map(|b| String::from_utf8_lossy(b).into_owned())
+        .map(|b| String::from_utf8_lossy(b).to_lowercase())
         .collect();
     for secret in SECRETS {
-        assert!(!copies.contains(secret), "{secret} in:\n{copies}");
+        assert!(
+            !copies.contains(&secret.to_lowercase()),
+            "{secret} in:\n{copies}"
+        );
     }
-    // Daily/2026-01-05.md sorts before Home.md.
-    let daily = text(s.out.join("copies/q001.dql"));
-    assert!(daily.starts_with("LIST WHERE file.name = \"19"), "{daily}");
+    let daily = copy_with(&s, "x = \"");
+    let date = quoted(&daily)[0];
+    assert!(date.starts_with("19") && date.len() == 10, "{daily}");
     let (upper, lower) = (quoted(&daily)[1], quoted(&daily)[2]);
     assert_ne!(upper, lower);
-    assert_eq!(upper.to_lowercase(), lower);
+    assert_eq!(upper.to_lowercase(), lower.to_lowercase());
 
-    let table = text(s.out.join("copies/q002.dql"));
+    let table = copy_with(&s, "TABLE");
     assert!(table.contains("\n// comment "), "{table}");
     assert!(table.contains("date(due) < date(today) + dur(3 days)\nSORT file.name ASC"));
     let strings = quoted(&table);
-    assert_mirrors("Client X", strings[0]);
     // One original, one placeholder; a folder source keeps two segments.
     assert_eq!(strings[0], strings[2], "{table}");
-    assert_mirrors("Clients/Acme", strings[1]);
+    assert!(strings[0].starts_with("Name "), "a space stays: {table}");
     assert_eq!(strings[1], strings[5]);
-    assert_mirrors("Meet", strings[3]);
-    assert_eq!(strings[3].to_lowercase(), strings[4]);
+    assert_eq!(strings[1].split('/').count(), 2);
+    assert_eq!(strings[3].to_lowercase(), strings[4].to_lowercase());
 
     // A contained name stays contained: "Meet" in "Meeting Acme".
-    let list = text(s.out.join("copies/q003.dql"));
+    let list = copy_with(&s, "LIST FROM [[");
     let target = &list[list.find("[[").expect("link") + 2..list.find('#').expect("#")];
-    assert_mirrors("Meeting Acme", target);
-    assert!(target.starts_with(strings[3]), "{target} / {}", strings[3]);
-    assert_mirrors("Clients/Acme/Vertrag Zürich", quoted(&list)[0]);
+    assert!(target.contains(strings[3]), "{target} / {}", strings[3]);
+    let path = quoted(&list)[0];
+    assert_eq!(path.split('/').count(), 3);
+    assert!(
+        path.starts_with(strings[1]),
+        "the folder is the same: {list}"
+    );
+    assert!(path.contains('é'), "a non-ASCII letter stays one: {list}");
 
-    let task = text(s.out.join("copies/q004.dql"));
-    assert_mirrors("O'Brien", quoted(&task)[0]);
+    assert!(quoted(&copy_with(&s, "TASK"))[0].contains("’q"));
 
     let manifest = text(s.out.join("copies/manifest.tsv"));
-    assert!(manifest.contains("q002\tblock\tfolder\tno"), "{manifest}");
-    assert!(manifest.contains("\tfile\tno"), "{manifest}");
-    assert!(manifest.contains("inline\t-\tyes"), "{manifest}");
-    assert!(manifest.contains("dataviewjs\t-\t-\t-"), "{manifest}");
-    assert!(!s.out.join("copies/q007.dql").exists());
+    for row in [
+        "block\tfolder\tno\tyes",
+        "\tfile\tno\tno",
+        "inline\t-\tyes\tno",
+        "dataviewjs\t-\t-\t-\t-",
+    ] {
+        assert!(manifest.contains(row), "{row}: {manifest}");
+    }
+}
+
+/// The reviewer's attack on #367 at 6c89918: placeholders from a fixed seed, taken
+/// in order of length and spelling, gave back letters and order.
+#[test]
+fn placeholders_say_nothing_about_letters_length_or_order() {
+    const SURNAMES: &[&str] = &[
+        "Abel", "Baker", "Carlsson", "Dietrich", "Eriksen", "Fischer", "Garcia", "Haugen",
+        "Ivanov", "Jensen", "Kowalski", "Larsen", "Moreau", "Novak", "Olsen", "Petrov", "Quist",
+        "Rossi", "Schmidt", "Tanaka", "Ueda", "Vogel", "Weber", "Xu", "Yilmaz", "Zhang", "Berg",
+        "Dahl", "Holm", "Lund",
+    ];
+    let list: Vec<String> = SURNAMES.iter().map(|n| format!("\"{n}\"")).collect();
+    let query = format!("LIST FROM {}", list.join(" OR "));
+    let numbers = || -> Vec<u32> {
+        let s = one(&query, SURNAMES);
+        export(&s.vault, &s.out).expect("export");
+        quoted(&copy(&s, 1))
+            .iter()
+            .map(|p| {
+                let digits = p.strip_prefix("Name").expect("neutral name");
+                assert_eq!(digits.len(), 4, "no length of the original: {p}");
+                digits.parse().expect("number")
+            })
+            .collect()
+    };
+    let (a, b) = (numbers(), numbers());
+    let mut sorted = a.clone();
+    sorted.sort_unstable();
+    assert_eq!(sorted, (1..=30).collect::<Vec<_>>());
+    // Two runs on the same vault agree by chance once in 30! times.
+    assert_ne!(a, b);
 }
 
 #[test]
@@ -217,18 +312,13 @@ fn publish_stops_on_hits_then_on_the_review_and_only_then_copies() {
     let Publish::Hits(hits) = publish(&s.out, &s.repo, None).expect("publish") else {
         panic!("the field `status` and the keyword `from` are note names");
     };
-    let names: BTreeSet<&str> = hits.iter().map(|h| h.name.as_str()).collect();
     assert!(
-        names.contains("status") && names.contains("from"),
-        "{names:?}"
+        names(&hits).contains("status") && names(&hits).contains("from"),
+        "{hits:?}"
     );
     assert!(!target.exists());
 
-    let keep: String = names.iter().map(|n| format!("keep {n}\n")).collect();
-    fs::write(s.out.join("judgements.txt"), keep).expect("judge");
-    let Publish::Review { review, code } = publish(&s.out, &s.repo, None).expect("publish") else {
-        panic!("the review comes before any copy");
-    };
+    let (review, code) = review(&s);
     assert!(review.contains("word\tstatus"), "{review}");
     assert!(review.contains("word\tLedger"), "{review}");
     assert!(!target.exists());
@@ -240,23 +330,35 @@ fn publish_stops_on_hits_then_on_the_review_and_only_then_copies() {
         publish(&s.out, &s.repo, Some(&code)),
         Ok(Publish::Done(7))
     ));
-    assert!(target.join("q001.dql").is_file());
+    assert!(some_copy(&target).is_file());
+}
+
+#[test]
+fn the_review_shows_strings_and_numbers_and_flags_vault_words() {
+    let s = one(
+        "TABLE gross_salary FROM \"a\" WHERE n > 4200 AND due > date(\"2027-02\") AND file.ext = \"md\"",
+        &["Salary review"],
+    );
+    export(&s.vault, &s.out).expect("export");
+    let (review, _) = review(&s);
+    for line in ["number or date\t4200", "string\t2027-02", "string\tmd"] {
+        assert!(review.contains(line), "{line}: {review}");
+    }
+    assert!(
+        review.contains("word\tgross_salary\tq001\tSHARES A WORD WITH A VAULT NAME"),
+        "{review}"
+    );
+    assert!(copy(&s, 1).contains("file.ext = \"md\""));
 }
 
 #[test]
 fn the_check_finds_fragments_headings_dead_links_and_either_normalisation() {
     let s = setup();
     export(&s.vault, &s.out).expect("export");
-    // A commit message: a fragment, a heading, a block reference, a link to a
-    // note that never existed, and a name typed with a combining mark.
-    let message = s.out.join("message.txt");
-    fs::write(
-        &message,
-        "MEET; q3 goals; blk-9; gone project; Vertrag Zu\u{308}rich; q003 is fine",
-    )
-    .expect("write");
-    let hits = check(&s.out, &message).expect("check");
-    let names: BTreeSet<&str> = hits.iter().map(|h| h.name.as_str()).collect();
+    let hits = found(
+        &s,
+        "MEET; q3 goals; blk-9; gone project; Vertrag Zu\u{308}rich; q003 is fine".as_bytes(),
+    );
     for expected in [
         "meet",
         "q3 goals",
@@ -264,26 +366,91 @@ fn the_check_finds_fragments_headings_dead_links_and_either_normalisation() {
         "gone project",
         "vertrag zürich",
     ] {
-        assert!(names.contains(expected), "{expected}: {names:?}");
+        assert!(hits.contains(expected), "{expected}: {hits:?}");
     }
+}
+
+#[test]
+fn the_check_reads_what_windows_writes_and_refuses_what_it_cannot_read() {
+    let s = one("LIST", &["Anna Karlsson", "AcmeCorp Plan"]);
+    export(&s.vault, &s.out).expect("export");
+    let message = "see Anna Karlsson";
+    let le: Vec<u8> = [0xff, 0xfe]
+        .into_iter()
+        .chain(message.encode_utf16().flat_map(u16::to_le_bytes))
+        .collect();
+    let be: Vec<u8> = [0xfe, 0xff]
+        .into_iter()
+        .chain(message.encode_utf16().flat_map(u16::to_be_bytes))
+        .collect();
+    for bytes in [&le, &be] {
+        assert!(found(&s, bytes).contains("anna karlsson"));
+    }
+    // Broken by a new line, a no-break space, a zero-width character.
+    for broken in [
+        "Anna\r\nKarlsson",
+        "Anna\u{a0}Karlsson",
+        "Anna Karl\u{200b}sson",
+    ] {
+        assert!(
+            found(&s, broken.as_bytes()).contains("anna karlsson"),
+            "{broken:?}"
+        );
+    }
+    // One word of a name, and a name inside a longer word.
+    assert!(found(&s, b"ask Karlsson").contains("karlsson"));
+    assert!(found(&s, b"xacmex").contains("acme"));
+    // A note added after the export.
+    put(&s.vault, "Project Falcon.md", "x");
+    assert!(found(&s, b"falcon is late").contains("falcon"));
+    // cp1252, and UTF-16 without a mark.
+    let file = s.dir.path().join("message.txt");
+    for bytes in [&b"Z\xfcrich"[..], &le[2..]] {
+        fs::write(&file, bytes).expect("write");
+        assert!(check(&s.out, &file).is_err());
+    }
+    // The vault gone: the old names are used, and it says so.
+    fs::remove_dir_all(&s.vault).expect("remove");
+    fs::write(&file, "karlsson").expect("write");
+    let checked = check(&s.out, &file).expect("check");
+    assert!(checked.warning.is_some() && names(&checked).contains("karlsson"));
+}
+
+#[test]
+fn aliases_and_body_tags_are_names() {
+    let s = one("LIST", &[]);
+    put(
+        &s.vault,
+        "N.md",
+        "---\naliases:\n  - Zephyrine\n---\nSee #quetzal/obsidianite\n",
+    );
+    export(&s.vault, &s.out).expect("export");
+    let hits = found(&s, b"zephyrine quetzal obsidianite");
+    assert_eq!(hits.len(), 3, "{hits:?}");
 }
 
 #[test]
 fn a_hidden_word_is_replaced_and_a_rerun_keeps_numbers_and_placeholders() {
     let s = setup();
     export(&s.vault, &s.out).expect("export");
-    let before = text(s.out.join("copies/q002.dql"));
-    fs::write(s.out.join("judgements.txt"), "hide status\n").expect("judge");
+    let before = copy_with(&s, "TABLE");
+    let rows = |s: &Setup| text(s.out.join("copies/manifest.tsv"));
+    let old_rows = rows(&s);
+    judge(&s, "hide status\n");
     put(&s.vault, "A.md", "`= this.status`\n");
     let summary = export(&s.vault, &s.out).expect("again");
     assert_eq!(summary.proved, 6);
-    let after = text(s.out.join("copies/q002.dql"));
+    let after = copy_with(&s, "TABLE");
     assert!(!after.contains("status"), "{after}");
     assert_eq!(quoted(&before), quoted(&after));
     // The new query has a new number; the old ones keep theirs.
-    assert!(text(s.out.join("copies/manifest.tsv")).contains("q008\tinline"));
+    let new_rows = rows(&s);
+    assert!(new_rows.contains("q008\tinline"), "{new_rows}");
+    for row in old_rows.lines() {
+        assert!(new_rows.contains(row), "{row}: {new_rows}");
+    }
 
-    let sq = s.out.join("q.sq");
+    let sq = s.dir.path().join("q.sq");
     let folder = quoted(&after)[1];
     fs::write(&sq, format!("from folder:\"{folder}\"")).expect("sq");
     assert_eq!(
@@ -293,21 +460,230 @@ fn a_hidden_word_is_replaced_and_a_rerun_keeps_numbers_and_placeholders() {
 }
 
 #[test]
-fn an_edited_copy_is_not_published() {
+fn a_hide_that_matches_nothing_is_refused() {
+    let s = one("LIST WHERE gross_salary > 1", &[]);
+    export(&s.vault, &s.out).expect("export");
+    for bad in ["hide salary\n", "hide WHERE\n"] {
+        judge(&s, bad);
+        assert!(export(&s.vault, &s.out).is_err(), "{bad}");
+    }
+    judge(&s, "hide gross_salary\n");
+    export(&s.vault, &s.out).expect("whole word");
+    assert!(!copy(&s, 1).contains("gross_salary"));
+}
+
+#[test]
+fn a_fence_that_never_closes_stops_the_export() {
+    for body in [
+        "```dataview\nLIST\n\nprivate prose\n",
+        "```dataview\nLIST\n\nprose\n```js\nx\n```\n",
+        "> ```dataview\n> LIST\n\nprose\n",
+        "```\nexample\n\n```dataview\nLIST\n",
+    ] {
+        let s = bare();
+        put(&s.vault, "N.md", body);
+        assert!(export(&s.vault, &s.out).is_err(), "{body}");
+        assert!(!s.out.join("copies").exists(), "{body}");
+    }
+}
+
+#[test]
+fn a_string_over_two_lines_and_an_unterminated_string_hide_everything() {
+    for query in [
+        "LIST WHERE x = \"first\n// Zebediah\nQuillon\"",
+        "LIST WHERE x = \"never closed Quillon Zebediah",
+        "LIST\n// comment with \" Zebediah\nWHERE x = \"Quillon\"",
+    ] {
+        let s = one(query, &[]);
+        export(&s.vault, &s.out).expect("export");
+        let copy = copy(&s, 1);
+        assert!(!copy.contains("Zebediah"), "{copy}");
+        assert!(!copy.contains("Quillon"), "{copy}");
+    }
+}
+
+#[test]
+fn a_pattern_keeps_its_operators_and_no_letter_of_a_name() {
+    let s = one(
+        r#"LIST WHERE regextest("^\\d{4}-[a-z]+ (?i)data-zone a-zora {Acme} \\\\Bruno [Carl]$", x)"#,
+        &[],
+    );
+    export(&s.vault, &s.out).expect("export");
+    let copy = copy(&s, 1);
+    for kept in [r"^\\d{4}-[a-z]+ (?i)", r"\\\\Name", "]$"] {
+        assert!(copy.contains(kept), "{kept}: {copy}");
+    }
+    for secret in ["data", "zone", "Acme", "Bruno", "runo", "Carl"] {
+        assert!(!copy.contains(secret), "{secret}: {copy}");
+    }
+    assert_eq!(copy.matches("a-z").count(), 1, "only in the class: {copy}");
+    let (review, _) = review(&s);
+    assert!(review.contains("may no longer match"), "{review}");
+}
+
+#[test]
+fn symbol_names_are_replaced_and_lost_order_is_asked_about() {
+    let s = one(
+        "LIST FROM \"📥/sub\" WHERE contains(text, \"✅\") AND d > date(\"2026-01-01\") AND d < date(\"2026-02-01\") AND İstanbul = Istanbul",
+        &["2026-01-01", "📥/note"],
+    );
+    export(&s.vault, &s.out).expect("export");
+    let query = copy(&s, 1);
+    assert!(
+        !query.contains('📥') && !query.contains("2026-01-01"),
+        "{query}"
+    );
+    assert!(
+        query.contains('✅') && query.contains("2026-02-01"),
+        "{query}"
+    );
+    let (review, _) = review(&s);
+    assert!(review.contains("their order is lost"), "{review}");
+}
+
+#[test]
+fn a_readable_word_that_looks_like_a_placeholder_is_asked_about() {
+    let s = one("LIST FROM \"Secret\"", &[]);
+    export(&s.vault, &s.out).expect("export");
+    let placeholder = quoted(&copy(&s, 1))[0].to_owned();
+    put(
+        &s.vault,
+        "Z.md",
+        &format!("```dataview\nLIST WHERE {placeholder}\n```\n"),
+    );
+    let summary = export(&s.vault, &s.out).expect("again");
+    assert_eq!(summary.proved, 2);
+    let (review, _) = review(&s);
+    assert!(review.contains("looks like a placeholder"), "{review}");
+}
+
+#[test]
+fn what_changed_after_the_export_is_not_published() {
     let s = setup();
     export(&s.vault, &s.out).expect("export");
-    fs::write(s.out.join("copies/q001.dql"), "LIST").expect("edit");
+    let (_, code) = review(&s);
+    let copies = s.out.join("copies");
+    // An edited copy, then a file of the owner's own among them.
+    let edited = some_copy(&copies);
+    let original = text(edited.clone());
+    fs::write(&edited, "LIST").expect("edit");
+    assert!(publish(&s.out, &s.repo, Some(&code)).is_err());
+    fs::write(&edited, original).expect("restore");
+    fs::write(copies.join("notes.txt"), "mine").expect("extra");
+    assert!(publish(&s.out, &s.repo, Some(&code)).is_err());
+    fs::remove_file(copies.join("notes.txt")).expect("remove");
+    // An edited review.txt changes nothing: the review comes from the map.
+    fs::write(s.out.join("review.txt"), "nothing to see").expect("edit");
+    let (again, same) = review(&s);
+    assert!(again.contains("Ledger") && same == code);
+    // A hide added without a new export.
+    let kept = text(s.out.join("judgements.txt"));
+    judge(&s, &format!("{kept}hide Ledger\n"));
+    assert!(publish(&s.out, &s.repo, Some(&code)).is_err());
+    assert!(!s.repo.join("bench/compat/dataview").exists());
+}
+
+#[test]
+fn a_copy_that_does_not_give_back_its_original_is_not_published() {
+    let s = one("LIST FROM \"Secret\"", &[]);
+    export(&s.vault, &s.out).expect("export");
+    let map = s.out.join("private/map.json");
+    let placeholder = quoted(&copy(&s, 1))[0].to_owned();
+    // A map that no longer fits its own copies.
+    let json = text(map.clone());
+    let damaged = json.replacen(
+        &format!("\"Secret\": \"{placeholder}\""),
+        "\"Secret\": \"Name9999\"",
+        1,
+    );
+    assert_ne!(json, damaged);
+    fs::write(map, damaged).expect("damage");
     assert!(publish(&s.out, &s.repo, None).is_err());
 }
 
 #[test]
-fn an_output_folder_in_the_vault_or_a_work_tree_is_refused() {
+fn a_query_that_is_gone_is_not_left_published_in_silence() {
     let s = setup();
-    for bad in [s.vault.join("out"), s.repo.join("a/b"), s.vault.clone()] {
+    export(&s.vault, &s.out).expect("export");
+    let (_, code) = review(&s);
+    publish(&s.out, &s.repo, Some(&code)).expect("publish");
+    let target = s.repo.join("bench/compat/dataview");
+    let daily = snapshot(&target)
+        .keys()
+        .filter(|p| text((*p).clone()).contains("x = \""))
+        .map(|p| p.file_name().expect("name").to_string_lossy().into_owned())
+        .next()
+        .expect("the daily query");
+    let sq = daily.replace("dql", "sq");
+    fs::write(target.join(&sq), "from tag:x").expect("sq");
+    fs::remove_file(s.vault.join("Daily/2026-01-05.md")).expect("delete");
+    export(&s.vault, &s.out).expect("again");
+    let Publish::Retired(mut files) = publish(&s.out, &s.repo, None).expect("publish") else {
+        panic!("the old copy and its SQ file are still there");
+    };
+    files.sort();
+    assert_eq!(files, [daily, sq]);
+}
+
+#[test]
+fn the_private_folder_stays_out_of_vaults_and_work_trees_for_every_command() {
+    let s = setup();
+    let other = s.dir.path().join("other");
+    fs::create_dir_all(other.join(".obsidian")).expect("other vault");
+    for bad in [
+        s.vault.join("out"),
+        s.repo.join("a/b"),
+        other.join("out"),
+        s.vault.clone(),
+        s.dir.path().to_owned(),
+    ] {
         assert!(export(&s.vault, &bad).is_err(), "{}", bad.display());
     }
+    assert!(!s.vault.join("out").exists() && !s.repo.join("a").exists());
+    assert!(export(&s.vault.join("Clients"), &s.out).is_err());
+
+    // A good folder that has since been moved into a vault.
+    export(&s.vault, &s.out).expect("export");
+    fs::create_dir_all(s.out.join(".obsidian")).expect("moved");
+    let file = s.dir.path().join("q.sq");
+    fs::write(&file, "x").expect("sq");
+    assert!(publish(&s.out, &s.repo, None).is_err());
+    assert!(check(&s.out, &file).is_err());
+    assert!(unmap(&s.out, &file).is_err());
+}
+
+#[test]
+fn a_folder_that_is_not_an_obsidian_vault_keeps_the_private_folder_out_too() {
+    let s = one("LIST", &[]);
+    fs::remove_dir(s.vault.join(".obsidian")).expect("plain folder");
+    assert!(export(&s.vault, &s.vault.join("out")).is_err());
     assert!(!s.vault.join("out").exists());
-    assert!(!s.repo.join("a").exists());
+    // Nor around it: an earlier export folder that the vault was moved into.
+    export(&s.vault, &s.out).expect("export");
+    fs::rename(&s.vault, s.out.join("vault")).expect("move");
+    assert!(export(&s.out.join("vault"), &s.out).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_folders_and_icloud_stubs_are_reported() {
+    let s = one("LIST", &[]);
+    let outside = s.dir.path().join("outside");
+    put(&outside, "Hidden.md", "x");
+    std::os::unix::fs::symlink(&outside, s.vault.join("Linked")).expect("link");
+    put(&s.vault, "sub/.Wolfram.md.icloud", "x");
+    fs::write(s.vault.join("bad.md"), b"\xfc").expect("cp1252");
+    let summary = export(&s.vault, &s.out).expect("export");
+    assert_eq!(
+        (summary.linked, summary.not_local, summary.unreadable),
+        (1, 1, 1)
+    );
+    let review = text(s.out.join("review.txt"));
+    for file in ["Linked", "sub/.Wolfram.md.icloud", "bad.md"] {
+        assert!(review.contains(file), "{file}: {review}");
+    }
+    let hits = found(&s, b"wolfram linked");
+    assert_eq!(hits.len(), 2, "{hits:?}");
 }
 
 #[test]
