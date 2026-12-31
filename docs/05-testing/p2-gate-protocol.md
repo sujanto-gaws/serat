@@ -82,7 +82,7 @@ All of these run in `ci.yml` on ubuntu-latest and windows-latest (plan §6.2), a
 |---|---|
 | TC-030, property test (NFR-MNT-03, FR-VIW-06) | For every field write over the corpus of real notes, no byte outside the recorded range changes, **and** the target reads back as the value asked for. The corpus holds trailing comments, a space before the colon, empty keys, continuation lines, quoted values, CRLF, mixed endings and BOMs. The case count and seed are recorded |
 | TC-032, concurrent external edit (FR-VIW-07) | Refused as `StaleHash` or `RangeMoved` with no byte changed, the view refreshes, and the other program's bytes survive. The window between re-hash and rename that ADR-0016 §2 states is reported as a known limit, not as covered |
-| TC-033, undo and redo (FR-EDT-08) | Undo returns the previous bytes exactly and redo reapplies them, with the note open, closed, and open in two panes (the two-pane design is still owed by the architect, ADR-0008 Amendment 1 as narrowed by #245). Other edits since, saved or not, are never lost unasked |
+| TC-033, undo and redo (FR-EDT-08) | Undo returns the previous bytes exactly and redo reapplies them, with the note open and closed. Other edits since, saved or not, are never lost unasked. **The two-pane arm** (the note open in two panes) applies only if side-by-side panes (FR-EDT-09) ship: PRD v1.24 and ADR-0008 Amendment 2 bind that clause of FR-EDT-08 from then. If panes have not shipped, the gate record states that the clause was not tested. **Open item:** the owner has not confirmed that P2 may close without it (PRD, Open questions). Until they confirm in writing, the arm stays an open item for the gate |
 | TC-034, crash mid-write (NFR-REL-01) | A child process killed between temporary write and rename leaves the note at its old or new bytes, never a mix, with at most one spare copy or temporary file |
 
 Also required, from Amendment 1:
@@ -172,7 +172,7 @@ A reach for Obsidian or another tool is logged with its reason, as in P1. Reachi
 
 1. No unclassified corpus entry; zero gaps, or every gap accepted by the owner in writing; the Dataview comparison (2.1 item 6) done with no open difference.
 2. The conformance suite and corpus cases pass.
-3. TC-030 and TC-032 to TC-034 and the Amendment 1 items green on Linux and Windows, each hostile test seen to fail.
+3. TC-030 and TC-032 to TC-034 and the Amendment 1 items green on Linux and Windows, each hostile test seen to fail. TC-033's two-pane arm is as its row in 2.2 states: if panes have not shipped, it is an open item until the owner confirms in writing.
 4. The PDF demonstration witnessed, and 2.3's tests green for every shipped format.
 5. For every budget in 2.4, a determinate, gate-eligible RM-1 figure within limit, and CI green where a job asserts that limit. No owed row is left (2.4). A reported row never blocks.
 6. The theme matrix test green.
