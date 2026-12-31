@@ -32,11 +32,11 @@ type Key = (VaultPath, ContentHash);
 /// Defaults to this crate's [`crate::queue::DEFAULT_CAPACITY`] (F-252): bounded by
 /// size, not by time. Two seconds was the original design, and its correctness
 /// argument — a hash must not linger and swallow an unrelated edit made a minute
-/// later — did not survive F-224. Under late recording an entry exists only after a
-/// submit has already succeeded, so the index provably holds those bytes at the
-/// moment the entry is created, and suppressing a later event carrying the same bytes
-/// is correct however late it arrives, however long the entry has waited. What a
-/// duration was actually bounding was memory, and a duration bounds memory only if you
+/// later — did not survive F-224: under late recording an entry exists only after a
+/// submit has already succeeded. That does not say the index still holds those bytes
+/// when the event comes, since a later operation can replace or remove the row, so an
+/// entry's age proves nothing either way and a match is checked against the row
+/// (architecture §3.2, task #406). What a duration was actually bounding was memory, and a duration bounds memory only if you
 /// already know how long the consumer takes; a capacity bounds it unconditionally.
 ///
 /// The capacity is **at least the work queue's**, because the queue is what delays the

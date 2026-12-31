@@ -520,12 +520,15 @@ impl Reconciler {
         hash: &str,
         kind: NoteKind,
     ) -> Result<bool, IndexError> {
+        // The kind is compared as the hash gate compares it: a row of the other kind is
+        // not what indexing this file would give. No test covers that comparison.
         let holds = |row: Option<&Row>| row.is_some_and(|row| row.hash == hash && row.kind == kind);
         if holds(known) {
             return Ok(true);
         }
         // Each reader is closed at once, before the flush too (#389). The look before
         // it spares a flush for each of many saves made since the round read its rows.
+        // No test covers that look: without it the answer is the same, only later.
         let look =
             || -> Result<bool, IndexError> { Ok(holds(row(&*self.reader()?, path)?.as_ref())) };
         if look()? {
@@ -1056,6 +1059,73 @@ mod tests {
             "accepted {accepted} saves before the refusal"
         );
         drop(held);
+        handle.close().expect("close");
+    }
+
+    /// A source that saves the note it is asked for, as the save path does, and then
+    /// reads it.
+    struct SavesInLoad {
+        vault: DiskVault,
+        root: PathBuf,
+        writer: WriterHandle,
+    }
+
+    impl NoteSource for SavesInLoad {
+        fn entries(&self) -> Result<Vec<SourceEntry>, serat_core::VaultError> {
+            self.vault.entries()
+        }
+
+        fn load(&self, path: &VaultPath) -> Result<serat_core::LoadedNote, serat_core::VaultError> {
+            std::fs::write(self.root.join(path.as_str()), "# A, saved\n").expect("save");
+            let (parser, echo) = (LineParser::default(), SpyEcho::default());
+            crate::incremental::apply(&self.writer, &self.vault, &parser, &echo, path)
+                .expect("apply");
+            self.vault.load(path)
+        }
+    }
+
+    /// Task #406: a round that meets the echo of a save the writer has not committed
+    /// waits for the commit; it does not index the note a second time.
+    #[test]
+    fn an_echo_of_an_uncommitted_save_is_waited_for() {
+        let dir = tempfile::tempdir().expect("temp");
+        let root = dir.path().join("vault");
+        let index = dir.path().join("index");
+        std::fs::create_dir_all(&root).expect("mkdir");
+        std::fs::write(root.join("a.md"), "# A\n").expect("write");
+        let parser = LineParser::default();
+        crate::rebuild::rebuild(&DiskVault::new(&root), &parser, &root, &index).expect("rebuild");
+        let handle = IndexHandle::open(&index).expect("open");
+        let health = handle.wal_health();
+        let reconciler = Reconciler::new(&handle);
+        let source = SavesInLoad {
+            vault: DiskVault::new(&root),
+            root: root.clone(),
+            writer: handle.writer(),
+        };
+        // Declared after the handle: a failed assertion releases it before the close.
+        let held = handle.commit_gate().hold();
+        let round = std::thread::spawn(move || {
+            let a = VaultPath::new("a.md").expect("path");
+            reconciler.index_paths(&source, &LineParser::default(), &|_, _| true, &[a])
+        });
+
+        assert!(
+            held.wait_reached(Duration::from_secs(30)),
+            "the save's commit"
+        );
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while health.activity().round_phase != Some(RoundPhase::Flush) {
+            assert!(Instant::now() < deadline, "the round never waited");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // The phase is set just before the flush. A round that did not wait there
+        // would by now have looked, and found the old row.
+        std::thread::sleep(Duration::from_millis(200));
+        drop(held);
+
+        let outcome = round.join().expect("join").expect("index_paths");
+        assert_eq!(outcome.upserted, 0);
         handle.close().expect("close");
     }
 }
