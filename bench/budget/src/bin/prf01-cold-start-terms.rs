@@ -86,8 +86,7 @@ fn main() -> ExitCode {
     };
 
     let iterations = 20;
-    let mut context =
-        split_wanted.then(|| Context::detect("20k", &vault.digest));
+    let mut context = split_wanted.then(|| Context::detect("20k", &vault.digest));
     let mut turns = Vec::new();
     let taken = if split_wanted {
         budget::split::run_series(&vault.path, iterations).map(|series| {

@@ -338,9 +338,11 @@ pub fn empty_page_binary() -> Result<PathBuf, String> {
     if path.is_file() {
         Ok(path)
     } else {
-        Err("the empty-page program is not built; build it with `cargo build --release \
+        Err(
+            "the empty-page program is not built; build it with `cargo build --release \
              -p budget --features empty-page --bin prf01-empty-page`"
-            .to_owned())
+                .to_owned(),
+        )
     }
 }
 
@@ -858,9 +860,9 @@ mod tests {
 
     #[test]
     fn tc_246_one_missing_point_drops_the_split() {
-        for i in 0..POINT_NAMES.len() {
+        for (i, name) in POINT_NAMES.iter().enumerate() {
             let why = split(&with(i, None)).unwrap_err();
-            assert!(why.contains(POINT_NAMES[i]), "{why}");
+            assert!(why.contains(name), "{why}");
         }
     }
 
@@ -952,7 +954,10 @@ mod tests {
         }
         assert_eq!(summary["empty_paint"]["median"], 10.0);
         assert_eq!(summary["S_shell"]["n"], 2);
-        assert_eq!(doc["first_start"]["serat"]["points_ms"]["navigation"], 420.0);
+        assert_eq!(
+            doc["first_start"]["serat"]["points_ms"]["navigation"],
+            420.0
+        );
         assert_eq!(doc["first_start"]["serat"]["root_source"], "walk");
         assert!(
             doc["later_starts"][0]["serat"]["no_split"]
@@ -975,7 +980,8 @@ mod tests {
         let new = dir.path().join("boot.js");
         std::fs::write(&old, "x").unwrap();
         let file = std::fs::File::options().write(true).open(&old).unwrap();
-        file.set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
+        file.set_modified(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap();
         std::fs::write(&new, "y").unwrap();
         assert!(refuse_stale(&old, &new).is_err());
         assert!(refuse_stale(&new, &old).is_ok());
