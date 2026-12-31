@@ -22,7 +22,7 @@ Cited requirement IDs are the ones a component exists to satisfy; screen specs i
 
 **Refused-names count and panel** (`typography.small`, `ui`; specified in `screens/file-tree.md`, section *Names not shown*; FR-VLT-01, NFR-SEC-06, US-01). A text button in the strip, `N names not shown` (`1000+` at the cap, nothing at none or absent), led by a 6px `accent-error` dot, announced through a separate visually hidden polite `role="status"` node (1s-debounced; the button text itself updates immediately and is not inside the region). It toggles a non-modal `role="dialog"` panel (overlay chrome per §5: `bg-overlay`, hairline, `radius.md`, `elevation.overlay`) listing each refused path (mono) with its reason (ui, `text-secondary`). It lives in the strip rather than the tree because the tree can be collapsed and the strip cannot. Once #402 is built it also carries notes, with other text while there are any (`screens/unread-notes.md`); with refused names alone it is as written here. Palette command `Show names not shown` (`vault.refused-names`), no default binding.
 
-**Extraction off or unavailable** (`typography.small`, `ui`; copy in `index-state-copy.md`, section *Extraction off or unavailable*; FR-BIN-07..10, NFR-USE-03, ADR-0024 Amendment 3). One quiet `text-secondary` fact beside the index state (`ExtractionNotice.vue`), absent for `on` or an absent field. A disclosure button (`aria-expanded`) opens a non-modal panel (overlay chrome per §5) with the whole line, its description and `Hide until Serat closes`, which hides that reason only, for this run. `Esc`, focus leaving or a press outside closes it. Announced once through its own polite `role="status"` node. On a narrow window it ellipsises like the index state; below `layout.breakpoint-compact` the panel spans the window.
+**Extraction off or unavailable** (`typography.small`, `ui`; copy in `index-state-copy.md`, section *Extraction off or unavailable*; FR-BIN-07..10, NFR-USE-03, ADR-0024 Amendment 3). One quiet `text-secondary` fact beside the index state (`ExtractionNotice.vue`), absent for `on` or an absent field. A disclosure button (`aria-expanded`) opens a non-modal panel (overlay chrome per §5) with the whole line, its description and `Hide until Serat closes`, which hides that reason only, for this run. `Esc`, focus leaving or a press outside closes it. Announced once through its own polite `role="status"` node. When the strip is crowded it is cut to no less than 10em, then wraps; its panel is placed as every strip panel (`index-state-copy.md`, *The strip when crowded*).
 
 **Online-only count, list, mark and pane** (`typography.small`, `ui`; specified in `online-only-files.md`; copy in `index-state-copy.md`, section *Online-only files*; FR-VLT-12, US-43, NFR-USE-01). In the strip after the refused-names count: a text button with the cloud mark, absent at none or zero, toggling the same non-modal dialog chrome with paths (mono), sizes and one `Open` per row, in pages of 500. Palette command `Show files online only` (`vault.online-only`), no default binding. The components:
 
@@ -32,6 +32,21 @@ Cited requirement IDs are the ones a component exists to satisfy; screen specs i
 | Online-only pane | waiting, downloading (indeterminate, determinate), failed, gone, error |
 | Online-only placeholder (embed, transclusion, preview) | online only, downloading, failed |
 | Online-only list | loaded, empty, paged, index not ready, failed |
+
+**The two list panels in a short window** (*Names not shown* and *Files online only*; NFR-USE-01, FR-VLT-12, #407). In a window taller than 520px nothing changes: the list scrolls and the rest of the panel stands still. At 520px and lower (`max-height: 520px`, a media query and no measuring) there is **one scroller, the panel**:
+
+- The list does not scroll by itself and does not shrink: it is as tall as its rows. The sentence, the rows, the footnote and the pager scroll together.
+- The heading row, with its close button, stays at the top of the panel, on the overlay background, with nothing showing above or through it. The panel's scroll padding is the row's height and 4px more, so neither a control reached by `Tab` nor its focus ring is under it: WebKitGTK scrolls to the control's box, not to the ring around it.
+- **Keyboard:** nothing changes in what takes focus. The panel has it on opening, and arrows, `Page Up`, `Page Down`, `Home` and `End` scroll it. `Tab` goes to the close button, the list, then each row's control and the pager; on the list the same keys still scroll the panel. There is no inner scroller to get out of. `Esc` closes as before.
+
+The other strip panels already scroll as one. **The smallest windows these two must work in** are 640 by 260px and 400 by 320px, with all of today's facts in the strip: at least 66px shows under the heading row, and any longer name is read by scrolling. In a smaller window the panel stays inside the window and everything in it can still be reached, with no promise of how much shows at once.
+
+| Check | Window | Must hold |
+|---|---|---|
+| Short | 640×260, 400×320, both panels | The panel is inside the window and above the strip. The list's `scrollHeight` is its `clientHeight`. At least 66px of the panel shows under the heading row. Scrolled to the top and to the end, the heading and close button are wholly in view and the close button is hit at its centre |
+| Short, keys | the same | With the panel focused, `End` brings the last of its content into view. `Tab` through it leaves each focused button wholly in view under the heading row. With the list focused, an arrow key scrolls the panel |
+| Below the floor | 640×220 | As *Short*, without the 66px |
+| Normal | 1280×720 | As built: the list is the only part that scrolls, and the heading, sentence and footnote are in view |
 
 ---
 

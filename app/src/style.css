@@ -116,43 +116,104 @@ body {
   /* a grid item: without this a long nowrap fact widens the whole window instead of ellipsising */
   min-width: 0;
   display: flex;
-  gap: 1rem;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 1rem; /* 6px between lines: the 24px targets of two lines do not overlap */
   padding: 0.35rem 0.9rem;
+  line-height: 18px;
   border-top: 1px solid var(--serat-border-hairline);
   font-size: 12px;
   color: var(--serat-text-secondary);
 }
 
-.marks {
-  margin-left: auto;
-  color: var(--serat-text-secondary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+/* The strip wraps (index-state-copy.md, "The strip when crowded", #407). A fact is its own text and never
+   shrinks; the three below are cut by ellipsis instead. There is no measuring and no priority list. */
+.statusbar > * {
+  flex: 0 0 auto;
   min-width: 0;
+  max-width: 100%;
+  white-space: nowrap;
 }
 
-/* The strip stays one line; the index state, the marks and the extraction line (ExtractionNotice.vue) give way
-   by ellipsising (index-state-copy.md, Narrow windows). */
-.statusbar .index-check,
-.statusbar .updated-externally,
+/* The basis is what decides the line a cut fact goes on; spare room then goes to it first (the large grow
+   factor, against the messages' 1), up to its full text. ExtractionNotice.vue and SaveFailureNotice.vue
+   give their own basis. */
+.statusbar .index {
+  flex: 1000 1 14em;
+  max-width: max-content;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Always there, also when empty, so a message that comes or goes never changes the strip's height. */
+.statusbar .marks {
+  flex: 1 1 12em;
+  min-width: min(12em, 100%);
+  min-height: 18px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: right;
+}
+
+/* The wrappers of a button: one flex box, and no box (so no gap and no line) while there is nothing in it. */
 .statusbar .refused-names,
-.statusbar .settings-notice,
 .statusbar .not-local,
-.statusbar .save-blocked,
-.statusbar .theme-switch {
-  flex-shrink: 0;
-  white-space: nowrap;
+.statusbar .settings-notice,
+.statusbar .save-blocked {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.statusbar .refused-names:not(:has(> :not(.sr-only))),
+.statusbar .not-local:not(:has(> :not(.sr-only))),
+.statusbar .settings-notice:not(:has(> :not(.sr-only))) {
+  display: contents;
+}
+
+/* Padding cancelled by margin: a 24px target without growing the strip. */
+.statusbar button.strip-button {
+  min-width: 24px;
+  min-height: 24px;
+  max-width: 100%;
+  padding-block: 3px;
+  margin-block: -3px;
+}
+
+.statusbar .blocked-compare {
+  font: inherit;
+  line-height: 16px;
+}
+
+/* Every panel opened from the strip: fixed to the window, 6px above the strip and inside the window.
+   strip/panelPlacement.ts supplies the three numbers; each panel may give its own cap. */
+.statusbar .strip-panel {
+  position: fixed;
+  left: var(--panel-left, 8px);
+  bottom: var(--panel-bottom, 36px);
+  z-index: 40;
+  max-height: min(var(--panel-cap, 100vh), var(--panel-room, calc(100vh - 44px)));
+  overflow-y: auto;
+  line-height: 1.5;
+  text-align: left;
+  white-space: normal; /* the strip is nowrap, and that would be inherited */
+}
+/* layout.breakpoint-compact: a panel spans the window. `footer` outranks a component's scoped width. */
+@media (max-width: 719px) {
+  footer.statusbar .strip-panel {
+    left: 0;
+    right: 0;
+    width: auto;
+    max-width: none;
+  }
 }
 
 /* The theme control (#254, #264): a text button. Padding cancelled by margin gives a 24px target
-   without growing the strip. */
+   without growing the strip (.strip-button above). At the right end of its line. */
 .statusbar .theme-switch {
+  margin-left: auto;
   background: none;
   border: 0;
-  padding: 3px 0;
-  margin: -3px 0;
-  min-height: 24px;
+  padding-inline: 0;
   font: inherit;
   color: var(--serat-text-secondary);
   cursor: pointer;
@@ -197,12 +258,4 @@ body {
   justify-content: center;
   gap: 0.75rem;
   color: var(--serat-text-secondary);
-}
-
-/* The index text must not change the strip's height when it wraps on narrow windows. */
-.statusbar .index {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-width: 0;
 }

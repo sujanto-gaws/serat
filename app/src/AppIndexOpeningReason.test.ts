@@ -142,7 +142,9 @@ describe("App status strip: held by another process (#155)", () => {
     await send({ kind: "opening" });
     await flush();
     expect(announced).toHaveLength(1); // the plain Opening after a cleared reason is not announced
-    expect(wrapper.find('[data-testid="index-state"]').attributes("aria-describedby")).toBeUndefined();
+    // The description is then the item's own text (#407: always set, so that the title is never read as it).
+    const plain = wrapper.find('[data-testid="index-state"]');
+    expect(wrapper.find(`#${plain.attributes("aria-describedby")!}`).text()).toBe(plain.text());
     await send({ kind: "ready", note_count: 4 }); // the state after it is
     await flush();
     expect(announced).toHaveLength(2);

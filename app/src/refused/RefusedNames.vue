@@ -18,6 +18,7 @@ import {
   REFUSED_NAMES_CAP,
   refusedCountText,
 } from "@/refused/refusedText";
+import { usePanelPlacement } from "@/strip/panelPlacement";
 
 const props = withDefaults(
   defineProps<{
@@ -45,6 +46,7 @@ const panelStatus = ref("");
 const root = ref<HTMLElement | null>(null);
 const button = ref<HTMLButtonElement | null>(null);
 const dialog = ref<HTMLElement | null>(null);
+usePanelPlacement(() => open.value, button, dialog);
 
 // The button text follows the count at once. The screen-reader announcement lives in its own visually
 // hidden status node and is coalesced by a 1 s trailing debounce (a walk raising the count name by name
@@ -251,7 +253,7 @@ defineExpose({ open: openPanel, close: () => closePanel(false), isOpen: () => op
       v-if="text !== null"
       ref="button"
       type="button"
-      class="refused-count"
+      class="refused-count strip-button"
       data-testid="refused-names"
       aria-haspopup="dialog"
       :aria-expanded="open"
@@ -268,7 +270,7 @@ defineExpose({ open: openPanel, close: () => closePanel(false), isOpen: () => op
       <div
         v-if="open"
         ref="dialog"
-        class="refused-panel"
+        class="refused-panel strip-panel"
         role="dialog"
         aria-modal="false"
         aria-labelledby="refused-title"
@@ -324,10 +326,6 @@ defineExpose({ open: openPanel, close: () => closePanel(false), isOpen: () => op
 </template>
 
 <style>
-.refused-names {
-  position: relative;
-  display: inline-block;
-}
 .refused-count {
   display: inline-flex;
   align-items: center;
@@ -351,12 +349,8 @@ defineExpose({ open: openPanel, close: () => closePanel(false), isOpen: () => op
   background: var(--serat-accent-error);
 }
 .refused-panel {
-  position: absolute;
-  bottom: calc(100% + 6px);
-  left: 0;
-  z-index: 40;
   width: min(440px, 90vw);
-  max-height: 50vh;
+  --panel-cap: 50vh;
   display: flex;
   flex-direction: column;
   padding: 10px 12px;
@@ -435,16 +429,34 @@ defineExpose({ open: openPanel, close: () => closePanel(false), isOpen: () => op
   }
 }
 @media (max-width: 719px) {
-  .refused-names {
-    position: static;
-  }
   .refused-panel {
-    left: 0;
-    right: 0;
-    bottom: 36px;
-    width: auto;
-    max-height: 60vh;
+    --panel-cap: 60vh;
     border-radius: var(--serat-radius-md) var(--serat-radius-md) 0 0;
+  }
+}
+/* A short window has one scroller, the panel: the list is as tall as its rows, and the heading row, with Close,
+   stays on top (components.md, "The two list panels in a short window"; #407). The panel's top padding moves
+   into the heading, so nothing can show above it. */
+@media (max-height: 520px) {
+  .refused-panel {
+    padding-top: 0;
+    scroll-padding-top: 38px; /* the heading row (34px) and 4px more, for the focus ring of what is scrolled to */
+  }
+  .refused-head {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    flex-shrink: 0;
+    box-sizing: border-box;
+    height: 34px;
+    padding-top: 10px;
+    margin-inline: -12px; /* over the panel's side padding, or a focused list's ring shows beside the row */
+    padding-inline: 12px;
+    background: var(--serat-surface-overlay);
+  }
+  .refused-list {
+    flex-shrink: 0;
+    overflow: visible;
   }
 }
 </style>

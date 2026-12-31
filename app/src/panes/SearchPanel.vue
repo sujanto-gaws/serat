@@ -7,6 +7,8 @@
     and the pending query re-runs when the index changes.
   - Snippets are split on the match delimiters into text nodes; never innerHTML.
   - A hit in a sidecar or in a binary's extracted text says where it is (FR-NAV-08, FR-BIN-06).
+  - The results of a search that ran say how many online-only files it did not look inside
+    (unread-notes.md, *Search and online-only files*; US-05, FR-VLT-12).
 -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
@@ -35,20 +37,26 @@ const props = withDefaults(
     settleMs?: number;
     /** A wait longer than this shows skeleton rows. */
     skeletonAfterMs?: number;
+    /** `IndexStatus.not_local`; `null` = absent (not counting, and on Linux). */
+    notLocal?: number | null;
   }>(),
-  { ipc: () => defaultPaneIpc, settleMs: 250, skeletonAfterMs: 150 },
+  { ipc: () => defaultPaneIpc, settleMs: 250, skeletonAfterMs: 150, notLocal: null },
 );
 
 const emit = defineEmits<{
   // `newTab` is carried for the contract's sake; there are no tabs in P1, so hosts ignore it.
   open: [payload: { path: string; block: BlockLocation | null; asset: AssetHit | null; newTab: boolean }];
   close: [];
+  /** Asks the host for the online-only list. `returnTo` answers, when the list closes, with what in this panel
+   * takes focus back; `null` once the panel has gone. */
+  "show-online-only": [returnTo: () => HTMLElement | null];
 }>();
 
 type View =
   | { kind: "idle" }
   | { kind: "waiting" }
-  | { kind: "results"; query: string; filter: string | null }
+  /** `ran` is false when the backend refused the query or found nothing to search for. */
+  | { kind: "results"; query: string; filter: string | null; ran: boolean }
   | { kind: "not-ready" }
   | { kind: "error" };
 
@@ -146,20 +154,20 @@ async function run(more: boolean): Promise<void> {
   if (value.kind === "hits") {
     hits.value = more ? [...hits.value, ...value.items] : value.items;
     hasMore.value = value.items.length === PAGE;
-    view.value = { kind: "results", query, filter: c.filter };
+    view.value = { kind: "results", query, filter: c.filter, ran: true };
     if (!more) {
       focusedIndex.value = 0;
       recent.value = [query, ...recent.value.filter((q) => q !== query)].slice(0, 5);
     }
   } else if (value.kind === "too_many_property_terms") {
     hits.value = [];
-    view.value = { kind: "results", query, filter: c.filter };
+    view.value = { kind: "results", query, filter: c.filter, ran: false };
     refusalFromBackend.value = true;
   } else {
     // nothing_to_search / unbalanced_quote answered anyway: an ordinary empty result.
     hits.value = [];
     hasMore.value = false;
-    view.value = { kind: "results", query, filter: c.filter };
+    view.value = { kind: "results", query, filter: c.filter, ran: false };
   }
 }
 const refusalFromBackend = ref(false);
@@ -296,6 +304,18 @@ const noResultsMessage = computed(() => {
     : `No matches for “${v.query}”`;
 });
 
+const onlineOnly = computed(() => {
+  const n = props.notLocal;
+  if (view.value.kind !== "results" || !view.value.ran || n === null || n <= 0) return null;
+  return {
+    sentence: `Search does not look inside ${n} online-only ${n === 1 ? "file" : "files"}.`,
+    button: n === 1 ? "Show it" : "Show them",
+  };
+});
+const onlineOnlyButton = ref<HTMLButtonElement | null>(null);
+/** Both refs are null once what they name is unmounted. */
+const onlineOnlyReturn = (): HTMLElement | null => onlineOnlyButton.value ?? inputEl.value;
+
 defineExpose({ input, run, focus });
 </script>
 
@@ -402,6 +422,20 @@ defineExpose({ input, run, focus });
           Load more
         </button>
       </template>
+      <!-- The last thing in the results. The line for files left out (#402) goes just before this one. -->
+      <p v-if="onlineOnly" class="serat-search-online" data-testid="search-online-only">
+        <span id="serat-search-online-only">{{ onlineOnly.sentence }}</span>
+        {{ " " }}
+        <button
+          ref="onlineOnlyButton"
+          type="button"
+          aria-describedby="serat-search-online-only"
+          data-testid="search-online-only-show"
+          @click="emit('show-online-only', onlineOnlyReturn)"
+        >
+          {{ onlineOnly.button }}
+        </button>
+      </p>
     </div>
   </section>
 </template>
@@ -423,6 +457,20 @@ defineExpose({ input, run, focus });
 .serat-search-hint,
 .serat-search-note {
   color: var(--serat-text-secondary);
+}
+.serat-search-online {
+  color: var(--serat-text-secondary);
+  overflow-wrap: anywhere;
+}
+.serat-search-online button {
+  min-height: 24px;
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: var(--serat-text-primary);
+  text-decoration: underline;
+  cursor: pointer;
 }
 .serat-hit {
   cursor: pointer;

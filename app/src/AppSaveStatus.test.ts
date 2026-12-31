@@ -72,7 +72,7 @@ describe("the status strip and a save", () => {
   ])("takes down %s once a save succeeds, and leaves another message", async (_name, fail) => {
     await fail();
     expect(failure()).not.toBe("");
-    store.appendMark("theme not saved: it applies until Serat closes");
+    store.setMark("theme not saved: it applies until Serat closes");
     await saved();
     expect(failure()).toBe("");
     expect(marks()).toBe("theme not saved: it applies until Serat closes");

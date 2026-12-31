@@ -80,7 +80,7 @@ A file the vault cannot turn into a vault path (a NUL byte, a `..` segment, a li
 
 ### The list (anchored, non-modal panel)
 
-Opens above the strip at its left edge, width 440px (max 90vw), `max-height` 50vh, `bg-overlay`, 1px `border-hairline`, `radius.md`, `elevation.overlay`, anchored to the button as a non-modal notice (components.md §5). Below `breakpoint-compact` it is a full-width sheet above the strip, `max-height` 60vh. Open/close 160ms (`motion.duration.panel`): opacity and a 4px rise; opacity only under `prefers-reduced-motion`.
+Opens above the strip at its button's left edge, kept inside the window (`index-state-copy.md`, *The strip when crowded*), width 440px (max 90vw), `max-height` 50vh, `bg-overlay`, 1px `border-hairline`, `radius.md`, `elevation.overlay`, anchored to the button as a non-modal notice (components.md §5). Below `breakpoint-compact` it is a full-width sheet above the strip, `max-height` 60vh. Open/close 160ms (`motion.duration.panel`): opacity and a 4px rise; opacity only under `prefers-reduced-motion`.
 
 ```
 ┌ Names not shown ────────────────────── [×] ┐
