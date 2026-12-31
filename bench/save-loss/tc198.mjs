@@ -176,6 +176,8 @@ function selfTest() {
   const torn = lossOf("t00000 x", typed, times, 3000);
   if (gone.whole || gone.lossMs !== 2000 || judge({ ...good, ...gone }).verdict !== "FAIL") wrong.push(["a note that is gone"]);
   if (torn.whole) wrong.push(["a note that is not a prefix"]);
+  if (torn.lossMs !== 2000) wrong.push(["a torn note's loss is timed from the first key"]);
+  if (lossOf(`${typed}x`, typed, times, 3000).whole) wrong.push(["a file longer than the typed text is not whole"]);
   // Sends at 2800 and 3600: the first takes every key up to it, the second must reach back to the
   // first key after 2800.
   const sends = oldestAtSend([1000, 1100, 2900, 3000], [{ from: 2800 }, { from: 3600 }]);
@@ -184,7 +186,7 @@ function selfTest() {
   if (slow !== `INVALID: a save over ${MAX_SAVE_MS} ms; 12000 ms of typing lost`) wrong.push(["the loss beside a slow save"]);
   if (exitCode(["pass", "INVALID", "FAIL"]) !== 1 || exitCode(["pass", "INVALID"]) !== 2) wrong.push(["exit codes"]);
   if (wrong.length) throw new Error(`the judging rules are wrong: ${wrong.map(([name]) => name).join("; ")}`);
-  return cases.length + clock.length + 3;
+  return cases.length + clock.length + 5;
 }
 
 // --- processes: only descendants of the driver this script started ------------------------------
@@ -486,7 +488,7 @@ async function trial(plan) {
     signalMs ??= Date.now() - at;
     await sleep(500);
     clearInterval(watch);
-    const survivors = (await survivorsOf(tree)).length;
+    const survivors = (await survivorsOf(tree))?.length ?? null;
 
     // The gap rule reads the start of each token, with the last gap up to the kill (not after a
     // deliberate pause).
