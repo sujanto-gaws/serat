@@ -15,6 +15,8 @@ const refused: string[] = [];
 const handlers = new Map<string, Array<(e: { payload: unknown }) => void>>();
 let tree: ((m: unknown) => void) | null = null;
 let results: SearchHit[] = [];
+let holdRead = false;
+let releaseRead: () => void = () => {};
 let holdSave = false;
 let releaseSave: () => void = () => {};
 
@@ -30,10 +32,13 @@ vi.mock("@tauri-apps/api/core", () => ({
     const now = () => disk.get(path)!;
     const stale = () => Promise.reject({ kind: "stale_hash", path, current_hash: hashOf(now()) });
     switch (cmd) {
-      case "read_file":
-        return disk.has(path)
-          ? Promise.resolve({ path, text: now(), hash: hashOf(now()) })
-          : Promise.reject({ kind: "not_found", path });
+      case "read_file": {
+        if (!disk.has(path)) return Promise.reject({ kind: "not_found", path });
+        const file = { path, text: now(), hash: hashOf(now()) }; // the disk as it was when asked
+        if (!holdRead) return Promise.resolve(file);
+        holdRead = false;
+        return new Promise((resolve) => (releaseRead = () => resolve(file)));
+      }
       case "save_patch": {
         const apply = () => {
           if (args.base_hash !== hashOf(now())) {
@@ -177,6 +182,7 @@ beforeEach(() => {
   refused.length = 0;
   handlers.clear();
   holdSave = false;
+  holdRead = false;
   vi.stubGlobal("requestAnimationFrame", () => 0);
 });
 afterEach(() => {
@@ -267,6 +273,61 @@ describe("reopening the open note", () => {
     await settle();
     expect(editor().getText()).toBe(`typed. ${ORIGINAL}`);
     expect(disk.get("a.md")).toBe(`typed. ${ORIGINAL}`);
+  });
+
+  it.each(routes)("brings in an external change the clean buffer missed, from a %s", async (_name, reopen) => {
+    await start();
+    await treeClick("a.md");
+    const changed = `${ORIGINAL}from outside\n`;
+    disk.set("a.md", changed); // no event
+    await reopen();
+    expect(editor().getText()).toBe(changed);
+    type("typed. ");
+    expect((await editor().triggerSave())?.kind).toBe("saved");
+    expect(disk.get("a.md")).toBe(`typed. ${changed}`);
+  });
+
+  it("keeps the clean buffer and its undo history when the file says the same", async () => {
+    await start();
+    await treeClick("a.md");
+    type("typed. ");
+    await editor().triggerSave();
+    await treeClick("a.md");
+    editor().undo();
+    expect(editor().getText()).toBe(ORIGINAL);
+  });
+
+  it.each([
+    ["still unsaved", false],
+    ["already saved", true],
+  ])("keeps what is typed while the read runs, %s", async (_name, save) => {
+    await start();
+    await treeClick("a.md");
+    disk.set("a.md", `${ORIGINAL}from outside\n`); // so the read differs from the buffer
+    holdRead = true;
+    await treeClick("a.md");
+    disk.set("a.md", ORIGINAL); // as the typed text is saved over what the editor knows
+    type("typed. ");
+    if (save) expect((await editor().triggerSave())?.kind).toBe("saved");
+    releaseRead();
+    await settle();
+    expect(editor().getText()).toBe(`typed. ${ORIGINAL}`);
+    editor().undo();
+    expect(editor().getText()).toBe(ORIGINAL);
+  });
+
+  it("says what works when a save is refused: the text is kept and the choice is on the note", async () => {
+    await start();
+    await treeClick("a.md");
+    type("typed. ");
+    disk.set("a.md", "other\n");
+    held.clear();
+    expect((await editor().triggerSave())?.kind).toBe("stale");
+    await settle();
+    expect(wrapper.find("footer").text()).toContain("your text is kept; see the notice on the note");
+    expect(wrapper.findComponent(CodeMirrorEditor).find('[data-testid="keep-mine"]').exists()).toBe(true);
+    await treeClick("a.md");
+    expect(editor().getText()).toBe(`typed. ${ORIGINAL}`);
   });
 
   it("reads again a clean note that was removed and came back", async () => {

@@ -99,7 +99,7 @@ describe("App routing to the viewers (FR-BIN-11, FR-BIN-12)", () => {
     await vi.waitFor(() => expect(wrapper.find('[data-testid="viewer-host"]').exists()).toBe(true));
     await wrapper.get('[data-path="a.md"]').trigger("click");
     await vi.waitFor(() => expect(wrapper.find('[data-testid="viewer-host"]').exists()).toBe(false));
-    expect(reads()).toBe(1);
+    expect(reads()).toBe(2); // the clean buffer is compared with the file, and kept
     wrapper.unmount();
   });
 
