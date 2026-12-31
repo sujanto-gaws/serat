@@ -136,7 +136,7 @@ Nothing runs on a keystroke. The request follows a save or an index change and i
 
 ## IPC data needed
 
-In `contracts/ipc.rs` and architecture.md §5.6; the command is not built.
+In `contracts/ipc.rs` and architecture.md §5.6; the command is built, and nothing in the front end calls it yet.
 
 `note_warnings(path) -> IndexRead<Option<NoteWarnings>>`, asked on opening a note, when the index becomes ready and on every `index://changed`, with one request in flight.
 
