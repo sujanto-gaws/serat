@@ -1,5 +1,6 @@
 // Task #374 (NFR-REL-01, FR-EDT-01, US-07; ADR-0016): typing that never pauses is still saved, at most 2 s
-// after the oldest change no save has taken. Text that cannot be saved is not retried on that clock.
+// after the oldest change no save has taken: the clock is 1.8 s, to leave room in that for the write. Text
+// that cannot be saved is not retried on that clock.
 
 import { mount, type VueWrapper } from "@vue/test-utils";
 import { EditorView } from "@codemirror/view";
@@ -110,7 +111,7 @@ describe("a save at least every 2 s of typing", () => {
       const due = Math.max(0, Math.floor((Date.now() - 2000) / 200) + 1);
       expect(sent(), `at ${Date.now()} ms`).toBeGreaterThanOrEqual(due);
     }
-    expect(sends.map((s) => s.at)).toEqual([2000, 4000, 6000, 8000, 10_000]);
+    expect(sends.map((s) => s.at)).toEqual([1800, 3600, 5400, 7200, 9000]);
   });
 
   it("is not put off by a thaw while the clock runs", async () => {
@@ -118,21 +119,21 @@ describe("a save at least every 2 s of typing", () => {
     await typeFor(view, 1600);
     api.thaw(); // a folder dialog cancelled before anything froze
     await typeFor(view, 600);
-    expect(sends.map((s) => s.at)).toEqual([2000]);
+    expect(sends.map((s) => s.at)).toEqual([1800]);
   });
 
   it("counts from a key typed while a save runs, not from that save's end", async () => {
     saveMs = 1500;
     const { view } = await open();
-    await typeFor(view, 8000); // the first save runs from 2000 to 3500
-    expect(sends.slice(0, 3).map((s) => s.at)).toEqual([2000, 4000, 6000]);
+    await typeFor(view, 8000); // the first save runs from 1800 to 3300
+    expect(sends.slice(0, 3).map((s) => s.at)).toEqual([1800, 3600, 5400]);
   });
 
   it("runs one save at a time, the next as soon as a save that outlasts the limit ends", async () => {
     saveMs = 3000;
     const { view } = await open();
     await typeFor(view, 12_000);
-    expect(sends.slice(0, 3).map((s) => s.at)).toEqual([2000, 5000, 8000]);
+    expect(sends.slice(0, 3).map((s) => s.at)).toEqual([1800, 4800, 7800]);
     expect(most).toBe(1);
   });
 
@@ -140,15 +141,15 @@ describe("a save at least every 2 s of typing", () => {
     const { view, api } = await open();
     view.contentDOM.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
     key(view, "input.type.compose");
-    await vi.advanceTimersByTimeAsync(900);
+    await vi.advanceTimersByTimeAsync(800);
     key(view, "input.type.compose");
-    await vi.advanceTimersByTimeAsync(900);
+    await vi.advanceTimersByTimeAsync(800);
     key(view, "input.type.compose");
     expect(view.compositionStarted).toBe(true);
     await vi.advanceTimersByTimeAsync(150); // the completion source has had its turn; the save has not
     expect(sends).toHaveLength(0);
     const state = view.state;
-    await vi.advanceTimersByTimeAsync(100); // past 2000, short of the idle save
+    await vi.advanceTimersByTimeAsync(100); // past 1800, short of the idle save
     expect(sends).toHaveLength(1);
     expect(view.state).toBe(state); // no transaction at all
     expect(view.compositionStarted).toBe(true);
@@ -161,8 +162,8 @@ describe("a save at least every 2 s of typing", () => {
     await typeFor(view, 1000);
     await api.triggerSave();
     expect(sends.map((s) => s.at)).toEqual([1000]);
-    await typeFor(view, 3000); // the next 2 s run from the first key after it
-    expect(sends.map((s) => s.at)).toEqual([1000, 3000]);
+    await typeFor(view, 3000); // the clock runs again from the first key after it
+    expect(sends.map((s) => s.at)).toEqual([1000, 2800]);
   });
 });
 
@@ -183,18 +184,18 @@ describe("text that cannot be saved is not retried on the clock", () => {
   it("tries a write that failed with an I/O error again, within 2 s of the next change", async () => {
     refusal = { kind: "io", message: "busy" };
     const { view, api } = await open();
-    await typeFor(view, 2200); // the send at 2000 fails
+    await typeFor(view, 2200); // the send at 1800 fails
     refusal = null;
-    await typeFor(view, 2200); // the next change was at 2000
-    expect(sends.map((s) => s.at)).toEqual([2000, 4000]);
-    expect(sends[1].text).toBe(api.getText().slice(0, 20)); // everything, the failed keys included
+    await typeFor(view, 2200); // the next change was at 1800
+    expect(sends.map((s) => s.at)).toEqual([1800, 3600]);
+    expect(sends[1].text).toBe(api.getText().slice(0, 18)); // everything, the failed keys included
   });
 
-  it("tries a write that goes on failing no more than once every 2 s", async () => {
+  it("tries a write that goes on failing no more than once every 1.8 s", async () => {
     refusal = { kind: "io", message: "full" };
     const { view } = await open();
     await typeFor(view, 10_000);
-    expect(sends.map((s) => s.at)).toEqual([2000, 4000, 6000, 8000, 10_000]);
+    expect(sends.map((s) => s.at)).toEqual([1800, 3600, 5400, 7200, 9000]);
   });
 
   it("starts again once a save has gone through", async () => {
@@ -247,55 +248,55 @@ describe("text that cannot be saved is not retried on the clock", () => {
 describe("unsaved text after an I/O failure", () => {
   const io = { kind: "io", message: "busy" };
 
-  it("is tried again 2 s on with nothing more typed, and saved", async () => {
+  it("is tried again 1.8 s on with nothing more typed, and saved", async () => {
     refusal = io;
     const { view, api } = await open();
     key(view);
     await vi.advanceTimersByTimeAsync(1100); // the idle save fails
     refusal = null;
     await vi.advanceTimersByTimeAsync(5000);
-    expect(sends.map((s) => s.at)).toEqual([1000, 3000]);
+    expect(sends.map((s) => s.at)).toEqual([1000, 2800]);
     expect(sends[1].text).toBe(api.getText());
   });
 
-  it("goes on being tried, once every 2 s", async () => {
+  it("goes on being tried, once every 1.8 s", async () => {
     refusal = io;
     const { view } = await open();
     key(view);
     await vi.advanceTimersByTimeAsync(9500);
-    expect(sends.map((s) => s.at)).toEqual([1000, 3000, 5000, 7000, 9000]);
+    expect(sends.map((s) => s.at)).toEqual([1000, 2800, 4600, 6400, 8200]);
   });
 
-  it("counts the next 2 s from the failure of a slow save, not from a key typed while it ran", async () => {
+  it("counts the next 1.8 s from the failure of a slow save, not from a key typed while it ran", async () => {
     saveMs = 3000;
     refusal = io;
     const { view } = await open();
     await typeFor(view, 12_200);
-    expect(sends.map((s) => s.at)).toEqual([2000, 7000, 12_000]);
+    expect(sends.map((s) => s.at)).toEqual([1800, 6600, 11_400]);
   });
 
   it("includes what was typed during a slow save that failed before a pause", async () => {
     saveMs = 3000;
     refusal = io;
     const { view, api } = await open();
-    await typeFor(view, 3600); // a send at 2000; the idle save at 4400 only queues behind it
-    await vi.advanceTimersByTimeAsync(1500); // it fails at 5000
+    await typeFor(view, 3600); // a send at 1800; the idle save at 4400 only queues behind it
+    await vi.advanceTimersByTimeAsync(1500); // it fails at 4800
     refusal = null;
     await vi.advanceTimersByTimeAsync(10_000);
-    expect(sends.map((s) => s.at)).toEqual([2000, 7000]);
+    expect(sends.map((s) => s.at)).toEqual([1800, 6600]);
     expect(sends[1].text).toBe(api.getText());
   });
 
   it("is tried again when the save that failed was one queued behind another", async () => {
     saveMs = 1500;
     const { view, api } = await open();
-    await typeFor(view, 2600); // 2000 to 3500, with the idle save queued behind it
+    await typeFor(view, 2400); // 1800 to 3300, with the idle save queued behind it
     await vi.advanceTimersByTimeAsync(1000);
-    refusal = io; // the queued send, 3500 to 5000, fails
+    refusal = io; // the queued send, 3300 to 4800, fails
     await vi.advanceTimersByTimeAsync(1600);
     refusal = null;
     await vi.advanceTimersByTimeAsync(10_000);
-    expect(sends.map((s) => s.at)).toEqual([2000, 3500, 7000]);
+    expect(sends.map((s) => s.at)).toEqual([1800, 3300, 6600]);
     expect(sends[2].text).toBe(api.getText().slice(sends[0].text.length));
   });
 
@@ -308,7 +309,7 @@ describe("unsaved text after an I/O failure", () => {
     await vi.advanceTimersByTimeAsync(2000);
     expect(sends.map((s) => [s.path, s.at])).toEqual([
       ["a.md", 0],
-      ["a.md", 2000],
+      ["a.md", 1800],
     ]);
   });
 
@@ -321,7 +322,7 @@ describe("unsaved text after an I/O failure", () => {
     refusal = null;
     api.thaw();
     await vi.advanceTimersByTimeAsync(2000);
-    expect(sends.map((s) => s.at)).toEqual([0, 2100]);
+    expect(sends.map((s) => s.at)).toEqual([0, 1900]);
   });
 
   it("is not tried once the note is deleted on disk", async () => {
@@ -365,7 +366,7 @@ describe("unsaved text after an I/O failure", () => {
     await typeFor(view, 1600);
     refusal = null;
     await typeFor(view, 800);
-    expect(sends.filter((s) => s.path === "b.md").map((s) => s.at - from)).toEqual([2000]);
+    expect(sends.filter((s) => s.path === "b.md").map((s) => s.at - from)).toEqual([1800]);
   });
 
   it("is not tried by a buffer that has been closed", async () => {
@@ -419,12 +420,12 @@ describe("no timer outlives its note", () => {
   it("is not set back by a save the previous vault's note still had to make", async () => {
     saveMs = 3000;
     const { view, api } = await open();
-    await typeFor(view, 4400); // a's first save runs from 2000 to 5000, with another queued behind it
+    await typeFor(view, 4400); // a's first save runs from 1800 to 4800, with another queued behind it
     api.closeNote();
     await api.loadNote("", "b.md", "b0");
     const from = Date.now();
     await typeFor(view, 3000); // a's queued save starts meanwhile
-    expect(sends.filter((s) => s.path === "b.md").map((s) => s.at - from)).toEqual([2000]);
+    expect(sends.filter((s) => s.path === "b.md").map((s) => s.at - from)).toEqual([1800]);
   });
 
   it("saves once on unmount and never after", async () => {

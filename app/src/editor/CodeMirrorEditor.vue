@@ -12,7 +12,7 @@
       (`codemirrorSetup.ts`);
     - a per-note `EditorBuffer` (ADR-0016 §2) that turns local edits into
       patch-set saves through a mockable `EditorIpcAdapter`, debounced 1s
-      idle, at most 2 s after the oldest unsent change (#374) / on blur / on unmount, with at most one
+      idle, at most 1.8 s after the oldest unsent change (#374) / on blur / on unmount, with at most one
       save in flight;
     - split-preview mode (FR-EDT-10): `livePreview: false` turns off the
       reveal rule (source stays fully raw, `mono-source` throughout — no
@@ -66,9 +66,9 @@ import { defaultEditorIpc, type EditorIpcAdapter } from "@/ipc/editorAdapter";
  * "Saves are triggered by 1 s of idle, by blur, by closing the note and by
  * the save command." */
 const AUTOSAVE_IDLE_MS = 1000;
-/** The longest a change waits to be sent while typing goes on (#374, NFR-REL-01): a kill loses at most this
- * much typing, plus the time of a save already running. */
-const AUTOSAVE_MAX_AGE_MS = 2000;
+/** The longest a change waits to be sent (#374, NFR-REL-01). Under the promised 2 s, so that a late timer and
+ * the write itself still fit inside it. */
+const AUTOSAVE_MAX_AGE_MS = 1800;
 
 /** How long a transient notice (confirmation, "disk matches again") stays up. */
 const NOTICE_MS = 3000;
@@ -615,7 +615,7 @@ function startMaxAge(): void {
 }
 
 /** After a save that failed with `io`: unsaved text is tried again
- * 2 s on, typing or not (ADR-0016 §2), also when the editor was unmounted while the save ran. A closing
+ * 1.8 s on, typing or not (ADR-0016 §2), also when the editor was unmounted while the save ran. A closing
  * vault is left alone; a conflict or a deletion stops it when the timer fires. */
 function retryUnsaved(): void {
   cancelMaxAge();
