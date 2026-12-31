@@ -48,6 +48,7 @@ The reasons are a closed set of three. The last row is only what the page shows 
 No count on this page is the number of things search misses, and no sentence may say that it is, or that everything else is searched.
 
 - **A note that was read before and cannot be read now** keeps its older text. Search, backlinks and queries have that text, the note is in no list, and nothing says so.
+- **A note that cannot be read and is created or renamed while the vault is open** is in no list until Serat next walks the folder or the vault.
 - **A binary that cannot be read** has no row and is in no list.
 - **A file whose text is not extracted yet,** or whose extraction failed, is not counted.
 - **Online-only files** have their own count and line (above).
@@ -80,7 +81,7 @@ With both kinds there are two sections, each with a heading (`ui-medium`), notes
 | Part, notes | Words |
 |---|---|
 | Section heading | `Not read` |
-| Sentence | `Serat could not read the text in this note. Search, backlinks and queries may miss it. It is in the file tree, and Serat has not changed it.` For more than one: `…the text in N notes. Search, backlinks and queries may miss them. They are in the file tree, and Serat has not changed them.` |
+| Sentence | `Serat could not read the text in this note. Search, backlinks and queries may miss it. It is in the file tree. Reading it changed nothing.` For more than one: `…the text in N notes. Search, backlinks and queries may miss them. They are in the file tree. Reading them changed nothing.` |
 | Row | The path (`mono`, `small`, wrapping, never cut), the reason (`ui`, `small`, `text-secondary`), and a secondary button `Open`, at least 24px high, named `Open <path>` |
 | Footer | `A note leaves this list when Serat has read it.` |
 
@@ -88,7 +89,7 @@ The names section is as `file-tree.md` has it, its heading `Not shown`. Paths fo
 
 **When the list is read again.** An open panel asks for the unread notes again when the count changes and on every `index://changed`, because one note can be fixed as another breaks and the count stays the same. Both are coalesced, as the names list's re-fetch is.
 
-**When the unread count goes absent** (a rebuild, or the index unavailable) an open panel clears the note rows, drops any reply still on its way, and shows `Notes are not counted yet.` in their place. It stays open. The same words hold while the index is `Ready` and no count has arrived, after a failed one for instance.
+**When the unread count goes absent** (a rebuild, or the index unavailable) an open panel clears the note rows and drops any reply still on its way. It stays open. `Notes are not counted yet.` stands in place of the rows **only if this panel has shown notes since it was opened, or was opened by the new notes command or by the search line.** Otherwise nothing is said about notes, so that someone with refused names alone sees the panel as it is today, during a rebuild too. The same rule and words hold while the index is `Ready` and no count has arrived, after a failed one for instance.
 
 **When a count fails or is late** (architecture.md §3.1.2). After a failed count the last number stays while Serat tries again, so an open panel trusts its own list for its sentence. A count that began before the index left `Ready` never arrives.
 
@@ -110,7 +111,7 @@ Notes only; refused names are not counted here. While the unread count is above 
 
 ## When the note is fixed
 
-A save in Serat or elsewhere indexes it again. The count falls, the row goes, an open panel re-reads its list, and the strip item goes when it has nothing left to count. No message says so. If it fails again it stays listed. A newer Serat that can read it does so when it rebuilds the index. Lifting a lock or a permission may bring no event for the file; the note is then read at the next rescan or the next opening of the vault. Serat does not try on a timer.
+A save in Serat or elsewhere indexes it again. The count falls, the row goes, an open panel re-reads its list, and the strip item goes when it has nothing left to count. No message says so. If it fails again it stays listed. A newer Serat that can read it does so when it rebuilds the index. Lifting a lock or a permission may bring no event for the file; the note is then read at the next rescan or the next opening of the vault. Serat also tries by itself once, 30 s after it has built the index or compared the whole vault, so a short lock then clears without the user. A note the user opens is read again too, and leaves the list shortly after its text is on the screen.
 
 ## Keyboard and screen reader
 
