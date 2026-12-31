@@ -84,11 +84,11 @@ jobs:
   clippy:
     name: cargo clippy --workspace --all-targets -- -D warnings
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - name: Install Tauri's Linux build dependencies
-        timeout-minutes: 30
+        timeout-minutes: 45
         uses: ./.github/actions/apt-install
         with:
           packages: libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev
@@ -112,11 +112,11 @@ jobs:
         # adding it now would buy a third copy of the same failure.
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - name: Install Tauri's Linux build dependencies
-        timeout-minutes: 30
+        timeout-minutes: 45
         if: runner.os == 'Linux'
         uses: ./.github/actions/apt-install
         with:
@@ -166,12 +166,12 @@ jobs:
   windows-compile:
     name: windows code compiles (x86_64-pc-windows-gnu, check only)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     continue-on-error: false
     steps:
       - uses: actions/checkout@v4
       - name: Install a MinGW toolchain (C compiler and windres for build scripts)
-        timeout-minutes: 30
+        timeout-minutes: 45
         uses: ./.github/actions/apt-install
         with:
           packages: gcc-mingw-w64-x86-64
@@ -370,11 +370,11 @@ jobs:
       matrix:
         crate: ${{ fromJSON(needs.members.outputs.names) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - name: Install Tauri's Linux build dependencies
-        timeout-minutes: 30
+        timeout-minutes: 45
         uses: ./.github/actions/apt-install
         with:
           packages: libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev
@@ -385,14 +385,14 @@ jobs:
   location-independence:
     name: the suite passes outside the repository root
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
           # A worktree needs real history; the default shallow clone has none.
           fetch-depth: 0
       - name: Install Tauri's Linux build dependencies
-        timeout-minutes: 30
+        timeout-minutes: 45
         uses: ./.github/actions/apt-install
         with:
           packages: libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev

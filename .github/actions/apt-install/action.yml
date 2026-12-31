@@ -7,7 +7,7 @@ description: >
   and the download is tried once more if it does not finish (task #385): a slow mirror is
   the runner's fault, and nothing is half installed when a download is stopped. With no
   packages, only the third-party sources are removed. Give the calling step
-  `timeout-minutes: 30`: a composite action cannot set one itself.
+  `timeout-minutes: 45`: a composite action cannot set one itself.
 inputs:
   packages:
     description: Space-separated list of apt packages to install; empty to only drop the sources.
@@ -37,11 +37,12 @@ runs:
         done
         read -ra pkgs <<<"$PACKAGES"
         if [ "${#pkgs[@]}" -eq 0 ]; then exit 0; fi
-        # Seconds. A whole run of this step is usually about 25 s. Of 473 recorded ones, 6 took
-        # over 10 minutes and still succeeded, the slowest 26: the second limit is long enough
-        # for a mirror that is slow but moving. Overridable to exercise the logic locally.
+        # Seconds. A whole run of this step is usually about 25 s, but slow mirrors have taken much
+        # longer and still succeeded: the slowest known took 35.5 minutes, 34 min 27 s of it
+        # downloading (job 159939582203). The two limits together allow 35 minutes of download.
+        # Overridable to exercise the logic locally.
         first="${FIRST_LIMIT:-300}"
-        second="${SECOND_LIMIT:-1200}"
+        second="${SECOND_LIMIT:-1800}"
         limited() { $sudo_cmd timeout --kill-after=30 "$@"; }
         limited "$first" apt-get update || { echo "apt-install: apt-get update failed, retrying once"; sleep 5; limited "$first" apt-get update; }
         # apt keeps what it has of a file, so the second try goes on from there.
