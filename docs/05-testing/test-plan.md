@@ -270,7 +270,7 @@ A vitest title in quotes is a prefix of the full title. Where a requirement's cr
 | FR-NAV-02 | COVERED | `serat-index/tests/read_paths.rs`; `serat-app/src/reads.rs`; `app/src/panes/panes.test.ts` (snippet marks); budgets `p1-read-paths`, `p1-search-gap` |
 | FR-NAV-04 | COVERED | `serat-index/tests/read_paths.rs`, `link_reresolution.rs`, `incremental.rs`; `app/src/panes/panes.test.ts` |
 | FR-NAV-06 | COVERED | `app/src/editor/commands.test.ts`; `app/src/overlays/overlays.test.ts` ("lists every registered command, including unavailable..."); `App.test.ts` |
-| FR-STR-03 | COVERED | `serat-index/tests/read_paths.rs` (frontmatter lookup, the query parser); `serat-parse/tests/compat_frontmatter.rs`, `empty_frontmatter.rs`; budget `p1-read-paths`. Note: the query test runs on rows inserted by SQL, not on rows the indexer derived from a note; derivation from frontmatter is `compat_frontmatter.rs` and `rebuild_equivalence.rs` |
+| FR-STR-03 | PARTIAL: **not met for some frontmatter forms** (PRD v1.26, #379; which must be read awaits the owner) | `serat-index/tests/read_paths.rs` (frontmatter lookup, the query parser); `serat-parse/tests/compat_frontmatter.rs`, `empty_frontmatter.rs`; budget `p1-read-paths`. Note: the query test runs on rows inserted by SQL, not on rows the indexer derived from a note; derivation from frontmatter is `compat_frontmatter.rs` and `rebuild_equivalence.rs` |
 | FR-BIN-01 | COVERED | `serat-index/tests/assets_sidecars.rs::an_asset_row_carries_mime_from_the_extension_and_size_from_the_stat`, `::a_random_walk_over_assets_and_sidecars_always_equals_a_rebuild`; `app/src/ipc/client.test.ts` |
 | FR-BIN-02 | COVERED | `serat-index/tests/assets_sidecars.rs::a_sidecar_pairs_with_its_asset_in_either_order_and_clears_when_either_goes`; `serat-app/src/asset/tests.rs::asset_info_reports_mime_size_viewability_and_the_byte_exact_sidecar`; `app/src/viewers/viewerRouting.test.ts` |
 | FR-BIN-03 | COVERED | `app/src/tree/tree.test.ts` ("folds a sidecar into its asset's row..."); `serat-index/tests/tree_rows.rs` |
@@ -298,7 +298,7 @@ A vitest title in quotes is a prefix of the full title. Where a requirement's cr
 | US-06 | COVERED | FR-VLT-04, FR-VLT-05 |
 | US-07 | PARTIAL: the mid-write criterion only; recovery of unsaved changes is FR-PLT-04 (P5) | FR-VLT-03, NFR-REL-01 |
 | US-08 | COVERED | FR-EDT-10 |
-| US-09 | COVERED | FR-STR-03 (FR-STR-01/02 are P2) |
+| US-09 | PARTIAL from #379: FR-STR-03 is not met for some frontmatter forms | FR-STR-03 (FR-STR-01/02 are P2) |
 | US-18 | COVERED | FR-BIN-01/02/03, FR-VLT-08 |
 | US-19 | PARTIAL | FR-BIN-11/12 (PARTIAL, MISSING-E2E-1) |
 | US-29 | COVERED | only NFR-CMP-02 is P1 (COVERED by task #121); FR-LNS/PLT parts are P2 |
@@ -306,7 +306,7 @@ A vitest title in quotes is a prefix of the full title. Where a requirement's cr
 | US-35 | COVERED | NFR-PRF-02 and the P1 budget jobs; NFR-MNT-01 is COVERED by the `ipc-types` job |
 | US-41 | COVERED | FR-VLT-11 |
 
-**Summary (task #27).** 32 requirements are listed in scope (tasks-p1-editor.md says 31; the list has 32): 28 COVERED, 4 PARTIAL (FR-BIN-11, FR-BIN-12, NFR-CMP-01, and NFR-REL-01 from task #374; NFR-CMP-02 became COVERED in task #121), 0 MISSING. Two of the COVERED rows became so in this task (NFR-MNT-01 and FR-EDT-10). The real-note patch corpus serves NFR-MNT-03, which is a P2 requirement and has no row here. Stories: 12 COVERED, 3 PARTIAL (US-01, US-19, and US-07 from task #374), 0 MISSING (US-29 became COVERED in task #121).
+**Summary (task #27).** 32 requirements are listed in scope (tasks-p1-editor.md says 31; the list has 32): 27 COVERED, 5 PARTIAL (FR-BIN-11, FR-BIN-12, NFR-CMP-01, NFR-REL-01 from task #374, and FR-STR-03 from task #379; NFR-CMP-02 became COVERED in task #121), 0 MISSING. Two of the COVERED rows became so in this task (NFR-MNT-01 and FR-EDT-10). The real-note patch corpus serves NFR-MNT-03, which is a P2 requirement and has no row here. Stories: 11 COVERED, 4 PARTIAL (US-01, US-19, US-07 from task #374, and US-09 from task #379), 0 MISSING (US-29 became COVERED in task #121).
 
 **Traceability audit (no `/traceability-audit` skill exists in `.claude/skills`; the join was done by hand: PRD requirement -> story that serves it -> test that cites it).** Gaps found: (1) a story never cites its tests directly, only through its requirements, so US-02, US-08, US-09, US-18 and US-29 have no test that names the story ID; the rows above join them through FR-EDT-01/02, FR-EDT-10, FR-STR-03, FR-BIN-01/02/03 and NFR-CMP-02, and a test that cites a US- ID would be a convenience, not a finding. (2) `serat-app/src/lib.rs` promised a CI diff check on the generated types that did not exist (closed here). (3) ADR-0017 "Tested against" says "Nothing yet" while the suite exists (architect). (4) The 32-versus-31 count in tasks-p1-editor.md (lead). (5) doclint's `prd_join` checks PRD IDs against document citations, not against test citations, so a requirement with no test is not reported by any tool; closing that needs a join over `#[test]`/`it(` sites, which is a P2 doclint task. (6) NFR-SEC-01's criterion is a network capture; the evidence is static (no-network-evidence.md says so). (7) ADR-0007's text (lines 16, 20 and 23) says nothing in CI checks the generated output and that there are ten committed files; the `ipc-types` job now checks it and there are 57 files (architect).
 
@@ -377,8 +377,8 @@ Requirements with P2 tests on the tree. Rows are added as the work lands.
 
 | ID | Status | Verified by |
 |---|---|---|
-| FR-STR-01 | COVERED (index side) | `bench/budget/tests/type_registry.rs` (declarations, violations); `bench/budget/tests/coercion_table.rs` |
-| FR-STR-02 | COVERED (index side) | `bench/budget/tests/registry_reload.rs` (a type note edited on disk is in force within 1 s on the 20k vault, through watcher, queue and reconciler; asserted on Linux, reported elsewhere, ADR-0019); `type_registry.rs` (history equals rebuild); `p2-type-registry` reports the timing in release. The SQ typechecker does not exist yet, so the dependent query is stood in for by `check_types` and the typed column |
+| FR-STR-01 | PARTIAL (index side): values Serat cannot read are not reported (#379) and frontmatter text is not in ordinary search (#380), not built | `bench/budget/tests/type_registry.rs` (declarations, violations); `bench/budget/tests/coercion_table.rs`. Drafted for the criteria of PRD v1.26: TC-205, TC-206, TC-207 (`p2-gate-protocol.md` §2.6) |
+| FR-STR-02 | COVERED (index side) | `bench/budget/tests/registry_reload.rs` (a type note edited on disk is in force within 1 s on the 20k vault, through watcher, queue and reconciler; asserted on Linux, reported elsewhere, ADR-0019); `type_registry.rs` (history equals rebuild); `p2-type-registry` reports the timing in release, also of the reads behind `type_registry` and `note_warnings` (#370): on the 20k vault p95 0.013 ms (12 types) and 0.035 ms (the largest type's notes; 4-core container at load 7, 500 runs). The SQ typechecker does not exist yet, so the dependent query is stood in for by `check_types` and the typed column |
 | FR-STR-04 | COVERED | TC-031; `crates/serat-parse/tests/inline_fields.rs`; `bench/budget/tests/inline_fields.rs` (task-line ownership) |
 | FR-STR-06 | COVERED (the conformance file); Dataview corpus owed (D2; copies only, `p2-gate-protocol.md` §1.1) | TC-187, TC-189 |
 | FR-STR-12 (P2 by owner decision 2026-12-31, #362) | COVERED | TC-194; TC-187: the `rollup-*` cases listed in `p2-gate-protocol.md` §2.1 |

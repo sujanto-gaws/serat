@@ -3,7 +3,7 @@ project: Serat
 artifact: P2 gate protocol
 phase: 05-testing
 owner: test-engineer
-serves: FR-STR-06, FR-STR-07, FR-STR-08, FR-STR-09, FR-STR-10, FR-VIW-05, FR-VIW-06, FR-VIW-07, FR-VIW-08, FR-EDT-08, FR-VLT-06, FR-NAV-08, FR-BIN-05, FR-BIN-06, FR-BIN-07, FR-BIN-08, FR-BIN-09, FR-BIN-10, FR-BIN-19, FR-STR-12, FR-LNS-05, FR-LNS-06, US-15, US-28, NFR-PRF-05, NFR-PRF-09, NFR-MNT-03, NFR-REL-01, NFR-REL-03, NFR-SEC-03, NFR-CMP-01, NFR-CMP-02, NFR-USE-03, US-11, US-12, US-13, US-14, US-38
+serves: FR-STR-01, FR-STR-06, FR-STR-07, FR-STR-08, FR-STR-09, FR-STR-10, FR-VIW-05, FR-VIW-06, FR-VIW-07, FR-VIW-08, FR-EDT-08, FR-VLT-06, FR-NAV-08, FR-BIN-05, FR-BIN-06, FR-BIN-07, FR-BIN-08, FR-BIN-09, FR-BIN-10, FR-BIN-19, FR-STR-12, FR-LNS-05, FR-LNS-06, US-09, US-15, US-28, NFR-PRF-05, NFR-PRF-09, NFR-MNT-03, NFR-REL-01, NFR-REL-03, NFR-SEC-03, NFR-CMP-01, NFR-CMP-02, NFR-USE-03, US-11, US-12, US-13, US-14, US-38
 cites: C-03, C-04, C-06, ADR-0008, ADR-0010, ADR-0019, ADR-0022, ADR-0024
 ---
 
@@ -155,6 +155,31 @@ Not a clause of the charter gate. It is P2 scope, so the phase exit rule of `tes
 - **Demo:** in system mode, changing the OS theme changes the app without a restart.
 - NFR-USE-02 itself is P5 and is not claimed.
 
+### 2.6 Values Serat cannot read (FR-STR-01, US-09)
+
+Not a clause of the charter gate. FR-STR-01 is a P2 Must, so section 4, item 8 covers it. **All three cases are drafted: no test exists, and the work is not built** (#379, reporting and the parser; #380, search; both in `INDEX_VERSION` 20). Fixtures are synthetic. The rulings are in architecture §4.5 (#380) and its open-questions table (#379).
+
+The forms, by the reason reported:
+
+| Reason | Form |
+|---|---|
+| `nested` | a map below a key; a list with a map item |
+| `unquoted_link` | a list with an unquoted `[[Link]]` item |
+| `quote` | a list with an item whose quote is not closed |
+| `block_text` | `key: \|` or `>` with lines below |
+| `continued` | a value read only in part: a plain value continued on the next line, a quoted one likewise, a flow list left open |
+| `syntax` | a line the reader does not accept, among them a quoted key (`"due": 2026-01-01`) |
+
+Each list also holds one readable item, since one bad item loses the whole list.
+
+| Test | Must show |
+|---|---|
+| TC-205, reported as unreadable | A type note declares the fields, one required and one optional. For a note of that type with each form above under each of them, opening the note warns that the field cannot be read, names it, gives that reason, and does **not** say it is missing or give any other warning for that value; the warning is shown on the open note. A key reported this way has no frontmatter field, not even the part on its first line. Controls: an absent required field still reads "missing"; a readable value gives no warning; after the value is corrected and saved the warning goes; the same warnings after the index is rebuilt |
+| TC-206, found by search, readable or not (from P2, besides the body text) | A word of a readable value returns its note: a scalar (`due: soon`), a list item, a quoted and a number value. So does a word of each form above, in a note of a declared type **and** in a note with no type: the bad item and the readable item of a list, a word two levels down in a map, a word on the continued line. A note has **one** row for its properties however many of its values match (body blocks that match have rows of their own); the row says "Properties" and opening it goes to the first line of the properties, also after the note has changed since it was indexed. For a sidecar the row is the asset's. Controls: a word that is nowhere returns nothing; a word that stands only in a key the reader accepts, or in a YAML comment, returns nothing; after the value is removed the word finds nothing; the same results after the index is rebuilt |
+| TC-207, text inside a value is not a key | A note with `desc: \|` and `type: project` indented below it has **no** type: `[type:project]` does not return it, and no warning of that type appears on it. A note with `note: one` and `status: done` indented below it has **no** `status` field: `[status:done]` does not return it, and a query does not see it. Both also after the index is rebuilt. Control: the same lines without the indent do set the type and the field. It fails on the code as it is: the architect's run of 2026-12-31 has the first case setting the type |
+
+Each is seen to fail with its part of the code removed (test-plan.md, guard rule). None of these cases asks that a refused form becomes a queryable field: which P2 must read is the owner's question (PRD v1.26, Open questions). If a form is read, it moves from TC-205 to a case that asks for its field.
+
 ## 3. The week-in-vault half
 
 Plan §8 D1 sets the order:
@@ -207,6 +232,7 @@ The P2 budget numbers and every re-baseline input go to product-analyst and arch
 | Rollups and task queries | FR-STR-12, FR-LNS-05, FR-LNS-06, US-15, US-28 (part) | `bench/sq-conformance`, cases of §2.1; TC-194, TC-195 (`tests/acceptance.rs`) | #278; #362 (scope); #368 |
 | Conformance, one statement, types | FR-STR-06..08, US-11, US-12, ADR-0010 | `bench/sq-conformance` | #278; serat-sq #267; corpus #237 |
 | Type registry and fields under queries | FR-STR-07 | ADR-0021 and its Amendment 1 (#245); TC-031, `bench/budget/tests/registry_reload.rs`, `bench/budget/tests/coercion_table.rs` | #232, #240, #266 |
+| Unreadable frontmatter values | FR-STR-01, US-09 | TC-205, TC-206, TC-207 (§2.6), drafted | #379, #380 |
 | No code execution | FR-STR-09, C-03 | review record | not opened (B.2) |
 | Embedded blocks, table view | FR-STR-10, US-13 | block widget and tests | not opened (B.4, B.5, C.4) |
 | Patch property test | NFR-MNT-03, FR-VIW-06, C-04, US-14 | TC-030; ADR-0008 Amendment 1, narrowed for views by #245 (`task/p2-245-adr-amendments`) | #234; C.2 not opened |
