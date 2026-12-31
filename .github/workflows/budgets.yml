@@ -978,20 +978,36 @@ jobs:
     name: "NFR-PRF-01 · split of S_shell and S_settle on Linux (by hand, report only)"
     if: ${{ inputs.prf01_split }}
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - name: Install Tauri's Linux build dependencies and a virtual display
         timeout-minutes: 55
         uses: ./.github/actions/apt-install
         with:
-          packages: libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev xvfb
+          packages: libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev xvfb dbus
       - uses: dtolnay/rust-toolchain@1.92
       - uses: Swatinem/rust-cache@v2
+      # The first run of this job waited about 30 s for every window: the runner's session bus
+      # offers a desktop portal that nothing here can bring up. This step records what that
+      # bus does, so that the reason is measured and not guessed. It asserts nothing.
+      - name: What the runner's own session bus does with the desktop portal
+        timeout-minutes: 3
+        run: |
+          echo "session bus: ${DBUS_SESSION_BUS_ADDRESS:-none set}; XDG_RUNTIME_DIR: ${XDG_RUNTIME_DIR:-none}"
+          start=$(date +%s)
+          xvfb-run -a timeout 60 gdbus call --session --timeout 60 --dest org.freedesktop.portal.Desktop \
+            --object-path /org/freedesktop/portal/desktop --method org.freedesktop.portal.Settings.Read \
+            org.freedesktop.appearance color-scheme || true
+          echo "the portal answered or gave up after $(( $(date +%s) - start )) s"
       - name: The owner's command, on a virtual display
-        timeout-minutes: 30
-        run: xvfb-run -a sh bench/budget/owner-cold-start.sh
+        timeout-minutes: 45
+        # A session bus of its own that starts no service: a call to the portal fails at once.
+        run: >
+          xvfb-run -a dbus-run-session --config-file=bench/budget/ci-session-bus.conf --
+          sh bench/budget/owner-cold-start.sh
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: prf01-split-linux
           path: serat-cold-start.json

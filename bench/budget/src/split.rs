@@ -300,14 +300,14 @@ pub struct Turn {
     pub empty: Option<EmptyPage>,
 }
 
-/// A start of Serat that had no split and was taken again.
+/// A start of Serat that was taken again: it had no split, or its window came too late.
 #[derive(Clone, Debug)]
 pub struct Repeated {
     /// `serat` or `indexed`.
     pub kind: &'static str,
     /// The turn, from 1.
     pub start: usize,
-    /// Why it had no split.
+    /// Why it was taken again.
     pub why: String,
     /// What it measured, kept because the first start cannot be taken twice.
     pub trace: StartupTrace,
@@ -320,12 +320,32 @@ pub struct Series {
     pub turns: Vec<Turn>,
     /// Starts taken again.
     pub repeated: Vec<Repeated>,
+    /// Why the series ended before all its turns. What was measured is kept.
+    pub stopped: Option<String>,
 }
 
 /// After this many failed starts the series stops: something is wrong with the machine.
 const MAX_FAILED_STARTS: usize = 3;
 /// How often one start without a split is taken again.
 pub const MAX_REPEATS: usize = 3;
+
+/// A window that is made later than this did not measure Serat. In the owner's November
+/// figures the whole platform part was about half a second at p95. A desktop portal that
+/// does not answer costs 5 s in the window builder, and about 25 s more before it.
+pub const SLOW_WINDOW_MS: f64 = 4000.0;
+
+/// What to tell whoever ran it, when a window came only after seconds.
+#[must_use]
+pub fn slow_window(program: &str, window_created_ms: f64) -> String {
+    format!(
+        "the window of {program} was made only after {:.0} s, so the start measures a wait \
+         on this computer and not Serat. The usual reason on Linux is that the desktop's \
+         portal service (xdg-desktop-portal) does not answer. Restart the computer, or log \
+         out and in again, then run the command once more. If it happens again, send this \
+         message.",
+        window_created_ms / 1000.0
+    )
+}
 
 /// Start Serat until the start has a split, at most [`MAX_REPEATS`] further times. The
 /// last trace is returned whether it has one or not.
@@ -338,10 +358,19 @@ fn until_split(
     let mut left = MAX_REPEATS;
     loop {
         let trace = start(n)?;
-        match split(&trace) {
+        let slow = trace.window_created_ms > SLOW_WINDOW_MS;
+        if slow && (n == 0 || left == 0) {
+            return Err(slow_window("Serat", trace.window_created_ms));
+        }
+        let checked = if slow {
+            Err(slow_window("Serat", trace.window_created_ms))
+        } else {
+            split(&trace).map(|_| ())
+        };
+        match checked {
             Err(why) if left > 0 => {
                 left -= 1;
-                eprintln!("start {} ({kind}) has no split ({why}): taken again", n + 1);
+                eprintln!("start {} ({kind}) is taken again: {why}", n + 1);
                 repeated.push(Repeated {
                     kind,
                     start: n + 1,
@@ -354,15 +383,26 @@ fn until_split(
     }
 }
 
+/// A failed start is counted and said; its turn goes without it.
+fn counted<T>(n: usize, got: Result<T, String>, failed: &mut usize) -> Option<T> {
+    got.map_err(|e| {
+        *failed += 1;
+        eprintln!("start {}: {e}", n + 1);
+    })
+    .ok()
+}
+
 /// Run `turns` turns of Serat, Serat with a built index, and the empty page.
 ///
-/// A start of Serat without a split is taken again, up to [`MAX_REPEATS`] times. The first
-/// start of each kind must succeed and Serat's must then have a split, or the run stops at
-/// once: a program that cannot answer is refused before a series is spent on it.
+/// A start of Serat without a split, or with a window after [`SLOW_WINDOW_MS`], is taken
+/// again, up to [`MAX_REPEATS`] times. In the first turn every start must succeed, no
+/// window may be late and Serat's must have a split, or nothing is measured: a program or
+/// computer that cannot answer is refused before a series is spent on it. Later, a window
+/// that stays late, or more than [`MAX_FAILED_STARTS`] failed starts, ends the series and
+/// keeps what was measured, with the reason in [`Series::stopped`].
 ///
 /// # Errors
-/// The first start of a kind fails, a first start of Serat has no split, or more than
-/// [`MAX_FAILED_STARTS`] later starts fail.
+/// The first turn cannot be taken.
 pub fn series(
     turns: usize,
     mut serat: impl FnMut(usize) -> Result<StartupTrace, String>,
@@ -371,6 +411,13 @@ pub fn series(
 ) -> Result<Series, String> {
     let mut out = Series::default();
     let mut failed = 0usize;
+    // `until_split` refuses a late window with this text.
+    let late = |got: &Result<StartupTrace, String>| {
+        got.as_ref()
+            .err()
+            .filter(|e| e.starts_with("the window of"))
+            .cloned()
+    };
     let first_must_split = |kind: &str, n: usize, got: &Result<StartupTrace, String>| {
         if n > 0 {
             return Ok(());
@@ -386,36 +433,47 @@ pub fn series(
         })
     };
     for n in 0..turns {
-        let plain = until_split("serat", n, &mut serat, &mut out.repeated);
-        first_must_split("serat", n, &plain)?;
-        let built = until_split("indexed", n, &mut indexed, &mut out.repeated);
-        first_must_split("indexed", n, &built)?;
-        let page = empty(n);
+        let mut turn = Turn {
+            serat: None,
+            indexed: None,
+            empty: None,
+        };
+        let stop = 'turn: {
+            let plain = until_split("serat", n, &mut serat, &mut out.repeated);
+            if let Some(why) = late(&plain) {
+                break 'turn Some(why);
+            }
+            first_must_split("serat", n, &plain)?;
+            turn.serat = counted(n, plain, &mut failed);
+            let built = until_split("indexed", n, &mut indexed, &mut out.repeated);
+            if let Some(why) = late(&built) {
+                break 'turn Some(why);
+            }
+            first_must_split("indexed", n, &built)?;
+            turn.indexed = counted(n, built, &mut failed);
+            let page = empty(n);
+            match &page {
+                Err(e) if n == 0 => {
+                    return Err(format!("the first start of the empty page failed: {e}"));
+                }
+                Ok(p) if p.window_created_ms > SLOW_WINDOW_MS => {
+                    break 'turn Some(slow_window("the empty page", p.window_created_ms));
+                }
+                _ => {}
+            }
+            turn.empty = counted(n, page, &mut failed);
+            (failed > MAX_FAILED_STARTS)
+                .then(|| format!("{failed} starts failed, more than {MAX_FAILED_STARTS}"))
+        };
         if n == 0
-            && let Err(e) = &page
+            && let Some(why) = stop
         {
-            return Err(format!("the first start of the empty page failed: {e}"));
+            return Err(why);
         }
-        for e in [
-            plain.as_ref().err(),
-            built.as_ref().err(),
-            page.as_ref().err(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            failed += 1;
-            eprintln!("start {}: {e}", n + 1);
-        }
-        out.turns.push(Turn {
-            serat: plain.ok(),
-            indexed: built.ok(),
-            empty: page.ok(),
-        });
-        if failed > MAX_FAILED_STARTS {
-            return Err(format!(
-                "{failed} starts failed, more than {MAX_FAILED_STARTS}: stopping"
-            ));
+        out.turns.push(turn);
+        if stop.is_some() {
+            out.stopped = stop;
+            break;
         }
     }
     Ok(out)
@@ -463,7 +521,11 @@ pub fn empty_page_once(binary: &Path, run: usize) -> Result<EmptyPage, String> {
         .status()
         .map_err(|e| format!("spawning the empty page: {e}"))?;
     if !status.success() {
-        return Err(format!("the empty page exited with {status}"));
+        return Err(format!(
+            "the empty page, a window with nothing of Serat's in it, did not come up \
+             ({status}). The usual reason on Linux is that the desktop's portal service \
+             (xdg-desktop-portal) does not answer; restart the computer and run again."
+        ));
     }
     let line = std::fs::read_to_string(&out).map_err(|e| format!("reading its line: {e}"))?;
     let _ = std::fs::remove_file(&out);
@@ -497,13 +559,33 @@ fn copy_vault(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// How long the machine is left alone between the last heavy work (build, vault, copy,
+/// index) and the first start.
+const SETTLE: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Remove the `.serat/` an interrupted run may have left in the generated vault, so that
+/// "no built index" is true. Only a vault under `vaults`, the made-up ones, is touched.
+fn remove_left_index(vault: &Path, vaults: &Path) -> Result<(), String> {
+    let index = vault.join(".serat");
+    if !index.exists() {
+        return Ok(());
+    }
+    if !vault.starts_with(vaults) {
+        return Err(
+            "the vault is not a generated one under bench, so its index is left".to_owned(),
+        );
+    }
+    std::fs::remove_dir_all(&index).map_err(|e| format!("removing an index left behind: {e}"))
+}
+
 /// The series as the owner's run takes it, on the given vault: as the gate starts it, on
 /// a copy of it with the index built (beside it, removed afterwards), and the empty page.
 ///
 /// # Errors
 /// As [`series`], the copy or its index cannot be made, or a program is missing or older
-/// than the front end beside it.
-pub fn run_series(vault: &Path, turns: usize) -> Result<Series, String> {
+/// than the front end beside it. `ready` is called after the wait, just before the first
+/// start.
+pub fn run_series(vault: &Path, turns: usize, ready: impl FnOnce()) -> Result<Series, String> {
     let app = crate::subject::app_binary()?;
     let empty = empty_page_binary()?;
     refuse_stale(&app, &front_end_dir().join("boot.js"))?;
@@ -512,7 +594,15 @@ pub fn run_series(vault: &Path, turns: usize) -> Result<Series, String> {
     let copy = Copy(vault.with_file_name(name));
     let _ = std::fs::remove_dir_all(&copy.0);
     copy_vault(vault, &copy.0).map_err(|e| format!("copying the vault: {e}"))?;
+    remove_left_index(vault, &crate::repo_root().join("bench/vaults"))?;
     crate::subject::prewarm_index(&copy.0)?;
+    eprintln!(
+        "Ready. Waiting {} s so that the preparation is not in the measurement. Leave the \
+         computer alone until the windows have stopped opening.",
+        SETTLE.as_secs()
+    );
+    std::thread::sleep(SETTLE);
+    ready();
     // F-401: `.serat/` is removed after the batch, never between starts.
     let _guard = ColdStartVaultGuard::watch(vault);
     series(
@@ -678,11 +768,10 @@ pub fn text(series: &Series) -> String {
             out.push('\n');
         }
     }
-    let _ = writeln!(
-        out,
-        "starts taken again for want of a split: {}",
-        series.repeated.len()
-    );
+    let _ = writeln!(out, "starts taken again: {}", series.repeated.len());
+    if let Some(why) = &series.stopped {
+        let _ = writeln!(out, "the run stopped early: {why}");
+    }
     let _ = writeln!(out, "over all {} turns:", turns.len());
     for (name, v) in summary(turns) {
         if let (Some(median), Some(p95), Some(n)) =
@@ -740,6 +829,25 @@ pub fn safe_setting(value: &str) -> String {
     }
 }
 
+/// The settings whose value is written. Any other is only named as set.
+const SHOWN_SETTINGS: [&str; 7] = [
+    "GDK_BACKEND",
+    "WEBKIT_DISABLE_COMPOSITING_MODE",
+    "WEBKIT_DISABLE_DMABUF_RENDERER",
+    "WEBKIT_DMABUF_RENDERER_FORCE_SHM",
+    "WEBKIT_FORCE_COMPOSITING_MODE",
+    "WEBKIT_FORCE_SANDBOX",
+    "WEBKIT_SKIA_ENABLE_CPU_RENDERING",
+];
+
+fn setting(name: &str, value: &str) -> String {
+    if SHOWN_SETTINGS.contains(&name) {
+        safe_setting(value)
+    } else {
+        "(set, value left out)".to_owned()
+    }
+}
+
 fn os_release_name(text: &str) -> Option<String> {
     let line = text.lines().find_map(|l| l.strip_prefix("PRETTY_NAME="))?;
     let name = line.trim().trim_matches('"');
@@ -791,7 +899,10 @@ impl Context {
         let settings = std::env::vars_os()
             .filter_map(|(k, v)| Some((k.into_string().ok()?, v.to_string_lossy().into_owned())))
             .filter(|(k, _)| k == "GDK_BACKEND" || k.starts_with("WEBKIT_"))
-            .map(|(k, v)| (k, safe_setting(&v)))
+            .map(|(k, v)| {
+                let shown = setting(&k, &v);
+                (k, shown)
+            })
             .collect();
         let size = |name: &str| {
             std::fs::metadata(front_end_dir().join(name))
@@ -919,7 +1030,8 @@ pub fn document(context: &Context, series: &Series) -> Value {
             "serat_with_built_index_report_only": "a copy of the vault with its index built, as a user has it",
             "empty_page": "a window with no code of Serat's",
         },
-        "repeated_for_want_of_a_split": series.repeated.iter().map(|r| json!({
+        "stopped_early": series.stopped,
+        "starts_taken_again": series.repeated.iter().map(|r| json!({
             "kind": r.kind,
             "start": r.start,
             "why": r.why,
@@ -1088,6 +1200,122 @@ mod tests {
         assert_eq!((serat_starts, other_starts), (1 + MAX_REPEATS, 0));
     }
 
+    fn slow() -> StartupTrace {
+        let mut t = trace(Some(&all()));
+        t.window_created_ms = 25_900.0;
+        t
+    }
+
+    #[test]
+    fn tc_248_a_first_window_after_seconds_stops_the_run_in_plain_words() {
+        let mut starts = 0;
+        let why = series(
+            20,
+            |_| {
+                starts += 1;
+                Ok(slow())
+            },
+            |_| unreachable!(),
+            |_| unreachable!(),
+        )
+        .unwrap_err();
+        assert_eq!(starts, 1);
+        assert!(
+            why.contains("26 s") && why.contains("xdg-desktop-portal"),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn tc_248_a_later_late_window_is_not_counted() {
+        let ok = || Ok(trace(Some(&all())));
+        // Once late: taken again, and listed.
+        let mut calls = 0;
+        let got = series(
+            2,
+            |_| {
+                calls += 1;
+                if calls == 2 { Ok(slow()) } else { ok() }
+            },
+            |_| ok(),
+            |_| Ok(empty()),
+        )
+        .unwrap();
+        assert_eq!(got.repeated.len(), 1);
+        assert!(got.turns[1].serat.as_ref().unwrap().window_created_ms < SLOW_WINDOW_MS);
+        // Late every time: the run ends, and what was measured stays.
+        let got = series(
+            3,
+            |n| if n == 1 { Ok(slow()) } else { ok() },
+            |_| ok(),
+            |_| Ok(empty()),
+        )
+        .unwrap();
+        let why = got.stopped.clone().unwrap();
+        assert!(why.starts_with("the window of Serat"), "{why}");
+        assert_eq!(got.turns.len(), 2);
+        assert!(got.turns[0].serat.is_some() && got.turns[1].serat.is_none());
+        assert_eq!(document(&Context::default(), &got)["stopped_early"], why);
+        // The empty page too, and in the first turn nothing is kept.
+        let why = series(
+            2,
+            |_| ok(),
+            |_| ok(),
+            |_| {
+                Ok(EmptyPage {
+                    window_created_ms: 5_100.0,
+                    ..empty()
+                })
+            },
+        )
+        .unwrap_err();
+        assert!(why.starts_with("the window of the empty page"), "{why}");
+    }
+
+    #[test]
+    fn tc_248_a_fourth_failed_start_keeps_what_was_measured() {
+        let got = series(
+            20,
+            |n| {
+                if n == 0 {
+                    Ok(trace(Some(&all())))
+                } else {
+                    Err("x".to_owned())
+                }
+            },
+            |_| Ok(trace(Some(&all()))),
+            |_| Ok(empty()),
+        )
+        .unwrap();
+        assert_eq!(got.turns.len(), 5);
+        assert!(got.stopped.as_ref().unwrap().starts_with("4 starts failed"));
+        assert!(text(&got).contains("stopped early"));
+    }
+
+    #[test]
+    fn tc_248_only_a_generated_vault_loses_a_left_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let vaults = dir.path().join("bench/vaults");
+        let made = vaults.join("vault-20k");
+        let other = dir.path().join("mine");
+        for v in [&made, &other] {
+            std::fs::create_dir_all(v.join(".serat")).unwrap();
+        }
+        remove_left_index(&made, &vaults).unwrap();
+        assert!(!made.join(".serat").exists() && made.exists());
+        assert!(remove_left_index(&other, &vaults).is_err());
+        assert!(other.join(".serat").exists());
+    }
+
+    #[test]
+    fn tc_248_only_listed_settings_show_their_value() {
+        assert_eq!(setting("WEBKIT_DISABLE_DMABUF_RENDERER", "1"), "1");
+        assert_eq!(
+            setting("WEBKIT_SOMETHING", "alicepc"),
+            "(set, value left out)"
+        );
+    }
+
     #[test]
     fn tc_248_a_start_without_a_split_is_taken_again_and_counted() {
         let mut calls = 0;
@@ -1127,13 +1355,7 @@ mod tests {
         );
         assert!(split(got.turns[2].indexed.as_ref().unwrap()).is_err());
         let doc = document(&Context::default(), &got);
-        assert_eq!(
-            doc["repeated_for_want_of_a_split"]
-                .as_array()
-                .unwrap()
-                .len(),
-            5
-        );
+        assert_eq!(doc["starts_taken_again"].as_array().unwrap().len(), 5);
         assert_eq!(doc["summary_ms"]["all_starts"]["shell_paint"]["n"], 3);
         assert_eq!(
             doc["summary_ms"]["all_starts"]["indexed_shell_paint"]["n"],
@@ -1208,6 +1430,7 @@ mod tests {
                 },
             ],
             repeated: Vec::new(),
+            stopped: None,
         };
         let context = Context {
             settings: BTreeMap::from([(

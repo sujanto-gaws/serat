@@ -78,6 +78,10 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // A file from an earlier run must not be mistaken for this one's.
+    if let Some(out) = &out {
+        let _ = std::fs::remove_file(out);
+    }
     let vault = match ensure_vault("20k") {
         Ok(v) => v,
         Err(e) => {
@@ -90,7 +94,12 @@ fn main() -> ExitCode {
     let mut context = split_wanted.then(|| Context::detect("20k", &vault.digest));
     let mut series = budget::split::Series::default();
     let taken = if split_wanted {
-        budget::split::run_series(&vault.path, iterations).map(|taken| {
+        let ready = || {
+            if let Some(context) = &mut context {
+                context.before = budget::split::environment_now();
+            }
+        };
+        budget::split::run_series(&vault.path, iterations, ready).map(|taken| {
             series = taken;
             series
                 .turns
@@ -243,14 +252,17 @@ fn main() -> ExitCode {
         );
     }
 
-    let out_path = std::env::temp_dir().join("prf01-cold-start-terms.jsonl");
-    let body = raw_lines.join("\n") + "\n";
-    match std::fs::write(&out_path, &body) {
-        Ok(()) => println!("  raw per-run terms  {}", out_path.display()),
-        Err(e) => eprintln!(
-            "prf01-cold-start-terms: could not write {}: {e}",
-            out_path.display()
-        ),
+    // The owner's run leaves one file, the one it asks for.
+    if !split_wanted {
+        let out_path = std::env::temp_dir().join("prf01-cold-start-terms.jsonl");
+        let body = raw_lines.join("\n") + "\n";
+        match std::fs::write(&out_path, &body) {
+            Ok(()) => println!("  raw per-run terms  {}", out_path.display()),
+            Err(e) => eprintln!(
+                "prf01-cold-start-terms: could not write {}: {e}",
+                out_path.display()
+            ),
+        }
     }
 
     if let Some(context) = &mut context {
@@ -259,7 +271,12 @@ fn main() -> ExitCode {
         if let Some(out) = out {
             let doc = budget::split::document(context, &series);
             let body = serde_json::to_string_pretty(&doc).unwrap_or_else(|_| doc.to_string());
-            if let Err(e) = std::fs::write(&out, body + "\n") {
+            // Written beside and then renamed: there is a whole file or none.
+            let partial = out.with_extension("part");
+            if let Err(e) =
+                std::fs::write(&partial, body + "\n").and_then(|()| std::fs::rename(&partial, &out))
+            {
+                let _ = std::fs::remove_file(&partial);
                 eprintln!(
                     "prf01-cold-start-terms: could not write {}: {e}",
                     out.display()
@@ -267,6 +284,13 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
             println!("the run is in {}", out.display());
+        }
+        if let Some(why) = &series.stopped {
+            eprintln!(
+                "The run stopped early: {why}. What was measured until then is in the result \
+                 file; send that file and this message."
+            );
+            return ExitCode::FAILURE;
         }
     }
 
