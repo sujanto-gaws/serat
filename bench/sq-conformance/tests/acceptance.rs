@@ -36,6 +36,8 @@ fn answer(files: &[(String, String)], query: &str) -> Vec<QueryRow> {
     let report = rebuild(&source, &CommonMarkParser, vault.path(), index.path()).expect("rebuild");
     assert_eq!(report.skipped, 0);
     let reader = Reader::open(&index_path(index.path())).expect("reader");
+    let unread = reader.unread_notes_page(0, 1).expect("unread");
+    assert_eq!(unread.total, 0, "{:?}", unread.notes);
     let outcome = reader
         .snapshot(|snapshot| {
             let types = snapshot.types()?;

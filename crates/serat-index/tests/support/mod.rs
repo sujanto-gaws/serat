@@ -197,7 +197,7 @@ impl NoteParser for LineParser {
                     marker: ' ',
                     text: rest.to_owned(),
                     range,
-                    marker_range: ByteRange::new(range.start + 3, range.start + 4),
+                    marker_range: Some(ByteRange::new(range.start + 3, range.start + 4)),
                 });
             }
 

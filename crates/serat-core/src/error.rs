@@ -67,6 +67,14 @@ pub enum VaultError {
         mtime_ms: i64,
     },
 
+    /// The source was told to stop reading, because the vault is closing. Not a
+    /// failure of the file: nothing may be concluded about it.
+    #[error("{path} was not read: the vault is closing")]
+    Stopped {
+        /// Vault-relative path.
+        path: String,
+    },
+
     /// An underlying I/O failure, flattened at the call site.
     #[error("io error on {path}: {message}")]
     Io {

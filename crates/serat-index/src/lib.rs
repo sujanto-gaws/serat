@@ -56,7 +56,7 @@ pub use open::{
 };
 pub use read::{
     Attachment, Backlink, ExtractedLocation, HitLocation, IndexedStat, Reader, SearchConn,
-    SearchHit, SearchOutcome,
+    SearchHit, SearchOutcome, UnreadNote, UnreadPage,
 };
 pub use rebuild::{RebuildReport, index_path, rebuild, rebuild_with_queue_depth};
 pub use registry::{Registry, Staleness, TypeNote};
