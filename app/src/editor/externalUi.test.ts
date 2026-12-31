@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import CodeMirrorEditor from "@/editor/CodeMirrorEditor.vue";
 import type { EditorIpcAdapter } from "@/ipc/editorAdapter";
 import type { ExternalChange } from "@/ipc/generated/ExternalChange";
+import type { FileContents } from "@/ipc/generated/FileContents";
 import type { FileWritten } from "@/ipc/generated/FileWritten";
 import type { Patch } from "@/ipc/generated/Patch";
 import type { LinkIpcAdapter } from "@/ipc/linkAdapter";
@@ -384,6 +385,41 @@ describe("the note under the compare view", () => {
     await find(h.wrapper, "external-compare").trigger("keydown", { key: "Escape" });
     await flush();
     expect(covered(h.wrapper)).toEqual([]);
+    h.wrapper.unmount();
+  });
+
+  it("is lifted when the view cannot be drawn, and the note takes keys again", async () => {
+    const h = harness({ readFile: vi.fn().mockResolvedValue({ path: "a.md", text: undefined, hash: "h9" }) });
+    const failed = vi.fn();
+    h.wrapper.vm.$.appContext.config.errorHandler = failed;
+    h.wrapper.vm.$.appContext.config.warnHandler = () => undefined;
+    await h.api.loadNote("one", "a.md", "h0");
+    h.view.focus();
+    await h.api.compareWithDisk();
+    await flush();
+    expect(failed, "drawing threw").toHaveBeenCalled();
+    expect(find(h.wrapper, "external-compare").exists()).toBe(false);
+    expect(covered(h.wrapper)).toEqual([]);
+    expect(inNote(h)).toBe(true);
+    h.wrapper.unmount();
+  });
+
+  it("is not put up over another note when the notes change while the disk is being read for it", async () => {
+    let answer: (file: FileContents) => void = () => undefined;
+    const readFile = vi.fn(() => new Promise<FileContents>((resolve) => (answer = resolve)));
+    // No edit script (the base is gone), so Compare reads the disk.
+    const requestExternalDiff = vi.fn().mockRejectedValue({ kind: "stale_hash", current_hash: "h2" });
+    const h = await conflicted({ requestExternalDiff, readFile, savePatch: vi.fn().mockRejectedValue({ kind: "stale_hash", current_hash: "h2" }) });
+    await find(h.wrapper, "compare").trigger("click");
+    await flush();
+    expect(readFile, "the read is under way").toHaveBeenCalled();
+    (h.wrapper.vm as unknown as { closeNote(): void }).closeNote();
+    await h.api.loadNote("other", "b.md", "h");
+    answer({ path: "a.md", text: "disk", hash: "h2", mtime_ms: 0, bytes: 4 });
+    await flush();
+    expect(find(h.wrapper, "external-compare").exists()).toBe(false);
+    expect(covered(h.wrapper)).toEqual([]);
+    expect(h.wrapper.emitted("compare-external")).toBeUndefined();
     h.wrapper.unmount();
   });
 });
