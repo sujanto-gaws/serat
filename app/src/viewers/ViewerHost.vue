@@ -13,8 +13,8 @@ import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { assetUrl } from "@/editor/assetUrl";
 import { assetInfo, isIpcError, writeFile } from "@/ipc/client";
 import type { AssetInfo } from "@/ipc/generated/AssetInfo";
-import { hitPage, placeText, type AssetHit } from "@/panes/hitPlace";
-import { escapeBidi } from "@/refused/refusedText";
+import { hitPage, placeParts, placeText, type AssetHit } from "@/panes/hitPlace";
+import { escapeName } from "@/refused/refusedText";
 
 import ImageViewer from "./ImageViewer.vue";
 import PdfViewer from "./PdfViewer.vue";
@@ -43,7 +43,7 @@ const resumePage = ref(1);
 const changedNotice = ref(false);
 let noticeTimer: ReturnType<typeof setTimeout> | null = null;
 
-const name = computed(() => escapeBidi(props.path.slice(props.path.lastIndexOf("/") + 1)));
+const name = computed(() => escapeName(props.path.slice(props.path.lastIndexOf("/") + 1)));
 const kind = computed(() => openKind(props.path));
 const place = computed(() => (props.hit?.place ? placeText(props.hit.place) : null));
 const unreadable = computed(() => props.hit?.place?.locator === null);
@@ -177,7 +177,7 @@ async function editMetadata(): Promise<void> {
     data-testid="viewer-host"
   >
     <header class="meta" data-testid="viewer-header">
-      <span class="name" data-testid="viewer-name">{{ name }}</span>
+      <span class="name" data-testid="viewer-name"><bdi>{{ name }}</bdi></span>
       <span v-if="info" class="mono info" data-testid="viewer-info"
         >{{ info.mime }} · {{ formatBytes(info.bytes) }}<template v-if="dims"> · {{ dims.w }}×{{ dims.h }}</template></span
       >
@@ -187,7 +187,7 @@ async function editMetadata(): Promise<void> {
       </button>
     </header>
     <div v-if="metaOpen && state !== 'missing'" class="sidecar" data-testid="viewer-sidecar">
-      <span v-if="info?.sidecar_path" class="mono" data-testid="viewer-sidecar-path">{{ info.sidecar_path }}</span>
+      <span v-if="info?.sidecar_path" class="mono" data-testid="viewer-sidecar-path"><bdi>{{ escapeName(info.sidecar_path) }}</bdi></span>
       <span v-else class="hint">No metadata note yet.</span>
       <button type="button" data-testid="viewer-edit-meta" :disabled="!info" @click="editMetadata">
         {{ info?.sidecar_path ? "Edit metadata note" : "Create metadata note" }}
@@ -209,7 +209,13 @@ async function editMetadata(): Promise<void> {
       <div v-else-if="state === 'unsupported'" class="status" data-testid="viewer-unsupported">
         <p>This file type can't be previewed.</p>
         <p v-if="info" class="mono micro">{{ info.mime }}</p>
-        <p v-if="place" class="place" data-testid="viewer-hit-place">{{ unreadable ? place : `Match in: ${place}` }}</p>
+        <p v-if="hit?.place" class="place" data-testid="viewer-hit-place">
+          <template v-if="!unreadable">Match in: </template
+          ><template v-for="(part, k) in placeParts(hit.place)" :key="k"
+            ><bdi v-if="part.isolate">{{ part.text }}</bdi
+            ><template v-else>{{ part.text }}</template></template
+          >
+        </p>
         <template v-if="info?.local === false">
           <p data-testid="viewer-online-only">Stored online only</p>
           <button type="button" class="download" data-testid="viewer-download" @click="emit('download', path, info.bytes)">

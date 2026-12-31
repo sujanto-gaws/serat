@@ -338,6 +338,20 @@ describe("App: opening a search hit", () => {
     expect(editor().getText()).toBe(NOTE);
   });
 
+  it("does not report a failed save when a later note supersedes the one still loading", async () => {
+    await start();
+    await search([noteHit("a.md"), noteHit("b.md"), noteHit("c.md")]);
+    await open(0);
+    (editor().getView() as unknown as { dispatch(spec: object): void }).dispatch({ changes: { from: 0, insert: "edited " } });
+    holdSave = true;
+    await open(1);
+    await open(2);
+    releaseSave();
+    await settle();
+    expect(of("note_opened").map((c) => c.args.path)).toEqual(["a.md", "c.md"]);
+    expect(mark()).not.toContain("not opened");
+  });
+
   it("takes the approximate message off the status strip at the next exact hit", async () => {
     await start();
     await search([inAsset("d/c.pdf", page(2), { changed_since_indexed: true }), inAsset("d/c.pdf", page(3), {}, 2), noteHit("n.md")]);

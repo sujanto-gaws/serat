@@ -295,7 +295,8 @@ async function readIntoEditor(path: string, seq: number, afterDownload = false):
     // The wait is over whatever came of it (a superseded download has no pane of its own left).
     if (seq === openSeq) hydration.reset();
     if (!loaded) {
-      store.setMark("not opened: the current note has changes that could not be saved yet");
+      // A later open supersedes this load, which is not a failed save.
+      if (seq === openSeq) store.setMark("not opened: the current note has changes that could not be saved yet");
       return null;
     }
     // The editor holds this note now, whatever was opened meanwhile.
