@@ -14,7 +14,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { defaultPaneIpc, type PaneIpcAdapter } from "@/ipc/paneAdapter";
 import type { BlockLocation } from "@/ipc/generated/BlockLocation";
 import type { SearchHit } from "@/ipc/generated/SearchHit";
-import { APPROXIMATE_FILE, assetHitOf, blockOf, placeParts, type AssetHit, type PlacePart } from "@/panes/hitPlace";
+import { APPROXIMATE_FILE, assetHitOf, blockOf, mayHaveChanged, placeParts, type AssetHit, type PlacePart } from "@/panes/hitPlace";
 import { CASE_SENSITIVE_HINT, checkQuery, SECOND_FILTER_MESSAGE, UNBALANCED_QUOTE_MESSAGE } from "@/panes/searchQuery";
 import { folderOf, plainSnippet, splitSnippet, titleOf } from "@/panes/text";
 import { escapeProse, escapeUntrusted } from "@/refused/refusedText";
@@ -205,7 +205,7 @@ function placeOf(hit: SearchHit): PlacePart[] | null {
 }
 
 function approximateText(hit: SearchHit): string | null {
-  if (hit.changed_since_indexed !== true) return null;
+  if (!mayHaveChanged(hit)) return null;
   return hit.location?.kind === "asset" ? APPROXIMATE_FILE : "approximate \u2014 this note has changed since it was indexed";
 }
 
