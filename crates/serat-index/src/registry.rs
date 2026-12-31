@@ -489,41 +489,62 @@ pub(crate) fn violations(conn: &Connection, path: &str) -> Result<Vec<Violation>
         .query_row([path], |row| Ok((row.get(0)?, row.get(1)?)))
         .optional()
         .map_err(sqlite)?;
-    let mut found = Found::new(usize::MAX, usize::MAX);
+    let mut found = Found::new(usize::MAX, usize::MAX, usize::MAX);
     if let Some((note_id, written)) = note {
         assess(&tx, note_id, written.as_deref(), &mut found)?;
     }
     Ok(found.kept)
 }
 
-/// The violations kept so far, and how many there are.
+/// The flat part of what a warning costs against the byte limit, so that none is free.
+const WARNING_COST: usize = 64;
+
+/// What a warning whose strings are `strings` UTF-8 bytes long counts for.
+fn warning_cost(strings: usize) -> usize {
+    strings.saturating_add(WARNING_COST)
+}
+
+/// The violations kept so far, and how many there are. Keeping stops for good at the
+/// first that does not fit, so what is kept is a prefix; counting goes on.
 pub(crate) struct Found {
     pub(crate) kept: Vec<Violation>,
     pub(crate) total: u64,
-    /// At most this many are kept; the rest are only counted.
-    keep: usize,
-    /// A value is cut to this many characters.
+    /// How many more may be kept: 0 once stopped.
+    slots: usize,
+    /// How many more bytes may be kept, by [`warning_cost`].
+    bytes: usize,
+    /// A value is cut to this many characters. No name is cut.
     value_chars: usize,
 }
 
 impl Found {
-    pub(crate) fn new(keep: usize, value_chars: usize) -> Self {
+    pub(crate) fn new(slots: usize, bytes: usize, value_chars: usize) -> Self {
         Self {
             kept: Vec::new(),
             total: 0,
-            keep,
+            slots,
+            bytes,
             value_chars,
         }
     }
 
-    fn room(&self) -> usize {
-        self.keep - self.kept.len()
+    fn stop(&mut self) {
+        self.slots = 0;
     }
 
-    fn push(&mut self, violation: impl FnOnce() -> Violation) {
+    /// Count a warning whose strings are `strings` bytes long, and build and keep it
+    /// if it fits.
+    fn push(&mut self, strings: usize, violation: impl FnOnce() -> Violation) {
         self.total += 1;
-        if self.room() > 0 {
-            self.kept.push(violation());
+        match (
+            self.slots.checked_sub(1),
+            self.bytes.checked_sub(warning_cost(strings)),
+        ) {
+            (Some(slots), Some(bytes)) => {
+                (self.slots, self.bytes) = (slots, bytes);
+                self.kept.push(violation());
+            }
+            _ => self.stop(),
         }
     }
 }
@@ -575,7 +596,7 @@ pub(crate) fn assess(
         while let Some(row) = rows.next().map_err(sqlite)? {
             let declared: String = row.get(0).map_err(sqlite)?;
             if fold_case(&declared) == folded {
-                found.push(|| Violation::TypeCase {
+                found.push(written.len() + declared.len(), || Violation::TypeCase {
                     written: written.to_owned(),
                     declared,
                 });
@@ -598,9 +619,11 @@ pub(crate) fn assess(
             .values
             .as_ref()
             .map(|values| values.iter().map(String::as_str).collect());
-        // The wrong values that may be kept. `SeveralValues` precedes them and needs the
-        // count of rows, so they wait; a value is only copied, cut, if it can be kept.
-        let mut wrong = Vec::new();
+        // `SeveralValues` precedes the wrong values and needs the count of rows, so
+        // they wait: only the value (cut), and no more of them than could be kept now.
+        let mut wrong: Vec<(bool, String)> = Vec::new();
+        let mut free = found.bytes;
+        let mut full = false;
         let mut wrong_total = 0u64;
         let mut count = 0u32;
         let mut rows = select.query(params![note_id, field.name]).map_err(sqlite)?;
@@ -622,35 +645,53 @@ pub(crate) fn assess(
                 continue;
             }
             wrong_total += 1;
-            if wrong.len() < found.room() {
-                let value = cut(literal, found.value_chars).to_owned();
-                let kind = field.kind;
-                let field = field.name.clone();
-                wrong.push(if untyped {
-                    Violation::NotCoercible {
-                        field,
-                        value,
-                        expected: kind,
-                    }
-                } else {
-                    Violation::NotInValues { field, value }
-                });
+            if full || wrong.len() >= found.slots {
+                continue;
+            }
+            let value = cut(literal, found.value_chars);
+            match free.checked_sub(warning_cost(field.name.len() + value.len())) {
+                Some(rest) => {
+                    free = rest;
+                    wrong.push((untyped, value.to_owned()));
+                }
+                None => full = true,
             }
         }
+        let name = field.name.len();
         if count == 0 && field.required {
-            found.push(|| Violation::Missing {
+            found.push(name, || Violation::Missing {
                 field: field.name.clone(),
             });
         }
         if !field.list && count > 1 {
-            found.push(|| Violation::SeveralValues {
+            found.push(name, || Violation::SeveralValues {
                 field: field.name.clone(),
                 count,
             });
         }
-        wrong.truncate(found.room());
-        found.total += wrong_total;
-        found.kept.append(&mut wrong);
+        let unseen = wrong_total - wrong.len() as u64;
+        for (untyped, value) in wrong {
+            found.push(name + value.len(), || {
+                let field_name = field.name.clone();
+                if untyped {
+                    Violation::NotCoercible {
+                        field: field_name,
+                        value,
+                        expected: field.kind,
+                    }
+                } else {
+                    Violation::NotInValues {
+                        field: field_name,
+                        value,
+                    }
+                }
+            });
+        }
+        if unseen > 0 {
+            // One of them did not fit, so nothing after it may be kept either.
+            found.total += unseen;
+            found.stop();
+        }
     }
     Ok(Assessed::Checked)
 }

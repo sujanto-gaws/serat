@@ -3,11 +3,12 @@
 //! tasks #365 and #370). Fixed statements (C-03), no file is read, and neither scans
 //! `notes` or `fields`.
 //!
-//! The caps of `contracts/ipc.rs` are applied here, so that what a cap drops is never
-//! copied: [`MAX_WARNINGS`], [`MAX_VALUE_CHARS`], [`MAX_PROBLEMS`],
-//! [`MAX_PROBLEM_CHARS`] and [`MAX_REGISTRY_BYTES`]. What is read before a cap applies
-//! is bounded by the files concerned: one note's field rows, one declaration, or the
-//! stored problems of one type note.
+//! The caps of `contracts/ipc.rs` are applied here: [`MAX_WARNINGS`],
+//! [`MAX_WARNING_BYTES`], [`MAX_VALUE_CHARS`], [`MAX_PROBLEMS`],
+//! [`MAX_PROBLEM_CHARS`] and [`MAX_REGISTRY_BYTES`]. A character is a Unicode scalar
+//! value, and no name is cut. What is read before a cap applies is bounded by the files
+//! concerned: one note's field rows, the declarations, or the stored problems of one
+//! type note.
 
 use rusqlite::{OptionalExtension, params};
 use serat_core::schema::{FieldSpec, TYPE_NOTE};
@@ -21,14 +22,25 @@ use crate::schema::sqlite;
 
 /// Warnings returned for one note; [`NoteCheck::total`] counts the rest.
 pub const MAX_WARNINGS: usize = 200;
+/// Bytes of the warnings of one note: each warning's strings, a value as cut, plus 64.
+/// The list stops before the first warning that does not fit.
+pub const MAX_WARNING_BYTES: usize = 256 * 1024;
 /// Characters of a value in a warning.
 pub const MAX_VALUE_CHARS: usize = 256;
 /// Problems returned for one type note.
 pub const MAX_PROBLEMS: usize = 200;
 /// Characters of one problem.
 pub const MAX_PROBLEM_CHARS: usize = 500;
-/// Bytes of type names, field names, values and defaults in one [`TypeList`].
+/// Bytes of one [`TypeList`]: the UTF-8 bytes of names, values and defaults, plus 64
+/// for each type and each field and 8 for each value and each default item, so that
+/// empty strings are bounded too.
 pub const MAX_REGISTRY_BYTES: usize = 256 * 1024;
+const ITEM_COST: usize = 64;
+const VALUE_COST: usize = 8;
+/// A stored declaration (`spec_json`), its escapes undone, is never longer than this
+/// times what it counts against [`MAX_REGISTRY_BYTES`]. The worst is a field, 88 bytes
+/// of JSON around its name for the 64 it counts.
+const JSON_PER_COUNTED_BYTE: usize = 2;
 
 /// The row of a note the index has read: an online-only file (`local = 0`) has a row
 /// but has not been read.
@@ -51,14 +63,17 @@ pub const STATEMENTS: [(&str, &str); 7] = [
     ("type_registry", DECLARATIONS),
 ];
 
-/// Whether, and against what, a note was checked. **No warnings means "nothing wrong"
-/// only for [`TypeCheck::Checked`].**
+/// Whether, and against what, a note was checked. **No warnings means "nothing found"
+/// only for [`TypeCheck::Checked`]**, and never that the note is valid.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TypeCheck {
     /// No `type`, or no declaration of that name in force. The warnings can hold one
     /// [`Violation::TypeCase`].
     Undeclared,
-    /// Checked against the declaration in force.
+    /// Checked against the declaration in force, as far as the index could read both.
+    /// Two things give no warning of their own yet: a frontmatter value the parser
+    /// refuses (its key counts as absent), and a field the type note declares wrongly
+    /// (it is not checked, and only the type note says so).
     Checked,
     /// The type's notes are being re-coerced: no warnings, and that says nothing.
     Updating,
@@ -78,8 +93,8 @@ pub struct NoteCheck {
     pub type_name: Option<String>,
     /// Whether the note was checked.
     pub check: TypeCheck,
-    /// In declared field order; at most [`MAX_WARNINGS`], values cut to
-    /// [`MAX_VALUE_CHARS`].
+    /// In declared field order; at most [`MAX_WARNINGS`] and [`MAX_WARNING_BYTES`],
+    /// values cut to [`MAX_VALUE_CHARS`]. Can be empty while `total` is not 0.
     pub warnings: Vec<Violation>,
     /// How many there are.
     pub total: u32,
@@ -90,16 +105,42 @@ pub struct NoteCheck {
 pub struct TypeList {
     /// By name in byte order, each with its fields in the order of its type note.
     pub types: Vec<TypeSpec>,
-    /// The list stopped before a type that would have passed [`MAX_REGISTRY_BYTES`].
+    /// At least one type was left out because it did not fit in what was left of
+    /// [`MAX_REGISTRY_BYTES`].
     pub truncated: bool,
 }
 
-/// What [`MAX_REGISTRY_BYTES`] counts of one declaration.
-fn payload(name: &str, spec: &TypeSpec) -> usize {
-    let strings =
-        |list: &Option<Vec<String>>| list.iter().flatten().map(String::len).sum::<usize>();
-    let field = |f: &FieldSpec| f.name.len() + strings(&f.values) + strings(&f.default);
-    name.len() + spec.fields.iter().map(field).sum::<usize>()
+/// How many bytes longer `json` is for its escapes: five for each `\uXXXX`, one for
+/// each other.
+fn escape_bytes(json: &str) -> usize {
+    let mut bytes = json.bytes();
+    let mut extra = 0;
+    while let Some(byte) = bytes.next() {
+        if byte == b'\\' {
+            extra += if bytes.next() == Some(b'u') { 5 } else { 1 };
+        }
+    }
+    extra
+}
+
+/// Whether the declaration stored as `json` certainly counts more than `left`, told
+/// without parsing it. Never true of one that fits.
+fn cannot_fit(json: &str, left: usize) -> bool {
+    let most = JSON_PER_COUNTED_BYTE * left;
+    // The escapes are looked for only in a declaration long enough to matter.
+    json.len() > most && json.len().saturating_sub(escape_bytes(json)) > most
+}
+
+/// What one declaration counts against [`MAX_REGISTRY_BYTES`].
+fn cost(spec: &TypeSpec) -> usize {
+    let strings = |list: &Option<Vec<String>>| {
+        list.iter()
+            .flatten()
+            .map(|item| VALUE_COST + item.len())
+            .sum::<usize>()
+    };
+    let field = |f: &FieldSpec| ITEM_COST + f.name.len() + strings(&f.values) + strings(&f.default);
+    ITEM_COST + spec.name.len() + spec.fields.iter().map(field).sum::<usize>()
 }
 
 impl Reader {
@@ -125,7 +166,7 @@ impl Reader {
         };
         #[cfg(test)]
         pause::at(pause::Point::AfterNoteRead);
-        let mut found = Found::new(MAX_WARNINGS, MAX_VALUE_CHARS);
+        let mut found = Found::new(MAX_WARNINGS, MAX_WARNING_BYTES, MAX_VALUE_CHARS);
         let check = match registry::assess(&tx, note_id, type_name.as_deref(), &mut found)? {
             Assessed::Undeclared => TypeCheck::Undeclared,
             Assessed::Checked => TypeCheck::Checked,
@@ -144,8 +185,14 @@ impl Reader {
     }
 
     /// The declarations in force (ADR-0021 decision 2), up to [`MAX_REGISTRY_BYTES`].
-    /// The list stops between types, and no declaration past the first that does not
-    /// fit is read. One statement, so one snapshot.
+    /// Types are taken by name; one is listed whole or not at all. One that does not
+    /// fit in what is left is skipped, and later ones that fit are still listed. One
+    /// statement, so one snapshot.
+    ///
+    /// Rows are read until fewer than 64 bytes are left. A declaration that
+    /// `cannot_fit` by its stored length is skipped unparsed, at the cost of reading it.
+    /// Any other skipped one is parsed, to count it, and dropped; its JSON, escapes
+    /// undone, is at most twice what was left.
     ///
     /// # Errors
     ///
@@ -160,17 +207,30 @@ impl Reader {
             types: Vec::new(),
             truncated: false,
         };
-        let mut bytes = 0;
+        let mut left = MAX_REGISTRY_BYTES;
         while let Some(row) = rows.next().map_err(sqlite)? {
-            let name: String = row.get(0).map_err(sqlite)?;
-            let json: String = row.get(1).map_err(sqlite)?;
-            let spec: TypeSpec = serde_json::from_str(&json).map_err(registry::json_error)?;
-            bytes += payload(&name, &spec);
-            if bytes > MAX_REGISTRY_BYTES {
+            // No type fits in this, and here is one that is therefore left out.
+            if left < ITEM_COST {
                 list.truncated = true;
                 break;
             }
-            list.types.push(spec);
+            let json = row
+                .get_ref(1)
+                .map_err(sqlite)?
+                .as_str()
+                .map_err(|e| sqlite(e.into()))?;
+            if cannot_fit(json, left) {
+                list.truncated = true;
+                continue;
+            }
+            let spec: TypeSpec = serde_json::from_str(json).map_err(registry::json_error)?;
+            match left.checked_sub(cost(&spec)) {
+                Some(rest) => {
+                    left = rest;
+                    list.types.push(spec);
+                }
+                None => list.truncated = true,
+            }
         }
         Ok(list)
     }
@@ -741,12 +801,12 @@ mod tests {
     }
 
     #[test]
-    fn the_registry_stops_between_types_at_the_cap() {
+    fn the_registry_leaves_out_whole_types_that_do_not_fit() {
         // A type whose name, field names, values and default come to `bytes`.
         let sized = |name: &str, bytes: usize| {
-            // What the value and its copy in `default` leave is at most one byte, which
-            // the second field's value takes. The two field names are `k` and `q`.
-            let rest = bytes - name.len() - 2;
+            // A type, two fields (`k` and `q`) and three values. What the value and its
+            // copy in `default` leave is at most one byte, which the third value takes.
+            let rest = bytes - name.len() - 2 - 3 * ITEM_COST - 3 * VALUE_COST;
             let value = "v".repeat(rest / 2);
             let pad = "p".repeat(rest % 2);
             let listed = format!("*{value}");
@@ -773,20 +833,218 @@ mod tests {
             (vec!["a".to_owned(), "b".to_owned()], false),
             "exactly the cap"
         );
-        // `c` would fit, but the list stops at the first that does not.
+        // `b` no longer fits; the smaller `c` still does.
+        let small = |name: &str| type_note(&format!("{name}.md"), name, Vec::new());
         assert_eq!(
-            listed(vec![
-                sized("a", half),
-                sized("b", half + 1),
-                type_note("c.md", "c", Vec::new()),
-            ]),
-            (vec!["a".to_owned()], true),
+            listed(vec![sized("a", half), sized("b", half + 1), small("c")]),
+            (vec!["a".to_owned(), "c".to_owned()], true),
             "one byte over"
         );
         assert_eq!(
-            listed(vec![sized("a", MAX_REGISTRY_BYTES + 1)]),
-            (Vec::new(), true),
-            "one type over the cap by itself"
+            listed(vec![
+                sized("a", MAX_REGISTRY_BYTES + 1),
+                small("c"),
+                small("d")
+            ]),
+            (vec!["c".to_owned(), "d".to_owned()], true),
+            "one type over the cap by itself, first"
         );
+        // Nothing is left: the read ends, and says so only if a type was left unread.
+        assert_eq!(
+            listed(vec![sized("a", MAX_REGISTRY_BYTES), small("c")]),
+            (vec!["a".to_owned()], true),
+            "full, with one unread"
+        );
+        assert_eq!(
+            listed(vec![sized("a", MAX_REGISTRY_BYTES)]),
+            (vec!["a".to_owned()], false),
+            "full, with none unread"
+        );
+    }
+
+    #[test]
+    fn empty_strings_and_fields_are_not_free() {
+        // Nothing but empty strings: 40,000 values at 8 each.
+        let empty = format!("*{}", ",".repeat(39_999));
+        let f = Fixture::new([type_note(
+            "t.md",
+            "p",
+            vec![entry(&[("name", "k"), ("values", &empty)])],
+        )]);
+        let list = f.reader().type_registry().expect("registry");
+        assert_eq!((list.types.len(), list.truncated), (0, true));
+        // 4,100 short fields at 64 each.
+        let fields = (0..4_100)
+            .map(|i| entry(&[("name", &format!("f{i}"))]))
+            .collect();
+        let f = Fixture::new([type_note("t.md", "p", fields)]);
+        let list = f.reader().type_registry().expect("registry");
+        assert_eq!((list.types.len(), list.truncated), (0, true));
+    }
+
+    #[test]
+    fn a_declaration_that_json_writes_long_is_still_listed() {
+        // Six bytes of JSON for each byte counted, and just under the cap.
+        let value = format!("*{}", "\u{1}".repeat(MAX_REGISTRY_BYTES - 200));
+        let f = Fixture::new([type_note(
+            "t.md",
+            "p",
+            vec![entry(&[("name", "k"), ("values", &value)])],
+        )]);
+        let list = f.reader().type_registry().expect("registry");
+        assert_eq!((list.types.len(), list.truncated), (1, false));
+    }
+
+    #[test]
+    fn a_declaration_too_long_to_fit_is_not_parsed() {
+        let f = Fixture::new([
+            type_note("a.md", "a", Vec::new()),
+            type_note("b.md", "b", Vec::new()),
+            type_note("c.md", "c", Vec::new()),
+        ]);
+        // Not JSON: parsing it would be an error.
+        crate::schema::open(&f.db)
+            .expect("open")
+            .execute(
+                "UPDATE types SET spec_json = printf('%.*c', ?1, 'x') WHERE name = 'b'",
+                [(JSON_PER_COUNTED_BYTE * MAX_REGISTRY_BYTES + 1) as i64],
+            )
+            .expect("update");
+        let list = f.reader().type_registry().expect("registry");
+        let names: Vec<&str> = list.types.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!((names, list.truncated), (vec!["a", "c"], true));
+    }
+
+    #[test]
+    fn a_declaration_of_many_small_fields_that_fits_is_still_listed() {
+        // The most JSON for each byte counted without escapes.
+        let fields = (0..3_800)
+            .map(|i| entry(&[("name", &format!("{i:x}")), ("type", "boolean")]))
+            .collect();
+        let f = Fixture::new([type_note("t.md", "p", fields)]);
+        let list = f.reader().type_registry().expect("registry");
+        assert_eq!((list.types.len(), list.truncated), (1, false));
+    }
+
+    #[test]
+    fn a_scalar_field_with_more_bad_values_than_the_cap_leaves_the_next_field_counted() {
+        let values: Vec<(&str, &str)> = std::iter::repeat_n(("a", "x"), 300)
+            .chain([("b", "y")])
+            .collect();
+        let f = Fixture::new([
+            type_note(
+                "t.md",
+                "p",
+                vec![
+                    entry(&[("name", "a"), ("type", "number")]),
+                    entry(&[("name", "b"), ("type", "number")]),
+                ],
+            ),
+            note("n.md", 1, Some("p"), &values),
+        ]);
+        let found = f.read("n.md");
+        assert_eq!(found.warnings.len(), MAX_WARNINGS);
+        assert!(matches!(
+            found.warnings[0],
+            Violation::SeveralValues { count: 300, .. }
+        ));
+        assert!(
+            found.warnings[1..]
+                .iter()
+                .all(|w| matches!(w, Violation::NotCoercible { field, .. } if field == "a"))
+        );
+        // One `SeveralValues`, 300 bad `a` and one bad `b`.
+        assert_eq!(found.total, 302);
+    }
+
+    /// A list of numbers with a name of `len` letters, then a required `z`, and a note
+    /// with `bad` items in the list.
+    fn long_named(len: usize, bad: &[&str]) -> (String, Fixture) {
+        let name = "n".repeat(len);
+        let values: Vec<(&str, &str)> = bad.iter().map(|v| (name.as_str(), *v)).collect();
+        let f = Fixture::new([
+            type_note(
+                "t.md",
+                "p",
+                vec![
+                    entry(&[("name", &name), ("type", "list"), ("items", "number")]),
+                    entry(&[("name", "z"), ("required", "true")]),
+                ],
+            ),
+            note("n.md", 1, Some("p"), &values),
+        ]);
+        (name, f)
+    }
+
+    #[test]
+    fn warnings_stop_at_the_byte_limit_with_whole_names_and_an_exact_total() {
+        let (name, f) = long_named(10_000, &["x"; 200]);
+        let found = f.read("n.md");
+        let each = 64 + name.len() + 1;
+        let fit = MAX_WARNING_BYTES / each;
+        assert_eq!(found.warnings.len(), fit);
+        assert!(
+            found
+                .warnings
+                .iter()
+                .all(|w| matches!(w, Violation::NotCoercible { field, .. } if *field == name))
+        );
+        // 200 bad items and `z` missing, which is small enough for what is left but
+        // comes after one that did not fit.
+        assert!(MAX_WARNING_BYTES - fit * each > 65);
+        assert_eq!(found.total, 201);
+        assert_eq!(f.reader().violations("n.md").expect("all").len(), 201);
+    }
+
+    #[test]
+    fn a_shorter_value_after_one_that_did_not_fit_is_not_returned() {
+        // Room for one warning with a short value, then for another with a short value
+        // but not for one with a long value.
+        let long = "\u{1F600}".repeat(MAX_VALUE_CHARS);
+        let (_, f) = long_named(130_800, &["x", &long, "y"]);
+        let found = f.read("n.md");
+        assert_eq!(found.warnings.len(), 1);
+        assert!(
+            matches!(&found.warnings[0], Violation::NotCoercible { value, .. } if value == "x")
+        );
+        assert_eq!(found.total, 4);
+    }
+
+    #[test]
+    fn a_name_over_the_byte_limit_leaves_the_list_empty() {
+        let name = "n".repeat(MAX_WARNING_BYTES);
+        let f = Fixture::new([
+            type_note(
+                "t.md",
+                "p",
+                vec![
+                    entry(&[("name", &name), ("required", "true")]),
+                    entry(&[("name", "z"), ("required", "true")]),
+                ],
+            ),
+            note("n.md", 1, Some("p"), &[]),
+        ]);
+        let found = f.read("n.md");
+        assert_eq!(found.check, TypeCheck::Checked);
+        assert_eq!((found.warnings, found.total), (Vec::new(), 2));
+    }
+
+    #[test]
+    fn a_value_is_cut_by_unicode_scalar_values() {
+        // Four bytes and two UTF-16 units each.
+        let value = "\u{1D11E}".repeat(1_000);
+        let f = Fixture::new([
+            type_note(
+                "t.md",
+                "p",
+                vec![entry(&[("name", "k"), ("type", "number")])],
+            ),
+            note("n.md", 1, Some("p"), &[("k", &value)]),
+        ]);
+        let found = f.read("n.md");
+        let Violation::NotCoercible { value, .. } = &found.warnings[0] else {
+            panic!("{:?}", found.warnings);
+        };
+        assert_eq!(*value, "\u{1D11E}".repeat(MAX_VALUE_CHARS));
     }
 }

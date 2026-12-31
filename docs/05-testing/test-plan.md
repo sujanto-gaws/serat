@@ -378,7 +378,7 @@ Requirements with P2 tests on the tree. Rows are added as the work lands.
 | ID | Status | Verified by |
 |---|---|---|
 | FR-STR-01 | COVERED (index side) | `bench/budget/tests/type_registry.rs` (declarations, violations); `bench/budget/tests/coercion_table.rs` |
-| FR-STR-02 | COVERED (index side) | `bench/budget/tests/registry_reload.rs` (a type note edited on disk is in force within 1 s on the 20k vault, through watcher, queue and reconciler; asserted on Linux, reported elsewhere, ADR-0019); `type_registry.rs` (history equals rebuild); `p2-type-registry` reports the timing in release. The SQ typechecker does not exist yet, so the dependent query is stood in for by `check_types` and the typed column |
+| FR-STR-02 | COVERED (index side) | `bench/budget/tests/registry_reload.rs` (a type note edited on disk is in force within 1 s on the 20k vault, through watcher, queue and reconciler; asserted on Linux, reported elsewhere, ADR-0019); `type_registry.rs` (history equals rebuild); `p2-type-registry` reports the timing in release, also of the reads behind `type_registry` and `note_warnings` (#370): on the 20k vault p95 0.013 ms (12 types) and 0.035 ms (the largest type's notes; 4-core container at load 7, 500 runs). The SQ typechecker does not exist yet, so the dependent query is stood in for by `check_types` and the typed column |
 | FR-STR-04 | COVERED | TC-031; `crates/serat-parse/tests/inline_fields.rs`; `bench/budget/tests/inline_fields.rs` (task-line ownership) |
 | FR-STR-06 | COVERED (the conformance file); Dataview corpus owed (D2; copies only, `p2-gate-protocol.md` §1.1) | TC-187, TC-189 |
 | FR-STR-12 (P2 by owner decision 2026-12-31, #362) | COVERED | TC-194; TC-187: the `rollup-*` cases listed in `p2-gate-protocol.md` §2.1 |
