@@ -345,7 +345,8 @@ fn task_text(
     // The definitions are elsewhere in the note: `[text][label]` stays a link.
     let references = references.get_or_insert_with(|| {
         positions::references(
-            text.lines()
+            line_index::lines(text)
+                .map(|line| line.trim_end_matches(['\r', '\n']))
                 .map(|line| line.trim_start_matches([' ', '\t', '>']))
                 .filter(|line| line.starts_with('[') && line.contains("]:")),
         )
@@ -512,7 +513,9 @@ impl<'b> Walker<'b> {
                     marker_range,
                 });
                 // Past the marker and its `]`, and never inside a character: the segments
-                // below are sliced, and comrak can misplace a marker (#400).
+                // below are sliced. comrak can misplace a marker: in "- [a\u{e9}]:/u\n[x]"
+                // it puts it on the `a` of the first line, one byte short of a two-byte
+                // character (#400).
                 let mut past_marker = marker_range.end + 1;
                 while self
                     .bytes

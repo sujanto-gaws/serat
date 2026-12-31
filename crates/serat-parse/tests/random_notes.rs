@@ -4,7 +4,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use serat_core::{ByteRange, NoteParser, VaultPath};
+use serat_core::{ByteRange, LinkKind, NoteParser, VaultPath};
 use serat_parse::CommonMarkParser;
 
 const PREFIXES: &[&str] = &[
@@ -155,6 +155,29 @@ fn random_notes_parse_and_their_ranges_are_slices_of_them() {
         }
         for link in &note.links {
             check("link", link.range);
+            // comrak 0.54 still misplaces an inline node after an escaped pipe, after a
+            // tab, after a NUL, after frontmatter that holds a lone CR, and after a `(`
+            // that a line leaves open (`[a](` then an indented `b)`), so those notes are
+            // only held to the check above.
+            let is_the_piece = link.kind == LinkKind::Markdown
+                && link.target.note == "u"
+                && link.target.alias.as_deref() == Some("l");
+            let lone_cr_after_frontmatter = text.trim_start_matches('\u{feff}').starts_with("---")
+                && text.replace("\r\n", "").contains('\r');
+            if is_the_piece
+                && !text.contains("\\|")
+                && !text.contains(['\t', '\0'])
+                && !lone_cr_after_frontmatter
+                && !text
+                    .split(['\r', '\n'])
+                    .any(|line| line.matches('(').count() > line.matches(')').count())
+            {
+                assert_eq!(
+                    text.get(link.range.start..link.range.end),
+                    Some("[l](u)"),
+                    "note {number}: {text:?}"
+                );
+            }
         }
         for task in &note.tasks {
             check("task", task.range);

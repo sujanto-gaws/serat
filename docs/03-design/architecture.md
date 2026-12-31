@@ -823,9 +823,11 @@ ADR-0018 has the explicit-open table, the contract, the tests and the benches to
 
 ##### A note that cannot be parsed is still a note
 
-F-67, and the answer is design goal 5 applied to Markdown rather than to binaries. When the parser cannot produce structures — in practice a `.md` file that is not valid UTF-8, since CommonMark has no parse failures and broken frontmatter already indexes the note and records the problem — the note is indexed as a **bare row**: path, hash, mtime and a title from the filename, with no blocks, no fields and no links.
+F-67, and the answer is design goal 5 applied to Markdown rather than to binaries. When the parser cannot produce structures — in practice a `.md` file that is not valid UTF-8, or one the parser panics on (#400: CommonMark itself has no parse failures, but the parser library can fail on one; broken frontmatter already indexes the note and records the problem) — the note is indexed as a **bare row**: path, hash, mtime and a title from the filename, with no blocks, no fields and no links.
 
 It is not skipped. Skipping is the option that looks safe and is not: the file exists, so an application that indexes nothing for it is one where the note is missing from the tree and from path search, links to it read as unresolved, and there is no surface anywhere that says why. The vault would contain a file the product denies. §7.3 already settles the identical question for a binary with no extractor — it "still indexes with its sidecar and stays typed, linkable and queryable", and only full-text over its contents is unavailable — and there is no reason for a Markdown file to be treated worse than a PDF nobody can read.
+
+**A change that stops a parser panic bumps `INDEX_VERSION`** (#400, ADR-0002). The bare row holds the hash of the bytes, and the hash gate never parses unchanged bytes again, so without the bump the note would stay bare for as long as nobody edits it.
 
 Nothing records the failure in the index, deliberately. It needs no column, because it is not a fact about the note that the index has to remember: anyone can re-derive it in the time it takes to read the file. P1's validation surface lists such notes by computing them — the candidates are the `kind = 'note'` rows with no `blocks` row, one fixed-shape read, and only those few files are read and re-parsed to confirm — and a column would be a schema change bought for a consumer that does not need it.
 

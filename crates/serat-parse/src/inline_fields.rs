@@ -10,6 +10,7 @@
 
 use serat_core::{Block, BlockKind, ByteRange, Field, FieldOwner, FieldSource, FieldValue};
 
+use crate::line_index::lines;
 use crate::wikilinks::Ranges;
 
 /// A list item anywhere in the tree, and whether it is a checkbox item.
@@ -53,7 +54,7 @@ pub(crate) fn scan(text: &str, from: usize, context: &Context<'_>) -> Vec<Field>
     let mut blocks = Enclosing::new(context.blocks, |block: &Block| block.range);
     let mut items = Enclosing::new(context.items, |item: &Item| item.range);
     let mut line_start = 0;
-    for raw in text.split_inclusive('\n') {
+    for raw in lines(text) {
         let start = line_start;
         line_start += raw.len();
         if start < from || !raw.contains("::") {

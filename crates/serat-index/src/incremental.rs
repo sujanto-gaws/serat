@@ -572,6 +572,10 @@ pub fn apply(
 /// indexes comes through here, so one such note costs its own contents and not the
 /// thread, the batch or the rebuild it was in. The bytes are only ever read.
 ///
+/// The bare row holds the hash of the bytes, and an unchanged file is never parsed
+/// again. So **a change that stops a parser panic bumps `INDEX_VERSION`**, as any change
+/// to what is read from unchanged bytes does (ADR-0002).
+///
 /// One short-lived state is accepted: a file an outside process is still writing in
 /// place can be read half-written, refused, and held as a bare row until the next
 /// event for that path re-indexes it.

@@ -126,7 +126,10 @@ PRAGMA synchronous = NORMAL;
 -- user_version 19 (task #343; NFR-PRF-05, NFR-PRF-03, NFR-PRF-04, FR-STR-06; ADR-0022
 -- Amendment 4): ix_fields_note_key is (note_id, key, on_task, val_text). Amendment 5
 -- (task #346): the partial ix_links_tag, under the same version. No derivation change.
-PRAGMA user_version = 19;
+-- user_version 20 (task #400; NFR-REL-01, FR-VLT-01, FR-VLT-04; ADR-0002, ADR-0008):
+-- derivation only. A lone CR ends an inline field's line, the rows of a table under a lazy
+-- header are read where they are, and a note that panicked the parser is read again.
+PRAGMA user_version = 20;
 
 -- ============================================================================
 -- Tables
