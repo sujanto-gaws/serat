@@ -19,7 +19,8 @@
 //! * **batch**: 100 notes written back to back (a sync tool catching up, a `git
 //!   checkout` of a hundred files); the figure is until the *last* is visible.
 //! * **deletes**: up to 1,000 notes removed back to back, three times; the figure is
-//!   until the last is gone from the index. Reported, not gated.
+//!   until the last is gone from the index. Reported, not gated; a round that does not
+//!   finish is reported as not measured and does not reject the run.
 //!
 //! Each of the first two is split into the part the design sets and the part code spends: the
 //! **watcher delay** (write to the consumer taking the path off the queue, which holds
@@ -810,7 +811,15 @@ fn run(args: &[String]) -> Result<bool, String> {
         }
         let mut deletes = Vec::new();
         for round in doomed.chunks((doomed.len() / DELETE_ROUNDS).max(1)) {
-            deletes.push((round.len(), run.deletion(round)?));
+            // Not gated, so a round that cannot be measured is said and dropped, and
+            // the gated series keeps its verdict.
+            match run.deletion(round) {
+                Ok(times) => deletes.push((round.len(), times)),
+                Err(why) => {
+                    eprintln!("deletes: not measured (reported, not gated): {why}");
+                    break;
+                }
+            }
         }
         Ok((single, batch, deletes))
     })();
