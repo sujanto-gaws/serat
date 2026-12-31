@@ -70,7 +70,7 @@ No new item. Notes join *Names not shown* (`file-tree.md`): the same button, dot
 | Both | `N names, N notes left out`, each with its singular | `Left out` |
 | Neither | No button | See *The panel* |
 
-A name may be a folder holding many notes, so the two counts are never added and neither is called files. At the names cap the button reads `1000+ names, N notes left out`, spoken `1000 or more`. The live region says the button text, coalesced as today.
+A name may be a folder holding many notes, so the two counts are never added and neither is called files. At the names cap the button reads `1000+ names, N notes left out`, spoken `1000 or more`. The live region says the button text, coalesced as today, **only when a count differs from the last one known** in this vault. An unread count going absent, or coming back with the same number, is not a change: the region's text is left as it was and nothing is spoken, though the button's text loses or regains its notes half (`Search is off` is heard alone).
 
 **Narrow windows.** The item never shrinks. Below `layout.breakpoint-compact`, with both kinds, it reads `Left out`, and the full button text is its `title`, which is also its accessible description, so it needs no `aria-describedby`. With one kind the text is as above.
 
@@ -93,7 +93,7 @@ The names section is as `file-tree.md` has it, its heading `Not shown`. Paths fo
 
 **When the list is read again.** An open panel asks for the unread notes again when the count changes and on every `index://changed`, because one note can be fixed as another breaks and the count stays the same. Both are coalesced, as the names list's re-fetch is.
 
-**When the unread count goes absent** (a rebuild, or the index unavailable) an open panel clears the note rows and drops any reply still on its way. It stays open. `Notes are not counted yet.` stands in place of the rows **only if the panel is there for notes: it has shown notes since it was opened, it was opened by the new notes command or by the search line, or it was opened from the strip while there were no names,** so that it would otherwise show its title alone. Otherwise nothing is said about notes, so that someone with refused names alone sees the panel as it is today, during a rebuild too. The same rule and words hold while the index is `Ready` and no count has arrived, after a failed one for instance, and when the list is answered `not ready`.
+**When the unread count goes absent** (a rebuild, or the index unavailable) an open panel clears the note rows and drops any reply still on its way. It stays open. `Notes are not counted yet.` stands in place of the rows **only if the panel is there for notes: it has shown notes since it was opened, it was opened by the new notes command or by the search line, or it was opened from the strip while there were no names,** so that it would otherwise show its title alone. Otherwise nothing is said about notes, so that someone with refused names alone sees the panel as it is today, during a rebuild too. The same rule and words hold while the index is `Ready` and no count has arrived, after a failed one for instance, and when the list is answered `not ready`. **While the index is `Unavailable`** nothing is being counted, so there the line reads `Notes are not counted while search is off.`
 
 **When a count fails or is late** (architecture.md §3.1.2). After a failed count the last number stays while Serat tries again, so an open panel trusts its own list for its sentence. A count that began before the index left `Ready` never arrives.
 
@@ -103,7 +103,7 @@ The names section is as `file-tree.md` has it, its heading `Not shown`. Paths fo
 
 `Open` closes the panel and opens the note as the online-only list's `Open` does, with focus in the editor. In a small window it also closes the context flyover, which would cover the note. Two points make it the same as opening a search hit (`components.md`, *Side panes in a small window*), both *to change*: the flyover stays if the open note refuses the switch, and after `Open` from a panel that the search line opened, `Context` shows the results again and one `Esc` closes the search and a flyover that the search had brought up.
 
-**Announcements.** One hidden polite node, **mounted empty with the panel** and filled afterwards: a live region that arrives already filled is often not spoken. It says, for notes: the sentence, the first time there is one since the panel opened; either failure line; `Notes are not counted yet.`; and `Nothing to show here.` A later load that succeeds is silent, as the names list's is, since the strip button's region announces a changed count. *To change:* the node is part of the notes section and arrives with its text, it repeats the sentence when the number changes, and `Nothing to show here.` is not spoken.
+**Announcements.** One hidden polite node, **mounted empty with the panel** and filled afterwards: a live region that arrives already filled is often not spoken. It says, for notes: the sentence, the first time there is one since the panel opened; either failure line; `Notes are not counted yet.` or its `Unavailable` form; and `Nothing to show here.` A later load that succeeds is silent, as the names list's is, since the strip button's region announces a changed count. *To change:* the node is part of the notes section and arrives with its text, it repeats the sentence when the number changes, and `Nothing to show here.` is not spoken.
 
 **The panel's description** (`aria-describedby`) is the first section's sentence, or the line standing in its place (a failure, not counted, nothing left). *To change:* after a failed first load, and when nothing is left, it points at nothing.
 
@@ -130,7 +130,8 @@ As *Names not shown*: `Tab` reaches the strip button, `Enter` or `Space` opens t
 | The unread count | The new command is unavailable with |
 |---|---|
 | No vault open | `Open a vault first` |
-| Absent | `Notes are not counted yet` |
+| Absent, the index `Unavailable` | `Notes are not counted while search is off` |
+| Absent otherwise | `Notes are not counted yet` |
 | Zero | `No notes to show` |
 
 ## From the backend
