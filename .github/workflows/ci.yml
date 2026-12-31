@@ -228,8 +228,9 @@ jobs:
       # and, apart from that, with dumps off and reports kept (ADR-0024 Amendment 9 section
       # 4). Only the controls and the script's own working are asserted; what each arm
       # leaves is read from the LEFT and SHOWN lines. A dispatch runs the part "dumps"
-      # unless another is chosen. The part "reports", alone or in "all", is for a hand-started run: a
-      # hosted runner leaves no report even of its unconfined control, so it fails there.
+      # unless another is chosen. "reports" and "all" can only fail: the job runs on a
+      # hosted runner alone, which leaves no report even of its unconfined control. They
+      # are kept for the log such a run prints.
       - name: Windows extraction crash measure
         if: always() && runner.environment == 'github-hosted'
         timeout-minutes: 50
