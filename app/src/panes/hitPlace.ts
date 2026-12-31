@@ -26,7 +26,7 @@ export interface AssetHit {
   approximate: boolean;
 }
 
-export const APPROXIMATE_FILE = "approximate \u2014 this file has changed since it was indexed";
+export const APPROXIMATE_FILE = "approximate \u2014 this file may have changed since it was indexed";
 
 function untrusted(text: string): string {
   const chars = Array.from(text);
