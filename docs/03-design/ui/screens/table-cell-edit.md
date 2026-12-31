@@ -1,9 +1,9 @@
 # Screen: Editing a table cell
 
 Serves: FR-VIW-01, FR-VIW-05, FR-VIW-06, FR-VIW-07, FR-VIW-08, FR-EDT-08, FR-VLT-06, FR-VLT-12, FR-BIN-19, NFR-USE-01, NFR-USE-02, NFR-PRF-02 · US-13, US-14, US-43
-Design basis: ADR-0008 Amendment 1 and its narrowing for views, architecture.md §6 and §9.1, `contracts/ipc.rs` `QueryAnswer` and `CellAnchor`, `../query-block.md`, components.md §9.
+Design basis: ADR-0008 Amendment 1, its narrowing for views and Amendment 2 (in review), architecture.md §6 and §9.1, `contracts/ipc.rs` `QueryAnswer` and `CellAnchor`, `../query-block.md`, components.md §9.
 
-**Status: design only.** Building waits for the owner's P1 week (P2 plan §8, D1) and for the two-pane undo design (*Open*, below). This file extends the table of `query-block.md`; list, board, calendar and gallery stay read-only.
+**Status: design only.** Building waits for the owner's P1 week (P2 plan §8, D1). It no longer waits for two panes (ADR-0008 Amendment 2 §1). This file extends the table of `query-block.md`; list, board, calendar and gallery stay read-only.
 
 ## The idea
 
@@ -108,7 +108,7 @@ No spinner, no toast, no modal (architecture.md §9.1). The dot is drawn over th
 - A query re-run that arrives while an editor is open is drawn after it closes. **A commit sends the anchor the editor opened with**, never a re-run's, so a change made meanwhile is refused and not overwritten. The one exception is a held edit, re-anchored as ADR-0008 §3 says.
 - After the re-run a saved row may sort elsewhere: focus follows the row. If it no longer matches the query, focus stays at its position and the block says `Saved. Alpha no longer matches this query.` in the line under the table until the next action.
 - Held edits, drafts and refusals are kept by (block, note path, task id, field key), not by column name (names are not unique) or DOM node, so scrolling a windowed table, sorting, or the caret passing through the block loses none. The row with an open editor stays in the DOM, as the row with the tab stop does. A refusal whose row has left the result is listed under the table with its note's name and `Discard`.
-- Kept text lives for the session. It is lost on close without a prompt, as any uncommitted field is. A held edit is different: it was committed (*Open*, below).
+- Kept text lives for the session. An uncommitted draft and a refusal already shown are lost on close without a prompt. An edit still held, or refused during the close, is recorded (*At the next open*, below).
 
 ## Refusals and failures
 
@@ -130,7 +130,7 @@ After `StaleHash` or `RangeMoved` the view re-runs its query (FR-VIW-07). No out
 
 ## Undo (FR-EDT-08)
 
-The mechanism is ADR-0008 Amendment 1 §5. What the user sees:
+The mechanism is ADR-0008 Amendment 1 §5, completed by Amendment 2 §2. An undo from a table saves at once and never downloads. The list belongs to the open vault and is emptied when another opens; a new view write empties the redo list. What the user sees:
 
 - While a text editor is open, `⌘` `Z` is the input's own undo.
 - With a cell focused, `⌘` `Z` undoes the newest view write of the session, wherever it was made. The block says what changed: `Undid status of Alpha.` If that row is shown, its cell is focused.
@@ -143,10 +143,10 @@ A refused undo changes nothing and never falls through to an older write on the 
 
 | Refusal | Message | The entry |
 |---|---|---|
-| Typed in the note since | `You've typed in this note since. Undo in the editor.` with `Open note` | Stays and blocks older ones |
+| Typed in the note since, or unsaved text in a note opened after the write | `You've typed in this note since. Undo in the editor.` with `Open note` | Stays and blocks older ones |
 | `NotLocal` | `Alpha is stored online only, so nothing was undone. Open the note to download it.` | Stays and blocks |
 | `Io` | `Couldn't undo: <message>. Nothing was changed.` | Stays and blocks |
-| `StaleHash` | `The note has changed since, so nothing was undone.` | Dropped with that note's older entries, which cannot succeed either |
+| `StaleHash`, or an external change applied to the open note since | `The note has changed since, so nothing was undone.` | Dropped with that note's older entries, which cannot succeed either |
 | `NotFound` | `Alpha is gone, so nothing was undone.` | Dropped likewise |
 
 After a dropped entry the next press takes the newest one left. Redo follows the same rules.
@@ -154,7 +154,7 @@ After a dropped entry the next press takes the newest one left. Redo follows the
 ## A note that is open
 
 - **In this editor** (also the note that holds the query): the write is applied to the buffer in the same frame as the reply. No reload prompt; unsaved text is kept; the caret does not move. An overlapping unsaved edit takes the conflict notice (`external-change-notice.md`), and the cell shows the value on disk.
-- **In another pane** (FR-EDT-09): both show the new value and one undo reverses both (FR-EDT-08). The behaviour is required; its mechanism is not designed yet (below).
+- **Panes** come with FR-EDT-09, and the two-pane clause of FR-EDT-08 with them. P2 keeps one buffer per note, so a write stays one undo step however many panes show it.
 
 ## Online-only notes
 
@@ -173,24 +173,32 @@ A cell write never downloads (ADR-0018: only an explicit open does). The cell is
 
 As `query-block.md`: no column is hidden. The message and choice list are at most `min(24em, block width)` and are kept inside the block's width.
 
+## At the next open: edits that were not written
+
+On closing, Serat first saves typed text, then tries the held edits within the close's existing 2 s. What is left is recorded (ADR-0008 Amendment 2 §3). The next open of that vault shows one non-modal notice (components.md §5) that takes no focus:
+
+```
+  Not written before Serat closed
+  Alpha: status was not set to “done”.        [ Open note ]
+  Beta: due was not cleared.                  [ Open note ]
+                                              [ Dismiss ]
+```
+
+`Open note` opens the note and leaves the notice. `Dismiss` removes it for good. `Esc`, with the notice focused, returns to the editor and leaves it. Nothing is written by itself: the note may have changed. More than 6 rows scroll. A polite announcement says `1 edit was not written before Serat closed.` (`N edits were`).
+
 ## IPC data needed
 
-The architect owns the contract.
+Ruled in architecture.md §6.4; they land with `write_field`.
 
-| Need | In `contracts/ipc.rs` today? |
-|---|---|
-| `write_field` with `WriteFieldArgs`, `FieldWriteOutcome`, `CellRefusal` (architecture.md §6.4) | No |
-| For an asset row, the sidecar's path (`source.path` is the asset's, and the anchor has only a note id) and whether the sidecar is local | No |
-| The field key of each column that is a plain note field, absent for attributes, `let`, rollups (`QueryColumn` has only a display name, which is not a key) | No |
-| The type name of each row's note, to read kind, `values` and `default` from the registry of `inline-fields.md` | No |
-| `default` in that registry's field | No |
-| Whether the row's note is local (`QueryRowSource`) | No |
-| `NotLocal` among `write_field`'s errors (§6.4 does not list it) | No |
-| Anchor (`base_hash`, `field_id`, `raw`, `count`), `patchable`, `save_patch` for undo | Yes |
+| Need | Ruled as | In `contracts/ipc.rs` today? |
+|---|---|---|
+| The write and its refusals, `NotLocal` among its errors | `write_field`, `WriteFieldArgs`, `FieldWriteOutcome`, `CellRefusal` | No |
+| The key of a column that is one scalar field | `QueryColumn.field_key`, null otherwise | No |
+| The file a write goes to (an asset's sidecar) | `QueryRowSource.note_path`; `WriteFieldArgs.path` is this, never `path` | No |
+| Whether that file is local, and its type | `QueryRowSource.note_local`, `type_name` | No |
+| Undo that never downloads | `SavePatchArgs.local_only` | No |
+| Edits not written at close, and the notice | `FlushAckArgs.unwritten` (`path`, `field_key`, `value`; at most 100), `unwritten_edits`, `dismiss_unwritten_edits` | No |
+| Kind, `values`, `default` | `type_registry` | Yes; the command is not built |
+| Anchor (`base_hash`, `field_id`, `raw`, `count`), `patchable`, `save_patch` | as today | Yes |
 
 The query refreshes on `index://changed` as now; the registry as in `inline-fields.md`.
-
-## Open
-
-- **Two panes.** ADR-0008 leaves the shared undo history undesigned and the PRD blocks the cell-editing task on it. This spec states only what the user must see.
-- **A held edit at close.** Sending it means waiting for the index to re-read the row, which the close flush does not do and ADR-0008 does not rule. The architect's to decide; the requirement here is that it is not lost silently.

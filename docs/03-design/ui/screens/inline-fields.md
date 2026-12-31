@@ -178,11 +178,11 @@ No IPC on any keystroke. A line longer than 5,000 characters is not scanned for 
 
 ## IPC data needed
 
-The architect owns the contract. **None of this is in `contracts/ipc.rs` today.** The index already answers it (`Reader::types`).
+In `contracts/ipc.rs` and architecture.md §5.6; the command is not built. A type left out of a `truncated` answer is treated as undeclared.
 
 | Need | Shape | Refresh |
 |---|---|---|
-| Active declarations | `type_registry() -> IndexRead<TypeRegistry>`: each type's `name`, and its `fields` in order with `name`, `kind`, `list`, `required`, `values` | Vault open, index becoming ready, every `index://changed`; redraw only if the answer differs |
+| Active declarations | `type_registry() -> IndexRead<TypeRegistry>`: each type's `name`, and its `fields` in order with `name`, `kind`, `list`, `required`, `values`, `default` | Vault open, index becoming ready, every `index://changed`; redraw only if the answer differs |
 
 The note's own type needs no command: it is read from the buffer. Value checks repeat `serat_core::coerce` (`number`, `date`, `boolean`) in TypeScript, on the value with its matching quotes removed (`due:: "2026-01-09"` fits a date). One shared fixture is run by both sides so they cannot drift. It covers literals and their verdicts, and field positions: every row of the tables of ADR-0021 Amendment 1 §1 (whose field it is) and §2 (the grammar).
 

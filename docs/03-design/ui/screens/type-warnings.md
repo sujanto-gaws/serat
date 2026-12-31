@@ -68,7 +68,7 @@ The bar is complete without it. In the second step each row gets a `Go to` butto
 
 | Warning | Where `Go to` leads |
 |---|---|
-| A value | The first occurrence outside task lines with that key and literal, in properties or body; the value is selected |
+| A value | The first occurrence outside task lines with that key and literal (cut to 256 characters, as the answer's is), in properties or body; the value is selected |
 | Several values | Each press, the next occurrence, wrapping |
 | Missing, the key present with no value | After the colon |
 | Missing, no key | The end of the last property line, or the start of a note without properties |
@@ -83,18 +83,21 @@ It moves the caret and writes nothing. Where the field has gone from the buffer 
 | Note opened | Asks; appears when the answer has warnings |
 | Save indexed, `index://changed`, type note saved | Asks again; rows change in place (FR-STR-02: within a second) |
 | Last warning fixed | Goes, with no success message |
-| Type is being re-coerced (`checking`) | Keeps the last rows with `Types are updating.`; with none, no bar |
+| `check` is `updating` | Keeps the last rows with `Types are updating.`; with none, no bar |
+| The answer is `null` (a new note, or online only) | No bar |
 | Index not ready or rebuilding | No bar |
 | Request fails | Keeps the last rows, `(as last saved)`; asks at the next event |
 | Another note in the pane | That note's answer only; a late answer for the old one is dropped |
 
-No bar is not a claim that the note is valid. When asked (below) while unchecked, it says `This note hasn't been checked: the index is not ready.` or `Types are updating.`, and with nothing wrong, `No type warnings.`
+No bar is not a claim that the note is valid. Asked by the command below, with nothing to show, it says one of: `No type warnings.` (only for `checked`), `This note has no declared type.` (`undeclared`), `Types are updating.`, `This note hasn't been checked yet.` (`null`) or `This note hasn't been checked: the index is not ready.`
+
+`undeclared` can still carry the one `TypeCase` row. The answer holds at most 200 warnings and the full count, so `N more` counts from `total`, and the open list ends with `and N more not listed`.
 
 Missing rows for an open note are never invented from the buffer: a new note gets its warnings after its first save. No action dismisses a warning: it goes when the note or the type is fixed.
 
 ## A type note's own problems
 
-When the open note is a type note, the same bar lists its `problems` as `Reader::type_notes` returns them, heading `project.md, a type note`, one row per problem in the core's words (`entry 2 refused: “x” is not a date`, `another type note with a lower path declares project`).
+When `check` is `type_note`, the same bar lists its `problems`, in the words of `Reader::type_notes`, heading `project.md, a type note`, one row per problem in the core's words (`entry 2 refused: “x” is not a date`, `another type note with a lower path declares project`).
 
 ## Not in P2
 
@@ -129,16 +132,15 @@ Nothing runs on a keystroke. The request follows a save or an index change and i
 
 ## IPC data needed
 
-The architect owns the contract. **Nothing here is in `contracts/ipc.rs`.**
+In `contracts/ipc.rs` and architecture.md §5.6; the command is not built.
 
-`note_warnings(path) -> IndexRead<NoteWarnings>`, read in one snapshot; asked on opening a note and on every `index://changed`.
+`note_warnings(path) -> IndexRead<Option<NoteWarnings>>`, asked on opening a note, when the index becomes ready and on every `index://changed`, with one request in flight.
 
-| Field | For | Exists in the index today |
-|---|---|---|
-| `indexed_hash` | `(as last saved)` | `notes.hash`, not returned by `violations` |
-| `type_name` | the heading | not returned by `violations` |
-| `checking` | types updating; `violations` answers an empty list for a stale type, which reads as valid | the stale mark, not returned |
-| `warnings` | the rows | `Reader::violations` |
-| `own_problems` | the open note is a type note | `Reader::type_notes` |
+| Field | For |
+|---|---|
+| `indexed_hash` | `(as last saved)` |
+| `type_name` | the heading |
+| `check`: `undeclared`, `checked`, `updating`, `type_note { problems }` | which of the states above; only `checked` with no warnings means nothing is wrong |
+| `warnings`, `total` | the rows and the count |
 
 `values`, for the `NotInValues` sentence, comes from `type_registry` (`inline-fields.md`).
