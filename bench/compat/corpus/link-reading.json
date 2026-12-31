@@ -1,0 +1,1011 @@
+{
+ "about": "How a link's inside is read, and what is a link at all (tasks #414, #415; architecture.md 9.3). `links` is the index's reading, checked by crates/serat-parse/tests/link_reading.rs and by app/src/editor/linkReading.test.ts for the editor's parser and the split preview. Where one of those reads otherwise, `editor` or `preview` says what it reads and `why` says why. Tags are left out.",
+ "cases": [
+  {
+   "name": "a name",
+   "text": "[[Note]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "Note",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ]
+  },
+  {
+   "name": "an embed",
+   "text": "![[pic.png|100]]",
+   "links": [
+    {
+     "embed": true,
+     "note": "pic.png",
+     "heading": null,
+     "block": null,
+     "alias": "100"
+    }
+   ]
+  },
+  {
+   "name": "an alias",
+   "text": "[[Note|name]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "Note",
+     "heading": null,
+     "block": null,
+     "alias": "name"
+    }
+   ]
+  },
+  {
+   "name": "#414: the pipe of a table is escaped",
+   "text": "| a |\n| - |\n| [[Note\\|name]] |",
+   "links": [
+    {
+     "embed": false,
+     "note": "Note",
+     "heading": null,
+     "block": null,
+     "alias": "name"
+    }
+   ]
+  },
+  {
+   "name": "#414: and read so outside a table",
+   "text": "[[Note\\|name]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "Note",
+     "heading": null,
+     "block": null,
+     "alias": "name"
+    }
+   ]
+  },
+  {
+   "name": "an escaped pipe with an embed width",
+   "text": "![[x.png\\|100]]",
+   "links": [
+    {
+     "embed": true,
+     "note": "x.png",
+     "heading": null,
+     "block": null,
+     "alias": "100"
+    }
+   ]
+  },
+  {
+   "name": "an escaped pipe after a heading",
+   "text": "[[N#H\\|al]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "N",
+     "heading": "H",
+     "block": null,
+     "alias": "al"
+    }
+   ]
+  },
+  {
+   "name": "an escaped pipe after a block",
+   "text": "[[N#^id\\|al]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "N",
+     "heading": null,
+     "block": "id",
+     "alias": "al"
+    }
+   ]
+  },
+  {
+   "name": "a space before an escaped pipe",
+   "text": "[[Note \\|name]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "Note",
+     "heading": null,
+     "block": null,
+     "alias": "name"
+    }
+   ]
+  },
+  {
+   "name": "only the backslash that escapes the pipe goes",
+   "text": "[[Note\\\\|name]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "Note\\",
+     "heading": null,
+     "block": null,
+     "alias": "name"
+    }
+   ]
+  },
+  {
+   "name": "with no pipe a name may end in a backslash",
+   "text": "[[Note\\]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "Note\\",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ]
+  },
+  {
+   "name": "a backslash away from the pipe stays",
+   "text": "[[Note\\ |name]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "Note\\",
+     "heading": null,
+     "block": null,
+     "alias": "name"
+    }
+   ]
+  },
+  {
+   "name": "spaces around name and display text are dropped",
+   "text": "[[ a | x ]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "a",
+     "heading": null,
+     "block": null,
+     "alias": "x"
+    }
+   ]
+  },
+  {
+   "name": "empty display text is none",
+   "text": "[[a|]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "a",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ]
+  },
+  {
+   "name": "blank display text is none",
+   "text": "[[a| ]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "a",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ]
+  },
+  {
+   "name": "the first pipe splits",
+   "text": "[[a|b|c]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "a",
+     "heading": null,
+     "block": null,
+     "alias": "b|c"
+    }
+   ]
+  },
+  {
+   "name": "a heading",
+   "text": "[[a#H]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "a",
+     "heading": "H",
+     "block": null,
+     "alias": null
+    }
+   ]
+  },
+  {
+   "name": "nested headings stay together",
+   "text": "[[a#A#B]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "a",
+     "heading": "A#B",
+     "block": null,
+     "alias": null
+    }
+   ]
+  },
+  {
+   "name": "a block",
+   "text": "[[a#^x]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "a",
+     "heading": null,
+     "block": "x",
+     "alias": null
+    }
+   ]
+  },
+  {
+   "name": "a block without a # (#415)",
+   "text": "[[a^x]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "a",
+     "heading": null,
+     "block": "x",
+     "alias": null
+    }
+   ]
+  },
+  {
+   "name": "a space before the bare ^",
+   "text": "[[a ^x]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "a",
+     "heading": null,
+     "block": "x",
+     "alias": null
+    }
+   ]
+  },
+  {
+   "name": "a bare ^ before a pipe",
+   "text": "[[a^x|al]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "a",
+     "heading": null,
+     "block": "x",
+     "alias": "al"
+    }
+   ]
+  },
+  {
+   "name": "this note's block",
+   "text": "[[^x]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "",
+     "heading": null,
+     "block": "x",
+     "alias": null
+    }
+   ]
+  },
+  {
+   "name": "this note's heading",
+   "text": "[[#H]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "",
+     "heading": "H",
+     "block": null,
+     "alias": null
+    }
+   ]
+  },
+  {
+   "name": "a ^ in a heading",
+   "text": "[[a#b^x]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "a",
+     "heading": "b^x",
+     "block": null,
+     "alias": null
+    }
+   ]
+  },
+  {
+   "name": "a # after a ^",
+   "text": "[[a^x#b]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "a^x",
+     "heading": "b",
+     "block": null,
+     "alias": null
+    }
+   ]
+  },
+  {
+   "name": "a space before a # stays in the name",
+   "text": "[[a #H]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "a ",
+     "heading": "H",
+     "block": null,
+     "alias": null
+    }
+   ]
+  },
+  {
+   "name": "an empty heading",
+   "text": "[[a#]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "a",
+     "heading": "",
+     "block": null,
+     "alias": null
+    }
+   ]
+  },
+  {
+   "name": "empty brackets",
+   "text": "[[]]",
+   "links": []
+  },
+  {
+   "name": "only a space",
+   "text": "[[ ]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ]
+  },
+  {
+   "name": "only a pipe",
+   "text": "[[|x]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "",
+     "heading": null,
+     "block": null,
+     "alias": "x"
+    }
+   ]
+  },
+  {
+   "name": "unclosed",
+   "text": "[[a",
+   "links": []
+  },
+  {
+   "name": "the last [[ opens the link (#415)",
+   "text": "[[a [[b]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "b",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ]
+  },
+  {
+   "name": "a [ before the ]] ends it",
+   "text": "[[a|see [1]]]",
+   "links": []
+  },
+  {
+   "name": "a third [ before two",
+   "text": "[[[a]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "a",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ]
+  },
+  {
+   "name": "a ] before the ]]",
+   "text": "[[a]b]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "a]b",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ]
+  },
+  {
+   "name": "a third ] after",
+   "text": "[[a]]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "a",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ]
+  },
+  {
+   "name": "an escaped [",
+   "text": "\\[[a]]",
+   "links": []
+  },
+  {
+   "name": "an escaped ! leaves a link",
+   "text": "\\![[a]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "a",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ]
+  },
+  {
+   "name": "an escaped [ after a !",
+   "text": "!\\[[a]]",
+   "links": []
+  },
+  {
+   "name": "an escaped backslash",
+   "text": "\\\\[[a]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "a",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ]
+  },
+  {
+   "name": "an escaped backslash and an escaped [",
+   "text": "\\\\\\[[a]]",
+   "links": []
+  },
+  {
+   "name": "two links",
+   "text": "[[a]] and [[b]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "a",
+     "heading": null,
+     "block": null,
+     "alias": null
+    },
+    {
+     "embed": false,
+     "note": "b",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ]
+  },
+  {
+   "name": "two !",
+   "text": "!![[a]]",
+   "links": [
+    {
+     "embed": true,
+     "note": "a",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ]
+  },
+  {
+   "name": "over a line break",
+   "text": "[[a\nb]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "a\nb",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ]
+  },
+  {
+   "name": "over a CRLF",
+   "text": "[[a\r\nb]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "a\nb",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ]
+  },
+  {
+   "name": "over a lone CR",
+   "text": "[[a\rb]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "a\nb",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ]
+  },
+  {
+   "name": "not over a blank line",
+   "text": "[[a\n\nb]]",
+   "links": []
+  },
+  {
+   "name": "a code span",
+   "text": "`[[a]]`",
+   "links": []
+  },
+  {
+   "name": "a code span inside a link",
+   "text": "[[a `b` c]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "a `b` c",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ]
+  },
+  {
+   "name": "a fence",
+   "text": "```\n[[a]]\n```",
+   "links": []
+  },
+  {
+   "name": "an indented block",
+   "text": "p\n\n    [[a]]",
+   "links": []
+  },
+  {
+   "name": "a comment in a paragraph (#415)",
+   "text": "p <!-- [[a]] --> q",
+   "links": [],
+   "preview": [
+    {
+     "embed": false,
+     "note": "a",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ],
+   "why": "the split preview shows raw HTML as text, so what is in it stays a link (ruling #415, T-09)"
+  },
+  {
+   "name": "between two tags",
+   "text": "<b>[[a]]</b>",
+   "links": [
+    {
+     "embed": false,
+     "note": "a",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ]
+  },
+  {
+   "name": "in a tag's attribute",
+   "text": "p <a href=\"[[a]]\">x</a>",
+   "links": [],
+   "preview": [
+    {
+     "embed": false,
+     "note": "a",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ],
+   "why": "the split preview shows raw HTML as text (T-09)"
+  },
+  {
+   "name": "in emphasis",
+   "text": "**[[a]]** _[[b]]_ ~~[[c]]~~",
+   "links": [
+    {
+     "embed": false,
+     "note": "a",
+     "heading": null,
+     "block": null,
+     "alias": null
+    },
+    {
+     "embed": false,
+     "note": "b",
+     "heading": null,
+     "block": null,
+     "alias": null
+    },
+    {
+     "embed": false,
+     "note": "c",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ]
+  },
+  {
+   "name": "in a heading",
+   "text": "# [[a]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "a",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ]
+  },
+  {
+   "name": "in a list and a quote",
+   "text": "- [[a]]\n\n> [[b]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "a",
+     "heading": null,
+     "block": null,
+     "alias": null
+    },
+    {
+     "embed": false,
+     "note": "b",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ]
+  },
+  {
+   "name": "in a task",
+   "text": "- [ ] [[a]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "a",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ]
+  },
+  {
+   "name": "in a highlight",
+   "text": "==see [[a]]==",
+   "links": [
+    {
+     "embed": false,
+     "note": "a",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ],
+   "editor": [],
+   "why": "the editor draws a highlight as one piece and reads no link inside it"
+  },
+  {
+   "name": "in a field",
+   "text": "key:: [[a]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "a",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ]
+  },
+  {
+   "name": "in a bracketed field",
+   "text": "text [key:: [[a]]] more",
+   "links": [
+    {
+     "embed": false,
+     "note": "a",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ]
+  },
+  {
+   "name": "after a block id",
+   "text": "text ^id [[a]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "a",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ]
+  },
+  {
+   "name": "in a footnote",
+   "text": "x[^1]\n\n[^1]: [[a]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "a",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ],
+   "editor": [],
+   "why": "the editor's parser has no footnote definition and takes this line for a reference definition"
+  },
+  {
+   "name": "in a footnote's inline text",
+   "text": "x^[[[a]]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "a",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ]
+  },
+  {
+   "name": "in a link's label",
+   "text": "[see [[a]]](u)",
+   "links": [
+    {
+     "embed": false,
+     "note": "a",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ]
+  },
+  {
+   "name": "in a link's address",
+   "text": "[x](<[[a]]>)",
+   "links": [
+    {
+     "embed": false,
+     "note": "a",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ],
+   "editor": [],
+   "preview": [],
+   "why": "the editor and the preview read an address"
+  },
+  {
+   "name": "in a reference definition",
+   "text": "[x]: [[a]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "a",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ],
+   "editor": [],
+   "preview": [],
+   "why": "the editor and the preview read an address"
+  },
+  {
+   "name": "in the properties",
+   "text": "---\nk: \"[[a]]\"\n---\n\nbody",
+   "links": [
+    {
+     "embed": false,
+     "note": "a",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ]
+  },
+  {
+   "name": "an unescaped pipe in a table",
+   "text": "| a |\n| - |\n| [[x|y]] |",
+   "links": [
+    {
+     "embed": false,
+     "note": "x",
+     "heading": null,
+     "block": null,
+     "alias": "y"
+    }
+   ],
+   "editor": [],
+   "preview": [],
+   "why": "in a table the editor and the preview split the cell at the pipe; written \\| it reads the same everywhere"
+  },
+  {
+   "name": "over a line of a quote",
+   "text": "> [[a\n> b]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "a\n> b",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ],
+   "preview": [
+    {
+     "embed": false,
+     "note": "a\nb",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ],
+   "why": "the parser and the editor keep the quote mark of the second line in the name; reported"
+  },
+  {
+   "name": "over a line of a list item",
+   "text": "- [[a\n  b]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "a\n  b",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ],
+   "preview": [
+    {
+     "embed": false,
+     "note": "a\nb",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ],
+   "why": "the parser and the editor keep the indent of the second line in the name; reported"
+  },
+  {
+   "name": "in an HTML block",
+   "text": "<div>\n[[a]]\n</div>",
+   "links": [],
+   "preview": [
+    {
+     "embed": false,
+     "note": "a",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ],
+   "why": "the split preview shows raw HTML as text (T-09)"
+  },
+  {
+   "name": "in a comment block",
+   "text": "<!--\n[[a]]\n-->",
+   "links": [],
+   "preview": [
+    {
+     "embed": false,
+     "note": "a",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ],
+   "why": "the split preview shows raw HTML as text (T-09)"
+  },
+  {
+   "name": "in an angle-bracket address",
+   "text": "<https://x/[[a]]>",
+   "links": [
+    {
+     "embed": false,
+     "note": "a",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ],
+   "editor": [],
+   "preview": [],
+   "why": "the editor and the preview read an address; reported"
+  },
+  {
+   "name": "before an address",
+   "text": "[[a]](u)",
+   "links": [
+    {
+     "embed": false,
+     "note": "a",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ]
+  },
+  {
+   "name": "after a byte order mark",
+   "text": "﻿[[a]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "a",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ]
+  },
+  {
+   "name": "a no-break space is a space",
+   "text": "[[ a ]]",
+   "links": [
+    {
+     "embed": false,
+     "note": "a",
+     "heading": null,
+     "block": null,
+     "alias": null
+    }
+   ]
+  }
+ ]
+}

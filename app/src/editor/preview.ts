@@ -20,6 +20,7 @@
 
 import type { MarkdownIt, StateBlock, StateInline, Token } from "markdown-it";
 
+import { closeOfLink, readLink } from "@/editor/linkText";
 import { sanitizeToFragment } from "@/editor/sanitize";
 
 export interface WikiLinkResolver {
@@ -83,7 +84,7 @@ function wikiLinkPlugin(md: MarkdownIt): void {
     if (src[bracketStart] !== "[" || src[bracketStart + 1] !== "[") {
       return false;
     }
-    const close = src.indexOf("]]", bracketStart + 2);
+    const close = closeOfLink(src, bracketStart + 2);
     if (close < 0) {
       return false;
     }
@@ -91,12 +92,14 @@ function wikiLinkPlugin(md: MarkdownIt): void {
     if (!inner) {
       return false;
     }
+    // markdown-it asks silently when it skips over a link's label or a footnote: the position must move then too,
+    // or it throws and nothing of the note is drawn.
     if (silent) {
+      state.pos = close + 2;
       return true;
     }
-    const pipeIndex = inner.indexOf("|");
-    const target = pipeIndex >= 0 ? inner.slice(0, pipeIndex) : inner;
-    const display = pipeIndex >= 0 ? inner.slice(pipeIndex + 1) : inner;
+    const { target, display: given } = readLink(inner);
+    const display = given ?? target;
 
     const token = state.push(isEmbed ? "serat_embed" : "serat_wikilink", "", 0);
     token.meta = { target, display };

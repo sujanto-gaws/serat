@@ -208,7 +208,7 @@ function groups(rows: QueryRow[]): Array<{ label: string; rows: QueryRow[] }> {
       const value = row.group;
       const label = value === null ? "No value" : Array.isArray(value) ? value.join(", ") : String(value);
       const wiki = WIKILINK.exec(label);
-      found.set(key, (group = { label: wiki ? (parseLinkInner(wiki[1]).display ?? wiki[1]) : label, rows: [] }));
+      found.set(key, (group = { label: wiki ? (parseLinkInner(wiki[1]).display ?? parseLinkInner(wiki[1]).target) : label, rows: [] }));
     }
     group.rows.push(row);
   }

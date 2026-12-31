@@ -602,7 +602,7 @@ function decorationForNode(state: EditorState, node: SyntaxNode): BlockDecoratio
     const resolution = state.field(resolutionsField, false)?.get(linkKey(link.target));
     const resolvedPath = resolution?.path ?? null;
     const host = state.facet(embedHost);
-    if (!isImageTarget(link.note) && !(resolvedPath !== null && isImageTarget(resolvedPath))) {
+    if (!isImageTarget(link.note.trim()) && !(resolvedPath !== null && isImageTarget(resolvedPath))) {
       if (!host || resolvedPath === null || !host.store.embeds[resolvedPath]) return null;
       return {
         from: node.from,
