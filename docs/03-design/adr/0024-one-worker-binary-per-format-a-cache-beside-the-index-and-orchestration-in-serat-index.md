@@ -681,13 +681,38 @@ Contract rule 5 asked for an empty environment. Windows does not create a proces
 | Untested | Ruling | What closes it |
 |---|---|---|
 | **An account without administrator rights.** Every run so far was elevated. | **Blocks.** Serat is meant to run without elevation, so almost every user is the untested case. Creating the container, writing the access rules and granting the worker's file may each need a right that an administrator has. The expected failure is safe (extraction off, with the reason), but that is not known either. | Under a standard account that never had the container: all the probes pass, and one document of each format is extracted. Once with the workers under Program Files and once in a folder of the user's. |
-| **Whether a crash report or dump of an aborted worker holds document text.** A worker that passes its memory limit aborts by design, so a hostile file can cause this at will. | **Blocks.** A report may be sent to Microsoft, depending on the user's settings. Document text would then leave the machine through a worker that is meant to have no way out. | With a desktop Windows at its default settings, a worker that aborts while it holds a known marker text leaves no report or dump containing it. If one does, reporting is turned off for the workers and the test repeated. The hosted step does not settle this alone: it runs Windows Server, and its probe holds no document. |
+| **Whether a crash report or dump of an aborted worker holds document text.** A worker that passes its memory limit aborts by design, so a hostile file can cause this at will. | **Blocks.** A report may be sent to Microsoft, depending on the user's settings. Document text would then leave the machine through a worker that is meant to have no way out. | A desktop Windows at its default settings makes no dump of a confined worker that aborts, and no report of it holds document text. *The ruling on crash dumps* below says how that is shown and what follows if it is not so. The hosted step cannot settle it: it runs Windows Server with report settings of its own. |
 | **Whether one worker can read or change another's memory.** All workers share one container and up to four run at once. | **Recorded risk for P2. Assume that it can.** It needs a subverted worker. With no network, the most it can do is put one document's text into another's cache entry, falsify that entry, or end the other worker so that its file is remembered as failed. All of it stays on the machine and goes away with `.serat/` (C-02). **It blocks FR-AIX-09 in P4:** text from a folder excluded from AI could reach a provider under another file's name. | One container per running worker, or a probe showing that Windows refuses the access. |
 | **What a container may write in its own registry area.** | **Recorded risk. Assume that it can write there.** A subverted worker could leave text for a later worker to find, or leave it behind outside the vault. Nothing in Serat reads it. | A probe. If the write succeeds, the area is closed as the container's folder is, or deleted with the profile. #262 removes it at uninstall in either case. |
 
-One session on a desktop Windows with a standard account can close both blockers. A user who has turned on full local dumps (`LocalDumps`) gets them for every program, Serat's window included. That is the user's choice and not a blocker.
+One session on a desktop Windows with a standard account can close both blockers (#375).
 
 **Seen on a hosted runner (the run is under "Amendment tested against"):** with full dumps switched on for the program, the confined worker's crash leaves a dump that holds the document text. About a machine where nobody switched them on, nothing has been measured, and the second blocker stays open.
+
+**The ruling on crash dumps** (2026-12-31, task #258)
+
+1. **A dump that the user or the machine's administrator switched on is their choice.** Serat neither prevents nor overrides it, and it blocks nothing. `LocalDumps` does the same to Serat's window, which holds the open notes. It is a recorded risk: such a dump goes to the folder that setting names, outside the vault, and deleting `.serat/` does not remove it.
+2. **At default settings, Windows must make no dump of a worker's memory, on disk or in a report.** The test is "no dump", not "no marker in the dump": a small dump holds the stack, and a parser's stack may hold document text that the probe's marker does not stand for. A report with only the program's name, the exit code and the modules is allowed. "Default" includes the optional diagnostic data that Windows offers during set-up, switched on, because many users accept it.
+3. **No option is adopted now.** None has been tried, and none may be needed. What the table says of Windows is recalled and unchecked, because Microsoft's documentation could not be reached. The desktop session comes first.
+
+| Option | Ruling |
+|---|---|
+| Exclusion from Windows Error Reporting by the worker's file name, a registry value written by the installer | **First choice if the session finds a dump.** It needs no `unsafe`, and a subverted worker in its container is not expected to be able to change it. Before it is built, Microsoft's documentation is read for the exact value and for whether an installation without administrator rights can write it. Then the session is repeated with it. It joins #262. |
+| The worker sets its own error mode | **Second choice.** It needs `unsafe` or another crate, and a subverted worker can undo it. There is also a reason to doubt it: win-custody documents the job's `die_on_unhandled_exception` as having the effect of `SEM_NOGPFAULTERRORBOX`, and with that flag on, the dump was written. |
+| `WerSetFlags` without the heap | **Rejected.** The stack stays in the report. |
+| A `LocalDumps` key for each worker | **Rejected.** It needs an administrator and overrides the choice in point 1. |
+| `try_reserve`, so that reaching the memory limit is an error and not an abort | **Allowed, and not a control.** It covers our own allocations only. A library's allocation, a stack overflow or a fault still ends in a crash. |
+
+**What the session must show.** `desktop-check.ps1` already crashes the probe at the machine's own settings, before it sets the `LocalDumps` key, and it already asks that an unconfined crash was recorded. It still needs this, before the session and not before the merge:
+
+- **Any dump of the confined probe fails the check,** whether or not the marker is found in it.
+- **The full text of the Application log's events 1000 and 1001 is printed for both crashes.** Windows may send a report and delete its files before the script looks, so an empty folder proves little. The architect recalls that event 1001 lists the files attached to a report, and has not checked it. If the unconfined crash has no such list, the two crashes are repeated with the machine offline, so that a report waits on the disk.
+- **The probe holds the marker on its stack as well as on its heap.**
+- **The settings are recorded with the result:** the Windows version and build, the report keys the script prints, and whether optional diagnostic data is on. If `LocalDumps` was there already, or a policy or a value changes reporting, the run is inconclusive for this point.
+
+It is repeated when the measurements of §5 are: a new Windows version, a win-custody upgrade, a change to how `windows.rs` makes the container, and before each Windows release.
+
+**What waits.** #258 may merge as it is. No Windows release may extract until point 2 is shown, by the session alone or with a measure and a repeated session.
 
 ### 5. The network block and the Windows Firewall service: the supervisor checks the service
 
