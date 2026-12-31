@@ -18,6 +18,7 @@ import {
   REFUSED_NAMES_CAP,
   refusedCountText,
 } from "@/refused/refusedText";
+import { returnAfterPress, returnFromPanel } from "@/overlays/returnFocus";
 import { usePanelPlacement } from "@/strip/panelPlacement";
 
 const props = withDefaults(
@@ -33,6 +34,8 @@ const props = withDefaults(
 const emit = defineEmits<{
   /** Focus has nowhere of its own to return to (the button is gone): the host picks the tree row or the editor. */
   "focus-fallback": [];
+  /** Focus cannot go back where it came from: the host has the editor's own `focus()`. */
+  "focus-document": [];
 }>();
 
 const open = ref(false);
@@ -167,13 +170,16 @@ function closePanel(restore: boolean): void {
   fetchSeq += 1; // a late answer must not repaint a closed panel
   clearSlow();
   if (!restore) return;
-  void nextTick(() => {
-    // A click does not focus a button in every browser, so "nothing focused" means the strip button opened it.
-    const target = opener && opener.isConnected && opener !== document.body ? opener : button.value;
-    opener = null;
-    if (target) target.focus();
-    else emit("focus-fallback"); // the opener is gone (the count fell to none): the host picks the tree row or the editor
-  });
+  void nextTick(giveBack);
+}
+
+/** Returns the focus to where the panel was opened from. */
+function giveBack(): void {
+  const origin = opener;
+  opener = null;
+  if (returnFromPanel(origin, () => emit("focus-document"))) return;
+  if (button.value) button.value.focus();
+  else emit("focus-fallback"); // the count fell to none: the host picks the tree row or the editor
 }
 
 /** The leaving panel stays in the DOM for the fade: make it inert and invisible to assistive technology, and
@@ -187,8 +193,12 @@ function onBeforeLeave(el: Element): void {
 }
 
 function toggle(): void {
-  if (open.value) closePanel(true);
-  else void openPanel();
+  // A press does not focus a button in every browser, and the button is what the panel returns to.
+  button.value?.focus();
+  if (open.value) {
+    opener = null; // closed with the button: focus stays on it
+    closePanel(true);
+  } else void openPanel();
 }
 
 watch(
@@ -234,7 +244,10 @@ function onFocusout(event: FocusEvent): void {
 }
 
 function onPointerDown(event: Event): void {
-  if (open.value && !root.value?.contains(event.target as Node)) closePanel(false);
+  if (!open.value || root.value?.contains(event.target as Node)) return;
+  const hadFocus = !!root.value?.contains(document.activeElement);
+  closePanel(false);
+  if (hadFocus) returnAfterPress(giveBack);
 }
 document.addEventListener("pointerdown", onPointerDown, true);
 onBeforeUnmount(() => {
