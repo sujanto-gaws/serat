@@ -329,3 +329,22 @@ describe("app://closing: vault ids are checked", () => {
     wrapper.unmount();
   });
 });
+
+describe("#436: Insert link while the index is asked", () => {
+  it("writes nothing into a note opened meanwhile", async () => {
+    const answer = deferred<Array<{ target: string; path: string; subpath_found: null; via: "index" }>>();
+    const { wrapper, view, api } = harness();
+    const { linkIpc } = wrapper.props() as { linkIpc: LinkIpcAdapter };
+    vi.mocked(linkIpc.resolveLinks).mockReturnValueOnce(answer.promise);
+    await api.loadNote("first\n", "a.md", "h0");
+    const insert = (wrapper.vm as unknown as { insertLink(f: { path: string; note: boolean }): Promise<unknown> }).insertLink;
+    const pending = insert({ path: "b.md", note: true });
+    await api.loadNote("second\n", "c.md", "h1");
+    answer.resolve([{ target: "b", path: "b.md", subpath_found: null, via: "index" }]);
+    expect(await pending).toBeNull();
+    expect(view.state.doc.toString()).toBe("second\n");
+    vi.mocked(linkIpc.resolveLinks).mockResolvedValueOnce([{ target: "b", path: "b.md", subpath_found: null, via: "index" }]);
+    await insert({ path: "b.md", note: true }); // asked from the note now open
+    expect(view.state.doc.toString()).toBe("[[b]]second\n");
+  });
+});

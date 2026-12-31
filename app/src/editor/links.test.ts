@@ -1,7 +1,8 @@
 // Task #22: wikilink resolution, styling, completion and follow-link
 // (FR-EDT-03, FR-EDT-04, FR-NAV-03, US-04; architecture.md §9.3).
 
-import { CompletionContext, type Completion, type CompletionResult } from "@codemirror/autocomplete";
+import { acceptCompletion, CompletionContext, completionStatus, type Completion, type CompletionResult } from "@codemirror/autocomplete";
+import { history, undoDepth } from "@codemirror/commands";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
@@ -519,11 +520,55 @@ describe("tasks #414 and #415: links are read as the index reads them", () => {
     expect(view.state.doc.toString()).toBe(written);
   });
 
-  it("offers no entry that would not be read back as a link", async () => {
+});
+
+describe("#436: an entry that cannot be linked", () => {
+  const headings = ["See [[x]]", "Ends ]", "a]b"];
+  async function refusing() {
     const ipc = fakeLinks();
-    vi.mocked(ipc.noteAnchors).mockResolvedValueOnce({ kind: "ready", value: { headings: ["See [[x]]", "Ends ]", "a]b"], block_ids: [] } });
-    const { result } = await complete("[[Alpha#", ipc);
-    expect(result!.options.map((o) => o.label)).toEqual(["a]b"]);
+    vi.mocked(ipc.noteAnchors).mockResolvedValue({ kind: "ready", value: { headings, block_ids: [] } });
+    return ipc;
+  }
+
+  it("is listed with its reason, in its place", async () => {
+    const { result } = await complete("[[Alpha#", await refusing());
+    expect(result!.options.map((o) => [o.label, o.detail])).toEqual([
+      ["See [[x]]", "cannot be linked: [ in the heading"],
+      ["Ends ]", "cannot be linked: heading ends with ]"],
+      ["a]b", undefined],
+    ]);
+  });
+
+  // Enter is the registry's command, which calls `acceptCompletion` (codemirrorSetup.ts); a click is the list's own.
+  it.each([
+    ["Enter", (view: EditorView) => void acceptCompletion(view)],
+    ["a click", () => void document.querySelector(".cm-tooltip-autocomplete li")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))],
+  ])("chosen by %s writes nothing, adds nothing to undo, closes the list and says why", async (_, choose) => {
+    const say = vi.fn();
+    const ipc = await refusing();
+    const resolver = new LinkResolver(ipc);
+    const view = new EditorView({
+      parent: document.body,
+      state: EditorState.create({
+        extensions: [history(), seratMarkdown(), linkExtensions({ ipc, resolver, getSourcePath: () => "src.md", say })],
+      }),
+    });
+    view.dispatch({ changes: { from: 0, insert: "[[Alpha#See" }, selection: { anchor: 11 }, userEvent: "input.type" });
+    const depth = undoDepth(view.state);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(completionStatus(view.state)).toBe("active");
+    const option = document.querySelector(".cm-tooltip-autocomplete li")!;
+    expect(option.classList.contains("serat-completion-refused")).toBe(true);
+    expect(option.textContent).toBe("See [[x]]cannot be linked: [ in the heading");
+    choose(view);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(view.state.doc.toString()).toBe("[[Alpha#See");
+    expect(undoDepth(view.state)).toBe(depth);
+    expect(completionStatus(view.state)).toBeNull();
+    expect(say).toHaveBeenCalledExactlyOnceWith(
+      "\u201CSee [[x]]\u201D cannot be linked: [ in the heading. Change the heading to link to it.",
+    );
+    view.destroy();
   });
 });
 

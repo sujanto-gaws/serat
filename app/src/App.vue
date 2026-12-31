@@ -51,6 +51,7 @@ import { useHydrationStore } from "@/stores/hydration";
 import type { AssetHit } from "@/panes/hitPlace";
 import { onHydrating } from "@/ipc/client";
 import ExtractionNotice from "@/extraction/ExtractionNotice.vue";
+import type { LinkFile } from "@/editor/linkText";
 import { registerTreeInsertLink, TREE_INSERT_LINK_ID } from "@/tree/insertLinkCommand";
 import { detectPlatform } from "@/editor/codemirrorSetup";
 import { blockOffsetsById, headingDocOffset, headingOffsetByName } from "@/overlays/headingTarget";
@@ -1113,11 +1114,13 @@ function keepFocusOffBody(): void {
   });
 }
 
-function onInsertLink(payload: { path: string; text: string }): void {
+async function onInsertLink(file: LinkFile, stay = false): Promise<void> {
   const cover = noteCover();
-  // By chord or menu: nothing is inserted, opened or closed, and focus stays where it is, in the tree.
-  if (cover) store.setMark(COVER_INSERT_LINE[cover]);
-  else if (!editorRef.value?.insertAtCursor(payload.text)) store.setMark("Open a note first to insert a link.");
+  // By chord, menu or drop: nothing is inserted, opened or closed, and focus stays where it is.
+  if (cover) return store.setMark(COVER_INSERT_LINE[cover]);
+  const outcome = await editorRef.value?.insertLink(file, () => noteCover() === null, !stay);
+  if (outcome === false || outcome === undefined) store.setMark("Open a note first to insert a link.");
+  else if (outcome !== null) store.setMark(outcome);
 }
 
 /**
@@ -1436,6 +1439,8 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         :commands="commands"
         placeholder="No note open."
         @toggle-live-preview="toggleLivePreview"
+        @say="(message: string) => store.setMark(message)"
+        @drop-file="onInsertLink"
         @save-outcome="onSaveOutcome"
         @save-lost="onSaveLost"
         @follow-link="onFollowLink"

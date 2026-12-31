@@ -1,0 +1,547 @@
+{
+ "about": "What Serat writes as a link, and when it writes none (task #436; FR-EDT-03, NFR-CMP-01; architecture.md 9.3). `files` are the vault, `file` the one to be named; `written` is null with the `reason` shown. `link` is how the index reads `written`: checked by crates/serat-parse/tests/link_writing.rs, that it names `file` by crates/serat-index/tests/link_writing.rs, and the writer by app/src/editor/linkWriting.test.ts.",
+ "cases": [
+  {
+   "name": "a note",
+   "files": [
+    "Note.md"
+   ],
+   "file": "Note.md",
+   "written": "[[Note]]",
+   "link": {
+    "embed": false,
+    "note": "Note",
+    "heading": null,
+    "block": null,
+    "alias": null
+   },
+   "reason": null
+  },
+  {
+   "name": "the name is another file's",
+   "files": [
+    "d/n.md",
+    "n.md"
+   ],
+   "file": "d/n.md",
+   "written": "[[d/n]]",
+   "link": {
+    "embed": false,
+    "note": "d/n",
+    "heading": null,
+    "block": null,
+    "alias": null
+   },
+   "reason": null
+  },
+  {
+   "name": "and in a folder",
+   "files": [
+    "e/n.md",
+    "d/n.md"
+   ],
+   "file": "e/n.md",
+   "written": "[[e/n]]",
+   "link": {
+    "embed": false,
+    "note": "e/n",
+    "heading": null,
+    "block": null,
+    "alias": null
+   },
+   "reason": null
+  },
+  {
+   "name": "a note beside the PDF it describes",
+   "files": [
+    "c.pdf.md",
+    "c.pdf"
+   ],
+   "file": "c.pdf.md",
+   "written": "[[c.pdf.md]]",
+   "link": {
+    "embed": false,
+    "note": "c.pdf.md",
+    "heading": null,
+    "block": null,
+    "alias": null
+   },
+   "reason": null
+  },
+  {
+   "name": "a note named like a file without an extension",
+   "files": [
+    "d/LICENSE.md",
+    "LICENSE"
+   ],
+   "file": "d/LICENSE.md",
+   "written": "[[LICENSE.md]]",
+   "link": {
+    "embed": false,
+    "note": "LICENSE.md",
+    "heading": null,
+    "block": null,
+    "alias": null
+   },
+   "reason": null
+  },
+  {
+   "name": "a folder that cannot be written is not needed",
+   "files": [
+    "C#/only.md"
+   ],
+   "file": "C#/only.md",
+   "written": "[[only]]",
+   "link": {
+    "embed": false,
+    "note": "only",
+    "heading": null,
+    "block": null,
+    "alias": null
+   },
+   "reason": null
+  },
+  {
+   "name": "a name ending in ] takes .md",
+   "files": [
+    "a].md"
+   ],
+   "file": "a].md",
+   "written": "[[a].md]]",
+   "link": {
+    "embed": false,
+    "note": "a].md",
+    "heading": null,
+    "block": null,
+    "alias": null
+   },
+   "reason": null
+  },
+  {
+   "name": "a ] inside a name",
+   "files": [
+    "a]b.md"
+   ],
+   "file": "a]b.md",
+   "written": "[[a]b]]",
+   "link": {
+    "embed": false,
+    "note": "a]b",
+    "heading": null,
+    "block": null,
+    "alias": null
+   },
+   "reason": null
+  },
+  {
+   "name": "percent signs stay",
+   "files": [
+    "q%20r.md"
+   ],
+   "file": "q%20r.md",
+   "written": "[[q%20r]]",
+   "link": {
+    "embed": false,
+    "note": "q%20r",
+    "heading": null,
+    "block": null,
+    "alias": null
+   },
+   "reason": null
+  },
+  {
+   "name": "angle brackets stay",
+   "files": [
+    "n<o>.md"
+   ],
+   "file": "n<o>.md",
+   "written": "[[n<o>]]",
+   "link": {
+    "embed": false,
+    "note": "n<o>",
+    "heading": null,
+    "block": null,
+    "alias": null
+   },
+   "reason": null
+  },
+  {
+   "name": "an image is embedded",
+   "files": [
+    "pic.png"
+   ],
+   "file": "pic.png",
+   "written": "![[pic.png]]",
+   "link": {
+    "embed": true,
+    "note": "pic.png",
+    "heading": null,
+    "block": null,
+    "alias": null
+   },
+   "reason": null
+  },
+  {
+   "name": "another file is linked",
+   "files": [
+    "data.xlsx"
+   ],
+   "file": "data.xlsx",
+   "written": "[[data.xlsx]]",
+   "link": {
+    "embed": false,
+    "note": "data.xlsx",
+    "heading": null,
+    "block": null,
+    "alias": null
+   },
+   "reason": null
+  },
+  {
+   "name": "C# notes.md alone",
+   "files": [
+    "C# notes.md"
+   ],
+   "file": "C# notes.md",
+   "written": null,
+   "link": null,
+   "reason": "# in the name"
+  },
+  {
+   "name": "C# notes.md beside C.md",
+   "files": [
+    "C# notes.md",
+    "C.md"
+   ],
+   "file": "C# notes.md",
+   "written": null,
+   "link": null,
+   "reason": "# in the name"
+  },
+  {
+   "name": "x^2.md alone",
+   "files": [
+    "x^2.md"
+   ],
+   "file": "x^2.md",
+   "written": null,
+   "link": null,
+   "reason": "^ in the name"
+  },
+  {
+   "name": "x^2.md beside x.md",
+   "files": [
+    "x^2.md",
+    "x.md"
+   ],
+   "file": "x^2.md",
+   "written": null,
+   "link": null,
+   "reason": "^ in the name"
+  },
+  {
+   "name": "p|q.md alone",
+   "files": [
+    "p|q.md"
+   ],
+   "file": "p|q.md",
+   "written": null,
+   "link": null,
+   "reason": "| in the name"
+  },
+  {
+   "name": "p|q.md beside p.md",
+   "files": [
+    "p|q.md",
+    "p.md"
+   ],
+   "file": "p|q.md",
+   "written": null,
+   "link": null,
+   "reason": "| in the name"
+  },
+  {
+   "name": "a[b.md alone",
+   "files": [
+    "a[b.md"
+   ],
+   "file": "a[b.md",
+   "written": null,
+   "link": null,
+   "reason": "[ in the name"
+  },
+  {
+   "name": "a[b.md beside a.md",
+   "files": [
+    "a[b.md",
+    "a.md"
+   ],
+   "file": "a[b.md",
+   "written": null,
+   "link": null,
+   "reason": "[ in the name"
+  },
+  {
+   "name": "a]]b.md alone",
+   "files": [
+    "a]]b.md"
+   ],
+   "file": "a]]b.md",
+   "written": null,
+   "link": null,
+   "reason": "]] in the name"
+  },
+  {
+   "name": "a]]b.md beside a.md",
+   "files": [
+    "a]]b.md",
+    "a.md"
+   ],
+   "file": "a]]b.md",
+   "written": null,
+   "link": null,
+   "reason": "]] in the name"
+  },
+  {
+   "name": "C#1.png alone",
+   "files": [
+    "C#1.png"
+   ],
+   "file": "C#1.png",
+   "written": null,
+   "link": null,
+   "reason": "# in the name"
+  },
+  {
+   "name": "C#1.png beside C.md",
+   "files": [
+    "C#1.png",
+    "C.md"
+   ],
+   "file": "C#1.png",
+   "written": null,
+   "link": null,
+   "reason": "# in the name"
+  },
+  {
+   "name": "a folder's name, where the path is needed",
+   "files": [
+    "C#/n.md",
+    "n.md"
+   ],
+   "file": "C#/n.md",
+   "written": null,
+   "link": null,
+   "reason": "# in a folder's name"
+  },
+  {
+   "name": "a leading space",
+   "files": [
+    " sp.md"
+   ],
+   "file": " sp.md",
+   "written": null,
+   "link": null,
+   "reason": "name starts with a space"
+  },
+  {
+   "name": "an alias",
+   "files": [
+    "Note.md"
+   ],
+   "file": "Note.md",
+   "alias": "al",
+   "written": "[[Note|al]]",
+   "link": {
+    "embed": false,
+    "note": "Note",
+    "heading": null,
+    "block": null,
+    "alias": "al"
+   },
+   "reason": null
+  },
+  {
+   "name": "an alias in a table row",
+   "files": [
+    "Note.md"
+   ],
+   "file": "Note.md",
+   "alias": "al",
+   "table": true,
+   "written": "[[Note\\|al]]",
+   "link": {
+    "embed": false,
+    "note": "Note",
+    "heading": null,
+    "block": null,
+    "alias": "al"
+   },
+   "reason": null
+  },
+  {
+   "name": "an alias with a bar",
+   "files": [
+    "Note.md"
+   ],
+   "file": "Note.md",
+   "alias": "x|y",
+   "written": "[[Note|x|y]]",
+   "link": {
+    "embed": false,
+    "note": "Note",
+    "heading": null,
+    "block": null,
+    "alias": "x|y"
+   },
+   "reason": null
+  },
+  {
+   "name": "an alias with a bar, in a table row, is left out",
+   "files": [
+    "Note.md"
+   ],
+   "file": "Note.md",
+   "alias": "x|y",
+   "table": true,
+   "written": "[[Note]]",
+   "link": {
+    "embed": false,
+    "note": "Note",
+    "heading": null,
+    "block": null,
+    "alias": null
+   },
+   "reason": null
+  },
+  {
+   "name": "an alias with a bracket is left out",
+   "files": [
+    "Note.md"
+   ],
+   "file": "Note.md",
+   "alias": "see [1]",
+   "written": "[[Note]]",
+   "link": {
+    "embed": false,
+    "note": "Note",
+    "heading": null,
+    "block": null,
+    "alias": null
+   },
+   "reason": null
+  },
+  {
+   "name": "an alias ending in ] is left out",
+   "files": [
+    "Note.md"
+   ],
+   "file": "Note.md",
+   "alias": "a]",
+   "written": "[[Note]]",
+   "link": {
+    "embed": false,
+    "note": "Note",
+    "heading": null,
+    "block": null,
+    "alias": null
+   },
+   "reason": null
+  },
+  {
+   "name": "the heading A^b",
+   "files": [
+    "Note.md"
+   ],
+   "file": "Note.md",
+   "heading": "A^b",
+   "written": "[[Note#A^b]]",
+   "link": {
+    "embed": false,
+    "note": "Note",
+    "heading": "A^b",
+    "block": null,
+    "alias": null
+   },
+   "reason": null
+  },
+  {
+   "name": "the heading Plan 2",
+   "files": [
+    "Note.md"
+   ],
+   "file": "Note.md",
+   "heading": "Plan 2",
+   "written": "[[Note#Plan 2]]",
+   "link": {
+    "embed": false,
+    "note": "Note",
+    "heading": "Plan 2",
+    "block": null,
+    "alias": null
+   },
+   "reason": null
+  },
+  {
+   "name": "the heading C# basics",
+   "files": [
+    "Note.md"
+   ],
+   "file": "Note.md",
+   "heading": "C# basics",
+   "written": null,
+   "link": null,
+   "reason": "# in the heading"
+  },
+  {
+   "name": "the heading ^top",
+   "files": [
+    "Note.md"
+   ],
+   "file": "Note.md",
+   "heading": "^top",
+   "written": null,
+   "link": null,
+   "reason": "heading starts with ^"
+  },
+  {
+   "name": "the heading a [b]",
+   "files": [
+    "Note.md"
+   ],
+   "file": "Note.md",
+   "heading": "a [b]",
+   "written": null,
+   "link": null,
+   "reason": "[ in the heading"
+  },
+  {
+   "name": "the heading a|b",
+   "files": [
+    "Note.md"
+   ],
+   "file": "Note.md",
+   "heading": "a|b",
+   "written": null,
+   "link": null,
+   "reason": "| in the heading"
+  },
+  {
+   "name": "a block",
+   "files": [
+    "Note.md"
+   ],
+   "file": "Note.md",
+   "block": "b1",
+   "written": "[[Note#^b1]]",
+   "link": {
+    "embed": false,
+    "note": "Note",
+    "heading": null,
+    "block": "b1",
+    "alias": null
+   },
+   "reason": null
+  }
+ ]
+}

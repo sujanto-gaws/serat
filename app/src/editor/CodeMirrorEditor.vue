@@ -50,7 +50,10 @@ import { byteOrderMark, fromDisk, newMarkFirst, startOfText } from "@/editor/byt
 import type { AppClosing } from "@/ipc/generated/AppClosing";
 import type { ExternalChange } from "@/ipc/generated/ExternalChange";
 import { LinkResolver } from "@/editor/linkResolver";
+import { reachOf } from "@/editor/linkReach";
+import { refusalLine } from "@/editor/linkRefusal";
 import { linkExtensions, linkNodeAt } from "@/editor/links";
+import { FILE_DRAG, linkMarkup, linkName, writeLink, type LinkFile } from "@/editor/linkText";
 import { parseLinkInner, refreshLinks } from "@/editor/linkState";
 import { focusQueryResult, queryHost, type QueryHost } from "@/editor/queryBlock";
 import { chordMatches } from "@/editor/commands";
@@ -108,6 +111,10 @@ const emit = defineEmits<{
   "save-lost": [path: string];
   "dirty-changed": [dirty: boolean];
   "toggle-live-preview": [];
+  /** A line for the status strip. */
+  say: [message: string];
+  /** A file row of the tree was dropped on the note; the caret is where it was dropped. */
+  "drop-file": [file: LinkFile];
   "wikilink-click": [target: string];
   "external-link-click": [url: string];
   /** A link in a query result was activated: the host opens the file, at `subpath` (`Heading`) if set. */
@@ -872,7 +879,8 @@ function buildExtensions(livePreview: boolean): Extension[] {
     revealCompartment.of(livePreview ? liveExtensions : []),
     modeCompartment.of(modeClass(livePreview ? "live" : "source")),
     ...typographyExtensions(),
-    ...linkExtensions({ ipc: props.linkIpc, resolver, getSourcePath: () => buffer?.path ?? null }),
+    ...linkExtensions({ ipc: props.linkIpc, resolver, getSourcePath: () => buffer?.path ?? null, say: (m) => emit("say", m) }),
+    fileDrop,
     keymapCompartment.of(buildEditorExtensions(registry)),
     EditorView.lineWrapping,
     ...editorScrollExtensions(), // NFR-PRF-02: CM owns the scroll; see codemirrorSetup.ts
@@ -1162,6 +1170,44 @@ function insertAtCursor(text: string): boolean {
   return true;
 }
 
+/** A row dragged from the tree does what *Insert link* does, where it is dropped (#436). */
+const fileDrop = EditorView.domEventHandlers({
+  drop(event, v) {
+    const carried = event.dataTransfer?.getData(FILE_DRAG);
+    if (!carried) return false;
+    event.preventDefault();
+    let file: Partial<LinkFile>;
+    try {
+      file = JSON.parse(carried) as Partial<LinkFile>;
+    } catch {
+      return true;
+    }
+    if (typeof file.path !== "string" || v.state.readOnly) return true;
+    v.dispatch({ selection: { anchor: v.posAtCoords({ x: event.clientX, y: event.clientY }, false) } });
+    v.focus();
+    emit("drop-file", { path: file.path, note: file.note === true });
+    return true;
+  },
+});
+
+/**
+ * *Insert link* (#436; FR-EDT-03): writes a link to `file` at the cursor, once the index has said which form
+ * reaches it, and only if the same note is still open and may still be changed (§3.4). `false`: there is no note
+ * to write into. A string is why nothing was written, for the status strip.
+ */
+async function insertLink(file: LinkFile, allowed: () => boolean = () => true, focus = true): Promise<string | false | null> {
+  const into = buffer;
+  if (!view || !into || view.state.readOnly) return false;
+  const [reaches] = await reachOf(resolver, into.path, [file]);
+  const written = writeLink(file, {}, reaches);
+  if ("refused" in written) return refusalLine(written.refused, linkName(file));
+  if (buffer !== into || !view || view.state.readOnly || comparing.value || !allowed()) return null;
+  const change = view.state.replaceSelection(linkMarkup(written.inner, file));
+  view.dispatch({ ...change, scrollIntoView: true, userEvent: "input" });
+  if (focus) view.focus();
+  return null;
+}
+
 /** Puts the cursor at `offset` (a document offset) and scrolls it into view (jump-to-block). */
 /** `focus: false` for a jump nobody is waiting on at the keyboard (a finished download). `scrollTo` is what
  * to bring into view when it is not the cursor's own line (a block named from the line after it). */
@@ -1183,6 +1229,7 @@ defineExpose({
   getText,
   focus,
   insertAtCursor,
+  insertLink,
   revealOffset,
   loadNote,
   /** The disk version the buffer is a patch against: not the one `loadNote` was given if it kept the buffer. */

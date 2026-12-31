@@ -67,3 +67,124 @@ export function readLink(inner: string): ParsedLink {
   if (caret >= 0) return { target, note: trimEnd(target.slice(0, caret)), subpath: target.slice(caret), display };
   return { target, note: target, subpath: null, display };
 }
+
+// Writing a link (task #436; FR-EDT-03, FR-NAV-04, NFR-CMP-01; architecture.md §9.3, "Ruling (task #436)"):
+// Serat writes a link only if its own reader reads it back as that file. Everything that writes one comes here,
+// and bench/compat/corpus/link-writing.json is what the index is checked against.
+
+/** A file a link is to name. */
+export interface LinkFile {
+  /** Vault-relative path. */
+  path: string;
+  /** A Markdown note: it may be named without `.md`. */
+  note: boolean;
+  /** The form to try first: a switcher result's `link_text`. */
+  first?: string;
+}
+
+/** Why no link is written. */
+export interface Refusal {
+  /** The short phrase of `ui/screens/editor.md`, *A link that cannot be written*. */
+  reason: string;
+  cause: "name" | "folder" | "heading" | "unconfirmed";
+}
+
+/** What a row dragged from the tree carries for the editor, beside the `text/plain` other programs take. */
+export const FILE_DRAG = "application/x-serat-file";
+
+const EMBEDDED = /\.(png|jpe?g|gif|webp|avif|bmp|svg|pdf)$/i;
+
+/** The file's name as the tree shows it: a note's without `.md`. */
+export function linkName(file: LinkFile): string {
+  const name = file.path.slice(file.path.lastIndexOf("/") + 1);
+  return file.note ? name.replace(/\.md$/i, "") : name;
+}
+
+/** Whether the reader takes all of `inner` as one link that names `form`, with no heading, block or text. */
+function readsAs(form: string): boolean {
+  if (form === "" || /[\r\n]/.test(form) || closeOfLink(`${form}]]`, 0) !== form.length) return false;
+  const read = readLink(form);
+  return read.note === form && read.subpath === null && read.display === null;
+}
+
+/** The forms of a link to `file` that read back, in the order in which they are preferred. */
+export function linkForms(file: LinkFile): string[] {
+  const name = file.path.slice(file.path.lastIndexOf("/") + 1);
+  const bare = (text: string): string[] => (file.note ? [text.replace(/\.md$/i, ""), text] : [text]);
+  const forms = [...(file.first === undefined ? [] : [file.first]), ...bare(name), ...bare(file.path)];
+  return [...new Set(forms)].filter(readsAs);
+}
+
+/** The first sign that stands in the way in `text`, among `signs`; null if none does. */
+function firstSign(text: string, signs: readonly string[]): string | null {
+  let found: string | null = null;
+  let at = text.length;
+  for (const sign of signs) {
+    const i = text.indexOf(sign);
+    if (i >= 0 && i < at) [found, at] = [sign, i];
+  }
+  return found;
+}
+
+const NAME_SIGNS = ["#", "^", "|", "[", "]]"];
+
+/** What stands in the way in one part of a path, said of `whose` name it is. */
+function partReason(part: string, inSign: string, whose: string): string | null {
+  if (SPACE.test(part[0] ?? "")) return `${whose} starts with a space`;
+  const sign = firstSign(part, NAME_SIGNS);
+  if (sign) return `${sign} in ${inSign}`;
+  return SPACE.test(part[part.length - 1] ?? "") ? `${whose} ends with a space` : null;
+}
+
+/** Why none of the forms could be written: the name's fault, a folder's, or nobody's that the text shows. */
+function refusalOf(file: LinkFile): Refusal {
+  const forms = linkForms(file);
+  const name = linkName(file);
+  const folders = file.path.split("/").slice(0, -1);
+  if (!forms.some((form) => !form.includes("/"))) {
+    const reason = partReason(name, "the name", "name");
+    const other = name.endsWith("]") ? "name ends with ]" : "a line break in the name";
+    return { reason: reason ?? other, cause: "name" };
+  }
+  // The name reads well and names another file, so the path is needed, and it is a folder's fault if it fails.
+  for (const folder of folders) {
+    const reason = partReason(folder, "a folder's name", "a folder's name");
+    if (reason) return { reason, cause: "folder" };
+  }
+  return { reason: "Serat could not confirm the link", cause: "unconfirmed" };
+}
+
+/** The bar before an alias; in a table's row it would end the cell unless escaped. */
+const bar = (inTable: boolean): string => (inTable ? "\\|" : "|");
+
+/**
+ * What goes between the brackets of a link to `file`, or why nothing is written. `reaches` says whether a form
+ * names this file in the index; without it only the text is checked. An alias that would break the link is left out.
+ */
+export function writeLink(
+  file: LinkFile,
+  place: { alias?: string; inTable?: boolean } = {},
+  reaches: (form: string) => boolean = () => true,
+): { inner: string } | { refused: Refusal } {
+  const form = linkForms(file).find(reaches);
+  if (form === undefined) return { refused: refusalOf(file) };
+  const { alias, inTable = false } = place;
+  if (alias === undefined || (inTable && alias.includes("|"))) return { inner: form };
+  const inner = `${form}${bar(inTable)}${alias}`;
+  const read = readLink(inner);
+  const whole = closeOfLink(`${inner}]]`, 0) === inner.length && !/[\r\n]/.test(inner);
+  return { inner: whole && read.note === form && read.display !== null ? inner : form };
+}
+
+/** The whole link: an image or a PDF is embedded. */
+export function linkMarkup(inner: string, file: LinkFile): string {
+  return !file.note && EMBEDDED.test(file.path) ? `![[${inner}]]` : `[[${inner}]]`;
+}
+
+/** Why a heading cannot follow a `#`; null when it can. */
+export function headingRefusal(heading: string): Refusal | null {
+  if (heading.startsWith("^")) return { reason: "heading starts with ^", cause: "heading" };
+  const sign = firstSign(heading, ["#", "|", "[", "]]"]);
+  if (sign) return { reason: `${sign} in the heading`, cause: "heading" };
+  return heading.endsWith("]") ? { reason: "heading ends with ]", cause: "heading" } : null;
+}

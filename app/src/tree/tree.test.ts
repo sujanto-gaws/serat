@@ -5,7 +5,7 @@ import { mount } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import FileTree from "@/tree/FileTree.vue";
-import { insertLinkText, isNameUnique, navigate, visibleWindow } from "@/tree/treeLogic";
+import { dragText, isNameUnique, navigate, visibleWindow } from "@/tree/treeLogic";
 import { TreeModel } from "@/tree/treeModel";
 import type { PaneIpcAdapter } from "@/ipc/paneAdapter";
 import type { TreeEntry } from "@/ipc/generated/TreeEntry";
@@ -199,16 +199,19 @@ describe("keyboard navigation", () => {
   });
 });
 
-describe("insert link text", () => {
+describe("the text/plain of a dragged row", () => {
   it("embeds images and PDFs, links other assets, links notes by stem", () => {
-    expect(insertLinkText({ path: "a/pic.PNG", name: "pic.PNG", kind: "asset" }, true)).toBe("![[pic.PNG]]");
-    expect(insertLinkText({ path: "doc.pdf", name: "doc.pdf", kind: "asset" }, true)).toBe("![[doc.pdf]]");
-    expect(insertLinkText({ path: "data.csv", name: "data.csv", kind: "asset" }, true)).toBe("[[data.csv]]");
-    expect(insertLinkText({ path: "notes/Plan.md", name: "Plan.md", kind: "note" }, true)).toBe("[[Plan]]");
+    expect(dragText({ path: "a/pic.PNG", name: "pic.PNG", kind: "asset" }, true)).toBe("![[pic.PNG]]");
+    expect(dragText({ path: "doc.pdf", name: "doc.pdf", kind: "asset" }, true)).toBe("![[doc.pdf]]");
+    expect(dragText({ path: "data.csv", name: "data.csv", kind: "asset" }, true)).toBe("[[data.csv]]");
+    expect(dragText({ path: "notes/Plan.md", name: "Plan.md", kind: "note" }, true)).toBe("[[Plan]]");
   });
   it("uses the vault path when the bare name is ambiguous", () => {
-    expect(insertLinkText({ path: "b/Plan.md", name: "Plan.md", kind: "note" }, false)).toBe("[[b/Plan]]");
-    expect(insertLinkText({ path: "b/pic.png", name: "pic.png", kind: "asset" }, false)).toBe("![[b/pic.png]]");
+    expect(dragText({ path: "b/Plan.md", name: "Plan.md", kind: "note" }, false)).toBe("[[b/Plan]]");
+    expect(dragText({ path: "b/pic.png", name: "pic.png", kind: "asset" }, false)).toBe("![[b/pic.png]]");
+  });
+  it("is the file's name where no link can be written (#436)", () => {
+    expect(dragText({ path: "C# notes.md", name: "C# notes.md", kind: "note" }, true)).toBe("C# notes.md");
   });
   it("detects name ambiguity across listed directories", () => {
     const m = new TreeModel();
