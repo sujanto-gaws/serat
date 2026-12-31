@@ -304,7 +304,7 @@ Ratified by architect from #42 (`task/p1-42-prf02-stalls` @ `be0724a`), which in
 
 ## A link that cannot be written (#436; FR-EDT-03, FR-NAV-04, NFR-USE-01, NFR-USE-02; US-03, ADR-0008)
 
-Which links are refused is architecture.md §9.3, *Ruling (task #436)*. This is how it looks and what it says. **Built** (#436), except *When the index does not confirm the link* and what follows it, below.
+Which links are refused is architecture.md §9.3, *Ruling (task #436)*. This is how it looks and what it says. **Built** (#436).
 
 **The reason** is one short phrase, the same everywhere. It names the first thing that stands in the way.
 
