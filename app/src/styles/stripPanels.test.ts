@@ -81,6 +81,20 @@ describe("the status strip when crowded", () => {
     expect(rule(".statusbar button.strip-button")).toContain("min-width: 24px;");
   });
 
+  it.each([
+    ["refused/RefusedNames.vue", "refused-panel", "refused-head", "refused-list"],
+    ["hydrate/NotLocalFiles.vue", "not-local-panel", "not-local-head", "not-local-rows"],
+  ])("%s has one scroller in a short window, under a heading that stays", (file, panel, head, list) => {
+    const source = readFileSync(join(SRC, file), "utf8");
+    const short = /^@media \(max-height: 520px\) \{\n([\s\S]*?)^\}/m.exec(source)![1];
+    const within = (name: string) => new RegExp(`^ {2}\\.${name} \\{([^}]*)\\}`, "m").exec(short)![1];
+    expect(within(panel)).toContain("scroll-padding-top: 34px;");
+    expect(within(head)).toContain("position: sticky;");
+    expect(within(head)).toContain("background: var(--serat-surface-overlay);");
+    expect(within(list)).toContain("overflow: visible;");
+    expect(within(list)).toContain("flex-shrink: 0;");
+  });
+
   it("keeps room for the messages whether or not there is one", () => {
     expect(rule(".statusbar .marks")).toContain("flex: 1 1 12em;");
     expect(rule(".statusbar .marks")).toContain("min-height: 18px;");

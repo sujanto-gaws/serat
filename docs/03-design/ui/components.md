@@ -33,7 +33,7 @@ Cited requirement IDs are the ones a component exists to satisfy; screen specs i
 | Online-only placeholder (embed, transclusion, preview) | online only, downloading, failed |
 | Online-only list | loaded, empty, paged, index not ready, failed |
 
-**The two list panels in a short window** (*Names not shown* and *Files online only*; NFR-USE-01, FR-VLT-12, #407). **Not built.** In a window taller than 520px nothing changes: the list scrolls and the rest of the panel stands still. At 520px and lower (`max-height: 520px`, a media query and no measuring) there is **one scroller, the panel**:
+**The two list panels in a short window** (*Names not shown* and *Files online only*; NFR-USE-01, FR-VLT-12, #407). In a window taller than 520px nothing changes: the list scrolls and the rest of the panel stands still. At 520px and lower (`max-height: 520px`, a media query and no measuring) there is **one scroller, the panel**:
 
 - The list does not scroll by itself and does not shrink: it is as tall as its rows. The sentence, the rows, the footnote and the pager scroll together.
 - The heading row, with its close button, stays at the top of the panel, on the overlay background, with nothing showing above or through it. The panel's scroll padding is the row's height, so a control reached by `Tab` is never under it.
