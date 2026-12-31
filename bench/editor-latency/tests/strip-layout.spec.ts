@@ -10,9 +10,10 @@ import { fileURLToPath } from "node:url";
 const DIST = path.join(path.dirname(fileURLToPath(import.meta.url)), "../../../crates/serat-app/webview");
 const ORIGIN = "http://serat.test";
 
-/** `all`: every fact of the acceptance's "All of today's facts". `notsaved`: the same, the write failing on
+/** `all`: every fact of the acceptance's "All of today's facts". `paged`: the same, with more online-only files
+ * than one page holds. `notsaved`: the same, the write failing on
  * I/O. `clean`: index ready and the theme. */
-type Scenario = "all" | "notsaved" | "clean";
+type Scenario = "all" | "paged" | "notsaved" | "clean";
 
 /** Runs in the page before the bundle: the backend, as far as the strip needs it. */
 function mock(scenario: Scenario): void {
@@ -42,7 +43,7 @@ function mock(scenario: Scenario): void {
     refused_names: [1, 2, 3, 4, 5, 6, 7, 8].map((i) => ({ path: `Notes/${long}${i}: next.md`, reason: "contains a `:`" })),
     not_local_list: {
       kind: "ready",
-      value: { total: 12, entries: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((i) => ({ path: `Projects/${long}${i}.pdf`, size: 123456789, kind: "pdf" })) },
+      value: { total: scenario === "paged" ? 1200 : 12, entries: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((i) => ({ path: `Projects/${long}${i}.pdf`, size: 123456789, kind: "pdf" })) },
     },
     read_file: { path: "Note.md", hash: "h0", text: Array.from({ length: 80 }, (_, i) => `line ${i + 1}\n`).join("") },
     mark_first_paint: 12.5,
@@ -109,7 +110,7 @@ async function open(page: Page, scenario: Scenario, width: number): Promise<void
   await expect(editor).toContainText("line 1");
   await editor.focus();
   await page.keyboard.press("x");
-  if (scenario === "all") {
+  if (scenario === "all" || scenario === "paged") {
     // A change on disk away from the typing, merged while the buffer is dirty: "Updated externally".
     await page.evaluate(() => {
       const at = { line: 60, col: 0 };
@@ -412,11 +413,20 @@ const heading = (page: Page, p: ListPanel) =>
       const r = button.getBoundingClientRect();
       const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
       if (!(hit && button.contains(hit))) wrong.push("Close is covered");
-      // Nothing shows above the row or through it.
+      // Nothing shows above the row, beside it or through it.
+      const middle = (row.getBoundingClientRect().top + row.getBoundingClientRect().bottom) / 2;
+      for (const [side, x] of [["left", around.left + 5], ["right", around.right - 5]] as const) {
+        const beside = document.elementFromPoint(x, middle);
+        if (!(beside && row.contains(beside))) wrong.push(`something shows ${side} of the heading row`);
+      }
       const above = document.elementFromPoint(around.left + around.width / 2, around.top + 3);
       if (!(above && row.contains(above))) wrong.push("something shows above the heading row");
       const ground = getComputedStyle(row).backgroundColor;
-      if (ground === "transparent" || /, 0\)$/.test(ground)) wrong.push("the heading row has no background");
+      // Chromium writes an opaque colour as rgb(), and one with any transparency as rgba().
+      if (!ground.startsWith("rgb(")) wrong.push(`the heading row's background is not opaque: ${ground}`);
+      for (let e: Element | null = row; e; e = e.parentElement) {
+        if (getComputedStyle(e).opacity !== "1") wrong.push(`${e.className} is see-through`);
+      }
       return wrong;
     },
     { head: p.head, close: p.close },
@@ -427,6 +437,44 @@ async function scrollPanel(page: Page, panel: string, to: "top" | "end"): Promis
   for (let turn = 0; turn < 3; turn++) {
     await page.getByTestId(panel).evaluate((element, to) => (element.scrollTop = to === "top" ? 0 : element.scrollHeight), to);
     await settled(page);
+  }
+}
+
+/** The panel's stops in order: Close, the list, each row's button, and the pager's when there is one. */
+const tabStops = (p: ListPanel, rows: number, pager: string[] = []) => [
+  "close",
+  "list",
+  ...Array.from({ length: rows }, (_, i) => `row ${i}`),
+  ...pager,
+];
+
+/** Presses `key` once for each expected stop, so that a wrong order fails at once and says where focus went. */
+async function tabThrough(page: Page, p: ListPanel, key: string, stops: string[], sizes: string): Promise<void> {
+  for (const [i, stop] of stops.entries()) {
+    await page.keyboard.press(key);
+    await settled(page);
+    // Asked of the document, not of the panel: focus leaving it closes it, and there is nothing to wait for.
+    const now = await page.evaluate(
+      ({ panel, head, list, close }) => {
+        const element = document.activeElement as HTMLElement;
+        const around = element.closest<HTMLElement>(`[data-testid="${panel}"]`);
+        if (!around) return { at: "outside the panel", wrong: "" };
+        if (element === around) return { at: "the panel", wrong: "" };
+        if (element.dataset.testid === close) return { at: "close", wrong: "" };
+        if (element.matches(list)) return { at: "list", wrong: "" };
+        const row = Array.from(around.querySelectorAll(`${list} button`)).indexOf(element);
+        const r = element.getBoundingClientRect();
+        const top = around.querySelector(head)!.getBoundingClientRect().bottom;
+        const bottom = around.getBoundingClientRect().bottom;
+        const out = r.top < top - 0.5 || r.bottom > bottom + 0.5;
+        return {
+          at: row >= 0 ? `row ${row}` : (element.dataset.testid ?? element.tagName),
+          wrong: out ? `from ${r.top} to ${r.bottom}, room ${top} to ${bottom}` : "",
+        };
+      },
+      { panel: p.panel, head: p.head, list: p.list, close: p.close },
+    );
+    expect(now, `${key}, stop ${i + 1} of ${stops.length}; ${sizes}`).toEqual({ at: stop, wrong: "" });
   }
 }
 
@@ -480,35 +528,9 @@ for (const [width, height, floor] of [
 
       // Tab through, and back: going back is where a button would come to lie under the heading row.
       await openListPanel(page, p);
-      for (const key of ["Tab", "Shift+Tab"]) {
-        let rowButtons = 0;
-        for (let presses = 0; presses < p.rowButtons + 2; presses++) {
-          await page.keyboard.press(key);
-          await settled(page);
-          const now = await page.getByTestId(p.panel).evaluate(
-            (panel, { head, close }) => {
-              const element = document.activeElement as HTMLElement;
-              if (!panel.contains(element) || element === panel) return null;
-              if (element.tagName !== "BUTTON" || element.dataset.testid === close) return { row: false, wrong: "" };
-              const r = element.getBoundingClientRect();
-              const top = panel.querySelector(head)!.getBoundingClientRect().bottom;
-              const bottom = panel.getBoundingClientRect().bottom;
-              const out = r.top < top - 0.5 || r.bottom > bottom + 0.5;
-              return { row: true, wrong: out ? `a button from ${r.top} to ${r.bottom}, room ${top} to ${bottom}` : "" };
-            },
-            { head: p.head, close: p.close },
-          );
-          if (!now) break; // past the last control, or before the first
-          expect(now.wrong, `${key}; ${sizes}`).toBe("");
-          if (now.row) rowButtons++;
-          // Stop on the last control, before focus leaves the panel and closes it.
-          if (key === "Tab" && rowButtons === p.rowButtons && (p.rowButtons > 0 || presses === 1)) break;
-          if (key === "Shift+Tab" && (await page.getByTestId(p.close).evaluate((e) => e === document.activeElement))) break;
-        }
-        // Going back starts from the last button, which is not reached again.
-        const expected = key === "Tab" ? p.rowButtons : Math.max(0, p.rowButtons - 1);
-        expect(rowButtons, `${key} reaches each row's button; ${sizes}`).toBe(expected);
-      }
+      const stops = tabStops(p, p.rowButtons);
+      await tabThrough(page, p, "Tab", stops, sizes);
+      await tabThrough(page, p, "Shift+Tab", stops.slice(0, -1).reverse(), sizes);
 
       // An arrow key, with the list focused, scrolls the panel.
       await page.getByTestId(p.panel).locator(p.list).focus();
@@ -537,4 +559,35 @@ test("a tall window, 1280x720: the list panels are as built, only the list scrol
     }
     await closeListPanel(page, p);
   }
+});
+
+test("the heading row is opaque in the dark theme too", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "dark" });
+  await open(page, "all", 640);
+  await resize(page, 640, 260);
+  for (const p of LIST_PANELS) {
+    await openListPanel(page, p);
+    await scrollPanel(page, p.panel, "end");
+    expect(await heading(page, p), p.panel).toEqual([]);
+    await closeListPanel(page, p);
+  }
+});
+
+test("a short window with more than a page of online-only files: the pager scrolls with the list", async ({ page }) => {
+  await open(page, "paged", 640);
+  await resize(page, 640, 260);
+  const p = LIST_PANELS[1];
+  await openListPanel(page, p);
+  const sizes = `${p.panel}, paged: ${JSON.stringify(await geometry(page, p))}`;
+  console.log(sizes);
+  await expect(page.getByTestId("not-local-range")).toHaveText("Showing 1–12 of 1200");
+  expect((await geometry(page, p)).listContent, sizes).toBe((await geometry(page, p)).list);
+  expect(await endInView(page, p.panel, '[data-testid="not-local-next"]'), `starts out of view; ${sizes}`).toBe(false);
+  await page.keyboard.press("End");
+  await expect.poll(() => endInView(page, p.panel, '[data-testid="not-local-next"]'), { message: `End; ${sizes}` }).toBe(true);
+  expect(await heading(page, p), sizes).toEqual([]);
+  await closeListPanel(page, p);
+  // Previous is disabled on the first page, so Next is the only stop of the pager.
+  await openListPanel(page, p);
+  await tabThrough(page, p, "Tab", tabStops(p, p.rowButtons, ["not-local-next"]), sizes);
 });
