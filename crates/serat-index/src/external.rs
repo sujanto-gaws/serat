@@ -490,6 +490,8 @@ impl Reconciler {
                     // its row, as a rebuild gives it none. Only in a comparison: a
                     // watcher's event comes just after a download, when a virus scan
                     // may hold the file (#404).
+                    // Accepted with it: `known` is from the start, so a row the watcher
+                    // filled meanwhile goes too, until the next comparison.
                     if gone == Gone::Refused
                         && entry.kind == NoteKind::Asset
                         && known.as_ref().is_some_and(|row| !row.local)

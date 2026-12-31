@@ -28,6 +28,8 @@ struct State {
     refused: BTreeSet<String>,
     /// Online only.
     away: BTreeSet<String>,
+    /// The vault is closing: every read is stopped.
+    stopped: bool,
 }
 
 #[derive(Default)]
@@ -72,6 +74,10 @@ impl Disk {
         self.0.lock().unwrap().away.insert(at.to_owned());
     }
 
+    fn stop(&self) {
+        self.0.lock().unwrap().stopped = true;
+    }
+
     fn download(&self, at: &str) {
         self.0.lock().unwrap().away.remove(at);
     }
@@ -109,6 +115,11 @@ impl NoteSource for Disk {
                 note_kind: kind_of(at),
                 size: bytes.len() as u64,
                 mtime_ms,
+            });
+        }
+        if state.stopped {
+            return Err(VaultError::Stopped {
+                path: at.to_string(),
             });
         }
         if state.refused.contains(at.as_str()) {
@@ -508,6 +519,19 @@ fn a_refused_binary_loses_its_online_only_row_in_a_comparison_only() {
     let before = dump(&open.index);
     open.watcher(&disk, &["x.pdf"]);
     open.catch_up(&disk);
+    assert_eq!(dump(&open.index), before);
+}
+
+#[test]
+fn a_stopped_read_does_not_remove_a_downloaded_binary() {
+    let disk = disk();
+    disk.write("x.pdf", b"%PDF");
+    disk.free("x.pdf");
+    let open = built(&disk);
+    disk.download("x.pdf");
+    disk.stop();
+    let before = dump(&open.index);
+    assert_eq!(open.catch_up(&disk).removed, 0);
     assert_eq!(dump(&open.index), before);
 }
 
