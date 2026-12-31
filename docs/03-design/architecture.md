@@ -1289,7 +1289,7 @@ The command returns after step 6. The rest is the ordinary sequence of an open: 
 - **Is it the same folder?** `SeratIndexOpen` compares the root's `FileIdentity` with the open vault's before it creates or locks anything. If it differs, or the folder is not there, the state is `Unavailable` and nothing is written into the folder. Message for a different one: `the folder at this path is not the one that was opened; open the vault again`. Some remounts give the same drive a new identity. That case needs the vault reopened too, and with it #390 for unsaved text.
 - **Every try starts the watch again,** whatever the cause was. An equal identity does not show that the watch still lives, because the same drive usually returns with the same one. The vault thread does it at the top of its next turn: compare the identity, drop the old `Watcher`, start a new one on the same queue, then call `rescan_required` as after an overflow. The tree is then compared too, and nothing falls between the watch and the comparison. (That path does not read the open notes again; their saves are guarded by the hash, ADR-0016.) If the folder differs, it does neither. If the new watch cannot be started, that is reported as at an open, and the next try does it again.
 
-**The same hole exists without any try, and #394 does not close it.** If the drive goes and comes back while the index is `Ready`, the watch is dead, the index's own files were on that drive, and nothing in the application looks. That is a task of its own: notice that the folder went, say so, and on its return use the two steps above.
+**The same hole exists without any try, and #394 does not close it.** If the drive goes and comes back while the index is `Ready`, the watch is dead, the index's own files were on that drive, and nothing in the application looks. That is task #399, ruled next. **It also corrects the first bullet:** an equal `FileIdentity` was measured for two different drives, so it does not prove that the folder is the same.
 
 **Does a failed try leave anything behind that blocks the next?** *From the code: no.*
 
@@ -1337,6 +1337,108 @@ The command returns after step 6. The rest is the ordinary sequence of an open: 
   - *Linux:* no entry of `/proc/self/fd` points to `index.db`, `-wal`, `-shm` or `index.lock` of this folder, deleted ones included.
   - *Windows:* each of the files that is there can be opened with `share_mode(0)`, which Windows refuses while anyone has it open. The cause is a real handle without delete sharing, as in #389's test. The ordinary Windows job runs it.
 - **vue-frontend-dev** (`app/`), after the designer's change: the button and the palette command call `retry_index` with the store's vault id. The mark for the `still off` words is set at the press, because the first status can arrive before the reply, and is dropped if the call is rejected. Tests: the text, the selection and undo are the same after a try, with unsaved text too; a second press does no harm; `VaultNotFound` leaves the page as it is.
+
+##### When the vault folder goes away while the vault is open (ruled 2026-12-31, task #399; not built)
+
+Serves FR-VLT-01, FR-VLT-04, NFR-REL-01 and NFR-USE-02; C-02, ADR-0001, ADR-0015, ADR-0016. It is built after #394, whose steps it uses. The code was read at 3f5b0a8.
+
+**Measured** on Linux 6.18 with a small program around `notify` 8.2.0, SQLite 3.55 and mounts in a namespace of their own:
+
+| The folder | What the watch says | `FileIdentity` (device and inode) |
+|---|---|---|
+| is renamed away | One rename of the root. After that the watch **follows the folder**: a change to `a.md` in its new place is reported at the old path | gone, or that of whatever folder is put there |
+| is deleted and made again | A delete for each file and one for the root, then nothing | another one |
+| is unmounted, by force or not, and mounted again | Nothing, and nothing after the return either: the watch is dead | that of the mount point, then **the same as before** |
+| is on a drive that is replaced by a different one | (not watched) | **the same:** two ext4 images gave 1792:2 one after the other, two `tmpfs` 42:1 |
+| is on the same drive under another device number | (not watched) | another one: 1792:2, then 1793:2 |
+
+- While the index is open, an ordinary unmount is refused ("target is busy"). So the drive goes by force, by being pulled out, or by a lost network.
+- After a forced unmount the open index still accepts writes: a `DELETE` of every row succeeded and was there after the drive was mounted again.
+- Closing our index while a stranger's `index.db` stood at the same path left the stranger's files alone.
+
+**What goes wrong today, by reading.** A watcher path or a walk that finds nothing becomes a deleted row, a removed tree entry and a `Deleted` event for the open note. After `Deleted` the editor's save command writes with `base_hash: None`, and `write_atomic` first creates every missing folder. **It would write the note into the empty mount point, or into a new folder at the old path, and report it as saved.** When the drive comes back, that file is hidden under it. `.serat/` would be created there in the same way, by the index lock and by the extraction cache.
+
+**1. Rule: serat-vault says "not found" only of a folder that is still the vault's.** `Vault` holds a flag, *lost*, and the identity it was opened with. Where a read, a write or a stat is about to answer `NotFound`, and at the end of `walk` and `walk_dir`, it compares the root's identity once more. If the folder is missing or another, or the flag is set, the answer is `VaultError::Io` with `the vault folder is not there`, and the flag is set. Every function that writes makes the same check **before** it creates a folder or a temporary file. If the drive goes after that check, the temporary file or the rename fails, and that is an error too.
+
+- `Io` already means the right thing everywhere: the reconciler keeps the row (`unreadable`), a failed walk leaves a rescan owed, and the editor sends no `Deleted`. **So a note is deleted if it is not found in a folder that is still there, and only then.**
+- The file tree looks for itself, so it asks the same question before it removes an entry or sends a listing. So do `create_folder`, the `.gitignore` writer and the extraction cache.
+- Cost: one stat of a folder, under 1 µs on the test machine's local disk. On Windows it opens the folder, which is not measured; the prf03 benchmark covers the save.
+
+**2. Noticing it.** The check of rule 1 notices at the first operation. For a vault nobody is using, a thread of its own compares the identity **once a second**.
+
+- It is not the vault thread and not a command's thread, because a stat on a dead network share can hang. There is one such thread. If a check has not answered after 5 s, the state is *not answering*, and no second check is started beside it.
+- So a loss is known within about 1 s, and within about 6 s if the system hangs. Nothing here is on the keystroke path (goal 2).
+- The same method on every system. The platform's own signals are not used: Linux gave none through `notify`. On Windows `notify` 8.2.0 drops the watch with a log line at most, and on macOS it does not ask for root changes (both read in its source, not run).
+- **Not covered:** a folder that goes and comes back within one second between two checks. The watch is then dead until the next open, whose catch-up repairs the index. Nor is a drive mounted *inside* the vault covered: its notes count as deleted while it is away, and return with it. The architect also recalls that Linux does not report what another machine changes on a network share, with or without this.
+
+**3. The index while the folder is gone: it is closed, and nothing is written.** The rows stay as they are. In this order: set the flag, suspend search and pause extraction, take the handle from its slot and drop it on a thread of its own, publish `Unavailable`.
+
+- The handle is **not** closed with `close()`. That would write to a folder which may not be ours. The index is then marked unclean, and the check after the next open looks at it.
+- It is not kept either. The files of a drive that was pulled out do not work again when it returns, and a row deleted by mistake would be real (measured above).
+- A drop that hangs is recorded in `DetachedWriters` like any other, and the next open waits for it.
+- No rebuild, check or `retry_index` starts while the flag is set, and nothing creates `.serat/`. A press on *Try again* makes the check of rule 4 at once. It publishes `Opening` and then what was found, so the button does not hang.
+- The vault stays open: vault id, editor, text, undo and tree. The tree keeps its last listing.
+
+**4. The return.** While the flag is set the same thread looks once a second. **The identity does not decide whether it is the same vault. A random token does.**
+
+- When the index has its lock, serat-index writes a new random token to `.serat/session`, and the application remembers it. On return, the file must hold the same one.
+- *C-02:* the token only serves to recognise the folder within one session. Without it nothing is lost, and the user opens the vault again. §3.4 rejected a marker file for telling a moved vault from a copied one; that was a file for ever, among the user's notes. This one is in `.serat/` and means nothing after the session.
+- A second Serat session, which does not hold the lock, never writes it. It remembers the token it finds.
+
+| Found | Then |
+|---|---|
+| Same token, same identity | It is back |
+| Same token, another identity: another device number, or some network shares | It is back. The new identity replaces the old one |
+| A folder without the token, or with another | **Not ours.** Nothing is read from it or written to it. The state is *another folder*, and the search goes on, because the right drive may still come. The user can open the vault again |
+| No token was ever written (index never opened, or a vault that cannot be written) | The same: open the vault again |
+
+When it is back: clear the flag; let the vault thread start a new watch; send `rescan_required`; compare each registered note with the disk (`Editor::path_changed`), because the events it missed are gone; then steps 2 to 7 of *Trying an unavailable index again*. The whole-vault rescan finds everything that changed in between. This is not a retry on a timer: it runs once for each return, and if it fails, the user has *Try again*.
+
+**This also replaces the identity check of #394 for a folder that was lost.** Before a loss is noticed, the identity still decides, so that a user who deletes `.serat/` under an open vault can have it rebuilt.
+
+**5. A save while the folder is gone fails and says so.** It is `IpcError::Io`, so nothing new is needed in the editor: the text stays, the dot stays, #374's line says `not saved: …` with the system message `the vault folder is not there`, and #374's clock tries again 1.8 s after each failure. An attempt only looks at the flag, so it costs nothing and creates nothing. **After the return the next attempt saves by itself,** against its base, so a note that was changed meanwhile on another machine is a conflict and is not overwritten (ADR-0016). A crash meanwhile loses what was typed since the last good save, as #374 already says for `Io`. Creating a note or a folder fails in the same way.
+
+*Rejected:* a new error kind. The editor does not repeat an unknown kind, so the text would stay unsaved after the return.
+
+**6. What the front end is told.** `IndexStatus` gains an optional `vault_folder: VaultFolderProblem`, which is absent when all is well: `missing`, `not_answering` or `not_recognised`. It is sent again whenever it changes, as `extraction` is, so a reloaded page has it too. The words are frontend-designer's. States to word:
+
+| State | Must say |
+|---|---|
+| `missing` | The vault's folder is not there. What is typed stays here and is not saved. Serat goes on by itself when the folder is back. No button is needed |
+| `not_answering` | The same, but the folder's drive or network does not answer |
+| `not_recognised` | There is a folder at this path, but Serat cannot tell that it is this vault, so it does not touch it. Open the vault again |
+| Back | Nothing of its own: the ordinary opening and rebuilding words, and the not-saved line goes when the text is saved |
+| A failed save, meanwhile | The reason: the vault's folder is not there. Not "the note is no longer there" and not "deleted" |
+| Search panel, backlinks, query block | A line that points to the status bar, not "building the index" |
+| Opening or creating a note | Why it did not work (with #393) |
+
+The folder's words take the place of `Search is off; your notes are not affected`, because the second half would not be true.
+
+**7. What can be built when.**
+
+- **In Rust alone:** rules 1 to 5 and the field. Without any front-end change the user already gets `Search is off`, the details line, and `not saved: the system would not write the file` with the system message. No text is lost and nothing is written in the wrong place.
+- **Front end, outside the editor:** the strip, its panel, the search panel and the backlinks pane.
+- **Editor work, which waits for the owner's answer:** the reason in the not-saved line (`CodeMirrorEditor.vue` and its texts), and the query block's line.
+
+**8. Tests.**
+
+| Where | What |
+|---|---|
+| `cargo test`, Linux and macOS | (1) The root is renamed away, with and without an empty folder in its place. A save, a create, a `create_folder` and a cache write each fail with `Io`; the folder in its place stays empty and none is made at a missing path; rows and tree are unchanged; no `Deleted` is sent. (2) It is renamed back: the index is `Ready`, a note changed meanwhile is found, a later change from outside is found, the pending save succeeds, and the vault id is the same. (3) A note changed meanwhile that also has unsaved text: a conflict. (4) The root is deleted: rows stay. One note deleted in a root that is there: its row goes and `Deleted` is sent. (5) A folder with the wrong token or none: `not_recognised`, untouched. (6) A changed identity through a test hook, with the right token: back |
+| The same, on every system, through test hooks | (7) The check hangs: `not_answering` after 5 s, typing and other commands still answer, no second thread. (8) The folder goes in the middle of a walk: no row is removed. (9) *Try again* meanwhile: the state leaves `Unavailable` and comes back |
+| Linux CI, a step with `sudo unshare -m` | (10) An ext4 image: forced unmount and the same image again, on the same and on another loop device; then a different image with the same identity. This is the only test of a watch that dies without a word |
+| Windows, elevated, in the machine-checks job | (11) A virtual disk mounted in a folder, detached and attached again. (12) A share on the runner itself, stopped and started. Whether the runner allows both is not verified |
+| `cargo test` on Windows | (1) to (6) as far as Windows renames a root with an open index in it. The architect recalls that it refuses. Then the index is closed first, or the hook is used |
+| By hand | A USB drive pulled out and put back, in the same and in another port, on Windows, macOS and Linux; a real network share that is cut off, with a hanging check; sleep and wake |
+
+Each of (1) to (6) must fail without its rule. For (1) that is the test that the note is *not* written into the empty folder.
+
+**Briefs for task #399.**
+
+- **rust-core-dev** (`crates/serat-vault`, `crates/serat-index`, `crates/serat-extract`): the flag and the check of rule 1 in the one place that makes `NotFound`, at the end of both walks, and before every write; a way to clear the flag with a new identity; `.serat/session`, written once the lock is held; the check in the extraction cache before it creates a folder. Tests 1, 4 and 8.
+- **tauri-app-dev** (`crates/serat-app`, `contracts/ipc.rs`), after that: the checking thread, the order of rule 3, the return, the check in the file tree and in `create_folder`, `retry_index` meanwhile, the field. Close, switch and window close end the thread without waiting for a check that hangs. Tests 2, 3, 5, 6, 7 and 9, and prf03 with the check in.
+- **test-engineer:** tests 10 to 12 and the list by hand.
+- **frontend-designer:** the states above. Then **vue-frontend-dev:** strip and panes. The editor's part is held.
 
 ##### Which vault an event belongs to (task #79)
 
@@ -2075,6 +2177,7 @@ A path in the Where column marked *(planned)* names a repo-ready file **that is 
 | Creating a note or folder: a note through `write_file` with `base_hash: None` (the only use ADR-0016 leaves it), a name unique in its folder chosen by the front end (a clash is `StaleHash`, never an overwrite); a folder through `create_folder` (one directory, parent must exist, idempotent, T-07's `VaultPath` boundary, ignored directories refused); both appear in the tree through ADR-0015's live `Upsert`, with no rebuild or rescan | ADR-0016 §2, ADR-0015 §2, contracts/ipc.rs (`write_file`, `create_folder`), threat-model.md T-07 | FR-VLT-11, C-01, NFR-CMP-01 |
 | Extraction state in `IndexStatus.extraction` (additive; `on`, `off` or `unavailable` with a reason) and the queue's start, stop and cache clean-up (task #294) | §7.5, `contracts/ipc.rs` `ExtractionStatus`, `ui/index-state-copy.md` | FR-BIN-07, FR-BIN-10, NFR-PRF-09, NFR-REL-03, NFR-USE-03 |
 | Trying an unavailable index again without reopening the vault: command `retry_index` (task #394; not built) | §3.4 *Trying an unavailable index again*, ADR-0001, ADR-0012, ADR-0015 §2, `ui/index-state-copy.md` | FR-VLT-04, NFR-REL-01, NFR-REL-02, NFR-USE-02 |
+| The vault folder goes away while the vault is open: no "not found" and no write unless the folder is the vault's, a check once a second, the index closed, the return recognised by a token (task #399; not built) | §3.4 *When the vault folder goes away while the vault is open*, ADR-0001, ADR-0015, ADR-0016 | FR-VLT-01, FR-VLT-04, NFR-REL-01, NFR-USE-02 |
 | Cold-start path and phase budgets       | §3.4                       | NFR-PRF-01, FR-VLT-01                                                         |
 | Which vault an event belongs to: `BootInfo::vault_id` at launch, event `vault://opened` before any other event for a later open (task #79) | §3.4 *Which vault an event belongs to*, contracts/ipc.rs (`BootInfo`, `VAULT_OPENED_EVENT`), ADR-0012, ADR-0015, ADR-0016 | FR-VLT-01, FR-VLT-04, FR-VLT-05, NFR-REL-01 |
 | Search over text extracted from binaries: a locator on the hit, one ranked list, and what opening a hit does (built in serat-index and serat-app, #363; the front end is #364) | §4.5 *Ruling (task #363)*, contracts/ipc.rs `HitLocation`, `Locator` | FR-NAV-08, FR-BIN-05, FR-BIN-06, FR-BIN-19, US-05, US-20 |
