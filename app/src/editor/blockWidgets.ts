@@ -38,6 +38,7 @@ import { assetUrl, isImageTarget } from "@/editor/assetUrl";
 export { isImageTarget };
 import { hasResolutionEffect, innerOfLinkNode, linkKey, parseLinkInner, resolutionsField } from "@/editor/linkState";
 import { linkNodeAt } from "@/editor/links";
+import { appendLinked, ignoresLink } from "@/editor/follow";
 import {
   calloutFences,
   calloutFolded,
@@ -132,7 +133,7 @@ class TableWidget extends WidgetType {
     return JSON.stringify(this.model) === JSON.stringify(other.model);
   }
 
-  toDOM(): HTMLElement {
+  toDOM(view?: EditorView): HTMLElement {
     const table = document.createElement("table");
     table.className = "serat-table-widget";
     if (this.model.header.length > 0) {
@@ -140,7 +141,7 @@ class TableWidget extends WidgetType {
       const tr = document.createElement("tr");
       for (const cell of this.model.header) {
         const th = document.createElement("th");
-        th.textContent = cell;
+        appendLinked(th, cell, view, table);
         tr.appendChild(th);
       }
       thead.appendChild(tr);
@@ -151,7 +152,7 @@ class TableWidget extends WidgetType {
       const tr = document.createElement("tr");
       for (const cell of row) {
         const td = document.createElement("td");
-        td.textContent = cell;
+        appendLinked(td, cell, view, table);
         tr.appendChild(td);
       }
       tbody.appendChild(tr);
@@ -160,8 +161,8 @@ class TableWidget extends WidgetType {
     return table;
   }
 
-  ignoreEvent(): boolean {
-    return false; // clicking a cell should still be able to move the cursor there
+  ignoreEvent(event: Event): boolean {
+    return ignoresLink(event); // elsewhere, a click moves the cursor into the cell
   }
 }
 
@@ -349,12 +350,12 @@ const calloutBlocks = new WeakMap<HTMLElement, Array<[QueryWidget, HTMLElement]>
 
 /** Text nodes and <br>, no HTML parsing at all: full inline-Markdown rendering inside a callout body is
  * split-preview's job for now, the same trade-off `readTableModel` documents for table cells. */
-function appendLines(body: HTMLElement, lines: string[]): void {
+function appendLines(body: HTMLElement, lines: string[], view: EditorView | undefined, root: HTMLElement): void {
   const text = lines.join("\n").trim();
   if (text === "") return;
   text.split("\n").forEach((line, index) => {
     if (index > 0) body.appendChild(document.createElement("br"));
-    body.appendChild(document.createTextNode(line));
+    appendLinked(body, line, view, root);
   });
 }
 
@@ -448,7 +449,7 @@ class CalloutWidget extends WidgetType {
     title.className = "serat-callout-title";
     const titleText = document.createElement("span");
     titleText.className = "serat-callout-title-text";
-    titleText.textContent = this.header.title;
+    appendLinked(titleText, this.header.title, view, container);
 
     let body: HTMLElement | null = null;
     if (this.lines > 0) {
@@ -462,13 +463,13 @@ class CalloutWidget extends WidgetType {
       const lines = this.bodyText.split("\n");
       let next = 0;
       for (const fence of this.queries?.fences ?? []) {
-        appendLines(body, lines.slice(next, fence.first));
+        appendLines(body, lines.slice(next, fence.first), view, container);
         const slot = document.createElement("div");
         slot.className = "serat-callout-query";
         body.appendChild(slot);
         next = fence.last + 1;
       }
-      appendLines(body, lines.slice(next));
+      appendLines(body, lines.slice(next), view, container);
     }
 
     if (this.foldable && body) {
@@ -537,6 +538,7 @@ class CalloutWidget extends WidgetType {
     const target = event.target instanceof Element ? event.target : null;
     if (!target) return false;
     if (target.closest(".serat-query")) return queryIgnores(event);
+    if (ignoresLink(event)) return true;
     // Inside the glyph box the widget owns the event; everywhere else the caret lands in the block and the
     // source is revealed (FR-EDT-02).
     if (target.closest(`.${GLYPH_CLASS}`)) return true;

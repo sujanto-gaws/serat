@@ -34,7 +34,7 @@ import { ChangeSet, Compartment, EditorState, type Extension, Prec, type Text, T
 import { EditorView, placeholder } from "@codemirror/view";
 
 import type { CommandRegistry } from "@/editor/commands";
-import { buildEditorExtensions, createEditorCommandRegistry, editorScrollExtensions } from "@/editor/codemirrorSetup";
+import { buildEditorExtensions, createEditorCommandRegistry, detectPlatform, editorScrollExtensions } from "@/editor/codemirrorSetup";
 import { EditorBuffer, type SaveOutcome } from "@/editor/buffer";
 import { seratMarkdown } from "@/editor/markdownLanguage";
 import Preview from "@/editor/Preview.vue";
@@ -51,6 +51,7 @@ import type { ExternalChange } from "@/ipc/generated/ExternalChange";
 import { LinkResolver } from "@/editor/linkResolver";
 import { linkExtensions, linkNodeAt } from "@/editor/links";
 import { parseLinkInner, refreshLinks } from "@/editor/linkState";
+import { followExtensions, installDoubleClickGuard, setArrival, type FollowHost, type LinkRef } from "@/editor/follow";
 import { focusQueryResult, queryHost, type QueryHost } from "@/editor/queryBlock";
 import { chordMatches } from "@/editor/commands";
 import { QueryRunner } from "@/editor/queryRunner";
@@ -107,7 +108,6 @@ const emit = defineEmits<{
   "save-lost": [path: string];
   "dirty-changed": [dirty: boolean];
   "toggle-live-preview": [];
-  "wikilink-click": [target: string];
   "external-link-click": [url: string];
   /** A link in a query result was activated: the host opens the file, at `subpath` (`Heading`) if set. */
   "open-note": [path: string, subpath: string | null];
@@ -148,6 +148,8 @@ const dirty = ref(false);
 /** The split-preview pane's input. Holds the immutable `Text` snapshot (shallow: never proxied), not a string:
  * stringifying per keystroke cost O(doc) in every mode (#171, NFR-PRF-02). `Preview` stringifies after its debounce. */
 const previewSource = shallowRef<string | Text>("");
+/** Where the split preview is to stand: set by a followed link, cleared by another note. */
+const previewPlace = shallowRef<{ subpath: string | null } | null>(null);
 /** True only while `loadNote`/`setText` replace the whole state — that must
  * not be recorded as a pending edit against the fresh buffer it accompanies,
  * or the note would be "dirty" the instant it opens. */
@@ -731,15 +733,49 @@ const queryBlocks: QueryHost = {
   actions: {
     resolveLinks: (fromPath, targets) => resolver.resolve(fromPath, targets),
     openPath: (path) => emit("open-note", path, null),
-    openLink: (target, fromPath) => {
-      void (async () => {
-        const [answer] = fromPath ? await resolver.resolve(fromPath, [target]) : [];
-        const { subpath } = parseLinkInner(target);
-        if (answer?.path) emit("open-note", answer.path, subpath);
-        else emit("follow-link", { target, subpath, path: null, subpathFound: null, isEmbed: false });
-      })();
-    },
+    openLink: (target) => void followWiki(target, false, (path, subpath) => emit("open-note", path, subpath)),
   },
+};
+
+/** Only the latest follow counts: an earlier one that answers late moves nothing. */
+let followSeq = 0;
+
+/** Resolves a wikilink written in the open note and hands the host what it leads to (FR-EDT-03, FR-NAV-04). */
+async function followWiki(
+  target: string,
+  isEmbed: boolean,
+  found?: (path: string, subpath: string | null) => void,
+  onNothing?: () => void,
+): Promise<void> {
+  const source = buffer?.path ?? null;
+  const seq = ++followSeq;
+  const { note, subpath } = parseLinkInner(target);
+  // `[[#Heading]]` names the note it is written in: nothing to ask.
+  const here = note === "" && subpath !== null ? source : null;
+  const [answer] = here === null && source ? await resolver.resolve(source, [target]) : [];
+  // Another follow, or another note opened meanwhile, has the pane.
+  // The links of a note under the compare view do nothing (it is inert, but a gesture can have preceded it).
+  if (seq !== followSeq || (buffer?.path ?? null) !== source || comparing.value) return;
+  const path = here ?? answer?.path ?? null;
+  if (path !== null && found) return found(path, subpath);
+  emit("follow-link", {
+    target,
+    subpath,
+    path,
+    subpathFound: answer?.subpath_found ?? null,
+    isEmbed,
+    ...(source !== null && here === null && !answer ? { failed: true } : {}),
+    // Before the index is ready the answer knows notes only.
+    ...(answer && path === null && answer.via === "tree" && /\.(?!md$)[a-z0-9]{1,8}$/i.test(note) ? { notesOnly: true } : {}),
+  });
+  if (answer && path === null) onNothing?.();
+}
+
+const followHostForEditor: FollowHost = {
+  mac: detectPlatform() === "mac",
+  getPath: () => buffer?.path ?? null,
+  resolve: (from, targets) => resolver.resolve(from, targets),
+  follow: (ref: LinkRef, onNothing) => void followWiki(ref.target, ref.isEmbed, undefined, onNothing),
 };
 let unlistenExternal: (() => void) | null = null;
 let unlistenClosing: (() => void) | null = null;
@@ -753,6 +789,10 @@ export interface FollowLinkTarget {
   path: string | null;
   subpathFound: boolean | null;
   isEmbed: boolean;
+  /** The request was not answered. */
+  failed?: boolean;
+  /** A file that was looked for before the index was ready, when only notes are known. */
+  notesOnly?: boolean;
 }
 
 /** Mod-Enter: a wikilink/embed under the cursor is resolved and handed to the
@@ -762,17 +802,7 @@ function followLinkUnderCursor(v: EditorView): boolean {
   const pos = v.state.selection.main.head;
   const node = linkNodeAt(v.state, pos);
   if (node) {
-    const source = buffer?.path ?? null;
-    void (async () => {
-      const [answer] = source ? await resolver.resolve(source, [node.link.target]) : [];
-      emit("follow-link", {
-        target: node.link.target,
-        subpath: node.link.subpath,
-        path: answer?.path ?? null,
-        subpathFound: answer?.subpath_found ?? null,
-        isEmbed: node.isEmbed,
-      });
-    })();
+    void followWiki(node.link.target, node.isEmbed);
     return true;
   }
   for (let n: ReturnType<ReturnType<typeof syntaxTree>["resolveInner"]> | null = syntaxTree(v.state).resolveInner(pos, -1); n; n = n.parent) {
@@ -869,6 +899,7 @@ function buildExtensions(livePreview: boolean): Extension[] {
     modeCompartment.of(modeClass(livePreview ? "live" : "source")),
     ...typographyExtensions(),
     ...linkExtensions({ ipc: props.linkIpc, resolver, getSourcePath: () => buffer?.path ?? null }),
+    ...followExtensions(followHostForEditor),
     keymapCompartment.of(buildEditorExtensions(registry)),
     EditorView.lineWrapping,
     ...editorScrollExtensions(), // NFR-PRF-02: CM owns the scroll; see codemirrorSetup.ts
@@ -893,6 +924,9 @@ function buildExtensions(livePreview: boolean): Extension[] {
     ...(props.placeholder ? [placeholder(props.placeholder)] : []),
   ];
 }
+
+const removeDoubleClickGuard = installDoubleClickGuard();
+onBeforeUnmount(removeDoubleClickGuard);
 
 onMounted(() => {
   if (!host.value) {
@@ -1018,6 +1052,7 @@ function replaceState(text: string): void {
     suppressChangeTracking = false;
   }
   previewSource.value = view.state.doc;
+  previewPlace.value = { subpath: null }; // another note: its top
 }
 
 /**
@@ -1166,6 +1201,13 @@ function revealOffset(offset: number, focus = true, scrollTo = offset): void {
   if (focus) view.focus();
 }
 
+/** The place a followed link names (lines of `[from, to]`) is marked for a moment, and the split preview shows
+ * it too. */
+function arrive(from: number, to: number, subpath: string): void {
+  view?.dispatch({ effects: setArrival.of({ from, to }) });
+  previewPlace.value = { subpath };
+}
+
 async function triggerSave(): Promise<SaveOutcome | null> {
   return performSave(true);
 }
@@ -1178,6 +1220,7 @@ defineExpose({
   focus,
   insertAtCursor,
   revealOffset,
+  arrive,
   loadNote,
   /** The disk version the buffer is a patch against: not the one `loadNote` was given if it kept the buffer. */
   baseHash: () => buffer?.baseHash ?? null,
@@ -1241,7 +1284,9 @@ defineExpose({
       :inert="underCompare"
       :source="previewSource"
       :embeds="previewEmbeds"
-      @wikilink-click="(t) => emit('wikilink-click', t)"
+      :place="previewPlace"
+      :links="followHostForEditor"
+      @wikilink-click="(t) => followHostForEditor.follow({ kind: 'wiki', target: t, isEmbed: false })"
       @external-link-click="(u) => emit('external-link-click', u)"
     />
   </div>

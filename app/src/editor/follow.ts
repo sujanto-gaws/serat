@@ -1,0 +1,453 @@
+// Following a link by mouse and keyboard (tasks #439, #440; FR-EDT-02, FR-EDT-03, FR-NAV-04, NFR-USE-01,
+// NFR-SEC-01; US-02, US-03; editor.md, "Following a link"). The rule: what is drawn as a link opens on a
+// click; raw text is text, and takes `⌘` / `Ctrl`+click.
+//
+// This module decides what a gesture means and where the link is. It resolves nothing and opens nothing: that
+// is the `FollowHost`'s. Nothing here runs on the input path (NFR-PRF-02): every handler is a pointer, focus or
+// modifier-key event, and the one state field returns at once while no arrival mark stands.
+
+import { Facet, StateEffect, StateField, type Extension } from "@codemirror/state";
+import { Decoration, EditorView, ViewPlugin, type DecorationSet } from "@codemirror/view";
+
+import { linkNodeAt } from "@/editor/links";
+import { parseLinkInner } from "@/editor/linkState";
+import { seratMarkdown } from "@/editor/markdownLanguage";
+import { selectedLineNumbers } from "@/editor/reveal";
+import { escapeUntrusted } from "@/refused/refusedText";
+import type { LinkResolution } from "@/ipc/generated/LinkResolution";
+
+/** A link as written: `target` is the text of `[[..]]` before the `|`. */
+export type LinkRef = { kind: "wiki"; target: string; isEmbed: boolean };
+
+/** What the editor's component does for the links of its note. */
+export interface FollowHost {
+  mac: boolean;
+  getPath(): string | null;
+  resolve(from: string, targets: string[]): Promise<LinkResolution[]>;
+  /** Follows `ref`, written in the open note. `onNothing` runs when there turns out to be no such note. */
+  follow(ref: LinkRef, onNothing?: () => void): void;
+}
+
+export const followHost = Facet.define<FollowHost, FollowHost | null>({ combine: (values) => values[0] ?? null });
+
+// ---------------------------------------------------------------------------
+// Gestures
+// ---------------------------------------------------------------------------
+
+/** A press that moves further than this is a drag: it selects and opens nothing. */
+const DRAG_PX = 4;
+
+export const modHeld = (event: MouseEvent | KeyboardEvent, mac: boolean): boolean => (mac ? event.metaKey : event.ctrlKey);
+
+const moved = (from: MouseEvent, to: MouseEvent): boolean =>
+  Math.hypot(to.clientX - from.clientX, to.clientY - from.clientY) > DRAG_PX;
+
+/** The document position under the pointer, or `fallback` where the view cannot say. */
+function posUnder(view: EditorView, event: MouseEvent, fallback: number): number {
+  try {
+    return view.posAtCoords({ x: event.clientX, y: event.clientY }, false) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+/**
+ * A primary press on a link that may open: nothing moves yet. Moved more than `DRAG_PX` it becomes a
+ * selection from the press point, followed until the button comes up; released where it was, `release` runs.
+ */
+export function press(view: EditorView, down: MouseEvent, anchor: number, release: ((up: MouseEvent) => void) | null): void {
+  const root = down.view ?? window;
+  let dragged = false;
+  let from = anchor;
+  const move = (event: MouseEvent): void => {
+    if ((event.buttons & 1) === 0) return stop();
+    if (!dragged && !moved(down, event)) return;
+    if (!dragged) {
+      dragged = true;
+      from = posUnder(view, down, anchor);
+      view.focus();
+    }
+    view.dispatch({ selection: { anchor: from, head: posUnder(view, event, from) }, scrollIntoView: true, userEvent: "select.pointer" });
+  };
+  const up = (event: MouseEvent): void => {
+    if (event.button !== 0) return;
+    stop();
+    if (!dragged && !moved(down, event)) release?.(event);
+  };
+  const stop = (): void => {
+    root.removeEventListener("mousemove", move, true);
+    root.removeEventListener("mouseup", up, true);
+  };
+  root.addEventListener("mousemove", move, true);
+  root.addEventListener("mouseup", up, true);
+}
+
+/** Set by a click that followed a link: the second press of a double click then does nothing, in whatever
+ * has opened under the pointer. */
+let followedByClick = false;
+
+export function clickFollowed(): void {
+  followedByClick = true;
+}
+
+function swallowSecondClick(event: MouseEvent): void {
+  if (event.detail > 1 && followedByClick) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    return;
+  }
+  followedByClick = false;
+}
+
+/** Installed once per editor; returns its removal. */
+export function installDoubleClickGuard(): () => void {
+  window.addEventListener("mousedown", swallowSecondClick, true);
+  return () => window.removeEventListener("mousedown", swallowSecondClick, true);
+}
+
+// ---------------------------------------------------------------------------
+// Links in the editor's text
+// ---------------------------------------------------------------------------
+
+interface TextLink {
+  from: number;
+  to: number;
+  ref: LinkRef;
+}
+
+const LINK_CLASSES = ".serat-wikilink, .serat-link-resolved, .serat-link-unresolved, .serat-marker";
+
+/** The link the pointer is on, read from what is highlighted as one: past a line's end is no link. */
+function linkUnder(view: EditorView, target: EventTarget | null): (TextLink & { element: Element }) | null {
+  const element = target instanceof Element ? target.closest(LINK_CLASSES) : null;
+  if (!element || !view.contentDOM.contains(element)) return null;
+  const node = linkNodeAt(view.state, view.posAtDOM(element));
+  if (!node) return null;
+  return { element, from: node.from, to: node.to, ref: { kind: "wiki", target: node.link.target, isEmbed: node.isEmbed } };
+}
+
+/** Drawn: its markers are hidden (live preview, on a line the selection does not touch). */
+function drawn(view: EditorView, from: number): boolean {
+  if (!view.dom.classList.contains("serat-live")) return false;
+  const selected = selectedLineNumbers(view.state.doc, view.state.selection.ranges);
+  return !selected.has(view.state.doc.lineAt(from).number);
+}
+
+/** The mouse on the editor's own text. `Shift`, `Alt`, the middle and right buttons keep their meanings. */
+function onMouseDown(event: MouseEvent, view: EditorView): boolean {
+  const host = view.state.facet(followHost);
+  if (!host || event.button !== 0 || event.shiftKey || event.altKey || event.detail > 1) return false;
+  const link = linkUnder(view, event.target);
+  if (!link) return false;
+  if (!modHeld(event, host.mac) && !drawn(view, link.from)) return false;
+  const under = posUnder(view, event, -1);
+  const at = under >= link.from && under <= link.to ? under : view.posAtDOM(link.element);
+  const doc = view.state.doc;
+  press(view, event, at, (up) => {
+    // A listener on the window is told the shadow host; the path keeps the element itself.
+    if (linkUnder(view, up.composedPath()[0] ?? null)?.from !== link.from) return;
+    clickFollowed();
+    // A link to nothing is not opened: the caret lands in it, which reveals it for correction.
+    host.follow(link.ref, () => {
+      if (view.state.doc !== doc) return;
+      view.dispatch({ selection: { anchor: at }, userEvent: "select.pointer" });
+      view.focus();
+    });
+  });
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Tooltip and pointer
+// ---------------------------------------------------------------------------
+
+/** The words of a wikilink's tooltip (editor.md, the table). All of it is escaped as untrusted text. */
+export function wikiTooltip(target: string, answer: LinkResolution | undefined): string | null {
+  if (!answer) return null;
+  const { note, subpath } = parseLinkInner(target);
+  if (answer.path === null) return `No note named \u201C${escapeUntrusted(note || target)}\u201D`;
+  const path = escapeUntrusted(answer.path);
+  if (subpath === null) return path;
+  const named = escapeUntrusted(subpath);
+  if (answer.subpath_found === false) {
+    return `${path} has no ${subpath.startsWith("^") ? "block" : "heading"} \u201C${named}\u201D`;
+  }
+  return `${path} \u203A ${named}`;
+}
+
+/** The tooltip of `ref` and whether it opens anything. */
+export async function describeLink(host: FollowHost, ref: LinkRef): Promise<{ text: string; opens: boolean } | null> {
+  const from = host.getPath();
+  if (from === null) return null;
+  const [answer] = await host.resolve(from, [ref.target]);
+  const text = wikiTooltip(ref.target, answer);
+  return text === null ? null : { text, opens: answer!.path !== null };
+}
+
+/** Hover: the tooltip and the pointer go on `.cm-editor`, which CodeMirror does not watch for changes. */
+const hover = ViewPlugin.fromClass(
+  class {
+    private over: (TextLink & { element: Element }) | null = null;
+    private mod = false;
+    private opens = false;
+    private seq = 0;
+
+    constructor(private readonly view: EditorView) {
+      window.addEventListener("keydown", this.key);
+      window.addEventListener("keyup", this.key);
+      window.addEventListener("blur", this.forget);
+    }
+
+    move(event: MouseEvent): void {
+      const host = this.view.state.facet(followHost);
+      if (!host) return;
+      this.mod = modHeld(event, host.mac);
+      const link = linkUnder(this.view, event.target);
+      if (link?.element === this.over?.element) return this.show();
+      this.clear();
+      if (!link) return;
+      this.over = link;
+      const seq = ++this.seq;
+      void describeLink(host, link.ref).then((told) => {
+        if (seq !== this.seq || !told) return;
+        const hint = told.opens && !drawn(this.view, link.from) ? `\n${host.mac ? "\u2318-click" : "Ctrl+click"} to open` : "";
+        this.view.dom.title = told.text + hint;
+        this.opens = told.opens;
+        this.show();
+      });
+    }
+
+    private show(): void {
+      if (!this.over) return;
+      const open = drawn(this.view, this.over.from) || this.mod;
+      this.view.dom.setAttribute("data-serat-link", this.opens && open ? "open" : "text");
+    }
+
+    clear(): void {
+      this.over = null;
+      this.opens = false;
+      this.seq += 1;
+      this.view.dom.removeAttribute("title");
+      this.view.dom.removeAttribute("data-serat-link");
+    }
+
+    private key = (event: KeyboardEvent): void => {
+      if (!this.over || (event.key !== "Control" && event.key !== "Meta")) return;
+      const host = this.view.state.facet(followHost);
+      this.mod = !!host && modHeld(event, host.mac);
+      this.show();
+    };
+
+    private forget = (): void => {
+      this.mod = false;
+      this.show();
+    };
+
+    destroy(): void {
+      window.removeEventListener("keydown", this.key);
+      window.removeEventListener("keyup", this.key);
+      window.removeEventListener("blur", this.forget);
+    }
+  },
+  {
+    eventHandlers: {
+      mouseover(event) {
+        this.move(event);
+      },
+      mousemove(event) {
+        this.move(event);
+      },
+      mouseleave() {
+        this.clear();
+      },
+    },
+  },
+);
+
+// ---------------------------------------------------------------------------
+// The arrival mark
+// ---------------------------------------------------------------------------
+
+/** How long the target of a followed link stays marked. */
+export const ARRIVAL_MS = 1500;
+
+/** The lines of `[from, to]`, or null to take the mark down. */
+export const setArrival = StateEffect.define<{ from: number; to: number } | null>();
+
+const arrivalLine = Decoration.line({ class: "serat-arrival" });
+
+const arrivalField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(value, tr) {
+    for (const effect of tr.effects) {
+      if (!effect.is(setArrival)) continue;
+      if (effect.value === null) return Decoration.none;
+      const { doc } = tr.state;
+      const lines = [];
+      for (let n = doc.lineAt(effect.value.from).number, end = doc.lineAt(effect.value.to).number; n <= end; n++) {
+        lines.push(arrivalLine.range(doc.line(n).from));
+      }
+      return Decoration.set(lines);
+    }
+    // Typing or a click removes it at once.
+    if (value !== Decoration.none && (tr.docChanged || tr.isUserEvent("select.pointer"))) return Decoration.none;
+    return value;
+  },
+  provide: (field) => EditorView.decorations.from(field),
+});
+
+const arrivalTimer = ViewPlugin.fromClass(
+  class {
+    private timer: ReturnType<typeof setTimeout> | null = null;
+    constructor(private readonly view: EditorView) {}
+    update(update: import("@codemirror/view").ViewUpdate): void {
+      for (const tr of update.transactions) {
+        if (!tr.effects.some((e) => e.is(setArrival) && e.value !== null)) continue;
+        if (this.timer) clearTimeout(this.timer);
+        this.timer = setTimeout(() => this.view.dispatch({ effects: setArrival.of(null) }), ARRIVAL_MS);
+      }
+    }
+    destroy(): void {
+      if (this.timer) clearTimeout(this.timer);
+    }
+  },
+);
+
+// ---------------------------------------------------------------------------
+// Links drawn inside widgets (table cells, callouts)
+// ---------------------------------------------------------------------------
+
+const parser = seratMarkdown().language.parser;
+
+interface WrittenLink {
+  from: number;
+  to: number;
+  ref: LinkRef;
+  label: string;
+}
+
+/** The links of a widget's text, which is shown without any other inline rendering. */
+export function linksIn(text: string): WrittenLink[] {
+  if (!text.includes("[[")) return [];
+  const found: WrittenLink[] = [];
+  parser.parse(text).iterate({
+    enter(node) {
+      if (node.name !== "SeratWikiLink") return;
+      const parsed = parseLinkInner(text.slice(node.from + 2, node.to - 2));
+      const ref: LinkRef = { kind: "wiki", target: parsed.target, isEmbed: false };
+      found.push({ from: node.from, to: node.to, ref, label: parsed.display ?? parsed.target });
+    },
+  });
+  return found;
+}
+
+/**
+ * Appends `text` to `parent` with its links drawn as links. `root` is the widget, whose place in the note is
+ * asked at the moment of a gesture (a widget outlives edits above it).
+ */
+export function appendLinked(parent: Node, text: string, view: EditorView | undefined, root: HTMLElement): void {
+  const host = view?.state.facet(followHost);
+  const links = host ? linksIn(text) : [];
+  if (!view || !host || links.length === 0) {
+    parent.appendChild(document.createTextNode(text));
+    return;
+  }
+  let at = 0;
+  for (const link of links) {
+    if (link.from > at) parent.appendChild(document.createTextNode(text.slice(at, link.from)));
+    parent.appendChild(widgetLink(view, host, root, link.ref, link.label, text.slice(link.from, link.to)));
+    at = link.to;
+  }
+  if (at < text.length) parent.appendChild(document.createTextNode(text.slice(at)));
+}
+
+function widgetLink(view: EditorView, host: FollowHost, root: HTMLElement, ref: LinkRef, label: string, raw: string): HTMLElement {
+  const a = document.createElement("a");
+  a.className = "serat-widget-link";
+  a.href = "#";
+  a.draggable = false;
+  a.textContent = label;
+  /** Where the link is written: its first occurrence from the widget's start. */
+  const source = (): number => {
+    const start = view.posAtDOM(root);
+    const at = view.state.sliceDoc(start, Math.min(view.state.doc.length, start + 20_000)).indexOf(raw);
+    return start + Math.max(at, 0);
+  };
+  let down: MouseEvent | null = null;
+  a.addEventListener("mousedown", (event) => {
+    down = event;
+    if (event.button !== 0 || event.shiftKey || event.altKey) return; // theirs: see `ignoresLink`
+    event.preventDefault();
+    press(view, event, source(), null);
+  });
+  a.addEventListener("click", (event) => {
+    event.preventDefault(); // never a navigation, and never the opener plugin's own handling of it
+    const from = down;
+    down = null;
+    if (event.button !== 0 || event.shiftKey || event.altKey || event.detail > 1) return;
+    if (event.detail > 0 && from && moved(from, event)) return;
+    if (event.detail > 0) clickFollowed();
+    const doc = view.state.doc;
+    host.follow(ref, () => {
+      if (view.state.doc !== doc) return;
+      view.dispatch({ selection: { anchor: source() + 2 }, userEvent: "select.pointer" });
+      view.focus();
+    });
+  });
+  a.addEventListener("auxclick", (event) => event.preventDefault());
+  const describe = (): void => {
+    void describeLink(host, ref).then((told) => {
+      if (told) a.title = told.text;
+    });
+  };
+  a.addEventListener("mouseenter", describe);
+  a.addEventListener("focus", describe);
+  // At rest: a link to nothing, or to a heading that is not there, never looks sound.
+  const from = host.getPath();
+  if (from !== null) {
+    void host.resolve(from, [ref.target]).then(([answer]) => {
+      a.classList.toggle("serat-widget-missing", answer?.path === null);
+      a.classList.toggle("serat-widget-missing-part", !!answer?.path && answer.subpath_found === false);
+    });
+  }
+  return a;
+}
+
+/** For a widget's `ignoreEvent`: the events of its links are theirs, except those that keep an editor meaning. */
+export function ignoresLink(event: Event): boolean {
+  const target = event.target instanceof Element ? event.target.closest("a.serat-widget-link") : null;
+  if (!target) return false;
+  if (event instanceof MouseEvent) return !event.shiftKey && !event.altKey;
+  return true;
+}
+
+const followTheme = EditorView.baseTheme({
+  '&[data-serat-link="open"] .cm-content, &[data-serat-link="open"] .cm-content *': { cursor: "pointer" },
+  '&[data-serat-link="open"] .serat-link-resolved:hover, &[data-serat-link="open"] .serat-link-resolved:hover *': {
+    textDecorationColor: "currentColor",
+  },
+  ".serat-arrival": {
+    background: "var(--serat-surface-selected)",
+    boxShadow: "inset 2px 0 0 var(--serat-accent-interactive)",
+  },
+  ".serat-widget-link": {
+    color: "var(--serat-text-link)",
+    textDecoration: "underline",
+    textDecorationThickness: "1px",
+    textUnderlineOffset: "0.2em",
+    cursor: "pointer",
+  },
+  ".serat-widget-link.serat-widget-missing": {
+    color: "var(--serat-unresolved-link)",
+    textDecorationStyle: "dotted",
+    cursor: "text",
+  },
+  ".serat-widget-link.serat-widget-missing-part": {
+    textDecorationStyle: "dashed",
+    textDecorationColor: "var(--serat-accent-secondary)",
+  },
+});
+
+export function followExtensions(host: FollowHost): Extension[] {
+  return [followHost.of(host), EditorView.domEventHandlers({ mousedown: onMouseDown }), hover, arrivalField, arrivalTimer, followTheme];
+}

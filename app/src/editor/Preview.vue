@@ -34,7 +34,9 @@ import "@/hydrate/onlineEmbed.css";
 import type { Text } from "@codemirror/state";
 import { onBeforeUnmount, ref, watch } from "vue";
 
+import { clickFollowed, describeLink, type FollowHost } from "@/editor/follow";
 import { chunkMarkdownSource, renderMarkdownToFragment } from "@/editor/preview";
+import { plainHeadingText } from "@/overlays/headingTarget";
 import { mountEmbed, probeEmbed, type MountedEmbed } from "@/hydrate/onlineEmbed";
 
 const props = defineProps<{
@@ -48,6 +50,10 @@ const props = defineProps<{
   /** ms after the last change before a re-render starts (§9.3: 150ms). */
   debounceMs?: number;
   embeds?: PreviewEmbeds;
+  /** Where to stand after the next render: the top, or the heading or block a followed link names. */
+  place?: { subpath: string | null } | null;
+  /** For the tooltips of wikilinks. */
+  links?: FollowHost;
 }>();
 
 const emit = defineEmits<{
@@ -110,6 +116,9 @@ async function renderNow(input: string | Text): Promise<void> {
     const spans = Array.from(rendered[index].querySelectorAll<HTMLElement>("[data-embed-placeholder]"));
     container.value.appendChild(rendered[index]);
     for (const span of spans) void decorateEmbed(span, token);
+    // A dragged link would be a drag of its address, not a selection from where it was pressed.
+    for (const a of container.value.querySelectorAll("a")) a.draggable = false;
+    standAtPlace();
     index += 1;
     if (index < rendered.length) {
       idleSchedule(appendNext);
@@ -117,6 +126,40 @@ async function renderNow(input: string | Text): Promise<void> {
   };
   appendNext();
 }
+
+let pendingPlace: { subpath: string | null } | null = null;
+watch(
+  () => props.place,
+  (place) => (pendingPlace = place ?? null),
+  { immediate: true },
+);
+
+/** Stands at the place asked for, once it has been rendered. */
+function standAtPlace(): void {
+  const host = container.value;
+  if (!host || !pendingPlace) return;
+  const { subpath } = pendingPlace;
+  if (subpath === null) {
+    host.scrollTop = 0;
+    pendingPlace = null;
+    return;
+  }
+  const fold = (text: string): string => plainHeadingText(text).replace(/[A-Z]/g, (c) => c.toLowerCase());
+  const found = subpath.startsWith("^")
+    ? [...host.querySelectorAll("p, li, td")].find((el) => el.textContent?.trimEnd().endsWith(subpath))
+    : [...host.querySelectorAll("h1, h2, h3, h4, h5, h6")].find((el) => fold(el.textContent ?? "") === fold(subpath.split("#").pop()!));
+  if (!found) return;
+  found.scrollIntoView?.({ block: "center" });
+  pendingPlace = null;
+}
+// A jump within the note renders nothing.
+watch(
+  () => props.place,
+  () => {
+    if (props.place?.subpath != null) standAtPlace();
+  },
+  { flush: "post" },
+);
 
 function scheduleRender(source: string | Text): void {
   if (debounceTimer) clearTimeout(debounceTimer);
@@ -137,6 +180,12 @@ onBeforeUnmount(() => {
   releaseEmbeds();
 });
 
+let down: MouseEvent | null = null;
+
+function onContainerDown(event: MouseEvent): void {
+  down = event;
+}
+
 function onContainerClick(event: MouseEvent): void {
   const target = event.target as HTMLElement | null;
   const anchor = target?.closest("a");
@@ -144,24 +193,50 @@ function onContainerClick(event: MouseEvent): void {
   // Never let the webview navigate on a rendered link, of any kind
   // (§9.3) — every anchor click is prevented unconditionally, then routed
   // by data attribute. `auxclick` (middle/other buttons) is intercepted
-  // too: it would otherwise open the href in a new webview window. Only a
-  // primary click activates a link.
+  // too: it would otherwise open the href in a new webview window.
   event.preventDefault();
-  if (event.type === "auxclick" || event.button !== 0) return;
+  const from = down;
+  down = null;
+  // Only a primary click opens: not with Shift or Alt, not the second of a double click, not after a drag.
+  if (event.type === "auxclick" || event.button !== 0 || event.shiftKey || event.altKey || event.detail > 1) return;
+  if (event.detail > 0 && from && Math.hypot(event.clientX - from.clientX, event.clientY - from.clientY) > 4) return;
   const wikilinkTarget = anchor.getAttribute("data-wikilink");
   if (wikilinkTarget !== null) {
+    if (event.detail > 0) clickFollowed();
     emit("wikilink-click", wikilinkTarget);
     return;
   }
   if (anchor.getAttribute("data-external") === "true") {
     const href = anchor.getAttribute("href");
+    if (event.detail > 0) clickFollowed();
     if (href) emit("external-link-click", href);
   }
+}
+
+/** A wikilink says where it leads when it is pointed at or focused. */
+function onContainerPoint(event: Event): void {
+  const anchor = (event.target as Element | null)?.closest?.("a[data-wikilink]") as HTMLAnchorElement | null;
+  if (!anchor || !props.links) return;
+  const target = anchor.getAttribute("data-wikilink")!;
+  void describeLink(props.links, { kind: "wiki", target, isEmbed: false }).then((told) => {
+    if (!told) return;
+    anchor.title = told.text;
+    anchor.style.cursor = told.opens ? "" : "text";
+  });
 }
 
 defineExpose({ renderNow: () => renderNow(props.source) });
 </script>
 
 <template>
-  <div ref="container" class="serat-preview serat-prose" data-testid="serat-preview" @click="onContainerClick" @auxclick="onContainerClick"></div>
+  <div
+    ref="container"
+    class="serat-preview serat-prose"
+    data-testid="serat-preview"
+    @mousedown="onContainerDown"
+    @click="onContainerClick"
+    @auxclick="onContainerClick"
+    @mouseover="onContainerPoint"
+    @focusin="onContainerPoint"
+  ></div>
 </template>
