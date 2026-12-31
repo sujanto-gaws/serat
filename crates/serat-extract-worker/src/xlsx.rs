@@ -13,6 +13,9 @@
 //! read: chart sheets, comments, headers, footers, defined names, pivot caches, images
 //! and formulas. `page_count` is the number of sheets.
 //!
+//! A locator names a sheet by its name alone, so no two sheets are given the same one
+//! (ADR-0024 Amendment 5, ruling 6).
+//!
 //! The package and its XML are read by [`crate::ooxml`] under the caps of ADR-0024
 //! Amendment 4 §4 and §5; the ceilings below set `truncated`. A change to any of them
 //! needs a version bump.
@@ -20,7 +23,7 @@
 //! Serves: FR-BIN-05, FR-BIN-06, FR-BIN-07; threat-model.md T-06.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 
 use ::zip::ZipArchive;
@@ -121,6 +124,30 @@ enum Shows {
     Number,
     Date,
     Time,
+}
+
+/// Give every sheet of `sheets`, whose names are cleaned and cut, its own name: one
+/// that an earlier sheet has gets `~2`, else `~3` and so on, the first that no sheet
+/// of the workbook has, cut before the suffix to stay within [`NAME_BYTES`].
+fn distinct_names(sheets: &mut [(String, String)]) {
+    // The names the file gives: a made one must not take one from a later sheet.
+    let written: HashSet<String> = sheets.iter().map(|(name, _)| name.clone()).collect();
+    let mut taken = HashSet::with_capacity(sheets.len());
+    for (name, _) in sheets {
+        if taken.insert(name.clone()) {
+            continue;
+        }
+        for n in 2_u32.. {
+            let suffix = format!("~{n}");
+            let mut made = name.clone();
+            cut_to(&mut made, NAME_BYTES - suffix.len());
+            made.push_str(&suffix);
+            if !written.contains(&made) && taken.insert(made.clone()) {
+                *name = made;
+                break;
+            }
+        }
+    }
 }
 
 /// What a built-in number format shows.
@@ -284,6 +311,7 @@ fn workbook(archive: &mut Archive<'_>, main: &str, out: &mut Emitter) -> Result<
     if cut == Some(true) {
         out.truncate();
     }
+    distinct_names(&mut book.sheets);
     // No main part, or one that is a document's or a presentation's.
     if cut.is_none() || !(root || cut == Some(true)) {
         return Err(Failure(FailureKind::Unsupported, "not an Excel workbook"));
@@ -732,6 +760,44 @@ pub fn extract(input: &[u8], out: &mut Emitter) -> Result<Summary, Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn named(names: &[&str]) -> Vec<String> {
+        let mut sheets: Vec<(String, String)> = names
+            .iter()
+            .map(|name| ((*name).to_owned(), String::new()))
+            .collect();
+        distinct_names(&mut sheets);
+        sheets.into_iter().map(|(name, _)| name).collect()
+    }
+
+    #[test]
+    fn no_two_sheets_get_one_name() {
+        assert_eq!(named(&["a", "b", "A"]), ["a", "b", "A"]);
+        assert_eq!(named(&["a", "a", "a"]), ["a", "a~2", "a~3"]);
+        // A sheet really called `a~2`, before or after the repeat, keeps its name.
+        assert_eq!(named(&["a~2", "a", "a"]), ["a~2", "a", "a~3"]);
+        assert_eq!(named(&["a", "a", "a~2"]), ["a", "a~3", "a~2"]);
+        assert_eq!(named(&["a~2", "a~2"]), ["a~2", "a~2~2"]);
+
+        let full = "x".repeat(NAME_BYTES);
+        let stem = "x".repeat(NAME_BYTES - 2);
+        assert_eq!(
+            named(&[&full, &full, &full]),
+            [full.clone(), format!("{stem}~2"), format!("{stem}~3")]
+        );
+
+        // 85 characters of three bytes: the suffix takes a whole character's room.
+        let wide = "\u{20ac}".repeat(85);
+        assert_eq!(wide.len(), NAME_BYTES);
+        let made = &named(&[&wide, &wide])[1];
+        assert_eq!(*made, format!("{}~2", "\u{20ac}".repeat(84)));
+
+        // Every sheet read, all of one name: a longer number leaves less of it.
+        let names = named(&vec![full.as_str(); SHEETS]);
+        assert_eq!(names.iter().collect::<HashSet<_>>().len(), SHEETS);
+        assert!(names.iter().all(|name| name.len() <= NAME_BYTES));
+        assert!(names[SHEETS - 1].ends_with(&format!("~{SHEETS}")));
+    }
 
     #[test]
     fn a_format_shows_a_date_a_time_or_a_number() {

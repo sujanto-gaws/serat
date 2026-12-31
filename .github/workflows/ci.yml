@@ -60,6 +60,7 @@ jobs:
   fmt:
     name: cargo fmt --all --check
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -75,6 +76,7 @@ jobs:
   deny:
     name: cargo deny check (licences, advisories, bans, sources)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     continue-on-error: false
     steps:
       - uses: actions/checkout@v4
@@ -88,9 +90,11 @@ jobs:
   clippy:
     name: cargo clippy --workspace --all-targets -- -D warnings
     runs-on: ubuntu-latest
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - name: Install Tauri's Linux build dependencies
+        timeout-minutes: 55
         uses: ./.github/actions/apt-install
         with:
           packages: libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev
@@ -114,9 +118,11 @@ jobs:
         # adding it now would buy a third copy of the same failure.
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - name: Install Tauri's Linux build dependencies
+        timeout-minutes: 55
         if: runner.os == 'Linux'
         uses: ./.github/actions/apt-install
         with:
@@ -237,10 +243,12 @@ jobs:
   windows-compile:
     name: windows code compiles (x86_64-pc-windows-gnu, check only)
     runs-on: ubuntu-latest
+    timeout-minutes: 75
     continue-on-error: false
     steps:
       - uses: actions/checkout@v4
       - name: Install a MinGW toolchain (C compiler and windres for build scripts)
+        timeout-minutes: 55
         uses: ./.github/actions/apt-install
         with:
           packages: gcc-mingw-w64-x86-64
@@ -269,6 +277,7 @@ jobs:
   npm-deny:
     name: npm audit, licences, sources (app/)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -288,6 +297,7 @@ jobs:
   ipc-types:
     name: generated IPC types are current
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -319,6 +329,7 @@ jobs:
   frontend-bundle:
     name: committed webview bundle matches app/ source
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -329,6 +340,7 @@ jobs:
           cache: npm
           cache-dependency-path: app/package-lock.json
       - name: Install exactly what the lockfile says
+        timeout-minutes: 10
         run: npm ci
         working-directory: app
       - name: Rebuild the bundle over an empty directory and require no change
@@ -345,6 +357,35 @@ jobs:
             echo "until then the binary ships the OLD bundle and downstream front-end checks measure it (F-470)."
             exit 1
           fi
+
+  # Task #410 (NFR-USE-01, FR-VLT-12, FR-BIN-05; index-state-copy.md, "The strip when crowded"): the status
+  # strip's layout in Chromium, on the committed bundle (frontend-bundle holds it to app/ source). jsdom lays
+  # nothing out, so no vitest test can see this. It always runs: a check that skips itself when a push changed
+  # nothing of its own shows green over a main that an earlier push broke. About 40 s on a hosted runner.
+  strip-layout:
+    name: status strip layout in Chromium
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.23"
+          cache: npm
+          cache-dependency-path: bench/editor-latency/package-lock.json
+      - name: Drop third-party apt sources before Playwright installs system packages (#228, #385)
+        timeout-minutes: 5
+        uses: ./.github/actions/apt-install
+      - name: Install the harness and Chromium only
+        timeout-minutes: 25
+        working-directory: bench/editor-latency
+        run: |
+          npm ci
+          npx playwright install chromium --with-deps
+      - name: The acceptance cases
+        timeout-minutes: 5
+        working-directory: bench/editor-latency
+        run: npx playwright test --project=strip
 
   # Task #247 (NFR-MNT-01, NFR-PRF-08, C-06; FR-EDT-08, US-14: TC-033's front-end undo cases;
   # NFR-USE-03, US-38: the contrast tests in app/src/styles): type-check and vitest on both OSes.
@@ -371,6 +412,7 @@ jobs:
           cache: npm
           cache-dependency-path: app/package-lock.json
       - name: Install exactly what the lockfile says
+        timeout-minutes: 10
         run: npm ci
         working-directory: app
       - name: Type-check
@@ -411,6 +453,7 @@ jobs:
   members:
     name: enumerate workspace members
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       names: ${{ steps.list.outputs.names }}
     steps:
@@ -433,9 +476,11 @@ jobs:
       matrix:
         crate: ${{ fromJSON(needs.members.outputs.names) }}
     runs-on: ubuntu-latest
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - name: Install Tauri's Linux build dependencies
+        timeout-minutes: 55
         uses: ./.github/actions/apt-install
         with:
           packages: libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev
@@ -446,12 +491,14 @@ jobs:
   location-independence:
     name: the suite passes outside the repository root
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
           # A worktree needs real history; the default shallow clone has none.
           fetch-depth: 0
       - name: Install Tauri's Linux build dependencies
+        timeout-minutes: 55
         uses: ./.github/actions/apt-install
         with:
           packages: libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev
@@ -485,6 +532,26 @@ jobs:
           cd "$dest"
           cargo test --workspace
 
+  # Task #402: a pair of DERIVED_HASHES (serat-index/src/schema.rs) that is on main is never
+  # edited or removed, or an index built by main is taken as current and keeps old rows.
+  # serat-app's index_version test cannot see that; only a comparison with main can. The
+  # rule and its tests are in bench/doclint (derived_hashes). NFR-REL-01, NFR-MNT-02.
+  derived-hashes:
+    name: DERIVED_HASHES pairs on main are unchanged
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # main's first-parent history; a shallow clone does not hold it and the check fails.
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Compare with main
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: cargo run -q -p doclint --bin check-derived-hashes
+
   # CLAUDE.md's definition of done names three commands. This job is the single
   # required check: it is green only when all of them are, across every matrix
   # leg, so a branch protection rule has one thing to point at.
@@ -504,9 +571,10 @@ jobs:
   # `needs` result.
   gate:
     name: definition of done
-    needs: [fmt, clippy, workspace, crate, location-independence, deny, ipc-types, npm-deny, frontend-bundle, windows-compile, vitest, sq-conformance]
+    needs: [fmt, clippy, workspace, crate, location-independence, deny, ipc-types, npm-deny, frontend-bundle, windows-compile, vitest, sq-conformance, strip-layout, derived-hashes]
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Fail if any required job did not succeed
         shell: bash
@@ -524,7 +592,9 @@ jobs:
           winc_result="${{ needs['windows-compile'].result }}"
           vitest_result='${{ needs.vitest.result }}'
           sqc_result="${{ needs['sq-conformance'].result }}"
-          results="$fmt_result $clippy_result $workspace_result $crate_result $li_result $deny_result $ipc_result $npm_result $bundle_result $winc_result $vitest_result $sqc_result"
+          strip_result="${{ needs['strip-layout'].result }}"
+          hashes_result="${{ needs['derived-hashes'].result }}"
+          results="$fmt_result $clippy_result $workspace_result $crate_result $li_result $deny_result $ipc_result $npm_result $bundle_result $winc_result $vitest_result $sqc_result $strip_result $hashes_result"
           echo "upstream results: ${results}"
           for r in $results; do
             if [ "$r" != "success" ]; then

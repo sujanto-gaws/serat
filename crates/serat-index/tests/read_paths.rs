@@ -8,7 +8,7 @@ use std::path::Path;
 use rusqlite::params;
 use serat_index::note_check;
 use serat_index::read::{HitKind, ParsedQuery, STATEMENTS, parse_query};
-use serat_index::{Reader, SearchOutcome, index_path, rebuild, schema};
+use serat_index::{HitLocation, Reader, SearchOutcome, index_path, rebuild, schema};
 use support::{FakeVault, LineParser};
 
 struct Fixture {
@@ -185,10 +185,12 @@ fn r1_returns_ranked_hits_with_a_marked_snippet_and_a_block_location() {
         "{snippet:?}"
     );
     assert!(!snippet.contains('<'), "no markup: {snippet:?}");
-    let block = first.block.as_ref().expect("block");
+    let Some(HitLocation::Note(block)) = &first.location else {
+        panic!("a note location: {first:?}");
+    };
     assert!(block.byte_end >= block.byte_start);
     assert_eq!(block.note_hash.len(), 64.min(block.note_hash.len()));
-    // Never an asset's blocks.
+    // The asset has no extracted text here, so it has nothing to match.
     assert!(hits.iter().all(|h| !h.path.ends_with(".pdf")));
     // Best first: BM25 rank is lower for a better match, and every hit carries it.
     let ranks: Vec<f64> = hits.iter().map(|h| h.rank.expect("rank")).collect();
@@ -310,7 +312,7 @@ fn r3_matches_frontmatter_values_ignoring_case_and_returns_nothing_for_inline_fi
     assert!(paths("[owner:x]").is_empty());
     // Property-only hits carry no block and no snippet.
     let hit = &f.hits("[status:done]")[0];
-    assert!(hit.block.is_none() && hit.snippet.is_none());
+    assert!(hit.location.is_none() && hit.snippet.is_none());
 }
 
 #[test]
@@ -580,7 +582,53 @@ fn every_statement_uses_the_index_it_was_designed_for() {
     );
     assert!(plan_of("R3 field").contains("ix_notes_sidecar"));
     assert!(plan_of("R2").contains("ix_links_dst"), "{}", plan_of("R2"));
-    assert!(plan_of("R1").contains("blocks_fts"), "{}", plan_of("R1"));
+    // R1 and R1 + R3 (task #363): the page comes from the FTS index in `h`; a second read
+    // of the FTS index leads the joins, and makes the snippets of the page's rows. The
+    // joins reach `blocks` and `notes` by rowid, a sidecar's asset
+    // through `ix_notes_sidecar` and an asset's sidecar by its unique path.
+    for name in ["R1", "R1+type", "R1+field"] {
+        let plan = plan_of(name);
+        // Both reads of `blocks_fts` are one pass each: a `rowid` probe for each row of
+        // the page (`=` in the index string) was three times as slow.
+        assert_eq!(
+            plan.matches("SCAN blocks_fts VIRTUAL TABLE INDEX").count(),
+            2,
+            "{name}:\n{plan}"
+        );
+        assert!(!plan.contains("VIRTUAL TABLE INDEX 0:="), "{name}:\n{plan}");
+        for needle in [
+            "SCAN blocks_fts VIRTUAL TABLE INDEX",
+            "SEARCH h USING AUTOMATIC COVERING INDEX",
+            "SEARCH b USING INTEGER PRIMARY KEY",
+            "SEARCH n USING INTEGER PRIMARY KEY",
+            "SEARCH a USING INDEX ix_notes_sidecar",
+            "SEARCH s USING INDEX sqlite_autoindex_notes_1",
+        ] {
+            assert!(
+                plan.contains(needle),
+                "{name}: {needle} missing from:\n{plan}"
+            );
+        }
+        assert!(
+            plan.lines().all(|line| {
+                [
+                    "SCAN notes",
+                    "SCAN n",
+                    "SCAN a",
+                    "SCAN s",
+                    "SCAN fields",
+                    "SCAN f",
+                ]
+                .iter()
+                .all(|scan| !line.starts_with(scan) || line.contains("ix_notes_"))
+            }),
+            "{name} scans a table:\n{plan}"
+        );
+    }
+    let plan = plan_of("R1+type");
+    assert!(plan.contains("ix_notes_type"), "{plan}");
+    let plan = plan_of("R1+field");
+    assert!(plan.contains("ix_fields_key_text"), "{plan}");
 
     // R5 attachments (task #17; architecture §4.5): the plan scans `assets` (~200 rows) and reaches `notes`
     // by rowid, and the resolver-choice subqueries use the folded path and file-name
@@ -631,6 +679,7 @@ fn every_statement_uses_the_index_it_was_designed_for() {
             "note_check values" => "ix_fields_note_key (note_id=? AND key=? AND on_task=?)",
             "note_check spec" | "note_check names" | "type_registry" => "ux_types_active",
             "note_check stale" => "SEARCH types_stale USING PRIMARY KEY",
+            "note_check refused" => "SEARCH fields_refused USING PRIMARY KEY",
             "note_check type note" => "SEARCH types USING INTEGER PRIMARY KEY",
             other => panic!("no expected plan for {other}"),
         };

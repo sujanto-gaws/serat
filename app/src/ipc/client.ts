@@ -18,6 +18,8 @@ import type { Hydrated } from "./generated/Hydrated";
 import type { HydrationProgress } from "./generated/HydrationProgress";
 import type { NotLocalList } from "./generated/NotLocalList";
 import type { NotLocalListArgs } from "./generated/NotLocalListArgs";
+import type { UnreadNotesList } from "./generated/UnreadNotesList";
+import type { UnreadNotesListArgs } from "./generated/UnreadNotesListArgs";
 import type { ReadAssetRangeArgs } from "./generated/ReadAssetRangeArgs";
 import type { Backlink } from "./generated/Backlink";
 import type { ExternalChange } from "./generated/ExternalChange";
@@ -38,6 +40,8 @@ import type { FolderCreated } from "./generated/FolderCreated";
 import type { GitignoreAppended } from "./generated/GitignoreAppended";
 import type { GitignoreOffer } from "./generated/GitignoreOffer";
 import type { IndexRead } from "./generated/IndexRead";
+import type { NoteWarnings } from "./generated/NoteWarnings";
+import type { TypeRegistry } from "./generated/TypeRegistry";
 import type { QueryAnswer } from "./generated/QueryAnswer";
 import type { QueryArgs } from "./generated/QueryArgs";
 import type { LinkResolution } from "./generated/LinkResolution";
@@ -45,6 +49,7 @@ import type { NoteAnchors } from "./generated/NoteAnchors";
 import type { NotePathArgs } from "./generated/NotePathArgs";
 import type { ResolveLinksArgs } from "./generated/ResolveLinksArgs";
 import type { RefusedName } from "./generated/RefusedName";
+import type { RetryIndexArgs } from "./generated/RetryIndexArgs";
 import type { SearchArgs } from "./generated/SearchArgs";
 import type { SearchOutcome } from "./generated/SearchOutcome";
 import type { SetKeybindingArgs } from "./generated/SetKeybindingArgs";
@@ -178,6 +183,11 @@ export function assetInfo(args: AssetArgs): Promise<AssetInfo> {
  */
 export function readAssetRange(args: ReadAssetRangeArgs): Promise<ArrayBuffer> {
   return invoke("read_asset_range", { args });
+}
+
+/** `unread_notes_list`: the notes behind `IndexStatus.unread_notes` (#402, US-05). */
+export function unreadNotesList(args: UnreadNotesListArgs): Promise<IndexRead<UnreadNotesList>> {
+  return invoke("unread_notes_list", { args });
 }
 
 /** `not_local_list`: the files behind `IndexStatus.not_local` (FR-VLT-12). */
@@ -357,6 +367,15 @@ export function rebaseBuffer(args: RebaseBufferArgs): Promise<Patch[]> {
 }
 
 /**
+ * `retry_index`: try an unavailable index again inside the open vault (#394). Resolves
+ * once the try has started, or if there was nothing to do; how it ends arrives on
+ * `index://status`, `opening` first. Rejects only with `vault_not_found`.
+ */
+export function retryIndex(args: RetryIndexArgs): Promise<void> {
+  return invoke("retry_index", { args });
+}
+
+/**
  * `flush_ack`: tell the shell everything pending has been submitted (or nothing was),
  * ending its bounded wait before the vault closes. Echo the `vault_id` of `app://closing`.
  */
@@ -404,6 +423,26 @@ export function resolveLinks(args: ResolveLinksArgs): Promise<LinkResolution[]> 
 /** `note_anchors`: the headings and block ids `[[note#` and `[[note^` complete against. */
 export function noteAnchors(args: NotePathArgs): Promise<IndexRead<NoteAnchors>> {
   return invoke("note_anchors", { args });
+}
+
+/**
+ * `type_registry`: the type declarations in force (FR-STR-01, FR-STR-02). Ask again on
+ * vault open, when the index becomes ready and on `index://changed`, one request in
+ * flight. Rejects only with `vault_not_found`.
+ */
+export function typeRegistry(): Promise<IndexRead<TypeRegistry>> {
+  return invoke("type_registry");
+}
+
+/**
+ * `note_warnings`: what the note's type says is wrong with it, as last indexed, never
+ * about unsaved text (FR-STR-01, US-09). `null`: the index has not read the note. No
+ * warnings means "nothing found" only for `check.kind === "checked"`. Ask again when the
+ * note is opened, when the index becomes ready and on `index://changed`, one request in
+ * flight. Rejects with `path_escapes_vault` or `vault_not_found`.
+ */
+export function noteWarnings(args: NotePathArgs): Promise<IndexRead<NoteWarnings | null>> {
+  return invoke("note_warnings", { args });
 }
 
 /**

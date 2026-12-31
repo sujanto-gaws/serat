@@ -936,8 +936,10 @@ impl<'a> Checker<'a> {
     /// The row `id` carries one of the tags or a subtag of it, in the body or in its
     /// own `tags` field. `0` is the character after `/`.
     fn tagged(&mut self, tags: &[&str], id: &str) -> String {
-        // The estimate keeps two probes for each tag: an upper bound.
-        self.probes += 2 * tags.len();
+        // One seek for body tags and one for the `tags` field serve the whole `or`,
+        // but each entry found is compared with every tag asked for: two probes for
+        // every four tags or part of four (ADR-0022 Amendment 6, task #357).
+        self.probes += 2 * tags.len().div_ceil(4);
         self.tables.extend(["fields", "links"]);
         let range = |this: &mut Self, column: &str, tag: String| {
             let exact = this.string(&tag);
@@ -1271,7 +1273,17 @@ impl<'a> Checker<'a> {
         match &target.link {
             None => self.this(target.span),
             Some(link) => {
-                let name = link.split(['|', '#']).next().unwrap_or_default().trim();
+                // `[[Note\|name]]`, the form a table needs, names `Note` (#408).
+                let written = match link.split_once('|') {
+                    Some((target, _)) => target.strip_suffix('\\').unwrap_or(target),
+                    None => link,
+                };
+                // Without a `#`, the first `^` starts a block id (#415).
+                let name = match written.split_once('#') {
+                    Some((name, _)) => name,
+                    None => written.split('^').next().unwrap_or_default(),
+                }
+                .trim();
                 self.param(Param::Link {
                     target: name.to_owned(),
                     span: target.span,

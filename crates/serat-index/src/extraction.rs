@@ -23,6 +23,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use crate::in_use::Leased;
 use rusqlite::{Connection, OpenFlags};
 use serat_core::{
     AssetExtractor, ContentHash, ExtractedBlock, ExtractedBlocks, ExtractionOutcome,
@@ -51,6 +52,25 @@ pub const MAX_ATTEMPTS: u32 = 4;
 
 /// The delay after the first deferral. Each further one is four times the last.
 const RETRY_AFTER: Duration = Duration::from_secs(2);
+
+/// The least the queue pauses after a write that was not tried, so that a batch that
+/// fails at once cannot turn the pause into a busy loop.
+const BATCH_HELD_PAUSE_MIN: Duration = Duration::from_millis(100);
+
+/// Why a write of the queue's did not happen.
+#[derive(Debug)]
+enum WriteError {
+    /// The writer holds a batch it cannot commit, and did not try this write (#430).
+    BatchHeld,
+    /// The write's own failure.
+    Own(IndexError),
+}
+
+impl From<IndexError> for WriteError {
+    fn from(error: IndexError) -> Self {
+        Self::Own(error)
+    }
+}
 
 /// Why no new extraction is made for the rest of the session. The queue keeps running:
 /// what the cache answers is still served (ADR-0024 Amendment 3).
@@ -173,6 +193,18 @@ impl Wake {
     }
 }
 
+/// A row [`Shared::reconcile`] looks at.
+struct Settled {
+    note_id: i64,
+    hash: String,
+    mime: String,
+    state: String,
+    extractor: Option<String>,
+    version: Option<u32>,
+    extracted: Option<String>,
+    cut: bool,
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -190,6 +222,8 @@ struct Claims {
     claimed: HashSet<i64>,
     /// By note id and hash: new bytes start afresh.
     deferred: HashMap<(i64, String), Retry>,
+    /// Nothing is claimed before this: the writer is holding a batch.
+    paused_until: Option<Instant>,
 }
 
 struct Shared {
@@ -461,11 +495,22 @@ impl Shared {
         if self.stopped() {
             return Next::Exit;
         }
+        if let Some(left) = claims
+            .paused_until
+            .and_then(|until| until.checked_duration_since(Instant::now()))
+            && !left.is_zero()
+        {
+            return Next::Wait(Some(left));
+        }
         if !claims.reconciled {
             match self.reconcile() {
                 Ok(()) => claims.reconciled = true,
-                Err(IndexError::WriterStopped) => return Next::Exit,
-                Err(error) => {
+                Err(WriteError::Own(IndexError::WriterStopped)) => return Next::Exit,
+                Err(WriteError::BatchHeld) => {
+                    self.pause(&mut claims);
+                    return Next::Wait(Some(self.retry_after.max(BATCH_HELD_PAUSE_MIN)));
+                }
+                Err(WriteError::Own(error)) => {
                     eprintln!("serat: extraction: {error}");
                     return Next::Wait(Some(self.retry_after));
                 }
@@ -484,12 +529,14 @@ impl Shared {
         }
     }
 
-    fn read(&self) -> Result<Connection, IndexError> {
-        let conn = Connection::open_with_flags(
-            &self.index,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(sqlite)?;
+    fn read(&self) -> Result<Leased, IndexError> {
+        let conn = Leased::new(&self.index, || {
+            Connection::open_with_flags(
+                &self.index,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )
+            .map_err(sqlite)
+        })?;
         conn.execute_batch(READ_PRAGMAS).map_err(sqlite)?;
         Ok(conn)
     }
@@ -538,10 +585,8 @@ impl Shared {
         Ok((None, due))
     }
 
-    /// Requeue the rows that disagree with the registry (decision 4 item 3): a format
-    /// that has gained an extractor or a newer version, and a failed or cut-short row
-    /// whose cache entry no longer answers for it. A complete row is never asked about.
-    fn reconcile(&self) -> Result<(), IndexError> {
+    /// Every local asset that is not waiting to be extracted.
+    fn settled_rows(&self) -> Result<Vec<Settled>, IndexError> {
         let conn = self.read()?;
         let mut statement = conn
             .prepare(
@@ -551,35 +596,49 @@ impl Shared {
                   WHERE a.extract_state <> 'pending' AND n.local = 1",
             )
             .map_err(sqlite)?;
-        let mut rows = statement.query([]).map_err(sqlite)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok(Settled {
+                    note_id: row.get(0)?,
+                    hash: row.get(1)?,
+                    mime: row.get(2)?,
+                    state: row.get(3)?,
+                    extractor: row.get(4)?,
+                    version: row.get(5)?,
+                    extracted: row.get(6)?,
+                    cut: row.get::<_, Option<bool>>(7)? == Some(true),
+                })
+            })
+            .map_err(sqlite)?
+            .collect::<Result<_, _>>()
+            .map_err(sqlite)?;
+        Ok(rows)
+    }
+
+    /// Requeue the rows that disagree with the registry (decision 4 item 3): a format
+    /// that has gained an extractor or a newer version, and a failed or cut-short row
+    /// whose cache entry no longer answers for it. A complete row is never asked about.
+    fn reconcile(&self) -> Result<(), WriteError> {
+        // Everything is read and the connection closed before the extractor is asked:
+        // its answer may read the cache, and a rebuild waits for the lease (#389).
         let mut stale = Vec::new();
-        while let Some(row) = rows.next().map_err(sqlite)? {
-            let hash: String = row.get(1).map_err(sqlite)?;
-            let mime: String = row.get(2).map_err(sqlite)?;
-            let Some(current) = self.extractor.claims(&mime) else {
+        for row in self.settled_rows()? {
+            let Some(current) = self.extractor.claims(&row.mime) else {
                 continue;
             };
-            let state: String = row.get(3).map_err(sqlite)?;
-            let outdated = state == "unavailable" || {
-                let name: String = row.get(4).map_err(sqlite)?;
-                let version: u32 = row.get(5).map_err(sqlite)?;
-                let extracted: String = row.get(6).map_err(sqlite)?;
-                let cut = row.get::<_, Option<bool>>(7).map_err(sqlite)? == Some(true);
-                name != current.name
-                    || version != current.version
-                    || extracted != hash
-                    || ((state == "failed" || cut)
-                        && ContentHash::from_hex(&extracted)
-                            .is_ok_and(|hash| !self.extractor.is_current(&mime, hash)))
-            };
+            let outdated = row.state == "unavailable"
+                || row.extractor.as_deref() != Some(current.name)
+                || row.version != Some(current.version)
+                || row.extracted.as_deref() != Some(row.hash.as_str())
+                || ((row.state == "failed" || row.cut)
+                    && ContentHash::from_hex(&row.hash)
+                        .is_ok_and(|hash| !self.extractor.is_current(&row.mime, hash)));
             if outdated {
-                stale.push((row.get(0).map_err(sqlite)?, hash));
+                stale.push((row.note_id, row.hash));
             }
         }
-        drop(rows);
         for group in stale.chunks(GROUP_BLOCKS) {
-            self.writer
-                .write_extraction(Write::Requeue(group.to_vec()))?;
+            self.write(Write::Requeue(group.to_vec()))?;
         }
         Ok(())
     }
@@ -660,17 +719,26 @@ impl Shared {
         }
     }
 
-    fn failed_write(&self, key: (i64, String), error: IndexError) {
-        if matches!(error, IndexError::WriterStopped) {
-            self.stop.store(true, Ordering::SeqCst);
-            self.wake.wake();
-        } else {
-            self.defer(key, &error.to_string());
+    fn failed_write(&self, key: (i64, String), error: WriteError) {
+        match error {
+            // No attempt on the file: it was not tried. It stays as it was, and so
+            // does every other until the pause is over.
+            WriteError::BatchHeld => self.pause(&mut lock(&self.claims)),
+            WriteError::Own(IndexError::WriterStopped) => {
+                self.stop.store(true, Ordering::SeqCst);
+                self.wake.wake();
+            }
+            WriteError::Own(error) => self.defer(key, &error.to_string()),
         }
     }
 
+    fn pause(&self, claims: &mut Claims) {
+        let pause = self.retry_after.max(BATCH_HELD_PAUSE_MIN);
+        claims.paused_until = Some(Instant::now() + pause);
+    }
+
     /// Delete the rows an earlier run left. `false` if the queue is stopping first.
-    fn clear(&self, key: &Key) -> Result<bool, IndexError> {
+    fn clear(&self, key: &Key) -> Result<bool, WriteError> {
         while self.write_applied(Write::Clear(key.clone()))? {
             if self.stop.load(Ordering::SeqCst) {
                 return Ok(false);
@@ -680,12 +748,14 @@ impl Shared {
     }
 
     /// Whether the row was still the one the write was made for.
-    fn write_applied(&self, write: Write) -> Result<bool, IndexError> {
+    fn write_applied(&self, write: Write) -> Result<bool, WriteError> {
         let _one = lock(&self.gate);
-        self.writer.write_extraction(write)
+        self.writer
+            .write_extraction(write)?
+            .ok_or(WriteError::BatchHeld)
     }
 
-    fn write(&self, write: Write) -> Result<(), IndexError> {
+    fn write(&self, write: Write) -> Result<(), WriteError> {
         self.write_applied(write).map(|_| ())
     }
 
@@ -696,7 +766,7 @@ impl Shared {
         key: &Key,
         mut blocks: ExtractedBlocks,
         summary: Summary,
-    ) -> Result<(), IndexError> {
+    ) -> Result<(), WriteError> {
         let mut ord = 0;
         let mut ahead = blocks.next();
         loop {

@@ -33,6 +33,7 @@ pub mod mime;
 pub mod note;
 pub mod path;
 pub mod query;
+pub mod refused;
 pub mod schema;
 pub mod span;
 pub mod task;
@@ -55,9 +56,12 @@ pub use link::{Link, LinkKind, LinkTarget};
 pub use mime::{
     OCTET_STREAM, VIEWABLE, attachment_link, is_viewable, mime_for_extension, mime_for_path,
 };
-pub use note::{IndexOp, LoadedNote, NoteKind, NoteMeta, ParsedNote, SourceEntry};
+pub use note::{
+    IndexOp, LoadedNote, NoteKind, NoteMeta, ParsedNote, Properties, SourceEntry, UnreadReason,
+};
 pub use path::{Platform, VaultPath};
-pub use schema::{Declaration, FieldSpec, SchemaProvider, TypeSpec, Violation};
+pub use refused::{RefusalReason, RefusedKey, RefusedValue, is_key};
+pub use schema::{Declaration, FieldSpec, Problem, SchemaProvider, TypeSpec, Violation};
 pub use span::ByteRange;
 pub use task::Task;
 pub use traits::{EchoGuard, IndexWriter, NoteParser, NoteSource};

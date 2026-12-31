@@ -213,7 +213,8 @@ fn feeder(
 /// Read-only, and only a regular file (FR-BIN-19).
 fn open_regular(locator: &dyn AssetLocator, path: &VaultPath) -> io::Result<(File, u64)> {
     let path = locator.locate(path).map_err(io::Error::other)?;
-    // Checked before the open, which on a FIFO would wait for a writer.
+    // Checked before the open, which on a FIFO would wait for a writer. A file swapped
+    // for one between the two still would: accepted, as in serat-vault's gate (#388).
     if !std::fs::metadata(&path)?.is_file() {
         return Err(io::Error::other("not a regular file"));
     }

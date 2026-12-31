@@ -90,7 +90,7 @@ describe("schedulePaintMark", () => {
     const store = useVaultStore();
     const ms = await schedulePaintMark(store);
     expect(ms).toBe(12.5);
-    expect(store.marksText).toBe("painted 12.5 ms");
+    expect(store.paintLine).toBe("painted 12.5 ms");
   });
 
   it("sends the two callbacks' own timestamps as evidence, not a recomputed pair", async () => {
@@ -225,7 +225,7 @@ describe("schedulePaintMark", () => {
     const store = useVaultStore();
     const ms = await schedulePaintMark(store);
     expect(ms).toBeNull();
-    expect(store.marksText).toContain("paint mark failed");
+    expect(store.paintLine).toContain("paint mark failed");
   });
 });
 
@@ -253,7 +253,7 @@ describe("hydrateBuffer", () => {
     await done;
 
     expect(markVaultUsable).toHaveBeenCalledWith(null);
-    expect(store.marksText).toContain("usable 20.0 ms");
+    expect(store.usableLine).toContain("usable 20.0 ms");
   });
 
   it("reads the boot note into the editor and reports it as the usable note", async () => {
@@ -494,7 +494,7 @@ describe("schedulePaintMark frame-gate retry (task #186)", () => {
     const store = useVaultStore();
     expect(await schedulePaintMark(store)).toBe(5);
     expect(markFirstPaint).toHaveBeenCalledTimes(1);
-    expect(store.marksText).toBe("painted 5.0 ms");
+    expect(store.paintLine).toBe("painted 5.0 ms");
   });
 
   it("resubmits fresh frame timestamps once after a frame-gate refusal", async () => {
@@ -504,7 +504,7 @@ describe("schedulePaintMark frame-gate retry (task #186)", () => {
     expect(markFirstPaint).toHaveBeenCalledTimes(2);
     const [first, second] = markFirstPaint.mock.calls.map((c) => c[0] as PaintEvidenceForTest);
     expect(second.raf1Ms).toBeGreaterThan(first.raf2Ms);
-    expect(store.marksText).toContain("retried 1");
+    expect(store.paintLine).toContain("retried 1");
   });
 
   it("does not retry any other refusal", async () => {
@@ -512,7 +512,7 @@ describe("schedulePaintMark frame-gate retry (task #186)", () => {
     const store = useVaultStore();
     expect(await schedulePaintMark(store)).toBeNull();
     expect(markFirstPaint).toHaveBeenCalledTimes(1);
-    expect(store.marksText).toContain("paint mark failed after 1 attempt");
+    expect(store.paintLine).toContain("paint mark failed after 1 attempt");
   });
 
   it("does not retry a transport error", async () => {
@@ -530,6 +530,6 @@ describe("schedulePaintMark frame-gate retry (task #186)", () => {
     const store = useVaultStore();
     expect(await schedulePaintMark(store)).toBeNull();
     expect(markFirstPaint).toHaveBeenCalledTimes(5);
-    expect(store.marksText).toContain("paint mark failed after 5 attempts");
+    expect(store.paintLine).toContain("paint mark failed after 5 attempts");
   });
 });

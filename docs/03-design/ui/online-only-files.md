@@ -68,7 +68,9 @@ The bar stays indeterminate at zero bytes even when the size is known: a sync cl
 
 ## The list
 
-The strip button `N files online only` sits after *names not shown* and toggles the list, as built: the refused-names dialog chrome, rows of path (mono), size and `Open`, pages of 500, and no action over more than one file. Hidden at zero or when the count is absent.
+The strip button `N files online only` sits after *names not shown* and toggles the list, as built: the refused-names dialog chrome, rows of path (mono), size and `Open` (size and button level with the path's first line, however far the path wraps), pages of 500, and no action over more than one file. Hidden at zero or when the count is absent.
+
+The search panel also opens this list, and focus then returns there (`screens/unread-notes.md`, *Search and online-only files*, #403).
 
 ## Embeds, transclusions and previews (#303)
 
@@ -116,7 +118,7 @@ No new default chord.
 | Download ends | Serat moves no focus (ADR-0018 Amendment 1), also when focus was inside the pane. `⌘2` (`Ctrl+2`) reaches the editor |
 | Embed placeholder | Its button is in the Tab order |
 | Palette | `Focus editor pane` (`editor.focus`), `Show files online only` (`vault.online-only`), `Download online-only file` (`file.download`: the pane's file, or the embed the cursor is in), `Cancel download` (`file.download-cancel`: the same target). Unavailable rows stay listed with their reason |
-| List | `Esc` closes and returns focus to the strip button; `Tab` reaches the rows and each `Open` |
+| List | `Esc` closes and returns focus to where it was (`components.md`, *Where focus returns from a strip panel*); `Tab` reaches the rows and each `Open` |
 
 The two palette commands make the actions reachable while the cursor's line shows embed source instead of the placeholder.
 

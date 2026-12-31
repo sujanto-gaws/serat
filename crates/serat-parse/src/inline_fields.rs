@@ -10,6 +10,7 @@
 
 use serat_core::{Block, BlockKind, ByteRange, Field, FieldOwner, FieldSource, FieldValue};
 
+use crate::line_index::lines;
 use crate::wikilinks::Ranges;
 
 /// A list item anywhere in the tree, and whether it is a checkbox item.
@@ -53,7 +54,7 @@ pub(crate) fn scan(text: &str, from: usize, context: &Context<'_>) -> Vec<Field>
     let mut blocks = Enclosing::new(context.blocks, |block: &Block| block.range);
     let mut items = Enclosing::new(context.items, |item: &Item| item.range);
     let mut line_start = 0;
-    for raw in text.split_inclusive('\n') {
+    for raw in lines(text) {
         let start = line_start;
         line_start += raw.len();
         if start < from || !raw.contains("::") {
@@ -246,14 +247,14 @@ fn line_field<'l>(
 /// The innermost of a set of properly nested ranges, sorted by start, that contains a
 /// range, for queries whose starts never decrease: the open ones are a stack, so the
 /// many closed siblings before a parent's own lines are not walked again.
-struct Enclosing<'a, T> {
+pub(crate) struct Enclosing<'a, T> {
     rest: &'a [T],
     open: Vec<&'a T>,
     range: fn(&T) -> ByteRange,
 }
 
 impl<'a, T> Enclosing<'a, T> {
-    fn new(all: &'a [T], range: fn(&T) -> ByteRange) -> Self {
+    pub(crate) fn new(all: &'a [T], range: fn(&T) -> ByteRange) -> Self {
         Self {
             rest: all,
             open: Vec::new(),
@@ -267,20 +268,43 @@ impl<'a, T> Enclosing<'a, T> {
         }
     }
 
-    fn innermost(&mut self, range: ByteRange) -> Option<&'a T> {
+    /// Bring the stack to the ranges still open at `start`.
+    fn advance(&mut self, start: usize) {
         while let Some((next, rest)) = self.rest.split_first()
-            && (self.range)(next).start <= range.start
+            && (self.range)(next).start <= start
         {
             self.close_before((self.range)(next).start);
             self.open.push(next);
             self.rest = rest;
         }
-        self.close_before(range.start);
+        self.close_before(start);
+    }
+
+    fn innermost(&mut self, range: ByteRange) -> Option<&'a T> {
+        self.advance(range.start);
         self.open
             .iter()
             .rev()
             .find(|&&t| (self.range)(t).contains(range))
             .copied()
+    }
+
+    /// As [`Self::innermost`], but of several with that same range the first.
+    pub(crate) fn outermost_of_smallest(&mut self, range: ByteRange) -> Option<&'a T> {
+        self.advance(range.start);
+        let of = self.range;
+        let mut inward = self
+            .open
+            .iter()
+            .rev()
+            .skip_while(|&&t| !of(t).contains(range));
+        let smallest = *inward.next()?;
+        Some(
+            inward
+                .take_while(|&&t| of(t) == of(smallest))
+                .last()
+                .map_or(smallest, |&t| t),
+        )
     }
 }
 
@@ -348,11 +372,8 @@ fn inline_value(raw: &str) -> (FieldValue, Vec<String>) {
 /// flow list it would lose the link.
 pub(crate) fn infer_value(raw: &str) -> (FieldValue, Vec<String>) {
     let raw = raw.trim();
-    if !raw.starts_with("[[")
-        && let Some(list) = raw
-            .strip_prefix('[')
-            .and_then(|rest| rest.strip_suffix(']'))
-    {
+    if crate::refusals::is_list(raw) {
+        let list = &raw[1..raw.len() - 1];
         let (values, literals) = split_flow(list)
             .into_iter()
             .map(|item| match crate::frontmatter::item_scalar(item) {
@@ -372,7 +393,7 @@ pub(crate) fn infer_value(raw: &str) -> (FieldValue, Vec<String>) {
 
 /// Split a flow list's inside on commas that are not within quotes, trimming items and
 /// dropping empty ones. A quote only opens at the start of an item, as in YAML.
-fn split_flow(list: &str) -> Vec<&str> {
+pub(crate) fn split_flow(list: &str) -> Vec<&str> {
     let bytes = list.as_bytes();
     let mut items = Vec::new();
     let (mut start, mut at) = (0, 0);

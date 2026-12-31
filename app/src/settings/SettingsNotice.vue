@@ -8,6 +8,8 @@ import { computed, nextTick, onMounted, ref } from "vue";
 
 import type { SettingsProblem } from "@/ipc/generated/SettingsProblem";
 import { escapeUntrusted } from "@/refused/refusedText";
+import { usePanelPlacement } from "@/strip/panelPlacement";
+import { useScrollFocus } from "@/strip/useScrollFocus";
 
 const props = defineProps<{ problems: SettingsProblem[] }>();
 const emit = defineEmits<{
@@ -18,6 +20,9 @@ const emit = defineEmits<{
 const open = ref(false);
 const dismissed = ref(false);
 const toggleButton = ref<HTMLButtonElement | null>(null);
+const panel = ref<HTMLElement | null>(null);
+usePanelPlacement(() => open.value, toggleButton, panel);
+const overflows = useScrollFocus(panel);
 /** Written after mount, so the live region exists before its text does. */
 const announcement = ref("");
 
@@ -34,6 +39,7 @@ onMounted(async () => {
 });
 
 function dismiss(): void {
+  open.value = false; // the panel goes with the notice, and with it what placed it
   dismissed.value = true;
   announcement.value = "";
   emit("focus-fallback");
@@ -60,17 +66,26 @@ function onFocusout(event: FocusEvent): void {
       <button
         ref="toggleButton"
         type="button"
-        class="settings-line"
+        class="settings-line strip-button"
+        id="settings-toggle"
         :aria-expanded="open"
         data-testid="settings-problems"
         @click="open = !open"
       >
         {{ text }}
       </button>
-      <button type="button" class="settings-dismiss" aria-label="Dismiss settings notice" data-testid="settings-dismiss" @click="dismiss">
+      <button type="button" class="settings-dismiss strip-button" aria-label="Dismiss settings notice" data-testid="settings-dismiss" @click="dismiss">
         &times;
       </button>
-      <div v-if="open" class="settings-panel" data-testid="settings-panel">
+      <div
+        v-if="open"
+        ref="panel"
+        class="settings-panel strip-panel"
+        data-testid="settings-panel"
+        :tabindex="overflows ? 0 : -1"
+        :role="overflows ? 'group' : undefined"
+        :aria-labelledby="overflows ? 'settings-toggle' : undefined"
+      >
         <ul>
           <li v-for="(problem, i) in problems" :key="i">
             <code>{{ problem.key === "" ? "settings file" : escapeUntrusted(problem.key) }}</code
@@ -87,11 +102,6 @@ function onFocusout(event: FocusEvent): void {
 </template>
 
 <style>
-.settings-notice {
-  position: relative;
-  display: inline-flex;
-  gap: 4px;
-}
 .settings-notice button {
   border: 0;
   background: none;
@@ -106,16 +116,10 @@ function onFocusout(event: FocusEvent): void {
   text-decoration: underline;
 }
 .settings-panel {
-  position: absolute;
-  bottom: calc(100% + 6px);
-  left: 0;
-  z-index: 40;
   width: max-content;
   max-width: min(440px, 90vw);
-  max-height: 50vh;
-  overflow-y: auto;
+  --panel-cap: 50vh;
   padding: 10px 12px;
-  white-space: normal;
   overflow-wrap: anywhere;
   user-select: text;
   background: var(--serat-surface-overlay);
@@ -132,16 +136,5 @@ function onFocusout(event: FocusEvent): void {
 .settings-panel p {
   margin: 6px 0 0;
   color: var(--serat-text-secondary);
-}
-@media (max-width: 719px) {
-  .settings-notice {
-    position: static;
-  }
-  .settings-panel {
-    right: 0;
-    bottom: 36px;
-    width: auto;
-    max-width: none;
-  }
 }
 </style>

@@ -154,6 +154,34 @@ pub fn open_or_rebuild_observed(
     on_status: &dyn Fn(IndexStatus),
     commit_observer: Option<CommitObserver>,
 ) -> Result<(IndexHandle, Option<RebuildReport>), IndexError> {
+    let locked = || Ok(());
+    open_or_rebuild_confirmed(
+        vault_root,
+        index_dir,
+        source,
+        parser,
+        on_status,
+        commit_observer,
+        &locked,
+    )
+}
+
+/// As [`open_or_rebuild_observed`], asking `confirm` once the writer lock is held and
+/// before any index file is opened or removed (task #394). The wait for the lock can be
+/// long, and the folder at the path need not be the one it was when the wait began.
+///
+/// # Errors
+///
+/// As [`open_or_rebuild`]; and `confirm`'s error, with the lock released again.
+pub fn open_or_rebuild_confirmed(
+    vault_root: &Path,
+    index_dir: &Path,
+    source: &dyn NoteSource,
+    parser: &dyn NoteParser,
+    on_status: &dyn Fn(IndexStatus),
+    commit_observer: Option<CommitObserver>,
+    confirm: &dyn Fn() -> Result<(), IndexError>,
+) -> Result<(IndexHandle, Option<RebuildReport>), IndexError> {
     on_status(IndexStatus::Opening);
 
     // Task #154: one writer per vault across processes. Taken before the check, the
@@ -166,6 +194,8 @@ pub fn open_or_rebuild_observed(
             return Err(error);
         }
     };
+
+    confirm()?;
 
     let path = rebuild::index_path(index_dir);
     // The resolved directory, not the bytes of the argument. `serat-app` reaches this
@@ -199,14 +229,19 @@ pub fn open_or_rebuild_observed(
     // seconds; nothing above it may.
     on_status(IndexStatus::Rebuilding { reason });
 
-    match rebuild::rebuild_locked(
-        source,
-        parser,
-        vault_root,
-        index_dir,
-        DEFAULT_QUEUE_DEPTH,
-        &lock,
-    ) {
+    let db = crate::index_path(index_dir);
+    let rebuilt = crate::in_use::Removal::take(&db, crate::in_use::LIMIT).and_then(|removal| {
+        rebuild::rebuild_locked(
+            source,
+            parser,
+            vault_root,
+            index_dir,
+            DEFAULT_QUEUE_DEPTH,
+            &lock,
+            removal,
+        )
+    });
+    match rebuilt {
         Ok(report) => {
             on_status(IndexStatus::Ready);
             Ok((

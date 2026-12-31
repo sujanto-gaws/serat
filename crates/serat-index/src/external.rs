@@ -17,7 +17,9 @@
 //! (§3.1.2 step 3). Sync tools touch mtimes constantly without changing bytes, and the
 //! gate discards those for the price of a read and a hash. [`index_paths`] also asks
 //! the caller's echo test first, so a write Serat made itself and has already
-//! submitted is not parsed a second time.
+//! submitted is not parsed a second time. A match alone is not enough to skip it: the
+//! row has to hold those bytes too, since something submitted after the save may have
+//! replaced or removed it (architecture §3.2, task #406).
 //!
 //! # Which side of ADR-0011 each is on
 //!
@@ -36,10 +38,12 @@
 //!
 //! [`index_paths`]: Reconciler::index_paths
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::Bound::{Excluded, Included};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use crate::in_use::Leased;
 use rusqlite::{Connection, params};
 use serat_core::{
     ContentHash, IndexError, IndexOp, IndexWriter, NoteKind, NoteParser, NoteSource, SourceEntry,
@@ -72,7 +76,8 @@ pub enum CatchUp {
     ///
     /// Amended by ADR-0018: locality is tested first. A not-local file is never a
     /// candidate and never hashed, the racy window included; its row is demoted to path-only instead. A local file whose
-    /// row says `local = 0` is a candidate whatever mtime and size say.
+    /// row has an empty hash (it was never read: it was online only, or the disk refused
+    /// it) is a candidate whatever mtime and size say.
     PathsAndMtime,
 }
 
@@ -92,8 +97,9 @@ pub struct Outcome {
     pub touched: usize,
     /// Of those upserted, how many the parser refused and are now bare rows (`build_op`).
     pub unparsed: usize,
-    /// Files that exist and could not be read (permissions, a sharing violation); their
-    /// rows were kept.
+    /// Files that exist and could not be read (permissions, a sharing violation). A row
+    /// with text is kept; a note a walk listed and the index has no text for gets or
+    /// keeps a row by name only (#404), counted in `upserted` when it is written.
     pub unreadable: usize,
 }
 
@@ -135,21 +141,28 @@ fn caught_up_from_ms(conn: &Connection) -> Result<i64, IndexError> {
 /// One row of `notes`, as far as a comparison needs it.
 #[derive(Debug, Clone)]
 struct Row {
-    /// Empty exactly when `notes.local = 0` (the schema's CHECK).
+    /// Empty when the file was never read: `local` is false, or the disk refused it.
     hash: String,
+    local: bool,
     mtime: i64,
     size: i64,
     kind: NoteKind,
 }
 
 impl Row {
-    fn local(&self) -> bool {
-        !self.hash.is_empty()
+    fn never_read(&self) -> bool {
+        self.hash.is_empty()
+    }
+
+    /// Whether this is already the row of a note the disk refused (`not_readable`), with
+    /// this size and mtime.
+    fn is_not_readable_for(&self, size: u64, mtime_ms: i64) -> bool {
+        self.local && self.never_read() && self.size == size_of(size) && self.mtime == mtime_ms
     }
 
     /// Whether this is already the path-only row those values would write.
     fn is_path_only_for(&self, kind: NoteKind, size: u64, mtime_ms: i64) -> bool {
-        !self.local() && self.kind == kind && self.size == size_of(size) && self.mtime == mtime_ms
+        !self.local && self.kind == kind && self.size == size_of(size) && self.mtime == mtime_ms
     }
 }
 
@@ -178,8 +191,8 @@ impl Reconciler {
         }
     }
 
-    fn reader(&self) -> Result<Connection, IndexError> {
-        let conn = schema::open(&self.db)?;
+    fn reader(&self) -> Result<Leased, IndexError> {
+        let conn = Leased::new(&self.db, || schema::open(&self.db))?;
         conn.pragma_update(None, "query_only", true)
             .map_err(sqlite)?;
         Ok(conn)
@@ -192,8 +205,9 @@ impl Reconciler {
     /// present means hash it, and parse and submit it only if it is not already what
     /// the index holds. `is_echo` is asked first with the path and the hash, and should
     /// be `|path, hash| vault.echo().take_echo(path, hash)`: it consumes the entry, so
-    /// it is asked once per file, and a `true` answer skips the file because the save
-    /// path already submitted exactly these bytes at exactly this path.
+    /// it is asked once per file. A `true` answer says the save path submitted exactly
+    /// these bytes at exactly this path; the file is skipped if the row still holds
+    /// them, and indexed like any change if not.
     ///
     /// Call it with whatever the queue has accumulated (`WorkQueue::drain`) rather
     /// than once per path. It ends in one `flush`, so when it returns the changes are
@@ -221,35 +235,77 @@ impl Reconciler {
         // a catch-up is not an FR-VLT-04 round.
         let _busy = self.health.busy_guard();
         self.health.set_round_phase(RoundPhase::Lookup);
-        let reader = self.reader()?;
+        // Everything the round needs from the index, read and closed before the first
+        // file: a read can take seconds, and a rebuild waits for the connection (#389).
+        // For each path, its own row and what the index holds beneath it.
+        let looked_up = {
+            let reader = self.reader()?;
+            paths
+                .iter()
+                .map(|path| Ok((row(&reader, path)?, descendants(&reader, path.as_str())?)))
+                .collect::<Result<Vec<_>, IndexError>>()?
+        };
         let mut flushed = 0;
-        for path in paths {
+        // The files this batch has found so far, and what it has removed.
+        let mut found: BTreeMap<&str, &VaultPath> = BTreeMap::new();
+        let mut removed: HashSet<VaultPath> = HashSet::new();
+        for (path, (known, mut gone)) in paths.iter().zip(looked_up) {
             self.pace(&outcome, &mut flushed)?;
             self.health.set_round_phase(RoundPhase::Lookup);
-            let known = row(&reader, path)?;
-            match self.submit(source, parser, path, known.as_ref(), Some(is_echo))? {
-                Step::Gone { not_found: false } => {
+            // A row this batch has removed is no row: the same bytes back are indexed.
+            let known = known.filter(|_| !removed.contains(path));
+            // Nor can the row vouch for an echo while that removal may be queued.
+            let echo = (!removed.contains(path)).then_some(is_echo);
+            match self.submit(source, parser, path, known.as_ref(), echo)? {
+                Step::Gone(why @ (Gone::Refused | Gone::Other)) => {
                     // It exists and cannot be read now (permissions, a sharing
                     // violation, a symlink, a directory in its place). That is not a
                     // delete: the row stays, and the next walk decides.
                     outcome.unreadable += 1;
+                    // A watcher's path makes no new row (it may be a folder or a
+                    // link). A row for an online-only note is not kept as it is,
+                    // though: the note is here now, and was refused (#404).
+                    if why == Gone::Refused
+                        && let Some(row) = known
+                            .as_ref()
+                            .filter(|row| !row.local && row.kind == NoteKind::Note)
+                    {
+                        self.not_readable(path, row.size.max(0).unsigned_abs(), row.mtime)?;
+                        outcome.upserted += 1;
+                    }
+                    continue;
                 }
-                Step::Gone { not_found: true } => {
-                    // The path itself, and everything beneath it: a directory that
-                    // was deleted or renamed away arrives here as the path of the
-                    // directory, which the index knows only by its children.
-                    let mut gone = descendants(&reader, path.as_str())?;
-                    if known.is_some() {
+                Step::Gone(Gone::NotFound) => {
+                    if known.is_some() || found.contains_key(path.as_str()) {
                         gone.push(path.clone());
                     }
-                    self.health.set_round_phase(RoundPhase::Submit);
-                    for victim in gone {
-                        self.writer
-                            .submit_blocking(IndexOp::Remove { path: victim })?;
-                        outcome.removed += 1;
-                    }
                 }
-                Step::Done(step) => outcome.absorb(step),
+                Step::Done(step) => {
+                    removed.remove(path);
+                    found.insert(path.as_str(), path);
+                    outcome.absorb(step);
+                }
+            }
+            // Nothing is beneath a path that is gone, or one that is a file: a directory
+            // that was deleted or renamed away arrives as the path of the directory,
+            // which the index knows only by its children.
+            let (from, to) = (format!("{}/", path.as_str()), format!("{}0", path.as_str()));
+            let beneath = (Included(from.as_str()), Excluded(to.as_str()));
+            gone.extend(
+                found
+                    .range::<str, _>(beneath)
+                    .map(|(_, &file)| file.clone()),
+            );
+            // Submitted now, never held back: the writer takes its queue in order, so a
+            // removal sent after later reads would undo a save made during them.
+            for victim in gone {
+                if removed.insert(victim.clone()) {
+                    self.pace(&outcome, &mut flushed)?;
+                    self.health.set_round_phase(RoundPhase::Submit);
+                    self.writer
+                        .submit_blocking(IndexOp::Remove { path: victim })?;
+                    outcome.removed += 1;
+                }
             }
         }
         self.finish(outcome)
@@ -271,8 +327,8 @@ impl Reconciler {
         dir: &VaultPath,
         entries: &[SourceEntry],
     ) -> Result<Outcome, IndexError> {
-        let reader = self.reader()?;
-        let rows = rows_under(&reader, Some(dir.as_str()))?;
+        // Closed before the comparison, which holds no connection (task #389).
+        let rows = rows_under(&*self.reader()?, Some(dir.as_str()))?;
         let mut scan = Scan::default();
         let outcome = self.compare(
             source,
@@ -304,9 +360,11 @@ impl Reconciler {
         mode: CatchUp,
         started_at_ms: Option<i64>,
     ) -> Result<Outcome, IndexError> {
-        let reader = self.reader()?;
-        let rows = rows_under(&reader, None)?;
-        let stored = caught_up_from_ms(&reader)?;
+        // Closed before the comparison, which holds no connection (task #389).
+        let (rows, stored) = {
+            let reader = self.reader()?;
+            (rows_under(&reader, None)?, caught_up_from_ms(&reader)?)
+        };
         // A stored value ahead of the clock (the clock stepped back) would shrink the
         // window to nothing: treat it as unset, which makes every file a candidate.
         let stored = if stored > crate::rebuild::now_ms() {
@@ -402,7 +460,7 @@ impl Reconciler {
                 Some(row) => {
                     // A path-only row whose file is back: read it whatever the
                     // stat says.
-                    !row.local()
+                    row.never_read()
                         || row.mtime != entry.mtime_ms
                         || row.size != size_of(entry.size)
                         || row.kind != entry.kind
@@ -413,22 +471,53 @@ impl Reconciler {
                 continue;
             }
             match self.submit(source, parser, &entry.path, known.as_ref(), None)? {
-                Step::Gone { not_found } => {
+                Step::Gone(gone) => {
                     // Vanished between the walk and the read. A file the walk found
                     // and that exists but cannot be read keeps its row: the walk is
                     // the authority on existence, and a permission error is not a
                     // delete.
-                    if not_found && known.is_some() {
+                    if gone == Gone::NotFound {
+                        if known.is_some() {
+                            self.writer.submit_blocking(IndexOp::Remove {
+                                path: entry.path.clone(),
+                            })?;
+                            outcome.removed += 1;
+                        }
+                        continue;
+                    }
+                    outcome.unreadable += 1;
+                    // A binary that was online only, is here now and is refused loses
+                    // its row, as a rebuild gives it none. Only in a comparison: a
+                    // watcher's event comes just after a download, when a virus scan
+                    // may hold the file (#404).
+                    // Accepted with it: `known` is from the start, so a row the watcher
+                    // filled meanwhile goes too, until the next comparison.
+                    if gone == Gone::Refused
+                        && entry.kind == NoteKind::Asset
+                        && known.as_ref().is_some_and(|row| !row.local)
+                    {
                         self.writer.submit_blocking(IndexOp::Remove {
                             path: entry.path.clone(),
                         })?;
                         outcome.removed += 1;
-                    } else if !not_found {
-                        outcome.unreadable += 1;
+                        continue;
+                    }
+                    if known.as_ref().is_some_and(|row| !row.never_read()) {
+                        // It has older text, which this comparison still owes a look.
+                        // A file without any is tried in every comparison whatever the
+                        // window, so it does not hold the window back.
                         scan.unread_from = Some(
                             scan.unread_from
                                 .map_or(entry.mtime_ms, |m| m.min(entry.mtime_ms)),
                         );
+                    } else if gone == Gone::Refused
+                        && entry.kind == NoteKind::Note
+                        && !known
+                            .as_ref()
+                            .is_some_and(|row| row.is_not_readable_for(entry.size, entry.mtime_ms))
+                    {
+                        self.not_readable(&entry.path, entry.size, entry.mtime_ms)?;
+                        outcome.upserted += 1;
                     }
                 }
                 Step::Done(step) => outcome.absorb(step),
@@ -444,6 +533,16 @@ impl Reconciler {
             }
         }
         Ok(outcome)
+    }
+
+    /// Submit the row by name only of a note the disk refused.
+    fn not_readable(&self, path: &VaultPath, size: u64, mtime_ms: i64) -> Result<(), IndexError> {
+        self.health.set_round_phase(RoundPhase::Submit);
+        self.writer.submit_blocking(IndexOp::UpsertNotReadable {
+            path: path.clone(),
+            size,
+            mtime_ms,
+        })
     }
 
     /// Submit the path-only row for a file that is not stored locally, unless the index
@@ -472,6 +571,35 @@ impl Reconciler {
         Ok(outcome)
     }
 
+    /// Whether the row for `path` holds these bytes as this kind. `known`, the row as
+    /// the round first read it, answers for most; else the row is read again, and once
+    /// more after the writer has applied what is queued (architecture §3.2, task #406).
+    fn index_has(
+        &self,
+        path: &VaultPath,
+        known: Option<&Row>,
+        hash: &str,
+        kind: NoteKind,
+    ) -> Result<bool, IndexError> {
+        // The kind is compared as the hash gate compares it: a row of the other kind is
+        // not what indexing this file would give. No test covers that comparison.
+        let holds = |row: Option<&Row>| row.is_some_and(|row| row.hash == hash && row.kind == kind);
+        if holds(known) {
+            return Ok(true);
+        }
+        // Each reader is closed at once, before the flush too (#389). The look before
+        // it spares a flush for each of many saves made since the round read its rows.
+        // No test covers that look: without it the answer is the same, only later.
+        let look =
+            || -> Result<bool, IndexError> { Ok(holds(row(&*self.reader()?, path)?.as_ref())) };
+        if look()? {
+            return Ok(true);
+        }
+        self.health.set_round_phase(RoundPhase::Flush);
+        self.writer.flush()?;
+        look()
+    }
+
     /// Read one path and submit it if it is not already what the index holds.
     fn submit(
         &self,
@@ -497,16 +625,20 @@ impl Reconciler {
                 ));
             }
             Err(error) => {
-                return Ok(Step::Gone {
-                    not_found: matches!(error, VaultError::NotFound { .. }),
-                });
+                return Ok(Step::Gone(match error {
+                    VaultError::NotFound { .. } => Gone::NotFound,
+                    VaultError::Io { .. } => Gone::Refused,
+                    _ => Gone::Other,
+                }));
             }
         };
         let hash = loaded.meta.hash;
         let mut outcome = Outcome::default();
         // The echo is keyed by (path, hash): a copy of a just-saved note at another
         // path carries the same hash and does not match.
-        if is_echo.is_some_and(|is_echo| is_echo(path, hash)) {
+        if is_echo.is_some_and(|is_echo| is_echo(path, hash))
+            && self.index_has(path, known, &hash.to_hex(), loaded.meta.kind)?
+        {
             outcome.unchanged = 1;
             return Ok(Step::Done(outcome));
         }
@@ -545,12 +677,20 @@ struct Scan {
 }
 
 enum Step {
-    /// The file could not be read. `not_found` distinguishes a vanished file from one
-    /// that exists and cannot be read (permissions, a symlink, a directory).
-    Gone {
-        not_found: bool,
-    },
+    /// The file could not be read.
+    Gone(Gone),
     Done(Outcome),
+}
+
+/// Why a file could not be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Gone {
+    /// It is not there.
+    NotFound,
+    /// The disk refused: permissions, a lock, an I/O error.
+    Refused,
+    /// Anything else (a path out of the vault, the vault closing): nothing is concluded.
+    Other,
 }
 
 fn kind_of(text: &str) -> NoteKind {
@@ -563,7 +703,7 @@ fn kind_of(text: &str) -> NoteKind {
 
 fn row(conn: &Connection, path: &VaultPath) -> Result<Option<Row>, IndexError> {
     let mut statement = conn
-        .prepare_cached("SELECT hash, mtime, kind, size FROM notes WHERE path = ?1")
+        .prepare_cached("SELECT hash, mtime, kind, size, local FROM notes WHERE path = ?1")
         .map_err(sqlite)?;
     let mut rows = statement.query(params![path.as_str()]).map_err(sqlite)?;
     match rows.next().map_err(sqlite)? {
@@ -572,6 +712,7 @@ fn row(conn: &Connection, path: &VaultPath) -> Result<Option<Row>, IndexError> {
             mtime: found.get(1).map_err(sqlite)?,
             kind: kind_of(&found.get::<_, String>(2).map_err(sqlite)?),
             size: found.get(3).map_err(sqlite)?,
+            local: found.get(4).map_err(sqlite)?,
         })),
         None => Ok(None),
     }
@@ -591,13 +732,17 @@ fn rows_under(conn: &Connection, dir: Option<&str>) -> Result<HashMap<String, Ro
                 mtime: found.get(2)?,
                 kind: kind_of(&found.get::<_, String>(3)?),
                 size: found.get(4)?,
+                local: found.get(5)?,
             },
         ))
     };
     let collected = match dir {
         Some(dir) => {
             let mut statement = conn
-                .prepare("SELECT path, hash, mtime, kind, size FROM notes WHERE path >= ?1 AND path < ?2")
+                .prepare(
+                    "SELECT path, hash, mtime, kind, size, local FROM notes \
+                 WHERE path >= ?1 AND path < ?2",
+                )
                 .map_err(sqlite)?;
             statement
                 .query_map(params![format!("{dir}/"), format!("{dir}0")], map)
@@ -606,7 +751,7 @@ fn rows_under(conn: &Connection, dir: Option<&str>) -> Result<HashMap<String, Ro
         }
         None => {
             let mut statement = conn
-                .prepare("SELECT path, hash, mtime, kind, size FROM notes")
+                .prepare("SELECT path, hash, mtime, kind, size, local FROM notes")
                 .map_err(sqlite)?;
             statement
                 .query_map([], map)
@@ -990,6 +1135,73 @@ mod tests {
             "accepted {accepted} saves before the refusal"
         );
         drop(held);
+        handle.close().expect("close");
+    }
+
+    /// A source that saves the note it is asked for, as the save path does, and then
+    /// reads it.
+    struct SavesInLoad {
+        vault: DiskVault,
+        root: PathBuf,
+        writer: WriterHandle,
+    }
+
+    impl NoteSource for SavesInLoad {
+        fn entries(&self) -> Result<Vec<SourceEntry>, serat_core::VaultError> {
+            self.vault.entries()
+        }
+
+        fn load(&self, path: &VaultPath) -> Result<serat_core::LoadedNote, serat_core::VaultError> {
+            std::fs::write(self.root.join(path.as_str()), "# A, saved\n").expect("save");
+            let (parser, echo) = (LineParser::default(), SpyEcho::default());
+            crate::incremental::apply(&self.writer, &self.vault, &parser, &echo, path)
+                .expect("apply");
+            self.vault.load(path)
+        }
+    }
+
+    /// Task #406: a round that meets the echo of a save the writer has not committed
+    /// waits for the commit; it does not index the note a second time.
+    #[test]
+    fn an_echo_of_an_uncommitted_save_is_waited_for() {
+        let dir = tempfile::tempdir().expect("temp");
+        let root = dir.path().join("vault");
+        let index = dir.path().join("index");
+        std::fs::create_dir_all(&root).expect("mkdir");
+        std::fs::write(root.join("a.md"), "# A\n").expect("write");
+        let parser = LineParser::default();
+        crate::rebuild::rebuild(&DiskVault::new(&root), &parser, &root, &index).expect("rebuild");
+        let handle = IndexHandle::open(&index).expect("open");
+        let health = handle.wal_health();
+        let reconciler = Reconciler::new(&handle);
+        let source = SavesInLoad {
+            vault: DiskVault::new(&root),
+            root: root.clone(),
+            writer: handle.writer(),
+        };
+        // Declared after the handle: a failed assertion releases it before the close.
+        let held = handle.commit_gate().hold();
+        let round = std::thread::spawn(move || {
+            let a = VaultPath::new("a.md").expect("path");
+            reconciler.index_paths(&source, &LineParser::default(), &|_, _| true, &[a])
+        });
+
+        assert!(
+            held.wait_reached(Duration::from_secs(30)),
+            "the save's commit"
+        );
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while health.activity().round_phase != Some(RoundPhase::Flush) {
+            assert!(Instant::now() < deadline, "the round never waited");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // The phase is set just before the flush. A round that did not wait there
+        // would by now have looked, and found the old row.
+        std::thread::sleep(Duration::from_millis(200));
+        drop(held);
+
+        let outcome = round.join().expect("join").expect("index_paths");
+        assert_eq!(outcome.upserted, 0);
         handle.close().expect("close");
     }
 }

@@ -180,6 +180,27 @@ pub struct OpenVaultArgs {
     pub root: String,
 }
 
+/// Arguments to `retry_index`.
+///
+/// `retry_index(args: RetryIndexArgs) -> Result<(), IpcError>`
+///
+/// Try an unavailable index again, inside the open vault: the vault is not closed, its
+/// id stays, no `vault://opened` is sent and the editor is not touched (task #394;
+/// FR-VLT-04, NFR-REL-01, NFR-USE-02; architecture.md 3.4, *Trying an unavailable index
+/// again*). The reply means the try has started, or that there was nothing to do
+/// because the state is not [`IndexState::Unavailable`]. The first status of a try is
+/// `Opening`; how it ends comes on `index://status`, and a `Ready` is followed by one
+/// `index://changed`.
+///
+/// The only error is [`IpcError::VaultNotFound`]: `vault_id` is not the open vault's.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct RetryIndexArgs {
+    /// The open vault's id, so that a press which arrives after a switch does not
+    /// restart the other vault's index.
+    pub vault_id: String,
+}
+
 // `choose_vault() -> Result<Option<VaultOpened>, IpcError>` (task #151, US-01; takes no
 // arguments, so it has no type of its own).
 //
@@ -428,6 +449,29 @@ pub struct IndexStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub not_local: Option<u32>,
+    // RULED, NOT BUILT (task #423; FR-VLT-04, FR-NAV-02, NFR-REL-01; architecture.md
+    // 3.1.2, *A change the index cannot store*):
+    //
+    //     /// Changes on disk have not reached the index for 10 s or more, or the index is
+    //     /// known to be damaged and could not be rebuilt. Search, backlinks and queries may
+    //     /// miss the newest changes. Says nothing about whether a note is saved. Present
+    //     /// only while `state` is `Ready`; sent again when it changes or ends.
+    //     #[serde(default, skip_serializing_if = "Option::is_none")]
+    //     #[ts(optional)]
+    //     pub behind: Option<IndexBehind>,
+    //
+    //     /// Why (architecture.md has the codes). All but `Other` end by themselves once
+    //     /// the cause does.
+    //     #[serde(rename_all = "snake_case")]
+    //     pub enum IndexBehind { Locked, DiskFull, ReadOnly, Other }
+    /// How many notes the index holds by name only because Serat could not read them, or
+    /// could not make sense of what it read ([`UnreadReason`]; task #402, US-05,
+    /// FR-NAV-01, FR-VLT-01). Present only while `state` is `Ready` and the notes have
+    /// been counted; absent means "not counted", and `Some(0)` means there are none. Sent
+    /// again when it changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub unread_notes: Option<u32>,
     /// Whether text is being extracted from binaries (task #294; FR-BIN-07, FR-BIN-10,
     /// NFR-USE-03, ADR-0024 Amendment 3). Absent until the extraction queue has been
     /// started, which is after the index is `Ready` and caught up, and with no vault
@@ -680,11 +724,12 @@ pub enum IndexState {
         walk_complete: bool,
     },
 
-    /// The index cannot be built here — the directory is read-only, the disk is
-    /// full, or a rebuild has now failed twice in one session (§3.4). Search and
+    /// The index cannot be used: another session or program holds it, the directory
+    /// is read-only, the disk is full, or a rebuild failed (§3.4). Search and
     /// queries are unavailable and the vault remains fully editable, which is
-    /// design goal 1 doing its job. This is the one index state the user has to
-    /// act on, so it carries what they need to act with.
+    /// design goal 1 doing its job. Serat does not try again by itself; the user may,
+    /// with `retry_index`. This is the one index state the user has to act on, so it
+    /// carries what they need to act with.
     Unavailable {
         /// Operator-readable explanation.
         message: String,
@@ -887,6 +932,27 @@ pub enum IpcError {
         path: String,
         /// The operating system's message, for the user.
         message: String,
+        // RULED, NOT BUILT (task #399; NFR-REL-01, FR-VLT-04; architecture.md 3.4, *When the
+        // vault folder goes away while the vault is open*, rules 5 and 6):
+        //
+        //     /// Set only where the page has words of its own for the cause. Absent for every
+        //     /// other error, a full disk for example, which keeps its own words. The page
+        //     /// goes by this field and never by the text of `message`.
+        //     #[serde(default, skip_serializing_if = "Option::is_none")]
+        //     #[ts(optional)]
+        //     cause: Option<IoCause>,
+        //
+        // with, in snake_case on the wire:
+        //
+        //     pub enum IoCause {
+        //         /// There is no folder at the vault's path.
+        //         VaultFolderMissing,
+        //         /// There is one, and Serat cannot tell that it is this vault.
+        //         VaultFolderNotRecognised,
+        //         /// `accept_vault_folder` only (second cut): no open note that was in the
+        //         /// vault, so nothing to check the folder with. Nothing was done.
+        //         NoNoteToCheck,
+        //     }
     },
 
     /// `read_asset_range` only: the asset changed since the load began.
@@ -1194,8 +1260,9 @@ pub const TYPE_REGISTRY_COMMAND: &str = "type_registry";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct TypeRegistry {
-    /// By name, in byte order. A name whose type notes declare nothing usable is not
-    /// here, nor is one that `truncated` is about.
+    /// By name, in byte order. A name whose type notes have no readable `fields` list is
+    /// not here, nor is one that `truncated` is about. One whose entries are all refused
+    /// is here, with no fields (ADR-0021).
     pub types: Vec<TypeDeclaration>,
     /// At least one type was left out, because the answer holds at most 256 KiB. Types
     /// are taken in the order of `types`; one that does not fit in what is left is
@@ -1300,18 +1367,10 @@ pub enum TypeCheck {
     /// It has no `type`, or no declaration of that name is in force. Not an error
     /// (ADR-0021 decision 2). `warnings` can hold one `type_case`.
     Undeclared,
-    /// Checked against the declaration in force, as far as the index could read both.
-    /// Two things give no warning of their own until task #379 (architecture.md, open
-    /// design questions):
-    ///
-    /// * A frontmatter value the reader refuses, for example a map below the key, or a
-    ///   list with an item that is a map or an unquoted `[[Link]]`. The key then counts
-    ///   as absent: `missing` if it is required, otherwise nothing.
-    /// * A frontmatter value that is read in part, for example one that continues on
-    ///   the next line, plain or quoted, or a block text (`|`, `>`). Only what is on
-    ///   the key's own line is checked.
-    /// * An entry the type note declares wrongly. That field is not checked, and only
-    ///   the type note says so (`type_note`).
+    /// Checked against the declaration in force. A frontmatter value the index could
+    /// not read, or only in part, is `unreadable`. One thing gives no warning: an entry
+    /// the type note declares wrongly is not checked, and only the type note says so
+    /// (`type_note`).
     Checked,
     /// The type's notes are being re-coerced, so `warnings` is empty and says nothing.
     /// Ask again on `index://changed`.
@@ -1322,6 +1381,28 @@ pub enum TypeCheck {
         /// most 200, each cut to 500 characters. Empty when it is good.
         problems: Vec<String>,
     },
+}
+
+/// Why a frontmatter value was not read as written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum RefusalReason {
+    /// A list item that is a map or a list, a list item at another indent, or a map
+    /// below its key.
+    Nested,
+    /// An unquoted `[[Link]]` as a list item.
+    UnquotedLink,
+    /// A block text, `|` or `>`.
+    BlockText,
+    /// A value that continues below its key's line, or a `[` or `{` not closed on its
+    /// line.
+    Continued,
+    /// A quote that never closes.
+    Quote,
+    /// An anchor, alias or tag below its key, or `key:value` or a quoted key with no
+    /// space.
+    Syntax,
 }
 
 /// One thing a note's type says is wrong with it. Fields on task lines are never
@@ -1341,8 +1422,8 @@ pub enum TypeWarning {
         /// What the type declares.
         expected: DeclaredKind,
     },
-    /// A required field the note does not have, or has with a value the index could not
-    /// read (see `TypeCheck::Checked`).
+    /// A required field the note does not have. One written and not read is
+    /// `unreadable` instead.
     Missing {
         /// The key.
         field: String,
@@ -1360,6 +1441,15 @@ pub enum TypeWarning {
         field: String,
         /// How many the note has.
         count: u32,
+    },
+    /// The frontmatter has a value for the key that could not be read, or only in
+    /// part. The key has no property from it. For a field the type declares, this
+    /// stands in place of `missing`; for `type`, the note is not checked at all.
+    Unreadable {
+        /// The key.
+        field: String,
+        /// Why.
+        reason: RefusalReason,
     },
     /// No type has the note's `type` as its name, but one differs only in case.
     TypeCase {
@@ -1817,6 +1907,9 @@ pub const NOT_LOCAL_LIST_MAX: u32 = 500;
 /// the index holds by path only, ordered by path in byte order. An index read, so it
 /// answers `NotReady` until the index is `Ready`. Empty where the platform gives no
 /// signal (Linux, A-09). Downloads nothing.
+///
+/// The answer is for the vault open at the time of the call; the caller drops it if the
+/// vault id has changed since.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct NotLocalListArgs {
@@ -1848,6 +1941,66 @@ pub struct NotLocalList {
     pub total: u32,
     /// The page asked for.
     pub entries: Vec<NotLocalEntry>,
+}
+
+// ============================================================================
+// Notes Serat could not read (task #402; US-05, FR-NAV-01, FR-VLT-01;
+// architecture.md 3.1.2 *Ruling (task #402)*)
+// ============================================================================
+
+/// The most entries one `unread_notes_list` page holds; a larger `limit` is cut to it.
+pub const UNREAD_NOTES_LIST_MAX: u32 = 500;
+
+/// `unread_notes_list(args: UnreadNotesListArgs) -> Result<IndexRead<UnreadNotesList>, IpcError>`
+///
+/// The list behind `IndexStatus::unread_notes`, ordered by path in byte order. An index
+/// read, so it answers `NotReady` until the index is `Ready`. Reads no note. Two notes can
+/// change places while the count stays the same, so an open list is asked for again on
+/// `index://changed`, not only when the count moves.
+///
+/// The answer is for the vault open at the time of the call; the caller drops it if the
+/// vault id has changed since.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct UnreadNotesListArgs {
+    /// Entries to skip.
+    pub offset: u32,
+    /// Entries wanted, at most [`UNREAD_NOTES_LIST_MAX`].
+    pub limit: u32,
+}
+
+/// Why a note's text is not in the index. Closed: a new reason is a new index version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "snake_case")]
+pub enum UnreadReason {
+    /// The parser failed on the text.
+    ParserFailed,
+    /// The bytes are not UTF-8.
+    NotUtf8,
+    /// The disk refused: no permission, a lock or an I/O error (task #404). It may have
+    /// ended since.
+    NotReadable,
+}
+
+/// One note Serat could not read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct UnreadNote {
+    /// Vault-relative path.
+    pub path: String,
+    /// Why.
+    pub reason: UnreadReason,
+}
+
+/// A page of the notes Serat could not read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct UnreadNotesList {
+    /// Every such note, from the same read as the page.
+    pub total: u32,
+    /// The page asked for.
+    pub entries: Vec<UnreadNote>,
 }
 
 /// `hydrate(args: HydrateArgs) -> Result<Hydrated, IpcError>` and
@@ -2086,7 +2239,8 @@ pub struct HeadingRef {
 ///
 /// `search(args: SearchArgs) -> Result<IndexRead<SearchOutcome>, IpcError>`
 ///
-/// Serves FR-NAV-02 (note bodies; FR-NAV-08 is P2), FR-STR-03, FR-BIN-02. The
+/// Serves FR-NAV-02 (note bodies), FR-NAV-08 (text extracted from binaries, in the
+/// same ranked list; architecture §4.5, task #363), FR-STR-03, FR-BIN-02. The
 /// query is free text, `"phrases"` and at most one `[key:value]` (§4.5); it is
 /// parsed in Rust into one of three fixed statements and never reaches FTS5 as
 /// syntax.
@@ -2154,20 +2308,25 @@ pub enum SearchOutcome {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct SearchHit {
-    /// Vault-relative path. For a sidecar hit, the **asset's** path (FR-BIN-02).
+    /// Vault-relative path of the note or asset the row names. For a sidecar hit,
+    /// the **asset's** path (FR-BIN-02). It is not always the file to open: see
+    /// [`HitLocation::Note`].
     pub path: String,
-    /// Note title, when known.
+    /// Title, when known. For an asset, its sidecar's title first.
     pub title: Option<String>,
     /// `note` or `asset`.
     pub kind: TreeEntryKind,
     /// For an asset hit, its MIME type.
     pub mime: Option<String>,
-    /// For an asset hit, the sidecar note that matched.
+    /// For an asset hit, the sidecar note that matched. `None` when the match is in
+    /// the asset's own extracted text.
     pub sidecar_path: Option<String>,
-    /// The matching block for a full-text hit; `None` for a property-only hit.
-    pub block: Option<BlockLocation>,
+    /// Where the matching block is, for a full-text hit; `None` for a property-only
+    /// hit. One hit is one block, so a sidecar and its asset's text are two hits.
+    pub location: Option<HitLocation>,
     /// Snippet with matches delimited by U+0002 … U+0003. Build text nodes only
-    /// (T-09); the delimiters can also occur in note text, harmlessly.
+    /// (T-09); the delimiters can also occur in note text, harmlessly. At most 1 KiB:
+    /// serat-app cuts a longer one around its first match.
     pub snippet: Option<String>,
     /// Whether the file on disk has visibly changed since this hit's block was
     /// indexed, so the result row can say "approximate" **before** the click
@@ -2175,9 +2334,10 @@ pub struct SearchHit {
     /// Serves FR-NAV-02, US-05.
     ///
     /// Computed by serat-app after the statement returns, for hits with a
-    /// `block` only (at most 50 per page, R1's ceiling), as one `stat` per hit
-    /// compared with the `notes.mtime` and `notes.size` the row was indexed
-    /// with. `Some(true)` when either differs or the stat fails; `Some(false)`
+    /// `location` only (at most 50 per page, R1's ceiling), as one `stat` per hit
+    /// of the file the block is in (the sidecar for a sidecar hit, otherwise
+    /// `path`), compared with the `notes.mtime` and `notes.size` the row was
+    /// indexed with. `Some(true)` when either differs or the stat fails; `Some(false)`
     /// when both match. It never reads or hashes the file.
     ///
     /// **A hint, not the authority.** The authority stays the hash compare at
@@ -2189,9 +2349,16 @@ pub struct SearchHit {
     /// and the row's marker was merely cautious. Neither case presents a wrong
     /// line as exact.
     ///
+    /// **For a [`HitLocation::Asset`] it is the only check.** Opening a binary does
+    /// not hash it, so on `Some(true)` the location is approximate and the front
+    /// end says so on the row and after opening.
+    ///
     /// `None` (absent on the wire) for a property-only hit (it has no block to
-    /// be approximate about) and whenever it was not computed. The front end
-    /// shows no marker for `None` and relies on the click-time check.
+    /// be approximate about) and whenever it was not computed. **`None` on a hit
+    /// with a location means not checked, never unchanged.** For a note the front
+    /// end shows no marker and relies on the click-time check. A binary has no
+    /// such check, so for an asset location the front end does not present the
+    /// location as known to be current.
     ///
     /// Filled by serat-app (task #88): `None` = property-only hit, or beyond
     /// `STAT_HITS_PER_PAGE` (50), or the stat phase ran out of time or was
@@ -2201,7 +2368,71 @@ pub struct SearchHit {
     pub changed_since_indexed: Option<bool>,
 }
 
-/// Where a block is, as indexed.
+/// Where a full-text hit is: by bytes in a Markdown file, or by locator in a binary.
+/// Never both, as `blocks` itself has it (FR-NAV-02, FR-NAV-08; task #363).
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export)]
+pub enum HitLocation {
+    /// A block of a Markdown file. **The file is `SearchHit::sidecar_path` when that
+    /// is set, and `SearchHit::path` otherwise**; it opens in the editor.
+    Note(BlockLocation),
+    /// A block of text extracted from the binary at `SearchHit::path`. It never opens
+    /// in the editor, whatever the format (FR-BIN-19).
+    Asset(ExtractedLocation),
+}
+
+/// Where a block of extracted text is in its binary (FR-BIN-06).
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ExtractedLocation {
+    /// `blocks.id`, stable until the file is extracted again. A row key, not a handle.
+    #[ts(type = "number")]
+    pub block_id: i64,
+    /// Enclosing headings, when the format has them. Untrusted text (T-09), cut to
+    /// 512 bytes at a character boundary.
+    pub heading_path: Option<String>,
+    /// The locator. `None` if the stored text could not be read as one, which is a
+    /// defect that serat-app logs: the hit is still shown and opens at the start.
+    pub locator: Option<Locator>,
+}
+
+/// A position in a binary, as the front end needs it. serat-app makes it from
+/// `blocks.locator` with the one parser of that grammar, `contracts/extractor.rs`'s
+/// `Locator`; the front end never parses a locator string.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export)]
+pub enum Locator {
+    /// PDF: the physical page from 1, which the viewer opens at.
+    Page {
+        /// Page number.
+        page: u32,
+    },
+    /// PPTX: the slide from 1, hidden ones counted.
+    Slide {
+        /// Slide number.
+        slide: u32,
+    },
+    /// CSV and XLSX: the rows that hold the match, not the matching cell.
+    Cells {
+        /// Sheet name, or `None` for CSV. Untrusted text (T-09), cut to 512 bytes at a
+        /// character boundary.
+        sheet: Option<String>,
+        /// The rectangle in A1 notation, `A1:D50`.
+        range: String,
+    },
+    /// DOCX: the nth heading, 0 before the first. EPUB: the item's place in the
+    /// spine. EML: the MIME part, the message being 1; an attachment's name is found
+    /// at its own part. `SearchHit::mime` tells them apart, and "section" is the
+    /// wrong word for the last two (ADR-0024 Amendment 8, ruling 1).
+    Section {
+        /// Section number.
+        section: u32,
+    },
+}
+
+/// Where a block of a Markdown file is, as indexed.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct BlockLocation {
@@ -2212,6 +2443,13 @@ pub struct BlockLocation {
     pub ord: u32,
     /// Heading breadcrumb, when inside a section.
     pub heading_path: Option<String>,
+    /// `true` when the block is the note's property values and not its body
+    /// (task #380; FR-STR-01, US-09). The row says "Properties" where a heading path
+    /// would stand, and opening it goes to the first line of the properties, not to
+    /// `ord`. Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub in_properties: Option<bool>,
     /// Byte range of the block as indexed.
     #[ts(type = "number")]
     pub byte_start: u64,

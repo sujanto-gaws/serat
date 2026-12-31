@@ -108,8 +108,8 @@ No spinner, no toast, no modal (architecture.md §9.1). The dot is drawn over th
 - A query re-run that arrives while an editor is open is drawn after it closes. **A commit sends the anchor the editor opened with**, never a re-run's, so a change made meanwhile is refused and not overwritten. The one exception is a held edit, re-anchored as ADR-0008 §3 says.
 - After the re-run a saved row may sort elsewhere: focus follows the row. If it no longer matches the query, focus stays at its position and the block says `Saved. Alpha no longer matches this query.` in the line under the table until the next action.
 - Held edits, drafts and refusals are kept by (block, note path, task id, field key), not by column name (names are not unique) or DOM node, so scrolling a windowed table, sorting, or the caret passing through the block loses none. The row with an open editor stays in the DOM, as the row with the tab stop does. A refusal whose row has left the result is listed under the table with its note's name and `Discard`.
-- **While Serat is closing** (from `app://closing`, a vault switch included), cells take no new edit, as the editor takes no typing: no key or press opens an editor or toggles a value, and an editor already open takes no more input. No message is shown.
-- Kept text lives for the session. An uncommitted draft and a refusal already shown are lost on close without a prompt. An edit still held or still being written, or refused during the close, is recorded (*Edits that were not written*, below).
+- **While Serat is closing** (from `app://closing`, a vault switch included), cells take no new edit, as the editor takes no typing: no key or press opens an editor or toggles a value, and an editor already open takes no more input. No message is shown. After a refused vault switch, an editor that was open takes input again with its draft, and refusals already shown stay.
+- Kept text lives for the session. An uncommitted draft and a refusal already shown are lost on close, and on a vault switch that goes through, without a prompt. An edit still held or still being written, or refused during the close, is recorded (*Edits that were not written*, below).
 
 ## Refusals and failures
 
@@ -267,7 +267,7 @@ Ruled in architecture.md §6.4; they land with `write_field`.
 | `Dismiss` and `Remove` | `dismiss_unwritten_edits(ids)` | No |
 | `Not now`, remembered across launches | `put_off_unwritten_edits(ids)`, and `put_off` on each entry (ADR-0008 Amendment 2 §3: an empty marker beside the file) | No |
 | A list that could not be saved to a file | An entry of `unwritten_edits` whose place is null | No |
-| Kind, `values`, `default` | `type_registry` | Yes; the command is not built |
+| Kind, `values`, `default` | `type_registry` | Yes; the command is built, and nothing in the front end calls it yet |
 | Anchor (`base_hash`, `field_id`, `raw`, `count`), `patchable`, `save_patch` | as today | Yes |
 
 The query refreshes on `index://changed` as now; the registry as in `inline-fields.md`.

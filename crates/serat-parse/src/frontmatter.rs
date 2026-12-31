@@ -4,7 +4,8 @@
 //! are *queried*, not which YAML is read; this module doc is where that subset is
 //! written down):
 //!
-//! * flat `key: value` pairs, scalars only;
+//! * flat `key: value` pairs, scalars only; a key ends at the first colon that a
+//!   space, a tab or the line's end follows;
 //! * one level of list per key, either flow (`[a, b]`) or block:
 //!
 //!   ```yaml
@@ -20,13 +21,20 @@
 //!   any other scalar. Quotes are removed, not unescaped. An empty item (`-`) is
 //!   YAML null and is dropped. The field's `value_range` runs from the first `-`
 //!   marker to the end of the last item's text.
-//! * **Refused, whole field, no rows:** a block list whose items are nested
-//!   sequences (`- - a`, or an item at a different indent from the first), maps
-//!   (`- name: x`), flow collections (`- [a]`, `- {a: b}`, which includes an
-//!   unquoted `- [[Wikilink]]`: quote it), block scalars (`|`, `>`), anchors, aliases
-//!   or tags (`&`, `*`, `!`), a quoted item with text after the closing quote, or an
-//!   unterminated quote. A refused field is a skipped field, never an error and
-//!   never a partial list: half an `aliases` list would index as if it were whole.
+//! * **A value that stands whole on its key's line is read,** as text if it is no
+//!   other known form: `@jane`, `>= 3`, `"a" b`, `[Title](url)`, `{a: b}`, `&x one`.
+//!   An item of either kind of list follows the same rule.
+//! * **Refused, whole field, no rows:** a value or item of which a part is missing or
+//!   would be cut wrongly. A list with an item that is a list or a map (`- - a`,
+//!   `- [a]`, `- name: x`, `- {a}`, an item at another indent), an unquoted
+//!   `[[Wikilink]]` item (quote it), a block text (`|`, `>`) or a quote that never
+//!   closes; a `[` or `{` not closed on its line; and a value with lines below that
+//!   belong to it, a list at the key's own indent among them. A refused field is a
+//!   skipped field, never an error and never a partial list: half an `aliases` list
+//!   would index as if it were whole.
+//! * A quoted value that closes only on a line at the key's indent, such as column 0,
+//!   never closes: that line is not the value's, and if it has a key it is read as one.
+//! * Lines indented below a line that is not a key are never keys.
 //! * **Refused the same way:** a nested map under a key (`parent:` followed by
 //!   indented `child: x`). Its children are consumed with it, so they no longer
 //!   surface as top-level fields of their own (before #57 they did: a type note's
@@ -45,10 +53,16 @@
 //! A key whose value does not fit is skipped rather than failing the note (design
 //! goal 5): the frontmatter's *other* keys, and the whole rest of the file, still
 //! index.
+//!
+//! What is refused, or read only in part, is reported with a reason (`refusals`,
+//! task #379), and its key gives no field, no title and no type.
 
-use serat_core::{ByteRange, Field, FieldOwner, FieldSource, FieldValue};
+use std::collections::HashSet;
+
+use serat_core::{ByteRange, Field, FieldOwner, FieldSource, FieldValue, RefusedValue};
 
 use crate::inline_fields::infer_value;
+use crate::refusals;
 
 /// What frontmatter parsing found, beyond the field rows themselves.
 pub(crate) struct Frontmatter {
@@ -57,6 +71,8 @@ pub(crate) struct Frontmatter {
     pub(crate) title: Option<String>,
     /// The `type` key, if present and a plain scalar — FR-STR-04's typed-note name.
     pub(crate) note_type: Option<String>,
+    /// Values refused or read only in part, by line order.
+    pub(crate) refused: Vec<RefusedValue>,
 }
 
 /// Parse the frontmatter block's content.
@@ -69,19 +85,14 @@ pub(crate) fn parse(bytes: &[u8], content_range: ByteRange) -> Frontmatter {
     let mut fields = Vec::new();
     let mut title = None;
     let mut note_type = None;
+    let mut refused = Vec::new();
 
-    let Some(slice) = content_range.slice(bytes) else {
+    let Some(Ok(text)) = content_range.slice(bytes).map(std::str::from_utf8) else {
         return Frontmatter {
             fields,
             title,
             note_type,
-        };
-    };
-    let Ok(text) = std::str::from_utf8(slice) else {
-        return Frontmatter {
-            fields,
-            title,
-            note_type,
+            refused,
         };
     };
 
@@ -98,17 +109,29 @@ pub(crate) fn parse(bytes: &[u8], content_range: ByteRange) -> Frontmatter {
     while at < lines.len() {
         let (line_start, raw_line) = lines[at];
         at += 1;
+        let key_indent = raw_line.len() - raw_line.trim_start().len();
         let Some((key, value_text, value_offset)) = split_key_value(raw_line) else {
+            if let Some(mut found) = refusals::key(raw_line) {
+                // What is below a refused key belongs to it.
+                let end = continuation_end(&lines, at, key_indent);
+                count_false_keys(&mut found, &lines[at..end]);
+                refused.push(found);
+                at = end;
+            } else if refusals::holds_lines(raw_line) {
+                // Not a key: what is indented below it is none either.
+                at = deeper_end(&lines, at, key_indent);
+            }
             continue;
         };
         if value_text.is_empty() || value_text.starts_with('#') {
             // Nothing inline: a block list, a nested map, or a null. Everything
             // indented under it (and any `- item` at the key's own indent) belongs
             // to it, so none of it is read as a key of its own.
-            let key_indent = raw_line.len() - raw_line.trim_start().len();
             let end = continuation_end(&lines, at, key_indent);
             if let Some(field) = block_list(key, line_start, &lines[at..end]) {
                 fields.push(field);
+            } else {
+                refused.extend(refusals::block(key, &lines[at..end], key_indent));
             }
             at = end;
             continue;
@@ -135,6 +158,17 @@ pub(crate) fn parse(bytes: &[u8], content_range: ByteRange) -> Frontmatter {
             None => infer_value(value_text),
         };
 
+        let next = refusals::continuation(&lines[at..], key_indent);
+        if let Some(mut found) = refusals::inline(key, value_text, next, &lines[at..], key_indent) {
+            // What is below a value belongs to it, and gives no key.
+            if next.is_some() {
+                let end = continuation_end(&lines, at, key_indent);
+                count_false_keys(&mut found, &lines[at..end]);
+                at = end;
+            }
+            refused.push(found);
+        }
+
         fields.push(Field {
             key: key.to_owned(),
             value,
@@ -147,10 +181,37 @@ pub(crate) fn parse(bytes: &[u8], content_range: ByteRange) -> Frontmatter {
         });
     }
 
+    // A key that is refused, or whose value is read only in part, has no field at all:
+    // half a value would answer queries as if it were whole (task #379).
+    if !refused.is_empty() {
+        let lost: HashSet<&str> = refused.iter().map(|r| r.key.as_str()).collect();
+        fields.retain(|field| !lost.contains(field.key.as_str()));
+        if lost.contains("title") {
+            title = None;
+        }
+        if lost.contains("type") {
+            note_type = None;
+        }
+    }
+
     Frontmatter {
         fields,
         title,
         note_type,
+        refused,
+    }
+}
+
+/// Count the lines of `below` that look like keys. Nothing reads them; the count of
+/// refused values (#381) reports them.
+fn count_false_keys(found: &mut RefusedValue, below: &[(usize, &str)]) {
+    for (_, line) in below {
+        if let Some((key, _, _)) = split_key_value(line) {
+            found.false_keys = found.false_keys.saturating_add(1);
+            if key == "type" {
+                found.false_types = found.false_types.saturating_add(1);
+            }
+        }
     }
 }
 
@@ -187,13 +248,15 @@ pub(crate) fn split_key_value(line: &str) -> Option<(&str, &str, usize)> {
     if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('-') {
         return None;
     }
-    let (raw_key, rest) = trimmed.split_once(':')?;
+    // A key ends at the first colon that a space, a tab or the line's end follows,
+    // as YAML reads it: `due:2026-01-01` is not a key and its value.
+    let (colon, _) = trimmed.match_indices(':').find(|&(at, _)| {
+        let after = &trimmed[at + 1..];
+        after.is_empty() || after.starts_with([' ', '\t', '\r'])
+    })?;
+    let (raw_key, rest) = (&trimmed[..colon], &trimmed[colon + 1..]);
     let key = raw_key.trim();
-    if key.is_empty()
-        || !key
-            .chars()
-            .all(|ch| ch.is_alphanumeric() || ch == '_' || ch == '-')
-    {
+    if !serat_core::is_key(key) {
         return None;
     }
     let value_in_rest = rest.len() - rest.trim_start().len();
@@ -224,6 +287,22 @@ pub(crate) fn continuation_end(lines: &[(usize, &str)], from: usize, key_indent:
         if !trimmed.is_empty() && !trimmed.starts_with('#') {
             end = at + 1;
         }
+    }
+    end
+}
+
+/// The index past the last line after `from` that is indented deeper than `indent`.
+fn deeper_end(lines: &[(usize, &str)], from: usize, indent: usize) -> usize {
+    let mut end = from;
+    for (at, (_, raw)) in lines.iter().enumerate().skip(from) {
+        let text = raw.trim_start();
+        if text.trim_end().is_empty() {
+            continue;
+        }
+        if raw.len() - text.len() <= indent {
+            break;
+        }
+        end = at + 1;
     }
     end
 }
@@ -289,23 +368,23 @@ pub(crate) fn item_scalar(body: &str) -> Option<Option<(FieldValue, &str, usize)
         Some('"' | '\'') => {
             let close = closing_quote(body)?;
             let rest = body[close + 1..].trim_start();
-            if !rest.is_empty() && !rest.starts_with('#') {
-                return None;
+            if rest.is_empty() || rest.starts_with('#') {
+                let inner = &body[1..close];
+                return Some(Some((FieldValue::Text(inner.to_owned()), inner, close + 1)));
             }
-            let inner = &body[1..close];
-            return Some(Some((FieldValue::Text(inner.to_owned()), inner, close + 1)));
+            // `"a" b` is the text written.
         }
-        Some('[' | '{' | '&' | '*' | '!' | '|' | '>' | '%' | '@' | '`' | '?') => return None,
+        // `[Title](url)` is text; a list or a link is not.
+        Some('[') if refusals::bracket(body) != refusals::Bracket::Text => return None,
+        Some('[') if body.starts_with("[[") => return None,
+        Some('{') => return None,
+        Some('|' | '>') if refusals::is_block_header(&body[..value_end(body)]) => return None,
         Some('-') if is_item_marker(body) => return None,
         Some(_) => {}
     }
 
     // Plain scalar: ends at ` #` (a comment) or the end of the line.
-    let mut text = body;
-    if let Some(at) = text.find(" #").or_else(|| text.find("\t#")) {
-        text = &text[..at];
-    }
-    let text = text.trim_end();
+    let text = body[..value_end(body)].trim_end();
     // `key: value` is a map item.
     if text.ends_with(':') || text.contains(": ") || text.contains(":\t") {
         return None;
@@ -315,7 +394,7 @@ pub(crate) fn item_scalar(body: &str) -> Option<Option<(FieldValue, &str, usize)
 
 /// The offset of the quote that closes the one `text` starts with, by YAML's rules:
 /// `\\` escapes in a double-quoted scalar, `''` in a single-quoted one.
-fn closing_quote(text: &str) -> Option<usize> {
+pub(crate) fn closing_quote(text: &str) -> Option<usize> {
     let bytes = text.as_bytes();
     let quote = *bytes.first()?;
     let mut at = 1;
@@ -340,11 +419,11 @@ pub(crate) fn quoted_scalar(value: &str) -> Option<&str> {
 }
 
 /// Where the value on a `key:` line stops: at a `#` that follows a space or tab and
-/// is not inside a quoted scalar (the value's own, or an item of a flow list), else
+/// is not inside a quoted scalar (the value's own, or in a flow list or map), else
 /// at the end.
 pub(crate) fn value_end(value: &str) -> usize {
     let bytes = value.as_bytes();
-    let flow = bytes.first() == Some(&b'[');
+    let flow = matches!(bytes.first(), Some(b'[' | b'{'));
     // Whether a quote here would open a scalar.
     let mut item_start = true;
     let mut at = 0;
@@ -359,7 +438,8 @@ pub(crate) fn value_end(value: &str) -> usize {
                 item_start = false;
             }
             b'#' if at > 0 && matches!(bytes[at - 1], b' ' | b'\t') => return at,
-            b'[' | b',' if flow => item_start = true,
+            b'[' | b'{' | b',' if flow => item_start = true,
+            b' ' | b'\t' if flow && at > 0 && bytes[at - 1] == b':' => item_start = true,
             b' ' | b'\t' => {}
             _ => item_start = false,
         }

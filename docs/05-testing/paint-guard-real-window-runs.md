@@ -141,11 +141,14 @@ target/release/serat.exe --vault <dir> --open <vault-relative.md> \
 - **Exit 0** = trace written. **Exit 2** = failed, with a named reason on stderr. There
   is no third outcome and no silent success.
 
-**Mode B — inspection.** Drop `--exit-after-ready`. The window stays open and the
-status bar carries the front end's own report: `painted <n> ms` on success, or
-`paint mark failed: <error>` when the guard refused (`store.setMark`, `app/src/startup.ts`).
-That string is the fastest way to tell *the guard fired* from *the call never happened*,
-and it needs no debugger. Mode A cannot show it — the process is gone.
+**Mode B — inspection.** Drop `--exit-after-ready`. The window stays open and carries
+the front end's own report: `painted <n> ms` on success, or `paint mark failed after <k>
+attempts: <error>` when the guard refused. That string is the fastest way to tell *the
+guard fired* from *the call never happened*, and it needs no debugger. Mode A cannot show
+it — the process is gone. **Where to read it, from #407 on:** hover the index state at the
+left end of the status strip; the line is in its tooltip, under the state's own text.
+Before #407 is built it is in the status strip's message text
+(`store.setMark`, `app/src/startup.ts`).
 
 **Attaching a debugger (Mode B only).** F-393 and F-423 both read in-page state over the
 Chrome DevTools Protocol by launching with

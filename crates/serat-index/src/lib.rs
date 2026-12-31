@@ -24,6 +24,7 @@ pub mod extraction;
 pub mod fts_probe;
 pub mod history;
 pub mod identity;
+mod in_use;
 pub mod incremental;
 pub mod lock;
 pub mod note_check;
@@ -32,6 +33,8 @@ pub mod query;
 pub mod read;
 pub mod rebuild;
 mod registry;
+#[cfg(test)]
+mod release_tests;
 mod resolve;
 pub mod schema;
 pub mod switcher;
@@ -45,10 +48,16 @@ pub use checkpoint::{
 pub use extraction::{ExtractionQueue, IdleGate, OffReason, QueueOptions};
 pub use fts_probe::FtsProbe;
 pub use identity::canonical_root;
-pub use incremental::{IndexHandle, apply, parse_pool_threads};
+pub use incremental::{IndexHandle, RebuildFailed, apply, parse_pool_threads};
 pub use note_check::{NoteCheck, TypeCheck, TypeList};
-pub use open::{IndexStatus, RebuildReason, open_or_rebuild, open_or_rebuild_observed};
-pub use read::{Attachment, Backlink, IndexedStat, Reader, SearchConn, SearchHit, SearchOutcome};
+pub use open::{
+    IndexStatus, RebuildReason, open_or_rebuild, open_or_rebuild_confirmed,
+    open_or_rebuild_observed,
+};
+pub use read::{
+    Attachment, Backlink, ExtractedLocation, HitLocation, IndexedStat, Reader, SearchConn,
+    SearchHit, SearchOutcome, UnreadNote, UnreadPage,
+};
 pub use rebuild::{RebuildReport, index_path, rebuild, rebuild_with_queue_depth};
 pub use registry::{Registry, Staleness, TypeNote};
 pub use schema::{DDL, INDEX_VERSION, IndexState, UnusableReason, bootstrap, inspect, open};

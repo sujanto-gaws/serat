@@ -12,7 +12,8 @@
 //! It first times the two reads behind the IPC commands of task #370 (FR-STR-01,
 //! FR-EDT-05) on the same index, warm: `type_registry`, and `note_check` of the note
 //! with the most field rows of the largest type and of the note with the most warnings
-//! among 500 of its notes.
+//! among 500 of its notes. The last of these is timed once more with the opening of a
+//! read connection, which the command does on every call.
 //!
 //! The vault is left as it was found.
 //!
@@ -100,6 +101,15 @@ fn reads(index: &std::path::Path, type_name: &str) -> Result<(), String> {
             &|| warnings(path).map(|_| ()),
         )?;
     }
+    report(
+        format!("open + note_check, most warnings ({})", most_wrong.1),
+        &|| {
+            Reader::open(index)
+                .and_then(|reader| reader.note_check(&most_wrong.1))
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        },
+    )?;
     Ok(())
 }
 

@@ -717,6 +717,8 @@ pub fn run(startup: Arc<Startup>, boot: Boot) -> Result<ExitCode, Box<dyn std::e
             commands::query,
             commands::resolve_links,
             commands::note_anchors,
+            commands::type_registry,
+            commands::note_warnings,
             commands::open_tree,
             commands::mark_tree,
             commands::note_opened,
@@ -725,9 +727,11 @@ pub fn run(startup: Arc<Startup>, boot: Boot) -> Result<ExitCode, Box<dyn std::e
             commands::request_external_diff,
             commands::rebase_buffer,
             commands::flush_ack,
+            commands::retry_index,
             commands::asset_info,
             commands::read_asset_range,
             commands::not_local_list,
+            commands::unread_notes_list,
             commands::hydrate,
             commands::hydrate_cancel,
         ])
@@ -2347,6 +2351,10 @@ mod tests {
             let _ = observer;
         }
 
+        fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
+            let _ = folder;
+        }
+
         fn open(
             &mut self,
             _root: &std::path::Path,
@@ -2530,6 +2538,9 @@ mod refusal_wiring_tests;
 
 #[cfg(test)]
 mod held_lock_tests;
+
+#[cfg(test)]
+mod type_check_tests;
 
 #[cfg(test)]
 mod spawn_guard_tests;

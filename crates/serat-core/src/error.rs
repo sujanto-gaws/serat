@@ -67,6 +67,14 @@ pub enum VaultError {
         mtime_ms: i64,
     },
 
+    /// The source was told to stop reading, because the vault is closing. Not a
+    /// failure of the file: nothing may be concluded about it.
+    #[error("{path} was not read: the vault is closing")]
+    Stopped {
+        /// Vault-relative path.
+        path: String,
+    },
+
     /// An underlying I/O failure, flattened at the call site.
     #[error("io error on {path}: {message}")]
     Io {
@@ -232,6 +240,14 @@ pub enum IndexError {
     #[error("index is corrupt: {message}")]
     Corrupt {
         /// What was detected.
+        message: String,
+    },
+
+    /// `index.db` could not be replaced because it is open (task #389). Nothing is
+    /// wrong with what is in it.
+    #[error("the index file is in use: {message}")]
+    InUse {
+        /// Who was in the way, or which file.
         message: String,
     },
 

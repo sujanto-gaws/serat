@@ -18,8 +18,11 @@
 //!   rename over the target). Each iteration edits a different note.
 //! * **batch**: 100 notes written back to back (a sync tool catching up, a `git
 //!   checkout` of a hundred files); the figure is until the *last* is visible.
+//! * **deletes**: up to 1,000 notes removed back to back, three times; the figure is
+//!   until the last is gone from the index. Reported, not gated; a round that does not
+//!   finish is reported as not measured and does not reject the run.
 //!
-//! Each is split into the part the design sets and the part code spends: the
+//! Each of the first two is split into the part the design sets and the part code spends: the
 //! **watcher delay** (write to the consumer taking the path off the queue, which holds
 //! the 150 ms window) and the **processing** (taking it to committed and visible).
 //! The 500 ms is judged on the sum; the split says which half moved when it moves.
@@ -44,10 +47,11 @@
 //! cargo run --release -p budget --bin p1-external-change -- --vault 20k --single 100 --batches 20 --assert
 //! ```
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -234,6 +238,10 @@ struct Measured {
     reader_open_ms: f64,
 }
 
+/// The deletion batches, and how many notes each takes at most.
+const DELETE_ROUNDS: usize = 3;
+const DELETE_BATCH: usize = 1000;
+
 impl Run<'_> {
     /// The FTS5 segment count, on a fresh read-only connection, read just before the
     /// write. It looks up no `notes` row, so it does not warm the row the write targets.
@@ -244,6 +252,37 @@ impl Run<'_> {
         )
         .map_err(|e| e.to_string())?;
         Ok(fts_levels(&conn)?.iter().sum())
+    }
+
+    /// Delete `doomed`, and wait until the index has dropped them all. Returns the
+    /// time from the first removal to the last commit, in all and from the consumer
+    /// taking the first path.
+    fn deletion(&mut self, doomed: &[String]) -> Result<(Duration, Duration), String> {
+        let t0 = Instant::now();
+        for relative in doomed {
+            std::fs::remove_file(self.root.join(relative))
+                .map_err(|e| format!("remove {relative}: {e}"))?;
+        }
+        let deadline = t0 + BATCH_TIMEOUT;
+        let (mut removed, mut first_taken, mut last_commit) = (0, None, t0);
+        while removed < doomed.len() {
+            let wait = deadline.saturating_duration_since(Instant::now());
+            let round = self.rounds.recv_timeout(wait).map_err(|e| {
+                no_round(
+                    e,
+                    &format!("{removed} of {} deletions indexed", doomed.len()),
+                )
+            })?;
+            removed += round.outcome.removed;
+            first_taken.get_or_insert(round.first_taken);
+            last_commit = round.committed;
+        }
+        std::thread::sleep(self.settle);
+        while self.rounds.try_recv().is_ok() {}
+        Ok((
+            last_commit.duration_since(t0),
+            last_commit.duration_since(first_taken.unwrap_or(last_commit)),
+        ))
     }
 
     /// Edit the next `count` notes, wait until all are indexed, and verify the index.
@@ -282,7 +321,11 @@ impl Run<'_> {
         let mut rescan = false;
         while upserted < count {
             let wait = deadline.saturating_duration_since(Instant::now());
-            let Ok(round) = self.rounds.recv_timeout(wait) else {
+            let received = self.rounds.recv_timeout(wait);
+            if let Err(e @ RecvTimeoutError::Disconnected) = received {
+                return Err(no_round(e, &format!("{upserted} of {count} edits indexed")));
+            }
+            let Ok(round) = received else {
                 // `take_events` was never drained before, so this is "since the watcher
                 // started" (the settle and the single series included); the queue's
                 // latch is the live view and is OR-ed in.
@@ -374,6 +417,15 @@ impl Run<'_> {
             fts_merge,
             reader_open_ms,
         })
+    }
+}
+
+/// Why no further round arrived. A consumer that has stopped (its error is reported
+/// at the end of the run) is not a slow one (task #420).
+fn no_round(error: RecvTimeoutError, progress: &str) -> String {
+    match error {
+        RecvTimeoutError::Timeout => format!("{progress} in time"),
+        RecvTimeoutError::Disconnected => format!("the consumer stopped with {progress}"),
     }
 }
 
@@ -547,6 +599,13 @@ fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1000.0
 }
 
+/// The single edits, the edit batches, and each deletion batch's size and times.
+type Series = (
+    Vec<Measured>,
+    Vec<Measured>,
+    Vec<(usize, (Duration, Duration))>,
+);
+
 fn run(args: &[String]) -> Result<bool, String> {
     let (mut vault_name, mut singles, mut batches, mut batch_size, mut assert) =
         ("20k".to_owned(), 100usize, 20usize, 100usize, false);
@@ -610,6 +669,7 @@ fn run(args: &[String]) -> Result<bool, String> {
     let handle = IndexHandle::open(&index_dir).map_err(|e| e.to_string())?;
     let reconciler = Reconciler::new(&handle);
 
+    let doomed: Vec<String>;
     // Candidate notes: markdown notes spread across the vault, never reused.
     let candidates: Vec<String> = {
         let conn = Connection::open_with_flags(
@@ -630,7 +690,16 @@ fn run(args: &[String]) -> Result<bool, String> {
             return Err(format!("{} notes cannot supply {needed} edits", all.len()));
         }
         let step = all.len() / needed;
-        (0..needed).map(|i| all[i * step].clone()).collect()
+        let edited: Vec<String> = (0..needed).map(|i| all[i * step].clone()).collect();
+        // The deletions take notes that are never edited.
+        let taken: HashSet<&String> = edited.iter().collect();
+        doomed = all
+            .iter()
+            .filter(|note| !taken.contains(note))
+            .take(DELETE_ROUNDS * DELETE_BATCH)
+            .cloned()
+            .collect();
+        edited
     };
 
     let queue = Arc::new(WorkQueue::new());
@@ -728,7 +797,7 @@ fn run(args: &[String]) -> Result<bool, String> {
         },
     );
 
-    let result = (|| -> Result<(Vec<Measured>, Vec<Measured>), String> {
+    let result = (|| -> Result<Series, String> {
         let mut single = Vec::new();
         let cpu_before = cpu_jiffies();
         for _ in 0..singles {
@@ -755,7 +824,19 @@ fn run(args: &[String]) -> Result<bool, String> {
         for _ in 0..batches {
             batch.push(run.iteration(batch_size)?);
         }
-        Ok((single, batch))
+        let mut deletes = Vec::new();
+        for round in doomed.chunks((doomed.len() / DELETE_ROUNDS).max(1)) {
+            // Not gated, so a round that cannot be measured is said and dropped, and
+            // the gated series keeps its verdict.
+            match run.deletion(round) {
+                Ok(times) => deletes.push((round.len(), times)),
+                Err(why) => {
+                    eprintln!("deletes: not measured (reported, not gated): {why}");
+                    break;
+                }
+            }
+        }
+        Ok((single, batch, deletes))
     })();
 
     stop.store(true, Ordering::Relaxed);
@@ -767,7 +848,7 @@ fn run(args: &[String]) -> Result<bool, String> {
     if let Some(message) = failure.lock().unwrap_or_else(|p| p.into_inner()).take() {
         return Err(format!("the consumer failed: {message}"));
     }
-    let (single, batch) = result.map_err(|e| format!("REJECTED: {e}"))?;
+    let (single, batch, deletes) = result.map_err(|e| format!("REJECTED: {e}"))?;
 
     let cores = std::thread::available_parallelism().map_or(0, std::num::NonZero::get);
     println!(
@@ -866,6 +947,13 @@ fn run(args: &[String]) -> Result<bool, String> {
             rows.push(("single note".to_owned(), total.percentile(0.95)));
         }
     }
+    for (count, (total, processing)) in &deletes {
+        println!(
+            "deletes: {count} notes, {:.1} ms to gone, {:.1} ms of it processing (reported, not gated)",
+            ms(*total),
+            ms(*processing),
+        );
+    }
     let stats = handle_stats;
     println!(
         "checkpointer: {} PASSIVE runs ({} idle, {} size-bound), {} incomplete, {} RESTART, {} idle \
@@ -928,6 +1016,25 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
     use serat_index::RoundPhase;
+
+    #[test]
+    fn a_consumer_that_stopped_is_not_called_late() {
+        // FR-VLT-04, task #420: the run that failed read "0 of 1000 ... in time".
+        let (tx, rx) = mpsc::channel::<()>();
+        let late = rx.recv_timeout(Duration::ZERO).expect_err("nothing sent");
+        assert_eq!(
+            no_round(late, "0 of 1 deletions indexed"),
+            "0 of 1 deletions indexed in time"
+        );
+        drop(tx);
+        let gone = rx
+            .recv_timeout(Duration::from_secs(60))
+            .expect_err("closed");
+        assert_eq!(
+            no_round(gone, "0 of 1 deletions indexed"),
+            "the consumer stopped with 0 of 1 deletions indexed"
+        );
+    }
 
     #[test]
     fn a_stall_names_the_stage_that_stopped() {
