@@ -56,13 +56,25 @@ function judge(r) {
   if (r.whileFrozen === false) reasons.push("the file changed while frozen");
   if (r.lossMs > bound) reasons.push("loss over the bound");
   if (reasons.length) return { bound, verdict: "FAIL", reasons };
-  if (r.longestSaveMs > MAX_SAVE_MS) reasons.push(`a save over ${MAX_SAVE_MS} ms`);
+  if (r.longestSaveMs > MAX_SAVE_MS) reasons.push(`a save over ${MAX_SAVE_MS} ms; ${r.lossMs} ms of typing lost`);
   if (r.maxGapMs > MAX_GAP_MS) reasons.push("a gap between keys long enough for the idle save");
   if (!r.timed) reasons.push("not every token was timed in the page");
   // The control must also show that a save is seen, or the save columns mean nothing.
   if (r.control && r.saves === 0) reasons.push("no save seen");
-  return { bound, verdict: reasons.length ? "INVALID" : "pass", reasons };
+  if (reasons.length) return { bound, verdict: "INVALID", reasons };
+  // A pass says what it rests on. The loss is read up to just before the signal, so the notes allow
+  // for the time the signal took.
+  const atMost = r.lossMs + (r.signalMs ?? 0);
+  if (!r.control && atMost > ALLOWANCE_MS) {
+    const needsAddition = atMost > ALLOWANCE_MS + RESOLUTION_MS;
+    if (needsAddition) reasons.push("needs the save in progress (our addition)");
+    if (!needsAddition || atMost > ALLOWANCE_MS + (r.inProgressMs ?? 0)) reasons.push("within the resolution");
+  }
+  return { bound, verdict: "pass", reasons };
 }
+
+const worded = ({ verdict, reasons }) =>
+  verdict === "pass" ? [verdict, ...reasons].join(", ") : `${verdict}: ${reasons.join(", ")}`;
 
 const exitCode = (verdicts) => (verdicts.includes("FAIL") ? 1 : verdicts.includes("INVALID") ? 2 : 0);
 
@@ -74,16 +86,26 @@ function selfTest() {
     ["one slow early save must not widen the bound", { longestSaveMs: 3000, lossMs: 5000 }, "FAIL"],
     ["a save that hangs must not let 12 s of loss pass", { longestSaveMs: 10000, inProgressMs: 10000, lossMs: 12000 }, "INVALID"],
     ["a slow save cannot pass even with little lost", { longestSaveMs: 1500, lossMs: 100 }, "INVALID"],
-    ["10 ms over 2 s is within the resolution", { lossMs: 2010 }, "pass"],
+    ["10 ms over 2 s is within the resolution", { lossMs: 2010 }, "pass, within the resolution"],
+    ["a slow signal can put a pass over 2 s", { lossMs: 1995, signalMs: 20 }, "pass, within the resolution"],
     ["51 ms over 2 s with no save running", { lossMs: 2051 }, "FAIL"],
-    ["a running save adds its time so far", { inProgressMs: 400, longestSaveMs: 400, lossMs: 2420 }, "pass"],
+    ["a running save adds its time so far", { inProgressMs: 400, longestSaveMs: 400, lossMs: 2300 }, "pass, needs the save in progress (our addition)"],
+    ["a running save and the resolution both", { inProgressMs: 400, longestSaveMs: 400, lossMs: 2420 }, "pass, needs the save in progress (our addition), within the resolution"],
     ["a torn file", { whole: false }, "FAIL"],
     ["a file that changed while frozen", { whileFrozen: false }, "FAIL"],
     ["a control that loses text after a pause", { control: true, lossMs: 300 }, "FAIL"],
     ["a control that saw no save", { control: true, lossMs: 0, saves: 0 }, "INVALID"],
     ["a key gap that lets the idle save run", { maxGapMs: 1200 }, "INVALID"],
+    ["a long key gap must not hide a loss over the bound", { maxGapMs: 1200, lossMs: 5000 }, "FAIL"],
+    ["tokens not timed in the page cannot pass", { timed: false }, "INVALID"],
   ];
-  const wrong = cases.filter(([, change, want]) => judge({ ...good, ...change }).verdict !== want);
+  // A pass is compared with all its notes, the others by verdict.
+  const wrong = cases.filter(([, change, want]) => {
+    const judged = judge({ ...good, ...change });
+    return (judged.verdict === "pass" ? worded(judged) : judged.verdict) !== want;
+  });
+  const slow = worded(judge({ ...good, longestSaveMs: 10000, inProgressMs: 10000, lossMs: 12000 }));
+  if (slow !== `INVALID: a save over ${MAX_SAVE_MS} ms; 12000 ms of typing lost`) wrong.push(["the loss beside a slow save"]);
   if (exitCode(["pass", "INVALID", "FAIL"]) !== 1 || exitCode(["pass", "INVALID"]) !== 2) wrong.push(["exit codes"]);
   if (wrong.length) throw new Error(`the judging rules are wrong: ${wrong.map(([name]) => name).join("; ")}`);
   return cases.length;
@@ -332,13 +354,16 @@ async function trial(plan) {
 
     const at = Date.now();
     let whileFrozen = null;
+    let signalMs;
     if (plan.freeze) {
       await signal(tree, "suspend");
+      signalMs = Date.now() - at;
       const frozen = readFileSync(note, "utf8");
       await sleep(plan.freeze);
       whileFrozen = frozen === readFileSync(note, "utf8");
     }
     await signal(tree, "kill");
+    signalMs ??= Date.now() - at;
     await sleep(500);
 
     // The page's own key times, with the last gap up to the kill (not after a deliberate pause).
@@ -359,6 +384,7 @@ async function trial(plan) {
       tokens: sent.length,
       lost: sent.length - kept,
       lossMs,
+      signalMs,
       saves: saves.length,
       longestSaveMs: saveMs,
       inProgressMs: saves.filter((s) => s.to === undefined).map((s) => at - s.from)[0],
@@ -407,17 +433,17 @@ if (windows) helper = startHelper();
 const verdicts = [];
 let code = 2;
 try {
-  console.log(`TC-198  platform=${process.platform}  bound=${ALLOWANCE_MS} ms + save in progress at the kill + ${RESOLUTION_MS} ms`);
-  console.log("| trial | typed ms | tokens | lost | oldest lost, ms before | bound ms | saves | longest save ms | save in progress at the kill, ms so far | max key gap ms | file | verdict |");
-  console.log("|---|---|---|---|---|---|---|---|---|---|---|---|");
+  console.log(`TC-198  platform=${process.platform}  bound=${ALLOWANCE_MS} ms + save in progress at the kill (our addition, awaiting the owner) + ${RESOLUTION_MS} ms`);
+  console.log("| trial | typed ms | tokens | lost | oldest lost, ms before | signal sent, ms later | bound ms | saves | longest save ms | save in progress at the kill, ms so far | max key gap ms | file | verdict |");
+  console.log("|---|---|---|---|---|---|---|---|---|---|---|---|---|");
   let processNames;
   for (const plan of PLANS) {
     const r = { ...(await trial(plan)), control: plan.control === true };
-    const { bound, verdict, reasons } = judge(r);
-    verdicts.push(verdict);
+    const judged = judge(r);
+    verdicts.push(judged.verdict);
     processNames = r.processes;
     console.log(
-      `| ${r.name} | ${r.typedMs} | ${r.tokens} | ${r.lost} | ${r.lossMs} | ${bound} | ${r.saves} | ${r.longestSaveMs} | ${r.inProgressMs ?? "none"} | ${r.maxGapMs} | ${r.whole ? "whole" : "TORN"} | ${[verdict, ...reasons].join(": ")} |`,
+      `| ${r.name} | ${r.typedMs} | ${r.tokens} | ${r.lost} | ${r.lossMs} | ${r.signalMs} | ${judged.bound} | ${r.saves} | ${r.longestSaveMs} | ${r.inProgressMs ?? "none"} | ${r.maxGapMs} | ${r.whole ? "whole" : "TORN"} | ${worded(judged)} |`,
     );
   }
   console.log(`processes killed: ${processNames}`);
