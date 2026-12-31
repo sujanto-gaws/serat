@@ -159,9 +159,17 @@ The panel follows the strip while it is open: the `not saved` line coming or goi
 
 **In the search panel,** while `behind` is present, one `text-secondary` line stands above the results, and above `No matches`: `Your newest changes may be missing. See the status bar.` Results stay. Backlinks and query blocks get no line.
 
-**Spoken.** When `behind` appears, politely, once: `Search may miss your newest changes.` A change of cause is not spoken, and nothing is while it lasts. It is spoken again only if it returns five minutes or more after it was last spoken, so a lock that comes and goes does not talk over the writing. When it clears, `Search has caught up.` is spoken, only if that appearance was. The line in the search panel is not a live region.
+**Spoken,** politely. The line in the search panel is not a live region.
 
-**When it clears,** the item becomes the ordinary index state again, and the search panel's line goes. There is no message on screen beyond that. Results already shown stay until the search runs again, as after any change. An open panel closes; if it had the focus, focus goes to the document (components.md, *Where the document is*), or to the workspace when no note is open, never to `<body>`.
+- `Search may miss your newest changes.` when the item comes on screen, unless it was spoken less than five minutes ago, so a lock that comes and goes does not talk over the writing. A change of cause is not spoken, and nothing is while the item stays.
+- `Search has caught up.` only when `behind` goes from a status of the same vault that is still `Ready`, with the item on screen, and the warning has been spoken and not yet answered by this line.
+- **The state leaving `Ready`** (a rebuild after damage, say) drops the answer still owed: nothing is spoken for `behind`, then or later. That state has its own announcements. The five minutes still run.
+- **Another opening of a vault,** the same one or another, forgets both the five minutes and the answer owed.
+- **While the vault-folder words stand (#399)** nothing is spoken for `behind`, since the item is not there. If `behind` goes meanwhile, the answer is dropped. If it is still there when they leave, the item has come on screen again, under the first rule.
+
+**When it clears,** the item becomes the ordinary index state again, and the search panel's line goes. There is no message on screen beyond that. Results already shown stay until the search runs again, as after any change.
+
+**An open panel closes** whenever its item goes, whatever the reason: caught up, the state leaving `Ready`, the vault-folder words, another vault. If it had the focus, focus goes to the document (components.md, *Where the document is*), or to the workspace when no note is open, never to `<body>`. Focus elsewhere is not moved.
 
 **Keyboard.** `Tab` reaches the button in the index state's place; `Enter` or `Space` opens the panel and `Esc` returns to the button. No palette command: there is nothing to do but read.
 
