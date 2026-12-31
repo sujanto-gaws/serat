@@ -196,6 +196,8 @@ fn anchors_tags_and_reserved_characters_are_syntax() {
     lost("k:\n  [a, b]\n", Continued);
     lost("k:\n  [[A]]\n", Continued);
     lost("k:\n  &x\n", Syntax);
+    lost("k:\n  &x one\n", Syntax);
+    list("k:\n  -\n    [[A]]\n", &[(Continued, 1)]);
     // Plain text that only begins with these characters' neighbours.
     for value in ["-1", "?x", "a & b", "C# notes", "x: y", "(a)", "a|b"] {
         assert_eq!(report(&format!("k: {value}\n")), [], "{value}");
