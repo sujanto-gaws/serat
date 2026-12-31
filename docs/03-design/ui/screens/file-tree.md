@@ -44,9 +44,20 @@ No progress bar, no percentage, no spinner over the pane — index/build state b
 Non-Markdown files are listed exactly like notes, with a format-specific glyph (PDF, image, generic-file for anything else) and no special section — "attachments" are not a separate area of the tree, because segregating them would make the tree lie about where a file actually lives. An asset row shows no unsaved dot (it has no open-buffer concept) but does show the sidecar fold dot when paired (below).
 
 ### Insert link to attachment
-- **From the tree**: right-click, or `⇧F10`/Menu key for the keyboard-reachable context menu (see Keyboard map), or the palette/`⌘⇧L` command → `Insert link` — writes the shortest resolving form at the editor's cursor: `![[name.png]]` for an image or PDF, `[[name.ext]]` otherwise (architecture.md §7.4). Disabled (not hidden — greyed with a tooltip) when no note is focused in the editor. While a viewer, the online-only pane or the compare view covers the note it inserts nothing (`command-palette.md`, *While something covers the note*, #427).
+- **From the tree**: right-click, or `⇧F10`/Menu key for the keyboard-reachable context menu (see Keyboard map), or the palette/`⌘⇧L` command → `Insert link` — writes the shortest resolving form at the editor's cursor: `![[name.png]]` for an image or PDF, `[[name.ext]]` otherwise (architecture.md §7.4). Disabled (not hidden — greyed, *Why a menu item is greyed* below) when no note is focused in the editor. While a viewer, the online-only pane or the compare view covers the note it inserts nothing (`command-palette.md`, *While something covers the note*, #427).
 - **Drag**: dragging a tree row onto the editor inserts the same link form at the drop point. A drop target line (2px `accent-interactive`) shows the insertion point in the prose while dragging.
 - Feedback: a brief inline confirmation is unnecessary — the inserted link appearing in the editor *is* the confirmation (writing guidance: don't narrate what the user can already see happen).
+
+### Why a menu item is greyed (#427; NFR-USE-01, FR-NAV-06)
+
+A tooltip and an accessible description are not enough. The menu is opened and walked by keyboard, where no tooltip appears, so `↵` on a greyed item does nothing and says nothing.
+
+- `↵`, `Space` or a click on a greyed item shows its reason in a line at the foot of the menu, as the palette does (`command-palette.md`). The menu stays open. Moving to another item removes the line.
+- The line is `text-secondary` on the menu's ground (8.32 light, 7.60 dark), under a `border-hairline`, with `role="status"`. It wraps inside the menu's width and does not widen it. The menu stays inside the window when the line appears.
+- The tooltip and the accessible description stay.
+- Because the reason is now read on screen, `Rename`, `Move to…` and `Move to trash` say: "Not available yet. Serat can't repair links, so renaming, moving or trashing a file would break them." It names no task or requirement.
+
+*Not built.* The menu is `app/src/tree`, not editor work.
 
 ## Paired presentation — sidecar folding (FR-BIN-03)
 
