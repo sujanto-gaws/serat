@@ -165,6 +165,7 @@ The three families are bundled with the app as self-hosted variable `woff2` (Sou
 
 - **Opens on release,** on the same link as the press, so a press that becomes a drag opens nothing. A click is never held back to see whether a second follows.
 - **Reaching the raw text of a drawn link:** click anywhere else on its line, or past its end, or move the caret in with the keyboard. The line is then raw and the link is text.
+- **During a composition** (an input method) a press on a link follows nothing. After it ends on a link in text the caret is on that line, so the line is raw and `Ctrl`+click (`⌘`-click) opens it; a link in a widget opens on the next click.
 - **A link to nothing** is not opened: a plain click places the caret in it, which reveals it for correction, and the strip says so.
 - **Table, callout:** a click on a link opens it; a click anywhere else in the widget reveals the source, as now, and the fold marker still folds. The widgets draw links and no other inline formatting yet. In a table row the bar before an alias is written `\|`; the backslash is no part of the name.
 - **Embedded notes** are not rendered yet, so `![[Note]]` is drawn and followed as a link. When they are rendered, a link inside one is resolved from that note, not from the note around it.

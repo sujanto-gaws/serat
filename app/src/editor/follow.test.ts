@@ -6,6 +6,7 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import CodeMirrorEditor from "@/editor/CodeMirrorEditor.vue";
+import { CommandRegistry } from "@/editor/commands";
 import { ARRIVAL_MS, wikiTooltip } from "@/editor/follow";
 import Preview from "@/editor/Preview.vue";
 import type { EditorIpcAdapter } from "@/ipc/editorAdapter";
@@ -415,4 +416,23 @@ it("the split preview looks for a heading in the new note, not in the old one th
   } finally {
     delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
   }
+});
+
+it("a repeating key is forgotten on blur: the command run next, from the palette, follows", async () => {
+  wrapper.unmount();
+  const commands = new CommandRegistry();
+  wrapper = mount(CodeMirrorEditor, { attachTo: document.body, props: { ipc, linkIpc, livePreview: true, commands } });
+  await api().loadNote(NOTE, "src.md", "h5");
+  view().dispatch({ selection: { anchor: NOTE.indexOf("[[Alpha") + 3 } });
+  const run = async () => {
+    await commands.execute("editor.follow-link", view());
+    await settle();
+  };
+  view().contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", repeat: true, bubbles: true }));
+  view().dispatch({ selection: { anchor: NOTE.indexOf("[[Alpha") + 3 } });
+  await run();
+  expect(followed()).toEqual([]);
+  view().contentDOM.dispatchEvent(new FocusEvent("blur")); // the key came up in another window
+  await run();
+  expect(followed()).toEqual(["Alpha"]);
 });
