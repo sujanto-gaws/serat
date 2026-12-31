@@ -6237,6 +6237,27 @@ mod tests {
         assert!(handle.opened_after_unclean_shutdown(), "marked clean");
     }
 
+    /// Task #389: the switcher's build and the extraction queue's idle pass run half a
+    /// second after the last change, which is when a test, or a user, may ask for a
+    /// rebuild; Windows will not remove a file they hold. A reader held here on purpose
+    /// is waited for. Without the wait, Linux removes the file under it and the first
+    /// assertion fails; Windows fails the rebuild.
+    #[test]
+    fn a_rebuild_waits_for_a_reader_before_it_removes_the_index() {
+        let (state, dir) = quiet_state("rebuild-waits");
+        let db =
+            serat_index::index_path(&index_dir_for(&std::fs::canonicalize(&dir).expect("root")));
+        let held = serat_index::Reader::open(&db).expect("reader");
+        let state = Arc::new(state);
+        let rebuilder = Arc::clone(&state);
+        let rebuild = std::thread::spawn(move || rebuilder.rebuild_index());
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!rebuild.is_finished(), "the file was not waited for");
+        drop(held);
+        rebuild.join().expect("join").expect("rebuild");
+        state.close_vault();
+    }
+
     // -- switcher_query (task #18c) ---------------------------------------------------
 
     fn switch(state: &AppState, seq: u32, query: &str) -> crate::ipc::SwitcherResults {

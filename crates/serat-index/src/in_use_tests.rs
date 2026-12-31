@@ -103,7 +103,7 @@ fn waits_for<T>(what: &str, dir: &Path, db: &Path, held: T, close: impl FnOnce(T
     assert_eq!(identity(db), before, "{what}: removed while open");
     // New readers are refused while it waits, so that the wait ends.
     assert!(
-        matches!(Lease::take(db), Err(IndexError::Io { .. })),
+        matches!(Lease::take(db), Err(IndexError::InUse { .. })),
         "{what}"
     );
     close(held);
@@ -301,7 +301,7 @@ fn a_rebuild_that_gives_up_hands_the_old_handle_back() {
         .rebuild_in_place(&|| {}, &Empty, &NoParser, dir.path())
         .expect_err("a reader was there");
     assert!(
-        matches!(failed.error, IndexError::Io { .. }),
+        matches!(failed.error, IndexError::InUse { .. }),
         "{:?}",
         failed.error
     );

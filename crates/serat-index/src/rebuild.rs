@@ -169,9 +169,7 @@ pub(crate) fn rebuild_locked(
     for suffix in ["", "-wal", "-shm"] {
         let victim = path.with_file_name(format!("index.db{suffix}"));
         if victim.exists() {
-            std::fs::remove_file(&victim).map_err(|err| IndexError::Corrupt {
-                message: format!("could not remove {}: {err}", victim.display()),
-            })?;
+            std::fs::remove_file(&victim).map_err(|err| not_removed(&victim, &err))?;
         }
     }
     if let Some(parent) = path.parent() {
@@ -300,6 +298,18 @@ struct Phases {
     read_hash: Duration,
     parse: Duration,
     producer_wait: Duration,
+}
+
+/// A sharing violation says that someone holds the file open, not that anything is wrong
+/// with it. This process's readers were waited for, so it is most likely another program.
+fn not_removed(victim: &Path, err: &std::io::Error) -> IndexError {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    let message = format!("could not remove {}: {err}", victim.display());
+    if cfg!(windows) && err.raw_os_error() == Some(ERROR_SHARING_VIOLATION) {
+        IndexError::InUse { message }
+    } else {
+        IndexError::Corrupt { message }
+    }
 }
 
 fn index_one(

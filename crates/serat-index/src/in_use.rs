@@ -39,7 +39,7 @@ fn files() -> MutexGuard<'static, BTreeMap<PathBuf, File>> {
 }
 
 fn refused(message: String) -> IndexError {
-    IndexError::Io { message }
+    IndexError::InUse { message }
 }
 
 /// Held while a connection that reads `db` is open. Take it before opening, and drop it
@@ -50,7 +50,7 @@ pub(crate) struct Lease(PathBuf);
 impl Lease {
     /// # Errors
     ///
-    /// [`IndexError::Io`] while a rebuild is removing the file.
+    /// [`IndexError::InUse`] while a rebuild is removing the file.
     pub(crate) fn take(db: &Path) -> Result<Self, IndexError> {
         {
             let mut files = files();
@@ -123,7 +123,7 @@ impl Removal {
     ///
     /// # Errors
     ///
-    /// [`IndexError::Io`] if one is still open then, or another rebuild of it is
+    /// [`IndexError::InUse`] if one is still open then, or another rebuild of it is
     /// removing it. Nothing has been removed.
     pub(crate) fn take(db: &Path, limit: Duration) -> Result<Self, IndexError> {
         let started = Instant::now();
