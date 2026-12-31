@@ -27,7 +27,15 @@ export function useUnreadNotes(options: {
   const notReady = ref(false);
   /** Rows have been shown since the panel was opened. */
   const shown = ref(false);
+  /** A request is out. */
+  const loading = ref(false);
+  /** Raised when what is on the way no longer belongs to the panel: closed, reopened, or the count gone. */
   let seq = 0;
+  /** The page last asked for, which a later request is for. */
+  let asked = 0;
+  /** Asked for again while a request was out: it is made when that one has answered, never instead of it, or
+   * slow answers under steady changes would show nothing at all. */
+  let again = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let unlisten: (() => void) | null = null;
   let disposed = false;
@@ -40,18 +48,22 @@ export function useUnreadNotes(options: {
 
   function drop(): void {
     seq += 1;
+    loading.value = false;
+    again = false;
     if (timer) clearTimeout(timer);
     timer = null;
   }
 
-  async function fetchPage(at: number): Promise<void> {
-    const mine = ++seq;
+  async function ask(mine: number): Promise<void> {
+    let at = asked;
     try {
       let read = await options.load({ offset: at, limit: UNREAD_PAGE });
       // The list shrank under this page: show the last page that exists.
       if (read.kind === "ready" && at > 0 && read.value.entries.length === 0) {
-        at = Math.max(0, Math.floor((read.value.total - 1) / UNREAD_PAGE) * UNREAD_PAGE);
+        const last = Math.max(0, Math.floor((read.value.total - 1) / UNREAD_PAGE) * UNREAD_PAGE);
         if (mine !== seq) return;
+        if (asked === at) asked = last;
+        at = last;
         read = await options.load({ offset: at, limit: UNREAD_PAGE });
       }
       if (mine !== seq) return;
@@ -69,11 +81,26 @@ export function useUnreadNotes(options: {
     }
   }
 
+  async function fetchPage(at: number): Promise<void> {
+    asked = at;
+    if (loading.value) {
+      again = true;
+      return;
+    }
+    const mine = seq;
+    loading.value = true;
+    do {
+      again = false;
+      await ask(mine);
+    } while (mine === seq && again && wanted());
+    if (mine === seq) loading.value = false;
+  }
+
   function schedule(): void {
     if (timer || !wanted()) return;
     timer = setTimeout(() => {
       timer = null;
-      if (wanted()) void fetchPage(offset.value);
+      if (wanted()) void fetchPage(asked);
     }, REFETCH_DEBOUNCE_MS);
   }
 
@@ -85,6 +112,7 @@ export function useUnreadNotes(options: {
     failed.value = false;
     notReady.value = false;
     shown.value = false;
+    asked = 0;
     if (wanted()) void fetchPage(0);
   }
 
@@ -98,6 +126,7 @@ export function useUnreadNotes(options: {
         notReady.value = false;
       });
     } else if (before === null && next > 0) void fetchPage(0);
+    else if (loading.value) again = true; // the answer on its way may be older than this count
     else schedule();
   });
   onMounted(() => {
@@ -115,5 +144,5 @@ export function useUnreadNotes(options: {
     unlisten?.();
   });
 
-  return { page, offset, failed, notReady, shown, start, stop: drop, fetchPage };
+  return { page, offset, failed, notReady, shown, loading, start, stop: drop, fetchPage };
 }

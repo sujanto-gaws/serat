@@ -17,6 +17,10 @@ let listNotReady = false;
 /** Answers kept back, to be given when the test says. */
 let held: Array<{ resolve(v: unknown): void; reject(e: unknown): void }> | null = null;
 let savesRefused = false;
+/** How long the two lists take to answer. */
+let slowMs = 0;
+let files = 1;
+const later = <T,>(answer: T): Promise<T> => (slowMs ? new Promise((r) => setTimeout(() => r(answer), slowMs)) : Promise.resolve(answer));
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn((cmd: string, raw: Record<string, unknown> = {}) => {
@@ -28,13 +32,16 @@ vi.mock("@tauri-apps/api/core", () => ({
     switch (cmd) {
       case "save_patch":
         return savesRefused ? Promise.reject({ kind: "not_writable", path: args.path }) : new Promise(() => {});
-      case "not_local_list":
-        return Promise.resolve({ kind: "ready", value: { total: 1, entries: [{ path: "new.jpg", size: 1, kind: "asset" }] } });
+      case "not_local_list": {
+        const { offset, limit } = args as { offset: number; limit: number };
+        const all = Array.from({ length: files }, (_, i) => ({ path: files === 1 ? "new.jpg" : `${i}.jpg`, size: 1, kind: "asset" }));
+        return later({ kind: "ready", value: { total: files, entries: all.slice(offset, offset + limit) } });
+      }
       case "unread_notes_list": {
         if (listFails) return Promise.reject({ kind: "io", path: "", message: "no" });
         if (listNotReady) return Promise.resolve({ kind: "not_ready" });
         const { offset, limit } = args as { offset: number; limit: number };
-        return Promise.resolve({ kind: "ready", value: { total: notes.length, entries: notes.slice(offset, offset + limit) } });
+        return later({ kind: "ready", value: { total: notes.length, entries: notes.slice(offset, offset + limit) } });
       }
       case "refused_names":
         return Promise.resolve(names);
@@ -127,6 +134,8 @@ beforeEach(async () => {
   listFails = listNotReady = false;
   held = null;
   savesRefused = false;
+  slowMs = 0;
+  files = 1;
   window.__SERAT_BOOT__ = { vault: "/vault", vault_id: "v1", open: null, exit_after_ready: false } as never;
   vi.stubGlobal("requestAnimationFrame", () => 0);
   wrapper = mount(App, { global: { plugins: [createPinia()] }, attachTo: document.body });
@@ -643,5 +652,120 @@ describe("an answer of the vault that was left", () => {
     expect(wrapper.text()).not.toContain("old-secret");
     expect(find("not-local-failed").exists()).toBe(false);
     expect(wrapper.findAll('[data-testid="not-local-path"]').map((p) => p.text())).toEqual(["new.jpg"]);
+  });
+});
+
+// The review's findings on the panel, and the same in the online-only list.
+describe("paging, slow answers and an empty panel", () => {
+  const many = () => Array.from({ length: 501 }, (_, i) => note(`${String(i).padStart(3, "0")}.md`, "not_utf8"));
+  const localPanel = () => find("not-local-panel");
+  async function openFiles(): Promise<void> {
+    (find("not-local-count").element as HTMLElement).focus();
+    await find("not-local-count").trigger("click");
+    await wait(1000);
+  }
+  async function press(id: string): Promise<void> {
+    (find(id).element as HTMLElement).focus();
+    await find(id).trigger("click");
+  }
+
+  it("keeps the focus, and Esc, when Next onto the last page disables itself", async () => {
+    notes = many();
+    await status({ unread_notes: 501 });
+    await openPanel();
+    await press("unread-next");
+    await wait();
+    expect(find("unread-next").attributes("disabled")).toBeDefined();
+    expect(document.activeElement).toBe(panel().element);
+    await escape();
+    expect(panel().exists()).toBe(false);
+  });
+
+  it("does the same in the online-only list", async () => {
+    files = 501;
+    await status({ not_local: 501 });
+    await openFiles();
+    await press("not-local-next");
+    await wait();
+    expect(find("not-local-next").attributes("disabled")).toBeDefined();
+    expect(document.activeElement).toBe(localPanel().element);
+  });
+
+  it("shows rows under steady changes although each answer is slower than the gap between them", async () => {
+    slowMs = 800;
+    await status({ unread_notes: 3 });
+    await button().trigger("click");
+    for (let i = 0; i < 4; i += 1) {
+      emit("index://changed", { vault_id: "v1" });
+      await wait(300);
+    }
+    expect(all("unread-row")).toHaveLength(3);
+  });
+
+  it("shows online-only rows while the count keeps changing and answers are slow", async () => {
+    slowMs = 1200;
+    files = 3;
+    await status({ not_local: 3 });
+    await find("not-local-count").trigger("click");
+    for (let n = 4; n < 7; n += 1) {
+      await status({ not_local: n });
+      await wait(700);
+    }
+    expect(wrapper.findAll('[data-testid="not-local-path"]')).toHaveLength(3);
+  });
+
+  it("goes to the next page although a refresh is due", async () => {
+    notes = many();
+    await status({ unread_notes: 501 });
+    await openPanel();
+    slowMs = 800;
+    emit("index://changed", { vault_id: "v1" });
+    await press("unread-next");
+    await wait(2500);
+    expect(find("unread-range").text()).toBe("Showing 501\u2013501 of 501");
+  });
+
+  it("does the same in the online-only list, when the count changes", async () => {
+    files = 501;
+    await status({ not_local: 501 });
+    await openFiles();
+    slowMs = 800;
+    await status({ not_local: 502 });
+    await press("not-local-next");
+    await wait(2500);
+    expect(find("not-local-range").text()).toBe("Showing 501\u2013501 of 501");
+  });
+
+  it.each([
+    ["with an empty answer", []],
+    ["with the note still in the answer", [note("gone.md")]],
+  ])("says there is nothing when the last note is fixed before the first answer, %s", async (_name, first) => {
+    await status({ unread_notes: 1 });
+    held = [];
+    await openPanel();
+    const late = held!;
+    held = null;
+    notes = [];
+    await status({ unread_notes: 0 });
+    expect(find("unread-nothing").exists()).toBe(false); // a load is in flight
+    late[0].resolve({ kind: "ready", value: { total: first.length, entries: first } });
+    await wait(1000);
+    expect(find("unread-nothing").text()).toBe("Nothing to show here.");
+    expect(all("unread-row")).toEqual([]);
+    expect(panel().attributes("aria-describedby")).toBe("unread-nothing");
+  });
+
+  it.each([
+    ["the list is not ready", async () => void (listNotReady = true)],
+    ["the count goes absent before any answer", async () => void (held = [])],
+  ])("says the notes are not counted when opened from the strip with no names and %s", async (name, arrange) => {
+    await status({ unread_notes: 3 });
+    await arrange();
+    await openPanel();
+    if (name.startsWith("the count")) await status({}, { kind: "rebuilding", reason: "user_requested", done: 1, total: 2, walk_complete: true });
+    await wait(200);
+    expect(find("unread-uncounted").text()).toBe("Notes are not counted yet.");
+    expect(wrapper.find(`#${panel().attributes("aria-describedby")}`).text()).toBe("Notes are not counted yet.");
+    expect(find("refused-panel-status").text()).toBe("Notes are not counted yet.");
   });
 });

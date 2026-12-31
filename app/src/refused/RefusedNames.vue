@@ -124,15 +124,20 @@ const atCap = computed(() => (props.count ?? 0) >= REFUSED_NAMES_CAP);
 const both = computed(() => (props.count ?? 0) > 0 && (props.notes ?? 0) > 0);
 const announcement = computed(() => leftOutText(announced.value.names, announced.value.notes)?.spoken ?? "");
 
+/** The panel is there for notes: without their line it would be only its title. */
+const openedWithoutNames = ref(false);
 const uncounted = computed(
-  () => (props.notes === null || unread.notReady.value) && (unreadShown.value || forNotes.value),
+  () => (props.notes === null || unread.notReady.value) && (unreadShown.value || forNotes.value || openedWithoutNames.value),
 );
 const notesPart = computed(
   () => uncounted.value || unread.failed.value || (unreadPage.value?.total ?? 0) > 0,
 );
-/** The panel has shown notes, and neither they nor any name is left. */
+/** No note and no name to show: after notes were shown, or in a panel with no names part once nothing is
+ * being asked. */
 const nothingLeft = computed(
-  () => unreadShown.value && !notesPart.value && (!namesPart.value || list.value?.length === 0),
+  () =>
+    !notesPart.value &&
+    (namesPart.value ? unreadShown.value && list.value?.length === 0 : unreadShown.value || !unread.loading.value),
 );
 const showNames = computed(() => namesPart.value && !nothingLeft.value);
 const headed = computed(() => notesPart.value && namesPart.value && (props.count ?? 0) > 0);
@@ -192,7 +197,9 @@ async function settle(update: () => void): Promise<void> {
   update();
   await nextTick();
   const now = document.activeElement;
-  if (open.value && hadFocus && (!now || now === document.body || !now.isConnected)) dialog.value?.focus();
+  // A button that has just been disabled (`Next` on the last page) holds the focus no longer.
+  const lost = !now || now === document.body || !now.isConnected || now.matches(":disabled");
+  if (open.value && hadFocus && lost) dialog.value?.focus();
 }
 
 async function fetchList(): Promise<void> {
@@ -239,6 +246,7 @@ async function openPanel(options: { forNotes?: boolean; returnTo?: () => HTMLEle
   if (open.value) return void dialog.value?.focus();
   forNotes.value = options.forNotes === true;
   namesPart.value = (props.count ?? 0) > 0 || !(forNotes.value || (props.notes ?? 0) > 0);
+  openedWithoutNames.value = !namesPart.value;
   title.value = forNotes.value || !namesPart.value ? "Notes Serat could not read" : "Names not shown";
   sayNothingYet();
   listenTimer = setTimeout(() => (listening.value = true), ANNOUNCE_DELAY_MS);
