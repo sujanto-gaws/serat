@@ -41,6 +41,7 @@ import { describeIndexCheckDetail, INDEX_CHECK_TEXT, useVaultStore } from "@/sto
 import { NEXT_THEME, THEME_LABELS, useThemeStore } from "@/stores/theme";
 import { CommandRegistry, COMMANDS_KEY, type Command } from "@/editor/commands";
 import RefusedNames from "@/refused/RefusedNames.vue";
+import { notCounted } from "@/refused/unreadText";
 import { escapeUntrusted } from "@/refused/refusedText";
 import SaveFailureNotice from "@/save/SaveFailureNotice.vue";
 import { lostLine, NOT_SAVED_SAID, saveErrorReason, saveSystemMessage } from "@/save/saveFailureText";
@@ -1023,7 +1024,7 @@ function registerCommands(): Array<() => void> {
         noVault.value
           ? "Open a vault first"
           : store.unreadNotes === null
-            ? "Notes are not counted yet"
+            ? notCounted(store.indexState?.kind === "unavailable")
             : store.unreadNotes === 0
               ? "No notes to show"
               : null,
@@ -1542,6 +1543,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
       ref="refusedRef"
       :count="store.refusedNames"
       :notes="store.unreadNotes"
+      :search-off="store.indexState?.kind === 'unavailable'"
       :vault-id="store.vaultId"
       @open-note="openUnreadNote"
       @focus-fallback="focusAfterRefused"
