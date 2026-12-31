@@ -261,3 +261,129 @@ describe("disk equals the base again (null answer): saving resumes", () => {
     wrapper.unmount();
   });
 });
+
+// #422 (FR-EDT-01, FR-VLT-05, NFR-REL-01, NFR-USE-01; components.md, "Where the document is"): what the compare view
+// covers takes no focus while it stands, and closing it gives the keys back to the note. jsdom only carries the
+// `inert` attribute; that it keeps Tab and typing out is bench/editor-latency/tests/strip-layout.spec.ts's to show.
+describe("the note under the compare view", () => {
+  const find = (wrapper: ReturnType<typeof harness>["wrapper"], id: string) => wrapper.find(`[data-testid="${id}"]`);
+  const covered = (wrapper: ReturnType<typeof harness>["wrapper"]) => wrapper.findAll("[inert]").map((e) => e.classes()[0]);
+  const inNote = (h: ReturnType<typeof harness>) => h.view.root.activeElement === h.view.contentDOM;
+
+  async function comparing(overrides: Partial<EditorIpcAdapter> = {}) {
+    // The editor saves when it loses the focus: with the disk moved on, the backend refuses that.
+    const savePatch = vi.fn().mockRejectedValue({ kind: "stale_hash", path: "a.md", current_hash: "h2" });
+    const h = await conflicted({ savePatch, ...overrides });
+    h.view.dispatch({ selection: { anchor: 6, head: 8 } });
+    h.view.focus();
+    await find(h.wrapper, "compare").trigger("click");
+    await flush();
+    expect(find(h.wrapper, "external-compare").exists()).toBe(true);
+    return h;
+  }
+
+  it("is inert, the notice and its buttons with it, and the view has the focus and a name", async () => {
+    const h = await comparing();
+    expect(covered(h.wrapper)).toEqual(["cm-editor-host", "serat-external-notice"]);
+    const view = find(h.wrapper, "external-compare");
+    expect(document.activeElement).toBe(view.element);
+    expect(view.attributes("role")).toBe("region");
+    expect(view.attributes("aria-label")).toBe("Compare with the file on disk");
+    h.wrapper.unmount();
+  });
+
+  it("covers the minimised notice's dot and the split preview too", async () => {
+    const h = await conflicted({ readFile: vi.fn().mockResolvedValue({ path: "a.md", text: "disk", hash: "h2" }) });
+    await h.wrapper.setProps({ livePreview: false });
+    await find(h.wrapper, "external-conflict").trigger("keydown", { key: "Escape" });
+    await h.api.compareWithDisk();
+    await flush();
+    expect(covered(h.wrapper)).toEqual(["cm-editor-host", "serat-external-dot", "serat-preview"]);
+    h.wrapper.unmount();
+  });
+
+  it.each([
+    ["Esc", async (h: ReturnType<typeof harness>) => find(h.wrapper, "external-compare").trigger("keydown", { key: "Escape" })],
+    ["Back to editor", async (h: ReturnType<typeof harness>) => find(h.wrapper, "compare-close").trigger("click")],
+    ["Keep mine", async (h: ReturnType<typeof harness>) => find(h.wrapper, "compare-keep-mine").trigger("click")],
+    ["Take theirs", async (h: ReturnType<typeof harness>) => find(h.wrapper, "compare-take-theirs").trigger("click")],
+  ])("%s lifts the cover and gives the note its focus back, the selection with it", async (name, close) => {
+    const h = await comparing({ rebaseBuffer: vi.fn().mockResolvedValue([patch(0, 0, 0, 6, "MINE")]) });
+    const button = h.wrapper.find(`[data-testid="compare-${name === "Keep mine" ? "keep-mine" : name === "Take theirs" ? "take-theirs" : "close"}"]`);
+    (button.element as HTMLElement).focus();
+    await close(h);
+    await flush();
+    expect(find(h.wrapper, "external-compare").exists()).toBe(false);
+    expect(covered(h.wrapper)).toEqual([]);
+    expect(inNote(h)).toBe(true);
+    // Take theirs rewrites the first line; the others keep the selection where it was in the text.
+    if (name !== "Take theirs") expect([h.view.state.selection.main.anchor, h.view.state.selection.main.head]).toEqual([6, 8]);
+    else expect(h.view.state.sliceDoc(h.view.state.selection.main.from, h.view.state.selection.main.to)).toBe("wo");
+    h.wrapper.unmount();
+  });
+
+  it.each([
+    ["another note is loaded", async (h: ReturnType<typeof harness>) => void (await h.api.loadNote("x", "b.md", "h"))],
+    ["the vault is switched", async (h: ReturnType<typeof harness>) => (h.wrapper.vm as unknown as { closeNote(): void }).closeNote()],
+  ])("is uncovered when %s under the view, and focus elsewhere is left there", async (_, go) => {
+    const h = harness({ readFile: vi.fn().mockResolvedValue({ path: "a.md", text: "disk", hash: "h9" }) });
+    await h.api.loadNote("one", "a.md", "h0");
+    await h.api.compareWithDisk();
+    await flush();
+    expect(covered(h.wrapper)).toEqual(["cm-editor-host"]);
+    const elsewhere = document.body.appendChild(document.createElement("button"));
+    elsewhere.focus();
+    await go(h);
+    await flush();
+    expect(find(h.wrapper, "external-compare").exists()).toBe(false);
+    expect(covered(h.wrapper)).toEqual([]);
+    expect(document.activeElement).toBe(elsewhere);
+    h.wrapper.unmount();
+  });
+
+  it("is uncovered when the conflict goes by itself, and takes the focus that was in the view", async () => {
+    const h = await comparing();
+    h.send(changed("h0", "h3", [patch(2, 0, 2, 5, "THREE")])); // a later change that merges: no conflict is left
+    await flush();
+    expect(find(h.wrapper, "external-compare").exists()).toBe(false);
+    expect(covered(h.wrapper)).toEqual([]);
+    expect(inNote(h)).toBe(true);
+    h.wrapper.unmount();
+  });
+
+  it("is never covered when the disk cannot be read for the view", async () => {
+    const h = harness({ readFile: vi.fn().mockRejectedValue({ kind: "io" }) });
+    await h.api.loadNote("one", "a.md", "h0");
+    await h.api.compareWithDisk();
+    await flush();
+    expect(find(h.wrapper, "external-compare").exists()).toBe(false);
+    expect(covered(h.wrapper)).toEqual([]);
+    h.wrapper.unmount();
+  });
+
+  it("is uncovered after a choice that failed and closed the view", async () => {
+    const h = await comparing({ rebaseBuffer: vi.fn().mockRejectedValue({ kind: "io" }) });
+    await find(h.wrapper, "compare-keep-mine").trigger("click");
+    await flush();
+    expect(find(h.wrapper, "external-compare").exists()).toBe(false);
+    expect(covered(h.wrapper)).toEqual([]);
+    h.wrapper.unmount();
+  });
+
+  it("stays covered while an error leaves the view up, and Esc still uncovers it", async () => {
+    // The conflict has no edit script (the base is gone), so each choice reads the disk, and the second read fails.
+    const readFile = vi.fn().mockResolvedValueOnce({ path: "a.md", text: "disk", hash: "h2" }).mockRejectedValue({ kind: "io" });
+    const h = await comparing({ requestExternalDiff: vi.fn().mockRejectedValue({ kind: "stale_hash", current_hash: "h2" }), readFile });
+    const failed = vi.fn();
+    h.wrapper.vm.$.appContext.config.errorHandler = failed;
+    await find(h.wrapper, "compare-take-theirs").trigger("click");
+    await flush();
+    expect(failed, "the choice threw").toHaveBeenCalled();
+    expect(find(h.wrapper, "external-compare").exists()).toBe(true);
+    expect(covered(h.wrapper)).toContain("cm-editor-host");
+    await find(h.wrapper, "external-compare").trigger("keydown", { key: "Escape" });
+    await flush();
+    expect(covered(h.wrapper)).toEqual([]);
+    h.wrapper.unmount();
+  });
+});
