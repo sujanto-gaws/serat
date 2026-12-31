@@ -57,6 +57,17 @@ A tooltip and an accessible description are not enough. The menu is opened and w
 - The tooltip and the accessible description stay.
 - Because the reason is now read on screen, `Rename`, `Move to…` and `Move to trash` say: "Not available yet. Serat can't repair links, so renaming, moving or trashing a file would break them." It names no task or requirement.
 
+**The greyed look** (#429; NFR-USE-01, NFR-USE-02). The same as a greyed palette row (`command-palette.md`).
+
+| Greyed item | Label and shortcut | Light | Dark |
+|---|---|---|---|
+| At rest | `text-tertiary`, exempt from contrast as disabled | 3.25 | 6.32 |
+| Active (focus or pointer) | `text-secondary` on `bg-selected`, so it stays readable while it explains itself | 6.83 | 6.09 |
+
+An enabled label is `text-primary`: 17.65 light and 12.55 dark at rest. The step is much smaller in dark, where the two greys are close (`text-secondary` 7.60, `text-tertiary` 6.32 on the menu); no token changes for this. *Not built:* a greyed item is `text-secondary` at rest and its shortcut does not follow the label.
+
+**A window shorter than the menu** (#429; NFR-USE-01). The menu scrolls inside the window with its scrollbar hidden, so its width does not change. A cut item is not cue enough, since an edge can fall between two items and nothing is cut. Where there is more above or below, that edge carries a 16px strip on the menu's ground with a centred chevron pointing that way, in `text-secondary` (8.32 light, 7.60 dark), as desktop menus do. It lies over the items and takes no room, so nothing moves when it comes or goes. It is `aria-hidden`, is not a button and a click on it does nothing; the wheel and the arrow keys scroll as they do now. The active item is always scrolled clear of it (`scroll-padding-block: 16px`). *Not built.*
+
 ## Paired presentation — sidecar folding (FR-BIN-03)
 
 `contract.pdf` and `contract.pdf.md` fold into **one row**: `contract.pdf`'s asset glyph, with a small brass dot at its lower-right corner meaning "this entry carries a metadata note." The sidecar itself never appears as its own row (ADR §7.4: "and no entry for `x.pdf.md`"). It remains reachable — through the switcher, search, and backlinks — because it is still an ordinary note everywhere except this one list.
