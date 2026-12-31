@@ -158,6 +158,35 @@ describe.each(routes)("%s", (_name, route) => {
   });
 });
 
+describe.each([routes[2], ["wikilink", followLink] as [string, Route]])("focus: %s", (_name, route) => {
+  const host = () => find("viewer-host").element;
+
+  it.each(["data.csv", "paper.pdf", "photo.png"])("moves to the pane that shows %s", async (path) => {
+    await start();
+    await route(path);
+    await settle();
+    expect(document.activeElement).toBe(host());
+  });
+
+  it.each(["data.csv", "paper.pdf"])("moves to the pane again when %s is already in it", async (path) => {
+    await start();
+    await route(path);
+    await settle();
+    (document.activeElement as HTMLElement).blur();
+    await route(path);
+    await settle();
+    expect(document.activeElement).toBe(host());
+  });
+
+  it("moves to the online-only pane of a PDF that has to be downloaded", async () => {
+    notLocal.add("paper.pdf");
+    await start();
+    await route("paper.pdf");
+    await settle();
+    expect(document.activeElement).toBe(find("online-only").element);
+  });
+});
+
 describe("launch and the pane", () => {
   it.each(ASSETS)("does not restore %s into the editor", async (path) => {
     await start(path);

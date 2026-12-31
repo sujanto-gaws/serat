@@ -55,6 +55,11 @@ describe("create helpers", () => {
     expect(noteFileName("idea.MD")).toBe("idea.MD");
     expect(noteFileName("  ")).toBeNull();
     expect(noteFileName(".md")).toBeNull();
+    expect(noteFileName("x.markdown")).toBe("x.markdown");
+    expect(noteFileName("d/x.MarkDown")).toBe("d/x.MarkDown");
+    expect(noteFileName(".markdown")).toBeNull();
+    expect(noteFileName("d/.md")).toBeNull();
+    expect(noteFileName("x.csv")).toBe("x.csv.md");
   });
   it("describeCreateError says what the core refused, for every kind it can answer", () => {
     expect(describeCreateError({ kind: "stale_hash", path: "a.md", current_hash: "h" }, "note", "a.md")).toContain("already exists");

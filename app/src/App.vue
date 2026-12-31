@@ -424,8 +424,17 @@ async function openFromPane(hit: { path: string; block: BlockLocation | null; as
   }
 }
 
-/** A link in a query result: open the note and hand it the keyboard. */
+/** A link to a file the editor does not take: the pane opens and has the keyboard (NFR-USE-01). */
+async function openInPane(path: string): Promise<void> {
+  await openNote(path);
+  await nextTick();
+  // An online-only pane that follows takes focus from the viewer.
+  focusDocument();
+}
+
+/** A link or embed in the editor, or a link in a query result: open the file and hand it the keyboard. */
 async function onQueryOpen(path: string, subpath: string | null = null): Promise<void> {
+  if (!isNotePath(path)) return openInPane(path);
   // A link to the note already in the editor moves the caret there: no reload, the undo history stays.
   const open = path === store.openNote && viewing.value === null ? editorRef.value : null;
   const text = open ? open.getText() : await openNote(path);
@@ -848,7 +857,7 @@ function refusalMessage(error: unknown): string {
  * until then the host only reports what the link resolved to. */
 function onFollowLink(link: { target: string; path: string | null }): void {
   if (link.path && !isNotePath(link.path)) {
-    void openNote(link.path);
+    void openInPane(link.path);
     return;
   }
   store.setMark(link.path ? `link: ${link.path}` : `no note named \u201C${link.target}\u201D`);

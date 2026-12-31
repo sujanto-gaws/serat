@@ -5,6 +5,7 @@
 // command in contracts/ipc.rs, so nothing here touches them.
 
 import type { TreeModel } from "@/tree/treeModel";
+import { isNotePath } from "@/viewers/assetKind";
 
 export type CreateKind = "note" | "folder";
 
@@ -12,7 +13,7 @@ export interface CreateRequest {
   kind: CreateKind;
   /** Vault-relative parent directory; `""` is the vault root. */
   dir: string;
-  /** What the user typed: no `.md` suffix needed for a note (it is added). */
+  /** What the user typed: no `.md` suffix needed for a note (it is added unless the name is Markdown already). */
   name: string;
 }
 
@@ -30,11 +31,12 @@ export function uniqueName(taken: ReadonlySet<string>, base: string, ext = ""): 
   return candidate;
 }
 
-/** The file name a typed note name becomes: trimmed, `.md` added unless already there. `null` when empty. */
+/** The file name a typed note name becomes: trimmed, `.md` added unless it is a Markdown name already
+ * (`.md` or `.markdown`, `isNotePath`), which is kept as typed. `null` when there is no name. */
 export function noteFileName(typed: string): string | null {
   const name = typed.trim();
-  if (name === "" || name.toLowerCase() === ".md") return null;
-  return /\.md$/i.test(name) ? name : `${name}.md`;
+  if (name === "" || /^\.(md|markdown)$/i.test(name.slice(name.lastIndexOf("/") + 1))) return null;
+  return isNotePath(name) ? name : `${name}.md`;
 }
 
 export function folderName(typed: string): string | null {
