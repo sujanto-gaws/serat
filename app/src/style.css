@@ -181,6 +181,22 @@ body {
   overflow: auto;
 }
 
+/* The editor and the type warnings at its foot (#370). The surface's height never comes from its content, and the
+   compare view, which lies over the note, hides the bar with it. */
+.note-pane {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.note-pane > .serat-editor-surface {
+  flex: 1 1 0;
+}
+.note-pane:has([data-testid="external-compare"]) > .type-warnings-slot > .type-warnings {
+  display: none;
+}
+
 /* The CodeMirror 6 host. CM6 manages its own scrolling and content box; this rule
    only sets the frame it fills. Editor-internal styling (font, tab size, gutters)
    lives in src/editor/CodeMirrorEditor.vue, next to the extensions that need it. */

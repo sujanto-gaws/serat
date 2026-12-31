@@ -36,6 +36,7 @@ import { installNativeMenuPolicy } from "@/nativeMenu";
 import { describeCreateError, noteFileName, type CreateRequest } from "@/tree/createEntry";
 import { childPath } from "@/tree/treeModel";
 import { hydrateBuffer, schedulePaintMark } from "@/startup";
+import TypeWarningBar from "@/warnings/TypeWarningBar.vue";
 import { describeIndexCheckDetail, INDEX_CHECK_TEXT, useVaultStore } from "@/stores/vault";
 import { NEXT_THEME, THEME_LABELS, useThemeStore } from "@/stores/theme";
 import { CommandRegistry, COMMANDS_KEY, type Command } from "@/editor/commands";
@@ -68,6 +69,7 @@ const indexTitle = computed(() => [indexDescription.value, store.paintLine, stor
 const hydration = useHydrationStore();
 const onlineOnlyRef = ref<InstanceType<typeof OnlineOnlyPane> | null>(null);
 const viewerRef = ref<InstanceType<typeof ViewerHost> | null>(null);
+const warningsRef = ref<InstanceType<typeof TypeWarningBar> | null>(null);
 /** Unmounted: a listener that resolves late is released at once. */
 let disposed = false;
 const notLocalRef = ref<InstanceType<typeof NotLocalFiles> | null>(null);
@@ -1015,6 +1017,18 @@ function registerCommands(): Array<() => void> {
       unavailable: () => (store.refusedNames === null ? "Open a vault first" : store.refusedNames === 0 ? "Every name can be shown" : null),
       exec: () => void refusedRef.value?.open(),
     }),
+    // No default chord (type-warnings.md "Keyboard"). It changes no note, so a cover greys it no more than any
+    // other command that does not (command-palette.md); under one the bar is hidden, and the command says why.
+    commands.register({
+      id: "note.type-warnings",
+      name: "Show type warnings",
+      unavailable: () => (store.openNote === null ? "Open a note first" : null),
+      exec: () =>
+        void nextTick(() => {
+          const cover = noteCover();
+          void warningsRef.value?.show(cover ? COVER_REASON[cover] : null);
+        }),
+    }),
     commands.register({
       id: "vault.unread-notes",
       name: "Show notes Serat could not read",
@@ -1425,6 +1439,8 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         @open-note="(p: string) => openNote(p)"
         @reveal="treeRef?.focusTree()"
       />
+      <!-- The editor and, at its foot, what the note's type says of it (#370). -->
+      <div v-show="viewing === null && !noVault && !hydration.pane" class="note-pane">
       <CodeMirrorEditor
         v-show="viewing === null && !noVault && !hydration.pane"
         ref="editorRef"
@@ -1444,6 +1460,20 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         @external-merged="onExternalMerged"
         @save-blocked="(b: boolean) => (saveBlocked = b)"
       />
+      <TypeWarningBar
+        ref="warningsRef"
+        :path="store.openNote"
+        :vault-id="store.vaultId"
+        :index-kind="store.indexState?.kind ?? null"
+        :dirty="editorDirty"
+        :base-hash="() => editorRef?.baseHash() ?? null"
+        :base-moved="store.baseHash"
+        :covered="viewing !== null || noVault || !!hydration.pane"
+        :view="() => editorRef?.getView() ?? null"
+        @focus-editor="focusWhatIsOpen"
+        @say="(message: string) => store.setMark(message)"
+      />
+      </div>
     </div>
     <aside
       id="pane-context"
