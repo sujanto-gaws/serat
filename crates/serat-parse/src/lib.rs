@@ -117,6 +117,8 @@ impl NoteParser for CommonMarkParser {
 
         let regions = Regions::collect(root, bytes, &lines);
         walker.excluded.extend_from_slice(&regions.code_blocks);
+        walker.excluded.extend_from_slice(&regions.code_spans);
+        walker.excluded.extend(footnote_code(text, bytes, &lines));
 
         let mut links = walker.markdown_links;
         links.extend(wikilinks::scan(text, &walker.excluded));
@@ -252,6 +254,9 @@ struct Regions {
     code_blocks: Vec<ByteRange>,
     /// Code spans and inline HTML tags.
     inline_code: Vec<ByteRange>,
+    /// Code spans as comrak places them, which wikilinks and tags skip. Not
+    /// [`code_span`]'s: in a table with many `\|` that pairs the wrong backticks.
+    code_spans: Vec<ByteRange>,
     /// Markdown links and images.
     links: Vec<ByteRange>,
     /// Every list item, sorted by start.
@@ -269,6 +274,7 @@ impl Regions {
                     regions.code_blocks.push(range());
                 }
                 NodeValue::Code(ref code) => {
+                    regions.code_spans.push(range());
                     let found = code_span(bytes, range().start, code.num_backticks);
                     regions.inline_code.push(found.unwrap_or_else(range));
                 }
@@ -289,6 +295,31 @@ impl Regions {
         regions.items.sort_by_key(|item| item.range.start);
         regions
     }
+}
+
+/// The code of a note whose footnote definitions are all kept, which no wikilink or tag
+/// is read from. A footnote is not indexed, but the scan for them runs over the whole
+/// text, and the parse of the note drops a definition nothing refers to. So a note that
+/// may hold one is parsed a second time to find their code (#409).
+///
+/// The whole tree is walked once: definitions nest, and a walk of each one's own would
+/// collect the innermost code once for every definition around it.
+fn footnote_code(text: &str, bytes: &[u8], lines: &LineIndex) -> Vec<ByteRange> {
+    if !text.contains("[^") {
+        return Vec::new();
+    }
+    let arena = Arena::new();
+    positions::parse_keeping_footnotes(&arena, text)
+        .descendants()
+        .filter_map(|node| {
+            let data = node.data();
+            matches!(
+                data.value,
+                NodeValue::Code(_) | NodeValue::CodeBlock(_) | NodeValue::HtmlBlock(_)
+            )
+            .then(|| lines.range(bytes, data.sourcepos))
+        })
+        .collect()
 }
 
 /// The code span that opens at or after `from` with a run of `ticks` backticks and
@@ -591,13 +622,6 @@ impl<'b> Walker<'b> {
     fn collect_markdown_links<'a>(&mut self, node: Node<'a>) {
         for descendant in node.descendants() {
             let (value, sourcepos) = node_kind(descendant);
-            // An inline code span (backticks included) is no place for a tag or a
-            // wikilink: the scan skips it (task #145).
-            if let NodeValue::Code(_) = value {
-                let range = self.lines.range(self.bytes, sourcepos);
-                self.excluded.push(range);
-                continue;
-            }
             if let NodeValue::Link(link) = value {
                 let range = self.lines.range(self.bytes, sourcepos);
                 let alias = text::collect(descendant);
@@ -1118,5 +1142,14 @@ mod tests {
         let texts: Vec<&str> = parsed.blocks.iter().map(|b| b.text.as_str()).collect();
         assert!(texts.contains(&"Before."));
         assert!(texts.contains(&"After."));
+    }
+
+    /// Definitions hold one another, and the code inside is still one range and not
+    /// one for every definition around it, which takes gigabytes (#409; NFR-REL-01).
+    #[test]
+    fn code_in_footnotes_that_hold_one_another_is_collected_once() {
+        let text = format!("{}`a` `b`\n", "[^1]: ".repeat(99));
+        let lines = LineIndex::new(text.as_bytes());
+        assert_eq!(footnote_code(&text, text.as_bytes(), &lines).len(), 2);
     }
 }

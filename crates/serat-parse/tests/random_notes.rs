@@ -68,6 +68,11 @@ const PIECES: &[&str] = &[
     "\r",
     "\u{0}",
     "\u{feff}",
+    "[^1]",
+    "`#c`",
+    // A table to be in: pieces seldom make one by themselves, and what comrak does to
+    // a cell's `\|` shows only there (#413).
+    "\n|h|\n|-|\n|",
 ];
 
 const KEYS: &[&str] = &[
@@ -155,17 +160,38 @@ fn random_notes_parse_and_their_ranges_are_slices_of_them() {
         }
         for link in &note.links {
             check("link", link.range);
-            // comrak 0.54 still misplaces an inline node after an escaped pipe, after a
-            // tab, after a NUL, after frontmatter that holds a lone CR, and after a `(`
-            // that a line leaves open (`[a](` then an indented `b)`), so those notes are
-            // only held to the check above.
+            // A wikilink's range is the brackets as written, whatever its target
+            // drops (an escaped pipe's backslash, #408).
+            if matches!(link.kind, LinkKind::Wikilink | LinkKind::Embed) {
+                let written = &text[link.range.start..link.range.end];
+                assert!(
+                    written.trim_start_matches('!').starts_with("[[") && written.ends_with("]]"),
+                    "note {number}: {written:?} in {text:?}"
+                );
+            }
+            // comrak 0.54 still misplaces an inline node after a tab, after a NUL, after
+            // frontmatter that holds a lone CR, and after a `(`
+            // that a line leaves open (`[a](` then an indented `b)`), and after a list
+            // item that opens with a reference definition (`* [r]:~` then `[r][l](u)`),
+            // so those notes are only held to the check above.
+            //
+            // One such misplacement loses a link altogether, and so a backlink: after a
+            // tab that follows a list marker in a nested container, a code span's range
+            // covers part of the link before it, as in `[^1]: - \t![[p.png]] `v``
+            // (since #409) and `- - \t![[p.png]] `v``. With a space the link is read.
             let is_the_piece = link.kind == LinkKind::Markdown
                 && link.target.note == "u"
                 && link.target.alias.as_deref() == Some("l");
             let lone_cr_after_frontmatter = text.trim_start_matches('\u{feff}').starts_with("---")
                 && text.replace("\r\n", "").contains('\r');
+            let definition_in_an_item = text.split(['\r', '\n']).any(|line| {
+                line.contains("]:")
+                    && line
+                        .trim_start_matches([' ', '\t', '>'])
+                        .starts_with(['-', '*', '1'])
+            });
             if is_the_piece
-                && !text.contains("\\|")
+                && !definition_in_an_item
                 && !text.contains(['\t', '\0'])
                 && !lone_cr_after_frontmatter
                 && !text

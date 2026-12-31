@@ -46,7 +46,7 @@ impl NoteParser for WikiParser {
             let embed = open > 0 && text.as_bytes()[open - 1] == b'!';
             let inner = &text[open + 2..close];
             let (target_part, alias) = match inner.split_once('|') {
-                Some((t, a)) => (t, Some(a.to_owned())),
+                Some((t, a)) => (t.strip_suffix('\\').unwrap_or(t), Some(a.to_owned())),
                 None => (inner, None),
             };
             let (note, heading, block_ref) = match target_part.split_once('#') {
@@ -192,6 +192,24 @@ fn embeds_resolve_to_the_asset_or_the_note_and_the_width_is_display_only() {
         *links[3],
         embed("heading-and-block-target", TARGET),
         "![[note#Heading]]"
+    );
+}
+
+/// FR-NAV-04, NFR-CMP-01, task #408: a link in a table, its pipe written `\|`, resolves.
+#[test]
+fn table_links_resolve_without_the_backslash() {
+    let vault = corpus_vault();
+    let rows = rows_of(vault.path());
+    let resolved: Vec<_> = from(&rows, "table-links.md")
+        .iter()
+        .map(|r| (r.dst_path.as_str(), r.resolved_to.as_deref()))
+        .collect();
+    assert_eq!(
+        resolved,
+        [
+            ("heading-and-block-target", Some(TARGET)),
+            ("asset-image.png", Some("asset-image.png")),
+        ]
     );
 }
 
