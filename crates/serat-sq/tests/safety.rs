@@ -312,6 +312,35 @@ fn the_plan_says_what_a_query_costs() {
 }
 
 #[test]
+fn a_tag_query_lists_the_tag_index_and_is_no_less_a_scan() {
+    let schema = registry();
+    let plan = |query: &str| run(&schema, &[], query).expect(query).plan;
+    // ADR-0022 Amendment 5: the index finds a note's tags and drives no source.
+    for (query, full_scan) in [
+        ("from #x", true),
+        ("from not #x", true),
+        ("from #x or #y", true),
+        ("from type:project and #x", false),
+        ("from tasks in #x", true),
+        ("from tasks where not done and note.file.tags has #x", false),
+        ("from notes where file.tags has #x", true),
+        ("from notes select file.tags", true),
+    ] {
+        let p = plan(query);
+        let listed = p.indexes.iter().filter(|i| **i == "ix_links_tag").count();
+        assert_eq!(listed, 1, "{query}: {:?}", p.indexes);
+        assert_eq!(p.full_scan, full_scan, "{query}");
+    }
+    for query in [
+        "from notes",
+        "from folder:\"f\" let n = rollup(out, count) select n",
+    ] {
+        let p = plan(query);
+        assert!(!p.indexes.contains(&"ix_links_tag"), "{query}");
+    }
+}
+
+#[test]
 fn the_plan_says_how_to_count_the_source() {
     let schema = registry();
     let rows = |q: &str| run(&schema, &[], q).expect(q).plan.source_rows;
