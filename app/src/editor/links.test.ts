@@ -485,3 +485,71 @@ describe("embeds (![[…]]) share the wikilink resolver and completion", () => {
     expect(ipc.resolveLinks.mock.calls[0][0].targets).toEqual(["Alpha", "pic.png", "Alpha#Intro"]);
   });
 });
+
+describe("tasks #414 and #415: links are read as the index reads them", () => {
+  it("shows and follows a link whose pipe is escaped for a table", async () => {
+    const ipc = fakeLinks();
+    const doc = "| a |\n| - |\n| [[Alpha\\|the first]] |";
+    const { view } = makeView(doc, ipc);
+    await settle();
+    expect(ipc.resolveLinks.mock.calls[0]![0].targets).toEqual(["Alpha"]);
+    expect(view.contentDOM.querySelector(".serat-link-resolved")).not.toBeNull();
+    expect(view.contentDOM.querySelector(".serat-link-unresolved")).toBeNull();
+    expect(linkNodeAt(view.state, doc.indexOf("Alpha"))!.link).toMatchObject({ target: "Alpha", display: "the first" });
+  });
+
+  it("completes from the last [[ on the line and leaves what is before it", async () => {
+    const ipc = fakeLinks();
+    const { view, result } = await complete("[[pro [[Alp", ipc);
+    expect(ipc.switcherQuery.mock.calls[0]![0].query).toBe("Alp");
+    apply(view, result!.options[0], result!.from, 11);
+    expect(view.state.doc.toString()).toBe("[[pro [[Alpha]]");
+  });
+
+  it.each([
+    ["[[Alpha^b", "[[Alpha#^b1]]"],
+    ["[[Alpha ^b", "[[Alpha#^b1]]"],
+    ["[[Alpha#^b", "[[Alpha#^b1]]"],
+    ["[[^b", "[[#^b1]]"],
+  ])("writes a block id after %s as %s", async (typed, written) => {
+    const ipc = fakeLinks();
+    // `[[^b` names the note being edited.
+    const { view, result } = await complete(typed, ipc, { source: "notes/Alpha.md" });
+    apply(view, result!.options.find((o) => o.label.endsWith("b1"))!, result!.from, typed.length);
+    expect(view.state.doc.toString()).toBe(written);
+  });
+
+  it("offers no entry that would not be read back as a link", async () => {
+    const ipc = fakeLinks();
+    vi.mocked(ipc.noteAnchors).mockResolvedValueOnce({ kind: "ready", value: { headings: ["See [[x]]", "Ends ]", "a]b"], block_ids: [] } });
+    const { result } = await complete("[[Alpha#", ipc);
+    expect(result!.options.map((o) => o.label)).toEqual(["a]b"]);
+  });
+});
+
+describe("#414 round 2: what completion writes reads back where it is written", () => {
+  const table = "| a | b |\n| - | - |\n";
+
+  it.each([
+    ["in a table row", table + "| [[Fir", table + "| [[Alpha\\|First]]"],
+    ["in a row without a leading pipe", table + "[[Fir", table + "[[Alpha\\|First]]"],
+    ["outside a table", "- [[Fir", "- [[Alpha|First]]"],
+  ])("an alias %s", async (_, typed, written) => {
+    const { view, result } = await complete(typed, fakeLinks());
+    apply(view, result!.options[0]!, result!.from, typed.length);
+    expect(view.state.doc.toString()).toBe(written);
+    expect(linkNodeAt(view.state, written.indexOf("Alpha"))!.link).toMatchObject({ target: "Alpha", display: "First" });
+  });
+
+  it.each([
+    ["[[Alpha #In", "Intro", "[[Alpha#Intro]]"],
+    ["[[Alpha\u00a0 #In", "Intro", "[[Alpha#Intro]]"],
+    ["[[Alpha #^b", "^b1", "[[Alpha#^b1]]"],
+    ["[[Alpha\u00a0^b", "^b1", "[[Alpha#^b1]]"],
+    ["see [[ #In", "Intro", "see [[#Intro]]"],
+  ])("drops the spaces before the sign: %s", async (typed, label, written) => {
+    const { view, result } = await complete(typed, fakeLinks(), { source: "notes/Alpha.md" });
+    apply(view, result!.options.find((o) => o.label === label)!, result!.from, typed.length);
+    expect(view.state.doc.toString()).toBe(written);
+  });
+});
