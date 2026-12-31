@@ -955,6 +955,76 @@ So the rule, binding on both paths through one shared function:
 
 **Ruling (task #403, 2026-12-31; not built): the search panel also says that online-only files were not searched (US-05, FR-VLT-12).** The status strip says where those files are, not that search passes over them, and "No matches" is where a reader draws the wrong conclusion. It is a sentence of its own with its own count and its own way to the online-only list, never part of the sum of files left out: there can be hundreds, the remedy is to open the file, and one faulty note would disappear among them. It is shown under the same conditions as the line for files left out. It needs nothing from the backend, because `IndexStatus::not_local` is there already. On Linux that count is zero, so nothing is shown (A-09).
 
+##### A change the index cannot store (ruled 2026-12-31, task #423; not built)
+
+Serves FR-VLT-04, FR-BIN-07, NFR-REL-01, NFR-MNT-01 and FR-NAV-02; C-02, ADR-0001, ADR-0003, ADR-0011, ADR-0015. Read in the code at 4e5e07e; what SQLite does was tried in a small script, the rest was not run.
+
+**Today** the writer keeps a failed batch and tries it at most every 5 s (#420). Every later operation joins the same batch, so one row that can never be stored holds back everything, and the list grows. Each round then answers with the error, `Indexer::settle` owes a walk of the whole vault, and the next tick (50 ms) starts it and submits the same changes again. The state says `Ready` throughout. In a rebuild the same row ends in `Unavailable`, and *Try again* ends there too.
+
+**An operation is only a copy of what the disk says.** It may be refused or dropped if two things hold: something will compare that file with its row again, and the row does not match the file until then.
+
+**1. Four kinds of error.** `schema::sqlite` keeps only the message today. `IndexError::Sqlite` gets a `kind`, from SQLite's result code:
+
+| Kind | Codes | What it leads to |
+|---|---|---|
+| Locked | `BUSY`, `LOCKED` | The batch is kept and tried again, as built in #420. Rule 3 |
+| Store | `FULL`, `READONLY`, `IOERR`, `CANTOPEN`, `PERM`, `NOMEM`, **and every error not named in this table,** also one that is not SQLite's | The same. Nothing is set aside, because no operation is at fault. It ends by itself when the cause does |
+| Row | `CONSTRAINT`, `TOOBIG`, `MISMATCH` | Rule 2 |
+| Damaged | `CORRUPT`, `NOTADB` | Rule 5 |
+
+**2. One bad operation is set aside, and the rest is committed.** The ordinary path does not change and costs nothing more. Only when a batch fails with *Row* does the writer run it a second time at once, in one transaction with a `SAVEPOINT` around each operation. (Its working copy of the type registry is put back with the savepoint.) An operation that fails with *Row* is rolled back alone. Any other error ends the pass, and the batch counts as *Locked* or *Store*: after `FULL` SQLite has already rolled the whole transaction back. An error at `COMMIT`, or after the last operation, names no operation and is *Store*. The schema has no deferred constraint, so none is expected there.
+
+- **A note** then gets, in the same savepoint, the bare row of a note Serat could not read: `unread_reason = 'parser_failed'`, title from the file name, no blocks, fields or links (#402). The text from before goes, since it is no longer what the note says. The words for that reason are already right: a fault in Serat, not in the note. So the note is in the list and the count that version 20 brings, and nothing new is needed on the screen.
+- **How it is brought in later.** Its `hash` is 64 zeros, which no file has. The comparison takes a row with that hash as a candidate whatever size and time say, as it does an empty hash. So the next event for the file, every rescan and **every opening of the vault** try it again. If it is stored, the row and the reason are replaced. (An ordinary `parser_failed` row keeps the real hash and waits for an edit or a new version. This one does not, because the failure may also come from what else is in the index.) `note_check` answers for it as for a `not_readable` note: not checked, since that hash can match no text in the editor.
+- **A binary** loses its row, as a refused one does in a comparison (#404): a file without a row is tried in every comparison.
+- **`Remove`, `UpsertNotLocal`, `TouchMtime`, `Rename`** are left out and write nothing. The old row then differs from the disk, and the next comparison finds it.
+- **If the bare row or the removal fails too,** the old row stays, and might have the file's size and time. The writer notes a gap for the session: `CaughtUp` does not move `caught_up_from_ms`, and `CloseClean` does not set `clean_close`. In a rebuild that is a failed rebuild, as today.
+- **Set aside is not an error for whoever waits:** `flush` answers `Ok`, so no walk is owed. One log line says how many operations and which code, without names.
+- **It holds in a rebuild too.** The index becomes `Ready` without that note's text, where today it is `Unavailable` for good.
+
+**3. While a batch is held, nothing new is taken in.** The writer shares one flag, `holding`, true exactly while `commit_retry` is set. It ends by itself, because the writer goes on trying every 5 s at most.
+
+- **`WriterHandle::submit` refuses** (the save path's; an error like `QueueFull`). A refused save records no echo, so the watcher's event brings the file in. `submit_to_index` also gives the path to `Indexer::defer`, so that this does not rest on the watcher alone.
+- **`Indexer::reconciler()` answers `None`,** as if there were no handle. The code for that case does the rest: paths wait in `Deferred` (4,096 at most, then one rescan), a folder event or a rescan is owed, and `retry_deferred` starts nothing. After the batch is stored, the next tick does what is owed, once. **So there is at most one walk for each time the writer was held,** and none while it is.
+- **The bound:** what the queue held when the batch failed (4,096), the batch (512), and what the rounds in progress still send before their next flush (512 each, at most two). `submit_blocking` does not refuse; the round ends at that flush.
+- **At a close** nothing changes: the batch gets its one brief try, and if that fails `clean_close` stays 0 and the next opening compares.
+
+**4. Errors outside a batch.**
+
+- **What `settle` drops:** a reader that does not open, rows that cannot be read, and a walk that fails (`rescan_with`, `reconcile_dir`). Each owes a rescan, and today the next tick starts it, 20 times a second for as long as the cause lasts. An owed rescan that follows an error waits 1 s, then twice as long each time, at most 60 s. A success starts again at 1 s. The first error and the recovery are logged. *Damaged* goes to rule 5.
+- **A re-coercion that fails inside a flush** is no longer the answer of `Flush` and `CaughtUp`: the operations are committed, and that is what the caller asked. It is logged and tried again as today. `Analyze` and `MarkReady` go on answering with it. Until it succeeds, queries on that type are refused as they are now.
+- **Extraction:** a write of the queue's that fails with *Locked* or *Store* answers `None`, as one behind a held batch does (#430). It is no attempt on the file, so no lock can use up the four. Only *Row*, and errors that are the file's own, count. The queue's pause starts at 2 s and doubles to at most 60 s until a write succeeds. **It claims nothing while `holding` is true,** so no cache entry is read for a write that cannot be made.
+
+**5. A damaged index is rebuilt once.** When the writer or the consumer meets *Damaged*, serat-app does what the background check does when it finds a problem: `rebuild_open_index` with the reason `Corrupt`, on a thread of its own. If that fails, the state is `Unavailable` with *Try again*, as today. It happens once for each opening of the vault. A second time is told as in rule 6 and not rebuilt.
+
+**6. What the user is told: search is behind, not off.** The state stays `Ready`, because search, backlinks and queries still answer from what was stored. `Unavailable` would switch them off, and would need a press where the cause usually ends by itself. A new optional field `IndexStatus::behind` (`contracts/ipc.rs`), only while the state is `Ready`:
+
+- **When:** the writer has held a batch, a re-coercion or an extraction write has failed with *Locked* or *Store*, or an owed rescan has failed, for **10 s** without a success of the same kind. Any committed batch also ends the extraction's. It goes as soon as that ends. The vault thread's tick decides, and the status is sent again when the value changes.
+- **What the words must say** (frontend-designer): that search may not show the newest changes; that the notes themselves are saved; the cause; and what helps. `locked`: another program is using the index; it goes on by itself. `disk_full`: make room; it goes on by itself. `read_only`: the index's folder cannot be written; it goes on by itself once it can. `other`: if it stays, open the vault again.
+- **No button.** A note set aside by rule 2 is not "behind": it is in the list of notes Serat could not read.
+
+**Derived data does not change, so this is not part of `INDEX_VERSION` 20 and does not hold it up.** No statement of the schema changes, and an index in which nothing was set aside holds exactly what it holds today. Rule 2 needs version 20's `unread_reason`, so it is built after version 20 is on `main`. The rest does not wait. The write path of the notes is not touched (plan §8, D1).
+
+**Not chosen.** Setting aside whatever fails: a full disk would mark every note as unread. Dropping the held batch at once: a lock of six seconds would cost a walk. Halving the batch to find the bad operation: more transactions, for the same answer. `Unavailable` after some tries: above. A new reason beside `parser_failed`: it would change the schema for words that are the same.
+
+**What remains.** While `behind` lasts, search shows older text. A process that ends then loses nothing: the next opening's comparison finds the files. A save in the last seconds before the status appears is not marked. A fault that breaks every note with *Row* fills the list with all of them, which is what it should say.
+
+**Tests** (the numbers are free in the test plan of this branch, of `main` and of the version 20 branch; test-engineer enters them):
+
+| Test ID | Shows | Where |
+|---|---|---|
+| TC-212 | **One bad operation.** A trigger that raises an error for one path, put into the database by the test. In a batch of several: the others are stored, `flush` is `Ok`, the bad note has the bare row and counts as unread, its old text is not found, and no rescan is owed. The same for a binary, a `Remove` and a `TouchMtime`. Two bad ones in one batch. `note_check` on the note: not checked. The trigger taken away: the next comparison and, in a second case, the next opening store the note, with the same size and time | serat-index; the owed rescan in `consumer.rs` |
+| TC-213 | **A bad operation in a rebuild** (test hook): `Ready`, that note by name only, the rest found. A comparison afterwards tries it again | serat-index |
+| TC-214 | **A gap is not marked closed.** The bare row fails too (test hook): `clean_close` is 0 after `close`, `caught_up_from_ms` has not moved, and the next opening stores a change that kept size and time | serat-index |
+| TC-215 | **A full or locked store sets nothing aside.** `FULL` through `max_page_count` on a connection the test hands in, and a lock held past the timeout: no row changes, no note becomes unread, the batch is committed whole when the cause ends | serat-index |
+| TC-216 | **Bound and walks.** While a batch is held: `submit` refuses, 5,000 changed paths leave one owed rescan, the walks are counted and there is none. Afterwards there is exactly one, and every change is found, a refused save too. The close during it stays within the bound of #420 and leaves `clean_close` 0 | `consumer.rs`, serat-index |
+| TC-217 | **Errors outside a batch.** A reader that cannot be opened, and a walk that fails (test hooks): the tries are 1, 2 and 4 s apart by a clock the test moves, and a success resets them. A re-coercion that fails: `flush` and `CaughtUp` are `Ok` and owe no rescan, `MarkReady` is not | `consumer.rs`, `writer.rs` |
+| TC-218 | **Extraction.** The lock held longer than four attempts would take, with no batch failed: no attempt is counted, and the file is extracted after it ends. A held batch: the extractor is not called again. *Row* on its own write counts as an attempt | `extraction_queue.rs`, `write_lock_overlap.rs` |
+| TC-219 | **Damage.** The writer meets `CORRUPT` (test hook): one rebuild with that reason, then `Ready`. A second time: no rebuild, `behind` is `other`. A rebuild that fails: `Unavailable`, and *Try again* works | `state.rs` |
+| TC-220 | **The status.** Held for less than 10 s: `behind` never sent. Longer: sent once with the right cause, for each of the four, and once more without it at the end. Absent while the state is not `Ready` | `index.rs`, `state.rs` |
+
+**Briefs, one PR each.** *rust-core-dev, now:* the kinds (serat-core, `schema.rs`), `holding`, rules 3 and 4 in serat-index, with TC-215 and the parts of TC-216 to TC-218 that are there. *rust-core-dev, after version 20:* rule 2, with TC-212 to TC-214, and a comment on `notes.hash` in `schema/001_init.sql`. *tauri-app-dev, after the first:* `consumer.rs`, rule 5 and the field, with the rest of TC-216 and TC-217, TC-219 and TC-220. *vue-frontend-dev,* after the designer's words: the fact in the strip and in search. The first PR also runs `prf03-save-to-index` and `prf04-full-rebuild` before and after, since the writer's loop changes.
+
 #### 3.2 Echo suppression
 
 Serat's own writes produce filesystem events indistinguishable from anyone else's. When a save has been submitted to the index, the save path records **the path and the hash it wrote** in a set; when the watcher sees an event for a path whose post-hash is recorded *for that path*, it removes the entry and drops the event. The key is the pair. A genuine external edit that writes the same bytes to the same path is indistinguishable from our own — and is correctly treated as a no-op, because it is one. Keying by path alone would drop a real edit that landed in the same window, which is a lost update; keying by hash alone loses a different file, as the ruling below records.
@@ -2524,6 +2594,7 @@ A path in the Where column marked *(planned)* names a repo-ready file **that is 
 | NFR-PRF-03's measurable interval, and the branch a serat-index-scoped harness cannot see | §3.1.1 *What NFR-PRF-03's benchmark may enter*, F-382, F-19 | NFR-PRF-03, NFR-PRF-08, C-06 |
 | Save-path threading: read and parse on the command thread, the slot lock dropped before the parse, a save's `index.changed` after its commit (task #173) | §3.1.1 *Where the parse runs*, ADR-0020 | NFR-PRF-03, FR-VLT-04, US-01 |
 | Links read alike by the index and the editor (ruled, #415, not built) | §9.3 | FR-NAV-01, FR-NAV-04, FR-EDT-02, FR-EDT-03, FR-EDT-04, NFR-CMP-01 |
+| A change the index cannot store: four kinds of error, one bad operation set aside, no walks while a batch is held, and `IndexStatus::behind` (ruled, #423, not built) | §3.1.2 *A change the index cannot store*, ADR-0001, ADR-0011, ADR-0015, `contracts/ipc.rs` | FR-VLT-04, FR-BIN-07, NFR-REL-01, NFR-MNT-01, FR-NAV-02 |
 | Echo suppression, keyed by (path, hash), and only while the row has that hash (the second half ruled, #406, built) | §3.2                       | FR-VLT-06, FR-VLT-04, NFR-REL-01                                              |
 | Diff-based reconciliation               | §3.3                       | FR-VLT-05                                                                     |
 | Editor saves as patch sets; reconciliation with unsaved edits; the conflict path | §3.3, ADR-0016 | FR-VLT-03, FR-VLT-05, NFR-REL-01, NFR-CMP-01, C-04 |
