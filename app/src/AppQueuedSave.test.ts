@@ -8,6 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const SLOW_MS = 1500;
 /** What each `save_patch` in turn ends with: `null` = written. */
 let ends: unknown[] = [];
+/** What `write_file` is refused with: `null` = written. */
+let writeEnd: unknown = null;
 const sends: string[] = [];
 const commands: string[] = [];
 const handlers = new Map<string, Array<(e: { payload: unknown }) => void>>();
@@ -19,7 +21,10 @@ vi.mock("@tauri-apps/api/core", () => ({
     if (cmd === "note_opened" || cmd === "note_closed") return Promise.resolve();
     if (cmd === "request_external_diff") return Promise.reject({ kind: "stale_hash", path: args.path, current_hash: "x" });
     if (cmd === "read_file") return Promise.resolve({ path: args.path, text: "b\n", hash: "hb" });
-    if (cmd === "write_file") return new Promise((_, reject) => setTimeout(() => reject({ kind: "io", message: "full" }), SLOW_MS));
+    if (cmd === "write_file")
+      return new Promise((resolve, reject) =>
+        setTimeout(() => (writeEnd ? reject(writeEnd) : resolve({ path: args.path, hash: "hw", mtime_ms: 0, bytes: 0 })), SLOW_MS),
+      );
     if (cmd !== "save_patch") return new Promise(() => {});
     const n = sends.push(args.path) - 1;
     return new Promise((resolve, reject) =>
@@ -75,6 +80,7 @@ async function queueBehindASlowSave(): Promise<void> {
 beforeEach(async () => {
   vi.useFakeTimers();
   ends = [];
+  writeEnd = null;
   sends.length = commands.length = 0;
   handlers.clear();
   window.__SERAT_BOOT__ = { vault: "/v", vault_id: "v1", open: null, exit_after_ready: false } as never;
@@ -146,6 +152,7 @@ describe("a save of a vault that was closed meanwhile", () => {
   });
 
   it("names the old note when recreating it, deleted on disk, fails", async () => {
+    writeEnd = { kind: "io", message: "full" };
     emit("note://external-change", { vault_id: "v1", path: "a.md", kind: "deleted" });
     await flushPromises();
     type();
@@ -213,6 +220,65 @@ describe("a save of a vault that was closed meanwhile", () => {
     expect(failure()).toContain("not_writable");
     expect(failure()).not.toContain("last changes lost");
     expect(wrapper.find('[data-testid="save-failure-dismiss"]').exists()).toBe(false);
+  });
+
+  it("keeps the old note's hash from the new note when the recreation succeeds late", async () => {
+    emit("note://external-change", { vault_id: "v1", path: "a.md", kind: "deleted" });
+    await flushPromises();
+    type();
+    void (editor() as unknown as { triggerSave(): Promise<unknown> }).triggerSave();
+    await switchVault();
+    const base = store.baseHash;
+    await wait(2000);
+    expect(commands).toContain("write_file");
+    expect(store.baseHash).toBe(base);
+    expect(failure()).toBe("");
+  });
+
+  it("reports text whose save had already failed, with no save running at the switch", async () => {
+    ends = [NOT_WRITABLE];
+    type();
+    await wait(3000);
+    expect(failure()).toContain("not_writable");
+    await switchVault();
+    await flushPromises();
+    expect(failure()).toBe(LOST);
+    expect(said("save-lost-live")).toBe(LOST);
+  });
+
+  it("reports the closing flush's own save failing after the switch, once its last try is over", async () => {
+    ends = [NOT_WRITABLE, NOT_WRITABLE];
+    type();
+    await wait(1100); // the idle save is under way
+    emit("app://closing", { vault_id: "v1", deadline_ms: 2000 });
+    await flushPromises();
+    await switchVault();
+    await wait(1500); // it fails; the flush tries once more
+    expect(sends).toHaveLength(2);
+    expect(failure()).toBe("");
+    await wait(2000);
+    expect(failure()).toBe(LOST);
+  });
+
+  it("says nothing when that last try writes the text", async () => {
+    ends = [NOT_WRITABLE];
+    type();
+    await wait(1100);
+    emit("app://closing", { vault_id: "v1", deadline_ms: 2000 });
+    await flushPromises();
+    await switchVault();
+    await wait(4000);
+    expect(sends).toHaveLength(2);
+    expect(failure()).toBe("");
+  });
+
+  it("reports keys that no save ever took, though the one running succeeds", async () => {
+    type();
+    await wait(1100);
+    type();
+    await switchVault();
+    await wait(2000);
+    expect(failure()).toBe(LOST);
   });
 
   it("that succeeds says nothing about the new note", async () => {

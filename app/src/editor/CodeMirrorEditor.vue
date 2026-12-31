@@ -103,7 +103,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   "save-outcome": [outcome: SaveOutcome];
-  /** A save of a note the editor has since dropped (vault switch) failed: the text it held is lost. */
+  /** A note the editor dropped (vault switch) still held unwritten text once its saves ended: it is lost. */
   "save-lost": [path: string];
   "dirty-changed": [dirty: boolean];
   "toggle-live-preview": [];
@@ -126,6 +126,8 @@ const emit = defineEmits<{
 const host = ref<HTMLDivElement | null>(null);
 let view: EditorView | null = null;
 let buffer: EditorBuffer | null = null;
+/** The latest recreation of a deleted note: a write that no buffer counts as a save. */
+let recreation: Promise<unknown> = Promise.resolve();
 let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
 /** Runs from the oldest change no save has taken yet; never restarted by a later one. */
 let maxAgeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -163,7 +165,7 @@ async function performSave(explicit = false): Promise<SaveOutcome | null> {
   if (deleted.value) {
     // The note was deleted on disk (ADR-0016 §4): only the save command
     // recreates it, never an idle or blur trigger.
-    return explicit ? recreateDeletedNote() : null;
+    return explicit ? (recreation = recreateDeletedNote()) : null;
   }
   const started = buffer;
   const outcome = await started.save(props.ipc, { explicit });
@@ -174,12 +176,7 @@ async function performSave(explicit = false): Promise<SaveOutcome | null> {
 /** How a save of `started` ended, the first or a queued one. */
 function reportSave(started: EditorBuffer, outcome: SaveOutcome): void {
   markDirty();
-  if (started !== buffer) {
-    // Says nothing about the note now open: only text that is lost is reported.
-    const failed = outcome.kind === "stale" || outcome.kind === "refused" || outcome.kind === "rejected";
-    if (failed && started.isDirty) emit("save-lost", started.path);
-    return;
-  }
+  if (started !== buffer) return; // dropped: says nothing about the open note; `reportIfLost` sees to its text
   if (outcome.kind === "saved") blocked.value = false;
   emit("save-outcome", outcome);
   // ADR-0016 §2: a StaleHash always asks for the diff right away; it does not
@@ -517,9 +514,14 @@ async function recreateDeletedNote(): Promise<SaveOutcome | null> {
   const b = buffer;
   if (!b || !view) return null;
   const text = view.state.doc.toString();
+  const sent = b.composedPending();
   try {
     const written = await props.ipc.writeFile({ path: b.path, text, base_hash: null });
-    if (b !== buffer) return { kind: "saved", written }; // dropped meanwhile: the open note is not touched
+    if (b !== buffer) {
+      // Dropped meanwhile: the open note is not touched. Unless more was typed, its text is on disk.
+      if (b.composedPending().toString() === sent.toString()) b.rebaseOnto(text, written.hash, null);
+      return { kind: "saved", written };
+    }
     b.rebaseOnto(text, written.hash, null);
     deleted.value = false;
     notice.value = null;
@@ -529,8 +531,7 @@ async function recreateDeletedNote(): Promise<SaveOutcome | null> {
     return outcome;
   } catch (error) {
     const outcome: SaveOutcome = { kind: "rejected", error };
-    if (b !== buffer) emit("save-lost", b.path);
-    else emit("save-outcome", outcome);
+    if (b === buffer) emit("save-outcome", outcome);
     return outcome;
   }
 }
@@ -1022,6 +1023,7 @@ function closeNote(): void {
   if (!view || !buffer) return;
   ++loadToken; // supersede any in-flight loadNote
   cancelSaveTimers();
+  void reportIfLost(buffer);
   buffer = null;
   bufferVaultId = null;
   frozen = false; // the placeholder is read-only anyway; the next loadNote starts editable
@@ -1034,6 +1036,14 @@ function closeNote(): void {
   queries.reset(); // the next vault may hold the same path and text
   replaceState("");
   markDirty();
+}
+
+/** The one report of a dropped buffer's text: once nothing is writing it any more, what is still unwritten
+ * is lost, whether a save failed, never ran or left newer keys behind. */
+async function reportIfLost(dropped: EditorBuffer): Promise<void> {
+  await recreation;
+  await dropped.settled();
+  if (!dropped.composedPending().empty) emit("save-lost", dropped.path);
 }
 
 /** Back-compat with the P0 shell's placeholder-content path (no note open

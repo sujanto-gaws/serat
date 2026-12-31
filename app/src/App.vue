@@ -81,13 +81,12 @@ let incoming: { path: string; removed: boolean } | null = null;
 /** Bumped when the buffer goes from clean to edited, and by every external change reported for the open
  * note: a reopen's read that either happened during is not installed. */
 let bufferTouched = 0;
-/** The "back, but not saved" line on the strip, to be taken down once that text is saved. */
 const NOT_OPENED = "not opened: the current note has changes that could not be saved yet";
 // The "not saved" lines have their own place on the strip, so no other message can take one down
 // (editor.md, "Saving and the status strip"). Each holds until the open note's text is safe.
 /** What the last failed save said. */
 const saveFailure = ref<string | null>(null);
-/** A note that came back and could not take the unsaved text. */
+/** The "back, but not saved" line: a note that came back and could not take the unsaved text. */
 const keptMark = ref<string | null>(null);
 /** Another note was asked for and this one could not be saved first. */
 const notOpened = ref(false);
