@@ -61,11 +61,13 @@ describe("frontmatterSpan", () => {
     ["\uFEFF---\na: 1\n---", 5, 13],
     ["---\n\n---\n", 4, 9],
     ["---\n---\na: 1\n---\n", 4, 17],
+    ["---\n---\na: 1\n---", 4, 16],
+    ["---\na: 1\n----\n---\n", 4, 18],
   ])("%j", (text, properties, body) => {
     expect(frontmatterSpan(text)).toEqual({ properties, body });
   });
 
-  it.each(["", "body", "---\n---\n", "---\na: 1\n", "---\na: 1\n...\n", "---\na: 1\n--- \n", "--- \na: 1\n---\n", "---\na: 1\n----\n"])(
+  it.each(["", "body", "---\n---\n", "---\na: 1\n", "---\na: 1\n...\n", "---\na: 1\n--- \n", "--- \na: 1\n---\n", "---\na: 1\n----\n", "---\na: 1\n----\n---", "---\na: 1\n--- \n---"])(
     "%j has none",
     (text) => expect(frontmatterSpan(text)).toBeNull(),
   );
