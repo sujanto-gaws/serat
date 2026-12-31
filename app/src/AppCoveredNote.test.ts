@@ -137,7 +137,7 @@ describe.each(Object.entries(COVERS))("with %s over the note", (_, cover) => {
       }
     }
     expect(view.state.doc.toString()).toBe(before);
-  });
+  }, 30_000); // the palette is opened once for each command
 
   it("Insert link from the tree inserts nothing, leaves focus there and says why on the strip", async () => {
     const { view } = await covered();
@@ -154,6 +154,25 @@ describe.each(Object.entries(COVERS))("with %s over the note", (_, cover) => {
     expect((tree.props("insertBlocked") as () => string | null)()).toBe(cover.reason);
     inTree.remove();
   });
+});
+
+it("under a viewer the browser's undo is kept from the editor, and not from a field in the editor column", async () => {
+  const { vm } = await open();
+  await COVERS["a viewer"].raise();
+  await flushPromises();
+  const field = document.createElement("input");
+  wrapper.get(".editor-column").element.append(field);
+  const view = vm.getView();
+  const before = view.state.doc.toString();
+  const stopped = (target: EventTarget) => {
+    const event = new InputEvent("beforeinput", { inputType: "historyUndo", bubbles: true, cancelable: true, composed: true });
+    target.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  stopped(view.contentDOM); // the editor's own history handler prevents the default too: the text is the proof
+  expect(view.state.doc.toString()).toBe(before);
+  expect(stopped(field)).toBe(false);
+  field.remove();
 });
 
 it("without a cover the editor's commands and Insert link are as before", async () => {
