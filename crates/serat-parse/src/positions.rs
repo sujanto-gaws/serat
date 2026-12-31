@@ -33,6 +33,16 @@ pub(crate) fn parse_keeping_footnotes<'a>(arena: &'a Arena<'a>, text: &str) -> N
 }
 
 fn placed<'a>(arena: &'a Arena<'a>, text: &str, options: Options<'static>) -> Node<'a> {
+    // Properties that comrak would close too late are given to it as empty lines, so
+    // every line of the body keeps its number. The caller reads them itself.
+    let blanked;
+    let text = match early_close(text) {
+        Some(close) => {
+            blanked = "\n".repeat(close.line) + &text[close.body..];
+            blanked.as_str()
+        }
+        None => text,
+    };
     let root = parse_definitions(arena, text, options);
     // Before the tables, whose own nodes are not in a paragraph.
     // No table without a delimiter row, and no delimiter row without a `-`.
@@ -40,6 +50,37 @@ fn placed<'a>(arena: &'a Arena<'a>, text: &str, options: Options<'static>) -> No
         place_tables(root, text);
     }
     root
+}
+
+/// The closing line of a note's properties, where it is not the one comrak takes.
+pub(crate) struct EarlyClose {
+    /// Its line number, as [`lines`] counts.
+    pub(crate) line: usize,
+    /// The byte the body starts at.
+    body: usize,
+}
+
+/// The first line that is exactly `---` closes the properties, whatever its line end,
+/// as the front end reads them (`frontmatterSpan`, #424). comrak 0.54 looks for one
+/// that ends in CRLF first, over the whole note, and only then for one that ends in LF:
+/// with an LF line closing them and a CRLF `---` further down, all that is between was
+/// read as properties, so nothing of it was a block, a link or a tag (#426).
+///
+/// `None` for every note where comrak takes the first, which it then reads as it is.
+pub(crate) fn early_close(text: &str) -> Option<EarlyClose> {
+    let after_mark = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let rest = after_mark
+        .strip_prefix("---\n")
+        .or_else(|| after_mark.strip_prefix("---\r\n"))?;
+    let lf = rest.find("\n---\n")?;
+    if rest.find("\n---\r\n")? < lf {
+        return None;
+    }
+    let body = text.len() - rest.len() + lf + "\n---\n".len();
+    Some(EarlyClose {
+        line: lines(&text[..body]).count(),
+        body,
+    })
 }
 
 /// One parse of comrak's, with its positions in the lines [`lines`] counts.

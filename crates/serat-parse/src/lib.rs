@@ -32,7 +32,7 @@ mod text;
 mod type_note;
 mod wikilinks;
 
-use comrak::nodes::{Node, NodeCode, NodeValue};
+use comrak::nodes::{Node, NodeCode, NodeValue, Sourcepos};
 use comrak::{Arena, Options, parse_document};
 use std::sync::Arc;
 
@@ -92,26 +92,26 @@ impl NoteParser for CommonMarkParser {
         let mut refused = Vec::new();
 
         for child in root.children() {
-            let (value, sourcepos) = node_kind(child);
-            if let NodeValue::FrontMatter(_) = value {
-                let range = lines.range(bytes, sourcepos);
-                walker.excluded.push(range);
-                fm_range = Some(range);
-                let parsed = frontmatter::parse(bytes, range);
-                fm_fields = parsed.fields;
-                title = parsed.title;
-                note_type = parsed.note_type;
-                refused = parsed.refused;
-                if note_type.as_deref() == Some(serat_core::schema::TYPE_NOTE) {
-                    let raw = type_note::read(bytes, range);
-                    // A type note's `fields` is read by its own reader.
-                    if raw.fields.is_some() {
-                        refused.retain(|value| value.key != "fields" || value.bad_key.is_some());
-                    }
-                    declaration = Some(Box::new(serat_core::schema::declare(&raw, path.stem())));
-                }
-            } else {
+            if !matches!(node_kind(child).0, NodeValue::FrontMatter(_)) {
                 walker.walk(child);
+            }
+        }
+        if let Some(sourcepos) = properties_at(root, text) {
+            let range = lines.range(bytes, sourcepos);
+            walker.excluded.push(range);
+            fm_range = Some(range);
+            let parsed = frontmatter::parse(bytes, range);
+            fm_fields = parsed.fields;
+            title = parsed.title;
+            note_type = parsed.note_type;
+            refused = parsed.refused;
+            if note_type.as_deref() == Some(serat_core::schema::TYPE_NOTE) {
+                let raw = type_note::read(bytes, range);
+                // A type note's `fields` is read by its own reader.
+                if raw.fields.is_some() {
+                    refused.retain(|value| value.key != "fields" || value.bad_key.is_some());
+                }
+                declaration = Some(Box::new(serat_core::schema::declare(&raw, path.stem())));
             }
         }
 
@@ -222,7 +222,20 @@ fn options() -> Options<'static> {
 
 /// A node's value and sourcepos, cloned out from behind its `RefCell` so the borrow
 /// does not need to stay alive across a match arm that recurses into the tree.
-fn node_kind<'a>(node: Node<'a>) -> (NodeValue, comrak::nodes::Sourcepos) {
+/// Where the note's properties are: comrak's node for them, or the lines it would have
+/// closed too late, for which there is none (#426).
+fn properties_at(root: Node<'_>, text: &str) -> Option<Sourcepos> {
+    if let Some(close) = positions::early_close(text) {
+        return Some(Sourcepos {
+            start: (1, 1).into(),
+            end: (close.line, 3).into(),
+        });
+    }
+    let (value, sourcepos) = node_kind(root.first_child()?);
+    matches!(value, NodeValue::FrontMatter(_)).then_some(sourcepos)
+}
+
+fn node_kind<'a>(node: Node<'a>) -> (NodeValue, Sourcepos) {
     let ast = node.data();
     (ast.value.clone(), ast.sourcepos)
 }
@@ -864,6 +877,48 @@ pub(crate) mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The cases the front end's `frontmatterSpan` is held to as well (#424, #426), so
+    /// that the two cannot drift.
+    #[test]
+    fn the_properties_are_where_the_shared_cases_say() {
+        let cases: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../bench/compat/corpus/frontmatter-span.json"
+        ))
+        .expect("json");
+        let cases = cases["cases"].as_array().expect("cases");
+        assert!(cases.len() > 40);
+        for case in cases {
+            let text = case["text"].as_str().expect("text");
+            let offset = |key: &str| case[key].as_u64().map(|at| at as usize);
+            let expected = offset("properties_start").zip(offset("body_start"));
+            assert_eq!(starts(text), expected, "{}: {text:?}", case["name"]);
+        }
+    }
+
+    #[test]
+    fn a_long_block_is_closed_by_its_first_closing_line() {
+        let head = format!("---\n{}---\n", "key: value\n".repeat(300));
+        for tail in ["body\n", "body\n\n---\r\nmore\n"] {
+            let text = format!("{head}{tail}");
+            assert_eq!(starts(&text), Some((4, head.len())));
+        }
+    }
+
+    /// Where the properties of `text` and its body start, in bytes. The range comrak
+    /// gives ends at the closing line, not at the blank line it may take with it.
+    fn starts(text: &str) -> Option<(usize, usize)> {
+        let arena = Arena::new();
+        let root = positions::parse(&arena, text);
+        properties_at(root, text).map(|at| {
+            let range = LineIndex::new(text.as_bytes()).range(text.as_bytes(), at);
+            let opening = text.find('\n').expect("a line") + 1;
+            let line_end = ["\r\n", "\n"]
+                .into_iter()
+                .find(|end| text[range.end..].starts_with(end));
+            (opening, range.end + line_end.map_or(0, str::len))
+        })
+    }
 
     /// Given a start past the opening backtick, the pair from there is the text between
     /// two spans. It may equal this span's text but for spaces (#397).

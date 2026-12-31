@@ -228,9 +228,11 @@ fn random_notes_parse_and_their_ranges_are_slices_of_them() {
 
 /// What a note says does not depend on how its lines end: written with CRLF it gives
 /// the links, tags, fields, tasks and blocks it gives with LF, each as many bytes further on
-/// as there are lines before it (#397; NFR-CMP-01, C-01).
+/// as there are CRLF lines before it (#397; NFR-CMP-01, C-01). Half the notes end every
+/// line with CRLF, half some lines only: which `---` closes the properties must not
+/// depend on that (#426).
 #[test]
-fn random_notes_read_the_same_with_crlf_as_with_lf() {
+fn random_notes_read_the_same_with_crlf_or_mixed_line_ends_as_with_lf() {
     let count: u32 = std::env::var("SERAT_RANDOM_NOTES")
         .ok()
         .and_then(|count| count.parse().ok())
@@ -252,17 +254,37 @@ fn random_notes_read_the_same_with_crlf_as_with_lf() {
         if random.next().is_multiple_of(10) && !lf.starts_with("---") {
             lf = format!("---\nq: 1\rz: 1\n---\n{lf}");
         }
+        // Properties, and further down a `---` that may end as they do not.
+        if random.next().is_multiple_of(5) && !lf.starts_with("---") {
+            lf = format!("---\na: 1\n---\n{lf}");
+            if random.next().is_multiple_of(2) {
+                lf.push_str("\n---\nmore [[m]] #t\n");
+            }
+        }
         // Where comrak misplaces a node it may do so differently for the two.
         if definition_in_an_item(&lf) || leaves_a_paren_open(&lf) {
             continue;
         }
-        let crlf = lf.replace('\n', "\r\n");
+        let mixed = random.next().is_multiple_of(2);
+        // The `\n`s of `lf` that are written `\r\n`.
+        let ends: Vec<usize> = lf
+            .match_indices('\n')
+            .filter(|_| !mixed || random.next().is_multiple_of(2))
+            .map(|(at, _)| at)
+            .collect();
+        let mut crlf = String::with_capacity(lf.len() + ends.len());
+        for (at, character) in lf.char_indices() {
+            if ends.binary_search(&at).is_ok() {
+                crlf.push('\r');
+            }
+            crlf.push(character);
+        }
         let read = |text: &str| {
             CommonMarkParser
                 .parse(&path, text.as_bytes())
                 .expect("text is utf-8")
         };
-        let at = |offset: usize| offset + lf[..offset].matches('\n').count();
+        let at = |offset: usize| offset + ends.partition_point(|&end| end < offset);
         let moved = |range: ByteRange| ByteRange::new(at(range.start), at(range.end));
         let mut expected = read(&lf);
         for link in &mut expected.links {
@@ -305,7 +327,7 @@ fn random_notes_read_the_same_with_crlf_as_with_lf() {
             )
             .replace("\\r\\n", "\\n")
         };
-        assert_eq!(said(&found), said(&expected), "note {number}: {lf:?}");
+        assert_eq!(said(&found), said(&expected), "note {number}: {crlf:?}");
     }
 }
 

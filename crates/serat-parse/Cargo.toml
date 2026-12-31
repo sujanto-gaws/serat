@@ -13,6 +13,8 @@ serat-core = { workspace = true }
 comrak = { workspace = true }
 
 [dev-dependencies]
+# The cases shared with the front end are JSON (#426).
+serde_json = { workspace = true }
 # The corpus digest guard's only user (F-185/F-188): hashing an in-memory string is
 # computation, not I/O, so this does not reopen "serat-parse performs no file access
 # of any kind" — it is dev-only and never touches a byte this crate did not already
