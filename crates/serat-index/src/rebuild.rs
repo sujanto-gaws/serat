@@ -8,6 +8,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use crate::in_use::Removal;
 use serat_core::{
     IndexError, IndexOp, IndexWriter, NoteKind, NoteParser, NoteSource, SourceEntry, VaultError,
     VaultPath,
@@ -154,6 +155,8 @@ pub(crate) fn rebuild_locked(
     // reconciled. Deleting the WAL and shared-memory files too, because leaving them
     // beside a new database is how a rebuild inherits the state it was meant to
     // discard.
+    // The writer is gone; readers may not be (task #389).
+    let removal = Removal::take(&path, crate::in_use::LIMIT)?;
     for suffix in ["", "-wal", "-shm"] {
         let victim = path.with_file_name(format!("index.db{suffix}"));
         if victim.exists() {
@@ -162,6 +165,7 @@ pub(crate) fn rebuild_locked(
             })?;
         }
     }
+    drop(removal);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|err| IndexError::Corrupt {
             message: format!("could not create {}: {err}", parent.display()),

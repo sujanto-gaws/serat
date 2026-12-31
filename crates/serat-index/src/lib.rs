@@ -24,6 +24,7 @@ pub mod extraction;
 pub mod fts_probe;
 pub mod history;
 pub mod identity;
+mod in_use;
 pub mod incremental;
 pub mod lock;
 pub mod note_check;

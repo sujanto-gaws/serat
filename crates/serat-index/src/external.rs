@@ -40,6 +40,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use crate::in_use::Leased;
 use rusqlite::{Connection, params};
 use serat_core::{
     ContentHash, IndexError, IndexOp, IndexWriter, NoteKind, NoteParser, NoteSource, SourceEntry,
@@ -178,8 +179,8 @@ impl Reconciler {
         }
     }
 
-    fn reader(&self) -> Result<Connection, IndexError> {
-        let conn = schema::open(&self.db)?;
+    fn reader(&self) -> Result<Leased, IndexError> {
+        let conn = Leased::new(&self.db, || schema::open(&self.db))?;
         conn.pragma_update(None, "query_only", true)
             .map_err(sqlite)?;
         Ok(conn)
@@ -271,8 +272,8 @@ impl Reconciler {
         dir: &VaultPath,
         entries: &[SourceEntry],
     ) -> Result<Outcome, IndexError> {
-        let reader = self.reader()?;
-        let rows = rows_under(&reader, Some(dir.as_str()))?;
+        // Closed before the comparison, which holds no connection (task #389).
+        let rows = rows_under(&*self.reader()?, Some(dir.as_str()))?;
         let mut scan = Scan::default();
         let outcome = self.compare(
             source,
@@ -304,9 +305,11 @@ impl Reconciler {
         mode: CatchUp,
         started_at_ms: Option<i64>,
     ) -> Result<Outcome, IndexError> {
-        let reader = self.reader()?;
-        let rows = rows_under(&reader, None)?;
-        let stored = caught_up_from_ms(&reader)?;
+        // Closed before the comparison, which holds no connection (task #389).
+        let (rows, stored) = {
+            let reader = self.reader()?;
+            (rows_under(&reader, None)?, caught_up_from_ms(&reader)?)
+        };
         // A stored value ahead of the clock (the clock stepped back) would shrink the
         // window to nothing: treat it as unset, which makes every file a candidate.
         let stored = if stored > crate::rebuild::now_ms() {

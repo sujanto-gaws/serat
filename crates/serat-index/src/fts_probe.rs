@@ -13,6 +13,7 @@
 
 use std::path::Path;
 
+use crate::in_use::Lease;
 use rusqlite::{Connection, OpenFlags};
 
 use crate::index_path;
@@ -21,6 +22,8 @@ use crate::index_path;
 #[derive(Debug)]
 pub struct FtsProbe {
     conn: Connection,
+    /// Declared after `conn` (task #389).
+    _lease: Lease,
 }
 
 impl FtsProbe {
@@ -29,10 +32,14 @@ impl FtsProbe {
     /// # Errors
     /// The database cannot be opened.
     pub fn open(index_dir: &Path) -> Result<Self, String> {
-        let conn =
-            Connection::open_with_flags(index_path(index_dir), OpenFlags::SQLITE_OPEN_READ_ONLY)
-                .map_err(|e| format!("opening the index read-only: {e}"))?;
-        Ok(Self { conn })
+        let path = index_path(index_dir);
+        let lease = Lease::take(&path).map_err(|e| e.to_string())?;
+        let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|e| format!("opening the index read-only: {e}"))?;
+        Ok(Self {
+            conn,
+            _lease: lease,
+        })
     }
 
     /// Segments across every level of `blocks_fts` right now.

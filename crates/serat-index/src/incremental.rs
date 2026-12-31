@@ -343,7 +343,11 @@ impl IndexHandle {
     /// Replace the index while the vault stays open: stop this handle's writer, call
     /// `release`, delete the index and rebuild it from `source`, and open a new handle.
     ///
-    /// **`release` is where every other holder of `index.db` lets go**, and it runs after
+    /// **Readers are waited for.** Every connection this crate opens to read the index
+    /// holds a lease, and the file is removed only when none is left, within 10 s; a
+    /// reader that outlasts it fails the rebuild with [`IndexError::Io`] (task #389).
+    ///
+    /// **`release` is where a holder that keeps `index.db` open lets go**, and it runs after
     /// the writer has stopped and immediately before the file is deleted. serat-app
     /// passes `|| search_slot.close()` (`SearchSlot::close`, task #52): SQLite on
     /// Windows opens without delete sharing, so a search connection still open makes
