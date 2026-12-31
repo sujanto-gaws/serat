@@ -76,6 +76,8 @@ Serves: FR-VLT-04, NFR-REL-01, NFR-USE-02. Behaviour: architecture.md §3.4, *Tr
 
 `IndexState::Unavailable` has several causes: another Serat session kept the index for the whole wait, another program holds an index file, the folder cannot be written or the disk is full, a rebuild failed, the index thread did not start. The wire carries only `message` and `path`, so the strip words them all alike and the panel gives the message. A message states the cause; it must not say the state lasts for the rest of the session, which *Try again* makes untrue.
 
+While the vault folder cannot be used, *The vault folder cannot be used* (below) takes this section's place.
+
 **In the strip** it takes the index state's place, in `text-secondary`, as one text button (`aria-expanded`): `Search is off; your notes are not affected`, then `What to do`, underlined. The first part is cut by ellipsis when room runs out; `What to do` is never cut. Next to it is a second button, `Try again`, styled as `Compare` is, at least 24px high and never cut: a try closes nothing and costs no work, so it is one press from the strip. The first button stays, because the usual cause must be cleared before a try can work. After a *Try again* that ended here, the first part is `Search is still off; your notes are not affected`.
 
 **The panel** is non-modal, built as the extraction panel is (components.md §5 chrome; `Esc`, focus leaving or a press outside closes it). It never opens by itself. In order:
@@ -117,6 +119,47 @@ Each takes its line from the index state as it is now, not from the reply it las
 | `Ready` | The waiting query runs | The list is read again | The block runs again |
 
 At `Ready` they refresh by themselves: no key, press or edit is needed.
+
+## The vault folder cannot be used (#399)
+
+Serves: NFR-USE-02, NFR-REL-01, FR-VLT-04, FR-EDT-01. Behaviour: architecture.md §3.4, *When the vault folder goes away while the vault is open*. It is told by `IndexStatus.vault_folder`: `missing`, `not_answering` or `not_recognised`.
+
+**It comes first.** While `vault_folder` is set, its item takes the index state's place. `Search is off; your notes are not affected` must not show, and neither may its `Try again`, its `still off` words, `Index check found problems` or an index opening or rebuilding line. The extraction fact is hidden. The not-saved line of #374 (`screens/editor.md`, *The not-saved line*) keeps its own place beside it.
+
+**In the strip** it is one text button (`aria-expanded`): a 6px `accent-error` dot (decorative), the words below in `text-primary`, then `What to do`, underlined.
+
+| `vault_folder` | Strip words |
+|---|---|
+| `missing` | `Vault folder is not there; nothing can be saved` |
+| `not_answering` | `Vault folder is not answering; nothing can be saved` |
+| `not_recognised` | `Vault folder is not recognised; nothing can be saved` |
+
+**The panel** is built as the one for an unavailable index, and never opens by itself. Its heading is the strip words. `<name>` is the last part of the vault folder's path, under the file-name rule of `screens/search-panel.md`, inside `<bdi>`. No full path and no `Details:` line.
+
+| `vault_folder` | What happened | What to do |
+|---|---|---|
+| `missing` | `Serat cannot find the folder “<name>”. What you type stays in this window and is not on disk.` | `Reconnect the drive, or put the folder back where it was. Serat then carries on by itself and saves. If the note changed somewhere else meanwhile, Serat asks you first.` |
+| `not_answering` | `The drive or network that holds “<name>” is not answering. What you type stays in this window and is not on disk.` | `Check the drive's cable or the network connection. Serat carries on by itself when the folder answers, and saves. If the note changed somewhere else meanwhile, Serat asks you first.` |
+| `not_recognised` | `There is a folder where “<name>” was, but Serat cannot tell that it is this vault, so it reads and writes nothing in it. What you type stays in this window and is not on disk.` | `If your drive is not connected, connect it, and Serat carries on by itself. If this folder is your vault, open the vault again. If something is not saved, first copy it to another app, then close Serat, start it and open the vault: Serat will not switch away from an unsaved note.` |
+
+After the table, in every state, on its own line in `text-primary`: `Do not close Serat while something is not saved: closing discards it. To be safe, copy it to another app.` For `not_recognised` it is left out, because its own text says when to close.
+
+`missing` and `not_answering` have no button. `not_recognised` has `Open vault…`, secondary, at least 24px high, which runs `vault.open`. With an unsaved note it is refused as any switch is (#390).
+
+**The folder is back.** No words on screen: the item goes, the ordinary opening and rebuilding words return, and the not-saved line goes when the text is saved. An open panel closes, and focus that was in it goes to the editor, or to the workspace when no note is open. One thing is added for a screen reader, which hears nothing when an item disappears: `The vault folder is back.`, once, politely. It does not say that anything is saved.
+
+**While it is away**
+
+| Where | Words |
+|---|---|
+| The not-saved line, and a refusal | `not saved: the vault folder is not there`, `…is not answering`, `…is not recognised`. This reason replaces the one for the error's kind, whatever the kind, and no `System message:` line is shown |
+| Search panel, backlinks pane, query block | The `Unavailable` lines under *Panes and query blocks*, unchanged: each only says that it is off and points to the status bar. Results already on screen are replaced |
+| Opening or re-reading a note (#393) | `could not open <path>: the vault folder is not there`, and `<path> could not be read again (the vault folder is not there): the text shown is what was last read`, with the state's words |
+| Creating a note or a folder | `Could not create the note: the vault folder is not there`, or `the folder`, with the state's words. The name prompt stays open with what was typed |
+
+The tree keeps its last listing and is not greyed. The palette command `Try the search index again` is unavailable with `The vault folder cannot be used`.
+
+**Keyboard, speech, narrow.** `Tab` reaches the button in the index state's place, `Enter` or `Space` opens the panel, `Esc` returns to the button. Entering a state, or moving from one to another, is announced once, politely, with the strip words. Below `layout.breakpoint-compact` the button reads `Cannot save` in all three states and is never cut; the panel spans the window. Above it the words are cut by ellipsis when room runs out, and `What to do` is never cut.
 
 ## Extraction off or unavailable (#294, renderer #261)
 
