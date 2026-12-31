@@ -257,12 +257,12 @@ Ruled in architecture.md §6.4; they land with `write_field`.
 
 | Need | Ruled as | In `contracts/ipc.rs` today? |
 |---|---|---|
-| The write and its refusals, `NotLocal` among its errors | `write_field`, `WriteFieldArgs`, `FieldWriteOutcome`, `CellRefusal` | No |
+| The write and its refusals, `NotLocal` among its errors | `write_field`, `WriteFieldArgs` (with the edit's `edit_id`), `FieldWriteOutcome`, `CellRefusal` | No |
 | The key of a column that is one scalar field | `QueryColumn.field_key`, null otherwise | No |
 | The file a write goes to (an asset's sidecar) | `QueryRowSource.note_path`; `WriteFieldArgs.path` is this, never `path` | No |
 | Whether that file is local, and its type | `QueryRowSource.note_local`, `type_name` | No |
 | Undo that never downloads | `SavePatchArgs.local_only` | No |
-| Held edits, reported before a close | `report_held_edits { vault_id, edits }` (`path`, `field_key`, `value`, null for a cleared cell): the whole list each time it changes, one call at a time | No |
+| Held edits, reported before a close | `report_held_edits { vault_id, edits }` (`edit_id`, `path`, `field_key`, `value`, null for a cleared cell): the whole list each time it changes, one call at a time | No |
 | The notices and the command's list | `unwritten_edits` (per file: `id`, place, vault folder, open vault or not, present, readable, counts, the omitted count among them; folder and counts null when unreadable; edits for the open vault only, each with `maybe_written`) | No |
 | `Dismiss` and `Remove` | `dismiss_unwritten_edits(ids)` | No |
 | `Not now`, remembered across launches | `put_off_unwritten_edits(ids)`, and `put_off` on each entry (ADR-0008 Amendment 2 §3: an empty marker beside the file) | No |
