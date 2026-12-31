@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use crate::folder::{
-    NOT_RECOGNISED, NOT_THERE, Step, TokenKeeper, create_below, is_token_name, serat_dir_with,
+    NOT_RECOGNISED, NOT_THERE, Step, TokenKeeper, create_below, is_token_name, not_there,
+    serat_dir_with,
 };
 use crate::{Edit, Expect, Position, Vault, VaultError, hash_bytes};
 
@@ -281,6 +282,27 @@ fn serat_made_by_another_thread_between_the_look_and_the_creation_is_a_success()
     }
 }
 
+#[test]
+fn a_file_at_serat_is_not_a_folder_that_is_missing() {
+    let dir = tempfile::tempdir().expect("fixture");
+    let serat = dir.path().join(".serat");
+    fs::write(&serat, "x").expect("a file");
+    let err = serat_dir_with(&serat, || {}).expect_err("a file");
+    assert_eq!(err.kind(), ErrorKind::NotADirectory);
+}
+
+/// Looking under a file says `NotADirectory` on Linux and `NotFound` on Windows: the
+/// check must answer the same for both.
+#[test]
+fn both_answers_for_a_path_under_a_file_say_not_there() {
+    for kind in [ErrorKind::NotFound, ErrorKind::NotADirectory] {
+        assert!(not_there(&kind.into()), "{kind:?}");
+    }
+    for kind in [ErrorKind::PermissionDenied, ErrorKind::Other] {
+        assert!(!not_there(&kind.into()), "{kind:?}");
+    }
+}
+
 // --- The token. ---
 
 /// A keeper whose steps are reported, with `at` run at each.
@@ -370,7 +392,14 @@ fn a_token_that_cannot_be_written_never_turns_a_yes_into_a_no() {
     let f = Fixture::new();
     fs::write(f.root.join(".serat"), "a file").expect("in the way");
     let (keeper, steps) = keep(&f, |_| {});
-    idle(&steps);
+    let mut seen = Vec::new();
+    while !seen.contains(&Step::Waiting) {
+        seen.push(steps.recv_timeout(Duration::from_secs(20)).expect("a step"));
+    }
+    // It stops at the folder. What a create under a file answers differs: Windows says
+    // "path not found", which reads as a folder that moved and not as one that cannot
+    // be written.
+    assert!(!seen.contains(&Step::File), "{seen:?}");
     another_identity(&f, false);
     f.save("top.md").expect("cannot tell");
     idle(&steps);
@@ -417,6 +446,61 @@ fn a_folder_swapped_during_an_attempt_vouches_for_nothing() {
         assert!(!f.tokens(&root).is_empty(), "{swap_at:?} {swap_back}");
         drop(keeper);
     }
+}
+
+/// The pause holds after every look, not only until it has passed once.
+#[test]
+fn saves_after_the_pause_look_for_the_token_once() {
+    let f = Fixture::new();
+    let pause = Duration::from_secs(2);
+    let (tx, steps) = channel();
+    let keeper = f.vault.keep_folder_token_with(pause, move |step| {
+        let _ = tx.send(step);
+    });
+    idle(&steps);
+    std::thread::sleep(pause + Duration::from_millis(200));
+    for _ in 0..10 {
+        f.save("top.md").expect("save");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    let looks = steps.try_iter().filter(|&s| s == Step::Waiting).count();
+    // One; more only if the machine took the whole pause for these saves.
+    assert!((1..=3).contains(&looks), "{looks} looks for ten saves");
+    drop(keeper);
+}
+
+/// Once a token is written there are two proofs again.
+#[test]
+fn a_later_success_ends_the_one_proof() {
+    let f = Fixture::new();
+    fs::write(f.root.join(".serat"), "a file").expect("in the way");
+    let (keeper, steps) = keep(&f, |_| {});
+    idle(&steps);
+    fs::remove_file(f.root.join(".serat")).expect("out of the way");
+    f.save("top.md").expect("save");
+    idle(&steps);
+    assert_eq!(f.tokens(&f.root).len(), 1);
+    another_identity(&f, false);
+    assert_eq!(said(f.save("top.md")), NOT_RECOGNISED);
+    drop(keeper);
+}
+
+/// A mount point that cannot be written, as one owned by root: what fails there says
+/// nothing about the vault.
+#[test]
+fn a_write_that_fails_in_another_folder_does_not_leave_one_proof() {
+    let f = Fixture::new();
+    let (root, away) = (f.root.clone(), f.dir.path().join("away"));
+    let (keeper, steps) = keep(&f, move |step| {
+        if step == Step::Directory && !away.exists() {
+            fs::rename(&root, &away).expect("move");
+            fs::create_dir(&root).expect("mount point");
+            fs::write(root.join(".serat"), "a file").expect("in the way");
+        }
+    });
+    idle(&steps);
+    assert_eq!(said(f.new_note("new.md")), NOT_RECOGNISED);
+    drop(keeper);
 }
 
 #[test]
