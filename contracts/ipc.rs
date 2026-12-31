@@ -807,6 +807,11 @@ pub enum IpcError {
         path: String,
     },
 
+    /// Another vault was not opened, because the editor did not confirm that everything
+    /// typed in the open one is saved: it said no, did not say, gave no answer in time,
+    /// or could not be asked. The open vault is untouched (task #390, NFR-REL-01).
+    VaultNotClosed,
+
     /// No such file in the vault.
     NotFound {
         /// Vault-relative path.
@@ -1930,10 +1935,23 @@ pub const INDEX_CHANGED_EVENT: &str = "index://changed";
 
 /// Event `app://closing`: the open vault is about to be closed (the window was asked
 /// to close, or another vault is being opened). The editor flushes its pending patch
-/// set with `save_patch` and then calls `flush_ack`. `save_patch` and `write_file`
-/// are still accepted until the ack arrives or `deadline_ms` has passed; after that
-/// the vault is closed and they answer `VaultNotFound`. Emitted once per close, and only
-/// when a note is open in the editor (otherwise there is nothing to flush).
+/// set with `save_patch` and then calls `flush_ack`, once per `attempt`. `save_patch`
+/// and `write_file` are accepted while the vault is open.
+///
+/// A vault switch emits it whenever a vault is open, and the editor answers also when it
+/// holds no note. Closing the window emits it only when a note is registered as open.
+///
+/// What the ack decides depends on why the vault is closing (architecture §3.1.1 item
+/// 6, task #390):
+///
+/// * **Closing the window** ignores `saved` and closes at the ack or at `deadline_ms`,
+///   whichever is first.
+/// * **A vault switch** closes the old vault only on an ack for this `attempt` with
+///   `saved: true`. Anything else, and no ack by `deadline_ms`, keeps the old vault
+///   open and untouched: `app://closing-cancelled` is emitted and `choose_vault`
+///   answers `VaultNotClosed`.
+///
+/// After a close, `save_patch` and `write_file` answer `VaultNotFound`.
 ///
 /// Serves NFR-REL-01, FR-EDT-01, US-35.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -1941,26 +1959,57 @@ pub const INDEX_CHANGED_EVENT: &str = "index://changed";
 pub struct AppClosing {
     /// The vault being closed; echo it in `flush_ack`.
     pub vault_id: String,
-    /// How long `serat-app` waits for the ack before closing anyway.
+    /// How long `serat-app` waits for the ack.
     #[ts(type = "number")]
     pub deadline_ms: u64,
+    /// Which request this is: 1 for the first `app://closing` of the process, and higher
+    /// for each one after it. A refused switch can be tried again on the same vault, so
+    /// `vault_id` alone does not identify one. Echo it in `flush_ack`.
+    pub attempt: u32,
 }
 
 /// Arguments to `flush_ack`.
 ///
 /// `flush_ack(args: FlushAckArgs) -> ()`
 ///
-/// "Everything I had pending is submitted (or I had nothing)." Ends the wait early.
-/// An ack for a vault that is not closing is ignored. Never fails. Serves NFR-SEC-06.
+/// The answer to one `app://closing`: the flush is over, and `saved` says how it went.
+/// It ends the wait. An ack for a vault that is not closing, or for another attempt, is
+/// ignored. Never fails. Serves NFR-REL-01, NFR-SEC-06.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct FlushAckArgs {
     /// The `vault_id` from `app://closing`.
     pub vault_id: String,
+    /// The `attempt` from `app://closing`. An ack without it is for no attempt.
+    #[serde(default)]
+    pub attempt: u32,
+    /// `true` only if nothing typed is left unsaved: no buffer is dirty, in conflict, or
+    /// deleted on disk with unsaved text. An ack without it means "not saved".
+    #[serde(default)]
+    pub saved: bool,
 }
 
 /// The closing event name.
 pub const APP_CLOSING_EVENT: &str = "app://closing";
+
+/// Event `app://closing-cancelled`: a vault switch was refused and the vault named here
+/// stays open (task #390). The editor becomes writable again. Emitted only if this
+/// attempt's `app://closing` was, after it, and before `choose_vault` answers
+/// `Err(VaultNotClosed)`. The `Err` alone is not enough, because answers and events are
+/// not ordered against each other.
+///
+/// Serves NFR-REL-01, FR-EDT-01, FR-VLT-01.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ClosingCancelled {
+    /// The vault that stays open.
+    pub vault_id: String,
+    /// The `attempt` of the `app://closing` being withdrawn.
+    pub attempt: u32,
+}
+
+/// The cancelled-closing event name.
+pub const APP_CLOSING_CANCELLED_EVENT: &str = "app://closing-cancelled";
 
 /// The bound on the wait for `flush_ack`, in milliseconds.
 pub const CLOSING_FLUSH_DEADLINE_MS: u64 = 2000;

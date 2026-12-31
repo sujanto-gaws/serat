@@ -5,11 +5,21 @@
  *
  * `flush_ack(args: FlushAckArgs) -> ()`
  *
- * "Everything I had pending is submitted (or I had nothing)." Ends the wait early.
- * An ack for a vault that is not closing is ignored. Never fails. Serves NFR-SEC-06.
+ * The answer to one `app://closing`: the flush is over, and `saved` says how it went.
+ * It ends the wait. An ack for a vault that is not closing, or for another attempt, is
+ * ignored. Never fails. Serves NFR-REL-01, NFR-SEC-06.
  */
 export type FlushAckArgs = { 
 /**
  * The `vault_id` from `app://closing`.
  */
-vault_id: string, };
+vault_id: string, 
+/**
+ * The `attempt` from `app://closing`. An ack without it is for no attempt.
+ */
+attempt: number, 
+/**
+ * `true` only if nothing typed is left unsaved: no buffer is dirty, in conflict, or
+ * deleted on disk with unsaved text. An ack without it means "not saved".
+ */
+saved: boolean, };

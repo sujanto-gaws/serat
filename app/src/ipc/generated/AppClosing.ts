@@ -3,10 +3,23 @@
 /**
  * Event `app://closing`: the open vault is about to be closed (the window was asked
  * to close, or another vault is being opened). The editor flushes its pending patch
- * set with `save_patch` and then calls `flush_ack`. `save_patch` and `write_file`
- * are still accepted until the ack arrives or `deadline_ms` has passed; after that
- * the vault is closed and they answer `VaultNotFound`. Emitted once per close, and only
- * when a note is open in the editor (otherwise there is nothing to flush).
+ * set with `save_patch` and then calls `flush_ack`, once per `attempt`. `save_patch`
+ * and `write_file` are accepted while the vault is open.
+ *
+ * A vault switch emits it whenever a vault is open, and the editor answers also when it
+ * holds no note. Closing the window emits it only when a note is registered as open.
+ *
+ * What the ack decides depends on why the vault is closing (architecture §3.1.1 item
+ * 6, task #390):
+ *
+ * * **Closing the window** ignores `saved` and closes at the ack or at `deadline_ms`,
+ *   whichever is first.
+ * * **A vault switch** closes the old vault only on an ack for this `attempt` with
+ *   `saved: true`. Anything else, and no ack by `deadline_ms`, keeps the old vault
+ *   open and untouched: `app://closing-cancelled` is emitted and `choose_vault`
+ *   answers `VaultNotClosed`.
+ *
+ * After a close, `save_patch` and `write_file` answer `VaultNotFound`.
  *
  * Serves NFR-REL-01, FR-EDT-01, US-35.
  */
@@ -16,6 +29,12 @@ export type AppClosing = {
  */
 vault_id: string, 
 /**
- * How long `serat-app` waits for the ack before closing anyway.
+ * How long `serat-app` waits for the ack.
  */
-deadline_ms: number, };
+deadline_ms: number, 
+/**
+ * Which request this is: 1 for the first `app://closing` of the process, and higher
+ * for each one after it. A refused switch can be tried again on the same vault, so
+ * `vault_id` alone does not identify one. Echo it in `flush_ack`.
+ */
+attempt: number, };
