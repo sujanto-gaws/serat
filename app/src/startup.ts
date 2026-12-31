@@ -230,6 +230,8 @@ export async function hydrateBuffer(
   paintMark: Promise<number | null>,
   /** The restored note is online only: the host offers Download. Restoring never downloads (ADR-0018). */
   onNotLocal?: (path: string) => void,
+  /** The launch note is no longer to be shown: the vault that is open is not the one it was named in. */
+  outdated: () => boolean = () => false,
 ): Promise<void> {
   const open = window.__SERAT_BOOT__?.open ?? null;
 
@@ -245,8 +247,10 @@ export async function hydrateBuffer(
 
   try {
     const file = await readFile({ path: open });
-    store.setOpenBuffer(file.path, file.hash);
-    await editor.loadNote(file.text, file.path, file.hash);
+    if (!outdated()) {
+      store.setOpenBuffer(file.path, file.hash);
+      await editor.loadNote(file.text, file.path, file.hash);
+    }
   } catch (err) {
     // A refused read is an explanation, not a modal (§9.1).
     if (onNotLocal && isIpcError(err) && err.kind === "not_local") onNotLocal(open);

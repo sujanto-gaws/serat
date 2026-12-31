@@ -76,6 +76,8 @@ export class EditorBuffer {
   private refusedError: { error: unknown } | null = null;
   /** The last save sent was refused. An `io` failure is not a refusal: it may well go through next time. */
   private failed = false;
+  /** The last save sent did not write, whatever the reason: what a refused vault switch says of it. */
+  private unwritten = false;
   /** Told when a save takes the pending changes: what is typed from then on is not yet on its way. */
   onSend: (() => void) | null = null;
   /** Told of every save that fails with `io`, a queued one included: the text is still unsaved. */
@@ -125,6 +127,26 @@ export class EditorBuffer {
     return !this.failed;
   }
 
+  /** The last save sent did not write. */
+  get lastSaveFailed(): boolean {
+    return this.unwritten;
+  }
+
+  /** True when the document equals the base: nothing to save, though changes may be recorded (a word deleted and
+   * typed again). Decided by comparing the documents (architecture §3.1.1 item 6, task #390). */
+  get matchesBase(): boolean {
+    if (this.pending.length === 0) return true;
+    return this.givesBackBase(this.composedPending());
+  }
+
+  private givesBackBase(composed: ChangeSet): boolean {
+    if (composed.empty) return true;
+    const base = this.baseTextValue;
+    // The lengths first: they settle most saves without building a document, and a change set that does not
+    // belong to this base (an update that threw half way, #398) is left to the save, which reports it.
+    return composed.length === base.length && composed.newLength === base.length && composed.apply(base).eq(base);
+  }
+
   /** Records one transaction's changes (relative to the document they were
    * applied to, i.e. base + every previous entry of `pending`). A no-op
    * transaction (selection-only) is not recorded — it has nothing to save. */
@@ -150,6 +172,12 @@ export class EditorBuffer {
    * exactly one more save covering everything typed meanwhile.
    */
   async save(ipc: EditorIpcAdapter, options: { explicit?: boolean } = {}): Promise<SaveOutcome> {
+    // Looked at before any remembered refusal, which it clears: text undone to what was saved is saved.
+    if (!this.saving && this.pending.length > 0 && this.matchesBase) {
+      this.pending = [];
+      this.clearRefusals();
+      return { kind: "noop" };
+    }
     if (this.staleError) {
       return { kind: "stale", error: this.staleError.error };
     }
@@ -190,13 +218,14 @@ export class EditorBuffer {
    * stale or the write was rejected, in which case the edits are still held
    * here and the caller must not discard this buffer.
    */
-  async flush(ipc: EditorIpcAdapter): Promise<boolean> {
+  async flush(ipc: EditorIpcAdapter, stop: () => boolean = () => false): Promise<boolean> {
     for (;;) {
       if (this.inflight) {
         await this.inflight;
         continue;
       }
       if (!this.isDirty) return true;
+      if (stop()) return false;
       const outcome = await this.save(ipc);
       if (outcome.kind !== "saved") {
         if (this.inflight) continue;
@@ -209,7 +238,7 @@ export class EditorBuffer {
     const sentCount = this.pending.length;
     this.onSend?.();
     const composed = composeSince(this.baseTextValue, this.pending.slice(0, sentCount));
-    if (composed.empty) {
+    if (this.givesBackBase(composed)) {
       // Edits that cancelled out (type, then undo): the document equals the
       // base, so there is nothing to send and no reason to touch the disk.
       this.pending = this.pending.slice(sentCount);
@@ -227,8 +256,10 @@ export class EditorBuffer {
       this.baseHashValue = written.hash;
       this.pending = this.pending.slice(sentCount);
       this.failed = false;
+      this.unwritten = false;
       return { kind: "saved", written };
     } catch (error) {
+      this.unwritten = true;
       this.failed = !isIoError(error);
       if (!this.failed) this.onIoFailure?.();
       // A refused save leaves the buffer dirty and the base unmoved. Only a
@@ -267,7 +298,12 @@ export class EditorBuffer {
     this.baseTextValue = external.apply(this.baseTextValue);
     this.baseHashValue = newHash;
     this.pending = rebasedLocal && !rebasedLocal.empty ? [rebasedLocal] : [];
+    this.clearRefusals();
+  }
+
+  private clearRefusals(): void {
     this.failed = false;
+    this.unwritten = false;
     this.staleError = null;
     this.refusedError = null;
   }
@@ -285,6 +321,7 @@ export class EditorBuffer {
   /** Disk equals the base again after a `StaleHash`: the divergence is gone. */
   clearStale(): void {
     this.failed = false;
+    this.unwritten = false;
     this.staleError = null;
   }
 
@@ -303,8 +340,6 @@ export class EditorBuffer {
     this.baseTextValue = textFromString(diskText);
     this.baseHashValue = diskHash;
     this.pending = nextPending && !nextPending.empty ? [nextPending] : [];
-    this.failed = false;
-    this.staleError = null;
-    this.refusedError = null;
+    this.clearRefusals();
   }
 }

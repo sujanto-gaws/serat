@@ -50,6 +50,7 @@ function harness(overrides: Partial<EditorIpcAdapter> = {}) {
       emit = h;
       return () => undefined;
     }),
+    onClosingCancelled: vi.fn().mockResolvedValue(() => undefined),
     onClosing: vi.fn().mockResolvedValue(() => undefined),
     flushAck: vi.fn().mockResolvedValue(undefined),
     ...overrides,

@@ -42,6 +42,14 @@ import { CommandRegistry, COMMANDS_KEY, type Command } from "@/editor/commands";
 import RefusedNames from "@/refused/RefusedNames.vue";
 import { escapeUntrusted } from "@/refused/refusedText";
 import SaveFailureNotice from "@/save/SaveFailureNotice.vue";
+import {
+  REFUSED_GUIDANCE,
+  refusedLine,
+  SWITCH_SAVED_LATE,
+  SWITCH_WAITING,
+  SWITCH_WAITING_AFTER_MS,
+  type NotSavedCause,
+} from "@/save/switchRefusalText";
 import { lostLine, NOT_SAVED_SAID, saveErrorReason, saveSystemMessage } from "@/save/saveFailureText";
 import { defaultEditorIpc, type EditorIpcAdapter } from "@/ipc/editorAdapter";
 import SettingsNotice from "@/settings/SettingsNotice.vue";
@@ -109,6 +117,69 @@ const lostSaveSaid = ref("");
 const failureLines = computed(() =>
   [saveFailure.value?.text ?? null, keptMark.value, notOpened.value ? NOT_OPENED : null].filter((line) => line !== null),
 );
+
+/** A refused vault switch (editor.md): its line in the not-saved item, with what to do. */
+const switchRefused = ref<{ line: string; guidance: string; seq: number } | null>(null);
+/** What the strip says of a switch: that it waits on a save, or that the save finished too late. */
+const switchSaid = ref("");
+let switchRefusals = 0;
+let switchWaitTimer: ReturnType<typeof setTimeout> | null = null;
+
+function endSwitchWait(): void {
+  if (switchWaitTimer) clearTimeout(switchWaitTimer);
+  switchWaitTimer = null;
+  if (switchSaid.value === SWITCH_WAITING) switchSaid.value = "";
+}
+
+function showSwitchRefusal(refusal: { path: string; cause: NotSavedCause } | null): void {
+  endSwitchWait();
+  if (refusal === null) {
+    switchRefused.value = null;
+    switchSaid.value = SWITCH_SAVED_LATE;
+    return;
+  }
+  switchRefusals += 1;
+  switchRefused.value = {
+    line: refusedLine(escapeUntrusted(refusal.path)),
+    guidance: REFUSED_GUIDANCE[refusal.cause],
+    seq: switchRefusals,
+  };
+}
+
+/** From `app://closing` until the switch is refused or the new vault is adopted: the window may then be closing
+ * over text that cannot be saved, and is not to be stopped by a second question. */
+let closingAsked = false;
+
+function onClosingStarted(): void {
+  closingAsked = true;
+  if (!openingVault) return; // the window is closing
+  endSwitchWait();
+  switchWaitTimer = setTimeout(() => (switchSaid.value = SWITCH_WAITING), SWITCH_WAITING_AFTER_MS);
+}
+
+function onClosingCancelled(): void {
+  closingAsked = false;
+  endSwitchWait();
+}
+
+/** The line goes when the note's text is safe. */
+function onUnsafeChanged(unsafe: boolean): void {
+  if (!unsafe) switchRefused.value = null;
+}
+
+/** A reload destroys the page and its buffer with no close handshake: unsaved text makes the web view ask
+ * first, and is saved meanwhile (architecture §3.4, "After a page reload"). */
+function onBeforeUnload(event: BeforeUnloadEvent): void {
+  if (closingAsked || !editorRef.value?.hasUnsaved()) return;
+  event.preventDefault();
+  event.returnValue = "";
+  void editorRef.value.saveAll();
+}
+
+/** Serat has no use for the web view's reload keys. */
+function onReloadKeys(event: KeyboardEvent): void {
+  if (event.key === "F5" || (event.ctrlKey && !event.altKey && event.key.toLowerCase() === "r")) event.preventDefault();
+}
 
 function clearSaveFailure(): void {
   saveFailure.value = null;
@@ -928,8 +999,75 @@ function resetForNewVault(): void {
 
 /** The one adopt path, shared by `vault://opened` and `choose_vault`'s own answer (either may arrive first). */
 function adoptOpened(opened: VaultOpened): void {
-  if (opened.vault_id && opened.vault_id !== store.vaultId) resetForNewVault();
+  if (opened.vault_id && opened.vault_id !== store.vaultId) {
+    resetForNewVault();
+    closingAsked = false;
+    endSwitchWait();
+    switchRefused.value = null;
+    switchSaid.value = "";
+  }
   store.vaultOpened(opened);
+}
+
+// --- After a page reload (architecture §3.4; task #391) -------------------
+
+/** `vault://opened` has been seen on this page: what `index_status` says of the vault is then not used. */
+let openedSeen = false;
+/** The page learnt from `index_status` that the vault open is not the one `BootInfo` named. */
+let bootOutdated = false;
+let askingStatus = false;
+let askStatusAgain = false;
+
+async function askStatus(): Promise<void> {
+  if (askingStatus) {
+    askStatusAgain = true; // the event is remembered, not dropped
+    return;
+  }
+  askingStatus = true;
+  try {
+    do {
+      askStatusAgain = false;
+      const status = await indexStatus();
+      if (disposed) return;
+      if (!openedSeen) {
+        // An id always comes with its root; no vault has neither.
+        if (status.vault_id && status.root !== undefined && status.vault_id !== store.vaultId) {
+          await adoptReloaded({ vault_id: status.vault_id, root: status.root });
+        } else if (status.vault_id === "" && store.vaultId !== null) {
+          bootOutdated = true;
+          resetForNewVault();
+          store.openFailed();
+          treeRef.value?.clear();
+        }
+      }
+      store.adoptFromIndexStatus(status.vault_id);
+      // The poll carries the count like the event does (task #35); one store entry for both.
+      if (store.statusBelongsHere(status.vault_id)) store.applyIndexStatus(status, "poll");
+    } while (askStatusAgain && !openedSeen);
+  } catch {
+    // Late subscribers catch up by the next event.
+  } finally {
+    askingStatus = false;
+  }
+}
+
+/** The vault that is open is not the one `BootInfo` named: adopted as a switch is, unless the note typed into
+ * cannot be saved, which then stays and belongs to the vault there is. */
+async function adoptReloaded(opened: VaultOpened): Promise<void> {
+  bootOutdated = true;
+  ++openSeq;
+  const saved = (await editorRef.value?.saveAll()) ?? true;
+  if (openedSeen || disposed) return;
+  if (saved) {
+    resetForNewVault();
+    store.vaultOpened(opened);
+  } else {
+    store.vaultOpened(opened);
+    editorRef.value?.adoptVaultId(opened.vault_id);
+    notOpened.value = true;
+    saveFailureSaid.value = NOT_SAVED_SAID;
+  }
+  treeRef.value?.reopen();
 }
 
 let openingVault = false;
@@ -938,11 +1076,11 @@ async function openVaultDialog(): Promise<void> {
   if (openingVault) return;
   openingVault = true;
   const before = store.vaultId;
-  // The close flush cannot save a conflicted, deleted or unsaved buffer, and the switch discards it: refuse
-  // before the dialog opens, with the reason, rather than lose text (#151).
+  switchSaid.value = "";
+  // A switch that cannot succeed is refused before the dialog opens (#151, #390).
   const unsafe = (await editorRef.value?.unsafeToClose()) ?? null;
   if (unsafe !== null) {
-    store.setMark(`not switching vault: ${unsafe}. Resolve it first.`);
+    showSwitchRefusal(unsafe);
     openingVault = false;
     return;
   }
@@ -951,9 +1089,13 @@ async function openVaultDialog(): Promise<void> {
     if (opened) {
       adoptOpened(opened); // null = cancelled: nothing changes
       treeRef.value?.reopen(); // from the ANSWER, when the new vault is installed; the event comes earlier
-    } else editorRef.value?.thaw();
+    }
   } catch (e) {
-    editorRef.value?.thaw(); // a switch that failed before the close leaves the old buffer editable
+    // The editor is writable again by `app://closing-cancelled`, never by this answer: the two are not ordered.
+    if (isIpcError(e) && e.kind === "vault_not_closed") {
+      showSwitchRefusal(editorRef.value?.switchRefusal() ?? null);
+      return;
+    }
     // `Err` after `vault://opened` means the window has no vault open (#103): reset, then drop every event.
     if (store.vaultId !== before) {
       resetForNewVault();
@@ -962,6 +1104,7 @@ async function openVaultDialog(): Promise<void> {
     }
     store.setMark(`could not open the vault: ${JSON.stringify(e)}`);
   } finally {
+    endSwitchWait();
     openingVault = false;
   }
 }
@@ -1152,6 +1295,8 @@ onMounted(async () => {
   // concurrently with the rAF pair above, not before it: nothing here can delay a
   // mark that was already scheduled on the line above.
   window.addEventListener("keydown", onGlobalKeydown);
+  window.addEventListener("keydown", onReloadKeys, true);
+  window.addEventListener("beforeunload", onBeforeUnload);
   window.addEventListener("beforeinput", onHistoryInput, true);
   stopWatchingSystemTheme = theme.watchSystem();
 
@@ -1172,9 +1317,14 @@ onMounted(async () => {
 
 
   // The vault id's sources (architecture 3.4): BootInfo at launch (read synchronously above),
-  // `vault://opened` for every later open; index_status is a restricted fallback only.
-  void onVaultOpened((opened) => adoptOpened(opened))
-    .then((unlisten) => (unlistenVaultOpened = unlisten))
+  // `vault://opened` for every later open, and `index_status` for a page that was reloaded after a switch.
+  const openedSubscribed = onVaultOpened((opened) => {
+    openedSeen = true;
+    adoptOpened(opened);
+  })
+    .then((unlisten) => {
+      unlistenVaultOpened = unlisten;
+    })
     .catch(() => undefined);
 
   // The editor applies these; the shell only keeps track of what they mean for a reopen.
@@ -1192,6 +1342,9 @@ onMounted(async () => {
     .catch(() => undefined);
 
   unlistenIndexStatus = await onIndexStatus((status) => {
+    // An id this page does not know, and no `vault://opened` to explain it: asked again.
+    if (!openedSeen && status.vault_id && status.vault_id !== store.vaultId && store.vaultId !== null) void askStatus();
+    else if (!openedSeen && status.vault_id && !store.vaultOpen) void askStatus();
     store.adoptFromIndexStatus(status.vault_id);
     if (!store.statusBelongsHere(status.vault_id)) return; // another vault's, or "" between two vaults
     // The count of names the vault refused to list is one status fact (not a per-name error).
@@ -1208,23 +1361,24 @@ onMounted(async () => {
     })
     .catch(() => undefined);
 
-  // Late subscribers catch up by polling; the contract has both channels for this
-  // reason (architecture §3.4).
-  indexStatus().then((status) => {
-    store.adoptFromIndexStatus(status.vault_id);
-    if (!store.statusBelongsHere(status.vault_id)) return;
-    // The poll carries the count like the event does (task #35); one store entry for both.
-    store.applyIndexStatus(status, "poll");
-  });
+  // Late subscribers catch up by polling; the contract has both channels for this reason (architecture §3.4).
+  // Asked only once both subscriptions are in place, so that nothing falls between the answer and the events.
+  void openedSubscribed.then(askStatus);
 
   if (editorRef.value) {
     // `hydrateBuffer` reads the note and installs it with `loadNote` in one
     // step, from the bytes that were read (never `getText()`): the editor is
     // read-only until then, so nothing typed can become the base text
     // paired with the on-disk hash (C-04, NFR-REL-01).
-    await hydrateBuffer(store, editorRef.value, paintMark, (path) => {
-      if (openSeq === 0) hydration.offer(path); // the user has not opened anything since launch
-    });
+    await hydrateBuffer(
+      store,
+      editorRef.value,
+      paintMark,
+      (path) => {
+        if (openSeq === 0) hydration.offer(path); // the user has not opened anything since launch
+      },
+      () => bootOutdated,
+    );
   }
 });
 
@@ -1238,6 +1392,9 @@ onUnmounted(() => {
   unsubscribeBindings();
   stopWatchingSystemTheme?.();
   window.removeEventListener("keydown", onGlobalKeydown);
+  window.removeEventListener("keydown", onReloadKeys, true);
+  window.removeEventListener("beforeunload", onBeforeUnload);
+  endSwitchWait();
   window.removeEventListener("beforeinput", onHistoryInput, true);
   columnWatch?.disconnect();
   for (const dispose of disposeCommands.splice(0)) dispose();
@@ -1410,6 +1567,10 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         @dirty-changed="onDirtyChanged"
         @external-merged="onExternalMerged"
         @save-blocked="(b: boolean) => (saveBlocked = b)"
+        @closing-started="onClosingStarted"
+        @closing-cancelled="onClosingCancelled"
+        @unsafe-changed="onUnsafeChanged"
+        @buffer-touched="bufferTouched += 1"
       />
     </div>
     <aside
@@ -1513,10 +1674,12 @@ function onSaveOutcome(outcome: SaveOutcome): void {
       <button type="button" class="blocked-compare strip-button" data-testid="blocked-compare" @click="editorRef?.compareWithDisk()">Compare</button>
     </span>
     <span class="marks" :title="store.marksText">{{ store.marksText }}</span>
+    <span class="switch-said" role="status" data-testid="switch-status">{{ switchSaid }}</span>
     <SaveFailureNotice
       :lost="lostSaves"
       :failures="failureLines"
       :system="saveFailure?.system"
+      :refused="switchRefused"
       @dismiss="dismissLostSaves"
       @focus-editor="focusWhatIsOpen"
     />
