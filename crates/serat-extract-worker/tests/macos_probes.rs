@@ -1,0 +1,428 @@
+//! The probes of ADR-0024 Amendment 10 section 7 (task #445; NFR-SEC-03), run by the
+//! dispatch-only job `macos-machine-checks` with `--ignored`. They write into the home
+//! folder, cause crashes and use the pasteboard, so no ordinary `cargo test` runs them.
+//! Every line that carries evidence starts with `RESULT:`; a stop condition of the
+//! amendment's brief also prints `STOP:`.
+//!
+//! Probe 5 is the arms of probes 1, 3, 4 and 13. Probe 10 here is its lines only, judged
+//! by start, a 1 MiB allocation and a deliberate abort: probe 11 does not exist yet.
+#![cfg(target_os = "macos")]
+
+#[path = "macos/chain.rs"]
+mod chain;
+#[path = "macos/crashes.rs"]
+mod crashes;
+#[path = "macos/lines.rs"]
+mod lines;
+#[path = "macos/refusals.rs"]
+mod refusals;
+#[path = "macos/report.rs"]
+mod report;
+
+use std::fs;
+use std::io::Write;
+use std::net::TcpListener;
+use std::path::Path;
+use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::Duration;
+
+use chain::{DRAFT, LONG, Waiting, command, confined, profile, run, spike, starts};
+use lines::without_each;
+use rustix::io::{FdFlags, fcntl_setfd};
+use serat_extract_worker::contract::Limits;
+
+#[test]
+#[ignore = "macos-machine-checks"]
+fn p00_the_draft_profile_starts_a_rust_program() {
+    let found = profile();
+    for (rule, allowed) in &found.added {
+        println!("RESULT: probe0 needs {rule} (section 1 allows it: {allowed})");
+        if !allowed {
+            println!("STOP: a forbidden line of section 1 is needed");
+        }
+    }
+    println!(
+        "RESULT: probe0 starts={} with {} additions",
+        found.starts,
+        found.added.len()
+    );
+    if !found.starts || !found.added.is_empty() {
+        // What the system says it denied.
+        let loud = DRAFT.replace("(deny default (with no-log))", "(deny default)");
+        println!("RESULT: probe0 loud: {:?}", starts(&loud));
+        let log = Command::new("/usr/bin/log")
+            .args(["show", "--last", "1m", "--style", "compact", "--predicate"])
+            .arg("sender == \"Sandbox\"")
+            .output();
+        if let Ok(log) = log {
+            let text = String::from_utf8_lossy(&log.stdout);
+            let lines: Vec<&str> = text.lines().filter(|l| l.contains("spike")).collect();
+            for line in &lines[lines.len().saturating_sub(30)..] {
+                println!("RESULT: probe0 log: {line}");
+            }
+        }
+    }
+    assert!(
+        found.starts && found.added.is_empty(),
+        "the draft is not enough"
+    );
+}
+
+#[test]
+#[ignore = "macos-machine-checks"]
+fn p01_network() {
+    refusals::network();
+}
+
+#[test]
+#[ignore = "macos-machine-checks"]
+fn p02_network_through_another_program() {
+    refusals::curl();
+}
+
+#[test]
+#[ignore = "macos-machine-checks"]
+fn p03_files() {
+    refusals::files();
+}
+
+#[test]
+#[ignore = "macos-machine-checks"]
+fn p04_programs_and_the_duplicate() {
+    refusals::programs();
+}
+
+// ---- 6: memory ----
+
+struct Measured {
+    given: Option<u64>,
+    footprint: Option<u64>,
+    signal: Option<i32>,
+    code: Option<i32>,
+    stderr: String,
+    stdout: String,
+}
+
+/// Under `/usr/bin/time -l`, confined with the limits or not at all.
+fn measured(confine: bool, op: &[&str]) -> Measured {
+    let mut args = vec!["mac"];
+    if confine {
+        args.push("limits=all");
+    }
+    args.extend_from_slice(op);
+    let inner = command(confine.then(confined), &spike(), &args);
+    let mut timed = Command::new("/usr/bin/time");
+    timed
+        .arg("-l")
+        .arg(inner.get_program())
+        .args(inner.get_args());
+    timed.env_clear();
+    let out = run(timed, b"", Duration::from_secs(300));
+    let first = |line: &str| line.split_whitespace().next()?.parse().ok();
+    Measured {
+        given: out
+            .stdout
+            .lines()
+            .find_map(|l| l.strip_prefix("given ")?.parse().ok()),
+        footprint: out
+            .stderr
+            .lines()
+            .find(|l| l.trim_end().ends_with("peak memory footprint"))
+            .and_then(first),
+        signal: out.signal,
+        code: out.code,
+        stderr: out.stderr,
+        stdout: out.stdout,
+    }
+}
+
+#[test]
+#[ignore = "macos-machine-checks"]
+fn p06_memory() {
+    let limit = Limits::default().memory_bytes;
+    let allowed = limit + (512 << 20);
+    let ceiling = 2u64 << 30;
+    let mut failures = Vec::new();
+    let mut check = |line: String, pass: bool| {
+        println!(
+            "RESULT: probe6 {line}: {}",
+            if pass { "PASS" } else { "FAIL" }
+        );
+        if !pass {
+            failures.push(line);
+        }
+    };
+
+    for (what, size, given) in [
+        ("a block of half the limit", limit / 2, true),
+        ("a block of the limit and 64 MiB", limit + (64 << 20), false),
+    ] {
+        let size = size.to_string();
+        let out = measured(true, &["block", &size]);
+        let said = out.stdout.trim().to_owned();
+        let pass = if given {
+            said == "answer ok"
+        } else {
+            said.starts_with("answer errno")
+        };
+        check(format!("{what}: {said:?}"), pass);
+        check(
+            format!("control, {what}"),
+            measured(false, &["block", &size]).stdout.trim() == "answer ok",
+        );
+    }
+
+    for size in [200u64, 4 << 10, 64 << 10, 1 << 20] {
+        let (size, stop) = (size.to_string(), ceiling.to_string());
+        let control = measured(false, &["fill", "fallible", &size, &stop]);
+        check(
+            format!("control, {size} bytes: given {:?}", control.given),
+            control.given.is_some_and(|g| g >= ceiling),
+        );
+        let out = measured(true, &["fill", "fallible", &size, &stop]);
+        let (given, footprint) = (out.given.unwrap_or(0), out.footprint.unwrap_or(0));
+        let judged = given.max(footprint);
+        check(
+            format!(
+                "{size} bytes, fallible: given {given}, peak footprint {footprint}, exit {:?}, at most {allowed}",
+                out.code
+            ),
+            out.code == Some(0) && given > 0 && given < ceiling && judged <= allowed,
+        );
+        check(
+            format!("{size} bytes: the footprint is at least 95 % of what was given"),
+            footprint >= given / 100 * 95,
+        );
+        if judged > allowed {
+            println!("STOP: probe6 passes 512 MiB of overshoot");
+        }
+    }
+
+    for size in [200u64, 1 << 20] {
+        let (size, stop) = (size.to_string(), ceiling.to_string());
+        let control = measured(false, &["fill", "ordinary", &size, &stop]);
+        check(
+            format!("control, {size} bytes, ordinary: given {:?}", control.given),
+            control.given.is_some_and(|g| g >= ceiling),
+        );
+        let out = measured(true, &["fill", "ordinary", &size, &stop]);
+        let footprint = out.footprint.unwrap_or(0);
+        let aborted = out.signal == Some(6) || out.code == Some(134);
+        let said = out.stderr.contains("memory allocation of");
+        check(
+            format!(
+                "{size} bytes, ordinary: exit {:?} signal {:?}, says so {said}, peak footprint {footprint}",
+                out.code, out.signal
+            ),
+            aborted && said && footprint > 0 && footprint <= allowed,
+        );
+        if footprint > allowed {
+            println!("STOP: probe6 passes 512 MiB of overshoot");
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+// ---- 7b: the CPU limit ----
+
+#[test]
+#[ignore = "macos-machine-checks"]
+fn p07b_the_cpu_limit_ends_a_worker() {
+    let control = Waiting::start(command(Some(confined()), &spike(), &["mac", "spin"]), b"");
+    let mut control = control.expect("the control starts");
+    thread::sleep(Duration::from_secs(15));
+    let alive = control.alive();
+    drop(control);
+    let args = ["mac", "limits=cpu", "cpu=5", "spin"];
+    let out = run(command(Some(confined()), &spike(), &args), b"", LONG);
+    println!("RESULT: probe7b control without the limit still running after 15 s: {alive}");
+    println!(
+        "RESULT: probe7b with a CPU limit of 5 s: signal {:?} (SIGXCPU is 24)",
+        out.signal
+    );
+    assert!(alive && out.signal == Some(24), "probe 7b: {}", out.line());
+}
+
+#[test]
+#[ignore = "macos-machine-checks"]
+fn p08_crash_reports() {
+    crashes::crash_reports();
+}
+
+// ---- 9: the chain and leaked descriptors ----
+
+const EVERYTHING: &str = "(version 1)(allow default)";
+const STARTS: usize = 1000;
+
+fn descriptors() -> usize {
+    let mut command = command(Some(EVERYTHING), &spike(), &["mac", "fds"]);
+    let out = command.output().expect("start");
+    String::from_utf8_lossy(&out.stdout)
+        .strip_prefix("fds ")
+        .expect("a list of descriptors")
+        .split_whitespace()
+        .count()
+}
+
+/// How many of `STARTS` starts had more descriptors than `usual`, while four threads
+/// make pipes, sockets and files. With `gap`, each pipe stays unmarked for 50 µs.
+fn leaks_under_load(usual: usize, gap: bool) -> usize {
+    let stop = Arc::new(AtomicBool::new(false));
+    let threads: Vec<_> = (0..4)
+        .map(|_| {
+            let stop = stop.clone();
+            thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    if gap {
+                        if let Ok((read, write)) = rustix::pipe::pipe() {
+                            thread::sleep(Duration::from_micros(50));
+                            let _ = fcntl_setfd(&read, FdFlags::CLOEXEC);
+                            let _ = fcntl_setfd(&write, FdFlags::CLOEXEC);
+                        }
+                    } else {
+                        drop(std::io::pipe());
+                    }
+                    drop(TcpListener::bind("127.0.0.1:0"));
+                    drop(fs::File::open("/private/etc/hosts"));
+                }
+            })
+        })
+        .collect();
+    let leaked = (0..STARTS).filter(|_| descriptors() > usual).count();
+    stop.store(true, Ordering::Relaxed);
+    for thread in threads {
+        drop(thread.join());
+    }
+    leaked
+}
+
+fn lsof(pid: u32) -> Vec<u32> {
+    let out = Command::new("/usr/sbin/lsof")
+        .args(["-nP", "-a", "-p", &pid.to_string(), "-F", "f"])
+        .output()
+        .expect("lsof");
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.strip_prefix('f')?.parse().ok())
+        .collect()
+}
+
+#[test]
+#[ignore = "macos-machine-checks"]
+fn p09_the_chain_keeps_the_process_and_hands_on_no_descriptor() {
+    let out = run(
+        command(Some(confined()), &spike(), &["mac", "pid"]),
+        b"",
+        LONG,
+    );
+    let same = out.stdout.trim() == format!("pid {}", out.pid);
+    println!(
+        "RESULT: probe9 started {} and the program says {:?}: same={same}",
+        out.pid,
+        out.stdout.trim()
+    );
+
+    let usual = descriptors();
+    println!(
+        "RESULT: probe9 descriptors of a start with no load, the listing's own among them: {usual} (4 expected)"
+    );
+    let handed = fs::File::open("/private/etc/hosts").expect("hosts");
+    fcntl_setfd(&handed, FdFlags::empty()).expect("unmark");
+    let seen = descriptors() > usual;
+    drop(handed);
+    println!("RESULT: probe9 control 1, a descriptor handed on is seen: {seen}");
+    let gap = leaks_under_load(usual, true);
+    println!(
+        "RESULT: probe9 control 2, pipes unmarked for 50 us: {gap} of {STARTS} starts show one"
+    );
+    let leaked = leaks_under_load(usual, false);
+    println!(
+        "RESULT: probe9 as std makes them: {leaked} of {STARTS} starts show a foreign descriptor"
+    );
+    if leaked > 0 {
+        println!("STOP: probe9 a descriptor leaks");
+    }
+
+    let worker = |profile: &str| {
+        Waiting::start(
+            command(Some(profile), &spike(), &["mac", "limits=all", "wait"]),
+            b"",
+        )
+        .expect("a worker")
+    };
+    let workers: Vec<Waiting> = (0..20).map(|_| worker(confined())).collect();
+    let lists: Vec<Vec<u32>> = workers.iter().map(|w| lsof(w.0.id())).collect();
+    drop(workers);
+    let clean = lists.iter().all(|l| l == &[0, 1, 2]);
+    println!(
+        "RESULT: probe9 lsof on 20 workers: only 0, 1, 2: {clean}; first {:?}",
+        lists[0]
+    );
+    let handed = fs::File::open("/private/etc/hosts").expect("hosts");
+    fcntl_setfd(&handed, FdFlags::empty()).expect("unmark");
+    let extra = lsof(worker(confined()).0.id());
+    drop(handed);
+    println!("RESULT: probe9 lsof on a worker handed one more: {extra:?}");
+
+    assert!(same, "probe 9: the process id changed");
+    assert!(usual == 4 && seen, "probe 9: the listing or control 1");
+    assert!(
+        gap > 0,
+        "probe 9: control 2 never met the gap, so the test could not have"
+    );
+    assert!(leaked == 0, "probe 9: a descriptor leaks");
+    assert!(clean && extra.len() > 3, "probe 9: lsof");
+}
+
+// ---- 10: the profile's lines ----
+
+/// What a worker does under a profile: whether it starts, allocates, and aborts.
+fn behaviour(profile: &str) -> (bool, String, Option<i32>) {
+    let allocate = ["mac", "limits=all", "block", "1048576"];
+    let abort = ["mac", "limits=all", "crash", "alloc"];
+    let block = run(command(Some(profile), &spike(), &allocate), b"", LONG);
+    let crash = run(command(Some(profile), &spike(), &abort), &[b'a'; 64], LONG);
+    (
+        starts(profile).is_ok(),
+        block.stdout.trim().to_owned(),
+        crash.signal,
+    )
+}
+
+#[test]
+#[ignore = "macos-machine-checks"]
+fn p10_which_lines_of_the_profile_are_needed() {
+    let full = behaviour(confined());
+    println!("RESULT: probe10 with every line: {full:?}");
+    assert!(full.0, "probe 10: the profile does not start the program");
+    let mut table = String::new();
+    for (unit, fewer) in without_each(confined()) {
+        let needed = behaviour(&fewer) != full;
+        let word = if needed { "needed" } else { "unneeded" };
+        println!("RESULT: probe10 {word}: {unit}");
+        table.push_str(&format!("{word}\t{unit}\n"));
+    }
+    // The job compares the two architectures: a line neither needs makes it fail.
+    if let Some(folder) = std::env::var_os("SERAT_PROBE_OUT") {
+        let file = Path::new(&folder).join("lines.txt");
+        fs::create_dir_all(folder).expect("folder");
+        fs::File::create(file)
+            .and_then(|mut f| f.write_all(table.as_bytes()))
+            .expect("the table of lines");
+    }
+}
+
+#[test]
+#[ignore = "macos-machine-checks"]
+fn p12_system_services() {
+    refusals::system_services();
+}
+
+#[test]
+#[ignore = "macos-machine-checks"]
+fn p13_signals_and_system_values() {
+    refusals::signals_and_sysctl();
+}

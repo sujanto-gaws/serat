@@ -54,6 +54,11 @@ libc = "0.2.189"
 # Asks this process's own token whether it is in a container (#258), with no `unsafe`.
 win-custody = { workspace = true }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# Limits, a signal and a pipe for the macOS probes of the test program (#445; ADR-0024
+# Amendment 10): safe calls, and the same package as on Linux.
+rustix = { version = "1.1.4", features = ["pipe", "process"] }
+
 [dev-dependencies]
 tempfile = { workspace = true }
 

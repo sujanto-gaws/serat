@@ -247,6 +247,68 @@ jobs:
         shell: powershell
         run: ./crates/serat-extract/tests/desktop-check.ps1 -HostedHelperCheck
 
+  # Task #445: the probes of the macOS confinement, before any product code (ADR-0024
+  # Amendment 10 section 7; NFR-SEC-03). Started by hand only. They change nothing that
+  # outlives the runner, but they cause crashes and write into the home folder. Every line of
+  # evidence starts with RESULT:, and a stop condition of the amendment's brief with STOP:.
+  macos-machine-checks:
+    name: macOS confinement probes (${{ matrix.arch }})
+    if: github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: arm64, image: macos-15 }
+          - { arch: x86_64, image: macos-15-intel }
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: The machine
+        run: |
+          echo "RESULT: macOS $(sw_vers -productVersion) $(sw_vers -buildVersion), $(uname -m)"
+          echo "RESULT: account $(id -un), uid $(id -u)"
+          if id -Gn | grep -qw admin; then echo "RESULT: administrator: yes"; else echo "RESULT: administrator: no"; fi
+          echo "RESULT: $(csrutil status)"
+      # One test for each probe, one after the other. A release build, because probe 6
+      # fills 2 GiB.
+      - name: macOS probes
+        env:
+          SERAT_PROBE_OUT: ${{ github.workspace }}/probe-out
+        run: cargo test --release -p serat-extract-worker --test macos_probes -- --ignored --nocapture --test-threads=1
+      - name: The profile lines probe 10 found
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-profile-lines-${{ matrix.arch }}
+          path: probe-out/lines.txt
+          if-no-files-found: error
+
+  # Task #445, probe 10: a line of the profile that is needed on neither image makes the
+  # run fail until it is removed.
+  macos-profile-lines:
+    name: macOS profile lines needed on some image
+    needs: macos-machine-checks
+    if: always() && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: macos-profile-lines-*
+      - name: No line is needed on neither
+        run: |
+          arm=macos-profile-lines-arm64/lines.txt
+          intel=macos-profile-lines-x86_64/lines.txt
+          test -s "$arm" && test -s "$intel" || { echo "STOP: probe10 has no table from both images"; exit 1; }
+          sed -n 's/^unneeded\t//p' "$arm" | sort > arm
+          sed -n 's/^unneeded\t//p' "$intel" | sort > intel
+          comm -12 arm intel > neither
+          sed 's/^/RESULT: probe10 needed on neither image: /' neither
+          test ! -s neither
+
   # Task #77: the Windows-only code compiles, from Linux, under the same `-D warnings`. A
   # `cfg(windows)` body is otherwise first compiled on the Windows runner; this found two
   # dead-code errors that would have failed that leg. Gating since #194 (NFR-CMP-01,

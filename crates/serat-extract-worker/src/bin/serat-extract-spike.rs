@@ -6,6 +6,9 @@
 //! supervisor, well or badly as the name of the link's directory says (the supervisor
 //! passes no argument and no environment). The real workers are the other binaries.
 
+#[cfg(target_os = "macos")]
+#[path = "spike/macos.rs"]
+mod macos;
 #[path = "spike/protocol.rs"]
 mod protocol;
 
@@ -48,6 +51,11 @@ fn overflow(depth: u64, held: &[u8; 256]) -> u64 {
 fn main() -> ExitCode {
     if let Some(code) = protocol::run_if_linked() {
         return code;
+    }
+    // The macOS probes (#445) have their own arguments.
+    #[cfg(target_os = "macos")]
+    if std::env::args().nth(1).as_deref() == Some("mac") {
+        return macos::run();
     }
     let mut args = std::env::args().skip(1);
     let mode = args.next().unwrap_or_default();
