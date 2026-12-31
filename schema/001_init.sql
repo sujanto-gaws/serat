@@ -128,7 +128,9 @@ PRAGMA synchronous = NORMAL;
 -- (task #346): the partial ix_links_tag, under the same version. No derivation change.
 -- user_version 20 (NOT BUILT; tasks #379, #380, #397 and #402, merged together so that every
 -- vault is re-indexed once). #397 is derivation only (FR-NAV-01, FR-STR-04): with CRLF line
--- endings a wikilink no longer runs across a blank line. #402's part (US-05, FR-NAV-01, FR-VLT-01; architecture.md 3.1.2,
+-- endings a wikilink no longer runs across a blank line. #415 joins it, also derivation only
+-- (FR-NAV-01, FR-EDT-04; architecture.md 9.3): \[[a]] and \#t are text, [[a^x]] is block x of
+-- note a, and a link or tag inside an inline HTML tag or comment is none. #402's part (US-05, FR-NAV-01, FR-VLT-01; architecture.md 3.1.2,
 -- *Ruling (task #402)*): notes.unread_reason and the partial ix_notes_unread, as written beside
 -- the notes table below. #404: a note that cannot be read from disk gets a row by name only, so
 -- an empty hash then means "never read", not only "online only". Beside INDEX_VERSION a list of
