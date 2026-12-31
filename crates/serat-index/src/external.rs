@@ -17,7 +17,9 @@
 //! (§3.1.2 step 3). Sync tools touch mtimes constantly without changing bytes, and the
 //! gate discards those for the price of a read and a hash. [`index_paths`] also asks
 //! the caller's echo test first, so a write Serat made itself and has already
-//! submitted is not parsed a second time.
+//! submitted is not parsed a second time. A match alone is not enough to skip it: the
+//! row has to hold those bytes too, since something submitted after the save may have
+//! replaced or removed it (architecture §3.2, task #406).
 //!
 //! # Which side of ADR-0011 each is on
 //!
@@ -194,8 +196,9 @@ impl Reconciler {
     /// present means hash it, and parse and submit it only if it is not already what
     /// the index holds. `is_echo` is asked first with the path and the hash, and should
     /// be `|path, hash| vault.echo().take_echo(path, hash)`: it consumes the entry, so
-    /// it is asked once per file, and a `true` answer skips the file because the save
-    /// path already submitted exactly these bytes at exactly this path.
+    /// it is asked once per file. A `true` answer says the save path submitted exactly
+    /// these bytes at exactly this path; the file is skipped if the row still holds
+    /// them, and indexed like any change if not.
     ///
     /// Call it with whatever the queue has accumulated (`WorkQueue::drain`) rather
     /// than once per path. It ends in one `flush`, so when it returns the changes are
@@ -242,7 +245,9 @@ impl Reconciler {
             self.health.set_round_phase(RoundPhase::Lookup);
             // A row this batch has removed is no row: the same bytes back are indexed.
             let known = known.filter(|_| !removed.contains(path));
-            match self.submit(source, parser, path, known.as_ref(), Some(is_echo))? {
+            // Nor can the row vouch for an echo while that removal may be queued.
+            let echo = (!removed.contains(path)).then_some(is_echo);
+            match self.submit(source, parser, path, known.as_ref(), echo)? {
                 Step::Gone { not_found: false } => {
                     // It exists and cannot be read now (permissions, a sharing
                     // violation, a symlink, a directory in its place). That is not a
@@ -505,6 +510,32 @@ impl Reconciler {
         Ok(outcome)
     }
 
+    /// Whether the row for `path` holds these bytes as this kind. `known`, the row as
+    /// the round first read it, answers for most; else the row is read again, and once
+    /// more after the writer has applied what is queued (architecture §3.2, task #406).
+    fn index_has(
+        &self,
+        path: &VaultPath,
+        known: Option<&Row>,
+        hash: &str,
+        kind: NoteKind,
+    ) -> Result<bool, IndexError> {
+        let holds = |row: Option<&Row>| row.is_some_and(|row| row.hash == hash && row.kind == kind);
+        if holds(known) {
+            return Ok(true);
+        }
+        // Each reader is closed at once, before the flush too (#389). The look before
+        // it spares a flush for each of many saves made since the round read its rows.
+        let look =
+            || -> Result<bool, IndexError> { Ok(holds(row(&*self.reader()?, path)?.as_ref())) };
+        if look()? {
+            return Ok(true);
+        }
+        self.health.set_round_phase(RoundPhase::Flush);
+        self.writer.flush()?;
+        look()
+    }
+
     /// Read one path and submit it if it is not already what the index holds.
     fn submit(
         &self,
@@ -539,7 +570,9 @@ impl Reconciler {
         let mut outcome = Outcome::default();
         // The echo is keyed by (path, hash): a copy of a just-saved note at another
         // path carries the same hash and does not match.
-        if is_echo.is_some_and(|is_echo| is_echo(path, hash)) {
+        if is_echo.is_some_and(|is_echo| is_echo(path, hash))
+            && self.index_has(path, known, &hash.to_hex(), loaded.meta.kind)?
+        {
             outcome.unchanged = 1;
             return Ok(Step::Done(outcome));
         }

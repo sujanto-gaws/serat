@@ -8,7 +8,9 @@
 //! The set is keyed by the pair **(path, hash)**, and that is the whole design. A
 //! genuine external edit that writes the same bytes to the same path is then
 //! indistinguishable from our own write, and is correctly treated as a no-op —
-//! because it is one. The index already holds those bytes at that path. Keying by path
+//! if the index still holds those bytes at that path. An entry says what the save
+//! path submitted, not what the index has now, so the consumer asks the row as well
+//! (architecture §3.2, task #406). Keying by path
 //! alone would drop a real edit that landed in the same window, which is a lost
 //! update; keying by hash alone (as P0 did) would let a copy of a just-saved note to
 //! another path consume the entry and be skipped (code-reviewer-14).
@@ -20,8 +22,8 @@ use serat_core::{ContentHash, VaultPath};
 
 /// What an echo is keyed by: the path that was written and the hash it was given.
 /// Keyed by the pair (architecture 3.2, ruling of code-reviewer-14): the argument for
-/// suppressing, that the index already holds those bytes, is true only for the path
-/// the save wrote. By hash alone, `cp A.md B.md` right after a save of A would let B
+/// suppressing, that the save submitted those bytes to the index, is true only for
+/// the path the save wrote. By hash alone, `cp A.md B.md` right after a save of A would let B
 /// consume A's entry and be skipped.
 type Key = (VaultPath, ContentHash);
 
