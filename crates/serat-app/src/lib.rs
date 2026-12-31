@@ -727,6 +727,7 @@ pub fn run(startup: Arc<Startup>, boot: Boot) -> Result<ExitCode, Box<dyn std::e
             commands::request_external_diff,
             commands::rebase_buffer,
             commands::flush_ack,
+            commands::retry_index,
             commands::asset_info,
             commands::read_asset_range,
             commands::not_local_list,

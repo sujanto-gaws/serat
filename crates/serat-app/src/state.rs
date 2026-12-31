@@ -43,9 +43,9 @@ use crate::ipc::{
     KeybindingChange, KeybindingOverride, LinkResolution, MarkTreeArgs, NOT_LOCAL_LIST_MAX,
     NotLocalList, NotLocalListArgs, NoteAnchors, NoteBufferArgs, NotePathArgs, NoteWarnings,
     OpenVaultArgs, Patch, REFUSED_NAMES_CAP, ReadAssetRangeArgs, ReadFileArgs, RebaseBufferArgs,
-    RefusedName, ResolveLinksArgs, SavePatchArgs, SearchArgs, SearchOutcome, SetKeybindingArgs,
-    SetLivePreviewArgs, SetUiThemeArgs, SwitcherQueryArgs, SwitcherResults, ThemeSetting,
-    TreeStatus, TypeRegistry, UiSettings, VaultOpened, WriteFileArgs,
+    RefusedName, ResolveLinksArgs, RetryIndexArgs, SavePatchArgs, SearchArgs, SearchOutcome,
+    SetKeybindingArgs, SetLivePreviewArgs, SetUiThemeArgs, SwitcherQueryArgs, SwitcherResults,
+    ThemeSetting, TreeStatus, TypeRegistry, UiSettings, VaultOpened, WriteFileArgs,
 };
 use crate::settings::{MAX_BINDING_TEXT, Settings};
 use crate::startup::{self, PaintEvidenceRejected, Startup, WatcherOutcome};
@@ -482,6 +482,9 @@ pub(crate) struct OpenHooks {
     /// testable end to end on any runner.
     #[cfg(test)]
     pub(crate) platform: Option<serat_core::Platform>,
+    /// Open the vault as one whose root has no identity (task #394).
+    #[cfg(test)]
+    pub(crate) no_identity: bool,
     /// Paths the opened vault treats as online-only (ADR-0018 C9).
     #[cfg(test)]
     pub(crate) not_local: Option<Marked>,
@@ -977,6 +980,12 @@ impl AppState {
             }
             None => opened,
         };
+        #[cfg(test)]
+        let opened = if self.hooks.no_identity {
+            opened.without_identity()
+        } else {
+            opened
+        };
         let vault = Arc::new(opened);
         let root = vault.root().to_path_buf();
 
@@ -1116,6 +1125,7 @@ impl AppState {
             refreshing.index_changed();
         });
         opener.install_commit_observer(notifier.commit_observer());
+        opener.expect_folder(vault.identity());
 
         let epoch = crate::index::HandleEpoch::default();
         #[cfg(test)]
@@ -2786,7 +2796,7 @@ impl AppState {
     /// [`IpcError::VaultNotFound`] with no vault open; [`IpcError::Io`] if there is no
     /// index handle to rebuild (the open check has not produced one, or failed), or if
     /// the rebuild failed: the index is then still there and `Ready` when the file was
-    /// in use, and `Unavailable` for the rest of the session otherwise.
+    /// in use, and `Unavailable` otherwise, until [`AppState::retry_index`].
     pub fn rebuild_index(&self) -> Result<(), IpcError> {
         // TODO(S7, task #96): this runs `rebuild_in_place` on the caller's thread,
         // outside the index actor and `ActorCell`, so a close during it registers
@@ -2797,6 +2807,93 @@ impl AppState {
             &self.rebuild_parts()?,
             crate::ipc::RebuildReason::UserRequested,
         )
+    }
+
+    /// `retry_index`: try an unavailable index again inside the open vault (task #394;
+    /// architecture §3.4, *Trying an unavailable index again*; FR-VLT-04, NFR-REL-01).
+    /// The vault, its id and the editor are left alone. Returns once the new actor is
+    /// started; how the try ends comes on `index://status`. Does nothing unless the
+    /// state is `Unavailable`. Waits for `opening`: not for the webview's thread.
+    ///
+    /// # Errors
+    ///
+    /// [`IpcError::VaultNotFound`] if `vault_id` is not the open vault's.
+    pub fn retry_index(&self, args: &RetryIndexArgs) -> Result<(), IpcError> {
+        self.retry_index_with(args, SeratIndexOpen::default())
+    }
+
+    /// [`AppState::retry_index`] with the open check injected.
+    pub(crate) fn retry_index_with<O: IndexOpen>(
+        &self,
+        args: &RetryIndexArgs,
+        mut opener: O,
+    ) -> Result<(), IpcError> {
+        let _opening = self.lock_opening();
+        // Cloned out, so that the open-vault lock is not held while anything is published.
+        let (vault, publisher, cell, slot, search, indexer, extraction, watch) = {
+            let guard = self.open_lock();
+            let open = guard
+                .as_ref()
+                .filter(|open| open.publisher.vault_id() == args.vault_id)
+                .ok_or_else(Self::not_open)?;
+            (
+                Arc::clone(&open.vault),
+                Arc::clone(&open.publisher),
+                Arc::clone(&open.index),
+                Arc::clone(&open.index_handle),
+                Arc::clone(&open.search),
+                Arc::clone(&open.indexer),
+                Arc::clone(&open.extraction),
+                open.walk.rewatch(),
+            )
+        };
+        if !matches!(publisher.status().state, IndexState::Unavailable { .. }) {
+            return Ok(());
+        }
+        // The old actor published that as its last work, so this does not wait. Were it
+        // still there past the deadline, the index lock would keep the new one out.
+        let old = cell.lock().actor.take();
+        if let Some(mut actor) = old {
+            actor.join_or_register(self.actor_deadline, vault.identity(), &self.detached);
+        }
+        // A search that began before the failure may have left its connection here.
+        search.close();
+        // A rebuild that failed at run time left the queue paused.
+        extraction.resume();
+        watch.ask();
+        // Whatever changed while there was no index is found by comparing everything.
+        indexer.owe_rescan();
+        publisher.publish(IndexState::Opening { reason: None });
+        // After `Opening`: this sends the status again, and it described the old index.
+        publisher.set_check_problems(None);
+        // A rebuild commits in bulk and announces nothing.
+        let notifier = Arc::downgrade(indexer.notifier());
+        publisher.once_ready(move || {
+            if let Some(notifier) = notifier.upgrade() {
+                notifier.changed();
+            }
+        });
+        opener.install_commit_observer(indexer.notifier().commit_observer());
+        opener.expect_folder(vault.identity());
+        let root = vault.root().to_path_buf();
+        let index_dir = index_dir_for(&root);
+        let installed = cell.install(|| {
+            IndexActor::spawn_into(
+                slot,
+                Arc::clone(&publisher),
+                opener,
+                root,
+                index_dir.clone(),
+                Arc::clone(&search.epoch),
+            )
+        });
+        if let Err(err) = installed {
+            publisher.publish(IndexState::Unavailable {
+                message: format!("could not start the index thread: {err}"),
+                path: index_dir.display().to_string(),
+            });
+        }
+        Ok(())
     }
 
     fn rebuild_parts(&self) -> Result<RebuildParts, IpcError> {
@@ -3103,7 +3200,7 @@ fn rebuild_open_index(
         }
         Err(serat_index::RebuildFailed { error: err, .. }) => {
             // No handle is left (rebuild_in_place's contract): the index is
-            // unavailable for the rest of the session and the vault stays editable.
+            // unavailable until the user asks for another try, and the vault stays editable.
             search.resume();
             // No queue will run again, so nothing is said of extraction.
             publisher.clear_extraction();
@@ -8542,3 +8639,5 @@ mod tests {
 mod hydrate_tests;
 #[cfg(test)]
 mod not_local_tests;
+#[cfg(test)]
+mod retry_tests;

@@ -21,9 +21,9 @@ use crate::ipc::{
     IndexRead, IndexStatus, IpcError, LinkResolution, MarkTreeArgs, NotLocalList, NotLocalListArgs,
     NoteAnchors, NoteBufferArgs, NotePathArgs, NoteWarnings, OpenVaultArgs, Patch, QueryAnswer,
     QueryArgs, ReadAssetRangeArgs, ReadFileArgs, RebaseBufferArgs, RefusedName, ResolveLinksArgs,
-    SavePatchArgs, SearchArgs, SearchOutcome, SetKeybindingArgs, SetLivePreviewArgs,
-    SetUiThemeArgs, SwitcherQueryArgs, SwitcherResults, TreeMessage, TypeRegistry, UiSettings,
-    VaultOpened, WriteFileArgs,
+    RetryIndexArgs, SavePatchArgs, SearchArgs, SearchOutcome, SetKeybindingArgs,
+    SetLivePreviewArgs, SetUiThemeArgs, SwitcherQueryArgs, SwitcherResults, TreeMessage,
+    TypeRegistry, UiSettings, VaultOpened, WriteFileArgs,
 };
 use crate::offload;
 use crate::startup;
@@ -392,6 +392,21 @@ pub async fn save_patch(
     args: SavePatchArgs,
 ) -> Result<FileWritten, IpcError> {
     state.save_patch_off_thread(args).await
+}
+
+/// `retry_index(args) -> Result<(), IpcError>`
+///
+/// Try an unavailable index again inside the open vault (task #394).
+///
+/// # Errors
+///
+/// As [`AppState::retry_index`].
+#[tauri::command]
+pub async fn retry_index(
+    state: State<'_, Arc<AppState>>,
+    args: RetryIndexArgs,
+) -> Result<(), IpcError> {
+    state.retry_index_off_thread(args).await
 }
 
 /// `flush_ack(args)`: the editor has submitted what it had pending; ends the bounded

@@ -168,7 +168,6 @@ fn a_lock_held_past_the_bound_ends_in_unavailable_with_the_waited_text() {
         IndexState::Unavailable { message, .. } => {
             assert_eq!(message, &held_gave_up_message(Duration::from_millis(300)));
             assert!(message.contains("after waiting"), "{message}");
-            assert!(message.contains("You can keep editing."), "{message}");
         }
         other => panic!("expected Unavailable, got {other:?}"),
     }
@@ -208,8 +207,6 @@ fn retiring_during_the_wait_ends_it_and_emits_nothing_more() {
 fn the_wording_past_the_default_bound_is_the_ratified_text_verbatim() {
     assert_eq!(
         held_gave_up_message(crate::index::HELD_RETRY_BOUND),
-        "Another Serat session still has this vault's index open after waiting 60 seconds. \
-         Search and queries are unavailable until you reopen the vault after that session \
-         ends. You can keep editing."
+        "Another Serat session still had this vault's index open after waiting 60 seconds."
     );
 }

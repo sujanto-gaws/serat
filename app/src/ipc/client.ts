@@ -47,6 +47,7 @@ import type { NoteAnchors } from "./generated/NoteAnchors";
 import type { NotePathArgs } from "./generated/NotePathArgs";
 import type { ResolveLinksArgs } from "./generated/ResolveLinksArgs";
 import type { RefusedName } from "./generated/RefusedName";
+import type { RetryIndexArgs } from "./generated/RetryIndexArgs";
 import type { SearchArgs } from "./generated/SearchArgs";
 import type { SearchOutcome } from "./generated/SearchOutcome";
 import type { SetKeybindingArgs } from "./generated/SetKeybindingArgs";
@@ -356,6 +357,15 @@ export function requestExternalDiff(args: NoteBufferArgs): Promise<ExternalChang
 /** `rebase_buffer`: *Keep mine* — patches from the disk text to the buffer, in disk coordinates. */
 export function rebaseBuffer(args: RebaseBufferArgs): Promise<Patch[]> {
   return invoke("rebase_buffer", { args });
+}
+
+/**
+ * `retry_index`: try an unavailable index again inside the open vault (#394). Resolves
+ * once the try has started, or if there was nothing to do; how it ends arrives on
+ * `index://status`, `opening` first. Rejects only with `vault_not_found`.
+ */
+export function retryIndex(args: RetryIndexArgs): Promise<void> {
+  return invoke("retry_index", { args });
 }
 
 /**
