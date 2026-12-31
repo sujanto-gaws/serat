@@ -2219,7 +2219,7 @@ Designed in P1 (task #5). Saving and reconciliation are ADR-0016 and §3.3. Ever
 
 **Subpaths.** `#Heading` matches a heading of the target case-insensitively; `#A#B` matches `B` under `A`; `#^id` matches `blocks.block_ref`; `[[#Heading]]` targets the current note. `|text` is display text only. An unresolved link renders as unresolved and is never "fixed" in the file.
 
-**Ruling (task #415, 2026-12-31; not built): the index and the editor read a link the same way.** Serves FR-NAV-01, FR-NAV-04, FR-EDT-02, FR-EDT-03, FR-EDT-04, NFR-CMP-01 and US-03; ADR-0002, ADR-0006, ADR-0021. Each row was run at adc67c5 (#397), through `CommonMarkParser` and through the editor's own Lezer setup. For the last row, what was run in the editor is that it turns a lone CR into an ordinary line ending, not how it draws the properties.
+**Ruling (task #415, 2026-12-31; not built): the index and the editor read a link the same way.** Serves FR-NAV-01, FR-NAV-04, FR-EDT-02, FR-EDT-03, FR-EDT-04, FR-STR-04, NFR-CMP-01 and US-03; ADR-0002, ADR-0006, ADR-0021. Each row was run at adc67c5 (#397), through `CommonMarkParser` and through the editor's own Lezer setup. For the last row, what was run in the editor is that it turns a lone CR into an ordinary line ending, not how it draws the properties.
 
 | Text | Index today | Editor today | Ruled | Who changes |
 |---|---|---|---|---|
@@ -2239,6 +2239,7 @@ Designed in P1 (task #5). Saving and reconciliation are ADR-0016 and §3.3. Ever
 - **`\[[a]]`: the escape wins,** as CommonMark has it.
   - *Today:* the user sees text, and `a` lists a backlink from it. In the same way `\#tag` is counted as a tag, and `\![[a]]` as an embed where the editor has a link.
   - *Rule:* a backslash before ASCII punctuation makes that character text, for links, embeds and tags alike. `\\[[a]]` stays a link.
+  - *Embeds:* in `\![[a]]` the backslash makes only the `!` text, so it is a link to `a` that is not an embed. In `!\[[a]]` the first `[` is text, so it is neither. The editor and the split preview read both so today.
 - **`[[a^x]]`: without a `#`, the first `^` starts a block id.** PRD v1.30 has it so (FR-EDT-03, FR-EDT-04): Serat writes `[[note#^abc]]`, and still reads `[[note^abc]]` as a link to the block, in the index and the editor alike, because its own completion has written that form. `resolve_links` already reads it so.
   - *Today:* the editor's own completion writes it. `[[Alpha^` offers the block ids of `Alpha` and inserts `[[Alpha^b1]]`. The link is drawn as resolved and opens, but it is missing from the backlinks of `Alpha`.
   - *Cost:* a note whose name has a `^` can no longer be linked by that name. The editor cannot link it today either.
@@ -2247,7 +2248,8 @@ Designed in P1 (task #5). Saving and reconciliation are ADR-0016 and §3.3. Ever
 - **A link or tag in inline HTML is not one.**
   - *Why:* the index already skips a comment that stands on lines of its own, and inline fields already skip inline tags (FR-STR-04). Only a comment or a tag inside a paragraph is read.
   - *Today:* a commented-out link is a backlink, and `<a href="x#top">` gives the note a tag `top`.
-  - *Limit:* where the parser library gives a wrong place for the tag, nothing is skipped and the note is read as today (step 3 of the brief).
+  - *Fields too:* behind a comment over several lines, a real `[k:: v]` can be missing from the index today, because the same wrong end hides it (step 3 of the brief; FR-STR-04).
+  - *Limit:* where the parser library gives a wrong start for the tag, as it can after a tab, or changes its text, as for `\|` in a table cell, nothing is skipped, and a link, tag or field inside it is read.
   - *Not affected:* text between two tags (`<b>[[a]]</b>`), and a comment that is never closed. The split preview shows raw HTML as text (T-09), and links in it stay links there.
 - **Frontmatter with lone CRs stays unread.**
   - *Today:* the editor shows properties. The index has a rule and a heading instead, so the note has no type, no fields, and the wrong title. Its links are found, and nothing in the file is lost.
@@ -2257,12 +2259,25 @@ Designed in P1 (task #5). Saving and reconciliation are ADR-0016 and §3.3. Ever
 
 1. `wikilinks.rs`, `scan`: after the excluded ranges and before `#`, `[` and `!`, a `\` followed by ASCII punctuation skips both bytes. This holds for the frontmatter pass too.
 2. `wikilinks.rs`, `split_target`: with no `#`, cut at the first `^` and trim the end of the note. With a `#`, nothing changes: `[[a^x#b]]` is note `a^x` on both sides.
-3. `lib.rs`: the range of `NodeValue::HtmlInline` joins what links and tags skip, in `Regions::collect` and in `footnote_code`, **but only if the file's bytes at that range are the node's own text**, compared without line endings, indentation and the `>` of a quote. Otherwise nothing is skipped, which is today's reading. comrak's inline positions are off on some lines that tabs indent, and a range taken on trust there hides a real link behind the tag. In a grid of 1,296 notes with tabs and spaces mixed, in lists, quotes and footnotes, with LF and CRLF, the unchecked range lost a link or tag in 100. The checked one lost none, and left 144 with the content of the tag still read, as today. Losing a real link is the worse of the two.
+3. `lib.rs`: the range of `NodeValue::HtmlInline` joins what links and tags skip, in `Regions::collect` and in `footnote_code`, **but its end is found from the node's own text, and comrak's end is not used** (widened 2026-12-31, while version 20 is open).
+   - *The rule:* from comrak's start, the file must hold the node's text byte for byte. At each line ending of that text, the file's LF or CRLF and then any spaces, tabs and `>` are passed over, and leading ones in the text's own line too. The range ends where the text ends. At the first difference there is no range and nothing is skipped.
+   - *Fields use the same range:* `regions.inline_code` takes it in place of comrak's, and nothing if there is none.
+   - *Why comrak's range is not enough:* its start is off on some lines that tabs indent. Its end is off when a tag runs over lines with different indentation and starts below the paragraph's first line, which needs no tabs: `p`, then `q <!-- x`, then `  [[a]] -->`.
+   - *Why this hides no real link:* everything skipped has been compared with the tag's own text. If comrak's start is wrong, the comparison fails, unless the very same tag stands there.
+   - *Tried* on 42,219 random notes with inline HTML, in lists and quotes, with spaces and tabs, LF and CRLF, against comrak's own HTML:
+
+     | Range | Real links lost | Links inside a tag still read |
+     |---|---|---|
+     | comrak's, unchecked | 83 | 0 |
+     | comrak's, only if it holds the text (as built in 97c0753) | 0 | 1,301 |
+     | as ruled here | 0 | 99 |
+
+     Ordinary notes with a comment or tag over two or three lines, in seven kinds of container, are all read right with the rule; as built, four of the nine shapes tried were not. The few of the remaining 99 that were looked at have a tab before the tag. Fields were not in the random notes: they were tried on eight notes by hand, where comrak's range lost a real field in five and the rule in none.
 4. `crates/serat-sq/src/check.rs`, `target`: the same cut as in 2, so that `[[a^x]]` in a query names `a`. This needs no version.
 
 *Tests:*
 - In `wikilinks.rs`, a table: `\[[a]]`, `\![[a]]`, `!\[[a]]` and `\#t` against `\\[[a]]`; `x\|[[a]]` in a table cell is still a link; `[[a^x]]`, `[[a ^x]]`, `[[a^x|al]]`, `[[^x]]`, `[[a#b^x]]` and `[[a^x#b]]`; `[[a [[b]]` gives `b` (true today, pinned here).
-- In serat-parse: a comment and a tag in a paragraph, in a table cell, in a footnote and over two lines, each with a link and a tag inside and a link right behind; `<b>[[a]]</b>` is still a link. Two notes where the position is off: `"- item\n\t- a\n\tb <b>[[d]]</b>\n"` keeps `d`, and `"- item\n\t- a\n\tb <b>x</b> [[d]] #t\n"` keeps `d` and `t`. Both are found today.
+- In serat-parse: a comment and a tag in a paragraph, in a table cell, in a footnote and over two lines, each with a link and a tag inside and a link right behind; `<b>[[a]]</b>` is still a link. The nine shapes of a tag over lines (from the first and from the second line of a paragraph, with even and uneven indentation), each in a paragraph, a list, a task, a nested list and a quote, with a field behind the tag as well as a link: `p\n  q <!-- x\n[[no]] --> [[b]] [k:: v]` gives `b` and `k`. Random notes with inline HTML, held against comrak's HTML as `tab_notes.rs` does for code: no link outside a tag may be missing. Two notes where the start is off: `"- item\n\t- a\n\tb <b>[[d]]</b>\n"` keeps `d`, and `"- item\n\t- a\n\tb <b>x</b> [[d]] #t\n"` keeps `d` and `t`. Both are found today.
 - In `bench/compat/corpus/links/`, a new `link-reading.md` with the lines of the table above but the last, read by both `compat_links.rs`. In serat-index, `[[note^block1]]` resolves to the note and fills `dst_block_ref`.
 - The set of notes behind the version 20 hash (§3.1.2) gains that note.
 - The benchmark vault writes only the `#^` form and no inline HTML, so its counts should not move.
