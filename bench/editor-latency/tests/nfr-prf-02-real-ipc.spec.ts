@@ -197,7 +197,14 @@ function buildIdentity(): string {
   }
   const bridge = createHash("sha256").update(fs.readFileSync(bridgePath())).digest("hex");
   const here = path.dirname(new URL(import.meta.url).pathname);
-  const git = (...args: string[]) => execFileSync("git", ["-C", here, ...args], { encoding: "utf8" }).trim();
+  // A checkout git cannot read must not stop the run before its figures are printed.
+  const git = (...args: string[]) => {
+    try {
+      return execFileSync("git", ["-C", here, ...args], { encoding: "utf8" }).trim();
+    } catch {
+      return "unknown";
+    }
+  };
   const changed = git("status", "--porcelain", "--untracked-files=no") ? " with uncommitted changes" : "";
   return `bench bundle sha256=${bundle.digest("hex")}, bridge sha256=${bridge}, checkout=${git("rev-parse", "HEAD")}${changed}`;
 }
@@ -268,20 +275,21 @@ for (const [arm, title] of [["open", "backlinks pane open"], ["closed", "backlin
         const saves = count("save_patch") - refused;
         saved.push(saves);
         const refusedQueries = count("query.refused");
-        expect(await page.evaluate(() => (window as any).__eventsError as string | null), "the delivery of index://changed to the page").toBeNull();
+        expect.soft(await page.evaluate(() => (window as any).__eventsError as string | null), "the delivery of index://changed to the page").toBeNull();
         const refusedReads = count("backlinks.refused");
         const reads = count("backlinks") - refusedReads;
         readsSeen.push(count("backlinks"));
         reruns.push({ events, answered: arm === "open" ? reads : count("query") - refusedQueries });
-        if (pane === "open") await expect(page.locator(".pane-context"), "the pane still shows the whole list").toContainText(String(INBOUND));
+        if (pane === "open") await expect.soft(page.locator(".pane-context"), "the pane still shows the whole list").toContainText(String(INBOUND));
+        // Soft, these and the two below: a failure still fails the test, after the figures line is printed.
         if (arm === "query") {
-          await expect(page.locator(`[data-testid="serat-editor"] .serat-query table[aria-rowcount="${QUERY_ROWS + 1}"]`), "the table is still on screen after the typing").toBeInViewport();
+          await expect.soft(page.locator(`[data-testid="serat-editor"] .serat-query table[aria-rowcount="${QUERY_ROWS + 1}"]`), "the table is still on screen after the typing").toBeInViewport();
         }
         // Everything typed must end up on disk, where it was typed.
         const caret = lines.slice(0, at).reduce((sum, l) => sum + l.length + 1, 0) + lines[at].length;
         const expected = text.slice(0, caret) + "x".repeat(SUBJECT_KEYS) + text.slice(caret);
-        await expect.poll(async () => (await invoke<{ text: string }>(bridge, "read_file", { path: NOTE })).text === expected, { message: "the note on disk holds the typed text", timeout: 15_000 }).toBe(true);
-        if (saves > 1) expect(events, "the saves' index://changed reached the page").toBeGreaterThan(0);
+        await expect.configure({ soft: true }).poll(async () => (await invoke<{ text: string }>(bridge, "read_file", { path: NOTE })).text === expected, { message: "the note on disk holds the typed text", timeout: 15_000 }).toBe(true);
+        if (saves > 1) expect.soft(events, "the saves' index://changed reached the page").toBeGreaterThan(0);
         verdicts.push(summary.verdict);
         const on = percentOnTime(scores);
         worst = Math.min(worst, on);

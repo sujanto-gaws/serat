@@ -46,12 +46,40 @@ const BEFORE_DUE_MS = 175;
 /** A trial aimed just before a save must lose nearly the whole interval between saves. */
 const SHORT_OF_INTERVAL_MS = 500;
 const ONLY = option("only", undefined);
+/** Printed with a note beyond this: a send that long after its oldest character, or a key that
+ * waited that long for the page. Neither is a verdict; both are to be explained. */
+const EXPLAIN_SEND_AGE_MS = ALLOWANCE_MS;
+const EXPLAIN_KEY_DELAY_MS = RESOLUTION_MS;
 const PORT = 4444;
 const URL_ = `http://127.0.0.1:${PORT}`;
 const HEAD = "# Typing\n\n";
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const token = (i) => `t${String(i).padStart(5, "0")} `;
+
+// --- what is measured ----------------------------------------------------------------------------
+
+/** What of `typed` the note holds after the kill. `body` is what follows the heading, or null if the
+ * note is gone. `keyTimes[n]` is when character n of `typed` reached the page. The loss is the age,
+ * at the kill, of the oldest character that is not on disk. */
+function lossOf(body, typed, keyTimes, at) {
+  const whole = body !== null && typed.startsWith(body);
+  const kept = whole ? body.length : 0;
+  const lossMs = kept < typed.length ? Math.max(0, at - (keyTimes[kept] ?? keyTimes[0] ?? at)) : 0;
+  return { whole, kept, lossMs };
+}
+
+/** For each save, how old the oldest character the save before it did not take was when this one was
+ * sent; the largest of them. This shows every save cycle, not only the one the kill fell in. A key
+ * in the same millisecond as a send is counted as not taken, which can only read older. */
+function oldestAtSend(keyTimes, saves) {
+  let worst = 0;
+  for (let k = 0; k < saves.length; k += 1) {
+    const oldest = keyTimes.find((time) => k === 0 || time >= saves[k - 1].from);
+    if (oldest !== undefined && oldest <= saves[k].from) worst = Math.max(worst, saves[k].from - oldest);
+  }
+  return worst;
+}
 
 // --- the judging rules ---------------------------------------------------------------------------
 
@@ -70,6 +98,7 @@ function judge(r) {
   // The control must also show that a save is seen, or the save columns mean nothing.
   if (r.control && r.saves === 0) reasons.push("no save seen");
   // A process that lived on may have saved after the reading, which hides loss.
+  if (r.survivors === null) reasons.push("the processes could not be listed after the kill");
   if (r.survivors) reasons.push(`${r.survivors} processes outlived the kill`);
   if (r.beforeDue) {
     if (r.intervalMs === undefined) reasons.push("no two saves to take the interval from");
@@ -116,6 +145,7 @@ function selfTest() {
     ["a long key gap must not hide a loss over the bound", { maxGapMs: 1200, lossMs: 5000 }, "FAIL"],
     ["tokens not timed in the page cannot pass", { timed: false }, "INVALID"],
     ["a process that outlived the kill", { survivors: 1 }, "INVALID"],
+    ["processes that could not be listed", { survivors: null }, "INVALID"],
     ["a kill just before a save is due", { beforeDue: true, intervalMs: 1900, lossMs: 1700 }, "pass"],
     ["another save landed before the kill", { beforeDue: true, intervalMs: 1900, lossMs: 1700, anotherSave: true }, "INVALID"],
     ["the kill came just after the save", { beforeDue: true, intervalMs: 1900, lossMs: 200 }, "INVALID"],
@@ -127,11 +157,34 @@ function selfTest() {
     const judged = judge({ ...good, ...change });
     return (judged.verdict === "pass" ? worded(judged) : judged.verdict) !== want;
   });
+  // The loss clock, on three tokens whose every key time is known: character n at 1000 + 40 n,
+  // with 500 ms more before the second token.
+  const typed = "t00000 t00001 t00002 ";
+  const times = [...typed].map((_, n) => 1000 + 40 * n + (n >= 7 ? 500 : 0));
+  const clock = [
+    ["a token cut by a save is timed from its first missing character", typed.slice(0, 10), 3000 - 1900],
+    ["a whole missing token", typed.slice(0, 14), 3000 - 2060],
+    ["a save that ends exactly between two tokens", typed.slice(0, 7), 3000 - 1780],
+    ["only the last character missing", typed.slice(0, 20), 3000 - 2300],
+    ["nothing missing", typed, 0],
+  ];
+  for (const [name, body, lossMs] of clock) {
+    const measured = lossOf(body, typed, times, 3000);
+    if (!measured.whole || measured.lossMs !== lossMs) wrong.push([name]);
+  }
+  const gone = lossOf(null, typed, times, 3000);
+  const torn = lossOf("t00000 x", typed, times, 3000);
+  if (gone.whole || gone.lossMs !== 2000 || judge({ ...good, ...gone }).verdict !== "FAIL") wrong.push(["a note that is gone"]);
+  if (torn.whole) wrong.push(["a note that is not a prefix"]);
+  // Sends at 2800 and 3600: the first takes every key up to it, the second must reach back to the
+  // first key after 2800.
+  const sends = oldestAtSend([1000, 1100, 2900, 3000], [{ from: 2800 }, { from: 3600 }]);
+  if (sends !== 1800 || oldestAtSend([1000, 2900], [{ from: 2800 }, { from: 5100 }]) !== 2200) wrong.push(["the age at a send"]);
   const slow = worded(judge({ ...good, longestSaveMs: 10000, inProgressMs: 10000, lossMs: 12000 }));
   if (slow !== `INVALID: a save over ${MAX_SAVE_MS} ms; 12000 ms of typing lost`) wrong.push(["the loss beside a slow save"]);
   if (exitCode(["pass", "INVALID", "FAIL"]) !== 1 || exitCode(["pass", "INVALID"]) !== 2) wrong.push(["exit codes"]);
   if (wrong.length) throw new Error(`the judging rules are wrong: ${wrong.map(([name]) => name).join("; ")}`);
-  return cases.length;
+  return cases.length + clock.length + 3;
 }
 
 // --- processes: only descendants of the driver this script started ------------------------------
@@ -242,6 +295,8 @@ async function signal(tree, kind) {
 /** Which of `tree` are still running. A dead process its parent has not collected is not. */
 async function survivorsOf(tree) {
   const all = await processes();
+  // A list without this script is no list: it would read as "nothing left".
+  if (!all.some((p) => p.pid === process.pid)) return null;
   return tree.filter(({ pid, born }) => all.some((p) => p.pid === pid && p.born === born && p.state !== "Z"));
 }
 
@@ -270,12 +325,17 @@ const press = (text) => [...text].flatMap((c) => [{ type: "keyDown", value: c },
 /** The editor is inside a shadow root (CodeMirrorEditor.vue). */
 const CONTENT = `document.querySelector(".cm-editor-host")?.shadowRoot?.querySelector(".cm-content")`;
 
-/** Records, in the page and on the same clock as this script, when each token reached the editor
- * (the keydown of its "t") and when each save began and was answered. The save is watched at
- * `fetch`, which carries Tauri's calls; `__TAURI_INTERNALS__.invoke` cannot be replaced. */
+/** Records, in the page and on the same clock as this script, when each character reached the
+ * editor (its `keydown`), how long the longest one waited for the page, and when each save began and
+ * was answered. The save is watched at `fetch`, which carries Tauri's calls;
+ * `__TAURI_INTERNALS__.invoke` cannot be replaced. */
 const WATCH = `
-  const seen = (window.__tc198 = { keys: [], saves: [] });
-  ${CONTENT}.addEventListener("keydown", (e) => e.key === "t" && seen.keys.push(Date.now()), true);
+  const seen = (window.__tc198 = { keys: [], saves: [], delayMs: 0 });
+  ${CONTENT}.addEventListener("keydown", (e) => {
+    if (e.key.length !== 1) return;
+    seen.keys.push(Date.now());
+    seen.delayMs = Math.max(seen.delayMs, Math.round(performance.now() - e.timeStamp));
+  }, true);
   const fetch = window.fetch;
   window.fetch = function (input, ...rest) {
     const answer = fetch.call(this, input, ...rest);
@@ -288,6 +348,25 @@ const WATCH = `
   };`;
 
 // --- one trial -----------------------------------------------------------------------------------
+
+/** The note's modification time, or undefined while it is not there. */
+function modified(path) {
+  try {
+    return statSync(path).mtimeMs;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The note's text, or null if it is gone: after a kill that is the worst result, not an error. */
+function textOf(path) {
+  try {
+    return readFileSync(path, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  }
+}
 
 async function trial(plan) {
   const home = mkdtempSync(join(tmpdir(), "tc198-"));
@@ -357,10 +436,11 @@ async function trial(plan) {
     const start = Date.now();
     /** The note's modification times, one for each save that landed, watched apart from the typing. */
     const landings = [];
-    let written = statSync(note).mtimeMs;
+    let written = modified(note);
     watch = setInterval(() => {
-      const now = statSync(note).mtimeMs;
-      if (now !== written) landings.push((written = now));
+      const now = modified(note);
+      // Missing for a moment (a file being replaced): look again on the next tick.
+      if (now !== undefined && now !== written) landings.push((written = now));
     }, 5);
     const late = () => landings.filter((time) => time - start >= plan.atSave);
     let deadline;
@@ -389,7 +469,7 @@ async function trial(plan) {
       if (elapsed >= plan.atSave + 8000) break;
     }
     if (plan.pause) await sleep(plan.pause);
-    const { keys: typedAt, saves } = await script(session, "return window.__tc198");
+    const { keys: typedAt, saves, delayMs } = await script(session, "return window.__tc198");
     if (deadline !== undefined) await sleep(Math.max(0, deadline - Date.now()));
 
     const at = Date.now();
@@ -398,9 +478,9 @@ async function trial(plan) {
     if (plan.freeze) {
       await signal(tree, "suspend");
       signalMs = Date.now() - at;
-      const frozen = readFileSync(note, "utf8");
+      const frozen = textOf(note);
       await sleep(plan.freeze);
-      whileFrozen = frozen === readFileSync(note, "utf8");
+      whileFrozen = frozen === textOf(note);
     }
     await signal(tree, "kill");
     signalMs ??= Date.now() - at;
@@ -408,16 +488,17 @@ async function trial(plan) {
     clearInterval(watch);
     const survivors = (await survivorsOf(tree)).length;
 
-    // The page's own key times, with the last gap up to the kill (not after a deliberate pause).
-    const times = plan.pause ? typedAt : [...typedAt, at];
+    // The gap rule reads the start of each token, with the last gap up to the kill (not after a
+    // deliberate pause).
+    const starts = typedAt.filter((_, n) => n % token(0).length === 0);
+    const times = plan.pause ? starts : [...starts, at];
     const maxGap = Math.max(0, ...times.slice(1).map((t, i) => t - times[i]));
-    const text = readFileSync(note, "utf8");
+    const text = textOf(note);
     const typed = sent.map((_, i) => token(i)).join("");
-    const body = text.slice(HEAD.length);
     // The token in flight at the kill may have partly arrived; nothing after it was sent.
-    const whole = text.startsWith(HEAD) && typed.startsWith(body);
-    const kept = whole ? Math.floor(body.length / token(0).length) : 0;
-    const lossMs = kept < sent.length ? Math.max(0, at - (typedAt[kept] ?? sent[kept][0])) : 0;
+    const body = text?.startsWith(HEAD) ? text.slice(HEAD.length) : null;
+    const { whole, kept: keptChars, lossMs } = lossOf(body, typed, typedAt, at);
+    const kept = Math.floor(keptChars / token(0).length);
     // A save not yet answered at the kill was in progress for at least this long.
     const saveMs = Math.max(0, ...saves.map((s) => (s.to ?? at) - s.from));
     return {
@@ -425,17 +506,20 @@ async function trial(plan) {
       typedMs: at - start - (plan.pause ?? 0),
       tokens: sent.length,
       lost: sent.length - kept,
+      cutKept: keptChars % token(0).length,
+      oldestAtSendMs: oldestAtSend(typedAt, saves),
+      keyDelayMs: delayMs,
       lossMs,
       signalMs,
       survivors,
       beforeDue: plan.beforeDue === true,
       intervalMs,
-      anotherSave: lastLanding !== undefined && statSync(note).mtimeMs !== lastLanding,
+      anotherSave: lastLanding !== undefined && modified(note) !== lastLanding,
       dueInMs: deadline === undefined ? undefined : Math.round(deadline + BEFORE_DUE_MS - at),
       saves: saves.length,
       longestSaveMs: saveMs,
       inProgressMs: saves.filter((s) => s.to === undefined).map((s) => at - s.from)[0],
-      timed: typedAt.length === sent.length,
+      timed: typedAt.length === typed.length,
       maxGapMs: maxGap,
       whole,
       whileFrozen,
@@ -508,8 +592,8 @@ let code = 2;
 try {
   console.log(`TC-198  platform=${process.platform}  bound=${ALLOWANCE_MS} ms + save in progress at the kill (our addition, awaiting the owner) + ${RESOLUTION_MS} ms`);
   console.log(identity());
-  console.log("| trial | typed ms | tokens | lost | oldest lost, ms before | signal sent, ms later | bound ms | saves | longest save ms | save in progress at the kill, ms so far | ms between saves | killed ms before the next was due | max key gap ms | file | verdict |");
-  console.log("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+  console.log("| trial | typed ms | tokens | lost | chars kept of the cut token | oldest lost char, ms before | signal sent, ms later | bound ms | saves | longest save ms | save in progress at the kill, ms so far | ms between saves | killed ms before the next was due | max key gap ms | oldest char at a send, ms | longest keydown delay ms | file | verdict |");
+  console.log("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
   let processNames;
   for (const plan of chosen) {
     const r = { ...(await trial(plan)), control: plan.control === true };
@@ -517,7 +601,7 @@ try {
     verdicts.push(judged.verdict);
     processNames = r.processes;
     console.log(
-      `| ${r.name} | ${r.typedMs} | ${r.tokens} | ${r.lost} | ${r.lossMs} | ${r.signalMs} | ${judged.bound} | ${r.saves} | ${r.longestSaveMs} | ${r.inProgressMs ?? "none"} | ${r.intervalMs ?? "-"} | ${r.dueInMs ?? "-"} | ${r.maxGapMs} | ${r.whole ? "whole" : "TORN"} | ${worded(judged)} |`,
+      `| ${r.name} | ${r.typedMs} | ${r.tokens} | ${r.lost} | ${r.cutKept} | ${r.lossMs} | ${r.signalMs} | ${judged.bound} | ${r.saves} | ${r.longestSaveMs} | ${r.inProgressMs ?? "none"} | ${r.intervalMs ?? "-"} | ${r.dueInMs ?? "-"} | ${r.maxGapMs} | ${r.oldestAtSendMs}${r.oldestAtSendMs > EXPLAIN_SEND_AGE_MS ? " EXPLAIN" : ""} | ${r.keyDelayMs}${r.keyDelayMs > EXPLAIN_KEY_DELAY_MS ? " EXPLAIN" : ""} | ${r.whole ? "whole" : "TORN"} | ${worded(judged)} |`,
     );
   }
   console.log(`processes killed: ${processNames}`);
