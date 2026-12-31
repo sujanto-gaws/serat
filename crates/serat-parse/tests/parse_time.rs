@@ -24,8 +24,20 @@ fn a_note_of_a_megabyte_parses_in_proportion_to_its_size() {
     let (open, close) = ("![[x](u)", "](u)");
     let levels = BYTES / (open.len() + close.len());
     let nested = format!("{}{}\n", open.repeat(levels), close.repeat(levels));
+    // Footnotes with names of their own, referred to or not, which a note with one is
+    // parsed a second time for (#409).
+    let mut footnotes = String::new();
+    for n in 0.. {
+        if footnotes.len() >= BYTES {
+            break;
+        }
+        footnotes.push_str(&format!(
+            "a[^{n}] `#c`\n\n[^{n}]: `#d` #e\n\n[^u{n}]: `#f`\n\n"
+        ));
+    }
     let path = VaultPath::new("note.md").expect("path");
-    for (name, text) in repeated.into_iter().chain([("nested images", nested)]) {
+    let shaped = [("nested images", nested), ("footnotes", footnotes)];
+    for (name, text) in repeated.into_iter().chain(shaped) {
         let started = Instant::now();
         let parsed = CommonMarkParser::new()
             .parse(&path, text.as_bytes())

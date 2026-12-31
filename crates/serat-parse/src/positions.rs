@@ -21,7 +21,19 @@ use crate::options;
 
 /// Parse `text`.
 pub(crate) fn parse<'a>(arena: &'a Arena<'a>, text: &str) -> Node<'a> {
-    let root = parse_definitions(arena, text);
+    placed(arena, text, options())
+}
+
+/// Parse `text` with every footnote definition left where it is written, the
+/// unreferenced ones too, which [`parse`]'s tree does not hold (#409).
+pub(crate) fn parse_keeping_footnotes<'a>(arena: &'a Arena<'a>, text: &str) -> Node<'a> {
+    let mut keeping = options();
+    keeping.parse.leave_footnote_definitions = true;
+    placed(arena, text, keeping)
+}
+
+fn placed<'a>(arena: &'a Arena<'a>, text: &str, options: Options<'static>) -> Node<'a> {
+    let root = parse_definitions(arena, text, options);
     // No table without a delimiter row, and no delimiter row without a `-`.
     if text.contains('|') || text.contains('-') {
         place_tables(root, text);
@@ -86,8 +98,12 @@ fn place_tables(root: Node<'_>, text: &str) {
     }
 }
 
-fn parse_definitions<'a>(arena: &'a Arena<'a>, text: &str) -> Node<'a> {
-    let root = parse_document(arena, text, &options());
+fn parse_definitions<'a>(
+    arena: &'a Arena<'a>,
+    text: &str,
+    mut with_references: Options<'static>,
+) -> Node<'a> {
+    let root = parse_document(arena, text, &with_references);
     // Only a paragraph that opens with `[` can have had anything stripped.
     if !text.contains("]:") {
         return root;
@@ -148,7 +164,6 @@ fn parse_definitions<'a>(arena: &'a Arena<'a>, text: &str) -> Node<'a> {
         return root;
     }
 
-    let mut with_references = options();
     with_references.parse.broken_link_callback =
         Some(references(definitions.iter().map(String::as_str)));
     let root = parse_document(arena, &filled.concat(), &with_references);
