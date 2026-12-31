@@ -1186,13 +1186,17 @@ pub const TYPE_REGISTRY_COMMAND: &str = "type_registry";
 #[ts(export)]
 pub struct TypeRegistry {
     /// By name, in byte order. A name whose type notes declare nothing usable is not
-    /// here.
+    /// here, nor is one that `truncated` is about.
     pub types: Vec<TypeDeclaration>,
-    /// The answer stopped at 256 KiB. Counted are the UTF-8 bytes of names, values and
-    /// defaults, plus 64 for each type and each field and 8 for each value and each
-    /// default item, so that empty strings are bounded too. It stops between types: a
-    /// type is here whole or not at all, and one that is left out is treated as
-    /// undeclared. The core still enforces it on a write.
+    /// At least one type was left out, because the answer holds at most 256 KiB. Types
+    /// are taken in the order of `types`; one that does not fit in what is left is
+    /// skipped, whatever its size, and a later one that fits is still here. A type is
+    /// here whole or not at all. One that is left out is treated as undeclared; the
+    /// core still enforces it on a write.
+    ///
+    /// Counted are the UTF-8 bytes of names, values and defaults, plus 64 for each type
+    /// and each field and 8 for each value and each default item, so that empty strings
+    /// are bounded too.
     pub truncated: bool,
 }
 
