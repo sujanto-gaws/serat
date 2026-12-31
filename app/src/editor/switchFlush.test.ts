@@ -269,3 +269,80 @@ describe("what counts as saved", () => {
     expect(h.ipc.savePatch).not.toHaveBeenCalled();
   });
 });
+
+// #428 met #390 and #392: a note that starts with a byte order mark keeps it first, and the caret behind it, on the
+// paths those tasks added or changed.
+describe("a note that starts with a byte order mark", () => {
+  const BOM = "\uFEFF";
+  const head = (h: ReturnType<typeof harness>) => h.view.state.selection.main.head;
+  const expectMarkKept = (h: ReturnType<typeof harness>, text: string) => {
+    expect(h.api.getText()).toBe(BOM + text);
+    expect(head(h)).toBeGreaterThanOrEqual(1);
+  };
+  /** Typed at the very start, as a key with the caret sent there would be. */
+  const typeAtStart = (h: ReturnType<typeof harness>, insert: string) => {
+    h.view.dispatch({ selection: { anchor: 0 } });
+    h.view.dispatch({ changes: { from: head(h), insert }, selection: { anchor: head(h) + insert.length }, userEvent: "input.type" });
+  };
+  const sent = (h: ReturnType<typeof harness>) => vi.mocked(h.ipc.savePatch).mock.calls.map(([a]) => a.patches);
+  const behindMark = (insert: string) => [{ from: { line: 0, col: 1 }, to: { line: 0, col: 1 }, insert }];
+
+  it("text typed while another vault is being picked is saved behind the mark", async () => {
+    const h = harness();
+    await h.open(`${BOM}one`);
+    typeAtStart(h, "X");
+    await h.close();
+    expect(h.acks()).toEqual([true]);
+    expect(sent(h)).toEqual([behindMark("X")]);
+    expectMarkKept(h, "Xone");
+  });
+
+  it("an external change that rewrites the start keeps the mark and the caret behind it", async () => {
+    const h = harness();
+    await h.open(`${BOM}one`);
+    await h.external({
+      ...changed("h2", "h0", 0, ""),
+      edits: [{ from: { line: 0, col: 0 }, to: { line: 0, col: 4 }, insert: `${BOM}theirs` }],
+    } as ExternalChange);
+    expectMarkKept(h, "theirs");
+    typeAtStart(h, "X");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(sent(h)).toEqual([behindMark("X")]);
+  });
+
+  it("an external change held during a refused switch keeps them after the cancel", async () => {
+    const h = harness();
+    await h.open(`${BOM}one`);
+    await h.close();
+    await h.external(changed("h2", "h0", 1, "Y"));
+    await h.cancel();
+    expectMarkKept(h, "Yone");
+  });
+
+  it("*Take theirs* keeps the mark and the caret behind it", async () => {
+    const h = harness({ readFile: vi.fn().mockResolvedValue({ path: "a.md", text: `${BOM}theirs`, hash: "h2", mtime_ms: 0 }) });
+    await h.open(`${BOM}one`);
+    typeAtStart(h, "X");
+    // Positions that are not in the base: a conflict with no edit script, so that the button reads the disk.
+    await h.external({ ...changed("h2", "h0", 0, "Y"), edits: [{ from: { line: 9, col: 0 }, to: { line: 9, col: 0 }, insert: "Y" }] } as ExternalChange);
+    h.view.dispatch({ selection: { anchor: 1 } });
+    await h.click("take-theirs");
+    expectMarkKept(h, "theirs");
+    typeAtStart(h, "Z");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(sent(h).at(-1)).toEqual(behindMark("Z"));
+  });
+
+  it("a note loaded again over its own last save (#392) keeps the mark", async () => {
+    const h = harness();
+    await h.open(`${BOM}one`);
+    typeAtStart(h, "X");
+    expect(await h.api.loadNote(`${BOM}one`, "a.md", "h0")).toBe(true); // read before the save it now makes
+    expectMarkKept(h, "Xone");
+    expect(sent(h)).toEqual([behindMark("X")]);
+    typeAtStart(h, "Y");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(sent(h).at(-1)).toEqual(behindMark("Y"));
+    expectMarkKept(h, "YXone");
+  });
+});
