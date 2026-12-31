@@ -44,9 +44,30 @@ No progress bar, no percentage, no spinner over the pane — index/build state b
 Non-Markdown files are listed exactly like notes, with a format-specific glyph (PDF, image, generic-file for anything else) and no special section — "attachments" are not a separate area of the tree, because segregating them would make the tree lie about where a file actually lives. An asset row shows no unsaved dot (it has no open-buffer concept) but does show the sidecar fold dot when paired (below).
 
 ### Insert link to attachment
-- **From the tree**: right-click, or `⇧F10`/Menu key for the keyboard-reachable context menu (see Keyboard map), or the palette/`⌘⇧L` command → `Insert link` — writes the shortest resolving form at the editor's cursor: `![[name.png]]` for an image or PDF, `[[name.ext]]` otherwise (architecture.md §7.4). Disabled (not hidden — greyed with a tooltip) when no note is focused in the editor.
+- **From the tree**: right-click, or `⇧F10`/Menu key for the keyboard-reachable context menu (see Keyboard map), or the palette/`⌘⇧L` command → `Insert link` — writes the shortest resolving form at the editor's cursor: `![[name.png]]` for an image or PDF, `[[name.ext]]` otherwise (architecture.md §7.4). Disabled (not hidden — greyed, *Why a menu item is greyed* below) when no note is focused in the editor. While a viewer, the online-only pane or the compare view covers the note it inserts nothing (`command-palette.md`, *While something covers the note*, #427).
 - **Drag**: dragging a tree row onto the editor inserts the same link form at the drop point. A drop target line (2px `accent-interactive`) shows the insertion point in the prose while dragging.
 - Feedback: a brief inline confirmation is unnecessary — the inserted link appearing in the editor *is* the confirmation (writing guidance: don't narrate what the user can already see happen).
+
+### Why a menu item is greyed (#427; NFR-USE-01, FR-NAV-06)
+
+A tooltip and an accessible description are not enough. The menu is opened and walked by keyboard, where no tooltip appears, so `↵` on a greyed item does nothing and says nothing.
+
+- `↵`, `Space` or a click on a greyed item shows its reason in a line at the foot of the menu, as the palette does (`command-palette.md`). The menu stays open. Moving to another item removes the line.
+- The line is `text-secondary` on the menu's ground (8.32 light, 7.60 dark), under a `border-hairline`, with `role="status"`. It wraps inside the menu's width and does not widen it.
+- **The menu never moves when the line appears.** It opens with room below it for its longest reason, so near the foot of the window it opens higher than the point asked for, and in a window too short for both it opens at the top. A gap below until the line fills it is preferred to items that move under the pointer.
+- The tooltip and the accessible description stay.
+- Because the reason is now read on screen, `Rename`, `Move to…` and `Move to trash` say: "Not available yet. Serat can't repair links, so renaming, moving or trashing a file would break them." It names no task or requirement.
+
+**The greyed look** (#429; NFR-USE-01, NFR-USE-02). The same as a greyed palette row (`command-palette.md`).
+
+| Greyed item | Label and shortcut | Light | Dark |
+|---|---|---|---|
+| At rest | `text-tertiary`, exempt from contrast as disabled | 3.25 | 6.32 |
+| Active (focus or pointer) | `text-secondary` on `bg-selected`, so it stays readable while it explains itself | 6.83 | 6.09 |
+
+An enabled label is `text-primary`: 17.65 light and 12.55 dark at rest. The step is much smaller in dark, where the two greys are close (`text-secondary` 7.60, `text-tertiary` 6.32 on the menu); no token changes for this.
+
+**A window shorter than the menu** (#429; NFR-USE-01). The menu scrolls inside the window with its scrollbar hidden, so its width does not change. A cut item is not cue enough, since an edge can fall between two items and nothing is cut. Where there is more above or below, that edge carries a 16px strip on the menu's ground with a centred chevron pointing that way, in `text-secondary` (8.32 light, 7.60 dark), as desktop menus do. It lies over the items and takes no room, so nothing moves when it comes or goes. It is `aria-hidden`, is not a button and a click on it does nothing; the wheel and the arrow keys scroll as they do now. The active item is always scrolled clear of it (`scroll-padding-block: 16px`).
 
 ## Paired presentation — sidecar folding (FR-BIN-03)
 
@@ -171,7 +192,7 @@ This table is a subset of the single authoritative binding set in `components.md
 
 ## Responsive rules
 
-- Below `breakpoint-compact` (720px), the tree becomes a flyover panel (toggled by a tree icon in the title bar) rather than a docked pane, and closes automatically after a selection is opened, returning focus to the editor.
+- Below `breakpoint-compact` (720px), the tree becomes a flyover panel (the `Files` button in the title bar) rather than a docked pane, and closes after a selection is opened, focusing what was opened (components.md, *Side panes in a small window*).
 - The tree pane never scrolls horizontally: long names truncate with an ellipsis and reveal the full name in a tooltip and in the row's `title` attribute.
 
 ## Accessibility

@@ -100,7 +100,7 @@ This table is a subset of the single authoritative binding set in `components.md
 
 ## Responsive rules
 
-- In the docked-tab placement, the panel shares the context pane's collapse behaviour (`file-tree.md`/`editor.md` responsive rules); in the full-height placement it collapses to a flyover below `breakpoint-compact`, same as the tree.
+- In the docked-tab placement, the panel shares the context pane's collapse behaviour (`file-tree.md`/`editor.md` responsive rules); in the full-height placement it collapses to a flyover below `breakpoint-compact`, same as the tree. Only the docked tab is built; its flyover and `Esc` behaviour is in components.md, *Side panes in a small window*.
 - Snippets wrap rather than truncate at narrow widths (same reasoning as backlinks: a broken quoted sentence is worse than a wrapped one).
 
 ## Accessibility
