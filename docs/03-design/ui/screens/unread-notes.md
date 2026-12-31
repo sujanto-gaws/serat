@@ -1,4 +1,4 @@
-# What search leaves out: notes Serat cannot make sense of (#402) and online-only files (#403)
+# What search leaves out: notes Serat could not read (#402, #404) and online-only files (#403)
 
 Serves: US-05 ("never wonder whether something was missed"), FR-NAV-01, FR-NAV-02, FR-VLT-01, NFR-USE-01, NFR-USE-02, NFR-USE-03. ADR-0002 (the index is rebuilt, not migrated). Behaviour of the data: architecture.md §3.1.2, *Ruling (task #402)* and *Ruling (task #403)*. Not built. Only the query line waits for the owner's answer (plan §8, D1); the rest may be built now, and *Search and online-only files* first.
 
@@ -22,7 +22,7 @@ A search passes over what is inside a file stored online only, so the results sa
 
 **Screen reader.** The button's name is its visible text and its description (`aria-describedby`) is the sentence. The line has no announcement of its own.
 
-**With the line for notes Serat cannot make sense of** (*In the search panel*, below), both show, each on its own line with its own button, that one first. The two counts are never added.
+**With the line for notes Serat could not read** (*In the search panel*, below), both show, each on its own line with its own button, that one first. The two counts are never added.
 
 **Photos and videos** are in the count. Search never looks inside them, stored online or not, so the sentence stays true; someone with many online-only photos sees it under every search. This is accepted, and the count is not filtered.
 
@@ -30,23 +30,25 @@ A search passes over what is inside a file stored online only, so the results sa
 
 **Where.** `SearchPanel.vue`, which takes the count and asks its host to open the list; `App.vue`; `NotLocalFiles.vue`, for the focus return. Nothing in `app/src/editor`.
 
-## Notes Serat cannot make sense of (#402)
+## Notes Serat could not read (#402, #404)
 
-Such a note is rare. The index keeps it by name only: it is in the tree and the switcher, and search, backlinks and queries do not know what is in it (task #58; task #400 adds a parser that fails outright). Nothing says so today.
+Such a note is rare. The index keeps it by name only: it is in the tree and the switcher, and search, backlinks and queries do not know what is in it (task #58; task #400 adds a parser that fails outright). A note the disk refuses, and that the index has no row for, is kept the same way (task #404). Nothing says so today.
 
 | Reason | When | Words on the row | `Open` |
 |---|---|---|---|
 | `parser_failed` | Serat's parser failed on the text | `Serat failed to read it. This is a fault in Serat, not in your note.` | Yes. It opens and saves as usual |
 | `not_utf8` | The bytes are not UTF-8 | `It is not UTF-8 text, so Serat cannot open it either. Save it as UTF-8 in another app.` | No |
-| Any other | Fallback only | `Serat cannot make sense of it.` | Yes |
+| `not_readable` | The disk refused: no permission, a lock held by another program, or a disk error | `The disk did not let Serat read it. It may open now. It can stay listed until the file changes or the vault is opened again.` | Yes. It may work by now |
+| Any other | Fallback only | `Serat could not read it.` | Yes |
 
-The reasons are a closed set of two. The last row is only what the page shows if it is ever handed a value it does not know; a new reason comes with a new index version and gets a row of its own first. A file caught while another program is writing it can read as `not_utf8` for a moment, so the item may show briefly and be announced; this is accepted, as `build_op` accepts that state.
+The reasons are a closed set of three. The last row is only what the page shows if it is ever handed a value it does not know; a new reason comes with a new index version and gets a row of its own first. A file caught while another program is writing it can read as `not_utf8` for a moment, so the item may show briefly and be announced; this is accepted, as `build_op` accepts that state.
 
 ## What is not covered
 
 No count on this page is the number of things search misses, and no sentence may say that it is, or that everything else is searched.
 
-- **A note that cannot be read from disk** (no permission, or locked by another program) is in no list here. A rebuild skips it, so it has no row and no reason (task #404).
+- **A note that was read before and cannot be read now** keeps its older text. Search, backlinks and queries have that text, the note is in no list, and nothing says so.
+- **A binary that cannot be read** has no row and is in no list.
 - **A file whose text is not extracted yet,** or whose extraction failed, is not counted.
 - **Online-only files** have their own count and line (above).
 
@@ -63,7 +65,7 @@ No new item. Notes join *Names not shown* (`file-tree.md`): the same button, dot
 | Known to be above zero | Button text | Panel title |
 |---|---|---|
 | Names only | `N names not shown`, as today | `Names not shown`, as today |
-| Unread notes only | `1 note not understood`, `N notes not understood` | `Notes Serat cannot make sense of` |
+| Unread notes only | `1 note not read`, `N notes not read` | `Notes Serat could not read` |
 | Both | `N names, N notes left out`, each with its singular | `Left out` |
 | Neither | No button | See *The panel* |
 
@@ -77,16 +79,18 @@ With both kinds there are two sections, each with a heading (`ui-medium`), notes
 
 | Part, notes | Words |
 |---|---|
-| Section heading | `Not understood` |
-| Sentence | `Serat cannot make sense of the text in this note. Search, backlinks and queries may miss it. It is in the file tree, and Serat has not changed it.` For more than one: `…the text in N notes. Search, backlinks and queries may miss them. They are in the file tree, and Serat has not changed them.` |
+| Section heading | `Not read` |
+| Sentence | `Serat could not read the text in this note. Search, backlinks and queries may miss it. It is in the file tree, and Serat has not changed it.` For more than one: `…the text in N notes. Search, backlinks and queries may miss them. They are in the file tree, and Serat has not changed them.` |
 | Row | The path (`mono`, `small`, wrapping, never cut), the reason (`ui`, `small`, `text-secondary`), and a secondary button `Open`, at least 24px high, named `Open <path>` |
-| Footer | `A note leaves this list once Serat can make sense of it.` |
+| Footer | `A note leaves this list when Serat has read it.` |
 
 The names section is as `file-tree.md` has it, its heading `Not shown`. Paths follow its untrusted-text rule. Rows are in path order, paged as the online-only list is. Loading, failure and retry are as there, each section on its own.
 
 **When the list is read again.** An open panel asks for the unread notes again when the count changes and on every `index://changed`, because one note can be fixed as another breaks and the count stays the same. Both are coalesced, as the names list's re-fetch is.
 
-**When the unread count goes absent** (a rebuild, or the index unavailable) an open panel clears the note rows, drops any reply still on its way, and shows `Notes are counted when the index is ready.` in their place. It stays open.
+**When the unread count goes absent** (a rebuild, or the index unavailable) an open panel clears the note rows, drops any reply still on its way, and shows `Notes are not counted yet.` in their place. It stays open. The same words hold while the index is `Ready` and no count has arrived, after a failed one for instance.
+
+**When a count fails or is late** (architecture.md §3.1.2). After a failed count the last number stays while Serat tries again, so an open panel trusts its own list for its sentence. A count that began before the index left `Ready` never arrives.
 
 **When nothing is left** in an open panel: if it has shown names only, `Every name in this vault can be shown.`, as today; otherwise `Nothing to show here.` It waits for `Esc`.
 
@@ -98,26 +102,26 @@ The names section is as `file-tree.md` has it, its heading `Not shown`. Paths fo
 
 ## In the search panel
 
-Notes only; refused names are not counted here. While the unread count is above zero, one line ends the results area, on the same occasions as the online-only line, in `text-secondary`: `Search does not look inside 1 note whose text Serat cannot make sense of.` with a text button `Show it`, or `…inside N notes whose text Serat cannot make sense of.` with `Show them`. It opens the panel, and focus returns as it does from the online-only line's button. It has no announcement of its own.
+Notes only; refused names are not counted here. While the unread count is above zero, one line ends the results area, on the same occasions as the online-only line, in `text-secondary`: `Search does not look inside 1 note Serat could not read.` with a text button `Show it`, or `…inside N notes Serat could not read.` with `Show them`. It opens the panel, and focus returns as it does from the online-only line's button. It has no announcement of its own.
 
 ## Query blocks (editor work)
 
-**Needs `app/src/editor`, so it waits for the owner.** A query can miss such a note, which has no type and no fields. The line, under an answer and under an empty one: `Serat cannot make sense of 1 note, so these results may miss it.` or `…of N notes, so these results may miss them.` It says *may*, because a query by folder or name can still list the note.
+**Needs `app/src/editor`, so it waits for the owner.** A query can miss such a note, which has no type and no fields. The line, under an answer and under an empty one: `1 note could not be read, so these results may miss it.` or `N notes could not be read, so these results may miss them.` It says *may*, because a query by folder or name can still list the note.
 
 ## When the note is fixed
 
-A save in Serat or elsewhere indexes it again. The count falls, the row goes, an open panel re-reads its list, and the strip item goes when it has nothing left to count. No message says so. If it fails again it stays listed. A newer Serat that can make sense of it does so when it rebuilds the index.
+A save in Serat or elsewhere indexes it again. The count falls, the row goes, an open panel re-reads its list, and the strip item goes when it has nothing left to count. No message says so. If it fails again it stays listed. A newer Serat that can read it does so when it rebuilds the index. Lifting a lock or a permission may bring no event for the file; the note is then read at the next rescan or the next opening of the vault. Serat does not try on a timer.
 
 ## Keyboard and screen reader
 
 As *Names not shown*: `Tab` reaches the strip button, `Enter` or `Space` opens the panel and moves focus to it, `Esc` closes and returns focus. `Tab` goes from `×` through each `Open` in order, then to the names list if there is one. The quick switcher is unchanged: it finds such a note by name and path, not by its headings or aliases.
 
-`Show names not shown` is unchanged. Notes get a command of their own, `Show notes Serat cannot make sense of` (`vault.unread-notes`), no default binding, which opens the same panel.
+`Show names not shown` is unchanged. Notes get a command of their own, `Show notes Serat could not read` (`vault.unread-notes`), no default binding, which opens the same panel.
 
 | The unread count | The new command is unavailable with |
 |---|---|
 | No vault open | `Open a vault first` |
-| Absent | `Notes are counted when the index is ready` |
+| Absent | `Notes are not counted yet` |
 | Zero | `No notes to show` |
 
 ## From the backend
