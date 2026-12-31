@@ -323,7 +323,11 @@ pub enum ExtractionStatus {
         /// Why.
         reason: ExtractionReason,
         /// What could not be applied, in the system's words, for showing beside the
-        /// reason (task #258). Nothing of the vault is in it.
+        /// reason (task #258). At most 512 bytes, cut at a character boundary. No path
+        /// and no account, vault, folder or file name of the user's machine; a name
+        /// inside the container's own folder, which is Serat's, may be in it. No
+        /// document text. Its language is the system's, so no code branches on it: it
+        /// is plain text to show.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         detail: Option<String>,

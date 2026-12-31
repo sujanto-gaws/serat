@@ -238,7 +238,7 @@ impl Extractor {
                 detail,
             } => {
                 if kind == FailureKind::ConfinementUnavailable {
-                    let detail = self.off.get_or_init(|| detail).clone();
+                    let detail = self.off.get_or_init(|| shown_detail(detail)).clone();
                     return ExtractionOutcome::Off { detail };
                 }
                 if !kind.is_cacheable(hello_accepted) {
@@ -263,6 +263,47 @@ impl Extractor {
             None => deferred(FailureKind::Io),
         }
     }
+}
+
+/// Most bytes of why extraction is off (ADR-0024 Amendment 9 §6).
+const OFF_DETAIL_BYTES: usize = 512;
+
+/// What stands for the rest of a text from where a path begins in it.
+const HIDDEN_PATH: &str = "(path)";
+
+/// What may be shown of why no worker can run: at most [`OFF_DETAIL_BYTES`], cut at a
+/// character boundary, and no path of the user's machine. A path may hold spaces, so
+/// where it ends is not known, and the text is cut where the first one begins. A name
+/// relative to the container's own folder, which is Serat's, stays. Whatever is left
+/// out goes to stderr.
+fn shown_detail(detail: String) -> String {
+    let mut shown = match path_start(&detail) {
+        Some(at) => format!("{}{HIDDEN_PATH}", &detail[..at]),
+        None => detail.clone(),
+    };
+    shown.truncate(shown.floor_char_boundary(OFF_DETAIL_BYTES));
+    if shown != detail {
+        eprintln!("serat-extract: extraction is off: {detail}");
+    }
+    shown
+}
+
+/// Where the first absolute path in `text` begins: a drive, a share, a root or a home.
+fn path_start(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let separator = |at: usize| matches!(bytes.get(at), Some(b'/' | b'\\'));
+    (0..bytes.len()).find(|&at| {
+        let starts_a_word = at == 0 || b" \t\r\n\"'`(<[=:,".contains(&bytes[at - 1]);
+        let drive = bytes[at].is_ascii_alphabetic()
+            && bytes.get(at + 1) == Some(&b':')
+            && separator(at + 2)
+            && (at == 0 || !bytes[at - 1].is_ascii_alphanumeric());
+        let share = bytes[at] == b'\\' && bytes.get(at + 1) == Some(&b'\\');
+        let root = starts_a_word
+            && matches!(bytes[at], b'/' | b'\\' | b'~')
+            && bytes.get(at + 1).is_some_and(|b| !b.is_ascii_whitespace());
+        drive || share || root
+    })
 }
 
 impl AssetExtractor for Extractor {
@@ -369,6 +410,37 @@ fn core_block(block: Block) -> ExtractedBlock {
 
 #[cfg(test)]
 mod tests {
+    /// The supervisor's own text, which no worker's cut has touched.
+    #[test]
+    fn a_long_reason_is_cut_on_a_character_boundary() {
+        let shown = super::shown_detail(format!("x{}", "\u{e9}".repeat(600)));
+        assert_eq!(shown, format!("x{}", "\u{e9}".repeat(255)));
+    }
+
+    #[test]
+    fn a_path_of_any_form_is_not_shown() {
+        for (detail, expected) in [
+            (r"grant: C:\Users\Ada Lovelace\Vault\a.pdf", "grant: (path)"),
+            (r"open '\\host\share\Ada'", "open '(path)"),
+            (r"(\??\C:\Users\Ada)", "((path)"),
+            ("landlock: /home/ada/vault: denied", "landlock: (path)"),
+            ("cache in ~/Vault", "cache in (path)"),
+            ("D:/Ada/x", "(path)"),
+            // Not paths of the machine.
+            (
+                r"a link in the container's folder: AC\Temp",
+                r"a link in the container's folder: AC\Temp",
+            ),
+            (
+                "create: Access is denied. (os error 5)",
+                "create: Access is denied. (os error 5)",
+            ),
+            ("read and/or execute / none", "read and/or execute / none"),
+        ] {
+            assert_eq!(super::shown_detail(detail.to_owned()), expected, "{detail}");
+        }
+    }
+
     use super::*;
 
     #[test]

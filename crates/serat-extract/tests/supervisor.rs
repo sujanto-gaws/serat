@@ -284,6 +284,26 @@ fn an_unconfinable_platform_turns_extraction_off_for_the_session() {
     assert_eq!(rig.cache_files(), Vec::<PathBuf>::new());
 }
 
+/// Why it is off, as shown: bounded on a character boundary, and naming no folder of the
+/// user's machine (ADR-0024 Amendment 9 §6).
+#[test]
+fn the_reason_for_being_off_is_bounded_and_names_no_path() {
+    for (mode, expected) in [
+        ("unconfinable-long", format!("x{}", "\u{e9}".repeat(255))),
+        ("unconfinable-path", "no rule for (path)".to_owned()),
+    ] {
+        let rig = Rig::new();
+        let extractor = rig.extractor(mode);
+        let (path, hash) = rig.write("a.pdf", BYTES);
+        for _ in 0..2 {
+            let ExtractionOutcome::Off { detail } = extractor.extract(&path, hash) else {
+                panic!("{mode}: not off");
+            };
+            assert_eq!(detail, expected, "{mode}");
+        }
+    }
+}
+
 /// NFR-REL-03, contract rule 8: one subverted parser costs its own file only.
 #[test]
 fn an_accepted_worker_cannot_turn_extraction_off() {

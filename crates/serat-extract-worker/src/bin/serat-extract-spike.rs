@@ -80,6 +80,20 @@ fn main() -> ExitCode {
             }
             Ok(())
         }),
+        // Ends as a worker past its memory cap does, holding what it was sent, so that
+        // crash reports can be searched for it (#375). Confined or not, the allocation
+        // cannot be met.
+        #[cfg(windows)]
+        "abort-holding" => {
+            let mut held = String::new();
+            io::stdin().read_to_string(&mut held).and_then(|_| {
+                writeln!(io::stdout(), "holding {}", held.len())?;
+                io::stdout().flush()?;
+                let block = Vec::<u8>::with_capacity(isize::MAX as usize);
+                std::hint::black_box((&block, &held));
+                Ok(())
+            })
+        }
         // The names of the environment variables it was given.
         #[cfg(windows)]
         "env" => {

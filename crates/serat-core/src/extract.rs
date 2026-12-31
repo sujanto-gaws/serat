@@ -78,8 +78,8 @@ pub enum ExtractionOutcome {
     /// extraction is made this session. Leave the row `pending`, set it aside and say
     /// so (NFR-SEC-03). Rows the cache answers are still served (ADR-0024 Amendment 3).
     Off {
-        /// What could not be applied, for the reason shown. Nothing of the vault is in
-        /// it.
+        /// What could not be applied, for the reason shown: at most 512 bytes, and no
+        /// path or name of the user's machine or vault (ADR-0024 Amendment 9 §6).
         detail: String,
     },
     /// No extractor claims the file, or its worker is not installed (FR-BIN-10).

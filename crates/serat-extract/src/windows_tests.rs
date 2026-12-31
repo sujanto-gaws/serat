@@ -407,6 +407,82 @@ fn allocating_past_the_cap_ends_the_process() {
     assert_eq!(ran.said, small, "{ran:?}");
 }
 
+/// One arm of the crash-report check of `tests/desktop-check.ps1` (#375), which makes
+/// the marker (`SERAT_MARKER`), picks the arm (`SERAT_CRASH_ARM`) and searches the
+/// reports afterwards. The marker reaches the probe as a document does, on stdin.
+#[test]
+#[ignore = "crashes on purpose; run by tests/desktop-check.ps1"]
+fn an_abort_holding_a_marker() {
+    let marker = std::env::var("SERAT_MARKER").expect("SERAT_MARKER");
+    let arm = std::env::var("SERAT_CRASH_ARM").expect("SERAT_CRASH_ARM");
+    let memory = MEMORY.to_string();
+    let probe = probe();
+    let (code, said) = match arm.as_str() {
+        "unconfined" => {
+            let mut child = Command::new(&probe.exe)
+                .args(["abort-holding-unconfined", &memory])
+                .env_clear()
+                .envs(
+                    ENVIRONMENT
+                        .iter()
+                        .filter_map(|name| Some((name, std::env::var_os(name)?))),
+                )
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .expect("the probe runs");
+            let mut stdin = child.stdin.take().expect("stdin");
+            stdin.write_all(marker.as_bytes()).expect("marker");
+            drop(stdin);
+            let out = child.wait_with_output().expect("the probe ends");
+            (
+                out.status.code().expect("a code").cast_unsigned(),
+                String::from_utf8_lossy(&out.stdout).into_owned(),
+            )
+        }
+        "confined" => {
+            let spawner = Spawner::new().expect("spawner");
+            let Started {
+                mut worker,
+                mut stdin,
+                mut stdout,
+            } = spawner
+                .launch(&probe.exe, &["abort-holding", &memory], MEMORY)
+                .unwrap_or_else(|(step, e)| panic!("no confined probe ({step}): {e}"));
+            stdin.write_all(marker.as_bytes()).expect("marker");
+            drop(stdin);
+            let mut said = String::new();
+            stdout.read_to_string(&mut said).expect("stdout");
+            let start = Instant::now();
+            let code = loop {
+                if let Some(exit) = worker.try_exit().expect("exit code") {
+                    break exit.code.expect("a code").cast_unsigned();
+                }
+                // A crash report being made holds the process open.
+                assert!(start.elapsed() < Duration::from_secs(300), "still running");
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            (code, said)
+        }
+        other => panic!("SERAT_CRASH_ARM={other}"),
+    };
+    println!("{arm}: exit {code:#x}, said {said:?}");
+    assert_eq!(said, format!("holding {}\n", marker.len()));
+    assert_eq!(code, 0xc000_0409);
+}
+
+/// The clean-up of `tests/desktop-check.ps1`: both containers, the app's and the tests',
+/// with their folders.
+#[test]
+#[ignore = "deletes the account's containers; run by tests/desktop-check.ps1"]
+fn delete_the_containers() {
+    for name in ["serat.extraction", "serat.extraction.test"] {
+        AppContainerProfile::create_or_open(name, name, name)
+            .and_then(AppContainerProfile::delete)
+            .expect(name);
+    }
+}
+
 /// The app's death closes the job's handle, and nothing else would end this child.
 #[test]
 fn closing_the_job_kills_the_worker() {

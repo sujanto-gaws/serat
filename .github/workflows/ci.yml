@@ -160,56 +160,54 @@ jobs:
           # A probe with no internet for its control arm fails instead of skipping.
           SERAT_WINDOWS_STRICT: "1"
         run: cargo test -p serat-extract --lib --test windows --test pdf --no-fail-fast -- --nocapture --test-threads=1
-      # Task #258: whether the container's network block holds with the Windows Firewall
-      # off. It changes the machine, so it runs on a hosted runner only, and puts back
-      # what it changed. A probe that connects fails the step.
+  # Task #258, ADR-0024 Amendment 9 section 5: two measurements that change the machine
+  # they run on, so they have a job and a runner of their own, started by hand only. Not in
+  # `gate`: they are repeated when the image, win-custody or the container's making changes,
+  # and before a Windows release.
+  windows-machine-checks:
+    name: Windows extraction, firewall off and crash reports
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Whether the container's network block holds with the Windows Firewall off. A probe
+      # that connects fails the step, and so does a state that is not put back.
       - name: Windows extraction network block with the firewall off
-        if: always() && runner.os == 'Windows' && runner.environment == 'github-hosted'
+        if: runner.environment == 'github-hosted'
         shell: pwsh
         env:
           SERAT_WINDOWS_STRICT: "1"
         run: |
+          function Read-State {
+            $profiles = Get-NetFirewallProfile | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Enabled)" }
+            "$($profiles -join ',') mpssvc=$((Get-Service -Name mpssvc).Status)"
+          }
+          $was = Get-NetFirewallProfile
+          $before = Read-State
+          "RESULT: before: $before"
           try {
             netsh advfirewall set allprofiles state off
             try { Stop-Service -Name mpssvc -Force -ErrorAction Stop; "RESULT: mpssvc stopped" }
             catch { "RESULT: mpssvc could not be stopped: $_" }
-            netsh advfirewall show allprofiles state
-            sc.exe query mpssvc
+            "RESULT: during: $(Read-State)"
             cargo test -p serat-extract --lib -- loopback_is_refused an_outbound_connection_is_refused a_name_lookup_is_refused --nocapture --test-threads=1
             if ($LASTEXITCODE -ne 0) { throw "a network probe was not refused with the firewall off" }
           } finally {
-            Start-Service -Name mpssvc -ErrorAction Continue
-            netsh advfirewall set allprofiles state on
-            netsh advfirewall show allprofiles state
+            if ((Get-Service -Name mpssvc).Status -ne "Running") { Start-Service -Name mpssvc }
+            foreach ($p in $was) { Set-NetFirewallProfile -Name $p.Name -Enabled $p.Enabled }
+            $after = Read-State
+            "RESULT: after: $after"
+            if ($after -ne $before) { throw "the firewall was not restored: $before, now $after" }
           }
-      # Task #258: whether a confined worker that aborts leaves a dump or an error report,
-      # which could hold document text. Records and asserts nothing.
+      # Whether a confined worker that aborts leaves a dump or a report with what it held.
+      # Its control, an unconfined crash that must leave such a dump, is asserted; what the
+      # confined one leaves is recorded. The registry key is put back and checked.
       - name: Windows extraction crash reports
-        if: always() && runner.os == 'Windows' && runner.environment == 'github-hosted'
+        if: always() && runner.environment == 'github-hosted'
         shell: pwsh
-        run: |
-          $dumps = Join-Path $env:RUNNER_TEMP "serat-dumps"
-          New-Item -ItemType Directory -Force -Path $dumps | Out-Null
-          $key = "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps"
-          $made = -not (Test-Path $key)
-          if ($made) { New-Item -Path $key -Force | Out-Null }
-          New-ItemProperty -Path $key -Name DumpFolder -PropertyType ExpandString -Value $dumps -Force | Out-Null
-          New-ItemProperty -Path $key -Name DumpType -PropertyType DWord -Value 2 -Force | Out-Null
-          try {
-            $since = Get-Date
-            cargo test -p serat-extract --lib -- allocating_past_the_cap --nocapture
-            Start-Sleep -Seconds 30
-            "RESULT: dumps"
-            Get-ChildItem -Recurse $dumps | Format-Table Name, Length
-            "RESULT: error reports"
-            Get-ChildItem -Recurse -ErrorAction SilentlyContinue "$env:ProgramData\Microsoft\Windows\WER", "$env:LOCALAPPDATA\Microsoft\Windows\WER" |
-              Where-Object { $_.LastWriteTime -gt $since } | Select-Object -ExpandProperty FullName
-            "RESULT: events"
-            Get-WinEvent -FilterHashtable @{ LogName = "Application"; StartTime = $since } -ErrorAction SilentlyContinue |
-              Where-Object { $_.ProviderName -match "Error" } | Format-List ProviderName, Id, Message
-          } finally {
-            if ($made) { Remove-Item -Path $key -Recurse -Force }
-          }
+        run: ./crates/serat-extract/tests/desktop-check.ps1 -CrashControlOnly
 
   # Task #77: the Windows-only code compiles, from Linux, under the same `-D warnings`. A
   # `cfg(windows)` body is otherwise first compiled on the Windows runner; this found two
