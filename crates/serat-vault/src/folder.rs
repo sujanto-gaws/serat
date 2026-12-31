@@ -1,0 +1,452 @@
+//! Is the folder at the vault's path still the vault's folder (task #399; NFR-REL-01,
+//! FR-VLT-04; architecture §3.4, *When the vault folder goes away while the vault is
+//! open*, rules 1 and 4)?
+//!
+//! A drive that goes leaves no folder, an empty mount point, or somebody else's. A
+//! write there would be answered as saved and be out of sight once the drive is back.
+//! So every write asks before it reads or creates anything, and again directly before
+//! its rename.
+//!
+//! There are two proofs: the [`FileIdentity`] from the opening, which costs one stat,
+//! and the session token, an empty file `.serat/session-<32 hex digits>` that a thread
+//! of its own writes. The token only ever adds a yes: it is for a drive that returns
+//! under another device number.
+
+use std::fs;
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
+
+use serat_core::VaultError;
+
+use crate::{FileIdentity, Vault, atomic};
+
+const SERAT_DIR: &str = ".serat";
+const PREFIX: &str = "session-";
+/// The least time between two attempts at the token.
+const RETRY_AFTER: Duration = Duration::from_secs(30);
+/// A token file this old is left by a session that did not close.
+const STALE_AFTER: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+pub(crate) const NOT_THERE: &str = "the vault folder is not there";
+pub(crate) const NOT_RECOGNISED: &str = "the vault folder is not recognised; reconnect your drive, or \
+                              copy unsaved text to another app and start Serat again";
+
+/// What the checks of one vault have learnt, shared by its clones.
+#[derive(Debug, Default)]
+pub(crate) struct Proofs {
+    state: Mutex<State>,
+    changed: Condvar,
+}
+
+#[derive(Debug, Default)]
+struct State {
+    /// Another identity that was seen to hold the token, and counts since.
+    accepted: Option<FileIdentity>,
+    /// The name of the last token that was written.
+    token: Option<String>,
+    /// An attempt failed in the right folder and none has succeeded since: there is
+    /// only one proof, so Serat cannot tell and asks only for a folder.
+    one_proof: bool,
+    /// A save went through since the token's thread last looked.
+    saved: bool,
+}
+
+impl Proofs {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A write went through: the token's thread may have something to repair. No
+    /// system call, so that it costs a save nothing (NFR-PRF-03).
+    pub(crate) fn saved(&self) {
+        self.lock().saved = true;
+        self.changed.notify_all();
+    }
+}
+
+/// Create `dir` and what is missing above it, **below `root` only**.
+pub(crate) fn create_below(root: &Path, dir: &Path) -> io::Result<()> {
+    if dir == root {
+        return Ok(());
+    }
+    match fs::create_dir(dir) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            let parent = dir.parent().ok_or(err)?;
+            create_below(root, parent)?;
+            match fs::create_dir(dir) {
+                Err(err) if !dir.is_dir() => Err(err),
+                _ => Ok(()),
+            }
+        }
+        Err(_) if dir.is_dir() => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+/// Have `.serat/` at `dir`: a real folder, not a link. Another thread making it at the
+/// same moment is a success (#405): at the first open of a vault the index lock does.
+/// `true` if this call made it.
+pub(crate) fn serat_dir(dir: &Path) -> io::Result<bool> {
+    let real = |meta: fs::Metadata| {
+        if meta.file_type().is_symlink() {
+            Err(io::Error::other(".serat is a symbolic link"))
+        } else {
+            Ok(false)
+        }
+    };
+    match fs::symlink_metadata(dir) {
+        Ok(meta) => real(meta),
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            fs::create_dir(dir)?;
+            Ok(true)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+impl Vault {
+    /// `Ok` if the folder at the root may be taken for the vault's. `label` names what
+    /// was to be read or written.
+    ///
+    /// # Errors
+    ///
+    /// [`VaultError::Io`] if the folder is not there, is not recognised, or cannot be
+    /// looked at.
+    pub fn check_folder(&self, label: &str) -> Result<(), VaultError> {
+        let no = |message: String| VaultError::Io {
+            path: label.to_owned(),
+            message,
+        };
+        match self.recognise_folder() {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(no(NOT_RECOGNISED.to_owned())),
+            Err(err) if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                Err(no(NOT_THERE.to_owned()))
+            }
+            Err(err) => Err(no(err.to_string())),
+        }
+    }
+
+    /// The check's table. `Ok(false)` is a folder with neither proof; an error is a
+    /// folder that is missing or cannot be looked at.
+    fn recognise_folder(&self) -> io::Result<bool> {
+        let Some(first) = self.identity else {
+            return if fs::metadata(&self.root)?.is_dir() {
+                Ok(true)
+            } else {
+                Err(ErrorKind::NotFound.into())
+            };
+        };
+        let seen = FileIdentity::look(&self.root);
+        if matches!(seen, Ok(seen) if seen == first) {
+            return Ok(true);
+        }
+        let (accepted, token, one_proof) = {
+            let state = self.proofs.lock();
+            (state.accepted, state.token.clone(), state.one_proof)
+        };
+        if matches!(seen, Ok(seen) if Some(seen) == accepted) {
+            return Ok(true);
+        }
+        if let Err(err) = &seen
+            && matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+        {
+            return Err(ErrorKind::NotFound.into());
+        }
+        let mut failed = None;
+        if let Some(name) = token {
+            match fs::symlink_metadata(self.token_path(&name)) {
+                Ok(_) => {
+                    if let Ok(seen) = seen {
+                        self.proofs.lock().accepted = Some(seen);
+                    }
+                    return Ok(true);
+                }
+                Err(err) if err.kind() == ErrorKind::NotFound => {}
+                Err(err) => failed = Some(err),
+            }
+        }
+        if one_proof && self.root.is_dir() {
+            return Ok(true);
+        }
+        match (seen, failed) {
+            (Err(err), _) | (_, Some(err)) => Err(err),
+            _ => Ok(false),
+        }
+    }
+
+    /// The second check of a write, directly before its rename: at a no, the
+    /// temporary file goes.
+    pub(crate) fn check_before_rename(&self, label: &str, temp: &Path) -> Result<(), VaultError> {
+        self.check_folder(label).inspect_err(|_| {
+            let _ = fs::remove_file(temp);
+        })
+    }
+
+    /// "Not found" is said only of the vault's own folder: a folder that went during a
+    /// write must not read as a deleted note.
+    pub(crate) fn only_found_missing_here<T>(
+        &self,
+        result: Result<T, VaultError>,
+    ) -> Result<T, VaultError> {
+        if let Err(VaultError::NotFound { path }) = &result {
+            self.check_folder(path)?;
+        }
+        result
+    }
+
+    fn token_path(&self, name: &str) -> PathBuf {
+        self.root.join(SERAT_DIR).join(name)
+    }
+
+    /// Start the thread that writes the session token and writes it again if it is
+    /// lost. Call it once a vault; dropping the answer ends the thread, which then
+    /// removes its file. Nothing waits for it, so a dead drive holds nothing up.
+    pub fn keep_folder_token(&self) -> TokenKeeper {
+        self.keep_folder_token_with(RETRY_AFTER, |_| {})
+    }
+
+    pub(crate) fn keep_folder_token_with(
+        &self,
+        retry_after: Duration,
+        hook: impl Fn(Step) + Send + 'static,
+    ) -> TokenKeeper {
+        let mut keeper = TokenKeeper {
+            proofs: Arc::clone(&self.proofs),
+            stop: Arc::default(),
+            thread: None,
+        };
+        let stop = Arc::clone(&keeper.stop);
+        let vault = self.clone();
+        // Without an identity there is nothing a token could be checked against.
+        let thread = self.identity.is_some().then(|| {
+            std::thread::Builder::new()
+                .name("serat-folder-token".to_owned())
+                .spawn(move || vault.keep_token(&stop, retry_after, &hook))
+        });
+        keeper.thread = thread.and_then(Result::ok);
+        keeper
+    }
+
+    fn keep_token(&self, stop: &Stop, retry_after: Duration, hook: &dyn Fn(Step)) {
+        let mut last = Instant::now();
+        self.attempt_token(stop, hook);
+        self.remove_stale_tokens();
+        hook(Step::Waiting);
+        loop {
+            let mut state = self.proofs.lock();
+            // A save inside the pause is remembered and looked at when it ends.
+            loop {
+                if stop.is_set() {
+                    drop(state);
+                    self.remove_token();
+                    return;
+                }
+                let left = retry_after.saturating_sub(last.elapsed());
+                state = if !state.saved {
+                    self.proofs
+                        .changed
+                        .wait(state)
+                        .unwrap_or_else(PoisonError::into_inner)
+                } else if !left.is_zero() {
+                    self.proofs
+                        .changed
+                        .wait_timeout(state, left)
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .0
+                } else {
+                    break;
+                };
+            }
+            state.saved = false;
+            let token = state.token.clone();
+            drop(state);
+            let there =
+                token.is_some_and(|name| fs::symlink_metadata(self.token_path(&name)).is_ok());
+            if !there {
+                last = Instant::now();
+                self.attempt_token(stop, hook);
+            }
+            hook(Step::Waiting);
+        }
+    }
+
+    /// Whether the folder's identity is one that counts.
+    fn counts(&self, seen: &io::Result<FileIdentity>) -> Option<FileIdentity> {
+        let seen = *seen.as_ref().ok()?;
+        (Some(seen) == self.identity || Some(seen) == self.proofs.lock().accepted).then_some(seen)
+    }
+
+    /// One attempt at a new token. It counts only if the folder had the identity
+    /// before and after, and the file was seen on both sides of the second look.
+    fn attempt_token(&self, stop: &Stop, hook: &dyn Fn(Step)) {
+        let Some(before) = self.counts(&FileIdentity::look(&self.root)) else {
+            return;
+        };
+        // A new name each time: what a failed attempt left behind vouches for nothing.
+        let name = format!("{PREFIX}{:016x}{:016x}", random(), random());
+        let path = self.token_path(&name);
+        let written = self.write_token(stop, hook, &path);
+        // A write that failed in the right folder says something about the vault. A
+        // file or a folder that is not where it was put says only that it moved.
+        let cannot_write = written
+            .as_ref()
+            .is_err_and(|err| err.kind() != ErrorKind::NotFound);
+        match written.and_then(|()| self.see_token(stop, hook, before, &path)) {
+            Ok(()) => {
+                let mut state = self.proofs.lock();
+                state.token = Some(name);
+                state.one_proof = false;
+            }
+            Err(_) => {
+                let _ = fs::remove_file(&path);
+                if cannot_write
+                    && !stop.is_set()
+                    && self.counts(&FileIdentity::look(&self.root)).is_some()
+                {
+                    self.proofs.lock().one_proof = true;
+                }
+            }
+        }
+    }
+
+    fn write_token(&self, stop: &Stop, hook: &dyn Fn(Step), path: &Path) -> io::Result<()> {
+        let dir = self.root.join(SERAT_DIR);
+        stop.at(Step::Directory, hook)?;
+        let made = match serat_dir(&dir) {
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => serat_dir(&dir)?,
+            made => made?,
+        };
+        stop.at(Step::File, hook)?;
+        // Flushed, with its folders: a drive pulled out early is the case it is for.
+        atomic::create_empty(path)?;
+        atomic::sync_dir(&dir);
+        if made {
+            atomic::sync_dir(&self.root);
+        }
+        Ok(())
+    }
+
+    /// The file is there, the folder is the same, and the file is still there.
+    fn see_token(
+        &self,
+        stop: &Stop,
+        hook: &dyn Fn(Step),
+        before: FileIdentity,
+        path: &Path,
+    ) -> io::Result<()> {
+        stop.at(Step::Look, hook)?;
+        fs::symlink_metadata(path)?;
+        if FileIdentity::look(&self.root)? != before {
+            return Err(io::Error::other("the folder changed"));
+        }
+        fs::symlink_metadata(path)?;
+        stop.at(Step::Done, hook)
+    }
+
+    fn remove_token(&self) {
+        let token = self.proofs.lock().token.clone();
+        if let Some(name) = token
+            && matches!(self.recognise_folder(), Ok(true))
+        {
+            let _ = fs::remove_file(self.token_path(&name));
+        }
+    }
+
+    /// Remove what earlier sessions left: only in a real `.serat/`, only empty
+    /// regular files with a token's name, only old ones.
+    pub(crate) fn remove_stale_tokens(&self) {
+        let dir = self.root.join(SERAT_DIR);
+        if !fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir()) {
+            return;
+        }
+        let Ok(entries) = fs::read_dir(&dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let named = entry.file_name().to_str().is_some_and(is_token_name);
+            if !named {
+                continue;
+            }
+            let Ok(meta) = fs::symlink_metadata(entry.path()) else {
+                continue;
+            };
+            let old = meta
+                .modified()
+                .ok()
+                .and_then(|at| SystemTime::now().duration_since(at).ok())
+                .is_some_and(|age| age > STALE_AFTER);
+            if meta.is_file() && meta.len() == 0 && old {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
+pub(crate) fn is_token_name(name: &str) -> bool {
+    name.strip_prefix(PREFIX).is_some_and(|hex| {
+        hex.len() == 32 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+/// 64 bits that no other session has: `RandomState` is seeded from the OS.
+fn random() -> u64 {
+    use std::hash::{BuildHasher as _, Hasher as _};
+    std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish()
+}
+
+/// Where an attempt is, for the tests that change the folder there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Step {
+    Directory,
+    File,
+    Look,
+    Done,
+    /// The thread has finished what it had to do.
+    Waiting,
+}
+
+#[derive(Debug, Default)]
+struct Stop(std::sync::atomic::AtomicBool);
+
+impl Stop {
+    fn is_set(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// An attempt that is running at the close stops at its next step.
+    fn at(&self, step: Step, hook: &dyn Fn(Step)) -> io::Result<()> {
+        hook(step);
+        if self.is_set() {
+            return Err(ErrorKind::Interrupted.into());
+        }
+        Ok(())
+    }
+}
+
+/// The token's thread. Dropping this ends it.
+#[derive(Debug)]
+#[must_use]
+pub struct TokenKeeper {
+    proofs: Arc<Proofs>,
+    stop: Arc<Stop>,
+    pub(crate) thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for TokenKeeper {
+    fn drop(&mut self) {
+        {
+            // Under the lock, so that the thread cannot miss it between look and wait.
+            let _state = self.proofs.lock();
+            self.stop.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.proofs.changed.notify_all();
+        // Detached: nothing waits for a removal on a drive that does not answer.
+        drop(self.thread.take());
+    }
+}
