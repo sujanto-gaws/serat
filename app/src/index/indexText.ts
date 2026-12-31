@@ -34,8 +34,11 @@ export function paneLine(state: IndexState | null | undefined, off: string, buil
 }
 
 // "Search is behind" (#423; FR-NAV-02, FR-VLT-04, NFR-USE-01, NFR-REL-01).
+/** The strip's words. */
+export const SEARCH_IS_BEHIND = "Search is behind";
+/** The panel's heading, and the description and `title` of the strip's button. */
 export const SEARCH_MAY_MISS = "Search may miss your newest changes";
-/** Below `layout.breakpoint-compact`. */
+/** In the strip's place for both, below `layout.breakpoint-compact` and while a `not saved` line stands. */
 export const SEARCH_BEHIND_SHORT = "Search behind";
 export const BEHIND_SPOKEN = "Search may miss your newest changes.";
 export const CAUGHT_UP_SPOKEN = "Search has caught up.";

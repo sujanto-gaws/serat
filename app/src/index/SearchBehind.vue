@@ -3,6 +3,8 @@
   FR-NAV-02, FR-VLT-04, NFR-USE-01, NFR-REL-01). In the index state's place: a disclosure with the non-modal
   panel, built as that of an unavailable index is, with the same classes (IndexUnavailable.vue has their
   styles). There is nothing to do but read, so no button but this one. The panel never opens by itself.
+  It is its own text and never shrinks, and shorter than `index: ready` while a `not saved` line stands, so
+  that the more important line is never cut further for search's sake.
 -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
@@ -73,22 +75,23 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", onPointerDown,
 </script>
 
 <template>
-  <span v-if="cause !== null" ref="root" class="index-off index-behind" @focusout="onFocusout" @keydown="onKeydown">
+  <span v-if="cause !== null" ref="root" class="index-off index-behind" :class="{ 'index-behind-short': unsaved }" @focusout="onFocusout" @keydown="onKeydown">
     <button
       ref="button"
       type="button"
       class="index-off-toggle strip-button"
       :title="title"
-      aria-describedby="index-behind-words"
+      aria-describedby="index-behind-description"
       :aria-expanded="open"
       aria-controls="behind-panel"
       data-testid="behind-toggle"
       @click="toggle"
     >
-      <span id="index-behind-words" class="index-off-words">{{ text.SEARCH_MAY_MISS }}</span>
+      <span class="index-off-words">{{ text.SEARCH_IS_BEHIND }}</span>
       <span class="index-off-short">{{ text.SEARCH_BEHIND_SHORT }}</span>
       <span class="index-off-what">{{ text.WHAT_TO_DO }}</span>
     </button>
+    <span id="index-behind-description" hidden>{{ text.SEARCH_MAY_MISS }}</span>
     <div
       v-show="open"
       ref="panel"
@@ -100,7 +103,9 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", onPointerDown,
       data-testid="behind-panel"
     >
       <h2 id="behind-panel-title">{{ text.SEARCH_MAY_MISS }}</h2>
-      <p v-if="unsaved" data-testid="behind-unsaved">{{ text.BEHIND_UNSAVED }}</p>
+      <p v-if="unsaved" data-testid="behind-unsaved">
+        <span class="index-behind-dot" aria-hidden="true"></span>{{ text.BEHIND_UNSAVED }}
+      </p>
       <p>{{ text.BEHIND_BODY }}</p>
       <p data-testid="behind-cause">{{ text.BEHIND_CAUSE[cause] }}</p>
       <p v-if="!unsaved" data-testid="behind-safe">{{ text.behindSafeLine(cause) }}</p>
@@ -109,11 +114,29 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", onPointerDown,
 </template>
 
 <style>
-/* One button, so the strip's line needs only its 14em. It takes spare room after the not-saved line, which is the
-   more important (grow 1000), and before the messages (1). The compact rule of `.index-off` stands below. */
-@media (min-width: 720px) {
-  .statusbar .index-off.index-behind {
-    flex: 30 1 14em;
-  }
+/* Its own text, never shrinking (not as `.index-off`, the index state's way). */
+.statusbar .index-off.index-behind {
+  flex: 0 0 auto;
+}
+.statusbar .index-behind button.index-off-toggle {
+  min-width: 24px;
+}
+/* The short form, as below the compact width, also while a `not saved` line stands. */
+.statusbar .index-behind-short .index-off-words,
+.statusbar .index-behind-short .index-off-what {
+  display: none;
+}
+.statusbar .index-behind-short .index-off-short {
+  display: inline;
+  text-decoration: underline;
+}
+.index-behind-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 6px;
+  vertical-align: middle;
+  border-radius: 50%;
+  background: var(--serat-accent-error);
 }
 </style>

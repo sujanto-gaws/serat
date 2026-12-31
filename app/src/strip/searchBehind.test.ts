@@ -31,6 +31,7 @@ const { default: CodeMirrorEditor } = await import("@/editor/CodeMirrorEditor.vu
 const { default: SearchPanel } = await import("@/panes/SearchPanel.vue");
 
 const MAY_MISS = "Search may miss your newest changes";
+const IS_BEHIND = "Search is behind";
 const SECOND =
   "Search, backlinks and query blocks still work, but may show notes as they were before. Serat cannot update its index, a copy it makes from your notes.";
 const CAUSES = {
@@ -86,7 +87,11 @@ describe("search is behind", () => {
     await status({ behind: "locked" });
     const button = toggle();
     expect(button.attributes("aria-expanded")).toBe("false");
-    expect(button.get(".index-off-words").text()).toBe(MAY_MISS);
+    expect(button.get(".index-off-words").text()).toBe(IS_BEHIND);
+    const description = wrapper.get(`#${button.attributes("aria-describedby")}`);
+    expect(description.text()).toBe(MAY_MISS);
+    expect(description.attributes("hidden")).toBeDefined();
+    expect(button.attributes("title")!.split("\n")[0]).toBe(MAY_MISS);
     expect(button.get(".index-off-what").text()).toBe("What to do");
     expect(find("index-state").exists()).toBe(false);
     expect(find("index-strip-retry").exists()).toBe(false);
@@ -142,10 +147,25 @@ describe("search is behind", () => {
       await flushPromises();
       expect(paragraphs()).toEqual([UNSAVED, SECOND, words]);
       expect(panel().text()).not.toContain("are safe");
+      const dot = panel().get('[data-testid="behind-unsaved"] .index-behind-dot');
+      expect(dot.attributes("aria-hidden")).toBe("true");
+      expect(toggle().element.parentElement!.classList).toContain("index-behind-short");
       lift();
       await flushPromises();
       expect(paragraphs()).toEqual([SECOND, words, notes]);
     });
+  });
+
+  it("TC-234: changes lost with a closed vault leave the notes safe, and the strip's words whole", async () => {
+    await open();
+    await status({ behind: "locked" });
+    await toggle().trigger("click");
+    editor().vm.$emit("save-lost", "gone.md" as never);
+    await flushPromises();
+    expect(wrapper.get('[data-testid="save-failure-lines"]').text()).toContain("gone.md");
+    expect(paragraphs()).toEqual([SECOND, CAUSES.locked, SAFE]);
+    expect(find("behind-unsaved").exists()).toBe(false);
+    expect(toggle().element.parentElement!.classList).not.toContain("index-behind-short");
   });
 
   it.each([

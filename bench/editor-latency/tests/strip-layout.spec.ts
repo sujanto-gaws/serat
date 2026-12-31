@@ -1784,47 +1784,41 @@ const fallBehind = async (page: Page, behind: string | null = "locked") => {
   await page.evaluate((cause) => (window as any).__emit("index://status", { ...(window as any).__status, behind: cause }), behind);
   await settled(page);
 };
-/** The not-saved line: its words and its width. */
-const notSaved = (page: Page) =>
-  page.locator(".statusbar .save-failure").evaluate((e) => ({ words: e.textContent, width: e.getBoundingClientRect().width }));
+/** The not-saved lines that stand: their words and widths. */
+const allNotSaved = (page: Page) =>
+  page.locator(".statusbar .save-failure, .statusbar .save-blocked").evaluateAll((lines) =>
+    lines.map((e) => ({ words: e.textContent, width: e.getBoundingClientRect().width })),
+  );
 const uncut = (page: Page, selector: string) => page.locator(selector).evaluate((e) => e.scrollWidth <= e.clientWidth);
 
-for (const scenario of ["notsaved", "all"] as const) {
-  test(`search behind: the strip stays usable at each width (${scenario})`, async ({ page }) => {
+// `clean`: nothing unsaved, the full words. `notsaved` and `all` (changed on disk): "Search behind" at every width.
+for (const scenario of ["clean", "notsaved", "all"] as const) {
+  test(`search behind: the item is never cut and takes nothing from a not-saved line (${scenario})`, async ({ page }) => {
     await open(page, scenario, 1280);
     const toggle = page.getByTestId("behind-toggle");
-    for (const width of [1280, 1000, 720, 719, 640, 400, 240]) {
+    for (const width of [1400, 1280, 1000, 720, 719, 640, 400, 240]) {
       const at = `at ${width}`;
       await fallBehind(page, null);
       await resize(page, width);
-      const before = scenario === "notsaved" ? await notSaved(page) : null;
+      const before = await allNotSaved(page);
+      expect(before.length > 0, at).toBe(scenario !== "clean");
       // Without the item: below the narrowest window the app is laid out for, some of the strip is outside anyway.
       const wrong = (await strip(page)).wrong;
       await fallBehind(page);
       await expect(page.getByTestId("index-state"), at).toHaveCount(0);
       expect((await strip(page)).wrong, at).toEqual(wrong);
       if (width > 240) expect(wrong, at).toEqual([]);
-      if (before) {
-        // The same words, on screen, and never narrower than its 14em. The item before it is wider than
-        // "index: ready", so where both are cut it cannot also be exactly as wide as without it.
-        const after = await notSaved(page);
-        expect(after.words, at).toBe(before.words);
-        expect(after.width, at).toBeGreaterThanOrEqual(Math.min(before.width, 14 * 12) - 0.5);
-      }
+      const after = await allNotSaved(page);
+      expect(after.map((l) => l.words), at).toEqual(before.map((l) => l.words));
+      after.forEach((line, i) => expect(line.width, `${at}: ${line.words}`).toBeGreaterThanOrEqual(before[i].width - 0.5));
+      const short = scenario !== "clean" || width < 720;
+      await expect(toggle).toHaveAccessibleName(short ? "Search behind" : "Search is behind What to do");
       await expect(toggle).toHaveAccessibleDescription("Search may miss your newest changes");
       await expect(toggle).toHaveAttribute("title", /^Search may miss your newest changes/);
-      if (width >= 720) {
-        expect(await uncut(page, ".index-behind .index-off-what"), at).toBe(true);
-        const words = page.locator(".index-behind .index-off-words");
-        const floor = (await uncut(page, ".index-behind .index-off-words")) ? 0 : 14 * 12;
-        expect((await toggle.boundingBox())!.width, at).toBeGreaterThanOrEqual(floor - 0.5);
-        await expect(words).toBeVisible();
-        await expect(page.locator(".index-behind .index-off-what")).toHaveCSS("text-decoration-line", "underline");
-      } else {
-        await expect(toggle).toHaveAccessibleName("Search behind");
-        await expect(page.locator(".index-behind .index-off-words")).toBeHidden();
-        expect(await uncut(page, ".index-behind .index-off-short"), at).toBe(true);
+      for (const part of short ? [".index-off-short"] : [".index-off-words", ".index-off-what"]) {
+        expect(await uncut(page, `.index-behind ${part}`), `${at} ${part}`).toBe(true);
       }
+      await expect(page.locator(`.index-behind ${short ? ".index-off-short" : ".index-off-what"}`)).toHaveCSS("text-decoration-line", "underline");
     }
   });
 }
