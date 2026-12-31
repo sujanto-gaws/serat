@@ -63,9 +63,31 @@ body {
   gap: 0.5rem;
   margin-left: auto;
 }
+/* components.md, "The two buttons": text on the title bar's ground, filled while the pane is up. The indigo
+   focus ring does not show on the indigo bar, so theirs is the bar's text colour. */
 .tree-toggle,
 .context-toggle {
   display: none;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 2px 8px;
+  border: 1px solid color-mix(in srgb, var(--serat-titlebar-text) 40%, transparent);
+  border-radius: var(--serat-radius-sm);
+  background: transparent;
+  color: var(--serat-titlebar-text);
+  font-family: var(--serat-font-ui);
+  font-size: var(--serat-type-small-size);
+  line-height: var(--serat-type-small-line);
+  cursor: pointer;
+}
+.tree-toggle[aria-expanded="true"],
+.context-toggle[aria-expanded="true"] {
+  background: var(--serat-titlebar-text);
+  color: var(--serat-titlebar-bg);
+}
+.titlebar :focus-visible {
+  outline: 2px solid var(--serat-titlebar-text);
+  outline-offset: 2px;
 }
 
 /* file-tree.md, Responsive: below breakpoint-compact (720px) the tree is a flyover. */
@@ -80,6 +102,7 @@ body {
     width: 260px;
     max-width: 85vw;
     background: var(--serat-surface-app);
+    box-shadow: var(--serat-elevation-overlay); /* it lies over text */
     transform: translateX(-100%);
     visibility: hidden;
   }
@@ -102,6 +125,7 @@ body {
     width: 300px;
     max-width: 85vw;
     background: var(--serat-surface-app);
+    box-shadow: var(--serat-elevation-overlay);
     visibility: hidden;
   }
   .context-open .pane-context {

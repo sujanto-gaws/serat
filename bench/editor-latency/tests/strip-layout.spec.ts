@@ -605,7 +605,8 @@ const editorWidth = (page: Page) => page.locator(".editor-column").evaluate((e) 
 const focusIn = (page: Page) =>
   page.evaluate(() => {
     const at = document.activeElement as HTMLElement;
-    return at.closest(".pane")?.id ?? (at.closest(".editor-column") ? "editor" : (at.getAttribute("aria-label") ?? at.tagName));
+    if (at === document.body) return "BODY";
+    return at.closest(".pane")?.id ?? (at.closest(".editor-column") ? "editor" : (at.textContent?.trim().slice(0, 20) || at.tagName));
   });
 
 const SMALL = [
@@ -625,10 +626,10 @@ for (const [width, height] of SMALL) {
     await expect(page.locator("#pane-context")).toBeHidden();
 
     for (const [id, name, uncovered] of [
-      ["pane-tree", "Toggle file tree", width - 10],
-      ["pane-context", "Toggle context pane", 10],
+      ["pane-tree", "Files", width - 10],
+      ["pane-context", "Context", 10],
     ] as const) {
-      const button = page.getByRole("button", { name });
+      const button = page.getByRole("button", { name, exact: true });
       const pane = page.locator(`#${id}`);
       const opened = async () => {
         await button.click();
@@ -642,7 +643,23 @@ for (const [width, height] of SMALL) {
         await expect.poll(() => focusIn(page), { message: `${id}: focus after closing` }).toBe(focus);
       };
 
+      const look = () =>
+        button.evaluate((e) => {
+          const r = e.getBoundingClientRect();
+          const s = getComputedStyle(e);
+          return { small: r.width < 24 || r.height < 24, border: s.borderTopStyle, ground: s.backgroundColor, text: s.color };
+        });
+      const bar = await page.locator(".titlebar").evaluate((e) => {
+        const s = getComputedStyle(e);
+        return { ground: s.backgroundColor, text: s.color };
+      });
+      expect(await look(), `${name} at rest`).toEqual({ small: false, border: "solid", ground: "rgba(0, 0, 0, 0)", text: bar.text });
+      await expect(button).not.toHaveAttribute("aria-label");
+
       await opened();
+      // Filled while the pane is up: the bar's text for a ground, the bar's ground for text.
+      expect(await look(), `${name} with its pane up`).toEqual({ small: false, border: "solid", ground: bar.text, text: bar.ground });
+      await expect(pane).not.toHaveCSS("box-shadow", "none");
       const box = (await pane.boundingBox())!;
       expect(box.x >= 0 && box.x + box.width <= width, `${id} from ${box.x}, ${box.width} wide`).toBe(true);
       expect(await editorWidth(page), `${id} is over the editor, not beside it`).toBe(width);
@@ -657,6 +674,27 @@ for (const [width, height] of SMALL) {
       const editor = (await page.locator(".editor-column").boundingBox())!;
       await page.mouse.click(uncovered, editor.y + editor.height / 2);
       await closed("editor");
+    }
+
+    await expect(page.getByRole("button", { name: "Context", exact: true })).toHaveAttribute("title", "Backlinks and search results");
+
+    // Not modal: focus on the title bar or the strip leaves the flyover up, and an overlay returns to it.
+    for (const [id, chord] of [["pane-tree", "Control+1"], ["pane-context", "Control+3"]] as const) {
+      await page.keyboard.press(chord);
+      await expect.poll(() => focusIn(page)).toBe(id);
+      for (const overlay of ["Control+k", "Control+o"]) {
+        await page.keyboard.press(overlay);
+        await expect.poll(() => focusIn(page), { message: `${overlay} opens over ${id}` }).not.toBe(id);
+        await page.keyboard.press("Escape");
+        await expect.poll(() => focusIn(page), { message: `Esc in ${overlay} returns to ${id}` }).toBe(id);
+        await expect(page.locator(`#${id}`)).toBeVisible();
+      }
+      await page.getByRole("button", { name: "Context", exact: true }).focus();
+      await expect(page.locator(`#${id}`)).toBeVisible();
+      await page.getByTestId("theme-switch").focus();
+      await expect(page.locator(`#${id}`)).toBeVisible();
+      await page.keyboard.press("Control+2");
+      await expect(page.locator(`#${id}`)).toBeHidden();
     }
 
     // The commands that go to a pane bring it up.
@@ -674,15 +712,91 @@ for (const [width, height] of SMALL) {
     await page.keyboard.press("Escape");
     await expect(page.locator("#pane-context")).toBeHidden();
     await expect.poll(() => focusIn(page)).toBe("editor");
+
+    // Focus that cannot go back where it was goes to the editor: the tree, hidden by the search's own flyover,
+    // and <body>.
+    await page.keyboard.press("Control+1");
+    await expect.poll(() => focusIn(page)).toBe("pane-tree");
+    await page.keyboard.press("Control+Shift+F");
+    await expect(page.locator("#pane-context input")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#pane-context")).toBeHidden();
+    await expect(page.locator("#pane-tree")).toBeHidden();
+    await expect.poll(() => focusIn(page), { message: "Esc, the search opened from the tree" }).toBe("editor");
+    await page.evaluate(() => (document.querySelector(".cm-editor-host")!.shadowRoot!.activeElement as HTMLElement).blur());
+    expect(await focusIn(page)).toBe("BODY");
+    await page.keyboard.press("Control+Shift+F");
+    await expect(page.locator("#pane-context input")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect.poll(() => focusIn(page), { message: "Esc, the search opened from <body>" }).toBe("editor");
+
+    // A new note's name prompt, abandoned: back to the editor, and the flyover it was in is gone.
+    await page.keyboard.press("Control+n");
+    await expect.poll(() => focusIn(page)).toBe("pane-tree");
+    await page.keyboard.press("Escape");
+    await expect.poll(() => focusIn(page), { message: "Esc in the name prompt" }).toBe("editor");
+    await expect(page.locator("#pane-tree")).toBeHidden();
+
+    // The panel stays open inside the pane: the button shows it again.
+    await page.keyboard.press("Control+Shift+F");
+    await expect(page.locator("#pane-context input")).toBeFocused();
+    await page.keyboard.press("Control+2");
+    await page.getByRole("button", { name: "Context", exact: true }).click();
+    await expect(page.locator("#pane-context input")).toBeFocused();
+    // In a flyover that was already up, Esc closes the search only.
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#pane-context input")).toHaveCount(0);
+    await expect(page.locator("#pane-context")).toBeVisible();
+    await expect(page.getByTestId("backlinks")).toBeFocused();
+    // The same when the search is opened inside it, also after focus went to the title bar.
+    await page.getByRole("button", { name: "Context", exact: true }).focus();
+    await page.keyboard.press("Control+Shift+F");
+    await expect(page.locator("#pane-context input")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#pane-context")).toBeVisible();
+    await expect(page.getByTestId("backlinks")).toBeFocused();
   });
 }
+
+test("docked, a name prompt abandoned returns to the editor", async ({ page }) => {
+  await open(page, "all", 1280);
+  await page.locator(".cm-content").focus();
+  await page.keyboard.press("Control+n");
+  await expect.poll(() => focusIn(page)).toBe("pane-tree");
+  await page.keyboard.press("Escape");
+  await expect.poll(() => focusIn(page)).toBe("editor");
+});
+
+test("a title bar button the growing window hides leaves its focus to the editor", async ({ page }) => {
+  await open(page, "all", 1280);
+  for (const [name, chord] of [["Files", "Control+1"], ["Context", "Control+3"]] as const) {
+    await resize(page, 640, 320);
+    await page.keyboard.press(chord);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("button", { name, exact: true })).toBeFocused();
+    await resize(page, 1280);
+    await expect.poll(() => focusIn(page), { message: `${name}, then a wider window` }).toBe("editor");
+  }
+});
+
+test("search opened beside a docked tree, the window shrunk before Esc: focus is not lost", async ({ page }) => {
+  await open(page, "all", 1280);
+  await page.keyboard.press("Control+1");
+  await expect.poll(() => focusIn(page)).toBe("pane-tree");
+  await page.keyboard.press("Control+Shift+F");
+  await expect(page.locator("#pane-context input")).toBeFocused();
+  await resize(page, 640, 320);
+  await page.keyboard.press("Escape");
+  // The pane stayed up with the focus, so it was already open: the search closes and the backlinks have it.
+  await expect.poll(() => focusIn(page)).toBe("pane-context");
+});
 
 test("a window that grows back docks the panes, and one that shrinks keeps the pane that has focus", async ({ page }) => {
   await open(page, "all", 1280);
   const tree = page.locator("#pane-tree");
   const context = page.locator("#pane-context");
   await resize(page, 640, 320);
-  await page.getByRole("button", { name: "Toggle context pane" }).click();
+  await page.getByRole("button", { name: "Context", exact: true }).click();
   await expect(context).toBeVisible();
   await resize(page, 1280);
   await expect(tree).toBeVisible();
@@ -741,11 +855,14 @@ test("a panel that does not overflow is not a tab stop", async ({ page }) => {
   await open(page, "all", 1280);
   await page.getByTestId("settings-problems").click();
   await settled(page);
-  await expect(page.getByTestId("settings-panel")).not.toHaveAttribute("tabindex");
+  await expect(page.getByTestId("settings-panel")).toHaveAttribute("tabindex", "-1");
   await expect(page.getByTestId("blocked-compare")).toHaveCSS("border-top-style", "solid");
   // The same panel, open, as the window shortens and lengthens (its cap is half the window).
   await resize(page, 1280, 100);
   await expect(page.getByTestId("settings-panel")).toHaveAttribute("tabindex", "0");
+  await page.getByTestId("settings-panel").focus();
   await resize(page, 1280, 720);
-  await expect(page.getByTestId("settings-panel")).not.toHaveAttribute("tabindex");
+  // It stops being a tab stop and keeps the focus it has.
+  await expect(page.getByTestId("settings-panel")).toHaveAttribute("tabindex", "-1");
+  await expect(page.getByTestId("settings-panel")).toBeFocused();
 });

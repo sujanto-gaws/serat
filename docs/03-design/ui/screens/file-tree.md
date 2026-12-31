@@ -171,7 +171,7 @@ This table is a subset of the single authoritative binding set in `components.md
 
 ## Responsive rules
 
-- Below `breakpoint-compact` (720px), the tree becomes a flyover panel (toggled by a tree icon in the title bar) rather than a docked pane, and closes automatically after a selection is opened, returning focus to the editor.
+- Below `breakpoint-compact` (720px), the tree becomes a flyover panel (the `Files` button in the title bar) rather than a docked pane, and closes after a selection is opened, focusing what was opened (components.md, *Side panes in a small window*).
 - The tree pane never scrolls horizontally: long names truncate with an ellipsis and reveal the full name in a tooltip and in the row's `title` attribute.
 
 ## Accessibility

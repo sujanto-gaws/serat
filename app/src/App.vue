@@ -200,8 +200,27 @@ function focusPane(id: PaneId): void {
 
 function toggleFlyover(id: PaneId): void {
   if (flyover.value === id) return closeFlyover(id);
+  if (id === "context") {
+    if (!closedByHit) searchBrought = false;
+    closedByHit = false;
+  }
   show(id);
   void nextTick(() => focusPane(id)); // hidden until the class is on
+}
+
+/** The search command itself brought the context flyover up: then one Esc closes both (components.md, "Side
+ * panes in a small window"). */
+let searchBrought = false;
+/** A hit opened from the context pane closed its flyover: the button then shows the same search again. */
+let closedByHit = false;
+
+/** A title bar button the growing window has hidden while it had focus: the focus goes to what is open. */
+function onToggleFocusout(id: PaneId, event: FocusEvent): void {
+  if (event.relatedTarget || collapsed(id)) return;
+  void nextTick(() => {
+    focusDocument();
+    keepFocusOffBody();
+  });
 }
 
 function closeFlyover(id: PaneId): void {
@@ -239,7 +258,9 @@ function onTreeAdded(path: string): void {
  * window the flyover closes after a selection and focus returns to the editor.
  */
 async function onTreeOpen(payload: { path: string; newTab: boolean; keepFocus: boolean }): Promise<void> {
+  const refusals = refusedOpens;
   await openNote(payload.path, null, null, null, payload.keepFocus);
+  if (refusals !== refusedOpens) return; // the open note cannot be saved: nothing was opened, the pane stays
   if (flyover.value === "tree" && !payload.keepFocus) {
     hide("tree");
     await nextTick();
@@ -302,7 +323,10 @@ function startCreate(kind: "note" | "folder"): void {
 
 function openSearch(): void {
   // Open or focus; never toggles closed (search-panel.md). Esc closes.
-  if (!searchOpen.value) focusBeforeSearch = document.activeElement as HTMLElement | null;
+  // Where Esc goes back to: from before the panel opened, or before this press brought its hidden pane up.
+  const brings = collapsed("context") && flyover.value !== "context";
+  if (!searchOpen.value || brings) focusBeforeSearch = document.activeElement as HTMLElement | null;
+  if (brings) searchBrought = true;
   searchOpen.value = true;
   show("context");
   void nextTick(() => searchRef.value?.focus());
@@ -312,10 +336,21 @@ function closeSearch(): void {
   searchOpen.value = false;
   const back = focusBeforeSearch;
   focusBeforeSearch = null;
-  // One Esc closes the search and the flyover it was in, unless focus is going back into that pane.
-  if (!contextPane.value?.contains(back)) hide("context");
-  // With the caret in the editor the document names its shadow host, which takes no focus itself.
-  void nextTick(() => (back && back.isConnected && !back.shadowRoot ? back.focus() : editorRef.value?.focus()));
+  if (flyover.value === "context") {
+    // A flyover that was already up stays: only the search closes, and focus returns to the backlinks.
+    if (!searchBrought) return void nextTick(() => backlinksRef.value?.focus());
+    hide("context");
+  }
+  void nextTick(() => {
+    // What cannot take the focus back (a hidden pane's element, <body>, and the editor's shadow host, which is
+    // what the document names while the caret is in the editor) leaves it to what is open.
+    const target = back && back !== document.body && back.isConnected && !back.shadowRoot ? back : null;
+    target?.focus();
+    // The panel and what was focused in it are gone by now: only <body> means the focus has nowhere to be.
+    if (document.activeElement && document.activeElement !== document.body) return;
+    focusDocument();
+    keepFocusOffBody();
+  });
 }
 
 /**
@@ -504,6 +539,9 @@ async function readIntoEditor(path: string, seq: number, afterDownload = false):
   }
 }
 
+/** Opens the editor turned down because the text it holds could not be saved. */
+let refusedOpens = 0;
+
 /** Puts what was read into the editor and lands at `pendingTarget`. */
 async function installFile(file: FileContents, seq: number, afterDownload = false): Promise<string | null> {
   const editor = editorRef.value;
@@ -521,6 +559,7 @@ async function installFile(file: FileContents, seq: number, afterDownload = fals
   if (!loaded) {
     // A later open supersedes this load, which is not a failed save.
     if (seq === openSeq) {
+      refusedOpens += 1;
       notOpened.value = true;
       saveFailureSaid.value = NOT_SAVED_SAID;
     }
@@ -634,9 +673,12 @@ watch(
 
 /** A backlink or search hit: one in an asset takes focus to the viewer. */
 async function openFromPane(hit: { path: string; block: BlockLocation | null; asset?: AssetHit | null }): Promise<void> {
+  const refusals = refusedOpens;
   await openNote(hit.path, hit.block, null, hit.asset ?? null);
+  if (refusals !== refusedOpens) return; // as above
   // As from the tree's flyover: an opened hit closes it, and focus goes to what was opened.
   const covered = flyover.value === "context";
+  if (covered) closedByHit = true;
   hide("context");
   if (covered && !(hit.block && hydration.pane)) {
     await nextTick();
@@ -1172,11 +1214,11 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         ref="treeToggle"
         type="button"
         class="tree-toggle"
-        aria-label="Toggle file tree"
         aria-controls="pane-tree"
         :aria-expanded="flyover === 'tree'"
         @click="toggleFlyover('tree')"
         @keydown="onFlyoverKeydown('tree', $event)"
+        @focusout="onToggleFocusout('tree', $event)"
       >
         Files
       </button>
@@ -1184,11 +1226,12 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         ref="contextToggle"
         type="button"
         class="context-toggle"
-        aria-label="Toggle context pane"
+        title="Backlinks and search results"
         aria-controls="pane-context"
         :aria-expanded="flyover === 'context'"
         @click="toggleFlyover('context')"
         @keydown="onFlyoverKeydown('context', $event)"
+        @focusout="onToggleFocusout('context', $event)"
       >
         Context
       </button>
@@ -1210,6 +1253,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         @rename="onTreeRename"
         @pending-listing="(p) => (pendingListing = p)"
         @removed="onTreeRemoved"
+        @focus-document="focusDocument"
         @added="onTreeAdded"
       />
     </aside>
