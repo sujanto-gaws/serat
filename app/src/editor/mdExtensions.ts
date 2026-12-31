@@ -35,28 +35,36 @@ const CH_EQUALS = 61; // '='
 export const MAX_SECTION_OPENERS = 1000;
 export const MAX_SECTION_MARKS = 5000;
 
-/** A run that may open emphasis or strikethrough (one that a space follows cannot, nor `_` inside a word), a
- * `[`, or a link that the parsers below take whole, so that its brackets never nest. A run is matched from its
- * start only, else a long run that fails is tried again from each of its marks. */
-const OPENER = /\[\[[^[\]\n]*\]\]|\[\^[^\s[\]]+\]|\[|(?<!\*)\*+(?=[^\s*])|(?<![\p{L}\p{N}_])_+(?=[^\s_])|(?<!~)~~+(?=[^\s~])/gu;
-/** A link that the parsers below take whole: its brackets never reach @lezer/markdown's own search for them. */
-const WHOLE = /(?<!\\)(?:\[\[[^[\]\n]+\]\]|\[\^[^\s[\]]+\])/g;
+/** A `[`, or a run that may open emphasis or strikethrough (one that a space follows cannot, nor `_` inside a
+ * word). A run is matched from its start only, else a long run that fails is tried again from each of its marks. */
+const OPENER = /\[|(?<!\*)\*+(?=[^\s*])|(?<![\p{L}\p{N}_])_+(?=[^\s_])|(?<!~)~~+(?=[^\s~])/gu;
+/** A complete `[[wikilink]]` or `[^footnote]`: the parsers below take it whole, so its brackets never nest. It is
+ * not one after a backslash, and `![^x]` is an image. */
+const WHOLE = /(?<!\\)\[\[([^[\]\n]+)\]\]|(?<![\\!])\[\^([^\s[\]]+)\]/g;
 /** A run of delimiters, opening or closing, or a `]`. */
 const MARK = /\*+|_+|~+|\]/g;
 
-function tooMuchToParse(text: string): boolean {
-  if (text.length <= MAX_SECTION_OPENERS) return false;
+/**
+ * What a section's `text` counts towards the two limits; a count is not taken further once it is over its limit.
+ * A whole link's brackets are one closing mark and no opener: what comes before may swallow its `[[`, and its `]]`
+ * then reaches the parser after all. The `.` left in front keeps a `_` or `*` beside it judged as it stands.
+ */
+export function countSection(text: string): { openers: number; marks: number } {
+  const rest = text.replace(WHOLE, ".$1$2]");
   let openers = 0;
-  for (const [found] of text.matchAll(OPENER)) {
-    // Two marks of a run make one level. A link taken whole is none, but the marks inside it still count.
-    if (found === "[") openers += 1;
-    else if (found.startsWith("[")) openers += found.split(/[*_~]/).length - 1;
-    else openers += Math.ceil(found.length / 2);
-    if (openers > MAX_SECTION_OPENERS) return true;
+  for (const [found] of rest.matchAll(OPENER)) {
+    openers += Math.ceil(found.length / 2); // two marks of a run make one level
+    if (openers > MAX_SECTION_OPENERS) break;
   }
   let marks = 0;
-  for (const _ of text.replace(WHOLE, " ").matchAll(MARK)) if (++marks > MAX_SECTION_MARKS) return true;
-  return false;
+  for (const _ of rest.matchAll(MARK)) if (++marks > MAX_SECTION_MARKS) break;
+  return { openers, marks };
+}
+
+function tooMuchToParse(text: string): boolean {
+  if (text.length <= MAX_SECTION_OPENERS) return false;
+  const { openers, marks } = countSection(text);
+  return openers > MAX_SECTION_OPENERS || marks > MAX_SECTION_MARKS;
 }
 
 /** Must run first: at the start of a section that is too deep it takes the whole of it, as text. */

@@ -10,7 +10,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { seratMarkdown } from "@/editor/markdownLanguage";
-import { MAX_SECTION_MARKS, MAX_SECTION_OPENERS, seratInlineSyntax } from "@/editor/mdExtensions";
+import { countSection, MAX_SECTION_MARKS, MAX_SECTION_OPENERS, seratInlineSyntax } from "@/editor/mdExtensions";
 import { calloutFences } from "@/editor/queryBlock";
 
 const guarded = seratMarkdown().language.parser as MarkdownParser;
@@ -51,7 +51,7 @@ describe("a section that is parsed as before", () => {
   it.each([
     ["the shared corpus", corpus()],
     ["a 5,000-line note", [longNote, longNote.replaceAll("\n", "\n\n")]],
-    ["2,000 wikilinks in one paragraph", [lines((i) => `see [[Note ${i}]] and ![[pic ${i}.png]] [^${i}]`, 2000)]],
+    ["1,600 lines of wikilinks in one paragraph", [lines((i) => `see [[Note ${i}]] and ![[pic ${i}.png]] [^${i}]`, 1600)]],
     ["a long dump of snake_case and sums", [lines((i) => `let a_${i}_b = c * d_ - 2 * e;`, 1000)]],
     ["exactly the limit", [`${"**a ".repeat(MAX_SECTION_OPENERS)}b${" a**".repeat(MAX_SECTION_OPENERS)}`, `${"a* ".repeat(MAX_SECTION_MARKS)}b`]],
   ])("%s", (_, texts) => {
@@ -111,4 +111,92 @@ describe("the limits", () => {
       expect(performance.now() - before, mark).toBeLessThan(2000);
     }
   }, 30_000);
+});
+
+describe("a complete link is one closing mark and no opener", () => {
+  const plain = (text: string) => nodes(guarded, text).split("\n").length === 2; // Document and Paragraph
+
+  it("a `[[` that a code span swallows is still bounded", () => {
+    expect(plain("`[[`a]] ".repeat(20_000))).toBe(true);
+  });
+
+  it("`![^x]` is an image, whose bracket opens", () => {
+    expect(plain(`${"![^`]` ".repeat(1100)}${"](u)".repeat(1100)}`)).toBe(true);
+  });
+
+  it("marks inside a link count as they stand: a `_` inside a name opens nothing", () => {
+    const text = "[[2026_01_02_note]] ".repeat(1000);
+    expect(plain(text)).toBe(false);
+    expect(nodes(guarded, text).match(/SeratWikiLink /g)).toHaveLength(1000);
+  });
+
+  // Against what really reaches the parser: probes where the delimiter parsers of @lezer/markdown stand, so they
+  // see only what nothing before those has taken. No opener may be missed, nor more than twice the marks counted.
+  it("never misses an opener, and at most half the closing marks (random texts, fixed seed)", () => {
+    let openers = 0;
+    let marks = 0;
+    let ends = new Set<number>();
+    const punct = /[\p{P}\p{S}]/u;
+    const probed = unguarded.configure({
+      parseInline: [
+        {
+          name: "ProbeRuns",
+          before: "Emphasis",
+          parse(cx, next, pos) {
+            if (next !== 42 && next !== 95 && next !== 126) return -1;
+            let to = pos + 1;
+            while (cx.char(to) === next) to += 1;
+            if (ends.has(to)) return -1;
+            ends.add(to);
+            marks += 1;
+            const before = cx.slice(Math.max(cx.offset, pos - 1), pos);
+            const after = cx.slice(to, Math.min(cx.end, to + 1));
+            const space = (c: string) => c === "" || /\s/.test(c);
+            const left = !space(after) && (!punct.test(after) || space(before) || punct.test(before));
+            const right = !space(before) && (!punct.test(before) || space(after) || punct.test(after));
+            if (next === 126 && to - pos < 2) return -1; // no strikethrough
+            if (left && (next !== 95 || !right || punct.test(before))) openers += Math.ceil((to - pos) / 2);
+            return -1;
+          },
+        },
+        {
+          name: "ProbeBrackets",
+          before: "Link",
+          parse(cx, next, pos) {
+            if (next === 91 || (next === 33 && cx.char(pos + 1) === 91)) openers += 1;
+            if (next === 93) marks += 1;
+            return -1;
+          },
+        },
+      ],
+    });
+    const pieces = [..."[]*_~`!^\\()a1. =", "[[", "]]", "[^", "![", "**", "~~", '<a b="', '">', "==", "www.a.b/", "http://x.y/"];
+    let seed = 398;
+    const random = (n: number) => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return (((t ^ (t >>> 14)) >>> 0) % n);
+    };
+    const wrong: string[] = [];
+    for (let i = 0; i < 20_000; i += 1) {
+      const text = `a ${Array.from({ length: 1 + random(16) }, () => pieces[random(pieces.length)]).join("")}`;
+      openers = 0;
+      marks = 0;
+      ends = new Set();
+      probed.parse(text);
+      const counted = countSection(text);
+      if (openers > counted.openers || marks > 2 * counted.marks) wrong.push(`${JSON.stringify(text)} real ${openers}/${marks} counted ${counted.openers}/${counted.marks}`);
+    }
+    expect(wrong.slice(0, 5)).toEqual([]);
+  }, 60_000);
+
+  it("counts a long line without breaks in time", () => {
+    for (const piece of ["[[", "[^", "[[a", "[^a", "\\[[a]]", "[[a]]", "*", "_", "a_", "~", " ~~"]) {
+      const text = piece.repeat(Math.ceil(400_000 / piece.length));
+      const before = performance.now();
+      countSection(text);
+      expect(performance.now() - before, piece).toBeLessThan(2000);
+    }
+  }, 60_000);
 });
