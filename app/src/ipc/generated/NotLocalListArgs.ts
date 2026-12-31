@@ -8,6 +8,9 @@
  * the index holds by path only, ordered by path in byte order. An index read, so it
  * answers `NotReady` until the index is `Ready`. Empty where the platform gives no
  * signal (Linux, A-09). Downloads nothing.
+ *
+ * The answer is for the vault open at the time of the call; the caller drops it if the
+ * vault id has changed since.
  */
 export type NotLocalListArgs = { 
 /**
