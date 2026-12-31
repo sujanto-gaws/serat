@@ -234,7 +234,7 @@ describe("the file tree follows the chosen vault (#151 round 2)", () => {
     chooseImpl = () => Promise.resolve(OPENED_B);
     await runCommand(wrapper);
     expect(chooseCalls.n).toBe(0);
-    expect(useVaultStore(pinia).marksText).toContain("not switching vault");
+    expect(wrapper.text()).toContain("vault not switched: a.md is not saved");
     expect(editor.getText()).toBe("old!");
     wrapper.unmount();
   });

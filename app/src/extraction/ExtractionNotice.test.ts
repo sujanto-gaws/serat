@@ -13,8 +13,8 @@ import { useVaultStore } from "@/stores/vault";
 const CASES: Array<[ExtractionStatus, string, string]> = [
   [
     { state: "off", reason: "confinement_unavailable" },
-    "Extraction off: documents cannot be read safely on this system; cached documents stay searchable",
-    "Serat reads a document only inside a sandbox",
+    "Extraction off: documents cannot be read safely; cached documents stay searchable",
+    "Serat reads a document only inside a sandbox, and it has none to use here, so it is not reading new documents. Your documents stay listed in Files and are not changed. You can keep editing and searching your notes.",
   ],
   [
     { state: "unavailable", reason: "workers_missing" },
@@ -126,6 +126,76 @@ describe("extraction strip fact", () => {
   it("has no line for a state the strip does not show", () => {
     expect(describeExtraction(null)).toBeNull();
     expect(describeExtraction({ state: "on" })).toBeNull();
+  });
+});
+
+describe("what was reported (#386)", () => {
+  const SERVICE =
+    "The Windows Defender Firewall service (mpssvc) is not running. Serat needs it to keep a document's reader off the network. Start it and open the vault again.";
+  const off = (detail?: string): ExtractionStatus => ({ state: "off", reason: "confinement_unavailable", ...(detail === undefined ? {} : { detail }) });
+  const reported = '[data-testid="extraction-reported"]';
+  const panel = '[data-testid="extraction-panel"]';
+
+  it.each([off(SERVICE), { state: "off", reason: "added_later" as never, detail: SERVICE } as ExtractionStatus])(
+    "%j: the panel shows it under its heading, between the description and Hide",
+    async (status) => {
+      const w = strip(status);
+      const group = w.get(reported);
+      expect(group.attributes("role")).toBe("group");
+      expect(w.get(`#${group.attributes("aria-labelledby")}`).text()).toBe("What was reported");
+      expect(group.findAll("p").map((p) => p.text())).toEqual([
+        "What was reported",
+        SERVICE,
+        "Serat checks again when you open the vault.",
+      ]);
+      expect(group.findAll("bdi")).toHaveLength(1);
+      const parts = [...w.get(panel).element.children];
+      expect(parts.indexOf(group.element)).toBe(2);
+      expect(parts.at(-1)!.textContent).toContain("Hide until Serat closes");
+    },
+  );
+
+  it("is nowhere outside the panel: not the line, the tooltip, the description or the announcement", async () => {
+    const w = strip();
+    await w.setProps({ status: off(SERVICE) });
+    const button = w.get(toggle);
+    for (const text of [button.text(), button.attributes("title"), w.get(`#${button.attributes("aria-describedby")}`).text()]) {
+      expect(text).not.toContain("mpssvc");
+    }
+    expect(w.get(live).text()).toBe("Extraction off: documents cannot be read safely; cached documents stay searchable");
+  });
+
+  it.each([off(), off(""), off("   "), off(" \n\t "), { state: "unavailable", reason: "start_failed", detail: SERVICE } as unknown as ExtractionStatus])(
+    "%j adds nothing to the panel",
+    (status) => {
+      const w = strip(status);
+      expect(w.find(reported).exists()).toBe(false);
+      expect(w.get(panel).text()).not.toContain("checks again");
+    },
+  );
+
+  it("shows markup and links as the letters they are, line breaks kept and overrides as codes", () => {
+    const hostile = '<img src=x onerror=alert(1)> <a href="http://x.test">x</a>\nnext \u202Eline\u0007';
+    const w = strip(off(hostile));
+    const text = w.get(".extraction-reported-text");
+    expect(text.element.textContent).toBe('<img src=x onerror=alert(1)> <a href="http://x.test">x</a>\nnext \u27E8U+202E\u27E9line\u27E8U+0007\u27E9');
+    expect(w.get(panel).findAll("img, a")).toHaveLength(0);
+  });
+
+  it("changes in the panel without announcing, and a hidden fact stays hidden", async () => {
+    const w = strip();
+    await w.setProps({ status: off("first") });
+    let changes = 0;
+    const observer = new MutationObserver(() => (changes += 1));
+    observer.observe(w.get(live).element, { childList: true, characterData: true, subtree: true });
+    await w.setProps({ status: off("second") });
+    await Promise.resolve();
+    expect(changes).toBe(0);
+    expect(w.get(reported).text()).toContain("second");
+    observer.disconnect();
+    await w.get('[data-testid="extraction-dismiss"]').trigger("click");
+    await w.setProps({ status: off("third") });
+    expect(w.find(toggle).exists()).toBe(false);
   });
 });
 

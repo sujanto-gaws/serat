@@ -52,7 +52,9 @@
 //!    line, which holds nothing from the vault but a hash and a length, is all it reads
 //!    before that. What it achieved is stated in `Hello`, and **the supervisor sends the
 //!    file only after a `Hello` it accepts**: this protocol, the expected extractor, and
-//!    [`Enforcement::Os`]. If a control its platform requires cannot be applied, the
+//!    [`Enforcement::Os`]. On Windows only the supervisor can apply the confinement, when
+//!    it creates the worker; the worker asks its own token whether it did, and reports
+//!    that. If a control its platform requires cannot be applied, the
 //!    worker reports `ConfinementUnavailable`; a `Hello` with
 //!    [`Enforcement::LinkOnly`] is given that verdict by the supervisor. **Until a
 //!    `Hello` is accepted, no failure of the worker is the file's**, so none is cached
@@ -72,12 +74,15 @@
 //!    the document.
 //! 5. **The supervisor spawns the worker by absolute path from the app's own
 //!    installation, never through `PATH`,** with an empty environment and a working
-//!    directory that is not inside the vault.
+//!    directory that is not inside the vault. **On Windows the environment holds
+//!    `SystemRoot` and `LOCALAPPDATA` and nothing else,** because Windows does not create
+//!    a process in an AppContainer without them. A worker reads no environment variable,
+//!    so rule 7 holds (ADR-0024 Amendment 9).
 //! 6. **The supervisor enforces every limit itself.** The worker's own limits are the
 //!    second barrier: they are set by the process they are meant to contain. The
-//!    supervisor puts the memory limit on the child after spawning it and before it
-//!    writes the `Request`, so the limit holds before any input arrives (ADR-0024
-//!    decision 5 names the mechanism per platform). The worker allocates nothing of
+//!    supervisor puts the memory limit on the child before it writes the `Request`, so
+//!    the limit holds before any input arrives (ADR-0024 decision 5 names the mechanism
+//!    per platform; on Windows the child is created inside its limit). The worker allocates nothing of
 //!    note until it has read that line.
 //! 7. **Output is deterministic.** The same bytes, extractor version and limits give
 //!    the same messages after `Hello`. The cache depends on it, and it is why a cache

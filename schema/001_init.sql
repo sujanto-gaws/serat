@@ -142,6 +142,8 @@ PRAGMA synchronous = NORMAL;
 -- * Derivation only, #415 (FR-NAV-01, FR-EDT-04; architecture.md 9.3): \[[a]] and \#t are
 --   text, [[a^x]] is block x of note a, and a link or tag inside an inline HTML tag or
 --   comment is none, which no longer hides a field behind it.
+-- * Derivation only, #402 (FR-STR-06, FR-NAV-04; architecture.md 9.3): a # after an ASCII
+--   letter or digit, / & or ]( opens no tag, and [[a #H]] is a link to a.
 -- Beside INDEX_VERSION stands a list of version and hash of what a fixed set of notes
 -- derives; a test compares it.
 PRAGMA user_version = 20;

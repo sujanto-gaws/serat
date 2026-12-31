@@ -232,7 +232,11 @@ fn a_refused_hello_gets_no_byte_of_the_file_and_leaves_no_entry() {
         let (path, hash) = rig.write("a.pdf", BYTES);
         let outcome = rig.extractor(mode).extract(&path, hash);
         match mode {
-            "link-only" => assert!(matches!(outcome, ExtractionOutcome::Off), "{outcome:?}"),
+            "link-only" => assert!(
+                matches!(&outcome, ExtractionOutcome::Off { detail }
+                    if detail.contains("no operating-system confinement")),
+                "{outcome:?}"
+            ),
             _ => assert_eq!(deferred(&outcome), "protocol_violation", "{mode}"),
         }
         let received = std::fs::read_to_string(rig.workers(mode).join("received"))
@@ -267,7 +271,7 @@ fn an_unconfinable_platform_turns_extraction_off_for_the_session() {
     let extractor = rig.extractor("unconfinable");
     assert!(matches!(
         extractor.extract(&path, hash),
-        ExtractionOutcome::Off
+        ExtractionOutcome::Off { .. }
     ));
     // No second worker: this one would crash.
     std::fs::remove_dir_all(rig.workers("unconfinable")).expect("remove");
@@ -275,9 +279,29 @@ fn an_unconfinable_platform_turns_extraction_off_for_the_session() {
     let (path, hash) = rig.write("b.pdf", b"b\n");
     assert!(matches!(
         extractor.extract(&path, hash),
-        ExtractionOutcome::Off
+        ExtractionOutcome::Off { .. }
     ));
     assert_eq!(rig.cache_files(), Vec::<PathBuf>::new());
+}
+
+/// Why it is off, as shown: bounded on a character boundary, and naming no folder of the
+/// user's machine (ADR-0024 Amendment 9 §6).
+#[test]
+fn the_reason_for_being_off_is_bounded_and_names_no_path() {
+    for (mode, expected) in [
+        ("unconfinable-long", format!("x{}", "\u{e9}".repeat(255))),
+        ("unconfinable-path", "no rule for (path)".to_owned()),
+    ] {
+        let rig = Rig::new();
+        let extractor = rig.extractor(mode);
+        let (path, hash) = rig.write("a.pdf", BYTES);
+        for _ in 0..2 {
+            let ExtractionOutcome::Off { detail } = extractor.extract(&path, hash) else {
+                panic!("{mode}: not off");
+            };
+            assert_eq!(detail, expected, "{mode}");
+        }
+    }
 }
 
 /// NFR-REL-03, contract rule 8: one subverted parser costs its own file only.
