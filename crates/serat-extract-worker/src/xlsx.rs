@@ -65,6 +65,14 @@ const NAME_BYTES: usize = 255;
 /// Most cell formats kept.
 const FORMATS: usize = 64 * 1024;
 
+/// A cell's own copy of a shared string. Every one is made here, so that a test can
+/// count them: a string may be referred to any number of times (NFR-SEC-03).
+fn copy_shared(shared: &str) -> String {
+    #[cfg(test)]
+    tests::COPIED.with(|copied| copied.set(copied.get() + shared.len()));
+    shared.to_owned()
+}
+
 /// `text` cut to at most `ceiling` bytes at a character boundary; whether it was.
 fn cut_to(text: &mut String, ceiling: usize) -> bool {
     if text.len() <= ceiling {
@@ -586,7 +594,7 @@ impl Sheet<'_> {
                     self.out.truncate();
                     return;
                 }
-                shared.and_then(|s| text(s.to_owned()))
+                shared.and_then(|s| text(copy_shared(s)))
             }
             "b" => match stored.trim() {
                 "1" | "true" => Some((Cell::Bool(true), "TRUE".to_owned())),
@@ -760,6 +768,53 @@ pub fn extract(input: &[u8], out: &mut Emitter) -> Result<Summary, Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// Bytes [`copy_shared`] has copied on this thread.
+        pub(super) static COPIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// A long string referred to by every cell of a row is copied only as far as the
+    /// row has room: otherwise the copies of one row are 2 GB here (NFR-SEC-03).
+    #[test]
+    fn a_shared_string_is_not_copied_for_every_cell_that_refers_to_it() {
+        const CELLS: u32 = 16_000;
+        let long = "a".repeat(CELL_BYTES);
+        let strings = Strings {
+            ends: vec![long.len()],
+            text: long,
+        };
+        let mut out = Emitter::for_test();
+        let mut sheet = Sheet {
+            strings: &strings,
+            formats: &[],
+            from_1904: false,
+            out: &mut out,
+            window: Window::of_sheet("S"),
+            in_data: true,
+            row: 1,
+            dropped: false,
+            cells: Vec::new(),
+            row_bytes: 0,
+            column: 0,
+            cell: None,
+            in_value: false,
+            in_inline: false,
+            phonetic: false,
+            full: false,
+        };
+        COPIED.set(0);
+        for column in 1..=CELLS {
+            sheet.cell = Some(Open {
+                column,
+                kind: "s".into(),
+                format: 0,
+                value: "0".to_owned(),
+            });
+            sheet.end_cell();
+        }
+        assert_eq!(COPIED.get(), ROW_BYTES);
+    }
 
     fn named(names: &[&str]) -> Vec<String> {
         let mut sheets: Vec<(String, String)> = names
