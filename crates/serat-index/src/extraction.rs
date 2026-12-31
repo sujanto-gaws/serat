@@ -53,15 +53,18 @@ pub const MAX_ATTEMPTS: u32 = 4;
 /// The delay after the first deferral. Each further one is four times the last.
 const RETRY_AFTER: Duration = Duration::from_secs(2);
 
-/// The least the queue pauses after a write that was not tried, so that a batch that
-/// fails at once cannot turn the pause into a busy loop.
-const BATCH_HELD_PAUSE_MIN: Duration = Duration::from_millis(100);
+/// The least the queue pauses after a write that was not made, so that one that fails
+/// at once cannot turn the pause into a busy loop.
+const PAUSE_MIN: Duration = Duration::from_millis(100);
+/// The pause starts at `retry_after` and doubles with each further write that was not
+/// made, up to this, until a file's writes succeed.
+const PAUSE_CAP: Duration = Duration::from_secs(60);
 
 /// Why a write of the queue's did not happen.
 #[derive(Debug)]
 enum WriteError {
-    /// The writer holds a batch it cannot commit, and did not try this write (#430).
-    BatchHeld,
+    /// Not written, and no fault of the file's: see `write_extraction`.
+    NotNow,
     /// The write's own failure.
     Own(IndexError),
 }
@@ -221,8 +224,10 @@ struct Claims {
     claimed: HashSet<i64>,
     /// By note id and hash: new bytes start afresh.
     deferred: HashMap<(i64, String), Retry>,
-    /// Nothing is claimed before this: the writer is holding a batch.
+    /// Nothing is claimed before this: a write could not be made.
     paused_until: Option<Instant>,
+    /// How many pauses in a row, which sets the length of the next.
+    pauses: u32,
 }
 
 struct Shared {
@@ -494,6 +499,10 @@ impl Shared {
         if self.stopped() {
             return Next::Exit;
         }
+        // Nothing is read, from the cache either, for a write that cannot be made.
+        if self.writer.holding() {
+            return Next::Wait(Some(self.retry_after.max(PAUSE_MIN)));
+        }
         if let Some(left) = claims
             .paused_until
             .and_then(|until| until.checked_duration_since(Instant::now()))
@@ -505,9 +514,9 @@ impl Shared {
             match self.reconcile() {
                 Ok(()) => claims.reconciled = true,
                 Err(WriteError::Own(IndexError::WriterStopped)) => return Next::Exit,
-                Err(WriteError::BatchHeld) => {
+                Err(WriteError::NotNow) => {
                     self.pause(&mut claims);
-                    return Next::Wait(Some(self.retry_after.max(BATCH_HELD_PAUSE_MIN)));
+                    return Next::Wait(Some(self.retry_after.max(PAUSE_MIN)));
                 }
                 Err(WriteError::Own(error)) => {
                     eprintln!("serat: extraction: {error}");
@@ -712,7 +721,9 @@ impl Shared {
         };
         match written {
             Ok(()) => {
-                lock(&self.claims).deferred.remove(&retry);
+                let mut claims = lock(&self.claims);
+                claims.pauses = 0;
+                claims.deferred.remove(&retry);
             }
             Err(error) => self.failed_write(retry, error),
         }
@@ -722,7 +733,7 @@ impl Shared {
         match error {
             // No attempt on the file: it was not tried. It stays as it was, and so
             // does every other until the pause is over.
-            WriteError::BatchHeld => self.pause(&mut lock(&self.claims)),
+            WriteError::NotNow => self.pause(&mut lock(&self.claims)),
             WriteError::Own(IndexError::WriterStopped) => {
                 self.stop.store(true, Ordering::SeqCst);
                 self.wake.wake();
@@ -732,8 +743,15 @@ impl Shared {
     }
 
     fn pause(&self, claims: &mut Claims) {
-        let pause = self.retry_after.max(BATCH_HELD_PAUSE_MIN);
-        claims.paused_until = Some(Instant::now() + pause);
+        let now = Instant::now();
+        // Several threads turned away at once are one pause.
+        if claims.paused_until.is_some_and(|until| until > now) {
+            return;
+        }
+        let factor = 2_u32.saturating_pow(claims.pauses);
+        let pause = self.retry_after.max(PAUSE_MIN).saturating_mul(factor);
+        claims.paused_until = Some(now + pause.min(PAUSE_CAP));
+        claims.pauses = claims.pauses.saturating_add(1);
     }
 
     /// Delete the rows an earlier run left. `false` if the queue is stopping first.
@@ -751,7 +769,7 @@ impl Shared {
         let _one = lock(&self.gate);
         self.writer
             .write_extraction(write)?
-            .ok_or(WriteError::BatchHeld)
+            .ok_or(WriteError::NotNow)
     }
 
     fn write(&self, write: Write) -> Result<(), WriteError> {

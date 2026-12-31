@@ -43,7 +43,7 @@ pub mod verbatim;
 
 pub use block::{Block, BlockKind};
 pub use coerce::ScalarKind;
-pub use error::{IndexError, ParseError, SeratError, VaultError};
+pub use error::{IndexError, ParseError, SeratError, SqliteClass, VaultError};
 pub use extract::{
     AssetExtractor, AssetLocator, ExtractedBlock, ExtractedBlocks, ExtractionOutcome,
     ExtractorVersion,

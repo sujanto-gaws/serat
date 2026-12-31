@@ -8,7 +8,7 @@
 use std::path::Path;
 
 use rusqlite::Connection;
-use serat_core::IndexError;
+use serat_core::{IndexError, SqliteClass};
 
 /// The DDL, compiled into the binary.
 ///
@@ -375,14 +375,86 @@ pub(crate) fn end_session(conn: &Connection) -> Result<bool, IndexError> {
 }
 
 pub(crate) fn sqlite(error: rusqlite::Error) -> IndexError {
+    use rusqlite::ErrorCode;
+    let class = match error.sqlite_error_code() {
+        Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => SqliteClass::Locked,
+        Some(ErrorCode::ConstraintViolation | ErrorCode::TooBig | ErrorCode::TypeMismatch) => {
+            SqliteClass::Row
+        }
+        Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase) => SqliteClass::Damaged,
+        _ => SqliteClass::Store,
+    };
     IndexError::Sqlite {
         message: error.to_string(),
+        class,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The table of architecture 3.1.2, rule 1, by SQLite's result codes (#423).
+    #[test]
+    fn every_result_code_has_the_class_the_table_gives_it() {
+        use rusqlite::ffi;
+        let class = |error: rusqlite::Error| match sqlite(error) {
+            IndexError::Sqlite { class, .. } => class,
+            other => panic!("{other:?}"),
+        };
+        let of_code = |code| class(rusqlite::Error::SqliteFailure(ffi::Error::new(code), None));
+        for (expected, codes) in [
+            (
+                SqliteClass::Locked,
+                &[
+                    ffi::SQLITE_BUSY,
+                    ffi::SQLITE_BUSY_SNAPSHOT,
+                    ffi::SQLITE_LOCKED,
+                ][..],
+            ),
+            (
+                SqliteClass::Store,
+                &[
+                    ffi::SQLITE_FULL,
+                    ffi::SQLITE_READONLY,
+                    ffi::SQLITE_IOERR,
+                    ffi::SQLITE_IOERR_WRITE,
+                    ffi::SQLITE_CANTOPEN,
+                    ffi::SQLITE_PERM,
+                    ffi::SQLITE_NOMEM,
+                    // Not named in the table.
+                    ffi::SQLITE_ERROR,
+                    ffi::SQLITE_PROTOCOL,
+                    ffi::SQLITE_SCHEMA,
+                    // No result code of SQLite's.
+                    250,
+                ][..],
+            ),
+            (
+                SqliteClass::Row,
+                &[
+                    ffi::SQLITE_CONSTRAINT,
+                    ffi::SQLITE_CONSTRAINT_TRIGGER,
+                    ffi::SQLITE_TOOBIG,
+                    ffi::SQLITE_MISMATCH,
+                ][..],
+            ),
+            (
+                SqliteClass::Damaged,
+                &[
+                    ffi::SQLITE_CORRUPT,
+                    ffi::SQLITE_CORRUPT_VTAB,
+                    ffi::SQLITE_NOTADB,
+                ][..],
+            ),
+        ] {
+            for code in codes {
+                assert_eq!(of_code(*code), expected, "result code {code}");
+            }
+        }
+        // Not SQLite's at all.
+        assert_eq!(class(rusqlite::Error::InvalidQuery), SqliteClass::Store);
+    }
 
     #[test]
     fn durably_forces_full_inside_the_write_and_restores_normal_after() {

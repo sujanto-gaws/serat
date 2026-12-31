@@ -19,12 +19,13 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, Transaction, TransactionBehavior};
-use serat_core::{IndexError, IndexOp, IndexWriter};
+use serat_core::{IndexError, IndexOp, IndexWriter, SqliteClass};
 
 use crate::apply;
 use crate::checkpoint::{Bounds, Checkpointer, WalHealth, WalObserver, WriterHook, tune_writer};
@@ -279,10 +280,14 @@ impl CommitGate {
 #[derive(Debug, Clone)]
 pub struct WriterHandle {
     tx: SyncSender<Command>,
+    holding: Arc<AtomicBool>,
 }
 
 impl IndexWriter for WriterHandle {
     fn submit(&self, op: IndexOp) -> Result<(), IndexError> {
+        if self.holding() {
+            return Err(IndexError::Holding);
+        }
         self.tx
             .try_send(Command::Apply(Box::new(op)))
             .map_err(|err| match err {
@@ -299,6 +304,14 @@ impl IndexWriter for WriterHandle {
 }
 
 impl WriterHandle {
+    /// Whether the writer holds a batch it has not been able to commit (#423). While
+    /// it does, [`IndexWriter::submit`] refuses, and a caller with work of its own
+    /// should wait: the writer goes on trying, at most 5 s apart.
+    #[must_use]
+    pub fn holding(&self) -> bool {
+        self.holding.load(Ordering::SeqCst)
+    }
+
     /// Send a command that carries a reply channel and wait for its answer.
     fn round_trip(
         &self,
@@ -406,8 +419,9 @@ impl WriterHandle {
 
     /// Make one of the extraction queue's writes and wait for its commit.
     ///
-    /// `None`: the batch the writer holds could not be committed, so the write was not
-    /// tried. That says nothing about what was to be written (#430).
+    /// `None`: not written for a reason that says nothing about what was to be written:
+    /// the batch the writer holds could not be committed (#430), or the write itself
+    /// met a lock or a store that cannot be used (#423).
     pub(crate) fn write_extraction(&self, write: Write) -> Result<Option<bool>, IndexError> {
         let (reply, answer) = sync_channel(1);
         self.tx
@@ -597,18 +611,27 @@ impl IndexActor {
             gate: gate.clone(),
         };
         let busy_health = Arc::clone(&health);
+        let holding = Arc::new(AtomicBool::new(false));
+        let session_holding = Arc::clone(&holding);
         let join = std::thread::Builder::new()
             .name("serat-index-writer".to_owned())
             .spawn(move || {
                 if let Some(hook) = hook {
                     hook.install(&mut conn, &hook_health);
                 }
-                run(conn, &rx, &actor_fault, &hooks, &busy_health);
+                run(
+                    conn,
+                    &rx,
+                    &actor_fault,
+                    &hooks,
+                    &busy_health,
+                    session_holding,
+                );
             })
             .expect("spawn the index writer");
 
         Self {
-            handle: WriterHandle { tx },
+            handle: WriterHandle { tx, holding },
             join: Some(join),
             fault,
             checkpointer,
@@ -714,10 +737,12 @@ fn run(
     fault: &FaultInjector,
     hooks: &CommitHooks,
     health: &Arc<WalHealth>,
+    holding: Arc<AtomicBool>,
 ) {
     let mut pending: Vec<IndexOp> = Vec::with_capacity(BATCH_SIZE);
     let mut session = Session {
         stale: true,
+        holding,
         ..Session::default()
     };
     // Whether the blocks_fts triggers are currently off, which is the writer's only
@@ -886,7 +911,14 @@ fn run(
                     // The failure is the batch's, and `commit` has reported it.
                     Err(_) => Ok(None),
                     Ok(()) if session.closed || bulk_load => Err(IndexError::WriterStopped),
-                    Ok(()) => write_extraction(&conn, &write, hooks).map(Some),
+                    Ok(()) => match write_extraction(&conn, &write, hooks) {
+                        // Nothing about the file: not tried, as behind a held batch.
+                        Err(IndexError::Sqlite { class, message }) if class != SqliteClass::Row => {
+                            eprintln!("serat: index: an extraction write failed: {message}");
+                            Ok(None)
+                        }
+                        written => written.map(Some),
+                    },
                 };
                 let _ = reply.send(result);
                 continue;
@@ -902,7 +934,10 @@ fn run(
         }
 
         // Take whatever else is already waiting, so a burst becomes one transaction.
-        while barrier.is_none() && pending.len() < BATCH_SIZE {
+        // Past the batch size while the batch is held (#423): each further command
+        // would otherwise be a try of its own, each may wait for the lock, and a close
+        // behind a queue of them would wait for all.
+        while barrier.is_none() && (pending.len() < BATCH_SIZE || session.commit_retry.is_some()) {
             match rx.try_recv() {
                 Ok(Command::Apply(op)) => pending.push(*op),
                 Ok(Command::Flush(reply)) => barrier = Some((reply, Barrier::None)),
@@ -948,7 +983,16 @@ fn run(
         if let Some((reply, extra)) = barrier {
             // A barrier answers for a settled index.
             while result.is_ok() && session.stale && !bulk_load {
-                result = recoercion_step(&conn, &mut session, fault, hooks).map(|_| ());
+                let Err(error) = recoercion_step(&conn, &mut session, fault, hooks) else {
+                    continue;
+                };
+                // Whoever asked for the operations has them: the types stay marked
+                // and are tried again (#423).
+                if matches!(extra, Barrier::None | Barrier::CaughtUp(_)) {
+                    recoercion_failed(&mut session, &error);
+                    break;
+                }
+                result = Err(error);
             }
             if result.is_ok() {
                 result = match &extra {
@@ -1393,6 +1437,8 @@ struct Session {
     /// A batch failed and is still pending: when to try it again, and how long was
     /// waited for that.
     commit_retry: Option<(Instant, Duration)>,
+    /// `commit_retry.is_some()`, as the handles see it.
+    holding: Arc<AtomicBool>,
 }
 
 /// A transaction that holds the write lock from its start (#420). Every transaction of
@@ -1477,9 +1523,13 @@ fn recoercion_turn(
     let stepped = recoercion_step(conn, session, fault, hooks);
     let _ = schema::wait_for_locks(conn, false);
     if let Err(error) = stepped {
-        eprintln!("serat: index: re-coercion failed: {error}");
-        session.retry_at = Some(Instant::now() + RECOERCION_RETRY);
+        recoercion_failed(session, &error);
     }
+}
+
+fn recoercion_failed(session: &mut Session, error: &IndexError) {
+    eprintln!("serat: index: re-coercion failed: {error}");
+    session.retry_at = Some(Instant::now() + RECOERCION_RETRY);
 }
 
 /// The coercion pass of a rebuild, after the load and with the `fields` indexes back.
@@ -1524,6 +1574,9 @@ fn commit(
             });
         (Instant::now() + wait, wait)
     });
+    session
+        .holding
+        .store(session.commit_retry.is_some(), Ordering::SeqCst);
     result
 }
 
@@ -1782,13 +1835,19 @@ mod tests {
     #[derive(Default)]
     struct Counting(std::sync::atomic::AtomicUsize);
 
+    impl Counting {
+        fn calls(&self) -> usize {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+
     impl serat_core::AssetExtractor for Counting {
         fn claims(&self, _: &str) -> Option<serat_core::ExtractorVersion> {
             None
         }
 
         fn extract(&self, _: &VaultPath, _: ContentHash) -> serat_core::ExtractionOutcome {
-            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.0.fetch_add(1, Ordering::SeqCst);
             serat_core::ExtractionOutcome::Unavailable
         }
 
@@ -1799,43 +1858,188 @@ mod tests {
         fn shutdown(&self) {}
     }
 
-    #[test]
-    fn a_batch_that_fails_at_once_does_not_make_the_extraction_queue_spin() {
-        let dir = tempfile::tempdir().expect("temp");
-        let conn = schema::open(&crate::index_path(dir.path())).expect("open");
+    /// A new index in `dir` as a session has it: its writer's connection and another.
+    fn session_index(dir: &Path) -> (Connection, Connection) {
+        let path = crate::index_path(dir);
+        let conn = schema::open(&path).expect("open");
         schema::bootstrap(&conn).expect("bootstrap");
+        schema::begin_session(&conn).expect("session");
+        let other = schema::open(&path).expect("second connection");
+        (conn, other)
+    }
+
+    fn count(conn: &Connection, sql: &str) -> i64 {
+        conn.query_row(sql, [], |row| row.get(0)).expect("count")
+    }
+
+    fn until(what: &str, mut done: impl FnMut() -> bool) {
+        let started = Instant::now();
+        while !done() {
+            assert!(started.elapsed() < Duration::from_secs(30), "{what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn class_of(result: Result<(), IndexError>) -> SqliteClass {
+        match result {
+            Err(IndexError::Sqlite { class, .. }) => class,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// TC-215, the store that is full.
+    #[test]
+    fn a_full_store_keeps_the_batch_and_stores_it_whole_when_there_is_room() {
+        let dir = tempfile::tempdir().expect("temp");
+        let (conn, other) = session_index(dir.path());
+        other
+            .execute_batch(
+                "CREATE TABLE filler (x BLOB);
+                 INSERT INTO filler VALUES (zeroblob(4000000));",
+            )
+            .expect("fill");
+        let pages = count(&conn, "PRAGMA page_count");
+        conn.query_row(&format!("PRAGMA max_page_count = {pages}"), [], |_| Ok(()))
+            .expect("limit");
         let actor = IndexActor::with_connection(conn);
         let writer = actor.handle();
-        writer.submit(asset("assets/a.pdf")).expect("submit");
+        let held = actor.fault_injector().hold();
+        for n in 0..300 {
+            let name = format!("assets/{n:03}-{}.pdf", "x".repeat(200));
+            writer.submit(asset(&name)).expect("submit");
+        }
+        drop(held);
+
+        assert_eq!(class_of(writer.flush()), SqliteClass::Store);
+        assert!(writer.holding());
+        assert_eq!(writer.submit(asset("late.pdf")), Err(IndexError::Holding));
+        assert_eq!(count(&other, "SELECT count(*) FROM notes"), 0);
+
+        other.execute_batch("DROP TABLE filler").expect("room");
+        until("the batch was not stored", || !writer.holding());
+        assert_eq!(count(&other, "SELECT count(*) FROM notes"), 300);
+        writer.submit(asset("late.pdf")).expect("taken in again");
         writer.flush().expect("flush");
-        actor.fault_injector().fail_every_commit();
-        writer.submit(asset("assets/b.pdf")).expect("submit");
-        assert!(writer.flush().is_err(), "the batch is held");
+    }
+
+    /// TC-215, the lock held past the timeout.
+    #[test]
+    fn a_lock_keeps_the_batch_and_refuses_new_work_until_it_is_stored() {
+        let dir = tempfile::tempdir().expect("temp");
+        let (conn, other) = session_index(dir.path());
+        conn.busy_timeout(Duration::from_millis(50))
+            .expect("timeout");
+        let actor = IndexActor::with_connection(conn);
+        let writer = actor.handle();
+        writer.flush().expect("the writer's start-up work");
+        other.execute_batch("BEGIN IMMEDIATE").expect("lock");
+        writer.submit(asset("a.pdf")).expect("submit");
+
+        assert_eq!(class_of(writer.flush()), SqliteClass::Locked);
+        assert!(writer.holding());
+        assert_eq!(writer.submit(asset("late.pdf")), Err(IndexError::Holding));
+
+        other.execute_batch("ROLLBACK").expect("unlock");
+        until("the batch was not stored", || !writer.holding());
+        assert_eq!(count(&other, "SELECT count(*) FROM notes"), 1);
+    }
+
+    /// TC-216: what was queued before the hold does not make a close wait for the lock
+    /// once each.
+    #[test]
+    fn closing_behind_a_queue_of_operations_under_a_lock_stays_bounded() {
+        let dir = tempfile::tempdir().expect("temp");
+        let (conn, other) = session_index(dir.path());
+        let actor = IndexActor::with_connection(conn);
+        let writer = actor.handle();
+        writer.flush().expect("the writer's start-up work");
+        other.execute_batch("BEGIN IMMEDIATE").expect("lock");
+        writer.submit(asset("a.pdf")).expect("submit");
+        until("the batch was not held", || writer.holding());
+
+        let held = actor.fault_injector().hold();
+        for n in 0..600 {
+            writer
+                .submit_blocking(asset(&format!("{n}.pdf")))
+                .expect("queued");
+        }
+        let closer = writer.clone();
+        let close = std::thread::spawn(move || closer.close_clean());
+        std::thread::sleep(Duration::from_millis(200));
+        let started = Instant::now();
+        drop(held);
+        assert!(close.join().expect("close").is_err());
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(3), "closing took {took:?}");
+        assert_eq!(count(&other, "SELECT clean_close FROM index_meta"), 0);
+        other.execute_batch("ROLLBACK").expect("unlock");
+    }
+
+    /// TC-218: a lock that no batch met costs no attempt, however long it lasts.
+    #[test]
+    fn a_lock_on_the_extraction_write_uses_up_no_attempts() {
+        let dir = tempfile::tempdir().expect("temp");
+        let (conn, other) = session_index(dir.path());
+        conn.busy_timeout(Duration::from_millis(50))
+            .expect("timeout");
+        let actor = IndexActor::with_connection(conn);
+        let writer = actor.handle();
+        writer.submit(asset("a.pdf")).expect("submit");
+        writer.flush().expect("flush");
+        other.execute_batch("BEGIN IMMEDIATE").expect("lock");
+
+        let extractor = Arc::new(Counting::default());
+        let queue = extraction_queue(dir.path(), writer.clone(), extractor.clone());
+        let attempts = crate::extraction::MAX_ATTEMPTS as usize;
+        until("given up", || extractor.calls() > attempts);
+        assert!(!writer.holding(), "there was no batch");
+        other.execute_batch("ROLLBACK").expect("unlock");
+        until("the asset was not extracted", || {
+            count(
+                &other,
+                "SELECT count(*) FROM assets WHERE extract_state = 'pending'",
+            ) == 0
+        });
+        queue.shutdown();
+    }
+
+    /// TC-218: a store that cannot be written fails at once. No attempt is counted, and
+    /// the pause starts at its floor and doubles.
+    #[test]
+    fn a_write_that_fails_at_once_is_retried_further_and_further_apart() {
+        let dir = tempfile::tempdir().expect("temp");
+        let (conn, _other) = session_index(dir.path());
+        let actor = IndexActor::with_connection(conn);
+        actor.handle().submit(asset("a.pdf")).expect("submit");
+        actor.shutdown().expect("shutdown");
+        let conn = schema::open(&crate::index_path(dir.path())).expect("open");
+        conn.execute_batch("PRAGMA query_only = ON")
+            .expect("read-only");
+        let actor = IndexActor::with_connection(conn);
 
         let extractor = Arc::new(Counting::default());
         let started = Instant::now();
-        let queue = crate::ExtractionQueue::start(
-            dir.path(),
-            writer,
-            extractor.clone(),
-            crate::QueueOptions {
-                workers: 1,
-                retry_after: Duration::ZERO,
-                on_off: None,
-            },
-        )
-        .expect("queue");
-        // Well past the attempts an asset is given.
-        let asked = || extractor.0.load(std::sync::atomic::Ordering::SeqCst);
-        while asked() <= 2 * crate::extraction::MAX_ATTEMPTS as usize {
-            assert!(started.elapsed() < Duration::from_secs(30), "given up");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let (calls, took) = (asked(), started.elapsed());
+        let queue = extraction_queue(dir.path(), actor.handle(), extractor.clone());
+        let attempts = crate::extraction::MAX_ATTEMPTS as usize;
+        until("given up", || extractor.calls() > attempts);
+        // 100, 200, 400 and 800 ms between five.
+        let took = started.elapsed();
         queue.shutdown();
-        // No more than one each 100 ms.
-        let most = took.as_millis() / 100 + 1;
-        assert!(calls as u128 <= most, "{calls} calls in {took:?}");
+        assert!(took >= Duration::from_millis(1500), "{took:?}");
+    }
+
+    /// One thread, and no delay of its own between tries.
+    fn extraction_queue(
+        dir: &Path,
+        writer: WriterHandle,
+        extractor: Arc<Counting>,
+    ) -> crate::ExtractionQueue {
+        let options = crate::QueueOptions {
+            workers: 1,
+            retry_after: Duration::ZERO,
+            on_off: None,
+        };
+        crate::ExtractionQueue::start(dir, writer, extractor, options).expect("queue")
     }
 
     #[test]

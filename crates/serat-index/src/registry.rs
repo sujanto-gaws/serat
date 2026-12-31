@@ -1011,8 +1011,12 @@ mod tests {
 
         fault.fail_recoercion(true);
         f.send([declares("number")]);
-        assert!(f.actor.handle().flush().is_err());
-        assert!(f.actor.handle().flush().is_err(), "a barrier retries");
+        // The operations are committed, which is what a flush and a finished catch-up
+        // ask about; only a rebuild's end needs the types settled (#423, TC-217).
+        let writer = f.actor.handle();
+        writer.flush().expect("flush");
+        writer.set_caught_up_from(7).expect("caught up");
+        assert!(writer.mark_ready("/vault", 7).is_err());
         assert_eq!(marked(), 1);
 
         // With no caller, the writer retries by itself.

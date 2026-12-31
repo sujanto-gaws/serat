@@ -214,6 +214,8 @@ pub enum IndexError {
     Sqlite {
         /// The message from SQLite.
         message: String,
+        /// What kind of failure its result code names.
+        class: SqliteClass,
     },
 
     /// The database on disk was built by a different schema version.
@@ -285,6 +287,28 @@ pub enum IndexError {
         /// Depth at the moment of refusal.
         depth: usize,
     },
+
+    /// The writer holds a batch it cannot commit and takes in nothing new until it
+    /// has (architecture 3.1.2, task #423). Backpressure, as
+    /// [`IndexError::QueueFull`] is.
+    #[error("the index writer is holding a batch it cannot store yet")]
+    Holding,
+}
+
+/// What an SQLite result code says about a failure (architecture 3.1.2): what would
+/// end it, and whether one operation is at fault.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SqliteClass {
+    /// Another connection holds a lock.
+    Locked,
+    /// The store cannot be used: full, read-only, unreadable. Also every failure no
+    /// other class names, one that is not SQLite's included.
+    Store,
+    /// The row being written: a constraint, a value too big or of the wrong type.
+    Row,
+    /// The database is damaged.
+    Damaged,
 }
 
 /// Anything that can go wrong in the core pipeline.
