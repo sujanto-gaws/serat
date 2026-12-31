@@ -81,7 +81,7 @@ Until #96, `Opening` lasted only the open check, 5–8 ms on a warm index, so "i
 | `unavailable`, `start_failed` | `Extraction off: it could not start; cached documents stay searchable` | `Serat could not start reading documents. Opening the vault again tries again. Your notes and files are not changed. You can keep editing.` |
 | any other reason | `Extraction off; cached documents stay searchable` | `Serat is not reading new documents. Your notes and files are not changed. You can keep editing.` |
 
-**Detail (#386; ADR-0024 Amendment 9 §5 and §6; FR-BIN-05, NFR-SEC-03).** The cause, in the system's words or Serat's: for a stopped Windows service it names the service and says to start it. The front end never reads it to choose other copy, so the row above is true of every cause. When `detail` is present and not empty, whatever the reason, the panel shows, after the description:
+**Detail (#386; ADR-0024 Amendment 9 §5 and §6; FR-BIN-05, NFR-SEC-03).** The cause, in the system's words or Serat's: for a stopped Windows service it names the service and says to start it. The front end never reads it to choose other copy, so the row above is true of every cause. When `detail` is present and not empty or only white space, whatever the reason, the panel shows, after the description:
 
 ```
   Extraction off: documents cannot be read safely; cached documents stay searchable

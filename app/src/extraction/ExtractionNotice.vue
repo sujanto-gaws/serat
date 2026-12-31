@@ -1,9 +1,10 @@
 <!--
   Extraction off or unavailable (#261; index-state-copy.md; components.md §1; FR-BIN-07..10, NFR-USE-03,
-  ADR-0024 Amendment 3). What the back end reported (#386, Amendment 9 §5) is in the panel alone, as plain
-  text: never in the line, the tooltip, the description or the announcement. One quiet status-strip fact, absent for `on` or an absent field. It is a disclosure:
+  ADR-0024 Amendment 3). One quiet status-strip fact, absent for `on` or an absent field. It is a disclosure:
   the panel holds the whole line (the strip may ellipsise it), the description, and a dismissal that lasts
   until Serat closes and only for that reason. Announced once, politely, when the fact appears or changes.
+  What the back end reported (#386, Amendment 9 §5) is in the panel alone, as plain text: never in the line,
+  the tooltip, the description or the announcement.
 -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";

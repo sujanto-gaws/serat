@@ -41,5 +41,5 @@ export function describeExtraction(status: ExtractionStatus | null): ExtractionC
   if (status === null || status.state === "on") return null;
   const key = `${status.state},${status.reason}`;
   const reported = status.state === "off" ? status.detail : undefined;
-  return { key, ...(Object.hasOwn(ROWS, key) ? ROWS[key] : GENERIC), ...(reported ? { reported } : {}) };
+  return { key, ...(Object.hasOwn(ROWS, key) ? ROWS[key] : GENERIC), ...(reported?.trim() ? { reported } : {}) };
 }

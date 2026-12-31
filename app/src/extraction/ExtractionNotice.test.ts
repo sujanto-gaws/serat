@@ -155,15 +155,17 @@ describe("what was reported (#386)", () => {
     },
   );
 
-  it("is nowhere outside the panel: not the line, the tooltip, the description or the announcement", () => {
-    const w = strip(off(SERVICE));
+  it("is nowhere outside the panel: not the line, the tooltip, the description or the announcement", async () => {
+    const w = strip();
+    await w.setProps({ status: off(SERVICE) });
     const button = w.get(toggle);
-    for (const text of [button.text(), button.attributes("title"), w.get(`#${button.attributes("aria-describedby")}`).text(), w.get(live).text()]) {
+    for (const text of [button.text(), button.attributes("title"), w.get(`#${button.attributes("aria-describedby")}`).text()]) {
       expect(text).not.toContain("mpssvc");
     }
+    expect(w.get(live).text()).toBe("Extraction off: documents cannot be read safely; cached documents stay searchable");
   });
 
-  it.each([off(), off(""), { state: "unavailable", reason: "start_failed", detail: SERVICE } as unknown as ExtractionStatus])(
+  it.each([off(), off(""), off("   "), off(" \n\t "), { state: "unavailable", reason: "start_failed", detail: SERVICE } as unknown as ExtractionStatus])(
     "%j adds nothing to the panel",
     (status) => {
       const w = strip(status);
