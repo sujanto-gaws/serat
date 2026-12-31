@@ -84,7 +84,8 @@ fn count_frontmatter_lines(root: Node<'_>) {
 /// are when a quote marker or list indentation takes part of a tab on it: it reads the
 /// rest of the tab as spaces before the line's text and counts them into every column
 /// (`- >a`, then a tab and `[l](u)`). How far is read off the first node after the line
-/// break, which starts where the line's text does (#401).
+/// break, which starts where the line's text does, or, on the last line of a code span
+/// or inline comment, where no break is, off the node that follows it (#401).
 fn place_after_tabs(root: Node<'_>, text: &str) {
     let mut split = Vec::new();
     for block in root.descendants() {
@@ -126,24 +127,25 @@ fn place_after_tabs(root: Node<'_>, text: &str) {
                 lines_of[index].1 = lines_of[index].1.min(at.column);
             }
         }
-        if lines_of.len() < 2 {
-            continue;
-        }
         if split.is_empty() {
             split.extend(lines(text).map(|line| line.trim_end_matches(['\r', '\n'])));
         }
-        let right: Vec<usize> = lines_of
+        let behind: Vec<(usize, usize)> = block
+            .descendants()
+            .skip(1)
+            .filter_map(|node| right_of_span(node, &split))
+            .filter_map(|(line, right)| Some((line.checked_sub(first)?, right)))
+            .collect();
+        if lines_of.len() < 2 && behind.is_empty() {
+            continue;
+        }
+        let mut right: Vec<usize> = lines_of
             .iter()
             .enumerate()
             .map(|(line, &(broken, column))| {
                 let own = split.get(first + line - 1).copied().unwrap_or("");
-                let before = own.len() - own.trim_start_matches([' ', '\t', '>']).len();
-                // The node of an escaped character starts after its backslash.
-                let escape = matches!(
-                    own.as_bytes().get(before..before + 2),
-                    Some([b'\\', next]) if next.is_ascii_punctuation()
-                );
-                let right = column.wrapping_sub(before + 1 + usize::from(escape));
+                let before = indent_of(own);
+                let right = columns_right(own, before, column);
                 // A tab is three columns more than its byte at most.
                 if broken && own[..before].contains('\t') && right <= 3 {
                     right
@@ -152,6 +154,12 @@ fn place_after_tabs(root: Node<'_>, text: &str) {
                 }
             })
             .collect();
+        for (line, by) in behind {
+            if right.len() <= line {
+                right.resize(line + 1, 0);
+            }
+            right[line] = by;
+        }
         if right.iter().all(|&right| right == 0) {
             continue;
         }
@@ -163,6 +171,59 @@ fn place_after_tabs(root: Node<'_>, text: &str) {
             }
         }
     }
+}
+
+/// How many bytes of `line` containers and indentation take before its text.
+fn indent_of(line: &str) -> usize {
+    line.len() - line.trim_start_matches([' ', '\t', '>']).len()
+}
+
+/// How far right of byte `at` of `line` the node at `column` is put, which is there.
+fn columns_right(line: &str, at: usize, column: usize) -> usize {
+    // The node of an escaped character starts after its backslash.
+    let escape = matches!(
+        line.as_bytes().get(at..at + 2),
+        Some([b'\\', next]) if next.is_ascii_punctuation()
+    );
+    column.wrapping_sub(at + 1 + usize::from(escape))
+}
+
+/// If `node` is a code span or inline comment that runs onto a lazy line with a tab:
+/// that line, and how far right comrak puts what follows the span there. The node
+/// after the span starts where the span ends, which the line's bytes say.
+fn right_of_span(node: Node<'_>, lines: &[&str]) -> Option<(usize, usize)> {
+    let data = node.data();
+    let next = node.next_sibling()?;
+    let at = next.data().sourcepos.start;
+    if at.line <= data.sourcepos.start.line {
+        return None;
+    }
+    let own = *lines.get(at.line - 1)?;
+    let before = indent_of(own);
+    if !own[..before].contains('\t') {
+        return None;
+    }
+    let end = match data.value {
+        NodeValue::Code(ref code) => {
+            let mut end = 0;
+            own.as_bytes()
+                .chunk_by(|a, b| (*a == b'`') == (*b == b'`'))
+                .find_map(|run| {
+                    end += run.len();
+                    (run.len() == code.num_backticks && run[0] == b'`').then_some(end)
+                })?
+        }
+        NodeValue::HtmlInline(ref html) => {
+            let last = html.rsplit('\n').next()?.trim_start_matches([' ', '\t']);
+            own.get(before..)?
+                .starts_with(last)
+                .then_some(before + last.len())?
+        }
+        _ => return None,
+    };
+    let right = columns_right(own, end, at.column);
+    // A tab is three columns more than its byte at most.
+    (1..=3).contains(&right).then_some((at.line, right))
 }
 
 /// comrak 0.54 places a table's body rows as if each were indented like its header

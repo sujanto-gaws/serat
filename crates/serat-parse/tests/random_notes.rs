@@ -4,8 +4,6 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use comrak::nodes::NodeValue;
-use comrak::{Arena, Options, parse_document};
 use serat_core::{ByteRange, LinkKind, NoteParser, ParsedNote, Task, VaultPath};
 use serat_parse::CommonMarkParser;
 
@@ -147,24 +145,6 @@ fn definition_in_an_item(text: &str) -> bool {
     })
 }
 
-/// Whether a code span or an inline comment or tag runs over lines in a note with a tab:
-/// on a tab-indented line that leaves out its container's marker, comrak 0.54 puts what
-/// follows it up to three bytes to the right (`>>a `x`, then `>`, a tab and `y`[l](u)`).
-/// No line break of its own starts that line, so `positions` cannot tell by how much.
-fn runs_onto_a_tab_line(text: &str) -> bool {
-    if !text.contains('\t') {
-        return false;
-    }
-    let arena = Arena::new();
-    parse_document(&arena, text, &Options::default())
-        .descendants()
-        .any(|node| {
-            let data = node.data();
-            matches!(data.value, NodeValue::Code(_) | NodeValue::HtmlInline(_))
-                && data.sourcepos.start.line != data.sourcepos.end.line
-        })
-}
-
 /// Whether a line leaves a `(` open, after which comrak 0.54 misplaces nodes.
 fn leaves_a_paren_open(text: &str) -> bool {
     text.split(['\r', '\n'])
@@ -209,17 +189,16 @@ fn random_notes_parse_and_their_ranges_are_slices_of_them() {
                 );
             }
             // comrak 0.54 still misplaces an inline node after a NUL, after a `(` that a
-            // line leaves open (`[a](` then an indented `b)`), after a list item that
+            // line leaves open (`[a](` then an indented `b)`), and after a list item that
             // opens with a reference definition (`* [r]:~` then `[r][l](u)`, where it
-            // takes the first `[r]` for a checkbox), and after what runs onto a
-            // tab-indented line, so those notes are only held to the check above.
+            // takes the first `[r]` for a checkbox), so those notes are only held to
+            // the check above.
             let is_the_piece = link.kind == LinkKind::Markdown
                 && link.target.note == "u"
                 && link.target.alias.as_deref() == Some("l");
             if is_the_piece
                 && !definition_in_an_item(&text)
                 && !text.contains('\0')
-                && !runs_onto_a_tab_line(&text)
                 && !leaves_a_paren_open(&text)
             {
                 assert_eq!(
@@ -274,7 +253,7 @@ fn random_notes_read_the_same_with_crlf_as_with_lf() {
             lf = format!("---\nq: 1\rz: 1\n---\n{lf}");
         }
         // Where comrak misplaces a node it may do so differently for the two.
-        if definition_in_an_item(&lf) || leaves_a_paren_open(&lf) || runs_onto_a_tab_line(&lf) {
+        if definition_in_an_item(&lf) || leaves_a_paren_open(&lf) {
             continue;
         }
         let crlf = lf.replace('\n', "\r\n");

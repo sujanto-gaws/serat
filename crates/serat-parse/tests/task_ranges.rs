@@ -149,3 +149,40 @@ fn what_follows_a_code_span_on_its_last_line_is_not_moved() {
         assert_eq!(written(text), ["[l](u)"], "{text:?}");
     }
 }
+
+/// The last line of a code span or comment has no line break of its own before its
+/// text, and comrak puts what follows the span there to the right as on any lazy line.
+#[test]
+fn what_follows_a_span_that_runs_onto_a_tab_line_is_where_it_is_read() {
+    for lines in [
+        ">>a `x\n>\ty`[l](u)\n",
+        ">>a ``x\n>\ty` z``[l](u)\n",
+        ">>a <!--\n>\ty -->[l](u)\n",
+        ">>a `x\n>\ty`\\* [l](u)\n",
+        "- a `x\n\ty`[l](u)\n",
+    ] {
+        for text in [lines.to_owned(), lines.replace('\n', "\r\n")] {
+            assert_eq!(written(&text), ["[l](u)"], "{text:?}");
+        }
+    }
+}
+
+/// What a range that is out changes of what is stored.
+#[test]
+fn a_link_behind_such_a_span_hides_no_field_and_has_its_block() {
+    let note = parse(">>a `x\n>\ty`[l](u)[k:: v]\n");
+    let keys: Vec<&str> = note.fields.iter().map(|field| field.key.as_str()).collect();
+    assert_eq!(keys, ["k"]);
+    // A link's label is no field of the task.
+    let note = parse("1. - [ ] a `x\n\ty` [due:: 2026-01-02](u) b\n");
+    assert!(note.fields.is_empty(), "{:?}", note.fields);
+    let note = parse(">>a `x\n>\ty`[l](u)\n");
+    assert!(note.links[0].block_ord.is_some());
+    let note = parse("1. - a `x\n\ty`[l](u)\n   - b\n");
+    let held = note.links[0].block_ord.expect("a block");
+    assert!(
+        note.blocks[held as usize].text.starts_with('a'),
+        "{:?}",
+        note.blocks
+    );
+}
