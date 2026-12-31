@@ -493,6 +493,11 @@ fn an_abort_holding_a_marker() {
         Ok("overflow") => ("overflow-holding", 0xc000_00fd),
         Ok(other) => panic!("SERAT_CRASH_KIND={other}"),
     };
+    // How long the probe waits for the marker, for the script to look at it.
+    let hold = std::env::var("SERAT_CRASH_HOLD_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+        .map_or(Duration::ZERO, Duration::from_millis);
     let memory = MEMORY.to_string();
     let probe = probe();
     let (code, said) = match arm.as_str() {
@@ -510,6 +515,7 @@ fn an_abort_holding_a_marker() {
                 .spawn()
                 .expect("the probe runs");
             let mut stdin = child.stdin.take().expect("stdin");
+            std::thread::sleep(hold);
             stdin.write_all(marker.as_bytes()).expect("marker");
             drop(stdin);
             let out = child.wait_with_output().expect("the probe ends");
@@ -527,6 +533,7 @@ fn an_abort_holding_a_marker() {
             } = spawner
                 .launch(&probe.exe, &[mode, &memory], MEMORY)
                 .unwrap_or_else(|(step, e)| panic!("no confined probe ({step}): {e}"));
+            std::thread::sleep(hold);
             stdin.write_all(marker.as_bytes()).expect("marker");
             drop(stdin);
             let mut said = String::new();

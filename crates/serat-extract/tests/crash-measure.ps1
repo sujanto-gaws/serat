@@ -4,11 +4,16 @@
 # machine (LocalDumps\probe.exe, an exclusion from error reporting) and puts it back, so it
 # refuses to run anywhere but on a GitHub-hosted runner.
 #
-# LocalDumps\probe.exe asks for full dumps (DumpType 2) throughout. Each arm crashes twice,
-# by an abort and by a stack overflow, the probe holding a marker on its stack and heap.
-# For each crash it prints the dumps, the report files and the events 1000 and 1001, and
-# one line that begins "LEFT". What an arm leaves is a result to read and fails nothing.
-# The exit code is 1 only if a control failed or the run could not measure.
+# LocalDumps\probe.exe asks for full dumps (DumpType 2) throughout. A crash is an abort or
+# a stack overflow of the probe holding a marker on its stack and heap. For each it prints
+# the dumps, the report files, the events 1000 and 1001, the error mode read in the probe
+# before it crashed, and one line that begins "LEFT". What an arm leaves is a result to
+# read and fails nothing. The exit code is 1 only if a control failed or the run could not
+# measure.
+#
+# Run 52902763644 (b6446d3) measured the confined probe as it is (the abort left a dump,
+# the overflow nothing) and the exclusion for the current user (the same), so neither is
+# repeated here.
 
 $ErrorActionPreference = "Stop"
 
@@ -20,18 +25,23 @@ if (-not ($env:GITHUB_ACTIONS -eq "true" -and $env:RUNNER_ENVIRONMENT -eq "githu
 $werRoot = "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting"
 $dumpsKey = "$werRoot\LocalDumps"
 $probeKey = "$dumpsKey\probe.exe"
-$excludedKey = "HKCU:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\ExcludedApplications"
+$werKey = "SOFTWARE\Microsoft\Windows\Windows Error Reporting\ExcludedApplications"
+$excludedKeys = @{ HKCU = "HKCU:\$werKey"; HKLM = "HKLM:\$werKey" }
 
 # The controls first and last. Mode is the error mode this script has, and hands on, while
-# the arm runs.
+# the arm runs. Excluded is the hive the exclusion by name is in, if any.
 $arms = @(
-    @{ Name = "1 control, unconfined"; Confined = "unconfined"; Mode = 0; Excluded = $false; Control = $true },
-    @{ Name = "2 confined, mode 0"; Confined = "confined"; Mode = 0; Excluded = $false; Control = $false },
-    @{ Name = "3 A: confined, mode 0, name excluded"; Confined = "confined"; Mode = 0; Excluded = $true; Control = $false },
-    @{ Name = "4 B: confined, inherited mode 0x3"; Confined = "confined"; Mode = 3; Excluded = $false; Control = $false },
-    @{ Name = "5 control again, unconfined"; Confined = "unconfined"; Mode = 0; Excluded = $false; Control = $true }
+    @{ Name = "1 control, unconfined"; Confined = "unconfined"; Mode = 0; Excluded = $null; Control = $true; Kinds = "abort", "overflow" },
+    @{ Name = "4 B: confined, inherited mode 0x3"; Confined = "confined"; Mode = 3; Excluded = $null; Control = $false; Kinds = "abort", "overflow" },
+    # Needs an administrator, so it could not be Serat's own measure: it says whether an
+    # exclusion stops a LocalDumps dump at all. The confined overflow is silent without it.
+    @{ Name = "3b confined, name excluded for all users"; Confined = "confined"; Mode = 0; Excluded = "HKLM"; Control = $false; Kinds = @("abort") },
+    # The error mode without the container and its job: is it the mode or the job's flag
+    # that keeps the confined overflow silent?
+    @{ Name = "6 unconfined, inherited mode 0x3"; Confined = "unconfined"; Mode = 3; Excluded = $null; Control = $false; Kinds = "abort", "overflow" },
+    @{ Name = "5 control again, unconfined"; Confined = "unconfined"; Mode = 0; Excluded = $null; Control = $true; Kinds = "abort", "overflow" }
 )
-$kinds = "abort", "overflow"
+$expected = ($arms | ForEach-Object { $_.Kinds.Count } | Measure-Object -Sum).Sum
 
 # Why the run counts for nothing, or an arm of it was not measured.
 $problems = New-Object System.Collections.ArrayList
@@ -47,25 +57,32 @@ $nativeSource = @"
 public static extern int WerAddExcludedApplication(string name, bool allUsers);
 [System.Runtime.InteropServices.DllImport("wer.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
 public static extern int WerRemoveExcludedApplication(string name, bool allUsers);
+[System.Runtime.InteropServices.DllImport("ntdll.dll")]
+public static extern int NtQueryInformationProcess(System.IntPtr process, int infoClass, out uint value, int length, out int returned);
 "@
 
 function Import-Native { Add-Type -Namespace SeratMeasure -Name Native -MemberDefinition $nativeSource }
 function Get-Mode { return [SeratMeasure.Native]::GetErrorMode() }
 function Set-Mode([int] $mode) { [void] [SeratMeasure.Native]::SetErrorMode($mode) }
-function Add-Exclusion { return [SeratMeasure.Native]::WerAddExcludedApplication("probe.exe", $false) }
-function Remove-Exclusion { return [SeratMeasure.Native]::WerRemoveExcludedApplication("probe.exe", $false) }
+function Add-Exclusion([bool] $allUsers) { return [SeratMeasure.Native]::WerAddExcludedApplication("probe.exe", $allUsers) }
+function Remove-Exclusion([bool] $allUsers) { return [SeratMeasure.Native]::WerRemoveExcludedApplication("probe.exe", $allUsers) }
 
-# What a child of this process reads as its own error mode: that the mode is handed on.
-function Get-Child-Mode {
-    $code = "Add-Type -Namespace S -Name N -MemberDefinition '[System.Runtime.InteropServices.DllImport(""kernel32.dll"")] public static extern uint GetErrorMode();'; [S.N]::GetErrorMode()"
-    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code))
-    return [int] (@(& (Join-Path $PSHOME "powershell.exe") -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand $encoded)[-1])
+# The error mode of a process, as GetErrorMode would give it there, read from outside, so
+# that nothing of the process changes it. $null if Windows does not say. 12 is
+# ProcessDefaultHardErrorMode, where the lowest bit is kept the other way round; the script
+# checks both on itself against GetErrorMode before it relies on them.
+function Get-Mode-Of([IntPtr] $handle) {
+    $value = [uint32] 0
+    $returned = 0
+    $status = [SeratMeasure.Native]::NtQueryInformationProcess($handle, 12, [ref] $value, 4, [ref] $returned)
+    if ($status -ne 0) { return $null }
+    return [int] ($value -bxor 1)
 }
 
-# The value of probe.exe under ExcludedApplications, or $null.
-function Get-Excluded-Value {
-    if (-not (Test-Path $excludedKey)) { return $null }
-    return (Get-Item -Path $excludedKey).GetValue("probe.exe")
+# The value of probe.exe under an ExcludedApplications key, or $null.
+function Get-Excluded-Value([string] $path) {
+    if (-not (Test-Path $path)) { return $null }
+    return (Get-Item -Path $path).GetValue("probe.exe")
 }
 
 # The test binary and the probe, built before the first crash: a build would fall into a
@@ -82,13 +99,39 @@ function Build-Probe {
     return $exe
 }
 
-# One crash through the test of windows_tests.rs, run directly, so that no cargo stands
-# between this script's error mode and the test. $true only if that one test passed.
+# The test of windows_tests.rs as a child of this script, so that no cargo stands between
+# this script's error mode and the test. It inherits the mode, as CreateProcess does.
+function Start-Test([string] $exe) {
+    $start = New-Object System.Diagnostics.ProcessStartInfo $exe, "an_abort_holding_a_marker --ignored --nocapture"
+    $start.UseShellExecute = $false
+    $start.RedirectStandardOutput = $true
+    return [System.Diagnostics.Process]::Start($start)
+}
+
+# The probe's error mode, read while it waits for its marker. $null: not read.
+function Read-Probe-Mode($test) {
+    if (-not $readerAgrees) { return $null }
+    for ($i = 0; $i -lt 300 -and -not $test.HasExited; $i++) {
+        $probe = @(Get-Process -Name probe -ErrorAction SilentlyContinue)
+        if ($probe.Count -eq 1) {
+            try { return Get-Mode-Of $probe[0].Handle }
+            catch { Write-Host "  the probe's error mode was not read: $_"; return $null }
+        }
+        Start-Sleep -Milliseconds 200
+    }
+    return $null
+}
+
+# One crash. Ran is $true only if that one test passed.
 function Invoke-Probe([string] $exe) {
-    $said = & $exe an_abort_holding_a_marker --ignored --nocapture
-    $code = $LASTEXITCODE
+    $test = Start-Test $exe
+    $output = $test.StandardOutput.ReadToEndAsync()
+    $mode = Read-Probe-Mode $test
+    $test.WaitForExit()
+    $said = @($output.Result -split "`r?`n" | Where-Object { $_ })
     $said | ForEach-Object { Write-Host "  | $_" }
-    return $code -eq 0 -and @($said | Where-Object { $_ -match "test result: ok\. 1 passed" }).Count -eq 1
+    $ran = $test.ExitCode -eq 0 -and @($said | Where-Object { $_ -match "test result: ok\. 1 passed" }).Count -eq 1
+    return @{ Ran = $ran; Mode = $mode }
 }
 
 # Whether the file holds the text, as bytes or as UTF-16. $null: not read to the end.
@@ -179,15 +222,18 @@ function Measure-Crash($arm, [string] $kind, [string] $exe, [string] $dumpFolder
     $env:SERAT_MARKER = $marker
     $env:SERAT_CRASH_ARM = $arm.Confined
     $env:SERAT_CRASH_KIND = $kind
-    $ran = Invoke-Probe $exe
-    Remove-Item Env:\SERAT_MARKER, Env:\SERAT_CRASH_ARM, Env:\SERAT_CRASH_KIND
-    if (-not $ran) { Add-Problem "$($arm.Name), ${kind}: the crash did not happen as expected" }
-    # Windows Error Reporting may still be writing after the process has ended.
-    Start-Sleep -Seconds 45
+    # The probe waits this long for its marker, in which its error mode is read.
+    $env:SERAT_CRASH_HOLD_MS = "5000"
+    $crash = Invoke-Probe $exe
+    Remove-Item Env:\SERAT_MARKER, Env:\SERAT_CRASH_ARM, Env:\SERAT_CRASH_KIND, Env:\SERAT_CRASH_HOLD_MS
+    $mode = if ($null -eq $crash.Mode) { "not read" } else { "0x{0:x}" -f $crash.Mode }
+    if (-not $crash.Ran) { Add-Problem "$($arm.Name), ${kind}: the crash did not happen as expected" }
+    # A LocalDumps dump is written before the process ends; an event may follow it.
+    Start-Sleep -Seconds 20
     for ($i = 0; $i -lt 180 -and (Get-Process -Name WerFault -ErrorAction SilentlyContinue); $i++) {
         Start-Sleep -Seconds 1
     }
-    if ($i -ge 180) { Add-Problem "$($arm.Name), ${kind}: WerFault was still running after 225 s" }
+    if ($i -ge 180) { Add-Problem "$($arm.Name), ${kind}: WerFault was still running after 200 s" }
 
     $dumps = 0; $holding = 0; $reports = 0; $others = 0
     foreach ($file in @(Get-New-Files $since $dumpFolder $seen)) {
@@ -221,10 +267,20 @@ function Measure-Crash($arm, [string] $kind, [string] $exe, [string] $dumpFolder
     }
     foreach ($id in $new) { $ids[$id] = "$($arm.Name), $kind" }
 
-    $left = "LEFT $($arm.Name), ${kind}: $dumps dumps ($holding with the marker), $reports report files, $first events 1000, $second events 1001, $others other new files"
+    $left = "LEFT $($arm.Name), ${kind}: $dumps dumps ($holding with the marker), $reports report files, $first events 1000, $second events 1001, $others other new files; error mode in the probe: $mode"
     Write-Host $left
     if ($arm.Control -and ($holding -eq 0 -or $first -eq 0)) {
         Add-Problem "$($arm.Name), ${kind}: the control left no dump with the marker, or no event 1000"
+    }
+    # Nothing left under mode 0x3 means the mode arrived and works. Something left says so
+    # only if the probe is seen to have had it.
+    $something = $dumps + $reports + $first -gt 0
+    $arrived = $null -ne $crash.Mode -and ($crash.Mode -band 2) -eq 2
+    if (($arm.Mode -band 2) -and $something -and -not $arrived) {
+        Add-Problem "$($arm.Name), ${kind}: something was left, and the probe is not seen to have had the mode, so this shows nothing"
+    }
+    if (-not ($arm.Mode -band 2) -and $arrived) {
+        Add-Problem "$($arm.Name), ${kind}: the probe had SEM_NOGPFAULTERRORBOX, which this arm is without"
     }
     return $left
 }
@@ -237,11 +293,21 @@ New-Item -ItemType Directory -Path $dumpFolder | Out-Null
 $lines = New-Object System.Collections.ArrayList
 $seen = @{}
 $ids = @{}
+$readerAgrees = $true
 $started = Get-Date
 Push-Location (Join-Path $PSScriptRoot "..\..\..")
 try {
     Import-Native
     Write-Host "inherited error mode 0x$('{0:x}' -f (Get-Mode))"
+    foreach ($mode in 0, 3) {
+        Set-Mode $mode
+        $own = Get-Mode
+        $read = Get-Mode-Of (Get-Process -Id $PID).Handle
+        Write-Host ("reader on this script: GetErrorMode 0x{0:x}, read from outside 0x{1:x}" -f $own, $read)
+        # Not the end of the run: a crash that leaves nothing needs no reader.
+        if ($read -ne $own) { $readerAgrees = $false }
+    }
+    if (-not $readerAgrees) { Write-Host "the reader does not agree with GetErrorMode: no probe's error mode is read" }
     Set-Mode 0
     $v = Get-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion"
     Write-Host "Windows: $($v.ProductName) $($v.DisplayVersion), build $($v.CurrentBuild).$($v.UBR)"
@@ -254,10 +320,11 @@ try {
     }
 
     $exe = Build-Probe
-    if ($null -ne (Get-Excluded-Value)) { throw "probe.exe is excluded already" }
+    foreach ($path in $excludedKeys.Values) { if ($null -ne (Get-Excluded-Value $path)) { throw "probe.exe is excluded already in $path" } }
     if (Test-Path $probeKey) { throw "$probeKey is there already" }
     $hadDumpsKey = Test-Path $dumpsKey
-    $hadExcludedKey = Test-Path $excludedKey
+    $had = @{ $dumpsKey = $hadDumpsKey }
+    foreach ($path in $excludedKeys.Values) { $had[$path] = Test-Path $path }
     try {
         New-Item -Path $probeKey -Force | Out-Null
         New-ItemProperty -Path $probeKey -Name DumpFolder -PropertyType ExpandString -Value $dumpFolder -Force | Out-Null
@@ -266,26 +333,23 @@ try {
         New-ItemProperty -Path $probeKey -Name DumpCount -PropertyType DWord -Value 50 -Force | Out-Null
 
         foreach ($arm in $arms) {
-            $added = $false
+            $added = $null
             try {
                 if ($arm.Excluded) {
-                    $added = $true
-                    $result = Add-Exclusion
+                    $added = $excludedKeys[$arm.Excluded]
+                    $result = Add-Exclusion ($arm.Excluded -eq "HKLM")
                     Write-Host ""
                     Write-Host ("WerAddExcludedApplication returned 0x{0:x8}" -f $result)
-                    $value = Get-Excluded-Value
-                    Write-Host "  $excludedKey probe.exe = $value"
+                    $value = Get-Excluded-Value $added
+                    Write-Host "  $added probe.exe = $value"
                     if ($result -ne 0 -or $null -eq $value) { throw "probe.exe was not excluded" }
                 }
                 Set-Mode $arm.Mode
                 $mode = Get-Mode
-                $child = Get-Child-Mode
                 Write-Host ""
-                Write-Host ("{0}: error mode 0x{1:x}, a child reads 0x{2:x}" -f $arm.Name, $mode, $child)
-                if ($mode -ne $arm.Mode -or ($child -band 2) -ne ($arm.Mode -band 2)) {
-                    throw "the error mode was not set and handed on"
-                }
-                foreach ($kind in $kinds) {
+                Write-Host ("{0}: error mode of this script 0x{1:x}" -f $arm.Name, $mode)
+                if ($mode -ne $arm.Mode) { throw "the error mode was not set" }
+                foreach ($kind in $arm.Kinds) {
                     [void] $lines.Add((Measure-Crash $arm $kind $exe $dumpFolder $seen $ids))
                 }
             } catch {
@@ -293,13 +357,13 @@ try {
             } finally {
                 Set-Mode 0
                 if ($added) {
-                    $result = Remove-Exclusion
+                    $result = Remove-Exclusion ($arm.Excluded -eq "HKLM")
                     Write-Host ("WerRemoveExcludedApplication returned 0x{0:x8}" -f $result)
-                    if ($null -ne (Get-Excluded-Value)) {
+                    if ($null -ne (Get-Excluded-Value $added)) {
                         Add-Problem "the exclusion was still there after its removal; the value was deleted by hand"
-                        Remove-ItemProperty -Path $excludedKey -Name "probe.exe"
+                        Remove-ItemProperty -Path $added -Name "probe.exe"
                     }
-                    Write-Host "  $excludedKey probe.exe = $(Get-Excluded-Value) (after removal)"
+                    Write-Host "  $added probe.exe = $(Get-Excluded-Value $added) (after removal)"
                 }
             }
         }
@@ -313,10 +377,10 @@ try {
         }
     } finally {
         if (Test-Path $probeKey) { Remove-Item -Path $probeKey -Recurse -Force }
-        foreach ($pair in @($dumpsKey, $hadDumpsKey), @($excludedKey, $hadExcludedKey)) {
-            if (-not $pair[1] -and (Test-Path $pair[0])) {
-                $key = Get-Item -Path $pair[0]
-                if ($key.ValueCount -eq 0 -and $key.SubKeyCount -eq 0) { Remove-Item -Path $pair[0] -Force }
+        foreach ($path in $had.Keys) {
+            if (-not $had[$path] -and (Test-Path $path)) {
+                $key = Get-Item -Path $path
+                if ($key.ValueCount -eq 0 -and $key.SubKeyCount -eq 0) { Remove-Item -Path $path -Force }
             }
         }
     }
@@ -329,7 +393,7 @@ try {
 
 Write-Host ""
 $lines | ForEach-Object { Write-Host $_ }
-if ($lines.Count -ne $arms.Count * $kinds.Count) { Add-Problem "$($lines.Count) of $($arms.Count * $kinds.Count) crashes were measured" }
+if ($lines.Count -ne $expected) { Add-Problem "$($lines.Count) of $expected crashes were measured" }
 if ($problems.Count -gt 0) {
     $problems | ForEach-Object { Write-Host "PROBLEM: $_" }
     Write-Host "RESULT: the run counts for nothing, or not for every arm"
