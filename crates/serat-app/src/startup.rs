@@ -280,6 +280,23 @@ pub struct Startup {
     /// Signalled when either half of "usable" arrives, so `--exit-after-ready` can wait
     /// without polling.
     usable: Condvar,
+    /// Runs inside the paint and tree marks, right after they have woken the waiters.
+    #[cfg(test)]
+    on_woke: WokeHook,
+}
+
+#[cfg(test)]
+type OnWoke = Box<dyn Fn(&Startup) + Send>;
+
+#[cfg(test)]
+#[derive(Default)]
+struct WokeHook(Mutex<Option<OnWoke>>);
+
+#[cfg(test)]
+impl std::fmt::Debug for WokeHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WokeHook")
+    }
 }
 
 impl Startup {
@@ -331,6 +348,8 @@ impl Startup {
             main_ms: clock.main_offset_ms,
             marks: Mutex::new(Marks::default()),
             usable: Condvar::new(),
+            #[cfg(test)]
+            on_woke: WokeHook::default(),
         }
     }
 
@@ -393,6 +412,18 @@ impl Startup {
         self.lock().window_created.get_or_insert(now);
     }
 
+    #[cfg(test)]
+    pub(crate) fn on_woke(&self, hook: impl Fn(&Startup) + Send + 'static) {
+        *self.on_woke.0.lock().expect("hook") = Some(Box::new(hook));
+    }
+
+    #[cfg(test)]
+    fn woke(&self) {
+        if let Some(hook) = self.on_woke.0.lock().expect("hook").as_ref() {
+            hook(self);
+        }
+    }
+
     /// The first frame has been composited, as reported by the webview.
     ///
     /// `first_contentful_paint_ms` must be the `startTime` of the browser's own
@@ -417,6 +448,9 @@ impl Startup {
     /// does not exist at all, the caller has nothing to send either, and the correct
     /// behaviour is the same — no mark, not a fabricated one (F-377).
     ///
+    /// `points` are the page's points of this attempt (task #219): kept only if it is the
+    /// accepted one.
+    ///
     /// Returns `Ok(false)` if the mark was already set. A repeat is ignored rather than
     /// refused: a webview that reloads must not be able to move a mark that has already
     /// been taken, and it must not crash the shell for trying either.
@@ -424,6 +458,7 @@ impl Startup {
         &self,
         first_contentful_paint_ms: f64,
         raf2_ms: f64,
+        points: PaintPoints,
     ) -> Result<bool, PaintEvidenceRejected> {
         if !first_contentful_paint_ms.is_finite() || first_contentful_paint_ms <= 0.0 {
             return Err(PaintEvidenceRejected::new(first_contentful_paint_ms));
@@ -436,21 +471,13 @@ impl Startup {
         marks.window_visible = Some(now);
         marks.paint_evidence_ms = Some(first_contentful_paint_ms);
         marks.raf2_ms = Some(raf2_ms);
+        // Under the same lock: a woken thread writes the trace at once (task #219).
+        marks.split.page = points;
         drop(marks);
         self.usable.notify_all();
+        #[cfg(test)]
+        self.woke();
         Ok(true)
-    }
-
-    /// The page's points that came with the accepted paint mark (task #219).
-    pub fn set_paint_points(&self, points: PaintPoints) {
-        self.lock().split.page = points;
-    }
-
-    /// The page's two points that came with the first accepted `FirstScreen` tree mark.
-    pub fn set_tree_points(&self, root_applied_ms: Option<f64>, sent_ms: Option<f64>) {
-        let mut marks = self.lock();
-        marks.split.root_applied_page_ms = root_applied_ms;
-        marks.split.tree_sent_page_ms = sent_ms;
     }
 
     /// `entry_served`: Tauri hands the front end's entry script to the web view. Only a
@@ -566,16 +593,27 @@ impl Startup {
     ///
     /// `ms` is [`crate::tree_stream::TreeMarks::first_screen_ms`] exactly as the stream
     /// recorded it (a front-end mark the stream has earned, never one it merely claimed),
-    /// so the trace and the tree's own marks cannot disagree. Returns `false` if already
+    /// so the trace and the tree's own marks cannot disagree. `root_applied_page_ms` and
+    /// `sent_page_ms` are the page's two points of the same call (task #219). Returns `false` if already
     /// marked; the first vault's first screen is the cold start's.
-    pub fn mark_tree_first_screen(&self, ms: f64) -> bool {
+    pub fn mark_tree_first_screen(
+        &self,
+        ms: f64,
+        root_applied_page_ms: Option<f64>,
+        sent_page_ms: Option<f64>,
+    ) -> bool {
         let mut marks = self.lock();
         if marks.tree_first_screen.is_some() {
             return false;
         }
         marks.tree_first_screen = Some(ms);
+        // Under the same lock, as for the paint mark's points.
+        marks.split.root_applied_page_ms = root_applied_page_ms;
+        marks.split.tree_sent_page_ms = sent_page_ms;
         drop(marks);
         self.usable.notify_all();
+        #[cfg(test)]
+        self.woke();
         true
     }
 
@@ -1349,12 +1387,12 @@ mod tests {
     fn complete(startup: &Startup) {
         startup.mark_window_created();
         startup
-            .mark_first_paint(FCP_MS, RAF2_MS)
+            .mark_first_paint(FCP_MS, RAF2_MS, PaintPoints::default())
             .expect("valid paint evidence");
         startup.mark_index_settled();
         startup.mark_watcher(WatcherOutcome::Registered);
         startup.mark_buffer_rendered();
-        startup.mark_tree_first_screen(startup.elapsed_ms());
+        startup.mark_tree_first_screen(startup.elapsed_ms(), None, None);
     }
 
     #[test]
@@ -1477,7 +1515,9 @@ mod tests {
             .spawn_watchdog(Duration::from_secs(5), emit, || Ok("1.2.3".to_owned()))
             .expect("spawn");
         startup.mark_window_created();
-        startup.mark_first_paint(FCP_MS, RAF2_MS).expect("valid");
+        startup
+            .mark_first_paint(FCP_MS, RAF2_MS, PaintPoints::default())
+            .expect("valid");
         assert!(!handle.join().expect("no panic"), "must not fire");
         let lines = lines.lock().unwrap();
         assert_eq!(*lines, ["serat: webview runtime 1.2.3"], "no snapshot line");
@@ -1579,7 +1619,7 @@ mod tests {
         startup.mark_index_settled();
         startup.mark_watcher(WatcherOutcome::Registered);
         startup.mark_buffer_rendered();
-        startup.mark_tree_first_screen(startup.elapsed_ms());
+        startup.mark_tree_first_screen(startup.elapsed_ms(), None, None);
 
         let err = startup
             .trace()
@@ -1593,7 +1633,7 @@ mod tests {
         let startup = in_process();
         startup.mark_window_created();
         startup
-            .mark_first_paint(FCP_MS, RAF2_MS)
+            .mark_first_paint(FCP_MS, RAF2_MS, PaintPoints::default())
             .expect("valid paint evidence");
         startup.mark_index_settled();
         startup.mark_watcher(WatcherOutcome::Registered);
@@ -1611,11 +1651,11 @@ mod tests {
         let startup = in_process();
         startup.mark_window_created();
         startup
-            .mark_first_paint(FCP_MS, RAF2_MS)
+            .mark_first_paint(FCP_MS, RAF2_MS, PaintPoints::default())
             .expect("valid paint evidence");
         startup.mark_index_settled();
         startup.mark_buffer_rendered();
-        startup.mark_tree_first_screen(startup.elapsed_ms());
+        startup.mark_tree_first_screen(startup.elapsed_ms(), None, None);
 
         let err = startup.trace().expect_err("the watcher never settled");
         assert_eq!(err.missing, "vault_usable");
@@ -1642,7 +1682,7 @@ mod tests {
         startup.mark_index_settled();
         startup.mark_watcher(WatcherOutcome::Registered);
         startup.mark_buffer_rendered();
-        startup.mark_tree_first_screen(startup.elapsed_ms());
+        startup.mark_tree_first_screen(startup.elapsed_ms(), None, None);
         assert!(
             !startup.wait_for_usable(Duration::from_millis(30)),
             "a shell that has not painted was reported usable"
@@ -1650,7 +1690,7 @@ mod tests {
 
         std::thread::sleep(Duration::from_millis(3));
         startup
-            .mark_first_paint(FCP_MS, RAF2_MS)
+            .mark_first_paint(FCP_MS, RAF2_MS, PaintPoints::default())
             .expect("valid paint evidence");
         let trace = startup.trace().expect("complete");
         assert!(
@@ -1669,11 +1709,11 @@ mod tests {
         // `Marks::vault_usable` and this fails.
         let startup = in_process();
         startup
-            .mark_first_paint(FCP_MS, RAF2_MS)
+            .mark_first_paint(FCP_MS, RAF2_MS, PaintPoints::default())
             .expect("valid paint evidence");
         startup.mark_watcher(WatcherOutcome::Registered);
         startup.mark_buffer_rendered();
-        startup.mark_tree_first_screen(startup.elapsed_ms());
+        startup.mark_tree_first_screen(startup.elapsed_ms(), None, None);
 
         let err = startup.trace().expect_err("the open check never finished");
         assert_eq!(err.missing, "vault_usable");
@@ -1695,11 +1735,11 @@ mod tests {
         // all, so it would never report usable.
         let startup = in_process();
         startup
-            .mark_first_paint(FCP_MS, RAF2_MS)
+            .mark_first_paint(FCP_MS, RAF2_MS, PaintPoints::default())
             .expect("valid paint evidence");
         startup.mark_watcher(WatcherOutcome::Registered);
         startup.mark_buffer_rendered();
-        startup.mark_tree_first_screen(startup.elapsed_ms());
+        startup.mark_tree_first_screen(startup.elapsed_ms(), None, None);
         startup.mark_index_settled();
         assert!(startup.trace().is_ok());
     }
@@ -1710,12 +1750,12 @@ mod tests {
         // test that only ever exercised one of them.
         let watcher_last = in_process();
         watcher_last
-            .mark_first_paint(FCP_MS, RAF2_MS)
+            .mark_first_paint(FCP_MS, RAF2_MS, PaintPoints::default())
             .expect("valid paint evidence");
         watcher_last.mark_index_settled();
         std::thread::sleep(Duration::from_millis(2));
         watcher_last.mark_buffer_rendered();
-        watcher_last.mark_tree_first_screen(watcher_last.elapsed_ms());
+        watcher_last.mark_tree_first_screen(watcher_last.elapsed_ms(), None, None);
         std::thread::sleep(Duration::from_millis(5));
         watcher_last.mark_watcher(WatcherOutcome::Registered);
         let trace = watcher_last.trace().expect("complete");
@@ -1728,14 +1768,14 @@ mod tests {
 
         let tree_last = in_process();
         tree_last
-            .mark_first_paint(FCP_MS, RAF2_MS)
+            .mark_first_paint(FCP_MS, RAF2_MS, PaintPoints::default())
             .expect("valid paint evidence");
         tree_last.mark_index_settled();
         tree_last.mark_buffer_rendered();
         std::thread::sleep(Duration::from_millis(2));
         tree_last.mark_watcher(WatcherOutcome::Registered);
         std::thread::sleep(Duration::from_millis(5));
-        tree_last.mark_tree_first_screen(tree_last.elapsed_ms());
+        tree_last.mark_tree_first_screen(tree_last.elapsed_ms(), None, None);
         let trace = tree_last.trace().expect("complete");
         assert!(
             (trace.t0_to_vault_usable_ms - trace.t0_to_tree_first_screen_ms).abs() < f64::EPSILON,
@@ -1765,9 +1805,9 @@ mod tests {
         let startup = Arc::new(in_process());
         startup.mark_index_settled();
         startup.mark_watcher(WatcherOutcome::Registered);
-        startup.mark_tree_first_screen(startup.elapsed_ms());
+        startup.mark_tree_first_screen(startup.elapsed_ms(), None, None);
         startup
-            .mark_first_paint(FCP_MS, RAF2_MS)
+            .mark_first_paint(FCP_MS, RAF2_MS, PaintPoints::default())
             .expect("valid paint evidence");
         assert!(startup.wait_for_usable(Duration::from_millis(30)));
         assert!(
@@ -1795,7 +1835,7 @@ mod tests {
         // as well and the last one fails.
         let startup = in_process();
         startup
-            .mark_first_paint(FCP_MS, RAF2_MS)
+            .mark_first_paint(FCP_MS, RAF2_MS, PaintPoints::default())
             .expect("valid paint evidence");
         startup.mark_index_settled();
         startup.mark_watcher(WatcherOutcome::Registered);
@@ -1809,15 +1849,18 @@ mod tests {
         );
 
         let early = startup.elapsed_ms();
-        assert!(startup.mark_tree_first_screen(early));
-        assert!(!startup.mark_tree_first_screen(early + 1.0), "set once");
+        assert!(startup.mark_tree_first_screen(early, None, None));
+        assert!(
+            !startup.mark_tree_first_screen(early + 1.0, None, None),
+            "set once"
+        );
         // A buffer that renders after everything else does not move usable.
         let late = in_process();
-        late.mark_first_paint(FCP_MS, RAF2_MS)
+        late.mark_first_paint(FCP_MS, RAF2_MS, PaintPoints::default())
             .expect("valid paint evidence");
         late.mark_index_settled();
         late.mark_watcher(WatcherOutcome::Registered);
-        late.mark_tree_first_screen(late.elapsed_ms());
+        late.mark_tree_first_screen(late.elapsed_ms(), None, None);
         assert!(late.wait_for_usable(Duration::from_secs(1)));
         std::thread::sleep(Duration::from_millis(5));
         late.mark_buffer_rendered();
@@ -1842,12 +1885,12 @@ mod tests {
         // taken in that state must say so.
         let startup = in_process();
         startup
-            .mark_first_paint(FCP_MS, RAF2_MS)
+            .mark_first_paint(FCP_MS, RAF2_MS, PaintPoints::default())
             .expect("valid paint evidence");
         startup.mark_index_settled();
         startup.mark_watcher(WatcherOutcome::Failed);
         startup.mark_buffer_rendered();
-        startup.mark_tree_first_screen(startup.elapsed_ms());
+        startup.mark_tree_first_screen(startup.elapsed_ms(), None, None);
         let trace = startup.trace().expect("complete");
         assert_eq!(trace.watcher, WatcherOutcome::Failed);
         assert!(
@@ -1868,12 +1911,12 @@ mod tests {
         startup.mark_window_created();
         std::thread::sleep(Duration::from_millis(6));
         startup
-            .mark_first_paint(FCP_MS, RAF2_MS)
+            .mark_first_paint(FCP_MS, RAF2_MS, PaintPoints::default())
             .expect("valid paint evidence");
         startup.mark_index_settled();
         startup.mark_watcher(WatcherOutcome::Registered);
         startup.mark_buffer_rendered();
-        startup.mark_tree_first_screen(startup.elapsed_ms());
+        startup.mark_tree_first_screen(startup.elapsed_ms(), None, None);
 
         let trace = startup.trace().expect("complete");
         let created = trace.t0_to_window_created_ms.expect("created was marked");
@@ -1898,12 +1941,12 @@ mod tests {
         startup.mark_setup_done();
         startup.mark_window_created();
         startup
-            .mark_first_paint(FCP_MS, RAF2_MS)
+            .mark_first_paint(FCP_MS, RAF2_MS, PaintPoints::default())
             .expect("valid paint evidence");
         startup.mark_index_settled();
         startup.mark_watcher(WatcherOutcome::Registered);
         startup.mark_buffer_rendered();
-        startup.mark_tree_first_screen(startup.elapsed_ms());
+        startup.mark_tree_first_screen(startup.elapsed_ms(), None, None);
 
         let trace = startup.trace().expect("complete");
         let ours = trace.serat_main_thread_ms().expect("both brackets marked");
@@ -2035,7 +2078,7 @@ mod tests {
         let startup = in_process();
         assert!(
             startup
-                .mark_first_paint(FCP_MS, RAF2_MS)
+                .mark_first_paint(FCP_MS, RAF2_MS, PaintPoints::default())
                 .expect("valid paint evidence")
         );
         let first = startup.lock().window_visible.expect("marked");
@@ -2043,7 +2086,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(2));
         assert!(
             !startup
-                .mark_first_paint(FCP_MS, RAF2_MS)
+                .mark_first_paint(FCP_MS, RAF2_MS, PaintPoints::default())
                 .expect("valid paint evidence"),
             "a second paint must be refused"
         );
@@ -2084,7 +2127,7 @@ mod tests {
         let startup = in_process();
         for bogus in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             let err = startup
-                .mark_first_paint(bogus, RAF2_MS)
+                .mark_first_paint(bogus, RAF2_MS, PaintPoints::default())
                 .expect_err("a non-finite value is not evidence of a real paint");
             assert!(
                 err.reason.contains("first-contentful-paint"),
@@ -2104,7 +2147,7 @@ mod tests {
         let startup = in_process();
         for bogus in [0.0, -1.0, -0.001] {
             startup
-                .mark_first_paint(bogus, RAF2_MS)
+                .mark_first_paint(bogus, RAF2_MS, PaintPoints::default())
                 .expect_err("zero or negative is not evidence of a real paint");
         }
         assert!(startup.trace().is_err());
@@ -2115,7 +2158,7 @@ mod tests {
         let startup = in_process();
         assert!(
             startup
-                .mark_first_paint(517.25, 488.5)
+                .mark_first_paint(517.25, 488.5, PaintPoints::default())
                 .expect("a positive, finite value is evidence")
         );
         let marks = startup.lock();
@@ -2242,7 +2285,7 @@ mod tests {
             validate_paint_evidence(Some(184.0), 170.0, raf2_ms).expect("valid evidence");
         assert!(
             startup
-                .mark_first_paint(evidence, raf2_ms)
+                .mark_first_paint(evidence, raf2_ms, PaintPoints::default())
                 .expect("accepted")
         );
         let marks = startup.lock();
@@ -2320,10 +2363,10 @@ mod tests {
             signaller.mark_watcher(WatcherOutcome::Registered);
             signaller.mark_index_settled();
             signaller
-                .mark_first_paint(FCP_MS, RAF2_MS)
+                .mark_first_paint(FCP_MS, RAF2_MS, PaintPoints::default())
                 .expect("valid paint evidence");
             std::thread::sleep(Duration::from_millis(10));
-            signaller.mark_tree_first_screen(signaller.elapsed_ms());
+            signaller.mark_tree_first_screen(signaller.elapsed_ms(), None, None);
         });
         assert!(startup.wait_for_usable(Duration::from_secs(5)));
     }
@@ -2396,8 +2439,10 @@ mod tests {
     fn page_times_are_placed_on_the_trace_clock_whichever_call_came_first() {
         let (startup, origin) = split_start();
         // The tree's call first: its values wait for the page's origin.
-        startup.set_tree_points(Some(70.0), Some(80.0));
-        startup.set_paint_points(points(origin));
+        startup.mark_tree_first_screen(startup.elapsed_ms(), Some(70.0), Some(80.0));
+        startup
+            .mark_first_paint(FCP_MS, RAF2_MS, points(origin))
+            .expect("valid paint evidence");
         complete(&startup);
         let trace = startup.trace().expect("complete");
         near(trace.t0_to_navigation_ms, 1000.0);
@@ -2420,7 +2465,9 @@ mod tests {
             .as_nanos();
         let startup = Startup::begin_with(Some(&nanos.to_string()));
         let t0_unix_ms = nanos as f64 / 1e6;
-        startup.set_paint_points(points(t0_unix_ms + 500.0));
+        startup
+            .mark_first_paint(FCP_MS, RAF2_MS, points(t0_unix_ms + 500.0))
+            .expect("valid paint evidence");
         complete(&startup);
         near(
             startup.trace().expect("complete").t0_to_navigation_ms,
@@ -2448,11 +2495,12 @@ mod tests {
             assert!(without.get(key).is_none(), "{key}");
         }
 
-        startup.set_paint_points(PaintPoints {
+        // Put in place afterwards, so that the two traces share their terms.
+        startup.lock().split.page = PaintPoints {
             mounted_ms: None,
             frame2_ms: Some(f64::NAN),
             ..points(origin)
-        });
+        };
         startup.mark_entry_served();
         startup.mark_tree_asked();
         startup.mark_root_sent(TreeSource::Index);
@@ -2477,11 +2525,17 @@ mod tests {
     #[test]
     fn page_points_without_an_origin_are_left_out() {
         let startup = in_process();
-        startup.set_tree_points(Some(70.0), Some(80.0));
-        startup.set_paint_points(PaintPoints {
-            time_origin_ms: None,
-            ..points(0.0)
-        });
+        startup.mark_tree_first_screen(startup.elapsed_ms(), Some(70.0), Some(80.0));
+        startup
+            .mark_first_paint(
+                FCP_MS,
+                RAF2_MS,
+                PaintPoints {
+                    time_origin_ms: None,
+                    ..points(0.0)
+                },
+            )
+            .expect("valid paint evidence");
         complete(&startup);
         let trace = startup.trace().expect("complete");
         assert_eq!(trace.t0_to_navigation_ms, None);
