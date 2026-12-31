@@ -272,9 +272,12 @@ fn rewrite_code(s: &str, out: &mut String, f: &mut Replace<'_>) {
             {
                 *n += 1;
             }
+            // A list or object keeps its commas to itself.
             if c == '(' {
                 calls.push((std::mem::take(&mut last_word), 0));
-            } else if c == ')' {
+            } else if c == '[' || c == '{' {
+                calls.push((String::new(), 0));
+            } else if matches!(c, ')' | ']' | '}') {
                 calls.pop();
             }
             if !c.is_whitespace() {

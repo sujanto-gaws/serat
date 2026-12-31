@@ -129,7 +129,8 @@ fn private_folder(out: &Path) -> Result<PathBuf> {
         let path = real.join(part);
         if path.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
             return Err(format!(
-                "{}: a link inside the private folder; remove it",
+                "{}: a link inside the private folder. Remove the link itself, not the files it \
+                 leads to",
                 path.display()
             ));
         }
@@ -178,7 +179,7 @@ impl Judgements {
             match line.split_once(' ') {
                 Some(("keep", word)) => judged.keep.insert(text::fold(word)),
                 Some(("hide", word)) if !dql::is_keyword(word.trim()) => {
-                    judged.hide.insert(norm(word))
+                    judged.hide.insert(text::fold(word))
                 }
                 _ => return Err(format!("judgements.txt: cannot use the line `{line}`")),
             };
@@ -189,7 +190,7 @@ impl Judgements {
 
 /// Whether the piece is replaced.
 fn replaced(kind: Kind, piece: &str, hide: &BTreeSet<String>, names: &BTreeSet<String>) -> bool {
-    let hidden = || hide.contains(&norm(piece));
+    let hidden = || hide.contains(&text::fold(piece));
     match kind {
         Kind::Text | Kind::Tag | Kind::Comment => true,
         Kind::Word | Kind::Number => hidden(),
@@ -396,7 +397,8 @@ fn source_kinds(query: &str, vault: &Vault) -> String {
 fn words(text: &str) -> Vec<String> {
     let mut words = vec![String::new()];
     let mut lower = false;
-    for c in text.chars() {
+    // Composed first: a separate accent is not a letter and would split the word.
+    for c in text.nfc() {
         if !c.is_alphanumeric() || (lower && c.is_uppercase()) {
             words.push(String::new());
         }
@@ -407,7 +409,8 @@ fn words(text: &str) -> Vec<String> {
     }
     words
         .iter()
-        .map(|w| text::fold(w))
+        // The letters as written: the caller folds them.
+        .map(|w| w.to_lowercase())
         .filter(|w| w.chars().count() >= if w.is_ascii() { 3 } else { 2 })
         .collect()
 }
@@ -494,6 +497,34 @@ fn partial(part: &str, placeholders: &Placeholders, names: &BTreeSet<String>) ->
             })
 }
 
+/// Every pair of placeholders where the copies show that one text holds another,
+/// with the queries that hold the longer one.
+fn held_in(map: &Map, rules: &Rules) -> BTreeMap<(String, String), BTreeSet<u32>> {
+    let forward = &map.placeholders.forward;
+    let mut held: BTreeMap<(String, String), BTreeSet<u32>> = BTreeMap::new();
+    for entry in map
+        .entries
+        .iter()
+        .filter(|e| !e.retired && e.source.is_dql())
+    {
+        let (_, query) = split_prefix(entry.source, &entry.original);
+        dql::rewrite(query, &mut |kind, piece, _| {
+            let shown = forward.get(piece).filter(|_| rules.replaced(kind, piece));
+            if let Some(shown) = shown {
+                for (other, inner) in forward {
+                    if other != piece && inner != shown && shown.contains(inner.as_str()) {
+                        held.entry((inner.clone(), shown.clone()))
+                            .or_default()
+                            .insert(entry.number);
+                    }
+                }
+            }
+            None
+        });
+    }
+    held
+}
+
 /// The first command: reads the vault and writes originals, map, copies and the
 /// review of what stays in clear to `out`.
 pub fn export(vault_root: &Path, out: &Path) -> Result<Summary> {
@@ -529,6 +560,7 @@ pub fn export(vault_root: &Path, out: &Path) -> Result<Summary> {
     // First walk: what is to be replaced, and what a placeholder must not repeat.
     let mut pieces = BTreeSet::new();
     let mut args = BTreeSet::new();
+    let mut together = BTreeSet::new();
     let mut taken: Vec<String> = vault.names.iter().cloned().collect();
     let mut hideable = BTreeSet::new();
     for entry in map
@@ -537,19 +569,25 @@ pub fn export(vault_root: &Path, out: &Path) -> Result<Summary> {
         .filter(|e| !e.retired && e.source.is_dql())
     {
         let (_, query) = split_prefix(entry.source, &entry.original);
+        let (mut here, mut searched) = (Vec::new(), Vec::new());
         dql::rewrite(query, &mut |kind, piece, arg| {
             if matches!(kind, Kind::Word | Kind::Number | Kind::Literal) {
-                hideable.insert(norm(piece));
+                hideable.insert(text::fold(piece));
             }
             if rules.replaced(kind, piece) {
                 pieces.insert((Class::from(kind), piece.to_owned()));
+                here.push(piece.to_owned());
                 if arg {
                     args.insert(piece.to_owned());
+                    searched.push(piece.to_owned());
                 }
             }
             taken.push(piece.to_owned());
             None
         });
+        for part in &searched {
+            together.extend(here.iter().map(|text| (part.clone(), text.clone())));
+        }
     }
     if let Some(word) = judged.hide.iter().find(|w| !hideable.contains(*w)) {
         return Err(format!(
@@ -558,7 +596,7 @@ pub fn export(vault_root: &Path, out: &Path) -> Result<Summary> {
         ));
     }
     map.placeholders
-        .assign(&pieces, &args, &taken.join("\n").to_lowercase())?;
+        .assign(&pieces, &args, &together, &taken.join("\n").to_lowercase())?;
 
     // Second walk: the copies, and what stays in clear in them.
     let reverse = Reverse::new(&map.placeholders);
@@ -643,7 +681,12 @@ pub fn export(vault_root: &Path, out: &Path) -> Result<Summary> {
     }
     summary.distinct = first.len();
 
-    let vault_words: BTreeSet<String> = vault.names.iter().flat_map(|n| words(n)).collect();
+    let vault_words: BTreeSet<String> = vault
+        .names
+        .iter()
+        .flat_map(|n| words(n))
+        .map(|w| text::fold(&w))
+        .collect();
     let mut review = String::from(
         "What stays in clear in the copies, besides DQL's own keywords, functions and file.*\n\
          attributes, file extensions, an inline prefix of your own, and the operators, classes\n\
@@ -652,12 +695,26 @@ pub fn export(vault_root: &Path, out: &Path) -> Result<Summary> {
     );
     for ((group, piece), numbers) in &clear {
         let places: Vec<String> = numbers.iter().map(|&n| label(n)).collect();
-        let flag = if words(piece).iter().any(|w| vault_words.contains(w)) {
+        let flag = if words(piece)
+            .iter()
+            .any(|w| vault_words.contains(&text::fold(w)))
+        {
             "\tSHARES A WORD WITH A VAULT NAME"
         } else {
             ""
         };
         let _ = writeln!(review, "{group}\t{piece}\t{}{flag}", places.join(" "));
+    }
+    let held = held_in(&map, &rules);
+    if !held.is_empty() {
+        review.push_str(
+            "\nOne placeholder stands inside another, which shows that one text holds the other.\n\
+             May that be public? If not, tell the test engineer the query numbers only.\n",
+        );
+        for ((part, text), numbers) in &held {
+            let places: Vec<String> = numbers.iter().map(|&n| label(n)).collect();
+            let _ = writeln!(review, "{part}\tin\t{text}\t{}", places.join(" "));
+        }
     }
     if !asked.is_empty() {
         review.push_str("\nQuestions for you (tell the test engineer by number, without names):\n");
@@ -753,6 +810,13 @@ fn names_now(map: &Map) -> (BTreeSet<String>, Option<String>) {
     (now, warning)
 }
 
+/// A text as the check compares it: without accents, and with `ä ö ü å` written
+/// out as `ae oe ue aa`. Searching both forms of a name in both forms of a text
+/// finds either spelling from the other.
+fn forms(text: &str) -> [String; 2] {
+    [text::fold(text), text::fold(&text::spelt(text))]
+}
+
 /// Searches for every vault name, every word of one and every replaced original,
 /// in the files and in their paths. Texts of three characters or more, and any
 /// text that is not ASCII, are found inside longer words too.
@@ -761,15 +825,15 @@ fn leaks(map: &Map, judged: &Judgements, files: &[(String, PathBuf)]) -> Result<
     let (now, warning) = names_now(map);
     let mut terms = BTreeSet::new();
     for name in map.names.iter().chain(&now) {
-        terms.insert(text::fold(name));
-        terms.extend(words(name));
+        terms.extend(forms(name));
+        for word in words(name) {
+            terms.extend(forms(&word));
+        }
     }
     let originals = map.placeholders.forward.keys();
-    terms.extend(
-        originals
-            .chain(map.placeholders.comments.keys())
-            .map(|n| text::fold(n)),
-    );
+    for original in originals.chain(map.placeholders.comments.keys()) {
+        terms.extend(forms(original));
+    }
     // A placeholder is not a finding, whatever it happens to contain.
     let mut ours: Vec<String> = map
         .placeholders
@@ -792,7 +856,7 @@ fn leaks(map: &Map, judged: &Judgements, files: &[(String, PathBuf)]) -> Result<
         }
         let all = format!("{name}\n{content}");
         let decoded = text::unescape(&all);
-        let mut folded = [text::fold(&all), text::fold(&decoded)].join("\n");
+        let mut folded = [forms(&all), forms(&decoded)].concat().join("\n");
         for placeholder in &ours {
             folded = folded.replace(placeholder, " ");
         }

@@ -2,7 +2,11 @@
 
 This tool copies the Dataview queries of your vault into the Serat repository with
 note names, folder names, paths and the text in your queries replaced by numbered
-names such as `Name0017`. It keeps as little of the originals as it can. It runs on your computer, only reads your vault, and
+names such as `Name0017`. It keeps as little of the originals as it can, but the
+copies still show which texts are the same, which differ only in capitals, how
+many folders a path has, and, for a text that a query searches for, where it stands
+as whole words in another text of that query and whether it has a non-ASCII
+letter. `review.txt` lists where one placeholder stands inside another. It runs on your computer, only reads your vault, and
 sends nothing anywhere. Nothing leaves your computer until you commit and push.
 (The first build may download Rust libraries.)
 
@@ -121,6 +125,15 @@ cargo run --release -p dataview-export -- check "C:\Users\you\serat-export" "C:\
 Run it on `bench\compat\dataview` again once the SQ versions of your queries are
 there.
 
+## When `check` reports something
+
+- In a text you wrote (a commit message, a pull request, a note to someone):
+  replace the name with its number or placeholder and run `check` again.
+- In an SQ file: do not edit it. Tell the test engineer the file number only, for
+  example `q012.sq`, without the name.
+- Use `keep THE-TEXT` only if the word may be public everywhere, not just in the
+  file at hand.
+
 ## What the search cannot see
 
 A clean result is not proof. It does not find:
@@ -129,8 +142,8 @@ A clean result is not proof. It does not find:
   new line or a hyphen;
 - a name of one or two ASCII characters inside a longer word, or an ASCII word of
   fewer than three letters taken from a longer name;
-- a name spelt out without its accents in another way (`Mueller` for `Müller`), or
-  letters that have no plain form, such as `ø` written as `o`;
+- a name transliterated in a way other than dropping accents or writing `ä ö ü å`
+  as `ae oe ue aa`;
 - private text that is no note, folder, alias, title or tag name and was not in a
   query: a person or project you only mention in the body of a note;
 - names that are only inside a linked folder or a file that could not be read;

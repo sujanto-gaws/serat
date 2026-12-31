@@ -717,6 +717,105 @@ fn a_searched_text_shows_only_where_it_stands_as_whole_words() {
     assert!(text(s.out.join("copies/manifest.tsv")).contains("\tno\t-"));
 }
 
+#[test]
+fn containment_needs_both_texts_in_one_query_and_is_listed() {
+    let s = bare();
+    put(
+        &s.vault,
+        "Q.md",
+        "```dataview\nLIST WHERE contains(file.name, \"Acme\")\n```\n\n\
+         ```dataview\nLIST FROM \"Acme Corp\"\n```\n",
+    );
+    export(&s.vault, &s.out).expect("export");
+    let part = quoted(&copy_with(&s, "contains"))[0].to_owned();
+    let whole = quoted(&copy_with(&s, "FROM"))[0].to_owned();
+    assert!(!whole.contains(&part), "{whole} / {part}");
+    let (seen, _) = review(&s);
+    assert!(!seen.contains("\tin\t"), "{seen}");
+
+    let s = one(
+        "LIST FROM \"Acme Corp\" WHERE contains(file.name, \"Acme\")",
+        &[],
+    );
+    export(&s.vault, &s.out).expect("export");
+    let query = copy(&s, 1);
+    let strings = quoted(&query);
+    let (seen, _) = review(&s);
+    let line = format!("{}\tin\t{}\tq001", strings[1], strings[0]);
+    assert!(seen.contains(&line), "{line}: {seen}");
+}
+
+#[test]
+fn a_comma_in_a_list_does_not_move_the_searched_argument() {
+    let s = one(
+        "LIST FROM \"Acme Corp\" WHERE contains([\"x\", \"Acme\"], y) AND contains({a: 1, b: \"Corp\"}, y)",
+        &[],
+    );
+    export(&s.vault, &s.out).expect("export");
+    let query = copy(&s, 1);
+    let strings = quoted(&query);
+    // Both stand in the text searched in, not in the text searched for.
+    assert!(!strings[0].contains('-'), "{query}");
+}
+
+#[test]
+fn hide_takes_the_form_the_check_shows() {
+    let s = one("LIST WHERE Müller-status = 1", &["Müller"]);
+    export(&s.vault, &s.out).expect("export");
+    let Publish::Hits(checked) = publish(&s.out, &s.repo, None).expect("publish") else {
+        panic!("the field holds a note's name");
+    };
+    let shown = checked
+        .hits
+        .iter()
+        .find(|h| h.name == "muller")
+        .and_then(|h| h.found_in.first())
+        .expect("hit")
+        .clone();
+    assert_eq!(shown, "muller-status");
+    judge(&s, &format!("hide {shown}\n"));
+    export(&s.vault, &s.out).expect("hidden");
+    assert!(!copy(&s, 1).contains("ller"), "{}", copy(&s, 1));
+}
+
+#[test]
+fn a_name_is_found_under_its_other_spellings() {
+    let s = one(
+        "LIST",
+        &[
+            "Müller",
+            "Goethe",
+            "Håkon",
+            "Bjørn",
+            "Ægir",
+            "Œuvre",
+            "Weiß",
+            "Łódź",
+            "Đặng",
+            "Þór",
+            "Anna O\u{308}st",
+        ],
+    );
+    export(&s.vault, &s.out).expect("export");
+    for (written, name) in [
+        ("Mueller", "mueller"),
+        ("Göthe", "goethe"),
+        ("Haakon", "haakon"),
+        ("Bjorn", "bjorn"),
+        ("Aegir", "aegir"),
+        ("Oeuvre", "oeuvre"),
+        ("Weiss", "weiss"),
+        ("Lodz", "lodz"),
+        ("Dang", "dang"),
+        ("Thor", "thor"),
+        ("ask Öst", "ost"),
+        ("M&uuml;ller", "mueller"),
+    ] {
+        let hits = found(&s, written.as_bytes());
+        assert!(hits.contains(name), "{written}: {hits:?}");
+    }
+}
+
 /// The reviewer's guessing attack on #367 at 14e666f: a short value that can be
 /// guessed from its field name showed inside every name holding its letters.
 #[test]
@@ -928,12 +1027,12 @@ fn the_inline_prefixes_come_from_dataviews_settings() {
 }
 
 #[test]
-fn the_tool_has_no_way_to_reach_the_network() {
+fn the_tool_starts_no_other_program() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     for (path, bytes) in snapshot(&src) {
         let code = String::from_utf8_lossy(&bytes).into_owned();
-        for word in ["std::net", "process::Command", "TcpStream"] {
-            assert!(!code.contains(word), "{word} in {}", path.display());
-        }
+        // The workspace guard, `serat-app/tests/no_network.rs`, covers sockets.
+        let word = "process::Command";
+        assert!(!code.contains(word), "{word} in {}", path.display());
     }
 }

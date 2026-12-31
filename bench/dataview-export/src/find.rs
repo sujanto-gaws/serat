@@ -8,6 +8,7 @@ use std::path::Path;
 
 use comrak::nodes::NodeValue;
 use comrak::{Arena, Options, parse_document};
+use unicode_normalization::UnicodeNormalization;
 
 /// What a found piece of code is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -258,7 +259,7 @@ fn note(path: &str, text: &str, settings: &Settings, vault: &mut Vault) {
 
 fn add_tag(tag: &str, names: &mut BTreeSet<String>) {
     let tag: String = tag
-        .chars()
+        .nfc()
         .take_while(|&c| c.is_alphanumeric() || "_-/".contains(c))
         .collect();
     for part in tag.split('/') {

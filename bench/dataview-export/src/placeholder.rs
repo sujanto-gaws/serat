@@ -102,12 +102,14 @@ fn own(number: u32, text: &str, arg: bool) -> String {
 
 impl Placeholders {
     /// Gives every new piece a placeholder. `args` are the texts that a function
-    /// searches for, and `taken` is all the text of the export that a placeholder
-    /// must not repeat, in lower case.
+    /// searches for, `together` the pairs of such a text and another in one query,
+    /// and `taken` is all the text of the export that a placeholder must not
+    /// repeat, in lower case.
     pub fn assign(
         &mut self,
         pieces: &BTreeSet<(Class, String)>,
         args: &BTreeSet<String>,
+        together: &BTreeSet<(String, String)>,
         taken: &str,
     ) -> Result<(), String> {
         let (comments, new): (Vec<_>, Vec<_>) = pieces
@@ -153,26 +155,29 @@ impl Placeholders {
         // stands.
         new.sort_by_key(|(_, text)| (!args.contains(text), text.chars().count()));
         for (class, original) in new {
-            let placeholder = self.make(*class, original, args);
+            let placeholder = self.make(*class, original, args, together);
             self.forward.insert(original.clone(), placeholder);
         }
         Ok(())
     }
 
     /// The placeholder around the searched texts that `original` holds as whole
-    /// words, and the positions of its own letters.
+    /// words and shares a query with, and the positions of its own letters.
     fn compose(
         &self,
         original: &str,
         number: u32,
         args: &BTreeSet<String>,
+        together: &BTreeSet<(String, String)>,
     ) -> (String, Vec<usize>) {
         let arg = args.contains(original);
         let mut inner: Vec<(&str, &str)> = self
             .forward
             .iter()
             .filter(|(o, _)| {
-                args.contains(*o) && o.chars().count() >= 2 && o.len() < original.len()
+                together.contains(&((*o).clone(), original.to_owned()))
+                    && o.chars().count() >= 2
+                    && o.len() < original.len()
             })
             .map(|(o, p)| (o.as_str(), p.as_str()))
             .collect();
@@ -226,7 +231,13 @@ impl Placeholders {
         (out, mine)
     }
 
-    fn make(&mut self, class: Class, original: &str, args: &BTreeSet<String>) -> String {
+    fn make(
+        &mut self,
+        class: Class,
+        original: &str,
+        args: &BTreeSet<String>,
+        together: &BTreeSet<(String, String)>,
+    ) -> String {
         let key = original.to_lowercase();
         let number = self.numbers.get(&key).copied().unwrap_or(0);
         match class {
@@ -243,7 +254,7 @@ impl Placeholders {
             .map(|(_, p)| p.clone());
         let (base, mine) = match variant {
             Some(p) => (p, Vec::new()),
-            None => self.compose(original, number, args),
+            None => self.compose(original, number, args, together),
         };
         let letters: Vec<usize> = base
             .chars()
