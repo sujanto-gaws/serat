@@ -126,6 +126,11 @@ PRAGMA synchronous = NORMAL;
 -- user_version 19 (task #343; NFR-PRF-05, NFR-PRF-03, NFR-PRF-04, FR-STR-06; ADR-0022
 -- Amendment 4): ix_fields_note_key is (note_id, key, on_task, val_text). Amendment 5
 -- (task #346): the partial ix_links_tag, under the same version. No derivation change.
+-- user_version 20 (NOT BUILT; tasks #379, #380, #397 and #402, merged together so that every
+-- vault is re-indexed once). #397 is derivation only (FR-NAV-01, FR-STR-04): with CRLF line
+-- endings a wikilink no longer runs across a blank line. #402's part (US-05, FR-NAV-01, FR-VLT-01; architecture.md 3.1.2,
+-- *Ruling (task #402)*): notes.unread_reason and the partial ix_notes_unread, as written beside
+-- the notes table below.
 PRAGMA user_version = 19;
 
 -- ============================================================================
@@ -239,6 +244,13 @@ CREATE TABLE notes (
     -- platform gives no signal, Linux included (A-09).
     local        INTEGER NOT NULL DEFAULT 1 CHECK (local IN (0,1)),
     word_count   INTEGER,
+    -- RULED, NOT BUILT (task #402, user_version 20): why Serat could not read this note.
+    --     unread_reason TEXT CHECK (unread_reason IS NULL OR
+    --                               unread_reason IN ('parser_failed','not_utf8')),
+    -- NULL: it was read, or it is an asset, or it is online only and was not tried. Set from
+    -- this build's attempt to read the bytes `hash` names, in the same upsert, and never
+    -- carried over from an earlier row (C-02). With it, one more table CHECK:
+    --     CHECK (unread_reason IS NULL OR (kind = 'note' AND local = 1))
     -- kind='note' rows describe a Markdown file directly; only assets carry the
     -- two indirection paths. Enforced rather than assumed (design goal 3).
     CHECK (kind = 'asset' OR (asset_path IS NULL AND sidecar_path IS NULL)),
@@ -500,6 +512,8 @@ CREATE INDEX ix_notes_path_fold ON notes(path_fold);
 -- page of the list without a scan of notes or a sort. Partial, so a vault with every
 -- file local has an empty index.
 CREATE INDEX ix_notes_not_local ON notes(path) WHERE local = 0;
+-- RULED, NOT BUILT (task #402, user_version 20): the same for the notes Serat could not read.
+--     CREATE INDEX ix_notes_unread ON notes(path) WHERE unread_reason IS NOT NULL;
 
 -- R3's sidecar-to-asset join (architecture §4.5, FR-BIN-02): "which asset has this
 -- note as its sidecar". At most one entry per asset (200 in the benchmark vault).

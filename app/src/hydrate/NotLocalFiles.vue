@@ -85,8 +85,13 @@ async function fetchPage(at: number): Promise<void> {
   if (open.value && hadFocus && !dialog.value?.contains(document.activeElement)) dialog.value?.focus();
 }
 
-async function openPanel(): Promise<void> {
-  if (open.value) return;
+/** Set when something other than the strip or the palette opened the list: what takes focus back. It answers
+ * `null` once its own surface has gone, and focus then goes where it does for the strip. */
+let returnTo: (() => HTMLElement | null) | null = null;
+
+async function openPanel(from: (() => HTMLElement | null) | null = null): Promise<void> {
+  returnTo = from;
+  if (open.value) return void dialog.value?.focus();
   page.value = null;
   offset.value = 0;
   problem.value = "";
@@ -103,12 +108,19 @@ function closePanel(restore: boolean): void {
   if (refetchTimer) clearTimeout(refetchTimer);
   refetchTimer = null;
   if (!restore) return;
-  void nextTick(() => (button.value ? button.value.focus() : emit("focus-fallback")));
+  // Asked after the tick: what opened the list may be going in the same update.
+  void nextTick(() => {
+    const target = returnTo?.() ?? button.value;
+    if (target) target.focus();
+    else emit("focus-fallback");
+  });
 }
 
 function toggle(): void {
-  if (open.value) closePanel(true);
-  else void openPanel();
+  if (open.value) {
+    returnTo = null; // closed from the strip button: focus stays on it
+    closePanel(true);
+  } else void openPanel();
 }
 
 function openRow(path: string, size: number): void {
@@ -256,6 +268,7 @@ defineExpose({ open: openPanel, close: () => closePanel(false) });
   display: flex;
   flex-direction: column;
   padding: 10px 12px;
+  white-space: normal; /* the strip's button is nowrap (style.css), and that would be inherited */
   background: var(--serat-surface-overlay);
   color: var(--serat-text-primary);
   border: 1px solid var(--serat-border-hairline);
@@ -307,6 +320,11 @@ defineExpose({ open: openPanel, close: () => closePanel(false) });
   min-width: 0;
   font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   overflow-wrap: anywhere;
+}
+/* the size stays on one line; the path takes the wrapping */
+.not-local-row .not-local-secondary {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 .not-local-button {
   align-self: flex-start;

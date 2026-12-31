@@ -1163,7 +1163,14 @@ function onSaveOutcome(outcome: SaveOutcome): void {
     </div>
     <aside class="pane pane-context" aria-label="Context">
       <p v-if="pendingListing !== null" class="listing-note" role="status" data-testid="listing-note">Listing…</p>
-      <SearchPanel ref="searchRef" v-if="searchOpen" @open="openFromPane" @close="closeSearch" />
+      <SearchPanel
+        ref="searchRef"
+        v-if="searchOpen"
+        :not-local="store.notLocal"
+        @open="openFromPane"
+        @close="closeSearch"
+        @show-online-only="(returnTo) => notLocalRef?.open(returnTo)"
+      />
       <BacklinksPane
         ref="backlinksRef"
         :path="store.openNote"

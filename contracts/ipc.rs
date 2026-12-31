@@ -419,6 +419,15 @@ pub struct IndexStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub not_local: Option<u32>,
+    // RULED, NOT BUILT (task #402; US-05, FR-NAV-01, FR-VLT-01):
+    //
+    //     /// How many notes the index holds by name only because Serat could not read
+    //     /// them. Present only while `state` is `Ready` and the notes have been counted;
+    //     /// absent means "not counted", and `Some(0)` means there are none. Sent again
+    //     /// when it changes.
+    //     #[serde(default, skip_serializing_if = "Option::is_none")]
+    //     #[ts(optional)]
+    //     pub unread_notes: Option<u32>,
     /// Whether text is being extracted from binaries (task #294; FR-BIN-07, FR-BIN-10,
     /// NFR-USE-03, ADR-0024 Amendment 3). Absent until the extraction queue has been
     /// started, which is after the index is `Ready` and caught up, and with no vault
@@ -1841,6 +1850,30 @@ pub struct NotLocalList {
     /// The page asked for.
     pub entries: Vec<NotLocalEntry>,
 }
+
+// ============================================================================
+// Notes Serat could not read. RULED, NOT BUILT (task #402; US-05, FR-NAV-01, FR-VLT-01;
+// architecture.md 3.1.2 *Ruling (task #402)*)
+// ============================================================================
+//
+//     /// The most entries one `unread_notes_list` page holds; a larger `limit` is cut to it.
+//     pub const UNREAD_NOTES_LIST_MAX: u32 = 500;
+//
+//     /// `unread_notes_list(args: UnreadNotesListArgs) -> Result<IndexRead<UnreadNotesList>, IpcError>`
+//     ///
+//     /// The list behind `IndexStatus::unread_notes`, ordered by path in byte order. An
+//     /// index read, so it answers `NotReady` until the index is `Ready`. Reads no note.
+//     /// Two notes can change places while the count stays the same, so an open list is
+//     /// asked for again on `index://changed`, not only when the count moves.
+//     pub struct UnreadNotesListArgs { pub offset: u32, pub limit: u32 }
+//
+//     /// `parser_failed` | `not_utf8` on the wire. Closed: a new reason is a new index version.
+//     pub enum UnreadReason { ParserFailed, NotUtf8 }
+//
+//     pub struct UnreadNote { pub path: String, pub reason: UnreadReason }
+//
+//     /// `total` is every such note, from the same read as the page.
+//     pub struct UnreadNotesList { pub total: u32, pub entries: Vec<UnreadNote> }
 
 /// `hydrate(args: HydrateArgs) -> Result<Hydrated, IpcError>` and
 /// `hydrate_cancel(args: HydrateArgs) -> Result<(), IpcError>`
