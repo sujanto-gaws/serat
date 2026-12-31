@@ -72,11 +72,11 @@ Until #96, `Opening` lasted only the open check, 5–8 ms on a warm index, so "i
 
 ## Index unavailable (#394)
 
-Serves: FR-VLT-04, NFR-REL-01, NFR-USE-02. C-02: the index is a copy made from the notes, so losing it loses nothing of theirs.
+Serves: FR-VLT-04, NFR-REL-01, NFR-USE-02. Behaviour: architecture.md §3.4, *Trying an unavailable index again*. C-02: the index is a copy made from the notes, so losing it loses nothing of theirs.
 
 `IndexState::Unavailable` has several causes: another Serat session kept the index for the whole wait, another program holds an index file, the folder cannot be written or the disk is full, a rebuild failed, the index thread did not start. The wire carries only `message` and `path`, so the strip words them all alike and the panel gives the message. A message states the cause; it must not say the state lasts for the rest of the session, which *Try again* makes untrue.
 
-**In the strip** it takes the index state's place, in `text-secondary`, as one text button (`aria-expanded`): `Search is off; your notes are not affected`, then `What to do`, underlined. The first part is cut by ellipsis when room runs out; `What to do` is never cut. After a *Try again* that ended here, the first part is `Search is still off; your notes are not affected`.
+**In the strip** it takes the index state's place, in `text-secondary`, as one text button (`aria-expanded`): `Search is off; your notes are not affected`, then `What to do`, underlined. The first part is cut by ellipsis when room runs out; `What to do` is never cut. Next to it is a second button, `Try again`, styled as `Compare` is, at least 24px high and never cut: a try closes nothing and costs no work, so it is one press from the strip. The first button stays, because the usual cause must be cleared before a try can work. After a *Try again* that ended here, the first part is `Search is still off; your notes are not affected`.
 
 **The panel** is non-modal, built as the extraction panel is (components.md §5 chrome; `Esc`, focus leaving or a press outside closes it). It never opens by itself. In order:
 
@@ -85,26 +85,36 @@ Serves: FR-VLT-04, NFR-REL-01, NFR-USE-02. C-02: the index is a copy made from t
 | Heading, which names the panel | The strip's first part |
 | Only after a failed *Try again* | `Tried again, and the index still could not be opened.` |
 | Body | `Search, backlinks and query blocks are not working, because Serat could not open or build its index, a copy it makes from your notes.` |
-| What to do | `Another program may be holding the index, such as a virus scanner, a backup tool or a second Serat. Close it, or check that the disk has room and the vault folder can be written to. Then try again.` |
+| What to do | `Another program may be holding the index, such as a virus scanner, a backup tool or a second Serat. Close it, or check that the vault folder is there and can be written to, and that the disk has room. Then try again.` |
 | The message, `text-secondary`, unaltered apart from the file-name rule of `screens/search-panel.md`, inside `<bdi>`, wrapping and selectable | `Details: <message>` |
 | Secondary button, at least 24px high | `Try again` |
-| Under the button, `text-secondary` | `Serat saves your note, then opens this vault again. Undo history starts afresh.` |
 
 ### Try again
 
-It opens the same vault again, with no folder dialog. It is one press, never automatic, and may be pressed any number of times.
+It calls `retry_index` with the vault id, which starts the index again inside the open vault. Nothing is closed, so it works with unsaved text and during a conflict. It is never automatic and may be pressed any number of times.
 
-- **Unsaved text.** It goes through the vault switch of architecture.md §3.1.1 item 6 (#390): the note is saved first, and the vault is not closed unless it is. There is no way past a refusal.
-- **Refused.** The refusal of `screens/editor.md`, *A refused vault switch* (#390), with `not tried again: <path> is not saved` as its line and `then try again` where the text under it says `then open the vault again`. The index item stays.
-- **Accepted.** The panel closes and focus goes to the editor. The strip shows the opening and rebuilding states as on any open. The note that was open is opened again.
-- **Fails again.** The item returns with the `still off` words and is announced again. The panel stays closed, because this can take a minute and the user may be typing. The mark is forgotten when the index is `Ready` or another vault is opened.
-- **The folder cannot be opened.** The vault stays open as it was, and the message is `could not open the vault: the folder is missing or cannot be read` (#393's words). The panel stays open.
+- **Accepted.** The panel closes. The note, its text, undo history and scroll position stay. Focus stays where it is, unless it was on either `Try again` or in the panel: then it goes to the editor, or to the workspace when no note is open, never to `<body>`.
+- **While it runs.** From the press until the state leaves `Unavailable`, the pressed button reads `Trying again…`, is `aria-disabled` and keeps focus, and a second press does nothing. The index state then takes the item's place, with its ordinary opening and rebuilding words, so there is nothing left to press. No spinner, overlay or message of its own.
+- **Fails again.** The item returns with the `still off` words and is announced again. The panel stays closed, because a try can take a minute and the user may be typing. A vault folder that has gone ends here too. The mark is forgotten when the index is `Ready` or another vault is opened.
+- **Not accepted** (`VaultNotFound`: the vault has been closed or changed). Nothing on the page changes, and no message is shown.
 
-**Keyboard and screen reader.** `Tab` reaches the button in the index state's place, `Enter` or `Space` opens the panel, `Tab` goes to `Try again`, `Esc` returns to the button. Palette command `Try the search index again` (`vault.retry-index`), no default binding, always listed; unavailable: `Search is not off`. Entering the state is announced once, politely, with the strip's first part, whatever state came before.
+**Keyboard and screen reader.** `Tab` reaches the first button in the index state's place and then `Try again`. `Enter` or `Space` on the first opens the panel, where `Tab` goes to its `Try again` and `Esc` returns to the first button. Palette command `Try the search index again` (`vault.retry-index`), no default binding, always listed. It does what the button does, and focus returns to where the palette was opened from. It is unavailable with `Search is not off` when the index is `Ready`, `The index is already being opened` while it is opening or rebuilding, and `Open a vault first` with no vault.
 
-**Narrow.** Below `layout.breakpoint-compact` the item reads `Search off` alone, still the button, and is never cut. The messages give way first. The panel spans the window.
+**Spoken.** Entering `Unavailable` is announced once, politely, with the strip's first part, whatever state came before. A press says `Trying the search index again.` The waiting and rebuilding announcements follow as usual, and the `Ready` that ends a try is announced once, with its visible text.
 
-**Elsewhere.** The search panel says `Search is off. See the status bar.` and the backlinks pane `Backlinks are off. See the status bar.` Both say `Building the index` today, which is untrue in this state.
+**Narrow.** Below `layout.breakpoint-compact` the item reads `Search off` alone, the button that opens the panel, and is never cut. The strip's `Try again` is not shown; the panel's is the one to press. The messages give way first. The panel spans the window.
+
+### Panes and query blocks
+
+Each takes its line from the index state as it is now, not from the reply it last had, so all three change at the press and again when the try ends.
+
+| Index state | Search panel | Backlinks pane | Query block |
+|---|---|---|---|
+| `Unavailable` | `Search is off. See the status bar.` | `Backlinks are off. See the status bar.` | `Results are unavailable: search is off. See the status bar.` |
+| `Opening`, `Rebuilding` | `Building the index — search available shortly` | `Building the index — backlinks available shortly.` | As under *Query blocks*, the rows for an index opening or rebuilding |
+| `Ready` | The waiting query runs | The list is read again | The block runs again |
+
+At `Ready` they refresh by themselves: no key, press or edit is needed.
 
 ## Extraction off or unavailable (#294, renderer #261)
 
