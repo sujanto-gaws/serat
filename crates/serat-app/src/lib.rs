@@ -717,6 +717,8 @@ pub fn run(startup: Arc<Startup>, boot: Boot) -> Result<ExitCode, Box<dyn std::e
             commands::query,
             commands::resolve_links,
             commands::note_anchors,
+            commands::type_registry,
+            commands::note_warnings,
             commands::open_tree,
             commands::mark_tree,
             commands::note_opened,
@@ -2530,6 +2532,9 @@ mod refusal_wiring_tests;
 
 #[cfg(test)]
 mod held_lock_tests;
+
+#[cfg(test)]
+mod type_check_tests;
 
 #[cfg(test)]
 mod spawn_guard_tests;

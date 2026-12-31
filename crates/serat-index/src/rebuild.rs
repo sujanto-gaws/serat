@@ -8,6 +8,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use crate::in_use::Removal;
 use serat_core::{
     IndexError, IndexOp, IndexWriter, NoteKind, NoteParser, NoteSource, SourceEntry, VaultError,
     VaultPath,
@@ -134,7 +135,16 @@ pub fn rebuild_with_queue_depth(
     // Task #154: the writer lock first, before any file is touched, so a rebuild can
     // never delete the files a writer in another process has mapped.
     let lock = crate::lock::IndexLock::acquire(index_dir)?;
-    rebuild_locked(source, parser, vault_root, index_dir, queue_depth, &lock)
+    let removal = Removal::take(&index_path(index_dir), crate::in_use::LIMIT)?;
+    rebuild_locked(
+        source,
+        parser,
+        vault_root,
+        index_dir,
+        queue_depth,
+        &lock,
+        removal,
+    )
 }
 
 /// [`rebuild_with_queue_depth`] for a caller that already holds the index's writer lock
@@ -147,6 +157,7 @@ pub(crate) fn rebuild_locked(
     index_dir: &Path,
     queue_depth: usize,
     _lock: &crate::lock::IndexLock,
+    removal: Removal,
 ) -> Result<RebuildReport, IndexError> {
     let path = index_path(index_dir);
 
@@ -154,12 +165,11 @@ pub(crate) fn rebuild_locked(
     // reconciled. Deleting the WAL and shared-memory files too, because leaving them
     // beside a new database is how a rebuild inherits the state it was meant to
     // discard.
+    // `removal` says nobody reads them, and the writer is gone (task #389).
     for suffix in ["", "-wal", "-shm"] {
         let victim = path.with_file_name(format!("index.db{suffix}"));
         if victim.exists() {
-            std::fs::remove_file(&victim).map_err(|err| IndexError::Corrupt {
-                message: format!("could not remove {}: {err}", victim.display()),
-            })?;
+            std::fs::remove_file(&victim).map_err(|err| not_removed(&victim, &err))?;
         }
     }
     if let Some(parent) = path.parent() {
@@ -170,6 +180,8 @@ pub(crate) fn rebuild_locked(
 
     let conn = schema::open(&path)?;
     schema::bootstrap_if_empty(&conn)?;
+    // Readers are let in once there is a database for them.
+    drop(removal);
     let actor = IndexActor::with_capacity(conn, queue_depth);
     let writer = actor.handle();
 
@@ -286,6 +298,18 @@ struct Phases {
     read_hash: Duration,
     parse: Duration,
     producer_wait: Duration,
+}
+
+/// A sharing violation says that someone holds the file open, not that anything is wrong
+/// with it. This process's readers were waited for, so it is most likely another program.
+fn not_removed(victim: &Path, err: &std::io::Error) -> IndexError {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    let message = format!("could not remove {}: {err}", victim.display());
+    if cfg!(windows) && err.raw_os_error() == Some(ERROR_SHARING_VIOLATION) {
+        IndexError::InUse { message }
+    } else {
+        IndexError::Corrupt { message }
+    }
 }
 
 fn index_one(

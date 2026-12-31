@@ -180,7 +180,7 @@ No IPC on any keystroke. A line longer than 5,000 characters is not scanned for 
 
 ## IPC data needed
 
-In `contracts/ipc.rs` and architecture.md §5.6; the command is not built. A type left out of a `truncated` answer is treated as undeclared.
+In `contracts/ipc.rs` and architecture.md §5.6; the command is built, and nothing in the front end calls it yet. A type left out of a `truncated` answer is treated as undeclared.
 
 | Need | Shape | Refresh |
 |---|---|---|

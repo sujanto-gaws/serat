@@ -157,26 +157,33 @@ Not a clause of the charter gate. It is P2 scope, so the phase exit rule of `tes
 
 ### 2.6 Values Serat cannot read (FR-STR-01, US-09)
 
-Not a clause of the charter gate. FR-STR-01 is a P2 Must, so section 4, item 8 covers it. **All three cases are drafted: no test exists, and the work is not built** (#379, reporting and the parser; #380, search; both in `INDEX_VERSION` 20). Fixtures are synthetic. The rulings are in architecture §4.5 (#380) and its open-questions table (#379).
+Not a clause of the charter gate. FR-STR-01 is a P2 Must, so section 4, item 8 covers it. **All three cases are drafted and none has been run end to end.** The parser half of #379 reports refused values (`crates/serat-parse/tests/refused_values.rs`), but the rulings below are not built: not the index half, not search (#380), and not the changes to what the parser stores (both go into `INDEX_VERSION` 20). Fixtures are synthetic. The rulings are in architecture §4.5 (#380) and its open-questions table (#379).
 
-The forms, by the reason reported:
+The forms and their outcomes (architecture, open-questions table, as of `68bebf5`, with the two forms below a key and below a `-` ruled later on 2026-12-31):
 
-| Reason | Form |
+| Form | Outcome |
 |---|---|
-| `nested` | a map below a key; a list with a map item |
-| `unquoted_link` | a list with an unquoted `[[Link]]` item |
-| `quote` | a list with an item whose quote is not closed |
-| `block_text` | `key: \|` or `>` with lines below |
-| `continued` | a value read only in part: a plain value continued on the next line, a quoted one likewise, a flow list left open |
-| `syntax` | a line the reader does not accept, among them a quoted key (`"due": 2026-01-01`) |
+| a map below a key; a list with a map item | `nested`, no field |
+| `- - a` or `- [a]` as a list item | `nested`, no field |
+| a list with an unquoted `[[Link]]` item | `unquoted_link`, no field |
+| `due: "open` with nothing below; a list with an item whose quote never closes | `quote`, no field |
+| `key: \|` or `>` with lines below | `block_text`, no field |
+| a value read only in part (a plain value continued on the next line, a quoted one that closes later, a flow list left open) or starting on the line below its key | `continued`, no field (a map below is `nested`; a block list is read) |
+| `k:`, then `&x one`, `*x` or `!t one` on the line below | `syntax`, no field |
+| a list item `-`, then `[[A]]` on the line below | `continued`, no field; not `unquoted_link` |
+| `p: {a: b}`, `p: &x one`, `p: *x`, `p: !t one` as the value | read as text: a field, **no** unreadable warning |
+| the same four as list items | refused: `nested` for the map, `syntax` for the others |
+| a quoted key (`"due": 2026-01-01`), if P2 does not read it | `syntax`, under its plain name |
+| `due:2026-01-01` (no space after the colon) | `syntax`, reported, no field |
+| `type` or `title` itself read in part | no type, or no title, anywhere |
 
-Each list also holds one readable item, since one bad item loses the whole list.
+A refused list holds one readable item too, since one bad item loses the whole list. A key with a space, a dot, a slash or another character no type can declare is not reported; its words are still found (TC-206).
 
 | Test | Must show |
 |---|---|
-| TC-205, reported as unreadable | A type note declares the fields, one required and one optional. For a note of that type with each form above under each of them, opening the note warns that the field cannot be read, names it, gives that reason, and does **not** say it is missing or give any other warning for that value; the warning is shown on the open note. A key reported this way has no frontmatter field, not even the part on its first line. Controls: an absent required field still reads "missing"; a readable value gives no warning; after the value is corrected and saved the warning goes; the same warnings after the index is rebuilt |
-| TC-206, found by search, readable or not (from P2, besides the body text) | A word of a readable value returns its note: a scalar (`due: soon`), a list item, a quoted and a number value. So does a word of each form above, in a note of a declared type **and** in a note with no type: the bad item and the readable item of a list, a word two levels down in a map, a word on the continued line. A note has **one** row for its properties however many of its values match (body blocks that match have rows of their own); the row says "Properties" and opening it goes to the first line of the properties, also after the note has changed since it was indexed. For a sidecar the row is the asset's. Controls: a word that is nowhere returns nothing; a word that stands only in a key the reader accepts, or in a YAML comment, returns nothing; after the value is removed the word finds nothing; the same results after the index is rebuilt |
-| TC-207, text inside a value is not a key | A note with `desc: \|` and `type: project` indented below it has **no** type: `[type:project]` does not return it, and no warning of that type appears on it. A note with `note: one` and `status: done` indented below it has **no** `status` field: `[status:done]` does not return it, and a query does not see it. Both also after the index is rebuilt. Control: the same lines without the indent do set the type and the field. It fails on the code as it is: the architect's run of 2026-12-31 has the first case setting the type |
+| TC-205, reported as unreadable | A type note declares the fields, one required and one optional. For a note of that type with each reported form above under each of them, opening the note warns that the field cannot be read, names it, gives that reason, and does **not** say it is missing or give any other warning for that value; the warning is shown on the open note. A key reported this way has no frontmatter field, not even the part on its first line. A `type` read in part gives the note no type: `[type:x]` does not return it, and opening it shows one unreadable warning for `type` rather than nothing. A `title` read in part is not used; the first heading or the file name stands in. The forms read as text give their field and no unreadable warning, and a declared date or number still says that the value does not fit. Controls: an absent required field still reads "missing"; a readable value gives no warning; after the value is corrected and saved the warning goes; the same warnings after the index is rebuilt |
+| TC-206, found by search, readable or not (from P2, besides the body text) | A word of a readable value returns its note: a scalar (`due: soon`), a list item, a quoted and a number value. So does a word of each form above, in a note of a declared type **and** in a note with no type: the bad item and the readable item of a list, a word two levels down in a map, a word on the continued line, and a word of a `# budget` line inside a block text (it is text, not a comment). A note has **one** row for its properties however many of its values match (body blocks that match have rows of their own); the row says "Properties" and opening it goes to the first line of the properties, also after the note has changed since it was indexed. For a sidecar the row is the asset's. Controls: a word that is nowhere returns nothing; a word that stands only in a key the reader accepts, or in a YAML comment, returns nothing; after the value is removed the word finds nothing; the same results after the index is rebuilt |
+| TC-207, text inside a value is not a key | A note with `desc: \|` and `type: project` indented below it has **no** type: `[type:project]` does not return it, and no warning of that type appears on it. A note with `note: one` and `status: done` indented below it has **no** `status` field: `[status:done]` does not return it, and a query does not see it. Both also after the index is rebuilt. `due: "one` with `status: done"` indented below creates no `status` (today it is `done"`). `tags: [a,` with `type: project, b]` indented below sets no type (today it is `project, b]`). A `type` or a `title` that is itself read in part (`type: project` with an indented `more`) gives no type and no title. Control: the same lines without the indent do set the type and the field. It fails on the code as it is: seen in the parser at `fdcfc6c` for each case above |
 
 Each is seen to fail with its part of the code removed (test-plan.md, guard rule). None of these cases asks that a refused form becomes a queryable field: which P2 must read is the owner's question (PRD v1.26, Open questions). If a form is read, it moves from TC-205 to a case that asks for its field.
 
