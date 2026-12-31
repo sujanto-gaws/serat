@@ -634,6 +634,27 @@ Not covered by these: a real webview (jsdom; pdf.js is a stand-in, so the PDF's 
 | TC-210 | NFR-REL-01, architecture §3.4: no index is made in another folder, or none, at the vault's path: at an open, at a try, during the wait for the lock, and once the lock is taken. The last is made by a rename and runs on Unix only | the same file; a vault with no identity to compare: `crates/serat-vault/src/identity.rs` |
 | TC-211 | NFR-REL-01: a rebuild or open that failed leaves no lock, reader or file handle behind, and one refused under the lock touches no index file | `crates/serat-index/src/release_tests.rs` |
 
+### What `S_shell` and `S_settle` are made of (task #219, step 1): TC-246 to TC-248
+
+The ruling is `architecture.md` §3.4 *What `S_shell` and `S_settle` are made of* (ADR-0014, ADR-0017, ADR-0019). **None of these is built.** Every part is reported, none is a budget, and `prf01-serat-term` does not read the new trace fields.
+
+| Test ID | Verifies | Preconditions | Steps | Expected | Where | Status |
+|---|---|---|---|---|---|---|
+| TC-246 | NFR-PRF-01, NFR-PRF-08, US-35: the split adds up and changes nothing | Made-up traces: one with every point; a stored trace from before the change and the same trace with the new fields; points stepping back by 2 ms and by 3 ms; one point missing; a page that sends none; `navigation` before `window_created`; tree points before the paint | Compute the terms and the split of each | The nine parts sum to `S_shell` and the tree parts to `S_settle`, taken from the same two marks. The seven terms and their sum are the same with and without the new fields. A step back of 3 ms, a missing point or an older page drops the split of that start with a reason and keeps its terms; 2 ms does not. A part that would be negative because its point lies before the earlier mark is 0 | `bench/budget` | not built |
+| TC-247 | NFR-PRF-01, US-35: the points are where they say, and cost nothing to speak of | The built front end in a browser with a mocked backend that records its calls; the count of calls before the paint on `main`, written into the test; delays that can be put into one module, into `mount` and into the root listing (the last so that it arrives after the paint) | Start with no delay, then once with each; start with and without `SERAT_STARTUP_TRACE`; run the page's marks alone in a loop | `entry_run` runs before any other module of ours, then `modules_run`, `mounted`, `frame_1`, `frame_2`, `paint_sent`. No more calls before the paint than on `main`; the points travel in `mark_first_paint` and `mark_tree`. A delay of 200 ms shows in its own part and moves no other by more than 100 ms. Without the variable no handler for served files is registered, and with it only `boot.js` is stamped. The marks of one start cost under 0.2 ms | `bench/editor-latency/tests` (Chromium); the handler in serat-app | not built |
+| TC-248 | NFR-PRF-01, NFR-PRF-08, RISK-016: the tool's file, and whether it answers what the owner's one run is for | A release build of the front end beside the program; a virtual display (here or a GitHub Linux machine, a job started by hand that asserts nothing); the generated 20k vault; an empty page in the same kind of window, a program of its own under `bench/`, which reports at least the window made, navigation start and the first two frames | `prf01-cold-start-terms --split --out <file>`; again with a build without the points, and with one that is not a release build | 20 starts of each, in turn; the first listed apart. Every point of every start; median and p95 of each part; `environment` before and after; WebKitGTK version, X11 or Wayland, the `WEBKIT_*` and `GDK_BACKEND` settings, the sizes of `boot.js` and `shell.css`, the commit. No user name, host name or path. Both wrong builds are refused before a series starts. **Each question below can be answered from the file alone**, and test-engineer answers them from the Linux job's file before the owner is asked | `bench/budget`; a workflow started by hand | not built |
+
+**What the owner's one run has to answer.** He is asked once, so a question the file cannot answer stays open until the next gate run.
+
+1. How large is each of the nine parts of `S_shell` and each part of `S_settle`, and do they add up to what that machine shows as the two terms (885 ms and 228 ms on 2026-11-26)?
+2. Is the time on no timeline (202 to 258 ms then) the web process starting, `shell_process`? How does it compare with the empty page's, and so how much of `S_shell` is there with no code of ours?
+3. What is different in the first start after a while (553 ms off the page's clock then)?
+4. How much of `shell_paint` is the graphics part: Serat's beside the empty page's on the same display?
+5. Does the root listing come from the index or from the walk, and is it sent before or after the paint?
+6. Which parts have at least 50 ms, and so may have a change tried on them?
+
+The run cannot say whether a later change helped. That is read at the next gate run.
+
 ## Flake log
 
 ### 2026-11-12, task #131: `npm test` in `app/` exits 1 with `[vitest-worker]: Timeout calling "onTaskUpdate"` (NFR-MNT-01, NFR-PRF-08)
