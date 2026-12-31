@@ -1023,3 +1023,31 @@ Their SQL is the same, byte for byte, in `aa577ac` and `28e1151`; each PR shows 
 **rust-core-dev, building #349:** the ruled form is slower for a query that also sorts by a note field. Accepted; see *With a sort by a note field*. The measurement of #358 settles the case without a lookup, which the text before this left open.
 
 No other teammate was consulted beyond the author's note on `base`. To confirm: rust-core-dev decisions 2 and 3, code-reviewer the selective sources, ~~product-analyst whether the price should follow the plan~~ (answered 2026-12-31, PRD v1.28, task #357).
+
+## Amendment 7 (2026-12-31, task #438): a tag condition reads one table
+
+**Status:** ruled by the architect, not built; `INDEX_VERSION` 21. **Serves:** FR-STR-06, FR-NAV-03, FR-STR-10, NFR-CMP-01, NFR-PRF-05. **Honours:** C-03, ADR-0002, ADR-0010, ADR-0019. **Replaces** the second lookup of Amendments 5 and 6, the one in the `tags` field, and the limits named in Amendment 5, *Folding*.
+
+**The question.** `#été` finds `#Été` in the text and not `tags: [Été]`, because the field is compared with `NOCASE`, which folds ASCII only, and C-03 allows no function that does more.
+
+### Decision
+
+1. **The index writes each value of a note's own `tags` property also as a `links` row** of kind `tag`, with `field_key` `tags` and `dst_fold` from `fold_case`. The row in `fields` stays for every other use of the field.
+2. **A tag condition is one `EXISTS` on `links`,** answered from `ix_links_tag`; an `or` of tags still shares one. `file.tags` reads the same rows, property tags first.
+3. **The price stays two lookups for every four tags** (task #357). It is then an upper bound.
+4. **The characters of a tag** in the lexer are those of the parser, by one function in serat-core. The rule and the measurements are in architecture.md §9.3, *Ruling (task #438)*.
+
+### Alternatives considered
+
+- **A folded column in `fields`:** it would also have to go into `ix_fields_note_key`, which every field row pays for, and there would still be two lookups.
+- **A table of its own for tags:** clean, and counts of outlinks would then read no tag rows. It also moves the tags of the text, their index and every reader. It is the way out if the outlink shapes miss their budget.
+- **Leaving the difference and writing it down:** the user sees a note with the tag and no result.
+
+### Consequences
+
+- In a trial on the 20k vault, tag conditions took about a quarter of the time, and counting the outlinks of every note took 175 ms in place of 142, because a note's tag rows are read too. The hosted runners decide before the merge.
+- `links` grows by one row for each property tag: 35,008 beside 220,367 on that vault.
+
+### Objections recorded
+
+None yet: rust-core-dev and test-engineer have not been asked. The coordinator gives them the brief before anything is built.
