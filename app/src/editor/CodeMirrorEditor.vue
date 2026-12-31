@@ -38,7 +38,7 @@ import { buildEditorExtensions, createEditorCommandRegistry, editorScrollExtensi
 import { EditorBuffer, type SaveOutcome } from "@/editor/buffer";
 import { seratMarkdown } from "@/editor/markdownLanguage";
 import Preview from "@/editor/Preview.vue";
-import ExternalCompare from "@/editor/ExternalCompare.vue";
+import ExternalCompare, { type CompareReport } from "@/editor/ExternalCompare.vue";
 import { getActivePinia } from "pinia";
 import { blockWidgetsExtension, embedHost, onlineEmbedAtCaret, refreshEmbeds } from "@/editor/blockWidgets";
 import type { EmbedHost } from "@/hydrate/onlineEmbed";
@@ -233,6 +233,9 @@ function markDeleted(): void {
   deleted.value = true;
   deletions += 1;
   held = []; // a change held from before the deletion must not bring the note back
+  // The deletion ends the conflict and closes the compare view, so that neither covers its notice (#434).
+  conflict.value = null;
+  comparing.value = null;
   notice.value = "This note was deleted on disk. Your text is kept; save to recreate it.";
 }
 
@@ -246,7 +249,22 @@ const notice = ref<string | null>(null);
 /** The conflict notice folded into a brass dot (`Esc` on the focused card); the conflict stays pending. */
 const minimised = ref(false);
 /** The in-place diff (the "Comparing" state of external-change-notice.md). */
-const comparing = ref<{ path: string; mine: string; disk: string; resolvable: boolean } | null>(null);
+const comparing = ref<{ path: string; mine: string; disk: string; hash: string; resolvable: boolean } | null>(null);
+/** The newest hash of the file learnt of, to be held against the one of the text under *On disk* (#434). */
+const diskSeen = ref<string | null>(null);
+/** What the view's second row has to say once: after *Show newer text*, or a read that failed. */
+const compareReport = ref<CompareReport | null>(null);
+let compareReports = 0;
+function reportCompare(kind: CompareReport["kind"]): void {
+  compareReport.value = { kind, seq: ++compareReports };
+}
+/** The file changed again under the view: it keeps the text it shows, and holds the choices. */
+const heldNewer = computed(() => {
+  const shown = comparing.value;
+  if (!shown) return false;
+  if (shown.resolvable) return conflict.value !== null && conflict.value.newHash !== shown.hash;
+  return diskSeen.value !== null && diskSeen.value !== shown.hash;
+});
 const compareView = ref<InstanceType<typeof ExternalCompare> | null>(null);
 /* What the compare view lies over is `inert` while it does (#422): no key, Tab or paste reaches a note nobody
    sees, nor the notice's buttons under the view. It follows `comparing`, so what closes the view lifts it; a view
@@ -262,6 +280,7 @@ onErrorCaptured(() => {
 // The view gone, however it went: keys that were in it go back to the note, caret and selection as they were.
 watch(comparing, async (now, was) => {
   if (now || !was) return;
+  compareReport.value = null;
   const at = document.activeElement; // asked before the view is taken out of the page
   if (at && at !== document.body && !(compareView.value?.$el as HTMLElement | undefined)?.contains(at)) return;
   await nextTick(); // the note takes no focus until it is no longer inert
@@ -272,6 +291,13 @@ const blocked = ref(false);
 let noticeTimer: ReturnType<typeof setTimeout> | null = null;
 
 watch(blocked, (v) => emit("save-blocked", v));
+watch(
+  conflict,
+  (c) => {
+    if (c) diskSeen.value = c.newHash;
+  },
+  { flush: "sync" },
+);
 watch(conflict, (c, was) => {
   if (c && !was) minimised.value = false; // a fresh conflict shows the full notice
   if (!c) {
@@ -302,6 +328,8 @@ const DISK_MATCHES = "The file on disk matches your last save again; nothing to 
 function resumeAfterDiskMatches(b: EditorBuffer): void {
   b.clearStale();
   blocked.value = false;
+  conflict.value = null;
+  comparing.value = null;
   markDirty();
   if (b.isDirty) scheduleAutosave();
   flashNotice(DISK_MATCHES);
@@ -412,6 +440,7 @@ async function onExternalChange(change: ExternalChange): Promise<void> {
     return;
   }
   liftDeletion();
+  diskSeen.value = change.new_hash; // at once: a choice pressed from here on must not act on older text
   if (b.isSaving) {
     held.push(change);
     if (!draining) void drainHeld(b);
@@ -470,6 +499,11 @@ async function requestFreshDiff(b: EditorBuffer, askAgain = true): Promise<boole
       // The request failed outright after a refused save: nothing explains the refusal, so say so
       // (persistently) rather than sit at "Unsaved" with no indication (editor.md, StaleHash).
       blocked.value = true;
+    }
+    // The newer state could not be asked for: the compare view must still say that there is one.
+    const shown = comparing.value;
+    if (shown?.resolvable && conflict.value && diskSeen.value !== null && diskSeen.value !== conflict.value.newHash) {
+      conflict.value = { change: null, newHash: diskSeen.value };
     }
     return false;
   }
@@ -556,15 +590,29 @@ async function diskTextFor(b: EditorBuffer, c: ExternalConflict): Promise<{ text
   return { text: file.text, hash: file.hash };
 }
 
+type DiskText = { text: string; hash: string };
+
+/** A change reported while an answer was awaited is newer than that answer (#434): the conflict stays at it, so
+ * that the view holds the choices over the older text. `seen` is `diskSeen` from before the wait. */
+function reportedSince(seen: string | null, answered: string): boolean {
+  const newest = diskSeen.value;
+  if (newest === null || newest === seen || newest === answered) return false;
+  if (conflict.value && conflict.value.newHash !== newest) conflict.value = { change: null, newHash: newest };
+  return true;
+}
+
 /** *Keep mine* (§4): re-base the buffer onto the disk version. The edit script
  * from disk to the buffer is computed in Rust by `rebase_buffer`; adopting the
- * disk hash over the old-base ChangeSet would corrupt the file. */
-async function keepMine(): Promise<void> {
+ * disk hash over the old-base ChangeSet would corrupt the file.
+ *
+ * `shown` is the text under *On disk* when the choice is made in the compare view: it acts on that text and no
+ * other. Resolves `true` when it was carried out. */
+async function keepMine(shown?: DiskText): Promise<boolean> {
   const b = buffer;
   const c = conflict.value;
-  if (!b || !c || !view || frozen) return;
-  const disk = await diskTextFor(b, c);
-  if (!disk || b !== buffer || !view || frozen) return;
+  if (!b || !c || !view || frozen) return false;
+  const disk = shown ?? (await diskTextFor(b, c));
+  if (!disk || b !== buffer || !view || frozen) return false;
   let patches;
   let sent;
   do {
@@ -573,12 +621,14 @@ async function keepMine(): Promise<void> {
       patches = await props.ipc.rebaseBuffer({ path: b.path, disk_hash: disk.hash, buffer: sent.toString() });
     } catch (error) {
       if (errorKind(error) === "stale_hash" && !frozen) {
-        conflict.value = null;
+        // In the view the conflict stays, so that the view stays and takes the newer state (#434).
+        if (shown) diskSeen.value = (error as { current_hash: string }).current_hash;
+        else conflict.value = null;
         await requestFreshDiff(b);
-      }
-      return;
+      } else if (shown) reportCompare("read-disk");
+      return false;
     }
-    if (b !== buffer || !view || frozen) return;
+    if (b !== buffer || !view || frozen) return false;
   } while (view.state.doc !== sent); // typed meanwhile: the patches are asked for the text there is now
   b.rebaseOnto(disk.text, disk.hash, patchesToChangeSet(textFromString(disk.text), patches));
   conflict.value = null;
@@ -587,17 +637,18 @@ async function keepMine(): Promise<void> {
   if (b.isDirty) scheduleAutosave();
   flashNotice("Keeping your version \u2014 the external change will be replaced when you save.");
   void register(b);
+  return true;
 }
 
 /** *Take theirs* (§4): replace the buffer in one history-recorded transaction,
  * so undo brings back what was typed. Trimmed to the changed middle so a cursor
  * outside it stays put. */
-async function takeTheirs(): Promise<void> {
+async function takeTheirs(shown?: DiskText): Promise<boolean> {
   const b = buffer;
   const c = conflict.value;
-  if (!b || !c || !view || frozen) return;
-  const disk = await diskTextFor(b, c);
-  if (!disk || b !== buffer || !view || frozen) return;
+  if (!b || !c || !view || frozen) return false;
+  const disk = shown ?? (await diskTextFor(b, c));
+  if (!disk || b !== buffer || !view || frozen) return false;
   const replacement = minimalReplacement(view.state.doc.toString(), textFromString(disk.text).toString());
   suppressChangeTracking = true;
   try {
@@ -612,6 +663,7 @@ async function takeTheirs(): Promise<void> {
   markDirty();
   flashNotice("Took the disk version \u2014 undo brings back what you typed.");
   void register(b);
+  return true;
 }
 
 /** Asks serat-app for the diff against the current base right now (ADR-0016 section 2, rule 3):
@@ -636,6 +688,8 @@ async function refreshConflict(b: EditorBuffer, c: ExternalConflict): Promise<Ex
   }
   if (b !== buffer) return null;
   if (answer === null) {
+    // A change reported while this was asked is newer than "nothing differs".
+    if (diskSeen.value !== null && diskSeen.value !== b.baseHash) return c;
     conflict.value = null; // disk equals the base: nothing diverged after all
     resumeAfterDiskMatches(b);
     return null;
@@ -654,14 +708,18 @@ async function compareExternal(): Promise<void> {
   const b = buffer;
   const c0 = conflict.value;
   if (!b || !c0 || !view) return;
+  diskSeen.value = null;
   const c = await refreshConflict(b, c0);
   if (!c || b !== buffer || !view) return;
-  conflict.value = c;
+  if (!reportedSince(null, c.newHash)) conflict.value = c;
+  else if (!conflict.value) return; // merged meanwhile: nothing left to compare
+  const seen = diskSeen.value;
   const disk = await diskTextFor(b, c);
   if (!disk || b !== buffer || !view) return;
+  reportedSince(seen, disk.hash);
   const mine = view.state.doc.toString();
   emit("compare-external", { path: b.path, mine, disk: disk.text });
-  comparing.value = { path: b.path, mine, disk: disk.text, resolvable: true };
+  comparing.value = { path: b.path, mine, disk: disk.text, hash: disk.hash, resolvable: true };
 }
 
 /** *Compare* from the persistent "Not saved - file changed on disk" line: there is no conflict to
@@ -669,21 +727,63 @@ async function compareExternal(): Promise<void> {
 async function compareWithDisk(): Promise<void> {
   const b = buffer;
   if (!b || !view) return;
+  diskSeen.value = null;
   try {
     const file = await props.ipc.readFile({ path: b.path });
     if (b !== buffer || !view) return;
     const mine = view.state.doc.toString();
     emit("compare-external", { path: b.path, mine, disk: file.text });
-    comparing.value = { path: b.path, mine, disk: file.text, resolvable: false };
+    comparing.value = { path: b.path, mine, disk: file.text, hash: file.hash, resolvable: false };
   } catch {
     flashNotice("Could not read the file on disk to compare.");
   }
 }
 
-async function resolveFromCompare(action: () => Promise<void>): Promise<void> {
-  if (frozen) return; // the buttons do nothing during a switch
-  await action();
-  comparing.value = null;
+async function resolveFromCompare(action: (shown: DiskText) => Promise<boolean>): Promise<void> {
+  const shown = comparing.value;
+  if (!shown || frozen) return; // the buttons do nothing during a switch
+  // Asked of the hashes and not of the button's look: the press may land as the change arrives (#434).
+  if (heldNewer.value || (diskSeen.value !== null && diskSeen.value !== shown.hash)) return;
+  if (await action({ text: shown.disk, hash: shown.hash })) comparing.value = null;
+}
+
+let showingNewer = false;
+/** *Show newer text*: reads the file and redraws the view in place. Nothing is chosen or changed by it. */
+async function showNewer(): Promise<void> {
+  const b = buffer;
+  const shown = comparing.value;
+  if (!b || !shown || !view || frozen || showingNewer) return;
+  showingNewer = true;
+  try {
+    const seen = diskSeen.value;
+    let file;
+    try {
+      file = await props.ipc.readFile({ path: b.path });
+    } catch {
+      if (comparing.value === shown) reportCompare("read-newer");
+      return;
+    }
+    if (b !== buffer || comparing.value !== shown || !view || frozen) return;
+    // A newer change was reported while the file was read: what was read is shown, and stays the older text.
+    const older = reportedSince(seen, file.hash);
+    if (!older) {
+      // Not for the view from the *Not saved* line: a change that was merged under it also leaves the base at the
+      // disk's text, and that view is there to show it.
+      if (shown.resolvable && file.hash === b.baseHash) {
+        resumeAfterDiskMatches(b); // back at the last save: nothing to compare
+        return;
+      }
+      diskSeen.value = file.hash;
+      // A change not reported yet: the choices are to act on what is now shown.
+      if (shown.resolvable && conflict.value && conflict.value.newHash !== file.hash) {
+        conflict.value = { change: null, newHash: file.hash };
+      }
+    }
+    comparing.value = { ...shown, mine: view.state.doc.toString(), disk: file.text, hash: file.hash };
+    if (!older) reportCompare("shown");
+  } finally {
+    showingNewer = false;
+  }
 }
 
 /** ADR-0016 §4: a note deleted on disk keeps its buffer; the save command then
@@ -1440,8 +1540,8 @@ defineExpose({
       @keydown.esc.stop.prevent="minimised = true"
     >
       <span>This note changed on disk and your unsaved edits overlap the change. Nothing has been discarded.</span>
-      <button type="button" data-testid="keep-mine" @click="keepMine">Keep mine</button>
-      <button type="button" data-testid="take-theirs" @click="takeTheirs">Take theirs</button>
+      <button type="button" data-testid="keep-mine" @click="keepMine()">Keep mine</button>
+      <button type="button" data-testid="take-theirs" @click="takeTheirs()">Take theirs</button>
       <button type="button" data-testid="compare" @click="compareExternal">Compare</button>
     </div>
     <button
@@ -1462,7 +1562,10 @@ defineExpose({
       :mine="comparing.mine"
       :disk="comparing.disk"
       :resolvable="comparing.resolvable && !!conflict"
+      :held="heldNewer"
+      :report="compareReport"
       @close="comparing = null"
+      @show-newer="showNewer"
       @keep-mine="resolveFromCompare(keepMine)"
       @take-theirs="resolveFromCompare(takeTheirs)"
     />

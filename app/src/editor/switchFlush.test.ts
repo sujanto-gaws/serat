@@ -445,7 +445,8 @@ describe("what holds during a switch and after it", () => {
     const h = harness({
       readFile: vi.fn().mockResolvedValue(file("theirs", "h2")),
       rebaseBuffer: vi.fn().mockReturnValueOnce(rebased.promise),
-      savePatch: vi.fn().mockRejectedValue(STALE),
+      // The save behind the closing never returns: nothing but the answer to *Keep mine* acts on the conflict.
+      savePatch: vi.fn(() => new Promise<FileWritten>(() => {})),
     });
     await h.open();
     h.type("X", 0);
