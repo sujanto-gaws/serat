@@ -543,6 +543,24 @@ In f162db2's job the longest checkpoint was 21,207.0 ms (mean 3,972.8 ms, 48 run
 - **The third sitting of 52941098679 (95.19 against 60.72) is open.** The listed slow saves account for the figure but not for its cause: of 150 saves, 17 with the index and 9 without took over 50 ms, so the p95 (the 8th slowest) falls at 95.2 and at 60.7. They are saves of ordinary frame counts (none over twice the median), the time is in the index write, and only one of them (save 131) has a slow save in both arms of its pair, so a stall of the machine that hits both does not explain them. The medians differ by 0.89 ms (18.42 and 17.53). Sittings 1 and 2 of the same job had 11 and 11, and 10 and 9.
 - Every other `main` run read for this section held all three lines: ccf5102, fc5b8a2, c5a74f7, 94f1dc6, c9645cd, 5524ac7, 13e4f09, 7720228, 91d8734, ab4e785, 9c591b7, d7d56b8, 859b6f5.
 
+**Does the tag index add slow saves? Pooled over every run with a per-save list: no difference can be shown.** A diagnosis; no limit or verdict rule is changed.
+
+*Method, written down before the pooled counts were computed* (the slow saves of one sitting, 17 against 9, had been seen and prompted it). Unit: a pair of saves, one with the index and one without, which arm goes first alternating. Slow: over 50 ms. Primary test: exact two-sided sign test (McNemar) on the pairs in which only one arm was slow. Because slow saves come in bursts, also random sign flips of each sitting's difference. Interval: bootstrap over sittings; "detectable" is 2.8 standard errors, the difference found with 80% power. Judged method only (log truncated before each save): the "no truncate" sittings (66) and the void run 52833725742 are left out; the second-start sittings are in.
+
+*Data.* 17 runs of `main` and of the #343/#353 branches, 170 sittings, 25,500 pairs: 52847591229 (1f551e9), 52873213100, 52878274650, 52882585747, 52884585641, 52890080395, 52893259511, 52899550116, 52900681239, 52905569527, 52910848397, 52917965930, 52924592205, 52931501277 (both attempts), 52941098679, 52946019551. Every sitting's listed slow saves equalled its count. **Not poolable:** the runs before the log listed each slow save, among them 52826203772, which holds the accepted 64.8 ms miss.
+
+| Set | Slow per 100, with / without | Pairs with only one arm slow, with / without | Sign test p | Sign flips p | With minus without, per 100 (95% interval) | Detectable, per 100 |
+|---|---|---|---|---|---|---|
+| Primary | 2.75 / 2.66 | 425 / 401 | 0.42 | 0.44 | +0.09 (-0.12 to +0.33) | 0.32 |
+| Without f162db2, which raised the question | 2.53 / 2.41 | 347 / 319 | 0.30 | 0.32 | +0.12 (-0.09 to +0.35) | 0.31 |
+| With the other branches' runs too (22 runs) | 2.54 / 2.42 | 500 / 463 | 0.25 | 0.26 | +0.11 (-0.07 to +0.30) | 0.27 |
+| `tags-200.md` only, the note condition 4 judges | 2.48 / 2.27 | 123 / 102 | 0.18 | 0.10 | +0.21 (0.00 to +0.45) | 0.33 |
+
+- **In plain numbers:** no difference can be shown, and one of about 0.3 slow saves per 100 would have been found four times in five; a smaller one could have been missed. The estimate is about 0.1 per 100, on a base of 2.7.
+- **Order in the pair** (primary): with-index first, 204 / 208 (p 0.88); with-index second, 221 / 193 (p 0.18). No file differs on its own (p 0.18 to 0.86).
+- **Described after the result, not tested:** the p95 with the index is above the p95 without it in 93 of the 170 sittings and below in 77, so not in nearly every one (median difference +0.29 ms). The median save is higher with the index in 124, lower in 37 and equal in 9, by 0.14 ms at the middle sitting: a small steady cost, as the added WAL frames predict.
+- This does not explain the third sitting of 52941098679, one of 170, which stays open. Nor does it make a missed sitting a pass.
+
 ## P2 coverage
 
 Requirements with P2 tests on the tree. Rows are added as the work lands.
