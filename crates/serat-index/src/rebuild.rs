@@ -443,7 +443,11 @@ fn wait_for_held_batch(
 ) -> Result<(), IndexError> {
     let started = Instant::now();
     while writer.holding() {
-        if closing() || started.elapsed() >= limit {
+        // Another try would keep the close waiting: dropping the writer makes one.
+        if closing() {
+            return Err(writer.held_error());
+        }
+        if started.elapsed() >= limit {
             // One more try, which answers for the batch.
             return writer.flush();
         }
@@ -608,6 +612,7 @@ mod tests {
     struct Locking {
         index: PathBuf,
         reads: AtomicUsize,
+        lock_at: usize,
         let_go_after: Option<Duration>,
         holder: Mutex<Option<std::thread::JoinHandle<()>>>,
         release: Mutex<Option<std::sync::mpsc::Sender<()>>>,
@@ -618,6 +623,7 @@ mod tests {
             Self {
                 index: index_path(dir),
                 reads: AtomicUsize::new(0),
+                lock_at: 9,
                 let_go_after,
                 holder: Mutex::new(None),
                 release: Mutex::new(None),
@@ -667,7 +673,7 @@ mod tests {
         }
 
         fn load(&self, path: &VaultPath) -> Result<LoadedNote, VaultError> {
-            if self.reads.fetch_add(1, Ordering::SeqCst) == 9 {
+            if self.reads.fetch_add(1, Ordering::SeqCst) == self.lock_at {
                 self.take_the_lock();
             }
             Ok(LoadedNote {
@@ -697,17 +703,20 @@ mod tests {
         index_dir: &Path,
         wait: Duration,
     ) -> Result<usize, IndexError> {
+        rebuild_closing(source, dir, index_dir, wait, &|| false)
+    }
+
+    fn rebuild_closing(
+        source: &dyn NoteSource,
+        dir: &Path,
+        index_dir: &Path,
+        wait: Duration,
+        closing: &dyn Fn() -> bool,
+    ) -> Result<usize, IndexError> {
         let removal = Removal::take(&index_path(dir), crate::in_use::LIMIT)?;
         let depth = DEFAULT_QUEUE_DEPTH;
         build_waiting(
-            source,
-            &Plain,
-            dir,
-            index_dir,
-            depth,
-            removal,
-            wait,
-            &|| false,
+            source, &Plain, dir, index_dir, depth, removal, wait, closing,
         )
         .map(|report| report.notes)
     }
@@ -735,6 +744,46 @@ mod tests {
         let wait = Duration::from_secs(30);
         let outcome = rebuild_waiting_for(&source, dir.path(), dir.path(), wait);
         source.let_go();
+        assert_eq!(outcome, Ok(NOTES));
+    }
+
+    /// TC-245: a close ends the wait with the batch's error.
+    #[test]
+    fn a_close_ends_the_wait_for_a_held_batch() {
+        let dir = tempfile::tempdir().expect("temp");
+        let source = Locking::new(dir.path(), None);
+        // Closing 300 ms after the wait first asks.
+        let asked = std::cell::Cell::new(None::<Instant>);
+        let closed = std::cell::Cell::new(None::<Instant>);
+        let closing = || {
+            let first = asked.get().unwrap_or_else(Instant::now);
+            asked.set(Some(first));
+            let closes = first.elapsed() >= Duration::from_millis(300);
+            if closes && closed.get().is_none() {
+                closed.set(Some(Instant::now()));
+            }
+            closes
+        };
+        let wait = Duration::from_secs(30);
+        let outcome = rebuild_closing(&source, dir.path(), dir.path(), wait, &closing);
+        let ended = closed.get().expect("closed").elapsed();
+        source.let_go();
+        assert_eq!(outcome.expect_err("failed").cause(), IndexCause::Locked);
+        assert!(ended < Duration::from_millis(500), "{ended:?}");
+        let conn = schema::open(&index_path(dir.path())).expect("open");
+        let state: String = conn
+            .query_row("SELECT state FROM index_meta", [], |row| row.get(0))
+            .expect("state");
+        assert_eq!(state, "building");
+    }
+
+    /// TC-245: a rebuild that is not held runs to its end.
+    #[test]
+    fn a_close_does_not_stop_a_rebuild_that_is_not_held() {
+        let dir = tempfile::tempdir().expect("temp");
+        let mut source = Locking::new(dir.path(), None);
+        source.lock_at = usize::MAX;
+        let outcome = rebuild_closing(&source, dir.path(), dir.path(), HOLD_WAIT, &|| true);
         assert_eq!(outcome, Ok(NOTES));
     }
 

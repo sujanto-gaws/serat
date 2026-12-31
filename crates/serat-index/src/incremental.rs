@@ -439,7 +439,9 @@ impl IndexHandle {
             distrusted,
             _lock: lock,
         } = self;
-        actor.shutdown()?;
+        // A held batch fails its flush once more, and goes with the writer: the rebuild
+        // reads every file again (#423).
+        let _ = actor.shutdown();
         // The lock this handle held is kept across the rebuild and passed to the new
         // handle, so no other process can slip in between (task #154).
         if let Err(failed) = crate::rebuild::remove_index(&db) {
@@ -687,6 +689,59 @@ mod tests {
                 Ok((row.get(0)?, row.get(1)?))
             })
             .expect("meta")
+    }
+
+    struct Nothing;
+
+    impl NoteSource for Nothing {
+        fn entries(&self) -> Result<Vec<serat_core::SourceEntry>, serat_core::VaultError> {
+            Ok(Vec::new())
+        }
+
+        fn load(&self, path: &VaultPath) -> Result<serat_core::LoadedNote, serat_core::VaultError> {
+            Err(serat_core::VaultError::NotFound {
+                path: path.as_str().to_owned(),
+            })
+        }
+    }
+
+    impl NoteParser for Nothing {
+        fn parse(
+            &self,
+            _: &VaultPath,
+            _: &[u8],
+        ) -> Result<serat_core::ParsedNote, serat_core::ParseError> {
+            Ok(serat_core::ParsedNote::default())
+        }
+    }
+
+    /// A held batch does not keep the index from being rebuilt: damaged (11) or full
+    /// (13).
+    #[test]
+    fn a_rebuild_in_place_succeeds_with_a_batch_held() {
+        for code in [11, 13] {
+            let dir = tempfile::tempdir().expect("temp");
+            let handle = IndexHandle::open(dir.path()).expect("open");
+            handle.writer().mark_ready("/vault", 0).expect("ready");
+            handle.fault_injector().fail_every_commit_with(code);
+            let path = VaultPath::new("a.pdf").expect("path");
+            handle
+                .writer()
+                .submit_blocking(serat_core::IndexOp::Remove { path })
+                .expect("submit");
+            let status = handle.writer_status();
+            let started = std::time::Instant::now();
+            while !status.holding() {
+                assert!(started.elapsed().as_secs() < 30, "not held");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let (rebuilt, _) = handle
+                .rebuild_in_place(&|| {}, &Nothing, &Nothing, dir.path(), &|| false)
+                .map_err(|failed| (failed.error, failed.kept.is_some()))
+                .expect("rebuilt");
+            assert!(!rebuilt.writer_status().holding());
+            rebuilt.close().expect("close");
+        }
     }
 
     /// TC-229, this crate's part: the next open finds a rebuild that did not finish.

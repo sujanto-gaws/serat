@@ -182,6 +182,20 @@ impl Reconciler {
         }
     }
 
+    /// The one way the reconciler sends: nothing while a batch is held, so that the
+    /// held list does not grow with each round (#423).
+    fn send(&self, op: IndexOp) -> Result<(), IndexError> {
+        self.stop_if_held()?;
+        self.writer.submit_blocking(op)
+    }
+
+    fn stop_if_held(&self) -> Result<(), IndexError> {
+        if self.writer.holding() {
+            return Err(IndexError::Holding);
+        }
+        Ok(())
+    }
+
     fn reader(&self) -> Result<Leased, IndexError> {
         let conn = Leased::new(&self.db, || schema::open(&self.db))?;
         conn.pragma_update(None, "query_only", true)
@@ -282,8 +296,7 @@ impl Reconciler {
                 if removed.insert(victim.clone()) {
                     self.pace(&outcome, &mut flushed)?;
                     self.health.set_round_phase(RoundPhase::Submit);
-                    self.writer
-                        .submit_blocking(IndexOp::Remove { path: victim })?;
+                    self.send(IndexOp::Remove { path: victim })?;
                     outcome.removed += 1;
                 }
             }
@@ -387,6 +400,8 @@ impl Reconciler {
     /// per `BATCH_SIZE` submits leaves the rest of the depth to saves, at the cost of
     /// a round trip per batch.
     fn pace(&self, outcome: &Outcome, flushed: &mut usize) -> Result<(), IndexError> {
+        // Asked before the next file is read, not after it.
+        self.stop_if_held()?;
         let submitted = outcome.upserted + outcome.removed + outcome.touched;
         if submitted >= *flushed + crate::writer::BATCH_SIZE {
             self.health.set_round_phase(RoundPhase::Flush);
@@ -457,7 +472,7 @@ impl Reconciler {
                     // the authority on existence, and a permission error is not a
                     // delete.
                     if not_found && known.is_some() {
-                        self.writer.submit_blocking(IndexOp::Remove {
+                        self.send(IndexOp::Remove {
                             path: entry.path.clone(),
                         })?;
                         outcome.removed += 1;
@@ -477,7 +492,7 @@ impl Reconciler {
         leftover.sort();
         for path in leftover {
             if let Ok(path) = VaultPath::new(&path) {
-                self.writer.submit_blocking(IndexOp::Remove { path })?;
+                self.send(IndexOp::Remove { path })?;
                 outcome.removed += 1;
             }
         }
@@ -499,7 +514,7 @@ impl Reconciler {
             outcome.unchanged = 1;
         } else {
             self.health.set_round_phase(RoundPhase::Submit);
-            self.writer.submit_blocking(IndexOp::UpsertNotLocal {
+            self.send(IndexOp::UpsertNotLocal {
                 path: path.clone(),
                 kind,
                 size,
@@ -585,7 +600,7 @@ impl Reconciler {
             outcome.unchanged = 1;
             if row.mtime != loaded.meta.mtime_ms {
                 self.health.set_round_phase(RoundPhase::Submit);
-                self.writer.submit_blocking(IndexOp::TouchMtime {
+                self.send(IndexOp::TouchMtime {
                     path: path.clone(),
                     hash,
                     mtime_ms: loaded.meta.mtime_ms,
@@ -597,7 +612,7 @@ impl Reconciler {
         self.health.set_round_phase(RoundPhase::Parse);
         let (op, _, refused) = build_op(parser, path, loaded);
         self.health.set_round_phase(RoundPhase::Submit);
-        self.writer.submit_blocking(op)?;
+        self.send(op)?;
         outcome.upserted = 1;
         outcome.unparsed = usize::from(refused);
         Ok(Step::Done(outcome))
@@ -843,6 +858,60 @@ mod tests {
             self.loads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.inner.load(path)
         }
+    }
+
+    /// TC-240 in this crate alone: rounds started again and again behind a held batch
+    /// send nothing, and the list stays as long as one round left it.
+    #[test]
+    fn rounds_behind_a_held_batch_read_nothing_and_add_nothing() {
+        const FILES: usize = 400;
+        let dir = tempfile::tempdir().expect("temp");
+        let root = dir.path().join("vault");
+        let index = dir.path().join("index");
+        std::fs::create_dir_all(&root).expect("mkdir");
+        let name = |i| root.join(format!("n{i:03}.md"));
+        for i in 0..FILES {
+            std::fs::write(name(i), "# A\n").expect("write");
+        }
+        let source = CountingSource {
+            inner: DiskVault::new(&root),
+            loads: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let parser = LineParser::default();
+        crate::rebuild::rebuild(&source, &parser, &root, &index).expect("rebuild");
+        let applied: std::sync::Arc<std::sync::atomic::AtomicUsize> = std::sync::Arc::default();
+        let count = std::sync::Arc::clone(&applied);
+        let observer = crate::CommitObserver::new(move |batch| {
+            count.fetch_add(batch.ops, std::sync::atomic::Ordering::SeqCst);
+        });
+        let handle = IndexHandle::open_observed(&index, Some(observer)).expect("open");
+        for i in 0..FILES {
+            std::fs::write(name(i), "# A, edited, and longer\n").expect("edit");
+        }
+        let entries = source.entries().expect("walk");
+        let reconciler = Reconciler::new(&handle);
+        let round =
+            || reconciler.catch_up(&source, &parser, &entries, CatchUp::PathsAndMtime, None);
+        let loads = || source.loads.load(std::sync::atomic::Ordering::SeqCst);
+        handle.fault_injector().fail_every_commit_with(13);
+        assert!(round().is_err());
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !handle.writer_status().holding() {
+            assert!(Instant::now() < deadline, "not held");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+
+        let read = loads();
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until {
+            assert_eq!(round().map(|_| ()), Err(IndexError::Holding));
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(loads(), read, "a held round read a file");
+        handle.fault_injector().stop_failing();
+        handle.writer().flush().expect("stored");
+        let stored = applied.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(stored <= FILES, "{stored} operations");
     }
 
     /// A source whose `load` parks until released, to hold `index_paths` mid-round.
