@@ -122,20 +122,16 @@ fn tag_at(bytes: &[u8], start: usize) -> Option<(String, usize)> {
     Some((tag, end))
 }
 
-/// A `[[...]]` occurrence starting at `text[start]` (the first `[`), or `None` if it
-/// is never closed on the same... anywhere in `text` — Obsidian wikilinks do not
-/// span paragraph breaks in practice, but nothing here assumes single-line, only
-/// that a closing `]]` exists at all.
+/// A `[[...]]` occurrence starting at `text[start]` (the first `[`), or `None` if no
+/// `]]` comes before the next `[`, the next blank line or the end of `text`. It may
+/// run over a single line break.
 fn bracket_link(text: &str, start: usize, embed: bool) -> Option<(Link, usize)> {
     let bytes = text.as_bytes();
     let inner_start = start + 2;
     let close = find_close(bytes, inner_start)?;
     let inner = &text[inner_start..close];
-    if inner.is_empty() || inner.contains('[') {
-        // An empty [[]] names nothing; a stray "[" inside means this was not a
-        // wikilink to begin with (most often two adjacent single-bracket links,
-        // "[a][[b]]", which this scanner is not the parser for — comrak's own Link
-        // handling owns single-bracket links).
+    if inner.is_empty() {
+        // An empty [[]] names nothing.
         return None;
     }
 
@@ -172,11 +168,19 @@ fn bracket_link(text: &str, start: usize, embed: bool) -> Option<(Link, usize)> 
 /// newlines end a wikilink search the same way they end a paragraph, so an
 /// unrelated `[[` early in a file cannot swallow everything after it looking for a
 /// `]]` that was never meant to close it.
+///
+/// A `[` before the `]]` also ends the search: that was not a wikilink (most often two
+/// adjacent single-bracket links, "[a][[b]]", which are comrak's). Ending there, and
+/// not rejecting what was found, keeps [`scan`] linear: no byte is searched from two
+/// openers that have another `[` between them (task #387).
 fn find_close(bytes: &[u8], inner_start: usize) -> Option<usize> {
     let mut i = inner_start;
     let mut consecutive_newlines = 0;
     while i + 1 < bytes.len() {
+        #[cfg(test)]
+        tests::SEARCHED.with(|n| n.set(n.get() + 1));
         match bytes[i] {
+            b'[' => return None,
             b']' if bytes[i + 1] == b']' => return Some(i),
             b'\n' => {
                 consecutive_newlines += 1;
@@ -208,6 +212,57 @@ fn split_target(target: &str) -> (String, Option<String>, Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// Bytes [`find_close`] has looked at on this thread.
+        pub(super) static SEARCHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// The bytes searched for a `]]` while `text` is scanned.
+    fn searched(text: &str) -> usize {
+        SEARCHED.set(0);
+        scan(text, &[]);
+        SEARCHED.get()
+    }
+
+    /// Task #387 (NFR-REL-01, NFR-PRF-04): 200 KB of `[` took 9 s. Work is counted, not
+    /// time: at most two looks at a byte, at any size.
+    #[test]
+    fn the_search_for_a_close_is_linear_in_the_text() {
+        type Shape = fn(usize) -> String;
+        let shapes: [Shape; 6] = [
+            |n| "[".repeat(n),
+            |n| "[[".repeat(n / 2),
+            |n| "![[".repeat(n / 3),
+            |n| format!("{}{}", "[".repeat(n / 2), "]".repeat(n / 2)),
+            |n| "[[a ".repeat(n / 4),
+            |n| format!("[[{}", "a ".repeat(n / 2)),
+        ];
+        for (nth, shape) in shapes.iter().enumerate() {
+            for n in [1_000, 100_000] {
+                let text = shape(n);
+                let work = searched(&text);
+                // Above zero: the count is of the search that runs, not of one left
+                // unused.
+                assert!(
+                    work > 0 && work <= 2 * text.len(),
+                    "shape {nth}, {n} bytes: {work}"
+                );
+            }
+        }
+    }
+
+    /// The count above sees only [`find_close`]'s own loop, so one look at the clock
+    /// too: 2 MB of `[[` is milliseconds when linear and minutes when not, whatever
+    /// does the searching.
+    #[test]
+    fn two_megabytes_of_openers_are_scanned_in_seconds() {
+        let text = "[[".repeat(1 << 20);
+        let started = std::time::Instant::now();
+        assert!(scan(&text, &[]).is_empty());
+        let taken = started.elapsed();
+        assert!(taken < std::time::Duration::from_secs(20), "{taken:?}");
+    }
 
     #[test]
     fn a_bare_wikilink_names_a_note() {

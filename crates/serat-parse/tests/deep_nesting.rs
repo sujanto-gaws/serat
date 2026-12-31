@@ -49,6 +49,20 @@ fn deep_indented_lists() {
     assert_eq!(deepest.kind, BlockKind::ListItem { depth: 255 });
 }
 
+/// The last depth that is counted, and the first that is not.
+#[test]
+fn lists_of_256_and_257_levels() {
+    for (levels, last_two) in [(256, [254, 255]), (257, [255, 255])] {
+        let text: String = (0..levels)
+            .map(|level| format!("{}- wombat\n", "  ".repeat(level)))
+            .collect();
+        let note = parse(text);
+        assert_eq!(note.blocks.len(), levels);
+        let depths = [levels - 2, levels - 1].map(|at| note.blocks[at].kind.clone());
+        assert_eq!(depths, last_two.map(|depth| BlockKind::ListItem { depth }));
+    }
+}
+
 #[test]
 fn deep_emphasis() {
     let note = parse(format!(
