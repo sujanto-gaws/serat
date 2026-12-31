@@ -2,8 +2,10 @@
 //! numbered name (`Name0017`), numbered in an order drawn from the operating
 //! system, so it says nothing about the letters, the length, the capitals or the
 //! place in the alphabet of its original. It keeps only what a query can depend
-//! on: equality, case variants, which text contains which, and whether there is a
-//! space, a quote or a non-ASCII letter.
+//! on: equality and case variants. A text that a function searches for also shows
+//! where it stands as whole words in another, and whether it has a non-ASCII
+//! letter. Nothing else is kept, because field names stay readable and a short
+//! value could be guessed and then found inside every name that holds it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -35,6 +37,8 @@ impl From<Kind> for Class {
 pub struct Placeholders {
     /// Original text to its placeholder.
     pub forward: BTreeMap<String, String>,
+    /// Comment bodies, apart, so that a comment never takes a name's placeholder.
+    pub comments: BTreeMap<String, String>,
     /// Lower-case original to its number.
     numbers: BTreeMap<String, u32>,
 }
@@ -72,43 +76,58 @@ fn is_day(s: &str) -> bool {
         })
 }
 
-/// The stand-in for a stretch of text that holds no other original.
-fn own(number: u32, text: &str) -> String {
-    let space = if text.chars().any(char::is_whitespace) {
-        " "
-    } else {
-        ""
-    };
-    let letter = if text.chars().any(|c| !c.is_ascii() && c.is_alphabetic()) {
+/// Whether `part` stands in `text` with no letter or digit at either side.
+pub fn word_matches(text: &str, part: &str) -> Vec<usize> {
+    let letter = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    text.match_indices(part)
+        .filter(|&(at, _)| {
+            !letter(text[..at].chars().next_back())
+                && !letter(text[at + part.len()..].chars().next())
+        })
+        .map(|(at, _)| at)
+        .collect()
+}
+
+/// The stand-in for a stretch of text that holds no other original. An escaped
+/// quote stays one, for the syntax of the string around it.
+fn own(number: u32, text: &str, arg: bool) -> String {
+    let letter = if arg && text.chars().any(|c| !c.is_ascii() && c.is_alphabetic()) {
         "é"
     } else {
         ""
     };
-    // An escaped quote stays escaped, so the string around it stays whole.
-    let quote = if text.contains("\\\"") {
-        "\\\"q"
-    } else if text.contains("\\'") {
-        "\\'q"
-    } else if text.chars().any(|c| "\"'“”‘’«»".contains(c)) {
-        "’q"
-    } else {
-        ""
-    };
-    format!("Name{space}{number:04}{letter}{quote}")
+    let quote = if text.contains("\\\"") { "\\\"q" } else { "" };
+    format!("Name{number:04}{letter}{quote}")
 }
 
 impl Placeholders {
-    /// Gives every new piece a placeholder. `taken` is all the text of the export
-    /// that a placeholder must not repeat, in lower case.
+    /// Gives every new piece a placeholder. `args` are the texts that a function
+    /// searches for, and `taken` is all the text of the export that a placeholder
+    /// must not repeat, in lower case.
     pub fn assign(
         &mut self,
         pieces: &BTreeSet<(Class, String)>,
+        args: &BTreeSet<String>,
         taken: &str,
     ) -> Result<(), String> {
-        let new: Vec<&(Class, String)> = pieces
+        let (comments, new): (Vec<_>, Vec<_>) = pieces
             .iter()
-            .filter(|(_, text)| !self.forward.contains_key(text))
-            .collect();
+            .filter(|(class, text)| match class {
+                Class::Comment => !self.comments.contains_key(text),
+                _ => !self.forward.contains_key(text),
+            })
+            .partition(|(class, _)| *class == Class::Comment);
+        let mut count = u32::try_from(self.comments.len()).unwrap_or(0);
+        for (_, original) in shuffled(comments)? {
+            loop {
+                count += 1;
+                if !taken.contains(&format!("comment {count}")) {
+                    break;
+                }
+            }
+            self.comments
+                .insert(original.clone(), format!("comment {count}"));
+        }
         let mut new = shuffled(new)?;
         let keys: BTreeSet<String> = new.iter().map(|(_, t)| t.to_lowercase()).collect();
         let keys: Vec<String> = keys
@@ -119,10 +138,8 @@ impl Placeholders {
         for key in shuffled(keys)? {
             loop {
                 next += 1;
-                let number = format!("{next:04}");
-                let clash = [format!("name{number}"), format!("name {number}")]
+                let clash = [format!("name{next:04}"), format!("9{next:04}")]
                     .iter()
-                    .chain(&[format!("9{number}"), format!("comment {next}")])
                     .any(|p| taken.contains(p.as_str()))
                     || (is_day(&key) && taken.contains(&date(next)));
                 if !clash {
@@ -131,77 +148,102 @@ impl Placeholders {
             }
             self.numbers.insert(key, next);
         }
-        // Shortest first, so a text can be built around the ones it contains. The
-        // sort is stable: among equals the random order stands.
-        new.sort_by_key(|(_, text)| text.chars().count());
+        // What is searched for first, then shortest first, so a text can be built
+        // around what it holds. The sort is stable: among equals the random order
+        // stands.
+        new.sort_by_key(|(_, text)| (!args.contains(text), text.chars().count()));
         for (class, original) in new {
-            if !self.forward.contains_key(original) {
-                let placeholder = self.make(*class, original);
-                self.forward.insert(original.clone(), placeholder);
-            }
+            let placeholder = self.make(*class, original, args);
+            self.forward.insert(original.clone(), placeholder);
         }
         Ok(())
     }
 
-    /// The placeholder around the originals that `original` contains, and the
-    /// positions of its own letters.
-    fn compose(&self, original: &str, number: u32) -> (String, Vec<usize>) {
+    /// The placeholder around the searched texts that `original` holds as whole
+    /// words, and the positions of its own letters.
+    fn compose(
+        &self,
+        original: &str,
+        number: u32,
+        args: &BTreeSet<String>,
+    ) -> (String, Vec<usize>) {
+        let arg = args.contains(original);
         let mut inner: Vec<(&str, &str)> = self
             .forward
             .iter()
-            .filter(|(o, p)| {
-                o.chars().count() >= 2 && o.len() < original.len() && !p.starts_with("comment ")
+            .filter(|(o, _)| {
+                args.contains(*o) && o.chars().count() >= 2 && o.len() < original.len()
             })
             .map(|(o, p)| (o.as_str(), p.as_str()))
             .collect();
         inner.sort_by_key(|(o, _)| std::cmp::Reverse(o.len()));
         let mut found: Vec<(usize, usize, &str)> = Vec::new();
         for (o, p) in inner {
-            for (at, _) in original.match_indices(o) {
+            for at in word_matches(original, o) {
                 if found.iter().all(|&(a, b, _)| at + o.len() <= a || at >= b) {
                     found.push((at, at + o.len(), p));
                 }
             }
         }
+        if found.is_empty() {
+            let out = own(number, original, arg);
+            let mine = (0..out.chars().count()).collect();
+            return (out, mine);
+        }
         found.sort_unstable_by_key(|f| f.0);
-        let mut out = String::new();
-        let mut mine = Vec::new();
+        let mut parts: Vec<(String, bool)> = Vec::new();
         let mut done = 0;
         for (start, end, placeholder) in
             found
                 .into_iter()
                 .chain([(original.len(), original.len(), "")])
         {
-            if start > done {
-                let from = out.chars().count();
-                out.push_str(&own(number, &original[done..start]));
+            let between = &original[done..start];
+            if between.chars().any(char::is_alphanumeric) {
+                parts.push((own(number, between, arg), true));
+            }
+            if !placeholder.is_empty() {
+                parts.push((placeholder.to_owned(), false));
+            }
+            done = end;
+        }
+        // Two texts never share a placeholder.
+        if parts.iter().all(|(_, mine)| !mine) {
+            parts.push((own(number, "", arg), true));
+        }
+        let mut out = String::new();
+        let mut mine = Vec::new();
+        for (part, is_mine) in parts {
+            if !out.is_empty() {
+                out.push('-');
+            }
+            let from = out.chars().count();
+            out.push_str(&part);
+            if is_mine {
                 mine.extend(from..out.chars().count());
             }
-            out.push_str(placeholder);
-            done = end;
         }
         (out, mine)
     }
 
-    fn make(&mut self, class: Class, original: &str) -> String {
+    fn make(&mut self, class: Class, original: &str, args: &BTreeSet<String>) -> String {
         let key = original.to_lowercase();
         let number = self.numbers.get(&key).copied().unwrap_or(0);
         match class {
-            Class::Comment => return format!("comment {number}"),
             Class::Number => return format!("9{number:04}"),
             Class::Text if is_day(original) => return date(number),
-            Class::Text => {}
+            _ => {}
         }
         let used: BTreeSet<&str> = self.forward.values().map(String::as_str).collect();
         // The same text in another case differs from it only in case.
         let variant = self
             .forward
             .iter()
-            .find(|(o, p)| o.to_lowercase() == key && !p.starts_with("comment "))
+            .find(|(o, _)| o.to_lowercase() == key)
             .map(|(_, p)| p.clone());
         let (base, mine) = match variant {
             Some(p) => (p, Vec::new()),
-            None => self.compose(original, number),
+            None => self.compose(original, number, args),
         };
         let letters: Vec<usize> = base
             .chars()
@@ -230,27 +272,7 @@ impl Placeholders {
     }
 
     /// Placeholder to original.
-    pub fn reverse(&self) -> BTreeMap<&str, &str> {
-        self.forward
-            .iter()
-            .map(|(o, p)| (p.as_str(), o.as_str()))
-            .collect()
-    }
-
-    /// Pairs where containment differs between the originals and the
-    /// placeholders, either way.
-    pub fn wrong_containments(&self) -> usize {
-        let text: Vec<_> = self
-            .forward
-            .iter()
-            .filter(|(o, p)| o.chars().count() >= 2 && p.to_lowercase().starts_with("name"))
-            .collect();
-        text.iter()
-            .map(|(a, pa)| {
-                text.iter()
-                    .filter(|(b, pb)| a != b && a.contains(b.as_str()) != pa.contains(pb.as_str()))
-                    .count()
-            })
-            .sum()
+    pub fn reverse(map: &BTreeMap<String, String>) -> BTreeMap<&str, &str> {
+        map.iter().map(|(o, p)| (p.as_str(), o.as_str())).collect()
     }
 }

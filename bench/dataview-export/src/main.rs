@@ -93,12 +93,14 @@ fn run(args: &[String]) -> Result<bool, String> {
         ["check", out, what] => {
             let checked = check(Path::new(out), Path::new(what))?;
             warn(checked.warning.as_ref());
-            if checked.hits.is_empty() {
+            if !checked.hits.is_empty() {
+                show(&checked);
+            } else if checked.warning.is_none() {
                 println!("No unjudged private text found.");
             } else {
-                show(&checked);
+                println!("Nothing found among the names known. This is not a clean result.");
             }
-            Ok(checked.hits.is_empty())
+            Ok(checked.hits.is_empty() && checked.warning.is_none())
         }
         ["unmap", out, file] => {
             print!("{}", unmap(Path::new(out), Path::new(file))?);

@@ -2,7 +2,7 @@
 
 This tool copies the Dataview queries of your vault into the Serat repository with
 note names, folder names, paths and the text in your queries replaced by numbered
-names such as `Name0017`. It runs on your computer, only reads your vault, and
+names such as `Name0017`. It keeps as little of the originals as it can. It runs on your computer, only reads your vault, and
 sends nothing anywhere. Nothing leaves your computer until you commit and push.
 (The first build may download Rust libraries.)
 
@@ -38,7 +38,8 @@ It prints counts. Then, in the folder you picked:
    `hide THE-WORD` to `judgements.txt` and run the command again. If it is not one
    word (for example a sentence that was taken for field names), do not publish.
    The questions at the end are places where a copy may no longer mean what your
-   query meant. Tell the test engineer the query numbers, without names.
+   query meant, for example where you search for part of a name. Tell the test
+   engineer the query numbers, without names.
 2. **Open some of `copies/`.** That is what would become public.
 3. **Check that no query was missed.** Count the `dataview` fence lines yourself:
 
@@ -126,15 +127,18 @@ A clean result is not proof. It does not find:
 
 - a name misspelt, abbreviated, translated, or broken in the middle of a word by a
   new line or a hyphen;
-- a name of one or two characters inside a longer word, or a word of fewer than
-  three letters taken from a longer name;
+- a name of one or two ASCII characters inside a longer word, or an ASCII word of
+  fewer than three letters taken from a longer name;
+- a name spelt out without its accents in another way (`Mueller` for `Müller`), or
+  letters that have no plain form, such as `ø` written as `o`;
 - private text that is no note, folder, alias, title or tag name and was not in a
   query: a person or project you only mention in the body of a note;
 - names that are only inside a linked folder or a file that could not be read;
 - look-alike letters from another alphabet, pictures, or files that are not text.
 
 It reads UTF-8 and UTF-16 (what `>` writes in Windows PowerShell 5.1) and refuses
-anything else.
+anything else. If it warns that the vault is not where it was, the result is not a
+clean one: run `export` again on the vault.
 
 ## Later
 

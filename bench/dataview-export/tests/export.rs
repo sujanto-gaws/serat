@@ -242,31 +242,34 @@ fn no_copy_holds_a_name_or_a_private_string_and_the_shape_stays() {
     let strings = quoted(&table);
     // One original, one placeholder; a folder source keeps two segments.
     assert_eq!(strings[0], strings[2], "{table}");
-    assert!(strings[0].starts_with("Name "), "a space stays: {table}");
+    assert!(!strings[0].contains(' '), "no space is kept: {table}");
     assert_eq!(strings[1], strings[5]);
     assert_eq!(strings[1].split('/').count(), 2);
     assert_eq!(strings[3].to_lowercase(), strings[4].to_lowercase());
 
-    // A contained name stays contained: "Meet" in "Meeting Acme".
+    // "Meet" stands only inside the word "Meeting": the copy does not show it.
     let list = copy_with(&s, "LIST FROM [[");
     let target = &list[list.find("[[").expect("link") + 2..list.find('#').expect("#")];
-    assert!(target.contains(strings[3]), "{target} / {}", strings[3]);
+    assert!(
+        !target.to_lowercase().contains(&strings[3].to_lowercase()),
+        "{target} / {}",
+        strings[3]
+    );
     let path = quoted(&list)[0];
     assert_eq!(path.split('/').count(), 3);
     assert!(
         path.starts_with(strings[1]),
         "the folder is the same: {list}"
     );
-    assert!(path.contains('é'), "a non-ASCII letter stays one: {list}");
-
-    assert!(quoted(&copy_with(&s, "TASK"))[0].contains("’q"));
+    assert!(!path.contains('é'), "nothing searches for it: {list}");
+    assert!(!quoted(&copy_with(&s, "TASK"))[0].contains(['\'', '’']));
 
     let manifest = text(s.out.join("copies/manifest.tsv"));
     for row in [
-        "block\tfolder\tno\tyes",
-        "\tfile\tno\tno",
-        "inline\t-\tyes\tno",
-        "dataviewjs\t-\t-\t-\t-",
+        "block\tfolder\tno\tyes\tyes",
+        "\tfile\tno\tno\tno",
+        "inline\t-\tyes\tno\tno",
+        "dataviewjs\t-\t-\t-\t-\t-",
     ] {
         assert!(manifest.contains(row), "{row}: {manifest}");
     }
@@ -321,6 +324,10 @@ fn publish_stops_on_hits_then_on_the_review_and_only_then_copies() {
     let (review, code) = review(&s);
     assert!(review.contains("word\tstatus"), "{review}");
     assert!(review.contains("word\tLedger"), "{review}");
+    assert!(
+        review.contains("file extensions, an inline prefix"),
+        "{review}"
+    );
     assert!(!target.exists());
     assert!(matches!(
         publish(&s.out, &s.repo, Some("00000000")),
@@ -364,7 +371,7 @@ fn the_check_finds_fragments_headings_dead_links_and_either_normalisation() {
         "q3 goals",
         "blk-9",
         "gone project",
-        "vertrag zürich",
+        "vertrag zurich",
     ] {
         assert!(hits.contains(expected), "{expected}: {hits:?}");
     }
@@ -658,10 +665,227 @@ fn a_folder_that_is_not_an_obsidian_vault_keeps_the_private_folder_out_too() {
     fs::remove_dir(s.vault.join(".obsidian")).expect("plain folder");
     assert!(export(&s.vault, &s.vault.join("out")).is_err());
     assert!(!s.vault.join("out").exists());
+    // Nor by a link in the vault that leads out of it.
+    #[cfg(unix)]
+    {
+        fs::create_dir_all(&s.out).expect("out");
+        std::os::unix::fs::symlink(&s.out, s.vault.join("out-link")).expect("link");
+        assert!(export(&s.vault, &s.vault.join("out-link")).is_err());
+        fs::remove_file(s.vault.join("out-link")).expect("unlink");
+    }
     // Nor around it: an earlier export folder that the vault was moved into.
     export(&s.vault, &s.out).expect("export");
     fs::rename(&s.vault, s.out.join("vault")).expect("move");
     assert!(export(&s.out.join("vault"), &s.out).is_err());
+}
+
+/// Containment is kept only between a searched text and the text that holds it
+/// as whole words.
+#[test]
+fn a_searched_text_shows_only_where_it_stands_as_whole_words() {
+    let s = one(
+        "LIST FROM \"Acme Corp\" OR \"Acmex\" WHERE contains(file.name, \"Acme\") AND y = \"Corp\"",
+        &[],
+    );
+    export(&s.vault, &s.out).expect("export");
+    let query = copy(&s, 1);
+    let strings = quoted(&query);
+    let (corp, acmex, searched, value) = (strings[0], strings[1], strings[2], strings[3]);
+    assert!(corp.starts_with(&format!("{searched}-")), "{query}");
+    assert!(!acmex.contains(searched), "{query}");
+    // Nothing searches for "Corp", so it shows nowhere.
+    assert!(!corp.contains(value), "{query}");
+    assert!(text(s.out.join("copies/manifest.tsv")).contains("\tyes\t-"));
+    let (review, _) = review(&s);
+    assert!(review.contains("inside a word"), "{review}");
+
+    // The text searched in is not the text searched for.
+    let s = one(
+        "LIST FROM \"Acme Plan Two\" WHERE contains(\"Acme Plan\", x)",
+        &[],
+    );
+    export(&s.vault, &s.out).expect("export");
+    let query = copy(&s, 1);
+    let strings = quoted(&query);
+    assert!(!strings[0].contains(strings[1]), "{query}");
+
+    let s = one(
+        "LIST FROM \"Acme Corp\" WHERE contains(file.name, \"Acme\")",
+        &[],
+    );
+    export(&s.vault, &s.out).expect("export");
+    assert!(text(s.out.join("copies/manifest.tsv")).contains("\tno\t-"));
+}
+
+/// The reviewer's guessing attack on #367 at 14e666f: a short value that can be
+/// guessed from its field name showed inside every name holding its letters.
+#[test]
+fn a_value_that_can_be_guessed_shows_in_no_other_name() {
+    const NAMES: &[&str] = &[
+        "Jensen",
+        "Larsen",
+        "Olsen",
+        "Anne-en Berg",
+        "Norbert",
+        "Stone",
+        "no way",
+        "Carlsson",
+    ];
+    let list: Vec<String> = NAMES.iter().map(|n| format!("\"{n}\"")).collect();
+    let query = format!(
+        "LIST FROM {} WHERE lang = \"en\" AND answer = \"no\" AND state = \"on\" AND contains(t, \"an\")",
+        list.join(" OR ")
+    );
+    let s = one(&query, NAMES);
+    export(&s.vault, &s.out).expect("export");
+    let copy = copy(&s, 1);
+    let strings = quoted(&copy);
+    assert_eq!(strings.len(), NAMES.len() + 4);
+    for p in &strings {
+        let digits = p.strip_prefix("Name").expect("neutral name");
+        assert!(
+            digits.len() == 4 && digits.bytes().all(|b| b.is_ascii_digit()),
+            "nothing but a number: {p} in {copy}"
+        );
+    }
+}
+
+#[test]
+fn only_a_searched_text_keeps_its_non_ascii_letter_and_an_escaped_quote_stays() {
+    let s = one(
+        "LIST WHERE contains(a, \"Zürich\") AND b = \"Müller\" AND c = \"say \\\"hi\\\"\" AND d = \"O'Brien x\"",
+        &[],
+    );
+    export(&s.vault, &s.out).expect("export");
+    let query = copy(&s, 1);
+    assert_eq!(query.matches('é').count(), 1, "{query}");
+    assert!(query.contains("\\\"q\" AND d = \"Name"), "{query}");
+    assert!(!query.contains(['\'', '’']), "{query}");
+}
+
+#[test]
+fn a_comment_stands_apart_wherever_it_is() {
+    let s = one(
+        "LIST FROM \"comment 1\" OR \"Secret\" WHERE x // Secret\nSORT y",
+        &[],
+    );
+    export(&s.vault, &s.out).expect("export");
+    let query = copy(&s, 1);
+    assert!(!query.contains("Secret"), "{query}");
+    assert!(query.contains("WHERE x // comment "), "{query}");
+    for p in quoted(&query) {
+        assert!(p.starts_with("Name"), "{query}");
+    }
+}
+
+#[test]
+fn the_check_sees_through_accents_widths_and_escapes() {
+    let s = one("LIST", &["Zürich", "Müller", "Acme", "Sofia", "会議 資料"]);
+    export(&s.vault, &s.out).expect("export");
+    for (written, name) in [
+        ("Zurich", "zurich"),
+        ("Muller", "muller"),
+        ("\u{ff21}\u{ff43}\u{ff4d}\u{ff45}", "acme"),
+        ("So\u{fb01}a", "sofia"),
+        ("Z%C3%BCrich", "zurich"),
+        ("Z\\u00fcrich", "zurich"),
+        ("Z&uuml;rich", "zurich"),
+        ("Z&#252;rich", "zurich"),
+        ("Z&#xfc;rich", "zurich"),
+        ("明日の会議です", "会議"),
+    ] {
+        let hits = found(&s, written.as_bytes());
+        assert!(hits.contains(name), "{written}: {hits:?}");
+    }
+}
+
+#[test]
+fn the_check_searches_the_paths_inside_the_folder() {
+    let s = one("LIST", &["Falcon"]);
+    export(&s.vault, &s.out).expect("export");
+    let folder = s.dir.path().join("fixtures");
+    put(&folder, "falcon/a.sq", "from notes");
+    let checked = check(&s.out, &folder).expect("check");
+    assert!(names(&checked).contains("falcon"), "{checked:?}");
+}
+
+#[test]
+fn a_vault_that_is_empty_or_elsewhere_is_not_a_clean_result() {
+    let s = setup();
+    export(&s.vault, &s.out).expect("export");
+    let file = s.dir.path().join("m.txt");
+    fs::write(&file, "nothing").expect("write");
+    assert!(check(&s.out, &file).expect("check").warning.is_none());
+    fs::rename(&s.vault, s.dir.path().join("moved")).expect("move");
+    fs::create_dir_all(s.vault.join(".obsidian")).expect("empty");
+    assert!(check(&s.out, &file).expect("check").warning.is_some());
+    put(&s.vault, "Other.md", "x");
+    assert!(check(&s.out, &file).expect("check").warning.is_some());
+}
+
+#[test]
+fn what_is_already_published_is_checked_too() {
+    let s = setup();
+    export(&s.vault, &s.out).expect("export");
+    let (_, code) = review(&s);
+    put(
+        &s.repo,
+        "bench/compat/dataview/notes.sq",
+        "from \"Bluebird\"",
+    );
+    let Publish::Hits(checked) = publish(&s.out, &s.repo, Some(&code)).expect("publish") else {
+        panic!("the file there holds an alias");
+    };
+    assert!(names(&checked).contains("bluebird"), "{checked:?}");
+}
+
+#[test]
+fn an_export_whose_copy_does_not_give_back_its_original_fails() {
+    let s = one("LIST FROM \"Secret\" OR \"Other\"", &[]);
+    export(&s.vault, &s.out).expect("export");
+    let map = s.out.join("private/map.json");
+    let query = copy(&s, 1);
+    let strings = quoted(&query);
+    // Two originals with one placeholder cannot both come back.
+    let json = text(map.clone());
+    let damaged = json.replacen(
+        &format!("\"Secret\": \"{}\"", strings[0]),
+        &format!("\"Secret\": \"{}\"", strings[1]),
+        1,
+    );
+    assert_ne!(json, damaged);
+    fs::write(map, damaged).expect("damage");
+    assert!(export(&s.vault, &s.out).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn links_do_not_lead_the_private_files_into_a_work_tree() {
+    use std::os::unix::fs::symlink;
+    let s = setup();
+    export(&s.vault, &s.out).expect("export");
+    let file = s.dir.path().join("q.sq");
+    fs::write(&file, "x").expect("sq");
+    // A link in the repository to the private folder.
+    symlink(&s.out, s.repo.join("private-link")).expect("link");
+    assert!(check(&s.out.join("."), &file).is_ok());
+    assert!(check(&s.repo.join("private-link"), &file).is_err());
+    assert!(export(&s.vault, &s.repo.join("private-link")).is_err());
+    // A link in the vault to it.
+    symlink(&s.out, s.vault.join("out-link")).expect("link");
+    assert!(export(&s.vault, &s.vault.join("out-link")).is_err());
+    fs::remove_file(s.vault.join("out-link")).expect("unlink");
+    // Parts of the private folder that lead into the repository.
+    for part in ["private", "copies", "private/map.json", "review.txt"] {
+        let path = s.out.join(part);
+        let kept = s.out.join("kept");
+        fs::rename(&path, &kept).expect("aside");
+        symlink(s.repo.join("leak"), &path).expect("link");
+        assert!(export(&s.vault, &s.out).is_err(), "{part}");
+        assert!(!s.repo.join("leak").exists(), "{part}");
+        fs::remove_file(&path).expect("unlink");
+        fs::rename(&kept, &path).expect("back");
+    }
 }
 
 #[cfg(unix)]

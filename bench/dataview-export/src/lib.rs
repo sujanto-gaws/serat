@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use dql::Kind;
 use find::{Source, Vault};
-use placeholder::{Class, Placeholders};
+use placeholder::{Class, Placeholders, word_matches};
 use unicode_normalization::UnicodeNormalization as _;
 
 /// A failure, in words for the owner.
@@ -105,22 +105,44 @@ fn resolve(path: &Path) -> Result<PathBuf> {
 }
 
 /// The private folder, checked by every command: not in a git work tree and not
-/// in an Obsidian vault.
+/// in an Obsidian vault, whether by the path as typed or the one it leads to, and
+/// with no link inside it.
 fn private_folder(out: &Path) -> Result<PathBuf> {
-    let out = resolve(out)?;
-    if out.ancestors().any(|a| a.join(".git").exists()) {
-        return Err("the private folder is inside a git work tree; use one outside".into());
+    let real = resolve(out)?;
+    let typed = std::path::absolute(out).map_err(|e| io(out, e))?;
+    for path in [&typed, &real] {
+        if path.ancestors().any(|a| a.join(".git").exists()) {
+            return Err("the private folder is inside a git work tree; use one outside".into());
+        }
+        if path.ancestors().any(|a| a.join(".obsidian").exists()) {
+            return Err("the private folder is inside an Obsidian vault; use one outside".into());
+        }
     }
-    if out.ancestors().any(|a| a.join(".obsidian").exists()) {
-        return Err("the private folder is inside an Obsidian vault; use one outside".into());
+    for part in [
+        "private",
+        "private/originals",
+        "private/map.json",
+        "copies",
+        "judgements.txt",
+        "review.txt",
+    ] {
+        let path = real.join(part);
+        if path.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
+            return Err(format!(
+                "{}: a link inside the private folder; remove it",
+                path.display()
+            ));
+        }
     }
-    Ok(out)
+    Ok(real)
 }
 
 fn check_out_folder(vault: &Path, out: &Path) -> Result<(PathBuf, PathBuf)> {
+    let typed = |p: &Path| std::path::absolute(p).map_err(|e| io(p, e));
+    let linked_from_vault = typed(out)?.starts_with(typed(vault)?);
     let vault = resolve(vault)?;
     let out = private_folder(out)?;
-    if out.starts_with(&vault) || vault.starts_with(&out) {
+    if linked_from_vault || out.starts_with(&vault) || vault.starts_with(&out) {
         return Err("the private folder must be outside the vault, and not contain it".into());
     }
     if !vault.join(".obsidian").exists() && vault.ancestors().any(|a| a.join(".obsidian").exists())
@@ -154,7 +176,7 @@ impl Judgements {
                 continue;
             }
             match line.split_once(' ') {
-                Some(("keep", word)) => judged.keep.insert(norm(word)),
+                Some(("keep", word)) => judged.keep.insert(text::fold(word)),
                 Some(("hide", word)) if !dql::is_keyword(word.trim()) => {
                     judged.hide.insert(norm(word))
                 }
@@ -201,11 +223,14 @@ impl Rules {
         replaced(kind, piece, &self.hide, &self.names)
     }
 
-    fn copy(&self, source: Source, original: &str, forward: &BTreeMap<String, String>) -> String {
+    fn copy(&self, source: Source, original: &str, placeholders: &Placeholders) -> String {
         let (prefix, query) = split_prefix(source, original);
-        let body = dql::rewrite(query, &mut |kind, piece| {
-            forward
-                .get(piece)
+        let body = dql::rewrite(query, &mut |kind, piece, _| {
+            let map = match kind {
+                Kind::Comment => &placeholders.comments,
+                _ => &placeholders.forward,
+            };
+            map.get(piece)
                 .filter(|_| self.replaced(kind, piece))
                 .cloned()
         });
@@ -214,15 +239,33 @@ impl Rules {
 
     /// The original of `copy`: a word of the query's own that only looks like a
     /// placeholder stays.
-    fn original(&self, source: Source, copy: &str, reverse: &BTreeMap<&str, &str>) -> String {
+    fn original(&self, source: Source, copy: &str, reverse: &Reverse<'_>) -> String {
         let (prefix, query) = split_prefix(source, copy);
-        let body = dql::rewrite(query, &mut |kind, piece| {
-            reverse
-                .get(piece)
+        let body = dql::rewrite(query, &mut |kind, piece, _| {
+            let map = match kind {
+                Kind::Comment => &reverse.comments,
+                _ => &reverse.forward,
+            };
+            map.get(piece)
                 .filter(|original| self.replaced(kind, original))
                 .map(|o| (*o).to_owned())
         });
         format!("{prefix}{body}")
+    }
+}
+
+/// Placeholder to original.
+struct Reverse<'a> {
+    forward: BTreeMap<&'a str, &'a str>,
+    comments: BTreeMap<&'a str, &'a str>,
+}
+
+impl<'a> Reverse<'a> {
+    fn new(placeholders: &'a Placeholders) -> Self {
+        Self {
+            forward: Placeholders::reverse(&placeholders.forward),
+            comments: Placeholders::reverse(&placeholders.comments),
+        }
     }
 }
 
@@ -364,8 +407,8 @@ fn words(text: &str) -> Vec<String> {
     }
     words
         .iter()
-        .map(|w| norm(w))
-        .filter(|w| w.chars().count() >= 3)
+        .map(|w| text::fold(w))
+        .filter(|w| w.chars().count() >= if w.is_ascii() { 3 } else { 2 })
         .collect()
 }
 
@@ -387,7 +430,7 @@ fn inspect(
     asked: &mut BTreeSet<(u32, &'static str)>,
 ) {
     let (mut kept_date, mut hidden_date) = (false, false);
-    dql::rewrite(query, &mut |kind, piece| {
+    dql::rewrite(query, &mut |kind, piece, _| {
         let dated =
             piece.len() >= 7 && piece.as_bytes()[0].is_ascii_digit() && piece.as_bytes()[4] == b'-';
         let gone = rules.replaced(kind, piece);
@@ -431,6 +474,26 @@ fn inspect(
     }
 }
 
+/// Whether the copies cannot show what a search for `part` does: it matches
+/// inside a word or in another case, or a placeholder lost the match.
+fn partial(part: &str, placeholders: &Placeholders, names: &BTreeSet<String>) -> bool {
+    let shown = placeholders.forward.get(part);
+    let lost_mark = !part.is_ascii() && shown.is_some_and(|p| !p.contains('é'));
+    let needle = norm(part);
+    lost_mark
+        || names
+            .iter()
+            .chain(placeholders.forward.keys())
+            .filter(|text| norm(text) != needle && norm(text).contains(&needle))
+            .any(|text| {
+                word_matches(text, part).is_empty()
+                    || placeholders
+                        .forward
+                        .get(text)
+                        .is_some_and(|p| !shown.is_some_and(|s| p.contains(s.as_str())))
+            })
+}
+
 /// The first command: reads the vault and writes originals, map, copies and the
 /// review of what stays in clear to `out`.
 pub fn export(vault_root: &Path, out: &Path) -> Result<Summary> {
@@ -465,6 +528,7 @@ pub fn export(vault_root: &Path, out: &Path) -> Result<Summary> {
 
     // First walk: what is to be replaced, and what a placeholder must not repeat.
     let mut pieces = BTreeSet::new();
+    let mut args = BTreeSet::new();
     let mut taken: Vec<String> = vault.names.iter().cloned().collect();
     let mut hideable = BTreeSet::new();
     for entry in map
@@ -473,12 +537,15 @@ pub fn export(vault_root: &Path, out: &Path) -> Result<Summary> {
         .filter(|e| !e.retired && e.source.is_dql())
     {
         let (_, query) = split_prefix(entry.source, &entry.original);
-        dql::rewrite(query, &mut |kind, piece| {
+        dql::rewrite(query, &mut |kind, piece, arg| {
             if matches!(kind, Kind::Word | Kind::Number | Kind::Literal) {
                 hideable.insert(norm(piece));
             }
             if rules.replaced(kind, piece) {
                 pieces.insert((Class::from(kind), piece.to_owned()));
+                if arg {
+                    args.insert(piece.to_owned());
+                }
             }
             taken.push(piece.to_owned());
             None
@@ -491,10 +558,10 @@ pub fn export(vault_root: &Path, out: &Path) -> Result<Summary> {
         ));
     }
     map.placeholders
-        .assign(&pieces, &taken.join("\n").to_lowercase())?;
+        .assign(&pieces, &args, &taken.join("\n").to_lowercase())?;
 
     // Second walk: the copies, and what stays in clear in them.
-    let reverse = map.placeholders.reverse();
+    let reverse = Reverse::new(&map.placeholders);
     let mut clear = BTreeMap::new();
     let mut asked = BTreeSet::new();
     let mut summary = Summary {
@@ -506,7 +573,8 @@ pub fn export(vault_root: &Path, out: &Path) -> Result<Summary> {
         ..Summary::default()
     };
     let mut published = BTreeMap::new();
-    let mut manifest = String::from("number\tkind\tfrom\tthis\tname-order\tsame-as\n");
+    let mut manifest =
+        String::from("number\tkind\tfrom\tthis\tname-order\tpartial-match\tsame-as\n");
     let mut first: BTreeMap<&str, u32> = BTreeMap::new();
     empty(&out.join("private/originals"))?;
     for entry in map.entries.iter().filter(|e| !e.retired) {
@@ -519,14 +587,14 @@ pub fn export(vault_root: &Path, out: &Path) -> Result<Summary> {
             Source::JsInline => summary.js_inline += 1,
         }
         if !source.is_dql() {
-            let _ = writeln!(manifest, "{name}\t{}\t-\t-\t-\t-", source.name());
+            let _ = writeln!(manifest, "{name}\t{}\t-\t-\t-\t-\t-", source.name());
             continue;
         }
         write(
             &out.join(format!("private/originals/{name}.dql")),
             &entry.original,
         )?;
-        let copy = rules.copy(source, &entry.original, &map.placeholders.forward);
+        let copy = rules.copy(source, &entry.original, &map.placeholders);
         if rules.original(source, &copy, &reverse) == entry.original {
             summary.proved += 1;
         }
@@ -539,19 +607,36 @@ pub fn export(vault_root: &Path, out: &Path) -> Result<Summary> {
         };
         let (_, query) = split_prefix(source, &entry.original);
         let yes = |b| if b { "yes" } else { "no" };
+        let mut searched = BTreeSet::new();
+        dql::rewrite(query, &mut |kind, piece, arg| {
+            if arg && rules.replaced(kind, piece) {
+                searched.insert(piece.to_owned());
+            }
+            None
+        });
+        let cannot_show = searched
+            .iter()
+            .any(|part| partial(part, &map.placeholders, &vault.names));
+        if cannot_show {
+            asked.insert((
+                entry.number,
+                "a searched text also matches inside a word or in another case, which the copy cannot show",
+            ));
+        }
         let _ = writeln!(
             manifest,
-            "{name}\t{}\t{}\t{}\t{}\t{same}",
+            "{name}\t{}\t{}\t{}\t{}\t{}\t{same}",
             source.name(),
             source_kinds(query, &vault),
             yes(dql::reads_this(query)),
             yes(dql::depends_on_order(query)),
+            yes(cannot_show),
         );
         inspect(
             &rules,
             entry.number,
             query,
-            &reverse,
+            &reverse.forward,
             &mut clear,
             &mut asked,
         );
@@ -561,7 +646,8 @@ pub fn export(vault_root: &Path, out: &Path) -> Result<Summary> {
     let vault_words: BTreeSet<String> = vault.names.iter().flat_map(|n| words(n)).collect();
     let mut review = String::from(
         "What stays in clear in the copies, besides DQL's own keywords, functions and file.*\n\
-         attributes. Read every line. To replace a word or number, add `hide <it>` to\n\
+         attributes, file extensions, an inline prefix of your own, and the operators, classes\n\
+         and counts of regular expressions. Read every line. To replace a word or number, add `hide <it>` to\n\
          judgements.txt and run `export` again.\n\n",
     );
     for ((group, piece), numbers) in &clear {
@@ -573,17 +659,10 @@ pub fn export(vault_root: &Path, out: &Path) -> Result<Summary> {
         };
         let _ = writeln!(review, "{group}\t{piece}\t{}{flag}", places.join(" "));
     }
-    let wrong = map.placeholders.wrong_containments();
-    if !asked.is_empty() || wrong > 0 {
+    if !asked.is_empty() {
         review.push_str("\nQuestions for you (tell the test engineer by number, without names):\n");
         for (number, question) in &asked {
             let _ = writeln!(review, "{}\t{question}", label(*number));
-        }
-        if wrong > 0 {
-            let _ = writeln!(
-                review,
-                "{wrong} pairs of placeholders contain each other differently from their originals"
-            );
         }
     }
     published.insert("manifest.tsv".to_owned(), manifest);
@@ -639,13 +718,21 @@ pub struct Checked {
     pub warning: Option<String>,
 }
 
-fn files_in(path: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+/// Every file under `path`, each with its path as seen from `name`.
+fn files_in(path: &Path, name: &str, out: &mut Vec<(String, PathBuf)>) -> Result<()> {
     if !path.is_dir() {
-        out.push(path.to_owned());
+        out.push((name.to_owned(), path.to_owned()));
         return Ok(());
     }
     for entry in fs::read_dir(path).map_err(|e| io(path, e))? {
-        files_in(&entry.map_err(|e| io(path, e))?.path(), out)?;
+        let entry = entry.map_err(|e| io(path, e))?;
+        let child = entry.file_name().to_string_lossy().into_owned();
+        let child = if name.is_empty() {
+            child
+        } else {
+            format!("{name}/{child}")
+        };
+        files_in(&entry.path(), &child, out)?;
     }
     Ok(())
 }
@@ -654,70 +741,92 @@ fn word_of(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '-'
 }
 
-/// Searches for every vault name, every word of one and every replaced original.
-/// Texts of three characters or more are found inside longer words too.
-fn leaks(map: &Map, judged: &Judgements, files: &[PathBuf]) -> Result<Checked> {
+/// The names of the vault as it is now, and why they may not be all of them.
+fn names_now(map: &Map) -> (BTreeSet<String>, Option<String>) {
+    let now = find::read(&map.vault).map(|v| v.names).unwrap_or_default();
+    let kept = map.names.iter().filter(|n| now.contains(*n)).count();
+    let warning = (now.is_empty() || kept * 2 < map.names.len()).then(|| {
+        "the vault is not where it was, or has lost most of its names: newer names are not \
+         searched for. Run `export` again on the vault"
+            .to_owned()
+    });
+    (now, warning)
+}
+
+/// Searches for every vault name, every word of one and every replaced original,
+/// in the files and in their paths. Texts of three characters or more, and any
+/// text that is not ASCII, are found inside longer words too.
+fn leaks(map: &Map, judged: &Judgements, files: &[(String, PathBuf)]) -> Result<Checked> {
     // The names as they are now: a note may be newer than the export.
-    let (now, warning) = match find::read(&map.vault) {
-        Ok(vault) => (vault.names, None),
-        Err(_) => (
-            BTreeSet::new(),
-            Some("the vault could not be read: names are those of the last export".to_owned()),
-        ),
-    };
+    let (now, warning) = names_now(map);
     let mut terms = BTreeSet::new();
     for name in map.names.iter().chain(&now) {
-        terms.insert(norm(name));
+        terms.insert(text::fold(name));
         terms.extend(words(name));
     }
-    terms.extend(map.placeholders.forward.keys().map(|n| norm(n)));
+    let originals = map.placeholders.forward.keys();
+    terms.extend(
+        originals
+            .chain(map.placeholders.comments.keys())
+            .map(|n| text::fold(n)),
+    );
     // A placeholder is not a finding, whatever it happens to contain.
-    let mut ours: Vec<String> = map.placeholders.forward.values().map(|p| norm(p)).collect();
+    let mut ours: Vec<String> = map
+        .placeholders
+        .forward
+        .values()
+        .chain(map.placeholders.comments.values())
+        .map(|p| text::fold(p))
+        .collect();
     ours.sort_by_key(|p| std::cmp::Reverse(p.len()));
     let mut texts = Vec::new();
-    for path in files {
-        let file = path.file_name().unwrap_or_default().to_string_lossy();
+    for (name, path) in files {
+        let content = read(path)?;
         // The tool's own counts and table hold its words and no vault text.
-        if matches!(file.as_ref(), "manifest.tsv" | "summary.txt")
-            && map.published.get(file.as_ref()) == Some(&read(path)?)
+        if matches!(
+            name.rsplit('/').next(),
+            Some("manifest.tsv" | "summary.txt")
+        ) && map.published.values().any(|own| *own == content)
         {
             continue;
         }
-        // The file's own name can carry one too.
-        let mut text = norm(&format!("{file}\n{}", read(path)?));
+        let all = format!("{name}\n{content}");
+        let decoded = text::unescape(&all);
+        let mut folded = [text::fold(&all), text::fold(&decoded)].join("\n");
         for placeholder in &ours {
-            text = text.replace(placeholder, " ");
+            folded = folded.replace(placeholder, " ");
         }
-        texts.push((file.into_owned(), text));
+        texts.push((name.clone(), folded));
     }
     let mut hits = Vec::new();
     for name in terms {
         if name.is_empty() || judged.keep.contains(&name) {
             continue;
         }
-        let short = name.chars().count() < 3;
+        // In scripts written without spaces a short name stands among letters.
+        let short = name.chars().count() < 3 && name.is_ascii();
         let mut hit = Hit {
             name,
             files: BTreeSet::new(),
             found_in: BTreeSet::new(),
         };
-        for (file, text) in &texts {
-            for (at, _) in text.match_indices(&hit.name) {
+        for (file, content) in &texts {
+            for (at, _) in content.match_indices(&hit.name) {
                 let end = at + hit.name.len();
-                let start = text[..at].rfind(|c| !word_of(c)).map_or(0, |i| {
-                    i + text[i..].chars().next().map_or(1, char::len_utf8)
+                let start = content[..at].rfind(|c| !word_of(c)).map_or(0, |i| {
+                    i + content[i..].chars().next().map_or(1, char::len_utf8)
                 });
-                let stop = text[end..]
+                let stop = content[end..]
                     .find(|c| !word_of(c))
-                    .map_or(text.len(), |i| end + i);
+                    .map_or(content.len(), |i| end + i);
                 // Short names count as whole words only, and `here` inside DQL's
                 // own `where` is not a name.
                 let inside = start != at || stop != end;
-                if inside && (short || dql::is_own(&text[start..stop])) {
+                if inside && (short || dql::is_own(&content[start..stop])) {
                     continue;
                 }
                 hit.files.insert(file.clone());
-                hit.found_in.insert(text[start..stop].to_owned());
+                hit.found_in.insert(content[start..stop].to_owned());
             }
         }
         if !hit.files.is_empty() {
@@ -732,7 +841,9 @@ fn leaks(map: &Map, judged: &Judgements, files: &[PathBuf]) -> Result<Checked> {
 pub fn check(out: &Path, what: &Path) -> Result<Checked> {
     let out = private_folder(out)?;
     let mut files = Vec::new();
-    files_in(what, &mut files)?;
+    // The folders above `what` are the owner's and are not searched.
+    let name = what.file_name().unwrap_or_default().to_string_lossy();
+    files_in(what, &name, &mut files)?;
     leaks(&load_map(&out)?, &Judgements::read(&out)?, &files)
 }
 
@@ -791,10 +902,9 @@ pub fn publish(out: &Path, repo: &Path, reviewed: Option<&str>) -> Result<Publis
     }
     let copies = out.join("copies");
     let mut staged = Vec::new();
-    files_in(&copies, &mut staged)?;
-    for path in &staged {
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        if !map.published.contains_key(name.as_ref()) {
+    files_in(&copies, "", &mut staged)?;
+    for (name, path) in &staged {
+        if !map.published.contains_key(name) {
             return Err(format!(
                 "{}: not part of the export; remove it",
                 path.display()
@@ -809,7 +919,7 @@ pub fn publish(out: &Path, repo: &Path, reviewed: Option<&str>) -> Result<Publis
         }
     }
     let rules = Rules::new(&map);
-    let reverse = map.placeholders.reverse();
+    let reverse = Reverse::new(&map.placeholders);
     for entry in map
         .entries
         .iter()
@@ -830,11 +940,11 @@ pub fn publish(out: &Path, repo: &Path, reviewed: Option<&str>) -> Result<Publis
     let target = compat.join("dataview");
     let mut present = Vec::new();
     if target.is_dir() {
-        files_in(&target, &mut present)?;
+        files_in(&target, "dataview", &mut present)?;
     }
     let retired: Vec<String> = present
         .iter()
-        .filter_map(|p| p.file_name())
+        .filter_map(|(_, p)| p.file_name())
         .map(|n| n.to_string_lossy().into_owned())
         // A copy, or a file written from it, of a query that is gone.
         .filter(|n| {
@@ -870,7 +980,7 @@ pub fn unmap(out: &Path, file: &Path) -> Result<String> {
     let out = private_folder(out)?;
     let map = load_map(&out)?;
     let rules = Rules::new(&map);
-    let reverse = map.placeholders.reverse();
+    let reverse = Reverse::new(&map.placeholders);
     // SQ's own words are never a placeholder's original.
     Ok(rules.original(Source::Block, &read(file)?, &reverse))
 }

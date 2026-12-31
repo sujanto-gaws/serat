@@ -136,8 +136,20 @@ fn string_end(s: &str, from: usize, close: char) -> usize {
     s.len()
 }
 
-/// The callback: the replacement for a piece, or `None` to leave it.
-pub type Replace<'a> = dyn FnMut(Kind, &str) -> Option<String> + 'a;
+/// The callback: the replacement for a piece, or `None` to leave it. The flag says
+/// that the piece stands in the text argument of a function that matches part of a
+/// text.
+pub type Replace<'a> = dyn FnMut(Kind, &str, bool) -> Option<String> + 'a;
+
+/// Whether argument `n` of `call` is the text that is searched for.
+fn text_argument(call: &str, n: usize) -> bool {
+    match call {
+        "regexmatch" | "regextest" => n == 0,
+        "contains" | "icontains" | "econtains" | "containsword" | "startswith" | "endswith"
+        | "regexreplace" | "replace" | "split" => n >= 1,
+        _ => false,
+    }
+}
 
 /// Rewrites `query`, passing every piece that may hold vault text to `f`.
 pub fn rewrite(query: &str, f: &mut Replace<'_>) -> String {
@@ -151,28 +163,23 @@ fn name_char(c: char) -> bool {
     !(c.is_ascii_punctuation() || c.is_whitespace())
 }
 
-fn put(kind: Kind, piece: &str, out: &mut String, f: &mut Replace<'_>) {
-    match f(kind, piece) {
+fn put(kind: Kind, piece: &str, arg: bool, out: &mut String, f: &mut Replace<'_>) {
+    match f(kind, piece, arg) {
         Some(new) => out.push_str(&new),
         None => out.push_str(piece),
     }
 }
 
 fn rewrite_code(s: &str, out: &mut String, f: &mut Replace<'_>) {
-    // The names of the functions whose parentheses are open.
-    let mut calls: Vec<String> = Vec::new();
+    // The functions whose parentheses are open, each with the argument reached.
+    let mut calls: Vec<(String, usize)> = Vec::new();
     let mut last_word = String::new();
     let mut after_file_dot = false;
     let mut i = 0;
     while let Some(c) = s[i..].chars().next() {
         let rest = &s[i..];
-        // A comment is a line that starts with `//`, outside any string.
-        if rest.starts_with("//")
-            && s[..i]
-                .rsplit('\n')
-                .next()
-                .is_some_and(|line| line.trim().is_empty())
-        {
+        // Outside a string, `//` starts a comment wherever it stands.
+        if rest.starts_with("//") {
             let len = rest.find('\n').unwrap_or(rest.len());
             let body = &rest[2..len];
             let text = body.trim();
@@ -182,7 +189,7 @@ fn rewrite_code(s: &str, out: &mut String, f: &mut Replace<'_>) {
                 out.push_str(body);
             } else {
                 out.push_str(&body[..start]);
-                put(Kind::Comment, text, out, f);
+                put(Kind::Comment, text, false, out, f);
                 out.push_str(&body[start + text.len()..]);
             }
             i += len;
@@ -199,14 +206,19 @@ fn rewrite_code(s: &str, out: &mut String, f: &mut Replace<'_>) {
             let start = i + c.len_utf8();
             let end = string_end(s, start, close);
             out.push(c);
-            let call = calls.last().map(String::as_str).unwrap_or("");
+            let (call, n) = calls
+                .last()
+                .map_or(("", 0), |(call, n)| (call.as_str(), *n));
+            let arg = calls.iter().any(|(call, n)| text_argument(call, *n));
             let text = &s[start..end];
-            if matches!(call, "regexmatch" | "regextest" | "regexreplace") {
+            let regex = matches!(call, "regexmatch" | "regextest" if n == 0)
+                || (call == "regexreplace" && n >= 1);
+            if regex {
                 pattern(text, out, f);
             } else if dataview_constant(s, i, text) {
-                put(Kind::Literal, text, out, f);
+                put(Kind::Literal, text, arg, out, f);
             } else {
-                string(text, call, out, f);
+                string(text, call, arg, out, f);
             }
             i = end;
             if end < s.len() {
@@ -234,13 +246,14 @@ fn rewrite_code(s: &str, out: &mut String, f: &mut Replace<'_>) {
                 .find(|n: char| !(n.is_ascii_alphanumeric() || "-:._+".contains(n)))
                 .unwrap_or(rest.len());
             let number = rest[..len].trim_end_matches(['.', '-', ':', '+']);
-            put(Kind::Number, number, out, f);
+            put(Kind::Number, number, false, out, f);
             i += number.len();
         } else if word_char(c) && c != '-' {
             let len = rest.find(|n: char| !word_char(n)).unwrap_or(rest.len());
             let word = &rest[..len];
             let call = rest[len..].trim_start().starts_with('(');
-            let in_time = matches!(calls.last().map(String::as_str), Some("date" | "dur"));
+            let in_time =
+                matches!(calls.last(), Some((call, _)) if call == "date" || call == "dur");
             let own = is_keyword(word)
                 || (call && has(FUNCTIONS, word))
                 || (after_file_dot && has(FILE_ATTRIBUTES, word))
@@ -248,14 +261,19 @@ fn rewrite_code(s: &str, out: &mut String, f: &mut Replace<'_>) {
             if own {
                 out.push_str(word);
             } else {
-                put(Kind::Word, word, out, f);
+                put(Kind::Word, word, false, out, f);
             }
             after_file_dot = word.eq_ignore_ascii_case("file") && rest[len..].starts_with('.');
             last_word = word.to_ascii_lowercase();
             i += len;
         } else {
+            if c == ','
+                && let Some((_, n)) = calls.last_mut()
+            {
+                *n += 1;
+            }
             if c == '(' {
-                calls.push(std::mem::take(&mut last_word));
+                calls.push((std::mem::take(&mut last_word), 0));
             } else if c == ')' {
                 calls.pop();
             }
@@ -344,7 +362,7 @@ fn pattern(text: &str, out: &mut String, f: &mut Replace<'_>) {
             i += kept;
         } else {
             let len = rest.find(|n: char| !name_char(n)).unwrap_or(rest.len());
-            put(Kind::Text, &rest[..len], out, f);
+            put(Kind::Text, &rest[..len], true, out, f);
             i += len;
         }
     }
@@ -384,10 +402,10 @@ fn clear_literal(text: &str, call: &str) -> bool {
                 .all(|c| !c.is_alphabetic() || "yMLdHhmsSEcaqkWoZzDtfX".contains(c)))
 }
 
-fn string(text: &str, call: &str, out: &mut String, f: &mut Replace<'_>) {
+fn string(text: &str, call: &str, arg: bool, out: &mut String, f: &mut Replace<'_>) {
     if clear_literal(text, call) {
         // A date can be a note's name, so the callback still sees it.
-        put(Kind::Literal, text, out, f);
+        put(Kind::Literal, text, arg, out, f);
         return;
     }
     let mut rest = text;
@@ -395,7 +413,7 @@ fn string(text: &str, call: &str, out: &mut String, f: &mut Replace<'_>) {
         let Some(len) = rest[open + 2..].find("]]") else {
             break;
         };
-        path(&rest[..open], out, f);
+        path(&rest[..open], arg, out, f);
         out.push_str("[[");
         link(&rest[open + 2..open + 2 + len], out, f);
         out.push_str("]]");
@@ -409,7 +427,7 @@ fn string(text: &str, call: &str, out: &mut String, f: &mut Replace<'_>) {
             out.push('#');
             tag(name, out, f);
         }
-        None => path(rest, out, f),
+        None => path(rest, arg, out, f),
     }
 }
 
@@ -429,11 +447,11 @@ fn link(inner: &str, out: &mut String, f: &mut Replace<'_>) {
             }
             None => part,
         };
-        path(part, out, f);
+        path(part, false, out, f);
     }
     if let Some(alias) = alias {
         out.push('|');
-        path(alias, out, f);
+        path(alias, false, out, f);
     }
 }
 
@@ -443,14 +461,14 @@ fn tag(name: &str, out: &mut String, f: &mut Replace<'_>) {
             out.push('/');
         }
         if !part.is_empty() {
-            put(Kind::Tag, part, out, f);
+            put(Kind::Tag, part, false, out, f);
         }
     }
 }
 
 /// Text that may be a path: each segment is replaced by itself, so the number of
 /// segments, a known extension and surrounding spaces stay.
-fn path(text: &str, out: &mut String, f: &mut Replace<'_>) {
+fn path(text: &str, arg: bool, out: &mut String, f: &mut Replace<'_>) {
     for (n, segment) in text.split('/').enumerate() {
         if n > 0 {
             out.push('/');
@@ -463,10 +481,10 @@ fn path(text: &str, out: &mut String, f: &mut Replace<'_>) {
             _ => core,
         };
         if stem.chars().any(char::is_alphanumeric) {
-            put(Kind::Text, stem, out, f);
+            put(Kind::Text, stem, arg, out, f);
         } else if !stem.is_empty() {
             // Symbols alone can still be a folder's name.
-            put(Kind::Literal, stem, out, f);
+            put(Kind::Literal, stem, arg, out, f);
         }
         out.push_str(&segment[start + stem.len()..]);
     }
