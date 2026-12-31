@@ -38,7 +38,7 @@ import { childPath } from "@/tree/treeModel";
 import { hydrateBuffer, schedulePaintMark } from "@/startup";
 import { describeIndexCheckDetail, INDEX_CHECK_TEXT, useVaultStore } from "@/stores/vault";
 import { NEXT_THEME, THEME_LABELS, useThemeStore } from "@/stores/theme";
-import { CommandRegistry, COMMANDS_KEY } from "@/editor/commands";
+import { CommandRegistry, COMMANDS_KEY, type Command } from "@/editor/commands";
 import RefusedNames from "@/refused/RefusedNames.vue";
 import { escapeUntrusted } from "@/refused/refusedText";
 import SaveFailureNotice from "@/save/SaveFailureNotice.vue";
@@ -55,6 +55,7 @@ import { registerTreeInsertLink, TREE_INSERT_LINK_ID } from "@/tree/insertLinkCo
 import { detectPlatform } from "@/editor/codemirrorSetup";
 import { blockOffsetsById, headingDocOffset, headingOffsetByName } from "@/overlays/headingTarget";
 import CommandPalette from "@/overlays/CommandPalette.vue";
+import { COVER_INSERT_LINE, COVER_REASON, coveredReason, type NoteCover } from "@/overlays/noteCover";
 import QuickSwitcher from "@/overlays/QuickSwitcher.vue";
 import { getUiSettings, setLivePreview } from "@/ipc/client";
 
@@ -690,6 +691,20 @@ function focusDocument(): void {
   }
 }
 
+/** What the editor column shows in the note's place, if anything: the one answer to "is the note covered". */
+function noteCover(): NoteCover | null {
+  if (hydration.pane || viewing.value !== null) return "replaced";
+  return compareView() ? "compare" : null;
+}
+
+const blockedByCover = (command: Command): string | null => coveredReason(command, noteCover());
+
+/** The tree's menu asks as the palette does. */
+function insertLinkBlocked(): string | null {
+  const cover = noteCover();
+  return cover && COVER_REASON[cover];
+}
+
 /** The editor's compare view while it is open; it is in the light DOM of the editor column. */
 function compareView(): HTMLElement | null {
   return document.querySelector<HTMLElement>('.editor-column [data-testid="external-compare"]');
@@ -821,7 +836,9 @@ async function onSwitcherOpen(payload: {
 async function onPaletteRun(id: string): Promise<void> {
   paletteOpen.value = false;
   await nextTick(); // focus returns to the opener first; the command may then move it
-  const reason = await commands.execute(id, editorRef.value?.getView() ?? null);
+  const command = commands.get(id);
+  // Asked again: the cover may have come while the palette was open.
+  const reason = (command && blockedByCover(command)) ?? (await commands.execute(id, editorRef.value?.getView() ?? null));
   if (reason !== null) store.setMark(reason);
 }
 
@@ -1041,7 +1058,10 @@ function keepFocusOffBody(): void {
 }
 
 function onInsertLink(payload: { path: string; text: string }): void {
-  if (!editorRef.value?.insertAtCursor(payload.text)) store.setMark("Open a note first to insert a link.");
+  const cover = noteCover();
+  // By chord or menu: nothing is inserted, opened or closed, and focus stays where it is, in the tree.
+  if (cover) store.setMark(COVER_INSERT_LINE[cover]);
+  else if (!editorRef.value?.insertAtCursor(payload.text)) store.setMark("Open a note first to insert a link.");
 }
 
 /**
@@ -1314,6 +1334,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         :vault-open="store.vaultOpen"
         :create-entry="createEntry"
         :bindings="treeMenuBindings"
+        :insert-blocked="insertLinkBlocked"
         @open="onTreeOpen"
         @insert-link="onInsertLink"
         @rename="onTreeRename"
@@ -1402,6 +1423,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
   />
   <CommandPalette
     v-if="paletteOpen"
+    :blocked="blockedByCover"
     :registry="commands"
     @run="onPaletteRun"
     @close="paletteOpen = false"
