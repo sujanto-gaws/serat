@@ -227,14 +227,14 @@ describe("App: opening a search hit", () => {
     await start();
     await search([inAsset("d/c.pdf", page(2), { changed_since_indexed: undefined })]);
     await open();
-    expect(mark()).toContain("approximate location — this file has changed since it was indexed");
+    expect(mark()).toContain("approximate location — this file may have changed since it was indexed");
   });
 
   it("says the place is approximate on the status strip when the file has changed", async () => {
     await start();
     await search([inAsset("d/c.pdf", page(2), { changed_since_indexed: true })]);
     await open();
-    expect(mark()).toContain("approximate location — this file has changed since it was indexed");
+    expect(mark()).toContain("approximate location — this file may have changed since it was indexed");
   });
 
   const cases: Array<[Locator, string]> = [
