@@ -1,6 +1,6 @@
 # What search leaves out: notes Serat could not read (#402, #404) and online-only files (#403)
 
-Serves: US-05 ("never wonder whether something was missed"), FR-NAV-01, FR-NAV-02, FR-VLT-01, NFR-USE-01, NFR-USE-02, NFR-USE-03. ADR-0002 (the index is rebuilt, not migrated). Behaviour of the data: architecture.md §3.1.2, *Ruling (task #402)* and *Ruling (task #403)*. Not built. Only the query line waits for the owner's answer (plan §8, D1); the rest may be built now, and *Search and online-only files* first.
+Serves: US-05 ("never wonder whether something was missed"), FR-NAV-01, FR-NAV-02, FR-VLT-01, NFR-USE-01, NFR-USE-02, NFR-USE-03. ADR-0002 (the index is rebuilt, not migrated). Behaviour of the data: architecture.md §3.1.2, *Ruling (task #402)* and *Ruling (task #403)*. **Built** (#402, #403, #404), except the query line, which waits for the owner's answer (plan §8, D1), and the points marked *to change*.
 
 ## Search and online-only files (#403)
 
@@ -72,7 +72,7 @@ No new item. Notes join *Names not shown* (`file-tree.md`): the same button, dot
 
 A name may be a folder holding many notes, so the two counts are never added and neither is called files. At the names cap the button reads `1000+ names, N notes left out`, spoken `1000 or more`. The live region says the button text, coalesced as today.
 
-**Narrow windows.** The item never shrinks. Below `layout.breakpoint-compact`, with both kinds, it reads `Left out`, and the full button text is its description and `title`. With one kind the text is as above.
+**Narrow windows.** The item never shrinks. Below `layout.breakpoint-compact`, with both kinds, it reads `Left out`, and the full button text is its `title`, which is also its accessible description, so it needs no `aria-describedby`. With one kind the text is as above.
 
 ## The panel
 
@@ -85,7 +85,11 @@ With both kinds there are two sections, each with a heading (`ui-medium`), notes
 | Row | The path (`mono`, `small`, wrapping, never cut), the reason (`ui`, `small`, `text-secondary`), and a secondary button `Open`, at least 24px high, named `Open <path>` |
 | Footer | `A note leaves this list when Serat has read it.` |
 
-The names section is as `file-tree.md` has it, its heading `Not shown`. Paths follow its untrusted-text rule. Rows are in path order, paged as the online-only list is. Loading, failure and retry are as there, each section on its own.
+The names section is as `file-tree.md` has it, its heading `Not shown`. Paths follow its untrusted-text rule. Rows are in path order, paged as the online-only list is. Each section loads and fails on its own.
+
+**Loading and failure, notes.** No loading line, as the online-only list has none. A first load that fails shows `Couldn't load the list.` with `Retry`. **A later load that fails** keeps the rows, under `Couldn't refresh the list. It may be out of date.` with `Retry`, the names section's words: "couldn't load" over a loaded list contradicts it. *To change:* the build says `Couldn't load the list.` for both.
+
+**Scrolling.** While the panel has a notes part, the whole panel scrolls under its fixed heading row, at every height, and neither list scrolls by itself. With names alone it is as `components.md` has it (*The two list panels in a short window*).
 
 **When the list is read again.** An open panel asks for the unread notes again when the count changes and on every `index://changed`, because one note can be fixed as another breaks and the count stays the same. Both are coalesced, as the names list's re-fetch is.
 
@@ -93,11 +97,15 @@ The names section is as `file-tree.md` has it, its heading `Not shown`. Paths fo
 
 **When a count fails or is late** (architecture.md §3.1.2). After a failed count the last number stays while Serat tries again, so an open panel trusts its own list for its sentence. A count that began before the index left `Ready` never arrives.
 
-**When nothing is left** in an open panel: if it has shown names only, `Every name in this vault can be shown.`, as today; otherwise `Nothing to show here.` It waits for `Esc`.
+**When nothing is left** in an open panel: if it has shown names only, `Every name in this vault can be shown.`, as today; otherwise `Nothing to show here.` It waits for `Esc`. The panel keeps the last title it had.
 
 **When the panel closes** is as today, including when the names count goes absent, and also when the vault changes. The new count joins the vault reset in the store.
 
-`Open` closes the panel and opens the note as the online-only list's `Open` does, with focus in the editor.
+`Open` closes the panel and opens the note as the online-only list's `Open` does, with focus in the editor. In a small window it also closes the context flyover, which would cover the note. Two points make it the same as opening a search hit (`components.md`, *Side panes in a small window*), both *to change*: the flyover stays if the open note refuses the switch, and after `Open` from a panel that the search line opened, `Context` shows the results again and one `Esc` closes the search and a flyover that the search had brought up.
+
+**Announcements.** One hidden polite node, **mounted empty with the panel** and filled afterwards: a live region that arrives already filled is often not spoken. It says, for notes: the sentence, the first time there is one since the panel opened; either failure line; `Notes are not counted yet.`; and `Nothing to show here.` A later load that succeeds is silent, as the names list's is, since the strip button's region announces a changed count. *To change:* the node is part of the notes section and arrives with its text, it repeats the sentence when the number changes, and `Nothing to show here.` is not spoken.
+
+**The panel's description** (`aria-describedby`) is the first section's sentence, or the line standing in its place (a failure, not counted, nothing left). *To change:* after a failed first load, and when nothing is left, it points at nothing.
 
 **Both themes.** `bg-overlay`, `text-primary`, `text-secondary`, hairlines and the `accent-error` dot, as the names panel. No new colour and no rule of its own for dark.
 
@@ -127,7 +135,7 @@ As *Names not shown*: `Tab` reaches the strip button, `Enter` or `Space` opens t
 
 ## From the backend
 
-As ruled in architecture.md §3.1.2 and `contracts/ipc.rs`, `notes.unread_reason` in `INDEX_VERSION` 20 is built in the index; `IndexStatus.unread_notes` and `unread_notes_list` are not built.
+As ruled in architecture.md §3.1.2 and `contracts/ipc.rs`, `notes.unread_reason` in `INDEX_VERSION` 20, `IndexStatus.unread_notes` and `unread_notes_list` are built.
 
 ## Where the work is
 

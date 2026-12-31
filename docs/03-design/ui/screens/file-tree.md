@@ -58,7 +58,7 @@ Non-Markdown files are listed exactly like notes, with a format-specific glyph (
 
 ## Names not shown — refused-names count and list (FR-VLT-01, NFR-SEC-06)
 
-Once #402 is built, the item and panel also carry notes, and the button text and panel title here are replaced when there are such notes (`unread-notes.md`). With refused names alone, everything in this section stays.
+The item and panel also carry notes (#402), and the button text and panel title here are replaced when there are such notes (`unread-notes.md`). With refused names alone, everything in this section stays.
 
 A file the vault cannot turn into a vault path (a NUL byte, a `..` segment, a literal `\` in a name, a non-UTF-8 name on non-Windows platforms, and the Windows name rules: `:`, device names, a trailing dot or space) is never silently absent from the tree (design goal 5). The tree cannot show it, so the *report* lives beside the tree rather than in it. `IndexStatus.refused_names` carries the count; the `refused_names` command returns the list (`contracts/ipc.rs`).
 

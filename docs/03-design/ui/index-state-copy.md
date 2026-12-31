@@ -206,7 +206,7 @@ A fact wraps when it does not fit at the width in this table; spare room on a li
 - Its top edge is never less than 8px from the window's: it is at most as tall as the room above the strip less 14px (the 6px gap and those 8px), or its own cap if that is lower, and it scrolls inside itself.
 - It is placed again when the window or the strip changes size.
 
-**Screen reader.** Nothing is announced when a fact is cut, wraps or takes its short form, and no live region's text depends on width. A cut fact keeps its full text as its accessible name. A fact in a short form is named by the short text it shows and described (`aria-describedby`, and `title`) by the full one; the theme control keeps its longer name.
+**Screen reader.** Nothing is announced when a fact is cut, wraps or takes its short form, and no live region's text depends on width. A cut fact keeps its full text as its accessible name. A fact in a short form is named by the short text it shows and described by the full one: its `title` gives both the tooltip and the description, and `aria-describedby` does where the two must differ; the theme control keeps its longer name.
 
 **Developer timings move to the index state's `title`.** They leave the strip's text in every build. The tester of `docs/05-testing/paint-guard-real-window-runs.md`, *Mode B*, reads them in a release build, where nobody sees the console; unit tests in `app/src/startup.test.ts` read them from the store, and change with this.
 
