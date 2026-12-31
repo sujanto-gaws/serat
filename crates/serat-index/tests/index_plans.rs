@@ -115,10 +115,9 @@ fn an_inbound_count_reads_only_ix_links_dst() {
 fn the_unread_note_reads_use_the_partial_index() {
     // The count, the switcher's paths and a page of the list (#402).
     let statements = [
-        "SELECT count(*) FROM notes WHERE unread_reason IS NOT NULL",
+        serat_index::read::UNREAD_COUNT,
         serat_index::switcher::SQL_UNREAD,
-        "SELECT path, unread_reason FROM notes WHERE unread_reason IS NOT NULL \
-         ORDER BY path LIMIT ?1 OFFSET ?2",
+        serat_index::read::UNREAD_PAGE,
     ];
     before_and_after_analyze(|conn| {
         for sql in statements {

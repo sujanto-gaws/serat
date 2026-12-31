@@ -607,9 +607,11 @@ const NOT_LOCAL_PAGE: &str =
     "SELECT path, size, kind FROM notes WHERE local = 0 ORDER BY path LIMIT ?1 OFFSET ?2";
 
 /// How many notes Serat could not read (#402, #404).
-const UNREAD_COUNT: &str = "SELECT count(*) FROM notes WHERE unread_reason IS NOT NULL";
+#[doc(hidden)]
+pub const UNREAD_COUNT: &str = "SELECT count(*) FROM notes WHERE unread_reason IS NOT NULL";
 /// One page of them.
-const UNREAD_PAGE: &str = "SELECT path, unread_reason FROM notes \
+#[doc(hidden)]
+pub const UNREAD_PAGE: &str = "SELECT path, unread_reason FROM notes \
      WHERE unread_reason IS NOT NULL ORDER BY path LIMIT ?1 OFFSET ?2";
 
 /// A note Serat could not read, as the index lists it.
