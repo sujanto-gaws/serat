@@ -36,7 +36,7 @@ fn ready(state: &AppState) -> bool {
     matches!(state.index_status().state, IndexState::Ready { .. })
 }
 
-fn opened_with(name: &str, hooks: OpenHooks) -> (AppState, crate::TestDir, Log) {
+fn opened_with(name: &str, hooks: OpenHooks) -> (Arc<AppState>, crate::TestDir, Log) {
     let dir = crate::test_temp_dir().join(format!("serat-health-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("fixture");
@@ -54,6 +54,7 @@ fn opened_with(name: &str, hooks: OpenHooks) -> (AppState, crate::TestDir, Log) 
     state
         .events
         .install(move |status| sink.lock().expect("log").push(status.clone()));
+    let state = super::rebuild_tests::with_editor(state);
     open(&state, &dir);
     (state, dir, log)
 }

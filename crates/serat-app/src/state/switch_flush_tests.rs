@@ -648,7 +648,7 @@ fn a_switch_refused_during_a_rebuild_leaves_the_rebuild_and_the_vault() {
         let _ = released.lock().expect("released").recv();
     }));
     let rebuild = std::thread::spawn(move || {
-        super::rebuild_open_index(&parts, crate::ipc::RebuildReason::UserRequested)
+        super::rebuild_open_index(&parts, crate::ipc::RebuildReason::UserRequested, None)
     });
     reached.recv().expect("the rebuild has the handle");
 
