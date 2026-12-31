@@ -1,0 +1,271 @@
+// Task #390, editor half (NFR-REL-01, FR-EDT-01; architecture.md 3.1.1 item 6): a vault switch may not lose text.
+// The numbers in the names are the tests of the ruling's brief.
+
+import { undo } from "@codemirror/commands";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { changed, deferred, harness, IO, STALE, tick, written } from "@/editor/switchHarness";
+import type { ExternalChange } from "@/ipc/generated/ExternalChange";
+import type { FileWritten } from "@/ipc/generated/FileWritten";
+
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+afterEach(() => {
+  vi.useRealTimers();
+  document.body.innerHTML = "";
+});
+
+/** Refused: what was there is there, can be undone, and can be typed into. */
+function expectAsBefore(h: ReturnType<typeof harness>, text: string) {
+  expect(h.readOnly()).toBe(false);
+  expect(h.api.getText()).toBe(text);
+  expect(h.view.state.selection.main.head).toBe(text.length);
+}
+
+describe("saved: false, and nothing is lost", () => {
+  it("(1) a save that fails: the same text, selection and history, and the timer saves once saving works", async () => {
+    const save = vi.fn().mockRejectedValue(IO);
+    const h = harness({ savePatch: save });
+    await h.open();
+    h.type("!");
+    await h.close();
+    expect(h.acks()).toEqual([false]);
+    expect(h.api.switchRefusal()).toEqual({ path: "a.md", cause: "unwritable" });
+    expect(h.wrapper.emitted("save-outcome")).toHaveLength(1); // the failure has its line, as any save's
+    await h.cancel();
+    expectAsBefore(h, "one!");
+    save.mockResolvedValue(written("h1"));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(h.api.switchRefusal()).toBeNull();
+    undo(h.view);
+    expect(h.api.getText()).toBe("one");
+  });
+
+  it("(2) a conflict", async () => {
+    const h = harness();
+    await h.open();
+    h.type("X", 0);
+    await h.external(changed("h2", "h0", 0, "Y"));
+    await h.close();
+    expect(h.acks()).toEqual([false]);
+    expect(h.api.switchRefusal()?.cause).toBe("conflict");
+    await h.cancel();
+    expect(h.api.getText()).toBe("Xone");
+  });
+
+  it.each([
+    ["with typed text", "X", "deleted-typed"],
+    ["with none", "", "deleted"],
+  ])("(2) a deleted note %s", async (_, typed, cause) => {
+    const h = harness();
+    await h.open();
+    if (typed) h.type(typed);
+    await h.external({ kind: "deleted", path: "a.md", vault_id: "vA" });
+    await h.close();
+    expect(h.acks()).toEqual([false]);
+    expect(h.api.switchRefusal()?.cause).toBe(cause);
+    expect(h.ipc.writeFile).not.toHaveBeenCalled();
+    expect(await h.api.unsafeToClose()).toEqual({ path: "a.md", cause });
+  });
+
+  it("(2) a flush that throws", async () => {
+    const h = harness({
+      savePatch: vi.fn(() => {
+        throw new Error("no transport");
+      }),
+    });
+    await h.open();
+    h.type("!");
+    await h.close();
+    expect(h.acks()).toEqual([false]);
+  });
+
+  it("(3) a note that could not be registered and whose save is refused as stale", async () => {
+    const h = harness({
+      noteOpened: vi.fn().mockRejectedValue(STALE),
+      readFile: vi.fn().mockRejectedValue(IO),
+      savePatch: vi.fn().mockRejectedValue(STALE),
+      requestExternalDiff: vi.fn().mockRejectedValue(STALE),
+    });
+    await h.open();
+    h.type("!");
+    await h.close();
+    expect(h.acks()).toEqual([false]);
+    expect(h.api.getText()).toBe("one!");
+    expect(h.api.switchRefusal()?.cause).toBe("conflict");
+  });
+
+  it("(4) a second try on the same vault flushes and acks again, and can switch", async () => {
+    const save = vi.fn().mockRejectedValueOnce(IO).mockResolvedValue(written("h1"));
+    const h = harness({ savePatch: save });
+    await h.open();
+    h.type("!");
+    await h.close(1);
+    await h.cancel(1);
+    h.type("?");
+    await h.close(2);
+    expect(h.acks()).toEqual([false, true]);
+    expect(vi.mocked(h.ipc.flushAck).mock.calls[1]?.[0].attempt).toBe(2);
+  });
+});
+
+describe("which closing and which cancel count", () => {
+  it("(5) a closing that arrives after its Err, then its cancel: writable at the end", async () => {
+    const h = harness();
+    await h.open();
+    await h.close(1);
+    expect(h.readOnly()).toBe(true); // the answer of choose_vault does not lift it
+    await h.cancel(1);
+    expect(h.readOnly()).toBe(false);
+  });
+
+  it("(6) a refused switch, then a window close, then the late cancel: stays read-only", async () => {
+    const h = harness();
+    await h.open();
+    await h.close(1);
+    await h.close(2);
+    await h.cancel(1);
+    expect(h.readOnly()).toBe(true);
+    await h.close(1); // nor does an old closing ack again
+    expect(h.acks()).toEqual([true, true]);
+  });
+
+  it("(7) a save slower than the deadline: no ack before it resolves, and the timers save what is typed after", async () => {
+    const slow = deferred<FileWritten>();
+    const save = vi.fn().mockReturnValueOnce(slow.promise).mockResolvedValue(written("h2"));
+    const h = harness({ savePatch: save });
+    await h.open();
+    h.type("!");
+    await h.close();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(h.acks()).toEqual([]);
+    await h.cancel(); // serat-app gave up at its deadline
+    h.type("?");
+    slow.resolve(written("h1"));
+    await tick();
+    expect(save).toHaveBeenCalledTimes(1); // the cancelled flush starts no further save
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(save.mock.calls[1]?.[0].base_hash).toBe("h1");
+  });
+});
+
+describe("(8) nothing changes the note while the editor is read-only", () => {
+  const changes = async (h: ReturnType<typeof harness>) => {
+    expect(h.api.insertAtCursor("[[b]]")).toBe(true);
+    undo(h.view);
+    h.view.dispatch({ changes: { from: 0, insert: "[[c]]" }, userEvent: "input.complete" });
+    await h.external(changed("h2", "h1", 0, "Y"));
+  };
+
+  it("between the ack and vault://opened", async () => {
+    const h = harness();
+    await h.open();
+    h.type("!");
+    await h.close();
+    expect(h.acks()).toEqual([true]);
+    await changes(h);
+    expect(h.api.getText()).toBe("one!");
+    expect(h.ipc.savePatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("between app://closing and a cancel, after which the external change is applied", async () => {
+    const h = harness();
+    await h.open();
+    h.type("!");
+    await h.close();
+    await changes(h);
+    expect(h.api.getText()).toBe("one!");
+    await h.cancel();
+    expect(h.api.getText()).toBe("Yone!");
+  });
+
+  it.each(["keep-mine", "take-theirs"])("%s pressed before the closing and answered before the cancel", async (button) => {
+    const read = deferred<{ path: string; text: string; hash: string; mtime_ms: number }>();
+    const h = harness({ readFile: vi.fn().mockReturnValueOnce(read.promise) });
+    await h.open();
+    h.type("X", 0);
+    // Positions that are not in the base: a conflict with no edit script, so that both buttons read the disk.
+    await h.external({ ...changed("h2", "h0", 0, "Y"), edits: [{ from: { line: 9, col: 0 }, to: { line: 9, col: 0 }, insert: "Y" }] } as ExternalChange);
+    await h.click(button);
+    await h.close();
+    read.resolve({ path: "a.md", text: "Yone", hash: "h2", mtime_ms: 0 });
+    await tick();
+    expect(h.acks()).toEqual([false]);
+    expect(h.api.getText()).toBe("Xone");
+    expect(h.wrapper.find(`[data-testid="${button}"]`).exists()).toBe(true);
+    await h.cancel();
+    vi.mocked(h.ipc.readFile).mockResolvedValue({ path: "a.md", text: "Yone", hash: "h2", mtime_ms: 0 } as never);
+    vi.mocked(h.ipc.rebaseBuffer).mockResolvedValue([]);
+    await h.click(button);
+    expect(h.wrapper.find(`[data-testid="${button}"]`).exists()).toBe(false);
+    expect(h.api.getText()).toBe(button === "keep-mine" ? "Xone" : "Yone");
+  });
+
+  it("a clean note whose deletion arrives between the closing and the ack", async () => {
+    const h = harness();
+    await h.open();
+    h.type("!");
+    const slow = deferred<FileWritten>();
+    vi.mocked(h.ipc.savePatch).mockReturnValueOnce(slow.promise);
+    await h.close();
+    await h.external({ kind: "deleted", path: "a.md", vault_id: "vA" });
+    slow.resolve(written("h1"));
+    await tick();
+    expect(h.acks()).toEqual([false]);
+  });
+});
+
+describe("(9) a page whose vault id is not the event's", () => {
+  it("without unsaved text answers saved", async () => {
+    const h = harness();
+    await h.open();
+    await h.close(1, "v7");
+    expect(h.acks()).toEqual([true]);
+    expect(vi.mocked(h.ipc.flushAck).mock.calls[0]?.[0].vault_id).toBe("v7");
+  });
+
+  it.each([
+    ["succeeds", true],
+    ["fails", false],
+  ])("with unsaved text saves first, and answers what came of it: the save %s", async (_, ok) => {
+    const save = ok ? vi.fn(async () => written("h1")) : vi.fn().mockRejectedValue(IO);
+    const h = harness({ savePatch: save });
+    await h.open();
+    h.type("!");
+    await h.close(1, "v7");
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save.mock.invocationCallOrder[0]!).toBeLessThan(vi.mocked(h.ipc.flushAck).mock.invocationCallOrder[0]!);
+    expect(h.acks()).toEqual([ok]);
+  });
+});
+
+describe("what counts as saved", () => {
+  it.each([{ kind: "not_writable", path: "a.md" }, { kind: "line_endings_would_fuse", path: "a.md", line: 1 }])(
+    "(10) a word deleted and typed again after a $kind refusal is clean, and the switch goes through",
+    async (refusal) => {
+      const save = vi.fn().mockRejectedValue(refusal);
+      const h = harness({ savePatch: save });
+      await h.open("one two");
+      h.type("!");
+      await vi.advanceTimersByTimeAsync(1000);
+      h.view.dispatch({ changes: { from: 7, to: 8 }, userEvent: "delete" });
+      h.view.dispatch({ changes: { from: 4, to: 7 }, userEvent: "delete" });
+      h.type("two", 4);
+      expect(await h.api.unsafeToClose()).toBeNull();
+      await h.close();
+      expect(h.acks()).toEqual([true]);
+      expect(save).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("(11) a switch with saved text behaves as before", async () => {
+    const h = harness();
+    await h.open();
+    await h.close();
+    expect(h.acks()).toEqual([true]);
+    expect(h.ipc.savePatch).not.toHaveBeenCalled();
+  });
+});

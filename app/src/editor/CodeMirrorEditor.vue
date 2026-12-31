@@ -753,7 +753,8 @@ async function onClosing(closing: AppClosing): Promise<void> {
       // the buffer dirty and untouched (C-04: never re-serialised). No deadline race: never an ack while a
       // save is in flight, which would end the core's wait and refuse it. A switch that reaches the deadline
       // is refused, and this flush then starts no further save.
-      await b.flush(props.ipc, over);
+      // Reported as any save: a failed one has its line, and a late success takes an earlier line away.
+      await b.flush(props.ipc, over, (outcome) => reportSave(b, outcome)).catch(() => false); // a throw is "not saved"
       markDirty();
     }
     // A note deleted on disk is never recreated here (only the save command does, ADR-0016 §4).
@@ -782,7 +783,8 @@ function switchRefusal(): { path: string; cause: NotSavedCause } | null {
   const now = notSavedCause();
   if (!buffer || now === null) return null;
   const found = closingCheck?.attempt === closingAttempt ? closingCheck.cause : null;
-  return { path: buffer.path, cause: found ?? now };
+  // A save refused as stale is a conflict only once the disk has been asked: by then there is a notice to point at.
+  return { path: buffer.path, cause: now === "conflict" ? now : (found ?? now) };
 }
 
 function scheduleAutosave(): void {

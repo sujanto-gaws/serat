@@ -218,7 +218,12 @@ export class EditorBuffer {
    * stale or the write was rejected, in which case the edits are still held
    * here and the caller must not discard this buffer.
    */
-  async flush(ipc: EditorIpcAdapter, stop: () => boolean = () => false): Promise<boolean> {
+  async flush(
+    ipc: EditorIpcAdapter,
+    stop: () => boolean = () => false,
+    /** Told how each save the flush itself starts ended. */
+    told: (outcome: SaveOutcome) => void = () => undefined,
+  ): Promise<boolean> {
     for (;;) {
       if (this.inflight) {
         await this.inflight;
@@ -227,6 +232,7 @@ export class EditorBuffer {
       if (!this.isDirty) return true;
       if (stop()) return false;
       const outcome = await this.save(ipc);
+      told(outcome);
       if (outcome.kind !== "saved") {
         if (this.inflight) continue;
         return !this.isDirty;
