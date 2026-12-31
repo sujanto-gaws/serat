@@ -13,8 +13,9 @@ const ORIGIN = "http://serat.test";
 
 /** `all`: every fact of the acceptance's "All of today's facts". `paged`: the same, with more online-only files
  * than one page holds. `notsaved`: the same, the write failing on
- * I/O. `clean`: index ready and the theme. `off`: `all` with the index unavailable (#394). */
-type Scenario = "all" | "paged" | "notsaved" | "clean" | "off" | "query" | "rows";
+ * I/O. `clean`: index ready and the theme. `off`: `all` with the index unavailable (#394). `bom`: a note that
+ * starts with a byte order mark, whose saves succeed (#428). */
+type Scenario = "all" | "paged" | "notsaved" | "clean" | "off" | "query" | "rows" | "bom";
 
 /** Runs in the page before the bundle: the backend, as far as the strip needs it. */
 function mock(scenario: Scenario): void {
@@ -71,6 +72,7 @@ function mock(scenario: Scenario): void {
   if (scenario === "query") {
     Object.assign(answers.read_file as object, { text: 'line 1\n\n```sq\ntable owner from "bench"\n```\n\nline 2\n' });
   }
+  if (scenario === "bom") Object.assign(answers.read_file as object, { text: "\uFEFF# Title\n\nbody\n" });
   let id = 0;
   const callbacks = new Map<number, (event: unknown) => void>();
   const listeners = new Map<string, number[]>();
@@ -99,6 +101,11 @@ function mock(scenario: Scenario): void {
       }
       if (scenario === "rows" && command === "read_file" && (args as any).args.path === "Far.md") throw { kind: "not_local", path: "Far.md", size: 120 };
       if (scenario === "rows" && command === "hydrate") return new Promise(() => {});
+      if (scenario === "bom" && command === "save_patch") {
+        const saves = (w.__saves ||= []) as unknown[];
+        saves.push((args as any).args);
+        return { path: "Note.md", hash: `s${saves.length}`, mtime_ms: 0, bytes: 0 };
+      }
       if (command === "save_patch" || command === "write_file") {
         // A long system message: the not-saved panel then needs more than a short window has.
         throw scenario === "notsaved"
@@ -128,7 +135,7 @@ async function resize(page: Page, width: number, height = 720): Promise<void> {
   await settled(page);
 }
 
-async function open(page: Page, scenario: Scenario, width: number): Promise<void> {
+async function serve(page: Page, scenario: Scenario, width: number): Promise<void> {
   await page.route(`${ORIGIN}/**`, (route) => {
     const file = path.join(DIST, decodeURIComponent(new URL(route.request().url()).pathname));
     return route.fulfill({ path: fs.existsSync(file) && fs.statSync(file).isFile() ? file : path.join(DIST, "index.html") });
@@ -136,6 +143,10 @@ async function open(page: Page, scenario: Scenario, width: number): Promise<void
   await page.addInitScript(mock, scenario);
   await page.setViewportSize({ width, height: 720 });
   await page.goto(`${ORIGIN}/index.html`);
+}
+
+async function open(page: Page, scenario: Scenario, width: number): Promise<void> {
+  await serve(page, scenario, width);
   await expect(page.getByTestId(scenario === "off" ? "index-off-toggle" : "index-state")).toHaveAttribute("title", /usable/);
   if (scenario === "clean") return;
 
@@ -1684,4 +1695,61 @@ test("the palette stops greying when the compare view closes under it", async ({
   await page.getByTestId("compare-close").dispatchEvent("click");
   await expect(page.getByTestId("external-compare")).toHaveCount(0);
   await expect(row).not.toHaveClass(/unavailable/);
+});
+
+// #428 (FR-EDT-01, NFR-REL-01; ADR-0016 §1): a note that starts with a byte order mark. Real keys, real caret: the
+// patches the editor saves are applied here to the file as it was, as the backend would.
+test("a note with a byte order mark keeps it first, and the caret has one stop at its start", async ({ page }) => {
+  await serve(page, "bom", 1280);
+  const first = page.locator(".cm-line").first();
+  await expect(first).toContainText("Title");
+  let file = "\uFEFF# Title\n\nbody\n";
+  let applied = 0;
+  /** The file once everything typed so far is saved. */
+  const saved = async (): Promise<string> => {
+    await page.keyboard.press("Control+s");
+    await settled(page);
+    const saves = await page.evaluate(() => ((window as any).__saves ?? []) as { patches: any[] }[]);
+    for (const save of saves.slice(applied)) {
+      const lines = file.split("\n");
+      const offset = (at: { line: number; col: number }) => lines.slice(0, at.line).reduce((n, l) => n + l.length + 1, 0) + at.col;
+      for (const p of [...save.patches].reverse()) file = file.slice(0, offset(p.from)) + p.insert + file.slice(offset(p.to));
+    }
+    applied = saves.length;
+    return file;
+  };
+  const box = (await first.boundingBox())!;
+  // Left of the first character, then each way there is to the start.
+  await page.mouse.click(box.x + 1, box.y + box.height / 2);
+  await page.keyboard.type("A");
+  await expect.poll(saved).toBe("\uFEFFA# Title\n\nbody\n");
+  for (const [keys, typed] of [[["Control+Home"], "B"], [["Home", "ArrowLeft"], "C"], [["Home", "ArrowLeft", "ArrowRight"], "D"]] as const) {
+    for (const key of keys) await page.keyboard.press(key);
+    await page.keyboard.type(typed);
+  }
+  // `D` is one ArrowRight from the start: after `C`, not before it.
+  await expect.poll(saved).toBe("\uFEFFCDBA# Title\n\nbody\n");
+  await page.keyboard.press("Control+Home");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("Delete");
+  await expect.poll(saved).toBe("\uFEFFDBA# Title\n\nbody\n");
+  await page.keyboard.press("Control+a");
+  await page.keyboard.press("Control+x");
+  await expect.poll(saved).toBe("\uFEFF");
+  await page.keyboard.press("Control+v");
+  await expect.poll(saved).toBe("\uFEFFDBA# Title\n\nbody\n");
+  await page.keyboard.press("Control+a");
+  await page.keyboard.type("Z");
+  await expect.poll(saved).toBe("\uFEFFZ");
+  await page.keyboard.press("Control+z");
+  await page.keyboard.press("Control+y");
+  await expect.poll(saved).toBe("\uFEFFZ");
+  // A line cut and copied whole, the first one: the mark neither goes with it nor comes back twice.
+  await page.keyboard.press("Control+x");
+  await expect.poll(saved).toBe("\uFEFF");
+  await page.keyboard.press("Control+v");
+  await page.keyboard.press("Control+v");
+  const end = await saved();
+  expect(end.startsWith("\uFEFF")).toBe(true);
+  expect(end.lastIndexOf("\uFEFF")).toBe(0);
 });
