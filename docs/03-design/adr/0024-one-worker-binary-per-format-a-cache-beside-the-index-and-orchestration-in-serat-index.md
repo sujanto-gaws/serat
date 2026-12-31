@@ -114,7 +114,7 @@ The supervisor enforces every limit and kills the child when one is passed. No b
 **Linking no HTTP client does not by itself satisfy NFR-SEC-03**, and architecture §10.2 said it did. The requirement's criterion is that network system calls are unavailable to the child. Memory corruption in a parser can make a system call with no client library present. So the worker states in `Hello` whether the operating system enforces the block:
 
 - **Linux:** a system-call allow-list, applied before a byte of the file is sent (Amendment 1). It leaves out socket creation, and also `io_uring`, which can open a socket without the socket call. If it cannot be applied, the worker reads nothing.
-- **Windows:** an AppContainer with no capabilities (Amendment 9, proposed; built, and not accepted until its hosted run is green).
+- **Windows:** an AppContainer with no capabilities (Amendment 9, proposed; built, its two packages accepted by the owner, and not accepted as a whole until the conditions in its status are met).
 - **macOS** (and, when this was written, Windows)**:** not designed here. The workspace forbids `unsafe`, and whether a safe wrapper gives a no-network child on each is unverified. **`link_only` is not accepted for the P2 gate.** The spike below settles it early, because the owner's PDF demonstration may run on Windows.
 
 **The memory limit is the supervisor's to set, on every platform.** It applies the limit after spawning the child and before writing the request, so no input arrives until the limit is in force. The worker then lowers its own as the second barrier.
@@ -627,7 +627,7 @@ None. rust-core-dev has not been asked about rulings 3, 7, 9 and 10, which chang
 
 ## Amendment 9 (2026-12-31, task #258): the confinement on Windows
 
-**Status: proposed.** It is accepted when all of these are there: a green hosted Windows run of the probes, which decision 5 requires; the owner's word on the new dependency; the two blockers of §4 closed; and the service check of §5 built, with its `detail` shown. Until then no Windows release may extract. The code may merge before that · **Serves:** NFR-SEC-03, NFR-SEC-07, FR-BIN-07, NFR-REL-03 · **Honours:** ADR-0004, C-02, design goal 5
+**Status: proposed; its two packages are accepted** (the owner, 2026-12-31: `win-custody` 0.1.7 and `windows-service` 0.8.1, for this sandbox only; §3). The amendment as a whole is accepted when these are there too: a green hosted Windows run of the probes on the merged head, the service check of §5 included, which decision 5 requires; that check's `detail` shown in the app (#386, built on its own branch and not merged); a way to keep dumps from being saved, which is the one `unsafe` line of *The proposal* if the owner allows it, or another way if not (**not answered, and nothing of it is built**); and the desktop session (#375), for the two blockers of §4. Until then no Windows release may extract. The code may merge before that · **Serves:** NFR-SEC-03, NFR-SEC-07, FR-BIN-07, NFR-REL-03 · **Honours:** ADR-0004, C-02, design goal 5
 
 **Context.** Decision 5 left Windows undesigned. rust-core-dev built it on the #258 branch (`crates/serat-extract/src/windows.rs`; the worker's half is `sandbox/windows.rs` in `crates/serat-extract-worker`). The workspace forbids `unsafe`, so the Win32 calls come from a crate.
 
@@ -652,18 +652,20 @@ Contract rule 5 asked for an empty environment. Windows does not create a proces
 
 ### 3. The crate: `win-custody`, pinned to 0.1.7
 
+**Accepted by the owner on 2026-12-31, with `windows-service` 0.8.1 (§5).** The question was: "May Serat use the packages `win-custody` and `windows-service` for the Windows document sandbox?" The answer: "Allow both packages". It covers these two versions, for this sandbox and nothing else. A newer version is read again before it is taken (*Upkeep* below), and another use of either package is a new question. It does not answer the question about the `unsafe` line (§4, *The proposal*).
+
 | Option | Ruling |
 |---|---|
 | `windows-sys` with an `unsafe` exception | **Rejected** while a safe wrapper serves. It would be the first `unsafe` in the workspace, in the sandbox. |
 | `win32job` | **Not enough.** Job objects only. |
 | `rappct` | **Not evaluated** for this amendment. It covers the AppContainer, and is the first place to look if win-custody has to go. |
-| `win-custody` | **Proposed.** One crate gives all of §1 behind a safe API, and depends on `windows-sys` alone, which is in the tree already. |
+| `win-custody` | **Accepted** (the owner, 2026-12-31). One crate gives all of §1 behind a safe API, and depends on `windows-sys` alone, which is in the tree already. |
 
-**What speaks against it, for the owner's decision.** It is a personal project of one maintainer, first published on 2026-10-05, with eight versions by 2026-12-20. Until 0.1.4 a child could outlive its job (GHSA-4cxw-9fpf-wwmp); it was fixed and published openly. Its source has about 5,900 lines and about 180 lines that mention `unsafe`, which the workspace's own lint does not see. A fault in it is a fault in the sandbox.
+**What speaks against it,** written for the owner's decision and still true. It is a personal project of one maintainer, first published on 2026-10-05, with eight versions by 2026-12-20. Until 0.1.4 a child could outlive its job (GHSA-4cxw-9fpf-wwmp); it was fixed and published openly. Its source has about 5,900 lines and about 180 lines that mention `unsafe`, which the workspace's own lint does not see. A fault in it is a fault in the sandbox.
 
 **Upkeep, which is part of accepting it:**
 
-- **The pin is exact** (`=0.1.7`), and every upgrade is read as a diff before it is taken. The reviewer looks at the container, the job, the handle list and the token checks.
+- **The pin is exact** (`=0.1.7`; for `windows-service`, `=0.8.1`), and every upgrade is read as a diff before it is taken. The reviewer looks at the container, the job, the handle list and the token checks.
 - **The pin must not go stale.** The project gives security fixes to its newest version only. So each release is looked at when it appears, and taken or declined with a reason.
 - **Its GitHub advisories are watched by hand.** `cargo deny` reads RustSec, and the project says that some of its advisories are published on GitHub alone. A green `cargo deny` is therefore not proof that there is none.
 - rust-core-dev does this, and release-engineer checks it before each release.
@@ -846,7 +848,7 @@ fn set_error_mode(mode: u32) -> u32 {
 **What fails when the call is removed.**
 
 - **On every push:** a unit test on the regular Windows job. It sets mode 0, calls `confirm`, sets the mode again and must get 0x3 back. Outside a container `confirm` answers `Unconfined`, but it has set the mode by then. It needs no crash and no change to the machine.
-- **By hand (`windows-machine-checks`):** the measured crash, now asserted. The script is `crash-measure.ps1` on `task/p2-258-dump-measure`, so that branch has to be merged first. The confined probe is started with mode 0 and full dumps on. Abort and overflow must leave no dump, no report and no event 1000, and the controls must leave theirs. The confined overflow would pass without the call, so there is one arm more: the unconfined probe calls `confirm`, which sets the mode and answers `Unconfined`, and then overflows. This is also the first proof that a mode the worker sets itself works like the inherited one that was measured. It changes the machine's settings and takes minutes, so it does not run on every push. It must be green before the call is merged, before each Windows release, and after a change to this file, `win-custody`, the Rust version or the runner's Windows version.
+- **By hand (`windows-machine-checks`):** the measured crash, now asserted. The script is `crates/serat-extract/tests/crash-measure.ps1`, which is on this branch since 020d057 was merged; today it asserts only its controls. The confined probe is started with mode 0 and full dumps on. Abort and overflow must leave no dump, no report and no event 1000, and the controls must leave theirs. The confined overflow would pass without the call, so there is one arm more: the unconfined probe calls `confirm`, which sets the mode and answers `Unconfined`, and then overflows. This is also the first proof that a mode the worker sets itself works like the inherited one that was measured. It changes the machine's settings and takes minutes, so it does not run on every push. It must be green before the call is merged, before each Windows release, and after a change to this file, `win-custody`, the Rust version or the runner's Windows version.
 
 **4. For the owner.**
 
@@ -865,11 +867,11 @@ fn set_error_mode(mode: u32) -> u32 {
 - **What:** `mpssvc` (Windows Defender Firewall) and `BFE` (Base Filtering Engine), which applies network filters and which `mpssvc` depends on. Each must answer `Running`. Any other state, a missing service or a query that fails refuses the worker. The firewall's profiles are not looked at, because the block holds without them.
 - **When:** before each worker, as the first step of `launch`, so that the reason is not hidden behind a later step's error. A worker reads one document and ends, so this is also a check per document. Once per vault open is not enough: a session can last for days.
 - **If a service stops while a worker runs,** that worker is not stopped. It ends with its document, at the latest at its time limit (60 s by default), and the next one is refused. Stopping either service takes an administrator, and a worker has no way to do it. This is accepted and recorded. So is the short gap between the check and the worker's start, which covers opening the container, granting the worker's file and creating its job and pipes: a service stopped inside it is found before the next worker and not this one.
-- **How:** the `windows-service` crate (Mullvad; 0.8.1; MIT or Apache-2.0; published since 2018), used only to connect to the service manager and to query a state. It is a safe API over `windows-sys`, and adds `widestring` to the tree. Running `sc.exe` and reading its text is rejected: it starts a program for each document and depends on the output's form. The registry says how a service starts and not whether it runs.
+- **How:** the `windows-service` crate (accepted by the owner with `win-custody`, §3; Mullvad; pinned to 0.8.1; MIT or Apache-2.0; published since 2018), used only to connect to the service manager and to query a state. It is a safe API over `windows-sys`, and adds `widestring` to the tree. Running `sc.exe` and reading its text is rejected: it starts a program for each document and depends on the output's form. The registry says how a service starts and not whether it runs.
 - **What it proves:** that this machine is in the state that was measured. It does not look at the filters themselves.
 - **The query must work without administrator rights.** The desktop session of §4 shows it, because every probe there starts through `launch`.
 
-**What the user sees.** Extraction is off until the vault is opened again, with `ConfinementUnavailable` and this `detail` (§6), which names the service that is not running: `The Windows Defender Firewall service (mpssvc) is not running. Serat needs it to keep a document's reader off the network. Start it and open the vault again.` For the other service it says `The Base Filtering Engine service (BFE)`. No new reason is added to the contract. **The app does not show `detail` yet** (`app/src/extraction/extractionText.ts` has only the reason's own copy). It must here, because this is a case the user can put right, and the present copy says that the system provides no sandbox.
+**What the user sees.** Extraction is off until the vault is opened again, with `ConfinementUnavailable` and this `detail` (§6), which names the service that is not running: `The Windows Defender Firewall service (mpssvc) is not running. Serat needs it to keep a document's reader off the network. Start it and open the vault again.` For the other service it says `The Base Filtering Engine service (BFE)`. No new reason is added to the contract. **The app does not show `detail` on this branch yet** (`app/src/extraction/extractionText.ts` has only the reason's own copy; #386 adds it and is not merged). It must here, because this is a case the user can put right, and the present copy says that the system provides no sandbox.
 
 **Refusing is right for a user with another firewall product.** Such a product is expected to turn Windows' own profiles off or take them over, and to leave the service running. That is the measured case, so extraction works. No such product was tested. Extraction is refused only where someone disabled the service itself. There Serat has no evidence that a hostile document's reader is off the network, NFR-SEC-03 is a Must, and there is no setting to go on without it. Notes, search and text already extracted are not affected.
 
@@ -901,7 +903,7 @@ fn set_error_mode(mode: u32) -> u32 {
 
 ### Objections recorded for the amendment
 
-rust-core-dev built the mechanism and code-reviewer has read it; neither has read this text. The strongest objection is the crate's age. It is left to the owner and not argued away here.
+rust-core-dev built the mechanism and code-reviewer has read it; neither has read this text. The strongest objection is the crate's age. It was left to the owner, who allowed the crate on 2026-12-31 (§3). The objection is not withdrawn: it is why the pin is exact and each new version is read.
 
 ### Amendment tested against
 
