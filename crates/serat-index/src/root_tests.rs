@@ -7,7 +7,10 @@ use std::path::PathBuf;
 use serat_core::IndexError;
 
 use crate::external::support::{DiskVault, LineParser};
-use crate::incremental::{IndexHandle, RebuildFailed};
+use crate::incremental::IndexHandle;
+#[cfg(unix)]
+use crate::incremental::RebuildFailed;
+#[cfg(unix)]
 use crate::writer::DEFAULT_QUEUE_DEPTH;
 
 struct Fixture {
@@ -88,6 +91,8 @@ fn a_retry_after_the_vault_went_makes_no_folder_and_works_once_it_is_back() {
 }
 
 /// The vault can go after the lock is taken and before the database is opened.
+// Unix only: Windows refuses to rename a folder that holds an open file, the lock's.
+#[cfg(unix)]
 #[test]
 fn a_vault_that_goes_once_the_lock_is_held_is_not_made_again() {
     let f = Fixture::new();
@@ -97,6 +102,8 @@ fn a_vault_that_goes_once_the_lock_is_held_is_not_made_again() {
     f.refused(&opened.map(drop).expect_err("open"));
 }
 
+// Unix only, for the same reason: the open index holds its files.
+#[cfg(unix)]
 #[test]
 fn a_rebuild_in_use_after_the_vault_went_makes_no_folder() {
     let f = Fixture::new();

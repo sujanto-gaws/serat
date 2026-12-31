@@ -125,6 +125,8 @@ fn run(args: &[String]) -> Result<bool, String> {
     let vault = Arc::new(Vault::open(&under_test.path).map_err(|e| format!("open vault: {e}"))?);
     let scratch = std::env::temp_dir().join(format!("serat-bench-tree-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);
+    // The index makes its own folder and nothing above it (#443).
+    std::fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
 
     // ---- warm arm -------------------------------------------------------------
     let warm_dir = scratch.join("warm");

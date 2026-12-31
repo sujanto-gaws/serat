@@ -75,7 +75,9 @@ impl Drop for IndexLock {
 pub(crate) fn create_index_dir(index_dir: &Path) -> Result<(), IndexError> {
     match std::fs::create_dir(index_dir) {
         Ok(()) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists && index_dir.is_dir() => Ok(()),
+        // Whatever the answer: some network drives say something else than "already
+        // exists". The root cannot have been made by this.
+        Err(_) if index_dir.is_dir() => Ok(()),
         Err(err) => Err(IndexError::Io {
             message: format!("could not create {}: {err}", index_dir.display()),
         }),
