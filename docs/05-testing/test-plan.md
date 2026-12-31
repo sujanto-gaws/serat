@@ -505,10 +505,13 @@ Each of the three lines ended `FAILED, so this is not a pass`, the mutant's swep
 
 Every figure below is read from the named job's own log. All are hosted runners (`budgets.yml`), none gate-eligible.
 
-**FR-VLT-04 on windows-latest, report only** (100 single-note changes, limit 500 ms; all over it). "Overlap" is the p95 of processing for the changes that overlapped a checkpoint, against those that did not.
+**FR-VLT-04 on windows-latest, report only** (100 single-note changes, limit 500 ms). Every `main` run of the day: of 17, **15 were over it, one (a86bbfc) was within it, and one could not be measured** (c5a74f7). "Overlap" is the p95 of processing for the changes that overlapped a checkpoint, against those that did not.
 
 | Run | Commit | Job | p95 / max, ms | Processing median, ms | Overlap: with (n) / without, ms | Batch p95, ms |
 |---|---|---|---|---|---|---|
+| 52870242423 | ccf5102 | 163674618061 | 591.3 / 920.3 | 6.7 | 748.4 (11) / 26.6 | 4,649.8 |
+| 52873213100 | fc5b8a2 | 163684857923 | 882.2 / 5,096.1 | 5.6 | 4,928.3 (14) / 21.8 | 7,735.7 |
+| 52878274650 | c5a74f7 | 163701190565 | **REJECTED, not measured** | - | - | - |
 | 52882585747 | 94f1dc6 | 163715431920 | 697.4 / 927.7 | 5.3 | 767.5 (13) / 16.7 | 1,302.9 |
 | 52884585641 | c9645cd | 163722206324 | 640.8 / 841.5 | 6.4 | 673.7 (12) / 21.5 | 4,126.1 |
 | 52890080395 | 5524ac7 | 163740414239 | 717.3 / 1,006.5 | 5.2 | 845.8 (14) / 17.2 | 3,889.7 |
@@ -522,10 +525,13 @@ Every figure below is read from the named job's own log. All are hosted runners 
 | 52931501277 | 0e70732 | 163879666167 | 683.7 / 954.5 | 4.9 | 789.7 (12) / 17.4 | 835.7 |
 | 52941098679 | f162db2 | 163908009423 | 1,013.6 / 1,910.6 | 6.0 | 1,740.6 (13) / 22.4 | 4,242.6 |
 | 52946019551 | 859b6f5 | 163925766032 | 863.8 / 1,125.7 | 5.4 | 960.8 (14) / 21.1 | 1,245.4 |
+| 52948256557 | a86bbfc | 163932671539 | 489.1 / 832.0 | 6.5 | 668.0 (12) / 26.9 | 3,346.3 |
+
+**c5a74f7 is the strongest evidence for RISK-017 of the day.** Its job ended with exit code 2: `REJECTED: only 0 of 1 edits were indexed in 10 s`, with the consumer 9.8 s in one round (in `index_paths`), the writer idle, `checkpoint idle in flight for 20.3 s` and the last commit 20.6 s old.
 
 In f162db2's job the longest checkpoint was 21,207.0 ms (mean 3,972.8 ms, 48 runs). The overlap figures fit RISK-017. They do not say whether the cost is the product's or the runner's.
 
-**NFR-PRF-03 on windows-latest** (1,000 saves, p95 limit 50 ms).
+**NFR-PRF-03 on windows-latest** (1,000 saves, p95 limit 50 ms). **A selection, not every run of the day:** the undecided run and its repeat, and the latest complete run at the time of writing. Four other `main` runs passed with one over-limit save excused (ADR-0019): 94f1dc6 (121.1 ms, file I/O), c9645cd (113.6 ms, file I/O), 73d7366 (59.6 ms, size-bound checkpoint) and 13e4f09 (265.0 ms, size-bound checkpoint).
 
 - 0e70732, run 52931501277, **attempt 1 (job 163879666149): INDETERMINATE.** p95 13.6 ms, mean 3.2, max 89.1; 4 of 1,000 over 50 ms (89.1, 62.7, 77.1 and 58.3, all during a size-bound checkpoint, carried by the file sync). More than the one outlier ADR-0019 excuses. It stays on record.
 - The same commit, **attempt 2 (job 163896015327): PASS.** p95 15.7 ms, max 36.9, none of 1,000 over.
@@ -543,11 +549,11 @@ In f162db2's job the longest checkpoint was 21,207.0 ms (mean 3,972.8 ms, 48 run
 - **The third sitting of 52941098679 (95.19 against 60.72) is open.** The listed slow saves account for the figure but not for its cause: of 150 saves, 17 with the index and 9 without took over 50 ms, so the p95 (the 8th slowest) falls at 95.2 and at 60.7. They are saves of ordinary frame counts (none over twice the median), the time is in the index write, and only one of them (save 131) has a slow save in both arms of its pair, so a stall of the machine that hits both does not explain them. The medians differ by 0.89 ms (18.42 and 17.53). Sittings 1 and 2 of the same job had 11 and 11, and 10 and 9.
 - Every other `main` run read for this section held all three lines: ccf5102, fc5b8a2, c5a74f7, 94f1dc6, c9645cd, 5524ac7, 13e4f09, 7720228, 91d8734, ab4e785, 9c591b7, d7d56b8, 859b6f5.
 
-**Does the tag index add slow saves? Pooled over every run with a per-save list: no difference can be shown.** A diagnosis; no limit or verdict rule is changed.
+**Does the tag index add slow saves? Pooled over every run with a per-save list: over all files together, no difference can be shown.** A diagnosis; no limit or verdict rule is changed. A missed tag-save line does not turn the job red (the step is report-only, `continue-on-error`); it is read from the log.
 
-*Method, written down before the pooled counts were computed* (the slow saves of one sitting, 17 against 9, had been seen and prompted it). Unit: a pair of saves, one with the index and one without, which arm goes first alternating. Slow: over 50 ms. Primary test: exact two-sided sign test (McNemar) on the pairs in which only one arm was slow. Because slow saves come in bursts, also random sign flips of each sitting's difference. Interval: bootstrap over sittings; "detectable" is 2.8 standard errors, the difference found with 80% power. Judged method only (log truncated before each save): the "no truncate" sittings (66) and the void run 52833725742 are left out; the second-start sittings are in.
+*Method, written down before the pooled counts were computed* (the slow saves of one sitting, 17 against 9, had been seen and prompted it). Unit: a pair of saves, one with the index and one without, which arm goes first alternating. Slow: over 50 ms. Primary test: exact two-sided sign test (McNemar) on the pairs in which only one arm was slow. Because slow saves come in bursts, also random sign flips of each sitting's difference. Interval: bootstrap over sittings; "detectable" is 2.8 standard errors, the difference found with 80% power. Judged method only (log truncated before each save): the "no truncate" sittings (66) and the void run 52833725742 are left out; the second-start sittings are in, although the harness reports them and does not judge them.
 
-*Data.* 17 runs of `main` and of the #343/#353 branches, 170 sittings, 25,500 pairs: 52847591229 (1f551e9), 52873213100, 52878274650, 52882585747, 52884585641, 52890080395, 52893259511, 52899550116, 52900681239, 52905569527, 52910848397, 52917965930, 52924592205, 52931501277 (both attempts), 52941098679, 52946019551. Every sitting's listed slow saves equalled its count. **Not poolable:** the runs before the log listed each slow save, among them 52826203772, which holds the accepted 64.8 ms miss.
+*Data.* 17 runs of `main` and of the #343/#353 branches, 170 sittings, 25,500 pairs: 52847591229 (1f551e9), 52873213100, 52878274650, 52882585747, 52884585641, 52890080395, 52893259511, 52899550116, 52900681239, 52905569527, 52910848397, 52917965930, 52924592205, 52931501277 (both attempts), 52941098679, 52946019551. Every sitting's listed slow saves equalled its count. **Left out, because the log did not yet list each slow save:** 52870242423 (ccf5102), 52826174913 and 52826203772 (both aa577ac; the second holds the accepted 64.8 ms miss), and of the other branches 52863829146 (b6c68da), 52847318941 (28e1151) and 52834715290 (c0e82f1). **Left out as void:** 52833725742 (e460f94).
 
 | Set | Slow per 100, with / without | Pairs with only one arm slow, with / without | Sign test p | Sign flips p | With minus without, per 100 (95% interval) | Detectable, per 100 |
 |---|---|---|---|---|---|---|
@@ -556,8 +562,11 @@ In f162db2's job the longest checkpoint was 21,207.0 ms (mean 3,972.8 ms, 48 run
 | With the other branches' runs too (22 runs) | 2.54 / 2.42 | 500 / 463 | 0.25 | 0.26 | +0.11 (-0.07 to +0.30) | 0.27 |
 | `tags-200.md` only, the note condition 4 judges | 2.48 / 2.27 | 123 / 102 | 0.18 | 0.10 | +0.21 (0.00 to +0.45) | 0.33 |
 
-- **In plain numbers:** no difference can be shown, and one of about 0.3 slow saves per 100 would have been found four times in five; a smaller one could have been missed. The estimate is about 0.1 per 100, on a base of 2.7.
-- **Order in the pair** (primary): with-index first, 204 / 208 (p 0.88); with-index second, 221 / 193 (p 0.18). No file differs on its own (p 0.18 to 0.86).
+- **In plain numbers:** over all files together no difference can be shown, and one of about 0.3 slow saves per 100 would have been found four times in five; a smaller one could have been missed. The estimate is about 0.1 per 100, on a base of 2.7.
+- **Order in the pair** (primary): with-index first, 204 / 208 (p 0.88); with-index second, 221 / 193 (p 0.18). No file differs at the 0.05 level on its own (sign test p 0.18 to 0.86; sign flips 0.10 to 0.84, the lowest being `tags-200.md` at 0.10, and `tags-10.md` at 0.14 the other way).
+- **`tags-200.md`, the note condition 4 judges: the question stays open.** The best estimate is 0.21 more slow saves per 100 with the index, and anything from none to about 0.45 fits the data. About half of that excess comes from the run that raised the question; without it the estimate is 0.12 (sign test p 0.42).
+- **Repeated with the run as the unit** (after review; flips and bootstrap over the 17 runs): primary p 0.41, interval -0.10 to +0.30; `tags-200.md` p 0.22, -0.04 to +0.49.
+- **Without the second starts** (after review): primary +0.11 per 100, sign test p 0.49; `tags-200.md` +0.21, p 0.27.
 - **Described after the result, not tested:** the p95 with the index is above the p95 without it in 93 of the 170 sittings and below in 77, so not in nearly every one (median difference +0.29 ms). The median save is higher with the index in 124, lower in 37 and equal in 9, by 0.14 ms at the middle sitting: a small steady cost, as the added WAL frames predict.
 - This does not explain the third sitting of 52941098679, one of 170, which stays open. Nor does it make a missed sitting a pass.
 
