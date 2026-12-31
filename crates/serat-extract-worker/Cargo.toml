@@ -50,6 +50,10 @@ rustix = { version = "1.1.4", features = ["process"] }
 # Syscall and signal numbers only; no function of it is called.
 libc = "0.2.189"
 
+[target.'cfg(windows)'.dependencies]
+# Asks this process's own token whether it is in a container (#258), with no `unsafe`.
+win-custody = { workspace = true }
+
 [dev-dependencies]
 tempfile = { workspace = true }
 
