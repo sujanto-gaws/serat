@@ -20,17 +20,17 @@ status: adopted — owner "go" 2026-12-25 with D1–D7 decided as recommended (m
 
 ## 2. Scope: the PRD's P2 items
 
-The PRD tags 43 requirements P2: 30 Must, 12 Should, 1 Could. By area:
+The PRD (v1.23) tags 47 requirements P2: 33 Must, 13 Should, 1 Could. At kickoff it was 43; FR-BIN-20 was added later, and the owner moved FR-STR-12, FR-LNS-06 and the part of FR-LNS-05 they read in from P3 (2026-12-31, #362); PRD v1.23 finds that this part is the whole row. By area:
 
 | Area | Must | Should / Could | Gate clause served |
 |---|---|---|---|
-| STR structure and query | FR-STR-01 type notes, FR-STR-02 schema registry, FR-STR-04 inline field indexing, FR-STR-05 typed values, FR-STR-06 SQ, FR-STR-07 static type checking, FR-STR-08 single-statement compilation, FR-STR-09 no code execution, FR-STR-10 embedded query blocks | — | Dataview parity |
+| STR structure and query | FR-STR-01 type notes, FR-STR-02 schema registry, FR-STR-04 inline field indexing, FR-STR-05 typed values, FR-STR-06 SQ, FR-STR-07 static type checking, FR-STR-08 single-statement compilation, FR-STR-09 no code execution, FR-STR-10 embedded query blocks, FR-STR-12 rollups across links | — | Dataview parity |
 | VIW views and write-back | FR-VIW-01 table view, FR-VIW-05 editable cells, FR-VIW-06 field-scoped patching, FR-VIW-07 stale range guard | FR-VIW-08 field creation order | Hostile cell edit |
-| BIN binaries | FR-BIN-04 queryable, FR-BIN-05 extraction, FR-BIN-06 locators, FR-BIN-07 out-of-process, FR-BIN-08 cache, FR-BIN-09 never blocks, FR-BIN-10 graceful absence, FR-BIN-19 never rewritten | FR-BIN-13 Office rendering, FR-BIN-14 sheet view | Phrase inside a PDF |
+| BIN binaries | FR-BIN-04 queryable, FR-BIN-05 extraction, FR-BIN-06 locators, FR-BIN-07 out-of-process, FR-BIN-08 cache, FR-BIN-09 never blocks, FR-BIN-10 graceful absence, FR-BIN-19 never rewritten | FR-BIN-13 Office rendering, FR-BIN-14 sheet view, FR-BIN-20 sheet rows as records | Phrase inside a PDF |
 | NAV | FR-NAV-08 search over extracted content | FR-NAV-03 scoping, FR-NAV-05 unlinked mentions | Phrase inside a PDF |
 | EDT | FR-EDT-05 inline field assistance, FR-EDT-08 unified undo | FR-EDT-04 block references, FR-EDT-06 slash commands, FR-EDT-09 split panes and tabs | Hostile cell edit (EDT-08) |
 | VLT | FR-VLT-06 write-echo suppression, FR-VLT-12 online-only files | — | Hostile cell edit (VLT-06) |
-| LNS / PLT | — | FR-LNS-08 typed templates, FR-LNS-09 daily notes (Could), FR-PLT-05 settings as readable files | — |
+| LNS / PLT | FR-LNS-05 task parsing, FR-LNS-06 task aggregation | FR-LNS-08 typed templates, FR-LNS-09 daily notes (Could), FR-PLT-05 settings as readable files | Dataview parity (LNS-05, LNS-06) |
 | NFR | NFR-PRF-05 query latency, NFR-SEC-03 sandboxed extraction, NFR-REL-03 failure isolation, NFR-MNT-03 property-tested patcher | NFR-PRF-09 extraction budget, NFR-USE-03 light and dark themes | all three |
 
 Constraints that P2 touches most: **C-03** (no JavaScript in the query path, one SQL statement, ADR-0010), **C-04** (writes patch byte ranges, ADR-0008), **C-01** (type notes, inline fields and `sq` blocks are plain Markdown a vault without Serat still reads), **C-02** (type registry, typed values and extraction cache are rebuildable or live outside `.serat/` by content hash). Dataview's JavaScript queries (`dataviewjs`) are outside SQ by C-03; the gate clause is read as "every Dataview query", not every `dataviewjs` block (§8, D3).
@@ -68,7 +68,7 @@ Six workstreams. A, B, D and C.1 can start on day one; C's implementation depend
 3. Test-engineer: the conformance runner (`bench/sq-conformance`), the "exactly one statement" pin (a test that counts statements in the emitted SQL for every conformance case), TC-036 (500 rows over 20k notes under 100 ms p95) as a budget job in `budgets.yml` under ADR-0019 (asserted on `ubuntu-latest`, report-only on hosted Windows). M.
 4. Tauri-app-dev: `query` command and the result-set contract in `contracts/ipc.rs` (rows with the originating note, field id and base hash per cell, which C needs), generated TypeScript. S–M.
 5. Vue-frontend-dev: the fenced `sq` block renders its result in place as a block widget (FR-STR-10), read-only in this workstream; errors render at the offending token (FR-STR-07). M.
-6. Dataview corpus: the owner exports every Dataview query from their vault (§8, D2); test-engineer turns each into a conformance case or a listed gap. The gate's first clause is this list reaching zero gaps or an owner-accepted remainder. S to collect, ongoing to close.
+6. Dataview corpus: the owner exports every Dataview query from their vault, inline DQL included, and only copies without note names or paths enter the repo (§8, D2); test-engineer turns each into a conformance case or a listed gap. The gate's first clause is this list reaching zero gaps or an owner-accepted remainder. S to collect, ongoing to close.
 
 ### C — Writable tables (FR-VIW-01, FR-VIW-05..08, FR-EDT-08, FR-VLT-06, NFR-MNT-03; ADR-0008, C-04, C-05 not involved)
 
@@ -90,7 +90,7 @@ Six workstreams. A, B, D and C.1 can start on day one; C's implementation depend
 ### E — Editor and navigation (FR-EDT-05 Must; FR-EDT-04, FR-EDT-06, FR-EDT-09, FR-NAV-03, FR-NAV-05, FR-LNS-08, FR-LNS-09, FR-PLT-05 Should/Could)
 
 1. Vue-frontend-dev: FR-EDT-05 inline field highlighting and field-name completion from the note's declared type (needs A.3's registry over IPC). M.
-2. The Shoulds, in this order if time allows, each S–M: FR-NAV-03 search scoping (folder, type, tag; lens waits for P3), FR-EDT-04 block references, FR-EDT-06 slash commands, FR-NAV-05 unlinked mentions, FR-EDT-09 split panes and tabs, FR-LNS-08 typed templates, FR-PLT-05 settings as readable files (the TOML settings file from P1 already is; the task is the inspection and the documentation), FR-LNS-09 daily notes (Could).
+2. The Shoulds, in this order if time allows, each S–M: FR-NAV-03 search scoping (folder, type, tag; lens waits for P3), FR-EDT-04 block references, FR-EDT-06 slash commands, FR-NAV-05 unlinked mentions, FR-EDT-09 split panes and tabs, FR-LNS-08 typed templates, FR-PLT-05 settings as readable files (the TOML settings file from P1 already is; the task is the inspection and the documentation), FR-LNS-09 daily notes (Could). The owner allows FR-NAV-03, FR-EDT-04, FR-EDT-06, FR-NAV-05, FR-EDT-09 and FR-LNS-08 here, and FR-BIN-13, FR-BIN-14 and FR-BIN-20 in D, to slip from P2 (2026-12-31, #362); FR-PLT-05 and FR-LNS-09 are not covered by that decision.
 
 ### F — Platform carried from P1
 
@@ -117,7 +117,7 @@ E and F run in the gaps; neither gates M5 except F.4 (the two budget jobs must e
 
 Written by test-engineer as `docs/05-testing/p2-gate-protocol.md` before M2, mirroring the P1 protocol's shape:
 
-1. **Dataview parity.** The owner's exported query list (D2) is the corpus; each entry is a conformance case with expected rows against a fixture, or a documented gap. Verdict: zero gaps, or every remaining gap accepted by the owner in writing with its reason (C-03 for `dataviewjs`, a P3 feature such as rollups beyond one hop, or out of scope).
+1. **Dataview parity.** The owner's exported query list (D2) is the corpus; each entry is a conformance case with expected rows against a fixture, or a documented gap. Verdict: zero gaps, or every remaining gap accepted by the owner in writing with its reason (C-03 for `dataviewjs`, a shape SQ does not have such as rollups beyond one hop, or out of scope). One-hop rollups and task queries are P2 by owner decision (2026-12-31, #362).
 2. **Hostile cell edit.** TC-030 property test (no byte outside the range changes, over the P1 corpus of real notes), TC-032, TC-033, TC-034 run in `ci.yml` on Linux and Windows and are gate-eligible like any test; a flake is a defect (NFR-PRF-08).
 3. **Phrase inside a PDF.** Demonstrated on the owner's vault: a phrase the owner names, present only inside a PDF, returns from the search box with a page locator and opens at that page. Recorded with the locator and the run in the gate report.
 4. **Budgets.** NFR-PRF-05 and NFR-PRF-09 have ubuntu-latest asserting jobs green on the gate head; P1's budgets unchanged (NFR-PRF-02 scenarios include a note with an `sq` block and a table).
@@ -141,12 +141,14 @@ Written by test-engineer as `docs/05-testing/p2-gate-protocol.md` before M2, mir
 **Decided 2026-12-25.** The owner answered "answer D1 to D7" and then "go": every decision below is taken as recommended. D2 remains an owner action (the export). D4 takes the theming study's recommendations for all ten questions (System default; per machine; brand-ink dark ground; PDFs stay white; Obsidian themes (a) nothing; Q6 not applicable; indigo only; no named high-contrast theme, OS contrast and forced colours honoured in the P5 audit as the study places them; UI font size in P5; the Linux constant-script fallback only if the WebKitGTK probe fails, with architect and code-reviewer agreement per study §2). D6: the plan recommended CSV then DOCX; the lead proposed the full order CSV, DOCX, XLSX, PPTX, EPUB, EML on 2026-12-25 and the owner accepted it.
 
 1. **D1 — Start P2 before the P1 gate?** Recommended: yes for design (A.1, B.1, C.1, D.1) and for F.1 and #230 now; implementation that changes the editor or the write path (C) waits for the owner's week to finish, so the week measures P1 as merged. The P0→P1 precedent applies.
-2. **D2 — The Dataview corpus.** Export every Dataview query from the vault (the `dataview` and `dataviewjs` fenced blocks, with the note path) into `bench/compat/dataview/` as plain files. Without it the gate's first clause cannot be evidenced. Needed by M1.
+2. **D2 — The Dataview corpus.** Export every Dataview query from the vault (the `dataview` and `dataviewjs` fenced blocks, and the inline DQL expressions) and keep that original private, because the repository is public. Only copies without note names or paths go into `bench/compat/dataview/`, as plain files. Without them the gate's first clause cannot be evidenced. Needed by M1. *(Changed by the owner on 2026-12-31, #362: this used to ask for the note path with each block and did not mention inline DQL.)*
 3. **D3 — `dataviewjs`.** Confirm it is outside the gate clause (C-03 forbids JavaScript in the query path). Recommended: confirm, and record it in the charter's gate wording.
 4. **D4 — Theming questions 1–10** from `docs/03-design/ui/theming-study.md` §8; questions 1 and 3 gate the dark token set (study task 1).
 5. **D5 — #219 timing.** Second half of P2 (recommended) or deferred to P5.
 6. **D6 — Format order after PDF.** DOCX/PPTX next, or CSV/XLSX next (sheets as data serves FR-BIN-14 and US-21)? Recommended: CSV first (smallest extractor, exercises FR-BIN-04 queryability), then DOCX.
 7. **D7 — Online-only files.** FR-VLT-12 early in P2 (so the week-in-vault can move to the synced vault) or late. Recommended: early, after M1.
+
+**Decided 2026-12-31 (#362).** The owner ruled on the P1 week, the D2 export, rollups and task queries, the Shoulds that may slip, and Obsidian reaches in the P2 week. The list is in `status-p2-structure.md`, *Owner decisions recorded during P2*, items 8 to 13. D1 stands: the P1 week will be run, and workstream C waits for it.
 
 ## 9. First tasks
 
