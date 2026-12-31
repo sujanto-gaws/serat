@@ -760,13 +760,6 @@ struct FlushWait {
     ack: Option<bool>,
 }
 
-/// Why the editor is asked to flush.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Closing {
-    Window,
-    Switch,
-}
-
 /// What [`AppState::flush_editor`] found. The vault is still open.
 struct Flush {
     outcome: FlushOutcome,
@@ -779,8 +772,7 @@ struct Flush {
 /// How the wait of a [`AppState::close_after_flush`] call ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FlushOutcome {
-    /// No wait: no vault was open, a window close found no note registered as open, or
-    /// the editor could not be told.
+    /// No wait: no vault was open, or the editor could not be told.
     Immediate,
     /// The editor acked.
     Acked,
@@ -2933,7 +2925,7 @@ impl AppState {
         opening: &std::sync::MutexGuard<'_, ()>,
         deadline: std::time::Duration,
     ) -> FlushOutcome {
-        let flush = self.flush_editor(opening, deadline, Closing::Window);
+        let flush = self.flush_editor(opening, deadline);
         if flush.outcome == FlushOutcome::TimedOut {
             eprintln!(
                 "serat: the editor did not acknowledge the flush within {deadline:?}; \
@@ -2954,7 +2946,7 @@ impl AppState {
         opening: &std::sync::MutexGuard<'_, ()>,
         deadline: std::time::Duration,
     ) -> Result<(), IpcError> {
-        let flush = self.flush_editor(opening, deadline, Closing::Switch);
+        let flush = self.flush_editor(opening, deadline);
         if flush.saved {
             self.close_vault_now();
             return Ok(());
@@ -2969,28 +2961,24 @@ impl AppState {
     }
 
     /// Ask the editor to flush and wait for its answer or `deadline`. With no vault open
-    /// there is nothing to ask. A window close also asks nothing when no note is
-    /// registered as open. A switch asks whatever the count: the editor can hold a buffer
-    /// that was never registered (`note_opened` refuses a stale base). `save_patch` and `write_file` are accepted throughout,
+    /// there is nothing to ask; with one it is always asked, whatever is registered as
+    /// open, because the editor can hold a buffer that never was (`note_opened` refuses a
+    /// stale base; tasks #390 and #391). `save_patch` and `write_file` are accepted
+    /// throughout,
     /// because the vault stays open. Blocks the caller: run it on a thread of its own,
     /// never the webview's.
     fn flush_editor(
         &self,
         _opening: &std::sync::MutexGuard<'_, ()>,
         deadline: std::time::Duration,
-        closing: Closing,
     ) -> Flush {
         // The guard clears the wait however this ends.
         let _guard = CloseGuard(self);
-        let pending = self.open_lock().as_ref().map(|open| {
-            (
-                open.publisher.status().vault_id,
-                open.editor.buffers().open_count(),
-            )
-        });
-        let Some((vault_id, _)) =
-            pending.filter(|(_, open_notes)| closing == Closing::Switch || *open_notes > 0)
-        else {
+        let open_vault = self
+            .open_lock()
+            .as_ref()
+            .map(|open| open.publisher.status().vault_id);
+        let Some(vault_id) = open_vault else {
             return Flush {
                 outcome: FlushOutcome::Immediate,
                 asked: None,
@@ -6609,9 +6597,10 @@ mod tests {
     }
 
     #[test]
-    fn with_a_listener_but_no_note_open_the_close_is_immediate() {
+    fn with_a_listener_but_no_vault_open_the_close_is_immediate() {
         let dir = fixture("flush-none");
         let state = Arc::new(settled_state(&dir));
+        state.close_vault();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&seen);
         state.events.install_closing(move |event| {

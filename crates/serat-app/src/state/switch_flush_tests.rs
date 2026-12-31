@@ -452,6 +452,52 @@ fn nothing_is_asked_for_a_refused_folder_a_cancelled_dialog_or_the_first_vault()
     );
 }
 
+// Task #391: the registry can miss the note the editor holds.
+#[test]
+fn a_window_close_after_a_refused_registration_still_asks_and_a_save_lands() {
+    let switch = Switch::with_no_note(LONG, Editor::Silent, OpenHooks::default());
+    std::fs::write(switch.a.path().join("m.md"), "# Other\n").expect("fixture");
+    assert!(
+        switch
+            .state
+            .note_opened(&NoteBufferArgs {
+                path: "n.md".into(),
+                base_hash: "00".repeat(32),
+            })
+            .is_err()
+    );
+    let other = switch
+        .state
+        .read_file(ReadFileArgs {
+            path: "m.md".into(),
+        })
+        .expect("read");
+    let destroyed = Arc::new(AtomicBool::new(false));
+    let window = Arc::clone(&destroyed);
+    assert!(crate::on_close_requested(&switch.state, move || {
+        window.store(true, Ordering::SeqCst);
+    }));
+    wait_until("app://closing", || !switch.sent().is_empty());
+    switch
+        .state
+        .save_patch(&SavePatchArgs {
+            path: "m.md".into(),
+            base_hash: other.hash,
+            patches: switch.patch("LAST ").patches,
+        })
+        .expect("accepted during the wait");
+    assert!(!destroyed.load(Ordering::SeqCst), "waiting for the ack");
+    switch.state.flush_ack(&FlushAckArgs {
+        vault_id: switch.a_id.clone(),
+        attempt: 1,
+        saved: true,
+    });
+    wait_until("the window to go", || destroyed.load(Ordering::SeqCst));
+    let text = std::fs::read_to_string(switch.a.path().join("m.md")).expect("read");
+    assert!(text.starts_with("LAST "), "{text}");
+    assert!(switch.state.vault_id().is_none());
+}
+
 #[test]
 fn the_cancelled_event_and_the_ack_have_the_contracts_json() {
     let cancelled = ClosingCancelled {
