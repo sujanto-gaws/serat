@@ -2913,8 +2913,8 @@ impl AppState {
     }
 
     /// `flush_ack`: the editor's answer to `app://closing`. Ends the wait in progress.
-    /// An ack for another vault or another attempt, or with no wait in progress, is
-    /// ignored.
+    /// An ack for another vault or another attempt, a second one for the same attempt,
+    /// or one with no wait in progress, is ignored.
     pub fn flush_ack(&self, args: &FlushAckArgs) {
         let mut state = self
             .flush
@@ -2923,6 +2923,7 @@ impl AppState {
         if let Some(wait) = state.wait.as_mut()
             && wait.vault_id == args.vault_id
             && wait.attempt == args.attempt
+            && wait.ack.is_none()
         {
             wait.ack = Some(args.saved);
             self.flush_cv.notify_all();
@@ -3796,12 +3797,15 @@ mod tests {
             )
             .expect("open");
 
-        // The status sent after the install may still say `Opening`, before or after
-        // the actor's own.
+        // The status sent after the install may still say `Opening`, and then comes
+        // before the actor's own: only leading ones are dropped.
         let actors = || {
             let mut seen = seen.lock().expect("not poisoned").clone();
-            seen.retain(|state| !matches!(state, IndexState::Opening { .. }));
-            seen
+            let leading = seen
+                .iter()
+                .take_while(|state| matches!(state, IndexState::Opening { .. }))
+                .count();
+            seen.split_off(leading)
         };
         for _ in 0..200 {
             if matches!(actors().last(), Some(IndexState::Ready { .. })) {

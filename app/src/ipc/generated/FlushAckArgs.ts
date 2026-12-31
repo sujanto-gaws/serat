@@ -19,7 +19,8 @@ vault_id: string,
  */
 attempt: number, 
 /**
- * `true` only if nothing typed is left unsaved: no buffer is dirty, in conflict, or
- * deleted on disk with unsaved text. An ack without it means "not saved".
+ * `true` only if no buffer is dirty, in conflict or deleted on disk, and no save is
+ * running. A note deleted on disk answers `false` also with nothing typed, because
+ * the buffer may be the only copy. An ack without it means "not saved".
  */
 saved: boolean, };

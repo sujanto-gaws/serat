@@ -188,7 +188,9 @@ pub struct OpenVaultArgs {
 // to the webview, which is what lets `open_vault` stay withheld (ADR-0012). `Ok(None)` is a
 // cancelled dialog and changes nothing. `Ok(Some(_))` is the same [`VaultOpened`] that
 // [`VAULT_OPENED_EVENT`] carries, after the previous vault was flushed and closed; `Err` is
-// as for `open_vault`, and the event can precede it (see [`VaultOpened::vault_id`]).
+// as for `open_vault`, and the event can precede it (see [`VaultOpened::vault_id`]). The
+// exception is `Err(VaultNotClosed)` (task #390): no event preceded it, and the previous
+// vault is still open and untouched.
 
 /// A vault is open. Everything else is still arriving.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -579,7 +581,8 @@ pub struct BootInfo {
 /// switcher, spawning the index actor and spawning the vault thread. If one
 /// fails, `choose_vault` answers `Err`. The front end then treats the window
 /// as having **no vault open**. Three rules then hold (task #103, on #90's
-/// implementation):
+/// implementation). `Err(VaultNotClosed)` is not such a failure: it comes before the
+/// emit, and the previous vault stays open (task #390).
 ///
 /// 1. **An `index://status` for the announced id may be emitted before the
 ///    `Err`, and may be delivered after it.** The index actor exists from
@@ -1991,8 +1994,9 @@ pub struct FlushAckArgs {
     /// The `attempt` from `app://closing`. An ack without it is for no attempt.
     #[serde(default)]
     pub attempt: u32,
-    /// `true` only if nothing typed is left unsaved: no buffer is dirty, in conflict, or
-    /// deleted on disk with unsaved text. An ack without it means "not saved".
+    /// `true` only if no buffer is dirty, in conflict or deleted on disk, and no save is
+    /// running. A note deleted on disk answers `false` also with nothing typed, because
+    /// the buffer may be the only copy. An ack without it means "not saved".
     #[serde(default)]
     pub saved: bool,
 }
