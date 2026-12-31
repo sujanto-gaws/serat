@@ -36,6 +36,7 @@ import { installNativeMenuPolicy } from "@/nativeMenu";
 import { describeCreateError, noteFileName, type CreateRequest } from "@/tree/createEntry";
 import { childPath } from "@/tree/treeModel";
 import { hydrateBuffer, schedulePaintMark } from "@/startup";
+import TypeWarningBar from "@/warnings/TypeWarningBar.vue";
 import { describeIndexCheckDetail, INDEX_CHECK_TEXT, useVaultStore } from "@/stores/vault";
 import { NEXT_THEME, THEME_LABELS, useThemeStore } from "@/stores/theme";
 import { CommandRegistry, COMMANDS_KEY, type Command } from "@/editor/commands";
@@ -76,6 +77,12 @@ const indexTitle = computed(() => [indexDescription.value, store.paintLine, stor
 const hydration = useHydrationStore();
 const onlineOnlyRef = ref<InstanceType<typeof OnlineOnlyPane> | null>(null);
 const viewerRef = ref<InstanceType<typeof ViewerHost> | null>(null);
+const warningsRef = ref<InstanceType<typeof TypeWarningBar> | null>(null);
+/** How long the warning bar waits for the paint mark at most. */
+const PAINT_WAIT_MS = 10_000;
+/** Settles with the first paint mark: the warning bar asks nothing before it (NFR-PRF-01). */
+let releaseAfterPaint: () => void;
+const firstPaintMarked = new Promise<void>((resolve) => (releaseAfterPaint = resolve));
 /** Unmounted: a listener that resolves late is released at once. */
 let disposed = false;
 const notLocalRef = ref<InstanceType<typeof NotLocalFiles> | null>(null);
@@ -1158,6 +1165,14 @@ function registerCommands(): Array<() => void> {
       unavailable: () => (store.refusedNames === null ? "Open a vault first" : store.refusedNames === 0 ? "Every name can be shown" : null),
       exec: () => void refusedRef.value?.open(),
     }),
+    // No default chord (type-warnings.md "The command"). Under the compare view the bar stays in sight; a viewer or
+    // the online-only pane hides it with the note, and there is then nothing to show.
+    commands.register({
+      id: "note.type-warnings",
+      name: "Show type warnings",
+      unavailable: () => (store.openNote === null || noteCover() === "replaced" ? COVER_REASON.replaced : null),
+      exec: () => void nextTick(() => void warningsRef.value?.show()),
+    }),
     commands.register({
       id: "vault.unread-notes",
       name: "Show notes Serat could not read",
@@ -1319,6 +1334,12 @@ onMounted(async () => {
   // is synchronous (the rAF pair is registered before this call returns); only
   // *waiting* on the promise it returns happens later, in `hydrateBuffer` below.
   const paintMark = schedulePaintMark(store);
+  // A mark that never settles must not leave the bar, and its command, waiting for good.
+  const paintWait = setTimeout(releaseAfterPaint, PAINT_WAIT_MS);
+  void paintMark.finally(() => {
+    clearTimeout(paintWait);
+    releaseAfterPaint();
+  });
   store.adoptBoot(window.__SERAT_BOOT__?.vault_id);
   store.setVaultRoot(window.__SERAT_BOOT__?.vault ?? null);
   bootRead.value = true;
@@ -1582,6 +1603,8 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         @open-note="(p: string) => openNote(p)"
         @reveal="treeRef?.focusTree()"
       />
+      <!-- The editor and, at its foot, what the note's type says of it (#370). -->
+      <div v-show="viewing === null && !noVault && !hydration.pane" class="note-pane">
       <CodeMirrorEditor
         v-show="viewing === null && !noVault && !hydration.pane"
         ref="editorRef"
@@ -1605,6 +1628,22 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         @unsafe-changed="onUnsafeChanged"
         @buffer-touched="bufferTouched += 1"
       />
+      <TypeWarningBar
+        ref="warningsRef"
+        :path="store.openNote"
+        :vault-id="store.vaultId"
+        :index-kind="store.indexState?.kind ?? null"
+        :dirty="editorDirty"
+        :base-hash="() => editorRef?.baseHash() ?? null"
+        :base-moved="store.baseHash"
+        :covered="viewing !== null || noVault || !!hydration.pane"
+        :quiet="() => noteCover() === 'compare'"
+        :after="firstPaintMarked"
+        :view="() => editorRef?.getView() ?? null"
+        @focus-editor="focusWhatIsOpen"
+        @say="(message: string) => store.setMark(message)"
+      />
+      </div>
     </div>
     <aside
       id="pane-context"
