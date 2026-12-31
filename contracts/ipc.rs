@@ -1292,13 +1292,15 @@ pub enum TypeCheck {
     /// (ADR-0021 decision 2). `warnings` can hold one `type_case`.
     Undeclared,
     /// Checked against the declaration in force, as far as the index could read both.
-    /// Two things give no warning of their own yet (architecture.md, open design
-    /// questions):
+    /// Two things give no warning of their own until task #379 (architecture.md, open
+    /// design questions):
     ///
-    /// * A frontmatter value the reader refuses: a map below the key, or a list with an
-    ///   item that is a map, a list or an unquoted `[[Link]]`. The key then counts as
-    ///   absent: `missing` if it is required, otherwise nothing. A block scalar (`|`,
-    ///   `>`) is read as that one character.
+    /// * A frontmatter value the reader refuses, for example a map below the key, or a
+    ///   list with an item that is a map or an unquoted `[[Link]]`. The key then counts
+    ///   as absent: `missing` if it is required, otherwise nothing.
+    /// * A frontmatter value that is read in part, for example one that continues on
+    ///   the next line, plain or quoted, or a block text (`|`, `>`). Only what is on
+    ///   the key's own line is checked.
     /// * An entry the type note declares wrongly. That field is not checked, and only
     ///   the type note says so (`type_note`).
     Checked,
