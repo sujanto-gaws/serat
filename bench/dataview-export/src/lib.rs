@@ -850,16 +850,24 @@ impl Spellings {
 fn leaks(map: &Map, judged: &Judgements, files: &[(String, PathBuf)]) -> Result<Checked> {
     // The names as they are now: a note may be newer than the export.
     let (now, warning) = names_now(map);
+    // `keep` is applied to each name by itself, before names that share a spelling
+    // are grouped: it must not silence another name through the group.
     let mut terms = Spellings::default();
+    let mut add = |name: &str| {
+        let forms = forms(name);
+        if !forms.iter().any(|form| judged.keep.contains(form)) {
+            terms.add(forms);
+        }
+    };
     for name in map.names.iter().chain(&now) {
-        terms.add(forms(name));
+        add(name);
         for word in words(name) {
-            terms.add(forms(&word));
+            add(&word);
         }
     }
     let originals = map.placeholders.forward.keys();
     for original in originals.chain(map.placeholders.comments.keys()) {
-        terms.add(forms(original));
+        add(original);
     }
     // A placeholder is not a finding, whatever it happens to contain.
     let mut ours: Vec<String> = map
@@ -891,10 +899,6 @@ fn leaks(map: &Map, judged: &Judgements, files: &[(String, PathBuf)]) -> Result<
     }
     let mut hits = Vec::new();
     for spellings in terms.groups.into_values() {
-        // One `keep` covers every spelling.
-        if spellings.iter().any(|form| judged.keep.contains(form)) {
-            continue;
-        }
         let mut hit = Hit {
             name: String::new(),
             files: BTreeSet::new(),

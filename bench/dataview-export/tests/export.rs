@@ -787,6 +787,26 @@ fn hide_and_keep_take_either_spelling_and_the_check_shows_one_hit() {
     }
 }
 
+/// The reviewer's inputs on #367 at 900d821: one `keep` silenced another note
+/// through a shared spelling.
+#[test]
+fn a_keep_does_not_silence_another_name_that_shares_a_spelling() {
+    let s = one("TABLE Baer-status, bar", &["Bär", "Karin Baer"]);
+    export(&s.vault, &s.out).expect("export");
+    judge(&s, "keep bar\n");
+    let Publish::Hits(checked) = publish(&s.out, &s.repo, None).expect("publish") else {
+        panic!("`Baer-status` still holds a word of `Karin Baer`");
+    };
+    assert!(names(&checked).contains("baer"), "{checked:?}");
+    assert!(found(&s, b"met Baer").contains("baer"));
+
+    let s = one("LIST", &["Müller", "Muller", "Mueller"]);
+    export(&s.vault, &s.out).expect("export");
+    judge(&s, "keep muller\n");
+    assert!(found(&s, b"Muller").is_empty());
+    assert!(found(&s, b"Mueller").contains("mueller"));
+}
+
 #[test]
 fn a_name_is_found_under_its_other_spellings() {
     let s = one(

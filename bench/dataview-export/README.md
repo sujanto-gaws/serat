@@ -132,7 +132,10 @@ there.
 - In an SQ file: do not edit it. Tell the test engineer the file number only, for
   example `q012.sq`, without the name.
 - Use `keep THE-TEXT` only if the word may be public everywhere, not just in the
-  file at hand.
+  file at hand. One `keep` covers every name that can be written as that text,
+  ignoring capitals and accents (`keep muller` covers `Müller` and `Muller`,
+  `keep soren` covers `Søren` and `Sören`), but not another name that only shares a
+  spelling with one of them (`Mueller` stays reported).
 
 ## What the search cannot see
 
