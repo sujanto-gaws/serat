@@ -14,8 +14,9 @@ const ORIGIN = "http://serat.test";
 /** `all`: every fact of the acceptance's "All of today's facts". `paged`: the same, with more online-only files
  * than one page holds. `notsaved`: the same, the write failing on
  * I/O. `clean`: index ready and the theme. `off`: `all` with the index unavailable (#394). `unread`: `all` with notes
- * Serat could not read as well (#402); `query`: a note with a query result. */
-type Scenario = "all" | "paged" | "notsaved" | "clean" | "off" | "unread" | "query" | "rows";
+ * Serat could not read as well (#402); `query`: a note with a query result. `bom`: a note that starts with a byte
+ * order mark, whose saves succeed (#428). */
+type Scenario = "all" | "paged" | "notsaved" | "clean" | "off" | "unread" | "query" | "rows" | "bom";
 
 /** Runs in the page before the bundle: the backend, as far as the strip needs it. */
 function mock(scenario: Scenario): void {
@@ -80,6 +81,7 @@ function mock(scenario: Scenario): void {
   if (scenario === "query") {
     Object.assign(answers.read_file as object, { text: 'line 1\n\n```sq\ntable owner from "bench"\n```\n\nline 2\n' });
   }
+  if (scenario === "bom") Object.assign(answers.read_file as object, { text: "\uFEFF# Title\n\nbody\n" });
   let id = 0;
   const callbacks = new Map<number, (event: unknown) => void>();
   const listeners = new Map<string, number[]>();
@@ -108,6 +110,11 @@ function mock(scenario: Scenario): void {
       }
       if (scenario === "rows" && command === "read_file" && (args as any).args.path === "Far.md") throw { kind: "not_local", path: "Far.md", size: 120 };
       if (scenario === "rows" && command === "hydrate") return new Promise(() => {});
+      if (scenario === "bom" && command === "save_patch") {
+        const saves = (w.__saves ||= []) as unknown[];
+        saves.push((args as any).args);
+        return { path: "Note.md", hash: `s${saves.length}`, mtime_ms: 0, bytes: 0 };
+      }
       if (command === "save_patch" || command === "write_file") {
         // A long system message: the not-saved panel then needs more than a short window has.
         throw scenario === "notsaved"
@@ -137,7 +144,7 @@ async function resize(page: Page, width: number, height = 720): Promise<void> {
   await settled(page);
 }
 
-async function open(page: Page, scenario: Scenario, width: number): Promise<void> {
+async function serve(page: Page, scenario: Scenario, width: number): Promise<void> {
   await page.route(`${ORIGIN}/**`, (route) => {
     const file = path.join(DIST, decodeURIComponent(new URL(route.request().url()).pathname));
     return route.fulfill({ path: fs.existsSync(file) && fs.statSync(file).isFile() ? file : path.join(DIST, "index.html") });
@@ -145,6 +152,10 @@ async function open(page: Page, scenario: Scenario, width: number): Promise<void
   await page.addInitScript(mock, scenario);
   await page.setViewportSize({ width, height: 720 });
   await page.goto(`${ORIGIN}/index.html`);
+}
+
+async function open(page: Page, scenario: Scenario, width: number): Promise<void> {
+  await serve(page, scenario, width);
   await expect(page.getByTestId(scenario === "off" ? "index-off-toggle" : "index-state")).toHaveAttribute("title", /usable/);
   if (scenario === "clean") return;
 
@@ -1777,3 +1788,154 @@ test("the palette stops greying when the compare view closes under it", async ({
   await expect(page.getByTestId("external-compare")).toHaveCount(0);
   await expect(row).not.toHaveClass(/unavailable/);
 });
+
+// #428 (FR-EDT-01, NFR-REL-01; ADR-0016 §1): a note that starts with a byte order mark. Real keys, real caret: the
+// patches the editor saves are applied here to the file as it was, as the backend would.
+test("a note with a byte order mark keeps it first, and the caret has one stop at its start", async ({ page }) => {
+  await serve(page, "bom", 1280);
+  const first = page.locator(".cm-line").first();
+  await expect(first).toContainText("Title");
+  let file = "\uFEFF# Title\n\nbody\n";
+  let applied = 0;
+  /** The file once everything typed so far is saved. */
+  const saved = async (): Promise<string> => {
+    await page.keyboard.press("Control+s");
+    await settled(page);
+    const saves = await page.evaluate(() => ((window as any).__saves ?? []) as { patches: any[] }[]);
+    for (const save of saves.slice(applied)) {
+      const lines = file.split("\n");
+      const offset = (at: { line: number; col: number }) => lines.slice(0, at.line).reduce((n, l) => n + l.length + 1, 0) + at.col;
+      for (const p of [...save.patches].reverse()) file = file.slice(0, offset(p.from)) + p.insert + file.slice(offset(p.to));
+    }
+    applied = saves.length;
+    return file;
+  };
+  const box = (await first.boundingBox())!;
+  // Left of the first character, then each way there is to the start.
+  await page.mouse.click(box.x + 1, box.y + box.height / 2);
+  await page.keyboard.type("A");
+  await expect.poll(saved).toBe("\uFEFFA# Title\n\nbody\n");
+  for (const [keys, typed] of [[["Control+Home"], "B"], [["Home", "ArrowLeft"], "C"], [["Home", "ArrowLeft", "ArrowRight"], "D"]] as const) {
+    for (const key of keys) await page.keyboard.press(key);
+    await page.keyboard.type(typed);
+  }
+  // `D` is one ArrowRight from the start: after `C`, not before it.
+  await expect.poll(saved).toBe("\uFEFFCDBA# Title\n\nbody\n");
+  await page.keyboard.press("Control+Home");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("Delete");
+  await expect.poll(saved).toBe("\uFEFFDBA# Title\n\nbody\n");
+  await page.keyboard.press("Control+a");
+  await page.keyboard.press("Control+x");
+  await expect.poll(saved).toBe("\uFEFF");
+  await page.keyboard.press("Control+v");
+  await expect.poll(saved).toBe("\uFEFFDBA# Title\n\nbody\n");
+  await page.keyboard.press("Control+a");
+  await page.keyboard.type("Z");
+  await expect.poll(saved).toBe("\uFEFFZ");
+  await page.keyboard.press("Control+z");
+  await page.keyboard.press("Control+y");
+  await expect.poll(saved).toBe("\uFEFFZ");
+  // A line cut and copied whole, the first one: the mark neither goes with it nor comes back twice.
+  await page.keyboard.press("Control+x");
+  await expect.poll(saved).toBe("\uFEFF");
+  await page.keyboard.press("Control+v");
+  await page.keyboard.press("Control+v");
+  const end = await saved();
+  expect(end.startsWith("\uFEFF")).toBe(true);
+  expect(end.lastIndexOf("\uFEFF")).toBe(0);
+});
+
+// #422 (FR-EDT-01, FR-VLT-05, NFR-REL-01, NFR-USE-01): what the compare view covers takes no key, and closing the
+// view gives the note its caret back. Real Tab order and real keys: jsdom does not know `inert`.
+const noteLines = (page: Page) => page.locator(".cm-line").evaluateAll((lines) => lines.slice(0, 6).map((l) => l.textContent));
+/** `note`, `notice` (the conflict card or its dot, under the view) or `elsewhere`. */
+const focusIsIn = (page: Page) =>
+  page.evaluate(() => {
+    const at = document.activeElement;
+    if (at?.closest(".cm-editor-host")) return "note";
+    return at?.closest(".serat-external-notice, .serat-external-dot") ? "notice" : "elsewhere";
+  });
+/** An external change over the line typed in: the card, whose Compare offers Keep mine and Take theirs. */
+const overlap = (page: Page) =>
+  page.evaluate(() =>
+    (window as any).__emit("note://external-change", {
+      kind: "changed", vault_id: "v1", path: "Note.md", base_hash: "h1", new_hash: "h2", whole: false,
+      edits: [{ from: { line: 0, col: 0 }, to: { line: 0, col: 4 }, insert: "THEIRS" }],
+    }),
+  );
+const COMPARES = {
+  "from the status strip": async (page: Page) => void (await page.getByTestId("blocked-compare").click()),
+  "from the notice on the note": async (page: Page) => {
+    await overlap(page);
+    await page.getByTestId("compare").click();
+  },
+};
+/** `line 3` with its first word selected. */
+async function selectInNote(page: Page): Promise<void> {
+  await page.locator(".cm-line").nth(2).click();
+  await page.keyboard.press("Home");
+  for (let i = 0; i < 4; i += 1) await page.keyboard.press("Shift+ArrowRight");
+}
+
+for (const [from, raise] of Object.entries(COMPARES)) {
+  test(`compare ${from}: Tab, Shift+Tab, typing and paste never reach the note, and Esc gives the selection back`, async ({ page }) => {
+    await open(page, "all", 1280);
+    await selectInNote(page);
+    await page.keyboard.press("Control+c"); // the clipboard holds `line`, for the pastes below
+    await raise(page);
+    const view = page.getByTestId("external-compare");
+    await expect(view).toBeFocused();
+    const before = await noteLines(page);
+    for (const key of ["Tab", "Shift+Tab"]) {
+      // Enough presses to go round the whole page from the view, so from every place in it.
+      for (let i = 0; i < 45; i += 1) {
+        await page.keyboard.press(key);
+        expect(await focusIsIn(page), `${key} ${i}`).toBe("elsewhere");
+        // Typed and pasted wherever that was; a field of its own may take it, the note never.
+        if (!(await page.evaluate(() => document.activeElement?.matches("button, a, [role=treeitem], [role=tree]")))) {
+          await page.keyboard.type("q");
+          await page.keyboard.press("Control+v");
+        }
+      }
+    }
+    expect(await noteLines(page)).toEqual(before);
+    await view.focus();
+    await page.keyboard.press("Escape");
+    await expect(view).toHaveCount(0);
+    await expect(page.locator(".cm-editor-host")).not.toHaveAttribute("inert");
+    await page.keyboard.type("Z");
+    await expect.poll(async () => (await noteLines(page))[2]).toBe("Z 3");
+  });
+}
+
+test("compare: Back to editor gives the caret back, and Take theirs leaves no cover either", async ({ page }) => {
+  await open(page, "all", 1280);
+  await page.locator(".cm-line").nth(2).click();
+  await page.keyboard.press("End");
+  await page.getByTestId("blocked-compare").click();
+  await page.getByTestId("compare-close").click();
+  await page.keyboard.type("Z");
+  await expect.poll(async () => (await noteLines(page))[2]).toBe("line 3Z");
+  await overlap(page);
+  await page.getByTestId("compare").click();
+  await page.getByTestId("compare-take-theirs").click();
+  await expect(page.getByTestId("external-compare")).toHaveCount(0);
+  await expect(page.locator(".cm-editor-host")).not.toHaveAttribute("inert");
+  await page.keyboard.type("Y");
+  await expect.poll(async () => (await noteLines(page)).join("\n")).toContain("Y");
+});
+
+for (const scheme of ["light", "dark"] as const) {
+  test(`compare, ${scheme}: opened by key the view has a name and a focus ring inside its edge`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await open(page, "all", 1280);
+    await page.getByTestId("blocked-compare").focus();
+    await page.keyboard.press("Enter");
+    const view = page.getByRole("region", { name: "Compare with the file on disk" });
+    await expect(view).toBeFocused();
+    await expect(view).toHaveCSS("outline-style", "solid");
+    await expect(view).toHaveCSS("outline-width", "2px");
+    await expect(view).toHaveCSS("outline-offset", "-2px");
+  });
+}
