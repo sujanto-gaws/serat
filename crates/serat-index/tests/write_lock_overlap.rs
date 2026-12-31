@@ -4,6 +4,7 @@
 mod support;
 
 use std::fs;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -12,6 +13,7 @@ use serat_core::{
     NoteKind, NoteMeta, VaultPath,
 };
 use serat_index::external::Reconciler;
+use serat_index::extraction::MAX_ATTEMPTS;
 use serat_index::{ExtractionQueue, IndexHandle, QueueOptions, rebuild, schema};
 use support::{DiskVault, LineParser};
 
@@ -269,7 +271,10 @@ fn closing_behind_a_rounds_flush_waits_for_one_timeout() {
 /// for that batch (#430).
 fn closes_after_one_timeout(submitted: Submitted, queue_command: impl FnOnce(&IndexHandle)) {
     queue_command(&submitted.handle);
-    // So that the command is queued before the close.
+    // So that the command is queued before the close. There is nothing to wait on for
+    // that: a command arriving after the close is refused at once, and the test then
+    // passes without testing anything. 200 ms is ample for a thread to send it, and the
+    // batch ahead of it is still waiting for seconds yet.
     std::thread::sleep(Duration::from_millis(200));
     let started = Instant::now();
     assert!(submitted.handle.close().is_err());
@@ -320,6 +325,7 @@ struct HeldExtractor {
     /// Whether it has been asked, and whether it may answer.
     state: Mutex<(bool, bool)>,
     changed: Condvar,
+    calls: AtomicUsize,
 }
 
 impl HeldExtractor {
@@ -350,6 +356,7 @@ impl AssetExtractor for HeldExtractor {
     fn extract(&self, _: &VaultPath, _: ContentHash) -> ExtractionOutcome {
         let mut state = self.state.lock().expect("state");
         state.0 = true;
+        self.calls.fetch_add(1, Ordering::SeqCst);
         self.changed.notify_all();
         drop(self.changed.wait_while(state, |state| !state.1));
         ExtractionOutcome::Unavailable
@@ -364,9 +371,11 @@ impl AssetExtractor for HeldExtractor {
     }
 }
 
-#[test]
-fn closing_behind_an_extraction_write_waits_for_one_timeout() {
-    let extractor = Arc::new(HeldExtractor::default());
+/// A batch held up, and behind it the queue's one asset, claimed and not yet answered.
+fn removal_submitted_with_an_extraction_in_flight(
+    extractor: &Arc<HeldExtractor>,
+    retry_after: Duration,
+) -> (Submitted, ExtractionQueue) {
     let mut queue = None;
     let submitted = removal_submitted_after(|handle| {
         handle
@@ -387,13 +396,82 @@ fn closing_behind_an_extraction_write_waits_for_one_timeout() {
                 handle.index_dir(),
                 handle.writer(),
                 extractor.clone(),
-                QueueOptions::default(),
+                QueueOptions {
+                    retry_after,
+                    ..QueueOptions::default()
+                },
             )
             .expect("queue"),
         );
         extractor.wait_until_asked();
     });
+    (submitted, queue.expect("queue"))
+}
+
+#[test]
+fn closing_behind_an_extraction_write_waits_for_one_timeout() {
+    let extractor = Arc::new(HeldExtractor::default());
+    let (submitted, queue) =
+        removal_submitted_with_an_extraction_in_flight(&extractor, Duration::from_secs(2));
     std::thread::sleep(Duration::from_secs(1));
     closes_after_one_timeout(submitted, |_| extractor.answer());
     drop(queue);
+}
+
+fn extract_state(index: &std::path::Path) -> String {
+    schema::open(&serat_index::index_path(index))
+        .expect("reader")
+        .query_row("SELECT extract_state FROM assets", [], |row| row.get(0))
+        .expect("state")
+}
+
+/// More tries than an asset is given, each of them behind the batch.
+fn wait_past_the_attempts(extractor: &HeldExtractor) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while extractor.calls.load(Ordering::SeqCst) < 2 * MAX_ATTEMPTS as usize {
+        let calls = extractor.calls.load(Ordering::SeqCst);
+        assert!(Instant::now() < deadline, "given up after {calls} tries");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A batch the writer cannot commit is no attempt on a file waiting behind it (#430).
+#[test]
+fn a_lock_that_outlasts_the_attempts_leaves_the_asset_to_be_extracted() {
+    let extractor = Arc::new(HeldExtractor::default());
+    let (submitted, queue) =
+        removal_submitted_with_an_extraction_in_flight(&extractor, Duration::from_millis(5));
+    extractor.answer();
+    wait_past_the_attempts(&extractor);
+    assert_eq!(extract_state(&submitted.index), "pending");
+    submitted.release.send(()).expect("release");
+    submitted.holder.join().expect("holder");
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while extract_state(&submitted.index) == "pending" {
+        assert!(
+            Instant::now() < deadline,
+            "the asset was not tried after the lock"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop(queue);
+    drop(submitted.handle);
+}
+
+#[test]
+fn closing_while_the_queue_is_paused_does_not_wait_out_the_busy_timeout() {
+    let extractor = Arc::new(HeldExtractor::default());
+    let (submitted, queue) =
+        removal_submitted_with_an_extraction_in_flight(&extractor, Duration::from_secs(2));
+    extractor.answer();
+    // Past the batch's first wait, so the queue has been turned away and is pausing.
+    std::thread::sleep(PAST_THE_BUSY_TIMEOUT);
+    let started = Instant::now();
+    queue.shutdown();
+    assert!(submitted.handle.close().is_err());
+    let took = started.elapsed();
+    submitted.release.send(()).expect("release");
+    submitted.holder.join().expect("holder");
+    assert!(took < Duration::from_secs(3), "closing took {took:?}");
 }

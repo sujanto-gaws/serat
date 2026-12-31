@@ -550,6 +550,31 @@ fn a_close_judges_idleness_after_the_claims_have_settled() {
     }
 }
 
+/// A write that fails for a reason of its own runs out of attempts, though SQLite
+/// reports it like any other error (#430).
+#[test]
+fn a_write_that_always_fails_for_one_asset_is_given_up() {
+    let rig = Rig::new();
+    let stub = Stub::new(1);
+    rig.put("a.pdf", 1);
+    rig.put("b.pdf", 2);
+    Connection::open(serat_index::index_path(rig.handle.index_dir()))
+        .expect("connection")
+        .execute_batch(
+            "CREATE TRIGGER refuse BEFORE UPDATE OF extract_state ON assets
+             WHEN new.extract_state = 'extracted'
+              AND new.note_id = (SELECT id FROM notes WHERE path = 'a.pdf')
+             BEGIN SELECT RAISE(ABORT, 'refused'); END",
+        )
+        .expect("trigger");
+    let queue = rig.start(&stub);
+    until("given up", || queue.is_idle());
+    assert_eq!(stub.calls("a.pdf"), MAX_ATTEMPTS as usize);
+    assert_eq!(rig.state("a.pdf"), "pending");
+    assert_eq!(rig.state("b.pdf"), "extracted");
+    queue.shutdown();
+}
+
 #[test]
 fn a_panicking_extractor_costs_bounded_attempts_and_one_pending_row() {
     let rig = Rig::new();
