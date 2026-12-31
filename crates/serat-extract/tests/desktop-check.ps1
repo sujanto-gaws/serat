@@ -25,21 +25,22 @@
 # (a mini dump in the crashing user's own %LOCALAPPDATA%\CrashDumps). Assume that it may,
 # for as long as the helper runs.
 #
-# -CrashControlOnly is the hosted job's part (ci.yml, windows-machine-checks): it runs
-# elevated already, and does the dump control and the confined crash only. It refuses to run
-# anywhere but on a GitHub-hosted runner.
+# Two switches are the hosted job's (ci.yml, windows-machine-checks). Its runner is elevated
+# already, and they refuse to run anywhere but on a GitHub-hosted one. -CrashControlOnly does
+# the dump control and the confined crash. -HostedHelperCheck starts the elevated helper as a
+# desktop run does and takes it through set-up, search, both signals and the undo, on the
+# real registry key and folders.
 
-param([switch] $CrashControlOnly)
+param([switch] $CrashControlOnly, [switch] $HostedHelperCheck)
 
 $ErrorActionPreference = "Stop"
 
-if ($CrashControlOnly -and -not ($env:GITHUB_ACTIONS -eq "true" -and $env:RUNNER_ENVIRONMENT -eq "github-hosted")) {
-    Write-Host "-CrashControlOnly changes the machine and runs only on a GitHub-hosted runner"
+if (($CrashControlOnly -or $HostedHelperCheck) -and -not ($env:GITHUB_ACTIONS -eq "true" -and $env:RUNNER_ENVIRONMENT -eq "github-hosted")) {
+    Write-Host "-CrashControlOnly and -HostedHelperCheck change the machine and run only on a GitHub-hosted runner"
     exit 1
 }
 
-# What this script and its elevated helper both run. The helper is given the text of it,
-# so it reads no file that a standard user could change.
+# What this script and its elevated helper both run. The helper is given the text of it.
 $common = {
     $werRoot = "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting"
     $dumpsKey = "$werRoot\LocalDumps"
@@ -214,19 +215,43 @@ function Get-Helper-Script([string] $source, [string] $dumpFolder, [string] $sea
         "`$SinceTicks = $($since.ToUniversalTime().Ticks)",
         "`$PlainSinceTicks = $($plainSince.ToUniversalTime().Ticks)"
     )
-    # Without indentation and comment lines, to keep the command line short. Neither block
-    # holds a string of more than one line.
-    $code = ($common.ToString() + "`n" + $helper.ToString()) -split "`n" |
-        ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith("#") }
-    return (@($inputs) + @($code)) -join "`n"
+    return (@($inputs) + $common.ToString() + $helper.ToString()) -join "`n"
 }
 
-# Throws if the prompt is declined or times out, with nothing changed.
-function Start-Helper([string] $script) {
-    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
+# The helper's text is far longer than a command line may be: Start-Process -Verb RunAs goes
+# through ShellExecuteEx, which may cut one at about 2,048 characters. So the text goes in a
+# file, which a standard user can change, and the command line carries its SHA-256. The
+# elevated process reads the bytes once, checks them and runs those same bytes, so a change
+# made to the file before or after is refused (exit code 3) or never seen. A folder only an
+# administrator can write would need a prompt of its own to be filled.
+function Get-Helper-Command([string] $file, [string] $hash) {
+    # No double quote and no cmdlet: nothing is looked up in a module path a user can set.
+    $stub = "`$ErrorActionPreference='Stop';" +
+        "`$b=[IO.File]::ReadAllBytes($(ConvertTo-Literal $file));" +
+        "`$h=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash(`$b)).Replace('-','');" +
+        "if(`$h -ne '$hash'){exit 3};" +
+        "& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString(`$b)))"
+    return "-NoProfile -NonInteractive -Command `"$stub`""
+}
+
+function Get-Hash([byte[]] $bytes) {
+    return [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($bytes)).Replace("-", "")
+}
+
+# Starts an elevated PowerShell with these arguments. Throws if the prompt is declined or
+# times out, with nothing changed.
+function Start-Elevated([string] $arguments) {
     $shell = Join-Path ([Environment]::SystemDirectory) "WindowsPowerShell\v1.0\powershell.exe"
-    Start-Process -FilePath $shell -Verb RunAs -WindowStyle Hidden `
-        -ArgumentList "-NoProfile -NonInteractive -EncodedCommand $encoded"
+    $length = $shell.Length + $arguments.Length + 3
+    if ($length -gt 2000) { throw "the helper's command line is $length characters, over 2000" }
+    Write-Host "helper: command line of $length characters"
+    Start-Process -FilePath $shell -Verb RunAs -WindowStyle Hidden -PassThru -ArgumentList $arguments
+}
+
+function Start-Helper([string] $script, [string] $file) {
+    $bytes = (New-Object Text.UTF8Encoding $false).GetBytes($script)
+    [IO.File]::WriteAllBytes($file, $bytes)
+    Start-Elevated (Get-Helper-Command $file (Get-Hash $bytes))
 }
 
 # One line for an elevated command prompt that undoes what the helper does.
@@ -363,6 +388,78 @@ function Show-Crash-Traces([datetime] $since, [string] $dumpFolder) {
         ForEach-Object { Write-Host "WER:   event $($_.ProviderName) $($_.Id)" }
 }
 
+# Waits up to $seconds for $done to say so.
+function Wait-Until([int] $seconds, [scriptblock] $done) {
+    for ($i = 0; $i -lt $seconds -and -not (& $done); $i++) { Start-Sleep -Seconds 1 }
+    return [bool] (& $done)
+}
+
+function Add-Check([bool] $held, [string] $what) {
+    if ($held) { Add-Result "PASS" $what } else { Add-Result "FAIL" $what }
+}
+
+# The hosted job's proof that the elevation path works: the desktop run's helper, started the
+# same way, on the real key and folders. The workers are stand-ins, which it only copies, and
+# the report it must find is one planted here. A prompt, which a hosted runner does not show,
+# would hold Start-Process until the job's time limit.
+function Test-Helper-Path([string] $dumpFolder) {
+    if ((Test-Path $installed) -or (Test-Path $probeKey)) { throw "$installed or $probeKey is there already" }
+    $hadDumpsKey = Test-Path $dumpsKey
+    $wer = Join-Path ([Environment]::GetFolderPath("CommonApplicationData")) "Microsoft\Windows\WER"
+    $marker = "SERATMARK" + [guid]::NewGuid().ToString("N")
+    $since = (Get-Date).AddSeconds(-1)
+    $source = Join-Path $work "workers of a user's"
+    New-Item -ItemType Directory -Path $source | Out-Null
+    foreach ($format in "pdf", "docx", "xlsx", "csv", "pptx", "epub", "eml") {
+        Set-Content -LiteralPath (Join-Path $source "serat-extract-$format.exe") -Value "stand-in"
+    }
+    $planted = Join-Path $wer "ReportQueue\AppCrash_probe.exe_serat-check-$id"
+    $search = Join-Path $work "search-now"
+    $done = Join-Path $work "undo-now"
+    $file = Join-Path $work "helper.ps1"
+    $helperProcess = $null
+    $undone = { -not (Test-Path $installed) -and -not (Test-Path $probeKey) -and (Test-Path $dumpsKey) -eq $hadDumpsKey }
+    try {
+        New-Item -ItemType Directory -Path $planted -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $planted "Report.wer") -Value $marker
+
+        Set-Content -LiteralPath $file -Value "exit 0"
+        $refused = Start-Elevated (Get-Helper-Command $file ("0" * 64))
+        $null = $refused.Handle
+        Add-Check ($refused.WaitForExit(60000) -and $refused.ExitCode -eq 3 -and (& $undone)) "a helper file that does not have its hash is not run"
+
+        $helperProcess = Start-Helper (Get-Helper-Script $source $dumpFolder $search $done $marker $since $since) $file
+        $null = $helperProcess.Handle
+        $ready = Join-Path $installed "ready"
+        $null = Wait-Until 120 { (Test-Path $ready) -or $helperProcess.HasExited }
+        if (-not (Test-Path $ready)) {
+            throw "no set-up; the helper $(if ($helperProcess.HasExited) { "ended with $($helperProcess.ExitCode)" } else { "is still running" })"
+        }
+        $set = Get-ItemProperty -Path $probeKey
+        Add-Check ($set.DumpFolder -eq $dumpFolder -and $set.DumpType -eq 2) "set-up: LocalDumps\probe.exe"
+        Add-Check (@(Get-ChildItem -Path $installed -Filter "*.exe").Count -eq 7) "set-up: seven files under Program Files"
+
+        New-Item -ItemType File -Path $search | Out-Null
+        $answerFile = Join-Path $installed "answer.txt"
+        $null = Wait-Until 300 { Test-Path $answerFile }
+        $answer = Read-Answer $answerFile
+        if (-not $answer) { throw "the helper gave no answer to the search" }
+        Get-Content -LiteralPath $answerFile | ForEach-Object { Write-Host "helper: $_" }
+        Add-Check (@($reportFolders | Where-Object { $answer[$_].Listed -eq 1 }).Count -eq 3) "search: the three report folders were listed"
+        Add-Check ($answer.ReportQueue.Holding -eq 1 -and $answer.ReportQueue.Reports -ge 1) "search: the planted report was found"
+        Add-Check (-not $helperProcess.HasExited) "the helper waits for the second signal"
+
+        New-Item -ItemType File -Path $done | Out-Null
+        Add-Check ($helperProcess.WaitForExit(120000) -and $helperProcess.ExitCode -eq 0) "the helper ended cleanly on the undo signal"
+        Add-Check (& $undone) "undo: the registry and Program Files are as before"
+    } finally {
+        New-Item -ItemType File -Path $done -Force | Out-Null
+        if ($helperProcess) { $null = $helperProcess.WaitForExit(120000) }
+        Remove-Item -LiteralPath $planted -Recurse -Force -ErrorAction SilentlyContinue
+        if (-not (& $undone)) { Add-Result "FAIL" "clean-up: $(Get-Undo-Command $hadDumpsKey $installed)" }
+    }
+}
+
 # Every file a crash may have been written to, changed since $since.
 function Get-Crash-Files([datetime] $since, [string] $dumpFolder) {
     $places = @(
@@ -475,7 +572,10 @@ try {
 
     Reset-Error-Mode
 
-    if ($CrashControlOnly) {
+    if ($HostedHelperCheck) {
+        if (-not $isElevated) { throw "-HostedHelperCheck needs an elevated shell" }
+        Test-Helper-Path $dumpFolder
+    } elseif ($CrashControlOnly) {
         if (-not $isElevated) { throw "-CrashControlOnly needs an elevated shell" }
         if (Test-Path $probeKey) { throw "$probeKey is there already" }
         $hadDumpsKey = Test-Path $dumpsKey
@@ -541,7 +641,8 @@ try {
             $asked = $false
             try {
                 $asked = $true
-                Start-Helper (Get-Helper-Script $user $dumpFolder $search $done $confined.Marker $confined.Since $plain.Since)
+                $text = Get-Helper-Script $user $dumpFolder $search $done $confined.Marker $confined.Since $plain.Since
+                $null = Start-Helper $text (Join-Path $work "helper.ps1")
                 $ready = Join-Path $installed "ready"
                 for ($i = 0; $i -lt 120 -and -not (Test-Path $ready); $i++) { Start-Sleep -Seconds 1 }
                 if (-not (Test-Path $ready)) { throw "the elevated set-up did not happen" }

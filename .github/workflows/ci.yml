@@ -168,6 +168,8 @@ jobs:
     name: Windows extraction, firewall off and crash reports
     if: github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
+    # A prompt nobody can answer, or a process that never ends, ends here.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -208,6 +210,13 @@ jobs:
         if: always() && runner.environment == 'github-hosted'
         shell: pwsh
         run: ./crates/serat-extract/tests/desktop-check.ps1 -CrashControlOnly
+      # The desktop check's elevation path, which only a real Windows can show: the helper
+      # started with Start-Process -Verb RunAs, its set-up, search, signals and undo.
+      - name: Windows extraction desktop-check helper
+        if: always() && runner.environment == 'github-hosted'
+        timeout-minutes: 10
+        shell: pwsh
+        run: ./crates/serat-extract/tests/desktop-check.ps1 -HostedHelperCheck
 
   # Task #77: the Windows-only code compiles, from Linux, under the same `-D warnings`. A
   # `cfg(windows)` body is otherwise first compiled on the Windows runner; this found two
