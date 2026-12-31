@@ -41,7 +41,7 @@ The table lives in `bench/budget/src/lib.rs`, next to the requirement each numbe
 
 NFR-PRF-01 is one requirement with two marks on one timeline, so one job asserts both and reports both. "Cold start failed" without saying which half is a bug report nobody can act on.
 
-**The tag rows of `p2-query` (task #347).** On `main` two of them are over 100 ms p95: four tags by `or`, and open tasks filtered by `note.file.tags has`. The misses come from the query shape, not from the tag density of the variant: the code review of #347 cut the probabilities of inline tags, `#hot` and unresolved links to 2% of their values (not to 2% of the notes) and both stayed over.
+**The tag rows of `p2-query` (task #347).** Without the tag index (`main` before #343 merged) two of them were over 100 ms p95: four tags by `or`, and open tasks filtered by `note.file.tags has`. The misses come from the query shape, not from the tag density of the variant: the code review of #347 cut the probabilities of inline tags, `#hot` and unresolved links to 2% of their values (not to 2% of the notes) and both stayed over. These are not figures for the tree with `ix_links_tag`.
 
 ### Two thresholds, not one
 
@@ -368,6 +368,15 @@ The save interval is `AppState::write_file` (atomic write with `sync_all`, parse
 Why the segment count and not a page-write count: SQLite exposes no per-commit page count through rusqlite without a hook on the product writer, and the segment count is the signal #183 and `p1-save-tail` already use, so the two jobs say the same thing. Its limit: a merge that is still running at the end of the window is not seen until it commits, so a sample that overlaps only the start of a merge is missed; the slow-commit tag covers that case but is **saturated on a back-to-back burst** (the writer's turn lasts while the queue is non-empty; about 99% of samples carry it on Linux) and does not discriminate by itself.
 
 **The tag index (task #343, ADR-0022 Amendment 5).** `p2-tag-save` makes paired saves through the real writer into one index with `ix_links_tag` and one without, for notes with 10, 50 and 200 inline tags and the two hub notes, and prints WAL frames, bytes, p50 and p95, and PASS or MISS for each part of the amendment's Windows condition, on the 200-tag note in three sittings. The amendment's condition starts from an empty tag index; a second report, judged by nothing, saves the tagged notes into the tagged variant of the vault. It prints every save over 50 ms with its time split. The WAL is truncated, with a sync, before each timed save; a further unjudged set of the 200-tag note, which is not the amendment's condition, truncates only before each sitting. It is report-only: a step of the `prf03-save-to-index` job, after the asserted measurement.
+
+**The save condition was missed, and the index merged (owner, 2026-12-31, #362).** The condition (ADR-0022 Amendment 5, *Before merge*, item 4) asks, among other things, that every sitting's p95 with the index is at or below 50 ms for the 200-tag note. The owner decided to merge the tag index (#343) and the tag test (#347) although it was missed, and to record both misses. Hosted windows-latest, p95 per sitting in ms:
+
+| Run | Result | With the index | Without |
+|---|---|---|---|
+| 52826174913 | pass | 24.3 / 17.3 / 16.9 | 28.4 / 17.2 / 17.0 |
+| 52826203772 | **miss** (the job later timed out near its end) | 64.77 / 24.73 / 24.23 | 68.14 / 21.96 / 23.26 |
+| 52847591229 | **miss** | 52.16 / 28.78 / 34.93 | 52.48 / 27.67 / 33.68 |
+| 52833725742 | void: the method was changed and distorted the figures | not used | not used |
 
 Report lines (and `save_tags` in `bench/out/budgets/prf03-save-to-index.json`): one `tag split` line per flag (nearest-rank p95 with and without, n per class, the ratio; no ratio when a class is empty), a `tag source` line (checkpoint runs, idle starts deferred to work in flight, idle wake-ups skipped below the frame floor (`save_checkpointer_floor_skips`, #199), FTS5 probe failures), and an `over limit` line followed by every sample above the budget's limit with all three flags. A report from a binary that does not send the tags prints none of this; a tag array whose length differs from `save_submitted_ms` is refused by name.
 
