@@ -6,8 +6,8 @@
  * set with `save_patch` and then calls `flush_ack`, once per `attempt`. `save_patch`
  * and `write_file` are accepted while the vault is open.
  *
- * A vault switch emits it whenever a vault is open, and the editor answers also when it
- * holds no note. Closing the window emits it only when a note is registered as open.
+ * A vault switch and a window close emit it whenever a vault is open, and the editor
+ * answers also when it holds no note (tasks #390, #391).
  *
  * What the ack decides depends on why the vault is closing (architecture §3.1.1 item
  * 6, task #390):

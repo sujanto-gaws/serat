@@ -328,6 +328,7 @@ impl<S: StatusSink> StatusPublisher<S> {
             index_check_problems: self.check_problems(),
             not_local: self.not_local(),
             extraction: self.extraction(),
+            root: None,
         }
     }
 
@@ -502,6 +503,7 @@ impl<S: StatusSink> StatusPublisher<S> {
                 index_check_problems: self.check_problems(),
                 not_local: self.not_local(),
                 extraction: self.extraction(),
+                root: None,
             }
         };
 

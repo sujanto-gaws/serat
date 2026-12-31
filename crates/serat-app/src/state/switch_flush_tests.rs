@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use super::{AppState, OpenHooks};
 use crate::cli::Boot;
 use crate::ipc::{
-    AppClosing, ClosingCancelled, FlushAckArgs, IndexState, IpcError, NoteBufferArgs,
+    AppClosing, ClosingCancelled, FlushAckArgs, IndexState, IndexStatus, IpcError, NoteBufferArgs,
     OpenVaultArgs, Patch, Pos, ReadFileArgs, SavePatchArgs,
 };
 use crate::settings::Settings;
@@ -515,4 +515,88 @@ fn the_cancelled_event_and_the_ack_have_the_contracts_json() {
         serde_json::to_value(IpcError::VaultNotClosed).expect("json"),
         serde_json::json!({ "kind": "vault_not_closed" })
     );
+}
+
+// Task #391: what a reloaded page asks.
+#[test]
+fn index_status_names_the_open_vault_and_the_event_does_not() {
+    let switch = Switch::new(LONG, Editor::Says(true));
+    let events: Arc<Mutex<Vec<IndexStatus>>> = Arc::default();
+    let sink = Arc::clone(&events);
+    switch
+        .state
+        .events
+        .install(move |status| sink.lock().expect("events").push(status.clone()));
+    switch.choose_b().expect("switched");
+    let asked = switch.state.index_status();
+    assert_eq!(Some(asked.vault_id.clone()), switch.state.vault_id());
+    assert_ne!(asked.vault_id, switch.a_id);
+    let root = switch.state.vault_root().expect("open");
+    assert_eq!(asked.root, Some(root.display().to_string()));
+    let events = events.lock().expect("events").clone();
+    assert!(!events.is_empty());
+    assert!(events.iter().all(|s| s.root.is_none()), "{events:?}");
+
+    switch.state.close_vault();
+    let none = switch.state.index_status();
+    assert_eq!((none.vault_id.as_str(), none.root), ("", None));
+    let json = serde_json::to_value(switch.state.index_status()).expect("json");
+    assert!(json.get("root").is_none(), "{json}");
+}
+
+// Task #391: the index can send its last status before the vault is installed.
+#[test]
+fn a_status_is_sent_after_the_install_for_which_index_status_names_the_vault() {
+    let dir = vault("n.md");
+    let (ready_tx, ready) = channel::<String>();
+    let ready = Mutex::new(ready);
+    let held: Arc<Mutex<Option<String>>> = Arc::default();
+    let holding = Arc::clone(&held);
+    let mut state = AppState::with_settings(
+        Arc::new(Startup::begin()),
+        Boot::default(),
+        Settings::default(),
+    )
+    .with_walk_gate(Duration::ZERO);
+    state.hooks = OpenHooks {
+        // Hold the install until the index has said it is ready.
+        before_install: Some(Arc::new(move || {
+            let id = ready
+                .lock()
+                .expect("ready")
+                .recv_timeout(Duration::from_secs(30))
+                .expect("Ready");
+            // Past the publisher's throttle, so nothing is still owed.
+            std::thread::sleep(Duration::from_millis(300));
+            *holding.lock().expect("held") = Some(id);
+        })),
+        ..OpenHooks::default()
+    };
+    let state = Arc::new(state);
+    let named = Arc::new(AtomicBool::new(false));
+    let (seen, asker, install_held) = (
+        Arc::clone(&named),
+        Arc::downgrade(&state),
+        Arc::clone(&held),
+    );
+    let ready_tx = Mutex::new(ready_tx);
+    state.events.install(move |status| {
+        if matches!(status.state, IndexState::Ready { .. }) {
+            let _ = ready_tx.lock().expect("tx").send(status.vault_id.clone());
+        }
+        // Only what is sent once the hold has ended is asked about.
+        let held = install_held.lock().expect("held").clone();
+        if held.as_deref() == Some(status.vault_id.as_str())
+            && let Some(state) = asker.upgrade()
+            && state.index_status().vault_id == status.vault_id
+        {
+            seen.store(true, Ordering::SeqCst);
+        }
+    });
+    let opened = state.open_vault(args(dir.path())).expect("open");
+    wait_until("a status that names the vault", || {
+        named.load(Ordering::SeqCst)
+    });
+    assert_eq!(state.index_status().vault_id, opened.vault_id);
+    state.close_vault();
 }

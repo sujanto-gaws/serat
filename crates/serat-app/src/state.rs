@@ -509,6 +509,9 @@ pub(crate) struct OpenHooks {
     /// testable end to end on any runner.
     #[cfg(test)]
     pub(crate) platform: Option<serat_core::Platform>,
+    /// Runs right before the opened vault is installed, on the opening thread.
+    #[cfg(test)]
+    pub(crate) before_install: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Paths the opened vault treats as online-only (ADR-0018 C9).
     #[cfg(test)]
     pub(crate) not_local: Option<Marked>,
@@ -1519,6 +1522,12 @@ impl AppState {
         // the actor had at this moment rather than one that raced it.
         let index_state = publisher.status().state;
 
+        #[cfg(test)]
+        if let Some(hook) = &self.hooks.before_install {
+            hook();
+        }
+
+        let installed = Arc::clone(&publisher);
         let previous = self.open_lock_mut().replace(OpenVault {
             vault,
             publisher,
@@ -1541,6 +1550,9 @@ impl AppState {
             previous.shut_down(&self.detached);
         }
         attempt.commit();
+        // Every status so far may have been sent while `index_status` still answered
+        // with no vault: one more, after which it names this one (task #391).
+        installed.re_emit();
         self.record_last_vault(&root);
 
         Ok(VaultOpened {
@@ -1864,7 +1876,10 @@ impl AppState {
     #[must_use]
     pub fn index_status(&self) -> IndexStatus {
         match self.open_lock().as_ref() {
-            Some(open) => open.publisher.status(),
+            Some(open) => IndexStatus {
+                root: Some(open.vault.root().display().to_string()),
+                ..open.publisher.status()
+            },
             None => IndexStatus {
                 vault_id: String::new(),
                 state: IndexState::Opening { reason: None },
@@ -1874,6 +1889,7 @@ impl AppState {
                 index_check_problems: None,
                 not_local: None,
                 extraction: None,
+                root: None,
             },
         }
     }
@@ -3780,13 +3796,20 @@ mod tests {
             )
             .expect("open");
 
+        // The status sent after the install may still say `Opening`, before or after
+        // the actor's own.
+        let actors = || {
+            let mut seen = seen.lock().expect("not poisoned").clone();
+            seen.retain(|state| !matches!(state, IndexState::Opening { .. }));
+            seen
+        };
         for _ in 0..200 {
-            if seen.lock().expect("not poisoned").len() >= 2 {
+            if matches!(actors().last(), Some(IndexState::Ready { .. })) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        let seen = seen.lock().expect("not poisoned").clone();
+        let seen = actors();
         assert!(
             matches!(seen.first(), Some(IndexState::Rebuilding { .. })),
             "{seen:?}"

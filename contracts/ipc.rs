@@ -426,6 +426,14 @@ pub struct IndexStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub extraction: Option<ExtractionStatus>,
+    /// The open vault's root, in `VaultOpened::root`'s form. Filled in the answer of the
+    /// `index_status` command only, never in the event (task #391): a page that was
+    /// reloaded learns from it which vault is open. Absent with no vault open.
+    /// `serat-app` also sends the status once more right after it has installed a
+    /// vault, so there is always an event after which the command names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub root: Option<String>,
 }
 
 /// The most refused names the log holds, the status counts and `refused_names`
