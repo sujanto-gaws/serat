@@ -15,7 +15,7 @@ Rule E0 (header of `tests/measure.ts`; selected empirically from `record/`): for
 - **Warm-up: none** (`warm-up 0` is printed); every key counts.
 - Event Timing is Chromium/WebView2 only and `duration` is rounded to 8 ms. Headless Chromium output is labelled "not gate-eligible".
 
-## Structure (five Playwright projects, workers 1)
+## Structure (Playwright projects, workers 1)
 
 | Project | File | Contents |
 |---|---|---|
@@ -41,6 +41,7 @@ npm ci                             # Chromium is pre-provisioned at /opt/pw-brow
 npx playwright test --project=subject    # THE GATE: unit, then controls, then subject; a failing control skips the subject
 npx playwright test --project=controls   # unit + controls only
 npm test                                  # bare: runs all three projects in the same order
+npx playwright test --project=theme       # task #369: theme-switch cost and first-frame ground, about 30 s, report only
 ```
 
 `--no-deps` skips the controls; never use it for a gated run (a `-g` filter does not bypass them). The subject needs a bench build:
