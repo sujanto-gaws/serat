@@ -98,7 +98,7 @@ It calls `retry_index` with the vault id, which starts the index again inside th
 - **Accepted.** The panel closes. The note, its text, undo history and scroll position stay. Focus stays where it is, unless it was on either `Try again` or in the panel: then it goes to the editor, or to the workspace when no note is open, never to `<body>`.
 - **While it runs.** From the press until the state leaves `Unavailable` or the call is rejected, the pressed button reads `Trying again…`, is `aria-disabled` and keeps focus, and a second press does nothing. The index state then takes the item's place, with its ordinary opening and rebuilding words, so there is nothing left to press. No spinner, overlay or message of its own.
 - **Fails again.** The item returns with the `still off` words and is announced again. The panel stays closed, because a try can take a minute and the user may be typing. A vault folder that has gone ends here too. The mark is forgotten when the index is `Ready` or another vault is opened.
-- **Not accepted** (`VaultNotFound`: the vault has been closed or changed). Nothing on the page changes, and no message is shown.
+- **Not accepted** (`VaultNotFound`: the vault has been closed or changed; or an error because the folder is not there, *The vault folder cannot be used*). No message is shown.
 
 **Keyboard and screen reader.** `Tab` reaches the first button in the index state's place and then `Try again`. `Enter` or `Space` on the first opens the panel, where `Tab` goes to its `Try again` and `Esc` returns to the first button. Palette command `Try the search index again` (`vault.retry-index`), no default binding, always listed. It does what the button does, and focus returns to where the palette was opened from. It is unavailable with `Search is not off` when the index is `Ready`, `The index is already being opened` while it is opening or rebuilding, and `Open a vault first` with no vault.
 
@@ -122,7 +122,7 @@ At `Ready` they refresh by themselves: no key, press or edit is needed.
 
 ## The vault folder cannot be used (#399)
 
-Serves: NFR-USE-02, NFR-REL-01, FR-VLT-04, FR-EDT-01. Behaviour: architecture.md §3.4, *When the vault folder goes away while the vault is open*. It is told by `IndexStatus.vault_folder`: `missing`, `not_answering` or `not_recognised`.
+Serves: NFR-USE-02, NFR-REL-01, FR-VLT-04, FR-EDT-01. Behaviour: architecture.md §3.4, *When the vault folder goes away while the vault is open*. It is told by `IndexStatus.vault_folder`: `missing`, `not_answering` or `not_recognised`. All of this section is the second of the ruling's two cuts, except *With only the first cut* at its end. Nothing is built before the owner's answer (plan §8, D1).
 
 **It comes first.** While `vault_folder` is set, its item takes the index state's place. `Search is off; your notes are not affected` must not show, and neither may its `Try again`, its `still off` words, `Index check found problems` or an index opening or rebuilding line. The extraction fact is hidden. The not-saved line of #374 (`screens/editor.md`, *The not-saved line*) keeps its own place beside it.
 
@@ -138,13 +138,36 @@ Serves: NFR-USE-02, NFR-REL-01, FR-VLT-04, FR-EDT-01. Behaviour: architecture.md
 
 | `vault_folder` | What happened | What to do |
 |---|---|---|
-| `missing` | `Serat cannot find the folder “<name>”. What you type stays in this window and is not on disk.` | `Reconnect the drive, or put the folder back where it was. Serat then carries on by itself and saves. If the note changed somewhere else meanwhile, Serat asks you first.` |
-| `not_answering` | `The drive or network that holds “<name>” is not answering. What you type stays in this window and is not on disk.` | `Check the drive's cable or the network connection. Serat carries on by itself when the folder answers, and saves. If the note changed somewhere else meanwhile, Serat asks you first.` |
-| `not_recognised` | `There is a folder where “<name>” was, but Serat cannot tell that it is this vault, so it reads and writes nothing in it. What you type stays in this window and is not on disk.` | `If your drive is not connected, connect it, and Serat carries on by itself. If this folder is your vault, open the vault again. If something is not saved, first copy it to another app, then close Serat, start it and open the vault: Serat will not switch away from an unsaved note.` |
+| `missing` | `Serat cannot find the folder “<name>”. What you type stays in this window and is not on disk.` | `Reconnect the drive, or put the folder back where it was. Serat then carries on by itself and saves. Changes made elsewhere in a note are merged with yours. Serat asks you where both changed the same place, or where the file has gone back to an older text.` |
+| `not_answering` | `The drive or network that holds “<name>” is not answering. What you type stays in this window and is not on disk.` | `Check the drive's cable or the network connection. Serat carries on by itself when the folder answers, and saves. Changes made elsewhere in a note are merged with yours. Serat asks you where both changed the same place, or where the file has gone back to an older text.` |
+| `not_recognised` | `There is a folder where “<name>” was, but Serat cannot tell that it is this vault, so it reads and writes nothing in it. What you type stays in this window and is not on disk.` | `If your drive is not connected, connect it, and Serat carries on by itself.` Then *This is my vault*, below |
 
-After the table, in every state, on its own line in `text-primary`: `Do not close Serat while something is not saved: closing discards it. To be safe, copy it to another app.` For `not_recognised` it is left out, because its own text says when to close.
+After the table, in every state, on its own line in `text-primary`: `Do not close Serat while something is not saved: closing discards it. To be safe, copy it to another app.`
 
-`missing` and `not_answering` have no button. `not_recognised` has `Open vault…`, secondary, at least 24px high, which runs `vault.open`. With an unsaved note it is refused as any switch is (#390).
+`missing` and `not_answering` have no button. `not_recognised` has these, each secondary and at least 24px high:
+
+| The open note | Buttons |
+|---|---|
+| None | `Open vault…`, which runs `vault.open` |
+| Saved | `This is my vault` and `Open vault…` |
+| Not saved | `This is my vault`. A switch would be refused (#390) |
+
+### This is my vault
+
+It calls `accept_vault_folder` with the vault id. Above the button, in the panel, in `text-primary`:
+
+| Part | Words |
+|---|---|
+| Where to look, the one place a full path is shown | `Folder: <path of the vault folder>`, under the file-name rule, inside `<bdi>`, wrapping and selectable |
+| What the press does | `If this folder is your vault, you can tell Serat so. Serat then saves here again, creates new notes here and rebuilds its search index here.` |
+| The risk | `Serat cannot check this. If it is another drive, or a copy of your vault, your changes go there and not into your vault, and its notes can be merged with what is on screen. Look in the folder first. If you are not sure, do not press: connect your drive, or copy your text to another app.` |
+
+It is in the panel only, with no palette command and no key of its own, so that it is not pressed without these words in view. It never has the focus when the panel opens. There is no second confirmation.
+
+- **While it runs** the button reads `Checking…`, is `aria-disabled` and keeps focus. A second press does nothing.
+- **Accepted.** The folder counts as back (*The folder is back*, below). Each save still needs its base.
+- **Refused** (`NotFound`: the open note is not in that folder). The panel stays. This line comes above the buttons, is announced once, and goes when the panel closes: `Serat did not accept this folder: <path> is not in it. Nothing was written. Connect the right drive, or copy your text to another app.` `<path>` is the note's, under the file-name rule. The button can be pressed again.
+- **`VaultNotFound`:** nothing on the page changes.
 
 **The folder is back.** No words on screen: the item goes, the ordinary opening and rebuilding words return, and the not-saved line goes when the text is saved. An open panel closes, and focus that was in it goes to the editor, or to the workspace when no note is open. One thing is added for a screen reader, which hears nothing when an item disappears: `The vault folder is back.`, once, politely. It does not say that anything is saved.
 
@@ -159,7 +182,21 @@ After the table, in every state, on its own line in `text-primary`: `Do not clos
 
 The tree keeps its last listing and is not greyed. The palette command `Try the search index again` is unavailable with `The vault folder cannot be used`.
 
+**A press on `Try again` that comes before the status** is answered with an error. The button reads `Try again` once more, the `still off` mark is dropped and no message is shown. The folder's item replaces it when the status arrives, and takes the focus if the button had it.
+
 **Keyboard, speech, narrow.** `Tab` reaches the button in the index state's place, `Enter` or `Space` opens the panel, `Esc` returns to the button. Entering a state, or moving from one to another, is announced once, politely, with the strip words. Below `layout.breakpoint-compact` the button reads `Cannot save` in all three states and is never cut; the panel spans the window. Above it the words are cut by ellipsis when room runs out, and `What to do` is never cut.
+
+### With only the first cut
+
+No write lands in the wrong place, and there is no new screen: no folder item, panel or button. The strip's index item is what it was. The failures show in messages that exist, with `the vault folder is not there` as the system's message.
+
+| Failure | On screen with #374 built | Reads rightly? |
+|---|---|---|
+| A save | `not saved: the system would not write the file`, and in the panel `System message: the vault folder is not there` | No. The system did not refuse, and the reason is out of sight |
+| A new note | `Could not create the note: the vault folder is not there` | Yes. No change |
+| A new folder | `Could not create the folder: the vault folder is not there` | Yes. No change |
+
+**Proposed for the save, and needs the editor part** (the save path: `app/src/save`): when an `io` failure's message is exactly `the vault folder is not there`, the line is `not saved: the vault folder is not there`, with no `System message:` line. The second cut takes its reason from `vault_folder` instead. Without #374 the line prints the error as data, `the vault folder is not there` included, which #374 replaces.
 
 ## Extraction off or unavailable (#294, renderer #261)
 
