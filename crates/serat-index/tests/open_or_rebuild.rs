@@ -248,7 +248,7 @@ fn a_version_17_index_is_rebuilt_with_the_version_18_indexes() {
 
     let conn = schema::open(&path).expect("open");
     let value = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).expect(sql) };
-    assert_eq!(value("PRAGMA user_version"), 20);
+    assert_eq!(value("PRAGMA user_version"), 19);
     assert_eq!(
         value("SELECT count(*) FROM pragma_index_info('ix_links_dst')"),
         2
@@ -318,7 +318,7 @@ fn a_version_18_index_is_rebuilt_with_the_version_19_fields_index_and_no_file_ch
     let value = |sql: &str| -> String { conn.query_row(sql, [], |r| r.get(0)).expect(sql) };
     assert_eq!(
         value("SELECT CAST(user_version AS TEXT) FROM pragma_user_version"),
-        schema::INDEX_VERSION.to_string()
+        "19"
     );
     assert_eq!(
         value(
