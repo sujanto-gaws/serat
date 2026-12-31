@@ -20,17 +20,17 @@ status: adopted — owner "go" 2026-12-25 with D1–D7 decided as recommended (m
 
 ## 2. Scope: the PRD's P2 items
 
-The PRD tags 43 requirements P2: 30 Must, 12 Should, 1 Could. By area:
+The PRD (v1.23) tags 47 requirements P2: 33 Must, 13 Should, 1 Could. At kickoff it was 43; FR-BIN-20 was added later, and the owner moved FR-STR-12, FR-LNS-05 and FR-LNS-06 in from P3 (2026-12-31, #362). By area:
 
 | Area | Must | Should / Could | Gate clause served |
 |---|---|---|---|
-| STR structure and query | FR-STR-01 type notes, FR-STR-02 schema registry, FR-STR-04 inline field indexing, FR-STR-05 typed values, FR-STR-06 SQ, FR-STR-07 static type checking, FR-STR-08 single-statement compilation, FR-STR-09 no code execution, FR-STR-10 embedded query blocks | — | Dataview parity |
+| STR structure and query | FR-STR-01 type notes, FR-STR-02 schema registry, FR-STR-04 inline field indexing, FR-STR-05 typed values, FR-STR-06 SQ, FR-STR-07 static type checking, FR-STR-08 single-statement compilation, FR-STR-09 no code execution, FR-STR-10 embedded query blocks, FR-STR-12 rollups across links | — | Dataview parity |
 | VIW views and write-back | FR-VIW-01 table view, FR-VIW-05 editable cells, FR-VIW-06 field-scoped patching, FR-VIW-07 stale range guard | FR-VIW-08 field creation order | Hostile cell edit |
-| BIN binaries | FR-BIN-04 queryable, FR-BIN-05 extraction, FR-BIN-06 locators, FR-BIN-07 out-of-process, FR-BIN-08 cache, FR-BIN-09 never blocks, FR-BIN-10 graceful absence, FR-BIN-19 never rewritten | FR-BIN-13 Office rendering, FR-BIN-14 sheet view | Phrase inside a PDF |
+| BIN binaries | FR-BIN-04 queryable, FR-BIN-05 extraction, FR-BIN-06 locators, FR-BIN-07 out-of-process, FR-BIN-08 cache, FR-BIN-09 never blocks, FR-BIN-10 graceful absence, FR-BIN-19 never rewritten | FR-BIN-13 Office rendering, FR-BIN-14 sheet view, FR-BIN-20 sheet rows as records | Phrase inside a PDF |
 | NAV | FR-NAV-08 search over extracted content | FR-NAV-03 scoping, FR-NAV-05 unlinked mentions | Phrase inside a PDF |
 | EDT | FR-EDT-05 inline field assistance, FR-EDT-08 unified undo | FR-EDT-04 block references, FR-EDT-06 slash commands, FR-EDT-09 split panes and tabs | Hostile cell edit (EDT-08) |
 | VLT | FR-VLT-06 write-echo suppression, FR-VLT-12 online-only files | — | Hostile cell edit (VLT-06) |
-| LNS / PLT | — | FR-LNS-08 typed templates, FR-LNS-09 daily notes (Could), FR-PLT-05 settings as readable files | — |
+| LNS / PLT | FR-LNS-05 task parsing, FR-LNS-06 task aggregation | FR-LNS-08 typed templates, FR-LNS-09 daily notes (Could), FR-PLT-05 settings as readable files | Dataview parity (LNS-05, LNS-06) |
 | NFR | NFR-PRF-05 query latency, NFR-SEC-03 sandboxed extraction, NFR-REL-03 failure isolation, NFR-MNT-03 property-tested patcher | NFR-PRF-09 extraction budget, NFR-USE-03 light and dark themes | all three |
 
 Constraints that P2 touches most: **C-03** (no JavaScript in the query path, one SQL statement, ADR-0010), **C-04** (writes patch byte ranges, ADR-0008), **C-01** (type notes, inline fields and `sq` blocks are plain Markdown a vault without Serat still reads), **C-02** (type registry, typed values and extraction cache are rebuildable or live outside `.serat/` by content hash). Dataview's JavaScript queries (`dataviewjs`) are outside SQ by C-03; the gate clause is read as "every Dataview query", not every `dataviewjs` block (§8, D3).
