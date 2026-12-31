@@ -80,7 +80,7 @@ A file the vault cannot turn into a vault path (a NUL byte, a `..` segment, a li
 
 ### The list (anchored, non-modal panel)
 
-Opens above the strip at its left edge, width 440px (max 90vw), `max-height` 50vh, `bg-overlay`, 1px `border-hairline`, `radius.md`, `elevation.overlay`, anchored to the button as a non-modal notice (components.md §5). Below `breakpoint-compact` it is a full-width sheet above the strip, `max-height` 60vh. Open/close 160ms (`motion.duration.panel`): opacity and a 4px rise; opacity only under `prefers-reduced-motion`.
+Opens above the strip at its button's left edge, kept inside the window (`index-state-copy.md`, *The strip when crowded*), width 440px (max 90vw), `max-height` 50vh, `bg-overlay`, 1px `border-hairline`, `radius.md`, `elevation.overlay`, anchored to the button as a non-modal notice (components.md §5). Below `breakpoint-compact` it is a full-width sheet above the strip, `max-height` 60vh. Open/close 160ms (`motion.duration.panel`): opacity and a 4px rise; opacity only under `prefers-reduced-motion`.
 
 ```
 ┌ Names not shown ────────────────────── [×] ┐
@@ -171,7 +171,7 @@ This table is a subset of the single authoritative binding set in `components.md
 
 ## Responsive rules
 
-- Below `breakpoint-compact` (720px), the tree becomes a flyover panel (toggled by a tree icon in the title bar) rather than a docked pane, and closes automatically after a selection is opened, returning focus to the editor.
+- Below `breakpoint-compact` (720px), the tree becomes a flyover panel (the `Files` button in the title bar) rather than a docked pane, and closes after a selection is opened, focusing what was opened (components.md, *Side panes in a small window*).
 - The tree pane never scrolls horizontally: long names truncate with an ellipsis and reveal the full name in a tooltip and in the row's `title` attribute.
 
 ## Accessibility

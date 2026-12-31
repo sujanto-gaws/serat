@@ -8,7 +8,9 @@
 //! The set is keyed by the pair **(path, hash)**, and that is the whole design. A
 //! genuine external edit that writes the same bytes to the same path is then
 //! indistinguishable from our own write, and is correctly treated as a no-op —
-//! because it is one. The index already holds those bytes at that path. Keying by path
+//! if the index still holds those bytes at that path. An entry says what the save
+//! path submitted, not what the index has now, so the consumer asks the row as well
+//! (architecture §3.2, task #406). Keying by path
 //! alone would drop a real edit that landed in the same window, which is a lost
 //! update; keying by hash alone (as P0 did) would let a copy of a just-saved note to
 //! another path consume the entry and be skipped (code-reviewer-14).
@@ -20,8 +22,8 @@ use serat_core::{ContentHash, VaultPath};
 
 /// What an echo is keyed by: the path that was written and the hash it was given.
 /// Keyed by the pair (architecture 3.2, ruling of code-reviewer-14): the argument for
-/// suppressing, that the index already holds those bytes, is true only for the path
-/// the save wrote. By hash alone, `cp A.md B.md` right after a save of A would let B
+/// suppressing, that the save submitted those bytes to the index, is true only for
+/// the path the save wrote. By hash alone, `cp A.md B.md` right after a save of A would let B
 /// consume A's entry and be skipped.
 type Key = (VaultPath, ContentHash);
 
@@ -30,12 +32,13 @@ type Key = (VaultPath, ContentHash);
 /// Defaults to this crate's [`crate::queue::DEFAULT_CAPACITY`] (F-252): bounded by
 /// size, not by time. Two seconds was the original design, and its correctness
 /// argument — a hash must not linger and swallow an unrelated edit made a minute
-/// later — did not survive F-224. Under late recording an entry exists only after a
-/// submit has already succeeded, so the index provably holds those bytes at the
-/// moment the entry is created, and suppressing a later event carrying the same bytes
-/// is correct however late it arrives, however long the entry has waited. What a
-/// duration was actually bounding was memory, and a duration bounds memory only if you
-/// already know how long the consumer takes; a capacity bounds it unconditionally.
+/// later — did not survive F-224: under late recording an entry exists only after a
+/// submit has already succeeded. That does not say the index still holds those bytes
+/// when the event comes, since a later operation can replace or remove the row, so an
+/// entry's age proves nothing either way and a match is checked against the row
+/// (architecture §3.2, task #406). What a duration was actually bounding was memory,
+/// and a duration bounds memory only if you already know how long the consumer takes;
+/// a capacity bounds it unconditionally.
 ///
 /// The capacity is **at least the work queue's**, because the queue is what delays the
 /// consumer that would otherwise take an echo — sizing the set against the thing that

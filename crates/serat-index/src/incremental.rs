@@ -372,6 +372,11 @@ impl IndexHandle {
     /// readers, stop this handle's writer, delete the index, rebuild it from `source`,
     /// and open a new handle.
     ///
+    /// **Another program may hold the file** (antivirus, backup, a sync tool), which on
+    /// Windows stops its removal. That is retried for 2 s; if a file still cannot be
+    /// removed and `index.db` is left, it is opened again and comes back in
+    /// [`RebuildFailed::kept`] ([`crate::rebuild`] says in which order they go).
+    ///
     /// **Readers are waited for.** Every connection this crate opens to read the index
     /// holds a lease, and the file is removed only when none is left, within 10 s. A
     /// reader that outlasts it fails the rebuild before anything has been stopped or
@@ -381,7 +386,7 @@ impl IndexHandle {
     /// first. serat-app
     /// passes `|| search_slot.close()` (`SearchSlot::close`, task #52): SQLite on
     /// Windows opens without delete sharing, so a search connection still open makes
-    /// the rebuild's `remove_file` fail, reported as `Corrupt`. Per-call readers are
+    /// the rebuild's `remove_file` fail, reported as [`IndexError::InUse`]. Per-call readers are
     /// already gone by construction; the search connection is the one that lives long
     /// enough to matter. Any other runtime rebuild path must go through here, or call
     /// `SearchSlot::close()` itself before deleting the file.
@@ -391,11 +396,11 @@ impl IndexHandle {
     ///
     /// # Errors
     ///
-    /// As [`crate::rebuild`], and as [`IndexHandle::open`] for the new handle. **Any
-    /// failure after the readers were waited for leaves no handle at all**: the caller must fall
-    /// back to `open_or_rebuild` and report the index as unavailable. And the search
-    /// slot must not lazily reopen the file between `release()` and the delete, or
-    /// the delete fails on Windows; hold its lock across the call.
+    /// [`RebuildFailed`]. **With no handle in it** (any other failure once the writer
+    /// has stopped, `index.db` gone among them) the caller must fall back to
+    /// `open_or_rebuild` and report the index as unavailable. The search slot must not
+    /// lazily reopen the file between `release()` and the delete; hold its lock across
+    /// the call.
     pub fn rebuild_in_place(
         self,
         release: &dyn Fn(),
@@ -417,20 +422,42 @@ impl IndexHandle {
         let Self {
             actor,
             index_dir,
+            after_unclean_shutdown,
             commit_observer,
+            distrusted,
             _lock: lock,
-            ..
         } = self;
         actor.shutdown()?;
         // The lock this handle held is kept across the rebuild and passed to the new
         // handle, so no other process can slip in between (task #154).
-        let report = crate::rebuild::rebuild_locked(
+        if let Err(failed) = crate::rebuild::remove_index(&db) {
+            // Another program holds a file, and `index.db` is still there and whole:
+            // the writer closed its connection, so the index opens as it was.
+            let whole = failed.db_left && matches!(failed.error, IndexError::InUse { .. });
+            let kept = whole
+                .then(|| {
+                    Self::open_locked(&index_dir, DEFAULT_QUEUE_DEPTH, lock, commit_observer).ok()
+                })
+                .flatten()
+                .map(|mut handle| {
+                    // What this session knew of the index, not what reopening it says.
+                    handle.after_unclean_shutdown = after_unclean_shutdown;
+                    handle.distrusted = distrusted;
+                    Box::new(handle)
+                });
+            // Readers wait until the old index is open again.
+            drop(removal);
+            return Err(RebuildFailed {
+                error: failed.error,
+                kept,
+            });
+        }
+        let report = crate::rebuild::build_locked(
             source,
             parser,
             vault_root,
             &index_dir,
             DEFAULT_QUEUE_DEPTH,
-            &lock,
             removal,
         )?;
         Ok((
