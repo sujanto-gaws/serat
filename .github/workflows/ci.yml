@@ -283,49 +283,29 @@ jobs:
 
   # Task #410 (NFR-USE-01, FR-VLT-12, FR-BIN-05; index-state-copy.md, "The strip when crowded"): the status
   # strip's layout in Chromium, on the committed bundle (frontend-bundle holds it to app/ source). jsdom lays
-  # nothing out, so no vitest test can see this. The job always runs, because `gate` takes no skipped result,
-  # and does its work only when what it looks at changed; when the base is unknown it does the work.
+  # nothing out, so no vitest test can see this. It always runs: a check that skips itself when a push changed
+  # nothing of its own shows green over a main that an earlier push broke. About 40 s on a hosted runner.
   strip-layout:
     name: status strip layout in Chromium
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0 # the comparison below needs the base commit
-      - name: Did app/, the bundle or this check change?
-        id: changed
-        shell: bash
-        env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          set -euo pipefail
-          paths=(app crates/serat-app/webview bench/editor-latency .github/workflows/ci.yml)
-          if [ -n "$BASE" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null && git diff --quiet "$BASE"...HEAD -- "${paths[@]}"; then
-            echo "nothing under ${paths[*]} changed: no browser check"
-            echo "run=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          fi
       - uses: actions/setup-node@v4
-        if: steps.changed.outputs.run == 'true'
         with:
           node-version: "22.23"
           cache: npm
           cache-dependency-path: bench/editor-latency/package-lock.json
       - name: Drop third-party apt sources before Playwright installs system packages (#228, #385)
-        if: steps.changed.outputs.run == 'true'
         timeout-minutes: 5
         uses: ./.github/actions/apt-install
       - name: Install the harness and Chromium only
-        if: steps.changed.outputs.run == 'true'
         timeout-minutes: 25
         working-directory: bench/editor-latency
         run: |
           npm ci
           npx playwright install chromium --with-deps
       - name: The acceptance cases
-        if: steps.changed.outputs.run == 'true'
         timeout-minutes: 5
         working-directory: bench/editor-latency
         run: npx playwright test --project=strip

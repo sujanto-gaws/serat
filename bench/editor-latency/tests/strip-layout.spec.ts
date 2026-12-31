@@ -40,7 +40,10 @@ function mock(scenario: Scenario): void {
   const answers: Record<string, unknown> = {
     index_status: status,
     refused_names: [1, 2, 3].map((i) => ({ path: `Notes/${long}${i}: next.md`, reason: "contains a `:`" })),
-    not_local_list: { kind: "ready", value: { total: 1, entries: [{ path: `Projects/${long}end.pdf`, size: 123456789, kind: "pdf" }] } },
+    not_local_list: {
+      kind: "ready",
+      value: { total: 4, entries: [1, 2, 3, 4].map((i) => ({ path: `Projects/${long}${i}.pdf`, size: 123456789, kind: "pdf" })) },
+    },
     read_file: { path: "Note.md", hash: "h0", text: Array.from({ length: 80 }, (_, i) => `line ${i + 1}\n`).join("") },
     mark_first_paint: 12.5,
     mark_vault_usable: 20,
@@ -63,8 +66,9 @@ function mock(scenario: Scenario): void {
         return ++id;
       }
       if (command === "save_patch" || command === "write_file") {
+        // A long system message: the not-saved panel then needs more than a short window has.
         throw scenario === "notsaved"
-          ? { kind: "io", path: "Note.md", message: "Permission denied (os error 13)" }
+          ? { kind: "io", path: "Note.md", message: "Permission denied (os error 13). ".repeat(20) }
           : { kind: "stale_hash", path: "Note.md", current_hash: "h9" };
       }
       if (command === "request_external_diff") throw { kind: "io", path: "Note.md", message: "unreadable" };
@@ -123,22 +127,25 @@ async function open(page: Page, scenario: Scenario, width: number): Promise<void
   await settled(page);
 }
 
-/** What the strip holds, and what is wrong with it: a button under 24px, outside the window or not what a click
- * at its centre hits, two facts that overlap, a page that scrolls sideways. */
+/** What the strip holds, and what is wrong with it: a fact that cannot be seen, a button under 24px, outside
+ * the window or not what a click at its centre hits, two facts that overlap, a page that scrolls sideways. */
 const strip = (page: Page) =>
   page.evaluate(() => {
     const bar = document.querySelector(".statusbar")!;
     const box = (e: Element) => e.getBoundingClientRect();
-    const shown = (e: Element) => box(e).width > 0 && !e.closest(".strip-panel");
+    const own = (e: Element) => !e.closest(".strip-panel");
     const name = (e: Element) => (e as HTMLElement).dataset.testid ?? e.classList[0];
-    const buttons = Array.from(bar.querySelectorAll("button.strip-button")).filter(shown);
+    const seen = (e: Element) =>
+      e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && box(e).width > 0 && box(e).height > 0;
+    const buttons = Array.from(bar.querySelectorAll("button")).filter(own);
     const facts = Array.from(
       bar.querySelectorAll(
         ".index, .extraction-toggle, .refused-count, .not-local-count, .settings-line, .settings-dismiss," +
           ".updated-externally, .save-blocked, .save-failure, .marks, .theme-switch",
       ),
-    ).filter(shown);
+    ).filter(own);
     const wrong: string[] = [];
+    for (const fact of facts) if (!seen(fact)) wrong.push(`${name(fact)} cannot be seen`);
     for (const button of buttons) {
       const r = box(button);
       const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
@@ -154,18 +161,28 @@ const strip = (page: Page) =>
       }),
     );
     if (document.documentElement.scrollWidth > innerWidth) wrong.push("the page scrolls sideways");
+    // Lines are 6px apart around 18px of text: their centres are 24px from one to the next.
+    const centres = facts.map((e) => (box(e).top + box(e).bottom) / 2).sort((a, b) => a - b);
+    const lines = centres.filter((c, i) => i === 0 || c - centres[i - 1] > 4);
+    lines.slice(1).forEach((c, i) => {
+      if (c - lines[i] > 25) wrong.push(`${c - lines[i]}px from one line to the next`);
+    });
     return {
       height: box(bar).height,
-      lines: new Set(facts.map((e) => Math.round((box(e).top + box(e).bottom) / 20))).size,
+      lines: lines.length,
       facts: facts.map(name),
+      buttons: buttons.filter(seen).map(name),
+      indexWidth: box(bar.querySelector(".index")!).width,
+      messagesWidth: box(bar.querySelector(".marks")!).width,
       wrong,
     };
   });
 
 /** What is wrong with an open panel's place: its top at least 8px down, 6px above the strip, 8px inside the
- * window's sides, or below the compact width spanning it; its own text never wider than it. */
-const inside = (page: Page, panel: string) =>
-  page.getByTestId(panel).evaluate((element) => {
+ * window's sides, or below the compact width spanning it; at 1280, at its button's left edge; in front of
+ * everything at its centre; its own text never wider than it. */
+const inside = (page: Page, panel: string, button: string) =>
+  page.getByTestId(panel).evaluate((element, button) => {
     const r = element.getBoundingClientRect();
     const gap = document.querySelector(".statusbar")!.getBoundingClientRect().top - r.bottom;
     const wrong: string[] = [];
@@ -175,16 +192,58 @@ const inside = (page: Page, panel: string) =>
     if (innerWidth < 720 ? r.left !== 0 || Math.abs(r.right - innerWidth) > 1 : r.left < 7.9 || r.right > innerWidth - 7.9) {
       wrong.push(`from ${r.left} to ${r.right} in ${innerWidth}px`);
     }
+    const at = document.querySelector(`[data-testid="${button}"]`)!.getBoundingClientRect().left;
+    if (innerWidth === 1280 && Math.abs(r.left - Math.max(8, Math.min(at, innerWidth - 8 - r.width))) > 0.6) {
+      wrong.push(`at ${r.left}, its button at ${at}`);
+    }
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    if (!(hit && element.contains(hit))) wrong.push("covered at its centre");
     if (element.scrollWidth > element.clientWidth + 1) wrong.push("scrolls sideways");
     return wrong;
-  });
+  }, button);
 
+/** Turns the wheel over an open panel, as a user would, until the end of `item` is inside it and clickable. */
+async function scrollsTo(page: Page, panel: string, item: string): Promise<void> {
+  const box = (await page.getByTestId(panel).boundingBox())!;
+  const last = page.getByTestId(panel).locator(item).last();
+  let turn = 0;
+  await expect
+    .poll(
+      async () => {
+        // At several heights: a list inside the panel scrolls first, then the panel itself.
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height * [0.6, 0.9, 0.15][turn++ % 3]);
+        await page.mouse.wheel(0, 2000);
+        await settled(page);
+        return last.evaluate((element) => {
+          const r = element.getBoundingClientRect();
+          const around = element.closest(".strip-panel")!.getBoundingClientRect();
+          const hit = document.elementFromPoint(r.left + r.width / 2, r.bottom - 3);
+          return r.bottom <= around.bottom + 0.5 && r.bottom > around.top && !!hit && element.contains(hit);
+        });
+      },
+      { message: `${panel}: ${item} can be scrolled to`, timeout: 4000 },
+    )
+    .toBe(true);
+}
+
+/** Button, panel, and what is last in the panel. */
 const PANELS = [
-  ["extraction-toggle", "extraction-panel"],
-  ["refused-names", "refused-panel"],
-  ["not-local-count", "not-local-panel"],
-  ["settings-problems", "settings-panel"],
+  ["extraction-toggle", "extraction-panel", [".extraction-dismiss"]],
+  ["refused-names", "refused-panel", [".refused-row", ".refused-foot"]],
+  ["not-local-count", "not-local-panel", [".not-local-row button"]],
+  ["settings-problems", "settings-panel", ["p"]],
 ] as const;
+
+const BUTTONS = [
+  "extraction-toggle",
+  "refused-names",
+  "not-local-count",
+  "settings-problems",
+  "settings-dismiss",
+  "blocked-compare",
+  "save-failure-toggle",
+  "theme-switch",
+];
 
 const EVERY_FACT = [
   "index-state",
@@ -205,8 +264,25 @@ test("cases 1, 3 and 5: every fact usable at each width, and a message never cha
     await resize(page, width);
     const now = await strip(page);
     expect(now.facts, `case 1 at ${width}: the facts`).toEqual(expect.arrayContaining(EVERY_FACT));
+    expect(now.buttons, `case 1 at ${width}: the buttons`).toEqual(BUTTONS);
     expect(now.wrong, `case 1 at ${width}`).toEqual([]);
   }
+
+  // The least widths of the ruling, with an index text long enough to be cut: 14em, and 12em for the messages.
+  const short = await page.getByTestId("index-state").textContent();
+  const setIndexText = (text: string) =>
+    page.evaluate((value) => {
+      (document.querySelector("#app") as any).__vue_app__.config.globalProperties.$pinia._s.get("vault").indexStatusText = value;
+    }, text);
+  await setIndexText("Another Serat session is using this vault's index — search will start when it's free");
+  for (let width = 1280; width >= 400; width -= 40) {
+    await resize(page, width);
+    const now = await strip(page);
+    expect(now.indexWidth, `index state at ${width}`).toBeGreaterThanOrEqual(167.5);
+    expect(now.messagesWidth, `messages at ${width}`).toBeGreaterThanOrEqual(143.5);
+    expect(now.wrong, `with a long index text at ${width}`).toEqual([]);
+  }
+  await setIndexText(short!);
 
   await resize(page, 720);
   const extraction = (await page.getByTestId("extraction-toggle").boundingBox())!;
@@ -231,6 +307,8 @@ test("cases 1, 3 and 5: every fact usable at each width, and a message never cha
 test("case 4: with nothing to say the strip is one line of 30px", async ({ page }) => {
   await open(page, "clean", 1280);
   const now = await strip(page);
+  expect(now.buttons).toEqual(["theme-switch"]);
+  expect(now.wrong).toEqual([]);
   expect(now.lines).toBe(1);
   expect(Math.abs(now.height - 30)).toBeLessThan(0.6);
 });
@@ -242,11 +320,11 @@ test("case 7: an open panel stays inside the window as it narrows and widens, an
   for (const [button, panel] of PANELS) {
     await resize(page, 1280);
     await page.getByTestId(button).click();
-    await expect.poll(() => inside(page, panel), { message: `${panel} opened at 1280` }).toEqual([]);
+    await expect.poll(() => inside(page, panel, button), { message: `${panel} opened at 1280` }).toEqual([]);
     const before = await announced();
     for (const width of [1100, 960, 800, 720, 719, 640, 720, 900, 1280]) {
       await resize(page, width);
-      await expect.poll(() => inside(page, panel), { message: `${panel} at ${width}` }).toEqual([]);
+      await expect.poll(() => inside(page, panel, button), { message: `${panel} at ${width}` }).toEqual([]);
       expect(await announced(), `live text with ${panel} at ${width}`).toEqual(before);
     }
     await page.keyboard.press("Escape");
@@ -257,14 +335,15 @@ test("case 7: an open panel stays inside the window as it narrows and widens, an
 // A short window is where the room above the strip, and not a panel's own cap, decides its height.
 for (const [scenario, panels] of [
   ["all", PANELS],
-  ["notsaved", [["save-failure-toggle", "save-failure-panel"]]],
+  ["notsaved", [["save-failure-toggle", "save-failure-panel", ['[data-testid="save-failure-system"]']]]],
 ] as const) {
-  test(`a short window, 640x260: every panel stays inside it (${scenario})`, async ({ page }) => {
+  test(`a short window, 640x260: every panel stays inside it and scrolls to its end (${scenario})`, async ({ page }) => {
     await open(page, scenario, 640);
     await resize(page, 640, 260);
-    for (const [button, panel] of panels) {
+    for (const [button, panel, last] of panels) {
       await page.getByTestId(button).click();
-      await expect.poll(() => inside(page, panel), { message: panel }).toEqual([]);
+      await expect.poll(() => inside(page, panel, button), { message: panel }).toEqual([]);
+      for (const item of last) await scrollsTo(page, panel, item);
       await page.keyboard.press("Escape");
       await expect(page.getByTestId(panel)).toBeHidden();
     }
