@@ -87,15 +87,18 @@ function mock(scenario: Scenario): void {
         listeners.set(args.event, [...(listeners.get(args.event) ?? []), args.handler]);
         return ++id;
       }
-      // `rows`: two files in the tree, for its menu.
+      // `rows`: files in the tree: two notes, a picture, and a note that is online only.
       if (command === "open_tree" && scenario === "rows") {
         const send = (message: unknown) => (args as any).onMessage.onmessage(message);
         setTimeout(() => {
-          send({ kind: "listing", dir: "", entries: ["Note.md", "Other.md"].map((name) => ({ name, kind: "note", sidecar: false })) });
-          send({ kind: "complete", entries: 2, source: "walk" });
+          const entry = (name: string, kind = "note") => ({ name, kind, sidecar: false });
+          send({ kind: "listing", dir: "", entries: [entry("Far.md"), entry("Note.md"), entry("Other.md"), entry("pic.png", "asset")] });
+          send({ kind: "complete", entries: 4, source: "walk" });
         });
         return null;
       }
+      if (scenario === "rows" && command === "read_file" && (args as any).args.path === "Far.md") throw { kind: "not_local", path: "Far.md", size: 120 };
+      if (scenario === "rows" && command === "hydrate") return new Promise(() => {});
       if (command === "save_patch" || command === "write_file") {
         // A long system message: the not-saved panel then needs more than a short window has.
         throw scenario === "notsaved"
@@ -1460,6 +1463,8 @@ for (const [width, height] of [[1280, 720], ...SMALL] as const) {
     const menu = page.getByTestId("tree-context-menu");
     await expect(menu).toBeFocused();
     const wide = (await menu.boundingBox())!.width;
+    // Beside the right edge it is as wide, and no label wraps.
+    for (const item of await menu.getByRole("menuitem").all()) expect((await item.boundingBox())!.height).toBeLessThan(32);
     const line = page.getByTestId("tree-menu-reason");
     await page.keyboard.press("End");
     await page.keyboard.press("Enter");
@@ -1468,6 +1473,13 @@ for (const [width, height] of [[1280, 720], ...SMALL] as const) {
     expect(box.width, "the line does not widen the menu").toBe(wide);
     expect(box.x >= 0 && box.y >= 0 && box.x + box.width <= width, JSON.stringify(box)).toBe(true);
     expect(box.y + box.height, "inside the window").toBeLessThanOrEqual(height);
+    // In a window too short for all of it the menu scrolls: the line, and the item tried, are what is seen.
+    await expect(line).toBeInViewport({ ratio: 1 });
+    await expect(menu.locator('[data-item="trash"]')).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press("Home");
+    await expect(menu.locator('[data-item="insert-link"]')).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press("End");
+    await page.keyboard.press("Enter");
     await page.keyboard.press("ArrowUp");
     await expect(line).toHaveText("");
     await page.keyboard.press("Space");
@@ -1476,3 +1488,66 @@ for (const [width, height] of [[1280, 720], ...SMALL] as const) {
     await expect(menu).toHaveCount(0);
   });
 }
+
+// #427: the browser has its own undo, which reaches the covered note from wherever the focus is. Real keys.
+const noteText = (page: Page) => page.locator(".cm-content").evaluate((e) => e.textContent!.slice(0, 40));
+const fromTree = (page: Page, name: string) => page.locator(`[data-path="${name}"]`).click();
+const NOTE_COVERS = [
+  {
+    name: "the compare view",
+    view: (page: Page) => page.getByTestId("external-compare"),
+    raise: (page: Page) => page.getByRole("button", { name: "Compare" }).first().click(),
+    lift: (page: Page) => page.getByTestId("compare-close").click(),
+  },
+  { name: "a viewer", view: (page: Page) => page.locator(".editor-column .cm-editor-host"), raise: (page: Page) => fromTree(page, "pic.png"), lift: (page: Page) => fromTree(page, "Note.md") },
+  { name: "the online-only pane", view: (page: Page) => page.locator(".editor-column .cm-editor-host"), raise: (page: Page) => fromTree(page, "Far.md"), lift: (page: Page) => fromTree(page, "Note.md") },
+];
+for (const cover of NOTE_COVERS) {
+  test(`with ${cover.name} over the note, undo and redo leave it alone`, async ({ page }) => {
+    await open(page, "rows", 1280);
+    await page.locator(".cm-content").focus();
+    await page.keyboard.type("abc");
+    const typed = await noteText(page);
+    await cover.raise(page);
+    if (cover.name === "the compare view") await expect(cover.view(page)).toBeVisible();
+    else await expect(cover.view(page)).toBeHidden();
+    await page.keyboard.press("Control+2");
+    for (const key of ["Control+z", "Control+z", "Control+y", "Control+Shift+z"]) {
+      await page.keyboard.press(key);
+      await page.waitForTimeout(50);
+      expect(await noteText(page), key).toBe(typed);
+    }
+    // A text field of its own still has its undo.
+    await page.keyboard.press("Control+k");
+    const palette = page.getByTestId("command-palette").locator("input");
+    await page.keyboard.type("qq");
+    await page.keyboard.press("Control+z");
+    await expect(palette).not.toHaveValue("qq");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Control+Shift+F");
+    const search = page.locator("#pane-context input");
+    await search.pressSequentially("zz");
+    await page.keyboard.press("Control+z");
+    await expect(search).not.toHaveValue("zz");
+    expect(await noteText(page)).toBe(typed);
+
+    await cover.lift(page);
+    await expect(page.locator(".cm-content")).toBeVisible();
+    await page.locator(".cm-content").focus();
+    await page.keyboard.press("Control+z");
+    await expect.poll(() => noteText(page), { message: "undo works again" }).not.toBe(typed);
+  });
+}
+
+test("the palette stops greying when the compare view closes under it", async ({ page }) => {
+  await open(page, "rows", 1280);
+  await page.getByRole("button", { name: "Compare" }).first().click();
+  await page.keyboard.press("Control+k");
+  await page.keyboard.type("Undo");
+  const row = page.locator(".overlay-row", { hasText: "Undo" }).first();
+  await expect(row).toHaveClass(/unavailable/);
+  // As when the conflict goes by itself: the view closes with the palette still up.
+  await page.getByTestId("compare-close").dispatchEvent("click");
+  await expect(page.getByTestId("external-compare")).toHaveCount(0);
+  await expect(row).not.toHaveClass(/unavailable/);
+});

@@ -44,20 +44,26 @@ function activate(index: number): void {
 /** Where the menu is: at the point asked for, moved as far as it takes to stay inside the window. */
 const at = ref({ left: props.x, top: props.y });
 async function fit(): Promise<void> {
-  at.value = { left: 0, top: at.value.top }; // measured with room, or the window's edge would squeeze it
   await nextTick();
   const box = root.value;
   if (!box) return;
+  // Rounded up: a fraction of a pixel short of its width, a label would wrap.
+  const { width, height } = box.getBoundingClientRect();
   at.value = {
-    left: Math.max(0, Math.min(props.x, window.innerWidth - box.offsetWidth)),
-    top: Math.max(0, Math.min(props.y, window.innerHeight - box.offsetHeight)),
+    left: Math.max(0, Math.min(props.x, window.innerWidth - Math.ceil(width))),
+    top: Math.max(0, Math.min(props.y, window.innerHeight - Math.ceil(height))),
   };
 }
 watch(() => [props.x, props.y], () => {
   tried.value = null;
   void fit();
 });
-watch(reason, () => void fit());
+watch(reason, async (shown) => {
+  await fit();
+  if (!shown) return;
+  await nextTick();
+  root.value?.querySelector(".serat-tree-menu-reason")?.scrollIntoView?.({ block: "nearest" });
+});
 
 function onKeydown(event: KeyboardEvent): void {
   const n = props.items.length;
@@ -89,6 +95,9 @@ function onKeydown(event: KeyboardEvent): void {
   }
   event.preventDefault();
   event.stopPropagation();
+  // In a window too short for it the menu scrolls, and the keys go where they can be seen. Not on a
+  // pointer move: scrolling under the pointer would move it on to the next item.
+  void nextTick(() => root.value?.querySelector(`#serat-tree-menu-${active.value}`)?.scrollIntoView?.({ block: "nearest" }));
 }
 
 function onOutside(event: MouseEvent): void {
@@ -142,7 +151,12 @@ onBeforeUnmount(() => document.removeEventListener("mousedown", onOutside, true)
 .serat-tree-menu {
   position: fixed;
   z-index: 20;
+  width: max-content; /* the window's edge does not squeeze it before it is placed */
   min-width: 12rem;
+  max-height: 100vh;
+  box-sizing: border-box;
+  overflow-y: auto;
+  scrollbar-width: none; /* a scrollbar taking room would change the menu's width */
   padding: 4px 0;
   outline: none;
   background: var(--serat-surface-overlay);
