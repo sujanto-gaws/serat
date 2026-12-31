@@ -27,7 +27,8 @@ export interface PdfDocumentHandle {
   numPages: number;
   /** Page size in CSS px at scale 1 (needed for fit-width / fit-page). */
   pageSize(page: number): Promise<PdfPageSize>;
-  /** Draws `page` into `canvas` at `scale`; resolves once painted. Text layer goes in `textLayer`. */
+  /** Draws `page` into `canvas` at `scale`; resolves once painted. Text layer goes in `textLayer`.
+   * A later call cancels this one, which then resolves without having painted. */
   render(page: number, canvas: HTMLCanvasElement, scale: number, textLayer: HTMLElement | null): Promise<void>;
   destroy(): void;
 }
@@ -103,38 +104,60 @@ export const loadPdf: PdfLoader = async (path, length, hooks, signal, etag) => {
     destroyTask();
     throw new DOMException("aborted", "AbortError");
   }
+  // pdf.js refuses two renders on one canvas: a later draw cancels the one running and waits for it
+  // to end. `latest` also stops a draw that had not reached pdf.js yet.
+  let latest = 0;
+  let running: { cancel(): void } | null = null;
+  let queue: Promise<unknown> = Promise.resolve();
+
   return {
     numPages: doc.numPages,
     async pageSize(n) {
       const viewport = (await doc.getPage(n)).getViewport({ scale: 1 });
       return { width: viewport.width, height: viewport.height };
     },
-    async render(n, canvas, scale, textLayer) {
-      const page = await doc.getPage(n);
-      const viewport = page.getViewport({ scale });
-      const ratio = window.devicePixelRatio || 1;
-      canvas.width = Math.floor(viewport.width * ratio);
-      canvas.height = Math.floor(viewport.height * ratio);
-      canvas.style.width = `${Math.floor(viewport.width)}px`;
-      canvas.style.height = `${Math.floor(viewport.height)}px`;
-      await page.render({
-        canvas,
-        viewport,
-        transform: ratio === 1 ? undefined : [ratio, 0, 0, ratio, 0, 0],
-      }).promise;
-      if (textLayer) {
+    render(n, canvas, scale, textLayer) {
+      const mine = ++latest;
+      const superseded = (): boolean => mine !== latest;
+      running?.cancel();
+      const draw = async (): Promise<void> => {
+        if (superseded()) return;
+        const page = await doc.getPage(n);
+        if (superseded()) return;
+        const viewport = page.getViewport({ scale });
+        const ratio = window.devicePixelRatio || 1;
+        canvas.width = Math.floor(viewport.width * ratio);
+        canvas.height = Math.floor(viewport.height * ratio);
+        canvas.style.width = `${Math.floor(viewport.width)}px`;
+        canvas.style.height = `${Math.floor(viewport.height)}px`;
+        const painting = page.render({
+          canvas,
+          viewport,
+          transform: ratio === 1 ? undefined : [ratio, 0, 0, ratio, 0, 0],
+        });
+        running = painting;
+        await painting.promise;
+        if (superseded() || !textLayer) return;
         textLayer.replaceChildren();
         textLayer.style.width = canvas.style.width;
         textLayer.style.height = canvas.style.height;
         // pdf_viewer.css derives every glyph's size from these (S6).
         textLayer.style.setProperty("--scale-factor", String(scale));
         textLayer.style.setProperty("--total-scale-factor", String(scale));
-        await new pdfjs.TextLayer({
+        const text = new pdfjs.TextLayer({
           textContentSource: page.streamTextContent(),
           container: textLayer,
           viewport,
-        }).render();
-      }
+        });
+        running = text;
+        await text.render();
+      };
+      // A cancelled draw rejects; that is not a failure of the file.
+      const done = queue.then(draw).catch((error: unknown) => {
+        if (!superseded()) throw error;
+      });
+      queue = done.catch(() => undefined);
+      return done;
     },
     destroy: destroyTask,
   };

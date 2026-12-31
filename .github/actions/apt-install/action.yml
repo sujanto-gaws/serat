@@ -3,11 +3,16 @@ description: >
   Install Ubuntu packages without depending on third-party apt sources the hosted runner
   image carries (task #228, NFR-MNT-01, NFR-PRF-08: a red gate must mean a Serat defect).
   Removes every sources.list.d entry that is not the Ubuntu archive, then apt-get update
-  (one retry) and apt-get install.
+  (one retry) and apt-get install. The packages are downloaded first, under a time limit,
+  and the download is tried once more if it does not finish (task #385): a slow mirror is
+  the runner's fault, and nothing is half installed when a download is stopped. With no
+  packages, only the third-party sources are removed. Give the calling step
+  `timeout-minutes: 55`: a composite action cannot set one itself.
 inputs:
   packages:
-    description: Space-separated list of apt packages to install.
-    required: true
+    description: Space-separated list of apt packages to install; empty to only drop the sources.
+    required: false
+    default: ""
 runs:
   using: composite
   steps:
@@ -30,6 +35,20 @@ runs:
             *) echo "apt-install: removing third-party source $f"; $sudo_cmd rm -f -- "$f" ;;
           esac
         done
-        $sudo_cmd apt-get update || { echo "apt-install: apt-get update failed, retrying once"; sleep 5; $sudo_cmd apt-get update; }
         read -ra pkgs <<<"$PACKAGES"
+        if [ "${#pkgs[@]}" -eq 0 ]; then exit 0; fi
+        # Seconds. A whole run of this step is usually about 25 s, but slow mirrors have taken much
+        # longer and still succeeded: four took over 26 minutes (35.5, 31.9, 28.4, 26.5), the slowest
+        # with 34 min 27 s of downloading (job 159939582203). The two limits together allow 45
+        # minutes of download.
+        # Overridable to exercise the logic locally.
+        first="${FIRST_LIMIT:-300}"
+        second="${SECOND_LIMIT:-2400}"
+        limited() { $sudo_cmd timeout --kill-after=30 "$@"; }
+        limited "$first" apt-get update || { echo "apt-install: apt-get update failed, retrying once"; sleep 5; limited "$first" apt-get update; }
+        # apt keeps what it has of a file, so the second try goes on from there.
+        limited "$first" apt-get install -y --download-only -- "${pkgs[@]}" || {
+          echo "apt-install: the download did not finish, trying once more"
+          limited "$second" apt-get install -y --download-only -- "${pkgs[@]}"
+        }
         $sudo_cmd apt-get install -y -- "${pkgs[@]}"

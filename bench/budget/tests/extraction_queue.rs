@@ -4,6 +4,7 @@
 //! FR-BIN-07, FR-BIN-08, FR-BIN-09, NFR-REL-03, NFR-SEC-03, C-02.
 #![cfg(target_os = "linux")]
 
+use std::io::{Cursor, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, OnceLock};
@@ -11,8 +12,10 @@ use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
 use serat_extract::Extractor;
-use serat_extract::contract::{Format, Limits};
-use serat_index::{ExtractionQueue, IndexHandle, OffReason, QueueOptions};
+use serat_extract::contract::{Format, Limits, Locator};
+use serat_index::{
+    ExtractionQueue, HitLocation, IndexHandle, OffReason, QueueOptions, Reader, SearchOutcome,
+};
 use serat_parse::CommonMarkParser;
 use serat_vault::Vault;
 
@@ -321,4 +324,147 @@ fn cached_text_is_served_while_extraction_is_off() {
     let states: Vec<_> = rig.states().into_iter().map(|(_, s, _)| s).collect();
     assert_eq!(states, ["pending", "extracted"]);
     assert_eq!(rig.texts(), first);
+}
+
+/// A zip of these parts, which is what DOCX, XLSX, PPTX and EPUB are.
+fn package(parts: &[(&str, &str)]) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    for (name, data) in parts {
+        zip.start_file(*name, options).expect("entry");
+        zip.write_all(data.as_bytes()).expect("data");
+    }
+    zip.finish().expect("zip").into_inner()
+}
+
+/// The smallest document of each zipped format that says `phrase`.
+fn documents() -> [(&'static str, Vec<u8>); 4] {
+    let docx = package(&[(
+        "word/document.xml",
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>walnut ledger</w:t></w:r></w:p></w:body></w:document>"#,
+    )]);
+    let xlsx = package(&[
+        (
+            "xl/workbook.xml",
+            r#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Data" sheetId="1" r:id="r1"/></sheets></workbook>"#,
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            r#"<Relationships><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#,
+        ),
+        (
+            "xl/worksheets/sheet1.xml",
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c t="inlineStr"><is><t>copper invoice</t></is></c></row></sheetData></worksheet>"#,
+        ),
+    ]);
+    let pptx = package(&[
+        (
+            "ppt/presentation.xml",
+            r#"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>"#,
+        ),
+        (
+            "ppt/_rels/presentation.xml.rels",
+            r#"<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>"#,
+        ),
+        (
+            "ppt/slides/slide1.xml",
+            r#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr/></p:nvSpPr><p:txBody><a:p><a:r><a:t>granite roadmap</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#,
+        ),
+    ]);
+    let epub = package(&[
+        ("mimetype", "application/epub+zip"),
+        (
+            "META-INF/container.xml",
+            r#"<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+        ),
+        (
+            "book.opf",
+            r#"<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata/><manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#,
+        ),
+        (
+            "c1.xhtml",
+            r#"<html xmlns="http://www.w3.org/1999/xhtml"><body><p>saffron harbour</p></body></html>"#,
+        ),
+    ]);
+    [
+        ("d.docx", docx),
+        ("e.xlsx", xlsx),
+        ("f.pptx", pptx),
+        ("g.epub", epub),
+    ]
+}
+
+/// Task #363's end to end: every format's real worker, through the queue, found by
+/// search with the kind of locator its format has (FR-NAV-08, FR-BIN-05, FR-BIN-06).
+#[test]
+fn a_phrase_in_each_format_is_found_with_its_locator_kind() {
+    let rig = Rig::new(&[
+        ("b.csv", "name,note\nmarble,quarry\n"),
+        (
+            "h.eml",
+            "From: a@example.com\r\nSubject: hello\r\n\r\nviolet tariff\r\n",
+        ),
+    ]);
+    let mut files = documents().to_vec();
+    files.push((
+        "a.pdf",
+        include_bytes!("../../../crates/serat-extract-worker/tests/fixtures/three-pages.pdf")
+            .to_vec(),
+    ));
+    for (name, bytes) in files {
+        std::fs::write(rig.vault.root().join(name), bytes).expect("asset");
+    }
+    let workers = rig.dir.path().join("installed");
+    std::fs::create_dir(&workers).expect("workers");
+    for format in Format::ALL {
+        let name = format.worker_name();
+        std::os::unix::fs::symlink(worker_binary(&name), workers.join(&name)).expect("link");
+    }
+
+    let handle = rig.index();
+    let queue = rig.queue_over(&handle, workers);
+    idle(&queue);
+    assert!(all(&rig, "extracted"), "{:?}", rig.states());
+
+    let reader = Reader::open(&serat_index::index_path(&rig.serat())).expect("reader");
+    type Kind = fn(&Locator) -> bool;
+    let cases: [(&str, &str, Kind); 7] = [
+        ("\"quick brown fox\"", "a.pdf", |l| {
+            matches!(l, Locator::Page { page: 1 })
+        }),
+        ("\"marble quarry\"", "b.csv", |l| {
+            matches!(l, Locator::Cells { sheet: None, .. })
+        }),
+        ("\"walnut ledger\"", "d.docx", |l| {
+            matches!(l, Locator::Section { .. })
+        }),
+        (
+            "\"copper invoice\"",
+            "e.xlsx",
+            |l| matches!(l, Locator::Cells { sheet: Some(sheet), .. } if sheet == "Data"),
+        ),
+        ("\"granite roadmap\"", "f.pptx", |l| {
+            matches!(l, Locator::Slide { slide: 1 })
+        }),
+        ("\"saffron harbour\"", "g.epub", |l| {
+            matches!(l, Locator::Section { section: 1 })
+        }),
+        ("\"violet tariff\"", "h.eml", |l| {
+            matches!(l, Locator::Section { section: 1 })
+        }),
+    ];
+    for (query, path, kind) in cases {
+        let outcome = reader.search(query, 0, 50).expect("search");
+        let SearchOutcome::Hits(hits) = outcome else {
+            panic!("{query}: {outcome:?}");
+        };
+        assert_eq!(hits.len(), 1, "{query}: {hits:#?}");
+        assert_eq!(hits[0].path, path, "{query}");
+        let Some(HitLocation::Asset(at)) = &hits[0].location else {
+            panic!("{query}: {:?}", hits[0].location);
+        };
+        let locator: Locator = at.locator.parse().expect("a locator");
+        assert!(kind(&locator), "{query}: {}", at.locator);
+    }
 }

@@ -17,6 +17,13 @@
 //! product-analyst, not a red build, so this job exits 0 whatever it measures and
 //! only fails when it cannot measure.
 //!
+//! Task #363 (FR-NAV-08) adds a report-only arm over **extracted text**: a copy of the
+//! index, on which the note searches are timed, then given 20,000 page blocks of 3 KB
+//! 400 table windows of 4 to 64 KiB and 1,000 of 64 KiB that all enter the top 50 as
+//! they are read, and timed again. §4.5 expects R1 <= 100 ms p95 for
+//! terms matching at most 20% of blocks, extracted ones included. The text is the
+//! vault's own, so the vault's common words are on the pages too.
+//!
 //! It rebuilds the index of the named benchmark vault once (untimed; NFR-PRF-04 times
 //! that), then reads it through `serat_index::read::Reader` on a read-only connection,
 //! the way the application will. The terms and keys it queries are discovered in the
@@ -311,6 +318,166 @@ fn not_local_rows(db: &Path, iterations: usize) -> Result<Vec<Row>, String> {
             )
         })
         .collect())
+}
+
+const PAGES: usize = 20_000;
+const PAGE_BYTES: usize = 3 * 1024;
+const WINDOWS: usize = 400;
+const WINDOW_BYTES: usize = 64 * 1024;
+/// The windows of the worst case for choosing a page. Each holds its word once more than
+/// the one before, and every one entered the top 50 as it was read (measured in review of
+/// #363), so the row measures the worst case.
+const RISING: usize = 1_000;
+const RISING_WORD: &str = "zzrisingword";
+/// On every fifth page, and on no note.
+const PAGE_WORD: &str = "zzpageword";
+/// In every table window, from 1 to 40 times, and nowhere else.
+const WINDOW_WORD: &str = "zzwindowword";
+
+/// Give the index at `db` the extracted text of 200 PDFs of 100 pages, 40 tables of 10
+/// windows and 100 tables of 10 rising windows, filled from the notes' own blocks. The
+/// first tables' windows are of 4 to 64 KiB and hold their word unevenly; the rising ones
+/// are all of 64 KiB. Each PDF gets a note of type `type_val` as its sidecar, so a
+/// property filter reaches it.
+fn add_extracted(db: &Path, type_val: &str) -> Result<(), String> {
+    let fail = |e: rusqlite::Error| format!("extracted text: {e}");
+    let mut conn = Connection::open(db).map_err(fail)?;
+    let source: Vec<String> = conn
+        .prepare("SELECT text FROM blocks WHERE length(text) > 0 ORDER BY id")
+        .and_then(|mut s| {
+            s.query_map([], |r| r.get(0))
+                .and_then(|rows| rows.collect())
+        })
+        .map_err(fail)?;
+    let sidecars: Vec<String> = conn
+        .prepare("SELECT path FROM notes WHERE type = ?1 AND kind = 'note' ORDER BY path")
+        .and_then(|mut s| {
+            s.query_map([type_val], |r| r.get(0))
+                .and_then(|rows| rows.collect())
+        })
+        .map_err(fail)?;
+    let mut words = source.iter().cycle();
+    let mut fill = |bytes: usize, marker: &str| {
+        let mut text = marker.to_owned();
+        while text.len() < bytes {
+            text.push(' ');
+            text.push_str(words.next().map_or("", String::as_str));
+        }
+        let mut end = bytes;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+        text
+    };
+    let tx = conn.transaction().map_err(fail)?;
+    let mut rising = 0;
+    for (files, per_file, stem, ext, mime, kind) in [
+        (PAGES / 100, 100, "x", "pdf", "application/pdf", "para"),
+        (WINDOWS / 10, 10, "x", "csv", "text/csv", "table"),
+        (RISING / 10, 10, "rise", "csv", "text/csv", "table"),
+    ] {
+        for file in 0..files {
+            let name = format!("{stem}{file}.{ext}");
+            let path = format!("zz-extracted/{name}");
+            let sidecar = (ext == "pdf").then(|| sidecars.get(file)).flatten();
+            tx.execute(
+                "INSERT INTO notes (path, file_name, kind, asset_path, mtime, hash,
+                                    path_fold, file_name_fold, size, sidecar_path, local)
+                 VALUES (?1, ?2, 'asset', ?1, 1, 'x', ?1, ?2, 1, ?3, 1)",
+                rusqlite::params![path, name, sidecar],
+            )
+            .map_err(fail)?;
+            let id = tx.last_insert_rowid();
+            tx.execute(
+                "INSERT INTO assets (note_id, mime, bytes) VALUES (?1, ?2, 1)",
+                rusqlite::params![id, mime],
+            )
+            .map_err(fail)?;
+            for n in 0..per_file {
+                let cells = || format!("Sheet1!A{}:D{}", n * 500 + 1, n * 500 + 500);
+                let (marker, bytes, locator) = if ext == "pdf" {
+                    let marker = if n % 5 == 0 { PAGE_WORD } else { "" };
+                    (marker.to_owned(), PAGE_BYTES, format!("p:{}", n + 1))
+                } else if stem == "rise" {
+                    rising += 1;
+                    let marker = [RISING_WORD].repeat(rising).join(" ");
+                    (marker, WINDOW_BYTES, cells())
+                } else {
+                    // Spread over lengths and counts, the same in every run.
+                    let at = file * 10 + n;
+                    let marker = [WINDOW_WORD].repeat(1 + at * 17 % 40).join(" ");
+                    (marker, 4096 + at * 7919 % (WINDOW_BYTES - 4096), cells())
+                };
+                tx.execute(
+                    "INSERT INTO blocks (note_id, ord, kind, text, locator)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    rusqlite::params![id, n as i64, kind, fill(bytes, &marker), locator],
+                )
+                .map_err(fail)?;
+            }
+        }
+    }
+    tx.commit().map_err(fail)
+}
+
+/// The blocks `query` matches, out of all of them.
+fn matching(db: &Path, query: &str) -> Result<(i64, i64), String> {
+    let words = query
+        .split_whitespace()
+        .filter(|w| !w.starts_with('['))
+        .map(|w| format!("\"{w}\""))
+        .collect::<Vec<_>>()
+        .join(" ");
+    Connection::open(db)
+        .and_then(|c| {
+            c.query_row(
+                "SELECT (SELECT count(*) FROM blocks_fts WHERE blocks_fts MATCH ?1),
+                        (SELECT count(*) FROM blocks)",
+                [words],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+        })
+        .map_err(|e| format!("match count of {query:?}: {e}"))
+}
+
+/// The note searches on a copy of the index, before and after it holds extracted text,
+/// and two searches only that text answers. Report-only: an expectation is shown where
+/// §4.5 states one.
+fn extracted_rows(
+    db: &Path,
+    index_dir: &Path,
+    queries: &[String],
+    type_val: &str,
+    iterations: usize,
+) -> Result<Vec<Row>, String> {
+    let copy = index_dir.join("extracted.db");
+    let target = copy.to_str().ok_or("the index path is not UTF-8")?;
+    Connection::open(db)
+        .and_then(|c| c.execute("VACUUM INTO ?1", [target]))
+        .map_err(|e| format!("copy the index: {e}"))?;
+    let mut rows = Vec::new();
+    for state in ["no extracted text", "with extracted text"] {
+        let extracted = state == "with extracted text";
+        if extracted {
+            add_extracted(&copy, type_val)?;
+        }
+        let reader = Reader::open(&copy).map_err(|e| e.to_string())?;
+        let mut all = queries.to_vec();
+        all.push(format!("{} [type:{type_val}]", queries[1]));
+        all.extend([PAGE_WORD, WINDOW_WORD, RISING_WORD].map(str::to_owned));
+        for query in &all {
+            let (n, blocks) = matching(&copy, query)?;
+            rows.push(time(
+                &format!("R1 {query:?}, {state} ({n} of {blocks} blocks match), top 50"),
+                (n > 0 && n <= blocks / 5).then_some(100.0),
+                iterations,
+                || search_rows(&reader, query, 0, 50),
+            ));
+        }
+    }
+    std::fs::remove_file(&copy).map_err(|e| e.to_string())?;
+    Ok(rows)
 }
 
 fn measure(
@@ -651,6 +818,14 @@ fn measure(
         || search_rows(&reader, &combined, 0, 50),
     ));
     drop(reader);
+
+    rows.extend(extracted_rows(
+        db,
+        index_dir,
+        &[top_term.clone(), commonest.clone(), pair, combined],
+        &type_val,
+        iterations,
+    )?);
 
     // NFR-PRF-03 stand-ins: one save of the highest in-degree note of this vault.
     rows.push(save_row(

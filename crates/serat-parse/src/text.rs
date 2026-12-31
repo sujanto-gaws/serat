@@ -17,21 +17,21 @@ pub(crate) fn collect<'a>(node: Node<'a>) -> String {
     out
 }
 
+/// As [`collect`], into `out`. No recursion: a note may nest more deeply than any
+/// thread's stack holds (task #395).
 pub(crate) fn collect_into<'a>(node: Node<'a>, out: &mut String) {
-    match &node.data().value {
-        NodeValue::Text(text) => out.push_str(text),
-        NodeValue::Code(code) => out.push_str(&code.literal),
-        NodeValue::HtmlInline(html) => out.push_str(html),
-        NodeValue::SoftBreak | NodeValue::LineBreak => out.push(' '),
-        // Everything else that can appear inline (Emph, Strong, Link, Image,
-        // WikiLink, Strikethrough, Superscript, Subscript, Underline, Highlight,
-        // Insert, FootnoteReference, Math, Raw, ...) carries no text of its own here
-        // — its children are what has the text, so falling through to the recursion
-        // below is correct for all of them without naming each one.
-        _ => {}
-    }
-    for child in node.children() {
-        collect_into(child, out);
+    for node in node.descendants() {
+        match &node.data().value {
+            NodeValue::Text(text) => out.push_str(text),
+            NodeValue::Code(code) => out.push_str(&code.literal),
+            NodeValue::HtmlInline(html) => out.push_str(html),
+            NodeValue::SoftBreak | NodeValue::LineBreak => out.push(' '),
+            // Everything else that can appear inline (Emph, Strong, Link, Image,
+            // WikiLink, Strikethrough, Superscript, Subscript, Underline, Highlight,
+            // Insert, FootnoteReference, Math, Raw, ...) carries no text of its own:
+            // its descendants have it.
+            _ => {}
+        }
     }
 }
 

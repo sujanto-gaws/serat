@@ -38,7 +38,7 @@ Each entry:
 
 ## Grouping
 
-Entries are grouped by source note (a light `text-secondary` note-title header once per source, not repeated per entry) but each block still renders as its own row underneath — grouping is a visual convenience, not a merge of the data shown above.
+Entries are grouped by source note (a quiet `text-secondary` note-title header once per source, not repeated per entry) but each block still renders as its own row underneath — grouping is a visual convenience, not a merge of the data shown above.
 
 ## States
 
@@ -53,7 +53,7 @@ Entries are grouped by source note (a light `text-secondary` note-title header o
 
 ## Interaction
 
-- Clicking an excerpt opens the source note with the cursor placed at the linking block's start, and the block briefly (400ms, then fades) gets a `bg-selected-weak` highlight so the destination is visually confirmed — the one flash-on-navigate this system permits, because it answers a user action (goal: "motion that answers a person's action is welcome").
+- Clicking an excerpt opens the source note with the cursor placed at the linking block's start, and the block briefly (400ms, then fades) gets a `bg-selected-weak` highlight (**not built**) so the destination is visually confirmed — the one flash-on-navigate this system permits, because it answers a user action (goal: "motion that answers a person's action is welcome").
 - Keyboard: `↓`/`↑` moves through entries when the pane has focus; `↵` opens the focused entry the same way a click does; `⌘` `↵` opens it in a new tab, matching the tree's convention.
 
 ## Keyboard map
