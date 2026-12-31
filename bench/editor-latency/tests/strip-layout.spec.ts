@@ -14,7 +14,7 @@ const ORIGIN = "http://serat.test";
 /** `all`: every fact of the acceptance's "All of today's facts". `paged`: the same, with more online-only files
  * than one page holds. `notsaved`: the same, the write failing on
  * I/O. `clean`: index ready and the theme. `off`: `all` with the index unavailable (#394). */
-type Scenario = "all" | "paged" | "notsaved" | "clean" | "off";
+type Scenario = "all" | "paged" | "notsaved" | "clean" | "off" | "query";
 
 /** Runs in the page before the bundle: the backend, as far as the strip needs it. */
 function mock(scenario: Scenario): void {
@@ -52,10 +52,24 @@ function mock(scenario: Scenario): void {
       value: { total: scenario === "paged" ? 1200 : 12, entries: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((i) => ({ path: `Projects/${long}${i}.pdf`, size: 123456789, kind: "pdf" })) },
     },
     read_file: { path: "Note.md", hash: "h0", text: Array.from({ length: 80 }, (_, i) => `line ${i + 1}\n`).join("") },
+    // Only the `query` scenario's note has a block that asks this.
+    query: {
+      columns: [{ name: "title", kind: "text" }, { name: "owner", kind: "any" }],
+      rows: [0, 1, 2].map((i) => ({
+        source: { path: `bench/Note ${i}.md`, patchable: true }, task_id: null, group: null, date: null,
+        cells: [{ value: `Note ${i}`, anchor: null }, { value: `Person ${i}`, anchor: null }],
+      })),
+      view: { kind: "table", grouped: false, dated: false },
+      truncated: false,
+      warnings: [],
+    },
     mark_first_paint: 12.5,
     mark_vault_usable: 20,
     resolve_links: [],
   };
+  if (scenario === "query") {
+    Object.assign(answers.read_file as object, { text: 'line 1\n\n```sq\ntable owner from "bench"\n```\n\nline 2\n' });
+  }
   let id = 0;
   const callbacks = new Map<number, (event: unknown) => void>();
   const listeners = new Map<string, number[]>();
@@ -116,7 +130,7 @@ async function open(page: Page, scenario: Scenario, width: number): Promise<void
   await expect(editor).toContainText("line 1");
   await editor.focus();
   await page.keyboard.press("x");
-  if (scenario !== "notsaved") {
+  if (scenario === "all" || scenario === "paged" || scenario === "off") {
     // A change on disk away from the typing, merged while the buffer is dirty: "Updated externally".
     await page.evaluate(() => {
       const at = { line: 60, col: 0 };
@@ -1121,5 +1135,24 @@ for (const p of RETURNING) {
     await expect(page.getByTestId(p.panel)).toHaveCount(0);
     await page.waitForTimeout(100); // nothing takes it back afterwards
     expect(await focusIn(page)).toBe("pane-context");
+  });
+}
+
+// A link of a query result cancels the press; the cell is a guard.
+// The reviewer's case: a query result keeps the editor's focus on a press (preventDefault), and the panel of
+// names, which fades out, still holds it then.
+for (const [what, target] of [["a cell", ".serat-query tbody td:nth-child(2)"], ["a link", ".serat-query a.serat-query-link"]] as const) {
+  test(`names not shown, a press on ${what} of a query result: focus is not left on the body`, async ({ page }) => {
+    await open(page, "query", 1280);
+    await expect(page.locator(".serat-query tbody tr")).toHaveCount(3);
+    await page.locator(".cm-content").focus();
+    await page.keyboard.press("Control+k");
+    await page.keyboard.type("Show names not shown");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("refused-panel")).toBeFocused();
+    await page.locator(target).first().click();
+    await expect(page.getByTestId("refused-panel")).toHaveCount(0);
+    await page.waitForTimeout(100);
+    expect(await focusIn(page)).toBe("editor");
   });
 }

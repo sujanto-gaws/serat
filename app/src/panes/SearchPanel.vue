@@ -73,6 +73,8 @@ const recent = ref<string[]>([]);
 const focusedIndex = ref(0);
 /** The query waiting for the index to become `Ready`. */
 let pendingQuery: string | null = null;
+/** `index://changed` arrived since the last run of the query was started. */
+let changedMeanwhile = false;
 let settleTimer: ReturnType<typeof setTimeout> | null = null;
 let skeletonTimer: ReturnType<typeof setTimeout> | null = null;
 let seq = 0;
@@ -127,6 +129,7 @@ async function run(more: boolean): Promise<void> {
   if (!more) {
     lastQuery = query;
     pendingQuery = null; // this is the run it waited for: `index://changed` must not start a second
+    changedMeanwhile = false;
   }
   const mine = ++seq;
   const offset = more ? hits.value.length : 0;
@@ -154,6 +157,8 @@ async function run(more: boolean): Promise<void> {
     hits.value = [];
     hasMore.value = false;
     view.value = { kind: "not-ready" };
+    // The change it would have waited for came while it was asking.
+    if (changedMeanwhile) void run(false);
     return;
   }
   pendingQuery = null;
@@ -196,6 +201,7 @@ onMounted(() => {
   props.ipc
     .onIndexChanged(() => {
       // The index changed: a query that was waiting for Ready runs now.
+      changedMeanwhile = true;
       if (pendingQuery !== null) void run(false);
     })
     .then((off) => {
