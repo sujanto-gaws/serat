@@ -134,7 +134,9 @@ PRAGMA synchronous = NORMAL;
 -- "online only"; and derivation only, from parser fixes (#400, #408, #409, #413). Beside
 -- INDEX_VERSION a list of version and hash of what a fixed set of notes derives; a test
 -- compares it.
--- NOT BUILT: #379's refused frontmatter values and keys, #380's frontmatter words in search,
+-- Built too: the words of frontmatter values in full-text search, one `frontmatter` block a
+-- note (#380; FR-STR-01, US-09).
+-- NOT BUILT: #379's refused frontmatter values and keys,
 -- and #397 (with CRLF line endings a wikilink no longer runs across a blank line;
 -- derivation only; FR-NAV-01, FR-STR-04).
 PRAGMA user_version = 20;
@@ -306,7 +308,8 @@ CREATE TABLE blocks (
     note_id      INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
     ord          INTEGER NOT NULL,         -- position within the note, 0-based
     kind         TEXT    NOT NULL CHECK (kind IN
-                     ('para','heading','task','code','list','quote','table','html')),
+                     ('para','heading','task','code','list','quote','table','html',
+                      'frontmatter')),
                  -- 'html' is here and 'rule' is not, deliberately. A raw HTML
                  -- block holds text people search for — a pasted table, an
                  -- embedded callout — and dropping it silently costs full-text

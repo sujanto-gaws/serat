@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     block::Block, field::Field, hash::ContentHash, link::Link, path::VaultPath,
-    refused::RefusedValue, schema::Declaration, task::Task,
+    refused::RefusedValue, schema::Declaration, span::ByteRange, task::Task,
 };
 
 /// Whether a vault file is parsed or extracted.
@@ -66,6 +66,20 @@ pub struct ParsedNote {
     /// Frontmatter values that were refused or read only in part. Not indexed.
     #[serde(default)]
     pub refused: Vec<RefusedValue>,
+    /// What the frontmatter says, for full-text search. Not one of `blocks`, so no
+    /// body block's `ord` depends on it.
+    #[serde(default)]
+    pub properties: Option<Box<Properties>>,
+}
+
+/// The values of a note's frontmatter as written, without keys and comments (FR-STR-01,
+/// US-09; architecture §4.5, ruling for task #380).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Properties {
+    /// One value, or one line of one, per line.
+    pub text: String,
+    /// The frontmatter's bytes, delimiters included.
+    pub range: ByteRange,
 }
 
 /// Why a note's text is not in the index (`notes.unread_reason`; US-05, FR-NAV-01,

@@ -2317,6 +2317,13 @@ pub struct BlockLocation {
     pub ord: u32,
     /// Heading breadcrumb, when inside a section.
     pub heading_path: Option<String>,
+    /// `true` when the block is the note's property values and not its body
+    /// (task #380; FR-STR-01, US-09). The row says "Properties" where a heading path
+    /// would stand, and opening it goes to the first line of the properties, not to
+    /// `ord`. Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub in_properties: Option<bool>,
     /// Byte range of the block as indexed.
     #[ts(type = "number")]
     pub byte_start: u64,

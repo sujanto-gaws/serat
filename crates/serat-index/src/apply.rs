@@ -279,6 +279,19 @@ fn upsert_note(
     for block in &parsed.blocks {
         block_ids.push(insert_block(tx, note_id, block)?);
     }
+    // The frontmatter's values, after the last body block so that no body block's
+    // `ord` moves (#380). Fields and links of the frontmatter name no block.
+    if let Some(properties) = &parsed.properties {
+        let block = Block {
+            ord: parsed.blocks.iter().map(|b| b.ord + 1).max().unwrap_or(0),
+            kind: BlockKind::Frontmatter,
+            range: properties.range,
+            text: properties.text.clone(),
+            heading_path: Vec::new(),
+            block_ref: None,
+        };
+        insert_block(tx, note_id, &block)?;
+    }
     let id_of = |ord: Option<u32>| -> Option<i64> {
         ord.and_then(|ord| block_ids.get(ord as usize).copied().flatten())
     };
@@ -864,10 +877,9 @@ fn insert_block(
 
 /// The `blocks.kind` value for a parsed block, if the schema has one.
 ///
-/// `blocks.kind` is a CHECK constraint over seven values and the parser can produce
-/// three more: frontmatter, thematic breaks and raw HTML. Frontmatter and rules are
-/// correctly absent — frontmatter's content is indexed as fields, and a rule has no
-/// text anyone can search for.
+/// `blocks.kind` is a CHECK constraint, and two kinds the parser can produce are not
+/// in it: thematic breaks and raw HTML. A rule has no text anyone can search for.
+/// The `frontmatter` row is made from [`ParsedNote::properties`] (#380).
 ///
 /// **HTML is a real gap.** A raw HTML block holds text people search for — a pasted
 /// table, an embedded callout — and dropping it costs those full-text hits, which
@@ -885,7 +897,8 @@ fn block_kind(kind: &BlockKind) -> Option<&'static str> {
         BlockKind::Code { .. } => Some("code"),
         BlockKind::Quote => Some("quote"),
         BlockKind::Table => Some("table"),
-        BlockKind::Frontmatter | BlockKind::Rule | BlockKind::Html => None,
+        BlockKind::Frontmatter => Some("frontmatter"),
+        BlockKind::Rule | BlockKind::Html => None,
     }
 }
 

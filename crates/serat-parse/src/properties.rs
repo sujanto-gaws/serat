@@ -1,0 +1,125 @@
+//! The words of a note's frontmatter, for full-text search (#380; FR-STR-01, US-09;
+//! architecture §4.5): every value as written, in the order of the file, without keys
+//! and comments. It takes what [`crate::frontmatter`] refuses or reads in part too.
+
+use serat_core::ByteRange;
+
+use crate::frontmatter::{body_lines, closing_quote, is_item_marker, split_key_value, value_end};
+
+/// The values in the frontmatter at `range`, one a line; `None` if there are none.
+pub(crate) fn text(bytes: &[u8], range: ByteRange) -> Option<String> {
+    let source = std::str::from_utf8(range.slice(bytes)?).ok()?;
+    let lines: Vec<&str> = body_lines(source)
+        .map(|(_, line)| line.trim_end_matches('\r'))
+        .collect();
+    // The indent of the keys: a line further in belongs to the value above it.
+    let base = lines
+        .iter()
+        .find(|line| {
+            let text = line.trim();
+            !text.is_empty() && !text.starts_with('#')
+        })
+        .map_or(0, |line| indent_of(line));
+
+    let mut out: Vec<String> = Vec::new();
+    // A block text goes on while lines are indented more than this.
+    let mut block: Option<usize> = None;
+    // The quote of a quoted value that has not closed yet.
+    let mut quote: Option<char> = None;
+    for line in lines {
+        let trimmed = line.trim();
+        let indent = indent_of(line);
+        if let Some(outer) = block {
+            if trimmed.is_empty() {
+                continue;
+            }
+            if indent > outer {
+                out.push(trimmed.to_owned());
+                continue;
+            }
+            block = None;
+        }
+        if let Some(open) = quote {
+            match closing_quote(&format!("{open}{trimmed}")) {
+                // `close` counts the quote put in front.
+                Some(close) => {
+                    let (inside, after) = trimmed.split_at(close.min(trimmed.len()));
+                    push(&mut out, &format!("{inside}{}", uncommented(after)));
+                    quote = None;
+                }
+                None => push(&mut out, trimmed),
+            }
+            continue;
+        }
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+
+        let mut body = trimmed;
+        while is_item_marker(body) {
+            body = body[1..].trim_start();
+        }
+        let item = body.len() != trimmed.len();
+        // A key Serat does not accept leaves the line whole.
+        let (key, value) = match split_key_value(body) {
+            Some((_, value, at)) => (&body[..at.min(body.len())], value),
+            None => ("", body),
+        };
+        // Below a key, or in a list, the key is part of what the value holds.
+        let key = if indent > base || item { key } else { "" };
+        if value.starts_with(['|', '>']) && uncommented(&value[1..]).chars().all(is_indicator) {
+            // The column of the key, or one left of a header alone on its line: its
+            // text need not be indented further than that.
+            let column = indent + (trimmed.len() - body.len());
+            block = Some(if key.is_empty() && !item && indent > base {
+                column.saturating_sub(1)
+            } else {
+                column
+            });
+            push(&mut out, key);
+            continue;
+        }
+        let value = if value.starts_with(['"', '\'']) {
+            match closing_quote(value) {
+                Some(close) => {
+                    let (quoted, after) = value.split_at(close + 1);
+                    format!("{quoted}{}", uncommented(after))
+                }
+                None => {
+                    quote = value.chars().next();
+                    value.to_owned()
+                }
+            }
+        } else if value.starts_with('#') {
+            String::new()
+        } else {
+            value[..value_end(value)].to_owned()
+        };
+        push(&mut out, &format!("{key}{value}"));
+    }
+    (!out.is_empty()).then(|| out.join("\n"))
+}
+
+fn indent_of(line: &str) -> usize {
+    line.len() - line.trim_start().len()
+}
+
+fn is_indicator(c: char) -> bool {
+    matches!(c, '+' | '-' | ' ' | '0'..='9')
+}
+
+/// `text`, which follows a value's end, up to its comment.
+fn uncommented(text: &str) -> &str {
+    let at = text
+        .match_indices('#')
+        .find(|&(at, _)| text[..at].ends_with([' ', '\t']))
+        .map_or(text.len(), |(at, _)| at);
+    text[..at].trim_end()
+}
+
+fn push(out: &mut Vec<String>, text: &str) {
+    let text = text.trim();
+    if !text.is_empty() {
+        out.push(text.to_owned());
+    }
+}

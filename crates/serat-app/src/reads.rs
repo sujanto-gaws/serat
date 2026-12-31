@@ -443,6 +443,7 @@ fn map_block(block: read::BlockLocation) -> BlockLocation {
         byte_start: block.byte_start,
         byte_end: block.byte_end,
         note_hash: block.note_hash,
+        in_properties: block.in_properties.then_some(true),
     }
 }
 
@@ -806,6 +807,7 @@ mod tests {
                     byte_start: 0,
                     byte_end: 1,
                     note_hash: "h".into(),
+                    in_properties: false,
                 })
             }),
             snippet: None,

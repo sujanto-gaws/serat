@@ -95,6 +95,8 @@ pub struct BlockLocation {
     pub byte_end: u64,
     /// `notes.hash` the range was indexed from.
     pub note_hash: String,
+    /// The block is the note's frontmatter values, not text of its body (#380).
+    pub in_properties: bool,
 }
 
 /// Where a block of extracted text is in its binary (FR-BIN-06).
@@ -360,7 +362,7 @@ macro_rules! r1 {
                     b.id, b.ord, b.heading_path, b.byte_start, b.byte_end, b.locator,
                     n.hash,
                     snippet(blocks_fts, 0, char(2), char(3), '…', 16), h.rank,
-                    n.mtime, n.size
+                    n.mtime, n.size, b.kind = 'frontmatter'
                FROM blocks_fts
               CROSS JOIN h ON h.id = blocks_fts.rowid
               CROSS JOIN blocks b ON b.id = h.id
@@ -1077,6 +1079,8 @@ impl Reader {
                     byte_start: row.get::<_, Option<i64>>(6).map_err(sqlite)?.unwrap_or(0) as u64,
                     byte_end: row.get::<_, Option<i64>>(7).map_err(sqlite)?.unwrap_or(0) as u64,
                     note_hash: row.get(2).map_err(sqlite)?,
+                    // R2's blocks are body blocks: a frontmatter link names none.
+                    in_properties: false,
                 }),
             };
             let text: Option<String> = row.get(8).map_err(sqlite)?;
@@ -1380,6 +1384,7 @@ fn r1_on(
                 byte_start: row.get::<_, Option<i64>>(8)?.unwrap_or(0) as u64,
                 byte_end: row.get::<_, Option<i64>>(9)?.unwrap_or(0) as u64,
                 note_hash: row.get(11)?,
+                in_properties: row.get(16)?,
             })
         };
         hits.push(SearchHit {

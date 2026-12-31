@@ -574,6 +574,20 @@ fn measure(
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .map_err(|e| e.to_string())?;
+    // A word only properties hold (#380): the commonest, if the vault has one.
+    probe
+        .execute_batch("CREATE VIRTUAL TABLE temp.vi USING fts5vocab(main, blocks_fts, 'instance')")
+        .map_err(|e| format!("fts5vocab: {e}"))?;
+    let property: (String, i64) = probe
+        .query_row(
+            "SELECT v.term, count(DISTINCT v.doc) FROM temp.vi v JOIN blocks b ON b.id = v.doc
+              WHERE v.term GLOB '[a-z][a-z][a-z]*'
+              GROUP BY v.term HAVING min(b.kind = 'frontmatter') = 1
+              ORDER BY 2 DESC, 1 LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(|e| format!("a word only properties hold: {e}"))?;
     drop(probe);
 
     let reader = Reader::open(db).map_err(|e| e.to_string())?;
@@ -596,6 +610,15 @@ fn measure(
         Some(100.0),
         iterations,
         || search_rows(&reader, &commonest, 0, 50),
+    ));
+    rows.push(time(
+        &format!(
+            "R1 property word {:?} ({} of {blocks} blocks), top 50",
+            property.0, property.1
+        ),
+        Some(100.0),
+        iterations,
+        || search_rows(&reader, &property.0, 0, 50),
     ));
     // The progress handler's cost, measured on ONE search connection: the same
     // connection, the same warm-up, the two states alternating iteration by iteration.

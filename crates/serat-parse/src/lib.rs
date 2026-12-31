@@ -27,6 +27,7 @@ mod frontmatter;
 mod inline_fields;
 mod line_index;
 mod positions;
+mod properties;
 mod refusals;
 mod text;
 mod type_note;
@@ -39,7 +40,7 @@ use std::sync::Arc;
 use comrak::options::BrokenLinkCallback;
 use serat_core::{
     Block, BlockKind, ByteRange, Link, LinkKind, LinkTarget, NoteParser, ParseError, ParsedNote,
-    Task, VaultPath,
+    Properties, Task, VaultPath,
 };
 
 use inline_fields::{Enclosing, Item};
@@ -90,6 +91,7 @@ impl NoteParser for CommonMarkParser {
         let mut note_type = None;
         let mut declaration = None;
         let mut refused = Vec::new();
+        let mut properties = None;
 
         for child in root.children() {
             let (value, sourcepos) = node_kind(child);
@@ -102,6 +104,8 @@ impl NoteParser for CommonMarkParser {
                 title = parsed.title;
                 note_type = parsed.note_type;
                 refused = parsed.refused;
+                properties =
+                    properties::text(bytes, range).map(|text| Box::new(Properties { text, range }));
                 if note_type.as_deref() == Some(serat_core::schema::TYPE_NOTE) {
                     let raw = type_note::read(bytes, range);
                     // A type note's `fields` is read by its own reader.
@@ -195,6 +199,7 @@ impl NoteParser for CommonMarkParser {
             tasks: walker.tasks,
             declaration,
             refused,
+            properties,
         })
     }
 }

@@ -63,6 +63,13 @@ const NOTES: &[(&str, &[u8])] = &[
           folded: >\n  more\n  text\ncontinued: one\n  two\nquote: \"open\nbad line\n\
           quoted: \"[[Quoted]]\"\n---\n# Body\n",
     ),
+    // What of a frontmatter goes into search (#380): no key and no comment, a `#` kept
+    // in a block text and in quotes, a refused key's line whole.
+    (
+        "properties.md",
+        b"---\n# gone\nkept: one # gone\nb: |\n  # budget\n  two\nq: \"three\n  # four\" # gone\n\
+          due date: five\nl:\n- six # gone\n---\n",
+    ),
     // Structure: headings, block refs, tasks, embeds, markdown links.
     (
         "body.md",
