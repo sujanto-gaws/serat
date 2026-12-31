@@ -29,10 +29,17 @@ export function rawIndexToDocOffset(text: string, index: number): number {
 /** The properties block at the top of a note, as the parser takes it (comrak's front matter), in raw indices:
  * where its first line starts and where the body does. Null when the note has none. After an optional byte
  * order mark, both delimiter lines are exactly `---`, and the second line never closes: a block that is not
- * closed, or closed by `...` or by `---` with blanks after it, is body, and so is `---` followed by `---`. */
+ * closed, or closed by `...` or by `---` with blanks after it, is body, and so is `---` followed by `---`.
+ * A closing line that ends the file without a line end counts only if no earlier line starts with `---`.
+ * One known difference: with mixed line ends comrak takes a later CRLF closing line over an earlier LF one. */
 export function frontmatterSpan(text: string): { properties: number; body: number } | null {
-  const found = /^(\uFEFF?---\r?\n)[\s\S]*?\n---(?:\r?\n|$)/.exec(text);
-  return found && { properties: found[1].length, body: found[0].length };
+  const found = /^(\uFEFF?---\r?\n)(?:[\s\S]*?\n---\r?\n)?/.exec(text);
+  if (!found) return null;
+  const properties = found[1].length;
+  if (found[0].length > properties) return { properties, body: found[0].length };
+  // No closing line with a line end: comrak then looks at the first line that starts with `---`, and only there.
+  const last = text.indexOf("\n---", properties);
+  return last >= 0 && last + 4 === text.length ? { properties, body: text.length } : null;
 }
 
 /** Start offsets (raw UTF-16 indices) of blank-line-separated blocks. */
