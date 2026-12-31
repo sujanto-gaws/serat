@@ -511,8 +511,16 @@ impl<'b> Walker<'b> {
                     range,
                     marker_range,
                 });
-                // Past the marker and its `]`.
-                let past_marker = marker_range.end + 1;
+                // Past the marker and its `]`, and never inside a character: the segments
+                // below are sliced, and comrak can misplace a marker (#400).
+                let mut past_marker = marker_range.end + 1;
+                while self
+                    .bytes
+                    .get(past_marker)
+                    .is_some_and(|b| b & 0xc0 == 0x80)
+                {
+                    past_marker += 1;
+                }
                 let content = node
                     .children()
                     .filter(|child| !matches!(node_kind(child).0, NodeValue::List(_)))

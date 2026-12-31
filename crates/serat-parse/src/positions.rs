@@ -5,6 +5,8 @@
 //! that many lines early, at the columns of the wrong lines. The stripped lines are
 //! filled with `x`, byte for byte, and the document is parsed again: nothing is
 //! stripped, every offset is the file's own, and the filler's nodes are removed.
+//!
+//! comrak also misplaces a table's rows; [`place_tables`] puts them back.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -14,16 +16,83 @@ use comrak::options::{BrokenLinkCallback, BrokenLinkReference};
 use comrak::{Arena, Options, ResolvedReference, parse_document};
 use serat_core::fold_case;
 
+use crate::line_index::lines;
 use crate::options;
 
 /// Parse `text`.
 pub(crate) fn parse<'a>(arena: &'a Arena<'a>, text: &str) -> Node<'a> {
+    let root = parse_definitions(arena, text);
+    // No table without a delimiter row, and no delimiter row without a `-`.
+    if text.contains('|') || text.contains('-') {
+        place_tables(root, text);
+    }
+    root
+}
+
+/// comrak 0.54 places a table's body rows as if each were indented like its header
+/// row, and ends the table short by its container's prefix. A header that is a lazy
+/// line above indented rows puts those rows' cells that many bytes to the left, in
+/// the middle of a character if one is there. Each body row is moved to where its own
+/// line starts, its nodes are kept inside it, and the table ends where its last line
+/// does (#400).
+fn place_tables(root: Node<'_>, text: &str) {
+    // Split once, and only for a note that has a table.
+    let mut split = Vec::new();
+
+    for table in root.descendants() {
+        if !matches!(table.data().value, NodeValue::Table(_)) {
+            continue;
+        }
+        if split.is_empty() {
+            split.extend(lines(text).map(|line| line.trim_end_matches(['\r', '\n'])));
+        }
+        let line = |number: usize| split.get(number.wrapping_sub(1)).copied().unwrap_or("");
+        let quotes = table
+            .ancestors()
+            .filter(|node| matches!(node.data().value, NodeValue::BlockQuote))
+            .count();
+        for row in table.children() {
+            let at = row.data().sourcepos;
+            if matches!(row.data().value, NodeValue::TableRow(true)) {
+                continue;
+            }
+            // Past the quote markers and indentation the row's containers take.
+            let own = line(at.start.line);
+            let mut quoted = quotes;
+            let content = own.trim_start_matches(|c| match c {
+                ' ' | '\t' => true,
+                '>' if quoted > 0 => {
+                    quoted -= 1;
+                    true
+                }
+                _ => false,
+            });
+            let column = own.len() - content.len() + 1;
+            let shift = |from: usize| (from + column).saturating_sub(at.start.column);
+            for node in row.descendants() {
+                let mut data = node.data_mut();
+                let pos = &mut data.sourcepos;
+                pos.start.column = shift(pos.start.column).min(own.len());
+                // The row's own end is already the line's.
+                if !matches!(data.value, NodeValue::TableRow(_)) {
+                    let pos = &mut data.sourcepos;
+                    pos.end.column = shift(pos.end.column).min(own.len());
+                }
+            }
+        }
+        let mut data = table.data_mut();
+        let end = &mut data.sourcepos.end;
+        end.column = line(end.line).len();
+    }
+}
+
+fn parse_definitions<'a>(arena: &'a Arena<'a>, text: &str) -> Node<'a> {
     let root = parse_document(arena, text, &options());
     // Only a paragraph that opens with `[` can have had anything stripped.
     if !text.contains("]:") {
         return root;
     }
-    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let lines: Vec<&str> = lines(text).collect();
     let mut filled: Vec<String> = Vec::new();
     // The first line of each affected block, with how many lines were filled.
     let mut affected: Vec<(usize, usize)> = Vec::new();

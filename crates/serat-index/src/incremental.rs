@@ -18,6 +18,7 @@
 //!
 //! Both are reported. A gate number that does not say which one it is means nothing.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -511,6 +512,10 @@ pub fn apply(
 /// a refused note is a `kind = 'note'` row with no `blocks` row. The returned flag
 /// says the parser refused.
 ///
+/// A parser that **panics** on a note refuses it in the same way (#400): every path that
+/// indexes comes through here, so one such note costs its own contents and not the
+/// thread, the batch or the rebuild it was in. The bytes are only ever read.
+///
 /// One short-lived state is accepted: a file an outside process is still writing in
 /// place can be read half-written, refused, and held as a bare row until the next
 /// event for that path re-indexes it.
@@ -527,10 +532,19 @@ pub(crate) fn build_op(
         ),
         NoteKind::Note => {
             let parsing = Instant::now();
-            let result = parser.parse(path, &loaded.bytes);
+            // The parser keeps nothing between notes, so there is no state a panic
+            // can leave half-done.
+            let result = catch_unwind(AssertUnwindSafe(|| parser.parse(path, &loaded.bytes)));
             let elapsed = parsing.elapsed();
-            let refused = result.is_err();
-            let parsed = result.unwrap_or_else(|_| serat_core::ParsedNote {
+            if result.is_err() {
+                eprintln!(
+                    "serat: the parser failed on {}; it is indexed by name only",
+                    path.as_str()
+                );
+            }
+            let parsed = result.ok().and_then(Result::ok);
+            let refused = parsed.is_none();
+            let parsed = parsed.unwrap_or_else(|| serat_core::ParsedNote {
                 title: Some(path.stem().to_owned()),
                 ..serat_core::ParsedNote::default()
             });

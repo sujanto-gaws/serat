@@ -1,0 +1,168 @@
+//! Random notes parse, and every range they give is a slice of the note (#400).
+//!
+//! Seeded, so a failure repeats. `SERAT_RANDOM_NOTES` raises the count.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use serat_core::{ByteRange, NoteParser, VaultPath};
+use serat_parse::CommonMarkParser;
+
+const PREFIXES: &[&str] = &[
+    "", "", "", " ", "  ", "    ", "\t", "> ", ">", "> > ", "- ", "- [ ] ", "- [x]", "1. ", "* ",
+    "  - ", "[^1]: ", "# ",
+];
+
+const PIECES: &[&str] = &[
+    "a",
+    "bc",
+    " ",
+    "  ",
+    "\t",
+    "|",
+    "|",
+    "|",
+    "-",
+    "-|-",
+    "---",
+    "`",
+    "``",
+    "```",
+    "[",
+    "]",
+    "[[",
+    "]]",
+    "![[",
+    "(",
+    ")",
+    "::",
+    "#t",
+    " ^id",
+    "^",
+    "*",
+    "_",
+    "~~",
+    "\\",
+    "\\|",
+    "<",
+    ">",
+    "[x]",
+    "[r]: /u",
+    "[r]",
+    "[l](u)",
+    "\"",
+    ":",
+    "=",
+    "key:: ",
+    "%%",
+    "<!--",
+    "-->",
+    "<div>",
+    "&amp;",
+    "http://x.y",
+    "\u{e9}",
+    "\u{65e5}",
+    "\u{1f389}",
+    "\u{301}",
+    "\u{a0}",
+    "\u{2003}",
+    "\r",
+    "\u{0}",
+    "\u{feff}",
+];
+
+const KEYS: &[&str] = &[
+    "k: ",
+    "k: [",
+    "k: \"",
+    "k:",
+    "  - ",
+    "title: ",
+    "tags: ",
+    "type: type",
+    "fields:",
+    "  a: ",
+];
+
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn of<'a>(&mut self, items: &[&'a str]) -> &'a str {
+        items[(self.next() % items.len() as u64) as usize]
+    }
+
+    fn note(&mut self) -> String {
+        let newline = self.of(&["\n", "\n", "\n", "\r\n"]);
+        let mut note = String::new();
+        if self.next().is_multiple_of(20) {
+            note.push('\u{feff}');
+        }
+        if self.next().is_multiple_of(10) {
+            note.push_str("---\n");
+            for _ in 0..self.next() % 4 {
+                note.push_str(self.of(KEYS));
+                for _ in 0..self.next() % 5 {
+                    note.push_str(self.of(PIECES));
+                }
+                note.push_str(newline);
+            }
+            note.push_str("---\n");
+        }
+        for _ in 0..1 + self.next() % 8 {
+            for _ in 0..self.next() % 3 {
+                note.push_str(self.of(PREFIXES));
+            }
+            for _ in 0..self.next() % 7 {
+                note.push_str(self.of(PIECES));
+            }
+            note.push_str(newline);
+        }
+        note
+    }
+}
+
+#[test]
+fn random_notes_parse_and_their_ranges_are_slices_of_them() {
+    let count: u32 = std::env::var("SERAT_RANDOM_NOTES")
+        .ok()
+        .and_then(|count| count.parse().ok())
+        .unwrap_or(20_000);
+    let path = VaultPath::new("n.md").expect("path");
+    let mut random = Random(0x5e7a_7000_0000_0400);
+    for number in 0..count {
+        let text = random.note();
+        let parsed = catch_unwind(AssertUnwindSafe(|| {
+            CommonMarkParser.parse(&path, text.as_bytes())
+        }));
+        let Ok(parsed) = parsed else {
+            panic!("note {number} panics the parser: {text:?}");
+        };
+        let note = parsed.expect("text is utf-8");
+        let check = |what: &str, range: ByteRange| {
+            assert!(
+                text.get(range.start..range.end).is_some(),
+                "note {number}: {what} {range:?} is no slice of {text:?}"
+            );
+        };
+        for block in &note.blocks {
+            check("block", block.range);
+        }
+        for link in &note.links {
+            check("link", link.range);
+        }
+        for task in &note.tasks {
+            check("task", task.range);
+            check("marker", task.marker_range);
+        }
+        for field in &note.fields {
+            check("field", field.range);
+            check("value", field.value_range);
+        }
+    }
+}
