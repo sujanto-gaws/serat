@@ -112,6 +112,23 @@ fn an_inbound_count_reads_only_ix_links_dst() {
 }
 
 #[test]
+fn the_unread_note_reads_use_the_partial_index() {
+    // The count, the switcher's paths and a page of the list (#402).
+    let statements = [
+        serat_index::read::UNREAD_COUNT,
+        serat_index::switcher::SQL_UNREAD,
+        serat_index::read::UNREAD_PAGE,
+    ];
+    before_and_after_analyze(|conn| {
+        for sql in statements {
+            let plan = plan(conn, sql);
+            assert!(plan.contains("INDEX ix_notes_unread"), "{sql}\n{plan}");
+            assert!(!plan.contains("TEMP B-TREE"), "{sql}\n{plan}");
+        }
+    });
+}
+
+#[test]
 fn the_online_only_reads_use_the_partial_index() {
     // The count, the switcher's paths and a page of the online-only list (task #275).
     let statements = [
