@@ -48,7 +48,7 @@ Non-Markdown files are listed exactly like notes, with a format-specific glyph (
 - **Drag**: dragging a tree row onto the editor inserts the same link form at the drop point. A drop target line (2px `accent-interactive`) shows the insertion point in the prose while dragging.
 - Feedback: a brief inline confirmation is unnecessary — the inserted link appearing in the editor *is* the confirmation (writing guidance: don't narrate what the user can already see happen).
 
-### A file that cannot be linked (#436; FR-EDT-03, NFR-USE-01, FR-VLT-08; not built yet)
+### A file that cannot be linked (#436; FR-EDT-03, NFR-USE-01, FR-VLT-08)
 
 The words and the reasons are in `editor.md`, *A link that cannot be written*. The row in the tree looks as any other: nothing is wrong with the file.
 

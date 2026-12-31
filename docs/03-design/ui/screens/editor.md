@@ -304,7 +304,7 @@ Ratified by architect from #42 (`task/p1-42-prf02-stalls` @ `be0724a`), which in
 
 ## A link that cannot be written (#436; FR-EDT-03, FR-NAV-04, NFR-USE-01, NFR-USE-02; US-03, ADR-0008)
 
-Which links are refused is architecture.md §9.3, *Ruling (task #436)*. This is how it looks and what it says. **Not built yet.**
+Which links are refused is architecture.md §9.3, *Ruling (task #436)*. This is how it looks and what it says. **Built** (#436), except *When the index does not confirm the link*, below.
 
 **The reason** is one short phrase, the same everywhere. It names the first thing that stands in the way.
 
@@ -327,7 +327,7 @@ Which links are refused is architecture.md §9.3, *Ruling (task #436)*. This is 
 
 - **Told apart without colour** by its shape and its words: it has two lines, the name and then `cannot be linked: ` and the reason, where other entries have one. The second line starts under the name, is upright, and wraps (`white-space: normal`); it is never cut with an ellipsis, however narrow the list. It takes the place of the path or alias detail.
 - **Colour** only repeats it: both lines are `text-secondary` (8.32 light, 7.60 dark on the list's ground). While the entry is selected it takes the list's selection colours like any other, so no grey sits on the selection fill.
-- **Keyboard.** `↑` `↓` stop on it like on any entry, also when it is first and already selected. `↵`, `Tab` and a click write nothing, keep the typed text, add nothing to undo, close the list (it has to be closed by the code, since no edit closes it) and put the strip line below. `↵` adds no line break. Focus stays in the editor.
+- **Keyboard.** `↑` `↓` stop on it like on any entry, also when it is first and already selected. `↵` and a click write nothing, keep the typed text, add nothing to undo, close the list (it has to be closed by the code, since no edit closes it) and put the strip line below. `↵` adds no line break. Focus stays in the editor. **`Tab` does not accept a completion:** it is not bound, so it does what it does with no list open. (`inline-fields.md` gives it to the popup with `editor.completion-accept`, which is not built; when it is, this entry takes `Tab` as it takes `↵`.)
 - **Screen readers.** The option's name is the note's name followed by the whole second line, so the reason is heard before anything is pressed. It is not `aria-disabled`: choosing it answers. The strip line is announced once, politely.
 - **A heading** that cannot be linked is shown and chosen the same way, with its text as the first line.
 - **An alias** that would break the link is left out of the link without a word; `[[Note]]` is written and the entry looks as any other.
@@ -339,6 +339,12 @@ Which links are refused is architecture.md §9.3, *Ruling (task #436)*. This is 
 | The file's name | `Rename it outside Serat to link to it.` |
 | A folder's name | `Rename the folder outside Serat to link to it.` |
 | A heading | `Change the heading to link to it.` |
+
+**When the index does not confirm the link** (nothing is wrong in the text, but the request failed, or its answer does not lead to this file). This says nothing lasting about the file, so it is not shown as refused.
+
+- **The completion list** shows the entry as any other, with its path. Choosing it asks once more; if the index confirms, the link is written, provided the text has not changed meanwhile. A failed request therefore does not turn every entry into a refusal. Entries with a fault in the text are still shown as refused, since no answer is needed for them.
+- **The strip line,** from a choice, *Insert link*, the chord or a drop: `“Alpha” was not linked: Serat could not check where the link would lead. Try again.` It does not say `cannot be linked`, which is for faults that will still be there next time.
+- **A folder is blamed only on an answer.** Without one, a file in a folder that has a `#` gets the sentence above, not the folder's.
 
 `outside Serat` stays only while `Rename` in Serat is greyed (`file-tree.md`); it goes when renaming is built.
 

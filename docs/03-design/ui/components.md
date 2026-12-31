@@ -230,7 +230,7 @@ Opening it has no default chord: `↵`/`Space` on the focused strip count, or th
 |---|---|
 | `⌘↵` | Follow link/URL under cursor — wikilink resolves in-app; `http(s)://` opens in the system browser (`editor.md`) |
 | `[` `[` + 2 chars | Opens the switcher inline, in link mode |
-| `Tab` | Accept completion, only while a completion popup is open (`screens/inline-fields.md`) |
+| `Tab` | Accept completion, only while a completion popup is open (`screens/inline-fields.md`; not built: until then `↵` and a click accept) |
 
 ### Local to a query table cell (`when` a cell is focused; `screens/table-cell-edit.md`, not built yet)
 
