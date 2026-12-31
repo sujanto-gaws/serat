@@ -9,10 +9,9 @@
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -33,37 +32,30 @@ const REFUSED_GRACE: Duration = Duration::from_millis(500);
 /// Most bytes of a worker's `detail` kept.
 const DETAIL_BYTES: usize = 512;
 
-/// The thread every worker is spawned from. The workers ask to be killed when their
-/// parent dies, and Linux means by that the spawning *thread* (`PR_SET_PDEATHSIG`), so
-/// it must outlive every child: it ends only when its owner is dropped.
+/// Spawning, limiting and killing: what differs between the platforms.
+#[cfg_attr(windows, path = "windows.rs")]
+#[cfg_attr(not(windows), path = "process.rs")]
+mod platform;
+
+pub(crate) use platform::Spawner;
+
+/// Why no worker was started.
 #[derive(Debug)]
-pub(crate) struct Spawner {
-    requests: Sender<(Command, SyncSender<io::Result<Child>>)>,
+enum Refused {
+    /// The binary is not there.
+    Missing,
+    /// The confinement could not be applied, so nothing ran unconfined. Says what
+    /// failed, with nothing of the vault in it.
+    Unconfinable(String),
+    Io,
 }
 
-impl Spawner {
-    pub(crate) fn new() -> io::Result<Self> {
-        let (requests, queue) = mpsc::channel::<(Command, SyncSender<io::Result<Child>>)>();
-        thread::Builder::new()
-            .name("extract-spawn".to_owned())
-            .spawn(move || {
-                for (mut command, reply) in queue {
-                    if let Err(unsent) = reply.send(command.spawn())
-                        && let Ok(mut child) = unsent.0
-                    {
-                        stop(&mut child);
-                    }
-                }
-            })?;
-        Ok(Self { requests })
-    }
-
-    fn spawn(&self, command: Command) -> io::Result<Child> {
-        let (reply, child) = mpsc::sync_channel(1);
-        let gone = || io::Error::other("the spawn thread has ended");
-        self.requests.send((command, reply)).map_err(|_| gone())?;
-        child.recv().map_err(|_| gone())?
-    }
+/// How a worker's process ended.
+#[derive(Debug, Clone, Copy)]
+struct Exit {
+    code: Option<i32>,
+    /// Ended by the sandbox itself.
+    by_sandbox: bool,
 }
 
 /// What to run, and on what.
@@ -108,6 +100,15 @@ impl Verdict {
     }
 }
 
+/// No worker may run here, and why.
+fn unconfined(detail: String) -> Verdict {
+    Verdict::Failed {
+        kind: FailureKind::ConfinementUnavailable,
+        hello_accepted: false,
+        detail,
+    }
+}
+
 /// Why a wait gave nothing.
 enum Waited {
     TimedOut,
@@ -143,7 +144,7 @@ impl Waited {
 /// The feeder's two answers: the size of what it opened, and whether its reads failed.
 struct Feeder {
     opened: Receiver<io::Result<u64>>,
-    send_to: SyncSender<ChildStdin>,
+    send_to: SyncSender<platform::Input>,
     read_failed: Receiver<()>,
 }
 
@@ -178,7 +179,7 @@ fn feeder(
 ) -> io::Result<Feeder> {
     let slot = Slot::take(live).ok_or_else(|| io::Error::other("too many hung reads"))?;
     let (opened_tx, opened) = mpsc::sync_channel(1);
-    let (send_to, stdin_rx) = mpsc::sync_channel::<ChildStdin>(1);
+    let (send_to, stdin_rx) = mpsc::sync_channel::<platform::Input>(1);
     let (failed_tx, read_failed) = mpsc::sync_channel(1);
     thread::Builder::new()
         .name("extract-feed".to_owned())
@@ -255,7 +256,7 @@ enum Line {
     },
 }
 
-fn reader(stdout: ChildStdout, max_stream: u64) -> io::Result<Receiver<Line>> {
+fn reader(stdout: platform::Output, max_stream: u64) -> io::Result<Receiver<Line>> {
     // Bounded, so a flood costs a few lines of memory and not the whole stream.
     let (send, lines) = mpsc::sync_channel(4);
     thread::Builder::new()
@@ -288,31 +289,16 @@ fn reader(stdout: ChildStdout, max_stream: u64) -> io::Result<Receiver<Line>> {
     Ok(lines)
 }
 
-/// Kills and reaps the worker on every way out. Both pipes then break, which ends the
-/// reader, and ends a feeder that is writing.
-struct Reaped(Child);
-
-impl Drop for Reaped {
-    fn drop(&mut self) {
-        stop(&mut self.0);
-    }
-}
-
-fn stop(child: &mut Child) {
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
 /// A child can close stdout and keep running, so the clock covers the exit too.
 fn wait_exit(
-    child: &mut Child,
+    child: &mut platform::Worker,
     deadline: Instant,
     shutdown: &AtomicBool,
-) -> Result<ExitStatus, Waited> {
+) -> Result<Exit, Waited> {
     let mut pause = Duration::from_micros(50);
     loop {
-        if let Some(status) = child.try_wait().map_err(|_| Waited::Gone)? {
-            return Ok(status);
+        if let Some(exit) = child.try_exit().map_err(|_| Waited::Gone)? {
+            return Ok(exit);
         }
         if shutdown.load(Ordering::Relaxed) {
             return Err(Waited::Shutdown);
@@ -325,70 +311,10 @@ fn wait_exit(
     }
 }
 
-#[cfg(unix)]
-fn killed_by_sandbox(status: ExitStatus) -> bool {
-    use std::os::unix::process::ExitStatusExt;
-    #[cfg(target_os = "linux")]
-    let sigsys = Some(rustix::process::Signal::SYS.as_raw());
-    #[cfg(not(target_os = "linux"))]
-    let sigsys = None;
-    status.signal().is_some() && status.signal() == sigsys
-}
-
-#[cfg(not(unix))]
-fn killed_by_sandbox(_: ExitStatus) -> bool {
-    false
-}
-
-/// Put the memory limit on the child, before it has any input (contract rule 6).
-#[cfg(target_os = "linux")]
-fn limit_memory(child: &Child, bytes: u64) -> bool {
-    use rustix::process::{Pid, Resource, Rlimit, getrlimit, prlimit};
-    // A hard limit cannot be raised, and the child's is the one it inherited.
-    let bytes = getrlimit(Resource::As)
-        .maximum
-        .map_or(bytes, |hard| hard.min(bytes));
-    let limit = Rlimit {
-        current: Some(bytes),
-        maximum: Some(bytes),
-    };
-    let Some(pid) = i32::try_from(child.id()).ok().and_then(Pid::from_raw) else {
-        return false;
-    };
-    match prlimit(Some(pid), Resource::As, limit) {
-        Ok(_) => true,
-        // Already dead. It gets no input, and its status says how it ended.
-        Err(e) => e == rustix::io::Errno::SRCH,
-    }
-}
-
-/// No mechanism on this platform yet, so nothing is run (design goal 5).
-#[cfg(not(target_os = "linux"))]
-fn limit_memory(_: &Child, _: u64) -> bool {
-    false
-}
-
-/// The niceness a worker runs at (ADR-0024 decision 4 item 2).
-#[cfg(target_os = "linux")]
-const WORKER_NICE: i32 = 10;
-
-/// Before it has input. A worker that could not be lowered still runs: this is about
-/// the keystroke's share of the CPU, not about containment.
-#[cfg(target_os = "linux")]
-fn lower_priority(child: &Child) {
-    use rustix::process::{Pid, setpriority_process};
-    if let Some(pid) = i32::try_from(child.id()).ok().and_then(Pid::from_raw) {
-        let _ = setpriority_process(Some(pid), WORKER_NICE);
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn lower_priority(_: &Child) {}
-
 /// Run one worker over one file, writing the block messages into `entry` as they pass.
 pub(crate) fn run(job: Job<'_>, entry: &mut Pending) -> Verdict {
-    if !cfg!(target_os = "linux") {
-        return Verdict::failed(FailureKind::ConfinementUnavailable, false);
+    if !platform::SUPPORTED {
+        return unconfined(platform::UNSUPPORTED.to_owned());
     }
     let io_failure = || Verdict::failed(FailureKind::Io, false);
     let wall_clock = Duration::from_millis(job.limits.wall_clock_ms);
@@ -406,32 +332,19 @@ pub(crate) fn run(job: Job<'_>, entry: &mut Pending) -> Verdict {
         return Verdict::failed(FailureKind::TooLarge, false);
     }
 
-    let mut command = Command::new(&job.worker);
-    command
-        .env_clear()
-        // Not inside the vault (contract rule 5).
-        .current_dir(if cfg!(unix) {
-            std::path::Path::new("/")
-        } else {
-            job.worker.parent().unwrap_or(&job.worker)
-        })
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        // Drained to nowhere: it can quote the document and is never stored.
-        .stderr(Stdio::null());
     // Spawn to exit.
     let deadline = Instant::now() + wall_clock;
-    let mut child = match job.spawner.spawn(command) {
-        Ok(child) => Reaped(child),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Verdict::Missing,
-        Err(_) => return io_failure(),
-    };
-    if !limit_memory(&child.0, job.limits.memory_bytes) {
-        return Verdict::failed(FailureKind::ConfinementUnavailable, false);
-    }
-    lower_priority(&child.0);
-    let (Some(mut stdin), Some(stdout)) = (child.0.stdin.take(), child.0.stdout.take()) else {
-        return io_failure();
+    // Every way out of here kills and reaps it. Both pipes then break, which ends the
+    // reader, and ends a feeder that is writing.
+    let platform::Started {
+        worker: mut child,
+        mut stdin,
+        stdout,
+    } = match job.spawner.start(&job.worker, &job.limits) {
+        Ok(started) => started,
+        Err(Refused::Missing) => return Verdict::Missing,
+        Err(Refused::Unconfinable(detail)) => return unconfined(detail),
+        Err(Refused::Io) => return io_failure(),
     };
     let request = Request {
         protocol: PROTOCOL_VERSION,
@@ -468,8 +381,7 @@ pub(crate) fn run(job: Job<'_>, entry: &mut Pending) -> Verdict {
                     drop(stream.stdin.take());
                     drop(stream.send_to.take());
                     if !stream.accepted {
-                        let _ =
-                            wait_exit(&mut child.0, Instant::now() + REFUSED_GRACE, job.shutdown);
+                        let _ = wait_exit(&mut child, Instant::now() + REFUSED_GRACE, job.shutdown);
                     }
                     return refused;
                 }
@@ -487,7 +399,7 @@ pub(crate) fn run(job: Job<'_>, entry: &mut Pending) -> Verdict {
         terminal,
         ..
     } = stream;
-    let status = match wait_exit(&mut child.0, deadline, job.shutdown) {
+    let status = match wait_exit(&mut child, deadline, job.shutdown) {
         Ok(status) => status,
         Err(waited) => return waited.verdict(accepted),
     };
@@ -495,10 +407,10 @@ pub(crate) fn run(job: Job<'_>, entry: &mut Pending) -> Verdict {
     if feeder.read_failed.try_recv().is_ok() {
         return Verdict::failed(FailureKind::Io, accepted);
     }
-    if killed_by_sandbox(status) {
+    if status.by_sandbox {
         return Verdict::failed(FailureKind::SandboxViolation, accepted);
     }
-    let code = match status.code() {
+    let code = match status.code {
         Some(code @ (EXIT_DONE | EXIT_FAILED)) => code,
         _ => return Verdict::failed(FailureKind::Crashed, accepted),
     };
@@ -536,8 +448,8 @@ pub(crate) fn run(job: Job<'_>, entry: &mut Pending) -> Verdict {
 /// The state of one worker's stdout.
 struct Stream<'a, 'b> {
     job: &'a Job<'b>,
-    stdin: Option<ChildStdin>,
-    send_to: Option<SyncSender<ChildStdin>>,
+    stdin: Option<platform::Input>,
+    send_to: Option<SyncSender<platform::Input>>,
     accepted: bool,
     blocks: u32,
     text_bytes: u64,
@@ -564,7 +476,9 @@ impl Stream<'_, '_> {
                     return Err(violation);
                 }
                 if confinement.network != Enforcement::Os {
-                    return Err(Verdict::failed(FailureKind::ConfinementUnavailable, false));
+                    return Err(unconfined(
+                        "the worker reports no operating-system confinement".to_owned(),
+                    ));
                 }
                 // The one place the file is released to a worker.
                 if let (Some(send_to), Some(stdin)) = (self.send_to.take(), self.stdin.take()) {

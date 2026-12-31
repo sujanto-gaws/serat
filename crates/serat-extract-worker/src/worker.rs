@@ -89,6 +89,21 @@ pub struct Emitter {
 }
 
 impl Emitter {
+    /// One with room for anything.
+    #[cfg(test)]
+    pub(crate) fn for_test() -> Self {
+        Self {
+            max_blocks: u32::MAX,
+            max_text: u64::MAX,
+            max_stream: u64::MAX,
+            blocks: 0,
+            text: 0,
+            stream: 0,
+            truncated: false,
+            broken: false,
+        }
+    }
+
     /// Text bytes the limits still allow.
     #[must_use]
     pub fn text_left(&self) -> usize {

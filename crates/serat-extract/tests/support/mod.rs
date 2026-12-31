@@ -50,6 +50,17 @@ pub fn worker_binary(name: &str) -> PathBuf {
         .expect("the binary's path")
 }
 
+/// Put `binary` into `dir` as the worker `name`. A link on Linux; on Windows a copy,
+/// because a link there needs a privilege and the confinement's grant would land on
+/// the build's own file.
+pub fn install(binary: &Path, dir: &Path, name: &str) {
+    let to = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(binary, to).expect("link");
+    #[cfg(windows)]
+    std::fs::copy(binary, to).map(drop).expect("copy");
+}
+
 /// Files straight under one directory.
 pub struct Root(pub PathBuf);
 
@@ -89,8 +100,7 @@ impl Rig {
         if !dir.exists() {
             std::fs::create_dir_all(&dir).expect("workers");
             for format in Format::ALL {
-                std::os::unix::fs::symlink(test_child(), dir.join(format.worker_name()))
-                    .expect("link");
+                install(test_child(), &dir, &format.worker_name());
             }
         }
         dir

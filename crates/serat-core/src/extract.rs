@@ -77,7 +77,11 @@ pub enum ExtractionOutcome {
     /// The file needs a worker and the platform cannot confine one, so no new
     /// extraction is made this session. Leave the row `pending`, set it aside and say
     /// so (NFR-SEC-03). Rows the cache answers are still served (ADR-0024 Amendment 3).
-    Off,
+    Off {
+        /// What could not be applied, for the reason shown: at most 512 bytes, and no
+        /// path or name of the user's machine or vault (ADR-0024 Amendment 9 §6).
+        detail: String,
+    },
     /// No extractor claims the file, or its worker is not installed (FR-BIN-10).
     Unavailable,
 }
@@ -92,7 +96,7 @@ impl std::fmt::Debug for ExtractionOutcome {
             } => write!(f, "Extracted({extractor:?}, truncated: {truncated})"),
             Self::Failed { error, .. } => write!(f, "Failed({error})"),
             Self::Deferred { error } => write!(f, "Deferred({error})"),
-            Self::Off => f.write_str("Off"),
+            Self::Off { detail } => f.debug_struct("Off").field("detail", detail).finish(),
             Self::Unavailable => f.write_str("Unavailable"),
         }
     }
