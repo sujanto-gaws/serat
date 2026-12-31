@@ -39,6 +39,8 @@ import { NEXT_THEME, THEME_LABELS, useThemeStore } from "@/stores/theme";
 import { CommandRegistry, COMMANDS_KEY } from "@/editor/commands";
 import RefusedNames from "@/refused/RefusedNames.vue";
 import { escapeUntrusted } from "@/refused/refusedText";
+import SaveFailureNotice from "@/save/SaveFailureNotice.vue";
+import { lostLine, NOT_SAVED_SAID } from "@/save/saveFailureText";
 import { defaultEditorIpc, type EditorIpcAdapter } from "@/ipc/editorAdapter";
 import SettingsNotice from "@/settings/SettingsNotice.vue";
 import NotLocalFiles from "@/hydrate/NotLocalFiles.vue";
@@ -94,10 +96,9 @@ const saveFailureSaid = ref("");
 /** Notes of a closed vault whose last changes were never written. Nothing done in the open one clears these. */
 const lostSaves = ref<string[]>([]);
 const lostSaveSaid = ref("");
-const failureText = computed(() =>
-  [...lostSaves.value, saveFailure.value, keptMark.value, notOpened.value ? NOT_OPENED : null]
-    .filter((line) => line !== null)
-    .join(" \u00b7 "),
+/** The open note's lines on the strip, in the spec's order. */
+const failureLines = computed(() =>
+  [saveFailure.value, keptMark.value, notOpened.value ? NOT_OPENED : null].filter((line) => line !== null),
 );
 
 function clearSaveFailure(): void {
@@ -108,9 +109,26 @@ function clearSaveFailure(): void {
 }
 
 function onSaveLost(path: string): void {
-  const line = `not saved: ${escapeUntrusted(path)} in the previous vault; your last changes to it are lost`;
-  if (!lostSaves.value.includes(line)) lostSaves.value.push(line);
-  lostSaveSaid.value = "Not saved. The status bar says why.";
+  const name = escapeUntrusted(path);
+  if (!lostSaves.value.includes(name)) lostSaves.value.push(name);
+  const line = lostLine(name);
+  if (lostSaveSaid.value !== line) lostSaveSaid.value = line;
+  else {
+    // The same note lost again: emptied first, so that it is spoken again.
+    lostSaveSaid.value = "";
+    void nextTick(() => (lostSaveSaid.value = line));
+  }
+}
+
+/** The editor takes focus after the last line is dismissed; with no note open it cannot. */
+function focusAfterDismiss(): void {
+  focusDocument();
+  keepFocusOffBody();
+}
+
+function dismissLostSaves(): void {
+  lostSaves.value = [];
+  lostSaveSaid.value = "";
 }
 /** The editor's backend. A difference the editor asks for is applied to the buffer with no event of its
  * own, and may be the only word that the note was removed. */
@@ -346,6 +364,7 @@ async function showOpenNote(
     if (seq !== openSeq) return null;
     if (unsaved) {
       keptMark.value = `${escapeUntrusted(path)} is back, but your unsaved text could not be saved over what is there now: it is kept here`;
+      saveFailureSaid.value = NOT_SAVED_SAID;
     } else {
       touched = bufferTouched;
       await readAgain();
@@ -424,7 +443,10 @@ async function installFile(file: FileContents, seq: number, afterDownload = fals
   if (seq === openSeq) hydration.reset();
   if (!loaded) {
     // A later open supersedes this load, which is not a failed save.
-    if (seq === openSeq) notOpened.value = true;
+    if (seq === openSeq) {
+      notOpened.value = true;
+      saveFailureSaid.value = NOT_SAVED_SAID;
+    }
     return null;
   }
   // Loading saved whatever the buffer held.
@@ -780,9 +802,13 @@ function focusAfterRefused(): void {
   // the tree has no collapse control yet; below the compact breakpoint it is hidden unless its flyover is open
   if (window.matchMedia?.("(max-width: 719px)").matches && !treeFlyover.value) editorRef.value?.focus();
   else treeRef.value?.focusTree();
-  // Focus is never dropped to <body>: if the tree could not take it, the workspace itself can. It is made
-  // focusable only for this, so a click on blank workspace never lands on it (that would change the
-  // relatedTarget overlays see).
+  keepFocusOffBody();
+}
+
+/** Focus is never dropped to <body>: if what was asked to take it could not, the workspace itself does. It is
+ * made focusable only for this, so a click on blank workspace never lands on it (that would change the
+ * relatedTarget overlays see). */
+function keepFocusOffBody(): void {
   void nextTick(() => {
     if (document.activeElement !== document.body && document.activeElement) return;
     const main = document.querySelector<HTMLElement>("main.workspace");
@@ -1005,7 +1031,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
     case "refused":
     case "rejected":
       saveFailure.value = outcome.kind === "refused" ? refusalMessage(outcome.error) : `not saved: ${JSON.stringify(outcome.error)}`;
-      saveFailureSaid.value = "Not saved. The status bar says why.";
+      saveFailureSaid.value = NOT_SAVED_SAID;
       break;
     case "noop":
     case "coalesced":
@@ -1131,7 +1157,12 @@ function onSaveOutcome(outcome: SaveOutcome): void {
       <button type="button" data-testid="blocked-compare" @click="editorRef?.compareWithDisk()">Compare</button>
     </span>
     <span class="marks" :title="store.marksText">{{ store.marksText }}</span>
-    <span v-if="failureText" class="save-failure" :title="failureText">{{ failureText }}</span>
+    <SaveFailureNotice
+      :lost="lostSaves"
+      :failures="failureLines"
+      @dismiss="dismissLostSaves"
+      @focus-editor="focusAfterDismiss"
+    />
     <!-- Always mounted: a save failure is spoken once, however often it is retried. -->
     <span class="sr-only" role="status" aria-atomic="true" data-testid="save-failure-live">{{ saveFailureSaid }}</span>
     <span class="sr-only" role="status" aria-atomic="true" data-testid="save-lost-live">{{ lostSaveSaid }}</span>

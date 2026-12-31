@@ -56,7 +56,10 @@ const type = () => editor().getView().dispatch({ changes: { from: editor().getVi
 const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 /** Every listener, as the backend's event reaches them all. */
 const emit = (name: string, payload: unknown) => handlers.get(name)!.forEach((h) => h({ payload }));
-const failure = () => (wrapper.find(".save-failure").exists() ? wrapper.find(".save-failure").text() : "");
+const failure = () => {
+  const lines = wrapper.find('[data-testid="save-failure-lines"]');
+  return lines.exists() ? lines.text() : "";
+};
 const said = (id = "save-failure-live") => wrapper.find(`[data-testid="${id}"]`).text();
 const dirty = () => wrapper.findComponent(CodeMirrorEditor).emitted("dirty-changed")?.at(-1)?.[0];
 
@@ -87,6 +90,7 @@ afterEach(async () => {
   await vi.runOnlyPendingTimersAsync();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe("a queued save", () => {
@@ -123,7 +127,7 @@ describe("a save of a vault that was closed meanwhile", () => {
     await flushPromises();
     await editor().loadNote("", "b.md", "hb");
   }
-  const LOST = "not saved: a.md in the previous vault; your last changes to it are lost";
+  const LOST = "last changes lost: a.md was not saved before its vault closed";
 
   it("names the old note when it fails, and stays through the new note's saves", async () => {
     ends = [NOT_WRITABLE];
@@ -132,7 +136,7 @@ describe("a save of a vault that was closed meanwhile", () => {
     await switchVault();
     await wait(2000);
     expect(failure()).toBe(LOST);
-    expect(said("save-lost-live")).toBe(SAID);
+    expect(said("save-lost-live")).toBe(LOST);
     expect(said()).toBe("");
     type();
     await wait(5000);
@@ -150,6 +154,65 @@ describe("a save of a vault that was closed meanwhile", () => {
     await wait(2000);
     expect(commands).toContain("write_file");
     expect(failure()).toBe(LOST);
+  });
+
+  async function lose(path: string): Promise<void> {
+    await editor().loadNote("", path, "h0");
+    ends[sends.length] = NOT_WRITABLE;
+    type();
+    await wait(1100);
+    emit("vault://opened", { vault_id: `after-${path}`, vault: "/w", name: "w" });
+    await flushPromises();
+    await wait(2000);
+  }
+  const lostLineOf = (path: string) => `last changes lost: ${path} was not saved before its vault closed`;
+  const click = (id: string) => wrapper.find(`[data-testid="${id}"]`).trigger("click");
+
+  it("speaks every new loss by name, holds each line in the panel, and drops them all on Dismiss", async () => {
+    await lose("one.md");
+    expect(said("save-lost-live")).toBe(lostLineOf("one.md"));
+    await lose("two.md");
+    expect(said("save-lost-live")).toBe(lostLineOf("two.md"));
+    const button = wrapper.find('[data-testid="save-failure-toggle"]');
+    expect(button.text()).toContain("Changes lost");
+    expect(button.text()).toContain("and 1 more");
+    await click("save-failure-toggle");
+    expect(wrapper.findAll('[data-testid="save-failure-panel"] p').map((p) => p.text())).toEqual([
+      lostLineOf("one.md"),
+      lostLineOf("two.md"),
+    ]);
+    await click("save-failure-dismiss");
+    expect(wrapper.find(".save-failure").exists()).toBe(false);
+    expect(said("save-lost-live")).toBe("");
+  });
+
+  it("leaves focus off the body after the last Dismiss, with no note open to take it", async () => {
+    document.body.appendChild(wrapper.element); // focus needs a node in the document
+    await lose("one.md");
+    // As Chromium does and jsdom does not: the read-only placeholder cannot take focus.
+    const focus = HTMLElement.prototype.focus;
+    vi.spyOn(HTMLElement.prototype, "focus").mockImplementation(function (this: HTMLElement) {
+      if (!this.classList.contains("cm-content")) focus.call(this);
+    });
+    await click("save-failure-toggle");
+    (wrapper.find('[data-testid="save-failure-dismiss"]').element as HTMLElement).focus();
+    await click("save-failure-dismiss");
+    await flushPromises();
+    expect(document.activeElement?.tagName).toBe("MAIN");
+  });
+
+  it("keeps a failure that still holds after Dismiss, which only a loss has", async () => {
+    await lose("one.md");
+    await editor().loadNote("", "b.md", "hb");
+    ends[sends.length] = { kind: "not_writable", path: "b.md" };
+    type();
+    await wait(3000);
+    await click("save-failure-toggle");
+    expect(wrapper.findAll('[data-testid="save-failure-panel"] p')).toHaveLength(2);
+    await click("save-failure-dismiss");
+    expect(failure()).toContain("not_writable");
+    expect(failure()).not.toContain("last changes lost");
+    expect(wrapper.find('[data-testid="save-failure-dismiss"]').exists()).toBe(false);
   });
 
   it("that succeeds says nothing about the new note", async () => {

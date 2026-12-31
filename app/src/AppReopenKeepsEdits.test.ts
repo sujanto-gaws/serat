@@ -623,6 +623,7 @@ describe("reopening the open note", () => {
       held.clear();
       await backlink();
       expect(footer()).toContain("is back, but");
+      expect(wrapper.find('[data-testid="save-failure-live"]').text()).toBe("Not saved. The status bar says why.");
       emitEditor("save-outcome", { kind: "saved", written: { path: "a.md", hash: "h", mtime_ms: 0, bytes: 0 } });
       await settle();
       expect(footer()).not.toContain("is back, but");
@@ -696,6 +697,7 @@ describe("reopening the open note", () => {
     disk.set("a.md", "other\n"); // the flush is refused
     await treeClick("b.md");
     expect(footer()).toContain("not opened");
+    expect(wrapper.find('[data-testid="save-failure-live"]').text()).toBe("Not saved. The status bar says why.");
     emitEditor("dirty-changed", false);
     await settle();
     expect(footer()).not.toContain("not opened");

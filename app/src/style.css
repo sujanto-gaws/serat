@@ -123,15 +123,6 @@ body {
   color: var(--serat-text-secondary);
 }
 
-/* A "not saved" line: beside the marks, and ellipsised like them. */
-.statusbar .save-failure {
-  color: var(--serat-text-secondary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-width: 0;
-}
-
 .marks {
   margin-left: auto;
   color: var(--serat-text-secondary);

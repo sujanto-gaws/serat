@@ -29,7 +29,10 @@ const outcome = (value: object) => emit("save-outcome", value);
 const saved = () => outcome({ kind: "saved", written: { path: "a.md", hash: "h1", mtime_ms: 0, bytes: 12 } });
 const io = (message = "busy") => outcome({ kind: "rejected", error: { kind: "io", message } });
 const marks = () => wrapper.find(".marks").text();
-const failure = () => (wrapper.find(".save-failure").exists() ? wrapper.find(".save-failure").text() : "");
+const failure = () => {
+  const lines = wrapper.find('[data-testid="save-failure-lines"]');
+  return lines.exists() ? lines.text() : "";
+};
 const live = () => wrapper.find('[data-testid="save-failure-live"]');
 
 beforeEach(async () => {
