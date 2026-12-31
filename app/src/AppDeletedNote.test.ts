@@ -4,8 +4,9 @@
 //   file \ recreation   none            running                failed (I/O)          refused            written
 //   absent              free if clean   waits, then decides    kept; save retries    kept; save again   ordinary note
 //   back, unchanged     free, or the    refused as existing:   save, reopen or a     as failed          ordinary note
-//   back, changed       save command    matched, merged or     change event lifts    as failed          ordinary note
-//                       finds it back   put to the user        the deletion
+//                       save command    matched                saved edit lifts it
+//   back, changed       finds it back   refused, then merged   save, reopen or a     as failed          ordinary note
+//                                       or put to the user     change event lifts
 //
 // "Kept" refuses to leave, as for any unsaved text. A vault switch reports what is on no disk.
 
@@ -159,7 +160,9 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   wrapper.unmount();
-  await vi.runOnlyPendingTimersAsync();
+  // Everything this App still has under way ends here, with no file left for it to write into the next case.
+  disk = null;
+  await vi.advanceTimersByTimeAsync(20_000);
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -279,16 +282,21 @@ describe("a deleted note whose file is back", () => {
     expect(editor().getText()).toBe("c\n");
   });
 
+  const changed = () => {
+    const edits = [{ from: { line: 0, col: 0 }, to: endOf(OLD), insert: OTHER }];
+    return external({ kind: "changed", base_hash: hashOf(OLD), new_hash: hashOf(OTHER), edits, whole: true });
+  };
+
   it.each([
-    ["the save command", async () => save()],
-    ["reopening it", async () => open("a.md")],
-    ["a change event", async () => external({ kind: "changed", base_hash: hashOf(OLD), new_hash: hashOf(OLD), edits: [], whole: false })],
-  ])("after a recreation that failed, is freed by %s", async (_name, act) => {
+    ["the save command", OLD, async () => save()],
+    ["reopening it", OLD, async () => open("a.md")],
+    ["a change event", OTHER, changed],
+  ])("after a recreation that failed, is freed by %s", async (_name, back, act) => {
     await remove();
     writeFailures = [IO];
     save();
     await wait(WRITE_MS);
-    disk = OLD;
+    disk = back;
     await open("c.md");
     expect(editor().getText()).toBe(OLD); // still kept: nothing has said the file is back
     await act();
@@ -306,6 +314,58 @@ describe("a deleted note whose file is back", () => {
     await wait(WRITE_MS * 3);
     expect(disk).toBe(`${OLD}kk`);
     expect(editor().getText()).toBe("c\n");
+  });
+
+  it("says nothing was lost when the vault is switched after the refusal", async () => {
+    await remove();
+    disk = OLD;
+    save();
+    await wait(WRITE_MS);
+    emit("vault://opened", { vault_id: "v2", vault: "/w", name: "w" });
+    await wait(WRITE_MS);
+    expect(failure()).not.toContain(LOST);
+  });
+
+  it("puts unsaved text against a changed file to the user when the note is opened again", async () => {
+    await remove();
+    type("kk");
+    disk = OTHER;
+    await open("a.md");
+    await wait(WRITE_MS);
+    expect(wrapper.find('[data-testid="external-conflict"]').exists()).toBe(true);
+    expect(editor().getText()).toBe(`${OLD}kk`);
+    expect(disk).toBe(OTHER);
+  });
+
+  it("keeps what was typed and saved while the same note was being opened again", async () => {
+    await remove();
+    disk = OLD;
+    save();
+    await open("a.md");
+    type("kk");
+    await wait(WRITE_MS * 3);
+    expect(disk).toBe(`${OLD}kk`);
+    expect(editor().getText()).toBe(`${OLD}kk`);
+    expect(store.baseHash).toBe(hashOf(`${OLD}kk`));
+    type("m");
+    await wait(WRITE_MS * 3);
+    expect(wrapper.find('[data-testid="external-conflict"]').exists()).toBe(false);
+    expect(disk).toBe(`${OLD}kkm`);
+  });
+
+  it("is an ordinary note once a save of it has gone through, and can be left", async () => {
+    await remove();
+    writeFailures = [IO];
+    save();
+    await wait(WRITE_MS);
+    disk = OLD;
+    type("kk");
+    await open("c.md");
+    await wait(WRITE_MS);
+    expect(disk).toBe(`${OLD}kk`);
+    expect(editor().getText()).toBe("c\n");
+    expect(failure()).toBe("");
+    expect(wrapper.find('[data-testid="serat-editor"]').text()).not.toContain("deleted on disk");
   });
 
   it("stays deleted when it is reported gone again during the write, and a save then finds it", async () => {

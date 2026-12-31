@@ -487,6 +487,9 @@ async function installFile(file: FileContents, seq: number, afterDownload = fals
     }
     return null;
   }
+  // The editor keeps its own text when that was written while the file was being loaded over it.
+  const held = editor.baseHash();
+  if (held !== null && held !== file.hash) file = { ...file, text: editor.getText(), hash: held };
   // Loading saved whatever the buffer held.
   keptMark.value = null;
   notOpened.value = false;

@@ -1020,6 +1020,8 @@ async function loadNote(text: string, path: string, baseHash: string): Promise<b
     let recreation: Promise<boolean | undefined> | undefined;
     let written: boolean | undefined;
     let clean: boolean;
+    const base = old.baseHash;
+    const reported = deletions;
     do {
       // A recreation first, then what is unsent: typing goes on through both waits.
       recreation = recreations.get(old);
@@ -1028,12 +1030,16 @@ async function loadNote(text: string, path: string, baseHash: string): Promise<b
       markDirty();
       if (token !== loadToken || !view) return false;
     } while (clean && (old.isDirty || recreations.get(old) !== recreation));
+    // A write that went through meanwhile: the file is there, and `text` may be older than what it holds.
+    const moved = old.baseHash !== base;
+    if (moved && deletions === reported) liftDeletion();
     if (!clean) {
       if (cameBack && old.isStale) void requestFreshDiff(old); // the merge or the conflict notice
       return false;
     }
     // A deleted note that could not be recreated is on no disk: leaving it would lose it as surely.
     if (deleted.value && written === false) return false;
+    if (moved && path === old.path) return true; // the buffer is the newer of the two
     void props.ipc.noteClosed({ path: old.path, base_hash: old.baseHash }).catch(() => undefined);
   }
   const next = new EditorBuffer(path, text, baseHash);
@@ -1150,6 +1156,8 @@ defineExpose({
   insertAtCursor,
   revealOffset,
   loadNote,
+  /** The disk version the buffer is a patch against: not the one `loadNote` was given if it kept the buffer. */
+  baseHash: () => buffer?.baseHash ?? null,
   closeNote,
   unsafeToClose,
   thaw,
