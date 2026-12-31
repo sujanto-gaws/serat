@@ -16,6 +16,8 @@ This is not a benchmark. There is no synthetic vault, no CI runner, and — whil
 
 **Condition on the build the owner gets for the week: it contains index version 20** (`INDEX_VERSION` 20 or higher; added 2026-12-31, the lead's condition). A new index version makes the vault be read again once. That has to happen before the week and not during it, and version 20 carries the fixes for notes and links that search misses (architecture §3.1.2; FR-EDT-03's block links, PRD v1.30). A build without it does not start the week.
 
+**The known ways to lose text come first** (the lead's position, 2026-12-31; NFR-REL-01). #390 (text typed while another vault is being picked) and #391 (a window that closes without a last save) should be in the same build, because lost text during the week is a NO-GO and restarts it (architecture §3.1.1). Both change the editor, so building their editor half waits for the owner's answer on decision D1. If the owner chooses to start the week without them, that choice is recorded here in writing before day 1.
+
 ## What counts as "needing Obsidian"
 
 A bright line, decided now rather than argued case-by-case during the week, because the case-by-case version always resolves in favour of whichever answer is more comfortable that day.
