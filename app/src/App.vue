@@ -60,6 +60,8 @@ const store = useVaultStore();
 const theme = useThemeStore();
 /** What loading the settings file replaced; known at boot (BootInfo). */
 const settingsProblems = window.__SERAT_BOOT__?.settings_problems ?? [];
+const indexDescription = computed(() => store.indexStatusDetail ?? store.indexRebuildDetail ?? store.indexStatusText);
+const indexTitle = computed(() => [indexDescription.value, store.paintLine, store.usableLine].filter(Boolean).join("\n"));
 const hydration = useHydrationStore();
 const onlineOnlyRef = ref<InstanceType<typeof OnlineOnlyPane> | null>(null);
 const viewerRef = ref<InstanceType<typeof ViewerHost> | null>(null);
@@ -1184,18 +1186,13 @@ function onSaveOutcome(outcome: SaveOutcome): void {
   <CommandPalette v-if="paletteOpen" :registry="commands" @run="onPaletteRun" @close="paletteOpen = false" />
 
   <footer class="statusbar">
-    <!-- title: hover (and the full text when the strip ellipsises). aria-describedby: the accessible description
-         (aria-description is ARIA 1.3 draft with uneven support, WebKitGTK worst; index-state-copy.md). -->
-    <span
-      class="index"
-      :title="store.indexStatusDetail ?? store.indexRebuildDetail ?? store.indexStatusText"
-      :aria-describedby="(store.indexStatusDetail ?? store.indexRebuildDetail) !== null ? 'index-state-detail' : undefined"
-      data-testid="index-state"
-      >{{ store.indexStatusText }}</span
-    >
-    <span v-if="(store.indexStatusDetail ?? store.indexRebuildDetail) !== null" id="index-state-detail" class="sr-only">{{
-      store.indexStatusDetail ?? store.indexRebuildDetail
+    <!-- title: hover (the full text when it is cut), then the developer timings, which are in no visible text and
+         no live region (index-state-copy.md, "The strip when crowded"). aria-describedby is always set, so that
+         the title is never read as the description (aria-description is ARIA 1.3 draft, WebKitGTK worst). -->
+    <span class="index" :title="indexTitle" aria-describedby="index-state-detail" data-testid="index-state">{{
+      store.indexStatusText
     }}</span>
+    <span id="index-state-detail" class="sr-only">{{ indexDescription }}</span>
     <!-- #157: one quiet fact beside the Rebuilding text; no number in the text, the count is in the description. -->
     <template v-if="store.indexCheckProblems !== null">
       <span
@@ -1217,7 +1214,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
     <span v-if="updatedExternally" class="updated-externally" data-testid="updated-externally">Updated externally</span>
     <span v-if="saveBlocked" class="save-blocked" data-testid="save-blocked">
       Not saved — file changed on disk
-      <button type="button" data-testid="blocked-compare" @click="editorRef?.compareWithDisk()">Compare</button>
+      <button type="button" class="blocked-compare strip-button" data-testid="blocked-compare" @click="editorRef?.compareWithDisk()">Compare</button>
     </span>
     <span class="marks" :title="store.marksText">{{ store.marksText }}</span>
     <SaveFailureNotice
@@ -1232,7 +1229,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
     <span class="sr-only" role="status" aria-atomic="true" data-testid="save-lost-live">{{ lostSaveSaid }}</span>
     <button
       type="button"
-      class="theme-switch"
+      class="theme-switch strip-button"
       :title="themeName"
       :aria-label="themeName"
       data-testid="theme-switch"

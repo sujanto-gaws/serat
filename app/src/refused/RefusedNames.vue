@@ -18,6 +18,7 @@ import {
   REFUSED_NAMES_CAP,
   refusedCountText,
 } from "@/refused/refusedText";
+import { usePanelPlacement } from "@/strip/panelPlacement";
 
 const props = withDefaults(
   defineProps<{
@@ -45,6 +46,7 @@ const panelStatus = ref("");
 const root = ref<HTMLElement | null>(null);
 const button = ref<HTMLButtonElement | null>(null);
 const dialog = ref<HTMLElement | null>(null);
+usePanelPlacement(() => open.value, button, dialog);
 
 // The button text follows the count at once. The screen-reader announcement lives in its own visually
 // hidden status node and is coalesced by a 1 s trailing debounce (a walk raising the count name by name
@@ -251,7 +253,7 @@ defineExpose({ open: openPanel, close: () => closePanel(false), isOpen: () => op
       v-if="text !== null"
       ref="button"
       type="button"
-      class="refused-count"
+      class="refused-count strip-button"
       data-testid="refused-names"
       aria-haspopup="dialog"
       :aria-expanded="open"
@@ -268,7 +270,7 @@ defineExpose({ open: openPanel, close: () => closePanel(false), isOpen: () => op
       <div
         v-if="open"
         ref="dialog"
-        class="refused-panel"
+        class="refused-panel strip-panel"
         role="dialog"
         aria-modal="false"
         aria-labelledby="refused-title"
@@ -324,10 +326,6 @@ defineExpose({ open: openPanel, close: () => closePanel(false), isOpen: () => op
 </template>
 
 <style>
-.refused-names {
-  position: relative;
-  display: inline-block;
-}
 .refused-count {
   display: inline-flex;
   align-items: center;
@@ -351,16 +349,11 @@ defineExpose({ open: openPanel, close: () => closePanel(false), isOpen: () => op
   background: var(--serat-accent-error);
 }
 .refused-panel {
-  position: absolute;
-  bottom: calc(100% + 6px);
-  left: 0;
-  z-index: 40;
   width: min(440px, 90vw);
-  max-height: 50vh;
+  --panel-cap: 50vh;
   display: flex;
   flex-direction: column;
   padding: 10px 12px;
-  white-space: normal; /* the strip's button is nowrap (style.css), and that would be inherited */
   background: var(--serat-surface-overlay);
   color: var(--serat-text-primary);
   border: 1px solid var(--serat-border-hairline);
@@ -436,15 +429,8 @@ defineExpose({ open: openPanel, close: () => closePanel(false), isOpen: () => op
   }
 }
 @media (max-width: 719px) {
-  .refused-names {
-    position: static;
-  }
   .refused-panel {
-    left: 0;
-    right: 0;
-    bottom: 36px;
-    width: auto;
-    max-height: 60vh;
+    --panel-cap: 60vh;
     border-radius: var(--serat-radius-md) var(--serat-radius-md) 0 0;
   }
 }

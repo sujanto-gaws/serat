@@ -13,6 +13,7 @@ import type { NotLocalListArgs } from "@/ipc/generated/NotLocalListArgs";
 import { ANNOUNCE_DEBOUNCE_MS, escapeUntrusted, REFETCH_DEBOUNCE_MS } from "@/refused/refusedText";
 import CloudGlyph from "./CloudGlyph.vue";
 import { formatBytes, notLocalCountText } from "./notLocalText";
+import { usePanelPlacement } from "@/strip/panelPlacement";
 
 const props = withDefaults(
   defineProps<{
@@ -39,6 +40,7 @@ const problem = ref<"" | "failed" | "not-ready">("");
 const root = ref<HTMLElement | null>(null);
 const button = ref<HTMLButtonElement | null>(null);
 const dialog = ref<HTMLElement | null>(null);
+usePanelPlacement(() => open.value, button, dialog);
 
 const text = computed(() => notLocalCountText(props.count));
 const announced = ref<number | null>(props.count);
@@ -172,7 +174,7 @@ defineExpose({ open: openPanel, close: () => closePanel(false) });
       v-if="text !== null"
       ref="button"
       type="button"
-      class="not-local-count"
+      class="not-local-count strip-button"
       data-testid="not-local-count"
       aria-haspopup="dialog"
       :aria-expanded="open"
@@ -183,7 +185,7 @@ defineExpose({ open: openPanel, close: () => closePanel(false) });
     <div
       v-if="open"
       ref="dialog"
-      class="not-local-panel"
+      class="not-local-panel strip-panel"
       role="dialog"
       aria-modal="false"
       aria-labelledby="not-local-title"
@@ -238,10 +240,6 @@ defineExpose({ open: openPanel, close: () => closePanel(false) });
 </template>
 
 <style scoped>
-.not-local {
-  position: relative;
-  display: inline-block;
-}
 .not-local-count {
   display: inline-flex;
   align-items: center;
@@ -259,16 +257,11 @@ defineExpose({ open: openPanel, close: () => closePanel(false) });
   text-decoration: underline;
 }
 .not-local-panel {
-  position: absolute;
-  bottom: calc(100% + 6px);
-  left: 0;
-  z-index: 40;
   width: min(440px, 90vw);
-  max-height: 50vh;
+  --panel-cap: 50vh;
   display: flex;
   flex-direction: column;
   padding: 10px 12px;
-  white-space: normal; /* the strip's button is nowrap (style.css), and that would be inherited */
   background: var(--serat-surface-overlay);
   color: var(--serat-text-primary);
   border: 1px solid var(--serat-border-hairline);
@@ -309,7 +302,7 @@ defineExpose({ open: openPanel, close: () => closePanel(false) });
 }
 .not-local-row {
   display: flex;
-  align-items: center;
+  align-items: baseline; /* size and button stay level with the path's first line, however far it wraps */
   gap: 8px;
   padding: 4px 0;
   border-top: 1px solid var(--serat-border-hairline);
@@ -324,7 +317,11 @@ defineExpose({ open: openPanel, close: () => closePanel(false) });
 /* the size stays on one line; the path takes the wrapping */
 .not-local-row .not-local-secondary {
   flex-shrink: 0;
+  margin: 0;
   white-space: nowrap;
+}
+.not-local-row .not-local-button {
+  align-self: baseline;
 }
 .not-local-button {
   align-self: flex-start;
@@ -341,14 +338,8 @@ defineExpose({ open: openPanel, close: () => closePanel(false) });
   cursor: default;
 }
 @media (max-width: 719px) {
-  .not-local {
-    position: static;
-  }
   .not-local-panel {
-    right: 0;
-    bottom: 36px; /* the 30px strip and the same 6px gap as on wide windows */
-    width: auto;
-    max-height: 60vh;
+    --panel-cap: 60vh;
   }
 }
 </style>

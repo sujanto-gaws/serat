@@ -190,7 +190,7 @@ The loss comes first in the sentence, so that cutting the end never hides it. It
 
 **The panel.** The button (`aria-expanded`) opens a non-modal panel, built as the extraction panel is (components.md §5 chrome, `Esc`, focus leaving or a press outside closes it, spanning the window below the compact width). Every line is there in full, wrapping (`overflow-wrap: anywhere`) and selectable. Under the loss lines is one `Dismiss` button, secondary, at least 24px high; it removes all loss lines. If other lines are left, focus moves to the item's button. If nothing is left, the panel and the item go and focus moves to the editor, or to the workspace when no note is open, never to `<body>`. The panel never opens by itself and has no scroll limit but the window's.
 
-**Giving way** while this item is shown, first to last: the messages (to nothing; their `title` keeps the text), then this line's end, by ellipsis, down to 14em. The index state keeps its text up to 40% of the strip. Below the compact width the item does not shrink, and the index state gives way after the messages, by ellipsis, as far as it takes to keep the theme control in the window; its `title` keeps the text.
+**When the strip is crowded** it wraps, and this item is cut by ellipsis down to 14em while `and N more` is never cut (`index-state-copy.md`, *The strip when crowded*).
 
 **Keyboard and screen reader.** `Tab` reaches the button in the strip's order, `Enter` or `Space` opens the panel, `Tab` goes to `Dismiss`. The button's accessible name is its visible text, and its description (`aria-describedby`) is every line in full; `title` has the same, one line each, for the mouse. The dot is `aria-hidden`.
 
