@@ -66,7 +66,7 @@ A key that the type does not declare is not a warning (FR-STR-01). Its dotted un
 
 ## A value that can't be read (#379; FR-STR-01, FR-STR-05, NFR-USE-01)
 
-`unreadable { field, reason }` says that the value in the properties is no property: Serat could not read it, or only a part. **Not built yet:** the bar is editor work and waits for the owner.
+`unreadable { field, reason }` says that the value in the properties is no property: a part of it is missing or would be cut wrongly. A value that stands whole on its key's line and has no other meaning is read as text and gives no warning (architecture.md §4.5, *Ruling (task #379)*). **Not built yet:** the bar is editor work and waits for the owner.
 
 **The sentence** has four parts, in this order: the field, why, what follows, and what to write.
 
@@ -76,12 +76,12 @@ It says "in the properties" because an inline `due::` in the same note is still 
 
 | `reason` | *why* | *What to write* (for a field `due`) |
 |---|---|---|
-| `syntax` | the line is written in a way Serat doesn't read | Write `due: value`, with a space after the colon and no quotes around `due`. A value that starts with a symbol such as `&`, `!` or `@` goes in quotes. |
+| `syntax` | the line is written in a way Serat doesn't read | Write `due: value` on one line, with a space after the colon and no quotes around `due`. |
 | `unquoted_link` | a link in a list has no quotes | Put each link in quotes: `- "[[Ann]]"` |
-| `continued` | it isn't all on one line | Put the whole value on the `due:` line, or each list item on one line of its own. |
+| `continued` | it goes on past its line, or a bracket is left open | Put the whole value on the `due:` line. For a list, leave nothing after the colon and put each item on its own line below. A bracket that is only text, as in `[0, 5)`, needs quotes around the value. |
 | `block_text` | it is a block of text, marked `\|` or `>` | Put the text on the `due:` line. |
-| `quote` | the quotes don't hold the whole value | Close the quote on the same line, with nothing after it there or indented below. |
-| `nested` | it has names or lists inside it, or uneven indentation | Write one value, or a list with one item on each line, all indented alike. An item with a colon and a space in it goes in quotes. |
+| `quote` | a quote never closes | Close the quote on the same line. |
+| `nested` | it has a list or named values inside it, or uneven indentation | Write one value, or a list of plain items, all indented alike. An item that is only text, such as `a: b` or `[a]`, goes in quotes. |
 
 The index gives the reason and no value, so the sentence quotes nothing from the note, and `due: value` is a pattern, not the note's text. The front end does not read the properties to make it more exact.
 
