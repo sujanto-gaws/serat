@@ -210,6 +210,12 @@ jobs:
         if: always() && runner.environment == 'github-hosted'
         shell: powershell
         run: ./crates/serat-extract/tests/desktop-check.ps1 -CrashControlOnly
+      # The desktop check's verdict rules on stood-in data: nothing is built or changed.
+      - name: Windows extraction desktop-check cases
+        if: always() && runner.environment == 'github-hosted'
+        timeout-minutes: 5
+        shell: powershell
+        run: ./crates/serat-extract/tests/desktop-check-cases.ps1
       # The desktop check's elevation path, which only a real Windows can show: the helper
       # started with Start-Process -Verb RunAs, its set-up, search, signals and undo.
       - name: Windows extraction desktop-check helper
