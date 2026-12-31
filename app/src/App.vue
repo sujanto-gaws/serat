@@ -345,7 +345,8 @@ function closeSearch(): void {
     // what the document names while the caret is in the editor) leaves it to what is open.
     const target = back && back !== document.body && back.isConnected && !back.shadowRoot ? back : null;
     target?.focus();
-    if (target && document.activeElement === target) return;
+    // The panel and what was focused in it are gone by now: only <body> means the focus has nowhere to be.
+    if (document.activeElement && document.activeElement !== document.body) return;
     focusDocument();
     keepFocusOffBody();
   });
