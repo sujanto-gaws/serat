@@ -232,7 +232,11 @@ impl Reconciler {
                 .collect::<Result<Vec<_>, IndexError>>()?
         };
         let mut flushed = 0;
-        for (path, known) in paths.iter().zip(looked_up) {
+        // What was not found, and whether the index has a row for that very path; and
+        // where in the batch each file that was found came. Both wait for the last read.
+        let mut not_found = Vec::new();
+        let mut found = HashMap::new();
+        for (at, (path, known)) in paths.iter().zip(looked_up).enumerate() {
             self.pace(&outcome, &mut flushed)?;
             self.health.set_round_phase(RoundPhase::Lookup);
             match self.submit(source, parser, path, known.as_ref(), Some(is_echo))? {
@@ -242,26 +246,53 @@ impl Reconciler {
                     // delete: the row stays, and the next walk decides.
                     outcome.unreadable += 1;
                 }
-                Step::Gone { not_found: true } => {
-                    // The path itself, and everything beneath it: a directory that
-                    // was deleted or renamed away arrives here as the path of the
-                    // directory, which the index knows only by its children.
-                    // The connection is closed again at the end of this statement.
-                    let mut gone = descendants(&*self.reader()?, path.as_str())?;
-                    if known.is_some() {
-                        gone.push(path.clone());
-                    }
-                    self.health.set_round_phase(RoundPhase::Submit);
-                    for victim in gone {
-                        self.writer
-                            .submit_blocking(IndexOp::Remove { path: victim })?;
-                        outcome.removed += 1;
-                    }
+                Step::Gone { not_found: true } => not_found.push((at, path, known.is_some())),
+                Step::Done(step) => {
+                    found.insert(path, at);
+                    outcome.absorb(step);
                 }
-                Step::Done(step) => outcome.absorb(step),
             }
         }
+        self.remove_gone(&not_found, &found, &mut outcome, &mut flushed)?;
         self.finish(outcome)
+    }
+
+    /// Remove each path that was not found, and everything beneath it: a directory that
+    /// was deleted or renamed away arrives as the path of the directory, which the index
+    /// knows only by its children. One connection for all of them, closed before the
+    /// first removal is submitted: opening one per path made many deletions slow.
+    fn remove_gone(
+        &self,
+        not_found: &[(usize, &VaultPath, bool)],
+        found: &HashMap<&VaultPath, usize>,
+        outcome: &mut Outcome,
+        flushed: &mut usize,
+    ) -> Result<(), IndexError> {
+        if not_found.is_empty() {
+            return Ok(());
+        }
+        self.health.set_round_phase(RoundPhase::Lookup);
+        let mut victims = Vec::new();
+        {
+            let reader = self.reader()?;
+            for &(at, path, has_row) in not_found {
+                let mut gone = descendants(&reader, path.as_str())?;
+                if has_row {
+                    gone.push(path.clone());
+                }
+                // A file found later in the batch than its folder was missed is there.
+                gone.retain(|victim| found.get(victim).is_none_or(|&seen| seen < at));
+                victims.append(&mut gone);
+            }
+        }
+        for victim in victims {
+            self.pace(outcome, flushed)?;
+            self.health.set_round_phase(RoundPhase::Submit);
+            self.writer
+                .submit_blocking(IndexOp::Remove { path: victim })?;
+            outcome.removed += 1;
+        }
+        Ok(())
     }
 
     /// Reconcile one directory subtree with `entries`, which are what

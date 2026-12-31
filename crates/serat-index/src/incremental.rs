@@ -430,7 +430,6 @@ impl IndexHandle {
         // The lock this handle held is kept across the rebuild and passed to the new
         // handle, so no other process can slip in between (task #154).
         if let Err(failed) = crate::rebuild::remove_index(&db) {
-            drop(removal);
             // Another program holds a file, and `index.db` is still there and whole:
             // the writer closed its connection, so the index opens as it was.
             let whole = failed.db_left && matches!(failed.error, IndexError::InUse { .. });
@@ -445,6 +444,8 @@ impl IndexHandle {
                     handle.distrusted = distrusted;
                     Box::new(handle)
                 });
+            // Readers wait until the old index is open again.
+            drop(removal);
             return Err(RebuildFailed {
                 error: failed.error,
                 kept,

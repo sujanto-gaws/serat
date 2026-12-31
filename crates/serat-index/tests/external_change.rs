@@ -287,6 +287,44 @@ fn a_deleted_directory_takes_what_the_index_held_beneath_it() {
     handle.close().expect("close");
 }
 
+/// A source in which `folder/c.md` comes back just as it is read.
+struct ComesBack<'a>(DiskVault, &'a Path);
+
+impl NoteSource for ComesBack<'_> {
+    fn entries(&self) -> Result<Vec<SourceEntry>, serat_core::VaultError> {
+        self.0.entries()
+    }
+
+    fn load(&self, path: &VaultPath) -> Result<serat_core::LoadedNote, serat_core::VaultError> {
+        if path.as_str() == "folder/c.md" {
+            write(self.1, "folder/c.md", "# C\nback again\n");
+        }
+        self.0.load(path)
+    }
+}
+
+#[test]
+fn a_file_that_is_back_after_its_folder_was_missed_keeps_its_row() {
+    // Removals go out after the last read, so they must not take what that read found.
+    let f = fixture();
+    let handle = IndexHandle::open(&f.index).expect("open");
+    let reconciler = Reconciler::new(&handle);
+    fs::remove_dir_all(f.root.join("folder")).expect("rm -r");
+
+    let outcome = reconciler
+        .index_paths(
+            &ComesBack(DiskVault::new(&f.root), &f.root),
+            &f.parser,
+            &never_echo,
+            &[path("folder"), path("folder/c.md")],
+        )
+        .expect("index");
+
+    assert_eq!((outcome.upserted, outcome.removed), (1, 0));
+    assert_eq!(paths_in(&f.index), ["a.md", "b.md", "folder/c.md"]);
+    handle.close().expect("close");
+}
+
 #[test]
 fn a_renamed_folder_is_reconciled_by_walking_that_folder_alone() {
     let f = fixture();
