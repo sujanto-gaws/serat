@@ -68,6 +68,40 @@ pub struct ParsedNote {
     pub refused: Vec<RefusedValue>,
 }
 
+/// Why a note's text is not in the index (`notes.unread_reason`; US-05, FR-NAV-01,
+/// FR-VLT-01; architecture §3.1.2, rulings for tasks #402 and #404). A closed set: a new
+/// reason is a new index version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnreadReason {
+    /// The parser failed on the text.
+    ParserFailed,
+    /// The bytes are not UTF-8.
+    NotUtf8,
+    /// The disk refused the read, so there are no bytes.
+    NotReadable,
+}
+
+impl UnreadReason {
+    /// The value stored in the column.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ParserFailed => "parser_failed",
+            Self::NotUtf8 => "not_utf8",
+            Self::NotReadable => "not_readable",
+        }
+    }
+
+    /// The reason a stored value names, if it is one of the three.
+    #[must_use]
+    pub fn from_stored(value: &str) -> Option<Self> {
+        [Self::ParserFailed, Self::NotUtf8, Self::NotReadable]
+            .into_iter()
+            .find(|reason| reason.as_str() == value)
+    }
+}
+
 /// One unit of work for the index writer.
 ///
 /// This is the message on ADR-0001's channel, and the reason `serat-vault` does not
@@ -86,6 +120,9 @@ pub enum IndexOp {
         meta: NoteMeta,
         /// Parse output for exactly those bytes.
         parsed: Box<ParsedNote>,
+        /// Why `parsed` holds a title only, when the parser refused the bytes.
+        #[serde(default)]
+        unread: Option<UnreadReason>,
     },
     /// An asset: recorded, not parsed.
     UpsertAsset {
@@ -100,6 +137,17 @@ pub enum IndexOp {
         path: VaultPath,
         /// Note or asset.
         kind: NoteKind,
+        /// Size in bytes, from the stat.
+        size: u64,
+        /// Modification time, ms since the epoch, from the stat.
+        mtime_ms: i64,
+    },
+    /// A note the disk would not let us read, and that the index holds no text for: a
+    /// row by name only, `local = 1` with an empty hash and the reason `not_readable`.
+    /// It replaces every row for the path.
+    UpsertNotReadable {
+        /// Vault-relative path.
+        path: VaultPath,
         /// Size in bytes, from the stat.
         size: u64,
         /// Modification time, ms since the epoch, from the stat.
@@ -144,7 +192,8 @@ impl IndexOp {
             Self::UpsertNote { meta, .. } | Self::UpsertAsset { meta } => &meta.path,
             Self::Remove { path }
             | Self::TouchMtime { path, .. }
-            | Self::UpsertNotLocal { path, .. } => path,
+            | Self::UpsertNotLocal { path, .. }
+            | Self::UpsertNotReadable { path, .. } => path,
             Self::Rename { to, .. } => to,
         }
     }

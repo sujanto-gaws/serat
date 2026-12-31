@@ -270,9 +270,8 @@ impl NoteSource for Stoppable<'_> {
 
     fn load(&self, path: &VaultPath) -> Result<LoadedNote, VaultError> {
         if self.stop.load(Ordering::Relaxed) {
-            return Err(VaultError::Io {
+            return Err(VaultError::Stopped {
                 path: path.to_string(),
-                message: "the vault is closing".to_owned(),
             });
         }
         #[cfg(test)]

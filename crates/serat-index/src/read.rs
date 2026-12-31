@@ -37,7 +37,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::in_use::Lease;
 use rusqlite::{Connection, ErrorCode, InterruptHandle, OpenFlags, named_params};
-use serat_core::{IndexError, Violation};
+use serat_core::{IndexError, UnreadReason, Violation};
 
 use crate::registry::{self, Registry, Staleness, TypeNote};
 
@@ -606,6 +606,30 @@ const NOT_LOCAL_COUNT: &str = "SELECT count(*) FROM notes WHERE local = 0";
 const NOT_LOCAL_PAGE: &str =
     "SELECT path, size, kind FROM notes WHERE local = 0 ORDER BY path LIMIT ?1 OFFSET ?2";
 
+/// How many notes Serat could not read (#402, #404).
+const UNREAD_COUNT: &str = "SELECT count(*) FROM notes WHERE unread_reason IS NOT NULL";
+/// One page of them.
+const UNREAD_PAGE: &str = "SELECT path, unread_reason FROM notes \
+     WHERE unread_reason IS NOT NULL ORDER BY path LIMIT ?1 OFFSET ?2";
+
+/// A note Serat could not read, as the index lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnreadNote {
+    /// Vault-relative path.
+    pub path: String,
+    /// Why.
+    pub reason: UnreadReason,
+}
+
+/// [`Reader::unread_notes_page`]'s answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnreadPage {
+    /// Every such note, not only this page's.
+    pub total: u32,
+    /// This page, by path.
+    pub notes: Vec<UnreadNote>,
+}
+
 /// An online-only file, as the index lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotLocalFile {
@@ -935,6 +959,36 @@ impl Reader {
         Ok(NotLocalPage {
             total: u32::try_from(total).unwrap_or(u32::MAX),
             files,
+        })
+    }
+
+    /// One page of the notes Serat could not read, by path, and how many there are in
+    /// all (US-05, FR-NAV-01, FR-VLT-01). Both come from one read transaction, so the
+    /// total belongs to the page. It reads the column; no note is opened.
+    ///
+    /// # Errors
+    ///
+    /// [`IndexError::Sqlite`] if a statement fails; [`IndexError::Corrupt`] for a
+    /// reason this build does not know.
+    pub fn unread_notes_page(&self, offset: u32, limit: u32) -> Result<UnreadPage, IndexError> {
+        let txn = self.conn.unchecked_transaction().map_err(sqlite)?;
+        let total: i64 = txn
+            .query_row(UNREAD_COUNT, [], |row| row.get(0))
+            .map_err(sqlite)?;
+        let mut stmt = txn.prepare_cached(UNREAD_PAGE).map_err(sqlite)?;
+        let mut rows = stmt.query([limit, offset]).map_err(sqlite)?;
+        let mut notes = Vec::new();
+        while let Some(row) = rows.next().map_err(sqlite)? {
+            let path: String = row.get(0).map_err(sqlite)?;
+            let stored: String = row.get(1).map_err(sqlite)?;
+            let reason = UnreadReason::from_stored(&stored).ok_or_else(|| IndexError::Corrupt {
+                message: format!("{path}: unknown unread_reason {stored}"),
+            })?;
+            notes.push(UnreadNote { path, reason });
+        }
+        Ok(UnreadPage {
+            total: u32::try_from(total).unwrap_or(u32::MAX),
+            notes,
         })
     }
 

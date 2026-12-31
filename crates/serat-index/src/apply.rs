@@ -21,7 +21,8 @@
 use rusqlite::{OptionalExtension, Transaction, params};
 use serat_core::{
     Block, BlockKind, ContentHash, Field, FieldOwner, FieldSource, FieldValue, IndexError, IndexOp,
-    Link, LinkKind, NoteKind, NoteMeta, ParsedNote, ScalarKind, Task, VaultPath, fold_case,
+    Link, LinkKind, NoteKind, NoteMeta, ParsedNote, ScalarKind, Task, UnreadReason, VaultPath,
+    fold_case,
 };
 
 use crate::extraction::{GROUP_BLOCKS, GROUP_BYTES, Key, Write};
@@ -51,8 +52,21 @@ pub(crate) fn apply(
     types: &mut Registry,
 ) -> Result<Applied, IndexError> {
     match op {
-        IndexOp::UpsertNote { meta, parsed } => {
-            upsert_note(tx, meta, &meta.hash.to_hex(), parsed, bulk_load, types)?;
+        IndexOp::UpsertNote {
+            meta,
+            parsed,
+            unread,
+        } => {
+            let state = ReadState::Read(*unread);
+            upsert_note(
+                tx,
+                meta,
+                &meta.hash.to_hex(),
+                state,
+                parsed,
+                bulk_load,
+                types,
+            )?;
             Ok(Applied {
                 notes: 1,
                 removed: 0,
@@ -86,10 +100,35 @@ pub(crate) fn apply(
                         title: Some(path.stem().to_owned()),
                         ..ParsedNote::default()
                     };
-                    upsert_note(tx, &meta, NOT_LOCAL_HASH, &parsed, bulk_load, types)?;
+                    let state = ReadState::NotLocal;
+                    upsert_note(tx, &meta, NO_HASH, state, &parsed, bulk_load, types)?;
                 }
-                NoteKind::Asset => upsert_asset(tx, &meta, NOT_LOCAL_HASH, bulk_load, types)?,
+                NoteKind::Asset => upsert_asset(tx, &meta, NO_HASH, bulk_load, types)?,
             }
+            Ok(Applied {
+                notes: 1,
+                removed: 0,
+            })
+        }
+        IndexOp::UpsertNotReadable {
+            path,
+            size,
+            mtime_ms,
+        } => {
+            // As above, the hash in `meta` is unused: the row stores ''.
+            let meta = NoteMeta {
+                path: path.clone(),
+                hash: ContentHash::from_bytes([0; 32]),
+                kind: NoteKind::Note,
+                size: *size,
+                mtime_ms: *mtime_ms,
+            };
+            let parsed = ParsedNote {
+                title: Some(path.stem().to_owned()),
+                ..ParsedNote::default()
+            };
+            let state = ReadState::Read(Some(UnreadReason::NotReadable));
+            upsert_note(tx, &meta, NO_HASH, state, &parsed, bulk_load, types)?;
             Ok(Applied {
                 notes: 1,
                 removed: 0,
@@ -130,9 +169,18 @@ pub(crate) fn apply(
     }
 }
 
-/// `notes.hash` of a row whose file is not stored locally; the schema's CHECK ties it
-/// to `local = 0`, and both inserts derive one from the other.
-const NOT_LOCAL_HASH: &str = "";
+/// `notes.hash` of a row whose file was never read: it is not stored locally, or the
+/// disk refused it. The schema's CHECK ties it to `local = 0` or `not_readable`.
+const NO_HASH: &str = "";
+
+/// What a note's row says of its file: `notes.local` and `notes.unread_reason`.
+#[derive(Debug, Clone, Copy)]
+enum ReadState {
+    /// Stored on this machine, and why its text is not indexed, if it is not.
+    Read(Option<UnreadReason>),
+    /// Online only, so not tried.
+    NotLocal,
+}
 
 /// `notes.size` from the walk's size; saturating, since a file past `i64::MAX` bytes is
 /// not a case to represent, only to survive.
@@ -168,6 +216,7 @@ fn upsert_note(
     tx: &Transaction<'_>,
     meta: &NoteMeta,
     hash: &str,
+    state: ReadState,
     parsed: &ParsedNote,
     bulk_load: bool,
     types: &mut Registry,
@@ -182,8 +231,9 @@ fn upsert_note(
 
     tx.prepare_cached(
         "INSERT INTO notes (path, file_name, path_fold, file_name_fold,
-                            title, type, kind, mtime, size, hash, word_count, local)
-         VALUES (?1, ?2, ?8, ?9, ?3, ?4, 'note', ?5, ?10, ?6, ?7, ?6 <> '')",
+                            title, type, kind, mtime, size, hash, word_count, local,
+                            unread_reason)
+         VALUES (?1, ?2, ?8, ?9, ?3, ?4, 'note', ?5, ?10, ?6, ?7, ?11, ?12)",
     )
     .map_err(sqlite)?
     .execute(params![
@@ -201,6 +251,11 @@ fn upsert_note(
         fold_case(meta.path.as_str()),
         fold_case(meta.path.file_name()),
         size_column(meta),
+        matches!(state, ReadState::Read(_)),
+        match state {
+            ReadState::Read(unread) => unread.map(UnreadReason::as_str),
+            ReadState::NotLocal => None,
+        },
     ])
     .map_err(sqlite)?;
     let note_id = tx.last_insert_rowid();
@@ -1212,6 +1267,7 @@ mod tests {
             &tx,
             &meta_a,
             &meta_a.hash.to_hex(),
+            ReadState::Read(None),
             &parsed_a,
             true,
             &mut Registry::default(),
@@ -1221,6 +1277,7 @@ mod tests {
             &tx,
             &meta_b,
             &meta_b.hash.to_hex(),
+            ReadState::Read(None),
             &parsed_b,
             true,
             &mut Registry::default(),
@@ -1240,6 +1297,7 @@ mod tests {
             &tx,
             &meta_c,
             &meta_c.hash.to_hex(),
+            ReadState::Read(None),
             &parsed_c,
             false,
             &mut Registry::default(),
@@ -1249,6 +1307,7 @@ mod tests {
             &tx,
             &meta_d,
             &meta_d.hash.to_hex(),
+            ReadState::Read(None),
             &parsed_d,
             false,
             &mut Registry::default(),
@@ -1275,6 +1334,7 @@ mod tests {
             &tx,
             &meta,
             &meta.hash.to_hex(),
+            ReadState::Read(None),
             &parsed,
             false,
             &mut Registry::default(),
@@ -1310,6 +1370,7 @@ mod tests {
             &tx,
             &meta,
             &meta.hash.to_hex(),
+            ReadState::Read(None),
             &parsed,
             false,
             &mut Registry::default(),
@@ -1342,6 +1403,7 @@ mod tests {
             &tx,
             &meta,
             &meta.hash.to_hex(),
+            ReadState::Read(None),
             &parsed,
             false,
             &mut Registry::default(),
@@ -1369,6 +1431,7 @@ mod tests {
             &tx,
             &meta,
             &meta.hash.to_hex(),
+            ReadState::Read(None),
             &parsed,
             false,
             &mut Registry::default(),
@@ -1402,6 +1465,7 @@ mod tests {
             &tx,
             &meta,
             &meta.hash.to_hex(),
+            ReadState::Read(None),
             &parsed,
             false,
             &mut Registry::default(),
@@ -1456,6 +1520,7 @@ mod tests {
             &tx,
             &meta,
             &meta.hash.to_hex(),
+            ReadState::Read(None),
             &parsed,
             false,
             &mut Registry::default(),
@@ -1514,6 +1579,7 @@ mod tests {
             &tx,
             &meta,
             &meta.hash.to_hex(),
+            ReadState::Read(None),
             &parsed,
             false,
             &mut Registry::default(),
@@ -1558,6 +1624,7 @@ mod tests {
             &tx,
             &meta,
             &meta.hash.to_hex(),
+            ReadState::Read(None),
             &parsed,
             false,
             &mut Registry::default(),
@@ -1597,10 +1664,12 @@ mod tests {
             IndexOp::UpsertNote {
                 meta,
                 parsed: Box::new(parsed),
+                unread: None,
             },
             IndexOp::UpsertNote {
                 meta: note_named("other.md", Vec::new()).0,
                 parsed: Box::default(),
+                unread: None,
             },
         ] {
             apply(&tx, &op, false, &mut Registry::default()).expect("apply");
