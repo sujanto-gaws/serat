@@ -1,6 +1,6 @@
 //! The supervisor and the real PDF worker together (task #257): the fixture through a
 //! confined child, then from the cache. FR-BIN-05, FR-BIN-06, FR-BIN-08, NFR-PRF-09.
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", all(windows, feature = "windows-workers")))]
 
 mod support;
 
@@ -10,7 +10,7 @@ use std::time::Instant;
 use serat_core::{AssetExtractor, ExtractionOutcome};
 use serat_extract::Extractor;
 use serat_extract::contract::Limits;
-use support::{Rig, Root, texts, worker_binary};
+use support::{Rig, Root, install, texts, worker_binary};
 
 const FIXTURE: &[u8] = include_bytes!("../../serat-extract-worker/tests/fixtures/three-pages.pdf");
 
@@ -18,11 +18,11 @@ fn extractor(rig: &Rig, limits: Limits) -> Extractor {
     let workers = rig.dir.path().join("installed");
     if !workers.exists() {
         std::fs::create_dir(&workers).expect("workers");
-        std::os::unix::fs::symlink(
-            worker_binary("serat-extract-pdf"),
-            workers.join("serat-extract-pdf"),
-        )
-        .expect("link");
+        install(
+            &worker_binary("serat-extract-pdf"),
+            &workers,
+            "serat-extract-pdf",
+        );
     }
     Extractor::new(workers, rig.serat(), Arc::new(Root(rig.vault())), limits).expect("extractor")
 }
@@ -55,7 +55,7 @@ fn a_pdf_is_extracted_under_confinement_and_then_from_the_cache() {
     assert!(extractor.is_current("application/pdf", hash));
 
     // With the worker gone, only the cache can answer.
-    std::fs::remove_file(rig.dir.path().join("installed/serat-extract-pdf")).expect("uninstall");
+    uninstall(&rig);
     let again = extractor.extract(&path, hash);
     assert!(
         matches!(again, ExtractionOutcome::Extracted { extracted_at: then, .. } if then == extracted_at)
@@ -66,7 +66,12 @@ fn a_pdf_is_extracted_under_confinement_and_then_from_the_cache() {
     );
 }
 
-/// The worker past `RLIMIT_AS` aborts: a cached `crashed`, tried again when the limits
+fn uninstall(rig: &Rig) {
+    let name = format!("serat-extract-pdf{}", std::env::consts::EXE_SUFFIX);
+    std::fs::remove_file(rig.dir.path().join("installed").join(name)).expect("uninstall");
+}
+
+/// The worker past its memory limit aborts: a cached `crashed`, tried again when the limits
 /// change.
 #[test]
 fn a_worker_out_of_memory_is_a_cached_failure() {
@@ -134,7 +139,7 @@ fn a_parser_that_overflows_its_stack_is_a_cached_crash() {
     crashed(extractor.extract(&path, hash));
     assert!(extractor.is_current("application/pdf", hash));
     // From the cache: there is no worker left to crash.
-    std::fs::remove_file(rig.dir.path().join("installed/serat-extract-pdf")).expect("uninstall");
+    uninstall(&rig);
     crashed(extractor.extract(&path, hash));
 }
 

@@ -69,6 +69,7 @@ async function open(text: string, more: Partial<EditorIpcAdapter> = {}) {
       return () => undefined;
     }),
     onClosing: vi.fn().mockResolvedValue(() => undefined),
+    onClosingCancelled: vi.fn().mockResolvedValue(() => undefined),
     flushAck: vi.fn().mockResolvedValue(undefined),
     ...more,
   };

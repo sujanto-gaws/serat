@@ -38,7 +38,7 @@ import { buildEditorExtensions, createEditorCommandRegistry, detectPlatform, edi
 import { EditorBuffer, type SaveOutcome } from "@/editor/buffer";
 import { seratMarkdown } from "@/editor/markdownLanguage";
 import Preview from "@/editor/Preview.vue";
-import ExternalCompare from "@/editor/ExternalCompare.vue";
+import ExternalCompare, { type CompareReport } from "@/editor/ExternalCompare.vue";
 import { getActivePinia } from "pinia";
 import { blockWidgetsExtension, embedHost, onlineEmbedAtCaret, refreshEmbeds } from "@/editor/blockWidgets";
 import type { EmbedHost } from "@/hydrate/onlineEmbed";
@@ -48,6 +48,8 @@ import { minimalReplacement, patchesToChangeSet, planExternal, externalChangeSet
 import { textFromString } from "@/editor/patches";
 import { byteOrderMark, fromDisk, newMarkFirst, startOfText } from "@/editor/byteOrderMark";
 import type { AppClosing } from "@/ipc/generated/AppClosing";
+import type { ClosingCancelled } from "@/ipc/generated/ClosingCancelled";
+import type { NotSavedCause } from "@/save/switchRefusalText";
 import type { ExternalChange } from "@/ipc/generated/ExternalChange";
 import { LinkResolver } from "@/editor/linkResolver";
 import { linkExtensions } from "@/editor/links";
@@ -126,6 +128,14 @@ const emit = defineEmits<{
   /** True while a save cannot proceed and nothing explains it (request_external_diff failed outright):
    * the host shows the persistent "Not saved - file changed on disk" line with Compare (editor.md). */
   "save-blocked": [blocked: boolean];
+  /** `app://closing` came: the editor is read-only and flushing. */
+  "closing-started": [];
+  /** The switch that asked was refused: the editor writes again. */
+  "closing-cancelled": [];
+  /** Whether the note holds anything that is not safely on disk: typed, deleted there, or in conflict. */
+  "unsafe-changed": [unsafe: boolean];
+  /** The editor read the file for the open note: a read the host began before it may be older. */
+  "buffer-touched": [];
 }>();
 
 const host = ref<HTMLDivElement | null>(null);
@@ -172,8 +182,9 @@ async function performSave(explicit = false): Promise<SaveOutcome | null> {
   if (!buffer) return null;
   if (deleted.value) {
     // The note was deleted on disk (ADR-0016 §4): only the save command
-    // recreates it, never an idle or blur trigger.
-    if (!explicit) return null;
+    // recreates it, never an idle or blur trigger. Not during a switch either: once the new vault is installed, a
+    // write of this path would create the old note there.
+    if (!explicit || frozen) return null;
     const before = recreations.get(buffer);
     const recreated = recreateDeletedNote();
     recreations.set(buffer, Promise.all([before, recreated]).then(([done, now]) => done === true || now?.kind === "saved"));
@@ -189,7 +200,10 @@ async function performSave(explicit = false): Promise<SaveOutcome | null> {
 function reportSave(started: EditorBuffer, outcome: SaveOutcome): void {
   markDirty();
   if (started !== buffer) return; // dropped: says nothing about the open note; `reportIfLost` sees to its text
-  if (outcome.kind === "saved") blocked.value = false;
+  if (outcome.kind === "saved") {
+    blocked.value = false;
+    void register(started);
+  }
   emit("save-outcome", outcome);
   // ADR-0016 §2: a StaleHash always asks for the diff right away; it does not
   // wait for an event that may already have been dropped.
@@ -225,6 +239,9 @@ function markDeleted(): void {
   deleted.value = true;
   deletions += 1;
   held = []; // a change held from before the deletion must not bring the note back
+  // The deletion ends the conflict and closes the compare view, so that neither covers its notice (#434).
+  conflict.value = null;
+  comparing.value = null;
   notice.value = "This note was deleted on disk. Your text is kept; save to recreate it.";
 }
 
@@ -238,7 +255,22 @@ const notice = ref<string | null>(null);
 /** The conflict notice folded into a brass dot (`Esc` on the focused card); the conflict stays pending. */
 const minimised = ref(false);
 /** The in-place diff (the "Comparing" state of external-change-notice.md). */
-const comparing = ref<{ path: string; mine: string; disk: string; resolvable: boolean } | null>(null);
+const comparing = ref<{ path: string; mine: string; disk: string; hash: string; resolvable: boolean } | null>(null);
+/** The newest hash of the file learnt of, to be held against the one of the text under *On disk* (#434). */
+const diskSeen = ref<string | null>(null);
+/** What the view's second row has to say once: after *Show newer text*, or a read that failed. */
+const compareReport = ref<CompareReport | null>(null);
+let compareReports = 0;
+function reportCompare(kind: CompareReport["kind"]): void {
+  compareReport.value = { kind, seq: ++compareReports };
+}
+/** The file changed again under the view: it keeps the text it shows, and holds the choices. */
+const heldNewer = computed(() => {
+  const shown = comparing.value;
+  if (!shown) return false;
+  if (shown.resolvable) return conflict.value !== null && conflict.value.newHash !== shown.hash;
+  return diskSeen.value !== null && diskSeen.value !== shown.hash;
+});
 const compareView = ref<InstanceType<typeof ExternalCompare> | null>(null);
 /* What the compare view lies over is `inert` while it does (#422): no key, Tab or paste reaches a note nobody
    sees, nor the notice's buttons under the view. It follows `comparing`, so what closes the view lifts it; a view
@@ -254,6 +286,7 @@ onErrorCaptured(() => {
 // The view gone, however it went: keys that were in it go back to the note, caret and selection as they were.
 watch(comparing, async (now, was) => {
   if (now || !was) return;
+  compareReport.value = null;
   const at = document.activeElement; // asked before the view is taken out of the page
   if (at && at !== document.body && !(compareView.value?.$el as HTMLElement | undefined)?.contains(at)) return;
   await nextTick(); // the note takes no focus until it is no longer inert
@@ -264,6 +297,13 @@ const blocked = ref(false);
 let noticeTimer: ReturnType<typeof setTimeout> | null = null;
 
 watch(blocked, (v) => emit("save-blocked", v));
+watch(
+  conflict,
+  (c) => {
+    if (c) diskSeen.value = c.newHash;
+  },
+  { flush: "sync" },
+);
 watch(conflict, (c, was) => {
   if (c && !was) minimised.value = false; // a fresh conflict shows the full notice
   if (!c) {
@@ -282,6 +322,11 @@ function flashNotice(text: string): void {
   }, NOTICE_MS);
 }
 
+watch(
+  () => dirty.value || deleted.value || conflict.value !== null,
+  (unsafe) => emit("unsafe-changed", unsafe),
+);
+
 const DISK_MATCHES = "The file on disk matches your last save again; nothing to compare.";
 
 /** The disk equals the base again: the stale block is lifted, and a dirty buffer must resume saving
@@ -289,9 +334,88 @@ const DISK_MATCHES = "The file on disk matches your last save again; nothing to 
 function resumeAfterDiskMatches(b: EditorBuffer): void {
   b.clearStale();
   blocked.value = false;
+  conflict.value = null;
+  comparing.value = null;
   markDirty();
   if (b.isDirty) scheduleAutosave();
   flashNotice(DISK_MATCHES);
+  void register(b);
+}
+
+// ---------------------------------------------------------------------------
+// Registration (ADR-0016 §3, "A refused registration"; task #391)
+// ---------------------------------------------------------------------------
+
+/** Buffers serat-app holds open: their notes are watched for changes on disk. */
+const registered = new WeakSet<EditorBuffer>();
+const registering = new WeakSet<EditorBuffer>();
+const REGISTER_CALLS = 3;
+
+/** A refused save, a conflict or a deletion is being handled, or nothing may be changed: leave the note be. */
+function registrationHeld(b: EditorBuffer): boolean {
+  return b.isStale || conflict.value !== null || deleted.value || frozen;
+}
+
+/** Tells serat-app this pane holds the note at its base, so that it emits `note://external-change` for it. Every
+ * decision is taken after the last wait, in the same turn, so that nothing typed or saved meanwhile is missed. */
+async function register(b: EditorBuffer): Promise<void> {
+  if (b !== buffer || registered.has(b) || registering.has(b)) return;
+  registering.add(b);
+  try {
+    for (let calls = 0; calls < REGISTER_CALLS; calls += 1) {
+      const sent = b.baseHash;
+      let refusal: unknown = null;
+      try {
+        await props.ipc.noteOpened({ path: b.path, base_hash: sent });
+      } catch (error) {
+        refusal = error ?? new Error("refused");
+      }
+      await b.settled();
+      if (b !== buffer) return;
+      if (refusal === null) {
+        if (b.baseHash === sent) {
+          registered.add(b);
+          return;
+        }
+        // serat-app counts the opens: released, then asked again with the base there is now.
+        await props.ipc.noteClosed({ path: b.path, base_hash: sent }).catch(() => undefined);
+        if (b !== buffer) return;
+      }
+      if (registrationHeld(b)) return;
+      if (b.baseHash !== sent) continue; // the editor's own save moved it
+      if (errorKind(refusal) !== "stale_hash") return;
+      // The file changed after it was read.
+      let file;
+      try {
+        file = await props.ipc.readFile({ path: b.path });
+      } catch {
+        return;
+      }
+      await b.settled();
+      if (b !== buffer || registrationHeld(b)) return;
+      emit("buffer-touched");
+      if (b.baseHash !== sent || file.hash === b.baseHash) continue;
+      if (!b.matchesBase) {
+        // serat-app holds no bytes of this base, so there is no difference to ask for: the user chooses.
+        conflict.value = { change: null, newHash: file.hash };
+        notice.value = null;
+        return;
+      }
+      // Nothing unsaved: the file's text is taken in place, outside the undo history.
+      const change = minimalReplacement(b.baseText.toString(), textFromString(file.text).toString());
+      const external = ChangeSet.of(change, b.baseText.length);
+      // A word deleted and typed again leaves changes recorded over an unchanged document.
+      dispatchExternal(external);
+      b.adoptExternal(external, file.hash, null);
+      markDirty();
+    }
+  } finally {
+    registering.delete(b);
+  }
+}
+
+function onWindowFocus(): void {
+  if (buffer) void register(buffer);
 }
 /** `ExternalChange`s that arrived while a save was in flight (§2: held, not applied). */
 let held: Array<Extract<ExternalChange, { kind: "changed" }>> = [];
@@ -322,6 +446,7 @@ async function onExternalChange(change: ExternalChange): Promise<void> {
     return;
   }
   liftDeletion();
+  diskSeen.value = change.new_hash; // at once: a choice pressed from here on must not act on older text
   if (b.isSaving) {
     held.push(change);
     if (!draining) void drainHeld(b);
@@ -355,21 +480,36 @@ async function handleChange(b: EditorBuffer, change: Extract<ExternalChange, { k
 }
 
 /** Resolves `true` when the answer shows the file is there, `false` when it is not or nothing was learnt. */
-async function requestFreshDiff(b: EditorBuffer): Promise<boolean> {
+async function requestFreshDiff(b: EditorBuffer, askAgain = true): Promise<boolean> {
+  const sent = b.baseHash;
   let answer: ExternalChange | null;
   try {
-    answer = await props.ipc.requestExternalDiff({ path: b.path, base_hash: b.baseHash });
+    answer = await props.ipc.requestExternalDiff({ path: b.path, base_hash: sent });
   } catch (error) {
     if (b !== buffer) return false;
     if (errorKind(error) === "stale_hash") {
-      // serat-app no longer holds the base bytes: no guess, conflict path (§2).
+      const current = (error as { current_hash: string }).current_hash;
+      // The editor's own save may be what moved the file (ADR-0016 §3, the look before any conflict).
+      await b.settled();
+      if (b !== buffer) return false;
       liftDeletion();
-      conflict.value = { change: null, newHash: (error as { current_hash: string }).current_hash };
+      if (current === b.baseHash) {
+        resumeAfterDiskMatches(b);
+        return true;
+      }
+      if (b.baseHash !== sent && askAgain) return requestFreshDiff(b, false);
+      // serat-app no longer holds the base bytes: no guess, conflict path (§2).
+      conflict.value = { change: null, newHash: current };
       return true;
     } else if (b.isStale) {
       // The request failed outright after a refused save: nothing explains the refusal, so say so
       // (persistently) rather than sit at "Unsaved" with no indication (editor.md, StaleHash).
       blocked.value = true;
+    }
+    // The newer state could not be asked for: the compare view must still say that there is one.
+    const shown = comparing.value;
+    if (shown?.resolvable && conflict.value && diskSeen.value !== null && diskSeen.value !== conflict.value.newHash) {
+      conflict.value = { change: null, newHash: diskSeen.value };
     }
     return false;
   }
@@ -394,6 +534,11 @@ async function requestFreshDiff(b: EditorBuffer): Promise<boolean> {
 }
 
 function applyChange(b: EditorBuffer, change: Extract<ExternalChange, { kind: "changed" }>): void {
+  // It would change the document and the base: held, as during a save, until the switch is refused.
+  if (frozen) {
+    held.push(change);
+    return;
+  }
   let external;
   try {
     external = externalChangeSet(b.baseText, change.edits);
@@ -431,7 +576,9 @@ function applyChange(b: EditorBuffer, change: Extract<ExternalChange, { kind: "c
 /** The disk text behind a conflict: derived from the edit script when there is
  * one, else read (and verified) from disk. */
 async function diskTextFor(b: EditorBuffer, c: ExternalConflict): Promise<{ text: string; hash: string } | null> {
-  if (c.change) {
+  // Only over the base they were made against: a save or a recreation answered since has moved it, and the same
+  // positions would then name other text (#454).
+  if (c.change && c.change.base_hash === b.baseHash) {
     try {
       return { text: externalChangeSet(b.baseText, c.change.edits).apply(b.baseText).toString(), hash: c.newHash };
     } catch {
@@ -439,6 +586,7 @@ async function diskTextFor(b: EditorBuffer, c: ExternalConflict): Promise<{ text
     }
   }
   const file = await props.ipc.readFile({ path: b.path });
+  if (frozen) return null; // the answer is dropped, and the conflict stays open
   if (file.hash !== c.newHash) {
     // The disk moved again while the notice was up: ask for a fresh diff.
     conflict.value = null;
@@ -448,42 +596,65 @@ async function diskTextFor(b: EditorBuffer, c: ExternalConflict): Promise<{ text
   return { text: file.text, hash: file.hash };
 }
 
+type DiskText = { text: string; hash: string };
+
+/** A change reported while an answer was awaited is newer than that answer (#434): the conflict stays at it, so
+ * that the view holds the choices over the older text. `seen` is `diskSeen` from before the wait. */
+function reportedSince(seen: string | null, answered: string): boolean {
+  const newest = diskSeen.value;
+  if (newest === null || newest === seen || newest === answered) return false;
+  if (conflict.value && conflict.value.newHash !== newest) conflict.value = { change: null, newHash: newest };
+  return true;
+}
+
 /** *Keep mine* (§4): re-base the buffer onto the disk version. The edit script
  * from disk to the buffer is computed in Rust by `rebase_buffer`; adopting the
- * disk hash over the old-base ChangeSet would corrupt the file. */
-async function keepMine(): Promise<void> {
+ * disk hash over the old-base ChangeSet would corrupt the file.
+ *
+ * `shown` is the text under *On disk* when the choice is made in the compare view: it acts on that text and no
+ * other. Resolves `true` when it was carried out. */
+async function keepMine(shown?: DiskText): Promise<boolean> {
   const b = buffer;
   const c = conflict.value;
-  if (!b || !c || !view) return;
-  const disk = await diskTextFor(b, c);
-  if (!disk || b !== buffer) return;
+  if (!b || !c || !view || frozen) return false;
+  const disk = shown ?? (await diskTextFor(b, c));
+  if (!disk || b !== buffer || !view || frozen) return false;
   let patches;
-  try {
-    patches = await props.ipc.rebaseBuffer({ path: b.path, disk_hash: disk.hash, buffer: view.state.doc.toString() });
-  } catch (error) {
-    if (errorKind(error) === "stale_hash") {
-      conflict.value = null;
-      await requestFreshDiff(b);
+  let sent;
+  do {
+    sent = view.state.doc;
+    try {
+      patches = await props.ipc.rebaseBuffer({ path: b.path, disk_hash: disk.hash, buffer: sent.toString() });
+    } catch (error) {
+      if (errorKind(error) === "stale_hash" && !frozen) {
+        // In the view the conflict stays, so that the view stays and takes the newer state (#434).
+        if (shown) diskSeen.value = (error as { current_hash: string }).current_hash;
+        else conflict.value = null;
+        await requestFreshDiff(b);
+      } else if (shown) reportCompare("read-disk");
+      return false;
     }
-    return;
-  }
+    if (b !== buffer || !view || frozen) return false;
+  } while (view.state.doc !== sent); // typed meanwhile: the patches are asked for the text there is now
   b.rebaseOnto(disk.text, disk.hash, patchesToChangeSet(textFromString(disk.text), patches));
   conflict.value = null;
   blocked.value = false;
   markDirty();
   if (b.isDirty) scheduleAutosave();
   flashNotice("Keeping your version \u2014 the external change will be replaced when you save.");
+  void register(b);
+  return true;
 }
 
 /** *Take theirs* (§4): replace the buffer in one history-recorded transaction,
  * so undo brings back what was typed. Trimmed to the changed middle so a cursor
  * outside it stays put. */
-async function takeTheirs(): Promise<void> {
+async function takeTheirs(shown?: DiskText): Promise<boolean> {
   const b = buffer;
   const c = conflict.value;
-  if (!b || !c || !view) return;
-  const disk = await diskTextFor(b, c);
-  if (!disk || b !== buffer || !view) return;
+  if (!b || !c || !view || frozen) return false;
+  const disk = shown ?? (await diskTextFor(b, c));
+  if (!disk || b !== buffer || !view || frozen) return false;
   const replacement = minimalReplacement(view.state.doc.toString(), textFromString(disk.text).toString());
   suppressChangeTracking = true;
   try {
@@ -497,6 +668,8 @@ async function takeTheirs(): Promise<void> {
   blocked.value = false;
   markDirty();
   flashNotice("Took the disk version \u2014 undo brings back what you typed.");
+  void register(b);
+  return true;
 }
 
 /** Asks serat-app for the diff against the current base right now (ADR-0016 section 2, rule 3):
@@ -509,12 +682,20 @@ async function refreshConflict(b: EditorBuffer, c: ExternalConflict): Promise<Ex
     answer = await props.ipc.requestExternalDiff({ path: b.path, base_hash: b.baseHash });
   } catch (error) {
     if (errorKind(error) === "stale_hash") {
-      return { change: null, newHash: (error as { current_hash: string }).current_hash };
+      const current = (error as { current_hash: string }).current_hash;
+      await b.settled();
+      if (b !== buffer) return null;
+      if (current !== b.baseHash) return { change: null, newHash: current };
+      conflict.value = null;
+      resumeAfterDiskMatches(b);
+      return null;
     }
     return c;
   }
   if (b !== buffer) return null;
   if (answer === null) {
+    // A change reported while this was asked is newer than "nothing differs".
+    if (diskSeen.value !== null && diskSeen.value !== b.baseHash) return c;
     conflict.value = null; // disk equals the base: nothing diverged after all
     resumeAfterDiskMatches(b);
     return null;
@@ -533,14 +714,18 @@ async function compareExternal(): Promise<void> {
   const b = buffer;
   const c0 = conflict.value;
   if (!b || !c0 || !view) return;
+  diskSeen.value = null;
   const c = await refreshConflict(b, c0);
   if (!c || b !== buffer || !view) return;
-  conflict.value = c;
+  if (!reportedSince(null, c.newHash)) conflict.value = c;
+  else if (!conflict.value) return; // merged meanwhile: nothing left to compare
+  const seen = diskSeen.value;
   const disk = await diskTextFor(b, c);
   if (!disk || b !== buffer || !view) return;
+  reportedSince(seen, disk.hash);
   const mine = view.state.doc.toString();
   emit("compare-external", { path: b.path, mine, disk: disk.text });
-  comparing.value = { path: b.path, mine, disk: disk.text, resolvable: true };
+  comparing.value = { path: b.path, mine, disk: disk.text, hash: disk.hash, resolvable: true };
 }
 
 /** *Compare* from the persistent "Not saved - file changed on disk" line: there is no conflict to
@@ -548,20 +733,63 @@ async function compareExternal(): Promise<void> {
 async function compareWithDisk(): Promise<void> {
   const b = buffer;
   if (!b || !view) return;
+  diskSeen.value = null;
   try {
     const file = await props.ipc.readFile({ path: b.path });
     if (b !== buffer || !view) return;
     const mine = view.state.doc.toString();
     emit("compare-external", { path: b.path, mine, disk: file.text });
-    comparing.value = { path: b.path, mine, disk: file.text, resolvable: false };
+    comparing.value = { path: b.path, mine, disk: file.text, hash: file.hash, resolvable: false };
   } catch {
     flashNotice("Could not read the file on disk to compare.");
   }
 }
 
-async function resolveFromCompare(action: () => Promise<void>): Promise<void> {
-  await action();
-  comparing.value = null;
+async function resolveFromCompare(action: (shown: DiskText) => Promise<boolean>): Promise<void> {
+  const shown = comparing.value;
+  if (!shown || frozen) return; // the buttons do nothing during a switch
+  // Asked of the hashes and not of the button's look: the press may land as the change arrives (#434).
+  if (heldNewer.value || (diskSeen.value !== null && diskSeen.value !== shown.hash)) return;
+  if (await action({ text: shown.disk, hash: shown.hash })) comparing.value = null;
+}
+
+let showingNewer = false;
+/** *Show newer text*: reads the file and redraws the view in place. Nothing is chosen or changed by it. */
+async function showNewer(): Promise<void> {
+  const b = buffer;
+  const shown = comparing.value;
+  if (!b || !shown || !view || frozen || showingNewer) return;
+  showingNewer = true;
+  try {
+    const seen = diskSeen.value;
+    let file;
+    try {
+      file = await props.ipc.readFile({ path: b.path });
+    } catch {
+      if (comparing.value === shown) reportCompare("read-newer");
+      return;
+    }
+    if (b !== buffer || comparing.value !== shown || !view || frozen) return;
+    // A newer change was reported while the file was read: what was read is shown, and stays the older text.
+    const older = reportedSince(seen, file.hash);
+    if (!older) {
+      // Not for the view from the *Not saved* line: a change that was merged under it also leaves the base at the
+      // disk's text, and that view is there to show it.
+      if (shown.resolvable && file.hash === b.baseHash) {
+        resumeAfterDiskMatches(b); // back at the last save: nothing to compare
+        return;
+      }
+      diskSeen.value = file.hash;
+      // A change not reported yet: the choices are to act on what is now shown.
+      if (shown.resolvable && conflict.value && conflict.value.newHash !== file.hash) {
+        conflict.value = { change: null, newHash: file.hash };
+      }
+    }
+    comparing.value = { ...shown, mine: view.state.doc.toString(), disk: file.text, hash: file.hash };
+    if (!older) reportCompare("shown");
+  } finally {
+    showingNewer = false;
+  }
 }
 
 /** ADR-0016 §4: a note deleted on disk keeps its buffer; the save command then
@@ -622,45 +850,79 @@ watch(
   },
 );
 
-/** `vault_id`s whose close flush has started: `app://closing` is emitted once per close, but
- * the ack must be sent exactly once whatever the transport does. */
-const closingSeen = new Set<string>();
+/** The newest `app://closing` seen and the newest one cancelled. Attempts rise through the process. */
+let closingAttempt = 0;
+let cancelledAttempt = 0;
+/** What the check of the newest attempt found, for the message of a refused switch. */
+let closingCheck: { attempt: number; cause: NotSavedCause | null } | null = null;
 
+/** Why the open note is not safely on disk, or `null` when it is. */
+function notSavedCause(): NotSavedCause | null {
+  const b = buffer;
+  if (!b) return null;
+  if (deleted.value) return b.matchesBase ? "deleted" : "deleted-typed";
+  if (conflict.value !== null) return "conflict";
+  if (b.isSaving) return "pending";
+  if (b.matchesBase) return null;
+  return b.lastSaveFailed ? "unwritable" : "pending";
+}
+
+/** Every `app://closing` is answered, whatever vault it names: only the open vault is closed, so the question is
+ * about this page, and a reloaded page may hold an old id (architecture §3.1.1 item 6). */
 async function onClosing(closing: AppClosing): Promise<void> {
-  if (!isOurVault(closing.vault_id)) return; // another vault's close: not ours to ack
-  // Never removed: one close, one flush, one ack per vault id, literally (ids are unique per open).
-  if (closingSeen.has(closing.vault_id)) return;
-  closingSeen.add(closing.vault_id);
-  freeze(); // from here to the adoption nothing typed could be saved (#151)
-
+  if (closing.attempt <= closingAttempt) return; // once per attempt
+  const attempt = (closingAttempt = closing.attempt);
+  closingCheck = null;
+  freeze(); // from here to the adoption nothing changes the note (#151)
+  emit("closing-started");
+  const over = (): boolean => cancelledAttempt >= attempt || closingAttempt !== attempt;
+  let saved = false;
   try {
     cancelSaveTimers();
     const b = buffer;
     if (b && !deleted.value) {
-      // Awaits an in-flight save, then issues the coalesced remainder. A StaleHash, a refusal or an
-      // error leaves the buffer dirty and untouched (C-04: never re-serialised); we ack anyway,
-      // because the conflict path needs a user and the close does not wait for one. That buffer's
-      // edits are lost at exit: the same residual as a crash during a conflict (architecture 3.1.1
-      // item 6), recorded rather than hidden.
-      //
-      // No deadline race: we never ack while a save is still in flight. An early ack would end the
-      // core's wait and refuse an in-transit save_patch; the core's own 2 s bound is the backstop
-      // for a save that hangs, and the late ack after it is ignored.
-      await b.flush(props.ipc).catch(() => false);
+      // Awaits an in-flight save, then issues the coalesced remainder. A save that does not go through leaves
+      // the buffer dirty and untouched (C-04: never re-serialised). No deadline race: never an ack while a
+      // save is in flight, which would end the core's wait and refuse it. A switch that reaches the deadline
+      // is refused, and this flush then starts no further save.
+      // Reported as any save: a failed one has its line, and a late success takes an earlier line away.
+      await b.flush(props.ipc, over, (outcome) => reportSave(b, outcome)).catch(() => false); // a throw is "not saved"
       markDirty();
     }
-    // A note deleted on disk is NOT recreated by a close (only the explicit save command does,
-    // ADR-0016 section 4): its unsaved text is lost at exit, the same recorded residual.
+    // A note deleted on disk is never recreated here (only the save command does, ADR-0016 §4).
+    const cause = notSavedCause();
+    saved = cause === null;
+    if (!over()) closingCheck = { attempt, cause };
   } finally {
     try {
-      await props.ipc.flushAck({ vault_id: closing.vault_id });
+      await props.ipc.flushAck({ vault_id: closing.vault_id, attempt, saved });
     } catch {
       /* never fails by contract; if the transport does, the core's bound is the backstop */
     }
   }
 }
 
+/** `app://closing-cancelled`: it alone makes the editor writable again, and only for the newest attempt. */
+function onClosingCancelled(cancelled: ClosingCancelled): void {
+  if (cancelled.attempt !== closingAttempt || cancelled.attempt <= cancelledAttempt) return;
+  cancelledAttempt = cancelled.attempt;
+  thaw();
+  // "The caret stays" (editor.md): the focus goes back, unless something else has taken it meanwhile.
+  if (hadFocus && (document.activeElement === null || document.activeElement === document.body)) view?.focus();
+  emit("closing-cancelled");
+}
+
+/** What a refused switch is to say of the open note, or `null` when by now everything is saved. */
+function switchRefusal(): { path: string; cause: NotSavedCause } | null {
+  const now = notSavedCause();
+  if (!buffer || now === null) return null;
+  const found = closingCheck?.attempt === closingAttempt ? closingCheck.cause : null;
+  // A save refused as stale is a conflict only once the disk has been asked: by then there is a notice to point at.
+  return { path: buffer.path, cause: now === "conflict" ? now : (found ?? now) };
+}
+
 function scheduleAutosave(): void {
+  if (frozen) return; // the closing flush is the save; `thaw` starts the timers again
   if (autosaveTimer) clearTimeout(autosaveTimer);
   autosaveTimer = setTimeout(() => {
     void performSave();
@@ -792,6 +1054,7 @@ const followHostForEditor: FollowHost = {
 };
 let unlistenExternal: (() => void) | null = null;
 let unlistenClosing: (() => void) | null = null;
+let unlistenCancelled: (() => void) | null = null;
 
 export interface FollowLinkTarget {
   /** As written, minus brackets and `|display`. */
@@ -862,8 +1125,13 @@ const freezeCompartment = new Compartment();
 const darkCompartment = new Compartment();
 const FROZEN_EXTENSIONS: Extension = Prec.highest([EditorState.readOnly.of(true), EditorView.editable.of(false)]);
 
+/** Whether the note had the focus when it became read-only, which takes it away (`editable: false`). */
+let hadFocus = false;
+
 /** Read-only until `thaw` or the buffer is closed. */
 function freeze(): void {
+  // Not `view.hasFocus`, which is false while the folder dialog holds the window's.
+  if (!frozen) hadFocus = view !== null && view.root.activeElement === view.contentDOM;
   frozen = true;
   view?.dispatch({ effects: freezeCompartment.reconfigure(FROZEN_EXTENSIONS) });
 }
@@ -872,26 +1140,46 @@ function thaw(): void {
   view?.dispatch({ effects: freezeCompartment.reconfigure([]) });
   // A clock already running keeps its time: restarting it would put the save off.
   if (maxAgeTimer === null) startMaxAge();
+  const b = buffer;
+  if (!b) return;
+  if (held.length > 0 && !draining) void drainHeld(b);
+  void register(b);
 }
 
-/** Why a vault switch must not start now, or `null` when nothing would be lost: the close flush cannot
- * save a conflicted, deleted or unsaved buffer, and the switch then discards it (#151). */
-async function unsafeToClose(): Promise<string | null> {
-  if (!buffer) return null;
-  const refusal = (): string | null => {
-    if (conflict.value !== null) return "the open note has a conflict with the file on disk";
-    if (deleted.value) return "the open note was deleted on disk and has unsaved text";
-    if (blocked.value || (buffer?.isDirty ?? false)) return "the open note has changes that could not be saved yet";
-    return null;
-  };
-  if (conflict.value !== null || deleted.value) return refusal();
-  if (buffer.isDirty) {
+/** Why a vault switch must not start now, or `null` when nothing would be lost: asked before the folder dialog,
+ * which a switch that cannot succeed need not show (#151, #390). The flush behind `app://closing` decides. */
+async function unsafeToClose(): Promise<{ path: string; cause: NotSavedCause } | null> {
+  const b = buffer;
+  if (!b) return null;
+  if (!deleted.value && conflict.value === null && b.isDirty) {
     // A pending autosave is not a reason to refuse: save now, refuse only if that fails.
     cancelSaveTimers();
     await performSave().catch(() => null);
     markDirty();
   }
-  return refusal();
+  const cause = notSavedCause();
+  return cause && buffer ? { path: buffer.path, cause } : null;
+}
+
+/** Text that is on no disk yet, or a save still under way: what a reload of the page would lose. */
+function hasUnsaved(): boolean {
+  return notSavedCause() !== null;
+}
+
+/** Saves until nothing is left or a save does not go through; `true` when nothing is left. */
+async function saveAll(): Promise<boolean> {
+  for (;;) {
+    await buffer?.settled();
+    if (!hasUnsaved() || deleted.value || conflict.value !== null) break;
+    const outcome = await performSave();
+    if (outcome?.kind !== "saved" && outcome?.kind !== "noop") break;
+  }
+  return !hasUnsaved();
+}
+
+/** A reloaded page learnt that another vault is open than it thought: the note it kept is that vault's now. */
+function adoptVaultId(id: string): void {
+  if (buffer) bufferVaultId = id;
 }
 
 function buildExtensions(livePreview: boolean): Extension[] {
@@ -987,6 +1275,16 @@ onMounted(() => {
     .catch(() => {
       /* no event channel (tests, early boot): StaleHash still requests the diff */
     });
+  window.addEventListener("focus", onWindowFocus);
+  props.ipc
+    .onClosingCancelled(onClosingCancelled)
+    .then((unlisten) => {
+      if (view) unlistenCancelled = unlisten;
+      else unlisten();
+    })
+    .catch(() => {
+      /* no event channel (tests, early boot) */
+    });
   props.ipc
     .onClosing((closing) => void onClosing(closing))
     .then((unlisten) => {
@@ -998,6 +1296,12 @@ onMounted(() => {
     });
   view = new EditorView({
     parent: shadowRoot,
+    // The one place every change passes (architecture §3.1.1 item 6): read-only stops typing and not a change
+    // that code dispatches, and a change filter does not see undo and redo.
+    dispatchTransactions: (transactions, target) => {
+      const change = frozen ? transactions.findIndex((tr) => tr.docChanged) : -1;
+      target.update(change < 0 ? transactions : transactions.slice(0, change));
+    },
     state: EditorState.create({
       doc: "",
       extensions: buildExtensions(props.livePreview),
@@ -1017,6 +1321,9 @@ onBeforeUnmount(() => {
   unlistenExternal = null;
   unlistenClosing?.();
   unlistenClosing = null;
+  unlistenCancelled?.();
+  unlistenCancelled = null;
+  window.removeEventListener("focus", onWindowFocus);
   cancelSaveTimers();
   void performSave();
   unlistenFonts?.();
@@ -1111,7 +1418,21 @@ async function loadNote(text: string, path: string, baseHash: string): Promise<b
     }
     // A deleted note that could not be recreated is on no disk: leaving it would lose it as surely.
     if (deleted.value && written === false) return false;
-    if (moved && path === old.path) return true; // the buffer is the newer of the two
+    if (moved && path === old.path) {
+      // The same note was saved meanwhile: `text` was read before that, so the buffer is the newer of the two and
+      // stays, with its undo history (#392). What any load clears is cleared.
+      conflict.value = null;
+      // A deletion reported during this load's own flush is newer than what was written: it stays, with its notice.
+      if (deletions === reported) {
+        deleted.value = false;
+        notice.value = null;
+      }
+      comparing.value = null;
+      blocked.value = false;
+      markDirty();
+      void register(old);
+      return true;
+    }
     void props.ipc.noteClosed({ path: old.path, base_hash: old.baseHash }).catch(() => undefined);
   }
   const next = new EditorBuffer(path, text, baseHash);
@@ -1133,9 +1454,7 @@ async function loadNote(text: string, path: string, baseHash: string): Promise<b
   blocked.value = false;
   replaceState(text);
   markDirty();
-  // Tells serat-app this pane holds the note at this base, so it emits
-  // `note://external-change` for it (ADR-0016 §3).
-  void props.ipc.noteOpened({ path, base_hash: baseHash }).catch(() => undefined);
+  void register(next);
   return true;
 }
 
@@ -1200,6 +1519,7 @@ function focus(): void {
  */
 function insertAtCursor(text: string): boolean {
   if (!view || !buffer) return false;
+  if (frozen) return true; // nothing changes the note during a switch, and there is nothing to say of it
   view.dispatch({ ...view.state.replaceSelection(text), scrollIntoView: true, userEvent: "input" });
   view.focus();
   return true;
@@ -1240,6 +1560,11 @@ defineExpose({
   baseHash: () => buffer?.baseHash ?? null,
   closeNote,
   unsafeToClose,
+  switchRefusal,
+  hasUnsaved,
+  saveAll,
+  adoptVaultId,
+  holdsNote: () => buffer !== null,
   thaw,
   triggerSave,
   compareWithDisk,
@@ -1266,8 +1591,8 @@ defineExpose({
       @keydown.esc.stop.prevent="minimised = true"
     >
       <span>This note changed on disk and your unsaved edits overlap the change. Nothing has been discarded.</span>
-      <button type="button" data-testid="keep-mine" @click="keepMine">Keep mine</button>
-      <button type="button" data-testid="take-theirs" @click="takeTheirs">Take theirs</button>
+      <button type="button" data-testid="keep-mine" @click="keepMine()">Keep mine</button>
+      <button type="button" data-testid="take-theirs" @click="takeTheirs()">Take theirs</button>
       <button type="button" data-testid="compare" @click="compareExternal">Compare</button>
     </div>
     <button
@@ -1288,7 +1613,10 @@ defineExpose({
       :mine="comparing.mine"
       :disk="comparing.disk"
       :resolvable="comparing.resolvable && !!conflict"
+      :held="heldNewer"
+      :report="compareReport"
       @close="comparing = null"
+      @show-newer="showNewer"
       @keep-mine="resolveFromCompare(keepMine)"
       @take-theirs="resolveFromCompare(takeTheirs)"
     />
