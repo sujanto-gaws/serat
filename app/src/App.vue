@@ -38,7 +38,7 @@ import { childPath } from "@/tree/treeModel";
 import { hydrateBuffer, schedulePaintMark } from "@/startup";
 import { describeIndexCheckDetail, INDEX_CHECK_TEXT, useVaultStore } from "@/stores/vault";
 import { NEXT_THEME, THEME_LABELS, useThemeStore } from "@/stores/theme";
-import { CommandRegistry, COMMANDS_KEY } from "@/editor/commands";
+import { CommandRegistry, COMMANDS_KEY, type Command } from "@/editor/commands";
 import RefusedNames from "@/refused/RefusedNames.vue";
 import { escapeUntrusted } from "@/refused/refusedText";
 import SaveFailureNotice from "@/save/SaveFailureNotice.vue";
@@ -55,6 +55,7 @@ import { registerTreeInsertLink, TREE_INSERT_LINK_ID } from "@/tree/insertLinkCo
 import { detectPlatform } from "@/editor/codemirrorSetup";
 import { blockOffsetsById, headingDocOffset, headingOffsetByName } from "@/overlays/headingTarget";
 import CommandPalette from "@/overlays/CommandPalette.vue";
+import { COVER_INSERT_LINE, COVER_REASON, coveredReason, type NoteCover } from "@/overlays/noteCover";
 import QuickSwitcher from "@/overlays/QuickSwitcher.vue";
 import { getUiSettings, setLivePreview } from "@/ipc/client";
 
@@ -690,6 +691,35 @@ function focusDocument(): void {
   }
 }
 
+/* The browser runs its own undo wherever the focus is, and sends the editor `beforeinput` for it: with the note
+   covered that would change what nobody sees (#427). A text field outside the editor column keeps its undo. */
+function onHistoryInput(event: InputEvent): void {
+  if (!event.inputType.startsWith("history") || !noteCover()) return;
+  if (!(event.target as Element | null)?.closest?.(".editor-column")) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+}
+
+/* The compare view is the editor's own and says nothing when it closes. While the palette is open, a change in
+   the editor column makes it ask again. */
+const columnChanges = ref(0);
+let columnWatch: MutationObserver | null = null;
+
+/** What the editor column shows in the note's place, if anything: the one answer to "is the note covered". */
+function noteCover(): NoteCover | null {
+  void columnChanges.value;
+  if (hydration.pane || viewing.value !== null) return "replaced";
+  return compareView() ? "compare" : null;
+}
+
+const blockedByCover = (command: Command): string | null => coveredReason(command, noteCover());
+
+/** The tree's menu asks as the palette does. */
+function insertLinkBlocked(): string | null {
+  const cover = noteCover();
+  return cover && COVER_REASON[cover];
+}
+
 /** The editor's compare view while it is open; it is in the light DOM of the editor column. */
 function compareView(): HTMLElement | null {
   return document.querySelector<HTMLElement>('.editor-column [data-testid="external-compare"]');
@@ -795,6 +825,13 @@ const treeMenuBindings = computed(() => {
 const mac = detectPlatform() === "mac";
 const switcherOpen = ref(false);
 const paletteOpen = ref(false);
+watch(paletteOpen, (open) => {
+  columnWatch?.disconnect();
+  const column = document.querySelector(".editor-column");
+  if (!open || !column) return;
+  columnWatch = new MutationObserver(() => (columnChanges.value += 1));
+  columnWatch.observe(column, { childList: true, subtree: true });
+});
 const livePreview = ref(true);
 
 function openSwitcher(): void {
@@ -821,7 +858,9 @@ async function onSwitcherOpen(payload: {
 async function onPaletteRun(id: string): Promise<void> {
   paletteOpen.value = false;
   await nextTick(); // focus returns to the opener first; the command may then move it
-  const reason = await commands.execute(id, editorRef.value?.getView() ?? null);
+  const command = commands.get(id);
+  // Asked again: the cover may have come while the palette was open.
+  const reason = (command && blockedByCover(command)) ?? (await commands.execute(id, editorRef.value?.getView() ?? null));
   if (reason !== null) store.setMark(reason);
 }
 
@@ -1041,7 +1080,10 @@ function keepFocusOffBody(): void {
 }
 
 function onInsertLink(payload: { path: string; text: string }): void {
-  if (!editorRef.value?.insertAtCursor(payload.text)) store.setMark("Open a note first to insert a link.");
+  const cover = noteCover();
+  // By chord or menu: nothing is inserted, opened or closed, and focus stays where it is, in the tree.
+  if (cover) store.setMark(COVER_INSERT_LINE[cover]);
+  else if (!editorRef.value?.insertAtCursor(payload.text)) store.setMark("Open a note first to insert a link.");
 }
 
 /**
@@ -1109,6 +1151,7 @@ onMounted(async () => {
   // concurrently with the rAF pair above, not before it: nothing here can delay a
   // mark that was already scheduled on the line above.
   window.addEventListener("keydown", onGlobalKeydown);
+  window.addEventListener("beforeinput", onHistoryInput, true);
   stopWatchingSystemTheme = theme.watchSystem();
 
   // `editor.live_preview` and the user's `[keybindings]` (FR-PLT-05, NFR-USE-01). Until the
@@ -1194,6 +1237,8 @@ onUnmounted(() => {
   unsubscribeBindings();
   stopWatchingSystemTheme?.();
   window.removeEventListener("keydown", onGlobalKeydown);
+  window.removeEventListener("beforeinput", onHistoryInput, true);
+  columnWatch?.disconnect();
   for (const dispose of disposeCommands.splice(0)) dispose();
   unlistenIndexStatus?.();
   unlistenVaultOpened?.();
@@ -1314,6 +1359,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         :vault-open="store.vaultOpen"
         :create-entry="createEntry"
         :bindings="treeMenuBindings"
+        :insert-blocked="insertLinkBlocked"
         @open="onTreeOpen"
         @insert-link="onInsertLink"
         @rename="onTreeRename"
@@ -1402,6 +1448,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
   />
   <CommandPalette
     v-if="paletteOpen"
+    :blocked="blockedByCover"
     :registry="commands"
     @run="onPaletteRun"
     @close="paletteOpen = false"

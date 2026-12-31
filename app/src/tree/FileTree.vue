@@ -39,6 +39,8 @@ import { childPath, displayName, matchRange, TreeModel, type TreeRow } from "@/t
 const props = withDefaults(
   defineProps<{
     ipc?: PaneIpcAdapter;
+    /** Why a link cannot be inserted although a file is open: something covers the note. Asked as the menu opens. */
+    insertBlocked?: () => string | null;
     /** Row height in px (`layout.row-height-tree`). */
     rowHeight?: number;
     /** Used when the container has no measurable height yet. */
@@ -555,8 +557,9 @@ const menuItems = computed<MenuItem[]>(() => {
   const row = rows.value.find((r) => r.path === m.path);
   const items: MenuItem[] = [];
   if (row && row.kind !== "dir") {
-    const can = props.openPath !== null;
-    items.push({ id: "insert-link", label: "Insert link", enabled: can, reason: "Open a note first to insert a link." });
+    const covered = props.insertBlocked?.() ?? null;
+    const can = covered === null && props.openPath !== null;
+    items.push({ id: "insert-link", label: "Insert link", enabled: can, reason: covered ?? "Open a note first to insert a link." });
   }
   items.push(
     {
