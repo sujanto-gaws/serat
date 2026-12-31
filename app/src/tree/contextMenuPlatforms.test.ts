@@ -212,3 +212,17 @@ describe("the native webview menu", () => {
     wrapper.unmount();
   });
 });
+
+// command-palette.md, "While something covers the note" (#427): the item is greyed with the palette's reason.
+it("greys Insert link with the host's reason while something covers the note", async () => {
+  const inserted: unknown[] = [];
+  const wrapper = await mountTree({ openPath: "b.md", insertBlocked: () => "Close the compare view first", onInsertLink: (p: unknown) => inserted.push(p) });
+  await wrapper.get('[data-path="a.md"]').trigger("contextmenu", { clientX: 1, clientY: 1 });
+  const item = wrapper.get('[data-item="insert-link"]');
+  expect(item.attributes("aria-disabled")).toBe("true");
+  expect(item.attributes("title")).toBe("Close the compare view first");
+  await item.trigger("click");
+  expect(inserted).toEqual([]);
+  expect(wrapper.find('[role="menu"]').exists()).toBe(true);
+  wrapper.unmount();
+});

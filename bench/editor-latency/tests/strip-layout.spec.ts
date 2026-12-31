@@ -14,7 +14,7 @@ const ORIGIN = "http://serat.test";
 /** `all`: every fact of the acceptance's "All of today's facts". `paged`: the same, with more online-only files
  * than one page holds. `notsaved`: the same, the write failing on
  * I/O. `clean`: index ready and the theme. `off`: `all` with the index unavailable (#394). */
-type Scenario = "all" | "paged" | "notsaved" | "clean" | "off" | "query";
+type Scenario = "all" | "paged" | "notsaved" | "clean" | "off" | "query" | "rows";
 
 /** Runs in the page before the bundle: the backend, as far as the strip needs it. */
 function mock(scenario: Scenario): void {
@@ -63,6 +63,7 @@ function mock(scenario: Scenario): void {
       truncated: false,
       warnings: [],
     },
+    search: { kind: "ready", value: { kind: "hits", items: [] } },
     mark_first_paint: 12.5,
     mark_vault_usable: 20,
     resolve_links: [],
@@ -86,6 +87,18 @@ function mock(scenario: Scenario): void {
         listeners.set(args.event, [...(listeners.get(args.event) ?? []), args.handler]);
         return ++id;
       }
+      // `rows`: files in the tree: two notes, a picture, and a note that is online only.
+      if (command === "open_tree" && scenario === "rows") {
+        const send = (message: unknown) => (args as any).onMessage.onmessage(message);
+        setTimeout(() => {
+          const entry = (name: string, kind = "note") => ({ name, kind, sidecar: false });
+          send({ kind: "listing", dir: "", entries: [entry("Far.md"), entry("Note.md"), entry("Other.md"), entry("pic.png", "asset")] });
+          send({ kind: "complete", entries: 4, source: "walk" });
+        });
+        return null;
+      }
+      if (scenario === "rows" && command === "read_file" && (args as any).args.path === "Far.md") throw { kind: "not_local", path: "Far.md", size: 120 };
+      if (scenario === "rows" && command === "hydrate") return new Promise(() => {});
       if (command === "save_patch" || command === "write_file") {
         // A long system message: the not-saved panel then needs more than a short window has.
         throw scenario === "notsaved"
@@ -130,7 +143,7 @@ async function open(page: Page, scenario: Scenario, width: number): Promise<void
   await expect(editor).toContainText("line 1");
   await editor.focus();
   await page.keyboard.press("x");
-  if (scenario === "all" || scenario === "paged" || scenario === "off") {
+  if (scenario === "all" || scenario === "paged" || scenario === "off" || scenario === "rows") {
     // A change on disk away from the typing, merged while the buffer is dirty: "Updated externally".
     await page.evaluate(() => {
       const at = { line: 60, col: 0 };
@@ -1021,6 +1034,190 @@ for (const [overlay, chord] of [["the command palette", "Control+k"], ["the quic
   });
 }
 
+// #418 (NFR-USE-01, FR-NAV-01): Ctrl+B and Ctrl+. close and show the side panes.
+const PANE_KEYS = [
+  ["pane-tree", "Control+b", "Control+1", 260, "Toggle file tree"],
+  ["pane-context", "Control+Period", "Control+3", 300, "Toggle context pane"],
+] as const;
+
+test("docked: each side pane closes and shows by its key, and focus inside goes to the editor", async ({ page }) => {
+  await open(page, "all", 1280);
+  const text = () => page.locator(".cm-content").innerText();
+  const docked = await editorWidth(page);
+  for (const [id, key, goTo, width, name] of PANE_KEYS) {
+    const pane = page.locator(`#${id}`);
+    await page.locator(".cm-content").focus();
+    const before = await text();
+    await page.keyboard.press(key);
+    await expect(pane).toBeHidden();
+    expect(await editorWidth(page), `the editor without ${id}`).toBe(docked + width);
+    expect(await focusIn(page), "focus in the editor is left there").toBe("editor");
+    expect(await text(), `${key} writes nothing`).toBe(before);
+    await page.keyboard.press(key);
+    await expect(pane).toBeVisible();
+    expect(await editorWidth(page)).toBe(docked);
+    expect(await focusIn(page), "showing a pane takes no focus").toBe("editor");
+
+    await page.keyboard.press(goTo);
+    await expect.poll(() => focusIn(page)).toBe(id);
+    await page.keyboard.press(key);
+    await expect(pane).toBeHidden();
+    await expect.poll(() => focusIn(page), { message: `focus was in ${id}` }).toBe("editor");
+    await page.keyboard.type("z");
+    await expect(page.locator(".cm-content")).toContainText("z");
+
+    // What goes to the pane brings it back; and it stays closed through a small window and out again.
+    await page.keyboard.press(goTo);
+    await expect(pane).toBeVisible();
+    await expect.poll(() => focusIn(page)).toBe(id);
+    await page.keyboard.press("Control+2");
+    await page.keyboard.press(key);
+    await resize(page, 640, 320);
+    await expect(pane).toBeHidden();
+    await resize(page, 1280);
+    await expect(pane).toBeHidden();
+
+    // The palette command does the same.
+    await page.keyboard.press("Control+k");
+    await page.getByRole("option", { name: new RegExp(`^${name}`) }).click();
+    await expect(pane).toBeVisible();
+    await expect.poll(() => focusIn(page)).toBe("editor");
+  }
+  // Search shows a closed context pane.
+  await page.keyboard.press("Control+Period");
+  await page.keyboard.press("Control+Shift+F");
+  await expect(page.locator("#pane-context input")).toBeFocused();
+});
+
+for (const [width, height] of SMALL) {
+  test(`${width}x${height}: the pane keys open and close the flyovers`, async ({ page }) => {
+    await open(page, "all", width);
+    await resize(page, width, height);
+    await page.locator(".cm-content").focus();
+    for (const [id, key] of PANE_KEYS) {
+      const pane = page.locator(`#${id}`);
+      await page.keyboard.press(key);
+      await expect(pane).toBeVisible();
+      await expect.poll(() => focusIn(page)).toBe(id);
+      expect(await editorWidth(page), "over the editor").toBe(width);
+      await page.keyboard.press(key);
+      await expect(pane).toBeHidden();
+      await expect.poll(() => focusIn(page)).toBe("editor");
+    }
+    // A flyover that is up when the window grows docks, even if the pane had been closed there.
+    await resize(page, 1280);
+    await page.keyboard.press("Control+b");
+    await expect(page.locator("#pane-tree")).toBeHidden();
+    await resize(page, width, height);
+    await page.keyboard.press("Control+b");
+    await resize(page, 1280);
+    await expect(page.locator("#pane-tree")).toBeVisible();
+    await expect.poll(() => focusIn(page)).toBe("pane-tree");
+  });
+}
+
+test("with no note open, focus in a closing pane does not fall to <body>", async ({ page }) => {
+  await open(page, "clean", 1280);
+  for (const width of [1280, 640]) {
+    await resize(page, width);
+    for (const [id, key, goTo] of PANE_KEYS) {
+      await page.keyboard.press(goTo);
+      await expect.poll(() => focusIn(page)).toBe(id);
+      await page.keyboard.press(key);
+      await expect(page.locator(`#${id}`)).toBeHidden();
+      await page.waitForTimeout(100); // the engine's own focus fix-up has run
+      expect(await page.evaluate(() => document.activeElement?.tagName), `${id} at ${width}`).not.toBe("BODY");
+    }
+  }
+});
+
+// #418: with both panes closed the title bar says so and brings each back.
+const PANE_BUTTONS = [
+  ["Files", "pane-tree", "Control+b", "Control+1"],
+  ["Context", "pane-context", "Control+Period", "Control+3"],
+] as const;
+const onBody = (page: Page) => page.evaluate(() => document.activeElement === document.body);
+
+test("a closed docked pane shows its title bar button, which docks it and takes focus there", async ({ page }) => {
+  await open(page, "all", 1280);
+  for (const [name, id, key] of PANE_BUTTONS) {
+    const button = page.locator(".pane-toggles").getByRole("button", { name });
+    await expect(button).toBeHidden();
+    for (const by of ["mouse", "Enter", "Space"]) {
+      await page.locator(".cm-content").focus();
+      await page.keyboard.press(key);
+      await expect(button).toBeVisible();
+      await expect(button).toHaveAttribute("aria-expanded", "false");
+      await expect(page.locator(`#${id}`)).toBeHidden();
+      if (by === "mouse") await button.click();
+      else {
+        await button.focus();
+        await page.keyboard.press(by);
+      }
+      await expect(page.locator(`#${id}`)).toBeVisible();
+      await expect(button).toBeHidden();
+      await page.waitForTimeout(100); // the engine's own focus fix-up has run
+      expect(await focusIn(page), `${name} by ${by}`).toBe(id);
+    }
+    // The button also goes by the key, with the focus on it.
+    await page.keyboard.press(key);
+    await button.focus();
+    await page.keyboard.press(key);
+    await expect(button).toBeHidden();
+    await page.waitForTimeout(100);
+    expect(await onBody(page), `${name}, gone by its key`).toBe(false);
+  }
+});
+
+test("a press beside a closed pane's button moves focus nowhere else", async ({ page }) => {
+  await open(page, "all", 1280);
+  await page.keyboard.press("Control+b");
+  const button = page.locator(".pane-toggles").getByRole("button", { name: "Files" });
+  await button.focus();
+  await page.locator(".titlebar .vault").click();
+  await page.waitForTimeout(100);
+  expect(await focusIn(page)).not.toBe("editor");
+});
+
+test("720 to 1000 px: both buttons stay whole in the title bar beside a long vault path", async ({ page }) => {
+  await open(page, "all", 1280);
+  await page.keyboard.press("Control+b");
+  await page.keyboard.press("Control+Period");
+  await page.evaluate(() => (document.querySelector(".titlebar .vault")!.textContent = "/home/a/" + "quarterly-planning-notes-".repeat(12)));
+  for (const width of [720, 800, 959, 960, 1000]) {
+    await resize(page, width);
+    for (const [name] of PANE_BUTTONS) {
+      const box = (await page.locator(".pane-toggles").getByRole("button", { name }).boundingBox())!;
+      expect(box.width >= 24 && box.height >= 24, `${name} at ${width}: ${box.width}x${box.height}`).toBe(true);
+      expect(box.x >= 0 && box.x + box.width <= width, `${name} inside ${width}`).toBe(true);
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  }
+});
+
+test("a half-typed name is still there after the tree is closed and shown", async ({ page }) => {
+  await open(page, "all", 1280);
+  for (const [width, back] of [[1280, "Control+b"], [1280, "button"], [640, "Control+b"]] as const) {
+    await resize(page, width);
+    await page.keyboard.press("Control+n");
+    const input = page.getByTestId("tree-prompt").locator("input");
+    await expect(input).toBeFocused();
+    await input.fill("Half a na");
+    await page.keyboard.press("Control+b");
+    await expect(input).toBeHidden();
+    await page.waitForTimeout(100);
+    expect(await onBody(page)).toBe(false);
+    await page.keyboard.press("Enter"); // does not reach a hidden prompt
+    if (back === "button") await page.locator(".pane-toggles").getByRole("button", { name: "Files" }).click();
+    else await page.keyboard.press(back);
+    await expect(input).toBeVisible();
+    await expect(input).toHaveValue("Half a na");
+    await page.keyboard.press("Control+n");
+    await expect(input).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(input).toHaveCount(0);
+  }
+});
 test("search off: narrowing under a focused Try again does not leave focus on <body>", async ({ page }) => {
   await open(page, "off", 1280);
   await page.getByTestId("index-strip-retry").focus();
@@ -1156,3 +1353,335 @@ for (const [what, target] of [["a cell", ".serat-query tbody td:nth-child(2)"], 
     expect(await focusIn(page)).toBe("editor");
   });
 }
+
+// #418, review: what was opened from a pane that has closed since.
+test("the online-only list opened from search, the pane then closed: Esc gives focus to the document", async ({ page }) => {
+  await open(page, "all", 1280);
+  await page.keyboard.press("Control+Shift+F");
+  await page.locator("#pane-context input").fill("budget");
+  await page.keyboard.press("Enter");
+  await page.getByTestId("search-online-only-show").click();
+  await expect(page.getByTestId("not-local-panel")).toBeFocused();
+  await page.keyboard.press("Control+Period");
+  await expect(page.locator("#pane-context")).toBeHidden();
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(100);
+  expect(await focusIn(page)).toBe("editor");
+});
+
+test("search asked again for a closed pane: Esc goes back to where this press came from", async ({ page }) => {
+  await open(page, "all", 1280);
+  await page.keyboard.press("Control+1");
+  await expect.poll(() => focusIn(page)).toBe("pane-tree");
+  await page.keyboard.press("Control+Shift+F");
+  await expect(page.locator("#pane-context input")).toBeFocused();
+  await page.keyboard.press("Control+Period");
+  await expect.poll(() => focusIn(page)).toBe("editor");
+  await page.keyboard.press("Control+Shift+F");
+  await expect(page.locator("#pane-context input")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(100);
+  expect(await focusIn(page)).toBe("editor");
+});
+
+// A press that only moves focus to a box around where it came from is a press on nothing (#421). WebKit does
+// this on the editor's scrollbar; here the scroller is made focusable to stand for it.
+for (const p of RETURNING) {
+  test(`${p.name}, a press that focuses only the editor's scroller: typing goes on`, async ({ page }) => {
+    await open(page, "all", 1280);
+    await page.locator(".cm-scroller").evaluate((scroller) => scroller.setAttribute("tabindex", "-1"));
+    await page.locator(".cm-content").focus();
+    await page.keyboard.press("Control+k");
+    await page.keyboard.type(p.command);
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId(p.panel)).toBeFocused();
+    const box = (await page.locator(".cm-scroller").boundingBox())!;
+    await page.mouse.click(box.x + 4, box.y + box.height / 2); // the scroller's own padding, beside the text
+    await expect(page.getByTestId(p.panel)).toHaveCount(0);
+    await expect
+      .poll(() => page.evaluate(() => document.querySelector(".cm-editor-host")!.shadowRoot!.activeElement?.classList.contains("cm-content")))
+      .toBe(true);
+    await page.keyboard.type("typed after");
+    await expect(page.locator(".cm-content")).toContainText("typed after");
+  });
+}
+
+// The editor's scroller is a box around the document: the document takes the focus however the panel was opened.
+const OPENED_ELSEWHERE = [
+  { from: "its strip button", panel: "refused-panel", open: (page: Page) => page.getByTestId("refused-names").click() },
+  { from: "its strip button", panel: "not-local-panel", open: (page: Page) => page.getByTestId("not-local-count").click() },
+  {
+    from: "a line of the search panel",
+    panel: "not-local-panel",
+    open: async (page: Page) => {
+      await page.keyboard.press("Control+Shift+F");
+      await page.locator("#pane-context input").fill("budget");
+      await page.keyboard.press("Enter");
+      await page.getByTestId("search-online-only-show").click();
+    },
+  },
+];
+for (const c of OPENED_ELSEWHERE) {
+  test(`${c.panel} opened from ${c.from}, a press that focuses the editor's scroller: typing goes on`, async ({ page }) => {
+    await open(page, "all", 1280);
+    await page.locator(".cm-scroller").evaluate((scroller) => scroller.setAttribute("tabindex", "-1"));
+    await page.locator(".cm-content").focus();
+    await c.open(page);
+    await expect(page.getByTestId(c.panel)).toBeFocused();
+    const box = (await page.locator(".cm-scroller").boundingBox())!;
+    await page.mouse.click(box.x + 4, box.y + box.height / 2);
+    await expect(page.getByTestId(c.panel)).toHaveCount(0);
+    await expect
+      .poll(() => page.evaluate(() => document.querySelector(".cm-editor-host")!.shadowRoot!.activeElement?.classList.contains("cm-content")))
+      .toBe(true);
+  });
+}
+
+// #427: what is greyed looks greyed, and says why on screen.
+test("matched letters in a greyed palette row take the row's grey, selected or not", async ({ page }) => {
+  await open(page, "all", 1280);
+  await page.keyboard.press("Control+k");
+  await page.keyboard.type("Download");
+  const rows = page.locator(".overlay-row.unavailable");
+  await expect(rows).toHaveCount(2);
+  for (const row of [rows.nth(0), rows.nth(1)]) {
+    const colour = (selector: string) => row.locator(selector).first().evaluate((e) => getComputedStyle(e).color);
+    expect(await colour(".hit")).toBe(await colour(".main"));
+    await expect(row.locator(".hit").first()).toHaveCSS("font-weight", "600");
+  }
+});
+
+for (const [width, height] of [[1280, 720], ...SMALL] as const) {
+  test(`${width}x${height}: a greyed menu item says why, inside the menu and the window`, async ({ page }) => {
+    await open(page, "rows", width);
+    await resize(page, width, height);
+    await page.keyboard.press("Control+1");
+    const row = page.locator('[data-path="Other.md"]');
+    await expect(row).toBeVisible();
+    // At the window's lower edge, where the line would otherwise run out of it.
+    await row.evaluate((e, y) => e.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 200, clientY: y })), height - 8);
+    const menu = page.getByTestId("tree-context-menu");
+    await expect(menu).toBeFocused();
+    const strips = page.locator(".serat-tree-menu-edge");
+    await expect(strips, "all of it fits").toHaveCount(0);
+    const wide = (await menu.boundingBox())!.width;
+    // Beside the right edge it is as wide, and no label wraps.
+    for (const item of await menu.getByRole("menuitem").all()) expect((await item.boundingBox())!.height).toBeLessThan(32);
+    const line = page.getByTestId("tree-menu-reason");
+    await page.keyboard.press("End");
+    await page.keyboard.press("Enter");
+    await expect(line).toHaveText(/^Not available yet\./);
+    const box = (await menu.boundingBox())!;
+    expect(box.width, "the line does not widen the menu").toBe(wide);
+    expect(box.x >= 0 && box.y >= 0 && box.x + box.width <= width, JSON.stringify(box)).toBe(true);
+    expect(box.y + box.height, "inside the window").toBeLessThanOrEqual(height);
+    // In a window too short for all of it the menu scrolls: the line, and the item tried, are what is seen.
+    await expect(line).toBeInViewport({ ratio: 1 });
+    await expect(menu.locator('[data-item="trash"]')).toBeInViewport({ ratio: 1 });
+    // With the line it is taller than 260 and nothing else here: scrolled to its end, more is above.
+    await expect(page.getByTestId("tree-menu-more-up")).toHaveCount(height === 260 ? 1 : 0);
+    await expect(page.getByTestId("tree-menu-more-down")).toHaveCount(0);
+    if (height === 260) {
+      // Over the items, the menu's width, and a click on it does nothing to what it covers.
+      const strip = (await page.getByTestId("tree-menu-more-up").locator("span").boundingBox())!;
+      const now = (await menu.boundingBox())!;
+      expect([strip.y - now.y, strip.height, strip.width]).toEqual([1, 16, now.width - 2]);
+      await page.mouse.click(strip.x + strip.width / 2, strip.y + strip.height / 2);
+      await expect(menu).toBeVisible();
+      await expect(line).toHaveText(/^Not available yet\./);
+    }
+    await page.keyboard.press("Home");
+    await expect(strips).toHaveCount(0);
+    await expect(menu.locator('[data-item="insert-link"]')).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press("End");
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("ArrowUp");
+    await expect(line).toHaveText("");
+    await page.keyboard.press("Space");
+    await expect(line).toHaveText(/^Not available yet\./);
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+  });
+}
+
+test("a menu taller than the window: a strip at each edge with more beyond, and the active item clear of both", async ({ page }) => {
+  await open(page, "rows", 640);
+  await resize(page, 640, 120);
+  await page.keyboard.press("Control+1");
+  const row = page.locator('[data-path="Other.md"]');
+  await row.evaluate((e) => e.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 200, clientY: 60 })));
+  const menu = page.getByTestId("tree-context-menu");
+  await expect(menu).toBeFocused();
+  const up = page.getByTestId("tree-menu-more-up");
+  const down = page.getByTestId("tree-menu-more-down");
+  await expect(up).toHaveCount(0);
+  await expect(down).toHaveCount(1);
+  await expect(down).toHaveAttribute("aria-hidden", "true");
+  await expect(menu.getByRole("button")).toHaveCount(0);
+
+  // Under the lower strip is an enabled item or a greyed one: neither is reached.
+  const strip = (await down.locator("span").boundingBox())!;
+  await page.mouse.click(strip.x + strip.width / 2, strip.y + strip.height / 2);
+  await expect(menu).toBeVisible();
+  await expect(page.getByTestId("tree-menu-reason")).toHaveText("");
+
+  const clear = async (key: string) => {
+    await page.keyboard.press(key);
+    await expect
+      .poll(
+        () =>
+          menu.evaluate((m) => {
+            const item = m.querySelector(".serat-tree-menu-item.active")!.getBoundingClientRect();
+            const over = [...m.querySelectorAll(".serat-tree-menu-edge span")].map((s) => s.getBoundingClientRect());
+            return over.filter((s) => item.top < s.bottom - 0.5 && item.bottom > s.top + 0.5).length;
+          }),
+        { message: key },
+      )
+      .toBe(0);
+  };
+  for (const key of ["ArrowDown", "ArrowDown", "ArrowDown", "ArrowDown"]) await clear(key);
+  await expect(up).toHaveCount(1);
+  await expect(down).toHaveCount(1);
+  for (const key of ["ArrowDown", "ArrowUp", "ArrowUp", "ArrowUp", "ArrowUp", "ArrowUp", "End"]) await clear(key);
+  await expect(down).toHaveCount(0);
+  // By the wheel too.
+  await menu.evaluate((m) => (m.scrollTop = 0));
+  await expect(up).toHaveCount(0);
+  await expect(down).toHaveCount(1);
+  // The window grows with the menu open: it all fits, and the strips go.
+  await resize(page, 640, 720);
+  await expect(page.locator(".serat-tree-menu-edge")).toHaveCount(0);
+});
+
+// #429: the menu leaves room for its reason when it opens, so nothing moves under a pointer at rest.
+async function menuAt(page: Page, y: number) {
+  await page.locator('[data-path="Other.md"]').evaluate((e, at) => e.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 200, clientY: at })), y);
+  const menu = page.getByTestId("tree-context-menu");
+  await expect(menu).toBeFocused();
+  return menu;
+}
+
+test("near the foot of the window the menu does not move when the reason appears", async ({ page }) => {
+  await open(page, "rows", 1280);
+  const menu = await menuAt(page, 720 - 250);
+  const before = (await menu.boundingBox())!;
+  const item = (await menu.locator('[data-item="rename"]').boundingBox())!;
+  await page.mouse.click(item.x + 20, item.y + item.height / 2);
+  const line = page.getByTestId("tree-menu-reason");
+  await expect(line).toHaveText(/^Not available yet\./);
+  await page.mouse.move(item.x + 21, item.y + item.height / 2);
+  await page.waitForTimeout(100);
+  await expect(line).toHaveText(/^Not available yet\./);
+  const after = (await menu.boundingBox())!;
+  expect([after.x, after.y]).toEqual([before.x, before.y]);
+  expect(after.y + after.height).toBeLessThanOrEqual(720);
+});
+
+for (const [width, height, y] of [[1280, 720, 720 - 200], [640, 260, 200], [640, 200, 150]] as const) {
+  test(`${width}x${height}: a double click on a greyed Insert link runs nothing else`, async ({ page }) => {
+    await open(page, "rows", width);
+    await page.locator('[data-path="pic.png"]').evaluate((e) => (e as HTMLElement).click());
+    await expect(page.locator(".editor-column .cm-editor-host")).toBeHidden();
+    await resize(page, width, height);
+    if (width < 1280) await page.keyboard.press("Control+1");
+    const menu = await menuAt(page, y);
+    const item = menu.locator('[data-item="insert-link"]');
+    await expect(item).toHaveAttribute("aria-disabled", "true");
+    const box = (await item.boundingBox())!;
+    await page.mouse.dblclick(box.x + 20, box.y + box.height / 2);
+    await page.waitForTimeout(100);
+    await expect(menu).toBeVisible();
+    await expect(page.locator("form input")).toHaveCount(0);
+  });
+}
+
+test("a window narrower than the menu keeps it inside", async ({ page }) => {
+  await open(page, "rows", 640);
+  await resize(page, 200, 160);
+  await page.keyboard.press("Control+1");
+  const menu = await menuAt(page, 100);
+  const box = (await menu.boundingBox())!;
+  expect(box.x >= 0 && box.y >= 0 && box.x + box.width <= 200 && box.y + box.height <= 160, JSON.stringify(box)).toBe(true);
+  await expect(menu).toHaveCSS("overscroll-behavior-y", "contain");
+});
+
+test("a greyed menu item and its shortcut are tertiary, secondary while active", async ({ page }) => {
+  await open(page, "rows", 1280);
+  await page.locator('[data-path="Other.md"]').click({ button: "right" });
+  const menu = page.getByTestId("tree-context-menu");
+  const token = (name: string) =>
+    page.evaluate((n) => {
+      const probe = document.body.appendChild(document.createElement("i"));
+      probe.style.color = `var(${n})`;
+      const colour = getComputedStyle(probe).color;
+      probe.remove();
+      return colour;
+    }, name);
+  const item = menu.locator('[data-item="rename"]');
+  for (const part of [item, item.locator("[data-accel]")]) await expect(part).toHaveCSS("color", await token("--serat-text-tertiary"));
+  await item.hover();
+  for (const part of [item, item.locator("[data-accel]")]) await expect(part).toHaveCSS("color", await token("--serat-text-secondary"));
+});
+
+// #427: the browser has its own undo, which reaches the covered note from wherever the focus is. Real keys.
+const noteText = (page: Page) => page.locator(".cm-content").evaluate((e) => e.textContent!.slice(0, 40));
+const fromTree = (page: Page, name: string) => page.locator(`[data-path="${name}"]`).click();
+const NOTE_COVERS = [
+  {
+    name: "the compare view",
+    view: (page: Page) => page.getByTestId("external-compare"),
+    raise: (page: Page) => page.getByRole("button", { name: "Compare" }).first().click(),
+    lift: (page: Page) => page.getByTestId("compare-close").click(),
+  },
+  { name: "a viewer", view: (page: Page) => page.locator(".editor-column .cm-editor-host"), raise: (page: Page) => fromTree(page, "pic.png"), lift: (page: Page) => fromTree(page, "Note.md") },
+  { name: "the online-only pane", view: (page: Page) => page.locator(".editor-column .cm-editor-host"), raise: (page: Page) => fromTree(page, "Far.md"), lift: (page: Page) => fromTree(page, "Note.md") },
+];
+for (const cover of NOTE_COVERS) {
+  test(`with ${cover.name} over the note, undo and redo leave it alone`, async ({ page }) => {
+    await open(page, "rows", 1280);
+    await page.locator(".cm-content").focus();
+    await page.keyboard.type("abc");
+    const typed = await noteText(page);
+    await cover.raise(page);
+    if (cover.name === "the compare view") await expect(cover.view(page)).toBeVisible();
+    else await expect(cover.view(page)).toBeHidden();
+    await page.keyboard.press("Control+2");
+    for (const key of ["Control+z", "Control+z", "Control+y", "Control+Shift+z"]) {
+      await page.keyboard.press(key);
+      await page.waitForTimeout(50);
+      expect(await noteText(page), key).toBe(typed);
+    }
+    // A text field of its own still has its undo.
+    await page.keyboard.press("Control+k");
+    const palette = page.getByTestId("command-palette").locator("input");
+    await page.keyboard.type("qq");
+    await page.keyboard.press("Control+z");
+    await expect(palette).not.toHaveValue("qq");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Control+Shift+F");
+    const search = page.locator("#pane-context input");
+    await search.pressSequentially("zz");
+    await page.keyboard.press("Control+z");
+    await expect(search).not.toHaveValue("zz");
+    expect(await noteText(page)).toBe(typed);
+
+    await cover.lift(page);
+    await expect(page.locator(".cm-content")).toBeVisible();
+    await page.locator(".cm-content").focus();
+    await page.keyboard.press("Control+z");
+    await expect.poll(() => noteText(page), { message: "undo works again" }).not.toBe(typed);
+  });
+}
+
+test("the palette stops greying when the compare view closes under it", async ({ page }) => {
+  await open(page, "rows", 1280);
+  await page.getByRole("button", { name: "Compare" }).first().click();
+  await page.keyboard.press("Control+k");
+  await page.keyboard.type("Undo");
+  const row = page.locator(".overlay-row", { hasText: "Undo" }).first();
+  await expect(row).toHaveClass(/unavailable/);
+  // As when the conflict goes by itself: the view closes with the palette still up.
+  await page.getByTestId("compare-close").dispatchEvent("click");
+  await expect(page.getByTestId("external-compare")).toHaveCount(0);
+  await expect(row).not.toHaveClass(/unavailable/);
+});

@@ -192,7 +192,7 @@ describe("the tree context menu", () => {
     for (const id of ["rename", "move", "trash"]) {
       const item = wrapper.get(`[data-item="${id}"]`);
       expect(item.attributes("aria-disabled")).toBe("true");
-      expect(item.attributes("title")).toContain("P3");
+      expect(item.attributes("title")).toMatch(/^Not available yet\./);
     }
     expect(wrapper.get('[data-item="new-note"]').attributes("aria-disabled")).toBe("false");
     wrapper.unmount();
@@ -390,7 +390,7 @@ describe("round 2: focus, close reasons, a11y", () => {
   it("disabled entries carry the reason as aria-description too, not only a tooltip", async () => {
     const { wrapper } = await mountTree(vi.fn().mockResolvedValue(null));
     await wrapper.get('[data-path="Projects"]').trigger("contextmenu", { clientX: 1, clientY: 1 });
-    expect(wrapper.get('[data-item="trash"]').attributes("aria-description")).toContain("P3");
+    expect(wrapper.get('[data-item="trash"]').attributes("aria-description")).toMatch(/^Not available yet\./);
     expect(wrapper.get('[data-item="new-note"]').attributes("aria-description")).toBeUndefined();
     wrapper.unmount();
   });

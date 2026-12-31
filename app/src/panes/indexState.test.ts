@@ -115,6 +115,32 @@ describe("the panes and the index state", () => {
     wrapper.unmount();
   });
 
+  it("one change during a query answered not_ready for good asks once more, not without end", async () => {
+    let answer = (_: unknown): void => undefined;
+    const search = vi
+      .fn()
+      .mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+      .mockResolvedValueOnce({ kind: "not_ready" })
+      .mockResolvedValueOnce({ kind: "not_ready" })
+      .mockReturnValue(new Promise(() => {})); // stops a runaway, which then shows as a third call
+    let changed = (): void => undefined;
+    const ipc = {
+      search,
+      onIndexChanged: (handler: () => void) => {
+        changed = handler;
+        return Promise.resolve(() => undefined);
+      },
+    } as unknown as PaneIpcAdapter;
+    const wrapper = mount(SearchPanel, { props: { ipc, indexState: ready }, attachTo: document.body });
+    await wrapper.get('[data-testid="search-input"]').setValue("budget");
+    await wrapper.get('[data-testid="search-input"]').trigger("keydown", { key: "Enter" });
+    changed();
+    answer({ kind: "not_ready" });
+    await flushPromises();
+    expect(search).toHaveBeenCalledTimes(2);
+    wrapper.unmount();
+  });
+
   it("a focused recent search that gives way to the line leaves focus in the search field", async () => {
     const search = vi.fn().mockResolvedValue({ kind: "ready", value: { kind: "hits", items: [] } });
     const ipc = { search, onIndexChanged: () => Promise.resolve(() => undefined) } as unknown as PaneIpcAdapter;
