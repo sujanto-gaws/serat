@@ -138,7 +138,7 @@ Serves: FR-NAV-02, FR-VLT-04, NFR-USE-01, NFR-USE-02, NFR-REL-01. Behaviour: arc
 
 `IndexStatus::behind` says that the index has not taken in changes for 10 seconds, while its state is still `Ready`. Search, backlinks and queries answer, from what was stored before. The front end does not time anything itself to decide this.
 
-**In the strip** it takes the index state's place, since `index: ready` would read as all is well: one text button (`aria-expanded`) in `text-secondary`, `Search may miss your newest changes`, then `What to do`, underlined. As in *Index unavailable*, the first part is cut by ellipsis when room runs out and `What to do` is never cut. There is no `Try again`: Serat goes on trying by itself. It says nothing about the notes being saved, which the strip cannot promise (below).
+**In the strip** it takes the index state's place, since `index: ready` would read as all is well: one text button (`aria-expanded`) in `text-secondary`, `Search is behind`, then `What to do`, underlined. It is never cut. While a `not saved` line stands, and below `layout.breakpoint-compact`, it is `Search behind` alone, underlined: that is narrower than `index: ready` and its count, so the more important line is never cut further for search's sake. In every form it is described (`aria-describedby`) and titled by `Search may miss your newest changes`. There is no `Try again`: Serat goes on trying by itself. It says nothing about the notes being saved, which the strip cannot promise (below).
 
 **The panel** is built as that of *Index unavailable* is, and never opens by itself. In order:
 
@@ -158,16 +158,18 @@ Serves: FR-NAV-02, FR-VLT-04, NFR-USE-01, NFR-USE-02, NFR-REL-01. Behaviour: arc
 |---|---|
 | No `not saved` line stands, cause `locked` or `other` | `The notes Serat has saved are safe: the index is only a copy of them.` |
 | No `not saved` line stands, cause `disk_full` or `read_only` | `The notes Serat has saved are safe. Saving may fail too: if the status bar says a note is not saved, deal with that first.` |
-| A `not saved` line stands (#374), whatever the cause | In `text-primary`, placed above item 2: `A note is not saved. See to that first, in the status bar, and do not close Serat before it is saved.` No line says that notes are safe |
+| A `not saved` line stands (#374), whatever the cause | In `text-primary`, placed above item 2, after the `accent-error` dot of the strip's `not saved` line (`aria-hidden`): `A note is not saved. See to that first, in the status bar, and do not close Serat before it is saved.` No line says that notes are safe |
+
+A `not saved` line here is any line on the strip that says text is not saved and can still be: a failed save, `Not saved — file changed on disk`, and a note that came back without its unsaved text. `Changes lost` does not count: nothing is left to save, and the saved notes are still safe.
 
 The panel follows the strip while it is open: the `not saved` line coming or going changes this line, and a new cause changes item 3.
 
 **Beside the other facts.**
 
-- The `not saved` line (#374) is the more important one. It keeps its own place, words and width, and nothing here covers, replaces or cuts it.
-- `Search is off` (#394) and the rebuilding and opening words never show with this: `behind` is sent only in `Ready`. While the vault folder cannot be used (#399), that section's words take the place and this is not shown.
+- The `not saved` line (#374) is the more important one. It keeps its own place and words, is never narrower than with `index: ready` beside it, and nothing covers it.
+- `Search is off` (#394) and the rebuilding and opening words never show with this: `behind` is sent only in `Ready`. While the vault folder cannot be used (#399), that section's words take the place and this is not shown. Until #399 is built the field must not be sent: it would leave `index: ready` standing over an index that is behind.
 - The count of notes Serat could not read (#402) and the other counts stay as they are. A note set aside is in that count and does not make search behind.
-- In *The strip when crowded* it is the index state: it shrinks by ellipsis to 14em, `What to do` not cut. Below `layout.breakpoint-compact` it reads `Search behind` alone, the button that opens the panel, described by the full text.
+- In *The strip when crowded* it is a button: its own text, never shrinking, and it wraps like the others.
 
 **In the search panel,** while `behind` is present, one `text-secondary` line stands above the results, and above `No matches`: `Your newest changes may be missing. See the status bar.` Results stay. Backlinks and query blocks get no line.
 
@@ -392,15 +394,15 @@ Serves NFR-USE-01, FR-BIN-05, FR-VLT-12. It holds for every width and every set 
 
 | Kind of fact | Width |
 |---|---|
-| A button, a count, or a fact with a button: names not shown or left out, online only, settings and its `×`, `Try again`, `What to do`, `Compare` with its line, `Updated externally`, `Index check found problems`, the theme control, cursor position and word count when built | Its own text. Never shrinks |
-| Index state (with `Search is off…` of #394, `Search may miss…` of #423 and the vault folder words of #399, which take its place) | Shrinks by ellipsis to 14em, or to its text if that is shorter |
+| A button, a count, or a fact with a button: names not shown or left out, online only, settings and its `×`, `Try again`, `What to do`, `Compare` with its line, `Updated externally`, `Index check found problems`, `Search is behind` (#423), the theme control, cursor position and word count when built | Its own text. Never shrinks |
+| Index state (with `Search is off…` of #394 and the vault folder words of #399, which take its place) | Shrinks by ellipsis to 14em, or to its text if that is shorter |
 | Extraction line | Shrinks by ellipsis to 10em |
 | Not-saved line (#374) | Shrinks by ellipsis to 14em; `and N more` is never cut |
 | Transient messages | Always present, also when empty; 12em at least, takes what is left of its line, ellipsis |
 
 A fact wraps when it does not fit at the width in this table; spare room on a line then goes to the facts that were cut, up to their full text. Because the messages' room is always kept, a message that comes or goes never changes the strip's height. A fact wider than a whole line, in a very narrow window, is cut by ellipsis, never pushed outside it.
 
-**Short forms,** below `layout.breakpoint-compact` only, as already ruled: `Theme: System`, `Left out` (both kinds, `screens/unread-notes.md`), `Search off` (#394), `Cannot save` (#399), `Not saved` or `Changes lost` (#374). #407 added none; #423 adds `Search behind`.
+**Short forms,** below `layout.breakpoint-compact` only, as already ruled: `Theme: System`, `Left out` (both kinds, `screens/unread-notes.md`), `Search off` (#394), `Cannot save` (#399), `Not saved` or `Changes lost` (#374). #407 added none; #423 adds `Search behind`, which it also takes at any width while a `not saved` line stands.
 
 **Shape.** One line is 30px as today. Lines are 6px apart, so that the 24px hit targets of two lines do not overlap. The order is that of *Placement*, line by line, and is also the `Tab` order. The theme control stays at the right end of the last line. A wrapped strip takes its height from the editor. If it gains a line while the caret is on the last visible line, the developer checks that the next character or arrow key brings the caret back into view, which CodeMirror should do by itself; no editor code changes for this.
 
