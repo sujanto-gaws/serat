@@ -1027,12 +1027,13 @@ async function loadNote(text: string, path: string, baseHash: string): Promise<b
       recreation = recreations.get(old);
       written = recreation ? await recreation : undefined;
       clean = await old.flush(props.ipc);
+      // A write that went through: the file is there, however this load ends.
+      if (old === buffer && old.baseHash !== base && deletions === reported) liftDeletion();
       markDirty();
       if (token !== loadToken || !view) return false;
     } while (clean && (old.isDirty || recreations.get(old) !== recreation));
-    // A write that went through meanwhile: the file is there, and `text` may be older than what it holds.
+    // Written meanwhile: `text` may be older than what the file holds.
     const moved = old.baseHash !== base;
-    if (moved && deletions === reported) liftDeletion();
     if (!clean) {
       if (cameBack && old.isStale) void requestFreshDiff(old); // the merge or the conflict notice
       return false;

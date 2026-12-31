@@ -27,6 +27,9 @@ let disk: string | null = OLD;
 const bases = new Map<string, string>();
 /** What each `write_file` in turn is refused with, whatever the disk says. */
 let writeFailures: unknown[] = [];
+/** How long each `save_patch` in turn takes to answer, and what it is refused with. */
+let saveDelays: number[] = [];
+let saveFailures: unknown[] = [];
 const commands: string[] = [];
 const handlers = new Map<string, Array<(e: { payload: unknown }) => void>>();
 
@@ -55,11 +58,15 @@ vi.mock("@tauri-apps/api/core", () => ({
         bases.set(hashOf(disk), disk);
         return Promise.resolve({ path, text: disk, hash: hashOf(disk) });
       case "save_patch": {
+        const delay = saveDelays.shift() ?? 0;
+        const refusal = saveFailures.shift();
+        const after = <T>(answer: T) => (delay ? new Promise<T>((r) => setTimeout(() => r(answer), delay)) : Promise.resolve(answer));
+        if (refusal) return after(null).then(() => Promise.reject(refusal));
         if (disk === null) return Promise.reject({ kind: "not_found", path });
         if (args.base_hash !== hashOf(disk)) return stale();
         let text: string = disk;
         for (const p of [...args.patches].reverse()) text = text.slice(0, offsetOf(disk, p.from)) + p.insert + text.slice(offsetOf(disk, p.to));
-        return Promise.resolve(written(text));
+        return after(written(text));
       }
       case "write_file": {
         const failure = writeFailures.shift();
@@ -146,6 +153,8 @@ beforeEach(async () => {
   bases.clear();
   bases.set(hashOf(OLD), OLD);
   writeFailures = [];
+  saveDelays = [];
+  saveFailures = [];
   typedCount = 0;
   commands.length = 0;
   handlers.clear();
@@ -365,6 +374,39 @@ describe("a deleted note whose file is back", () => {
     expect(disk).toBe(`${OLD}kk`);
     expect(editor().getText()).toBe("c\n");
     expect(failure()).toBe("");
+    expect(wrapper.find('[data-testid="serat-editor"]').text()).not.toContain("deleted on disk");
+  });
+
+  /** A recreation that failed, the file back, and unsaved text on its way there as another note is opened. */
+  async function leaveWithASlowSave(): Promise<void> {
+    await remove();
+    writeFailures = [IO];
+    save();
+    await wait(WRITE_MS);
+    disk = OLD;
+    type("kk");
+    saveDelays = [WRITE_MS];
+    await open("c.md");
+  }
+
+  it("but not when reported deleted again during the save: the note stays, with its text", async () => {
+    await leaveWithASlowSave();
+    await remove();
+    await wait(WRITE_MS * 2);
+    expect(editor().getText()).toBe(`${OLD}kk`);
+    expect(wrapper.find('[data-testid="serat-editor"]').text()).toContain("deleted on disk");
+    await open("c.md");
+    await wait(WRITE_MS);
+    expect(editor().getText()).toBe(`${OLD}kk`);
+  });
+
+  it("also when a later save fails", async () => {
+    saveFailures = [undefined, IO];
+    await leaveWithASlowSave();
+    type("m");
+    await wait(WRITE_MS + 100);
+    expect(editor().getText()).toBe(`${OLD}kkm`);
+    expect(disk).toBe(`${OLD}kk`);
     expect(wrapper.find('[data-testid="serat-editor"]').text()).not.toContain("deleted on disk");
   });
 

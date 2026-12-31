@@ -489,7 +489,8 @@ async function installFile(file: FileContents, seq: number, afterDownload = fals
   }
   // The editor keeps its own text when that was written while the file was being loaded over it.
   const held = editor.baseHash();
-  if (held !== null && held !== file.hash) file = { ...file, text: editor.getText(), hash: held };
+  const kept = held !== null && held !== file.hash;
+  if (kept) file = { ...file, text: editor.getText(), hash: held };
   // Loading saved whatever the buffer held.
   keptMark.value = null;
   notOpened.value = false;
@@ -503,7 +504,8 @@ async function installFile(file: FileContents, seq: number, afterDownload = fals
   if (block) {
     // Exact while the file still has the hash the block was indexed at; by `ord`
     // (and said so) when it has changed since (architecture.md §4.5).
-    const position = locateBlock(file.text, file.hash, block);
+    // A kept text is not the file's own bytes (its line ends are `\n`), so no position in it is exact.
+    const position = locateBlock(file.text, kept ? null : file.hash, block);
     editor.revealOffset(position.offset, !afterDownload);
     if (position.approximate) store.setMark(APPROXIMATE_NOTE_MARK);
   } else if (heading) {
