@@ -1348,7 +1348,12 @@ function onSaveOutcome(outcome: SaveOutcome): void {
     <!-- One-shot snapshot on entering and on leaving the waiting state (index-state-copy.md: announced once). -->
     <span class="sr-only" role="status" aria-live="polite" data-testid="index-live">{{ store.indexAnnouncement }}</span>
     <span class="sr-only" role="status" aria-atomic="true" data-testid="theme-live">{{ themeAnnouncement }}</span>
-    <RefusedNames ref="refusedRef" :count="store.refusedNames" @focus-fallback="focusAfterRefused" />
+    <RefusedNames
+      ref="refusedRef"
+      :count="store.refusedNames"
+      @focus-fallback="focusAfterRefused"
+      @focus-document="focusWhatIsOpen"
+    />
     <NotLocalFiles ref="notLocalRef" :count="store.notLocal" @open="openListed" @focus-fallback="focusAfterRefused" />
     <SettingsNotice :problems="settingsProblems" @focus-fallback="focusAfterRefused" />
     <span v-if="updatedExternally" class="updated-externally" data-testid="updated-externally">Updated externally</span>

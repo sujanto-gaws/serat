@@ -18,6 +18,7 @@ import {
   REFUSED_NAMES_CAP,
   refusedCountText,
 } from "@/refused/refusedText";
+import { returnFocus } from "@/overlays/returnFocus";
 import { usePanelPlacement } from "@/strip/panelPlacement";
 
 const props = withDefaults(
@@ -33,6 +34,8 @@ const props = withDefaults(
 const emit = defineEmits<{
   /** Focus has nowhere of its own to return to (the button is gone): the host picks the tree row or the editor. */
   "focus-fallback": [];
+  /** Focus cannot go back where it came from: the host has the editor's own `focus()`. */
+  "focus-document": [];
 }>();
 
 const open = ref(false);
@@ -169,9 +172,12 @@ function closePanel(restore: boolean): void {
   if (!restore) return;
   void nextTick(() => {
     // A click does not focus a button in every browser, so "nothing focused" means the strip button opened it.
-    const target = opener && opener.isConnected && opener !== document.body ? opener : button.value;
+    const origin = opener?.isConnected && opener !== document.body ? opener : null;
     opener = null;
-    if (target) target.focus();
+    // With the caret in the editor the origin is the editor's shadow host, which takes no focus (#421).
+    if (origin) {
+      if (!returnFocus(origin)) emit("focus-document");
+    } else if (button.value) button.value.focus();
     else emit("focus-fallback"); // the opener is gone (the count fell to none): the host picks the tree row or the editor
   });
 }

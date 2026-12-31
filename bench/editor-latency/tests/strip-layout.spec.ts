@@ -920,3 +920,44 @@ for (const [overlay, chord] of [["the command palette", "Control+k"], ["the quic
     await expect(page.getByTestId("backlinks")).toBeFocused();
   });
 }
+
+// #421 (NFR-USE-01, FR-NAV-01, FR-EDT-01, US-05): closing the panel of names not shown gives the focus back to
+// where it was opened from, the caret included.
+for (const way of ["Escape", "Close"] as const) {
+  // `palette`: the command. `unfocused`: a press that does not focus the button, as in WebKit.
+  for (const from of ["palette", "unfocused"] as const) {
+    test(`names not shown, opened from the editor (${from}) and closed by ${way}: typing goes on`, async ({ page }) => {
+      await open(page, "all", 1280);
+      await page.locator(".cm-content").focus();
+      if (from === "palette") {
+        await page.keyboard.press("Control+k");
+        await page.keyboard.type("Show names not shown");
+        await page.keyboard.press("Enter");
+      } else await page.getByTestId("refused-names").evaluate((button) => (button as HTMLElement).click());
+      await expect(page.getByTestId("refused-panel")).toBeFocused();
+      if (way === "Escape") await page.keyboard.press("Escape");
+      else await page.getByTestId("refused-close").click();
+      await expect.poll(() => focusIn(page)).toBe("editor");
+      await page.keyboard.type("typed after");
+      await expect(page.locator(".cm-content")).toContainText("typed after");
+    });
+  }
+}
+
+test("names not shown goes back to the tree, or to its strip button, when it was opened from there", async ({ page }) => {
+  await open(page, "all", 1280);
+  await page.keyboard.press("Control+1");
+  await expect.poll(() => focusIn(page)).toBe("pane-tree");
+  await page.keyboard.press("Control+k");
+  await page.keyboard.type("Show names not shown");
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("refused-panel")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect.poll(() => focusIn(page)).toBe("pane-tree");
+
+  await page.getByTestId("refused-names").focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("refused-panel")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("refused-names")).toBeFocused();
+});
