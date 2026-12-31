@@ -128,8 +128,8 @@ function onSaveLost(path: string): void {
   }
 }
 
-/** The editor takes focus after the last line is dismissed; with no note open it cannot. */
-function focusAfterDismiss(): void {
+/** The editor, or what stands in its place, takes the focus; with no note open the workspace does. */
+function focusWhatIsOpen(): void {
   focusDocument();
   keepFocusOffBody();
 }
@@ -1344,8 +1344,20 @@ function onSaveOutcome(outcome: SaveOutcome): void {
     </aside>
   </main>
 
-  <QuickSwitcher v-if="switcherOpen" :create-note="createNoteFromSwitcher" @open="onSwitcherOpen" @close="switcherOpen = false" />
-  <CommandPalette v-if="paletteOpen" :registry="commands" @run="onPaletteRun" @close="paletteOpen = false" />
+  <QuickSwitcher
+    v-if="switcherOpen"
+    :create-note="createNoteFromSwitcher"
+    @open="onSwitcherOpen"
+    @close="switcherOpen = false"
+    @focus-document="focusWhatIsOpen"
+  />
+  <CommandPalette
+    v-if="paletteOpen"
+    :registry="commands"
+    @run="onPaletteRun"
+    @close="paletteOpen = false"
+    @focus-document="focusWhatIsOpen"
+  />
 
   <footer class="statusbar">
     <!-- title: hover (the full text when it is cut), then the developer timings, which are in no visible text and
@@ -1392,7 +1404,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
       :failures="failureLines"
       :system="saveFailure?.system"
       @dismiss="dismissLostSaves"
-      @focus-editor="focusAfterDismiss"
+      @focus-editor="focusWhatIsOpen"
     />
     <!-- Always mounted: a save failure is spoken once, however often it is retried. -->
     <span class="sr-only" role="status" aria-atomic="true" data-testid="save-failure-live">{{ saveFailureSaid }}</span>
