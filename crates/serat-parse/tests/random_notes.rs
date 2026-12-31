@@ -4,7 +4,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use serat_core::{ByteRange, LinkKind, NoteParser, VaultPath};
+use serat_core::{ByteRange, LinkKind, NoteParser, ParsedNote, VaultPath};
 use serat_parse::CommonMarkParser;
 
 const PREFIXES: &[&str] = &[
@@ -132,6 +132,23 @@ impl Random {
     }
 }
 
+/// Whether a list item opens with a reference definition, after which comrak 0.54
+/// misplaces nodes.
+fn definition_in_an_item(text: &str) -> bool {
+    text.split(['\r', '\n']).any(|line| {
+        line.contains("]:")
+            && line
+                .trim_start_matches([' ', '\t', '>'])
+                .starts_with(['-', '*', '1'])
+    })
+}
+
+/// Whether a line leaves a `(` open, after which comrak 0.54 misplaces nodes.
+fn leaves_a_paren_open(text: &str) -> bool {
+    text.split(['\r', '\n'])
+        .any(|line| line.matches('(').count() > line.matches(')').count())
+}
+
 #[test]
 fn random_notes_parse_and_their_ranges_are_slices_of_them() {
     let count: u32 = std::env::var("SERAT_RANDOM_NOTES")
@@ -184,19 +201,11 @@ fn random_notes_parse_and_their_ranges_are_slices_of_them() {
                 && link.target.alias.as_deref() == Some("l");
             let lone_cr_after_frontmatter = text.trim_start_matches('\u{feff}').starts_with("---")
                 && text.replace("\r\n", "").contains('\r');
-            let definition_in_an_item = text.split(['\r', '\n']).any(|line| {
-                line.contains("]:")
-                    && line
-                        .trim_start_matches([' ', '\t', '>'])
-                        .starts_with(['-', '*', '1'])
-            });
             if is_the_piece
-                && !definition_in_an_item
+                && !definition_in_an_item(&text)
                 && !text.contains(['\t', '\0'])
                 && !lone_cr_after_frontmatter
-                && !text
-                    .split(['\r', '\n'])
-                    .any(|line| line.matches('(').count() > line.matches(')').count())
+                && !leaves_a_paren_open(&text)
             {
                 assert_eq!(
                     text.get(link.range.start..link.range.end),
@@ -213,5 +222,60 @@ fn random_notes_parse_and_their_ranges_are_slices_of_them() {
             check("field", field.range);
             check("value", field.value_range);
         }
+    }
+}
+
+/// What a note says does not depend on how its lines end: written with CRLF it gives
+/// the links, tags, fields and tasks it gives with LF, each as many bytes further on
+/// as there are lines before it (#397; NFR-CMP-01, C-01).
+#[test]
+fn random_notes_read_the_same_with_crlf_as_with_lf() {
+    let count: u32 = std::env::var("SERAT_RANDOM_NOTES")
+        .ok()
+        .and_then(|count| count.parse().ok())
+        .unwrap_or(20_000);
+    let path = VaultPath::new("n.md").expect("path");
+    let mut random = Random(0x5e7a_7000_0000_0397);
+    for number in 0..count {
+        // A lone CR is a line ending of its own, so none is left to turn into another.
+        // And no tab or NUL from the pieces: after either, comrak misplaces a node,
+        // and not alike for the two endings.
+        let mut lf = random.note().replace(['\r', '\t', '\0'], "");
+        // Wikilinks that run over a line, which pieces seldom make.
+        if random.next().is_multiple_of(4) {
+            let open = random.of(&["[[a", "![[a", "> [[a", "- [[a", "[[a|b", "[[a#h"]);
+            let gap = random.of(&["\n", "\n\n", "\n \n", "\n\t\n", "\n>\n", "\n> > \n", "\n> "]);
+            lf = format!("{lf}{open}{gap}b]]\n");
+        }
+        // Where comrak misplaces a node it may do so differently for the two.
+        if definition_in_an_item(&lf) || leaves_a_paren_open(&lf) {
+            continue;
+        }
+        let crlf = lf.replace('\n', "\r\n");
+        let read = |text: &str| {
+            CommonMarkParser
+                .parse(&path, text.as_bytes())
+                .expect("text is utf-8")
+        };
+        let at = |offset: usize| offset + lf[..offset].matches('\n').count();
+        let moved = |range: ByteRange| ByteRange::new(at(range.start), at(range.end));
+        let mut expected = read(&lf);
+        for link in &mut expected.links {
+            link.range = moved(link.range);
+        }
+        for field in &mut expected.fields {
+            field.range = moved(field.range);
+            field.value_range = moved(field.value_range);
+        }
+        for task in &mut expected.tasks {
+            task.range = moved(task.range);
+            task.marker_range = moved(task.marker_range);
+        }
+        let found = read(&crlf);
+        let said = |note: &ParsedNote| {
+            format!("{:?}\n{:?}\n{:?}", note.links, note.fields, note.tasks)
+                .replace("\\r\\n", "\\n")
+        };
+        assert_eq!(said(&found), said(&expected), "note {number}: {lf:?}");
     }
 }

@@ -14,6 +14,8 @@
 //! a code span). The exclusion applies at a match's *start*: `[[a `b` c]]` still links,
 //! with the span inside the link text, because the link begins outside any span.
 
+use std::borrow::Cow;
+
 use serat_core::{ByteRange, Link, LinkKind, LinkTarget};
 
 /// A set of byte ranges, asked whether it covers an offset.
@@ -129,7 +131,13 @@ fn bracket_link(text: &str, start: usize, embed: bool) -> Option<(Link, usize)> 
     let bytes = text.as_bytes();
     let inner_start = start + 2;
     let close = find_close(bytes, inner_start)?;
+    // A link written over a line break says the same with CRLF as with LF.
     let inner = &text[inner_start..close];
+    let inner = if inner.contains('\r') {
+        Cow::Owned(inner.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        Cow::Borrowed(inner)
+    };
     if inner.is_empty() {
         // An empty [[]] names nothing.
         return None;
@@ -143,7 +151,7 @@ fn bracket_link(text: &str, start: usize, embed: bool) -> Option<(Link, usize)> 
             target.strip_suffix('\\').unwrap_or(target),
             Some(alias.trim().to_owned()),
         ),
-        None => (inner, None),
+        None => (&*inner, None),
     };
 
     let (note, heading, block_ref) = split_target(target_part.trim());
@@ -170,10 +178,11 @@ fn bracket_link(text: &str, start: usize, embed: bool) -> Option<(Link, usize)> 
 }
 
 /// The byte offset of the `]]` closing a wikilink opened at `inner_start`, if one
-/// exists before the text ends. Does not cross a blank line: two consecutive
-/// newlines end a wikilink search the same way they end a paragraph, so an
-/// unrelated `[[` early in a file cannot swallow everything after it looking for a
-/// `]]` that was never meant to close it.
+/// exists before the text ends. Does not cross a blank line, which ends a wikilink
+/// search as it ends a paragraph, so an unrelated `[[` early in a file cannot swallow
+/// everything after it looking for a `]]` that was never meant to close it. A line
+/// ends with LF, CRLF or a lone CR, and is blank if it holds nothing but spaces, tabs
+/// and the `>` of a quote (#397).
 ///
 /// A `[` before the `]]` also ends the search: that was not a wikilink (most often two
 /// adjacent single-bracket links, "[a][[b]]", which are comrak's). Ending there, and
@@ -181,20 +190,24 @@ fn bracket_link(text: &str, start: usize, embed: bool) -> Option<(Link, usize)> 
 /// openers that have another `[` between them (task #387).
 fn find_close(bytes: &[u8], inner_start: usize) -> Option<usize> {
     let mut i = inner_start;
-    let mut consecutive_newlines = 0;
+    // Whether the line so far is blank. The one the link opens on is not.
+    let mut blank = false;
     while i + 1 < bytes.len() {
         #[cfg(test)]
         tests::SEARCHED.with(|n| n.set(n.get() + 1));
         match bytes[i] {
             b'[' => return None,
             b']' if bytes[i + 1] == b']' => return Some(i),
-            b'\n' => {
-                consecutive_newlines += 1;
-                if consecutive_newlines >= 2 {
+            // The LF after it ends the line.
+            b'\r' if bytes[i + 1] == b'\n' => {}
+            b'\n' | b'\r' => {
+                if blank {
                     return None;
                 }
+                blank = true;
             }
-            _ => consecutive_newlines = 0,
+            b' ' | b'\t' | b'>' => {}
+            _ => blank = false,
         }
         i += 1;
     }

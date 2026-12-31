@@ -68,9 +68,11 @@ impl LineIndex {
     /// The exclusive end offset one past the last byte of the UTF-8 character
     /// starting at `offset`. comrak's `end` position names the *last* character of a
     /// node (inclusive), so this is what turns that into the exclusive bound
-    /// [`ByteRange`] uses.
+    /// [`ByteRange`] uses. A CRLF is taken whole, so that a node that ends on a line
+    /// ending covers it as it would cover an LF (#397).
     fn char_end(&self, bytes: &[u8], offset: usize) -> usize {
         let width = match bytes.get(offset) {
+            Some(b'\r') if bytes.get(offset + 1) == Some(&b'\n') => 2,
             Some(byte) if byte & 0b1000_0000 == 0 => 1,
             Some(byte) if byte & 0b1110_0000 == 0b1100_0000 => 2,
             Some(byte) if byte & 0b1111_0000 == 0b1110_0000 => 3,

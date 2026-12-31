@@ -254,8 +254,7 @@ struct Regions {
     code_blocks: Vec<ByteRange>,
     /// Code spans and inline HTML tags.
     inline_code: Vec<ByteRange>,
-    /// Code spans as comrak places them, which wikilinks and tags skip. Not
-    /// [`code_span`]'s: in a table with many `\|` that pairs the wrong backticks.
+    /// Code spans, which wikilinks and tags skip.
     code_spans: Vec<ByteRange>,
     /// Markdown links and images.
     links: Vec<ByteRange>,
@@ -274,9 +273,10 @@ impl Regions {
                     regions.code_blocks.push(range());
                 }
                 NodeValue::Code(ref code) => {
-                    regions.code_spans.push(range());
                     let found = code_span(bytes, range().start, code.num_backticks);
-                    regions.inline_code.push(found.unwrap_or_else(range));
+                    let found = found.unwrap_or_else(range);
+                    regions.code_spans.push(found);
+                    regions.inline_code.push(found);
                 }
                 NodeValue::HtmlInline(_) => regions.inline_code.push(range()),
                 NodeValue::Link(_) | NodeValue::Image(_) => regions.links.push(range()),
@@ -313,11 +313,15 @@ fn footnote_code(text: &str, bytes: &[u8], lines: &LineIndex) -> Vec<ByteRange> 
         .descendants()
         .filter_map(|node| {
             let data = node.data();
-            matches!(
-                data.value,
-                NodeValue::Code(_) | NodeValue::CodeBlock(_) | NodeValue::HtmlBlock(_)
-            )
-            .then(|| lines.range(bytes, data.sourcepos))
+            let range = || lines.range(bytes, data.sourcepos);
+            match data.value {
+                NodeValue::Code(ref code) => {
+                    let found = code_span(bytes, range().start, code.num_backticks);
+                    Some(found.unwrap_or_else(range))
+                }
+                NodeValue::CodeBlock(_) | NodeValue::HtmlBlock(_) => Some(range()),
+                _ => None,
+            }
         })
         .collect()
 }
@@ -325,8 +329,9 @@ fn footnote_code(text: &str, bytes: &[u8], lines: &LineIndex) -> Vec<ByteRange> 
 /// The code span that opens at or after `from` with a run of `ticks` backticks and
 /// ends with the next run of that length.
 ///
-/// comrak's end position is short by the stripped indentation when a span closes on
-/// an indented continuation line, so it is not taken on trust.
+/// comrak's end position is out by the indentation of another line when a span runs
+/// over lines, short of the closing backticks or past them onto the next line, so it
+/// is not taken on trust.
 fn code_span(bytes: &[u8], from: usize, ticks: usize) -> Option<ByteRange> {
     let mut runs = bytes
         .get(from..)?
