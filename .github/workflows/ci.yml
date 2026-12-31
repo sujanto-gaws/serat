@@ -215,7 +215,8 @@ jobs:
       - name: Windows extraction desktop-check helper
         if: always() && runner.environment == 'github-hosted'
         timeout-minutes: 10
-        shell: pwsh
+        # Windows PowerShell 5.1, as the desktop command in the script's header is.
+        shell: powershell
         run: ./crates/serat-extract/tests/desktop-check.ps1 -HostedHelperCheck
 
   # Task #77: the Windows-only code compiles, from Linux, under the same `-D warnings`. A
