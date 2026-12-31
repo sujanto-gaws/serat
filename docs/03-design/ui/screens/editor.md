@@ -182,7 +182,8 @@ The three families are bundled with the app as self-hosted variable `woff2` (Sou
 | A note or a file | Its path: `projects/Alpha.md`. With a heading or block: `projects/Alpha.md › Open risks` |
 | A heading or block that is not there | `projects/Alpha.md has no heading “Risks”`, `… has no block “^abc”` |
 | No such note | `No note named “Alpha”` (it no longer says `click to create`: creating from a link is not built) |
-| A web address | `Opens in your browser: https://…`, or `Opens in your mail app: mailto:…` |
+| A web address | `Opens in your browser: https://…` |
+| A mail address | A box of its own, *A mail link's hint*, below |
 
 A raw link that resolves adds a second line, `⌘-click to open` or `Ctrl+click to open`. Paths, headings and addresses are escaped as untrusted text.
 
@@ -210,12 +211,59 @@ A raw link that resolves adds a second line, `⌘-click to open` or `Ctrl+click 
 
 The gestures are those above. Nothing is fetched or checked before the person opens the link (NFR-SEC-01), and Serat never shows the page itself. How the system is asked to open it is architecture.md §9.3.
 
-- **Seen before it is opened:** the tooltip on hover; in the editor, the raw line, where the address is text; and, while a web link in the preview or a widget has keyboard focus, `opens https://…` on the strip. What is shown is what is handed to the system, escaped as untrusted text; a long one is cut in the middle, keeping the scheme and host.
+- **Seen before it is opened:** the tooltip on hover; in the editor, the raw line, where the address is text; and, while a web link in the preview or a widget has keyboard focus, `opens https://…` on the strip. What is shown is what is handed to the system, escaped as untrusted text; a long one is cut in the middle, keeping the scheme and host. A mail address is shown otherwise (*A mail link's hint*, below).
 - **No confirmation step** and no message on success: the browser appearing is the answer.
-- **It fails:** `couldn't open the link; copy its address from the note`.
+- **It fails:** `couldn't open the link; copy its address from the note`. Said only when the system was asked to open an address and could not.
 - **A Markdown link to a note** (`[text](Note.md)`) is not followed yet (#437). A click, or `⌘` `↵`, says `Markdown links to notes cannot be followed yet`, in the split preview as in the editor.
 - **Any other scheme** (`file:`, `obsidian:` and the rest) is not opened: `Serat opens only web and email links`.
+- **An address that cannot be read** gets the same sentence, in the editor, the preview and widgets alike: `http:evil.example` (no `//`), or one with a control character, written or decoded. Serat does not suggest copying it, since that would send the person to open what Serat would not.
 - The note, its unsaved text and the focus are untouched.
+
+### A mail link's hint (#440; FR-EDT-02, NFR-SEC-01, NFR-USE-01; T-09)
+
+A note can come from someone else, so the person sees who the mail would go to before it is opened, **every address in full** (architecture.md §9.3, *What a mail link may carry*). The lines are made from the finished address, decoded for reading and escaped as untrusted text, never from the text in the note.
+
+| Line | Shown |
+|---|---|
+| `Opens in your mail app` | Always. With more than one address in all: `Opens in your mail app, to 4 recipients` |
+| `To:` | Always. The path's recipients and every `to`, in order, separated by `, `. With none: `To: none set` |
+| `Cc:`, `Bcc:` | When set, all of them in full |
+| `Subject:` | When set, cut after 60 characters with `…`. A repeated header has a line each |
+| `Message:` | When set (`body`), line breaks and tabs as spaces, cut after 60 characters with `…` |
+
+One recipient:
+
+```
+Opens in your mail app
+To: ann@example.com
+```
+
+Several, with copies, a subject and a text:
+
+```
+Opens in your mail app, to 4 recipients
+To: ann@example.com, ben@example.com
+Cc: cy@example.com
+Bcc: archive@other.example
+Subject: Minutes of the budget meeting
+Message: Hello all, here is what we agreed on Tuesday about the fig…
+```
+
+A long list:
+
+```
+Opens in your mail app, to 40 recipients                 (stays put)
+To: p01@example.com, p02@example.com, p03@example.com,   ┐
+p04@example.com, p05@example.com, p06@example.com,       │ scrolls
+…                                                        ┘
+```
+
+- **Its own box, not the `title` tooltip.** A webview may shorten a long `title` and gives no way to scroll it. The box is the overlay recipe of components.md §5 in `typography.small`, at most 420px wide (or the window less 16px), placed by the link and inside the window. Addresses wrap (`overflow-wrap: anywhere`).
+- **Height.** At most 320px, or 40% of the window if that is less. Past that the lines scroll under the first line, which stays put, so the count is always in view. Nothing is replaced by `and N more`.
+- **When it shows.** While the pointer is on the link or on the box, and while the link has keyboard focus. In the editor's own text, also while `⌘` / `Ctrl` is held over a raw link. It takes no focus. `Esc` closes it, and so does leaving.
+- **By keyboard,** with the link focused and the box overflowing, `↑` `↓` `PageUp` `PageDown` scroll the box. The strip's line is `opens your mail app` (`opens your mail app, to 4 recipients`): one line could not hold the addresses whole, and the box beside the link does.
+- **Screen readers.** The box's lines, all of them, are the link's description.
+- **A raw link's** box ends with `⌘-click to open` or `Ctrl+click to open`.
 
 ### By keyboard
 
