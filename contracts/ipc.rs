@@ -1996,8 +1996,6 @@ pub struct SearchHit {
 
 /// Where a full-text hit is: by bytes in a Markdown file, or by locator in a binary.
 /// Never both, as `blocks` itself has it (FR-NAV-02, FR-NAV-08; task #363).
-///
-/// Until task #363's Rust part lands, serat-app sends only `note`.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[ts(export)]

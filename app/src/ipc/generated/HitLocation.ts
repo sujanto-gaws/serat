@@ -5,7 +5,5 @@ import type { ExtractedLocation } from "./ExtractedLocation";
 /**
  * Where a full-text hit is: by bytes in a Markdown file, or by locator in a binary.
  * Never both, as `blocks` itself has it (FR-NAV-02, FR-NAV-08; task #363).
- *
- * Until task #363's Rust part lands, serat-app sends only `note`.
  */
 export type HitLocation = { "kind": "note" } & BlockLocation | { "kind": "asset" } & ExtractedLocation;
