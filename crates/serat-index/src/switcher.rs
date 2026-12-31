@@ -33,6 +33,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::path::Path;
 
+use crate::in_use::Lease;
 use rusqlite::{Connection, OpenFlags};
 use serat_core::IndexError;
 
@@ -251,6 +252,7 @@ impl Corpus {
     ///
     /// [`IndexError::Sqlite`] if the database cannot be opened or read.
     pub fn from_index(db_path: &Path) -> Result<Self, IndexError> {
+        let _lease = Lease::take(db_path)?;
         let conn = Connection::open_with_flags(
             db_path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,

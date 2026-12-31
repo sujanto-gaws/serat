@@ -18,6 +18,7 @@
 //!
 //! Both are reported. A gate number that does not say which one it is means nothing.
 
+use crate::in_use::Removal;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -50,6 +51,29 @@ pub fn parse_pool_threads() -> usize {
         .unwrap_or(1)
 }
 
+/// [`IndexHandle::rebuild_in_place`] failed.
+#[derive(Debug)]
+pub struct RebuildFailed {
+    /// Why.
+    pub error: IndexError,
+    /// The old handle, when nothing had been stopped or removed yet.
+    pub kept: Option<Box<IndexHandle>>,
+}
+
+impl std::fmt::Display for RebuildFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl std::error::Error for RebuildFailed {}
+
+impl From<IndexError> for RebuildFailed {
+    fn from(error: IndexError) -> Self {
+        Self { error, kept: None }
+    }
+}
+
 /// An open index, kept open across saves.
 ///
 /// Holds the writer actor so that a save does not pay to open a database. That is most
@@ -63,6 +87,8 @@ pub struct IndexHandle {
     /// Installed at open and handed to every actor this handle starts, so the one a
     /// runtime rebuild makes reports to it as well (ADR-0020 decision 3).
     commit_observer: Option<CommitObserver>,
+    /// [`IndexHandle::distrust`].
+    distrusted: bool,
     /// The cross-process writer lock (task #154). Declared last so it is released after
     /// the actor has stopped and closed its connection.
     _lock: crate::lock::IndexLock,
@@ -132,6 +158,7 @@ impl IndexHandle {
             index_dir: index_dir.to_path_buf(),
             after_unclean_shutdown,
             commit_observer,
+            distrusted: false,
             _lock: lock,
         })
     }
@@ -341,11 +368,17 @@ impl IndexHandle {
         apply(&self.actor.handle(), source, parser, echo, path)
     }
 
-    /// Replace the index while the vault stays open: stop this handle's writer, call
-    /// `release`, delete the index and rebuild it from `source`, and open a new handle.
+    /// Replace the index while the vault stays open: call `release`, wait for the
+    /// readers, stop this handle's writer, delete the index, rebuild it from `source`,
+    /// and open a new handle.
     ///
-    /// **`release` is where every other holder of `index.db` lets go**, and it runs after
-    /// the writer has stopped and immediately before the file is deleted. serat-app
+    /// **Readers are waited for.** Every connection this crate opens to read the index
+    /// holds a lease, and the file is removed only when none is left, within 10 s. A
+    /// reader that outlasts it fails the rebuild before anything has been stopped or
+    /// removed, and this handle comes back in [`RebuildFailed::kept`] (task #389).
+    ///
+    /// **`release` is where a holder that keeps `index.db` open lets go**, and it runs
+    /// first. serat-app
     /// passes `|| search_slot.close()` (`SearchSlot::close`, task #52): SQLite on
     /// Windows opens without delete sharing, so a search connection still open makes
     /// the rebuild's `remove_file` fail, reported as `Corrupt`. Per-call readers are
@@ -358,8 +391,8 @@ impl IndexHandle {
     ///
     /// # Errors
     ///
-    /// As [`crate::rebuild`], and as [`IndexHandle::open`] for the new handle. **A failure
-    /// after the old file is deleted leaves no handle at all**: the caller must fall
+    /// As [`crate::rebuild`], and as [`IndexHandle::open`] for the new handle. **Any
+    /// failure after the readers were waited for leaves no handle at all**: the caller must fall
     /// back to `open_or_rebuild` and report the index as unavailable. And the search
     /// slot must not lazily reopen the file between `release()` and the delete, or
     /// the delete fails on Windows; hold its lock across the call.
@@ -369,7 +402,18 @@ impl IndexHandle {
         source: &dyn NoteSource,
         parser: &dyn NoteParser,
         vault_root: &Path,
-    ) -> Result<(Self, crate::RebuildReport), IndexError> {
+    ) -> Result<(Self, crate::RebuildReport), RebuildFailed> {
+        release();
+        let db = crate::index_path(&self.index_dir);
+        let removal = match Removal::take(&db, crate::in_use::LIMIT) {
+            Ok(removal) => removal,
+            Err(error) => {
+                return Err(RebuildFailed {
+                    error,
+                    kept: Some(Box::new(self)),
+                });
+            }
+        };
         let Self {
             actor,
             index_dir,
@@ -378,7 +422,6 @@ impl IndexHandle {
             ..
         } = self;
         actor.shutdown()?;
-        release();
         // The lock this handle held is kept across the rebuild and passed to the new
         // handle, so no other process can slip in between (task #154).
         let report = crate::rebuild::rebuild_locked(
@@ -388,11 +431,18 @@ impl IndexHandle {
             &index_dir,
             DEFAULT_QUEUE_DEPTH,
             &lock,
+            removal,
         )?;
         Ok((
             Self::open_locked(&index_dir, DEFAULT_QUEUE_DEPTH, lock, commit_observer)?,
             report,
         ))
+    }
+
+    /// The index is known to be damaged and is being kept for now: close it without the
+    /// clean-close marker, so that the next open checks it again.
+    pub fn distrust(&mut self) {
+        self.distrusted = true;
     }
 
     /// Close the index cleanly: apply anything queued, checkpoint, and set the
@@ -415,9 +465,15 @@ impl IndexHandle {
         // SQLite takes the checkpoint lock without the busy handler, so the writer's
         // TRUNCATE racing a PASSIVE would return busy at once and leave the marker
         // cleared, costing a full catch-up at the next open (task #56, S2).
-        let Self { mut actor, .. } = self;
+        let Self {
+            mut actor,
+            distrusted,
+            ..
+        } = self;
         actor.stop_checkpointer();
-        let _marked = actor.handle().close_clean()?;
+        if !distrusted {
+            let _marked = actor.handle().close_clean()?;
+        }
         actor.shutdown()
     }
 }
