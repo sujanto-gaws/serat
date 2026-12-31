@@ -179,16 +179,16 @@ One item in the status strip, after the messages and before the theme control, a
 
 | Line | Ends |
 |---|---|
-| `last changes lost: <path> was not saved before its vault closed`, one per note whose save was still running at a vault switch and then failed | `Dismiss`, or Serat closing. No timer and no other event removes it |
+| `last changes lost: <path> was not saved before its vault closed`, one per note of a closed vault that still held unwritten text once nothing was writing it any more: a save failed, never ran, or left newer typing behind | `Dismiss`, or Serat closing. No timer and no other event removes it |
 | The failed save's message, the "is back" message, `not opened: …` | When the open note's text is safe, as above |
 
 The loss comes first in the sentence, so that cutting the end never hides it. It is not worded `not saved`, because nothing will retry it. It says "its vault closed" and not "the previous vault", which would be wrong after a second switch. The path follows the file-name rule of `search-panel.md`, *Hits in binaries*.
 
 **In the strip** it is a text button: a 6px `accent-error` dot (decorative), the first line in `text-primary`, cut with an ellipsis, and `and N more` for the other lines, never cut. Below `layout.breakpoint-compact` the line is replaced by `Changes lost` if there is a loss and `Not saved` if not, followed by the same `and N more`.
 
-**The panel.** The button (`aria-expanded`) opens a non-modal panel, built as the extraction panel is (components.md §5 chrome, `Esc`, focus leaving or a press outside closes it, spanning the window below the compact width). Every line is there in full, wrapping (`overflow-wrap: anywhere`) and selectable. Under the loss lines is one `Dismiss` button, secondary, at least 24px high; it removes all loss lines. If nothing is left, the panel and the item go and focus moves to the editor. The panel never opens by itself and has no scroll limit but the window's.
+**The panel.** The button (`aria-expanded`) opens a non-modal panel, built as the extraction panel is (components.md §5 chrome, `Esc`, focus leaving or a press outside closes it, spanning the window below the compact width). Every line is there in full, wrapping (`overflow-wrap: anywhere`) and selectable. Under the loss lines is one `Dismiss` button, secondary, at least 24px high; it removes all loss lines. If other lines are left, focus moves to the item's button. If nothing is left, the panel and the item go and focus moves to the editor, or to the workspace when no note is open, never to `<body>`. The panel never opens by itself and has no scroll limit but the window's.
 
-**Giving way** while this item is shown, first to last: the messages (to nothing; their `title` keeps the text), then this line's end, by ellipsis, down to 14em. The index state keeps its text up to 40% of the strip. Below the compact width the item does not shrink.
+**Giving way** while this item is shown, first to last: the messages (to nothing; their `title` keeps the text), then this line's end, by ellipsis, down to 14em. The index state keeps its text up to 40% of the strip. Below the compact width the item does not shrink, and the index state gives way after the messages, by ellipsis, as far as it takes to keep the theme control in the window; its `title` keeps the text.
 
 **Keyboard and screen reader.** `Tab` reaches the button in the strip's order, `Enter` or `Space` opens the panel, `Tab` goes to `Dismiss`. The button's accessible name is its visible text, and its description (`aria-describedby`) is every line in full; `title` has the same, one line each, for the mouse. The dot is `aria-hidden`.
 
