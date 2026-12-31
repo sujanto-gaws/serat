@@ -338,11 +338,12 @@ describe("App: opening a search hit", () => {
     await settle();
     expect(of("save_patch").map((c) => c.args.path)).toEqual(["a.md"]);
     expect(find("viewer-host").exists()).toBe(true);
-    // The editor holds b.md, and the app knows it: going back to it reads nothing again.
-    const reads = of("read_file").length;
+    // The editor holds b.md, and the app knows it: going back reads only to compare (#373), loads nothing.
+    const loads = of("note_opened").length;
     await open(1);
+    await settle();
     expect(find("viewer-host").exists()).toBe(false);
-    expect(of("read_file")).toHaveLength(reads);
+    expect(of("note_opened")).toHaveLength(loads);
     expect(editor().getText()).toBe(NOTE);
   });
 
@@ -356,8 +357,31 @@ describe("App: opening a search hit", () => {
     await open(2);
     releaseSave();
     await settle();
-    expect(of("note_opened").map((c) => c.args.path)).toEqual(["a.md", "c.md"]);
+    // The later open waits for the load under way (#373), so b.md is installed on the way to c.md.
+    expect(of("note_opened").map((c) => c.args.path)).toEqual(["a.md", "b.md", "c.md"]);
     expect(mark()).not.toContain("not opened");
+  });
+
+  it("keeps unsaved text when a hit returns to the open note from the viewer, and takes its mark down after", async () => {
+    await start();
+    await search([noteHit("a.md"), csvHit]);
+    await open(0);
+    await settle();
+    expect(editor().getText()).toBe(NOTE);
+    const view = editor().getView() as unknown as { dispatch(spec: object): void };
+    view.dispatch({ changes: { from: 0, insert: "edited " } });
+    holdSave = true; // the save that leaving the editor starts has not landed: the buffer stays unsaved
+    await open(1);
+    const reads = of("read_file").length;
+    await open(0); // nothing is read over unsaved text: the place is by position, and said so
+    await settle();
+    expect(editor().getText()).toBe(`edited ${NOTE}`);
+    expect(of("read_file")).toHaveLength(reads);
+    expect(mark()).toContain("approximate location \u2014 this note has changed since it was indexed");
+    await open(1);
+    expect(mark()).not.toContain("approximate location");
+    releaseSave();
+    await settle();
   });
 
   it("takes the approximate message off the status strip at the next exact hit", async () => {

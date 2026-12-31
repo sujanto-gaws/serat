@@ -2,6 +2,8 @@
 
 Owner: frontend-designer. Tokens referenced below are from `tokens.json`. Every component is drawn in both themes (NFR-USE-03, NFR-USE-02; *Themes* below). Every component that carries text states which type family it uses, because that choice is not incidental in this system (see tokens.json `meta.principles`).
 
+§9 adds the P2 field and cell components.
+
 Cited requirement IDs are the ones a component exists to satisfy; screen specs in `screens/` carry the full FR/US list per screen.
 
 ---
@@ -56,7 +58,7 @@ Cited requirement IDs are the ones a component exists to satisfy; screen specs i
 - Headings render in the `ui` family (Bricolage), deliberately breaking from the serif body: a heading is the app's structure imposed on the prose, not more prose. H1 `display`, H2 `heading-lg`, H3 `heading-md`, H4 `heading-sm`, H5 and H6 `heading-xs`. Full inline, block and Mode 2 rules: `screens/editor.md`, Live-preview typography; implementation reference: `live-preview.css`.
 - Inline code / fenced code blocks: `mono-source`, on `bg-surface-sunken`, no border — a filled band reads as "this is data" without adding a rule.
 - Wikilinks (resolved): `color.role.text-link`, a quiet 1px underline at rest (70% alpha) that goes solid on hover/focus; indigo against ink body text is 1.9:1, so colour alone cannot carry a link. Unresolved: `color.role.unresolved-link` (rust) with a dotted underline — colour alone is not the only signal (colour-blindness; NFR-USE-02 is P5 but the habit starts now).
-- Block reference / inline field markers (`^id`, `key:: value`): `mono-source`, `text-secondary`, always visible (never hidden by the reveal rule — they are structurally load-bearing, not typographic decoration).
+- Block reference / inline field markers (`^id`, `key:: value`): `mono-source`, `text-secondary`, always visible (never hidden by the reveal rule — they are structurally load-bearing, not typographic decoration). A field key that the note's type declares is weight 600 in `text-primary`; the other field marks are in §9.
 - **Foldable callout** (`> [!tip]- Title` collapsed, `+` expanded; #152): a disclosure control on the title row. Leading CSS chevron (7 px box, 1.5 px borders in `currentColor`, 24 x 24 px hit target), `text-secondary` at rest, `accent-interactive` on hover and focus, hover fill `bg-surface-sunken` with `radius.sm`. Right-pointing when collapsed, turned 90 degrees when expanded, over `motion.duration.micro` (1 ms under reduced motion); the body is never animated. Collapsed shows a trailing `N lines hidden` in `typography.small`, `text-secondary`. The title row is `role="button"`, `tabindex="0"`, `aria-expanded`, `aria-controls` the body; the glyph is `aria-hidden`. A click on the glyph toggles the view only (no document change, no caret move); a click elsewhere reveals the source. Full rules and acceptance list: `screens/editor.md`, Callouts and the fold marker.
 **Split-preview pane**: read-only render of the same document, `body-serif`, in a sibling pane separated by a hairline. See `editor.md`.
 
@@ -181,6 +183,14 @@ Opening it has no default chord: `↵`/`Space` on the focused strip count, or th
 |---|---|
 | `⌘↵` | Follow link/URL under cursor — wikilink resolves in-app; `http(s)://` opens in the system browser (`editor.md`) |
 | `[` `[` + 2 chars | Opens the switcher inline, in link mode |
+| `Tab` | Accept completion, only while a completion popup is open (`screens/inline-fields.md`) |
+
+### Local to a query table cell (`when` a cell is focused; `screens/table-cell-edit.md`, not built yet)
+
+| Binding | Command |
+|---|---|
+| `F2` | Edit the cell (also `↵` when it holds no link) |
+| `⌘Z` `⌘⇧Z` | Undo / redo a view write |
 
 ### Local to the search panel (`when` search-panel-focused)
 
@@ -292,3 +302,18 @@ The rendered `sq` fence. All text is in the `ui` family except the quoted source
 | Result calendar | month grid, today, day overflow collapsed and open, undated list, agenda (narrow) |
 | Result gallery | card with image cover, card with title cover, grouped |
 | Truncation line | cut, cut and locally sorted |
+
+---
+
+## 9. Fields and cells (`screens/inline-fields.md`, `screens/table-cell-edit.md`, `screens/type-warnings.md`; FR-EDT-05, FR-VIW-05, NFR-USE-02)
+
+No new token. Reused: the completion popup of `[[`, the status dot (§6), the overlay recipe (§5), the cloud mark (§1), `serat-marker`. New because nothing fitted:
+
+| Component | Variants and states |
+|---|---|
+| Field mark | key declared (600, `text-primary`), key undeclared (dotted underline), no judgement; value does not fit (wavy `accent-error`); brackets as markers |
+| Field completion | a second source in the `[[` popup: name in mono, kind detail, type heading, one inert row when there is nothing to offer |
+| Cell editor | text, number, date (one-line input in the row); choice list (enumeration, boolean) |
+| Cell mark | writing (brass dot), refused (rust dot and dashed underline), read-only (dashed focus ring) |
+| Cell message | the full-text box of a windowed table, in refusal colours, with action buttons |
+| Type warnings bar | `screens/type-warnings.md`: the query warning band docked at the bottom of the editor pane; closed, open, types updating, as last saved |

@@ -10,7 +10,8 @@ export type ExtractedLocation = {
  */
 block_id: number, 
 /**
- * Enclosing headings, when the format has them. Untrusted text (T-09).
+ * Enclosing headings, when the format has them. Untrusted text (T-09), cut to
+ * 512 bytes at a character boundary.
  */
 heading_path: string | null, 
 /**

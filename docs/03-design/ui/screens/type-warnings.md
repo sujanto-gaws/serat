@@ -1,0 +1,150 @@
+# Screen: Type warnings on the open note
+
+Serves: FR-STR-01, FR-STR-02, NFR-PRF-02, NFR-USE-01, NFR-USE-02, NFR-USE-03 · US-09
+Design basis: ADR-0021 decision 1, decision 4 and Amendment 1, `Reader::violations` (crates/serat-index/src/registry.rs), components.md §5 and §9, `query-block.md` (warning band), `external-change-notice.md` (hide, never lose), `inline-fields.md`.
+
+## The idea
+
+The note's type has something to say about this note, and says it under the note, like a remark at the foot of a page. It names the note and the field and never asks to be dealt with. It stays until the note or the type changes.
+
+```
+┌ editor pane, Alpha.md ─────────────────────────────────────────┐
+│  due:: soon                                                    │
+│  …                                                             │
+├────────────────────────────────────────────────────────────────┤
+│▌Alpha, project: due is not a date; owner is missing; 1 more    │
+│                                                    [ Show all ]│
+└────────────────────────────────────────────────────────────────┘
+  status strip
+```
+
+## Where it sits
+
+A bar at the **bottom of the editor pane**, above the status strip, one per pane that shows the note. It is the warning band of the query block: `accent-secondary-bg`, a 3px left rule in `accent-secondary`, `text-primary`, `typography.ui`, padding `space.3` by `space.5`, a `border-hairline` above.
+
+- **At the bottom, so that no text moves** when it appears after a save: the writing stays put and only the scroller gets shorter. If the caret line was in view, it stays in view in the same frame. The scroll margins of `editor.md` are unchanged.
+- It is part of the layout, not an overlay, so it covers no text. It does not take focus.
+- In split mode it spans both halves of the note's pane. The conflict notice stays at the top; both can show.
+- A note with no warnings has no bar, and the pane is as today.
+
+Not the status strip: it belongs to the window, and FR-STR-01 asks for the warning on the note.
+
+## Closed and open
+
+**Closed** (default): the note's name, its type, and the first two warnings in short form, then `N more`. With one warning it shows that warning's full sentence. **The first warning's field is always named, at every width:** the second warning and then the type are dropped first, the note's name is cut with an ellipsis next, and the first short form wraps rather than being cut.
+
+**Open** (`Show all`, then `Show fewer`): a heading `Alpha, a project note` and one row per warning. At most 8 rows high, or 40% of the pane if that is less; the list scrolls inside the bar.
+
+**Every `more` counts warnings, never rows.** The closed bar's `N more` is `total` less the warnings its short forms stand for (a short form for five bad values stands for five). The open list's `and N more not listed` is `total` less the warnings received.
+
+**Order:** the type's declared field order, as the index returns it. **Grouping:** one row per field and kind. Several bad items of a list, or several bad values of one key, share a row: `due has 5 values that are not dates: “soon”, “later”, “tbd” and 2 more.`
+
+## Wording
+
+The same function words these rows and the tooltips of `inline-fields.md`, so one fact is never said two ways.
+
+| From the index | Sentence | Short form |
+|---|---|---|
+| `NotCoercible` | `due is not a date: “soon”. It is kept as text.` (`not a number`, `not true or false`) | `due is not a date` |
+| `Missing` | `owner is required and missing.` | `owner is missing` |
+| `NotInValues` | `status is “activ”. It can be active, waiting or done.` More than six: the first five, `or one of 7 others` | `status is not a listed value` |
+| `SeveralValues` | `status has 3 values, and project allows one.` | `status has 3 values` |
+| `TypeCase` | `No type “Project”. Did you mean “project”?` | the same |
+
+A value is cut at 40 characters. Field and type names are as written.
+
+**Task-line fields are never reported** (ADR-0021 Amendment 1 §1). A required field written only on a task is therefore reported as missing, in the ordinary sentence: the answer does not say that a task has one.
+
+A key that the type does not declare is not a warning (FR-STR-01). Its dotted underline says only that.
+
+## With the underlines of `inline-fields.md`
+
+- **One warning, two views.** The underline marks the span; the bar names it. The bar's count is the only count.
+- **The bar states the saved note; the underline states the buffer.** While the buffer is dirty, or the answer's hash is not the buffer's base hash, the bar ends with `(as last saved)` in `text-secondary`. It never claims to be current when it is not. The next answer replaces it.
+- Properties have no underlines (`inline-fields.md`), so a warning about a property appears only here.
+- The front end does not work out violations itself. A second set of rules could disagree with the index.
+
+## Go to (built second)
+
+The bar is complete without it. In the second step each row gets a `Go to` button. Positions come from the buffer, by the scanner of `inline-fields.md` and the properties reader; the index answer carries none.
+
+| Warning | Where `Go to` leads |
+|---|---|
+| A value | The first occurrence outside task lines with that key and literal (cut to 256 characters, as the answer's is), in properties or body; the value is selected |
+| Several values | Each press, the next occurrence, wrapping |
+| Missing, the key present with no value | After the colon |
+| Missing, no key | The end of the last property line, or the start of a note without properties |
+| `TypeCase` | The `type` line |
+
+It moves the caret and writes nothing. Where the field has gone from the buffer since the save, the caret does not move and `status is no longer there. It updates after the next save.` is announced.
+
+## When it changes and disappears
+
+| Event | The bar |
+|---|---|
+| Note opened | Asks; appears when the answer has warnings |
+| Save indexed, `index://changed`, type note saved | Asks again; rows change in place (FR-STR-02: within a second) |
+| Last warning fixed | Goes, with no success message |
+| `check` is `updating` | Keeps the last rows with `Types are updating.`; with none, no bar |
+| The answer is `null` (a new note, or online only) | No bar |
+| Index not ready or rebuilding | No bar |
+| Request fails | Keeps the last rows, `(as last saved)`; asks at the next event |
+| Another note in the pane | That note's answer only; a late answer for the old one is dropped |
+
+No bar is not a claim that the note is valid. Asked by the command below, with nothing to show, it says one of: `No type warnings.` (only for `checked`), `This note has no declared type.` (`undeclared`), `Types are updating.`, `This note hasn't been checked yet.` (`null`) or `This note hasn't been checked: the index is not ready.`
+
+`undeclared` can still carry the one `TypeCase` row. The answer holds at most 200 warnings and 256 KiB of them, with the full count, so the list can be shorter than 200; whenever `total` is more than the warnings received, the open list ends with `and N more not listed`.
+
+**No warning received, `total` above 0** (very long names, from a hostile or broken note). The bar reads `Alpha, project: 3 warnings, not listed because a name is very long.` (`1 warning, not listed because a name is very long.`) There is no `Show all` and no open list; a list already open closes, and focus stays on the bar. The sentence wraps, `(as last saved)` follows as usual, and the live region says `Alpha: 3 warnings, not listed because a name is very long.`
+
+Missing rows for an open note are never invented from the buffer: a new note gets its warnings after its first save. No action dismisses a warning: it goes when the note or the type is fixed.
+
+## A type note's own problems
+
+When `check` is `type_note`, the same bar lists its `problems`, in the words of `Reader::type_notes`, heading `project.md, a type note`, one row per problem in the core's words (`entry 2 refused: “x” is not a date`, `another type note with a lower path declares project`).
+
+## Not in P2
+
+`Add` for a missing field, rows on other notes about a type note's problems, `F8` stepping, `Hide` with a status strip count, and holding back a warning about a value still being typed.
+
+## Keyboard
+
+| Action | Binding |
+|---|---|
+| Open the bar and focus it | Command `Show type warnings` (`note.type-warnings`), no default chord; `Tab` from the editor also reaches it |
+| Move between rows | `↑` `↓`; `Home` `End` |
+| Go to the row's field (second step) | `↵` |
+| Close the open list | `Esc` |
+| Return to the editor | `Esc` when closed |
+
+`Esc` in the editor is untouched, as for the conflict notice. After `Go to`, focus is in the editor.
+
+## Accessibility
+
+- A `region` labelled `Type warnings, Alpha`. Rows are a list; each `Go to` button's name includes the field (`Go to due`).
+- A polite live region says, once when the set of warnings changes: `Alpha: due is not a date. owner is missing.` with at most three, then `and N more`. Silent on redraws and on returning to the note.
+- `Show all` carries `aria-expanded`.
+- Both themes: `text-primary` on `accent-secondary-bg` is 14.35 and 8.79; `text-secondary` 6.76 and 5.32; focus ring 7.66 and 5.40. Meaning is in the words; the rule and fill only repeat it. Targets 24px. No motion.
+
+## Responsive rules
+
+Under 32em of pane width the closed bar is the note's name and the first short form, then `N more`, with the button on its own line; open rows put their button under the sentence.
+
+## Performance (NFR-PRF-02)
+
+Nothing runs on a keystroke. The request follows a save or an index change and is never awaited by typing. Finding positions happens on a press. The scenario `typed-note-fields-and-warnings` of `inline-fields.md` covers the bar appearing while typing.
+
+## IPC data needed
+
+In `contracts/ipc.rs` and architecture.md §5.6; the command is built, and nothing in the front end calls it yet.
+
+`note_warnings(path) -> IndexRead<Option<NoteWarnings>>`, asked on opening a note, when the index becomes ready and on every `index://changed`, with one request in flight.
+
+| Field | For |
+|---|---|
+| `indexed_hash` | `(as last saved)` |
+| `type_name` | the heading |
+| `check`: `undeclared`, `checked`, `updating`, `type_note { problems }` | which of the states above; only `checked` with no warnings means nothing was found (contracts/ipc.rs says what the check cannot see) |
+| `warnings`, `total` | the rows and the count |
+
+`values`, for the `NotInValues` sentence, comes from `type_registry` (`inline-fields.md`).

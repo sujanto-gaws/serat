@@ -93,6 +93,15 @@ const POLICY: &[(&str, &[&str])] = &[
     // The SQ conformance runner (task #278): compiles with serat-sq and runs on an
     // index serat-index built, so it links the crates it checks.
     ("sq-conformance", SQ_CONFORMANCE_MAY_LINK),
+    // The owner's Dataview export (task #367): reads a vault's Markdown by
+    // itself, so it has no internal edge.
+    ("dataview-export", &[]),
+    // The owner's count of frontmatter values Serat cannot read (task #381): it
+    // reads the vault exactly as the product does.
+    (
+        "refused-values",
+        &["serat-core", "serat-vault", "serat-parse"],
+    ),
 ];
 
 /// What the SQ conformance runner may link.
@@ -138,6 +147,8 @@ const BENCH_CRATES: &[&str] = &[
     "doclint",
     "reporoot",
     "sq-conformance",
+    "dataview-export",
+    "refused-values",
 ];
 
 /// External crates each product crate may **not** take, and why.
@@ -158,6 +169,20 @@ const BENCH_CRATES: &[&str] = &[
 /// was acquired and why the crate was defined not to have it, because the person
 /// reading it will otherwise conclude the rule is arbitrary and add an exception.
 const FORBIDDEN_EXTERNAL: &[(&str, &[&str], &str)] = &[
+    (
+        "refused-values",
+        &[
+            "reqwest", "hyper", "ureq", "curl", "isahc", "surf", "tokio", "rusqlite",
+        ],
+        "refused-values reads the owner's real vault and must make no network request (task #381, NFR-SEC-01). It links no HTTP client and no async runtime, and owns no database.",
+    ),
+    (
+        "dataview-export",
+        &[
+            "reqwest", "hyper", "ureq", "curl", "isahc", "surf", "tokio", "rusqlite",
+        ],
+        "dataview-export reads the owner's real vault and must make no network request (task #367, NFR-SEC-01). It links no HTTP client and no async runtime, and owns no database.",
+    ),
     (
         "serat-index",
         &[

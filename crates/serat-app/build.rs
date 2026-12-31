@@ -50,6 +50,8 @@ fn main() {
             "query",
             "resolve_links",
             "note_anchors",
+            "type_registry",
+            "note_warnings",
             "open_tree",
             "mark_tree",
             "note_opened",

@@ -6,7 +6,7 @@ import { readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import { pdfjsDataFiles } from "@/build/pdfjsData";
 import { PDFJS_CMAP_URL, PDFJS_STANDARD_FONT_URL } from "@/viewers/pdfjsDataUrls";
@@ -89,8 +89,20 @@ describe("a PDF with a CJK CMap", () => {
   // The viewer itself needs a Worker and a browser, which vitest does not give it; this runs pdf.js's
   // Node build against the very directories the bundle ships (the same files, the packed form the viewer
   // requests). The full path, webview and all, is the manual check in docs/05-testing/test-plan.md.
+  let pdfjs: typeof import("pdfjs-dist/legacy/build/pdf.mjs");
+
+  // Loading pdf.js is not what is tested, and it happens once, so it has its own time limit (#382).
+  // Node's build loads a native canvas addon synchronously when it is imported, and the worker on the
+  // first document. A hosted Windows runner usually does the whole first test in 2.3 to 3.4 s, but
+  // has once taken 29.6 s with the thread blocked. 60 s is twice that; the tests keep 5 s.
+  beforeAll(async () => {
+    pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+    // Sets `globalThis.pdfjsWorker`, which pdf.js takes instead of importing it in `getDocument`.
+    // @ts-expect-error: it has no declaration file, and only its effect is wanted.
+    await import("pdfjs-dist/legacy/build/pdf.worker.mjs");
+  }, 60_000);
+
   async function textOf(withCMaps: boolean): Promise<string> {
-    const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
     const task = pdfjs.getDocument({
       data: cjkPdf(),
       useWasm: false,

@@ -15,7 +15,8 @@ page: number, } | { "kind": "slide",
  */
 slide: number, } | { "kind": "cells", 
 /**
- * Sheet name, or `None` for CSV. Untrusted text (T-09).
+ * Sheet name, or `None` for CSV. Untrusted text (T-09), cut to 512 bytes at a
+ * character boundary.
  */
 sheet: string | null, 
 /**

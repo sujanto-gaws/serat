@@ -9,6 +9,12 @@
 //! * a note save queued directly behind it, from its own call until committed
 //!   (NFR-PRF-03: 50 ms, the index part of it).
 //!
+//! It first times the two reads behind the IPC commands of task #370 (FR-STR-01,
+//! FR-EDT-05) on the same index, warm: `type_registry`, and `note_check` of the note
+//! with the most field rows of the largest type and of the note with the most warnings
+//! among 500 of its notes. The last of these is timed once more with the opening of a
+//! read connection, which the command does on every call.
+//!
 //! The vault is left as it was found.
 //!
 //! ```text
@@ -21,10 +27,91 @@ use std::time::Instant;
 
 use budget::{Samples, ensure_vault};
 use serat_core::{IndexWriter, VaultPath};
-use serat_index::{CommitObserver, IndexHandle, index_path, rebuild, schema};
+use serat_index::{CommitObserver, IndexHandle, Reader, index_path, rebuild, schema};
 use serat_parse::CommonMarkParser;
 
 const ITERATIONS: usize = 20;
+const READS: usize = 500;
+
+/// Time `note_check` and `type_registry` (report-only).
+fn reads(index: &std::path::Path, type_name: &str) -> Result<(), String> {
+    let reader = Reader::open(index).map_err(|e| e.to_string())?;
+    let conn = schema::open(index).map_err(|e| e.to_string())?;
+    let most_fields: String = conn
+        .query_row(
+            "SELECT n.path FROM notes n JOIN fields f ON f.note_id = n.id
+              WHERE n.type = ?1 GROUP BY n.id ORDER BY count(*) DESC, n.path LIMIT 1",
+            [type_name],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    let sample: Vec<String> = conn
+        .prepare("SELECT path FROM notes WHERE type = ?1 ORDER BY path LIMIT 500")
+        .and_then(|mut s| {
+            s.query_map([type_name], |r| r.get(0))
+                .and_then(Iterator::collect)
+        })
+        .map_err(|e| e.to_string())?;
+    let warnings = |path: &str| {
+        reader
+            .note_check(path)
+            .map_err(|e| e.to_string())
+            .map(|found| found.map_or(0, |found| found.total))
+    };
+    let mut most_wrong = (0, most_fields.clone());
+    for path in sample {
+        let total = warnings(&path)?;
+        if total > most_wrong.0 {
+            most_wrong = (total, path);
+        }
+    }
+    let report = |label: String, read: &dyn Fn() -> Result<(), String>| {
+        read()?;
+        let mut samples = Samples::new();
+        for _ in 0..READS {
+            let started = Instant::now();
+            read()?;
+            samples.push(started.elapsed());
+        }
+        println!(
+            "{label}: p50 {:.3} ms, p95 {:.3} ms, max {:.3} ms (n={READS})",
+            samples.percentile(0.5),
+            samples.percentile(0.95),
+            samples.max(),
+        );
+        Ok::<(), String>(())
+    };
+    let types = reader.type_registry().map_err(|e| e.to_string())?;
+    report(
+        format!("type_registry, {} types", types.types.len()),
+        &|| {
+            reader
+                .type_registry()
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        },
+    )?;
+    for (what, path) in [
+        ("most fields", &most_fields),
+        ("most warnings", &most_wrong.1),
+    ] {
+        let total = warnings(path)?;
+        report(
+            format!("note_check, {what} ({path}, {total} warnings)"),
+            &|| warnings(path).map(|_| ()),
+        )?;
+    }
+    report(
+        format!("open + note_check, most warnings ({})", most_wrong.1),
+        &|| {
+            Reader::open(index)
+                .and_then(|reader| reader.note_check(&most_wrong.1))
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        },
+    )?;
+    Ok(())
+}
 
 /// The same fields as the generator's, each declared as `kinds` says.
 fn declaration(original: &str, kinds: &[(&str, &str)]) -> String {
@@ -72,6 +159,7 @@ fn run() -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     drop(conn);
     println!("largest type `{name}` ({type_path}): {notes} notes, {rows} field rows");
+    reads(&index_path(&work), &name)?;
 
     let file = vault.path.join(&type_path);
     let original = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;

@@ -264,6 +264,8 @@ mod tests {
             "allow-query",
             "allow-resolve-links",
             "allow-note-anchors",
+            "allow-type-registry",
+            "allow-note-warnings",
             "allow-decline-gitignore-offer",
             "allow-gitignore-offer-status",
             "allow-get-ui-settings",
