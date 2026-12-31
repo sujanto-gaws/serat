@@ -422,7 +422,7 @@ pub struct IndexStatus {
     // RULED, NOT BUILT (task #402; US-05, FR-NAV-01, FR-VLT-01):
     //
     //     /// How many notes the index holds by name only because Serat could not read
-    //     /// them. Present only while `state` is `Ready` and the notes have been counted;
+    //     /// them, or could not make sense of what it read (`UnreadReason`). Present only while `state` is `Ready` and the notes have been counted;
     //     /// absent means "not counted", and `Some(0)` means there are none. Sent again
     //     /// when it changes.
     //     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1867,8 +1867,10 @@ pub struct NotLocalList {
 //     /// asked for again on `index://changed`, not only when the count moves.
 //     pub struct UnreadNotesListArgs { pub offset: u32, pub limit: u32 }
 //
-//     /// `parser_failed` | `not_utf8` on the wire. Closed: a new reason is a new index version.
-//     pub enum UnreadReason { ParserFailed, NotUtf8 }
+//     /// `parser_failed` | `not_utf8` | `not_readable` on the wire. `not_readable`: the disk
+//     /// refused (no permission, a lock, an I/O error; task #404); it may have ended since.
+//     /// Closed: a new reason is a new index version.
+//     pub enum UnreadReason { ParserFailed, NotUtf8, NotReadable }
 //
 //     pub struct UnreadNote { pub path: String, pub reason: UnreadReason }
 //
