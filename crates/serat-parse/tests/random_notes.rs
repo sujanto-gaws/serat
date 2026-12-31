@@ -4,6 +4,8 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use comrak::nodes::NodeValue;
+use comrak::{Arena, Options, parse_document};
 use serat_core::{ByteRange, LinkKind, NoteParser, ParsedNote, Task, VaultPath};
 use serat_parse::CommonMarkParser;
 
@@ -86,6 +88,8 @@ const KEYS: &[&str] = &[
     "type: type",
     "fields:",
     "  a: ",
+    // A lone CR, which comrak does not count as a line in frontmatter (#401).
+    "q: 1\rz: ",
 ];
 
 struct Random(u64);
@@ -138,9 +142,27 @@ fn definition_in_an_item(text: &str) -> bool {
     text.split(['\r', '\n']).any(|line| {
         line.contains("]:")
             && line
-                .trim_start_matches([' ', '\t', '>'])
+                .trim_start_matches(['\u{feff}', ' ', '\t', '>'])
                 .starts_with(['-', '*', '1'])
     })
+}
+
+/// Whether a code span or an inline comment or tag runs over lines in a note with a tab:
+/// on a tab-indented line that leaves out its container's marker, comrak 0.54 puts what
+/// follows it up to three bytes to the right (`>>a `x`, then `>`, a tab and `y`[l](u)`).
+/// No line break of its own starts that line, so `positions` cannot tell by how much.
+fn runs_onto_a_tab_line(text: &str) -> bool {
+    if !text.contains('\t') {
+        return false;
+    }
+    let arena = Arena::new();
+    parse_document(&arena, text, &Options::default())
+        .descendants()
+        .any(|node| {
+            let data = node.data();
+            matches!(data.value, NodeValue::Code(_) | NodeValue::HtmlInline(_))
+                && data.sourcepos.start.line != data.sourcepos.end.line
+        })
 }
 
 /// Whether a line leaves a `(` open, after which comrak 0.54 misplaces nodes.
@@ -186,23 +208,18 @@ fn random_notes_parse_and_their_ranges_are_slices_of_them() {
                     "note {number}: {written:?} in {text:?}"
                 );
             }
-            // comrak 0.54 still misplaces an inline node after a NUL, after
-            // frontmatter that holds a lone CR, after a `(` that a line leaves open
-            // (`[a](` then an indented `b)`), after a list item that opens with a
-            // reference definition (`* [r]:~` then `[r][l](u)`, where it takes the
-            // first `[r]` for a checkbox), and on a tab-indented line in a list or
-            // quote that an inline HTML comment runs onto (`1. - |<!--` then a tab
-            // and `-->[l](u)`), so those notes are only held to the check above.
+            // comrak 0.54 still misplaces an inline node after a NUL, after a `(` that a
+            // line leaves open (`[a](` then an indented `b)`), after a list item that
+            // opens with a reference definition (`* [r]:~` then `[r][l](u)`, where it
+            // takes the first `[r]` for a checkbox), and after what runs onto a
+            // tab-indented line, so those notes are only held to the check above.
             let is_the_piece = link.kind == LinkKind::Markdown
                 && link.target.note == "u"
                 && link.target.alias.as_deref() == Some("l");
-            let lone_cr_after_frontmatter = text.trim_start_matches('\u{feff}').starts_with("---")
-                && text.replace("\r\n", "").contains('\r');
             if is_the_piece
                 && !definition_in_an_item(&text)
                 && !text.contains('\0')
-                && (!text.contains('\t') || !text.contains('<'))
-                && !lone_cr_after_frontmatter
+                && !runs_onto_a_tab_line(&text)
                 && !leaves_a_paren_open(&text)
             {
                 assert_eq!(
@@ -252,8 +269,12 @@ fn random_notes_read_the_same_with_crlf_as_with_lf() {
             let gap = random.of(&["\n", "\n\n", "\n \n", "\n\t\n", "\n>\n", "\n> > \n", "\n> "]);
             lf = format!("{lf}{open}{gap}b]]\n");
         }
+        // Frontmatter with a lone CR, which stays one in both.
+        if random.next().is_multiple_of(10) && !lf.starts_with("---") {
+            lf = format!("---\nq: 1\rz: 1\n---\n{lf}");
+        }
         // Where comrak misplaces a node it may do so differently for the two.
-        if definition_in_an_item(&lf) || leaves_a_paren_open(&lf) {
+        if definition_in_an_item(&lf) || leaves_a_paren_open(&lf) || runs_onto_a_tab_line(&lf) {
             continue;
         }
         let crlf = lf.replace('\n', "\r\n");
@@ -307,4 +328,49 @@ fn random_notes_read_the_same_with_crlf_as_with_lf() {
         };
         assert_eq!(said(&found), said(&expected), "note {number}: {lf:?}");
     }
+}
+
+/// A stored box is the box of its own task: another character written there changes
+/// that task's state and no other's (#401; ADR-0008, C-04).
+#[test]
+fn a_stored_box_is_the_box_of_its_task() {
+    let count: u32 = std::env::var("SERAT_RANDOM_NOTES")
+        .ok()
+        .and_then(|count| count.parse().ok())
+        .unwrap_or(20_000);
+    let path = VaultPath::new("n.md").expect("path");
+    let mut random = Random(0x5e7a_7000_0000_0401);
+    let read = |text: &str| {
+        CommonMarkParser
+            .parse(&path, text.as_bytes())
+            .expect("text is utf-8")
+            .tasks
+    };
+    let mut boxes = 0_u32;
+    for number in 0..count {
+        // Tasks enough for one to be taken for another: a random note, then lines that
+        // are tasks, and perhaps frontmatter with a lone CR above them all.
+        let mut text = random.note();
+        for _ in 0..random.next() % 5 {
+            text.push_str(random.of(&["- [ ] a\n", "  - [x] b\n", "> - [/] c\n", "* [-] [r]\n"]));
+        }
+        if random.next().is_multiple_of(5) && !text.starts_with("---") {
+            text = format!("---\nq: 1\rz: 1\n---\n{text}");
+        }
+        let tasks = read(&text);
+        for (index, task) in tasks.iter().enumerate() {
+            let Some(at) = task.marker_range else {
+                continue;
+            };
+            boxes += 1;
+            let other = if task.marker == '?' { '+' } else { '?' };
+            let mut patched = text.clone();
+            patched.replace_range(at.start..at.end, other.encode_utf8(&mut [0; 4]));
+            let after: Vec<char> = read(&patched).iter().map(|task| task.marker).collect();
+            let mut expected: Vec<char> = tasks.iter().map(|task| task.marker).collect();
+            expected[index] = other;
+            assert_eq!(after, expected, "note {number}, task {index}: {text:?}");
+        }
+    }
+    assert!(boxes > count / 4, "only {boxes} boxes in {count} notes");
 }

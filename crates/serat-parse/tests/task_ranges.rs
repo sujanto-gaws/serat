@@ -123,3 +123,29 @@ fn a_tag_after_a_code_span_that_ends_on_a_less_indented_line_is_read() {
     read.sort_unstable();
     assert_eq!(read, ["#t", "[l](u)"]);
 }
+
+/// comrak does not count a lone CR in the frontmatter as a line, so a task had the box
+/// of the one above it.
+#[test]
+fn a_lone_cr_in_the_frontmatter_shifts_no_position() {
+    for text in [
+        "---\nq: 1\rz: 1\n---\n- [ ] one\n- [ ] two\n- [ ] three\n",
+        "---\r\nq: 1\r\rz: 1\r\n---\r\n\r\n- [ ] one\r\n- [ ] two\r\n- [ ] three\r\n",
+    ] {
+        let note = parse(text);
+        for task in &note.tasks {
+            let box_of = text.find(&format!("] {}", task.text)).map(|end| end - 1);
+            assert_eq!(task.marker_range.map(|at| at.start), box_of, "{text:?}");
+        }
+        assert_eq!(note.tasks.len(), 3, "{text:?}");
+    }
+}
+
+/// The line after a multi-line code span has no line break of its own before its text,
+/// so what starts later on it is not taken for a lazy line's text and moved left.
+#[test]
+fn what_follows_a_code_span_on_its_last_line_is_not_moved() {
+    for text in ["- a `x\n\ty`[l](u)\n", "> a `x\n>\ty`[l](u)\n"] {
+        assert_eq!(written(text), ["[l](u)"], "{text:?}");
+    }
+}

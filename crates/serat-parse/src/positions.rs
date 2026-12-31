@@ -42,12 +42,42 @@ fn placed<'a>(arena: &'a Arena<'a>, text: &str, options: Options<'static>) -> No
     root
 }
 
+/// One parse of comrak's, with its positions in the lines [`lines`] counts.
 fn parse_on_tabs<'a>(arena: &'a Arena<'a>, text: &str, options: &Options<'_>) -> Node<'a> {
     let root = parse_document(arena, text, options);
+    count_frontmatter_lines(root);
     if text.contains('\t') {
         place_after_tabs(root, text);
     }
     root
+}
+
+/// comrak 0.54 does not count a lone CR in the frontmatter as the end of a line, as it
+/// does everywhere else, so every line it reports below one is early: a task then has
+/// the range, and the box, of the task above it (#401).
+fn count_frontmatter_lines(root: Node<'_>) {
+    let missed = match root.first_child().map(|node| node.data().value.clone()) {
+        Some(NodeValue::FrontMatter(raw)) => lines(&raw)
+            .count()
+            .saturating_sub(raw.split_inclusive('\n').count()),
+        _ => 0,
+    };
+    if missed == 0 {
+        return;
+    }
+    for node in root.descendants() {
+        let mut data = node.data_mut();
+        data.sourcepos.end.line += missed;
+        match data.value {
+            NodeValue::Document | NodeValue::FrontMatter(_) => continue,
+            NodeValue::TaskItem(ref mut task) => {
+                task.symbol_sourcepos.start.line += missed;
+                task.symbol_sourcepos.end.line += missed;
+            }
+            _ => {}
+        }
+        data.sourcepos.start.line += missed;
+    }
 }
 
 /// comrak 0.54 puts the nodes of a lazy continuation line to the right of where they
