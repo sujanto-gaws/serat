@@ -1,4 +1,4 @@
-# What search leaves out: notes Serat could not read (#402, #404) and online-only files (#403)
+# What search leaves out: notes and documents Serat could not read (#402, #404, #432) and online-only files (#403)
 
 Serves: US-05 ("never wonder whether something was missed"), FR-NAV-01, FR-NAV-02, FR-VLT-01, NFR-USE-01, NFR-USE-02, NFR-USE-03. ADR-0002 (the index is rebuilt, not migrated). Behaviour of the data: architecture.md §3.1.2, *Ruling (task #402)* and *Ruling (task #403)*. **Built** (#402, #403, #404), except the query line, which waits for the owner's answer (plan §8, D1), and the points marked *to change*.
 
@@ -50,7 +50,7 @@ No count on this page is the number of things search misses, and no sentence may
 - **A note that was read before and cannot be read now** keeps its older text. Search, backlinks and queries have that text, the note is in no list, and nothing says so.
 - **A note that cannot be read and is created or renamed while the vault is open** is in no list until Serat next walks the folder or the vault.
 - **A binary that cannot be read** has no row and is in no list.
-- **A file whose text is not extracted yet,** or whose extraction failed, is not counted.
+- **A file whose text is not extracted yet** is not counted. One Serat has given up on is listed (*Documents Serat could not read*, #432).
 - **Online-only files** have their own count and line (above).
 
 A note with bad frontmatter is not listed either: its body is indexed.
@@ -112,6 +112,65 @@ The names section is as `file-tree.md` has it, its heading `Not shown`. Paths fo
 ## In the search panel
 
 Notes only; refused names are not counted here. While the unread count is above zero, one line ends the results area, on the same occasions as the online-only line, in `text-secondary`: `Search does not look inside 1 note Serat could not read.` with a text button `Show it`, or `…inside N notes Serat could not read.` with `Show them`. It opens the panel, and focus returns as it does from the online-only line's button. It has no announcement of its own.
+
+## Documents Serat could not read (#432)
+
+Serves: NFR-REL-03, FR-BIN-05, FR-BIN-07, FR-NAV-02, US-22; ADR-0024; NFR-USE-01, NFR-USE-02, NFR-USE-03. **Not built.** A document here is a file of a format Serat has a reader for. It is listed once Serat will not try it again in this session. It leaves the list when it is read or removed.
+
+**Where.** The same strip button, dot and panel as above, so that one place answers what search leaves out. Online-only files keep their own button and list.
+
+| Above zero | Strip button | Panel title |
+|---|---|---|
+| Documents only | `1 document not read`, `N documents not read` | `Documents Serat could not read` |
+| Notes and documents | `2 notes, 140 documents not read` | `Left out` |
+| Names and either or both | `3 names, 140 documents left out`, `3 names, 2 notes, 140 documents left out` | `Left out` |
+
+Each count takes its singular. With two kinds or more the button reads `Left out` below `layout.breakpoint-compact`. The counts are never added.
+
+**Sections,** each with a heading when there are two or more: `Notes not read`, then `Not shown` (names), then `Documents not read`. Documents come last because they can run to hundreds and would bury the others.
+
+**Documents are grouped by reason,** so that a sentence true of 300 files is read once. A group is a heading with its count (`Needs a password (140)`), one sentence in `text-secondary`, and its paths. The groups stand in this order, those the user can act on first.
+
+| Reason | Group heading | Sentence |
+|---|---|---|
+| `encrypted` | `Needs a password` | `Serat cannot read these without the password. A copy saved without one, put in the file's place, is read.` |
+| `malformed` | `Damaged` | `Each is damaged, or is not the kind of file its name says. If another app opens one, a fresh copy saved from there may be readable.` |
+| `not_readable` | `Could not be opened` | `Serat tries again when the vault is next opened.` |
+| `not_stored` | `Text not saved` | `Serat read these but could not put their text in the index. It tries again when the vault is next opened.` |
+| `unsupported` | `Not supported` | `Each uses something Serat's reader does not support.` |
+| `stopped`, and a reason the page does not know | `Reader stopped` | `Reading took too long or too much memory, or the reader crashed.` |
+
+One section sentence stands above the groups: `Search cannot find the text in these documents. They are in the file tree, and reading them changed nothing.` No line quotes a document or a reader's error.
+
+**A row** is the path (`mono`, `small`, wrapping, never cut). A PDF also has `Open`, a secondary button named `Open <path>`, which does what `Open` on a note row does, with focus in the viewer, and downloads the file first if it has become online only. Other formats have no viewer, so their rows have no button and no click does anything. The path can be selected.
+
+**Hundreds.** Pages of 500, the whole panel scrolling under its heading row, as above. A group cut by the page edge carries on under the next page without a second heading, and its count is of the whole group. There is no filter, sort or bulk action.
+
+**Narrow and short windows, themes.** As the notes section: `Open` sits under its path when the two do not fit on a line, targets are at least 24px, and the tokens are the same in both themes. Headings and sentences are `text-primary` and `text-secondary` on `bg-overlay`; no new colour.
+
+**Keyboard and screen reader.** `Tab` goes from `×` through the sections in order, one stop for each `Open`. Section headings are `h3`, group headings `h4`, and each group is a list, so a screen reader can jump by reason. A panel with no button left to reach is scrolled from its own focus stop. `Esc` and `×` return focus as components.md, *Where focus returns from a strip panel*, says.
+
+**Palette.** `Show documents Serat could not read` (`vault.unread-documents`), no default binding, opens the panel at the documents section. Unavailable with `Open a vault first`, `Documents are not counted while search is off`, `Documents are not counted yet` or `No documents to show`. An absent count is handled as that of notes is, with these words and `Documents are not counted yet.` in the section.
+
+**Spoken.** The button's live region speaks the documents count when it first goes above zero in an opening of a vault, not at each later change: reading a large archive would otherwise talk for minutes. A change in the names or notes count is spoken as before, with the button's full text.
+
+**Files over 128 MiB** (FR-BIN-05) are an ordinary limit: counted, not listed, and no strip button of their own. The count is said in the index state's description (`2 files are over 128 MiB; their text is not searched.`), at the end of the documents section when the panel is open, and in the search panel.
+
+**Extraction off** is said by its own strip fact (`index-state-copy.md`). No file is listed because of it. A failure already known from the cache is still listed.
+
+**In the search panel** the notes line and documents share one line and one button: `Search does not look inside 140 documents Serat could not read.` or `…inside 2 notes and 140 documents Serat could not read.`, with `Show it` or `Show them`. Files over 128 MiB add a sentence, `2 files over 128 MiB are not searched inside.`, which stands alone, with no button, when nothing else is unread.
+
+### What the page needs (for the architect)
+
+| Data | Content |
+|---|---|
+| `IndexStatus.unread_documents` | Documents Serat will not try again this session. Absent means not counted |
+| `IndexStatus.too_large_files` | Files of a format with a reader that are over the cap. Absent means not counted |
+| `unread_documents_list(offset, limit)` | `total`; `by_reason`, a count for each reason present; `entries` of `path` and `reason`, ordered by reason in the table's order, then by path. At most 500 |
+| `reason` | A closed set: `encrypted`, `malformed`, `not_readable` (also a file that changed while it was read), `not_stored`, `unsupported`, `stopped` (time, memory, a crash, and the sandbox and protocol failures). No message text |
+| When to ask again | On a change of count and on `index://changed`, as the notes list |
+
+`not_stored` is known only to the running session (the row stays `pending`), so the count and the list must take it from there.
 
 ## Query blocks (editor work)
 

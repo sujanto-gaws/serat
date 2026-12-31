@@ -280,7 +280,7 @@ This advice is for the first cut only. With the second, the line takes its reaso
 
 ## Extraction off or unavailable (#294, renderer #261)
 
-`IndexStatus.extraction` is `{ state: "on" | "off" | "unavailable", reason? }`. It is absent until the index is `Ready` and caught up, and with no vault open. For `on` and for an absent field the strip shows nothing. The other two are **one quiet fact** beside the index state, neutral colour, no modal. Its one action hides it (below); nothing starts, retries or configures extraction from here. Text already extracted stays searchable in both (ADR-0024 Amendment 3).
+`IndexStatus.extraction` is `{ state: "on" | "off" | "unavailable", reason? }`. It is absent until the index is `Ready` and caught up, and with no vault open. For `on` and for an absent field the strip shows nothing. The other two are **one quiet fact** beside the index state, neutral colour, no modal. Its one action hides it (below); nothing starts, retries or configures extraction from here. Text already extracted stays searchable in both (ADR-0024 Amendment 3). It is said here once: no document is listed as unread because extraction is off (`screens/unread-notes.md`, #432).
 
 | Wire value | Visible text | Tooltip / accessible description |
 |---|---|---|
@@ -402,7 +402,7 @@ Serves NFR-USE-01, FR-BIN-05, FR-VLT-12. It holds for every width and every set 
 
 A fact wraps when it does not fit at the width in this table; spare room on a line then goes to the facts that were cut, up to their full text. Because the messages' room is always kept, a message that comes or goes never changes the strip's height. A fact wider than a whole line, in a very narrow window, is cut by ellipsis, never pushed outside it.
 
-**Short forms,** below `layout.breakpoint-compact` only, as already ruled: `Theme: System`, `Left out` (both kinds, `screens/unread-notes.md`), `Search off` (#394), `Cannot save` (#399), `Not saved` or `Changes lost` (#374). #407 added none; #423 adds `Search behind`, which it also takes at any width while a `not saved` line stands.
+**Short forms,** below `layout.breakpoint-compact` only, as already ruled: `Theme: System`, `Left out` (two kinds or more, `screens/unread-notes.md`), `Search off` (#394), `Cannot save` (#399), `Not saved` or `Changes lost` (#374). #407 added none; #423 adds `Search behind`, which it also takes at any width while a `not saved` line stands.
 
 **Shape.** One line is 30px as today. Lines are 6px apart, so that the 24px hit targets of two lines do not overlap. The order is that of *Placement*, line by line, and is also the `Tab` order. The theme control stays at the right end of the last line. A wrapped strip takes its height from the editor. If it gains a line while the caret is on the last visible line, the developer checks that the next character or arrow key brings the caret back into view, which CodeMirror should do by itself; no editor code changes for this.
 

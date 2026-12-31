@@ -70,7 +70,7 @@ The other strip panels already scroll as one. The settings panel and the not-sav
 | Below the floor | 640×220 | As *Short*, without the 66px |
 | Normal | 1280×720 | As built: the list is the only part that scrolls, and the heading, sentence and footnote are in view |
 
-**Where focus returns from a strip panel** (NFR-USE-02, FR-NAV-01, #421). It is about the panels that take focus on opening, *Names not shown* and *Files online only*. `Esc` or `×` gives focus back to where it was:
+**Where focus returns from a strip panel** (NFR-USE-02, FR-NAV-01, #421). It is about the panels that take focus on opening, *Names not shown* (which also lists the notes and documents Serat could not read, #402 and #432) and *Files online only*. `Esc` or `×` gives focus back to where it was:
 
 | Opened from | Focus returns to |
 |---|---|
