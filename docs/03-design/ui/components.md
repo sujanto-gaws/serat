@@ -253,11 +253,11 @@ Opening it has no default chord: `↵`/`Space` on the focused strip count, or th
 
 ## Keyboard focus (NFR-USE-02)
 
-**The ring** is `outline: var(--serat-focus-ring)` with `outline-offset: var(--serat-focus-ring-offset)`: 2px `border-focus`, at least 3:1 on every ground in both themes (`theme-matrix.md`; `border-focus` has the value of `text-link`, so the text table covers the grounds the component table does not list). No new token is needed.
+**The ring** is `outline: var(--serat-focus-ring)` with `outline-offset: var(--serat-focus-ring-offset)`: 2px `border-focus`, at least 3:1 on every ground in both themes (`theme-matrix.md`; `border-focus` has the value of `text-link`, so the text table covers the grounds the component table does not list) except two: the light title bar (1.00:1; its row below covers it) and the white PDF page (`surface-page`) in dark (2.00:1; nothing on the page takes focus today, so anything that later does needs its own ring). No new token is needed.
 
 ### What to build
 
-**Not built at ad90b5f** unless the *Today* column says so.
+**Not built at ad90b5f** unless the *Today* column says so; what is not built is P5, task #372 (NFR-USE-02 is P5).
 
 | Surface | Rule | Today |
 |---|---|---|
@@ -271,6 +271,7 @@ Opening it has no default chord: `↵`/`Space` on the focused strip count, or th
 | Strip text buttons (theme, extraction) and prose links | The ring | Built |
 | Other strip text buttons (names not shown, online only, settings) | The ring, from the global rule | Underline and `text-primary`, with the webview's ring |
 | Query block, callout title | The ring | Built (the same 2px `border-focus`, written out) |
+| Comment at `app/src/editor/livePreview.css:62`, and the same line of `live-preview.css` (the two change together) | It says what the Editor row says | It says the pane carries the focus ring, which it does not |
 
 ---
 
