@@ -1444,7 +1444,7 @@ An AST round-trip would be simpler to write and would lose the author's formatti
 | `QueryRowSource.type_name`: string or null | `notes.type` of that file | With `field_key`, it finds the declared kind, `values` and `default` in `type_registry` |
 | `SavePatchArgs.local_only`: boolean, absent is false | True makes `save_patch` answer `NotLocal` instead of downloading | A view's undo sends it. The editor's save may download (ADR-0018 item 8); an undo pressed in a table must not |
 | `FlushAckArgs.unwritten`: list, absent is empty | Cell edits the user committed that were not written: `{ path, field_key, value }`, at most 100, a value cut to 1,000 characters | ADR-0008 Amendment 2: an edit still held at close is not lost silently |
-| Commands `unwritten_edits()` and `dismiss_unwritten_edits()` | Read and delete what the last close recorded for this vault | The notice at the next open |
+| Commands `unwritten_edits()` and `dismiss_unwritten_edits()` | Read and delete what earlier closes recorded for this vault, outside it, in the user's local application data | The notice at the next open |
 
 The three row fields are columns of the `notes` row that the statement already reads for `base_hash`, so the query gains no join and stays one statement (C-03). `grammar/lowering.md` §6 gets them in the same change. `CellAnchor` and `patchable` do not change.
 
@@ -1962,7 +1962,7 @@ A path in the Where column marked *(planned)* names a repo-ready file **that is 
 | Query block: a fenced `sq` block in a note shows its result in place, read-only (task #288, over the `query` command of #285) | §9.1, §9.3, contracts/ipc.rs | FR-STR-10, FR-VIW-01 (display), US-13, US-28 (the query; ticking a task is P3) |
 | Conformance suite                       | grammar/conformance.md (the cases exist; the runner is #278) | FR-STR-06, FR-STR-07, FR-STR-08, FR-STR-10, P2 gate |
 | Write-back patcher, view undo, view-write echo | §6, §3.2, ADR-0008 Amendment 1, narrowed for views by #245 | FR-VIW-05, FR-VIW-06, FR-VIW-07, FR-VIW-08, FR-EDT-08, FR-VLT-06, NFR-MNT-03 |
-| Undo of a view write with one pane, a cell edit still held at close, and one buffer per note, so that panes can be added without a contract change. The two-pane clause waits for FR-EDT-09 | §6.4, ADR-0008 Amendment 2 | FR-EDT-08, FR-EDT-09, FR-VIW-05, NFR-REL-01, US-14 |
+| Undo of a view write with one pane, a cell edit still held at close, and one buffer per note, so that panes can be added without a contract change. The two-pane criterion binds when panes ship (PRD v1.24) | §6.4, ADR-0008 Amendment 2 | FR-EDT-08, FR-EDT-09, FR-VIW-05, NFR-REL-01, US-14 |
 | Declared types and type warnings over IPC (contract written, commands not built) | §5.6, contracts/ipc.rs `TypeRegistry`, `NoteWarnings` | FR-EDT-05, FR-STR-01, FR-STR-02, US-09, US-10 |
 | Extractor contract and worker protocol, with the file sent as bytes on stdin (supervisor and cache implemented, task #256; no parser yet, #257) | §7, contracts/extractor.rs, ADR-0024 with Amendment 1 | FR-BIN-05..10, FR-BIN-16, FR-BIN-19, FR-NAV-08, NFR-SEC-03, NFR-REL-03 |
 | Extraction cache: `.serat/extract/`, by content hash and extractor version | §7.2, §7.3, ADR-0024 with Amendment 3 | FR-BIN-08, FR-BIN-10, C-02 |

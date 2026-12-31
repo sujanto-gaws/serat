@@ -244,7 +244,7 @@ vue-frontend-dev and rust-core-dev have not yet read this section.
 ### 1. One pane now, panes later
 
 1. **With one pane, §5 is the design, and the cell-editing task no longer waits for the architect.** It covers every clause of FR-EDT-08 except the two-pane one.
-2. **The two-pane clause moves with FR-EDT-09.** It cannot be shown or tested before there are two panes. Its wording in the PRD is product-analyst's.
+2. **The two-pane criterion binds when panes ship.** PRD v1.24 keeps it in FR-EDT-08, unchanged and at Must, binding from the moment FR-EDT-09's panes ship, in whatever phase; panes are not delivered until it passes. Before that there is nothing to show or test it with.
 3. **One buffer per note, not per pane.** The base text and hash, the pending changes, the undo history and the save in flight belong to one object per open note, and a pane shows that object. P2 builds it so with one pane. This is what will make a write one step that is never applied twice.
 4. **The contract stays as it is when panes come.** `write_field` returns `edits`, `inverse` and hashes that name a note and no pane. `note_opened` is sent when the first pane shows a note and `note_closed` when the last one stops, so serat-app keeps one base per path, as now. An external change is applied once, to the one buffer.
 
@@ -282,22 +282,27 @@ A second edit to a row waits until the index has re-read the first (§3). If the
 - **Unsaved text goes first.** The editor's flush never waits for a cell edit. If saving that text makes a held edit stale, the edit is recorded and not written.
 - **Then the held edits**: the front end waits for `index://changed`, reads the row again, and sends the edit by the ordinary rule of §3. It starts no write after 1.5 s.
 - **The acknowledgement carries what was not written** (`FlushAckArgs.unwritten`): edits still held, and edits refused during the close, whose refusal nobody saw. An edit refused earlier was shown to the user and is not in it. A write in flight is waited for, as a save is.
-- **serat-app records the list** in `.serat/unwritten-edits.json`, written as `.serat/history.json` is, before it closes the vault. If the wait ends with no acknowledgement, it records a `write_field` that was still running and did not succeed; it has that edit's arguments.
+- **serat-app records the list outside the vault** before it closes it: one file per vault in the user's local application data folder (`dirs::data_local_dir()`, `serat/unwritten/`), named by the BLAKE3 of the vault's canonical root and written atomically. It is added to edits an earlier close left and nobody dismissed; past 100 the oldest go. If the wait ends with no acknowledgement, it records a `write_field` that was still running and did not succeed; it has that edit's arguments.
 - **At the next open of that vault** a notice, not a modal, names the note, the field and the value, and offers to open the note. **Nothing is written by itself:** the note may have changed. Dismissing it deletes the file.
+- **If the file cannot be written** (no such folder, no permission, a full disk), the close goes on and is not delayed. The reason goes to stderr, without the values. serat-app keeps the list in memory, so after a vault switch the notice still comes when that vault is opened again in the same run. If the application is exiting, the edit is lost.
 - **`app://closing` is sent more often.** Today it needs a note open in the editor. It must also be sent if a `write_field` was accepted since the vault opened, because the table's note may have been closed since.
 
-**What is still lost silently:** a held edit when the front end is frozen or the process is killed inside that window. serat-app never heard of the edit. Telling it of every held edit would close this, and is not worth a command for a window this short.
+**What is still lost silently:**
 
-The file is like the pre-write copies of §7: deleting it loses a notice and nothing else (C-02). It holds text the user typed, so the same privacy note applies.
+- a held edit when the front end is frozen or the process is killed inside that window. serat-app never heard of the edit. Telling it of every held edit would close this, and is not worth a command for a window this short;
+- an edit left at exit when the file cannot be written;
+- the notice, if the vault's folder is moved or renamed before the next open. The file stays where it is and names the old folder.
+
+**Why not in `.serat/`.** The file holds the only copy of a value the user typed, and deleting it loses that value. C-02 lets nothing depend on state that lives only in `.serat/`, which the user may delete at any time, so it does not belong there. Outside the vault it also stays out of the vault's git and sync. **Nor beside the settings:** that folder is meant to be put under version control (FR-PLT-05), and on Windows it roams between machines. The threat model records the file.
 
 ### Tests owed by the cell-editing task
 
 - **Undo**, each asserting the bytes on disk: every row of the table in §2; two writes to one note undone in turn; an online-only note refused and not downloaded; the list empty after a vault switch.
-- **Close:** a held edit is written when the index answers in time; it is recorded when the index does not, and the close still ends within the bound; unsaved text is saved first; an edit refused during the close is recorded; the event is sent with no note open after a cell write; the notice at the next open, and its dismissal.
+- **Close:** a held edit is written when the index answers in time; it is recorded when the index does not, and the close still ends within the bound; unsaved text is saved first; an edit refused during the close is recorded; the event is sent with no note open after a cell write; the notice at the next open, and its dismissal; two closes in a row keep both lists; nothing is written under the vault; a file that cannot be written does not delay the close, and its values are not in the log.
 
 ### Consequences
 
-**Positive.** Cell editing can start without panes, and panes need no change to a command. **Negative.** FR-EDT-08, a Must, closes in P2 without one clause, and the gate record has to say so. A file and two small commands exist for a rare case. **Risk.** A buffer tied to the pane component would work today and break §1 rule 3 unseen, so the review of the cell-editing change checks for it.
+**Positive.** Cell editing can start without panes, and panes need no change to a command. **Negative.** While panes have not shipped, one criterion of FR-EDT-08, a Must, is untested, and the P2 gate record says so. A file and two small commands exist for a rare case. **Risk.** A buffer tied to the pane component would work today and break §1 rule 3 unseen, so the review of the cell-editing change checks for it.
 
 ### Objections recorded
 
