@@ -14,7 +14,7 @@ const ORIGIN = "http://serat.test";
 /** `all`: every fact of the acceptance's "All of today's facts". `paged`: the same, with more online-only files
  * than one page holds. `notsaved`: the same, the write failing on
  * I/O. `clean`: index ready and the theme. `off`: `all` with the index unavailable (#394). */
-type Scenario = "all" | "paged" | "notsaved" | "clean" | "off" | "query";
+type Scenario = "all" | "paged" | "notsaved" | "clean" | "off" | "query" | "rows";
 
 /** Runs in the page before the bundle: the backend, as far as the strip needs it. */
 function mock(scenario: Scenario): void {
@@ -87,6 +87,15 @@ function mock(scenario: Scenario): void {
         listeners.set(args.event, [...(listeners.get(args.event) ?? []), args.handler]);
         return ++id;
       }
+      // `rows`: two files in the tree, for its menu.
+      if (command === "open_tree" && scenario === "rows") {
+        const send = (message: unknown) => (args as any).onMessage.onmessage(message);
+        setTimeout(() => {
+          send({ kind: "listing", dir: "", entries: ["Note.md", "Other.md"].map((name) => ({ name, kind: "note", sidecar: false })) });
+          send({ kind: "complete", entries: 2, source: "walk" });
+        });
+        return null;
+      }
       if (command === "save_patch" || command === "write_file") {
         // A long system message: the not-saved panel then needs more than a short window has.
         throw scenario === "notsaved"
@@ -131,7 +140,7 @@ async function open(page: Page, scenario: Scenario, width: number): Promise<void
   await expect(editor).toContainText("line 1");
   await editor.focus();
   await page.keyboard.press("x");
-  if (scenario === "all" || scenario === "paged" || scenario === "off") {
+  if (scenario === "all" || scenario === "paged" || scenario === "off" || scenario === "rows") {
     // A change on disk away from the typing, merged while the buffer is dirty: "Updated externally".
     await page.evaluate(() => {
       const at = { line: 60, col: 0 };
@@ -1422,5 +1431,48 @@ for (const c of OPENED_ELSEWHERE) {
     await expect
       .poll(() => page.evaluate(() => document.querySelector(".cm-editor-host")!.shadowRoot!.activeElement?.classList.contains("cm-content")))
       .toBe(true);
+  });
+}
+
+// #427: what is greyed looks greyed, and says why on screen.
+test("matched letters in a greyed palette row take the row's grey, selected or not", async ({ page }) => {
+  await open(page, "all", 1280);
+  await page.keyboard.press("Control+k");
+  await page.keyboard.type("Download");
+  const rows = page.locator(".overlay-row.unavailable");
+  await expect(rows).toHaveCount(2);
+  for (const row of [rows.nth(0), rows.nth(1)]) {
+    const colour = (selector: string) => row.locator(selector).first().evaluate((e) => getComputedStyle(e).color);
+    expect(await colour(".hit")).toBe(await colour(".main"));
+    await expect(row.locator(".hit").first()).toHaveCSS("font-weight", "600");
+  }
+});
+
+for (const [width, height] of [[1280, 720], ...SMALL] as const) {
+  test(`${width}x${height}: a greyed menu item says why, inside the menu and the window`, async ({ page }) => {
+    await open(page, "rows", width);
+    await resize(page, width, height);
+    await page.keyboard.press("Control+1");
+    const row = page.locator('[data-path="Other.md"]');
+    await expect(row).toBeVisible();
+    // At the window's lower edge, where the line would otherwise run out of it.
+    await row.evaluate((e, y) => e.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 200, clientY: y })), height - 8);
+    const menu = page.getByTestId("tree-context-menu");
+    await expect(menu).toBeFocused();
+    const wide = (await menu.boundingBox())!.width;
+    const line = page.getByTestId("tree-menu-reason");
+    await page.keyboard.press("End");
+    await page.keyboard.press("Enter");
+    await expect(line).toHaveText(/^Not available yet\./);
+    const box = (await menu.boundingBox())!;
+    expect(box.width, "the line does not widen the menu").toBe(wide);
+    expect(box.x >= 0 && box.y >= 0 && box.x + box.width <= width, JSON.stringify(box)).toBe(true);
+    expect(box.y + box.height, "inside the window").toBeLessThanOrEqual(height);
+    await page.keyboard.press("ArrowUp");
+    await expect(line).toHaveText("");
+    await page.keyboard.press("Space");
+    await expect(line).toHaveText(/^Not available yet\./);
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
   });
 }

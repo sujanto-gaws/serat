@@ -137,7 +137,7 @@ describe.each(Object.entries(COVERS))("with %s over the note", (_, cover) => {
       }
     }
     expect(view.state.doc.toString()).toBe(before);
-  });
+  }, 30_000); // the palette is opened once for each command
 
   it("Insert link from the tree inserts nothing, leaves focus there and says why on the strip", async () => {
     const { view } = await covered();

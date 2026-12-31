@@ -2,12 +2,13 @@
   The tree's context menu (file-tree.md: right-click, Shift-F10, the Menu key; components.md menu
   pattern). `role="menu"` with `menuitem`s; focus moves into the menu and an item is active through
   `aria-activedescendant`. Unavailable entries are Disabled, not hidden: greyed, `aria-disabled`,
-  with a tooltip saying why; they stay navigable but never activate.
+  with a tooltip saying why; they stay navigable but never activate. Trying one shows the reason in a line at
+  the foot of the menu (file-tree.md, "Why a menu item is greyed"), since no tooltip appears to the keyboard.
   Keys: Up/Down (wrapping), Home/End, Enter/Space activate, Esc closes (the host returns focus to the
   row), Tab closes. A press outside closes it.
 -->
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
 export interface MenuItem {
   id: string;
@@ -27,10 +28,36 @@ const emit = defineEmits<{ select: [id: string]; close: [reason: "escape" | "tab
 const root = ref<HTMLElement | null>(null);
 const active = ref(Math.max(0, props.items.findIndex((i) => i.enabled)));
 
+/** The greyed item that was tried; its reason is on screen until another item is moved to. */
+const tried = ref<number | null>(null);
+const reason = computed(() => (tried.value === null ? "" : (props.items[tried.value]?.reason ?? "")));
+watch(active, () => (tried.value = null));
+
 function activate(index: number): void {
   const item = props.items[index];
-  if (item?.enabled) emit("select", item.id);
+  if (!item) return;
+  active.value = index; // a click without a move before it
+  if (item.enabled) emit("select", item.id);
+  else void nextTick(() => (tried.value = index)); // after the watcher above has run for the move
 }
+
+/** Where the menu is: at the point asked for, moved as far as it takes to stay inside the window. */
+const at = ref({ left: props.x, top: props.y });
+async function fit(): Promise<void> {
+  at.value = { left: 0, top: at.value.top }; // measured with room, or the window's edge would squeeze it
+  await nextTick();
+  const box = root.value;
+  if (!box) return;
+  at.value = {
+    left: Math.max(0, Math.min(props.x, window.innerWidth - box.offsetWidth)),
+    top: Math.max(0, Math.min(props.y, window.innerHeight - box.offsetHeight)),
+  };
+}
+watch(() => [props.x, props.y], () => {
+  tried.value = null;
+  void fit();
+});
+watch(reason, () => void fit());
 
 function onKeydown(event: KeyboardEvent): void {
   const n = props.items.length;
@@ -69,6 +96,7 @@ function onOutside(event: MouseEvent): void {
 }
 
 onMounted(() => {
+  void fit();
   root.value?.focus();
   document.addEventListener("mousedown", onOutside, true);
 });
@@ -83,7 +111,7 @@ onBeforeUnmount(() => document.removeEventListener("mousedown", onOutside, true)
     tabindex="-1"
     :aria-label="label"
     :aria-activedescendant="`serat-tree-menu-${active}`"
-    :style="{ left: x + 'px', top: y + 'px' }"
+    :style="{ left: at.left + 'px', top: at.top + 'px' }"
     data-testid="tree-context-menu"
     @keydown="onKeydown"
   >
@@ -105,6 +133,8 @@ onBeforeUnmount(() => document.removeEventListener("mousedown", onOutside, true)
       <span v-if="item.accel?.length" class="serat-tree-menu-accel" aria-hidden="true" data-accel>{{ item.accel.join(" ") }}</span>
       <span v-if="item.spoken?.length" class="serat-tree-menu-spoken" data-spoken>, shortcut {{ item.spoken.join(" ") }}</span>
     </div>
+    <!-- Always there, so that what appears in it is spoken. -->
+    <div class="serat-tree-menu-reason" :class="{ shown: reason }" role="status" data-testid="tree-menu-reason">{{ reason }}</div>
   </div>
 </template>
 
@@ -143,5 +173,15 @@ onBeforeUnmount(() => document.removeEventListener("mousedown", onOutside, true)
 .serat-tree-menu-item.disabled {
   color: var(--serat-text-secondary);
   cursor: default;
+}
+.serat-tree-menu-reason.shown {
+  width: 0;
+  min-width: 100%; /* wraps inside the menu's width and does not widen it */
+  box-sizing: border-box;
+  margin-top: 4px;
+  padding: 4px 12px;
+  border-top: 1px solid var(--serat-border-hairline);
+  color: var(--serat-text-secondary);
+  overflow-wrap: anywhere;
 }
 </style>

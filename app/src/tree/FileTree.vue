@@ -574,7 +574,7 @@ const menuItems = computed<MenuItem[]>(() => {
     const binding = props.bindings?.[id];
     return binding ? { accel: chordGlyphs(binding, isMac.value), spoken: chordSpoken(binding, isMac.value) } : {};
   };
-  const later = "Arrives with link repair (P3, FR-VLT-09): moving or renaming without repairing links would break them.";
+  const later = "Not available yet. Serat can't repair links, so renaming, moving or trashing a file would break them.";
   items.push(
     { id: "rename", label: "Rename", enabled: false, reason: later },
     { id: "move", label: "Move to\u2026", enabled: false, reason: later },

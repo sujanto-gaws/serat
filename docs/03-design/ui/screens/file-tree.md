@@ -57,8 +57,6 @@ A tooltip and an accessible description are not enough. The menu is opened and w
 - The tooltip and the accessible description stay.
 - Because the reason is now read on screen, `Rename`, `Move to…` and `Move to trash` say: "Not available yet. Serat can't repair links, so renaming, moving or trashing a file would break them." It names no task or requirement.
 
-*Not built.* The menu is `app/src/tree`, not editor work.
-
 ## Paired presentation — sidecar folding (FR-BIN-03)
 
 `contract.pdf` and `contract.pdf.md` fold into **one row**: `contract.pdf`'s asset glyph, with a small brass dot at its lower-right corner meaning "this entry carries a metadata note." The sidecar itself never appears as its own row (ADR §7.4: "and no entry for `x.pdf.md`"). It remains reachable — through the switcher, search, and backlinks — because it is still an ordinary note everywhere except this one list.
