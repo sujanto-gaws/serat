@@ -284,6 +284,40 @@ architecture.md §3.1.1 item 6 rules that the vault is not changed unless the op
 - **A deleted note with typed text that cannot be recreated** has no way out that the panel can offer. The user copies the text and closes the window, which the ruling never blocks and which discards without asking.
 - **Undo is not offered for that last case,** though it can work (read from the code at 53040f3, not run). Undoing back to exactly the last saved text leaves a buffer with nothing to save, and opening another note then leaves the deleted one. But a deleted note is not saved by the timers, so the dirty dot does not go to say when that point is reached, and undoing everything passes it if the note was saved since it was opened.
 
+### A switch that waits for a save (#441; FR-VLT-01, FR-EDT-01, NFR-REL-01, NFR-USE-01, US-06)
+
+**Not built;** it follows #390. *A refused vault switch* covers the wait after a folder is picked, which the core ends at 2 s with a refusal. The check **before** the dialog has no such end: it saves the open note first and waits for that save. If the save never returns (a drive that has gone, a network folder), no dialog comes, nothing is said, and choosing the command again does nothing.
+
+| Time since the command | What shows |
+|---|---|
+| Under 500 ms | Nothing |
+| 500 ms | The strip message `Saving before switching vaults…`, as for the other wait |
+| 2 s | A line in the not-saved line takes its place: `vault not switched yet: still saving <path>` |
+
+**The panel** has the line, then:
+
+> `Serat saves this note before it opens another vault. The save has not finished, so you are still in this vault. If the note is on a removable drive or a network folder, check that it is connected.`
+>
+> `If the save never finishes, copy the text before closing Serat: closing discards it.`
+
+and one button, **`Stay in this vault`**, secondary and at least 24px high. There is no way to switch without the save (architecture.md §3.1.1 item 6).
+
+- **The editor stays writable.** Nothing is read-only before a folder is picked. What is typed meanwhile is saved within the same wait, before the dialog opens.
+- **`Stay in this vault`** ends the switch, not the save: the save goes on, nothing is cancelled or discarded, and no dialog opens when it returns. The line and the panel go, and focus goes to the editor. The note's dirty dot stays until its text is on disk.
+- **Untouched** means that since the command the person has typed nothing, pressed nothing outside this panel and run no other command than `Open vault…`. It decides what may take focus, so that a late answer never takes keys meant for something else.
+
+| Then | Untouched | Otherwise |
+|---|---|---|
+| The line appears (2 s) | The panel opens and takes focus | The line shows in the strip, the panel stays closed, and the line is spoken once |
+| The save succeeds | The line and panel go and the folder dialog opens, as it would have | The line goes, no dialog opens, and the strip message says `<path> is saved now. Choose Open vault… again to switch.` |
+| The save fails | The refusal of *A refused vault switch*, with its line, words and panel | The same line, its panel closed, spoken once |
+
+- **A success before 2 s** opens the dialog as today, whatever was typed.
+- **`Open vault…` chosen again while waiting** shows the line at once, if it is not up, and opens the panel with focus in it. It starts no second save and no second wait.
+- **`Open vault…` chosen after `Stay in this vault`** is a new attempt with the same times, though the earlier save may still be the one being waited for. An answer to the abandoned attempt opens nothing.
+- **In the strip** the line comes after any `last changes lost` line and before the others. While it is the item's only line, the dot is `unsaved-dot` (brass, not yet failed) and the compact form is `Still saving`.
+- **Keyboard and screen reader.** The panel is the refusal's: `role="dialog"`, `aria-modal="false"`, `tabindex="-1"`, named by the line and described by the text. Focus goes to the panel, not the button; `Tab` reaches the button. `Esc` closes the panel only and returns to the editor, and the wait goes on, with the line left in the strip to reopen it. The path follows the file-name rule of `search-panel.md`, *Hits in binaries*. Below `layout.breakpoint-compact` the panel spans the window, wraps and scrolls as the other strip panels do.
+
 ### States (split mode)
 | State | Presentation |
 |---|---|
