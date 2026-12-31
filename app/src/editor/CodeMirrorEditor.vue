@@ -1239,7 +1239,18 @@ async function loadNote(text: string, path: string, baseHash: string): Promise<b
     }
     // A deleted note that could not be recreated is on no disk: leaving it would lose it as surely.
     if (deleted.value && written === false) return false;
-    if (moved && path === old.path) return true; // the buffer is the newer of the two
+    if (moved && path === old.path) {
+      // The same note was saved meanwhile: `text` was read before that, so the buffer is the newer of the two and
+      // stays, with its undo history (#392). What any load clears is cleared.
+      conflict.value = null;
+      deleted.value = false;
+      notice.value = null;
+      comparing.value = null;
+      blocked.value = false;
+      markDirty();
+      void register(old);
+      return true;
+    }
     void props.ipc.noteClosed({ path: old.path, base_hash: old.baseHash }).catch(() => undefined);
   }
   const next = new EditorBuffer(path, text, baseHash);

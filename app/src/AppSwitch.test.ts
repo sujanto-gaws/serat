@@ -6,7 +6,8 @@ import { createPinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 type Reply = (args: never) => unknown;
-const handlers = new Map<string, (e: { payload: unknown }) => void>();
+/** Every listener of each event: the app and the editor both take some. */
+const handlers = new Map<string, Array<(e: { payload: unknown }) => void>>();
 /** How each command is answered; one not named is never answered. */
 let replies: Record<string, Reply> = {};
 const calls: Array<{ cmd: string; args: unknown }> = [];
@@ -26,7 +27,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(async (name: string, handler: (e: { payload: unknown }) => void) => {
     await holdListen;
-    handlers.set(name, handler);
+    handlers.set(name, [...(handlers.get(name) ?? []), handler]);
     return () => undefined;
   }),
 }));
@@ -69,7 +70,7 @@ const idle = async (ms = 1000) => {
 };
 
 async function emit(name: string, payload: unknown): Promise<void> {
-  handlers.get(name)!({ payload });
+  for (const handler of handlers.get(name)!) handler({ payload });
   await idle(0);
 }
 const closing = (attempt = 1) => emit("app://closing", { vault_id: "A", deadline_ms: 2000, attempt });
@@ -434,4 +435,76 @@ it("(9 of the first half) a note reopened while the registration brings newer te
   reread.resolve(file("one"));
   await idle(0);
   expect(editor().getText()).toBe("newer");
+});
+
+// Task #392 (FR-EDT-01, NFR-REL-01): an older text is not installed over a newer one.
+describe("an older text is not installed over a newer one", () => {
+  const openFromTree = async (path = "a.md") => {
+    wrapper.findComponent(FileTree).vm.$emit("open", { path, newTab: false, keepFocus: false });
+    await idle(0);
+  };
+  const undoTyped = async () => {
+    const content = wrapper.find(".cm-editor-host").element.shadowRoot!.querySelector(".cm-content")!;
+    content.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, cancelable: true }));
+    await idle(0);
+  };
+  /** The launch read held back, the note (or another) opened from the tree and typed in meanwhile. */
+  async function lateLaunchRead(path: string, saved: boolean): Promise<void> {
+    const launch = deferred<unknown>();
+    let reads = 0;
+    replies.read_file = (args: never) => {
+      const asked = (args as { path: string }).path;
+      return ++reads === 1 ? launch.promise : Promise.resolve({ ...file("one"), path: asked });
+    };
+    if (!saved) replies.save_patch = () => new Promise(() => {});
+    await start();
+    await openFromTree(path);
+    await type("!");
+    await idle(saved ? 1000 : 0);
+    launch.resolve(file("one"));
+    await idle(0);
+    expect(editor().getText()).toBe("one!");
+    expect(store.openNote).toBe(path);
+    await undoTyped();
+    expect(editor().getText()).toBe("one");
+  }
+
+  it.each([
+    ["saved by then", true],
+    ["not saved by then", false],
+  ])("(1) the launch read returns after the same note was opened and typed in, %s", (_, saved) => lateLaunchRead("a.md", saved));
+
+  it.each([
+    ["saved by then", true],
+    ["not saved by then", false],
+  ])("(2) the same with another note, %s", (_, saved) => lateLaunchRead("b.md", saved));
+
+  it("(3) a removed note is back and a key is typed during the save: the key stays, and saves", async () => {
+    const save = deferred<unknown>();
+    let saves = 0;
+    replies.save_patch = () => (++saves === 1 ? save.promise : Promise.resolve({ ...written, hash: `h${saves}` }));
+    // The read after the save is held back, so that what is seen is what the load itself left.
+    let reads = 0;
+    replies.read_file = () => (++reads < 3 ? Promise.resolve(file("one")) : new Promise(() => {}));
+    await start();
+    await type("!");
+    await emit("note://external-change", { kind: "deleted", path: "a.md", vault_id: "A" });
+    await openFromTree();
+    await type("?");
+    save.resolve(written);
+    await idle();
+    expect(editor().getText()).toBe("one!?");
+    await type("#");
+    await idle();
+    expect(sent("save_patch").map((a) => a.base_hash)).toEqual(["h0", "h1", "h2"]);
+    expect(at("keep-mine").exists()).toBe(false);
+  });
+
+  it("(4) nothing unsaved and newer text on disk: installed, as before", async () => {
+    let reads = 0;
+    replies.read_file = () => Promise.resolve(++reads === 1 ? file("one") : file("newer", "h9"));
+    await start();
+    await openFromTree();
+    expect(editor().getText()).toBe("newer");
+  });
 });
