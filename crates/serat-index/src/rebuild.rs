@@ -135,7 +135,16 @@ pub fn rebuild_with_queue_depth(
     // Task #154: the writer lock first, before any file is touched, so a rebuild can
     // never delete the files a writer in another process has mapped.
     let lock = crate::lock::IndexLock::acquire(index_dir)?;
-    rebuild_locked(source, parser, vault_root, index_dir, queue_depth, &lock)
+    let removal = Removal::take(&index_path(index_dir), crate::in_use::LIMIT)?;
+    rebuild_locked(
+        source,
+        parser,
+        vault_root,
+        index_dir,
+        queue_depth,
+        &lock,
+        removal,
+    )
 }
 
 /// [`rebuild_with_queue_depth`] for a caller that already holds the index's writer lock
@@ -148,6 +157,7 @@ pub(crate) fn rebuild_locked(
     index_dir: &Path,
     queue_depth: usize,
     _lock: &crate::lock::IndexLock,
+    removal: Removal,
 ) -> Result<RebuildReport, IndexError> {
     let path = index_path(index_dir);
 
@@ -155,8 +165,7 @@ pub(crate) fn rebuild_locked(
     // reconciled. Deleting the WAL and shared-memory files too, because leaving them
     // beside a new database is how a rebuild inherits the state it was meant to
     // discard.
-    // The writer is gone; readers may not be (task #389).
-    let removal = Removal::take(&path, crate::in_use::LIMIT)?;
+    // `removal` says nobody reads them, and the writer is gone (task #389).
     for suffix in ["", "-wal", "-shm"] {
         let victim = path.with_file_name(format!("index.db{suffix}"));
         if victim.exists() {
@@ -165,7 +174,6 @@ pub(crate) fn rebuild_locked(
             })?;
         }
     }
-    drop(removal);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|err| IndexError::Corrupt {
             message: format!("could not create {}: {err}", parent.display()),
@@ -174,6 +182,8 @@ pub(crate) fn rebuild_locked(
 
     let conn = schema::open(&path)?;
     schema::bootstrap_if_empty(&conn)?;
+    // Readers are let in once there is a database for them.
+    drop(removal);
     let actor = IndexActor::with_capacity(conn, queue_depth);
     let writer = actor.handle();
 

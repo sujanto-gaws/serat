@@ -20,8 +20,9 @@ use std::time::{Duration, Instant};
 use rusqlite::Connection;
 use serat_core::IndexError;
 
-/// How long a rebuild waits for the readers. A search is superseded and a query is held
-/// to its time budget, so only a fault keeps one longer.
+/// How long a rebuild waits for the readers. Nobody keeps a connection while reading a
+/// vault file, a search is superseded and a query is held to its time budget. The one
+/// holder for longer is the FTS probe of a `--bench-save-list` run.
 pub(crate) const LIMIT: Duration = Duration::from_secs(10);
 
 #[derive(Default)]

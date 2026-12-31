@@ -243,3 +243,113 @@ fn the_replaced_handles_writer_is_waited_for() {
     rebuild.join().expect("join").expect("rebuild");
     drop(keep);
 }
+
+#[test]
+fn the_fts_probe_is_waited_for() {
+    let (dir, db) = built();
+    let probe = crate::FtsProbe::open(dir.path()).expect("probe");
+    waits_for("fts probe", dir.path(), &db, probe, drop);
+}
+
+/// Claims nothing, so the queue only reads the index.
+struct NoExtractor;
+
+impl serat_core::AssetExtractor for NoExtractor {
+    fn claims(&self, _: &str) -> Option<serat_core::ExtractorVersion> {
+        None
+    }
+
+    fn extract(&self, _: &VaultPath, _: serat_core::ContentHash) -> serat_core::ExtractionOutcome {
+        serat_core::ExtractionOutcome::Unavailable
+    }
+
+    fn is_current(&self, _: &str, _: serat_core::ContentHash) -> bool {
+        true
+    }
+}
+
+#[test]
+fn the_extraction_queues_read_is_waited_for() {
+    let (dir, db) = built();
+    let handle = crate::IndexHandle::open(dir.path()).expect("open");
+    let (reached, release) = pause_next(&db);
+    let queue = crate::ExtractionQueue::start(
+        dir.path(),
+        handle.writer(),
+        Arc::new(NoExtractor),
+        crate::QueueOptions::default(),
+    )
+    .expect("queue");
+    reached
+        .recv_timeout(Duration::from_secs(10))
+        .expect("no lease was taken");
+    drop(handle);
+    waits_for("extraction queue", dir.path(), &db, queue, |queue| {
+        drop(release);
+        queue.shutdown();
+    });
+}
+
+/// The wait is given up before anything is stopped, so the old handle serves on. This
+/// takes the whole [`super::LIMIT`].
+#[test]
+fn a_rebuild_that_gives_up_hands_the_old_handle_back() {
+    let (dir, db) = built();
+    let handle = crate::IndexHandle::open(dir.path()).expect("open");
+    let held = Lease::take(&db).expect("lease");
+    let failed = handle
+        .rebuild_in_place(&|| {}, &Empty, &NoParser, dir.path())
+        .expect_err("a reader was there");
+    assert!(
+        matches!(failed.error, IndexError::Io { .. }),
+        "{:?}",
+        failed.error
+    );
+    let mut handle = *failed.kept.expect("the old handle");
+    serat_core::IndexWriter::flush(&handle.writer()).expect("the writer still runs");
+    drop(held);
+    handle.distrust();
+    handle.close().expect("close");
+    let next = crate::IndexHandle::open(dir.path()).expect("reopen");
+    assert!(next.opened_after_unclean_shutdown(), "marked clean");
+    let (next, _) = next
+        .rebuild_in_place(&|| {}, &Empty, &NoParser, dir.path())
+        .expect("rebuild");
+    next.close().expect("close");
+    let last = crate::IndexHandle::open(dir.path()).expect("reopen");
+    assert!(!last.opened_after_unclean_shutdown());
+}
+
+/// Says of every file it is asked for whether the index could be removed just then.
+struct Probing {
+    db: PathBuf,
+    free: Mutex<Vec<bool>>,
+}
+
+impl NoteSource for Probing {
+    fn entries(&self) -> Result<Vec<SourceEntry>, VaultError> {
+        Ok(Vec::new())
+    }
+
+    fn load(&self, path: &VaultPath) -> Result<LoadedNote, VaultError> {
+        let free = Removal::take(&self.db, Duration::ZERO).is_ok();
+        self.free.lock().expect("lock").push(free);
+        Empty.load(path)
+    }
+}
+
+#[test]
+fn a_round_holds_no_connection_while_it_reads_files() {
+    let (dir, db) = built();
+    let handle = crate::IndexHandle::open(dir.path()).expect("open");
+    let source = Probing {
+        db,
+        free: Mutex::new(Vec::new()),
+    };
+    let paths = ["a.md", "b.md"].map(|p| VaultPath::new(p).expect("path"));
+    crate::external::Reconciler::new(&handle)
+        .index_paths(&source, &NoParser, &|_, _| false, &paths)
+        .expect("round");
+    assert_eq!(*source.free.lock().expect("lock"), [true, true]);
+    handle.close().expect("close");
+}

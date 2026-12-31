@@ -19,6 +19,8 @@ use rusqlite::{Connection, OpenFlags};
 use crate::index_path;
 
 /// A read-only connection that counts `blocks_fts` segments.
+///
+/// It is held for a whole `--bench-save-list` run, so a rebuild fails during one.
 #[derive(Debug)]
 pub struct FtsProbe {
     conn: Connection,

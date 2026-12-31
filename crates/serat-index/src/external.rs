@@ -222,12 +222,19 @@ impl Reconciler {
         // a catch-up is not an FR-VLT-04 round.
         let _busy = self.health.busy_guard();
         self.health.set_round_phase(RoundPhase::Lookup);
-        let reader = self.reader()?;
+        // Everything the round needs from the index, read and closed before the first
+        // file: a read can take seconds, and a rebuild waits for the connection (#389).
+        let looked_up = {
+            let reader = self.reader()?;
+            paths
+                .iter()
+                .map(|path| Ok((row(&reader, path)?, descendants(&reader, path.as_str())?)))
+                .collect::<Result<Vec<_>, IndexError>>()?
+        };
         let mut flushed = 0;
-        for path in paths {
+        for (path, (known, mut gone)) in paths.iter().zip(looked_up) {
             self.pace(&outcome, &mut flushed)?;
             self.health.set_round_phase(RoundPhase::Lookup);
-            let known = row(&reader, path)?;
             match self.submit(source, parser, path, known.as_ref(), Some(is_echo))? {
                 Step::Gone { not_found: false } => {
                     // It exists and cannot be read now (permissions, a sharing
@@ -239,7 +246,6 @@ impl Reconciler {
                     // The path itself, and everything beneath it: a directory that
                     // was deleted or renamed away arrives here as the path of the
                     // directory, which the index knows only by its children.
-                    let mut gone = descendants(&reader, path.as_str())?;
                     if known.is_some() {
                         gone.push(path.clone());
                     }
