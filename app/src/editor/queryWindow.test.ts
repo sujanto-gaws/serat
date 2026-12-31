@@ -135,9 +135,9 @@ describe("a long query table", () => {
 
   it("moves the focus over rows not drawn, with one tab stop", async () => {
     // It waits on nothing: the timers are fake and each key press is handled before `press` returns. Its cost is
-    // the presses, each of which walks every row of the answer: over a second of processor time, which on a
-    // loaded machine passed Vitest's 5 s (#377). So the limit below only bounds a hang. 101 rows are still
-    // windowed, and row 40 is past what is drawn at first.
+    // the presses, over a second of processor time, which on a loaded machine passed Vitest's 5 s (#377). Most
+    // of it is fixed per press; walking the rows of the answer is about a third at 101 rows. So the limit below
+    // only bounds a hang. 101 rows are still windowed, and row 40 is past what is drawn at first.
     const { block, lines } = await open(answer(101));
     expect(lines()).not.toContain(40);
     block().querySelector<HTMLElement>("tbody tr[data-line] td")!.focus();
