@@ -27,7 +27,7 @@
   load-bearing, and task #98/#102's history for the CSP finding.
 -->
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onErrorCaptured, onMounted, ref, shallowRef, watch } from "vue";
 
 import { isolateHistory, redo, undo } from "@codemirror/commands";
 import { ChangeSet, Compartment, EditorState, type Extension, Prec, type Text, Transaction } from "@codemirror/state";
@@ -232,6 +232,26 @@ const notice = ref<string | null>(null);
 const minimised = ref(false);
 /** The in-place diff (the "Comparing" state of external-change-notice.md). */
 const comparing = ref<{ path: string; mine: string; disk: string; resolvable: boolean } | null>(null);
+const compareView = ref<InstanceType<typeof ExternalCompare> | null>(null);
+/* What the compare view lies over is `inert` while it does (#422): no key, Tab or paste reaches a note nobody
+   sees, nor the notice's buttons under the view. It follows `comparing`, so what closes the view lifts it; a view
+   that could not be drawn leaves `comparing` set, and the hook below clears it. */
+const underCompare = computed(() => (comparing.value ? true : undefined));
+// A view that failed to draw is a comment node in the page: nothing is covering the note, and nothing would take
+// Esc. A choice that throws leaves the view drawn, and it stays.
+onErrorCaptured(() => {
+  void nextTick(() => {
+    if (comparing.value && !(compareView.value?.$el instanceof HTMLElement)) comparing.value = null;
+  });
+});
+// The view gone, however it went: keys that were in it go back to the note, caret and selection as they were.
+watch(comparing, async (now, was) => {
+  if (now || !was) return;
+  const at = document.activeElement; // asked before the view is taken out of the page
+  if (at && at !== document.body && !(compareView.value?.$el as HTMLElement | undefined)?.contains(at)) return;
+  await nextTick(); // the note takes no focus until it is no longer inert
+  view?.focus();
+});
 /** A refused save that nothing explains: `request_external_diff` itself failed. */
 const blocked = ref(false);
 let noticeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -508,7 +528,7 @@ async function compareExternal(): Promise<void> {
   if (!c || b !== buffer || !view) return;
   conflict.value = c;
   const disk = await diskTextFor(b, c);
-  if (!disk) return;
+  if (!disk || b !== buffer || !view) return;
   const mine = view.state.doc.toString();
   emit("compare-external", { path: b.path, mine, disk: disk.text });
   comparing.value = { path: b.path, mine, disk: disk.text, resolvable: true };
@@ -1178,12 +1198,13 @@ defineExpose({
 
 <template>
   <div class="serat-editor-surface" data-testid="serat-editor">
-    <div ref="host" class="cm-editor-host"></div>
+    <div ref="host" class="cm-editor-host" :inert="underCompare"></div>
     <div
       v-if="conflict && !minimised"
       class="serat-external-notice"
       role="status"
       tabindex="0"
+      :inert="underCompare"
       data-testid="external-conflict"
       @keydown.esc.stop.prevent="minimised = true"
     >
@@ -1196,6 +1217,7 @@ defineExpose({
       v-else-if="conflict"
       type="button"
       class="serat-external-dot"
+      :inert="underCompare"
       title="External change pending \u2014 click to review"
       aria-label="External change pending \u2014 click to review"
       data-testid="external-dot"
@@ -1203,6 +1225,7 @@ defineExpose({
     ></button>
     <div v-else-if="notice" class="serat-external-notice" role="status" data-testid="external-notice">{{ notice }}</div>
     <ExternalCompare
+      ref="compareView"
       v-if="comparing"
       :path="comparing.path"
       :mine="comparing.mine"
@@ -1215,6 +1238,7 @@ defineExpose({
     <Preview
       v-if="!livePreview"
       class="serat-editor-split-preview"
+      :inert="underCompare"
       :source="previewSource"
       :embeds="previewEmbeds"
       @wikilink-click="(t) => emit('wikilink-click', t)"
