@@ -10,7 +10,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { seratMarkdown } from "@/editor/markdownLanguage";
-import { MAX_SECTION_OPENERS, seratInlineSyntax } from "@/editor/mdExtensions";
+import { MAX_SECTION_MARKS, MAX_SECTION_OPENERS, seratInlineSyntax } from "@/editor/mdExtensions";
 import { calloutFences } from "@/editor/queryBlock";
 
 const guarded = seratMarkdown().language.parser as MarkdownParser;
@@ -52,8 +52,8 @@ describe("a section that is parsed as before", () => {
     ["the shared corpus", corpus()],
     ["a 5,000-line note", [longNote, longNote.replaceAll("\n", "\n\n")]],
     ["2,000 wikilinks in one paragraph", [lines((i) => `see [[Note ${i}]] and ![[pic ${i}.png]] [^${i}]`, 2000)]],
-    ["a long dump of snake_case and sums", [lines((i) => `let a_${i}_b = c * d_ - 2 * e;`, 2000)]],
-    ["exactly the limit", [`${"**a ".repeat(MAX_SECTION_OPENERS)}b${" a**".repeat(MAX_SECTION_OPENERS)}`]],
+    ["a long dump of snake_case and sums", [lines((i) => `let a_${i}_b = c * d_ - 2 * e;`, 1000)]],
+    ["exactly the limit", [`${"**a ".repeat(MAX_SECTION_OPENERS)}b${" a**".repeat(MAX_SECTION_OPENERS)}`, `${"a* ".repeat(MAX_SECTION_MARKS)}b`]],
   ])("%s", (_, texts) => {
     expect(texts.length).toBeGreaterThan(0);
     for (const text of texts) expect(nodes(guarded, text)).toBe(nodes(unguarded, text));
@@ -68,6 +68,9 @@ describe("a section too deep to parse", () => {
     ["images", `${"![".repeat(n)}b${"](u)".repeat(n)}`],
     ["links in emphasis", `${"*[a ".repeat(n)}b${"](u)*".repeat(n)}`],
     ["strikethrough", `${"~~a ".repeat(n)}b${" a~~".repeat(n)}`],
+    ["one run of stars on each side", `${"*".repeat(40_000)}a${"*".repeat(40_000)}`],
+    ["closing marks alone", "a* ".repeat(20_000)],
+    ["brackets that close nothing", "a` ] ".repeat(MAX_SECTION_MARKS + 1)],
     ["bold behind wikilink aliases", `${"[[x|**a ]] ".repeat(n)}b${" a**".repeat(n)}`],
   ])("is plain text: %s", (_, section) => {
     const text = `# Title\n\n${section}\n\n*after*`;
@@ -85,4 +88,27 @@ describe("fences of a deeply nested callout", () => {
     const tree = ensureSyntaxTree(state, text.length, 60_000)!;
     expect(calloutFences(state, tree.topNode.firstChild!).map((f) => f.text.trim())).toEqual(["TABLE a"]);
   }, 60_000);
+});
+
+describe("the limits", () => {
+  const plain = (text: string) => nodes(guarded, text).split("\n").length === 2; // Document and Paragraph
+
+  it("counts a run of stars as half its length", () => {
+    const run = (n: number) => `${"x".repeat(1000)} ${"*".repeat(n)}a`;
+    expect(nodes(guarded, `${run(2 * MAX_SECTION_OPENERS - 2)} *b*`)).toContain("Emphasis");
+    expect(plain(`${run(2 * MAX_SECTION_OPENERS + 1)} *b*`)).toBe(true);
+  });
+
+  it("counts closing marks and ] apart from the openers", () => {
+    expect(plain(`${"a* ".repeat(MAX_SECTION_MARKS - 1)}*b*`)).toBe(true);
+    expect(nodes(guarded, `${"a* ".repeat(MAX_SECTION_MARKS - 2)}*b*`)).toContain("Emphasis");
+  });
+
+  it("a long run that opens nothing costs no more than it is long", () => {
+    for (const mark of ["*", "~"]) {
+      const before = performance.now();
+      guarded.parse(`a ${mark.repeat(200_000)} x`);
+      expect(performance.now() - before, mark).toBeLessThan(2000);
+    }
+  }, 30_000);
 });

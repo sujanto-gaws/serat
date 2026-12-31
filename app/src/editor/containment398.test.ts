@@ -1,6 +1,7 @@
 // #398 (NFR-REL-01, FR-EDT-01; ADR-0016): a throw in the editor that is not the parser's never leaves one note on
 // screen with another's buffer, or text on screen that no save will carry.
 
+import { redoDepth, undo, undoDepth } from "@codemirror/commands";
 import { StateEffect, StateField } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType } from "@codemirror/view";
 import { mount } from "@vue/test-utils";
@@ -12,11 +13,15 @@ import type { FileWritten } from "@/ipc/generated/FileWritten";
 import type { Patch } from "@/ipc/generated/Patch";
 import type { LinkIpcAdapter } from "@/ipc/linkAdapter";
 
+/** How often the full layout was tried on a text it fails on. */
+const attempts = vi.hoisted(() => ({ count: 0 }));
+
 vi.mock("@/editor/links", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/editor/links")>();
   const { StateField } = await import("@codemirror/state");
   const failing = StateField.define({
     create(state) {
+      if (state.doc.toString().includes("BOOM398")) attempts.count += 1;
       if (state.doc.toString().includes("BOOM398")) throw new Error("stub, #398");
       return 0;
     },
@@ -59,7 +64,9 @@ function harness() {
   const host = wrapper.find(".cm-editor-host").element as HTMLElement;
   const view = EditorView.findFromDOM(host.shadowRoot!.querySelector(".cm-content") as HTMLElement)!;
   const api = wrapper.vm as unknown as { loadNote(t: string, p: string, h: string): Promise<boolean>; triggerSave(): Promise<unknown> };
-  return { view, api, saved };
+  /** What the editor last said of the plain line. */
+  const told = () => (wrapper.emitted("plain-text")?.at(-1) as [{ shown: boolean; opening: number }] | undefined)?.[0];
+  return { wrapper, view, api, saved, told };
 }
 
 beforeEach(() => void vi.spyOn(console, "warn").mockImplementation(() => undefined));
@@ -104,5 +111,106 @@ describe("#398: a throw that is not the parser's", () => {
     await api.triggerSave();
     expect(view.state.doc.toString()).toBe("ZZYalpha\n");
     expect(typed(saved)).toEqual([["a.md", ["ZZY"]]]);
+  });
+});
+
+describe("#398 round 2", () => {
+  class Failing extends WidgetType {
+    toDOM(): HTMLElement {
+      throw new Error("stub, #398");
+    }
+  }
+  const drawFails = () =>
+    StateEffect.appendConfig.of(
+      StateField.define({
+        create: () => Decoration.set([Decoration.widget({ widget: new Failing() }).range(0)]),
+        update: (value, tr) => value.map(tr.changes),
+        provide: (field) => EditorView.decorations.from(field),
+      }),
+    );
+  const type = (view: EditorView, from: number, insert: string) =>
+    view.dispatch({ changes: { from, insert }, selection: { anchor: from + insert.length }, userEvent: "input.type" });
+
+  it("a draw that fails keeps the selection and the undo history", async () => {
+    const { view, api } = harness();
+    await api.loadNote("alpha\n", "a.md", "h");
+    type(view, 0, "one ");
+    view.dispatch({ effects: drawFails() });
+    view.dispatch({ changes: { from: 10, insert: "two" }, userEvent: "input.paste" });
+    expect(view.state.selection.main.head).toBe(4);
+    expect(undoDepth(view.state)).toBeGreaterThan(0);
+    while (undo(view)) continue;
+    expect(view.state.doc.toString()).toBe("alpha\n");
+    expect(redoDepth(view.state)).toBeGreaterThan(0);
+  });
+
+  it("a new state that cannot be computed keeps what was typed, and saves it", async () => {
+    const { view, api, saved, told } = harness();
+    await api.loadNote("alpha\n", "a.md", "h");
+    const failing = StateField.define({
+      create: () => 0,
+      update: (value, tr) => {
+        if (tr.newDoc.toString().includes("QQ")) throw new Error("stub, #398");
+        return value;
+      },
+    });
+    view.dispatch({ effects: StateEffect.appendConfig.of(failing) });
+    type(view, 5, " QQ");
+    expect(view.state.doc.toString()).toBe("alpha QQ\n");
+    expect(view.state.selection.main.head).toBe(8);
+    expect(told()?.shown).toBe(true);
+    await api.triggerSave();
+    expect(typed(saved)).toEqual([["a.md", [" QQ"]]]);
+    undo(view);
+    expect(view.state.doc.toString()).toBe("alpha\n");
+  });
+
+  it("tries the full layout again after a pause, not on a key press and not twice on one text", async () => {
+    vi.useFakeTimers();
+    try {
+      const { view, api, told } = harness();
+      attempts.count = 0;
+      await api.loadNote("BOOM398\n", "a.md", "h");
+      expect(told()?.shown).toBe(true);
+      const opening = told()!.opening;
+      expect(attempts.count).toBe(1);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(attempts.count).toBe(1); // the same text
+
+      type(view, 0, "x");
+      type(view, 1, "y");
+      expect(attempts.count).toBe(1); // nothing on a key press
+      await vi.advanceTimersByTimeAsync(1100);
+      expect(attempts.count).toBe(2); // once, after the pause
+      expect(told()?.shown).toBe(true);
+
+      view.dispatch({ changes: { from: 2, to: 9 }, userEvent: "delete" });
+      view.dispatch({ selection: { anchor: 1 } });
+      await vi.advanceTimersByTimeAsync(1100);
+      expect(told()).toEqual({ shown: false, opening });
+      expect(view.state.selection.main.head).toBe(1);
+      expect(undoDepth(view.state)).toBeGreaterThan(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("tries again when live preview is switched on", async () => {
+    const { view, api, told, wrapper } = harness();
+    await api.loadNote("BOOM398\n", "a.md", "h");
+    await wrapper.setProps({ livePreview: false });
+    view.dispatch({ changes: { from: 0, to: 7, insert: "fine" } });
+    expect(told()?.shown).toBe(true);
+    await wrapper.setProps({ livePreview: true });
+    expect(told()?.shown).toBe(false);
+  });
+
+  it("another note is a new opening, without the line", async () => {
+    const { api, told } = harness();
+    await api.loadNote("BOOM398\n", "a.md", "h");
+    const first = told()!.opening;
+    await api.loadNote("fine\n", "b.md", "h");
+    expect(told()!.shown).toBe(false);
+    expect(told()!.opening).toBeGreaterThan(first);
   });
 });

@@ -5,7 +5,9 @@
 
 import { syntaxTree } from "@codemirror/language";
 import { type EditorState, Facet, type Range, StateEffect } from "@codemirror/state";
-import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType } from "@codemirror/view";
+import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, } from "@codemirror/view";
+
+import { SafeWidget } from "@/editor/safeWidget";
 import type { SyntaxNode } from "@lezer/common";
 
 import { cellFullText } from "@/editor/queryCellBox";
@@ -196,7 +198,7 @@ function refineCards(view: HTMLElement, rows: number): void {
 const unsubscribers = new WeakMap<HTMLElement, () => void>();
 const focusers = new WeakMap<HTMLElement, () => void>();
 
-export class QueryWidget extends WidgetType {
+export class QueryWidget extends SafeWidget {
   constructor(
     private readonly host: QueryHost,
     private readonly text: string,
@@ -211,7 +213,11 @@ export class QueryWidget extends WidgetType {
     return this.text === other.text && this.path === other.path && this.host === other.host && this.nested === other.nested;
   }
 
-  toDOM(view: EditorView): HTMLElement {
+  protected get asText(): string {
+    return this.text;
+  }
+
+  protected draw(view: EditorView): HTMLElement {
     const root = document.createElement("div");
     root.className = this.nested ? "serat-query serat-query-nested" : "serat-query";
     root.setAttribute("role", "group");
@@ -400,7 +406,7 @@ export class QueryWidget extends WidgetType {
     return root;
   }
 
-  destroy(dom: HTMLElement): void {
+  protected override release(dom: HTMLElement): void {
     unsubscribers.get(dom)?.();
     unsubscribers.delete(dom);
     focusers.delete(dom);

@@ -26,26 +26,36 @@ const CH_CARET = 94; // '^'
 const CH_EQUALS = 61; // '='
 
 /**
- * A section (a paragraph, heading or table cell) with more openers than this is left as plain text (#398;
- * NFR-REL-01, FR-EDT-01): @lezer/markdown builds nested emphasis, links and images by recursion, and a few
- * thousand levels overflow the stack, after which typed text is not saved, or lands in another file. Openers
- * bound the depth. Measured only in Node, which overflows at about 3,000; not yet in the webviews.
+ * The limits past which a section (a paragraph, heading or table cell) is left as plain text in the editor (#398;
+ * NFR-REL-01, NFR-PRF-02; architecture.md §9.3). @lezer/markdown builds nested emphasis, links and images by
+ * recursion, and a few thousand levels overflow the stack; openers bound the depth. Closing marks cost it time
+ * that grows with their square. How deep a stack goes varies with the engine and what is on it already (Node
+ * failed from about 3,000 levels in one run and parsed 10,000 in another); the webviews are not measured.
  */
 export const MAX_SECTION_OPENERS = 1000;
+export const MAX_SECTION_MARKS = 5000;
 
 /** A run that may open emphasis or strikethrough (one that a space follows cannot, nor `_` inside a word), a
- * `[`, or a link that the parsers below take whole, so that its brackets never nest. */
-const OPENER = /\[\[[^[\]\n]*\]\]|\[\^[^\s[\]]+\]|\[|\*+(?=[^\s*])|(?<![\p{L}\p{N}_])_+(?=[^\s_])|~~+(?=[^\s~])/gu;
+ * `[`, or a link that the parsers below take whole, so that its brackets never nest. A run is matched from its
+ * start only, else a long run that fails is tried again from each of its marks. */
+const OPENER = /\[\[[^[\]\n]*\]\]|\[\^[^\s[\]]+\]|\[|(?<!\*)\*+(?=[^\s*])|(?<![\p{L}\p{N}_])_+(?=[^\s_])|(?<!~)~~+(?=[^\s~])/gu;
+/** A link that the parsers below take whole: its brackets never reach @lezer/markdown's own search for them. */
+const WHOLE = /(?<!\\)(?:\[\[[^[\]\n]+\]\]|\[\^[^\s[\]]+\])/g;
+/** A run of delimiters, opening or closing, or a `]`. */
+const MARK = /\*+|_+|~+|\]/g;
 
-function tooDeepToParse(text: string): boolean {
+function tooMuchToParse(text: string): boolean {
   if (text.length <= MAX_SECTION_OPENERS) return false;
-  let count = 0;
+  let openers = 0;
   for (const [found] of text.matchAll(OPENER)) {
-    const whole = found.length > 1 && found[0] === "[";
-    if (!whole) count += 1;
-    else count += found.split(/[*_~]/).length - 1; // what is inside still counts
-    if (count > MAX_SECTION_OPENERS) return true;
+    // Two marks of a run make one level. A link taken whole is none, but the marks inside it still count.
+    if (found === "[") openers += 1;
+    else if (found.startsWith("[")) openers += found.split(/[*_~]/).length - 1;
+    else openers += Math.ceil(found.length / 2);
+    if (openers > MAX_SECTION_OPENERS) return true;
   }
+  let marks = 0;
+  for (const _ of text.replace(WHOLE, " ").matchAll(MARK)) if (++marks > MAX_SECTION_MARKS) return true;
   return false;
 }
 
@@ -54,7 +64,7 @@ const depthGuard: InlineParser = {
   name: "SeratDepthGuard",
   before: "Escape",
   parse(cx: InlineContext, _next: number, pos: number): number {
-    return pos === cx.offset && tooDeepToParse(cx.text) ? cx.end : -1;
+    return pos === cx.offset && tooMuchToParse(cx.text) ? cx.end : -1;
   },
 };
 

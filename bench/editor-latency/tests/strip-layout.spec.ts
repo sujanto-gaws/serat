@@ -15,8 +15,8 @@ const ORIGIN = "http://serat.test";
  * than one page holds. `notsaved`: the same, the write failing on
  * I/O. `clean`: index ready and the theme. `off`: `all` with the index unavailable (#394). `unread`: `all` with notes
  * Serat could not read as well (#402); `query`: a note with a query result. `bom`: a note that starts with a byte
- * order mark, whose saves succeed (#428). */
-type Scenario = "all" | "paged" | "notsaved" | "clean" | "off" | "unread" | "query" | "rows" | "bom";
+ * order mark, whose saves succeed (#428). `tables`: a note with a table at its top and one far below (#398). */
+type Scenario = "all" | "paged" | "notsaved" | "clean" | "off" | "unread" | "query" | "rows" | "bom" | "tables";
 
 /** Runs in the page before the bundle: the backend, as far as the strip needs it. */
 function mock(scenario: Scenario): void {
@@ -82,6 +82,11 @@ function mock(scenario: Scenario): void {
     Object.assign(answers.read_file as object, { text: 'line 1\n\n```sq\ntable owner from "bench"\n```\n\nline 2\n' });
   }
   if (scenario === "bom") Object.assign(answers.read_file as object, { text: "\uFEFF# Title\n\nbody\n" });
+  if (scenario === "tables") {
+    const table = (cell: string) => `| a | b |\n| - | - |\n| ${cell} | y |\n`;
+    const filler = Array.from({ length: 300 }, (_, i) => `line ${i}\n`).join("\n");
+    Object.assign(answers.read_file as object, { text: `first\n\n${table("near")}\n${filler}\n${table("far")}\nafter\n` });
+  }
   let id = 0;
   const callbacks = new Map<number, (event: unknown) => void>();
   const listeners = new Map<string, number[]>();
@@ -1964,3 +1969,23 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(view).toHaveCSS("outline-offset", "-2px");
   });
 }
+
+// #398 (NFR-REL-01): CodeMirror draws widgets in its own measure step after a scroll. A widget that throws there
+// left the view half built, and what was typed next was saved at another place in the note.
+test("a block that cannot be drawn while scrolling: the keys still go in at the caret", async ({ page }) => {
+  await open(page, "tables", 1280);
+  await expect(page.locator(".serat-table-widget")).toHaveCount(1); // the far table is not drawn yet
+  const run = (body: string) =>
+    page.evaluate(
+      `(() => { const view = document.querySelector(".cm-editor-host").shadowRoot.querySelector(".cm-content").cmTile.root.view; ${body} })()`,
+    );
+  await run(`const near = view.contentDOM.querySelector(".serat-table-widget");
+    Object.getPrototypeOf(near.cmTile.widget).draw = () => { throw new Error("stub, #398"); };
+    view.focus(); view.dispatch({ selection: { anchor: 0 } });`);
+  await run(`view.scrollDOM.scrollTop = view.lineBlockAt(view.state.doc.toString().indexOf("far")).top - 100;`);
+  await expect(page.locator(".serat-undrawn")).toContainText("| far | y |");
+  const first = await run(`return view.state.doc.line(1).text;`);
+  await page.keyboard.type("ZQXW");
+  expect(await run(`return view.state.doc.line(1).text;`)).toBe(`ZQXW${first}`);
+  await expect(page.getByTestId("plain-text-note")).toHaveCount(0);
+});

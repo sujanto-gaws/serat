@@ -29,12 +29,15 @@
 
 import { commonmarkLanguage, deleteMarkupBackward, insertNewlineContinueMarkup } from "@codemirror/lang-markdown";
 import { Language, LanguageSupport } from "@codemirror/language";
-import { Tree } from "@lezer/common";
+import { NodeProp, Tree } from "@lezer/common";
 import { GFM, type MarkdownConfig, type MarkdownParser } from "@lezer/markdown";
 
 import { seratInlineSyntax } from "@/editor/mdExtensions";
 
 export { deleteMarkupBackward, insertNewlineContinueMarkup };
+
+/** Set on the tree of a parse that failed: the whole text shows as plain (#398). */
+export const unparsed = new NodeProp<boolean>({ perNode: true });
 
 /**
  * A parse that throws answers with an empty document: the text shows as plain, and every keystroke is still
@@ -51,7 +54,7 @@ const neverThrows: MarkdownConfig = {
         const from = ranges[0]!.from;
         const to = inner.stoppedAt ?? ranges[ranges.length - 1]!.to;
         const document = (commonmarkLanguage.parser as MarkdownParser).nodeSet.types.find((t) => t.name === "Document")!;
-        return new Tree(document, [], [], Math.max(0, to - from));
+        return new Tree(document, [], [], Math.max(0, to - from), [[unparsed, true]]);
       }
     },
     get parsedPos() {

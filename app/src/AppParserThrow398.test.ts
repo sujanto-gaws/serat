@@ -8,12 +8,12 @@
 // work, and with the marker. The marker stands for any throw of the parser; the cases at real depth are kept
 // from it by the parser's depth guard and the loop in calloutFences.
 //
-// Not modelled here: the parser throwing in CodeMirror's background parse, below the first screen. In the app
-// the next keystroke then throws as it does in the "typed" scenario.
 
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { createPinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { ensureSyntaxTree } from "@codemirror/language";
 
 import type { Patch } from "@/ipc/generated/Patch";
 
@@ -211,6 +211,22 @@ describe("#398: the parser throws (NFR-REL-01, FR-EDT-01)", () => {
     it(`control, no throw: ${name}`, () => scenario(CALM));
     it(name, () => scenario(MARK));
   }
+});
+
+describe("#398: the parser throws far below the first screen, in the background parse", () => {
+  it("typed text is saved, and the note says that it is plain", async () => {
+    const note = `${"ordinary words\n\n".repeat(4000)}${MARK} last\n`;
+    disk.set("a.md", note);
+    await open("a.md");
+    const line = () => wrapper.find('[data-testid="plain-text-note"]');
+    ensureSyntaxTree(editor().getView().state, note.length, 10_000);
+    editor().getView().dispatch({ changes: { from: 0, insert: "ZZ" } });
+    ensureSyntaxTree(editor().getView().state, note.length + 2, 10_000);
+    editor().getView().dispatch({ selection: { anchor: 1 } });
+    await save();
+    expect(disk.get("a.md")).toBe(`ZZ${note}`);
+    expect(line().exists()).toBe(true);
+  }, DEADLINE_MS);
 });
 
 describe("#398: real nesting depth", () => {
