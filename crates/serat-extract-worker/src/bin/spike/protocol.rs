@@ -124,6 +124,22 @@ fn serve(mode: &str, format: Format, dir: &Path) -> io::Result<ExitCode> {
         "crash-early" => std::process::abort(),
         "early-block" => say(&Message::Block(block(format, 1, "early".to_owned())))?,
         "unconfinable" => return fail(FailureKind::ConfinementUnavailable),
+        // Too long, and naming a folder of this machine.
+        "unconfinable-path" => {
+            say(&Message::Failed {
+                kind: FailureKind::ConfinementUnavailable,
+                detail: format!("no rule for {}{}", dir.display(), "\u{e9}".repeat(600)),
+            })?;
+            return Ok(ExitCode::from(EXIT_FAILED as u8));
+        }
+        // Too long, and naming no path.
+        "unconfinable-long" => {
+            say(&Message::Failed {
+                kind: FailureKind::ConfinementUnavailable,
+                detail: format!("x{}", "\u{e9}".repeat(600)),
+            })?;
+            return Ok(ExitCode::from(EXIT_FAILED as u8));
+        }
         "slow-hello" => std::thread::sleep(Duration::from_millis(500)),
         // Stays unconfined, so it can record how much it was sent.
         "link-only" | "wrong-protocol" | "wrong-extractor" => {
@@ -171,6 +187,10 @@ fn serve(mode: &str, format: Format, dir: &Path) -> io::Result<ExitCode> {
         "sigsys" => forbidden(),
         "crash" => std::process::abort(),
         "hang" => hang(),
+        "allocate" => {
+            let cap = usize::try_from(request.limits.memory_bytes).unwrap_or(usize::MAX);
+            std::hint::black_box(vec![1u8; cap]);
+        }
         "garbage" => {
             io::stdout().write_all(b"not a message\n")?;
             hang();
