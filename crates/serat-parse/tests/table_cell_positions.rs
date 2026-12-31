@@ -108,7 +108,11 @@ fn a_table_of_very_many_escaped_pipes_and_cells_parses_in_proportion() {
     let wide = "\\| [l](u)|".repeat(20_000);
     for text in [
         format!("|a|\n|-|\n|{escaped}|\n"),
-        format!("|{}\n|{}\n|{wide}\n", "h|".repeat(20_000), "-|".repeat(20_000)),
+        format!(
+            "|{}\n|{}\n|{wide}\n",
+            "h|".repeat(20_000),
+            "-|".repeat(20_000)
+        ),
         format!("|a|\n|-|\n{}", "|\\| [l](u)|\n".repeat(40_000)),
         format!("{escaped}\n|h|\n|-|\n"),
     ] {

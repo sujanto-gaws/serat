@@ -87,7 +87,8 @@ fn deep_images_and_links_in_a_paragraph_a_task_and_a_heading() {
 }
 
 /// The same shapes behind a footnote's label, which has the note parsed a second time
-/// with the footnote kept (#409).
+/// with the footnote kept (#409). A footnote is not indexed, so the word found is the
+/// one before it: this only shows that the parse does not abort.
 #[test]
 fn deep_shapes_in_a_footnote() {
     let nested = format!("{}wombat{}", "![".repeat(50_000), "](u)".repeat(50_000));

@@ -70,6 +70,9 @@ const PIECES: &[&str] = &[
     "\u{feff}",
     "[^1]",
     "`#c`",
+    // A table to be in: pieces seldom make one by themselves, and what comrak does to
+    // a cell's `\|` shows only there (#413).
+    "\n|h|\n|-|\n|",
 ];
 
 const KEYS: &[&str] = &[
@@ -171,6 +174,11 @@ fn random_notes_parse_and_their_ranges_are_slices_of_them() {
             // that a line leaves open (`[a](` then an indented `b)`), and after a list
             // item that opens with a reference definition (`* [r]:~` then `[r][l](u)`),
             // so those notes are only held to the check above.
+            //
+            // One such misplacement loses a link altogether, and so a backlink: after a
+            // tab that follows a list marker in a nested container, a code span's range
+            // covers part of the link before it, as in `[^1]: - \t![[p.png]] `v``
+            // (since #409) and `- - \t![[p.png]] `v``. With a space the link is read.
             let is_the_piece = link.kind == LinkKind::Markdown
                 && link.target.note == "u"
                 && link.target.alias.as_deref() == Some("l");

@@ -37,6 +37,8 @@ fn a_note_of_a_megabyte_parses_in_proportion_to_its_size() {
     }
     // Code inside footnote definitions that hold one another, as many on a line as comrak
     // opens: collected once for every definition around it, it takes gigabytes (#409).
+    // The time limit does not catch that; the guard is the unit test in lib.rs that
+    // counts the ranges, `code_in_footnotes_that_hold_one_another_is_collected_once`.
     let inside = "`a` ".repeat(BYTES / 4);
     let held = format!("{}{inside}\n", "[^1]: ".repeat(99));
     // And deeper, each line indented past the definitions of the ones before.
