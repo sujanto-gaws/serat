@@ -46,6 +46,13 @@ const ROLLUPS: &[&str] = &[
     "rollup({d}.tasks.est, max)",
     "rollup({d}.tasks[status != \"done\"].est, sum)",
     "rollup({d}.tasks[note.status = \"active\"].est, sum)",
+    // Amendment 4 decision 5: a filter that a missing field satisfies, and a filter on
+    // the value's own field.
+    "rollup({d}[status != \"active\"].est, sum)",
+    "rollup({d}[status != \"active\"].title, max)",
+    "rollup({d}[est > 0.1].est, sum)",
+    "rollup({d}[est != 0.2].est, avg)",
+    "rollup({d}[est != 0.2].est, count)",
 ];
 
 /// The sources each of [`ROLLUPS`] is sorted over: the text before the let and after.
@@ -77,6 +84,12 @@ const GROUPED: &[&str] = &[
      select note.status, sum(a)",
     "from type:{type} let a = rollup(out.est, sum) select title, a sort title \
      as board group by a",
+    // An early rollup and an early field of the task's note: `base` joins `nf` and the
+    // grouped pass reads `base`, so it is copied out (Amendment 6).
+    "from tasks let a = rollup(out.est, sum) select text, a, note.status \
+     sort note.status desc, a",
+    "from tasks where not done and note.status != \"done\" let a = rollup(in.est, sum) \
+     select text, note.status, a sort a desc, note.status",
 ];
 
 /// [`ROLLUPS`] over [`SOURCES`] in both directions, then [`GROUPED`].
@@ -213,6 +226,51 @@ fn assert_no_value_index(vault: &Vaulted, compiled: &Compiled) {
     }
 }
 
+/// Amendment 4 decision 5: the value's `CROSS JOIN` leaves the neighbours to lead `nv`,
+/// for `in` and `out`, and no value index is read, with `<value> IS NOT NULL` there.
+fn assert_neighbours_lead(vault: &Vaulted, folder: &str) {
+    for direction in ["out", "in"] {
+        for aggregate in ["sum", "max"] {
+            let text = format!(
+                "from folder:\"{folder}\" let n = rollup({direction}.est, {aggregate}) \
+                 select title, n sort n desc"
+            );
+            let (_, lowered) = same(vault, &text);
+            assert_no_value_index(vault, &lowered);
+            let plan = plan_of(vault, &lowered);
+            let nv = plan
+                .iter()
+                .find(|(_, _, step)| step == "MATERIALIZE nv1")
+                .unwrap_or_else(|| panic!("{text}: no nv1 in {plan:#?}"));
+            // The outer loop of `nv1` is the first scan or search directly under it.
+            let first = plan
+                .iter()
+                .filter(|(_, parent, _)| *parent == nv.0)
+                .map(|(_, _, step)| step.as_str())
+                .find(|step| step.starts_with("SCAN ") || step.starts_with("SEARCH "));
+            assert_eq!(first, Some("SCAN t"), "{text}: {plan:#?}");
+        }
+    }
+}
+
+/// The plan's lines as `(id, parent, detail)`.
+fn plan_of(vault: &Vaulted, compiled: &Compiled) -> Vec<(i64, i64, String)> {
+    let mut statement = vault
+        .conn
+        .prepare(&format!("EXPLAIN QUERY PLAN {}", compiled.sql))
+        .expect("plan");
+    let mut cursor = statement.raw_query();
+    let mut out = Vec::new();
+    while let Some(row) = cursor.next().expect("row") {
+        out.push((
+            row.get(0).expect("id"),
+            row.get(1).expect("parent"),
+            row.get(3).expect("detail"),
+        ));
+    }
+    out
+}
+
 /// Row caps small enough to cut the fixture's results, inside ties too.
 const SMALL_CAPS: [u32; 4] = [1, 2, 3, 7];
 
@@ -318,7 +376,9 @@ fn the_lowered_statement_returns_the_rows_of_the_general_one() {
             "f/c.md",
             "status:: done\npriority:: 2\nest:: 0.3\n[[f/a]] [[f/b]]\n- [x] five [est:: 0.4]\n",
         ),
-        ("f/d.md", "[[paired.pdf.md]] [[f/c]]\n- [ ] six\n"),
+        ("f/d.md", "[[paired.pdf.md]] [[f/c]] [[g/f]]\n- [ ] six\n"),
+        // Its `est` does not coerce to the declared number.
+        ("g/f.md", "---\nest: lots\n---\n[[f/a]]\n"),
         ("paired.pdf", "%PDF"),
         (
             "paired.pdf.md",
@@ -357,11 +417,11 @@ fn the_lowered_statement_returns_the_rows_of_the_general_one() {
     // `a` reaches b, the sidecar (once, by two names) and the lone asset.
     assert_eq!(
         count(out),
-        expected(&[("f/a.md", 3), ("f/b.md", 2), ("f/c.md", 2), ("f/d.md", 2)])
+        expected(&[("f/a.md", 3), ("f/b.md", 2), ("f/c.md", 2), ("f/d.md", 3)])
     );
     assert_eq!(
         count(inward),
-        expected(&[("f/a.md", 3), ("f/b.md", 2), ("f/c.md", 1), ("f/d.md", 0)])
+        expected(&[("f/a.md", 4), ("f/b.md", 2), ("f/c.md", 1), ("f/d.md", 0)])
     );
     let fill = |query: &str| filled(query, "f", "f/a", "project");
     let mut cut = 0;
@@ -385,6 +445,29 @@ fn the_lowered_statement_returns_the_rows_of_the_general_one() {
         matches!(sums[0].last(), Some(Value::Real(_))) && sums[0].last() != Some(&Value::Real(0.0)),
         "{sums:?}"
     );
+    // The rows are the same whether `base` is copied out or not, so only the SQL says
+    // (ADR-0022 Amendment 6, *The grouped pass*).
+    for (query, base) in [
+        (
+            "from tasks select text, note.status sort note.status",
+            "base AS NOT MATERIALIZED (",
+        ),
+        (
+            "from tasks let a = rollup(out, count) select text, note.status, a sort note.status, a",
+            "base AS NOT MATERIALIZED (",
+        ),
+        (
+            "from tasks let a = rollup(out.est, sum) select text, note.status, a sort note.status, a",
+            "base AS MATERIALIZED (",
+        ),
+    ] {
+        let (_, lowered) = same(&built, query);
+        assert!(
+            lowered.plan.per_note || base == "base AS MATERIALIZED (",
+            "{query}"
+        );
+        assert!(lowered.sql.contains(base), "{query}: {}", lowered.sql);
+    }
     for query in generated() {
         let text = fill(&query);
         let (_, lowered) = same(&built, &text);
@@ -397,7 +480,7 @@ fn the_lowered_statement_returns_the_rows_of_the_general_one() {
         .conn
         .execute_batch("UPDATE notes SET local = 0, hash = '' WHERE path = 'f/c.md'")
         .expect("online-only");
-    assert_eq!(count(inward)[0].1, 3);
+    assert_eq!(count(inward)[0].1, 4);
     built
         .conn
         .execute_batch("DELETE FROM notes WHERE path = 'lone.pdf'")
@@ -473,6 +556,7 @@ fn the_two_statements_agree_over_the_benchmark_vault() {
             early += usize::from(lowered.plan.rollups.iter().any(|r| r.grouped));
             println!("{:6} rows  disturbed {disturbed}  {text}", rows.len());
         }
+        assert_neighbours_lead(&built, &folder);
         println!("disturbed {disturbed}: {compared} queries, {early} with a grouped pass");
     }
 }
