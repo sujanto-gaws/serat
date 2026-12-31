@@ -1,6 +1,6 @@
 # What search leaves out: notes Serat could not read (#402, #404) and online-only files (#403)
 
-Serves: US-05 ("never wonder whether something was missed"), FR-NAV-01, FR-NAV-02, FR-VLT-01, NFR-USE-01, NFR-USE-02, NFR-USE-03. ADR-0002 (the index is rebuilt, not migrated). Behaviour of the data: architecture.md §3.1.2, *Ruling (task #402)* and *Ruling (task #403)*. **Built** (#402, #403, #404), except the query line, which waits for the owner's answer (plan §8, D1), and the points marked *to change*.
+Serves: US-05 ("never wonder whether something was missed"), FR-NAV-01, FR-NAV-02, FR-VLT-01, NFR-USE-01, NFR-USE-02, NFR-USE-03. ADR-0002 (the index is rebuilt, not migrated). Behaviour of the data: architecture.md §3.1.2, *Ruling (task #402)* and *Ruling (task #403)*. **Built** (#402, #403, #404), except the query line (allowed by the owner since 2026-12-31, decision 15), and the points marked *to change*.
 
 ## Search and online-only files (#403)
 
@@ -115,7 +115,7 @@ Notes only; refused names are not counted here. While the unread count is above 
 
 ## Query blocks (editor work)
 
-**Needs `app/src/editor`, so it waits for the owner.** A query can miss such a note, which has no type and no fields. The line, under an answer and under an empty one: `1 note could not be read, so these results may miss it.` or `N notes could not be read, so these results may miss them.` It says *may*, because a query by folder or name can still list the note.
+**Needs `app/src/editor`, not built; allowed by the owner since 2026-12-31 (decision 15).** A query can miss such a note, which has no type and no fields. The line, under an answer and under an empty one: `1 note could not be read, so these results may miss it.` or `N notes could not be read, so these results may miss them.` It says *may*, because a query by folder or name can still list the note.
 
 ## When the note is fixed
 

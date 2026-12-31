@@ -74,7 +74,7 @@ Until #96, `Opening` lasted only the open check, 5–8 ms on a warm index, so "i
 
 Serves: FR-VLT-04, NFR-REL-01, NFR-USE-02. Behaviour: architecture.md §3.4, *Trying an unavailable index again*. C-02: the index is a copy made from the notes, so losing it loses nothing of theirs.
 
-**Built** (#394), except the query block's words, which are editor work and wait for the owner.
+**Built** (#394), except the query block's words, which are editor work (allowed by the owner since 2026-12-31, decision 15 in `status-p2-structure.md`).
 
 `IndexState::Unavailable` has several causes: another Serat session kept the index for the whole wait, another program holds an index file, the folder cannot be written or the disk is full, a rebuild failed, the index thread did not start. The wire carries only `message` and `path`, so the strip words them all alike and the panel gives the message. A message states the cause; it must not say the state lasts for the rest of the session, which *Try again* makes untrue.
 
@@ -179,7 +179,7 @@ The panel follows the strip while it is open: the `not saved` line coming or goi
 
 ## The vault folder cannot be used (#399)
 
-Serves: NFR-USE-02, NFR-REL-01, FR-VLT-04, FR-EDT-01. Behaviour: architecture.md §3.4, *When the vault folder goes away while the vault is open*. It is told by `IndexStatus.vault_folder`: `missing`, `not_answering` or `not_recognised`. All of this section is the second of the ruling's two cuts, except *With only the first cut* at its end. Nothing is built before the owner's answer (plan §8, D1).
+Serves: NFR-USE-02, NFR-REL-01, FR-VLT-04, FR-EDT-01. Behaviour: architecture.md §3.4, *When the vault folder goes away while the vault is open*. It is told by `IndexStatus.vault_folder`: `missing`, `not_answering` or `not_recognised`. All of this section is the second of the ruling's two cuts, except *With only the first cut* at its end. Nothing of it is built. The owner has allowed the work since 2026-12-31 (decision 15 in `status-p2-structure.md`).
 
 **It comes first.** While `vault_folder` is set, its item takes the index state's place. `Search is off; your notes are not affected` must not show, and neither may its `Try again`, its `still off` words, `Index check found problems` or an index opening or rebuilding line. The extraction fact is hidden. The not-saved line of #374 (`screens/editor.md`, *The not-saved line*) keeps its own place beside it.
 

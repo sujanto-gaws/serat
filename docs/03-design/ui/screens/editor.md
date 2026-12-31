@@ -302,6 +302,46 @@ Ratified by architect from #42 (`task/p1-42-prf02-stalls` @ `be0724a`), which in
 - **Ruling (#75): 48 px stays, as a named measured exception.** 24 px is `space.7`. 48 px is not on the `space` scale, which has 40 px (`space.9`) and 56 px (`space.10`), and it is deliberately not rounded to either. It is the figure that cleared the end-of-document stall (architecture.md §9.3, #42). Either neighbour would serve reading comfort equally well, so moving buys nothing and costs a harness run. It is recorded in `tokens.json` as `editor.scroll-margin-bottom` = 48 px, beside `editor.scroll-margin-top` = `space.7`. The constant that implements it is `EDITOR_SCROLL_MARGINS` in `app/src/editor/codemirrorSetup.ts`. **Changing the bottom margin to 40 or 56 is allowed only after a new end/strict harness run is archived and §9.3 is updated in the same change.**
 - Scroll is never animated by these rules. They adjust the scroll position in the same frame as the edit that moved the caret (§9.3's frame budget), so a keystroke never waits on a scroll transition.
 
+## A link that cannot be written (#436; FR-EDT-03, FR-NAV-04, NFR-USE-01, NFR-USE-02; US-03, ADR-0008)
+
+Which links are refused is architecture.md §9.3, *Ruling (task #436)*. This is how it looks and what it says. **Not built yet.**
+
+**The reason** is one short phrase, the same everywhere. It names the first thing that stands in the way.
+
+| What stands in the way | Reason |
+|---|---|
+| `#`, `^`, `\|`, `[` or `]]` in the name (each by its own sign) | `# in the name`, `]] in the name` |
+| The same in a folder that the link would have to name | `# in a folder's name` |
+| A space at an end | `name starts with a space`, `name ends with a space`, `a folder's name starts with a space`, `a folder's name ends with a space` |
+| A heading with `#`, `\|`, `[` or `]]` | `# in the heading` |
+| A heading with `^` first, or `]` last | `heading starts with ^`, `heading ends with ]` |
+
+**In the completion list** the entry keeps its place in the ranking.
+
+```
+│ C notes   projects/C notes.md      │
+│ C# notes                           │
+│ cannot be linked: # in the name    │
+│ Cooking   Cooking.md               │
+```
+
+- **Told apart without colour** by its shape and its words: it has two lines, the name and then `cannot be linked: ` and the reason, where other entries have one. The second line starts under the name, is upright, and wraps (`white-space: normal`); it is never cut with an ellipsis, however narrow the list. It takes the place of the path or alias detail.
+- **Colour** only repeats it: both lines are `text-secondary` (8.32 light, 7.60 dark on the list's ground). While the entry is selected it takes the list's selection colours like any other, so no grey sits on the selection fill.
+- **Keyboard.** `↑` `↓` stop on it like on any entry, also when it is first and already selected. `↵`, `Tab` and a click write nothing, keep the typed text, add nothing to undo, close the list (it has to be closed by the code, since no edit closes it) and put the strip line below. `↵` adds no line break. Focus stays in the editor.
+- **Screen readers.** The option's name is the note's name followed by the whole second line, so the reason is heard before anything is pressed. It is not `aria-disabled`: choosing it answers. The strip line is announced once, politely.
+- **A heading** that cannot be linked is shown and chosen the same way, with its text as the first line.
+- **An alias** that would break the link is left out of the link without a word; `[[Note]]` is written and the entry looks as any other.
+
+**The strip line**, after choosing such an entry, pressing the chord or dropping a row: `“C# notes” cannot be linked: # in the name. Rename it outside Serat to link to it.` The quoted name is the file's, or the heading's text, escaped as untrusted text and cut at 40 characters with `…`. The second sentence is, by cause:
+
+| Cause | Second sentence |
+|---|---|
+| The file's name | `Rename it outside Serat to link to it.` |
+| A folder's name | `Rename the folder outside Serat to link to it.` |
+| A heading | `Change the heading to link to it.` |
+
+`outside Serat` stays only while `Rename` in Serat is greyed (`file-tree.md`); it goes when renaming is built.
+
 ## Keyboard map (both modes)
 
 | Action | Default binding | Notes |

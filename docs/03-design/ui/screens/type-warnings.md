@@ -66,7 +66,7 @@ A key that the type does not declare is not a warning (FR-STR-01). Its dotted un
 
 ## A value that can't be read (#379; FR-STR-01, FR-STR-05, NFR-USE-01)
 
-`unreadable { field, reason }` says that the value in the properties is no property: a part of it is missing or would be cut wrongly. A value that stands whole on its key's line and has no other meaning is read as text and gives no warning (architecture.md §4.5, *Ruling (task #379)*). **Not built yet:** the bar is editor work and waits for the owner.
+`unreadable { field, reason }` says that the value in the properties is no property: a part of it is missing or would be cut wrongly. A value that stands whole on its key's line and has no other meaning is read as text and gives no warning (architecture.md §4.5, *Ruling (task #379)*). **Not built yet:** the bar is editor work, allowed by the owner since 2026-12-31 (decision 15).
 
 **The sentence** has four parts, in this order: the field, why, what follows, and what to write.
 

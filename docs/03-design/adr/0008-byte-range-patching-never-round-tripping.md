@@ -182,7 +182,7 @@ All three go to the product-analyst with #236, and are listed in architecture §
 
 ### Implementation tasks
 
-To be opened when this merges. Work that changes the editor or the write path waits for the owner's week in the vault (P2 plan §8, D1).
+To be opened when this merges. Work that changes the editor or the write path has been allowed by the owner since 2026-12-31, except cell editing, which waits for the owner's week in the vault (P2 plan §8, D1; decision 15 in `status-p2-structure.md`).
 
 - **`[P2/impl] Correct frontmatter value ranges: end before a trailing comment, and allow for spaces before the colon`**: rust-core-dev, serat-parse. Serves FR-STR-03, FR-VIW-06, NFR-MNT-03. Lands with `INDEX_VERSION` 14 (#240).
 - **`[P2/impl] Keep one echo entry per path`**: rust-core-dev, serat-vault. Serves FR-VLT-06, FR-VLT-04.
