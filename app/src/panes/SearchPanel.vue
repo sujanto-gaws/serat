@@ -6,6 +6,7 @@
   - A not-`Ready` index replaces the results entirely ("Building the index"),
     and the pending query re-runs when the index changes.
   - Snippets are split on the match delimiters into text nodes; never innerHTML.
+  - A hit in a sidecar or in a binary's extracted text says where it is (FR-NAV-08, FR-BIN-06).
 -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
@@ -13,8 +14,11 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { defaultPaneIpc, type PaneIpcAdapter } from "@/ipc/paneAdapter";
 import type { BlockLocation } from "@/ipc/generated/BlockLocation";
 import type { SearchHit } from "@/ipc/generated/SearchHit";
+import { APPROXIMATE_FILE, assetHitOf, blockOf, mayHaveChanged, placeParts, type AssetHit, type PlacePart } from "@/panes/hitPlace";
 import { CASE_SENSITIVE_HINT, checkQuery, SECOND_FILTER_MESSAGE, UNBALANCED_QUOTE_MESSAGE } from "@/panes/searchQuery";
 import { folderOf, plainSnippet, splitSnippet, titleOf } from "@/panes/text";
+import { escapeProse, escapeUntrusted } from "@/refused/refusedText";
+import { extensionOf } from "@/viewers/assetKind";
 
 const PAGE = 50;
 
@@ -37,7 +41,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   // `newTab` is carried for the contract's sake; there are no tabs in P1, so hosts ignore it.
-  open: [payload: { path: string; block: BlockLocation | null; newTab: boolean }];
+  open: [payload: { path: string; block: BlockLocation | null; asset: AssetHit | null; newTab: boolean }];
   close: [];
 }>();
 
@@ -188,7 +192,42 @@ function removeFilter(): void {
 }
 
 function openHit(hit: SearchHit, newTab: boolean): void {
-  emit("open", { path: hit.path, block: hit.location?.kind === "note" ? hit.location : null, newTab });
+  const block = blockOf(hit);
+  // A block in a sidecar is opened in the sidecar, where the text is; the row names the asset.
+  const path = block ? (hit.sidecar_path ?? hit.path) : hit.path;
+  emit("open", { path, block, asset: assetHitOf(hit), newTab });
+}
+
+/** Where in an asset the hit is; `null` for a note's own hit and for a property-only one. */
+function placeOf(hit: SearchHit): PlacePart[] | null {
+  if (hit.location?.kind === "asset") return placeParts({ ...hit.location, mime: hit.mime ?? null });
+  return hit.location && hit.sidecar_path !== null ? [{ text: "Metadata note", isolate: false }] : null;
+}
+
+function approximateText(hit: SearchHit): string | null {
+  if (!mayHaveChanged(hit)) return null;
+  return hit.location?.kind === "asset" ? APPROXIMATE_FILE : "approximate \u2014 this note has changed since it was indexed";
+}
+
+function title(hit: SearchHit): string {
+  // A frontmatter title is prose; without one the row shows the file's name.
+  return hit.title?.trim() ? escapeProse(hit.title) : escapeUntrusted(titleOf(hit.path, null));
+}
+
+/** The format as the file's extension, never the MIME type (search-panel.md, *Hits in binaries*). */
+function formatLabel(path: string): string {
+  return escapeUntrusted(extensionOf(path).toUpperCase()) || "file";
+}
+
+function rowName(hit: SearchHit): string {
+  const place = placeOf(hit)?.map((part) => part.text).join("");
+  const approximate = approximateText(hit);
+  return (
+    title(hit) +
+    (place ? `, ${place}` : "") +
+    (hit.snippet ? `: ${escapeProse(plainSnippet(hit.snippet))}` : "") +
+    (approximate ? `, ${approximate}` : "")
+  );
 }
 
 function onResultsKeydown(event: KeyboardEvent): void {
@@ -331,23 +370,31 @@ defineExpose({ input, run, focus });
             role="listitem"
             class="serat-hit"
             :class="{ 'serat-hit-focused': i === focusedIndex }"
-            :aria-label="titleOf(hit.path, hit.title) + (hit.snippet ? ': ' + plainSnippet(hit.snippet) : '') + (hit.changed_since_indexed === true ? ', approximate — this note has changed since it was indexed' : '')"
+            :aria-label="rowName(hit)"
             @click="moveTo(i); openHit(hit, false)"
           >
             <div class="serat-hit-head">
-              <span class="serat-hit-title">{{ titleOf(hit.path, hit.title) }}</span>
-              <span v-if="hit.kind === 'asset'" class="serat-hit-kind">{{ hit.mime ?? "file" }}</span>
-              <span class="serat-hit-folder">{{ folderOf(hit.path) }}</span>
+              <span class="serat-hit-title"><bdi>{{ title(hit) }}</bdi></span>
+              <span v-if="hit.kind === 'asset'" class="serat-hit-kind"><bdi>{{ formatLabel(hit.path) }}</bdi></span>
+              <span class="serat-hit-folder"><bdi>{{ escapeUntrusted(folderOf(hit.path)) }}</bdi></span>
+            </div>
+            <div v-if="placeOf(hit)" class="serat-hit-place" data-testid="hit-place">
+              <template v-for="(part, k) in placeOf(hit)" :key="k"
+                ><bdi v-if="part.isolate">{{ part.text }}</bdi
+                ><template v-else>{{ part.text }}</template></template
+              >
             </div>
             <div v-if="hit.snippet" class="serat-hit-snippet">
-              <template v-for="(seg, k) in splitSnippet(hit.snippet)" :key="k"
-                ><b v-if="seg.match">{{ seg.text }}</b
-                ><template v-else>{{ seg.text }}</template></template
+              <bdi
+                ><template v-for="(seg, k) in splitSnippet(hit.snippet)" :key="k"
+                  ><b v-if="seg.match">{{ escapeProse(seg.text) }}</b
+                  ><template v-else>{{ escapeProse(seg.text) }}</template></template
+                ></bdi
               >
             </div>
             <div v-else-if="view.filter" class="serat-hit-field">{{ view.filter.slice(1, -1).replace(':', ': ') }}</div>
-            <div v-if="hit.changed_since_indexed === true" class="serat-hit-approx" data-testid="hit-approximate">
-              approximate — this note has changed since it was indexed
+            <div v-if="approximateText(hit)" class="serat-hit-approx" data-testid="hit-approximate">
+              {{ approximateText(hit) }}
             </div>
           </div>
         </div>
@@ -390,7 +437,9 @@ defineExpose({ input, run, focus });
   font-size: 11px;
   color: var(--serat-text-secondary);
 }
+.serat-hit-place,
 .serat-hit-approx {
+  overflow-wrap: anywhere;
   font-size: 11px;
   color: var(--serat-text-secondary);
 }

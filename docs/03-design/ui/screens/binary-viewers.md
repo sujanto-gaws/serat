@@ -1,6 +1,6 @@
 # Screen: Binary viewers — PDF (page navigation) and image (zoom)
 
-Serves: FR-BIN-11, FR-BIN-12 · US-19
+Serves: FR-BIN-11, FR-BIN-12, FR-NAV-08, FR-BIN-06, FR-BIN-19 · US-05, US-19, US-20
 Design basis: ADR-0017 (`serat-asset://` scheme, range requests, per-response CSP), architecture.md §7.4
 
 Both viewers open in the same pane an editor tab would occupy — a PDF or image is a tab like any note, not a separate window — and both read bytes exclusively through the `serat-asset://` scheme (ADR-0017), never through `read_file`. If the asset has a sidecar (ADR-0005/§7.4), its metadata shows in a collapsible header above the viewer surface rather than a separate pane, keeping "one entry, one thing" consistent with the tree's fold (`file-tree.md`).
@@ -21,7 +21,7 @@ Both viewers open in the same pane an editor tab would occupy — a PDF or image
 - Toolbar: previous/next page buttons; a **mono, editable page field** — typing a number and pressing `Enter` jumps directly (the literal acceptance criterion: "when a page number is entered, then the viewer navigates to that page"); page count in `text-secondary`; zoom percentage and fit-width/fit-page as a segmented control (not a slider — page-fit modes are discrete states, a slider implies continuous values that aren't meaningful here).
 - Rendered via pdf.js (bundled, no network, no `'unsafe-eval'` in the CSP per ADR-0017 Amendment 1; pdf.js 6 has no `isEvalSupported` option), loading pages incrementally through span requests to `read_asset_range` (the PDF transport on every platform, ADR-0017 Amendment 1) — the toolbar's page field is responsive even before the whole document has downloaded, because only the requested page's bytes are fetched.
 - Text selection is native pdf.js text-layer selection; copy works normally; no custom selection UI is designed here beyond what pdf.js already provides, since FR-BIN-11's acceptance criterion is page navigation, and text selection is stated as a capability, not a bespoke interaction to design.
-- A hit that arrives from the search panel with a page locator (P2, FR-NAV-08) lands through the same page jump, also when that PDF is already open. A hit in a format with no viewer opens this pane in its "can't be previewed" state and names the place of the hit. Both are ruled in architecture.md §4.5 *Ruling (task #363)*; the wording is #364's.
+- A hit that arrives from the search panel with a page locator (P2, FR-NAV-08) lands through the same page jump, also when that PDF is already open. The rest is in *Arriving from a search hit* below.
 - **Links in the PDF itself** (annotation link objects to external `http(s)://` URLs, which pdf.js exposes) follow the same rule as an editor link: hovering shows the URL in a tooltip, and only an explicit click opens it, in the system default browser, never inside the app window or as a navigation of the viewer tab. Nothing in the PDF's annotation layer is prefetched or resolved ahead of a click (NFR-SEC-01). Internal PDF links (a table of contents entry, a cross-reference to another page) navigate within the same viewer tab, since that's page navigation, not leaving the app.
 
 ### States
@@ -79,6 +79,33 @@ Both viewers open in the same pane an editor tab would occupy — a PDF or image
 | Reset pan to centre | `⌘` `⇧` `0` |
 
 Both keyboard maps above are subsets of the single authoritative binding set in `components.md` §7.
+
+## Arriving from a search hit (FR-NAV-08, FR-BIN-06, FR-BIN-19)
+
+Ruled in architecture.md §4.5 *Ruling (task #363)*. The wording of a place is the table in `search-panel.md`, *Hits in binaries*.
+
+**Formats with no viewer** (DOCX, PPTX, XLSX, CSV, EPUB, EML) open this pane, never the editor:
+
+```
+  This file type can't be previewed.
+  <MIME type>
+  Match in: Sheet “Q3”, cells A1:D50
+```
+
+| Case | The pane shows | The pane's accessible name |
+|---|---|---|
+| Hit with a place | `Match in: <place>` | `<file>, match in <place>` |
+| Unreadable locator | `Place in the file not known`, with the heading path after it if there is one, and no `Match in:` | `<file>, place in the file not known` |
+| Property-only hit | No place line | `<file>` |
+| The file is online only | The above, then `Stored online only` and a `Download` button | As above |
+
+The place line wraps. A second hit in the file already open replaces the line in place.
+
+**Online only.** Opening the hit downloads nothing, because the pane needs no bytes. The pane still says where the file is and offers `Download`, as the placeholder for an embed of the same file does (`online-only-files.md`). `Download` is in the `Tab` order, at least 24px high. It runs the ordinary download, with that screen's progress, `Cancel` and failure states, and ends back on this pane with the same hit.
+
+**A PDF opened from a hit and then freed under the viewer** shows the online-only pane. After `Download` it opens at the hit's page again, not at the page last read, and at the last page if it is now shorter. A PDF that changed on disk but stayed local keeps the page being read (*States*, above).
+
+**Approximate.** A file that changed, or was not checked, gets the status-strip message in `search-panel.md`; the pane adds no second notice.
 
 ## Responsive rules
 
