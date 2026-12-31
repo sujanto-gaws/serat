@@ -252,6 +252,19 @@ describe("FR-EDT-03: following a link", () => {
     expect(caretLine()).toBe("## Risks");
   });
 
+  it("a note with a byte order mark opens with the caret behind it, at the top and at a heading (#428)", async () => {
+    disk.set("Target.md", `\uFEFF${TARGET}`);
+    click(linkShown("Target"));
+    await settle();
+    expect(openPath()).toBe("Target.md");
+    expect(view().state.selection.main.head).toBe(1);
+    await openHome();
+    click(linkShown("Target#Risks"));
+    await settle();
+    expect(caretLine()).toBe("## Risks");
+    expect(of("save_patch")).toEqual([]);
+  });
+
   it("a second follow before the first has arrived wins", async () => {
     disk.set("Other.md", "other");
     view().dispatch({ changes: { from: view().state.doc.length, insert: "\n[[Other]]\nend" } });
