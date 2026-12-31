@@ -566,6 +566,7 @@ describe("App: a hit in the properties", () => {
     ["is never closed", "---\ndue: soon\n\nbody\n"],
     ["is closed by dots", "---\ndue: soon\n...\nbody\n"],
     ["is closed with a blank after it", "---\ndue: soon\n--- \nbody\n"],
+    ["is empty, so that nothing closes it", "---\n---\nbody\n"],
   ])("opens at the top when the block %s: the parser reads no properties there", async (_how, text) => {
     texts.set("n.md", text);
     await start();
