@@ -87,11 +87,22 @@ serat-app records the base bytes and hash of every note open in an editor. When 
 
 **If the edits cover more than half the file**, one whole-document edit is sent, because position is meaningless at that point (§3.3's fallback, kept). "More than half" is measured as `max(bytes removed, bytes added) × 2 > max(base size, other size)`. Removed and added are summed over the hunks' whole lines, each counted with one terminator, before character refinement. Taking the larger of the two sides means a note rewritten from scratch is whole-document whichever version is shorter.
 
-**A refused registration (2026-12-31, task #391; NFR-REL-01, FR-EDT-01).** serat-app records a note when the editor calls `note_opened`. That call is refused with `StaleHash` when the file changed after the editor read it, and until now the editor ignored the answer: it showed old text, got no `ExternalChange` for it, and each of its saves was refused. It now acts on it:
+**A refused registration (2026-12-31, task #391; amended the same day after review; NFR-REL-01, FR-EDT-01).** serat-app records a note when the editor calls `note_opened`. That call is refused with `StaleHash` when the file changed after the editor read it, and until now the editor ignored the answer: it showed old text, got no `ExternalChange` for it, and each of its saves was refused. It now registers in steps. **Every decision is made after the last wait and carried out in the same turn, so nothing typed or saved meanwhile is missed.**
 
-- **Nothing typed yet:** it reads the note again, replaces the text and registers the new hash. After three refusals in a row it stops, and the next save decides.
-- **Something typed:** it calls `request_external_diff` at once, as after a save refused with `StaleHash` (§2). serat-app holds no bytes of that base, so the answer is the conflict path of §4, and the user chooses.
-- **Any other error:** the note stays editable, and is registered after the next save that succeeds, with the hash that save returned.
+1. Call `note_opened` with the buffer's base hash of this moment. Wait for the answer, and then until no save of this buffer is running.
+2. End here if the note is no longer the one in the editor, if a refused save, a conflict or a deletion is already being handled (§2, §4), or if the editor is read-only for a vault switch or a closing window.
+3. **The base is no longer the hash that was sent:** the editor's own save moved it. Go to 1, whatever the answer was. An accepted call is released with `note_closed` first, because serat-app counts the opens.
+4. Accepted: the note is registered. Refused with anything but `StaleHash`: end, not registered.
+5. `StaleHash`: read the file, and wait again until no save is running. Look again at 2 and 3. Then:
+   - *the file has the base's hash again:* go to 1;
+   - *nothing unsaved:* apply the difference between the base and the file as §4 applies an external change to a clean buffer, in place and outside the undo history, take the hash that was read as the base, and go to 1;
+   - *something unsaved:* the conflict path of §4, at the hash that was read. The text stays, and the user chooses. serat-app holds no bytes of that base, so there is nothing to ask `request_external_diff` for.
+
+A run calls `note_opened` at most three times, and a failed read ends it. The note then stays editable and is not registered. A new run starts when its base next moves (a save, *Keep mine*, *Take theirs*), when the window gets the focus, or when a refused vault switch gives the editor back. One run at a time for each buffer.
+
+**The same look before any conflict.** When `request_external_diff` answers `StaleHash`, the editor waits until no save is running. If `current_hash` is then the buffer's base, the disk holds the editor's own text: that is no conflict, and the note is registered again. If the base moved but is another hash, it asks once more with the new base.
+
+*Rejected:* going through `loadNote`, the path that opens a note. It saves first and then installs a text that was read before that save, so a save that goes through would be followed by older text in the editor. It also drops the undo history.
 
 ### 4. The front end applies one of three outcomes
 
