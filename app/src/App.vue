@@ -129,8 +129,8 @@ function onSaveLost(path: string): void {
   }
 }
 
-/** The editor takes focus after the last line is dismissed; with no note open it cannot. */
-function focusAfterDismiss(): void {
+/** The editor, or what stands in its place, takes the focus; with no note open the workspace does. */
+function focusWhatIsOpen(): void {
   focusDocument();
   keepFocusOffBody();
 }
@@ -336,9 +336,11 @@ function closeSearch(): void {
   searchOpen.value = false;
   const back = focusBeforeSearch;
   focusBeforeSearch = null;
+  const brought = searchBrought; // both are about this search only: the next one starts clean
+  searchBrought = closedByHit = false;
   if (flyover.value === "context") {
     // A flyover that was already up stays: only the search closes, and focus returns to the backlinks.
-    if (!searchBrought) return void nextTick(() => backlinksRef.value?.focus());
+    if (!brought) return void nextTick(() => backlinksRef.value?.focus());
     hide("context");
   }
   void nextTick(() => {
@@ -1327,8 +1329,20 @@ function onSaveOutcome(outcome: SaveOutcome): void {
     </aside>
   </main>
 
-  <QuickSwitcher v-if="switcherOpen" :create-note="createNoteFromSwitcher" @open="onSwitcherOpen" @close="switcherOpen = false" />
-  <CommandPalette v-if="paletteOpen" :registry="commands" @run="onPaletteRun" @close="paletteOpen = false" />
+  <QuickSwitcher
+    v-if="switcherOpen"
+    :create-note="createNoteFromSwitcher"
+    @open="onSwitcherOpen"
+    @close="switcherOpen = false"
+    @focus-document="focusWhatIsOpen"
+  />
+  <CommandPalette
+    v-if="paletteOpen"
+    :registry="commands"
+    @run="onPaletteRun"
+    @close="paletteOpen = false"
+    @focus-document="focusWhatIsOpen"
+  />
 
   <footer class="statusbar">
     <!-- title: hover (the full text when it is cut), then the developer timings, which are in no visible text and
@@ -1381,7 +1395,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
       :failures="failureLines"
       :system="saveFailure?.system"
       @dismiss="dismissLostSaves"
-      @focus-editor="focusAfterDismiss"
+      @focus-editor="focusWhatIsOpen"
     />
     <!-- Always mounted: a save failure is spoken once, however often it is retried. -->
     <span class="sr-only" role="status" aria-atomic="true" data-testid="save-failure-live">{{ saveFailureSaid }}</span>
