@@ -369,8 +369,8 @@ Requirements with P2 tests on the tree. Rows are added as the work lands.
 | FR-STR-02 | COVERED (index side) | `bench/budget/tests/registry_reload.rs` (a type note edited on disk is in force within 1 s on the 20k vault, through watcher, queue and reconciler; asserted on Linux, reported elsewhere, ADR-0019); `type_registry.rs` (history equals rebuild); `p2-type-registry` reports the timing in release. The SQ typechecker does not exist yet, so the dependent query is stood in for by `check_types` and the typed column |
 | FR-STR-04 | COVERED | TC-031; `crates/serat-parse/tests/inline_fields.rs`; `bench/budget/tests/inline_fields.rs` (task-line ownership) |
 | FR-STR-06 | COVERED (the conformance file); Dataview corpus owed (D2; copies only, `p2-gate-protocol.md` §1.1) | TC-187, TC-189 |
-| FR-STR-12 (P2 by owner decision 2026-12-31, #362) | PARTIAL: no case with five linked task notes (US-15) | TC-187: the `rollup-*` cases listed in `p2-gate-protocol.md` §2.1 |
-| FR-LNS-06 (P2, same decision) | PARTIAL: no case with tasks in 30 notes that returns overdue ones with their source note (US-28) | TC-187: `from-tasks-all`, `from-tasks`, `tasks-inherit-due`, `anchor-task` |
+| FR-STR-12 (P2 by owner decision 2026-12-31, #362) | COVERED | TC-194; TC-187: the `rollup-*` cases listed in `p2-gate-protocol.md` §2.1 |
+| FR-LNS-06 (P2, same decision) | COVERED | TC-195; TC-187: `from-tasks-all`, `from-tasks`, `tasks-inherit-due`, `anchor-task` |
 | FR-LNS-05 (P2, same decision; PRD v1.23 takes the whole row) | COVERED at query level; parser and index tests not assessed | TC-187: `from-tasks-all`, `from-tasks`, `task-done`, `task-due-only-dates`, `task-attribute-present` |
 | FR-STR-07 | COVERED (compiler side) | TC-187: every refused and warning case by code and byte range; TC-189 |
 | FR-STR-08 | COVERED | TC-187, TC-188: one statement in every compiled case and limit pair |
