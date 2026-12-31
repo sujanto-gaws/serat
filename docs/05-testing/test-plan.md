@@ -371,7 +371,8 @@ Requirements with P2 tests on the tree. Rows are added as the work lands.
 | FR-STR-06 | COVERED (the conformance file); Dataview corpus owed (D2; copies only, `p2-gate-protocol.md` §1.1) | TC-187, TC-189 |
 | FR-STR-12 (P2 by owner decision 2026-12-31, #362) | COVERED | TC-194; TC-187: the `rollup-*` cases listed in `p2-gate-protocol.md` §2.1 |
 | FR-LNS-06 (P2, same decision) | COVERED | TC-195; TC-187: `from-tasks-all`, `from-tasks`, `tasks-inherit-due`, `anchor-task` |
-| FR-LNS-05 (P2, same decision; PRD v1.23 takes the whole row) | COVERED at query level; parser and index tests not assessed | TC-187: `from-tasks-all`, `from-tasks`, `task-done`, `task-due-only-dates`, `task-attribute-present` |
+| FR-LNS-05 (P2, same decision; PRD v1.23 takes the whole row) | COVERED at query level; parser and index tests not assessed | TC-195 (all five attributes); TC-187: `from-tasks-all`, `from-tasks`, `task-done`, `task-due-only-dates`, `task-attribute-present` |
+| FR-BIN-04 | COVERED at query level | TC-196; TC-187: the asset cases `from-folder-assets`, `from-assets`, `tag-in-sidecar`, `not-tag-sidecar` |
 | FR-STR-07 | COVERED (compiler side) | TC-187: every refused and warning case by code and byte range; TC-189 |
 | FR-STR-08 | COVERED | TC-187, TC-188: one statement in every compiled case and limit pair |
 | FR-STR-09 | COVERED for bound literals and names; the no-execution inspection stays owed | TC-187: the `injection*` cases of conformance.md §3.1; `crates/serat-sq/tests/safety.rs` |

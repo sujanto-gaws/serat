@@ -70,7 +70,7 @@ The owner decided that the original stays private and that only copies without n
 |---|---|---|
 | FR-STR-12, US-15: a sum over a project's five linked task notes equals the five estimates | TC-194 (five linked task notes); `rollup-fields` (sum and count over linked notes), `rollup-in`, `rollup-in-where`, `rollup-after-limit`, `rollup-empty`, `rollup-kind-from-filter`, `rollup-count-undeclared`; refused: `two-hops`, `kind-sum-text`, `rollup-sum-undeclared` | Nothing |
 | FR-LNS-06, US-28: tasks in 30 notes, an overdue query returns all of them with their source note | TC-195 (30 notes, overdue, each with its source note); `from-tasks-all`, `from-tasks`, `tasks-inherit-due`, `anchor-task` (`task_id` on every row) | Nothing |
-| FR-LNS-05: status, text, due, owner and estimate reach a query | `from-tasks-all` (status, text, due, owner), `from-tasks` (estimate), `task-done` (done, marker), `task-due-only-dates`, `task-attribute-present`, `note-field-not-from-task` | Nothing at query level. The parser and index tests are not assessed here |
+| FR-LNS-05: status, text, due, owner and estimate reach a query | TC-195 (all five attributes); `from-tasks-all` (status, text, due, owner), `from-tasks` (estimate), `task-done` (done, marker), `task-due-only-dates`, `task-attribute-present`, `note-field-not-from-task` | Nothing at query level. The parser and index tests are not assessed here |
 
 US-28's criterion that a task can be ticked on a board is P3 (FR-VIW-02, FR-VIW-10). This gate does not claim it, and task rows are read-only in P2.
 
