@@ -180,6 +180,27 @@ pub struct OpenVaultArgs {
     pub root: String,
 }
 
+/// Arguments to `retry_index`.
+///
+/// `retry_index(args: RetryIndexArgs) -> Result<(), IpcError>`
+///
+/// Try an unavailable index again, inside the open vault: the vault is not closed, its
+/// id stays, no `vault://opened` is sent and the editor is not touched (task #394;
+/// FR-VLT-04, NFR-REL-01, NFR-USE-02; architecture.md 3.4, *Trying an unavailable index
+/// again*). The reply means the try has started, or that there was nothing to do
+/// because the state is not [`IndexState::Unavailable`]. The first status of a try is
+/// `Opening`; how it ends comes on `index://status`, and a `Ready` is followed by one
+/// `index://changed`.
+///
+/// The only error is [`IpcError::VaultNotFound`]: `vault_id` is not the open vault's.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct RetryIndexArgs {
+    /// The open vault's id, so that a press which arrives after a switch does not
+    /// restart the other vault's index.
+    pub vault_id: String,
+}
+
 // `choose_vault() -> Result<Option<VaultOpened>, IpcError>` (task #151, US-01; takes no
 // arguments, so it has no type of its own).
 //
@@ -680,11 +701,12 @@ pub enum IndexState {
         walk_complete: bool,
     },
 
-    /// The index cannot be built here — the directory is read-only, the disk is
-    /// full, or a rebuild has now failed twice in one session (§3.4). Search and
+    /// The index cannot be used: another session or program holds it, the directory
+    /// is read-only, the disk is full, or a rebuild failed (§3.4). Search and
     /// queries are unavailable and the vault remains fully editable, which is
-    /// design goal 1 doing its job. This is the one index state the user has to
-    /// act on, so it carries what they need to act with.
+    /// design goal 1 doing its job. Serat does not try again by itself; the user may,
+    /// with `retry_index`. This is the one index state the user has to act on, so it
+    /// carries what they need to act with.
     Unavailable {
         /// Operator-readable explanation.
         message: String,
