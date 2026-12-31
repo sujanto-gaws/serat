@@ -51,7 +51,7 @@ The weight change does not reflow: JetBrains Mono has the same advance width at 
 
 **While the caret is inside a value**, or at its end, that value has no wavy underline. `2026-0` on the way to a date is not an error. It appears when the caret leaves, with no timer.
 
-**The note's warnings.** `type-warnings.md` lists what is wrong with the note, the facts that have no span included (a missing required field, several values). The tooltips below use its sentences.
+**The note's warnings.** `type-warnings.md` lists what is wrong with the note, the facts that have no span included (a missing required field, several values). The tooltips above use its sentences.
 
 Contrast (both themes, `theme-matrix.md`): `text-primary` and `text-secondary` pass 4.5:1 on every editor ground including `selection`; `accent-error` as an underline is over 3:1 on `surface` and `surface-sunken` (6.08 and 4.94 light, 7.78 and 8.40 dark).
 
@@ -101,9 +101,9 @@ After `Esc` the popup does not reopen by itself for the same word.
 
 - The type's fields **in declared order** (ADR-0021: list order is the order of completion), filtered by prefix. No re-ranking, no fuzzy match.
 - A name that cannot be an inline key (`échéance`) is left out: written in the body it would be prose.
-- Each row: the name (mono) and a detail in `text-secondary`: the kind (`text`, `number`, `date`, `true/false`, `list of date`), then `required` if so, then `already in this note` if the note has the key outside task lines, in properties or body. Such a field stays in its place and can still be chosen.
+- Each row: the name (mono) and a detail in `text-secondary`: the kind (`text`, `number`, `date`, `true/false`, `list of date`), then `required` if so. Marking a name the note already has needs a scan of the whole note and is **not in the first build**.
 - The list has one heading, `project fields`, so the writer sees which type is speaking.
-- **On a task line**, the type's fields are listed as elsewhere, with the detail `goes to the task` instead of `required` and `already in this note`. `due`, `owner` and `est`, the three a task query reads, are added after them when the type does not declare them.
+- **On a task line**, the type's fields are listed as elsewhere, with the detail `goes to the task` instead of `required`. `due`, `owner` and `est`, the three a task query reads, are added after them when the type does not declare them.
 
 ### What it inserts
 
@@ -118,14 +118,21 @@ No default value is inserted (ADR-0021: `default` is used only when Serat create
 
 ### Keys
 
-| Key | With the field popup open |
-|---|---|
-| `↑` `↓` `PageUp` `PageDown` | Move |
-| `Tab` | Insert the selected name. New command `Accept completion` (`editor.completion-accept`); with no popup, `Tab` does what it did |
-| `Enter` | Insert the selected name, **except** when the popup opened by itself at a line position and no arrow key has been pressed: then it closes the popup and makes a new line |
-| `Esc` | Close |
+A popup is **self-opened** when typing opened it, at a line or a bracket position, and **requested** when `Ctrl` `Space` or the command opened it, or was pressed while it was open. It stays requested until it closes.
 
-The exception keeps `Enter` honest in prose: a paragraph or bullet that happens to begin with a field's first letters is never rewritten by ending the line. In a bracket, or after `Ctrl` `Space` or an arrow, the writer has asked for the list.
+| Key | Self-opened field popup | Requested field popup |
+|---|---|---|
+| `Tab` | Insert the selected name | The same |
+| `Enter` | Close, and make a new line | Insert the selected name |
+| `↑` `↓` `PageUp` `PageDown` | Close, and move the caret as usual | Move in the list |
+| `Ctrl` `Space` | Becomes requested | No change |
+| `Esc` | Close | Close |
+
+**The rule: nothing is inserted that was not asked for.** A self-opened popup takes neither `Enter` nor the arrows, so `(status` then `Enter` stays `(status` and a new line, and pressing `↓` to reach the next line never leaves the next `Enter` armed. To choose another row, ask with `Ctrl` `Space` or type more of the name.
+
+On the row that inserts nothing (below), `Enter` and `Tab` close the popup and then do what they normally do.
+
+`Tab` is a new command, `Accept completion` (`editor.completion-accept`), registered with `preventDefault: false`: when it declines (no popup, or the inert row) the key stays native and `Tab` still leaves the editor. A test asserts that. The command is one for the whole popup, so `Tab` will also accept in the `[[` popup, whose other keys are unchanged.
 
 A pointer click on a row inserts it. Moving the caret away, blur, `⌘` `O` and `⌘` `K` close the popup. It does not open during IME composition.
 
@@ -155,10 +162,11 @@ The popup never opens by itself in these cases. On `Ctrl` `Space` at a name posi
 | Value checks | With the decoration pass | No | n/a |
 | Registry fetch | Vault open, index ready, `index://changed` | Yes, never awaited by typing | Quiet keys, no underlines; the marks appear in place |
 | Completion list | CodeMirror's async source; typing supersedes it | Yes | The popup appears after the last keystroke, or not at all |
-| "Already in this note" | Computed when the popup opens, never per keystroke | Yes, with the popup | n/a |
 | Syntax tree behind the viewport | CodeMirror's time-sliced parser | Yes | No marks on lines the tree has not reached; they appear with it |
 
 No IPC on any keystroke. A line longer than 5,000 characters is not scanned for marks (it is shown as plain text; the index still reads it).
+
+**Measured by** the NFR-PRF-02 scenario `typed-note-fields-and-warnings`: keystrokes into a typed 5,000-line note dense with field marks, while the field popup opens and the warnings bar of `type-warnings.md` appears.
 
 ## Accessibility
 
@@ -176,7 +184,7 @@ The architect owns the contract. **None of this is in `contracts/ipc.rs` today.*
 |---|---|---|
 | Active declarations | `type_registry() -> IndexRead<TypeRegistry>`: each type's `name`, and its `fields` in order with `name`, `kind`, `list`, `required`, `values` | Vault open, index becoming ready, every `index://changed`; redraw only if the answer differs |
 
-The note's own type needs no command: it is read from the buffer. Value checks repeat `serat_core::coerce` (`number`, `date`, `boolean`) in TypeScript; one fixture of literals and verdicts is run by both sides so they cannot drift.
+The note's own type needs no command: it is read from the buffer. Value checks repeat `serat_core::coerce` (`number`, `date`, `boolean`) in TypeScript, on the value with its matching quotes removed (`due:: "2026-01-09"` fits a date). One shared fixture is run by both sides so they cannot drift. It covers literals and their verdicts, and field positions: every row of the tables of ADR-0021 Amendment 1 §1 (whose field it is) and §2 (the grammar).
 
 ## Responsive rules
 

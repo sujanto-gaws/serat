@@ -47,7 +47,7 @@ A cell is editable when it has an anchor, `count` is 0 or 1, its row's note is p
 - Asking to edit a read-only cell (`F2`, `Enter` on a cell without a link, or a second click) opens the cell message with the reason and `Open note`. Where there is no note to open (folded rows), the button is absent.
 - An online-only row also carries the cloud mark (components.md §1) after its note link.
 
-Editing a task's marker (`CellTarget::Task` exists in the contract) is FR-LNS-05, P3, and is not offered here.
+Ticking a task is FR-VIW-10 (P3) and is not offered here; `CellTarget::Task` is only sketched in architecture.md §6.4.
 
 ## Starting and ending an edit
 
@@ -57,14 +57,17 @@ Editing a task's marker (`CellTarget::Task` exists in the contract) is FR-LNS-05
 | Edit | `F2` on any cell; `Enter` when the cell holds no link; a click on the already focused cell; double-click |
 | Open the cell's link | `Enter` or click on the link, as before |
 | Commit, stay on the cell | `Enter` |
-| Commit and move right or left | `Tab`, `Shift` `Tab` (no editor opens on the next cell) |
+| Commit and move right or left | `Tab`, `Shift` `Tab` (no editor opens on the next cell; in the last or first column focus stays on the cell) |
 | Cancel | `Esc` once; the next `Esc` leaves the result |
-| Focus leaves the editor | A text editor commits a changed value; a choice list cancels |
+| Focus moves to another element in the window | A text editor commits a changed value; a choice list cancels |
+| The window loses focus | Nothing: the editor and its draft stay |
 | Undo and redo of view writes | `⌘` `Z`, `⌘` `⇧` `Z` with a cell focused |
 
 This changes one rule of `query-block.md`: a click on a data cell now focuses the cell and no longer reveals the source. A click on a header, group row, warning or empty part of the block still does, and `⌘` `⇧` `↵` still puts the caret in the source.
 
-An unchanged value writes nothing. Typing a character on a focused cell does not start an edit, so a stray key never leads to a write.
+**Changed** means different from the text the editor opened with. An unchanged value writes nothing, with one exception: a pre-filled `default` that was not touched is written on `Enter` or `Tab`, and never by focus moving away.
+
+During IME composition, `Enter`, `Tab` and `Esc` belong to the input method: nothing commits or cancels. Typing a character on a focused cell does not start an edit, so a stray key never leads to a write.
 
 ## The editor, by kind
 
@@ -89,7 +92,7 @@ A choice list is a `listbox` in the overlay recipe (components.md §5), placed u
 
 **A current value that does not coerce** shows as in `query-block.md` and is editable: the input holds the raw text.
 
-**A missing field** (FR-VIW-08) is edited like any other. The cell message is not used to ask first; the core puts the key at its declared place in the frontmatter. A declared `default` pre-fills the editor, selected, and is written only if committed.
+**A missing field** (FR-VIW-08) is edited like any other. The cell message is not used to ask first; the core puts the key at its declared place in the frontmatter. A declared `default` pre-fills the editor, selected, and is written only on `Enter` or `Tab` (or once edited).
 
 ## Writing
 
@@ -102,10 +105,10 @@ A choice list is a `listbox` in the overlay recipe (components.md §5), placed u
 
 No spinner, no toast, no modal (architecture.md §9.1). The dot is drawn over the leading edge of the cell, so no width or height changes. The rest of the table stays usable.
 
-- A query re-run that arrives while an editor is open is drawn after it closes.
+- A query re-run that arrives while an editor is open is drawn after it closes. **A commit sends the anchor the editor opened with**, never a re-run's, so a change made meanwhile is refused and not overwritten. The one exception is a held edit, re-anchored as ADR-0008 §3 says.
 - After the re-run a saved row may sort elsewhere: focus follows the row. If it no longer matches the query, focus stays at its position and the block says `Saved. Alpha no longer matches this query.` in the line under the table until the next action.
-- Held edits, drafts and refusals are kept by (note path, task id, column), not by DOM node, so scrolling a windowed table, sorting, or the caret passing through the block loses none. The row with an open editor stays in the DOM, as the row with the tab stop does. A refusal whose row has left the result is listed under the table with its note's name and `Discard`.
-- Kept text lives for the session. It is lost on close without a prompt, as any uncommitted field is; a held edit that is still waiting is part of the close flush.
+- Held edits, drafts and refusals are kept by (block, note path, task id, field key), not by column name (names are not unique) or DOM node, so scrolling a windowed table, sorting, or the caret passing through the block loses none. The row with an open editor stays in the DOM, as the row with the tab stop does. A refusal whose row has left the result is listed under the table with its note's name and `Discard`.
+- Kept text lives for the session. It is lost on close without a prompt, as any uncommitted field is. A held edit is different: it was committed (*Open*, below).
 
 ## Refusals and failures
 
@@ -131,9 +134,22 @@ The mechanism is ADR-0008 Amendment 1 §5. What the user sees:
 
 - While a text editor is open, `⌘` `Z` is the input's own undo.
 - With a cell focused, `⌘` `Z` undoes the newest view write of the session, wherever it was made. The block says what changed: `Undid status of Alpha.` If that row is shown, its cell is focused.
+- **The newest write is still held:** it is cancelled and never sent. **Still in progress:** the undo waits for it, then undoes it. In neither case does that press reach the write before.
 - In the editor, `⌘` `Z` on an open note steps back through its history, where the cell write is one step of its own.
-- Refusals: `The note has changed since, so nothing was undone.` and `You've typed in this note since. Undo in the editor.` with `Open note`.
+- **Already undone in the editor** (the note's hash is the one before the write): the entry is dropped and the block says `status of Alpha was already undone in the editor.` Nothing else is undone by that press.
 - Nothing to undo: `Nothing to undo in tables.`
+
+A refused undo changes nothing and never falls through to an older write on the same press. Whether it blocks older ones depends on whether it can ever succeed:
+
+| Refusal | Message | The entry |
+|---|---|---|
+| Typed in the note since | `You've typed in this note since. Undo in the editor.` with `Open note` | Stays and blocks older ones |
+| `NotLocal` | `Alpha is stored online only, so nothing was undone. Open the note to download it.` | Stays and blocks |
+| `Io` | `Couldn't undo: <message>. Nothing was changed.` | Stays and blocks |
+| `StaleHash` | `The note has changed since, so nothing was undone.` | Dropped with that note's older entries, which cannot succeed either |
+| `NotFound` | `Alpha is gone, so nothing was undone.` | Dropped likewise |
+
+After a dropped entry the next press takes the newest one left. Redo follows the same rules.
 
 ## A note that is open
 
@@ -164,6 +180,7 @@ The architect owns the contract.
 | Need | In `contracts/ipc.rs` today? |
 |---|---|
 | `write_field` with `WriteFieldArgs`, `FieldWriteOutcome`, `CellRefusal` (architecture.md §6.4) | No |
+| For an asset row, the sidecar's path (`source.path` is the asset's, and the anchor has only a note id) and whether the sidecar is local | No |
 | The field key of each column that is a plain note field, absent for attributes, `let`, rollups (`QueryColumn` has only a display name, which is not a key) | No |
 | The type name of each row's note, to read kind, `values` and `default` from the registry of `inline-fields.md` | No |
 | `default` in that registry's field | No |
@@ -176,3 +193,4 @@ The query refreshes on `index://changed` as now; the registry as in `inline-fiel
 ## Open
 
 - **Two panes.** ADR-0008 leaves the shared undo history undesigned and the PRD blocks the cell-editing task on it. This spec states only what the user must see.
+- **A held edit at close.** Sending it means waiting for the index to re-read the row, which the close flush does not do and ADR-0008 does not rule. The architect's to decide; the requirement here is that it is not lost silently.
