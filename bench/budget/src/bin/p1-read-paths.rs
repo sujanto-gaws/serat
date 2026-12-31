@@ -746,6 +746,33 @@ fn measure(
                 .map_or(0, |r| r.iter().flatten().count())
         },
     ));
+    // R6 for Markdown addresses (task #459): names the note's folder does not have, so
+    // each takes all the places, and 5 misses; then as many as one call may carry.
+    let from: String = one_string(
+        &link_probe,
+        "SELECT path FROM notes WHERE kind = 'note' AND instr(path, '/') > 0 \
+         ORDER BY path LIMIT 1",
+    )?;
+    let addresses: Vec<String> = batch
+        .iter()
+        .map(|target| target.replace(' ', "%20"))
+        .collect();
+    let most: Vec<String> = addresses.iter().cycle().take(1_000).cloned().collect();
+    for (asked, budget) in [(&addresses, Some(10.0)), (&most, None)] {
+        rows.push(time(
+            &format!(
+                "R6 resolve_links, {} addresses in one statement",
+                asked.len()
+            ),
+            budget,
+            iterations,
+            || {
+                reader
+                    .resolve_addresses(&from, asked)
+                    .map_or(0, |r| r.iter().flatten().count())
+            },
+        ));
+    }
     // The tree fallback of resolve_links (before the index is Ready): every note path of
     // the vault folded once, then the same 45 targets. Reported against the same 10 ms.
     let all_paths: Vec<String> = {
