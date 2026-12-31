@@ -278,7 +278,12 @@ impl Regions {
                     regions.code_spans.push(found);
                     regions.inline_code.push(found);
                 }
-                NodeValue::HtmlInline(_) => regions.inline_code.push(range()),
+                NodeValue::HtmlInline(ref html) => {
+                    regions.inline_code.push(range());
+                    if is_html_at(bytes, range(), html) {
+                        regions.code_spans.push(range());
+                    }
+                }
                 NodeValue::Link(_) | NodeValue::Image(_) => regions.links.push(range()),
                 NodeValue::Item(_) => regions.items.push(Item {
                     range: range(),
@@ -320,6 +325,7 @@ fn footnote_code(text: &str, bytes: &[u8], lines: &LineIndex) -> Vec<ByteRange> 
                     Some(found.unwrap_or_else(range))
                 }
                 NodeValue::CodeBlock(_) | NodeValue::HtmlBlock(_) => Some(range()),
+                NodeValue::HtmlInline(ref html) => is_html_at(bytes, range(), html).then(range),
                 _ => None,
             }
         })
@@ -383,6 +389,21 @@ fn holds(bytes: &[u8], span: ByteRange, code: &NodeCode) -> bool {
         .bytes()
         .filter(|b| kept(b))
         .eq(literal.bytes().filter(|b| kept(b)))
+}
+
+/// Whether the file has the inline tag or comment `html` at `range`: comrak's positions
+/// are off on some lines that tabs indent, and skipping a wrong range would lose links
+/// and tags that are read without it. Line endings, indentation and the `>` of a quote
+/// are not compared. Where this is false nothing is skipped (#415).
+fn is_html_at(bytes: &[u8], range: ByteRange, html: &str) -> bool {
+    let Some(Ok(found)) = range.slice(bytes).map(std::str::from_utf8) else {
+        return false;
+    };
+    fn bare(line: &str) -> &str {
+        line.trim_start_matches([' ', '\t', '>'])
+            .trim_end_matches('\r')
+    }
+    found.split('\n').map(bare).eq(html.split('\n').map(bare))
 }
 
 /// A task's display text with the fields the scan found taken out, or `None` if it

@@ -42,6 +42,11 @@ pub(crate) fn scan(text: &str, exclude: &[ByteRange]) -> Vec<Link> {
             i += 1;
             continue;
         }
+        // An escaped character opens nothing.
+        if bytes[i] == b'\\' && bytes.get(i + 1).is_some_and(u8::is_ascii_punctuation) {
+            i += 2;
+            continue;
+        }
         if bytes[i] == b'#'
             && let Some((tag, end)) = tag_at(bytes, i)
         {
@@ -224,7 +229,10 @@ fn split_target(target: &str) -> (String, Option<String>, Option<String>) {
             (note.to_owned(), None, Some(fragment[1..].to_owned()))
         }
         Some((note, fragment)) => (note.to_owned(), Some(fragment.to_owned()), None),
-        None => (target.to_owned(), None, None),
+        None => match target.split_once('^') {
+            Some((note, id)) => (note.trim_end().to_owned(), None, Some(id.to_owned())),
+            None => (target.to_owned(), None, None),
+        },
     }
 }
 
@@ -433,5 +441,51 @@ mod tests {
         let links = scan("[[note\n\nmore text]] and [[a real one]]", &[]);
         assert_eq!(links.len(), 1);
         assert_eq!(links[0].target.note, "a real one");
+    }
+
+    /// Each row of the ruling of task #415: what is written, and the links and tags
+    /// read from it as `note#heading^block`.
+    #[test]
+    fn an_escaped_bang_leaves_a_link_not_an_embed() {
+        assert_eq!(scan(r"\![[a]]", &[])[0].kind, LinkKind::Wikilink);
+    }
+
+    #[test]
+    fn escapes_block_ids_and_open_brackets_read_as_ruled() {
+        let rows: [(&str, &[&str]); 16] = [
+            (r"\[[a]]", &[]),
+            (r"\![[a]]", &["a"]),
+            (r"!\[[a]]", &[]),
+            (r"\#t", &[]),
+            (r"\\[[a]]", &["a"]),
+            (r"\\#t", &["t"]),
+            (r"| x\|[[a]] |", &["a"]),
+            (r"\\\[[a]]", &[]),
+            ("[[a^x]]", &["a^x"]),
+            ("[[a ^x]]", &["a^x"]),
+            ("[[a^x|al]]", &["a^x"]),
+            ("[[^x]]", &["^x"]),
+            ("[[a#b^x]]", &["a#b^x"]),
+            ("[[a^x#b]]", &["a^x#b"]),
+            ("[[a#^x]]", &["a^x"]),
+            ("[[a [[b]]", &["b"]),
+        ];
+        for (text, expected) in rows {
+            let read: Vec<String> = scan(text, &[])
+                .into_iter()
+                .map(|link| {
+                    let target = link.target;
+                    let mut read = target.note;
+                    if let Some(heading) = target.heading {
+                        read = format!("{read}#{heading}");
+                    }
+                    if let Some(block) = target.block_ref {
+                        read = format!("{read}^{block}");
+                    }
+                    read
+                })
+                .collect();
+            assert_eq!(read, expected, "{text:?}");
+        }
     }
 }

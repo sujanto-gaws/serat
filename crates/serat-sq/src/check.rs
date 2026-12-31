@@ -1276,7 +1276,12 @@ impl<'a> Checker<'a> {
                     Some((target, _)) => target.strip_suffix('\\').unwrap_or(target),
                     None => link,
                 };
-                let name = written.split('#').next().unwrap_or_default().trim();
+                // Without a `#`, the first `^` starts a block id (#415).
+                let name = match written.split_once('#') {
+                    Some((name, _)) => name,
+                    None => written.split('^').next().unwrap_or_default(),
+                }
+                .trim();
                 self.param(Param::Link {
                     target: name.to_owned(),
                     span: target.span,

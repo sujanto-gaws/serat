@@ -227,9 +227,22 @@ fn a_link_with_an_escaped_pipe_names_the_note_it_names_without_one() {
                 _ => None,
             })
     };
-    for link in ["Note", "Note|x", r"Note\|x", r"Note#h\|x", r"Note\|x\|y"] {
+    for link in [
+        "Note",
+        "Note|x",
+        r"Note\|x",
+        r"Note#h\|x",
+        r"Note\|x\|y",
+        "Note^b1",
+        "Note ^b1",
+        "Note^b1|x",
+        "Note#h^x",
+        "Note|a^b",
+    ] {
         assert_eq!(target(link).as_deref(), Some("Note"), "{link}");
     }
+    // With a `#`, a `^` before it is part of the name, as the index reads it.
+    assert_eq!(target("No^te#h").as_deref(), Some("No^te"));
 }
 
 fn code_of(schema: &Registry, stale: &[&str], query: &str) -> Option<Code> {
