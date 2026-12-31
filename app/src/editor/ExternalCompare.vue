@@ -51,7 +51,15 @@ const hot = (side: "a" | "b", i: number): boolean => {
 </script>
 
 <template>
-  <div ref="root" class="serat-compare" tabindex="0" data-testid="external-compare" @keydown.esc.stop.prevent="emit('close')">
+  <div
+    ref="root"
+    class="serat-compare"
+    role="region"
+    aria-label="Compare with the file on disk"
+    tabindex="0"
+    data-testid="external-compare"
+    @keydown.esc.stop.prevent="emit('close')"
+  >
     <header class="serat-compare-header">
       <strong>{{ path }}</strong>
       <span v-if="identical">The disk version and your buffer are identical.</span>
@@ -83,6 +91,11 @@ const hot = (side: "a" | "b", i: number): boolean => {
   flex-direction: column;
   background: var(--serat-surface);
   outline: none;
+}
+/* Inside the edge: the view fills the editor's place, so a ring outside it would be cut off. */
+.serat-compare:focus-visible {
+  outline: var(--serat-focus-ring);
+  outline-offset: -2px;
 }
 .serat-compare-header {
   display: flex;
