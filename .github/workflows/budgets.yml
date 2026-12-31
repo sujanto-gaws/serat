@@ -241,7 +241,7 @@ jobs:
         id: tag_save
         if: ${{ !cancelled() }}
         continue-on-error: true
-        timeout-minutes: 15
+        timeout-minutes: 30
         run: cargo run --release -p budget --bin p2-tag-save
       - name: The tag-index measurement did not complete
         if: ${{ !cancelled() && steps.tag_save.outcome != 'success' }}

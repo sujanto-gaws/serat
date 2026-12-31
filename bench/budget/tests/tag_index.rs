@@ -1,9 +1,10 @@
-//! A tag is looked up in `ix_links_tag` (task #343; NFR-PRF-05, FR-STR-06; ADR-0022
-//! Amendment 5): the plans of the statements serat-sq compiles, and the tags at the
-//! boundaries of the subtag range, indexed from real files.
+//! A tag is looked up in `ix_links_tag` (tasks #343 and #353; NFR-PRF-05, FR-STR-06;
+//! ADR-0022 Amendment 5): the plans of the statements serat-sq compiles, the tags at the
+//! boundaries of the subtag range, indexed from real files, and the estimate, which the
+//! plan's listing of the index does not move.
 
 use rusqlite::{Connection, types::Value};
-use serat_index::{Registry, index_path, rebuild, schema};
+use serat_index::{Reader, Registry, index_path, rebuild, schema};
 use serat_parse::CommonMarkParser;
 use serat_sq::{Compiled, Context, Param, compile};
 
@@ -143,4 +144,23 @@ fn every_tag_lookup_is_covered_and_the_range_holds_exactly_the_subtags() {
         paths("from #hot or #cold select title").len(),
         paths("from #hot select title").len() + 1
     );
+
+    // The estimate, and so the cost tier, is that of the plan without the index listed.
+    let reader = Reader::open(&index_path(index.path())).expect("reader");
+    reader
+        .snapshot(|snapshot| {
+            let sizes = snapshot.table_sizes()?;
+            for text in QUERIES {
+                let query = compiled(&registry, text);
+                assert!(query.plan.indexes.contains(&"ix_links_tag"), "{text}");
+                let mut unlisted = query.plan.clone();
+                unlisted.indexes.retain(|i| *i != "ix_links_tag");
+                let mut statement = query.statement();
+                let listed = snapshot.price(&statement, &sizes)?;
+                statement.plan = &unlisted;
+                assert_eq!(listed, snapshot.price(&statement, &sizes)?, "{text}");
+            }
+            Ok(())
+        })
+        .expect("priced");
 }

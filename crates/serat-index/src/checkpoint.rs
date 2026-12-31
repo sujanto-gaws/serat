@@ -1684,7 +1684,13 @@ mod tests {
     fn the_writer_counts_as_work_in_flight_from_taking_a_command_to_its_commit() {
         let (dir, _path, actor) = actor(never());
         let health = actor.wal_health();
-        assert!(!health.work_in_flight());
+        // The writer's first turn is its own start-up work: it looks for re-coercion an
+        // earlier run left (ADR-0021). A flush is answered after that work, and the
+        // turn's guard falls after the answer, so wait for both.
+        actor.handle().flush().expect("flush");
+        wait_for("start-up to end", Duration::from_secs(30), || {
+            !health.work_in_flight()
+        });
         let hold = actor.commit_gate().hold();
         actor.handle().submit(asset(0)).expect("submit");
         assert!(hold.wait_reached(Duration::from_secs(30)), "never reached");
