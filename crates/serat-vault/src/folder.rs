@@ -58,11 +58,14 @@ impl Proofs {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// A write went through: the token's thread may have something to repair. No
-    /// system call, so that it costs a save nothing (NFR-PRF-03).
+    /// A write went through: the token's thread may have something to repair. It is
+    /// woken only when it has nothing of the kind to do yet, so that a save makes no
+    /// system call here (NFR-PRF-03).
     pub(crate) fn saved(&self) {
-        self.lock().saved = true;
-        self.changed.notify_all();
+        let told = std::mem::replace(&mut self.lock().saved, true);
+        if !told {
+            self.changed.notify_all();
+        }
     }
 }
 
