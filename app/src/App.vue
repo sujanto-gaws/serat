@@ -66,6 +66,10 @@ let openSeq = 0;
 let pendingTarget: { block: BlockLocation | null; heading: SwitcherHeading } = { block: null, heading: null };
 /** Downloaded for the current open: still not local after that offers Download, it never loops. */
 let downloaded: string | null = null;
+/** A `loadNote` in flight: which note the editor holds is not settled until it ends. */
+let loading: Promise<unknown> | null = null;
+/** The open note was removed on disk since it was loaded: once back, a clean buffer is read again. */
+let removedNote: string | null = null;
 const editorRef = ref<InstanceType<typeof CodeMirrorEditor> | null>(null);
 let unlistenIndexStatus: UnlistenFn | null = null;
 let unlistenVaultOpened: UnlistenFn | null = null;
@@ -104,7 +108,7 @@ let focusBeforeSearch: HTMLElement | null = null;
 
 function onTreeRemoved(path: string): void {
   const open = store.openNote;
-  if (open !== null && (open === path || open.startsWith(`${path}/`))) missingNote.value = open;
+  if (open !== null && (open === path || open.startsWith(`${path}/`))) missingNote.value = removedNote = open;
 }
 
 /** Delete-then-create saves and git checkouts remove and re-add a path: the note exists again. */
@@ -155,6 +159,7 @@ async function createEntry(request: CreateRequest): Promise<string | null> {
     return describeCreateError(error, request.kind, fileName);
   }
   if (request.kind === "note") {
+    onTreeAdded(path); // it exists now, whether or not the watcher has said so
     // The new note opens in the editor and takes focus (US-41).
     if (treeFlyover.value) treeFlyover.value = false;
     if ((await openNote(path)) !== null) {
@@ -223,26 +228,48 @@ async function openNote(
     viewing.value = path;
     return null;
   }
-  if ((viewing.value !== null || waiting) && path === store.openNote) {
-    // Returning from a viewer to the note still in the editor: its buffer (maybe dirty, with undo
-    // history) is already current; re-reading would race the flush and replace it with stale text.
-    viewing.value = null;
-    const open = editorRef.value;
-    if (!open) return null;
-    const text = open.getText();
-    if (block) {
-      // A block/heading target still reveals, on the existing buffer: exact only while the buffer
-      // is clean (its text is then the file at `baseHash`), by `ord` when it has unsaved edits.
-      const position = locateBlock(text, editorDirty.value ? null : store.baseHash, block);
-      void nextTick(() => open.revealOffset(position.offset));
-      if (position.approximate) store.setMark("approximate location — this note has changed since it was indexed");
-    } else {
-      void nextTick(() => editorRef.value?.focus());
-    }
-    if (heading) open.revealOffset(headingDocOffset(text, heading.byteStart, heading.text));
+  if (loading) {
+    await loading;
+    if (seq !== openSeq) return null;
+  }
+  const cameBack = removedNote === path && missingNote.value !== path && !editorDirty.value;
+  if (path === store.openNote && !cameBack) return showOpenNote(path, seq, block, heading);
+  return readIntoEditor(path, seq);
+}
+
+/**
+ * The note the editor already holds (NFR-REL-01). Its buffer is current, so nothing is read into it
+ * again: a read can return older text than the buffer, whose unsaved edits `loadNote` saves only
+ * afterwards, and a reload drops the undo history. External changes reach the buffer as events.
+ */
+async function showOpenNote(
+  path: string,
+  seq: number,
+  block: BlockLocation | null,
+  heading: SwitcherHeading,
+): Promise<string | null> {
+  viewing.value = null;
+  const open = editorRef.value;
+  if (!open) return null;
+  const text = open.getText();
+  if (!block && !heading) {
+    void nextTick(() => editorRef.value?.focus());
     return text;
   }
-  return readIntoEditor(path, seq);
+  // The index counts bytes of the file, so a position is exact only in the file's own text, and only
+  // while the buffer says what the file says. The read is compared, never loaded.
+  const file = editorDirty.value ? null : await readFile({ path }).catch(() => null);
+  if (seq !== openSeq) return null;
+  const same = file !== null && file.text.replace(/\r\n/g, "\n") === text;
+  const source = same ? file.text : text;
+  await nextTick();
+  if (block) {
+    const position = locateBlock(source, same ? file.hash : null, block);
+    open.revealOffset(position.offset);
+    if (position.approximate) store.setMark("approximate location \u2014 this note has changed since it was indexed");
+  }
+  if (heading) open.revealOffset(headingDocOffset(source, heading.byteStart, heading.text));
+  return text;
 }
 
 /** The ordinary open: `read_file` without `hydrate`, then install the buffer at `pendingTarget`. */
@@ -251,17 +278,23 @@ async function readIntoEditor(path: string, seq: number, afterDownload = false):
   if (!editor) return null;
   try {
     const file = await readFile({ path });
-    if (afterDownload && seq !== openSeq) return null;
-    const loaded = await editor.loadNote(file.text, file.path, file.hash);
+    if (seq !== openSeq) return null; // a later open has the pane
+    const load = editor.loadNote(file.text, file.path, file.hash);
+    loading = load;
+    const loaded = await load;
+    if (loading === load) loading = null;
     // The wait is over whatever came of it (a superseded download has no pane of its own left).
     if (seq === openSeq) hydration.reset();
     if (!loaded) {
-      store.setMark("not opened: the current note has changes that could not be saved yet");
+      // A later open supersedes this load, which is not a failed save.
+      if (seq === openSeq) store.setMark("not opened: the current note has changes that could not be saved yet");
       return null;
     }
+    // The editor holds this note now, whatever was opened meanwhile.
     store.setOpenBuffer(file.path, file.hash);
+    missingNote.value = removedNote = null;
+    if (seq !== openSeq) return null; // a later open has the pane: no switch, caret or message
     viewing.value = null;
-    missingNote.value = null;
     const { block, heading } = pendingTarget;
     if (block) {
       // Exact while the file still has the hash the block was indexed at; by `ord`

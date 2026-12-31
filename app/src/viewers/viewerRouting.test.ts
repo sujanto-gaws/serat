@@ -103,7 +103,7 @@ describe("App routing to the viewers (FR-BIN-11, FR-BIN-12)", () => {
     wrapper.unmount();
   });
 
-  it("a block target for the note open behind a viewer reveals on the existing buffer: no second read, 'approximate' only when dirty", async () => {
+  it("a block target for the note open behind a viewer reveals on the existing buffer: a clean one is compared with the file, 'approximate' only when dirty", async () => {
     const wrapper = mount(App, { global: { plugins: [createPinia()] }, attachTo: document.body });
     treePush({
       kind: "listing",
@@ -132,7 +132,7 @@ describe("App routing to the viewers (FR-BIN-11, FR-BIN-12)", () => {
       back.vm.$emit("open", { path: "a.md", block, newTab: false });
       await vi.waitFor(() => expect(wrapper.find('[data-testid="viewer-host"]').exists()).toBe(false));
       await vi.waitFor(() => expect(reveal).toHaveBeenCalledWith(dirty ? 0 : 2)); // dirty: by ord, not by byte offset
-      expect(reads()).toBe(1);
+      expect(reads()).toBe(2); // one comparing read for the clean pass, none for the dirty one
       const marks = wrapper.get(".marks").text();
       if (dirty) expect(marks).toContain("approximate");
       else expect(marks).not.toContain("approximate");
