@@ -11,6 +11,7 @@
 import { computed, nextTick, onMounted, onUnmounted, provide, reactive, ref, watch, type Ref } from "vue";
 
 import { usePaneFlyovers, type PaneId } from "@/layout/usePaneFlyovers";
+import IndexUnavailable from "@/index/IndexUnavailable.vue";
 import BacklinksPane from "@/panes/BacklinksPane.vue";
 import SearchPanel from "@/panes/SearchPanel.vue";
 import { locateBlock } from "@/panes/locate";
@@ -943,6 +944,16 @@ function registerCommands(): Array<() => void> {
     }),
     commands.register({ id: "view.toggle-tree", name: "Toggle file tree", defaultBinding: "Mod-b", exec: () => togglePane("tree") }),
     commands.register({ id: "view.toggle-context", name: "Toggle context pane", defaultBinding: "Mod-.", exec: () => togglePane("context") }),
+    commands.register({
+      id: "vault.retry-index",
+      name: "Try the search index again",
+      unavailable: () => {
+        if (store.vaultRoot === null) return "Open a vault first";
+        if (store.indexState?.kind === "ready") return "Search is not off";
+        return store.indexState?.kind === "unavailable" && !store.indexTry ? null : "The index is already being opened";
+      },
+      exec: () => void store.retryIndex("strip"),
+    }),
     commands.register({ id: "editor.focus", name: "Focus editor pane", defaultBinding: "Mod-2", exec: () => focusDocument() }),
     commands.register({
       id: "file.download",
@@ -980,6 +991,13 @@ function registerCommands(): Array<() => void> {
   ];
 }
 const disposeCommands = registerCommands();
+
+/** `Try again` or its panel is gone with the state it was for (#394): the editor, or with no note open the
+ * workspace. */
+function focusAfterRetry(): void {
+  if (store.openNote !== null) focusDocument();
+  keepFocusOffBody();
+}
 
 /** The panel's button is gone (the count fell to none): focus goes to the tree's selected row, or the editor when compact. */
 function focusAfterRefused(): void {
@@ -1340,6 +1358,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         ref="searchRef"
         v-if="searchOpen"
         :not-local="store.notLocal"
+        :index-state="store.indexState"
         @open="openFromPane"
         @close="closeSearch"
         @show-online-only="(returnTo) => notLocalRef?.open(returnTo)"
@@ -1348,6 +1367,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         ref="backlinksRef"
         :path="store.openNote"
         :missing="openNoteMissing"
+        :index-state="store.indexState"
         @open="openFromPane"
       />
     </aside>
@@ -1372,9 +1392,22 @@ function onSaveOutcome(outcome: SaveOutcome): void {
     <!-- title: hover (the full text when it is cut), then the developer timings, which are in no visible text and
          no live region (index-state-copy.md, "The strip when crowded"). aria-describedby is always set, so that
          the title is never read as the description (aria-description is ARIA 1.3 draft, WebKitGTK worst). -->
-    <span class="index" :title="indexTitle" aria-describedby="index-state-detail" data-testid="index-state">{{
-      store.indexStatusText
-    }}</span>
+    <IndexUnavailable
+      :message="store.indexState?.kind === 'unavailable' ? store.indexState.message : null"
+      :failed="store.indexTryFailed"
+      :trying="store.indexTry && !store.indexTry.left ? store.indexTry.from : null"
+      :timings="[store.paintLine, store.usableLine]"
+      @retry="(from) => store.retryIndex(from)"
+      @focus-fallback="focusAfterRetry"
+    />
+    <span
+      v-if="store.indexState?.kind !== 'unavailable'"
+      class="index"
+      :title="indexTitle"
+      aria-describedby="index-state-detail"
+      data-testid="index-state"
+      >{{ store.indexStatusText }}</span
+    >
     <!-- hidden: still the description, and not read a second time when the page is read through. -->
     <span id="index-state-detail" hidden>{{ indexDescription }}</span>
     <!-- #157: one quiet fact beside the Rebuilding text; no number in the text, the count is in the description. -->
@@ -1392,8 +1425,19 @@ function onSaveOutcome(outcome: SaveOutcome): void {
     <!-- One-shot snapshot on entering and on leaving the waiting state (index-state-copy.md: announced once). -->
     <span class="sr-only" role="status" aria-live="polite" data-testid="index-live">{{ store.indexAnnouncement }}</span>
     <span class="sr-only" role="status" aria-atomic="true" data-testid="theme-live">{{ themeAnnouncement }}</span>
-    <RefusedNames ref="refusedRef" :count="store.refusedNames" @focus-fallback="focusAfterRefused" />
-    <NotLocalFiles ref="notLocalRef" :count="store.notLocal" @open="openListed" @focus-fallback="focusAfterRefused" />
+    <RefusedNames
+      ref="refusedRef"
+      :count="store.refusedNames"
+      @focus-fallback="focusAfterRefused"
+      @focus-document="focusWhatIsOpen"
+    />
+    <NotLocalFiles
+      ref="notLocalRef"
+      :count="store.notLocal"
+      @open="openListed"
+      @focus-fallback="focusAfterRefused"
+      @focus-document="focusWhatIsOpen"
+    />
     <SettingsNotice :problems="settingsProblems" @focus-fallback="focusAfterRefused" />
     <span v-if="updatedExternally" class="updated-externally" data-testid="updated-externally">Updated externally</span>
     <span v-if="saveBlocked" class="save-blocked" data-testid="save-blocked">

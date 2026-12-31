@@ -13,8 +13,8 @@ const ORIGIN = "http://serat.test";
 
 /** `all`: every fact of the acceptance's "All of today's facts". `paged`: the same, with more online-only files
  * than one page holds. `notsaved`: the same, the write failing on
- * I/O. `clean`: index ready and the theme. */
-type Scenario = "all" | "paged" | "notsaved" | "clean";
+ * I/O. `clean`: index ready and the theme. `off`: `all` with the index unavailable (#394). */
+type Scenario = "all" | "paged" | "notsaved" | "clean" | "off" | "query";
 
 /** Runs in the page before the bundle: the backend, as far as the strip needs it. */
 function mock(scenario: Scenario): void {
@@ -36,6 +36,10 @@ function mock(scenario: Scenario): void {
       : [],
   };
   const status = { vault_id: "v1", state: { kind: "ready", note_count: 12 } };
+  if (scenario === "off") {
+    // A long message: the panel then needs more than a short window has.
+    status.state = { kind: "unavailable", message: "cannot open the index: access is denied. ".repeat(12), path: "p" } as never;
+  }
   if (facts) {
     Object.assign(status, { refused_names: 3, not_local: 2, extraction: { state: "off", reason: "confinement_unavailable" } });
   }
@@ -48,10 +52,24 @@ function mock(scenario: Scenario): void {
       value: { total: scenario === "paged" ? 1200 : 12, entries: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((i) => ({ path: `Projects/${long}${i}.pdf`, size: 123456789, kind: "pdf" })) },
     },
     read_file: { path: "Note.md", hash: "h0", text: Array.from({ length: 80 }, (_, i) => `line ${i + 1}\n`).join("") },
+    // Only the `query` scenario's note has a block that asks this.
+    query: {
+      columns: [{ name: "title", kind: "text" }, { name: "owner", kind: "any" }],
+      rows: [0, 1, 2].map((i) => ({
+        source: { path: `bench/Note ${i}.md`, patchable: true }, task_id: null, group: null, date: null,
+        cells: [{ value: `Note ${i}`, anchor: null }, { value: `Person ${i}`, anchor: null }],
+      })),
+      view: { kind: "table", grouped: false, dated: false },
+      truncated: false,
+      warnings: [],
+    },
     mark_first_paint: 12.5,
     mark_vault_usable: 20,
     resolve_links: [],
   };
+  if (scenario === "query") {
+    Object.assign(answers.read_file as object, { text: 'line 1\n\n```sq\ntable owner from "bench"\n```\n\nline 2\n' });
+  }
   let id = 0;
   const callbacks = new Map<number, (event: unknown) => void>();
   const listeners = new Map<string, number[]>();
@@ -105,14 +123,14 @@ async function open(page: Page, scenario: Scenario, width: number): Promise<void
   await page.addInitScript(mock, scenario);
   await page.setViewportSize({ width, height: 720 });
   await page.goto(`${ORIGIN}/index.html`);
-  await expect(page.getByTestId("index-state")).toHaveAttribute("title", /usable/);
+  await expect(page.getByTestId(scenario === "off" ? "index-off-toggle" : "index-state")).toHaveAttribute("title", /usable/);
   if (scenario === "clean") return;
 
   const editor = page.locator(".cm-content");
   await expect(editor).toContainText("line 1");
   await editor.focus();
   await page.keyboard.press("x");
-  if (scenario === "all" || scenario === "paged") {
+  if (scenario === "all" || scenario === "paged" || scenario === "off") {
     // A change on disk away from the typing, merged while the buffer is dirty: "Updated externally".
     await page.evaluate(() => {
       const at = { line: 60, col: 0 };
@@ -136,14 +154,16 @@ const strip = (page: Page) =>
   page.evaluate(() => {
     const bar = document.querySelector(".statusbar")!;
     const box = (e: Element) => e.getBoundingClientRect();
-    const own = (e: Element) => !e.closest(".strip-panel");
+    // Below the compact width the strip's `Try again` is not shown (#394): the panel's is the one to press.
+    const own = (e: Element) =>
+      !e.closest(".strip-panel") && !(innerWidth < 720 && e.classList.contains("index-off-strip-retry"));
     const name = (e: Element) => (e as HTMLElement).dataset.testid ?? e.classList[0];
     const seen = (e: Element) =>
       e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && box(e).width > 0 && box(e).height > 0;
     const buttons = Array.from(bar.querySelectorAll("button")).filter(own);
     const facts = Array.from(
       bar.querySelectorAll(
-        ".index, .extraction-toggle, .refused-count, .not-local-count, .settings-line, .settings-dismiss," +
+        ".index, .index-off-toggle, .index-off-strip-retry, .extraction-toggle, .refused-count, .not-local-count, .settings-line, .settings-dismiss," +
           ".updated-externally, .save-blocked, .save-failure, .marks, .theme-switch",
       ),
     ).filter(own);
@@ -175,7 +195,7 @@ const strip = (page: Page) =>
       lines: lines.length,
       facts: facts.map(name),
       buttons: buttons.filter(seen).map(name),
-      indexWidth: box(bar.querySelector(".index")!).width,
+      indexWidth: box(bar.querySelector(".index, .index-off-toggle")!).width,
       messagesWidth: box(bar.querySelector(".marks")!).width,
       wrong,
     };
@@ -897,6 +917,86 @@ test("a panel that does not overflow is not a tab stop", async ({ page }) => {
   await expect(page.getByTestId("settings-panel")).toBeFocused();
 });
 
+// index-state-copy.md, "Index unavailable" (#394; NFR-REL-01, NFR-USE-01): the item in the crowded strip, its
+// words and `Try again` never cut, and its panel among the others.
+const OFF_BUTTONS = ["index-off-toggle", "index-strip-retry", ...BUTTONS];
+
+test("search off: the item and its buttons are usable at each width", async ({ page }) => {
+  await open(page, "off", 1280);
+  for (const width of [1280, 960, 720, 640, 400]) {
+    await resize(page, width);
+    const now = await strip(page);
+    const compact = width < 720;
+    if (compact) await expect(page.getByTestId("index-strip-retry")).toBeHidden();
+    expect(now.buttons, `buttons at ${width}`).toEqual(compact ? OFF_BUTTONS.filter((b) => b !== "index-strip-retry") : OFF_BUTTONS);
+    expect(now.wrong, `at ${width}`).toEqual([]);
+    const words = await page.getByTestId("index-off-toggle").evaluate((button) => {
+      const shown = Array.from(button.querySelectorAll("span")).filter((e) => e.checkVisibility());
+      return shown.map((e) => ({ text: e.textContent!.trim(), cut: e.scrollWidth > e.clientWidth + 1, width: e.getBoundingClientRect().width }));
+    });
+    // Described by the strip's words, not by the title, which also holds the developer timings.
+    await expect(page.getByTestId("index-off-toggle")).toHaveAccessibleDescription("Search is off; your notes are not affected");
+    if (compact) {
+      await expect(page.getByTestId("index-off-toggle").locator(".index-off-short")).toHaveCSS("text-decoration-line", "underline");
+      expect(words.map((w) => [w.text, w.cut])).toEqual([["Search off", false]]);
+    } else {
+      expect(words.map((w) => w.text)).toEqual(["Search is off; your notes are not affected", "What to do"]);
+      expect(words[1].cut, `What to do at ${width}`).toBe(false);
+      expect(now.indexWidth, `the item at ${width}`).toBeGreaterThanOrEqual(167.5);
+      await expect(page.getByTestId("index-strip-retry")).toHaveCSS("border-top-style", "solid");
+    }
+  }
+});
+
+for (const [width, height] of SMALL) {
+  for (const scheme of ["light", "dark"] as const) {
+    test(`search off, ${width}x${height}, ${scheme}: the panel is inside the window and worked with the keys`, async ({ page }) => {
+      await page.emulateMedia({ colorScheme: scheme });
+      await open(page, "off", width);
+      await resize(page, width, height);
+      const toggle = page.getByTestId("index-off-toggle");
+      const panel = page.getByTestId("index-panel");
+      await toggle.focus();
+      await page.keyboard.press("Enter");
+      await expect.poll(() => inside(page, "index-panel", "index-off-toggle")).toEqual([]);
+      await expect(panel).toHaveCSS("background-color", /^rgb\(/);
+      await expect(panel).toHaveRole("dialog");
+      await expect(panel).toHaveAccessibleName("Search is off; your notes are not affected");
+      if (height < 300) await scrollsTo(page, "index-panel", '[data-testid="index-panel-retry"]');
+      await toggle.focus();
+      // Tab goes into the panel: the panel itself first when it has to be scrolled, then its button.
+      await panel.evaluate((e) => (e.scrollTop = 0));
+      const scrolls = await panel.evaluate((e) => e.scrollHeight > e.clientHeight);
+      await page.keyboard.press("Tab");
+      if (scrolls) {
+        await expect(panel).toBeFocused();
+        await page.keyboard.press("Tab");
+      }
+      await expect(page.getByTestId("index-panel-retry")).toBeFocused();
+      expect(await endInView(page, "index-panel", '[data-testid="index-panel-retry"]')).toBe(true);
+      await page.keyboard.press("Escape");
+      await expect(panel).toBeHidden();
+      await expect(toggle).toBeFocused();
+      // The other panels of the strip, with this item in it.
+      for (const [button, other] of PANELS) {
+        await page.getByTestId(button).click();
+        await expect.poll(() => inside(page, other, button), { message: other }).toEqual([]);
+        await page.keyboard.press("Escape");
+        await expect(page.getByTestId(other)).toBeHidden();
+      }
+    });
+  }
+}
+
+test("search off: the open panel stays inside the window as it narrows and widens", async ({ page }) => {
+  await open(page, "off", 1280);
+  await page.getByTestId("index-off-toggle").click();
+  for (const width of [1280, 960, 720, 719, 640, 400, 900, 1280]) {
+    await resize(page, width);
+    await expect.poll(() => inside(page, "index-panel", "index-off-toggle"), { message: `at ${width}` }).toEqual([]);
+  }
+});
+
 // #419 (NFR-USE-01, FR-NAV-01, US-05; ADR-0006): Esc in an overlay gives the focus back to where it came from.
 for (const [overlay, chord] of [["the command palette", "Control+k"], ["the quick switcher", "Control+o"]] as const) {
   test(`Esc in ${overlay} returns the focus: the editor, the tree, the backlinks`, async ({ page }) => {
@@ -1105,3 +1205,138 @@ test("a half-typed name is still there after the tree is closed and shown", asyn
     await expect(input).toHaveCount(0);
   }
 });
+test("search off: narrowing under a focused Try again does not leave focus on <body>", async ({ page }) => {
+  await open(page, "off", 1280);
+  await page.getByTestId("index-strip-retry").focus();
+  await resize(page, 640);
+  await expect(page.getByTestId("index-strip-retry")).toBeHidden();
+  await expect.poll(() => focusIn(page)).toBe("editor");
+});
+
+// #421 (NFR-USE-01, FR-NAV-01, FR-EDT-01, US-05; components.md, "Where focus returns from a strip panel").
+const RETURNING = [
+  { name: "names not shown", button: "refused-names", panel: "refused-panel", close: "refused-close", command: "Show names not shown" },
+  { name: "files online only", button: "not-local-count", panel: "not-local-panel", close: "not-local-close", command: "Show files online only" },
+] as const;
+
+for (const p of RETURNING) {
+  const fromPalette = async (page: Page) => {
+    await page.keyboard.press("Control+k");
+    await page.keyboard.type(p.command);
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId(p.panel)).toBeFocused();
+  };
+  const closeBy = async (page: Page, way: "Escape" | "Close") => {
+    if (way === "Escape") await page.keyboard.press("Escape");
+    else await page.getByTestId(p.close).click();
+    await expect(page.getByTestId(p.panel)).toHaveCount(0);
+  };
+
+  for (const way of ["Escape", "Close"] as const) {
+    test(`${p.name}, opened from the editor's palette and closed by ${way}: typing goes on`, async ({ page }) => {
+      await open(page, "all", 1280);
+      await page.locator(".cm-content").focus();
+      await fromPalette(page);
+      await closeBy(page, way);
+      await expect.poll(() => focusIn(page)).toBe("editor");
+      await page.keyboard.type("typed after");
+      await expect(page.locator(".cm-content")).toContainText("typed after");
+    });
+
+    // `unfocused`: a press that does not focus the button, as in WebKit.
+    test(`${p.name}, opened from its button (unfocused press) and closed by ${way}: the button`, async ({ page }) => {
+      await open(page, "all", 1280);
+      await page.locator(".cm-content").focus();
+      await page.getByTestId(p.button).evaluate((button) => (button as HTMLElement).click());
+      await expect(page.getByTestId(p.panel)).toBeFocused();
+      await closeBy(page, way);
+      await expect(page.getByTestId(p.button)).toBeFocused();
+    });
+  }
+
+  test(`${p.name}: the tree from its palette, and the button when the button closes it`, async ({ page }) => {
+    await open(page, "all", 1280);
+    await page.keyboard.press("Control+1");
+    await expect.poll(() => focusIn(page)).toBe("pane-tree");
+    await fromPalette(page);
+    await closeBy(page, "Escape");
+    await expect.poll(() => focusIn(page)).toBe("pane-tree");
+
+    await page.locator(".cm-content").focus();
+    await fromPalette(page);
+    await page.getByTestId(p.button).evaluate((button) => (button as HTMLElement).click());
+    await expect(page.getByTestId(p.button)).toBeFocused();
+  });
+
+  test(`${p.name}: the strip button when what it was opened from has gone`, async ({ page }) => {
+    await open(page, "all", 1280);
+    await page.keyboard.press("Control+1");
+    await expect.poll(() => focusIn(page)).toBe("pane-tree");
+    await fromPalette(page);
+    await page.evaluate(() => document.querySelector("#pane-tree")!.setAttribute("style", "display: none"));
+    await closeBy(page, "Escape");
+    await expect(page.getByTestId(p.button)).toBeFocused();
+  });
+}
+
+// A press that lands on nothing focusable must not leave typing nowhere (#421, NFR-USE-01).
+for (const [overlay, chord, id] of [["the command palette", "Control+k", "command-palette"], ["the quick switcher", "Control+o", "quick-switcher"]] as const) {
+  test(`a press beside ${overlay}: typing goes on`, async ({ page }) => {
+    await open(page, "all", 1280);
+    await page.locator(".cm-content").focus();
+    await page.keyboard.press(chord);
+    await expect(page.getByTestId(id).locator("input")).toBeFocused();
+    await page.mouse.click(10, 600);
+    await expect(page.getByTestId(id)).toHaveCount(0);
+    await expect.poll(() => focusIn(page)).toBe("editor");
+    await page.keyboard.type("typed after");
+    await expect(page.locator(".cm-content")).toContainText("typed after");
+  });
+}
+
+for (const p of RETURNING) {
+  const openFromEditor = async (page: Page) => {
+    await open(page, "all", 1280);
+    await page.locator(".cm-content").focus();
+    await page.keyboard.press("Control+k");
+    await page.keyboard.type(p.command);
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId(p.panel)).toBeFocused();
+  };
+
+  test(`${p.name}, a press on nothing focusable: typing goes on`, async ({ page }) => {
+    await openFromEditor(page);
+    await page.getByTestId("index-state").click();
+    await expect(page.getByTestId(p.panel)).toHaveCount(0);
+    await expect.poll(() => focusIn(page)).toBe("editor");
+    await page.keyboard.type("typed after");
+    await expect(page.locator(".cm-content")).toContainText("typed after");
+  });
+
+  test(`${p.name}, a press on something focusable focuses it`, async ({ page }) => {
+    await openFromEditor(page);
+    await page.getByTestId("backlinks").click();
+    await expect(page.getByTestId(p.panel)).toHaveCount(0);
+    await page.waitForTimeout(100); // nothing takes it back afterwards
+    expect(await focusIn(page)).toBe("pane-context");
+  });
+}
+
+// A link of a query result cancels the press; the cell is a guard.
+// The reviewer's case: a query result keeps the editor's focus on a press (preventDefault), and the panel of
+// names, which fades out, still holds it then.
+for (const [what, target] of [["a cell", ".serat-query tbody td:nth-child(2)"], ["a link", ".serat-query a.serat-query-link"]] as const) {
+  test(`names not shown, a press on ${what} of a query result: focus is not left on the body`, async ({ page }) => {
+    await open(page, "query", 1280);
+    await expect(page.locator(".serat-query tbody tr")).toHaveCount(3);
+    await page.locator(".cm-content").focus();
+    await page.keyboard.press("Control+k");
+    await page.keyboard.type("Show names not shown");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("refused-panel")).toBeFocused();
+    await page.locator(target).first().click();
+    await expect(page.getByTestId("refused-panel")).toHaveCount(0);
+    await page.waitForTimeout(100);
+    expect(await focusIn(page)).toBe("editor");
+  });
+}

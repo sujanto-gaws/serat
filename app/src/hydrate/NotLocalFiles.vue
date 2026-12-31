@@ -11,6 +11,7 @@ import type { IndexRead } from "@/ipc/generated/IndexRead";
 import type { NotLocalList } from "@/ipc/generated/NotLocalList";
 import type { NotLocalListArgs } from "@/ipc/generated/NotLocalListArgs";
 import { ANNOUNCE_DEBOUNCE_MS, escapeUntrusted, REFETCH_DEBOUNCE_MS } from "@/refused/refusedText";
+import { returnAfterPress, returnFromPanel } from "@/overlays/returnFocus";
 import CloudGlyph from "./CloudGlyph.vue";
 import { formatBytes, notLocalCountText } from "./notLocalText";
 import { usePanelPlacement } from "@/strip/panelPlacement";
@@ -28,6 +29,8 @@ const props = withDefaults(
 const emit = defineEmits<{
   open: [path: string, size: number];
   "focus-fallback": [];
+  /** Focus cannot go back where it came from: the host has the editor's own `focus()`. */
+  "focus-document": [];
 }>();
 
 /** `NOT_LOCAL_LIST_MAX` in contracts/ipc.rs: one page. */
@@ -90,10 +93,14 @@ async function fetchPage(at: number): Promise<void> {
 /** Set when something other than the strip or the palette opened the list: what takes focus back. It answers
  * `null` once its own surface has gone, and focus then goes where it does for the strip. */
 let returnTo: (() => HTMLElement | null) | null = null;
+/** Where focus was when the list was opened without one: the strip button, or wherever the palette was
+ * opened from. */
+let opener: HTMLElement | null = null;
 
 async function openPanel(from: (() => HTMLElement | null) | null = null): Promise<void> {
   returnTo = from;
   if (open.value) return void dialog.value?.focus();
+  opener = document.activeElement === document.body ? null : (document.activeElement as HTMLElement | null);
   page.value = null;
   offset.value = 0;
   problem.value = "";
@@ -111,16 +118,24 @@ function closePanel(restore: boolean): void {
   refetchTimer = null;
   if (!restore) return;
   // Asked after the tick: what opened the list may be going in the same update.
-  void nextTick(() => {
-    const target = returnTo?.() ?? button.value;
-    if (target) target.focus();
-    else emit("focus-fallback");
-  });
+  void nextTick(giveBack);
+}
+
+/** Returns the focus to where the list was opened from. */
+function giveBack(): void {
+  const origin = opener;
+  opener = null;
+  if (!returnTo && returnFromPanel(origin, () => emit("focus-document"))) return;
+  const target = returnTo?.() ?? button.value;
+  if (target) target.focus();
+  else emit("focus-fallback");
 }
 
 function toggle(): void {
+  // A press does not focus a button in every browser, and the button is what the list returns to.
+  button.value?.focus();
   if (open.value) {
-    returnTo = null; // closed from the strip button: focus stays on it
+    returnTo = opener = null; // closed from the strip button: focus stays on it
     closePanel(true);
   } else void openPanel();
 }
@@ -153,7 +168,10 @@ function onFocusout(event: FocusEvent): void {
   if (open.value && next && !root.value?.contains(next)) closePanel(false);
 }
 function onPointerDown(event: Event): void {
-  if (open.value && !root.value?.contains(event.target as Node)) closePanel(false);
+  if (!open.value || root.value?.contains(event.target as Node)) return;
+  const hadFocus = !!root.value?.contains(document.activeElement);
+  closePanel(false);
+  if (hadFocus) returnAfterPress(giveBack);
 }
 document.addEventListener("pointerdown", onPointerDown, true);
 onBeforeUnmount(() => {

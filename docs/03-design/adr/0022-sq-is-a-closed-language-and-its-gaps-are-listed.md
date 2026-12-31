@@ -276,7 +276,7 @@ With real counts the three rows remain exempt, by lowering.md §8 with D = 11 an
 1. **The condition in force.** PRD v1.20 replaces Amendment 1 decision 1 (a), as the note of #298 words it. PRD v1.21 ends the interim limit to three named rows. A query with such a rollup is exempt only when its estimate is above the warn tier; (b) and (c) stand.
 2. **Option 3 is built in P2; the class is not scoped out.** Every rollup that runs before the limit and reads more than links is lowered to the grouped pass below. A rollup that runs after the limit keeps the correlated form, and an unfiltered `count` keeps Amendment 2's. Scoping the class out would exempt a query for being slow when a faster statement exists, which Amendment 1 rules out.
 3. **It is still one statement** (ADR-0010, C-03). The pass is three more CTEs in the same `WITH ... SELECT`, with built-in functions only. The query's text alone decides its shape. No index, table or `INDEX_VERSION` changes.
-4. **There are two prices** (amended 2026-12-31, tasks #333 and #357; PRD v1.28; not built). The **mean price** is the estimate of today. The **link price** counts the source's links in place of `S x D`, for the same rollups. This is the correction for hub notes. Both are under *The two prices* below.
+4. **There are two prices** (amended 2026-12-31, tasks #333 and #357; PRD v1.28; #357 is built, #333 is not). The **mean price** is the estimate of today. The **link price** counts the source's links in place of `S x D`, for the same rollups. This is the correction for hub notes. Both are under *The two prices* below.
 
    | What is decided | By |
    |---|---|
@@ -947,7 +947,7 @@ It holds for either reason to have `nf`, an early field (#338) or a lookup (#360
 - **The cost is a false `expensive` warning** on both, which the statements of before give too. Neither #349 nor #360 adds or removes one.
 - **It was not lowered with #349,** because the price also decides what warns and what the budget binds, which needed the product-analyst. PRD v1.28 rules it.
 
-**The price of tags joined by `or` (2026-12-31, task #357; not built): two lookups for each row for every four tags or part of four.** For `k` tags sharing one lookup, `2 x ceil(k / 4)`: in `tagged()`, `self.probes += 2 * tags.len().div_ceil(4)`. One to four tags count 2, five to eight count 4, 200 count 100.
+**The price of tags joined by `or` (2026-12-31, task #357; built): two lookups for each row for every four tags or part of four.** For `k` tags sharing one lookup, `2 x ceil(k / 4)`: in `tagged()`, `self.probes += 2 * tags.len().div_ceil(4)`. One to four tags count 2, five to eight count 4, 200 count 100.
 
 - **Two for any number of tags would be wrong.** The plan does stay at two index searches, up to the 200 operands that lowering.md §8 allows. But each tag entry that a search finds is compared with every tag of the `or`, up to three comparisons a tag, and that work grows with `k`.
 - **Measured, indicative only:** a synthetic index with the shipped schema, 20,000 notes, about 2.7 tags a note, none of them asked for, so that every comparison is made. Hand-written SQL, SQLite 3.55.0 through the Python driver, loaded container, fastest of 7 runs. The price is turned into ms at the 0.5 µs a lookup that the warn tier assumes.

@@ -140,7 +140,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="overlay-scrim" data-testid="command-palette" @mousedown.self="dismiss">
+  <div class="overlay-scrim" data-testid="command-palette" @mousedown.self.prevent="dismiss">
     <div ref="card" class="overlay-card" @focusout="onFocusout">
       <input
         ref="input"

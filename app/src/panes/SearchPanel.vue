@@ -13,8 +13,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
+import { paneLine } from "@/index/indexText";
 import { defaultPaneIpc, type PaneIpcAdapter } from "@/ipc/paneAdapter";
 import type { BlockLocation } from "@/ipc/generated/BlockLocation";
+import type { IndexState } from "@/ipc/generated/IndexState";
 import type { SearchHit } from "@/ipc/generated/SearchHit";
 import { APPROXIMATE_FILE, assetHitOf, blockOf, mayHaveChanged, placeParts, type AssetHit, type PlacePart } from "@/panes/hitPlace";
 import { CASE_SENSITIVE_HINT, checkQuery, SECOND_FILTER_MESSAGE, UNBALANCED_QUOTE_MESSAGE } from "@/panes/searchQuery";
@@ -39,8 +41,10 @@ const props = withDefaults(
     skeletonAfterMs?: number;
     /** `IndexStatus.not_local`; `null` = absent (not counting, and on Linux). */
     notLocal?: number | null;
+    /** The index as it is now (#394); `null` = nothing heard of it. */
+    indexState?: IndexState | null;
   }>(),
-  { ipc: () => defaultPaneIpc, settleMs: 250, skeletonAfterMs: 150, notLocal: null },
+  { ipc: () => defaultPaneIpc, settleMs: 250, skeletonAfterMs: 150, notLocal: null, indexState: null },
 );
 
 const emit = defineEmits<{
@@ -69,6 +73,8 @@ const recent = ref<string[]>([]);
 const focusedIndex = ref(0);
 /** The query waiting for the index to become `Ready`. */
 let pendingQuery: string | null = null;
+/** `index://changed` arrived since the last run of the query was started. */
+let changedMeanwhile = false;
 let settleTimer: ReturnType<typeof setTimeout> | null = null;
 let skeletonTimer: ReturnType<typeof setTimeout> | null = null;
 let seq = 0;
@@ -120,7 +126,11 @@ async function run(more: boolean): Promise<void> {
   }
   if (c.kind !== "ok") return; // refused before sending; the message is already showing
   const query = more ? (lastQuery as string) : input.value.trim();
-  if (!more) lastQuery = query;
+  if (!more) {
+    lastQuery = query;
+    pendingQuery = null; // this is the run it waited for: `index://changed` must not start a second
+    changedMeanwhile = false;
+  }
   const mine = ++seq;
   const offset = more ? hits.value.length : 0;
   if (!more) {
@@ -147,6 +157,8 @@ async function run(more: boolean): Promise<void> {
     hits.value = [];
     hasMore.value = false;
     view.value = { kind: "not-ready" };
+    // The change it would have waited for came while it was asking.
+    if (changedMeanwhile) void run(false);
     return;
   }
   pendingQuery = null;
@@ -171,6 +183,16 @@ async function run(more: boolean): Promise<void> {
   }
 }
 const refusalFromBackend = ref(false);
+
+const BUILDING = "Building the index — search available shortly";
+const offLine = computed(() => paneLine(props.indexState, "Search is off. See the status bar.", BUILDING));
+// Ready again: the waiting query, or the one whose results were replaced, runs with no key or press.
+watch(
+  () => props.indexState?.kind,
+  (kind, was) => {
+    if (kind === "ready" && was !== undefined && lastQuery !== null) void run(false);
+  },
+);
 watch(input, () => {
   refusalFromBackend.value = false;
 });
@@ -179,6 +201,7 @@ onMounted(() => {
   props.ipc
     .onIndexChanged(() => {
       // The index changed: a query that was waiting for Ready runs now.
+      changedMeanwhile = true;
       if (pendingQuery !== null) void run(false);
     })
     .then((off) => {
@@ -312,6 +335,17 @@ const onlineOnly = computed(() => {
     button: n === 1 ? "Show it" : "Show them",
   };
 });
+const panelEl = ref<HTMLElement | null>(null);
+// Focus is not lost with a list (#394): if what had it goes when the results or the recent searches give way,
+// the search field takes it, where Esc still closes the panel. Asked before the page is redrawn.
+watch([offLine, () => view.value.kind], () => {
+  const at = document.activeElement;
+  if (!at || !panelEl.value?.contains(at)) return;
+  void nextTick(() => {
+    if (!at.isConnected) inputEl.value?.focus();
+  });
+});
+
 const onlineOnlyButton = ref<HTMLButtonElement | null>(null);
 /** Both refs are null once what they name is unmounted. */
 const onlineOnlyReturn = (): HTMLElement | null => onlineOnlyButton.value ?? inputEl.value;
@@ -320,7 +354,7 @@ defineExpose({ input, run, focus });
 </script>
 
 <template>
-  <section class="serat-search" aria-label="Search" data-testid="search-panel" @keydown="onPanelKeydown">
+  <section ref="panelEl" class="serat-search" aria-label="Search" data-testid="search-panel" @keydown="onPanelKeydown">
     <div class="serat-search-bar">
       <input
         ref="inputEl"
@@ -351,7 +385,8 @@ defineExpose({ input, run, focus });
       {{ SECOND_FILTER_MESSAGE(filterChip ?? "[filter]") }}
     </p>
 
-    <div v-if="view.kind === 'idle'" class="serat-search-empty" data-testid="search-idle">
+    <p v-if="offLine" class="serat-search-note" data-testid="search-off">{{ offLine }}</p>
+    <div v-else-if="view.kind === 'idle'" class="serat-search-empty" data-testid="search-idle">
       <template v-if="recent.length === 0">Search note text, or narrow with <code>[key:value]</code>.</template>
       <ul v-else>
         <li v-for="q in recent" :key="q"><button type="button" @click="useRecent(q)">{{ q }}</button></li>
@@ -364,7 +399,7 @@ defineExpose({ input, run, focus });
       </div>
     </div>
     <p v-else-if="view.kind === 'not-ready'" class="serat-search-note" data-testid="search-not-ready">
-      Building the index — search available shortly
+      {{ BUILDING }}
     </p>
     <p v-else-if="view.kind === 'error'" class="serat-search-note">Search could not be run.</p>
     <div v-else-if="view.kind === 'results'">
