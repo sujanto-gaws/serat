@@ -36,8 +36,9 @@ type Key = (VaultPath, ContentHash);
 /// submit has already succeeded. That does not say the index still holds those bytes
 /// when the event comes, since a later operation can replace or remove the row, so an
 /// entry's age proves nothing either way and a match is checked against the row
-/// (architecture §3.2, task #406). What a duration was actually bounding was memory, and a duration bounds memory only if you
-/// already know how long the consumer takes; a capacity bounds it unconditionally.
+/// (architecture §3.2, task #406). What a duration was actually bounding was memory,
+/// and a duration bounds memory only if you already know how long the consumer takes;
+/// a capacity bounds it unconditionally.
 ///
 /// The capacity is **at least the work queue's**, because the queue is what delays the
 /// consumer that would otherwise take an echo — sizing the set against the thing that
