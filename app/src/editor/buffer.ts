@@ -78,6 +78,8 @@ export class EditorBuffer {
   private failed = false;
   /** Told when a save takes the pending changes: what is typed from then on is not yet on its way. */
   onSend: (() => void) | null = null;
+  /** Told of every save that fails with `io`, a queued one included: the text is still unsaved. */
+  onIoFailure: (() => void) | null = null;
 
   constructor(path: string, baseText: string, baseHash: string) {
     this.path = path;
@@ -212,6 +214,7 @@ export class EditorBuffer {
       return { kind: "saved", written };
     } catch (error) {
       this.failed = !isIoError(error);
+      if (!this.failed) this.onIoFailure?.();
       // A refused save leaves the buffer dirty and the base unmoved. Only a
       // StaleHash means the disk diverged; that blocks all further saves
       // until reconciled. Anything else is a rejection of this patch set.

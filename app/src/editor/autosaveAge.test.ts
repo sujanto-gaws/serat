@@ -64,6 +64,7 @@ async function open() {
     loadNote(t: string, p: string, h: string): Promise<boolean>;
     undo(): unknown;
     closeNote(): void;
+    thaw(): void;
     triggerSave(): Promise<unknown>;
   };
   await api.loadNote("", "a.md", "h0");
@@ -232,6 +233,164 @@ describe("text that cannot be saved is not retried on the clock", () => {
     closing({ vault_id: "v-close", deadline_ms: 2000 });
     await vi.advanceTimersByTimeAsync(10_000);
     expect(adapter.savePatch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("unsaved text after an I/O failure", () => {
+  const io = { kind: "io", message: "busy" };
+
+  it("is tried again 2 s on with nothing more typed, and saved", async () => {
+    refusal = io;
+    const { view, api } = await open();
+    key(view);
+    await vi.advanceTimersByTimeAsync(1100); // the idle save fails
+    refusal = null;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(sends.map((s) => s.at)).toEqual([1000, 3000]);
+    expect(sends[1].text).toBe(api.getText());
+  });
+
+  it("goes on being tried, once every 2 s", async () => {
+    refusal = io;
+    const { view } = await open();
+    key(view);
+    await vi.advanceTimersByTimeAsync(9500);
+    expect(sends.map((s) => s.at)).toEqual([1000, 3000, 5000, 7000, 9000]);
+  });
+
+  it("counts the next 2 s from the failure of a slow save, not from a key typed while it ran", async () => {
+    saveMs = 3000;
+    refusal = io;
+    const { view } = await open();
+    await typeFor(view, 12_200);
+    expect(sends.map((s) => s.at)).toEqual([2000, 7000, 12_000]);
+  });
+
+  it("includes what was typed during a slow save that failed before a pause", async () => {
+    saveMs = 3000;
+    refusal = io;
+    const { view, api } = await open();
+    await typeFor(view, 3600); // a send at 2000; the idle save at 4400 only queues behind it
+    await vi.advanceTimersByTimeAsync(1500); // it fails at 5000
+    refusal = null;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(sends.map((s) => s.at)).toEqual([2000, 7000]);
+    expect(sends[1].text).toBe(api.getText());
+  });
+
+  it("is tried again when the save that failed was one queued behind another", async () => {
+    saveMs = 1500;
+    const { view, api } = await open();
+    await typeFor(view, 2600); // 2000 to 3500, with the idle save queued behind it
+    await vi.advanceTimersByTimeAsync(1000);
+    refusal = io; // the queued send, 3500 to 5000, fails
+    await vi.advanceTimersByTimeAsync(1600);
+    refusal = null;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(sends.map((s) => s.at)).toEqual([2000, 3500, 7000]);
+    expect(sends[2].text).toBe(api.getText().slice(sends[0].text.length));
+  });
+
+  it("is tried again after a note switch that it stopped", async () => {
+    refusal = io;
+    const { view, api } = await open();
+    key(view);
+    expect(await api.loadNote("", "b.md", "b0")).toBe(false);
+    refusal = null;
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(sends.map((s) => [s.path, s.at])).toEqual([
+      ["a.md", 0],
+      ["a.md", 2000],
+    ]);
+  });
+
+  it("is tried again when a vault switch is called off after its flush failed", async () => {
+    refusal = io;
+    const { view, api } = await open();
+    key(view);
+    closing({ vault_id: "v-called-off", deadline_ms: 2000 });
+    await vi.advanceTimersByTimeAsync(100);
+    refusal = null;
+    api.thaw();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(sends.map((s) => s.at)).toEqual([0, 2100]);
+  });
+
+  it("is not tried once the note is deleted on disk", async () => {
+    refusal = io;
+    const { view, adapter } = await open();
+    key(view);
+    await vi.advanceTimersByTimeAsync(1100);
+    external({ kind: "deleted", vault_id: "v", path: "a.md" });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(adapter.savePatch).toHaveBeenCalledTimes(1);
+    expect(adapter.writeFile).not.toHaveBeenCalled();
+  });
+
+  it("is still saved when the editor was unmounted while the failing save ran", async () => {
+    saveMs = 500;
+    refusal = io;
+    const { view, api } = await open();
+    key(view);
+    await vi.advanceTimersByTimeAsync(1100); // the idle save is running
+    key(view);
+    const all = api.getText();
+    wrapper!.unmount();
+    wrapper = null;
+    await vi.advanceTimersByTimeAsync(500); // it fails; the keys queued behind it are still unsent
+    refusal = null;
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(sends.at(-1)!.text).toBe(all);
+    expect(sends).toHaveLength(2);
+  });
+
+  it("from a closed note does not set back the next note's clock", async () => {
+    saveMs = 3000;
+    refusal = io;
+    const { view, api } = await open();
+    key(view);
+    await vi.advanceTimersByTimeAsync(1100); // a's idle save runs from 1000 to 4000
+    api.closeNote();
+    await api.loadNote("", "b.md", "b0");
+    await vi.advanceTimersByTimeAsync(1400);
+    const from = Date.now();
+    await typeFor(view, 1600);
+    refusal = null;
+    await typeFor(view, 800);
+    expect(sends.filter((s) => s.path === "b.md").map((s) => s.at - from)).toEqual([2000]);
+  });
+
+  it("is not tried by a buffer that has been closed", async () => {
+    saveMs = 500;
+    refusal = io;
+    const { view, api, adapter } = await open();
+    key(view);
+    await vi.advanceTimersByTimeAsync(1100);
+    api.closeNote();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(adapter.savePatch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("after a refusal is reconciled", () => {
+  it("saves on the clock again once an outside change has been adopted", async () => {
+    refusal = { kind: "line_endings_would_fuse", path: "c.md" };
+    const { view, api } = await open();
+    await api.loadNote("base\nend\n", "c.md", "c0");
+    await typeFor(view, 2200);
+    expect(sends).toHaveLength(1);
+    refusal = null;
+    external({
+      kind: "changed",
+      vault_id: "v",
+      path: "c.md",
+      base_hash: "c0",
+      new_hash: "c1",
+      edits: [{ from: { line: 0, col: 0 }, to: { line: 0, col: 4 }, insert: "theirs" }],
+      whole: false,
+    });
+    await typeFor(view, 2200);
+    expect(sends).toHaveLength(2);
   });
 });
 

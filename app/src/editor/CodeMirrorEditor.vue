@@ -588,12 +588,22 @@ function scheduleAutosave(): void {
   autosaveTimer = setTimeout(() => {
     void performSave();
   }, AUTOSAVE_IDLE_MS);
-  if (maxAgeTimer === null) {
-    maxAgeTimer = setTimeout(() => {
-      maxAgeTimer = null;
-      if (maySaveByAge()) void performSave(); // while one is running this queues the next behind it
-    }, AUTOSAVE_MAX_AGE_MS);
-  }
+  if (maxAgeTimer === null) startMaxAge();
+}
+
+function startMaxAge(): void {
+  maxAgeTimer = setTimeout(() => {
+    maxAgeTimer = null;
+    if (maySaveByAge()) void performSave(); // while one is running this queues the next behind it
+  }, AUTOSAVE_MAX_AGE_MS);
+}
+
+/** After a save that failed with `io`, and after a close that was called off: unsaved text is tried again
+ * 2 s on, typing or not (ADR-0016 §2), also when the editor was unmounted while the save ran. A closing
+ * vault is left alone; a conflict or a deletion stops it when the timer fires. */
+function retryUnsaved(): void {
+  cancelMaxAge();
+  if (!frozen) startMaxAge();
 }
 
 /** Text that cannot be saved as things are is not retried on a clock: a refused save (until one goes
@@ -752,6 +762,7 @@ function freeze(): void {
 function thaw(): void {
   frozen = false;
   view?.dispatch({ effects: freezeCompartment.reconfigure([]) });
+  retryUnsaved();
 }
 
 /** Why a vault switch must not start now, or `null` when nothing would be lost: the close flush cannot
@@ -964,6 +975,9 @@ async function loadNote(text: string, path: string, baseHash: string): Promise<b
   // The old note's buffer keeps its own: its saves say nothing about this one's changes.
   next.onSend = () => {
     if (buffer === next) cancelMaxAge();
+  };
+  next.onIoFailure = () => {
+    if (buffer === next) retryUnsaved();
   };
   buffer = next;
   bufferVaultId = props.vaultId ?? null;
