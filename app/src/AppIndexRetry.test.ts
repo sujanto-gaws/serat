@@ -39,6 +39,8 @@ vi.mock("@/startup", () => ({
 const { default: App } = await import("./App.vue");
 const { useVaultStore } = await import("@/stores/vault");
 const { default: CodeMirrorEditor } = await import("@/editor/CodeMirrorEditor.vue");
+const { default: FileTree } = await import("@/tree/FileTree.vue");
+const { useHydrationStore } = await import("@/stores/hydration");
 
 enableAutoUnmount(afterEach);
 
@@ -302,6 +304,17 @@ describe("focus when the item goes", () => {
     await send(opening);
     await flushPromises();
     expect(wrapper.get(".cm-editor-host").element).toBe(document.activeElement);
+  });
+
+  it.each(["a viewer", "the online-only pane"])("goes to %s when that is what shows, with no note", async (what) => {
+    if (what === "a viewer") wrapper.findComponent(FileTree).vm.$emit("open", { path: "p.png", newTab: false, keepFocus: true });
+    else useHydrationStore().offer("far.md");
+    await flushPromises();
+    element("index-strip-retry").focus();
+    await send(opening);
+    await flushPromises();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement?.closest(".editor-column")).not.toBeNull();
   });
 
   it("stays where it is when it was not on the item", async () => {

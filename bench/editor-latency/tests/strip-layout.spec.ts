@@ -1796,7 +1796,7 @@ for (const scenario of ["clean", "notsaved", "all"] as const) {
   test(`search behind: the item is never cut and takes nothing from a not-saved line (${scenario})`, async ({ page }) => {
     await open(page, scenario, 1280);
     const toggle = page.getByTestId("behind-toggle");
-    for (const width of [1400, 1280, 1000, 720, 719, 640, 400, 240]) {
+    for (const width of [1400, 1280, 1200, 1162, 1000, 720, 719, 640, 400, 240]) {
       const at = `at ${width}`;
       await fallBehind(page, null);
       await resize(page, width);
@@ -1848,5 +1848,76 @@ for (const [width, height] of [[1280, 720], ...SMALL] as const) {
       await resize(page, next, height);
       await expect.poll(() => inside(page, "behind-panel", "behind-toggle"), { message: `at ${next}` }).toEqual([]);
     }
+  });
+}
+
+// TC-232 at every width, not a list (index-state-copy.md, "Beside the other facts"): while a not-saved line stands,
+// the item is as wide as the index state it took the place of, so no line is narrower for it. An evaluate cannot
+// resize the window, so the strip is given each width, in a viewport on each side of the 719px media query.
+interface Misses {
+  widths: number;
+  wrong: string[];
+}
+
+const sweep = (page: Page, from: number, to: number): Promise<Misses> =>
+  page.evaluate(
+    async ([from, to]) => {
+      const w = window as any;
+      const bar = document.querySelector<HTMLElement>(".statusbar")!;
+      const vault = (document.querySelector("#app") as any).__vue_app__.config.globalProperties.$pinia._s.get("vault");
+      const tick = () => new Promise((done) => setTimeout(done, 0));
+      const put = async (notes: number, behind: string | null) => {
+        w.__emit("index://status", { ...w.__status, state: { kind: "ready", note_count: notes }, behind });
+        await tick();
+      };
+      const width = (selector: string) => bar.querySelector(selector)?.getBoundingClientRect().width ?? 0;
+      const read = () => ({
+        place: width(".index") || width(".index-behind"),
+        lines: [...bar.querySelectorAll(".save-failure, .save-blocked")].map((e) => e.getBoundingClientRect().width),
+        height: bar.getBoundingClientRect().height,
+      });
+      const wrong: string[] = [];
+      let widths = 0;
+      for (const notes of [1, 12, 20000]) {
+        for (const message of [vault.marksText as string, ""]) {
+          vault.setMark(message);
+          await put(notes, null);
+          const before = [];
+          for (let px = from; px <= to; px++) {
+            bar.style.width = `${px}px`;
+            before.push(read());
+          }
+          await put(notes, "locked");
+          const item = bar.querySelector<HTMLElement>(".index-behind")!;
+          const button = item.querySelector("button")!;
+          const words = item.querySelector<HTMLElement>(".index-off-short")!;
+          for (let px = from; px <= to; px++) {
+            bar.style.width = `${px}px`;
+            const was = before[px - from];
+            const now = read();
+            widths += 1;
+            const at = `${px}px, ${notes} notes, ${message ? "a" : "no"} message`;
+            if (was.lines.length === 0 || now.lines.length !== was.lines.length) wrong.push(`${at}: lines ${was.lines} -> ${now.lines}`);
+            if (now.lines.some((line, i) => line < was.lines[i] - 0.5)) wrong.push(`${at}: narrower ${was.lines} -> ${now.lines}`);
+            if (Math.abs(now.place - was.place) > 0.5) wrong.push(`${at}: place ${was.place} -> ${now.place}`);
+            if (now.height !== was.height) wrong.push(`${at}: height ${was.height} -> ${now.height}`);
+            const r = button.getBoundingClientRect();
+            if (words.scrollWidth > words.clientWidth || r.right > item.getBoundingClientRect().right + 0.5) wrong.push(`${at}: the item is cut`);
+            if (r.height < 23.9 || r.width < 23.9) wrong.push(`${at}: target ${r.width}x${r.height}`);
+          }
+        }
+      }
+      bar.style.width = "";
+      return { widths, wrong: [...wrong.slice(0, 8), ...(wrong.length > 8 ? [`and ${wrong.length - 8} more`] : [])] };
+    },
+    [from, to],
+  );
+
+for (const scenario of ["notsaved", "all", "unread"] as const) {
+  test(`search behind, every width: no not-saved line is narrower for it (${scenario})`, async ({ page }) => {
+    await open(page, scenario, 1500);
+    expect(await sweep(page, 720, 1500)).toEqual({ widths: 781 * 6, wrong: [] });
+    await resize(page, 719);
+    expect(await sweep(page, 230, 719)).toEqual({ widths: 490 * 6, wrong: [] });
   });
 }

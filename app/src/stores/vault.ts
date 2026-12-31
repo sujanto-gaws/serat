@@ -15,7 +15,7 @@ import { retryIndex } from "@/ipc/client";
 import type { ExtractionStatus } from "@/ipc/generated/ExtractionStatus";
 import type { IndexState } from "@/ipc/generated/IndexState";
 import { behindCause, type BehindCause, type IndexStatusWithBehind } from "@/index/behind";
-import { behindAppeared, behindEnded, behindHidden, SILENT, type BehindSpeech } from "@/index/behindSpeech";
+import { behindAppeared, behindDue, behindEnded, behindHeldFor, behindHidden, SILENT, type BehindSpeech } from "@/index/behindSpeech";
 import type { VaultOpened } from "@/ipc/generated/VaultOpened";
 import type { RebuildReason } from "@/ipc/generated/RebuildReason";
 
@@ -208,6 +208,8 @@ export const useVaultStore = defineStore("vault", {
     behind: null as BehindCause | null,
     /** What is said of it, to screen readers only (behindSpeech.ts). */
     behindSpeech: { ...SILENT } as BehindSpeech,
+    /** The timer of a warning held back by the five minutes; it stands only while the item does. */
+    behindTimer: null as ReturnType<typeof setTimeout> | null,
     /** An `index://status` event has been applied, so a late poll answer must not overwrite it. */
     statusEventSeen: false,
     /** The strip's transient messages, among them `saved <n> bytes`. */
@@ -268,6 +270,7 @@ export const useVaultStore = defineStore("vault", {
     resetIndexSession() {
       this.extraction = null;
       this.behind = null;
+      this.dropHeldWarning();
       this.behindSpeech = { ...SILENT };
       this.indexCheckProblems = null;
       this.indexRebuildAnnounced = false;
@@ -419,10 +422,18 @@ export const useVaultStore = defineStore("vault", {
       const shown = hidden ? null : cause;
       this.behind = shown;
       // A change of cause is not spoken, and nothing is while the item stays.
-      if (!was && shown !== null) this.behindSpeech = behindAppeared(this.behindSpeech, Date.now());
-      else if (was && shown === null) {
+      if (!was && shown !== null) {
+        this.behindSpeech = behindAppeared(this.behindSpeech, Date.now());
+        const wait = behindHeldFor(this.behindSpeech, Date.now());
+        if (wait !== null) this.behindTimer = setTimeout(() => (this.behindSpeech = behindDue(Date.now())), wait);
+      } else if (was && shown === null) {
+        this.dropHeldWarning();
         this.behindSpeech = cause !== null ? behindHidden(this.behindSpeech) : behindEnded(this.behindSpeech, ready && !hidden);
       } else if (cause === null) this.behindSpeech.spoken = false; // gone while not on screen: nothing is owed
+    },
+    dropHeldWarning() {
+      if (this.behindTimer !== null) clearTimeout(this.behindTimer);
+      this.behindTimer = null;
     },
     /** The quiet "index check found problems" fact. Announced once when it appears (it replaces whatever the
      * state change just queued: it is the more specific news), never again on progress events; cleared when

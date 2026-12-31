@@ -29,6 +29,8 @@ vi.mock("@/startup", () => ({
 const { default: App } = await import("@/App.vue");
 const { default: CodeMirrorEditor } = await import("@/editor/CodeMirrorEditor.vue");
 const { default: SearchPanel } = await import("@/panes/SearchPanel.vue");
+const { default: FileTree } = await import("@/tree/FileTree.vue");
+const { useHydrationStore } = await import("@/stores/hydration");
 
 const MAY_MISS = "Search may miss your newest changes";
 const IS_BEHIND = "Search is behind";
@@ -136,6 +138,14 @@ describe("search is behind", () => {
     ["a failed save", () => editor().vm.$emit("save-outcome", io as never), () => editor().vm.$emit("save-outcome", written as never)],
     ["a file changed on disk", () => editor().vm.$emit("save-blocked", true), () => editor().vm.$emit("save-blocked", false)],
   ];
+  /** Sets one of the strip's "not saved" lines as the app holds it: each is reached only through a chain of saves. */
+  const holds = (name: "keptMark" | "notOpened", value: unknown) => () => {
+    (wrapper.vm.$ as unknown as { setupState: Record<string, unknown> }).setupState[name] = value;
+  };
+  lines.push(
+    ["a note that came back without its unsaved text", holds("keptMark", "a.md is back, but your unsaved text is kept here"), holds("keptMark", null)],
+    ["another note not opened", holds("notOpened", true), holds("notOpened", false)],
+  );
   describe.each(lines)("TC-234: with %s", (_, stand, lift) => {
     it.each(Object.entries(CAUSES))("the open panel follows the line, cause %s", async (cause, words) => {
       await open();
@@ -150,8 +160,14 @@ describe("search is behind", () => {
       const dot = panel().get('[data-testid="behind-unsaved"] .index-behind-dot');
       expect(dot.attributes("aria-hidden")).toBe("true");
       expect(toggle().element.parentElement!.classList).toContain("index-behind-short");
+      // The index state's text holds the place: not read, and no part of the button. Widths: strip-layout.
+      const space = wrapper.get(".index-behind-space");
+      expect(space.text()).toBe("index: ready \u00b7 12 notes");
+      expect(space.attributes("aria-hidden")).toBe("true");
+      expect(toggle().element.contains(space.element)).toBe(false);
       lift();
       await flushPromises();
+      expect(wrapper.find(".index-behind-space").exists()).toBe(false);
       expect(paragraphs()).toEqual([SECOND, words, notes]);
     });
   });
@@ -342,6 +358,74 @@ describe("search is behind", () => {
     expect(toggle().exists()).toBe(true);
   });
 
+  // A warning held back by the five minutes is spoken at their end (index-state-copy.md, *Spoken*).
+  const FIVE = 5 * 60_000;
+  /** Spoken at 0 and answered; behind again at one minute, which is held back. */
+  const heldBack = async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.setSystemTime(0);
+    await open();
+    await then(behind, WARNING);
+    await then({}, CAUGHT_UP);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await then(behind, "");
+  };
+  const until = async (ms: number) => {
+    await vi.advanceTimersByTimeAsync(ms - Date.now());
+    await flushPromises();
+  };
+  const otherVault = async (vault: string) => {
+    handlers.get("vault://opened")!({ payload: { vault_id: vault, root: "/w", index: null } });
+    await flushPromises();
+  };
+
+  it("TC-237: the warning held back is spoken once when the five minutes end, and is then answered", async () => {
+    await heldBack();
+    await until(FIVE - 1);
+    expect(said()).toBe("");
+    await until(FIVE);
+    expect(said()).toBe(WARNING);
+    await then({}, CAUGHT_UP);
+    // It started a new five minutes, counted from when it was spoken.
+    await until(FIVE + 60_000);
+    await then(behind, "");
+    await until(2 * FIVE - 1);
+    expect(said()).toBe("");
+    await until(2 * FIVE);
+    expect(said()).toBe(WARNING);
+  });
+
+  it.each([
+    ["behind clearing", () => status()],
+    ["the state leaving Ready", () => status({ ...behind, state: REBUILDING })],
+    ["the vault folder's words", () => status({ ...behind, ...words })],
+    ["another vault", () => otherVault("B")],
+  ])("TC-237: %s before the five minutes end cancels it", async (_, go) => {
+    await heldBack();
+    await go();
+    await until(2 * FIVE);
+    expect(said()).toBe("");
+  });
+
+  it("TC-237: back in Ready inside the five minutes, it is held back again and spoken at their end", async () => {
+    await heldBack();
+    await then({ state: REBUILDING }, "");
+    await then(behind, "");
+    await until(FIVE);
+    expect(said()).toBe(WARNING);
+  });
+
+  it("TC-237: none is added while a warning is still owed its answer", async () => {
+    await openAt();
+    vi.useRealTimers();
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.setSystemTime(0);
+    await then({ ...behind, ...words }, "");
+    await then(behind, "");
+    await until(2 * FIVE);
+    expect(said()).toBe("");
+  });
+
   const goings: [string, () => Promise<void>][] = [
     ["behind clearing", () => status()],
     ["the state leaving Ready", () => status({ ...behind, state: REBUILDING })],
@@ -365,6 +449,36 @@ describe("search is behind", () => {
     expect(document.activeElement).not.toBe(document.body);
     expect(document.activeElement!.matches("main.workspace")).toBe(true); // no note is open
     if (name === "behind clearing") expect(find("index-state").exists()).toBe(true);
+  });
+
+  const covers: [string, () => Promise<string>][] = [
+    [
+      "a viewer",
+      async () => {
+        wrapper.findComponent(FileTree).vm.$emit("open", { path: "p.png", newTab: false, keepFocus: true });
+        await flushPromises();
+        return ".editor-column";
+      },
+    ],
+    [
+      "the online-only pane",
+      async () => {
+        useHydrationStore().offer("far.md");
+        await flushPromises();
+        return ".editor-column";
+      },
+    ],
+  ];
+  it.each(covers)("TC-238: with %s and no note, focus that was in the panel goes to it", async (name, show) => {
+    await open();
+    const column = await show();
+    await status(behind);
+    await toggle().trigger("click");
+    (panel().element as HTMLElement).focus();
+    await status();
+    const at = document.activeElement!;
+    expect(at, name).not.toBe(document.body);
+    expect(at.closest(column), name).not.toBeNull();
   });
 
   it.each([

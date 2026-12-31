@@ -3,8 +3,9 @@
   FR-NAV-02, FR-VLT-04, NFR-USE-01, NFR-REL-01). In the index state's place: a disclosure with the non-modal
   panel, built as that of an unavailable index is, with the same classes (IndexUnavailable.vue has their
   styles). There is nothing to do but read, so no button but this one. The panel never opens by itself.
-  It is its own text and never shrinks, and shorter than `index: ready` while a `not saved` line stands, so
-  that the more important line is never cut further for search's sake.
+  It is its own text and never shrinks. While a `not saved` line stands it is shorter, but keeps the width the
+  index state would have and gives way as it would, so that the more important line is never cut further for
+  search's sake.
 -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
@@ -19,6 +20,8 @@ const props = defineProps<{
   cause: BehindCause | null;
   /** A `not saved` line stands on the strip: no line may then say that the notes are safe. */
   unsaved: boolean;
+  /** The index state's own text: it holds that text's place while `unsaved`. */
+  stateText: string;
   /** The developer timings, after the words in the `title` (as on the index state). */
   timings: string[];
 }>();
@@ -76,6 +79,8 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", onPointerDown,
 
 <template>
   <span v-if="cause !== null" ref="root" class="index-off index-behind" :class="{ 'index-behind-short': unsaved }" @focusout="onFocusout" @keydown="onKeydown">
+    <!-- Not seen, not read and no part of the button: only the width of what stood here. -->
+    <span v-if="unsaved" class="index-behind-space" aria-hidden="true">{{ stateText }}</span>
     <button
       ref="button"
       type="button"
@@ -120,6 +125,23 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", onPointerDown,
 }
 .statusbar .index-behind button.index-off-toggle {
   min-width: 24px;
+}
+/* While a `not saved` line stands: as wide as the index state, and giving way as it does (`.statusbar .index`).
+   Its text and the button share one cell. No `overflow` here: it would cut the button's 24px target. */
+.statusbar .index-off.index-behind.index-behind-short {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  flex: 1000 1 14em;
+  max-width: max-content;
+}
+.index-behind-space {
+  grid-area: 1 / 1;
+  overflow: hidden;
+  visibility: hidden;
+}
+.statusbar .index-behind-short button.index-off-toggle {
+  grid-area: 1 / 1;
+  justify-self: start;
 }
 /* The short form, as below the compact width, also while a `not saved` line stands. */
 .statusbar .index-behind-short .index-off-words,

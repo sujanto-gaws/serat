@@ -1086,10 +1086,11 @@ function registerCommands(): Array<() => void> {
 }
 const disposeCommands = registerCommands();
 
-/** `Try again` or its panel is gone with the state it was for (#394): the editor, or with no note open the
- * workspace. */
+/** `Try again` or its panel is gone with the state it was for (#394), or the panel of an index that was behind
+ * (#423): the document, which a viewer or the online-only pane is with or without a note, or the workspace when
+ * nothing is open there. */
 function focusAfterRetry(): void {
-  if (store.openNote !== null) focusDocument();
+  if (store.openNote !== null || viewing.value !== null || hydration.pane) focusDocument();
   keepFocusOffBody();
 }
 
@@ -1510,6 +1511,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
     <SearchBehind
       :cause="store.behind"
       :unsaved="failureLines.length > 0 || saveBlocked"
+      :state-text="store.indexStatusText"
       :timings="[store.paintLine, store.usableLine]"
       @focus-fallback="focusAfterRetry"
     />
