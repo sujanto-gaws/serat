@@ -304,7 +304,7 @@ Ratified by architect from #42 (`task/p1-42-prf02-stalls` @ `be0724a`), which in
 
 ## A link that cannot be written (#436; FR-EDT-03, FR-NAV-04, NFR-USE-01, NFR-USE-02; US-03, ADR-0008)
 
-Which links are refused is architecture.md §9.3, *Ruling (task #436)*. This is how it looks and what it says. **Built** (#436), except *When the index does not confirm the link*, below.
+Which links are refused is architecture.md §9.3, *Ruling (task #436)*. This is how it looks and what it says. **Built** (#436), except *When the index does not confirm the link* and what follows it, below.
 
 **The reason** is one short phrase, the same everywhere. It names the first thing that stands in the way.
 
@@ -340,11 +340,28 @@ Which links are refused is architecture.md §9.3, *Ruling (task #436)*. This is 
 | A folder's name | `Rename the folder outside Serat to link to it.` |
 | A heading | `Change the heading to link to it.` |
 
-**When the index does not confirm the link** (nothing is wrong in the text, but the request failed, or its answer does not lead to this file). This says nothing lasting about the file, so it is not shown as refused.
+**When the index does not confirm the link.** Nothing is wrong in the text, but no form is confirmed. Which words apply depends on what came back:
 
-- **The completion list** shows the entry as any other, with its path. Choosing it asks once more; if the index confirms, the link is written, provided the text has not changed meanwhile. A failed request therefore does not turn every entry into a refusal. Entries with a fault in the text are still shown as refused, since no answer is needed for them.
-- **The strip line,** from a choice, *Insert link*, the chord or a drop: `“Alpha” was not linked: Serat could not check where the link would lead. Try again.` It does not say `cannot be linked`, which is for faults that will still be there next time.
-- **A folder is blamed only on an answer.** Without one, a file in a folder that has a `#` gets the sentence above, not the folder's.
+| What came back | In the completion list | The strip line |
+|---|---|---|
+| The index answers, and the link would lead to a file that differs from this one only in capitals (`Q.md` beside `q.MD`) | Refused: `cannot be linked: only capitals differ from Q.md` | `“q.MD” cannot be linked: only capitals differ from “Q.md”. Rename one of them outside Serat to link to it.` |
+| The index answers, and the link would lead to some other file | As any other entry | `“Alpha” was not linked: the link would lead to “projects/Alpha.md”. Try again.` |
+| No answer: the request failed, or the index knows no such file yet | As any other entry | `“Alpha” was not linked: Serat could not check where the link would lead. Try again.` |
+
+- **Capitals are lasting,** so that entry is shown refused like the others, and `cannot be linked` is said. The other two may not be there next time: the entry is not shown as refused, and the line says `was not linked`. A failed request therefore does not turn every entry into a refusal.
+- The other file's name, or its path where the name is the same, is escaped and cut as the first one is. The words hold also where only a folder's capitals differ.
+- **A folder is blamed only on an answer.** With none, a file in a folder that has a `#` gets the last row's words, not the folder's.
+- *Insert link*, the chord and a drop say the same lines. The tree's item is not greyed for any of them, since only the index can tell.
+
+**Choosing an entry that is not yet confirmed.** The list closes at once, the typed text stays, and then Serat asks once more. Nothing is shown while it asks. When it is confirmed and the person has done nothing meanwhile, the link is written.
+
+**When a line is shown: only for what the person did not do.**
+
+| Between the choice and the answer | Link | Line |
+|---|---|---|
+| Nothing, and the check fails | Not written | The line of the table above |
+| The person typed, moved the caret or selection, opened something else or covered the note | Not written | None, whatever the answer: they have moved on, and the text on screen shows that no link was made |
+| The note was changed from outside (a merge from disk), and the person did nothing | Not written | If the check failed, its line. If it succeeded: `“Alpha” was not linked: the note changed meanwhile. Choose it again.` |
 
 `outside Serat` stays only while `Rename` in Serat is greyed (`file-tree.md`); it goes when renaming is built.
 
