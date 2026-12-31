@@ -1332,6 +1332,23 @@ NFR-PRF-05 binds every query except one that **must compute a rollup before the 
 
 `query(text, this_path, today?)` → `commands::query` → blocking pool → `AppState::query` → the vault's `QueryService` on a read-only `Reader` (ADR-0002), compile and run in one snapshot → `QueryAnswer`, at most 500 rows, whole. The `QueryService` lives as long as the open vault; the writer's commit observer and the status publisher (a rebuild commits in bulk) call `index_changed()`, so table sizes are counted again. Rust does not re-run anything: a view calls `query` again on `index://changed`. A cell with a single field behind it carries an anchor (note id, field id, base hash); warnings carry `expensive` with its estimate and `unresolved-link`; refusals are the `IpcError`s `sq_compile`, `types_updating`, `expensive` and `index_unavailable` (contracts/ipc.rs).
 
+#### 5.6 Declared types and type warnings over IPC (tasks #365, #370; FR-EDT-05, FR-STR-01, FR-STR-02)
+
+**The contract is in `contracts/ipc.rs`; the commands are not built.** Both read the index with fixed statements, open no file, and answer `NotReady` instead of waiting.
+
+| Command | Answers | Limit |
+|---|---|---|
+| `type_registry()` | Every declaration in force: each type's fields in declared order with kind, list, required, `values`, `default` | 256 KiB, cut between types and said so |
+| `note_warnings(path)` | The hash and `type` the note was indexed with, whether it was checked, and the warnings | 200 warnings and the full count; a value is cut to 256 characters |
+
+- **Two commands, because they change with different things.** The registry belongs to the vault, the warnings to one note. `read_file` cannot carry the warnings, because it never waits for the index.
+- **`default` is in the registry from the start,** though completion does not use it, so that the cell editors need no second change.
+- **An empty list must not read as "valid".** `Reader::violations` answers an empty list for a type that is being re-coerced, for a type nobody declares and for a type note. `check` tells these from a note that was checked.
+- **A type note's own problems are shown on it when it is open,** as `Reader::type_notes` words them. ADR-0021 decision 1 says a refused entry is reported, and no other surface does it. A note of that type does not mention them (§Open design questions).
+- **The front end works out no warning itself.** Its underlines judge the unsaved buffer with the coercion rules of serat-core, held to them by a shared fixture. The warnings are the index's.
+- **Refresh** is by asking again: at open, when the index becomes ready, and on `index://changed`, with one request in flight. That event comes at most ten times a second, which bounds the cost. FR-STR-02's one second is met by the type note's own commit; it has not been measured over IPC.
+- **serat-index owes** `Reader::note_check(path)`: the hash, the type, the check and the violations from one read snapshot. Calling `violations` and then asking for the stale mark would be two snapshots, and could call a note checked that was not.
+
 ### Write-back
 
 Editing a source note by changing a value in a view is the highest-risk mechanism in the product: it is the only path where a user action can corrupt a file they did not have open. It is designed by constraint rather than by care.
@@ -1407,14 +1424,29 @@ An AST round-trip would be simpler to write and would lose the author's formatti
     CellRefusal       = StaleHash { current_hash } | RangeMoved | NotEditable { message } |
                         InvalidValue { message } | IndexNotReady { state: IndexState }
 
-- Refusals are outcomes. `IpcError` keeps the failures: `NotFound`, `NotUtf8`, `NotWritable`, `PathEscapesVault`, `MalformedHash`, `LineEndingsWouldFuse`, `Io`. When the pre-write copy fails, `Io`'s `path` is the copy's path under `.serat/prewrite/`.
+- Refusals are outcomes. `IpcError` keeps the failures: `NotFound`, `NotLocal`, `NotUtf8`, `NotWritable`, `PathEscapesVault`, `MalformedHash`, `LineEndingsWouldFuse`, `Io`. When the pre-write copy fails, `Io`'s `path` is the copy's path under `.serat/prewrite/`.
 - `current_hash` is always read from the disk for this call: by `write_field` under the lock, or by serat-app when the anchor lookup finds nothing.
 - A list, a repeated key and a missing key that the type does not declare are `NotEditable` (ADR-0008, *Amendment 1, narrowed for views*).
 - `declared_order` never crosses the boundary: serat-app reads it from the type registry, and checks the value against the declared kind and enumeration before the write.
 - `field_id` and `task_id` carry `#[ts(type = "number")]`, like every 64-bit field.
 - The command runs on the blocking pool and holds the open-vault lock shared across the write and the submit, as `save_patch` does (§3.1.1). On success it advances the editor's registered base for an open note before it submits.
-- Undo has no command of its own. A closed note's undo sends `inverse` through `save_patch` against `file.hash`; an open note's undo is the editor's.
+- **A cell write never downloads** (ADR-0018). `write_field` reads the note, for the stale check and for the write, only if its bytes are on this machine, and otherwise answers `NotLocal` with nothing written.
+- Undo has no command of its own. A closed note's undo sends `inverse` through `save_patch` against `file.hash`; an open note's undo is the editor's. ADR-0008 Amendment 2 completes the rules.
 - The `main` window's capability must grant the command (ADR-0012).
+
+**What the rest of the contract gains with it (ruled for #365).** All of it is additive. It lands in the change that adds `write_field`, not before, because nothing reads it until then:
+
+| Field | Value | Why |
+|---|---|---|
+| `QueryColumn.field_key`: string or null | The key, for a column that is one scalar field of the row's note. Null for a list, an attribute, a `let`, a rollup, a task's `due`, `owner` or `est`, and after a `group by` clause | `name` is a label, and `CellTarget` needs the key |
+| `QueryRowSource.note_path`: string or null | The Markdown file a write goes to: the note, or an asset's sidecar. Null exactly when `patchable` is false | For an asset, `path` is the asset and the anchor has only the sidecar's id. **`WriteFieldArgs.path` is this path**, never `path` |
+| `QueryRowSource.note_local`: boolean | `notes.local` of that file; false when `note_path` is null | An online-only file is read-only in a view. This is a hint: the write checks again |
+| `QueryRowSource.type_name`: string or null | `notes.type` of that file | With `field_key`, it finds the declared kind, `values` and `default` in `type_registry` |
+| `SavePatchArgs.local_only`: boolean, absent is false | True makes `save_patch` answer `NotLocal` instead of downloading | A view's undo sends it. The editor's save may download (ADR-0018 item 8); an undo pressed in a table must not |
+| `FlushAckArgs.unwritten`: list, absent is empty | Cell edits the user committed that were not written: `{ path, field_key, value }`, at most 100, a value cut to 1,000 characters | ADR-0008 Amendment 2: an edit still held at close is not lost silently |
+| Commands `unwritten_edits()` and `dismiss_unwritten_edits()` | Read and delete what the last close recorded for this vault | The notice at the next open |
+
+The three row fields are columns of the `notes` row that the statement already reads for `base_hash`, so the query gains no join and stays one statement (C-03). `grammar/lowering.md` §6 gets them in the same change. `CellAnchor` and `patchable` do not change.
 
 ### Binary extraction
 
@@ -1858,7 +1890,7 @@ Security enforcement mechanisms are also recorded in `threat-model.md`.
 - ADR-0005 — Sidecar notes for asset metadata (serves FR-BIN-02, FR-VLT-02)
 - ADR-0006 — CodeMirror 6 with decorations (serves FR-EDT-02, FR-EDT-10, FR-VLT-05)
 - ADR-0007 — Generated TypeScript from Rust (serves NFR-MNT-01)
-- ADR-0008 — Byte-range patching, never round-tripping; Amendment 1 is the field-write contract (serves FR-VIW-05, FR-VIW-06, FR-VIW-07, FR-VIW-08, FR-EDT-08, FR-VLT-06, NFR-MNT-03)
+- ADR-0008 — Byte-range patching, never round-tripping; Amendment 1 is the field-write contract, Amendment 2 is view undo with one pane and the edit held at close (serves FR-VIW-05, FR-VIW-06, FR-VIW-07, FR-VIW-08, FR-EDT-08, FR-VLT-06, NFR-MNT-03)
 - ADR-0009 — Brute-force vector search in v1 (serves FR-AIX-03, NFR-PRF-07)
 - ADR-0010 — One SQL statement per query (serves FR-STR-08, FR-STR-09, NFR-PRF-05)
 - ADR-0011 — Which producer the index queue may drop (serves FR-VLT-04, NFR-PRF-03, NFR-REL-01)
@@ -1930,7 +1962,8 @@ A path in the Where column marked *(planned)* names a repo-ready file **that is 
 | Query block: a fenced `sq` block in a note shows its result in place, read-only (task #288, over the `query` command of #285) | §9.1, §9.3, contracts/ipc.rs | FR-STR-10, FR-VIW-01 (display), US-13, US-28 (the query; ticking a task is P3) |
 | Conformance suite                       | grammar/conformance.md (the cases exist; the runner is #278) | FR-STR-06, FR-STR-07, FR-STR-08, FR-STR-10, P2 gate |
 | Write-back patcher, view undo, view-write echo | §6, §3.2, ADR-0008 Amendment 1, narrowed for views by #245 | FR-VIW-05, FR-VIW-06, FR-VIW-07, FR-VIW-08, FR-EDT-08, FR-VLT-06, NFR-MNT-03 |
-| Undo of a view write shared by two panes: **not designed** (§Open design questions) | ADR-0008, *Amendment 1, narrowed for views* | FR-EDT-08, FR-EDT-09, US-14 |
+| Undo of a view write with one pane, a cell edit still held at close, and one buffer per note, so that panes can be added without a contract change. The two-pane clause waits for FR-EDT-09 | §6.4, ADR-0008 Amendment 2 | FR-EDT-08, FR-EDT-09, FR-VIW-05, NFR-REL-01, US-14 |
+| Declared types and type warnings over IPC (contract written, commands not built) | §5.6, contracts/ipc.rs `TypeRegistry`, `NoteWarnings` | FR-EDT-05, FR-STR-01, FR-STR-02, US-09, US-10 |
 | Extractor contract and worker protocol, with the file sent as bytes on stdin (supervisor and cache implemented, task #256; no parser yet, #257) | §7, contracts/extractor.rs, ADR-0024 with Amendment 1 | FR-BIN-05..10, FR-BIN-16, FR-BIN-19, FR-NAV-08, NFR-SEC-03, NFR-REL-03 |
 | Extraction cache: `.serat/extract/`, by content hash and extractor version | §7.2, §7.3, ADR-0024 with Amendment 3 | FR-BIN-08, FR-BIN-10, C-02 |
 | Assets are ordinary rows: sidecars, and no second query path | §7, §7.3, ADR-05 | FR-BIN-02, FR-BIN-04                                              |
@@ -1988,7 +2021,8 @@ Recorded rather than resolved, because resolving them now would mean guessing. E
 | Does the 150ms watcher debounce hold for every sync tool?             | Observation during P1 against git, Syncthing and iCloud, which behave differently. This is the only question that may move `COALESCE_WINDOW`. Headroom on a CI runner that cannot produce a gate number is not a reason to move it (ADR-0019 point 6, task #165). |
 | Can hosted `ubuntu-latest` carry NFR-PRF-04 and FR-VLT-04 as asserting regression jobs (ADR-0019 point 3)? | Their first hosted runs, read against ADR-0019 point 2. Owner: test-engineer, task #168, which adds the jobs. Determinate and inside the limit: they stay `Always`. A spread at least the margin (the #165 triage reproduced FR-VLT-04's tail on 2 contended Linux cores): that runner is classed on the recorded runs, and the gate report says no runner asserts that budget. |
 | Should saved views live in .serat or in the vault as notes?           | Follows from whether a user wants views to sync with their vault. Leaning toward notes, for consistency with types and lenses. |
-| How do a view write and its undo reach a note open in two panes (FR-EDT-08, FR-EDT-09)? ADR-0008 Amendment 1 §5 assumes one editor history per note. FR-EDT-08 needs one undo step shared by both panes and never applied twice. | A design by the architect with vue-frontend-dev, **before the cell-editing task starts**: one shared document and history per note, or a rule for telling the second editor. |
+| How exactly do two panes share one note's document and history (FR-EDT-09, and the two-pane clause of FR-EDT-08)? ADR-0008 Amendment 2 fixes that they do, and that the contract does not change for it. The mechanism between two CodeMirror views is open. | The architect with vue-frontend-dev, when FR-EDT-09 is built. It no longer holds up cell editing. |
+| Should a note say that its type note has a refused entry, so that a field is not checked (FR-STR-01)? Only the type note says so, when it is open. The stored problems are strings that do not tell a refused entry from a remark. | Typed problems in `types.problems_json`, at the next `INDEX_VERSION` change made for another reason. |
 | Does §3.2's redundant index contend with P2's write-back submits?     | A P2 measurement of writer-queue depth while patching under load. Reasoning settles the correctness half — a redundant index touches no vault byte — and settles nothing about backpressure (ADR-11). |
 | Which Dataview constructs does the owner's vault use that SQ does not have? conformance.md §5.2 names the gaps; `flatten`, `file-mtime`, `file-day` and `inline-position` are the likeliest to matter. | The corpus intake (#237, D2). Each query becomes a case or is filed under a named gap, and the owner accepts any gap that remains in writing (P2 plan §6). Closing a gap that needs a clause amends ADR-0022. |
 | Should a query whose estimated cost is far over NFR-PRF-05 be refused? **Ruled (ADR-0022 Amendment 1, task #281; PRD v1.19, task #279):** a query warns above 200,000 estimated lookups and is refused above 5,000,000 as `expensive` (lowering.md §8); NFR-PRF-05 binds every shape except a full scan with a rollup computed before the limit whose estimate exceeds the warn tier (widened by #298, next row), and that shape is still gated with its early rollups removed (§2.1, "Where a query is executed"). Sorting by a rollup over all 20,000 notes took about 0.3 s p50 on the benchmark vault (707,000 estimated; report-only). | Closed 2026-12-25 by the architect (#281) and the product-analyst (#279). |

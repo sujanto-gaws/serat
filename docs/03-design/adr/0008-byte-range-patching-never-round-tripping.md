@@ -1,6 +1,7 @@
 # ADR-0008: Byte-range patching, never round-tripping
 **Status:** accepted (design baseline 1.0) · **Date:** 2026-08 · **Serves:** FR-VIW-06, FR-VIW-08, NFR-MNT-03
 **Amended:** 2026-12-25, Amendment 1 (task #234): the field-write contract, view undo, the echo rule for view writes, and the RISK-001 ruling. It also serves FR-VIW-05, FR-VIW-07, FR-EDT-08, FR-VLT-06 and NFR-REL-01.
+**Amended:** 2026-12-31, Amendment 2 (task #365): view undo with one pane, and a cell edit held at close; the two-pane clause waits for FR-EDT-09.
 **Extended by ADR-0016:** the same rule, with no serialiser in the write path, applies to editor saves. They are patch sets against a base hash, never whole documents.
 **Source:** Serat Design Description §11, decision ADR-08
 
@@ -230,6 +231,74 @@ The PRD allows less than Amendment 1 designed. **Where the two differ, this sect
 
 - **Closed:** block lists, block scalars and multi-line scalars stay read-only in P2 (FR-VIW-05).
 - **Closed:** FR-VLT-06 now allows one redundant reindex when the watcher's event is handled before the echo is recorded.
-- **Open: §5 designs no undo shared by two panes.** It assumes one editor history per note. FR-EDT-08 requires a view write to appear in both panes as one undo step that they share and that is never applied twice. §5 applied to each pane would record the write in two histories, and undoing in both would apply the inverse twice. The architect owes the design, with vue-frontend-dev, **before the cell-editing task starts**. Until then that task is not ready.
+- **Closed for P2 by Amendment 2:** §5 designs no undo shared by two panes. With one pane, §5 is enough. The two-pane clause of FR-EDT-08 waits for FR-EDT-09.
 
 vue-frontend-dev and rust-core-dev have not yet read this section.
+
+## Amendment 2 (2026-12-31, task #365): view undo with one pane, and a cell edit held at close
+
+**Status:** ruled by the architect; the implementing roles have not read it (*Objections*, below) · **Serves:** FR-EDT-08, FR-EDT-09, FR-VIW-05, NFR-REL-01, US-14 · **Honours:** C-02, C-04, ADR-0012, ADR-0016, ADR-0018
+
+**Context.** The application shows one editor pane. FR-EDT-09 (panes) is a Should in P2 and may slip, by the owner's decision of 2026-12-31. FR-EDT-08 is a Must, and one of its clauses needs two panes. Until now the whole cell-editing task waited for that clause.
+
+### 1. One pane now, panes later
+
+1. **With one pane, §5 is the design, and the cell-editing task no longer waits for the architect.** It covers every clause of FR-EDT-08 except the two-pane one.
+2. **The two-pane clause moves with FR-EDT-09.** It cannot be shown or tested before there are two panes. Its wording in the PRD is product-analyst's.
+3. **One buffer per note, not per pane.** The base text and hash, the pending changes, the undo history and the save in flight belong to one object per open note, and a pane shows that object. P2 builds it so with one pane. This is what will make a write one step that is never applied twice.
+4. **The contract stays as it is when panes come.** `write_field` returns `edits`, `inverse` and hashes that name a note and no pane. `note_opened` is sent when the first pane shows a note and `note_closed` when the last one stops, so serat-app keeps one base per path, as now. An external change is applied once, to the one buffer.
+
+How two CodeMirror views share a document and its history is left to FR-EDT-09's own design. A history per pane, with writes forwarded between them, is rejected: undo in both would apply the inverse twice.
+
+### 2. View undo, completed
+
+`table-cell-edit.md` proposes that undo on a focused cell undoes the newest view write of the session, wherever it was made. **That is what §5 rules, and the spec's table of refusals is adopted**: what stays in the list, what is dropped, and that one press never falls through to an older write. These rules decide which case applies:
+
+| The note now | Undo |
+|---|---|
+| Not open; the file is at the hash after | `save_patch` with `inverse` and `local_only` |
+| Not open; any other hash | Already undone if it is the hash before, otherwise stale. Dropped |
+| Open, and this buffer took the write; clean, at the hash after, and its pending undo equals `inverse` | Dispatch that undo, and save at once |
+| Open, and this buffer took the write; clean, at the hash before | Already undone in the editor. Dropped |
+| Open, and this buffer took the write; anything else | "Typed since": refused, and stays. If an external change was applied to the buffer since, it is stale and dropped |
+| Open, but opened after the write | As for a note that is not open, if the buffer is clean; then `inverse` is applied to the buffer as a recorded step (§5). A buffer with unsaved text is "typed since" |
+
+- **So each entry records which buffer took the write, if any.** Closing a note ends its history; opening it again makes a new buffer.
+- **An undo from a view saves at once,** without the idle timer: the user is looking at the table, and FR-EDT-08 is about the file.
+- **The list belongs to the open vault** and is emptied when another opens. A new view write empties the redo list.
+
+### 3. A cell edit still held when the application closes
+
+A second edit to a row waits until the index has re-read the first (§3). If the window closes in that time, the edit has been committed by the user and written nowhere.
+
+| Option | Ruling |
+|---|---|
+| Drop it | **Rejected.** It is lost silently. |
+| Ask before closing | **Rejected.** The close would wait for an answer, and an operating system that is shutting down does not. |
+| Write it by key alone, without the index | **Rejected for now.** The file at the first write's hash does say where the one occurrence of a key is, so it could be made sound. It would be a second way to choose the bytes, in the mechanism with the highest risk, to save a fraction of a second. |
+| Try within the existing bound, and record what is left | **Adopted.** |
+
+- **The bound does not change.** It is the 2 s of `app://closing` (architecture.md §3.1.1 item 6), shared with the editor's flush. The index is still running during that wait, and a write is normally indexed well inside it.
+- **Unsaved text goes first.** The editor's flush never waits for a cell edit. If saving that text makes a held edit stale, the edit is recorded and not written.
+- **Then the held edits**: the front end waits for `index://changed`, reads the row again, and sends the edit by the ordinary rule of §3. It starts no write after 1.5 s.
+- **The acknowledgement carries what was not written** (`FlushAckArgs.unwritten`): edits still held, and edits refused during the close, whose refusal nobody saw. An edit refused earlier was shown to the user and is not in it. A write in flight is waited for, as a save is.
+- **serat-app records the list** in `.serat/unwritten-edits.json`, written as `.serat/history.json` is, before it closes the vault. If the wait ends with no acknowledgement, it records a `write_field` that was still running and did not succeed; it has that edit's arguments.
+- **At the next open of that vault** a notice, not a modal, names the note, the field and the value, and offers to open the note. **Nothing is written by itself:** the note may have changed. Dismissing it deletes the file.
+- **`app://closing` is sent more often.** Today it needs a note open in the editor. It must also be sent if a `write_field` was accepted since the vault opened, because the table's note may have been closed since.
+
+**What is still lost silently:** a held edit when the front end is frozen or the process is killed inside that window. serat-app never heard of the edit. Telling it of every held edit would close this, and is not worth a command for a window this short.
+
+The file is like the pre-write copies of §7: deleting it loses a notice and nothing else (C-02). It holds text the user typed, so the same privacy note applies.
+
+### Tests owed by the cell-editing task
+
+- **Undo**, each asserting the bytes on disk: every row of the table in §2; two writes to one note undone in turn; an online-only note refused and not downloaded; the list empty after a vault switch.
+- **Close:** a held edit is written when the index answers in time; it is recorded when the index does not, and the close still ends within the bound; unsaved text is saved first; an edit refused during the close is recorded; the event is sent with no note open after a cell write; the notice at the next open, and its dismissal.
+
+### Consequences
+
+**Positive.** Cell editing can start without panes, and panes need no change to a command. **Negative.** FR-EDT-08, a Must, closes in P2 without one clause, and the gate record has to say so. A file and two small commands exist for a rare case. **Risk.** A buffer tied to the pane component would work today and break §1 rule 3 unseen, so the review of the cell-editing change checks for it.
+
+### Objections recorded
+
+**vue-frontend-dev and tauri-app-dev were not consulted**; the architect had no channel to them in this session. The likeliest objection is to §3: that a notice without a stored value would be enough. The value is kept because the user cannot be expected to remember it at the next launch.
