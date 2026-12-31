@@ -974,6 +974,8 @@ jobs:
   # (input prf01_split), REPORT ONLY, asserts nothing and is not in budgets-gate. It runs the very
   # script the owner is asked to run, on a virtual display, so that its file can be read first.
   # The display draws in software: no number here says anything about the owner's graphics card.
+  # The job's session bus has no desktop portal, so its figures hold nothing of what a portal
+  # costs on a real desktop; the result file says so (desktop_portal).
   prf01-split-linux:
     name: "NFR-PRF-01 · split of S_shell and S_settle on Linux (by hand, report only)"
     if: ${{ inputs.prf01_split }}
@@ -1002,6 +1004,8 @@ jobs:
           echo "the portal answered or gave up after $(( $(date +%s) - start )) s"
       - name: The owner's command, on a virtual display
         timeout-minutes: 45
+        env:
+          SERAT_BENCH_NO_DESKTOP_PORTAL: "1"
         # A session bus of its own that starts no service: a call to the portal fails at once.
         run: >
           xvfb-run -a dbus-run-session --config-file=bench/budget/ci-session-bus.conf --

@@ -52,6 +52,15 @@ fn report_line(name: &str, xs: &[f64]) {
     );
 }
 
+/// Say why, and end. With `--split` the last line holds no path, so it can be sent on.
+fn failed(split_wanted: bool, why: &str) -> ExitCode {
+    eprintln!("prf01-cold-start-terms: {why}");
+    if split_wanted {
+        eprintln!("{}", budget::split::reason_line(why));
+    }
+    ExitCode::FAILURE
+}
+
 /// `--split` and `--out <file>`.
 fn options(
     mut args: impl Iterator<Item = String>,
@@ -73,21 +82,16 @@ fn options(
 fn main() -> ExitCode {
     let (split_wanted, out) = match options(std::env::args().skip(1)) {
         Ok(o) => o,
-        Err(e) => {
-            eprintln!("prf01-cold-start-terms: {e}");
-            return ExitCode::FAILURE;
-        }
+        Err(e) => return failed(true, &e),
     };
     // A file from an earlier run must not be mistaken for this one's.
     if let Some(out) = &out {
         let _ = std::fs::remove_file(out);
+        let _ = std::fs::remove_file(out.with_extension("part"));
     }
     let vault = match ensure_vault("20k") {
         Ok(v) => v,
-        Err(e) => {
-            eprintln!("prf01-cold-start-terms: {e}");
-            return ExitCode::FAILURE;
-        }
+        Err(e) => return failed(split_wanted, &e),
     };
 
     let iterations = 20;
@@ -112,13 +116,7 @@ fn main() -> ExitCode {
     };
     let traces: Vec<_> = match taken {
         Ok(t) => t,
-        Err(e) => {
-            if let Some(code) = budget::subject::absent_app_exit(&e) {
-                return code;
-            }
-            eprintln!("prf01-cold-start-terms: {e}");
-            return ExitCode::FAILURE;
-        }
+        Err(e) => return failed(split_wanted, &e),
     };
 
     let mut p_load = vec![];
@@ -277,19 +275,16 @@ fn main() -> ExitCode {
                 std::fs::write(&partial, body + "\n").and_then(|()| std::fs::rename(&partial, &out))
             {
                 let _ = std::fs::remove_file(&partial);
-                eprintln!(
-                    "prf01-cold-start-terms: could not write {}: {e}",
-                    out.display()
-                );
-                return ExitCode::FAILURE;
+                return failed(true, &format!("the result file could not be written: {e}"));
             }
             println!("the run is in {}", out.display());
         }
         if let Some(why) = &series.stopped {
             eprintln!(
-                "The run stopped early: {why}. What was measured until then is in the result \
-                 file; send that file and this message."
+                "The run stopped early. What was measured until then is in the result file. \
+                 Send that file and the line below."
             );
+            eprintln!("{}", budget::split::reason_line(why));
             return ExitCode::FAILURE;
         }
     }

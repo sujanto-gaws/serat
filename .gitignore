@@ -10,6 +10,7 @@ node_modules/
 /bench/vaults/
 /bench/out/
 /serat-cold-start.json
+/serat-cold-start.part
 /bench/.out/
 
 # OS / editor

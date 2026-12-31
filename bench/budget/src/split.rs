@@ -290,27 +290,66 @@ impl EmptyPage {
 }
 
 /// One turn: the three kinds of start, in this order.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Turn {
-    /// Serat as the gate starts it (no built index). `None` when that start failed.
+    /// Serat as the gate starts it (no built index). `None` when that start gave nothing.
     pub serat: Option<StartupTrace>,
     /// Serat on a copy of the vault whose index is built. Report only.
     pub indexed: Option<StartupTrace>,
-    /// The empty page. `None` when that start failed.
+    /// The empty page.
     pub empty: Option<EmptyPage>,
+    /// The kinds whose start failed, with a word of [`failure_word`].
+    pub failed: Vec<(&'static str, &'static str)>,
 }
 
-/// A start of Serat that was taken again: it had no split, or its window came too late.
+/// A start that is not in its turn, and so in no figure of the summary.
 #[derive(Clone, Debug)]
-pub struct Repeated {
-    /// `serat` or `indexed`.
+pub struct LeftOut {
+    /// `serat`, `indexed` or `empty_page`.
     pub kind: &'static str,
     /// The turn, from 1.
     pub start: usize,
-    /// Why it was taken again.
+    /// `late_window` or `missing_split`.
+    pub reason: &'static str,
+    /// The reason in words.
     pub why: String,
-    /// What it measured, kept because the first start cannot be taken twice.
-    pub trace: StartupTrace,
+    /// Whether the same start was then taken again. `false`: the run ended with it.
+    pub taken_again: bool,
+    /// What it measured, for a start of Serat.
+    pub trace: Option<StartupTrace>,
+    /// What it measured, for the empty page.
+    pub page: Option<EmptyPage>,
+}
+
+/// A fixed word for why a start failed. The message itself can hold a path.
+#[must_use]
+pub fn failure_word(message: &str) -> &'static str {
+    if message.starts_with("spawning") {
+        "did_not_start"
+    } else if message.starts_with("reading")
+        || message.contains("exited with")
+        || message.contains("did not come up")
+    {
+        "no_trace"
+    } else {
+        "refused_trace"
+    }
+}
+
+/// The one line the owner is asked for after a failure: the reason up to the first path.
+#[must_use]
+pub fn reason_line(why: &str) -> String {
+    let flat = why.split_whitespace().collect::<Vec<_>>().join(" ");
+    let safe = match flat.find(['/', '\\']) {
+        Some(at) => {
+            let before = &flat[..at];
+            let whole_words = before.rfind(' ').map_or("", |end| &before[..end]);
+            format!("{whole_words} (the rest names a folder and is left out)")
+        }
+        None => flat,
+    };
+    let short: String = safe.chars().take(600).collect();
+    format!("Reason (safe to send): {short}")
 }
 
 /// A whole series.
@@ -318,8 +357,8 @@ pub struct Repeated {
 pub struct Series {
     /// The turns.
     pub turns: Vec<Turn>,
-    /// Starts taken again.
-    pub repeated: Vec<Repeated>,
+    /// Every start left out: taken again, or the late one the run ended with.
+    pub left_out: Vec<LeftOut>,
     /// Why the series ended before all its turns. What was measured is kept.
     pub stopped: Option<String>,
 }
@@ -347,46 +386,56 @@ pub fn slow_window(program: &str, window_created_ms: f64) -> String {
     )
 }
 
-/// Start Serat until the start has a split, at most [`MAX_REPEATS`] further times. The
-/// last trace is returned whether it has one or not.
+/// Start Serat until the start has a split and no late window, at most [`MAX_REPEATS`]
+/// further times. The last trace is returned whether it has a split or not; a window that
+/// is late in the first turn, or stays late, is an error. Every trace not returned is
+/// listed in `left_out`.
 fn until_split(
     kind: &'static str,
     n: usize,
     start: &mut impl FnMut(usize) -> Result<StartupTrace, String>,
-    repeated: &mut Vec<Repeated>,
+    left_out: &mut Vec<LeftOut>,
 ) -> Result<StartupTrace, String> {
     let mut left = MAX_REPEATS;
     loop {
         let trace = start(n)?;
-        let slow = trace.window_created_ms > SLOW_WINDOW_MS;
-        if slow && (n == 0 || left == 0) {
-            return Err(slow_window("Serat", trace.window_created_ms));
-        }
-        let checked = if slow {
-            Err(slow_window("Serat", trace.window_created_ms))
+        let (reason, why) = if trace.window_created_ms > SLOW_WINDOW_MS {
+            ("late_window", slow_window("Serat", trace.window_created_ms))
         } else {
-            split(&trace).map(|_| ())
-        };
-        match checked {
-            Err(why) if left > 0 => {
-                left -= 1;
-                eprintln!("start {} ({kind}) is taken again: {why}", n + 1);
-                repeated.push(Repeated {
-                    kind,
-                    start: n + 1,
-                    why,
-                    trace,
-                });
+            match split(&trace) {
+                Err(why) if left > 0 => ("missing_split", why),
+                _ => return Ok(trace),
             }
-            _ => return Ok(trace),
+        };
+        let again = left > 0 && !(reason == "late_window" && n == 0);
+        left_out.push(LeftOut {
+            kind,
+            start: n + 1,
+            reason,
+            why: why.clone(),
+            taken_again: again,
+            trace: Some(trace),
+            page: None,
+        });
+        if !again {
+            return Err(why);
         }
+        left -= 1;
+        eprintln!("start {} ({kind}) is taken again: {why}", n + 1);
     }
 }
 
 /// A failed start is counted and said; its turn goes without it.
-fn counted<T>(n: usize, got: Result<T, String>, failed: &mut usize) -> Option<T> {
+fn counted<T>(
+    n: usize,
+    kind: &'static str,
+    got: Result<T, String>,
+    failed: &mut usize,
+    turn: &mut Vec<(&'static str, &'static str)>,
+) -> Option<T> {
     got.map_err(|e| {
         *failed += 1;
+        turn.push((kind, failure_word(&e)));
         eprintln!("start {}: {e}", n + 1);
     })
     .ok()
@@ -433,35 +482,41 @@ pub fn series(
         })
     };
     for n in 0..turns {
-        let mut turn = Turn {
-            serat: None,
-            indexed: None,
-            empty: None,
-        };
+        let mut turn = Turn::default();
         let stop = 'turn: {
-            let plain = until_split("serat", n, &mut serat, &mut out.repeated);
+            let plain = until_split("serat", n, &mut serat, &mut out.left_out);
             if let Some(why) = late(&plain) {
                 break 'turn Some(why);
             }
             first_must_split("serat", n, &plain)?;
-            turn.serat = counted(n, plain, &mut failed);
-            let built = until_split("indexed", n, &mut indexed, &mut out.repeated);
+            turn.serat = counted(n, "serat", plain, &mut failed, &mut turn.failed);
+            let built = until_split("indexed", n, &mut indexed, &mut out.left_out);
             if let Some(why) = late(&built) {
                 break 'turn Some(why);
             }
             first_must_split("indexed", n, &built)?;
-            turn.indexed = counted(n, built, &mut failed);
+            turn.indexed = counted(n, "indexed", built, &mut failed, &mut turn.failed);
             let page = empty(n);
             match &page {
                 Err(e) if n == 0 => {
                     return Err(format!("the first start of the empty page failed: {e}"));
                 }
                 Ok(p) if p.window_created_ms > SLOW_WINDOW_MS => {
-                    break 'turn Some(slow_window("the empty page", p.window_created_ms));
+                    let why = slow_window("the empty page", p.window_created_ms);
+                    out.left_out.push(LeftOut {
+                        kind: "empty_page",
+                        start: n + 1,
+                        reason: "late_window",
+                        why: why.clone(),
+                        taken_again: false,
+                        trace: None,
+                        page: Some(p.clone()),
+                    });
+                    break 'turn Some(why);
                 }
                 _ => {}
             }
-            turn.empty = counted(n, page, &mut failed);
+            turn.empty = counted(n, "empty_page", page, &mut failed, &mut turn.failed);
             (failed > MAX_FAILED_STARTS)
                 .then(|| format!("{failed} starts failed, more than {MAX_FAILED_STARTS}"))
         };
@@ -727,6 +782,47 @@ fn summary(turns: &[Turn]) -> Vec<(String, Value)> {
         .collect()
 }
 
+/// Per kind of start, what is not in the summary, late windows and missing splits apart.
+/// `kept_without_a_split` are in the terms of the summary and in none of its parts.
+fn left_out_counts(series: &Series) -> Value {
+    let of = |kind: &str| {
+        let left = |reason: &str| {
+            series
+                .left_out
+                .iter()
+                .filter(|l| l.kind == kind && l.reason == reason)
+                .count()
+        };
+        let failed = series
+            .turns
+            .iter()
+            .flat_map(|t| &t.failed)
+            .filter(|(k, _)| *k == kind)
+            .count();
+        let kept = series
+            .turns
+            .iter()
+            .filter_map(|t| match kind {
+                "serat" => t.serat.as_ref(),
+                "indexed" => t.indexed.as_ref(),
+                _ => None,
+            })
+            .filter(|t| split(t).is_err())
+            .count();
+        json!({
+            "late_windows": left("late_window"),
+            "missing_splits": left("missing_split"),
+            "failed_starts": failed,
+            "kept_without_a_split": kept,
+        })
+    };
+    json!({
+        "serat": of("serat"),
+        "indexed": of("indexed"),
+        "empty_page": of("empty_page"),
+    })
+}
+
 /// The report for the terminal: every start's parts, then median and p95.
 #[must_use]
 pub fn text(series: &Series) -> String {
@@ -768,7 +864,7 @@ pub fn text(series: &Series) -> String {
             out.push('\n');
         }
     }
-    let _ = writeln!(out, "starts taken again: {}", series.repeated.len());
+    let _ = writeln!(out, "left out of the summary: {}", left_out_counts(series));
     if let Some(why) = &series.stopped {
         let _ = writeln!(out, "the run stopped early: {why}");
     }
@@ -812,6 +908,8 @@ pub struct Context {
     pub before: Value,
     /// The same after it.
     pub after: Value,
+    /// Set by the hosted job, whose session bus has no desktop portal.
+    pub no_desktop_portal: bool,
 }
 
 /// A setting's value if it is a short word, else only that it is set: a value may be a
@@ -923,6 +1021,7 @@ impl Context {
             shell_css_bytes: size("shell.css"),
             before: environment_now(),
             after: Value::Null,
+            no_desktop_portal: std::env::var_os("SERAT_BENCH_NO_DESKTOP_PORTAL").is_some(),
         }
     }
 }
@@ -971,27 +1070,47 @@ fn serat_value(t: &StartupTrace) -> Value {
 }
 
 fn start_value(n: usize, turn: &Turn) -> Value {
-    let serat = turn.serat.as_ref().map(serat_value);
-    let indexed = turn.indexed.as_ref().map(serat_value);
-    let empty = turn.empty.as_ref().map_or(Value::Null, |e| {
-        json!({
-            "points_ms": {
-                "window_created": e.window_created_ms,
-                "navigation": e.navigation_ms,
-                "frame_1": e.frame_1_ms,
-                "frame_2": e.frame_2_ms,
-                "received": e.received_ms,
-            },
-            "parts_ms": e.parts().into_iter()
-                .map(|(k, v)| (k.to_owned(), json!(round(v))))
-                .collect::<Map<_, _>>(),
-        })
-    });
+    let failed = |kind: &str| {
+        turn.failed
+            .iter()
+            .find(|(k, _)| *k == kind)
+            .map(|(_, word)| json!({ "failed": word }))
+    };
+    let serat = turn
+        .serat
+        .as_ref()
+        .map(serat_value)
+        .or_else(|| failed("serat"));
+    let indexed = turn
+        .indexed
+        .as_ref()
+        .map(serat_value)
+        .or_else(|| failed("indexed"));
+    let empty = turn
+        .empty
+        .as_ref()
+        .map(empty_value)
+        .or_else(|| failed("empty_page"));
     json!({
         "start": n + 1,
         "serat": serat,
         "serat_with_built_index_report_only": indexed,
         "empty_page": empty,
+    })
+}
+
+fn empty_value(e: &EmptyPage) -> Value {
+    json!({
+        "points_ms": {
+            "window_created": e.window_created_ms,
+            "navigation": e.navigation_ms,
+            "frame_1": e.frame_1_ms,
+            "frame_2": e.frame_2_ms,
+            "received": e.received_ms,
+        },
+        "parts_ms": e.parts().into_iter()
+            .map(|(k, v)| (k.to_owned(), json!(round(v))))
+            .collect::<Map<_, _>>(),
     })
 }
 
@@ -1007,7 +1126,7 @@ pub fn document(context: &Context, series: &Series) -> Value {
         .map(|(n, t)| start_value(n, t))
         .collect();
     json!({
-        "format": 2,
+        "format": 3,
         "task": "#219 NFR-PRF-01 split of S_shell and S_settle, reported only",
         "commit": context.commit,
         "tracked_files_changed": context.changed,
@@ -1031,12 +1150,22 @@ pub fn document(context: &Context, series: &Series) -> Value {
             "empty_page": "a window with no code of Serat's",
         },
         "stopped_early": series.stopped,
-        "starts_taken_again": series.repeated.iter().map(|r| json!({
-            "kind": r.kind,
-            "start": r.start,
-            "why": r.why,
-            "measured": serat_value(&r.trace),
+        "starts_left_out": series.left_out.iter().map(|l| json!({
+            "kind": l.kind,
+            "start": l.start,
+            "reason": l.reason,
+            "why": l.why,
+            "taken_again": l.taken_again,
+            "measured": l.trace.as_ref().map(serat_value)
+                .or_else(|| l.page.as_ref().map(empty_value)),
         })).collect::<Vec<_>>(),
+        "left_out_of_summary_ms": left_out_counts(series),
+        "desktop_portal": if context.no_desktop_portal {
+            "none: a hosted run on a session bus of its own. Its figures hold nothing of what \
+             a desktop portal costs, and it is no desktop's file"
+        } else {
+            "whatever this desktop has"
+        },
         "first_start": starts.first(),
         "later_starts": starts.get(1..),
         "summary_ms": {
@@ -1241,7 +1370,8 @@ mod tests {
             |_| Ok(empty()),
         )
         .unwrap();
-        assert_eq!(got.repeated.len(), 1);
+        assert_eq!(got.left_out.len(), 1);
+        assert!(got.left_out[0].taken_again && got.left_out[0].reason == "late_window");
         assert!(got.turns[1].serat.as_ref().unwrap().window_created_ms < SLOW_WINDOW_MS);
         // Late every time: the run ends, and what was measured stays.
         let got = series(
@@ -1255,6 +1385,17 @@ mod tests {
         assert!(why.starts_with("the window of Serat"), "{why}");
         assert_eq!(got.turns.len(), 2);
         assert!(got.turns[0].serat.is_some() && got.turns[1].serat.is_none());
+        // Every late start is listed with its figures, the last one too.
+        let doc = document(&Context::default(), &got);
+        let listed = doc["starts_left_out"].as_array().unwrap();
+        assert_eq!(listed.len(), 1 + MAX_REPEATS);
+        assert_eq!(listed[MAX_REPEATS]["taken_again"], false);
+        assert_eq!(
+            listed[MAX_REPEATS]["measured"]["marks_ms"]["window_created"],
+            25_900.0
+        );
+        assert_eq!(doc["left_out_of_summary_ms"]["serat"]["late_windows"], 4);
+        assert_eq!(doc["left_out_of_summary_ms"]["serat"]["missing_splits"], 0);
         assert_eq!(document(&Context::default(), &got)["stopped_early"], why);
         // The empty page too, and in the first turn nothing is kept.
         let why = series(
@@ -1270,6 +1411,31 @@ mod tests {
         )
         .unwrap_err();
         assert!(why.starts_with("the window of the empty page"), "{why}");
+    }
+
+    #[test]
+    fn tc_248_a_late_empty_page_keeps_its_figures() {
+        let got = series(
+            3,
+            |_| Ok(trace(Some(&all()))),
+            |_| Ok(trace(Some(&all()))),
+            |n| {
+                Ok(EmptyPage {
+                    window_created_ms: if n == 1 { 5_100.0 } else { 190.0 },
+                    ..empty()
+                })
+            },
+        )
+        .unwrap();
+        let doc = document(&Context::default(), &got);
+        assert_eq!(
+            doc["starts_left_out"][0]["measured"]["points_ms"]["window_created"],
+            5_100.0
+        );
+        assert_eq!(
+            doc["left_out_of_summary_ms"]["empty_page"]["late_windows"],
+            1
+        );
     }
 
     #[test]
@@ -1342,7 +1508,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(got.turns.len(), 3);
-        let kinds: Vec<_> = got.repeated.iter().map(|r| (r.kind, r.start)).collect();
+        let kinds: Vec<_> = got.left_out.iter().map(|r| (r.kind, r.start)).collect();
         assert_eq!(
             kinds,
             [
@@ -1355,7 +1521,11 @@ mod tests {
         );
         assert!(split(got.turns[2].indexed.as_ref().unwrap()).is_err());
         let doc = document(&Context::default(), &got);
-        assert_eq!(doc["starts_taken_again"].as_array().unwrap().len(), 5);
+        assert_eq!(doc["starts_left_out"].as_array().unwrap().len(), 5);
+        let counts = &doc["left_out_of_summary_ms"];
+        assert_eq!(counts["serat"]["missing_splits"], 2);
+        assert_eq!(counts["indexed"]["missing_splits"], 3);
+        assert_eq!(counts["indexed"]["kept_without_a_split"], 1);
         assert_eq!(doc["summary_ms"]["all_starts"]["shell_paint"]["n"], 3);
         assert_eq!(
             doc["summary_ms"]["all_starts"]["indexed_shell_paint"]["n"],
@@ -1389,6 +1559,8 @@ mod tests {
         );
         assert!(got.turns[1].serat.is_none());
         assert!(text(&got).contains("start 2 serat: failed"));
+        let doc = document(&Context::default(), &got);
+        assert_eq!(doc["later_starts"][0]["serat"]["failed"], "refused_trace");
     }
 
     #[test]
@@ -1422,14 +1594,16 @@ mod tests {
                     serat: Some(trace(Some(&all()))),
                     indexed: Some(trace(Some(&indexed_points()))),
                     empty: Some(empty()),
+                    failed: Vec::new(),
                 },
                 Turn {
                     serat: Some(with(2, Some(100.0))),
                     indexed: None,
                     empty: Some(empty()),
+                    failed: vec![("indexed", "no_trace")],
                 },
             ],
-            repeated: Vec::new(),
+            left_out: Vec::new(),
             stopped: None,
         };
         let context = Context {
@@ -1462,6 +1636,29 @@ mod tests {
                 .unwrap()
                 .contains("entry_run")
         );
+    }
+
+    #[test]
+    fn tc_248_the_reason_line_holds_no_path() {
+        let line = reason_line("looked for /home/John Smith/serat\n then more");
+        assert_eq!(
+            line,
+            "Reason (safe to send): looked for (the rest names a folder and is left out)"
+        );
+        assert!(!reason_line("C:\\Users\\anna").contains("anna"));
+        assert_eq!(reason_line("too slow"), "Reason (safe to send): too slow");
+    }
+
+    #[test]
+    fn tc_248_a_failed_start_has_a_fixed_word() {
+        for (message, word) in [
+            ("spawning /x/serat: denied", "did_not_start"),
+            ("run 3 exited with exit status: 1", "no_trace"),
+            ("reading /tmp/t.json: missing", "no_trace"),
+            ("run 3: the startup trace has no profile", "refused_trace"),
+        ] {
+            assert_eq!(failure_word(message), word);
+        }
     }
 
     #[test]
