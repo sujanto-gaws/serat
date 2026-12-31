@@ -126,9 +126,9 @@ const emit = defineEmits<{
 const host = ref<HTMLDivElement | null>(null);
 let view: EditorView | null = null;
 let buffer: EditorBuffer | null = null;
-/** Each buffer's latest recreation of its deleted note, a write it does not count as a save: whether it
- * was written. Kept per buffer, so that one that never ends holds back no other note's report. */
-const recreations = new WeakMap<EditorBuffer, Promise<SaveOutcome | null>>();
+/** Per buffer, the recreations of its deleted note, writes it does not count as saves: whether any of them
+ * wrote it. Kept per buffer, so that one that never ends holds back no other note's report. */
+const recreations = new WeakMap<EditorBuffer, Promise<boolean | undefined>>();
 let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
 /** Runs from the oldest change no save has taken yet; never restarted by a later one. */
 let maxAgeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -167,8 +167,9 @@ async function performSave(explicit = false): Promise<SaveOutcome | null> {
     // The note was deleted on disk (ADR-0016 §4): only the save command
     // recreates it, never an idle or blur trigger.
     if (!explicit) return null;
+    const before = recreations.get(buffer);
     const recreated = recreateDeletedNote();
-    recreations.set(buffer, recreated);
+    recreations.set(buffer, Promise.all([before, recreated]).then(([done, now]) => done === true || now?.kind === "saved"));
     return recreated;
   }
   const started = buffer;
@@ -207,6 +208,25 @@ interface ExternalConflict {
 
 const conflict = ref<ExternalConflict | null>(null);
 const deleted = ref(false);
+/** How many times the note has been reported gone, to know of a report that came during a write. */
+let deletions = 0;
+
+/** The note is reported gone from disk. */
+function markDeleted(): void {
+  // A new deletion: what recreated the note before says nothing about this one.
+  if (!deleted.value && buffer) recreations.delete(buffer);
+  deleted.value = true;
+  deletions += 1;
+  held = []; // a change held from before the deletion must not bring the note back
+  notice.value = "This note was deleted on disk. Your text is kept; save to recreate it.";
+}
+
+/** The file is there again: the buffer is an ordinary one, to be matched with it. */
+function liftDeletion(): void {
+  if (!deleted.value) return;
+  deleted.value = false;
+  notice.value = null;
+}
 const notice = ref<string | null>(null);
 /** The conflict notice folded into a brass dot (`Esc` on the focused card); the conflict stays pending. */
 const minimised = ref(false);
@@ -269,10 +289,10 @@ async function onExternalChange(change: ExternalChange): Promise<void> {
   // "Session scope; discard if it is not the open vault" (contracts/ipc.rs).
   if (!isOurVault(change.vault_id)) return;
   if (change.kind === "deleted") {
-    deleted.value = true;
-    notice.value = "This note was deleted on disk. Your text is kept; save to recreate it.";
+    markDeleted();
     return;
   }
+  liftDeletion();
   if (b.isSaving) {
     held.push(change);
     if (!draining) void drainHeld(b);
@@ -305,39 +325,43 @@ async function handleChange(b: EditorBuffer, change: Extract<ExternalChange, { k
   applyChange(b, change);
 }
 
-async function requestFreshDiff(b: EditorBuffer): Promise<void> {
+/** Resolves `true` when the answer shows the file is there, `false` when it is not or nothing was learnt. */
+async function requestFreshDiff(b: EditorBuffer): Promise<boolean> {
   let answer: ExternalChange | null;
   try {
     answer = await props.ipc.requestExternalDiff({ path: b.path, base_hash: b.baseHash });
   } catch (error) {
-    if (b !== buffer) return;
+    if (b !== buffer) return false;
     if (errorKind(error) === "stale_hash") {
       // serat-app no longer holds the base bytes: no guess, conflict path (§2).
+      liftDeletion();
       conflict.value = { change: null, newHash: (error as { current_hash: string }).current_hash };
+      return true;
     } else if (b.isStale) {
       // The request failed outright after a refused save: nothing explains the refusal, so say so
       // (persistently) rather than sit at "Unsaved" with no indication (editor.md, StaleHash).
       blocked.value = true;
     }
-    return;
+    return false;
   }
-  if (b !== buffer) return;
+  if (b !== buffer) return false;
+  if (answer?.kind === "deleted") {
+    markDeleted();
+    return false;
+  }
+  liftDeletion();
   if (answer === null) {
     resumeAfterDiskMatches(b); // disk equals the base: nothing diverged after all
-    return;
-  }
-  if (answer.kind === "deleted") {
-    deleted.value = true;
-    notice.value = "This note was deleted on disk. Your text is kept; save to recreate it.";
-    return;
+    return true;
   }
   // Computed against the base we just sent, so it must match; if it somehow
   // does not, do not loop: treat as an unmergeable conflict.
   if (answer.base_hash !== b.baseHash) {
     conflict.value = { change: null, newHash: answer.new_hash };
-    return;
+    return true;
   }
   applyChange(b, answer);
+  return true;
 }
 
 function applyChange(b: EditorBuffer, change: Extract<ExternalChange, { kind: "changed" }>): void {
@@ -468,8 +492,7 @@ async function refreshConflict(b: EditorBuffer, c: ExternalConflict): Promise<Ex
   }
   if (answer.kind === "deleted") {
     conflict.value = null;
-    deleted.value = true;
-    notice.value = "This note was deleted on disk. Your text is kept; save to recreate it.";
+    markDeleted();
     return null;
   }
   if (answer.base_hash !== b.baseHash) return { change: null, newHash: answer.new_hash };
@@ -518,23 +541,28 @@ async function recreateDeletedNote(): Promise<SaveOutcome | null> {
   const b = buffer;
   if (!b || !view) return null;
   const text = view.state.doc.toString();
-  const sent = b.composedPending();
+  const sent = b.pendingCount;
+  const base = b.baseHash;
+  const reported = deletions;
   try {
     const written = await props.ipc.writeFile({ path: b.path, text, base_hash: null });
-    if (b !== buffer) {
-      // Dropped meanwhile: the open note is not touched. Unless more was typed, its text is on disk.
-      if (b.composedPending().toString() === sent.toString()) b.rebaseOnto(text, written.hash, null);
-      return { kind: "saved", written };
-    }
-    b.rebaseOnto(text, written.hash, null);
-    deleted.value = false;
-    notice.value = null;
+    // Unless a difference has moved the base meanwhile, the text sent is the base now.
+    if (b.baseHash === base) b.recreated(text, written.hash, sent);
+    if (b !== buffer) return { kind: "saved", written }; // dropped meanwhile: the open note is not touched
+    // Reported gone again while it was written: stays deleted. If that was late news of the first time,
+    // the next save finds the file there and lifts it.
+    if (deletions === reported) liftDeletion();
     markDirty();
+    if (b.isDirty && !deleted.value) scheduleAutosave(); // typed while it was written
     const outcome: SaveOutcome = { kind: "saved", written };
     emit("save-outcome", outcome);
     return outcome;
   } catch (error) {
     const outcome: SaveOutcome = { kind: "rejected", error };
+    // Nothing to say once the note is there again, written by an earlier command or by someone else.
+    if (b !== buffer || !deleted.value) return outcome;
+    // Refused because the file is back: matched, merged or put to the user, like any other difference.
+    if (errorKind(error) === "stale_hash" && (await requestFreshDiff(b))) return outcome;
     if (b === buffer) emit("save-outcome", outcome);
     return outcome;
   }
@@ -986,10 +1014,35 @@ async function loadNote(text: string, path: string, baseHash: string): Promise<b
   cancelSaveTimers();
   if (buffer) {
     const old = buffer;
-    const clean = await old.flush(props.ipc);
-    markDirty();
-    if (token !== loadToken || !view) return false;
-    if (!clean) return false;
+    // The caller has read this very note from disk: if it was deleted, it is back.
+    const cameBack = path === old.path && deleted.value;
+    if (cameBack) liftDeletion();
+    let recreation: Promise<boolean | undefined> | undefined;
+    let written: boolean | undefined;
+    let clean: boolean;
+    const base = old.baseHash;
+    const reported = deletions;
+    do {
+      // A recreation first, then what is unsent: typing goes on through both waits.
+      recreation = recreations.get(old);
+      written = recreation ? await recreation : undefined;
+      const before = old.baseHash;
+      clean = await old.flush(props.ipc);
+      // A save that went through: the file is there, however this load ends. A recreation's write is not
+      // one of these: it lifts the deletion itself, unless the note was reported gone while it ran.
+      if (old === buffer && old.baseHash !== before && deletions === reported) liftDeletion();
+      markDirty();
+      if (token !== loadToken || !view) return false;
+    } while (clean && (old.isDirty || recreations.get(old) !== recreation));
+    // Written meanwhile: `text` may be older than what the file holds.
+    const moved = old.baseHash !== base;
+    if (!clean) {
+      if (cameBack && old.isStale) void requestFreshDiff(old); // the merge or the conflict notice
+      return false;
+    }
+    // A deleted note that could not be recreated is on no disk: leaving it would lose it as surely.
+    if (deleted.value && written === false) return false;
+    if (moved && path === old.path) return true; // the buffer is the newer of the two
     void props.ipc.noteClosed({ path: old.path, base_hash: old.baseHash }).catch(() => undefined);
   }
   const next = new EditorBuffer(path, text, baseHash);
@@ -1045,8 +1098,8 @@ function closeNote(): void {
 /** The one report of a dropped buffer's text: once nothing is writing it any more, what is still unwritten
  * is lost, whether a save failed, never ran or left newer keys behind. */
 async function reportIfLost(dropped: EditorBuffer, wasDeleted: boolean): Promise<void> {
-  // A note still deleted whose recreation failed is on no disk, with or without newer typing.
-  const unrecreated = (await recreations.get(dropped))?.kind === "rejected" && wasDeleted;
+  // A note still deleted that no recreation wrote is on no disk, with or without newer typing.
+  const unrecreated = (await recreations.get(dropped)) === false && wasDeleted;
   await dropped.settled();
   if (unrecreated || !dropped.composedPending().empty) emit("save-lost", dropped.path);
 }
@@ -1106,6 +1159,8 @@ defineExpose({
   insertAtCursor,
   revealOffset,
   loadNote,
+  /** The disk version the buffer is a patch against: not the one `loadNote` was given if it kept the buffer. */
+  baseHash: () => buffer?.baseHash ?? null,
   closeNote,
   unsafeToClose,
   thaw,

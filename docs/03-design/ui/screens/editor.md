@@ -58,9 +58,11 @@ A callout whose first line carries Obsidian's fold marker (`> [!tip]- Title` col
 
 Until now the reveal rule hid the Markdown markers and nothing styled what was left, so a note read as unstyled text. This section is the whole typographic contract for Mode 1, the Mode 2 source pane and the Mode 2 preview pane. It adds no new decision about behaviour; every size is a step on the `tokens.json` scale.
 
-**Files.** `tokens.css` is every `--serat-*` custom property, generated from `tokens.json` (the app defines none today; the widgets in `app/src/editor` already reference eighteen of them, with fallbacks). `live-preview.css` is the reference stylesheet for the classes below. Both live in `docs/03-design/ui/` and are installed into `app/` by copying (`app/src/styles/tokens.css`, `app/src/editor/livePreview.css`), because the design folder is not importable from the app.
+**Files.** `tokens.css` is every `--serat-*` custom property, generated from `tokens.json` and installed with both theme blocks. `live-preview.css` is the reference stylesheet for the classes below. Both live in `docs/03-design/ui/` and are installed into `app/` by copying (`app/src/styles/tokens.css`, `app/src/editor/livePreview.css`), because the design folder is not importable from the app.
 
 **The idea.** Two voices on one page. The note is Source Serif 4, the vault's voice, set at 17/28 on a measure tuned for reading. Structure is Bricolage Grotesque, the app's voice: headings are the app's structure laid over the prose, so they change typeface as well as size. Mono appears only where the machine speaks: revealed markers, code, properties. Nothing is decorated; hierarchy comes from size, weight, one rule on quotes and one fill on code.
+
+**Themes.** Ramp names in brackets (`indigo.200`, `brass.100`) and single ratios in this section are light's. Dark takes the same roles with its own values (`theme-matrix.md`); the editor needs no dark rule of its own. CodeMirror's `darkTheme` facet follows the theme.
 
 #### Column and rhythm
 
@@ -193,6 +195,35 @@ The loss comes first in the sentence, so that cutting the end never hides it. It
 **Keyboard and screen reader.** `Tab` reaches the button in the strip's order, `Enter` or `Space` opens the panel, `Tab` goes to `Dismiss`. The button's accessible name is its visible text, and its description (`aria-describedby`) is every line in full; `title` has the same, one line each, for the mouse. The dot is `aria-hidden`.
 
 **Speech.** A failure episode says `Not saved. The status bar says why.` once. **Each new loss is spoken,** also after an earlier one, and names the note: the live region's text is the new loss line itself. The two live regions stay separate and always mounted.
+
+### The reason words (#374; FR-EDT-01, NFR-REL-01, NFR-USE-02)
+
+A failure says why in Serat's words, chosen by the error's kind. No error object is printed. The line is `not saved: <reason>`; a refusal is `the save was refused; nothing was written: <reason>`.
+
+| Error kind | Reason after `not saved:` |
+|---|---|
+| `io` | `the system would not write the file` |
+| `vault_not_found` | `no vault is open` |
+| `path_escapes_vault` | `this path is not allowed in the vault` |
+| `not_local` | `the note is stored online only` |
+| `not_found` | `the note is no longer there` |
+| `not_writable` (the target is not a `.md` file) | `Serat does not write this kind of file` |
+| `not_utf8` | `the file is not UTF-8 text` |
+| `stale_hash` | `the file changed on disk`. The usual stale line is unchanged |
+| `invalid_patch`, `malformed_hash` | `Serat could not prepare the save` |
+| Anything else | `an unexpected error` |
+
+**The system's own message** is never the reason: it can be in another language, is technical and can carry a full path. It is kept, because it is what tells a full disk from a refused permission. For `io` only, the panel shows it under the failure's line as `System message: <message>`, in `text-secondary`, unaltered apart from the file-name rule of `search-panel.md`, inside `<bdi>`, wrapping and selectable. No line when the message is empty. It is not in the strip, the item's `title` or description, or the live region. It goes when the failure's line goes.
+
+**Messages outside the save** take their words from the same table. **Not built; a later change.**
+
+| Message | `io` | `vault_not_found` |
+|---|---|---|
+| `could not open <path>: <reason>` | `the system would not read the file` | `no vault is open` |
+| `<path> could not be read again (<reason>): the text shown is what was last read` | `the system would not read the file` | `no vault is open` |
+| `could not open the vault: <reason>` | `Serat could not start its background work` | `the folder is missing or cannot be read` |
+
+Other kinds read as in the first table, and anything else is `an unexpected error`. `<path>` follows the file-name rule. For `io`, the message's `title` is its text, then `System message: <message>` on a second line. `title` reaches the mouse only; a way to it by keyboard is not designed here. The lines `<path> is online only now` and `<path> is not UTF-8 text now` are unchanged, and so is the download offer for `not_local` on opening.
 
 ### Save refused (`StaleHash`) — the sequencing, restated from ADR-0016 §2, and why it can't hang
 

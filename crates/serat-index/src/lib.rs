@@ -24,6 +24,7 @@ pub mod extraction;
 pub mod fts_probe;
 pub mod history;
 pub mod identity;
+mod in_use;
 pub mod incremental;
 pub mod lock;
 pub mod note_check;
@@ -45,7 +46,7 @@ pub use checkpoint::{
 pub use extraction::{ExtractionQueue, IdleGate, OffReason, QueueOptions};
 pub use fts_probe::FtsProbe;
 pub use identity::canonical_root;
-pub use incremental::{IndexHandle, apply, parse_pool_threads};
+pub use incremental::{IndexHandle, RebuildFailed, apply, parse_pool_threads};
 pub use note_check::{NoteCheck, TypeCheck, TypeList};
 pub use open::{IndexStatus, RebuildReason, open_or_rebuild, open_or_rebuild_observed};
 pub use read::{

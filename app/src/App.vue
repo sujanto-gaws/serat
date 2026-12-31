@@ -40,7 +40,7 @@ import { CommandRegistry, COMMANDS_KEY } from "@/editor/commands";
 import RefusedNames from "@/refused/RefusedNames.vue";
 import { escapeUntrusted } from "@/refused/refusedText";
 import SaveFailureNotice from "@/save/SaveFailureNotice.vue";
-import { lostLine, NOT_SAVED_SAID, saveErrorReason } from "@/save/saveFailureText";
+import { lostLine, NOT_SAVED_SAID, saveErrorReason, saveSystemMessage } from "@/save/saveFailureText";
 import { defaultEditorIpc, type EditorIpcAdapter } from "@/ipc/editorAdapter";
 import SettingsNotice from "@/settings/SettingsNotice.vue";
 import NotLocalFiles from "@/hydrate/NotLocalFiles.vue";
@@ -89,8 +89,8 @@ let bufferTouched = 0;
 const NOT_OPENED = "not opened: the current note has changes that could not be saved yet";
 // The "not saved" lines have their own place on the strip, so no other message can take one down
 // (editor.md, "Saving and the status strip"). Each holds until the open note's text is safe.
-/** What the last failed save said. */
-const saveFailure = ref<string | null>(null);
+/** What the last failed save said, and what the system said of it (the panel's alone). */
+const saveFailure = ref<{ text: string; system: string | null } | null>(null);
 /** The "back, but not saved" line: a note that came back and could not take the unsaved text. */
 const keptMark = ref<string | null>(null);
 /** Another note was asked for and this one could not be saved first. */
@@ -102,7 +102,7 @@ const lostSaves = ref<string[]>([]);
 const lostSaveSaid = ref("");
 /** The open note's lines on the strip, in the spec's order. */
 const failureLines = computed(() =>
-  [saveFailure.value, keptMark.value, notOpened.value ? NOT_OPENED : null].filter((line) => line !== null),
+  [saveFailure.value?.text ?? null, keptMark.value, notOpened.value ? NOT_OPENED : null].filter((line) => line !== null),
 );
 
 function clearSaveFailure(): void {
@@ -487,6 +487,10 @@ async function installFile(file: FileContents, seq: number, afterDownload = fals
     }
     return null;
   }
+  // The editor keeps its own text when that was written while the file was being loaded over it.
+  const held = editor.baseHash();
+  const kept = held !== null && held !== file.hash;
+  if (kept) file = { ...file, text: editor.getText(), hash: held };
   // Loading saved whatever the buffer held.
   keptMark.value = null;
   notOpened.value = false;
@@ -500,7 +504,8 @@ async function installFile(file: FileContents, seq: number, afterDownload = fals
   if (block) {
     // Exact while the file still has the hash the block was indexed at; by `ord`
     // (and said so) when it has changed since (architecture.md §4.5).
-    const position = locateBlock(file.text, file.hash, block);
+    // A kept text is not the file's own bytes (its line ends are `\n`), so no position in it is exact.
+    const position = locateBlock(file.text, kept ? null : file.hash, block);
     editor.revealOffset(position.offset, !afterDownload);
     if (position.approximate) store.setMark(APPROXIMATE_NOTE_MARK);
   } else if (heading) {
@@ -1055,6 +1060,10 @@ function onDirtyChanged(dirty: boolean): void {
   if (dirty) bufferTouched += 1;
 }
 
+function showSaveFailure(text: string, system: string | null = null): void {
+  saveFailure.value = { text, system };
+}
+
 function onSaveOutcome(outcome: SaveOutcome): void {
   switch (outcome.kind) {
     case "saved":
@@ -1065,15 +1074,17 @@ function onSaveOutcome(outcome: SaveOutcome): void {
       if (isIpcError(outcome.error) && outcome.error.kind === "stale_hash") {
         // Only a buffer with unsaved edits saves, and reopening keeps such a buffer: the editor itself asks
         // for the difference, then merges it or puts the choice on the note.
-        saveFailure.value = "not saved: changed on disk since it was read — your text is kept; see the notice on the note";
+        showSaveFailure("not saved: changed on disk since it was read — your text is kept; see the notice on the note");
       } else {
-        saveFailure.value = `not saved: ${saveErrorReason(outcome.error)}`;
+        showSaveFailure(`not saved: ${saveErrorReason(outcome.error)}`);
       }
       break;
     case "refused":
     case "rejected":
-      saveFailure.value =
-        outcome.kind === "refused" ? refusalMessage(outcome.error) : `not saved: ${saveErrorReason(outcome.error)}`;
+      showSaveFailure(
+        outcome.kind === "refused" ? refusalMessage(outcome.error) : `not saved: ${saveErrorReason(outcome.error)}`,
+        saveSystemMessage(outcome.error),
+      );
       saveFailureSaid.value = NOT_SAVED_SAID;
       break;
     case "noop":
@@ -1205,6 +1216,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
     <SaveFailureNotice
       :lost="lostSaves"
       :failures="failureLines"
+      :system="saveFailure?.system"
       @dismiss="dismissLostSaves"
       @focus-editor="focusAfterDismiss"
     />

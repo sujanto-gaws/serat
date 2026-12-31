@@ -27,6 +27,7 @@ jobs:
   design-doc-paths:
     name: "F-239 · every cited design-doc path resolves or is marked planned"
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -39,6 +40,7 @@ jobs:
   prd-architecture-join:
     name: "F-303 · every PRD Must is accounted for in architecture.md, and vice versa"
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -51,6 +53,7 @@ jobs:
   table-structure:
     name: "F-346/F-348 · every table in the design docs renders as a table"
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -63,6 +66,7 @@ jobs:
   count-over-list:
     name: "F-496 · a count written above a list matches the list"
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -75,6 +79,7 @@ jobs:
   conflict-markers:
     name: "NFR-MNT-01 · no document carries an unresolved conflict marker"
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

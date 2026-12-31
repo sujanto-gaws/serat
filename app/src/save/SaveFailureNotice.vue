@@ -14,6 +14,8 @@ const props = defineProps<{
   lost: string[];
   /** The open note's "not saved" lines, in the order shown. */
   failures: string[];
+  /** What the system said of the failed save, which is then the first failure; escaped. */
+  system?: string | null;
 }>();
 
 const emit = defineEmits<{
@@ -95,7 +97,12 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", onPointerDown,
       <button v-if="lost.length" type="button" class="save-failure-dismiss" data-testid="save-failure-dismiss" @click="dismiss">
         Dismiss
       </button>
-      <p v-for="(line, i) in failures" :key="i">{{ line }}</p>
+      <template v-for="(line, i) in failures" :key="i">
+        <p>{{ line }}</p>
+        <p v-if="i === 0 && system" class="save-failure-system" data-testid="save-failure-system">
+          System message: <bdi>{{ system }}</bdi>
+        </p>
+      </template>
     </div>
   </span>
 </template>
@@ -180,6 +187,10 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", onPointerDown,
 }
 .save-failure-panel p {
   margin: 0 0 8px;
+}
+.save-failure-panel .save-failure-system {
+  margin-top: -4px; /* it belongs to the line above */
+  color: var(--serat-text-secondary);
 }
 .save-failure-panel p:last-child {
   margin-bottom: 0;

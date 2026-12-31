@@ -468,6 +468,7 @@ All in `bench/sq-conformance`, CI job `sq-conformance` (gates on ubuntu and Wind
 | Test ID | Verifies | Level | Where | Status |
 |---|---|---|---|---|
 | TC-191 | NFR-PRF-02, FR-STR-10, US-11..13, C-06, ADR-0019, ADR-0010, task #290: the fenced `sq` block widget's draw with a mocked `query`: cached 100 rows x 5 columns leaving the fence; 500 rows x 5 columns arriving; before task #309 the draw was one task. 2026-12-25, shared container (load 6.4-9.0), controls pass: cached draw 53.6% / 59.6% on time (FAIL); key meeting the 500-row draw 6.0% / 0.0% on time; after task #309 (chunked draw): 99.4% / 98.6% (INDETERMINATE); key mid-draw 94.0% / 78.0% | bench (report-only) | `bench/editor-latency/tests/nfr-prf-02-sq-widget.spec.ts`, `docs/05-testing/reports/nfr-prf-02-editor-latency-scenarios.md` | after task #319 (windowed rows, shared container, load 3.6-4.2): key mid-draw 90.0% / 92.0%, reviewer 80% / 90%; NFR-PRF-02 open: hosted sitting owed |
+| TC-197 | NFR-USE-03, NFR-PRF-02, NFR-PRF-01, US-38 (task #369): the cost of a theme switch on the 5,000-line note (frame time, longest main-thread task), and the ground of the first painted frame with the media query reporting the forced theme or the OS | bench (report-only) | `bench/editor-latency/tests/theme-cost.spec.ts`, `docs/05-testing/reports/theme-switch-and-boot-2026-12.md` | Headless Chromium, shared container; decides no budget |
 
 ### Search over extracted text, end to end (tasks #363, #364)
 

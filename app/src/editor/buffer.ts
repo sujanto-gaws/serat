@@ -101,6 +101,19 @@ export class EditorBuffer {
     return this.pending.length > 0;
   }
 
+  /** How many changes are not yet on disk, to tell those made after a point from those before it. */
+  get pendingCount(): number {
+    return this.pending.length;
+  }
+
+  /** A deleted note was written again, from the document as it stood after the first `sent` pending changes:
+   * that is the base now, and what was typed during the write is still to be saved. */
+  recreated(text: string, hash: string, sent: number): void {
+    const typed = this.pending.slice(sent);
+    this.rebaseOnto(text, hash);
+    this.pending = typed;
+  }
+
   /** True after a `StaleHash` refusal until `applyExternal`/`rebaseOnto`. */
   get isStale(): boolean {
     return this.staleError !== null;

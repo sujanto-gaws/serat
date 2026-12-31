@@ -40,6 +40,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use crate::in_use::Leased;
 use rusqlite::{Connection, params};
 use serat_core::{
     ContentHash, IndexError, IndexOp, IndexWriter, NoteKind, NoteParser, NoteSource, SourceEntry,
@@ -178,8 +179,8 @@ impl Reconciler {
         }
     }
 
-    fn reader(&self) -> Result<Connection, IndexError> {
-        let conn = schema::open(&self.db)?;
+    fn reader(&self) -> Result<Leased, IndexError> {
+        let conn = Leased::new(&self.db, || schema::open(&self.db))?;
         conn.pragma_update(None, "query_only", true)
             .map_err(sqlite)?;
         Ok(conn)
@@ -221,12 +222,19 @@ impl Reconciler {
         // a catch-up is not an FR-VLT-04 round.
         let _busy = self.health.busy_guard();
         self.health.set_round_phase(RoundPhase::Lookup);
-        let reader = self.reader()?;
+        // Everything the round needs from the index, read and closed before the first
+        // file: a read can take seconds, and a rebuild waits for the connection (#389).
+        let looked_up = {
+            let reader = self.reader()?;
+            paths
+                .iter()
+                .map(|path| Ok((row(&reader, path)?, descendants(&reader, path.as_str())?)))
+                .collect::<Result<Vec<_>, IndexError>>()?
+        };
         let mut flushed = 0;
-        for path in paths {
+        for (path, (known, mut gone)) in paths.iter().zip(looked_up) {
             self.pace(&outcome, &mut flushed)?;
             self.health.set_round_phase(RoundPhase::Lookup);
-            let known = row(&reader, path)?;
             match self.submit(source, parser, path, known.as_ref(), Some(is_echo))? {
                 Step::Gone { not_found: false } => {
                     // It exists and cannot be read now (permissions, a sharing
@@ -238,7 +246,6 @@ impl Reconciler {
                     // The path itself, and everything beneath it: a directory that
                     // was deleted or renamed away arrives here as the path of the
                     // directory, which the index knows only by its children.
-                    let mut gone = descendants(&reader, path.as_str())?;
                     if known.is_some() {
                         gone.push(path.clone());
                     }
@@ -271,8 +278,8 @@ impl Reconciler {
         dir: &VaultPath,
         entries: &[SourceEntry],
     ) -> Result<Outcome, IndexError> {
-        let reader = self.reader()?;
-        let rows = rows_under(&reader, Some(dir.as_str()))?;
+        // Closed before the comparison, which holds no connection (task #389).
+        let rows = rows_under(&*self.reader()?, Some(dir.as_str()))?;
         let mut scan = Scan::default();
         let outcome = self.compare(
             source,
@@ -304,9 +311,11 @@ impl Reconciler {
         mode: CatchUp,
         started_at_ms: Option<i64>,
     ) -> Result<Outcome, IndexError> {
-        let reader = self.reader()?;
-        let rows = rows_under(&reader, None)?;
-        let stored = caught_up_from_ms(&reader)?;
+        // Closed before the comparison, which holds no connection (task #389).
+        let (rows, stored) = {
+            let reader = self.reader()?;
+            (rows_under(&reader, None)?, caught_up_from_ms(&reader)?)
+        };
         // A stored value ahead of the clock (the clock stepped back) would shrink the
         // window to nothing: treat it as unset, which makes every file a candidate.
         let stored = if stored > crate::rebuild::now_ms() {

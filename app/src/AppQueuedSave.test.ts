@@ -11,6 +11,8 @@ let ends: unknown[] = [];
 /** What `write_file` is refused with: `null` = written. */
 let writeEnd: unknown = null;
 let writeHangs = false;
+/** What each `write_file` in turn ends with, ahead of `writeEnd`. */
+let writeEnds: unknown[] = [];
 const sends: string[] = [];
 const commands: string[] = [];
 const handlers = new Map<string, Array<(e: { payload: unknown }) => void>>();
@@ -23,10 +25,11 @@ vi.mock("@tauri-apps/api/core", () => ({
     if (cmd === "request_external_diff") return Promise.reject({ kind: "stale_hash", path: args.path, current_hash: "x" });
     if (cmd === "read_file") return Promise.resolve({ path: args.path, text: "b\n", hash: "hb" });
     if (cmd === "write_file")
-      return new Promise((resolve, reject) =>
-        writeHangs ? undefined :
-        setTimeout(() => (writeEnd ? reject(writeEnd) : resolve({ path: args.path, hash: "hw", mtime_ms: 0, bytes: 0 })), SLOW_MS),
-      );
+      return new Promise((resolve, reject) => {
+        if (writeHangs) return;
+        const end = writeEnds.length ? writeEnds.shift() : writeEnd;
+        setTimeout(() => (end ? reject(end) : resolve({ path: args.path, hash: "hw", mtime_ms: 0, bytes: 0 })), SLOW_MS);
+      });
     if (cmd !== "save_patch") return new Promise(() => {});
     const n = sends.push(args.path) - 1;
     return new Promise((resolve, reject) =>
@@ -84,6 +87,7 @@ beforeEach(async () => {
   ends = [];
   writeEnd = null;
   writeHangs = false;
+  writeEnds = [];
   sends.length = commands.length = 0;
   handlers.clear();
   window.__SERAT_BOOT__ = { vault: "/v", vault_id: "v1", open: null, exit_after_ready: false } as never;
@@ -108,7 +112,7 @@ describe("a queued save", () => {
     await queueBehindASlowSave();
     await wait(5000);
     expect(sends).toHaveLength(2);
-    expect(failure()).toContain("this file cannot be written");
+    expect(failure()).toContain("Serat does not write this kind of file");
     expect(said()).toBe(SAID);
     expect(dirty()).toBe(true);
   });
@@ -127,6 +131,60 @@ describe("a queued save", () => {
     await wait(5000);
     expect(failure()).toContain("changed on disk");
     expect(commands).toContain("request_external_diff");
+  });
+});
+
+describe("leaving a deleted note", () => {
+  const open = async (path: string) => {
+    wrapper.findComponent(CodeMirrorEditor).vm.$emit("open-note", path, null);
+    await flushPromises();
+    await wait(200);
+  };
+  const remove = async () => {
+    emit("note://external-change", { vault_id: "v1", path: "a.md", kind: "deleted" });
+    await flushPromises();
+  };
+  const save = () => void (editor() as unknown as { triggerSave(): Promise<unknown> }).triggerSave();
+  const text = () => (editor() as unknown as { getText(): string }).getText();
+  beforeEach(() => store.setOpenBuffer("a.md", "h0"));
+
+  it.each([
+    ["has failed", 2000],
+    ["is still running", 0],
+  ])("is refused when its recreation %s, and goes once a recreation succeeds", async (_when, before) => {
+    writeEnds = [{ kind: "io", message: "full" }];
+    await remove();
+    save();
+    await wait(before);
+    await open("c.md");
+    await wait(2000);
+    expect(commands).not.toContain("note_closed");
+    expect(text()).toBe("");
+    expect(failure()).toContain("not saved: the system would not write the file");
+    expect(failure()).toContain("not opened:");
+    save();
+    await wait(2000);
+    await open("c.md");
+    expect(text()).toBe("b\n");
+    expect(failure()).toBe("");
+  });
+
+  it("is free when nobody asked for it to be saved", async () => {
+    await remove();
+    await open("c.md");
+    expect(text()).toBe("b\n");
+  });
+
+  it("forgets an earlier recreation when the note is deleted again", async () => {
+    await remove();
+    save();
+    await wait(2000);
+    await remove();
+    writeEnds = [{ kind: "io", message: "full" }];
+    save();
+    await wait(2000);
+    await open("c.md");
+    expect(text()).toBe("");
   });
 });
 
@@ -220,7 +278,7 @@ describe("a save of a vault that was closed meanwhile", () => {
     await click("save-failure-toggle");
     expect(wrapper.findAll('[data-testid="save-failure-panel"] p')).toHaveLength(2);
     await click("save-failure-dismiss");
-    expect(failure()).toContain("this file cannot be written");
+    expect(failure()).toContain("Serat does not write this kind of file");
     expect(failure()).not.toContain("last changes lost");
     expect(wrapper.find('[data-testid="save-failure-dismiss"]').exists()).toBe(false);
   });
@@ -242,7 +300,7 @@ describe("a save of a vault that was closed meanwhile", () => {
     ends = [NOT_WRITABLE];
     type();
     await wait(3000);
-    expect(failure()).toContain("this file cannot be written");
+    expect(failure()).toContain("Serat does not write this kind of file");
     await switchVault();
     await flushPromises();
     expect(failure()).toBe(LOST);
@@ -301,6 +359,16 @@ describe("a save of a vault that was closed meanwhile", () => {
     await switchVault();
     await wait(2000);
     expect(failure()).toBe(LOST);
+  });
+
+  it("reports no loss when the first of two recreations wrote the note and the second was refused", async () => {
+    writeEnds = [null, { kind: "io", message: "the file exists" }];
+    await recreate();
+    void (editor() as unknown as { triggerSave(): Promise<unknown> }).triggerSave();
+    await switchVault();
+    await wait(2000);
+    expect(commands.filter((c) => c === "write_file")).toHaveLength(2);
+    expect(failure()).toBe("");
   });
 
   it("says nothing of a deleted note that was recreated, with nothing typed", async () => {
