@@ -16,7 +16,7 @@ The supervisor is `serat-extract` (ADR-0024, task #256). It speaks `contracts/ex
 
 | | Linux (run) | Windows (built; hosted run green) | macOS (not run) |
 |---|---|---|---|
-| Network | seccomp allow-list: `socket`, `connect` and `io_uring_setup` are not on it | AppContainer with no capabilities, applied by the parent when it creates the process and checked on the token by both sides. A job object and a restricted token **do not block the network**. The block holds with the firewall's profiles off. With its service stopped it is unmeasured, so the parent finds `mpssvc` and `BFE` running before each worker or starts none: ruled, **not built yet** (ADR-0024 Amendment 9 §5) | `sandbox_init`, or `/usr/bin/sandbox-exec -p` with `(version 1) (deny default)`; or an XPC service with `com.apple.security.app-sandbox` and no network entitlement |
+| Network | seccomp allow-list: `socket`, `connect` and `io_uring_setup` are not on it | AppContainer with no capabilities, applied by the parent when it creates the process and checked on the token by both sides. A job object and a restricted token **do not block the network**. The block holds with the firewall's profiles off. With its service stopped it is unmeasured, so the parent finds `mpssvc` and `BFE` running before each worker or starts none: built, **its hosted run pending** (ADR-0024 Amendment 9 §5) | `sandbox_init`, or `/usr/bin/sandbox-exec -p` with `(version 1) (deny default)`; or an XPC service with `com.apple.security.app-sandbox` and no network entitlement |
 | Files | no `openat`; `read` on fd 0 only; `write` on fds 1 and 2; anonymous `mmap` only | the same AppContainer, with its own folder made read-only; three standard handles and no other. No `CreateRestrictedToken` (Amendment 9 §1) | the same profile, allowing only the reads the loader needs |
 | New processes | no `clone`, `fork` or `execve` | `JOB_OBJECT_LIMIT_ACTIVE_PROCESS` = 1 | `(deny process-fork)`, `(deny process-exec*)` |
 | Memory | `RLIMIT_AS`, set by the parent with `prlimit` and again by the child with `setrlimit` | `JOB_OBJECT_LIMIT_PROCESS_MEMORY`, a limit on committed memory, on a job the child is created inside, suspended | no known kernel cap (below) |
@@ -155,7 +155,7 @@ ADR-0024 Amendment 2 (task #284) fixes these, so that a format task decides none
 | #255 | Amend `contracts/extractor.rs` for findings 1 and 2 (done: ADR-0024 Amendment 1) | architect | NFR-SEC-03 |
 | #256 | `[P2/impl]` `serat-extract`: supervisor and cache on this sandbox (done) | rust-core-dev | FR-BIN-07, FR-BIN-08, NFR-REL-03 |
 | #257 | `[P2/impl]` PDF worker (done), CSV worker (#292, done), DOCX worker (#307, done), XLSX worker (#314, done), PPTX worker (#320, done), EPUB worker (#323, done), EML worker (#324, done) | rust-core-dev | FR-BIN-05, FR-BIN-06 |
-| #258 | `[P2/impl]` Windows confinement: AppContainer and job object (built; the service check, the desktop checks and the owner's word on `win-custody` pending) | rust-core-dev | NFR-SEC-03 |
+| #258 | `[P2/impl]` Windows confinement: AppContainer and job object (built, the service check included, its hosted run pending; the desktop checks and the owner's word on `win-custody` and `windows-service` pending) | rust-core-dev | NFR-SEC-03 |
 | #259 | `[P2/impl]` macOS confinement, including a memory limit | rust-core-dev | NFR-SEC-03 |
 | #260 | `[P2/impl]` the extraction queue in `serat-index` (ADR-0024 decision 4) | rust-core-dev | FR-BIN-09 |
 | #261 | Index status: extraction off, and why | tauri-app-dev | FR-BIN-10 |

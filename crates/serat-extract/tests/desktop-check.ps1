@@ -10,97 +10,139 @@
 #   3. a worker that aborts while holding a marker leaves no crash report or dump with it,
 #      at the machine's own settings.
 #
-# It asks for elevation twice, to set up and to undo two things only an administrator can:
-# the folder under Program Files, and the registry key that makes Windows keep a full dump
-# (LocalDumps). The second is the control of check 3: a crash of the same kind outside the
-# confinement must leave a dump holding the marker, or "no report" proves nothing. Both are
-# undone, and the undoing is checked.
+# It asks for elevation once. An elevated helper makes two things only an administrator
+# can: a folder under Program Files, and LocalDumps\probe.exe in the registry, which makes
+# Windows keep a full dump of a program of that name. That dump is the control of check 3: a
+# crash of the same kind outside the confinement must leave a dump holding the marker, or
+# "no report" proves nothing. The helper undoes both when this script says so, when this
+# script's process ends, or after 20 minutes. The command that undoes them by hand is
+# printed before anything changes; it is needed only if the helper dies with the machine.
+#
+# Microsoft's page "Collecting User-Mode Dumps" does not say whether the LocalDumps key,
+# which has to exist above probe.exe, turns dumps on for every program with its defaults
+# (a mini dump in the crashing user's own %LOCALAPPDATA%\CrashDumps). Assume that it may,
+# for as long as the helper runs.
 #
 # -CrashControlOnly is the hosted job's part (ci.yml, windows-machine-checks): it runs
-# elevated already, and does the dump control and the confined crash only.
+# elevated already, and does the dump control and the confined crash only. It refuses to run
+# anywhere but on a GitHub-hosted runner.
 
-param(
-    [switch] $CrashControlOnly,
-    # Internal: what an elevated copy of this script does.
-    [ValidateSet("", "setup", "teardown")] [string] $Elevated = "",
-    [string] $Workers = "",
-    [string] $Dumps = ""
-)
+param([switch] $CrashControlOnly)
 
 $ErrorActionPreference = "Stop"
 
-$installed = Join-Path $env:ProgramFiles "SeratConfinementCheck"
-$werKey = "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps"
-$names = @("DumpFolder", "DumpType")
+if ($CrashControlOnly -and -not ($env:GITHUB_ACTIONS -eq "true" -and $env:RUNNER_ENVIRONMENT -eq "github-hosted")) {
+    Write-Host "-CrashControlOnly changes the machine and runs only on a GitHub-hosted runner"
+    exit 1
+}
 
-function Get-Dumps-Setting {
-    $state = @{ Existed = (Test-Path $werKey); Values = @{} }
-    if ($state.Existed) {
-        $key = Get-Item -Path $werKey
-        foreach ($name in $names) {
-            if ($key.GetValueNames() -contains $name) {
-                $state.Values[$name] = @{
-                    Kind  = [string] $key.GetValueKind($name)
-                    Value = $key.GetValue($name, $null, "DoNotExpandEnvironmentNames")
-                }
+# What this script and its elevated helper both run. The helper is given the text of it,
+# so it reads no file that a standard user could change.
+$common = {
+    $werRoot = "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting"
+    $dumpsKey = "$werRoot\LocalDumps"
+    $probeKey = "$dumpsKey\probe.exe"
+
+    # Full dumps for programs named probe.exe. The caller has seen that the key is not there.
+    function Enable-Probe-Dumps([string] $folder) {
+        New-Item -Path $probeKey -Force | Out-Null
+        New-ItemProperty -Path $probeKey -Name DumpFolder -PropertyType ExpandString -Value $folder -Force | Out-Null
+        New-ItemProperty -Path $probeKey -Name DumpType -PropertyType DWord -Value 2 -Force | Out-Null
+    }
+
+    # Removes what Enable-Probe-Dumps made. Each step is tried whatever the others do.
+    function Undo-Probe-Dumps([bool] $hadDumpsKey) {
+        $left = @()
+        try {
+            if (Test-Path $probeKey) { Remove-Item -Path $probeKey -Recurse -Force }
+        } catch { $left += "$probeKey ($_)" }
+        try {
+            if (-not $hadDumpsKey -and (Test-Path $dumpsKey)) {
+                $key = Get-Item -Path $dumpsKey
+                # Something else's by now, if it is no longer empty.
+                if ($key.ValueCount -eq 0 -and $key.SubKeyCount -eq 0) { Remove-Item -Path $dumpsKey -Force }
             }
-        }
+        } catch { $left += "$dumpsKey ($_)" }
+        if ($left.Count -gt 0) { throw "not removed: $($left -join '; ')" }
     }
-    return $state
 }
+. $common
 
-function Set-Dumps-Setting([string] $folder) {
-    if (-not (Test-Path $werKey)) { New-Item -Path $werKey -Force | Out-Null }
-    New-ItemProperty -Path $werKey -Name DumpFolder -PropertyType ExpandString -Value $folder -Force | Out-Null
-    New-ItemProperty -Path $werKey -Name DumpType -PropertyType DWord -Value 2 -Force | Out-Null
-}
+# The elevated helper. $Source, $DumpFolder, $Done, $ParentId and $Minutes are written
+# above it as literals when it is started. $Done is only looked for, never read, and nothing
+# is written where a standard user can write.
+$helper = {
+    $ErrorActionPreference = "Stop"
+    # No module of a user's own may stand in for a command.
+    $env:PSModulePath = Join-Path $PSHOME "Modules"
+    $installed = Join-Path ([Environment]::GetFolderPath("ProgramFiles")) "SeratConfinementCheck"
+    $caller = Get-Process -Id $ParentId -ErrorAction SilentlyContinue
 
-# Puts back what Get-Dumps-Setting read, and throws if it is not back.
-function Restore-Dumps-Setting($state) {
-    if (-not $state.Existed) {
-        if (Test-Path $werKey) { Remove-Item -Path $werKey -Recurse -Force }
-    } else {
-        foreach ($name in $names) {
-            if ($state.Values.ContainsKey($name)) {
-                New-ItemProperty -Path $werKey -Name $name -PropertyType $state.Values[$name].Kind `
-                    -Value $state.Values[$name].Value -Force | Out-Null
-            } else {
-                Remove-ItemProperty -Path $werKey -Name $name -ErrorAction SilentlyContinue
-            }
-        }
+    function Test-Over {
+        (Test-Path -LiteralPath $Done) -or -not (Test-Path -LiteralPath (Split-Path $Done)) -or
+            -not $caller -or $caller.HasExited
     }
-    $now = Get-Dumps-Setting
-    $same = $now.Existed -eq $state.Existed -and $now.Values.Count -eq $state.Values.Count
-    foreach ($name in $state.Values.Keys) {
-        $same = $same -and $now.Values.ContainsKey($name) -and
-            $now.Values[$name].Kind -eq $state.Values[$name].Kind -and
-            "$($now.Values[$name].Value)" -eq "$($state.Values[$name].Value)"
-    }
-    if (-not $same) { throw "the LocalDumps registry key was not restored: look at $werKey" }
-}
 
-# What was there before is kept where only an administrator writes.
-$before = Join-Path $installed "localdumps-before.xml"
-
-if ($Elevated -ne "") {
+    if (Test-Over) { exit 0 }
+    if ((Test-Path $installed) -or (Test-Path $probeKey)) { exit 1 }
+    $hadDumpsKey = Test-Path $dumpsKey
+    $code = 1
     try {
-        if ($Elevated -eq "setup") {
-            if (Test-Path $installed) { throw "$installed is there already; remove it first" }
-            New-Item -ItemType Directory -Path $installed | Out-Null
-            Copy-Item -Path (Join-Path $Workers "serat-extract-*.exe") -Destination $installed
-            Get-Dumps-Setting | Export-Clixml -Path $before
-            Set-Dumps-Setting $Dumps
-        } else {
-            if (Test-Path $before) { Restore-Dumps-Setting (Import-Clixml -Path $before) }
-            if (Test-Path $installed) { Remove-Item -Path $installed -Recurse -Force }
+        New-Item -ItemType Directory -Path $installed | Out-Null
+        foreach ($format in "pdf", "docx", "xlsx", "csv", "pptx", "epub", "eml") {
+            $file = Get-Item -LiteralPath (Join-Path $Source "serat-extract-$format.exe")
+            foreach ($item in $file, $file.Directory) {
+                if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "$($item.FullName) is a link" }
+            }
+            Copy-Item -LiteralPath $file.FullName -Destination $installed
         }
-        exit 0
-    } catch {
-        Write-Host "elevated ${Elevated}: $_"
-        Start-Sleep -Seconds 20
-        exit 1
+        Enable-Probe-Dumps $DumpFolder
+        New-Item -ItemType File -Path (Join-Path $installed "ready") | Out-Null
+        $limit = (Get-Date).AddMinutes($Minutes)
+        while (-not (Test-Over) -and (Get-Date) -lt $limit) { Start-Sleep -Seconds 1 }
+        $code = 0
+    } finally {
+        try { Undo-Probe-Dumps $hadDumpsKey } catch { $code = 1 }
+        try {
+            if (Test-Path $installed) { Remove-Item -Path $installed -Recurse -Force }
+        } catch { $code = 1 }
     }
+    exit $code
 }
+
+# A string as a single-quoted PowerShell literal.
+function ConvertTo-Literal([string] $text) {
+    return "'" + [Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($text) + "'"
+}
+
+function Get-Helper-Script([string] $source, [string] $dumpFolder, [string] $done) {
+    $inputs = @(
+        "`$Source = $(ConvertTo-Literal $source)",
+        "`$DumpFolder = $(ConvertTo-Literal $dumpFolder)",
+        "`$Done = $(ConvertTo-Literal $done)",
+        "`$ParentId = $PID",
+        "`$Minutes = 20"
+    )
+    return ($inputs + $common.ToString() + $helper.ToString()) -join "`n"
+}
+
+# Throws if the prompt is declined or times out, with nothing changed.
+function Start-Helper([string] $script) {
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
+    $shell = Join-Path ([Environment]::SystemDirectory) "WindowsPowerShell\v1.0\powershell.exe"
+    Start-Process -FilePath $shell -Verb RunAs -WindowStyle Hidden `
+        -ArgumentList "-NoProfile -NonInteractive -EncodedCommand $encoded"
+}
+
+# One line for an elevated command prompt that undoes what the helper does.
+function Get-Undo-Command([bool] $hadDumpsKey, [string] $installed) {
+    $key = "HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps"
+    if ($hadDumpsKey) { $registry = "reg delete `"$key\probe.exe`" /f" }
+    else { $registry = "reg delete `"$key`" /f" }
+    return "$registry & rmdir /s /q `"$installed`""
+}
+
+$installed = Join-Path ([Environment]::GetFolderPath("ProgramFiles")) "SeratConfinementCheck"
 
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..")).Path
 $id = [guid]::NewGuid().ToString("N").Substring(0, 8)
@@ -122,8 +164,6 @@ function Invoke-Cargo([string[]] $arguments) {
     return $LASTEXITCODE -eq 0
 }
 
-$werRoot = "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting"
-
 # A process started by a build tool or a CI agent may have inherited an error mode that
 # keeps Windows Error Reporting away from a crash (SEM_NOGPFAULTERRORBOX, 0x2), and hands
 # it on to cargo, the test and the probe. A program a person starts has none. Printed,
@@ -143,7 +183,8 @@ function Show-Wer-State {
         ForEach-Object { Write-Host "WER: service WerSvc $($_.Status), start type $($_.StartType)" }
     $keys = @(
         $werRoot,
-        $werKey,
+        $dumpsKey,
+        $probeKey,
         "HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Error Reporting",
         "HKCU:\SOFTWARE\Microsoft\Windows\Windows Error Reporting",
         "HKCU:\SOFTWARE\Policies\Microsoft\Windows\Windows Error Reporting",
@@ -191,8 +232,11 @@ function Get-Crash-Files([datetime] $since, [string] $dumpFolder) {
             $denied = @()
             Get-ChildItem -Path $place -Recurse -File -Force -ErrorAction SilentlyContinue -ErrorVariable denied |
                 Where-Object { $_.LastWriteTime -ge $since }
-            # Another user's folders are refused to everyone; this user's reports are not.
-            $script:unread += @($denied | Where-Object { "$($_.TargetObject)" -match "probe|serat" }).Count
+            # Any refusal where reports are kept: what is in there is not known. Elsewhere,
+            # only one of the probe's or Serat's own: other folders are refused to everyone.
+            $script:unread += @($denied | Where-Object {
+                $place -eq $dumpFolder -or $place -match "\\WER$|CrashDumps" -or "$($_.TargetObject)" -match "probe|serat"
+            }).Count
         }
     }
 }
@@ -242,6 +286,8 @@ function Invoke-Crash([string] $arm, [string] $dumpFolder) {
     }
     $events = @(Get-WinEvent -FilterHashtable @{ LogName = "Application"; StartTime = $since } -ErrorAction SilentlyContinue |
         Where-Object { $_.Message -match "probe\.exe" })
+    # Windows' record of this crash, not of anything else that wrote a file meanwhile.
+    $reports = @($files | Where-Object { $_.FullName -match "probe\.exe" -and $_.Length -gt 0 })
     Write-Host "$arm crash: $($files.Count) new files, $($events.Count) events"
     $files | ForEach-Object { Write-Host "  $($_.FullName) ($($_.Length) bytes)" }
     $events | ForEach-Object { Write-Host "  event $($_.ProviderName) $($_.Id)" }
@@ -250,7 +296,7 @@ function Invoke-Crash([string] $arm, [string] $dumpFolder) {
         Ran        = $ran
         Holding    = $holding
         Unreadable = $unreadable
-        Records    = $files.Count + $events.Count
+        Records    = $reports.Count + $events.Count
         Dumps      = @($holding | Where-Object { $_ -like "*.dmp" })
     }
 }
@@ -286,27 +332,22 @@ try {
 
     if ($CrashControlOnly) {
         if (-not $isElevated) { throw "-CrashControlOnly needs an elevated shell" }
-        $state = Get-Dumps-Setting
-        # A hosted image may have reporting switched off, which a desktop has not.
-        $disabled = (Get-ItemProperty -Path $werRoot -Name Disabled -ErrorAction SilentlyContinue).Disabled
+        if (Test-Path $probeKey) { throw "$probeKey is there already" }
+        $hadDumpsKey = Test-Path $dumpsKey
         try {
-            Set-Dumps-Setting $dumpFolder
+            Enable-Probe-Dumps $dumpFolder
             Show-Wer-State
-            if ($disabled) { Set-ItemProperty -Path $werRoot -Name Disabled -Value 0 }
             Test-Dump-Control $dumpFolder
         } finally {
-            if ($disabled) {
-                Set-ItemProperty -Path $werRoot -Name Disabled -Value $disabled
-                if ((Get-ItemProperty -Path $werRoot -Name Disabled).Disabled -ne $disabled) {
-                    throw "error reporting was not switched off again: look at $werRoot"
-                }
-            }
-            Restore-Dumps-Setting $state
+            Undo-Probe-Dumps $hadDumpsKey
         }
     } else {
         if ($isElevated) { throw "run this without elevation, from a standard account" }
         # Read, never changed: the check is of the machine's own settings.
         Show-Wer-State
+        if ((Test-Path $installed) -or (Test-Path $probeKey)) {
+            throw "left by an earlier run; in an elevated command prompt: $(Get-Undo-Command $true $installed)"
+        }
         if ((whoami /groups) -match "S-1-5-32-544") {
             Add-Result "INCONCLUSIVE" "this account is an administrator; the check is owed from a standard account"
         }
@@ -353,19 +394,36 @@ try {
                 Add-Result "INCONCLUSIVE" "default settings: Windows recorded nothing of an unconfined crash either"
             }
 
-            $arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`""
-            $setup = Start-Process powershell -Verb RunAs -Wait -PassThru `
-                -ArgumentList "$arguments -Elevated setup -Workers `"$user`" -Dumps `"$dumpFolder`""
+            $hadDumpsKey = Test-Path $dumpsKey
+            $undo = Get-Undo-Command $hadDumpsKey $installed
+            Write-Host ""
+            Write-Host "The next step asks for elevation and changes the machine. It undoes itself."
+            Write-Host "If the machine dies before it has, run this in an elevated command prompt:"
+            Write-Host "  $undo"
+            Write-Host ""
+            $done = Join-Path $work "undo-now"
+            $asked = $false
             try {
-                if ($setup.ExitCode -ne 0) { throw "the elevated setup failed" }
+                $asked = $true
+                $elevated = Start-Helper (Get-Helper-Script $user $dumpFolder $done)
+                $ready = Join-Path $installed "ready"
+                for ($i = 0; $i -lt 120 -and -not (Test-Path $ready); $i++) { Start-Sleep -Seconds 1 }
+                if (-not (Test-Path $ready)) { throw "the elevated set-up did not happen" }
                 $env:SERAT_WORKER_DIR = $installed
                 if (Invoke-Cargo $extract) { Add-Result "PASS" "seven formats, workers under Program Files" }
                 else { Add-Result "FAIL" "seven formats, workers under Program Files" }
                 Test-Dump-Control $dumpFolder
             } finally {
-                $undo = Start-Process powershell -Verb RunAs -Wait -PassThru -ArgumentList "$arguments -Elevated teardown"
-                if ($undo.ExitCode -ne 0 -or (Test-Path $installed)) {
-                    Add-Result "FAIL" "clean-up: undo by hand $installed and $werKey"
+                if ($asked) {
+                    New-Item -ItemType File -Path $done -Force | Out-Null
+                    # Looked at from here, not taken from the helper.
+                    for ($i = 0; $i -lt 60; $i++) {
+                        $left = (Test-Path $installed) -or (Test-Path $probeKey) -or
+                            (-not $hadDumpsKey -and (Test-Path $dumpsKey))
+                        if (-not $left) { break }
+                        Start-Sleep -Seconds 1
+                    }
+                    if ($left) { Add-Result "FAIL" "clean-up: in an elevated command prompt: $undo" }
                 }
             }
         } finally {
