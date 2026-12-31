@@ -1,0 +1,91 @@
+//! A note that nests deeply is read like any other (task #395; NFR-REL-01, FR-VLT-01).
+//! A stack overflow aborts the process, so a failure here is the whole test binary
+//! dying and not one assertion.
+
+use serat_core::{BlockKind, NoteParser, ParsedNote, VaultPath};
+use serat_parse::CommonMarkParser;
+
+/// Less than any thread that parses has: the threads of the application have the 2 MiB
+/// of the standard library, and the main thread on Windows 1 MiB.
+const STACK: usize = 256 << 10;
+
+fn parse(text: String) -> ParsedNote {
+    std::thread::Builder::new()
+        .stack_size(STACK)
+        .spawn(move || {
+            let path = VaultPath::new("deep.md").expect("path");
+            CommonMarkParser::new()
+                .parse(&path, text.as_bytes())
+                .expect("parsed")
+        })
+        .expect("spawn")
+        .join()
+        .expect("no panic")
+}
+
+/// The words are still there to be searched.
+fn found(note: &ParsedNote) -> bool {
+    note.blocks
+        .iter()
+        .any(|block| block.text.contains("wombat"))
+}
+
+#[test]
+fn deep_block_quotes() {
+    let note = parse(format!("{}wombat\n", "> ".repeat(100_000)));
+    assert!(found(&note));
+}
+
+/// 2,000 levels are 4 MB of indentation; the depth a block records stops at 255.
+#[test]
+fn deep_indented_lists() {
+    let text: String = (0..2_000)
+        .map(|level| format!("{}- wombat [a](u)\n", "  ".repeat(level)))
+        .collect();
+    let note = parse(text);
+    assert_eq!(note.blocks.len(), 2_000);
+    assert_eq!(note.links.len(), 2_000);
+    let deepest = note.blocks.last().expect("blocks");
+    assert_eq!(deepest.kind, BlockKind::ListItem { depth: 255 });
+}
+
+#[test]
+fn deep_emphasis() {
+    let note = parse(format!(
+        "{}wombat{}\n",
+        "**".repeat(100_000),
+        "**".repeat(100_000)
+    ));
+    assert!(found(&note));
+}
+
+#[test]
+fn deep_images_and_links_in_a_paragraph_a_task_and_a_heading() {
+    let nested = format!("{}wombat{}", "![".repeat(50_000), "](u)".repeat(50_000));
+    for text in [
+        format!("{nested}\n"),
+        format!("- [ ] {nested} [due:: 2026-01-01]\n"),
+        format!("# {nested}\n"),
+        format!("[{nested}](v)\n"),
+    ] {
+        assert!(found(&parse(text)));
+    }
+}
+
+#[test]
+fn deep_yaml_in_frontmatter() {
+    let maps: String = (0..2_000)
+        .map(|level| format!("{}k:\n", " ".repeat(level)))
+        .collect();
+    for value in [
+        format!("{}{}", "[".repeat(100_000), "]".repeat(100_000)),
+        format!("{}{}", "{a: ".repeat(100_000), "}".repeat(100_000)),
+        format!("\n{}", "- ".repeat(100_000)),
+    ] {
+        parse(format!("---\nk: {value}\n---\nwombat\n"));
+    }
+    let note = parse(format!("---\n{maps}---\nwombat\n"));
+    assert!(found(&note));
+    let types = format!("---\ntype: type\nfields:\n{maps}---\nwombat\n");
+    assert!(found(&parse(types)));
+}

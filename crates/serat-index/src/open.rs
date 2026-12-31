@@ -199,14 +199,19 @@ pub fn open_or_rebuild_observed(
     // seconds; nothing above it may.
     on_status(IndexStatus::Rebuilding { reason });
 
-    match rebuild::rebuild_locked(
-        source,
-        parser,
-        vault_root,
-        index_dir,
-        DEFAULT_QUEUE_DEPTH,
-        &lock,
-    ) {
+    let db = crate::index_path(index_dir);
+    let rebuilt = crate::in_use::Removal::take(&db, crate::in_use::LIMIT).and_then(|removal| {
+        rebuild::rebuild_locked(
+            source,
+            parser,
+            vault_root,
+            index_dir,
+            DEFAULT_QUEUE_DEPTH,
+            &lock,
+            removal,
+        )
+    });
+    match rebuilt {
         Ok(report) => {
             on_status(IndexStatus::Ready);
             Ok((

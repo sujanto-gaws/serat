@@ -122,7 +122,7 @@ Opens above the strip at its left edge, width 440px (max 90vw), `max-height` 50v
 
 - `role="dialog"` with `aria-modal="false"`, `aria-labelledby` the title, `aria-describedby` the header sentence. It is non-modal: no focus trap, no scrim, the rest of the app stays operable, so a user can read a name here and fix it in a file manager without dismissing anything first.
 - The panel's own count sentence is not a live region; only the strip's is, so a change is announced once.
-- Contrast. Light: `text-primary` and `text-secondary` on `bg-overlay` meet 4.5:1 (components.md baseline); the `accent-error` dot is about 5.4:1 on paper. Dark (P2, NFR-USE-03; no new hue): roles map to an ink ground and paper text. The `accent-error` dot is about 2.9:1 on ink, under the 3:1 non-text minimum, so the dark ramp must supply a lighter `accent-error` before dark ships. Until then nothing depends on the dot, because the text states the fact.
+- Contrast, both themes: the panel is `bg-overlay` with `text-primary`, `text-secondary` and an `accent-error` dot, all passing in `theme-matrix.md`. No rule of its own for dark.
 
 ### When the count changes while the list is open
 

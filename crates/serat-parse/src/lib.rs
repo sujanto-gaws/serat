@@ -111,7 +111,7 @@ impl NoteParser for CommonMarkParser {
                     declaration = Some(Box::new(serat_core::schema::declare(&raw, path.stem())));
                 }
             } else {
-                walker.walk_block(child, 0);
+                walker.walk(child);
             }
         }
 
@@ -383,10 +383,31 @@ struct Walker<'b> {
     excluded: Vec<ByteRange>,
 }
 
+/// What [`Walker::walk`] still has to do.
+enum Step<'a> {
+    /// A block, this many lists deep.
+    Block(Node<'a>, u8),
+    /// A part of a list item that is not a nested list: its links are the item's.
+    Links(Node<'a>),
+}
+
 impl<'b> Walker<'b> {
-    /// Walk one level of siblings (the document's top level, or one list's items),
-    /// `depth` being how many lists deep this level is nested.
-    fn walk_block<'a>(&mut self, node: Node<'a>, depth: u8) {
+    /// Walk one top-level block and everything in it, in document order. The work is
+    /// a stack of its own and not the thread's: a note may nest lists more deeply
+    /// than that holds (task #395).
+    fn walk<'a>(&mut self, node: Node<'a>) {
+        let mut steps = vec![Step::Block(node, 0)];
+        while let Some(step) = steps.pop() {
+            match step {
+                Step::Block(node, depth) => self.walk_block(node, depth, &mut steps),
+                Step::Links(node) => self.collect_markdown_links(node),
+            }
+        }
+    }
+
+    /// One block, `depth` being how many lists deep it is nested. What is left to do
+    /// inside it goes on `steps`.
+    fn walk_block<'a>(&mut self, node: Node<'a>, depth: u8, steps: &mut Vec<Step<'a>>) {
         let (value, sourcepos) = node_kind(node);
         let range = self.lines.range(self.bytes, sourcepos);
 
@@ -454,15 +475,19 @@ impl<'b> Walker<'b> {
                     heading_path,
                 );
             }
+            // Pushed last first, so that they are done first to last.
             NodeValue::List(_) => {
-                self.walk_children(node, depth);
+                steps.extend(
+                    node.reverse_children()
+                        .map(|child| Step::Block(child, depth)),
+                );
             }
             NodeValue::Item(_) => {
                 let (text, block_ref) = strip_block_ref(self.own_text(node));
                 let heading_path = self.current_heading_path();
                 self.push_block(BlockKind::ListItem { depth }, range, text, heading_path)
                     .block_ref = block_ref;
-                self.walk_item_children(node, depth);
+                push_item_children(node, depth, steps);
             }
             NodeValue::TaskItem(task) => {
                 let (raw_text, block_ref) = strip_block_ref(self.own_text(node));
@@ -497,17 +522,11 @@ impl<'b> Walker<'b> {
                     })
                     .collect();
                 self.task_content.push(content);
-                self.walk_item_children(node, depth);
+                push_item_children(node, depth, steps);
             }
             // No BlockKind exists for these (module doc): dropped along with
             // whatever they contain, rather than guessing at a mapping.
             _ => {}
-        }
-    }
-
-    fn walk_children<'a>(&mut self, node: Node<'a>, depth: u8) {
-        for child in node.children() {
-            self.walk_block(child, depth);
         }
     }
 
@@ -523,18 +542,6 @@ impl<'b> Walker<'b> {
             text::collect_into(child, &mut out);
         }
         out
-    }
-
-    /// A list item's children in document order: a nested list is walked, and its
-    /// items collect their own links; the links of anything else are this item's.
-    fn walk_item_children<'a>(&mut self, node: Node<'a>, depth: u8) {
-        for child in node.children() {
-            if matches!(node_kind(child).0, NodeValue::List(_)) {
-                self.walk_children(child, depth + 1);
-            } else {
-                self.collect_markdown_links(child);
-            }
-        }
     }
 
     fn current_heading_path(&self) -> Vec<String> {
@@ -595,6 +602,19 @@ impl<'b> Walker<'b> {
             }
         }
     }
+}
+
+/// A list item's children in document order: a nested list is walked, and its items
+/// collect their own links; the links of anything else are this item's.
+fn push_item_children<'a>(node: Node<'a>, depth: u8, steps: &mut Vec<Step<'a>>) {
+    steps.extend(node.reverse_children().map(|child| {
+        if matches!(node_kind(child).0, NodeValue::List(_)) {
+            // Deeper than 255 lists is shown as 255.
+            Step::Block(child, depth.saturating_add(1))
+        } else {
+            Step::Links(child)
+        }
+    }));
 }
 
 fn split_link_target(url: &str) -> (String, Option<String>, Option<String>) {

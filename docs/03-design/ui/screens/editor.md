@@ -58,9 +58,11 @@ A callout whose first line carries Obsidian's fold marker (`> [!tip]- Title` col
 
 Until now the reveal rule hid the Markdown markers and nothing styled what was left, so a note read as unstyled text. This section is the whole typographic contract for Mode 1, the Mode 2 source pane and the Mode 2 preview pane. It adds no new decision about behaviour; every size is a step on the `tokens.json` scale.
 
-**Files.** `tokens.css` is every `--serat-*` custom property, generated from `tokens.json` (the app defines none today; the widgets in `app/src/editor` already reference eighteen of them, with fallbacks). `live-preview.css` is the reference stylesheet for the classes below. Both live in `docs/03-design/ui/` and are installed into `app/` by copying (`app/src/styles/tokens.css`, `app/src/editor/livePreview.css`), because the design folder is not importable from the app.
+**Files.** `tokens.css` is every `--serat-*` custom property, generated from `tokens.json` and installed with both theme blocks. `live-preview.css` is the reference stylesheet for the classes below. Both live in `docs/03-design/ui/` and are installed into `app/` by copying (`app/src/styles/tokens.css`, `app/src/editor/livePreview.css`), because the design folder is not importable from the app.
 
 **The idea.** Two voices on one page. The note is Source Serif 4, the vault's voice, set at 17/28 on a measure tuned for reading. Structure is Bricolage Grotesque, the app's voice: headings are the app's structure laid over the prose, so they change typeface as well as size. Mono appears only where the machine speaks: revealed markers, code, properties. Nothing is decorated; hierarchy comes from size, weight, one rule on quotes and one fill on code.
+
+**Themes.** Ramp names in brackets (`indigo.200`, `brass.100`) and single ratios in this section are light's. Dark takes the same roles with its own values (`theme-matrix.md`); the editor needs no dark rule of its own. CodeMirror's `darkTheme` facet follows the theme.
 
 #### Column and rhythm
 
