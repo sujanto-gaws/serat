@@ -1354,7 +1354,13 @@ function onSaveOutcome(outcome: SaveOutcome): void {
       @focus-fallback="focusAfterRefused"
       @focus-document="focusWhatIsOpen"
     />
-    <NotLocalFiles ref="notLocalRef" :count="store.notLocal" @open="openListed" @focus-fallback="focusAfterRefused" />
+    <NotLocalFiles
+      ref="notLocalRef"
+      :count="store.notLocal"
+      @open="openListed"
+      @focus-fallback="focusAfterRefused"
+      @focus-document="focusWhatIsOpen"
+    />
     <SettingsNotice :problems="settingsProblems" @focus-fallback="focusAfterRefused" />
     <span v-if="updatedExternally" class="updated-externally" data-testid="updated-externally">Updated externally</span>
     <span v-if="saveBlocked" class="save-blocked" data-testid="save-blocked">

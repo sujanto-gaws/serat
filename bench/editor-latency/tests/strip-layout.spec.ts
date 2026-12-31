@@ -921,43 +921,111 @@ for (const [overlay, chord] of [["the command palette", "Control+k"], ["the quic
   });
 }
 
-// #421 (NFR-USE-01, FR-NAV-01, FR-EDT-01, US-05): closing the panel of names not shown gives the focus back to
-// where it was opened from, the caret included.
-for (const way of ["Escape", "Close"] as const) {
-  // `palette`: the command. `unfocused`: a press that does not focus the button, as in WebKit.
-  for (const from of ["palette", "unfocused"] as const) {
-    test(`names not shown, opened from the editor (${from}) and closed by ${way}: typing goes on`, async ({ page }) => {
+// #421 (NFR-USE-01, FR-NAV-01, FR-EDT-01, US-05; components.md, "Where focus returns from a strip panel").
+const RETURNING = [
+  { name: "names not shown", button: "refused-names", panel: "refused-panel", close: "refused-close", command: "Show names not shown" },
+  { name: "files online only", button: "not-local-count", panel: "not-local-panel", close: "not-local-close", command: "Show files online only" },
+] as const;
+
+for (const p of RETURNING) {
+  const fromPalette = async (page: Page) => {
+    await page.keyboard.press("Control+k");
+    await page.keyboard.type(p.command);
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId(p.panel)).toBeFocused();
+  };
+  const closeBy = async (page: Page, way: "Escape" | "Close") => {
+    if (way === "Escape") await page.keyboard.press("Escape");
+    else await page.getByTestId(p.close).click();
+    await expect(page.getByTestId(p.panel)).toHaveCount(0);
+  };
+
+  for (const way of ["Escape", "Close"] as const) {
+    test(`${p.name}, opened from the editor's palette and closed by ${way}: typing goes on`, async ({ page }) => {
       await open(page, "all", 1280);
       await page.locator(".cm-content").focus();
-      if (from === "palette") {
-        await page.keyboard.press("Control+k");
-        await page.keyboard.type("Show names not shown");
-        await page.keyboard.press("Enter");
-      } else await page.getByTestId("refused-names").evaluate((button) => (button as HTMLElement).click());
-      await expect(page.getByTestId("refused-panel")).toBeFocused();
-      if (way === "Escape") await page.keyboard.press("Escape");
-      else await page.getByTestId("refused-close").click();
+      await fromPalette(page);
+      await closeBy(page, way);
       await expect.poll(() => focusIn(page)).toBe("editor");
       await page.keyboard.type("typed after");
       await expect(page.locator(".cm-content")).toContainText("typed after");
     });
+
+    // `unfocused`: a press that does not focus the button, as in WebKit.
+    test(`${p.name}, opened from its button (unfocused press) and closed by ${way}: the button`, async ({ page }) => {
+      await open(page, "all", 1280);
+      await page.locator(".cm-content").focus();
+      await page.getByTestId(p.button).evaluate((button) => (button as HTMLElement).click());
+      await expect(page.getByTestId(p.panel)).toBeFocused();
+      await closeBy(page, way);
+      await expect(page.getByTestId(p.button)).toBeFocused();
+    });
   }
+
+  test(`${p.name}: the tree from its palette, and the button when the button closes it`, async ({ page }) => {
+    await open(page, "all", 1280);
+    await page.keyboard.press("Control+1");
+    await expect.poll(() => focusIn(page)).toBe("pane-tree");
+    await fromPalette(page);
+    await closeBy(page, "Escape");
+    await expect.poll(() => focusIn(page)).toBe("pane-tree");
+
+    await page.locator(".cm-content").focus();
+    await fromPalette(page);
+    await page.getByTestId(p.button).evaluate((button) => (button as HTMLElement).click());
+    await expect(page.getByTestId(p.button)).toBeFocused();
+  });
+
+  test(`${p.name}: the strip button when what it was opened from has gone`, async ({ page }) => {
+    await open(page, "all", 1280);
+    await page.keyboard.press("Control+1");
+    await expect.poll(() => focusIn(page)).toBe("pane-tree");
+    await fromPalette(page);
+    await page.evaluate(() => document.querySelector("#pane-tree")!.setAttribute("style", "display: none"));
+    await closeBy(page, "Escape");
+    await expect(page.getByTestId(p.button)).toBeFocused();
+  });
 }
 
-test("names not shown goes back to the tree, or to its strip button, when it was opened from there", async ({ page }) => {
-  await open(page, "all", 1280);
-  await page.keyboard.press("Control+1");
-  await expect.poll(() => focusIn(page)).toBe("pane-tree");
-  await page.keyboard.press("Control+k");
-  await page.keyboard.type("Show names not shown");
-  await page.keyboard.press("Enter");
-  await expect(page.getByTestId("refused-panel")).toBeFocused();
-  await page.keyboard.press("Escape");
-  await expect.poll(() => focusIn(page)).toBe("pane-tree");
+// A press that lands on nothing focusable must not leave typing nowhere (#421, NFR-USE-01).
+for (const [overlay, chord, id] of [["the command palette", "Control+k", "command-palette"], ["the quick switcher", "Control+o", "quick-switcher"]] as const) {
+  test(`a press beside ${overlay}: typing goes on`, async ({ page }) => {
+    await open(page, "all", 1280);
+    await page.locator(".cm-content").focus();
+    await page.keyboard.press(chord);
+    await expect(page.getByTestId(id).locator("input")).toBeFocused();
+    await page.mouse.click(10, 600);
+    await expect(page.getByTestId(id)).toHaveCount(0);
+    await expect.poll(() => focusIn(page)).toBe("editor");
+    await page.keyboard.type("typed after");
+    await expect(page.locator(".cm-content")).toContainText("typed after");
+  });
+}
 
-  await page.getByTestId("refused-names").focus();
-  await page.keyboard.press("Enter");
-  await expect(page.getByTestId("refused-panel")).toBeFocused();
-  await page.keyboard.press("Escape");
-  await expect(page.getByTestId("refused-names")).toBeFocused();
-});
+for (const p of RETURNING) {
+  const openFromEditor = async (page: Page) => {
+    await open(page, "all", 1280);
+    await page.locator(".cm-content").focus();
+    await page.keyboard.press("Control+k");
+    await page.keyboard.type(p.command);
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId(p.panel)).toBeFocused();
+  };
+
+  test(`${p.name}, a press on nothing focusable: typing goes on`, async ({ page }) => {
+    await openFromEditor(page);
+    await page.getByTestId("index-state").click();
+    await expect(page.getByTestId(p.panel)).toHaveCount(0);
+    await expect.poll(() => focusIn(page)).toBe("editor");
+    await page.keyboard.type("typed after");
+    await expect(page.locator(".cm-content")).toContainText("typed after");
+  });
+
+  test(`${p.name}, a press on something focusable focuses it`, async ({ page }) => {
+    await openFromEditor(page);
+    await page.getByTestId("backlinks").click();
+    await expect(page.getByTestId(p.panel)).toHaveCount(0);
+    await page.waitForTimeout(100); // nothing takes it back afterwards
+    expect(await focusIn(page)).toBe("pane-context");
+  });
+}

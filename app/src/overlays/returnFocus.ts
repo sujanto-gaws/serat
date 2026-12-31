@@ -9,3 +9,27 @@ export function returnFocus(origin: HTMLElement | null): boolean {
   origin.focus();
   return document.activeElement === origin;
 }
+
+/**
+ * A strip panel's way back to where it was opened from (components.md, "Where focus returns from a strip
+ * panel"). The editor is asked through the host. `false` when the origin is gone, takes no focus, or nothing
+ * had focus: the panel then uses its strip button, and after that its own fallback.
+ */
+export function returnFromPanel(origin: HTMLElement | null, focusDocument: () => void): boolean {
+  if (origin?.isConnected && origin.shadowRoot) {
+    focusDocument();
+    return true;
+  }
+  return origin !== document.body && returnFocus(origin);
+}
+
+/**
+ * A press outside has closed a panel that had the focus. The browser then focuses what was pressed; where that
+ * takes no focus, `giveBack` returns it as `Esc` would, so that typing still goes somewhere (#421). After a
+ * timeout, not a tick: the browser moves focus only when the press has been dispatched.
+ */
+export function returnAfterPress(giveBack: () => void): void {
+  setTimeout(() => {
+    if (!document.activeElement || document.activeElement === document.body) giveBack();
+  });
+}

@@ -74,7 +74,7 @@ The other strip panels already scroll as one. The settings panel and the not-sav
 | A line in the search panel | That line's button (`screens/unread-notes.md`) |
 | The command palette | What had focus before the palette. With the caret in the editor that is the editor, asked through its own `focus()`, since the element the document names there cannot take focus; with no note open, the workspace |
 
-If what it would return to has gone, or nothing had focus, the strip button takes it, and after that each panel's existing fallback; never `<body>`. Closing with the strip button leaves focus on the button, and a panel closed because focus moved or a press landed elsewhere leaves it there. The panels that do not move focus on opening are unchanged. **Built** for *Names not shown* (ae1d14d). *Files online only* opened from the palette still ends on its strip button: *to change*.
+If what it would return to has gone, or nothing had focus, the strip button takes it, and after that each panel's existing fallback; never `<body>`. Closing with the strip button leaves focus on the button, and a panel closed because focus moved or a press landed elsewhere leaves it there. The panels that do not move focus on opening are unchanged. **Built** for both panels (#421).
 
 ---
 
