@@ -2907,6 +2907,8 @@ impl AppState {
             indexer: Arc::clone(&open.indexer),
             checks: Arc::clone(&open.checks),
             extraction: Arc::clone(&open.extraction),
+            #[cfg(test)]
+            hooks: RebuildHooks::default(),
         })
     }
 
@@ -3110,6 +3112,18 @@ struct RebuildParts {
     indexer: Arc<Indexer>,
     checks: Arc<crate::quick_check::QuickCheckRunner>,
     extraction: Arc<Extraction>,
+    #[cfg(test)]
+    hooks: RebuildHooks,
+}
+
+/// Where a test holds a rebuild.
+#[cfg(test)]
+#[derive(Clone, Default)]
+struct RebuildHooks {
+    /// The handle is out of the slot, and nothing is removed yet.
+    taken: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// In the middle of putting the handle back.
+    ending: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 /// `AppState::rebuild_index`'s work, for `reason`. Holds the check runner's guard for its whole
@@ -3135,6 +3149,10 @@ fn rebuild_open_index(
             path: index_dir.display().to_string(),
             message: "there is no open index to rebuild".to_owned(),
         })?;
+    #[cfg(test)]
+    if let Some(hook) = &parts.hooks.taken {
+        hook();
+    }
     // The queue holds this writer and reads this database: stopped before either goes.
     parts.extraction.pause();
     publisher.publish(IndexState::Rebuilding {
@@ -3154,6 +3172,10 @@ fn rebuild_open_index(
                 return Ok(());
             }
             let note_count = handle.note_count().unwrap_or(0);
+            #[cfg(test)]
+            if let Some(hook) = &parts.hooks.ending {
+                hook();
+            }
             *slot
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(handle);
@@ -3238,6 +3260,8 @@ impl WeakParts {
             indexer: self.indexer.upgrade()?,
             extraction: self.extraction.upgrade()?,
             checks: Arc::clone(checks),
+            #[cfg(test)]
+            hooks: RebuildHooks::default(),
         };
         (!parts.indexer.stopped() && !parts.publisher.is_retired()).then_some(parts)
     }
@@ -8687,5 +8711,7 @@ mod tests {
 mod hydrate_tests;
 #[cfg(test)]
 mod not_local_tests;
+#[cfg(test)]
+mod rebuild_tests;
 #[cfg(test)]
 mod retry_tests;
