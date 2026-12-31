@@ -42,7 +42,7 @@ use serat_core::{
     Task, VaultPath,
 };
 
-use inline_fields::Item;
+use inline_fields::{Enclosing, Item};
 use line_index::LineIndex;
 use wikilinks::Ranges;
 
@@ -171,11 +171,7 @@ impl NoteParser for CommonMarkParser {
         let mut fields = fm_fields;
         fields.extend(inline);
 
-        for link in &mut links {
-            if link.block_ord.is_none() {
-                link.block_ord = containing_block(&walker.blocks, link.range);
-            }
-        }
+        attach_blocks(&walker.blocks, &mut links);
 
         if title.is_none() {
             title = walker
@@ -229,15 +225,22 @@ fn node_kind<'a>(node: Node<'a>) -> (NodeValue, comrak::nodes::Sourcepos) {
     (ast.value.clone(), ast.sourcepos)
 }
 
-/// The innermost block whose range contains `range`, if any — used to attach a
-/// wikilink/embed/tag (found by scanning raw text, not the AST) to the block it
-/// occurred in, the same way an inline field is attached.
-fn containing_block(blocks: &[Block], range: ByteRange) -> Option<u32> {
-    blocks
-        .iter()
-        .filter(|block| block.range.contains(range))
-        .min_by_key(|block| block.range.len())
-        .map(|block| block.ord)
+/// Give each wikilink, embed and tag (found by scanning raw text, not the AST) the
+/// innermost block whose range contains it, if any, as an inline field is attached.
+/// Of several blocks with one range, the first. One sweep in byte order, so the cost
+/// does not grow as blocks times links (#396).
+fn attach_blocks(blocks: &[Block], links: &mut [Link]) {
+    let mut unattached: Vec<&mut Link> = links
+        .iter_mut()
+        .filter(|link| link.block_ord.is_none())
+        .collect();
+    unattached.sort_by_key(|link| link.range.start);
+    let mut open = Enclosing::new(blocks, |block: &Block| block.range);
+    for link in unattached {
+        link.block_ord = open
+            .outermost_of_smallest(link.range)
+            .map(|block| block.ord);
+    }
 }
 
 /// What the field scan needs from the whole tree, at every depth: the walker only
@@ -677,6 +680,33 @@ mod tests {
         parser
             .parse(&VaultPath::new("note.md").expect("path"), text.as_bytes())
             .expect("parse")
+    }
+
+    #[test]
+    fn of_blocks_with_one_range_a_link_takes_the_first() {
+        let block = |ord, start, end| Block {
+            ord,
+            kind: BlockKind::Paragraph,
+            range: ByteRange::new(start, end),
+            text: String::new(),
+            heading_path: Vec::new(),
+            block_ref: None,
+        };
+        let blocks = [block(0, 0, 40), block(1, 2, 20), block(2, 2, 20)];
+        let mut open = Enclosing::new(&blocks, |block: &Block| block.range);
+        let ord = |found: Option<&Block>| found.map(|block| block.ord);
+        assert_eq!(
+            ord(open.outermost_of_smallest(ByteRange::new(3, 8))),
+            Some(1)
+        );
+        assert_eq!(
+            ord(open.outermost_of_smallest(ByteRange::new(9, 30))),
+            Some(0)
+        );
+        assert_eq!(
+            ord(open.outermost_of_smallest(ByteRange::new(38, 41))),
+            None
+        );
     }
 
     fn field<'a>(parsed: &'a ParsedNote, key: &str) -> &'a Field {
