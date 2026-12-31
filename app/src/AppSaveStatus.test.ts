@@ -17,6 +17,8 @@ const { default: App } = await import("./App.vue");
 const { default: CodeMirrorEditor } = await import("@/editor/CodeMirrorEditor.vue");
 const { useVaultStore } = await import("@/stores/vault");
 
+import type { IpcError } from "@/ipc/generated/IpcError";
+
 const SAID = "Not saved. The status bar says why.";
 let wrapper: VueWrapper;
 let store: ReturnType<typeof useVaultStore>;
@@ -106,6 +108,17 @@ describe("the status strip and a save", () => {
     expect(failure()).toContain("third");
     expect(changes).toBe(0);
     observer.disconnect();
+  });
+
+  it("says why in plain words, never the error as data, in the line, its title and the panel", async () => {
+    const error: IpcError = { kind: "io", path: "a.md", message: "No space left on device (os error 28)" };
+    await outcome({ kind: "rejected", error });
+    const plain = "not saved: No space left on device";
+    expect(failure()).toBe(plain);
+    const button = wrapper.find('[data-testid="save-failure-toggle"]');
+    expect(button.attributes("title")).toBe(plain);
+    expect(wrapper.find('[data-testid="save-failure-panel"]').text()).toBe(plain);
+    expect(live().text()).toBe(SAID);
   });
 
   it("adds nothing spoken for a stale base", async () => {

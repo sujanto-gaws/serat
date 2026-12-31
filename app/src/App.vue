@@ -40,7 +40,7 @@ import { CommandRegistry, COMMANDS_KEY } from "@/editor/commands";
 import RefusedNames from "@/refused/RefusedNames.vue";
 import { escapeUntrusted } from "@/refused/refusedText";
 import SaveFailureNotice from "@/save/SaveFailureNotice.vue";
-import { lostLine, NOT_SAVED_SAID } from "@/save/saveFailureText";
+import { lostLine, NOT_SAVED_SAID, saveErrorReason } from "@/save/saveFailureText";
 import { defaultEditorIpc, type EditorIpcAdapter } from "@/ipc/editorAdapter";
 import SettingsNotice from "@/settings/SettingsNotice.vue";
 import NotLocalFiles from "@/hydrate/NotLocalFiles.vue";
@@ -993,7 +993,7 @@ function refusalMessage(error: unknown): string {
   if (isIpcError(error) && error.kind === "line_endings_would_fuse") {
     return `the save was refused because the note mixes line-ending styles at line ${error.line + 1}; nothing was written`;
   }
-  return `the save was refused; nothing was written: ${JSON.stringify(error)}`;
+  return `the save was refused; nothing was written: ${saveErrorReason(error)}`;
 }
 
 /** Mod-Enter on a link. Opening notes needs the file tree and tabs (tasks #1-#4);
@@ -1024,12 +1024,13 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         // for the difference, then merges it or puts the choice on the note.
         saveFailure.value = "not saved: changed on disk since it was read — your text is kept; see the notice on the note";
       } else {
-        saveFailure.value = `not saved: ${JSON.stringify(outcome.error)}`;
+        saveFailure.value = `not saved: ${saveErrorReason(outcome.error)}`;
       }
       break;
     case "refused":
     case "rejected":
-      saveFailure.value = outcome.kind === "refused" ? refusalMessage(outcome.error) : `not saved: ${JSON.stringify(outcome.error)}`;
+      saveFailure.value =
+        outcome.kind === "refused" ? refusalMessage(outcome.error) : `not saved: ${saveErrorReason(outcome.error)}`;
       saveFailureSaid.value = NOT_SAVED_SAID;
       break;
     case "noop":

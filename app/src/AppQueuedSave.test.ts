@@ -105,7 +105,7 @@ describe("a queued save", () => {
     await queueBehindASlowSave();
     await wait(5000);
     expect(sends).toHaveLength(2);
-    expect(failure()).toContain("not_writable");
+    expect(failure()).toContain("this file cannot be written");
     expect(said()).toBe(SAID);
     expect(dirty()).toBe(true);
   });
@@ -217,7 +217,7 @@ describe("a save of a vault that was closed meanwhile", () => {
     await click("save-failure-toggle");
     expect(wrapper.findAll('[data-testid="save-failure-panel"] p')).toHaveLength(2);
     await click("save-failure-dismiss");
-    expect(failure()).toContain("not_writable");
+    expect(failure()).toContain("this file cannot be written");
     expect(failure()).not.toContain("last changes lost");
     expect(wrapper.find('[data-testid="save-failure-dismiss"]').exists()).toBe(false);
   });
@@ -239,7 +239,7 @@ describe("a save of a vault that was closed meanwhile", () => {
     ends = [NOT_WRITABLE];
     type();
     await wait(3000);
-    expect(failure()).toContain("not_writable");
+    expect(failure()).toContain("this file cannot be written");
     await switchVault();
     await flushPromises();
     expect(failure()).toBe(LOST);
