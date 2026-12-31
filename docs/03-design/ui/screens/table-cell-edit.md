@@ -177,7 +177,7 @@ As `query-block.md`: no column is hidden. The message and choice list are at mos
 
 On closing, Serat first saves typed text, then tries the held edits within the close's existing 2 s. What is left is recorded in a new file outside the vault (ADR-0008 Amendment 2 §3). Nothing is written to a note by itself: it may have changed. Serat never deletes one of these files; only `Dismiss` and `Remove` do.
 
-The notices below are non-modal (components.md §5), take no focus and are announced politely. They say the **file's place**, its full path, in mono, wrapping, selectable, with a `Copy path` button.
+The notices below are non-modal (components.md §5), take no focus and are announced politely. They say the **file's place**, its full path, in mono, wrapping, selectable, with a `Copy path` button. The one exception is the card for a list that could not be saved, after a vault switch: it is announced with `role="alert"` and has no place.
 
 ### This vault's edits
 
@@ -232,7 +232,7 @@ One edit reads `1 table edit from … couldn't be saved to a file.`, with `to se
 ### Remove and Not now
 
 - **`Remove` does not delete at once.** The line becomes `Remove the only copy of 2 edits for /Volumes/Work/Notes? Open the file first if you need the values.` with `Delete` and `Keep`; focus goes to `Keep`, and `Esc` keeps. For an unreadable file: `Remove this file? Serat couldn't read it, so what will be lost is unknown.`
-- **`Not now` keeps the file and stops the launch line for it**, at this and later launches. It does not delete, and it does not hide anything elsewhere: the command still lists the file, and opening its vault at the old folder still shows the notice above. A later close that leaves a new file is reported once, for that file. Beside the buttons: `Not now keeps the file. Show unwritten table edits lists it.`
+- **`Not now` keeps the file and stops the launch line for it**, at this and later launches. It does not delete, and it does not hide anything elsewhere: the command still lists the file, and opening its vault at the old folder still shows the notice above. A later close that leaves a new file is reported at each launch, as above, until it is put off or removed. Beside the buttons: `Not now keeps the file. Show unwritten table edits lists it.`
 
 ### Show unwritten table edits
 
