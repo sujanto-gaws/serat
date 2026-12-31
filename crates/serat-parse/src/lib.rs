@@ -106,7 +106,7 @@ impl NoteParser for CommonMarkParser {
                     let raw = type_note::read(bytes, range);
                     // A type note's `fields` is read by its own reader.
                     if raw.fields.is_some() {
-                        refused.retain(|value| value.key != "fields");
+                        refused.retain(|value| value.key != "fields" || value.bad_key.is_some());
                     }
                     declaration = Some(Box::new(serat_core::schema::declare(&raw, path.stem())));
                 }

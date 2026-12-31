@@ -261,7 +261,7 @@ fn a_key_with_a_space_a_dot_or_quotes_gives_no_field_and_is_told_apart() {
         );
     }
     // Not a `key:` line at all.
-    for yaml in ["just text.\n", "http://x.y/z\n", "# a.b: c\n", "- a.b: c\n"] {
+    for yaml in ["just text.\n", "# a.b: c\n", "- a.b: c\n"] {
         assert_eq!(report(yaml), [], "{yaml:?}");
     }
 }
@@ -281,10 +281,8 @@ fn a_key_with_any_other_character_is_counted_and_text_with_a_colon_is_not() {
     }
     for yaml in [
         // URLs and other colons with no space after them.
-        "https://example.com/a?b=c\n",
         "k: https://example.com/a: b\n",
         "k:\n  - https://example.com\n",
-        "mailto:a@b.c\n",
         "a/b:1\n",
         // Colons inside a value, on its line or below it.
         "k: see (a/b): then\n",
@@ -312,6 +310,47 @@ fn a_key_with_any_other_character_is_counted_and_text_with_a_colon_is_not() {
             parse(yaml).refused.iter().all(|r| r.bad_key.is_none()),
             "{yaml:?}"
         );
+    }
+}
+
+#[test]
+fn a_line_with_no_space_after_the_first_colon_is_marked_and_still_read() {
+    for (yaml, key, literal) in [
+        ("due:2026-01-01\n", "due", "2026-01-01"),
+        ("a:b/c: 1\r\n", "a", "b/c: 1"),
+        ("https://example.com\n", "https", "//example.com"),
+        ("k:\"x\n", "k", "\"x"),
+    ] {
+        let note = parse(yaml);
+        assert_eq!(note.refused.len(), 1, "{yaml:?}");
+        let found = &note.refused[0];
+        assert_eq!(
+            (
+                found.key.as_str(),
+                found.reason,
+                found.stored,
+                found.bad_key
+            ),
+            (key, Syntax, true, Some(RefusedKey::NoSpace)),
+            "{yaml:?}"
+        );
+        assert_eq!(
+            stored(yaml, key),
+            Some(vec![literal.to_owned()]),
+            "{yaml:?}"
+        );
+    }
+    // Type and title are read as before.
+    let note = parse("type:meeting\ntitle:T\n");
+    assert_eq!(note.note_type.as_deref(), Some("meeting"));
+    assert_eq!(note.title.as_deref(), Some("T"));
+    assert_eq!(note.refused.len(), 2);
+    // Lines below belong to it, and are not counted a second time.
+    let note = parse("k:one\n  j:two\n");
+    assert_eq!((note.refused.len(), note.refused[0].false_keys), (1, 1));
+    // A space, a tab or the end of the line is enough.
+    for fine in ["k: v\n", "k:\tv\n", "k:\r\n", "k : v:w\n", "k:\n  - a:b\n"] {
+        assert_eq!(report(fine), [], "{fine:?}");
     }
 }
 

@@ -155,7 +155,10 @@ pub(crate) fn parse(bytes: &[u8], content_range: ByteRange) -> Frontmatter {
         } else {
             let key_indent = raw_line.len() - raw_line.trim_start().len();
             let next = refusals::continuation(&lines[at..], key_indent);
-            if let Some(found) = refusals::inline(key, value_text, next) {
+            // A refused key is reported for itself, whatever its value.
+            let found = refusals::no_space(key, raw_line)
+                .or_else(|| refusals::inline(key, value_text, next));
+            if let Some(found) = found {
                 refused.push(found);
                 if next.is_some() {
                     reported_to = continuation_end(&lines, at, key_indent);

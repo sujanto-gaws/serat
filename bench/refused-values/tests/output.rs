@@ -64,6 +64,7 @@ fn hostile_vault() -> tempfile::TempDir {
          {s}.dot: {s}\n\
          \"{s}\": {s}\n\
          {s}/x: {s}\n\
+         {s}n:{s}\n\
          ---\n{s} body [[{s}]]\n"
     );
     write(
@@ -140,7 +141,7 @@ fn the_counts_of_the_hostile_vault() {
         (counts.keys_space, counts.keys_dot, counts.keys_quoted),
         (1, 1, 1)
     );
-    assert_eq!(counts.keys_other, 1);
+    assert_eq!((counts.keys_other, counts.keys_no_space), (1, 1));
     assert_eq!((counts.false_keys, counts.false_types), (2, 1));
     assert_eq!(
         (counts.notes_with_false_key, counts.notes_with_false_type),

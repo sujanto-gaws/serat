@@ -67,6 +67,10 @@ pub enum RefusedKey {
     Quoted,
     /// `a/b:`, `a(b):`: another character, with no space or dot.
     Other,
+    /// `due:2026-01-01`, `a:b/c: 1`: no space, tab or line end after the first colon.
+    /// Read as a field today, so [`RefusedValue::stored`] is true; from
+    /// `INDEX_VERSION` 20 such a line gives no field.
+    NoSpace,
 }
 
 /// One frontmatter key whose value was refused or read only in part.

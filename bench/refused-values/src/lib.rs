@@ -61,6 +61,8 @@ pub struct Counts {
     pub keys_quoted: u64,
     /// Keys with another character, and no space or dot.
     pub keys_other: u64,
+    /// Lines read as a field today with no space after the first colon.
+    pub keys_no_space: u64,
     /// Fields read from lines below a value.
     pub false_keys: u64,
     /// Of those, `type`.
@@ -133,6 +135,7 @@ impl Counts {
                 Some(RefusedKey::Dot) => self.keys_dot += 1,
                 Some(RefusedKey::Quoted) => self.keys_quoted += 1,
                 Some(RefusedKey::Other) => self.keys_other += 1,
+                Some(RefusedKey::NoSpace) => self.keys_no_space += 1,
                 None if found.items.is_empty() => {
                     self.reasons[found.reason as usize].values += 1;
                     self.continued_quoted.values += u64::from(found.continued_quoted);
@@ -216,6 +219,7 @@ impl fmt::Display for Counts {
         one(f, "keys with a dot", self.keys_dot)?;
         one(f, "quoted keys", self.keys_quoted)?;
         one(f, "possible keys with another character", self.keys_other)?;
+        one(f, "no space after the first colon", self.keys_no_space)?;
         one(
             f,
             "false keys read from lines below a value",

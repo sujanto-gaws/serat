@@ -22,5 +22,7 @@ line, which holds your folder's path.
 - "False keys" are lines below a value that Serat reads today as properties of their
   own.
 - Lines under a key that Serat does not accept are not counted by reason.
+- "No space after the first colon", such as `due:2026-01-01`: read today, will be
+  reported as unreadable.
 - "Possible keys": a line of a quoted or `[...]` value that continues without
   indentation can look like a key, and is then counted as one.

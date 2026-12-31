@@ -80,6 +80,18 @@ fn quote_len(text: &str) -> Option<usize> {
     closing_quote(text).map(|close| close + 1)
 }
 
+/// The report of a line read as the field `key` whose first colon YAML would not take
+/// as the end of a key: no space, tab or line end follows it.
+pub(crate) fn no_space(key: &str, line: &str) -> Option<RefusedValue> {
+    let (_, rest) = line.split_once(':')?;
+    if rest.is_empty() || rest.starts_with([' ', '\t', '\r']) {
+        return None;
+    }
+    let mut found = RefusedValue::new(key, Syntax, true);
+    found.bad_key = Some(RefusedKey::NoSpace);
+    Some(found)
+}
+
 /// The report of a line that [`split_key_value`](crate::frontmatter::split_key_value)
 /// refused because of its key: `due date: x`, `a.b: x`, `a/b: x` or `"due": x`. A key
 /// is what a `:` followed by a space, or ending the line, comes after.
