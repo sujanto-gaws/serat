@@ -159,7 +159,7 @@ Not a clause of the charter gate. It is P2 scope, so the phase exit rule of `tes
 
 Not a clause of the charter gate. FR-STR-01 is a P2 Must, so section 4, item 8 covers it. **All three cases are drafted and none has been run end to end.** The parser half of #379 reports refused values (`crates/serat-parse/tests/refused_values.rs`), but the rulings below are not built: not the index half, not search (#380), and not the changes to what the parser stores (both go into `INDEX_VERSION` 20). Fixtures are synthetic. The rulings are in architecture §4.5 (#380) and its open-questions table (#379).
 
-The forms and their outcomes (architecture, open-questions table, as of `68bebf5`):
+The forms and their outcomes (architecture, open-questions table, as of `68bebf5`, with the two forms below a key and below a `-` ruled later on 2026-12-31):
 
 | Form | Outcome |
 |---|---|
@@ -169,6 +169,8 @@ The forms and their outcomes (architecture, open-questions table, as of `68bebf5
 | `due: "open` with nothing below; a list with an item whose quote never closes | `quote`, no field |
 | `key: \|` or `>` with lines below | `block_text`, no field |
 | a value read only in part (a plain value continued on the next line, a quoted one that closes later, a flow list left open) or starting on the line below its key | `continued`, no field (a map below is `nested`; a block list is read) |
+| `k:`, then `&x one`, `*x` or `!t one` on the line below | `syntax`, no field |
+| a list item `-`, then `[[A]]` on the line below | `continued`, no field; not `unquoted_link` |
 | `p: {a: b}`, `p: &x one`, `p: *x`, `p: !t one` as the value | read as text: a field, **no** unreadable warning |
 | the same four as list items | refused: `nested` for the map, `syntax` for the others |
 | a quoted key (`"due": 2026-01-01`), if P2 does not read it | `syntax`, under its plain name |
