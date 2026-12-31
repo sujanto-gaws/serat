@@ -10,7 +10,9 @@
 mod protocol;
 
 use std::io::{self, Read, Write};
+use std::net::ToSocketAddrs;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use serat_extract_worker::contract::{EXIT_FAILED, Limits};
 use serat_extract_worker::sandbox::confine;
@@ -25,6 +27,7 @@ fn main() -> ExitCode {
         .next()
         .and_then(|bytes| bytes.parse().ok())
         .unwrap_or_else(|| Limits::default().memory_bytes);
+    let target = args.next().unwrap_or_default();
 
     // Things the next two modes prepare while they still may, so that the call under
     // test is the only forbidden one.
@@ -74,6 +77,26 @@ fn main() -> ExitCode {
                 .map(drop)
                 .ok_or_else(|| io::ErrorKind::Other.into())
         }
+        // The probes of the Windows confinement (#258): each says whether it could.
+        // On Linux the allow-list kills before there is anything to say.
+        "connect-tcp" => report(
+            target
+                .parse()
+                .map_err(io::Error::other)
+                .and_then(|to| std::net::TcpStream::connect_timeout(&to, Duration::from_secs(10))),
+        ),
+        "resolve" => report(target.to_socket_addrs().map(Iterator::count)),
+        "read-file" => report(std::fs::read(&target)),
+        "write-file" => report(std::fs::write(&target, b"probe")),
+        "spawn" => report(
+            std::process::Command::new(&target)
+                .args(["/d", "/c", "exit", "7"])
+                .status()
+                .and_then(|status| match status.code() {
+                    Some(7) => Ok(status),
+                    _ => Err(io::Error::other(format!("ended with {status}"))),
+                }),
+        ),
         "hang" => loop {
             std::hint::spin_loop();
         },
@@ -84,4 +107,13 @@ fn main() -> ExitCode {
     } else {
         ExitCode::FAILURE
     }
+}
+
+/// One line on whether the thing under test was allowed, and if not, what said so.
+fn report<T>(tried: io::Result<T>) -> io::Result<()> {
+    let line = match tried {
+        Ok(_) => "allowed".to_owned(),
+        Err(e) => format!("denied: {:?} (os {:?}) {e}", e.kind(), e.raw_os_error()),
+    };
+    writeln!(io::stdout(), "{line}")
 }

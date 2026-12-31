@@ -21,6 +21,12 @@ serde_json = { workspace = true }
 # and serat-extract-worker; MIT or Apache-2.0.
 rustix = { version = "1.1.4", features = ["process"] }
 
+[target.'cfg(windows)'.dependencies]
+# Safe AppContainer, job object, handle list and pipes (#258; the workspace forbids
+# `unsafe`). MIT or Apache-2.0; depends on windows-sys alone, already in the tree.
+# Pinned exactly: it is the sandbox, so an upgrade is reviewed.
+win-custody = { workspace = true }
+
 [dev-dependencies]
 blake3 = { workspace = true }
 # Writes the DOCX files of tests/docx.rs; the worker reads them with the same crate.

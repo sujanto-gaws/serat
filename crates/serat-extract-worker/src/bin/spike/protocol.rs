@@ -171,6 +171,10 @@ fn serve(mode: &str, format: Format, dir: &Path) -> io::Result<ExitCode> {
         "sigsys" => forbidden(),
         "crash" => std::process::abort(),
         "hang" => hang(),
+        "allocate" => {
+            let cap = usize::try_from(request.limits.memory_bytes).unwrap_or(usize::MAX);
+            std::hint::black_box(vec![1u8; cap]);
+        }
         "garbage" => {
             io::stdout().write_all(b"not a message\n")?;
             hang();

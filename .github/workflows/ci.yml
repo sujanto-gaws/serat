@@ -151,6 +151,12 @@ jobs:
           set -euo pipefail
           cargo test -p serat-app --test windows_vault -- --nocapture
           cargo test -p serat-app --lib asset::tests::windows_only -- --nocapture
+      # Task #258 (NFR-SEC-03, FR-BIN-07): the extraction confinement's probes and the PDF
+      # worker under it, printing what Windows answered. Also run by the step above; this
+      # one is for reading the log.
+      - name: Windows extraction confinement, with output
+        if: always() && runner.os == 'Windows'
+        run: cargo test -p serat-extract --lib --test windows --test pdf --no-fail-fast -- --nocapture --test-threads=1
 
   # Task #77: the Windows-only code compiles, from Linux, under the same `-D warnings`. A
   # `cfg(windows)` body is otherwise first compiled on the Windows runner; this found two

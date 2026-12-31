@@ -5,8 +5,8 @@
 //! queue, `shutdown` included, plus [`Extractor::clean_up`].
 //!
 //! Serves: FR-BIN-07, FR-BIN-08, FR-BIN-10, FR-BIN-19, NFR-REL-03, NFR-PRF-09,
-//! NFR-SEC-03. Contract: `contracts/extractor.rs`. Only Linux can confine a worker so
-//! far; elsewhere the cache answers and nothing is run.
+//! NFR-SEC-03. Contract: `contracts/extractor.rs`. A worker is confined on Linux and
+//! Windows; elsewhere the cache answers and nothing is run.
 
 use std::io::{self, BufReader};
 use std::path::PathBuf;
