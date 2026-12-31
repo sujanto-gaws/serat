@@ -287,6 +287,150 @@ fn a_deleted_directory_takes_what_the_index_held_beneath_it() {
     handle.close().expect("close");
 }
 
+/// A source that does something just before it reads the path `at`.
+struct Before<'a> {
+    vault: DiskVault,
+    at: &'a str,
+    act: Box<dyn Fn() + Send + Sync + 'a>,
+}
+
+impl NoteSource for Before<'_> {
+    fn entries(&self) -> Result<Vec<SourceEntry>, serat_core::VaultError> {
+        self.vault.entries()
+    }
+
+    fn load(&self, path: &VaultPath) -> Result<serat_core::LoadedNote, serat_core::VaultError> {
+        if path.as_str() == self.at {
+            (self.act)();
+        }
+        self.vault.load(path)
+    }
+}
+
+/// Index `batch`, doing `act` just before `at` is read.
+fn index_while(
+    f: &Fixture,
+    reconciler: &Reconciler,
+    batch: &[&str],
+    at: &str,
+    act: impl Fn() + Send + Sync,
+) -> Outcome {
+    let source = Before {
+        vault: DiskVault::new(&f.root),
+        at,
+        act: Box::new(act),
+    };
+    let batch: Vec<VaultPath> = batch.iter().map(|p| path(p)).collect();
+    reconciler
+        .index_paths(&source, &f.parser, &never_echo, &batch)
+        .expect("index")
+}
+
+/// A save: the file written and its row submitted, as the save path does.
+fn save(f: &Fixture, reconciler: &Reconciler, relative: &str) {
+    write(&f.root, relative, "# saved\n");
+    reconciler
+        .index_paths(
+            &DiskVault::new(&f.root),
+            &f.parser,
+            &never_echo,
+            &[path(relative)],
+        )
+        .expect("save");
+}
+
+#[test]
+fn a_note_saved_while_the_batch_reads_on_keeps_its_row() {
+    // Missed, then saved: the removal must already be ahead of the save's row.
+    for (missed, saved) in [("b.md", "b.md"), ("folder", "folder/c.md")] {
+        let f = fixture();
+        let handle = IndexHandle::open(&f.index).expect("open");
+        let reconciler = Reconciler::new(&handle);
+        match missed {
+            "folder" => fs::remove_dir_all(f.root.join(missed)).expect("rm -r"),
+            _ => fs::remove_file(f.root.join(missed)).expect("rm"),
+        }
+
+        index_while(&f, &reconciler, &[missed, "a.md"], "a.md", || {
+            save(&f, &reconciler, saved);
+        });
+
+        assert_eq!(paths_in(&f.index), ["a.md", "b.md", "folder/c.md"]);
+        handle.close().expect("close");
+    }
+}
+
+#[test]
+fn a_folder_that_is_back_with_the_same_bytes_is_indexed_again() {
+    let f = fixture();
+    let handle = IndexHandle::open(&f.index).expect("open");
+    let reconciler = Reconciler::new(&handle);
+    fs::remove_dir_all(f.root.join("folder")).expect("rm -r");
+
+    let outcome = index_while(
+        &f,
+        &reconciler,
+        &["folder", "folder/c.md"],
+        "folder/c.md",
+        || write(&f.root, "folder/c.md", "# C\ngamma\n"),
+    );
+
+    assert_eq!((outcome.removed, outcome.upserted), (1, 1));
+    assert_eq!(paths_in(&f.index), ["a.md", "b.md", "folder/c.md"]);
+    handle.close().expect("close");
+}
+
+#[test]
+fn a_new_note_found_and_then_missed_in_one_batch_is_not_kept() {
+    // By its own path again, or by the folder it was in.
+    for missed in ["new/n.md", "new"] {
+        let f = fixture();
+        write(&f.root, "new/n.md", "# N\n");
+        let handle = IndexHandle::open(&f.index).expect("open");
+        let reconciler = Reconciler::new(&handle);
+
+        let outcome = index_while(
+            &f,
+            &reconciler,
+            &["new/n.md", "a.md", missed],
+            "a.md",
+            || fs::remove_dir_all(f.root.join("new")).expect("rm -r"),
+        );
+
+        assert_eq!((outcome.upserted, outcome.removed), (1, 1), "{missed}");
+        assert_eq!(paths_in(&f.index), ["a.md", "b.md", "folder/c.md"]);
+        handle.close().expect("close");
+    }
+}
+
+#[test]
+fn a_folder_replaced_by_a_file_of_its_name_takes_its_notes_with_it() {
+    let f = fixture();
+    let handle = IndexHandle::open(&f.index).expect("open");
+    let reconciler = Reconciler::new(&handle);
+    fs::remove_dir_all(f.root.join("folder")).expect("rm -r");
+    write(&f.root, "folder", "now a file");
+
+    let outcome = index_while(&f, &reconciler, &["folder"], "", || {});
+
+    assert_eq!((outcome.upserted, outcome.removed), (1, 1));
+    assert_eq!(paths_in(&f.index), ["a.md", "b.md", "folder"]);
+    handle.close().expect("close");
+}
+
+#[test]
+fn a_note_in_a_batch_with_its_folder_is_counted_once() {
+    let f = fixture();
+    let handle = IndexHandle::open(&f.index).expect("open");
+    let reconciler = Reconciler::new(&handle);
+    fs::remove_dir_all(f.root.join("folder")).expect("rm -r");
+
+    let outcome = index_while(&f, &reconciler, &["folder", "folder/c.md"], "", || {});
+
+    assert_eq!(outcome.removed, 1);
+    handle.close().expect("close");
+}
+
 #[test]
 fn a_renamed_folder_is_reconciled_by_walking_that_folder_alone() {
     let f = fixture();

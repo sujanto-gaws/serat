@@ -173,6 +173,18 @@ impl Wake {
     }
 }
 
+/// A row [`Shared::reconcile`] looks at.
+struct Settled {
+    note_id: i64,
+    hash: String,
+    mime: String,
+    state: String,
+    extractor: Option<String>,
+    version: Option<u32>,
+    extracted: Option<String>,
+    cut: bool,
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -540,10 +552,8 @@ impl Shared {
         Ok((None, due))
     }
 
-    /// Requeue the rows that disagree with the registry (decision 4 item 3): a format
-    /// that has gained an extractor or a newer version, and a failed or cut-short row
-    /// whose cache entry no longer answers for it. A complete row is never asked about.
-    fn reconcile(&self) -> Result<(), IndexError> {
+    /// Every local asset that is not waiting to be extracted.
+    fn settled_rows(&self) -> Result<Vec<Settled>, IndexError> {
         let conn = self.read()?;
         let mut statement = conn
             .prepare(
@@ -553,32 +563,47 @@ impl Shared {
                   WHERE a.extract_state <> 'pending' AND n.local = 1",
             )
             .map_err(sqlite)?;
-        let mut rows = statement.query([]).map_err(sqlite)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok(Settled {
+                    note_id: row.get(0)?,
+                    hash: row.get(1)?,
+                    mime: row.get(2)?,
+                    state: row.get(3)?,
+                    extractor: row.get(4)?,
+                    version: row.get(5)?,
+                    extracted: row.get(6)?,
+                    cut: row.get::<_, Option<bool>>(7)? == Some(true),
+                })
+            })
+            .map_err(sqlite)?
+            .collect::<Result<_, _>>()
+            .map_err(sqlite)?;
+        Ok(rows)
+    }
+
+    /// Requeue the rows that disagree with the registry (decision 4 item 3): a format
+    /// that has gained an extractor or a newer version, and a failed or cut-short row
+    /// whose cache entry no longer answers for it. A complete row is never asked about.
+    fn reconcile(&self) -> Result<(), IndexError> {
+        // Everything is read and the connection closed before the extractor is asked:
+        // its answer may read the cache, and a rebuild waits for the lease (#389).
         let mut stale = Vec::new();
-        while let Some(row) = rows.next().map_err(sqlite)? {
-            let hash: String = row.get(1).map_err(sqlite)?;
-            let mime: String = row.get(2).map_err(sqlite)?;
-            let Some(current) = self.extractor.claims(&mime) else {
+        for row in self.settled_rows()? {
+            let Some(current) = self.extractor.claims(&row.mime) else {
                 continue;
             };
-            let state: String = row.get(3).map_err(sqlite)?;
-            let outdated = state == "unavailable" || {
-                let name: String = row.get(4).map_err(sqlite)?;
-                let version: u32 = row.get(5).map_err(sqlite)?;
-                let extracted: String = row.get(6).map_err(sqlite)?;
-                let cut = row.get::<_, Option<bool>>(7).map_err(sqlite)? == Some(true);
-                name != current.name
-                    || version != current.version
-                    || extracted != hash
-                    || ((state == "failed" || cut)
-                        && ContentHash::from_hex(&extracted)
-                            .is_ok_and(|hash| !self.extractor.is_current(&mime, hash)))
-            };
+            let outdated = row.state == "unavailable"
+                || row.extractor.as_deref() != Some(current.name)
+                || row.version != Some(current.version)
+                || row.extracted.as_deref() != Some(row.hash.as_str())
+                || ((row.state == "failed" || row.cut)
+                    && ContentHash::from_hex(&row.hash)
+                        .is_ok_and(|hash| !self.extractor.is_current(&row.mime, hash)));
             if outdated {
-                stale.push((row.get(0).map_err(sqlite)?, hash));
+                stale.push((row.note_id, row.hash));
             }
         }
-        drop(rows);
         for group in stale.chunks(GROUP_BLOCKS) {
             self.writer
                 .write_extraction(Write::Requeue(group.to_vec()))?;

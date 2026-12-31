@@ -44,8 +44,10 @@ fn refused(message: String) -> IndexError {
     IndexError::InUse { message }
 }
 
-/// What readers and removers of `db` are counted under, however either spells it.
-fn key(db: &Path) -> PathBuf {
+/// What readers and removers of `db` are counted under. It takes off Windows' `\\?\` prefix
+/// and nothing else: letter case, short names and slashes are settled when the vault
+/// root is canonicalised at open.
+pub(crate) fn key(db: &Path) -> PathBuf {
     strip_verbatim(db)
 }
 

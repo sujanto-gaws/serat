@@ -81,6 +81,11 @@ fn scan(vault: &Vault, start: PathBuf, start_rel: &str) -> Result<Vec<SourceEntr
             if stat.is_symlink() {
                 continue;
             }
+            // A named pipe, socket or device is no file of the vault (task #388). It is
+            // left out with no entry in `refusals()`: accepted.
+            if !(stat.is_file() || stat.is_dir()) {
+                continue;
+            }
 
             let is_dir = stat.is_dir();
             if is_dir {

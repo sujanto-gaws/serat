@@ -2769,8 +2769,9 @@ impl AppState {
     /// **Readers.** `rebuild_in_place` deletes `index.db`, which on Windows fails while
     /// any connection holds it. The search slot is suspended and closed here; every
     /// other reader (the switcher's build, the reconciler's rounds) holds a lease that
-    /// `rebuild_in_place` waits for, up to 10 s (task #389). If one outlasts that, the
-    /// old index is put back and `Ready` published again.
+    /// `rebuild_in_place` waits for, up to 10 s (task #389). If one outlasts that, or
+    /// another program holds the file, the old index is put back and `Ready` published
+    /// again.
     ///
     /// Publishes `Rebuilding`, then `Ready` (or `Unavailable`). Runs on the caller's
     /// thread, which must not be the webview's. The search connection is suspended first
@@ -2784,8 +2785,8 @@ impl AppState {
     ///
     /// [`IpcError::VaultNotFound`] with no vault open; [`IpcError::Io`] if there is no
     /// index handle to rebuild (the open check has not produced one, or failed), or if
-    /// the rebuild failed: the index is then still there and `Ready` when a reader was
-    /// in the way, and `Unavailable` for the rest of the session otherwise.
+    /// the rebuild failed: the index is then still there and `Ready` when the file was
+    /// in use, and `Unavailable` for the rest of the session otherwise.
     pub fn rebuild_index(&self) -> Result<(), IpcError> {
         // TODO(S7, task #96): this runs `rebuild_in_place` on the caller's thread,
         // outside the index actor and `ActorCell`, so a close during it registers
@@ -2810,6 +2811,18 @@ impl AppState {
             checks: Arc::clone(&open.checks),
             extraction: Arc::clone(&open.extraction),
         })
+    }
+
+    /// Read again, now, the files given up on for another process's lease `age` or
+    /// longer ago (task #388). The consumer's tick does this by itself after a while.
+    pub fn retry_leased_files(&self, age: std::time::Duration) {
+        let indexer = self
+            .open_lock()
+            .as_ref()
+            .map(|open| Arc::clone(&open.indexer));
+        if let Some(indexer) = indexer {
+            indexer.retry_leased(age);
+        }
     }
 
     /// Close the open vault, if any: the consumer stops, the index is closed cleanly
@@ -3035,7 +3048,7 @@ fn rebuild_open_index(
     });
     search.suspend();
     let parser = CommonMarkParser::new();
-    let rebuilt = handle.rebuild_in_place(&|| search.close(), &**vault, &parser, vault.root());
+    let rebuilt = handle.rebuild_in_place(&|| search.close(), &vault.bulk(), &parser, vault.root());
     match rebuilt {
         Ok((handle, _report)) => {
             if publisher.is_retired() {
@@ -3059,21 +3072,24 @@ fn rebuild_open_index(
             error,
             kept: Some(mut handle),
         }) => {
-            // A reader outlasted the wait, so nothing was stopped or removed: the old
-            // index serves on, and the caller is told (task #389).
-            if publisher.is_retired() {
-                let _ = handle.close();
-                return Ok(());
-            }
+            // A reader outlasted the wait, or another program holds the file: nothing
+            // was removed, the old index serves on, and the caller is told (#389).
+            // First: a vault that closed during the wait must not mark it clean either.
             if matches!(reason, crate::ipc::RebuildReason::Corrupt) {
                 // The check's problems stay on the status, and the next open checks
                 // again.
                 handle.distrust();
             }
+            if publisher.is_retired() {
+                let _ = handle.close();
+                return Ok(());
+            }
             let note_count = handle.note_count().unwrap_or(0);
             *slot
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(*handle);
+            // The writer may be a new one, over the old file.
+            search.epoch.fetch_add(1, Ordering::SeqCst);
             search.resume();
             parts.extraction.resume();
             // A reconciliation round that met the removal gave up part way.
@@ -6256,6 +6272,52 @@ mod tests {
         drop(held);
         rebuild.join().expect("join").expect("rebuild");
         state.close_vault();
+    }
+
+    /// Task #389: a program outside Serat that keeps `index.db` from being removed
+    /// leaves the old index in service, with a writer that saves reach.
+    #[test]
+    fn a_rebuild_that_cannot_remove_the_index_goes_back_to_ready() {
+        let (state, dir) = quiet_state("rebuild-cannot-remove");
+        let db =
+            serat_index::index_path(&index_dir_for(&std::fs::canonicalize(&dir).expect("root")));
+        let held = serat_index::rebuild::hold_against_removal(&db);
+
+        let error = state.rebuild_index().expect_err("held");
+        assert!(format!("{error:?}").contains("in use"), "{error:?}");
+        assert!(matches!(
+            state.index_status().state,
+            IndexState::Ready { .. }
+        ));
+        save_serat(&state, "# Serat\n\nwombatterm\n");
+        wait_until("the save in the old index", || {
+            search_paths(&state, "wombatterm") == ["10-projects/serat.md"]
+        });
+
+        drop(held);
+        state.rebuild_index().expect("rebuild");
+        state.close_vault();
+    }
+
+    /// Task #389: the vault closing while a damage-triggered rebuild is still trying
+    /// does not mark the damaged index as cleanly closed.
+    #[test]
+    fn a_vault_closed_during_a_damage_rebuild_leaves_the_next_open_to_check() {
+        let (state, dir) = quiet_state("retired-during-rebuild");
+        let index_dir = index_dir_for(&std::fs::canonicalize(&dir).expect("root"));
+        let held = serat_index::rebuild::hold_against_removal(&serat_index::index_path(&index_dir));
+        let parts = state.rebuild_parts().expect("open");
+        let rebuild =
+            std::thread::spawn(move || rebuild_open_index(&parts, RebuildReason::Corrupt));
+        wait_until("the rebuild to start", || {
+            matches!(state.index_status().state, IndexState::Rebuilding { .. })
+        });
+        state.close_vault();
+        assert!(!rebuild.is_finished(), "closed only after it had ended");
+        rebuild.join().expect("join").expect("retired");
+        drop(held);
+        let handle = serat_index::IndexHandle::open(&index_dir).expect("reopen");
+        assert!(handle.opened_after_unclean_shutdown(), "marked clean");
     }
 
     // -- switcher_query (task #18c) ---------------------------------------------------
