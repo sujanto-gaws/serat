@@ -140,11 +140,29 @@ fn retry_with(state: &AppState, id: &str, opener: impl IndexOpen) {
         .expect("retry");
 }
 
+/// Where the try's first `Opening` is, after the first `from` messages: `retry_index` has
+/// sent it by the time it returns. A status before it repeats the state from before.
+fn try_began(log: &Log, from: usize) -> usize {
+    log.lock().expect("log")[from..]
+        .iter()
+        .position(|seen| {
+            matches!(seen, Seen::Status(status)
+                if matches!(status.state, IndexState::Opening { .. }))
+        })
+        .expect("the try's Opening")
+        + from
+}
+
+/// How the try pressed after the first `from` messages ended.
+fn tried(log: &Log, from: usize) -> IndexState {
+    ending(log, try_began(log, from))
+}
+
 /// Press, and wait for how it ends.
 fn retry(state: &AppState, log: &Log, id: &str) -> IndexState {
     let from = length(log);
     retry_with(state, id, SeratIndexOpen::default());
-    ending(log, from)
+    tried(log, from)
 }
 
 #[track_caller]
@@ -442,7 +460,7 @@ fn two_presses_start_one_actor_and_a_press_with_nothing_to_do_starts_none() {
             });
         }
     });
-    assert_ready(ending(&log, from));
+    assert_ready(tried(&log, from));
     assert_eq!(actors.load(Ordering::SeqCst), 1);
 
     // `Ready`: nothing.
@@ -586,7 +604,7 @@ fn a_folder_swapped_during_the_wait_for_the_lock_ends_the_wait() {
             }
         });
     retry_with(&state, &id, opener);
-    assert_eq!(message(ending(&log, from)), OTHER_FOLDER);
+    assert_eq!(message(tried(&log, from)), OTHER_FOLDER);
     assert!(
         statuses_from(&log, from).iter().any(|s| {
             s.state
@@ -622,7 +640,7 @@ fn a_folder_swapped_once_the_lock_is_taken_gets_no_index_file() {
             *kept.lock().expect("away") = Some(swap(&root));
         }),
     );
-    assert_eq!(message(ending(&log, from)), OTHER_FOLDER);
+    assert_eq!(message(tried(&log, from)), OTHER_FOLDER);
     assert!(is_empty(&dir));
     let away = away.lock().expect("away").take().expect("swapped");
     assert_eq!(
@@ -757,5 +775,5 @@ fn a_try_goes_on_when_the_old_actor_is_held_up_in_a_listener() {
     });
     release.send(()).expect("release");
     pressing.join().expect("pressed");
-    assert_ready(ending(&log, from));
+    assert_ready(tried(&log, from));
 }
