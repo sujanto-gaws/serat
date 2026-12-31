@@ -393,18 +393,18 @@ All in `bench/sq-conformance`, CI job `sq-conformance` (gates on ubuntu and Wind
 
 ### Search over extracted text, end to end (tasks #363, #364)
 
-The chain in two halves joined by one committed file. `crates/serat-app/tests/search_chain.rs` (Linux) writes made-up files, has the seven real workers extract them under confinement, and serialises `AppState::search`, `read_file` and `asset_info` into `app/src/searchChain.answers.json`; it fails when that file differs from what it got. `app/src/AppSearchChain.test.ts` mounts the App on those answers. So a change on either side of the IPC line fails one of the two, in `cargo test --workspace` or in the `vitest` job.
+The chain in two halves joined by one committed file. `crates/serat-app/tests/search_chain.rs` (Linux) writes made-up files, has the seven real workers extract them under confinement, and serialises `AppState::search`, `read_file` and `asset_info` into `app/src/searchChain.answers.json`; it fails when that file differs from what it got. It makes three edits to the answers before that: `mtime_ms` is 0, `etag` is a fixed string where there is one, and `block_id` is renumbered by first appearance. `app/src/AppSearchChain.test.ts` mounts the App on those answers. So a change on either side of the IPC line fails one of the two, in `cargo test --workspace` or in the `vitest` job.
 
 | Test ID | Verifies | Where |
 |---|---|---|
 | TC-199 | FR-NAV-08, FR-BIN-06, NFR-SEC-03, US-06: hostile XLSX, CSV and DOCX (a 5,000-byte word, a 600-byte sheet name, a heading path past 512 bytes): the snippet is at most 1 KiB around the match with the right word highlighted, names are cut, the pane names the sheet, range or section | both files, `TC-199` |
 | TC-200 | FR-NAV-08, FR-BIN-05: two sheets whose names share their first 600 bytes are two rows, each opening at its own range | both files, `TC-200` |
-| TC-201 | FR-NAV-08, FR-BIN-06: with the stat time gone the field is absent; the binary's row and status strip say "approximate", the note's do not | both files, `TC-201` |
+| TC-201 | FR-NAV-08, FR-BIN-06: with the stat time gone (a copy of the steps of `AppState::search` with a limit of zero) the field is absent; the binary's row and status strip say "approximate", the note's do not | both files, `TC-201` |
 | TC-202 | FR-NAV-08, FR-BIN-02: a sidecar and its asset both matching are two rows: the sidecar opens at its block, the PDF at its page | both files, `TC-202` |
-| TC-203 | NFR-SEC-03, threat-model.md T-09: override, isolate, zero-width, tag and soft-hyphen characters in a sheet name at the 120-character and 255-byte cuts | both files, `TC-203` |
+| TC-203 | NFR-SEC-03, threat-model.md T-09: override, isolate, zero-width, tag and soft-hyphen characters in a short name; an override at the 120-character and 255-byte cuts | both files, `TC-203` |
 | TC-204 | FR-BIN-05, FR-BIN-06, US-06: one hit for each of PDF, PPTX, XLSX, CSV, DOCX, EPUB and EML (a message and a part of one), at its page, slide, range, section or part | both files, `TC-204` |
 
-Not covered by these: a real webview (jsdom; pdf.js is a stand-in, so the PDF's page is the viewer's page field, not drawn pixels); the Tauri `invoke` layer and its ACL (the answers are `serde_json` of the command's result, as Tauri encodes it, but did not pass through it); Windows and macOS extraction; the 50 ms limit running out by itself (TC-201 makes the same read with a limit of zero); formats other than PDF have no viewer yet, so "opens at" means the pane names the place.
+Not covered by these: a real webview (jsdom; pdf.js is a stand-in, so the PDF's page is the viewer's page field, not drawn pixels); the Tauri `invoke` layer and its ACL (the answers are `serde_json` of the command's result, as Tauri encodes it, but did not pass through it); Windows and macOS extraction; the 50 ms limit running out by itself (TC-201 runs a copy of the same steps with a limit of zero, not `AppState::search`); formats other than PDF have no viewer yet, so "opens at" means the pane names the place.
 
 ## Flake log
 

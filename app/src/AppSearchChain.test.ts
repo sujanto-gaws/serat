@@ -239,7 +239,7 @@ describe("TC-203: hidden and direction characters in a sheet name", () => {
   it.each([
     ["hidden_at_cut", `${"a".repeat(118)}\u27E8U+202E\u27E9\u200B\u2026`],
     ["override_at_worker_cut", `${"b".repeat(120)}\u2026`],
-    ["hidden_short", "Q3\u27E8U+202E\u27E9xslx\u200B\u{E0041}\u00ADend"],
+    ["hidden_short", "Q3\u27E8U+202E\u27E9xslx\u200B\u{E0041}\u00AD\u27E8U+2066\u27E9end"],
   ])("%s", async (name, sheet) => {
     await search(name);
     const [row] = rows();

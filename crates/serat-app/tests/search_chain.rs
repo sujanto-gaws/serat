@@ -211,7 +211,7 @@ fn override_at_the_worker_cut() -> String {
     format!("{}\u{202E}tail", "b".repeat(253))
 }
 
-const SHORT_HIDDEN: &str = "Q3\u{202E}xslx\u{200B}\u{E0041}\u{AD}end";
+const SHORT_HIDDEN: &str = "Q3\u{202E}xslx\u{200B}\u{E0041}\u{AD}\u{2066}end";
 
 /// Three headings of about 250 bytes each: the joined path passes the 512 bytes
 /// serat-app sends, with a two-byte letter across that byte.
@@ -265,7 +265,7 @@ fn files() -> Vec<(&'static str, Vec<u8>)> {
         ("report.pdf", pdf.to_vec()),
         (
             "report.pdf.md",
-            "# Report\n\nOpening words.\n\nThe form is signed by Ayu.\n"
+            "# Report\n\nOpening words, café.\n\nThe form is signed by Ayu.\n"
                 .as_bytes()
                 .to_vec(),
         ),
@@ -436,8 +436,8 @@ fn search(state: &AppState, query: &str) -> Value {
     }
 }
 
-/// The same read with the stat phase's time already gone: `AppState::search`'s own
-/// steps, with [`reads::STAT_DEADLINE`] replaced by nothing.
+/// The stat phase with its time already gone. A copy of `AppState::search`'s steps,
+/// with [`reads::STAT_DEADLINE`] replaced by nothing; not that method itself.
 fn search_out_of_time(root: &Path, query: &str) -> Value {
     let slot = SearchSlot::new(HandleEpoch::default());
     let ready = IndexState::Ready { note_count: 0 };
@@ -680,8 +680,11 @@ fn the_answers_the_front_end_is_tested_with_are_the_ones_the_back_end_gives() {
                         .expect("info"),
                 )
                 .expect("serialises");
-                // It holds the file's mtime.
-                info.as_object_mut().expect("object").remove("etag");
+                // It holds the file's mtime: a fixed one, since the viewer goes another
+                // way for an answer that has none.
+                if let Some(etag) = info.get_mut("etag") {
+                    *etag = json!("etag");
+                }
                 assets.insert(path.to_owned(), info);
             }
         }

@@ -8,7 +8,7 @@
       "viewable": false
     },
     "hidden.xlsx": {
-      "bytes": 2651,
+      "bytes": 2654,
       "mime": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
       "path": "hidden.xlsx",
       "sidecar_path": null,
@@ -65,6 +65,7 @@
     },
     "report.pdf": {
       "bytes": 1531,
+      "etag": "etag",
       "mime": "application/pdf",
       "path": "report.pdf",
       "sidecar_path": "report.pdf.md",
@@ -373,7 +374,7 @@
                 "locator": {
                   "kind": "cells",
                   "range": "A1:B1",
-                  "sheet": "Q3‮xslx​󠁁­end"
+                  "sheet": "Q3‮xslx​󠁁­⁦end"
                 }
               },
               "mime": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -598,11 +599,11 @@
               "kind": "asset",
               "location": {
                 "block_id": 15,
-                "byte_end": 52,
-                "byte_start": 26,
+                "byte_end": 59,
+                "byte_start": 33,
                 "heading_path": "Report",
                 "kind": "note",
-                "note_hash": "10d3fb6e8f1952d5e92ed84f5d1dd2a418afa5d1d465631961107576c1fd932a",
+                "note_hash": "3684c7fa39af996352c5f10181feccfc58716fd11567cedc35f23629496eb96f",
                 "ord": 2
               },
               "mime": "application/pdf",
@@ -766,11 +767,11 @@
       "text": "# Pantry\n\ncinnamon in a note\n"
     },
     "report.pdf.md": {
-      "bytes": 53,
-      "hash": "10d3fb6e8f1952d5e92ed84f5d1dd2a418afa5d1d465631961107576c1fd932a",
+      "bytes": 60,
+      "hash": "3684c7fa39af996352c5f10181feccfc58716fd11567cedc35f23629496eb96f",
       "mtime_ms": 0,
       "path": "report.pdf.md",
-      "text": "# Report\n\nOpening words.\n\nThe form is signed by Ayu.\n"
+      "text": "# Report\n\nOpening words, café.\n\nThe form is signed by Ayu.\n"
     }
   }
 }
