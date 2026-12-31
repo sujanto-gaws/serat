@@ -15,7 +15,7 @@ import SearchPanel from "@/panes/SearchPanel.vue";
 import { locateBlock } from "@/panes/locate";
 import FileTree from "@/tree/FileTree.vue";
 import ViewerHost from "@/viewers/ViewerHost.vue";
-import { isViewerPath } from "@/viewers/assetKind";
+import { hasViewer, isNotePath } from "@/viewers/assetKind";
 import { readFile } from "@/ipc/client";
 import type { BlockLocation } from "@/ipc/generated/BlockLocation";
 
@@ -224,14 +224,15 @@ async function openNote(
   downloaded = null;
   pendingTarget = { block, heading, asset };
   // Nothing to fetch for a format with no viewer: its pane says so without the file's bytes.
-  if (waiting?.path === path && (asset === null || isViewerPath(path))) {
+  if (waiting?.path === path && (isNotePath(path) || hasViewer(path))) {
     // Opening it again is an explicit open: one download, not a second one while it runs.
     void startDownload(path);
     return null;
   }
   if (waiting) hydration.close();
-  if (asset !== null || isViewerPath(path)) {
-    // FR-BIN-11/12: a PDF or image opens in the viewer; the editor (and its buffer) stay mounted.
+  // The one place that keeps a non-Markdown file out of the editor, whichever route asked (FR-BIN-19).
+  if (!isNotePath(path)) {
+    // The viewer takes the editor's place; the editor (and its buffer) stay mounted.
     showInViewer(path);
     return null;
   }
@@ -338,7 +339,7 @@ async function startDownload(path: string, size: number | null = null): Promise<
   // `true` only while this is still the pane waited on: every other open closes or replaces it.
   if (!(await hydration.download(path, size))) return;
   downloaded = path;
-  if (pendingTarget.asset !== null || isViewerPath(path)) {
+  if (!isNotePath(path)) {
     showInViewer(path);
     hydration.reset(); // the viewer mounts afresh and reads `asset_info`
     return;
@@ -362,8 +363,10 @@ function openListed(path: string, size: number): void {
     if (viewing.value !== null || hydration.pane) void openNote(path);
     return;
   }
-  if (isViewerPath(path)) {
+  if (!isNotePath(path)) {
     void openNote(path);
+    // An online-only pane that follows takes focus from the viewer.
+    void nextTick(focusDocument);
     return;
   }
   ++openSeq;
@@ -844,7 +847,7 @@ function refusalMessage(error: unknown): string {
 /** Mod-Enter on a link. Opening notes needs the file tree and tabs (tasks #1-#4);
  * until then the host only reports what the link resolved to. */
 function onFollowLink(link: { target: string; path: string | null }): void {
-  if (link.path && isViewerPath(link.path)) {
+  if (link.path && !isNotePath(link.path)) {
     void openNote(link.path);
     return;
   }

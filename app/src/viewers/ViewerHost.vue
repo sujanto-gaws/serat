@@ -18,7 +18,7 @@ import { escapeBidi } from "@/refused/refusedText";
 
 import ImageViewer from "./ImageViewer.vue";
 import PdfViewer from "./PdfViewer.vue";
-import { IMAGE_SERVE_CAP, openKind, sidecarPathFor } from "./assetKind";
+import { IMAGE_SERVE_CAP, hasViewer, openKind, sidecarPathFor } from "./assetKind";
 import type { PdfLoader } from "./pdfEngine";
 
 const props = defineProps<{ path: string; hit?: AssetHit | null; pdfLoader?: PdfLoader }>();
@@ -78,7 +78,7 @@ async function load(path: string, restart = false): Promise<void> {
   }
   if (props.path !== path) return; // a later open superseded this one
   // A format with no viewer needs no bytes to say so, so nothing is downloaded for it.
-  if (result.local === false && (kind.value === "pdf" || kind.value === "image")) {
+  if (result.local === false && hasViewer(path)) {
     emit("not-local", path, result.bytes, restart);
     return;
   }
@@ -91,7 +91,7 @@ async function load(path: string, restart = false): Promise<void> {
     state.value = "error";
     return;
   }
-  if (!result.viewable || (kind.value !== "pdf" && kind.value !== "image")) {
+  if (!result.viewable || !hasViewer(path)) {
     state.value = "unsupported";
     return;
   }

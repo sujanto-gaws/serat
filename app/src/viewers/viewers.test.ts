@@ -17,7 +17,7 @@ vi.mock("@/ipc/client", async (orig) => ({
 import ImageViewer from "./ImageViewer.vue";
 import PdfViewer from "./PdfViewer.vue";
 import ViewerHost from "./ViewerHost.vue";
-import { isViewerPath, openKind, sidecarPathFor } from "./assetKind";
+import { hasViewer, isNotePath, openKind, sidecarPathFor } from "./assetKind";
 import type { PdfDocumentHandle } from "./pdfEngine";
 
 const info = (over: Partial<AssetInfo> = {}): AssetInfo => ({
@@ -36,8 +36,13 @@ describe("assetKind (routing)", () => {
     expect(openKind("n.md")).toBe("note");
     expect(openKind("n.pdf.md")).toBe("note"); // a sidecar is an ordinary note
     expect(openKind("noext")).toBe("other");
-    expect(isViewerPath("x.pdf")).toBe(true);
-    expect(isViewerPath("x.pdf.md")).toBe(false);
+    expect(hasViewer("x.pdf")).toBe(true);
+    expect(hasViewer("x.pdf.md")).toBe(false);
+    for (const n of ["a.md", "a.MD", "a.markdown", "d/a.MarkDown"]) expect(isNotePath(n), n).toBe(true);
+    // As serat-core reads them: no extension, an asset. U+212A lower-cases to "k" outside ASCII.
+    for (const n of [".md", "d/.markdown", "a.csv", "a.eml", "a.txt", "a.docx", "a.md.bak", "md", "a.mar\u212Adown"]) {
+      expect(isNotePath(n), n).toBe(false);
+    }
     expect(sidecarPathFor("d/x.pdf")).toBe("d/x.pdf.md");
   });
 });

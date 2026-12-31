@@ -46,6 +46,7 @@
 // See `PaintEvidence` in `src/ipc/client.ts` for the field-by-field reasoning.
 
 import { isIpcError, markFirstPaint, markVaultUsable, readFile } from "@/ipc/client";
+import { isNotePath } from "@/viewers/assetKind";
 import type { useVaultStore } from "@/stores/vault";
 
 type VaultStore = ReturnType<typeof useVaultStore>;
@@ -233,7 +234,8 @@ export async function hydrateBuffer(
 ): Promise<void> {
   const open = window.__SERAT_BOOT__?.open ?? null;
 
-  if (!open) {
+  // Only a note goes back into the editor (FR-BIN-19), whatever was recorded as last open.
+  if (!open || !isNotePath(open)) {
     // Nothing to restore. Still usable: the editor takes keystrokes and a new note
     // can be written. `note: null` records that the number was taken over an empty
     // buffer, so it is legible as one rather than looking like a dropped read.
