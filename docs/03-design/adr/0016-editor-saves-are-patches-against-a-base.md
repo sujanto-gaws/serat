@@ -1,6 +1,6 @@
 # ADR-0016: Editor saves are patches against a base, and external changes arrive in the same coordinates
 
-**Status:** accepted — code-reviewer approved task #5 (merged at `d0d5300`); these nits folded in afterwards; §2 step 3, §3 and §4 amended from task #33's implementation on 2026-10-20 and after code-reviewer-2's review · **Date:** 2026-09-24 · **Serves:** FR-VLT-03, FR-VLT-05, NFR-REL-01, NFR-CMP-01, C-04, US-06, US-07
+**Status:** accepted — code-reviewer approved task #5 (merged at `d0d5300`); these nits folded in afterwards; §2 step 3, §3 and §4 amended from task #33's implementation on 2026-10-20 and after code-reviewer-2's review; §4 amended on 2026-12-31 (task #390, a vault switch), and §3 (task #391, a refused registration) · **Date:** 2026-09-24 · **Serves:** FR-VLT-03, FR-VLT-05, NFR-REL-01, NFR-CMP-01, C-04, US-06, US-07
 **Extended by ADR-0008 Amendment 1 (P2, task #234):** a view's field write enters an open buffer as a history-recorded change, and holds an arriving `ExternalChange` as a save in flight does (§2, §4)
 **Honours:** ADR-0006 (the document stays text), ADR-0008 (no serialiser in any write path — extended here from view writes to editor saves), ADR-0007 (the wire types are generated)
 
@@ -87,6 +87,30 @@ serat-app records the base bytes and hash of every note open in an editor. When 
 
 **If the edits cover more than half the file**, one whole-document edit is sent, because position is meaningless at that point (§3.3's fallback, kept). "More than half" is measured as `max(bytes removed, bytes added) × 2 > max(base size, other size)`. Removed and added are summed over the hunks' whole lines, each counted with one terminator, before character refinement. Taking the larger of the two sides means a note rewritten from scratch is whole-document whichever version is shorter.
 
+**A refused registration (2026-12-31, task #391; amended the same day after review; NFR-REL-01, FR-EDT-01).** serat-app records a note when the editor calls `note_opened`. That call is refused with `StaleHash` when the file changed after the editor read it, and until now the editor ignored the answer: it showed old text, got no `ExternalChange` for it, and each of its saves was refused. It now registers in steps. **Every decision is made after the last wait and carried out in the same turn, so nothing typed or saved meanwhile is missed.**
+
+1. Call `note_opened` with the buffer's base hash of this moment. Wait for the answer, and then until no save of this buffer is running.
+2. End here if the note is no longer the one in the editor. If the call was accepted, look at the base first, before anything else can end the run:
+   - *it is still the hash that was sent:* the note is registered. Done, also if the editor has become read-only or a conflict is open meanwhile. No later run calls again.
+   - *it has moved:* release the note with `note_closed`, because serat-app counts the opens, and go on as not registered.
+3. End here, not registered, if a refused save, a conflict or a deletion is already being handled (§2, §4), or if the editor is read-only for a vault switch or a closing window.
+4. The base is no longer the hash that was sent: the editor's own save moved it. Go to 1, whatever the answer was. Otherwise, refused with anything but `StaleHash`: end, not registered.
+5. `StaleHash`: read the file, and wait again until no save is running. End as in 2 and 3, and go to 1 if the base has moved. Otherwise:
+   - *the file has the base's hash again:* go to 1;
+   - *nothing unsaved:* apply the difference between the base and the file as §4 applies an external change to a clean buffer, in place and outside the undo history, take the hash that was read as the base, and go to 1;
+   - *something unsaved:* the conflict path of §4, at the hash that was read. The text stays, and the user chooses. serat-app holds no bytes of that base, so there is nothing to ask `request_external_diff` for.
+
+A run calls `note_opened` at most three times, and a failed read ends it. The note then stays editable and is not registered. A new run starts when its base next moves (a save, *Keep mine*, *Take theirs*), when the window gets the focus, or when a refused vault switch gives the editor back. One run at a time for each buffer.
+
+Two consequences for the rest of the app:
+
+- **The read of step 5 counts as a change to the buffer for the shell,** as an answer of `request_external_diff` does (`bufferTouched` in `App.vue`). Otherwise a reopen of the same note whose own read began earlier could install the older text.
+- **A release and repeat counts as one more open in the quick switcher,** because each accepted `note_opened` does. That is accepted: it needs a save to land inside one call, and it moves one note slightly up a list.
+
+**The same look before any conflict.** When `request_external_diff` answers `StaleHash`, the editor waits until no save is running. If `current_hash` is then the buffer's base, the disk equals the base, and that is no conflict. It is handled exactly as the answer "no difference" is today (`resumeAfterDiskMatches`): **the stale block of a refused save is lifted,** unsaved text is scheduled to be saved again, and the message is shown. Then a new run registers the note. Without lifting the block, no later save would go out, and nothing would say so. If the base moved but is another hash, it asks once more with the new base.
+
+*Rejected:* going through `loadNote`, the path that opens a note. It saves first and then installs a text that was read before that save, so a save that goes through would be followed by older text in the editor. It also drops the undo history.
+
 ### 4. The front end applies one of three outcomes
 
 | Buffer state | Outcome |
@@ -97,7 +121,7 @@ serat-app records the base bytes and hash of every note open in an editor. When 
 
 A note deleted on disk while open keeps its buffer and shows a notice; the save command then recreates the file through `write_file` with `base_hash: None`.
 
-**A vault switch does not discard a buffer that is not saved (2026-12-31, task #390; NFR-REL-01, FR-EDT-01).** §2 lets the vault close after the flush or after 2 s. For a switch that is no longer enough. The old vault closes only when the editor has confirmed that its flush saved everything. After a conflict, a deleted note, a refused or failed save, or no answer in 2 s, the switch is refused, the old vault stays open and the buffer is as it was. Closing the window keeps §2's rule. The mechanism is in architecture §3.1.1 item 6, *A vault switch may not lose text*.
+**A vault switch does not discard a buffer that is not saved (2026-12-31, task #390; NFR-REL-01, FR-EDT-01).** §2 lets the vault close after the flush or after 2 s. For a switch that is no longer enough. The old vault closes only when the editor has confirmed that its flush saved everything. After a conflict, a note deleted on disk (with or without typed text, because the buffer may be the only copy), a refused or failed save, or no answer in 2 s, the switch is refused, the old vault stays open and the buffer is as it was. Closing the window keeps §2's rule. The mechanism is in architecture §3.1.1 item 6, *A vault switch may not lose text*.
 
 ## Consequences
 
