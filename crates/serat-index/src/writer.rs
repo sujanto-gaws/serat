@@ -442,6 +442,13 @@ impl IndexWriter for WriterHandle {
 }
 
 impl WriterHandle {
+    /// Queue the writer's stop behind what is queued, without waiting: a close that
+    /// lands in the middle of a producer's work.
+    #[cfg(test)]
+    pub(crate) fn queue_stop(&self) {
+        assert!(self.tx.try_send(Command::Stop).is_ok());
+    }
+
     /// What the held batch failed with, without trying it again.
     pub(crate) fn held_error(&self) -> IndexError {
         lock_held(&self.status)

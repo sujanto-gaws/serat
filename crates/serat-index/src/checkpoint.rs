@@ -459,6 +459,13 @@ impl WalHealth {
         self.round_phase.store(phase.code(), Ordering::Relaxed);
     }
 
+    /// Whether the phase last set is `Flush`, which [`Activity`] reports only inside a
+    /// round's guard, and a catch-up has none.
+    #[cfg(test)]
+    pub(crate) fn last_phase_is_flush(&self) -> bool {
+        self.round_phase.load(Ordering::Relaxed) == RoundPhase::Flush.code()
+    }
+
     /// The writer's WAL hook ran: a commit finished with `frames` in the WAL.
     pub(crate) fn note_commit(&self, frames: i32) {
         // The time first, the frames (which say "a commit is known") with Release.
