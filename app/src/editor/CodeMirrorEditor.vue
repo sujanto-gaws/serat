@@ -12,7 +12,8 @@
       (`codemirrorSetup.ts`);
     - a per-note `EditorBuffer` (ADR-0016 §2) that turns local edits into
       patch-set saves through a mockable `EditorIpcAdapter`, debounced 1s
-      idle / on blur / on unmount, with at most one save in flight;
+      idle, at most 2 s after the oldest unsent change (#374) / on blur / on unmount, with at most one
+      save in flight;
     - split-preview mode (FR-EDT-10): `livePreview: false` turns off the
       reveal rule (source stays fully raw, `mono-source` throughout — no
       hide/reveal in this mode, which is the point of the fallback) and
@@ -65,6 +66,9 @@ import { defaultEditorIpc, type EditorIpcAdapter } from "@/ipc/editorAdapter";
  * "Saves are triggered by 1 s of idle, by blur, by closing the note and by
  * the save command." */
 const AUTOSAVE_IDLE_MS = 1000;
+/** The longest a change waits to be sent while typing goes on (#374, NFR-REL-01): a kill loses at most this
+ * much typing, plus the time of a save already running. */
+const AUTOSAVE_MAX_AGE_MS = 2000;
 
 /** How long a transient notice (confirmation, "disk matches again") stays up. */
 const NOTICE_MS = 3000;
@@ -121,6 +125,8 @@ const host = ref<HTMLDivElement | null>(null);
 let view: EditorView | null = null;
 let buffer: EditorBuffer | null = null;
 let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
+/** Runs from the oldest change no save has taken yet; never restarted by a later one. */
+let maxAgeTimer: ReturnType<typeof setTimeout> | null = null;
 
 const revealCompartment = new Compartment();
 /** Live-preview-only extensions: the inline reveal rule and block widgets. Split
@@ -551,10 +557,7 @@ async function onClosing(closing: AppClosing): Promise<void> {
   freeze(); // from here to the adoption nothing typed could be saved (#151)
 
   try {
-    if (autosaveTimer) {
-      clearTimeout(autosaveTimer);
-      autosaveTimer = null;
-    }
+    cancelSaveTimers();
     const b = buffer;
     if (b && !deleted.value) {
       // Awaits an in-flight save, then issues the coalesced remainder. A StaleHash, a refusal or an
@@ -585,6 +588,30 @@ function scheduleAutosave(): void {
   autosaveTimer = setTimeout(() => {
     void performSave();
   }, AUTOSAVE_IDLE_MS);
+  if (maxAgeTimer === null) {
+    maxAgeTimer = setTimeout(() => {
+      maxAgeTimer = null;
+      if (maySaveByAge()) void performSave(); // while one is running this queues the next behind it
+    }, AUTOSAVE_MAX_AGE_MS);
+  }
+}
+
+/** Text that cannot be saved as things are is not retried on a clock: a refused save (until one goes
+ * through or the buffer is reconciled; an `io` failure is not a refusal) and an open conflict keep the behaviour they have with the idle save
+ * alone. A deleted note is `performSave`'s own refusal, and a closing vault's editor is read-only. */
+function maySaveByAge(): boolean {
+  return conflict.value === null && (buffer?.maySaveByAge ?? false);
+}
+
+function cancelMaxAge(): void {
+  if (maxAgeTimer) clearTimeout(maxAgeTimer);
+  maxAgeTimer = null;
+}
+
+function cancelSaveTimers(): void {
+  if (autosaveTimer) clearTimeout(autosaveTimer);
+  autosaveTimer = null;
+  cancelMaxAge();
 }
 
 const resolver = new LinkResolver(props.linkIpc);
@@ -740,10 +767,7 @@ async function unsafeToClose(): Promise<string | null> {
   if (conflict.value !== null || deleted.value) return refusal();
   if (buffer.isDirty) {
     // A pending autosave is not a reason to refuse: save now, refuse only if that fails.
-    if (autosaveTimer) {
-      clearTimeout(autosaveTimer);
-      autosaveTimer = null;
-    }
+    cancelSaveTimers();
     await performSave().catch(() => null);
     markDirty();
   }
@@ -867,7 +891,7 @@ onBeforeUnmount(() => {
   unlistenExternal = null;
   unlistenClosing?.();
   unlistenClosing = null;
-  if (autosaveTimer) clearTimeout(autosaveTimer);
+  cancelSaveTimers();
   void performSave();
   unlistenFonts?.();
   unlistenFonts = null;
@@ -927,10 +951,7 @@ function replaceState(text: string): void {
 async function loadNote(text: string, path: string, baseHash: string): Promise<boolean> {
   if (!view) return false;
   const token = ++loadToken;
-  if (autosaveTimer) {
-    clearTimeout(autosaveTimer);
-    autosaveTimer = null;
-  }
+  cancelSaveTimers();
   if (buffer) {
     const old = buffer;
     const clean = await old.flush(props.ipc);
@@ -939,7 +960,12 @@ async function loadNote(text: string, path: string, baseHash: string): Promise<b
     if (!clean) return false;
     void props.ipc.noteClosed({ path: old.path, base_hash: old.baseHash }).catch(() => undefined);
   }
-  buffer = new EditorBuffer(path, text, baseHash);
+  const next = new EditorBuffer(path, text, baseHash);
+  // The old note's buffer keeps its own: its saves say nothing about this one's changes.
+  next.onSend = () => {
+    if (buffer === next) cancelMaxAge();
+  };
+  buffer = next;
   bufferVaultId = props.vaultId ?? null;
   held = [];
   conflict.value = null;
@@ -964,10 +990,7 @@ async function loadNote(text: string, path: string, baseHash: string): Promise<b
 function closeNote(): void {
   if (!view || !buffer) return;
   ++loadToken; // supersede any in-flight loadNote
-  if (autosaveTimer) {
-    clearTimeout(autosaveTimer);
-    autosaveTimer = null;
-  }
+  cancelSaveTimers();
   buffer = null;
   bufferVaultId = null;
   frozen = false; // the placeholder is read-only anyway; the next loadNote starts editable
