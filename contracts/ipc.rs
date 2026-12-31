@@ -312,7 +312,7 @@ pub struct FileWritten {
 }
 
 /// The extraction queue's state (task #294).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum ExtractionStatus {
@@ -322,6 +322,11 @@ pub enum ExtractionStatus {
     Off {
         /// Why.
         reason: ExtractionReason,
+        /// What could not be applied, in the system's words, for showing beside the
+        /// reason (task #258). Nothing of the vault is in it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        detail: Option<String>,
     },
     /// This installation cannot extract.
     Unavailable {

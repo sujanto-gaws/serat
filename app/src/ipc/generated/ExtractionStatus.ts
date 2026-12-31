@@ -8,7 +8,12 @@ export type ExtractionStatus = { "state": "on" } | { "state": "off",
 /**
  * Why.
  */
-reason: ExtractionReason, } | { "state": "unavailable", 
+reason: ExtractionReason, 
+/**
+ * What could not be applied, in the system's words, for showing beside the
+ * reason (task #258). Nothing of the vault is in it.
+ */
+detail?: string, } | { "state": "unavailable", 
 /**
  * Why.
  */

@@ -142,14 +142,14 @@ struct App {
 impl App {
     fn wait_extraction(&self, want: ExtractionStatus) {
         wait_until(&format!("extraction {want:?}"), || {
-            self.state.index_status().extraction == Some(want)
+            self.state.index_status().extraction.as_ref() == Some(&want)
         });
         wait_until("the event", || {
             self.seen
                 .lock()
                 .expect("log")
                 .iter()
-                .any(|status| status.extraction == Some(want))
+                .any(|status| status.extraction.as_ref() == Some(&want))
         });
     }
 }
@@ -266,6 +266,8 @@ fn a_platform_that_cannot_confine_a_worker_is_reported_off() {
     let app = rig.open(rig.workers("unconfinable"));
     app.wait_extraction(ExtractionStatus::Off {
         reason: ExtractionReason::ConfinementUnavailable,
+        // The stand-in worker says no more than the kind.
+        detail: None,
     });
     assert_eq!(rig.asset("a.pdf").expect("row").0, "pending");
     app.state.close_vault();
