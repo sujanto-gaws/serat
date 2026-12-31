@@ -727,9 +727,11 @@ pub fn run(startup: Arc<Startup>, boot: Boot) -> Result<ExitCode, Box<dyn std::e
             commands::request_external_diff,
             commands::rebase_buffer,
             commands::flush_ack,
+            commands::retry_index,
             commands::asset_info,
             commands::read_asset_range,
             commands::not_local_list,
+            commands::unread_notes_list,
             commands::hydrate,
             commands::hydrate_cancel,
         ])
@@ -2347,6 +2349,10 @@ mod tests {
     impl index::IndexOpen for ShallowQueue {
         fn install_commit_observer(&mut self, observer: serat_index::CommitObserver) {
             let _ = observer;
+        }
+
+        fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
+            let _ = folder;
         }
 
         fn open(

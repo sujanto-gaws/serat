@@ -60,12 +60,16 @@ describe("SettingsNotice", () => {
   });
 
   it("lets go of what placed the panel when dismissed with the panel open (#407)", async () => {
-    const observer = { observe: vi.fn(), disconnect: vi.fn() };
+    // One entry an observer made: the panel is watched for its place and for its overflow (#417).
+    const observers: Array<{ observe: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> }> = [];
     vi.stubGlobal(
       "ResizeObserver",
       class {
-        observe = observer.observe;
-        disconnect = observer.disconnect;
+        observe = vi.fn();
+        disconnect = vi.fn();
+        constructor() {
+          observers.push(this);
+        }
       },
     );
     const added = vi.spyOn(window, "addEventListener");
@@ -75,13 +79,14 @@ describe("SettingsNotice", () => {
     const wrapper = mount(SettingsNotice, { props: { problems: two }, attachTo: strip });
     await wrapper.find(at("settings-problems")).trigger("click");
     const placed = added.mock.calls.find(([type]) => type === "resize")![1];
-    expect(observer.observe).toHaveBeenCalledWith(strip);
+    expect(observers.some((o) => o.observe.mock.calls.some(([target]) => target === strip))).toBe(true);
+    expect(observers).toHaveLength(2);
 
     removed.mockClear(); // opening lets go of an earlier placement first, which is not what is asked about
     await wrapper.find(at("settings-dismiss")).trigger("click");
     await flushPromises();
     expect(removed).toHaveBeenCalledWith("resize", placed);
-    expect(observer.disconnect).toHaveBeenCalledOnce();
+    for (const o of observers) expect(o.disconnect).toHaveBeenCalledOnce();
     wrapper.unmount();
   });
 });

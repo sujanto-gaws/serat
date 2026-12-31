@@ -69,7 +69,7 @@ This table is a subset of the single authoritative binding set in `components.md
 
 ## Responsive rules
 
-- In the collapsed/flyover context pane (< `breakpoint-narrow`), the backlinks section is reachable via the same flyover and keeps the same layout, just narrower — excerpts wrap rather than truncate, since a truncated quoted sentence is worse than a two-line one.
+- In the collapsed/flyover context pane (< `breakpoint-narrow`), the backlinks section is reachable via the same flyover (the `Context` button, or `Cmd/Ctrl+3`; opening an entry closes it: components.md, *Side panes in a small window*) and keeps the same layout, just narrower — excerpts wrap rather than truncate, since a truncated quoted sentence is worse than a two-line one.
 
 ## Accessibility
 

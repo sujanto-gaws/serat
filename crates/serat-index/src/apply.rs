@@ -21,7 +21,8 @@
 use rusqlite::{OptionalExtension, Transaction, params};
 use serat_core::{
     Block, BlockKind, ContentHash, Field, FieldOwner, FieldSource, FieldValue, IndexError, IndexOp,
-    Link, LinkKind, NoteKind, NoteMeta, ParsedNote, ScalarKind, Task, VaultPath, fold_case,
+    Link, LinkKind, NoteKind, NoteMeta, ParsedNote, ScalarKind, Task, UnreadReason, VaultPath,
+    fold_case,
 };
 
 use crate::extraction::{GROUP_BLOCKS, GROUP_BYTES, Key, Write};
@@ -51,8 +52,21 @@ pub(crate) fn apply(
     types: &mut Registry,
 ) -> Result<Applied, IndexError> {
     match op {
-        IndexOp::UpsertNote { meta, parsed } => {
-            upsert_note(tx, meta, &meta.hash.to_hex(), parsed, bulk_load, types)?;
+        IndexOp::UpsertNote {
+            meta,
+            parsed,
+            unread,
+        } => {
+            let state = ReadState::Read(*unread);
+            upsert_note(
+                tx,
+                meta,
+                &meta.hash.to_hex(),
+                state,
+                parsed,
+                bulk_load,
+                types,
+            )?;
             Ok(Applied {
                 notes: 1,
                 removed: 0,
@@ -86,10 +100,35 @@ pub(crate) fn apply(
                         title: Some(path.stem().to_owned()),
                         ..ParsedNote::default()
                     };
-                    upsert_note(tx, &meta, NOT_LOCAL_HASH, &parsed, bulk_load, types)?;
+                    let state = ReadState::NotLocal;
+                    upsert_note(tx, &meta, NO_HASH, state, &parsed, bulk_load, types)?;
                 }
-                NoteKind::Asset => upsert_asset(tx, &meta, NOT_LOCAL_HASH, bulk_load, types)?,
+                NoteKind::Asset => upsert_asset(tx, &meta, NO_HASH, bulk_load, types)?,
             }
+            Ok(Applied {
+                notes: 1,
+                removed: 0,
+            })
+        }
+        IndexOp::UpsertNotReadable {
+            path,
+            size,
+            mtime_ms,
+        } => {
+            // As above, the hash in `meta` is unused: the row stores ''.
+            let meta = NoteMeta {
+                path: path.clone(),
+                hash: ContentHash::from_bytes([0; 32]),
+                kind: NoteKind::Note,
+                size: *size,
+                mtime_ms: *mtime_ms,
+            };
+            let parsed = ParsedNote {
+                title: Some(path.stem().to_owned()),
+                ..ParsedNote::default()
+            };
+            let state = ReadState::Read(Some(UnreadReason::NotReadable));
+            upsert_note(tx, &meta, NO_HASH, state, &parsed, bulk_load, types)?;
             Ok(Applied {
                 notes: 1,
                 removed: 0,
@@ -130,9 +169,18 @@ pub(crate) fn apply(
     }
 }
 
-/// `notes.hash` of a row whose file is not stored locally; the schema's CHECK ties it
-/// to `local = 0`, and both inserts derive one from the other.
-const NOT_LOCAL_HASH: &str = "";
+/// `notes.hash` of a row whose file was never read: it is not stored locally, or the
+/// disk refused it. The schema's CHECK ties it to `local = 0` or `not_readable`.
+const NO_HASH: &str = "";
+
+/// What a note's row says of its file: `notes.local` and `notes.unread_reason`.
+#[derive(Debug, Clone, Copy)]
+enum ReadState {
+    /// Stored on this machine, and why its text is not indexed, if it is not.
+    Read(Option<UnreadReason>),
+    /// Online only, so not tried.
+    NotLocal,
+}
 
 /// `notes.size` from the walk's size; saturating, since a file past `i64::MAX` bytes is
 /// not a case to represent, only to survive.
@@ -168,6 +216,7 @@ fn upsert_note(
     tx: &Transaction<'_>,
     meta: &NoteMeta,
     hash: &str,
+    state: ReadState,
     parsed: &ParsedNote,
     bulk_load: bool,
     types: &mut Registry,
@@ -182,8 +231,9 @@ fn upsert_note(
 
     tx.prepare_cached(
         "INSERT INTO notes (path, file_name, path_fold, file_name_fold,
-                            title, type, kind, mtime, size, hash, word_count, local)
-         VALUES (?1, ?2, ?8, ?9, ?3, ?4, 'note', ?5, ?10, ?6, ?7, ?6 <> '')",
+                            title, type, kind, mtime, size, hash, word_count, local,
+                            unread_reason)
+         VALUES (?1, ?2, ?8, ?9, ?3, ?4, 'note', ?5, ?10, ?6, ?7, ?11, ?12)",
     )
     .map_err(sqlite)?
     .execute(params![
@@ -201,6 +251,11 @@ fn upsert_note(
         fold_case(meta.path.as_str()),
         fold_case(meta.path.file_name()),
         size_column(meta),
+        matches!(state, ReadState::Read(_)),
+        match state {
+            ReadState::Read(unread) => unread.map(UnreadReason::as_str),
+            ReadState::NotLocal => None,
+        },
     ])
     .map_err(sqlite)?;
     let note_id = tx.last_insert_rowid();
@@ -223,6 +278,19 @@ fn upsert_note(
     let mut block_ids = Vec::with_capacity(parsed.blocks.len());
     for block in &parsed.blocks {
         block_ids.push(insert_block(tx, note_id, block)?);
+    }
+    // The frontmatter's values, after the last body block so that no body block's
+    // `ord` moves (#380). Fields and links of the frontmatter name no block.
+    if let Some(properties) = &parsed.properties {
+        let block = Block {
+            ord: parsed.blocks.iter().map(|b| b.ord + 1).max().unwrap_or(0),
+            kind: BlockKind::Frontmatter,
+            range: properties.range,
+            text: properties.text.clone(),
+            heading_path: Vec::new(),
+            block_ref: None,
+        };
+        insert_block(tx, note_id, &block)?;
     }
     let id_of = |ord: Option<u32>| -> Option<i64> {
         ord.and_then(|ord| block_ids.get(ord as usize).copied().flatten())
@@ -249,6 +317,18 @@ fn upsert_note(
             types.kind(parsed.note_type.as_deref(), &field.key)
         };
         insert_field(tx, note_id, block_id, field, declared)?;
+    }
+    // The keys a type could declare whose values were not read (#379).
+    for refusal in &parsed.refused {
+        let Some(key) = refusal.declarable_key() else {
+            continue;
+        };
+        tx.prepare_cached(
+            "INSERT OR IGNORE INTO fields_refused (note_id, key, reason) VALUES (?1, ?2, ?3)",
+        )
+        .map_err(sqlite)?
+        .execute(params![note_id, key, refusal.reason.name()])
+        .map_err(sqlite)?;
     }
     let frontmatter_fields: Vec<&Field> = parsed
         .fields
@@ -809,10 +889,9 @@ fn insert_block(
 
 /// The `blocks.kind` value for a parsed block, if the schema has one.
 ///
-/// `blocks.kind` is a CHECK constraint over seven values and the parser can produce
-/// three more: frontmatter, thematic breaks and raw HTML. Frontmatter and rules are
-/// correctly absent — frontmatter's content is indexed as fields, and a rule has no
-/// text anyone can search for.
+/// `blocks.kind` is a CHECK constraint, and two kinds the parser can produce are not
+/// in it: thematic breaks and raw HTML. A rule has no text anyone can search for.
+/// The `frontmatter` row is made from [`ParsedNote::properties`] (#380).
 ///
 /// **HTML is a real gap.** A raw HTML block holds text people search for — a pasted
 /// table, an embedded callout — and dropping it costs those full-text hits, which
@@ -830,7 +909,8 @@ fn block_kind(kind: &BlockKind) -> Option<&'static str> {
         BlockKind::Code { .. } => Some("code"),
         BlockKind::Quote => Some("quote"),
         BlockKind::Table => Some("table"),
-        BlockKind::Frontmatter | BlockKind::Rule | BlockKind::Html => None,
+        BlockKind::Frontmatter => Some("frontmatter"),
+        BlockKind::Rule | BlockKind::Html => None,
     }
 }
 
@@ -987,8 +1067,8 @@ fn insert_task(
         due,
         owner,
         est,
-        task.marker_range.start as i64,
-        task.marker_range.end as i64,
+        task.marker_range.map(|range| range.start as i64),
+        task.marker_range.map(|range| range.end as i64),
     ])
     .map_err(sqlite)?;
     Ok(())
@@ -1149,7 +1229,7 @@ mod tests {
             marker: ' ',
             text: "ship it".to_owned(),
             range: ByteRange::new(0, 13),
-            marker_range,
+            marker_range: Some(marker_range),
         }
     }
 
@@ -1212,6 +1292,7 @@ mod tests {
             &tx,
             &meta_a,
             &meta_a.hash.to_hex(),
+            ReadState::Read(None),
             &parsed_a,
             true,
             &mut Registry::default(),
@@ -1221,6 +1302,7 @@ mod tests {
             &tx,
             &meta_b,
             &meta_b.hash.to_hex(),
+            ReadState::Read(None),
             &parsed_b,
             true,
             &mut Registry::default(),
@@ -1240,6 +1322,7 @@ mod tests {
             &tx,
             &meta_c,
             &meta_c.hash.to_hex(),
+            ReadState::Read(None),
             &parsed_c,
             false,
             &mut Registry::default(),
@@ -1249,6 +1332,7 @@ mod tests {
             &tx,
             &meta_d,
             &meta_d.hash.to_hex(),
+            ReadState::Read(None),
             &parsed_d,
             false,
             &mut Registry::default(),
@@ -1275,6 +1359,7 @@ mod tests {
             &tx,
             &meta,
             &meta.hash.to_hex(),
+            ReadState::Read(None),
             &parsed,
             false,
             &mut Registry::default(),
@@ -1289,6 +1374,35 @@ mod tests {
             )
             .expect("row");
         assert_eq!((start, end), (6, 7));
+    }
+
+    /// A box the parser could not place is stored as no range, not as a guess (#401).
+    #[test]
+    fn a_task_without_a_marker_range_stores_none() {
+        let conn = open_in_memory().expect("open");
+        bootstrap(&conn).expect("bootstrap");
+        let tx = conn.unchecked_transaction().expect("tx");
+
+        let mut unplaced = task(0, ByteRange::new(6, 7));
+        unplaced.marker_range = None;
+        let (meta, parsed) = note(Vec::new(), vec![unplaced]);
+        upsert_note(
+            &tx,
+            &meta,
+            &meta.hash.to_hex(),
+            ReadState::Read(None),
+            &parsed,
+            false,
+            &mut Registry::default(),
+        )
+        .expect("upsert");
+
+        let range: (Option<i64>, Option<i64>) = tx
+            .query_row("SELECT byte_start, byte_end FROM tasks", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .expect("row");
+        assert_eq!(range, (None, None));
     }
 
     #[test]
@@ -1310,6 +1424,7 @@ mod tests {
             &tx,
             &meta,
             &meta.hash.to_hex(),
+            ReadState::Read(None),
             &parsed,
             false,
             &mut Registry::default(),
@@ -1342,6 +1457,7 @@ mod tests {
             &tx,
             &meta,
             &meta.hash.to_hex(),
+            ReadState::Read(None),
             &parsed,
             false,
             &mut Registry::default(),
@@ -1369,6 +1485,7 @@ mod tests {
             &tx,
             &meta,
             &meta.hash.to_hex(),
+            ReadState::Read(None),
             &parsed,
             false,
             &mut Registry::default(),
@@ -1402,6 +1519,7 @@ mod tests {
             &tx,
             &meta,
             &meta.hash.to_hex(),
+            ReadState::Read(None),
             &parsed,
             false,
             &mut Registry::default(),
@@ -1456,6 +1574,7 @@ mod tests {
             &tx,
             &meta,
             &meta.hash.to_hex(),
+            ReadState::Read(None),
             &parsed,
             false,
             &mut Registry::default(),
@@ -1514,6 +1633,7 @@ mod tests {
             &tx,
             &meta,
             &meta.hash.to_hex(),
+            ReadState::Read(None),
             &parsed,
             false,
             &mut Registry::default(),
@@ -1558,6 +1678,7 @@ mod tests {
             &tx,
             &meta,
             &meta.hash.to_hex(),
+            ReadState::Read(None),
             &parsed,
             false,
             &mut Registry::default(),
@@ -1597,10 +1718,12 @@ mod tests {
             IndexOp::UpsertNote {
                 meta,
                 parsed: Box::new(parsed),
+                unread: None,
             },
             IndexOp::UpsertNote {
                 meta: note_named("other.md", Vec::new()).0,
                 parsed: Box::default(),
+                unread: None,
             },
         ] {
             apply(&tx, &op, false, &mut Registry::default()).expect("apply");

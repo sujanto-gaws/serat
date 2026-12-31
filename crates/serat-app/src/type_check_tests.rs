@@ -239,7 +239,10 @@ fn a_type_being_recoerced_is_updating_and_the_registry_still_answers() {
         ("a.md", "---\ntype: project\nstatus: later\n---\n"),
     ]);
     assert_eq!(open.warnings("a.md").total, 1);
-    // What the writer leaves while it re-coerces; it is idle, so the mark stays.
+    // The writer finishes whatever is marked when it first gets to it, which may be
+    // after `Ready`. A flush is answered after that (#431).
+    wait_until("the writer", || open.state.flush_index_for_bench());
+    // What the writer leaves while it re-coerces; it is now idle, so the mark stays.
     Connection::open(open.database())
         .expect("db")
         .execute("INSERT INTO types_stale (name) VALUES ('project')", [])
@@ -259,6 +262,10 @@ fn before_the_index_is_ready_both_report_the_state() {
 
         fn open(&mut self, _: &Path, _: &Path, _: &dyn Fn(IndexState)) {
             std::thread::sleep(Duration::from_secs(5));
+        }
+
+        fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
+            let _ = folder;
         }
     }
     let dir = vault(&[("a.md", "a\n")]);
@@ -296,9 +303,9 @@ fn warning_bytes(warnings: &[TypeWarning]) -> usize {
             64 + match warning {
                 TypeWarning::NotCoercible { field, value, .. }
                 | TypeWarning::NotInValues { field, value } => field.len() + value.len(),
-                TypeWarning::Missing { field } | TypeWarning::SeveralValues { field, .. } => {
-                    field.len()
-                }
+                TypeWarning::Missing { field }
+                | TypeWarning::Unreadable { field, .. }
+                | TypeWarning::SeveralValues { field, .. } => field.len(),
                 TypeWarning::TypeCase { written, declared } => written.len() + declared.len(),
             }
         })

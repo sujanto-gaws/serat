@@ -207,6 +207,7 @@ impl Arm {
             .submit(IndexOp::UpsertNote {
                 meta: loaded.meta,
                 parsed: Box::new(parsed),
+                unread: None,
             })
             .map_err(text)?;
         let submitted = Instant::now();

@@ -63,6 +63,7 @@ describe("the status strip when crowded", () => {
     expect(panels.map((panel) => panel.file).sort()).toEqual([
       "extraction/ExtractionNotice.vue",
       "hydrate/NotLocalFiles.vue",
+      "index/IndexUnavailable.vue",
       "refused/RefusedNames.vue",
       "save/SaveFailureNotice.vue",
       "settings/SettingsNotice.vue",
@@ -71,11 +72,13 @@ describe("the status strip when crowded", () => {
   });
 
   it("every button in it has the 24px hit target", () => {
-    // The footer's own buttons, and in each component those outside its panel (the panel comes after them).
-    const buttons = [FOOTER, ...STRIP.map((file) => template(file).split(/<div\b/)[0])].flatMap((markup) =>
+    // The footer's own buttons, and in each component those outside its panel, before it or after.
+    const outside = (markup: string) =>
+      markup.includes("<div") ? markup.split(/<div\b/)[0] + markup.slice(markup.lastIndexOf("</div>")) : markup;
+    const buttons = [FOOTER, ...STRIP.map((file) => outside(template(file)))].flatMap((markup) =>
       tags(markup).filter((tag) => tag.name === "button"),
     );
-    expect(buttons).toHaveLength(8);
+    expect(buttons).toHaveLength(10);
     for (const button of buttons) expect(button.classes, button.attributes).toContain("strip-button");
     expect(rule(".statusbar button.strip-button")).toContain("min-height: 24px;");
     expect(rule(".statusbar button.strip-button")).toContain("min-width: 24px;");

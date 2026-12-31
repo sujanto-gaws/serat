@@ -21,9 +21,9 @@ use crate::ipc::{
     IndexRead, IndexStatus, IpcError, LinkResolution, MarkTreeArgs, NotLocalList, NotLocalListArgs,
     NoteAnchors, NoteBufferArgs, NotePathArgs, NoteWarnings, OpenVaultArgs, Patch, QueryAnswer,
     QueryArgs, ReadAssetRangeArgs, ReadFileArgs, RebaseBufferArgs, RefusedName, ResolveLinksArgs,
-    SavePatchArgs, SearchArgs, SearchOutcome, SetKeybindingArgs, SetLivePreviewArgs,
-    SetUiThemeArgs, SwitcherQueryArgs, SwitcherResults, TreeMessage, TypeRegistry, UiSettings,
-    VaultOpened, WriteFileArgs,
+    RetryIndexArgs, SavePatchArgs, SearchArgs, SearchOutcome, SetKeybindingArgs,
+    SetLivePreviewArgs, SetUiThemeArgs, SwitcherQueryArgs, SwitcherResults, TreeMessage,
+    TypeRegistry, UiSettings, UnreadNotesList, UnreadNotesListArgs, VaultOpened, WriteFileArgs,
 };
 use crate::offload;
 use crate::startup;
@@ -394,6 +394,21 @@ pub async fn save_patch(
     state.save_patch_off_thread(args).await
 }
 
+/// `retry_index(args) -> Result<(), IpcError>`
+///
+/// Try an unavailable index again inside the open vault (task #394).
+///
+/// # Errors
+///
+/// As [`AppState::retry_index`].
+#[tauri::command]
+pub async fn retry_index(
+    state: State<'_, Arc<AppState>>,
+    args: RetryIndexArgs,
+) -> Result<(), IpcError> {
+    state.retry_index_off_thread(args).await
+}
+
 /// `flush_ack(args)`: the editor has submitted what it had pending; ends the bounded
 /// wait before the vault closes (NFR-REL-01). Never fails.
 #[tauri::command]
@@ -546,6 +561,19 @@ pub async fn not_local_list(
     args: NotLocalListArgs,
 ) -> Result<IndexRead<NotLocalList>, IpcError> {
     state.not_local_list_off_thread(args).await
+}
+
+/// `unread_notes_list(args) -> Result<IndexRead<UnreadNotesList>, IpcError>`
+///
+/// # Errors
+///
+/// As [`AppState::unread_notes_list`].
+#[tauri::command]
+pub async fn unread_notes_list(
+    state: State<'_, Arc<AppState>>,
+    args: UnreadNotesListArgs,
+) -> Result<IndexRead<UnreadNotesList>, IpcError> {
+    state.unread_notes_list_off_thread(args).await
 }
 
 /// `hydrate(args) -> Result<Hydrated, IpcError>`

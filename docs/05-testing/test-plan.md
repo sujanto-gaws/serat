@@ -626,6 +626,14 @@ The chain in two halves joined by one committed file. `crates/serat-app/tests/se
 
 Not covered by these: a real webview (jsdom; pdf.js is a stand-in, so the PDF's page is the viewer's page field, not drawn pixels); the Tauri `invoke` layer and its ACL (the answers are `serde_json` of the command's result, as Tauri encodes it, but did not pass through it); Windows and macOS extraction; the 50 ms limit running out by itself (TC-201 runs a copy of the same steps with a limit of zero, not `AppState::search`); formats other than PDF have no viewer yet, so "opens at" means the pane names the place.
 
+### Trying an unavailable index again (task #394)
+
+| Test ID | Verifies | Where |
+|---|---|---|
+| TC-209 | FR-VLT-04, NFR-REL-01, NFR-REL-02: `retry_index` ends an unavailable index inside the open vault (same id, no `vault://opened`, the registered note kept, one `index://changed` after `Ready`), with what changed meanwhile found, extraction running, the watch started again, and one actor for two presses | `crates/serat-app/src/state/retry_tests.rs` |
+| TC-210 | NFR-REL-01, architecture §3.4: no index is made in another folder, or none, at the vault's path: at an open, at a try, during the wait for the lock, and once the lock is taken. The last is made by a rename and runs on Unix only | the same file; a vault with no identity to compare: `crates/serat-vault/src/identity.rs` |
+| TC-211 | NFR-REL-01: a rebuild or open that failed leaves no lock, reader or file handle behind, and one refused under the lock touches no index file | `crates/serat-index/src/release_tests.rs` |
+
 ### A change the index cannot store (task #423): TC-212 to TC-245, and TC-263
 
 The ruling is `architecture.md` §3.1.2 *A change the index cannot store* (ADR-0003, ADR-0015). **None of these is built.** Levels: unit and integration, `cargo test`. Common preconditions: a made-up vault in a temporary folder, rebuilt into an index; no wait on real time where a hook or a moved clock can stand in for it. TC-212 to TC-214, TC-223 to TC-225 and TC-263 also need version 20's `unread_reason`, which is not on `main` yet. Hooks and the movable clock that a row names do not exist yet.

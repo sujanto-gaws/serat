@@ -18,6 +18,8 @@ import type { Hydrated } from "./generated/Hydrated";
 import type { HydrationProgress } from "./generated/HydrationProgress";
 import type { NotLocalList } from "./generated/NotLocalList";
 import type { NotLocalListArgs } from "./generated/NotLocalListArgs";
+import type { UnreadNotesList } from "./generated/UnreadNotesList";
+import type { UnreadNotesListArgs } from "./generated/UnreadNotesListArgs";
 import type { ReadAssetRangeArgs } from "./generated/ReadAssetRangeArgs";
 import type { Backlink } from "./generated/Backlink";
 import type { ExternalChange } from "./generated/ExternalChange";
@@ -47,6 +49,7 @@ import type { NoteAnchors } from "./generated/NoteAnchors";
 import type { NotePathArgs } from "./generated/NotePathArgs";
 import type { ResolveLinksArgs } from "./generated/ResolveLinksArgs";
 import type { RefusedName } from "./generated/RefusedName";
+import type { RetryIndexArgs } from "./generated/RetryIndexArgs";
 import type { SearchArgs } from "./generated/SearchArgs";
 import type { SearchOutcome } from "./generated/SearchOutcome";
 import type { SetKeybindingArgs } from "./generated/SetKeybindingArgs";
@@ -180,6 +183,11 @@ export function assetInfo(args: AssetArgs): Promise<AssetInfo> {
  */
 export function readAssetRange(args: ReadAssetRangeArgs): Promise<ArrayBuffer> {
   return invoke("read_asset_range", { args });
+}
+
+/** `unread_notes_list`: the notes behind `IndexStatus.unread_notes` (#402, US-05). */
+export function unreadNotesList(args: UnreadNotesListArgs): Promise<IndexRead<UnreadNotesList>> {
+  return invoke("unread_notes_list", { args });
 }
 
 /** `not_local_list`: the files behind `IndexStatus.not_local` (FR-VLT-12). */
@@ -356,6 +364,15 @@ export function requestExternalDiff(args: NoteBufferArgs): Promise<ExternalChang
 /** `rebase_buffer`: *Keep mine* — patches from the disk text to the buffer, in disk coordinates. */
 export function rebaseBuffer(args: RebaseBufferArgs): Promise<Patch[]> {
   return invoke("rebase_buffer", { args });
+}
+
+/**
+ * `retry_index`: try an unavailable index again inside the open vault (#394). Resolves
+ * once the try has started, or if there was nothing to do; how it ends arrives on
+ * `index://status`, `opening` first. Rejects only with `vault_not_found`.
+ */
+export function retryIndex(args: RetryIndexArgs): Promise<void> {
+  return invoke("retry_index", { args });
 }
 
 /**

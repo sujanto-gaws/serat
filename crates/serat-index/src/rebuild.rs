@@ -79,7 +79,9 @@ pub struct RebuildReport {
     /// which is the whole point of the actor, plus the untimed bootstrap and
     /// bulk-load-open steps around them.
     pub write_fts: Duration,
-    /// Files the source refused to read. Not a failure: a file deleted while the
+    /// Files that got no row because the source would not give them: a binary it could
+    /// not read, or any file gone since the walk (a note the disk refuses gets a row,
+    /// task #404). Not a failure: a file deleted while the
     /// rebuild was walking is ordinary, and one unreadable file must not stop a vault
     /// indexing (design goal 5).
     pub skipped: usize,
@@ -225,7 +227,7 @@ fn remove_once(victim: &Path) -> Result<(), IndexError> {
 }
 
 #[cfg(any(test, feature = "test-hooks"))]
-pub use hold::{Held, hold_against_removal};
+pub use hold::{Held, hold_against_removal, refuse_builds};
 
 /// What a program outside this process does on Windows by holding a file open, on every
 /// platform.
@@ -263,6 +265,13 @@ mod hold {
         held().insert(key(file));
         Held(key(file))
     }
+
+    /// Stands for a build that fails: no database can be made at `db` until this drops
+    /// (task #394).
+    #[must_use]
+    pub fn refuse_builds(db: &Path) -> Held {
+        hold_against_removal(&db.with_file_name("build.refused"))
+    }
 }
 
 /// [`rebuild_locked`] once the old files are gone.
@@ -279,6 +288,13 @@ pub(crate) fn build_locked(
         std::fs::create_dir_all(parent).map_err(|err| IndexError::Corrupt {
             message: format!("could not create {}: {err}", parent.display()),
         })?;
+    }
+
+    #[cfg(any(test, feature = "test-hooks"))]
+    if hold::is_held(&path.with_file_name("build.refused")) {
+        return Err(IndexError::Corrupt {
+            message: "a test refuses this build".to_owned(),
+        });
     }
 
     let conn = schema::open(&path)?;
@@ -446,6 +462,16 @@ fn index_one(
                 mtime_ms,
                 ..
             }) => (path_only(path, note_kind, size, mtime_ms), Duration::ZERO),
+            // The disk refused a note the walk listed: a row by name only, so that
+            // the vault's account of itself holds it (#404). A binary stays without.
+            Err(VaultError::Io { .. }) if entry.kind == NoteKind::Note => (
+                IndexOp::UpsertNotReadable {
+                    path: path.clone(),
+                    size: entry.size,
+                    mtime_ms: entry.mtime_ms,
+                },
+                Duration::ZERO,
+            ),
             Err(_) => return Err(Skip),
         }
     };

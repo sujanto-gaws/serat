@@ -336,9 +336,11 @@ mod tests {
             "request_external_diff",
             "rebase_buffer",
             "flush_ack",
+            "retry_index",
             "asset_info",
             "read_asset_range",
             "not_local_list",
+            "unread_notes_list",
             "hydrate",
             "hydrate_cancel",
         ]

@@ -8,13 +8,16 @@
   - Snippets are split on the match delimiters into text nodes; never innerHTML.
   - A hit in a sidecar or in a binary's extracted text says where it is (FR-NAV-08, FR-BIN-06).
   - The results of a search that ran say how many online-only files it did not look inside
-    (unread-notes.md, *Search and online-only files*; US-05, FR-VLT-12).
+    (unread-notes.md, *Search and online-only files*; US-05, FR-VLT-12), and before that how many notes
+    Serat could not read (*In the search panel*; #402, FR-NAV-02).
 -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
+import { paneLine } from "@/index/indexText";
 import { defaultPaneIpc, type PaneIpcAdapter } from "@/ipc/paneAdapter";
 import type { BlockLocation } from "@/ipc/generated/BlockLocation";
+import type { IndexState } from "@/ipc/generated/IndexState";
 import type { SearchHit } from "@/ipc/generated/SearchHit";
 import { APPROXIMATE_FILE, assetHitOf, blockOf, mayHaveChanged, placeParts, type AssetHit, type PlacePart } from "@/panes/hitPlace";
 import { CASE_SENSITIVE_HINT, checkQuery, SECOND_FILTER_MESSAGE, UNBALANCED_QUOTE_MESSAGE } from "@/panes/searchQuery";
@@ -39,8 +42,12 @@ const props = withDefaults(
     skeletonAfterMs?: number;
     /** `IndexStatus.not_local`; `null` = absent (not counting, and on Linux). */
     notLocal?: number | null;
+    /** The index as it is now (#394); `null` = nothing heard of it. */
+    indexState?: IndexState | null;
+    /** `IndexStatus.unread_notes`; `null` = not counted. */
+    unreadNotes?: number | null;
   }>(),
-  { ipc: () => defaultPaneIpc, settleMs: 250, skeletonAfterMs: 150, notLocal: null },
+  { ipc: () => defaultPaneIpc, settleMs: 250, skeletonAfterMs: 150, notLocal: null, indexState: null, unreadNotes: null },
 );
 
 const emit = defineEmits<{
@@ -50,6 +57,8 @@ const emit = defineEmits<{
   /** Asks the host for the online-only list. `returnTo` answers, when the list closes, with what in this panel
    * takes focus back; `null` once the panel has gone. */
   "show-online-only": [returnTo: () => HTMLElement | null];
+  /** The same for the panel of notes Serat could not read. */
+  "show-unread-notes": [returnTo: () => HTMLElement | null];
 }>();
 
 type View =
@@ -69,6 +78,8 @@ const recent = ref<string[]>([]);
 const focusedIndex = ref(0);
 /** The query waiting for the index to become `Ready`. */
 let pendingQuery: string | null = null;
+/** `index://changed` arrived since the last run of the query was started. */
+let changedMeanwhile = false;
 let settleTimer: ReturnType<typeof setTimeout> | null = null;
 let skeletonTimer: ReturnType<typeof setTimeout> | null = null;
 let seq = 0;
@@ -120,7 +131,11 @@ async function run(more: boolean): Promise<void> {
   }
   if (c.kind !== "ok") return; // refused before sending; the message is already showing
   const query = more ? (lastQuery as string) : input.value.trim();
-  if (!more) lastQuery = query;
+  if (!more) {
+    lastQuery = query;
+    pendingQuery = null; // this is the run it waited for: `index://changed` must not start a second
+    changedMeanwhile = false;
+  }
   const mine = ++seq;
   const offset = more ? hits.value.length : 0;
   if (!more) {
@@ -147,6 +162,8 @@ async function run(more: boolean): Promise<void> {
     hits.value = [];
     hasMore.value = false;
     view.value = { kind: "not-ready" };
+    // The change it would have waited for came while it was asking.
+    if (changedMeanwhile) void run(false);
     return;
   }
   pendingQuery = null;
@@ -171,6 +188,16 @@ async function run(more: boolean): Promise<void> {
   }
 }
 const refusalFromBackend = ref(false);
+
+const BUILDING = "Building the index — search available shortly";
+const offLine = computed(() => paneLine(props.indexState, "Search is off. See the status bar.", BUILDING));
+// Ready again: the waiting query, or the one whose results were replaced, runs with no key or press.
+watch(
+  () => props.indexState?.kind,
+  (kind, was) => {
+    if (kind === "ready" && was !== undefined && lastQuery !== null) void run(false);
+  },
+);
 watch(input, () => {
   refusalFromBackend.value = false;
 });
@@ -179,6 +206,7 @@ onMounted(() => {
   props.ipc
     .onIndexChanged(() => {
       // The index changed: a query that was waiting for Ready runs now.
+      changedMeanwhile = true;
       if (pendingQuery !== null) void run(false);
     })
     .then((off) => {
@@ -209,11 +237,19 @@ function openHit(hit: SearchHit, newTab: boolean): void {
 /** Where in an asset the hit is; `null` for a note's own hit and for a property-only one. */
 function placeOf(hit: SearchHit): PlacePart[] | null {
   if (hit.location?.kind === "asset") return placeParts({ ...hit.location, mime: hit.mime ?? null });
-  return hit.location && hit.sidecar_path !== null ? [{ text: "Metadata note", isolate: false }] : null;
+  // "Properties" stands where a heading would (#380); in a sidecar, after what says where the properties are.
+  const parts = [
+    ...(hit.location && hit.sidecar_path !== null ? ["Metadata note"] : []),
+    ...(blockOf(hit)?.in_properties ? ["Properties"] : []),
+  ];
+  return parts.length > 0 ? [{ text: parts.join(" \u00B7 "), isolate: false }] : null;
 }
 
 function approximateText(hit: SearchHit): string | null {
   if (!mayHaveChanged(hit)) return null;
+  // Where a hit in the properties lands does not depend on what was indexed, so its place is not approximate;
+  // the snippet may still be out of date, so the change is said.
+  if (blockOf(hit)?.in_properties) return "this note has changed since it was indexed";
   return hit.location?.kind === "asset" ? APPROXIMATE_FILE : "approximate \u2014 this note has changed since it was indexed";
 }
 
@@ -312,6 +348,27 @@ const onlineOnly = computed(() => {
     button: n === 1 ? "Show it" : "Show them",
   };
 });
+const panelEl = ref<HTMLElement | null>(null);
+// Focus is not lost with a list (#394): if what had it goes when the results or the recent searches give way,
+// the search field takes it, where Esc still closes the panel. Asked before the page is redrawn.
+watch([offLine, () => view.value.kind], () => {
+  const at = document.activeElement;
+  if (!at || !panelEl.value?.contains(at)) return;
+  void nextTick(() => {
+    if (!at.isConnected) inputEl.value?.focus();
+  });
+});
+const unread = computed(() => {
+  const n = props.unreadNotes;
+  if (view.value.kind !== "results" || !view.value.ran || n === null || n <= 0) return null;
+  return {
+    sentence: `Search does not look inside ${n} ${n === 1 ? "note" : "notes"} Serat could not read.`,
+    button: n === 1 ? "Show it" : "Show them",
+  };
+});
+const unreadButton = ref<HTMLButtonElement | null>(null);
+const unreadReturn = (): HTMLElement | null => unreadButton.value ?? inputEl.value;
+
 const onlineOnlyButton = ref<HTMLButtonElement | null>(null);
 /** Both refs are null once what they name is unmounted. */
 const onlineOnlyReturn = (): HTMLElement | null => onlineOnlyButton.value ?? inputEl.value;
@@ -320,7 +377,7 @@ defineExpose({ input, run, focus });
 </script>
 
 <template>
-  <section class="serat-search" aria-label="Search" data-testid="search-panel" @keydown="onPanelKeydown">
+  <section ref="panelEl" class="serat-search" aria-label="Search" data-testid="search-panel" @keydown="onPanelKeydown">
     <div class="serat-search-bar">
       <input
         ref="inputEl"
@@ -351,7 +408,8 @@ defineExpose({ input, run, focus });
       {{ SECOND_FILTER_MESSAGE(filterChip ?? "[filter]") }}
     </p>
 
-    <div v-if="view.kind === 'idle'" class="serat-search-empty" data-testid="search-idle">
+    <p v-if="offLine" class="serat-search-note" data-testid="search-off">{{ offLine }}</p>
+    <div v-else-if="view.kind === 'idle'" class="serat-search-empty" data-testid="search-idle">
       <template v-if="recent.length === 0">Search note text, or narrow with <code>[key:value]</code>.</template>
       <ul v-else>
         <li v-for="q in recent" :key="q"><button type="button" @click="useRecent(q)">{{ q }}</button></li>
@@ -364,7 +422,7 @@ defineExpose({ input, run, focus });
       </div>
     </div>
     <p v-else-if="view.kind === 'not-ready'" class="serat-search-note" data-testid="search-not-ready">
-      Building the index — search available shortly
+      {{ BUILDING }}
     </p>
     <p v-else-if="view.kind === 'error'" class="serat-search-note">Search could not be run.</p>
     <div v-else-if="view.kind === 'results'">
@@ -422,7 +480,20 @@ defineExpose({ input, run, focus });
           Load more
         </button>
       </template>
-      <!-- The last thing in the results. The line for files left out (#402) goes just before this one. -->
+      <!-- The last two things in the results: notes left out, then files online only. -->
+      <p v-if="unread" class="serat-search-online" data-testid="search-unread">
+        <span id="serat-search-unread">{{ unread.sentence }}</span>
+        {{ " " }}
+        <button
+          ref="unreadButton"
+          type="button"
+          aria-describedby="serat-search-unread"
+          data-testid="search-unread-show"
+          @click="emit('show-unread-notes', unreadReturn)"
+        >
+          {{ unread.button }}
+        </button>
+      </p>
       <p v-if="onlineOnly" class="serat-search-online" data-testid="search-online-only">
         <span id="serat-search-online-only">{{ onlineOnly.sentence }}</span>
         {{ " " }}

@@ -9,6 +9,9 @@
 
 import { defineStore } from "pinia";
 
+import { SEARCH_IS_OFF, SEARCH_STILL_OFF, TRYING_SPOKEN } from "@/index/indexText";
+import { retryIndex } from "@/ipc/client";
+
 import type { ExtractionStatus } from "@/ipc/generated/ExtractionStatus";
 import type { IndexState } from "@/ipc/generated/IndexState";
 import type { IndexStatus } from "@/ipc/generated/IndexStatus";
@@ -70,7 +73,7 @@ export function describeIndexState(state: IndexState): string {
         state.walk_complete ? `${state.done}/${state.total}` : `${state.done}`
       }`;
     case "unavailable":
-      return `index: unavailable — ${state.message}`;
+      return SEARCH_IS_OFF; // the message is the panel's (#394)
     /* c8 ignore next 2 -- IndexState is exhaustive; this is a compile-time backstop */
     default:
       return `index: ${(state as { kind: string }).kind}`;
@@ -144,6 +147,14 @@ export const useVaultStore = defineStore("vault", {
     vaultRoot: null as string | null,
     /** Rendered by `describeIndexState`, updated from the poll and the event both. */
     indexStatusText: "Opening index…",
+    /** The last state applied for the open vault; `null` before the first of an open. */
+    indexState: null as IndexState | null,
+    /** A *Try again* (#394) from the press until the state it leads to is `Ready` or `Unavailable`. `left`:
+     * the state has left `Unavailable`, after which there is nothing to press. */
+    indexTry: null as { seq: number; from: "strip" | "panel"; left: boolean } | null,
+    indexTrySeq: 0,
+    /** A try ended `Unavailable` again; forgotten at `Ready` and with the vault. */
+    indexTryFailed: false,
     /** Tooltip / aria-description of the waiting Opening state; `null` otherwise. */
     indexStatusDetail: null as string | null,
     /** Live-region text: a snapshot, never bound to `indexStatusText` (Rebuilding's done/total would be
@@ -188,6 +199,9 @@ export const useVaultStore = defineStore("vault", {
     refusedNames: null as number | null,
     /** `IndexStatus.not_local` (FR-VLT-12): files stored online only; `null` = absent (not counting). */
     notLocal: null as number | null,
+    /** `IndexStatus.unread_notes` (#402, US-05): notes Serat could not read, while the index is `Ready`; `null` =
+     * not counted (never zero, which means there are none). */
+    unreadNotes: null as number | null,
     /** An `index://status` event has been applied, so a late poll answer must not overwrite it. */
     statusEventSeen: false,
     /** The strip's transient messages, among them `saved <n> bytes`. */
@@ -212,6 +226,7 @@ export const useVaultStore = defineStore("vault", {
       if (opened.vault_id !== this.vaultId) {
         this.refusedNames = null; // another vault: the old count is not its count
         this.notLocal = null;
+        this.unreadNotes = null;
       }
       this.resetIndexSession(); // every open is a new session: its Rebuilding is an entry, its Ready is not an ending
       this.vaultId = opened.vault_id;
@@ -237,6 +252,7 @@ export const useVaultStore = defineStore("vault", {
       this.vaultOpen = false;
       this.refusedNames = null; // no vault, nothing to count
       this.notLocal = null;
+      this.unreadNotes = null;
       this.resetIndexSession();
       this.vaultRoot = null;
       this.openNote = null;
@@ -249,6 +265,36 @@ export const useVaultStore = defineStore("vault", {
       this.indexRebuildAnnounced = false;
       this.indexLastKind = "";
       this.indexLastReason = "";
+      this.indexTry = null;
+      this.indexTryFailed = false;
+      if (this.indexState?.kind === "unavailable") this.indexStatusText = "Opening index\u2026"; // not this vault's
+      this.indexState = null;
+    },
+    /** *Try again* (architecture.md §3.4). Does nothing while a press is under way, or where the state is not
+     * `Unavailable`. How it goes arrives on `index://status`; the reply only tells that it was not taken, and
+     * the two come in no order. */
+    async retryIndex(from: "strip" | "panel") {
+      const vaultId = this.vaultId;
+      if (this.indexState?.kind !== "unavailable" || this.indexTry || !vaultId || !this.vaultOpen) return;
+      const seq = ++this.indexTrySeq;
+      this.indexTry = { seq, from, left: false };
+      this.indexAnnouncement = TRYING_SPOKEN;
+      this.indexAnnouncementKind = "opening"; // it stays through the plain Opening that follows at once
+      this.indexAfterWaiting = false;
+      try {
+        await retryIndex({ vault_id: vaultId });
+      } catch {
+        // Not taken (the vault closed or changed, or its folder is not there): no message.
+        if (this.indexTry?.seq !== seq) return;
+        this.indexTry = null;
+        this.indexTryFailed = false;
+        // Left in the live region, the same words for the next press would not be spoken.
+        if (this.indexAnnouncement === TRYING_SPOKEN) {
+          this.indexAnnouncement = "";
+          this.indexAnnouncementKind = "";
+        }
+        if (this.indexState?.kind === "unavailable") this.indexStatusText = SEARCH_IS_OFF;
+      }
     },
     /** True when an `index_status` answer/event belongs to the current vault: never while no vault is open
      * (after a failed open, even for the announced id), never an empty id (a poll computed between a close
@@ -270,7 +316,20 @@ export const useVaultStore = defineStore("vault", {
     },
     setIndexState(state: IndexState) {
       const wasWaiting = this.indexStatusDetail !== null;
-      const text = describeIndexState(state);
+      const attempt = this.indexTry;
+      let ends = false; // this state ends a try
+      if (state.kind === "ready") {
+        ends = attempt !== null;
+        this.indexTry = null;
+        this.indexTryFailed = false;
+      } else if (state.kind !== "unavailable") {
+        if (attempt) attempt.left = true;
+      } else if (attempt?.left) {
+        this.indexTry = null;
+        this.indexTryFailed = true;
+      }
+      this.indexState = state;
+      const text = state.kind === "unavailable" && this.indexTryFailed ? SEARCH_STILL_OFF : describeIndexState(state);
       const detail = describeIndexDetail(state);
       const plainOpening = state.kind === "opening" && detail === null;
       const reasonNow = state.kind === "rebuilding" ? state.reason : "";
@@ -282,8 +341,16 @@ export const useVaultStore = defineStore("vault", {
           this.indexAfterWaiting = false;
           this.indexRebuildAnnounced = true;
         }
-      } else if (this.indexRebuildAnnounced && (state.kind === "ready" || state.kind === "unavailable")) {
-        // The Ready or Unavailable that ends an announced Rebuilding: once, with its visible text.
+      } else if (state.kind === "unavailable") {
+        // Entering it, from whatever state: once, with the strip's words.
+        if (this.indexLastKind !== "unavailable") {
+          this.indexAnnouncement = text;
+          this.indexAnnouncementKind = state.kind;
+          this.indexRebuildAnnounced = false;
+          this.indexAfterWaiting = false;
+        }
+      } else if (state.kind === "ready" && (this.indexRebuildAnnounced || ends)) {
+        // The Ready that ends an announced Rebuilding or a try: once, with its visible text.
         this.indexAnnouncement = text;
         this.indexAnnouncementKind = state.kind;
         this.indexRebuildAnnounced = false;
@@ -326,13 +393,14 @@ export const useVaultStore = defineStore("vault", {
     /** One entry for an `index://status` event and the late-subscriber poll alike (architecture 3.4): the state
      * text and the refused-names count, which is `null` when the status omits it (`None`: not counting yet, or
      * no vault open; never zero, FR-VLT-01). */
-    applyIndexStatus(status: Pick<IndexStatus, "state" | "refused_names" | "index_check_problems" | "extraction" | "not_local">, source: "event" | "poll") {
+    applyIndexStatus(status: Pick<IndexStatus, "state" | "refused_names" | "index_check_problems" | "extraction" | "not_local" | "unread_notes">, source: "event" | "poll") {
       // The poll is not ordered against events: once an event has spoken, its (newer) facts win.
       if (source === "poll" && this.statusEventSeen) return;
       if (source === "event") this.statusEventSeen = true;
       this.setIndexState(status.state);
       this.setRefusedNames(status.refused_names ?? null);
       this.notLocal = status.not_local ?? null;
+      this.unreadNotes = status.state.kind === "ready" ? (status.unread_notes ?? null) : null;
       this.extraction = status.extraction ?? null;
       this.setIndexCheckProblems(status.index_check_problems ?? null, status.state.kind);
     },

@@ -198,12 +198,12 @@ impl TreePaths {
     }
 }
 
-/// The last snapshot's online-only paths and who wants them, and what decides whether
+/// What the last snapshot leaves out and who wants it, and what decides whether
 /// the next snapshot is still wanted.
 #[derive(Default)]
 struct Marks {
-    latest: Option<Vec<String>>,
-    observer: Option<NotLocalObserver>,
+    latest: Option<LeftOut>,
+    observer: Option<SnapshotObserver>,
     /// Whether the index has published `Ready` and not since left it. Set by
     /// [`Switcher::index_state_changed`] (the state the publisher announced), not read
     /// back from the status, which an observer may be called ahead of.
@@ -212,7 +212,18 @@ struct Marks {
     left: u64,
 }
 
-type NotLocalObserver = Box<dyn Fn(&[String]) + Send + Sync>;
+type SnapshotObserver = Box<dyn Fn(&LeftOut) + Send + Sync>;
+
+/// What an index snapshot says it leaves out.
+#[derive(Debug, Default, Clone)]
+pub struct LeftOut {
+    /// The online-only files.
+    pub not_local: Vec<String>,
+    /// How many notes Serat could not read (#402).
+    pub unread_notes: u32,
+    /// Those the disk refused, in path order: to be tried again (#404).
+    pub not_readable: Vec<String>,
+}
 
 impl std::fmt::Debug for Marks {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -448,14 +459,36 @@ impl Switcher {
         self.shared.tree.resolver()
     }
 
-    /// Call `f` with the online-only paths of every index snapshot, and at once with the
-    /// latest if there is one. One observer.
-    pub fn on_not_local(&self, f: impl Fn(&[String]) + Send + Sync + 'static) {
+    /// Call `f` with what every index snapshot leaves out, and at once with the latest if
+    /// there is one. One observer.
+    pub fn on_snapshot(&self, f: impl Fn(&LeftOut) + Send + Sync + 'static) {
         let mut marks = self.shared.marks();
-        if let Some(paths) = marks.latest.as_deref() {
-            f(paths);
+        if let Some(latest) = marks.latest.as_ref() {
+            f(latest);
         }
         marks.observer = Some(Box::new(f));
+    }
+
+    /// The notes the last snapshot has as `not_readable` (#404).
+    #[must_use]
+    pub fn not_readable(&self) -> Vec<String> {
+        let marks = self.shared.marks();
+        marks
+            .latest
+            .as_ref()
+            .map(|latest| latest.not_readable.clone())
+            .unwrap_or_default()
+    }
+
+    /// Whether the last snapshot has `path` as `not_readable`.
+    #[must_use]
+    pub fn is_not_readable(&self, path: &str) -> bool {
+        self.shared.marks().latest.as_ref().is_some_and(|latest| {
+            latest
+                .not_readable
+                .binary_search_by(|p| p.as_str().cmp(path))
+                .is_ok()
+        })
     }
 
     /// Snapshots built from the index so far. Tests.
@@ -603,10 +636,15 @@ impl Shared {
             return;
         };
         self.work().forget_retry();
-        marks.latest = Some(corpus.not_local().to_vec());
+        let left_out = LeftOut {
+            not_local: corpus.not_local().to_vec(),
+            unread_notes: corpus.unread_notes(),
+            not_readable: corpus.not_readable().to_vec(),
+        };
         if let Some(observer) = marks.observer.as_ref() {
-            observer(corpus.not_local());
+            observer(&left_out);
         }
+        marks.latest = Some(left_out);
         *self
             .index_corpus
             .write()
@@ -872,7 +910,7 @@ mod tests {
         .expect("switcher");
         let delivered = Arc::new(AtomicU64::new(0));
         let count = Arc::clone(&delivered);
-        switcher.on_not_local(move |_| {
+        switcher.on_snapshot(move |_| {
             count.fetch_add(1, Ordering::SeqCst);
         });
         (switcher, delivered, dir)

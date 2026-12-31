@@ -373,3 +373,34 @@ fn the_index_after_any_locality_change_equals_a_rebuild() {
     assert_eq!(open.catch_up(&cloud).removed, 1);
     assert_eq!(dump(&open.index), rebuilt(&cloud));
 }
+
+#[test]
+fn an_online_only_note_has_this_row() {
+    // The whole row, written out: comparing with a rebuild cannot see it change. The
+    // golden hash has no such row either, so a change here needs a new INDEX_VERSION.
+    let cloud = cloud();
+    cloud.free(&AWAY);
+    let open = built(&cloud);
+    let conn = schema::open(&serat_index::index_path(&open.index)).expect("open");
+    let row: String = conn
+        .query_row(
+            "SELECT concat_ws('|', quote(path), quote(file_name), quote(path_fold),
+                    quote(file_name_fold), quote(title), quote(type), quote(lens),
+                    quote(folder_tier), quote(kind), quote(asset_path), quote(sidecar_path),
+                    quote(size), quote(hash), quote(local), quote(word_count),
+                    quote(unread_reason),
+                    (SELECT count(*) FROM blocks WHERE note_id = notes.id),
+                    (SELECT count(*) FROM fields WHERE note_id = notes.id),
+                    (SELECT count(*) FROM links WHERE src_note = notes.id),
+                    (SELECT count(*) FROM tasks WHERE note_id = notes.id))
+               FROM notes WHERE path = 'd/a.md'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("row");
+    assert_eq!(
+        row,
+        "'d/a.md'|'a.md'|'d/a.md'|'a.md'|'a'|NULL|NULL|NULL|'note'|NULL|NULL|36|''|0|0|NULL|0|0|0|0",
+        "a change to an online-only row needs a new INDEX_VERSION"
+    );
+}

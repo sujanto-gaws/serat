@@ -86,11 +86,13 @@ pub struct StatusPublisher<S> {
     /// before the first change. Lets it re-emit only when the count moved.
     last_refused: std::sync::atomic::AtomicU32,
     /// A trailing refusal-count flush is scheduled (task #144): at most one per window.
-    refusal_flush_pending: std::sync::atomic::AtomicBool,
+    flush_pending: std::sync::atomic::AtomicBool,
     /// How many problems the background index check found (0: none), task #69.
     check_problems: std::sync::atomic::AtomicU32,
     /// The online-only count; `u64::MAX` until the index has been read.
     not_local: std::sync::atomic::AtomicU64,
+    /// `u64::MAX`: not counted.
+    unread_notes: std::sync::atomic::AtomicU64,
     /// The extraction queue's state, once it has been started (task #294).
     extraction: Mutex<Option<ExtractionStatus>>,
     /// Serialises building a status and handing it to the sink (task #144 review): two
@@ -99,6 +101,8 @@ pub struct StatusPublisher<S> {
     /// never calls back into this publisher; the state lock is taken inside it, never the
     /// other way round, and a poll takes only the state lock.
     emit_lock: Mutex<()>,
+    /// See [`StatusPublisher::once_ready`].
+    on_ready: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 /// Sentinel for `last_refused`: above [`REFUSED_NAMES_CAP`], so no count equals it.
@@ -169,11 +173,13 @@ impl<S: StatusSink> StatusPublisher<S> {
             wal: Mutex::new(None),
             retired: std::sync::atomic::AtomicBool::new(false),
             last_refused: std::sync::atomic::AtomicU32::new(NOT_EMITTED),
-            refusal_flush_pending: std::sync::atomic::AtomicBool::new(false),
+            flush_pending: std::sync::atomic::AtomicBool::new(false),
             check_problems: std::sync::atomic::AtomicU32::new(0),
             not_local: std::sync::atomic::AtomicU64::new(u64::MAX),
+            unread_notes: std::sync::atomic::AtomicU64::new(u64::MAX),
             extraction: Mutex::new(None),
             emit_lock: Mutex::new(()),
+            on_ready: Mutex::new(None),
         }
     }
 
@@ -239,7 +245,7 @@ impl<S: StatusSink> StatusPublisher<S> {
             self.re_emit();
             return;
         }
-        if self.refusal_flush_pending.swap(true, Ordering::SeqCst) {
+        if self.flush_pending.swap(true, Ordering::SeqCst) {
             return; // a flush is already scheduled and will read the latest count
         }
         let weak = Arc::downgrade(self);
@@ -250,15 +256,13 @@ impl<S: StatusSink> StatusPublisher<S> {
                 if let Some(publisher) = weak.upgrade() {
                     // Cleared before the status is built: a change after this point
                     // schedules the next flush, one before it is in the count read below.
-                    publisher
-                        .refusal_flush_pending
-                        .store(false, Ordering::SeqCst);
+                    publisher.flush_pending.store(false, Ordering::SeqCst);
                     publisher.re_emit();
                 }
             });
         if spawned.is_err() {
             // No thread: emit now rather than lose the count (goal 5).
-            self.refusal_flush_pending.store(false, Ordering::SeqCst);
+            self.flush_pending.store(false, Ordering::SeqCst);
             self.re_emit();
         }
     }
@@ -313,6 +317,15 @@ impl<S: StatusSink> StatusPublisher<S> {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(observer));
     }
 
+    /// Run `then` once, after the next `Ready` has been stored and emitted, on the thread
+    /// that published it. An `Unavailable` that comes first drops it.
+    pub(crate) fn once_ready(&self, then: impl FnOnce() + Send + 'static) {
+        *self
+            .on_ready
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(then));
+    }
+
     /// The current status, without blocking and without touching SQLite.
     ///
     /// This is `index_status()`. It reads what the actor last published and returns.
@@ -327,6 +340,7 @@ impl<S: StatusSink> StatusPublisher<S> {
             wal_pinned_bytes: self.wal_pinned_bytes(),
             index_check_problems: self.check_problems(),
             not_local: self.not_local(),
+            unread_notes: self.unread_notes(&inner.state),
             extraction: self.extraction(),
         }
     }
@@ -335,11 +349,26 @@ impl<S: StatusSink> StatusPublisher<S> {
         u32::try_from(self.not_local.load(Ordering::Relaxed)).ok()
     }
 
-    /// Record the online-only count, re-emitting when it changed (ADR-0018 item 10).
-    pub fn set_not_local(&self, count: u32) {
-        if self.not_local.swap(u64::from(count), Ordering::Relaxed) != u64::from(count) {
+    /// Record what an index snapshot leaves out: the online-only files (ADR-0018 item 10)
+    /// and the notes Serat could not read (#402). A changed online-only count is sent at
+    /// once, with both; a change of the other alone goes through the status throttle.
+    pub fn set_left_out(self: &Arc<Self>, not_local: u32, unread_notes: u32) {
+        let unread = u64::from(unread_notes);
+        let unread_changed = self.unread_notes.swap(unread, Ordering::SeqCst) != unread;
+        if self.not_local.swap(u64::from(not_local), Ordering::Relaxed) != u64::from(not_local) {
             self.re_emit();
+        } else if unread_changed {
+            self.re_emit_throttled();
         }
+    }
+
+    /// `IndexStatus::unread_notes`: only a `Ready` index has one. The count is stored
+    /// whatever the state, because the first snapshot can arrive before `Ready` is.
+    fn unread_notes(&self, state: &IndexState) -> Option<u32> {
+        if !matches!(state, IndexState::Ready { .. }) {
+            return None;
+        }
+        u32::try_from(self.unread_notes.load(Ordering::SeqCst)).ok()
     }
 
     fn extraction(&self) -> Option<ExtractionStatus> {
@@ -471,8 +500,13 @@ impl<S: StatusSink> StatusPublisher<S> {
         {
             observer(&state);
         }
+        // After the observer, which stops any snapshot still on its way (#402).
+        if !matches!(state, IndexState::Ready { .. }) {
+            self.unread_notes.store(u64::MAX, Ordering::SeqCst);
+        }
 
-        let _emitting = self.emit_guard();
+        let emitting = self.emit_guard();
+        let ended = is_terminal(&state).then_some(matches!(state, IndexState::Ready { .. }));
         let status = {
             let mut inner = self.lock();
             // A change of `Opening`'s reason is a transition too: a reason that clears
@@ -501,6 +535,7 @@ impl<S: StatusSink> StatusPublisher<S> {
                 wal_pinned_bytes: self.wal_pinned_bytes(),
                 index_check_problems: self.check_problems(),
                 not_local: self.not_local(),
+                unread_notes: self.unread_notes(&inner.state),
                 extraction: self.extraction(),
             }
         };
@@ -512,6 +547,20 @@ impl<S: StatusSink> StatusPublisher<S> {
             return false;
         }
         self.sink.emit(&status);
+        // Taken before the next publish can set another, run once that publish is free
+        // to start.
+        let then = ended.and_then(|ready| {
+            let then = self
+                .on_ready
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            then.filter(|_| ready)
+        });
+        drop(emitting);
+        if let Some(then) = then {
+            then();
+        }
         true
     }
 }
@@ -595,6 +644,52 @@ pub trait IndexOpen: Send + 'static {
     /// forward it and leave its vault announcing nothing; a test double that builds no
     /// writer writes `let _ = observer;`.
     fn install_commit_observer(&mut self, observer: serat_index::CommitObserver);
+
+    /// The identity the folder at the vault's path had when the vault was opened (task
+    /// #394): an opener that makes an index makes none in another folder. Called once,
+    /// before the actor thread starts. No default, for the reason given above.
+    fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>);
+}
+
+/// Whether the folder at `root` may be taken for the vault's (architecture §3.4, *A folder
+/// that went away and came back*). Without an identity to compare with, any folder is;
+/// two missing values are never compared.
+///
+/// # Errors
+///
+/// The sentence for the user: there is no folder, its identity cannot be read now, or it
+/// is another one.
+pub(crate) fn check_folder(
+    root: &Path,
+    expected: Option<serat_vault::FileIdentity>,
+) -> Result<(), String> {
+    let unopened = |err: &dyn std::fmt::Display| {
+        format!("the vault folder could not be opened to check its index: {err}")
+    };
+    let meta = std::fs::metadata(root).map_err(|err| unopened(&err))?;
+    if !meta.is_dir() {
+        return Err(unopened(&"it is not a folder"));
+    }
+    match expected.map(|was| (was, serat_vault::FileIdentity::of_dir(root))) {
+        None => Ok(()),
+        Some((was, Some(is))) if was == is => Ok(()),
+        Some((_, Some(_))) => Err("the folder at this path is not the one that was opened; \
+                                   open the vault again"
+            .to_owned()),
+        Some((_, None)) => Err(unopened(&"its identity could not be read")),
+    }
+}
+
+/// A test hook run at a point of the open, on the actor's thread.
+#[cfg(test)]
+#[derive(Clone)]
+pub(crate) struct Hook(pub(crate) Arc<dyn Fn() + Send + Sync>);
+
+#[cfg(test)]
+impl std::fmt::Debug for Hook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Hook")
+    }
 }
 
 /// Where [`AppState::write_file`](crate::state::AppState::write_file) finds the
@@ -644,6 +739,12 @@ pub struct SeratIndexOpen {
     retry_every: Duration,
     /// How long to keep trying before reporting `Unavailable`.
     retry_bound: Duration,
+    /// The identity of the folder that was opened as the vault.
+    folder: Option<serat_vault::FileIdentity>,
+    #[cfg(test)]
+    after_lock: Option<Hook>,
+    #[cfg(test)]
+    while_waiting: Option<Hook>,
 }
 
 /// The `Unavailable` text once the wait for another holder of the index writer lock is over
@@ -651,9 +752,7 @@ pub struct SeratIndexOpen {
 /// benchmark run, another open in this process, or a lock the operating system has not released.
 pub(crate) fn held_gave_up_message(bound: Duration) -> String {
     format!(
-        "Another Serat session still has this vault's index open after waiting {} seconds. \
-         Search and queries are unavailable until you reopen the vault after that session \
-         ends. You can keep editing.",
+        "Another Serat session still had this vault's index open after waiting {} seconds.",
         bound.as_secs()
     )
 }
@@ -674,6 +773,11 @@ impl Default for SeratIndexOpen {
             commit_observer: None,
             retry_every: HELD_RETRY_EVERY,
             retry_bound: HELD_RETRY_BOUND,
+            folder: None,
+            #[cfg(test)]
+            after_lock: None,
+            #[cfg(test)]
+            while_waiting: None,
         }
     }
 }
@@ -685,6 +789,22 @@ impl SeratIndexOpen {
     pub(crate) fn with_retry(mut self, every: Duration, bound: Duration) -> Self {
         self.retry_every = every;
         self.retry_bound = bound;
+        self
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn after_lock(mut self, hook: impl Fn() + Send + Sync + 'static) -> Self {
+        self.after_lock = Some(Hook(Arc::new(hook)));
+        self
+    }
+
+    /// Run `hook` after each attempt that found the lock held, once the wait has been
+    /// published and before it sleeps.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn while_waiting(mut self, hook: impl Fn() + Send + Sync + 'static) -> Self {
+        self.while_waiting = Some(Hook(Arc::new(hook)));
         self
     }
 }
@@ -710,9 +830,7 @@ impl IndexOpen for SeratIndexOpen {
                 // gap, which is design goal 5's territory, not a bug to unwrap past.
                 publish(IndexState::Unavailable {
                     message: format!(
-                        "could not reopen the vault to check its index: {err}. Search and \
-                         queries are unavailable; the vault may still be editable if the \
-                         underlying problem clears."
+                        "the vault folder could not be opened to check its index: {err}"
                     ),
                     path: index_dir.display().to_string(),
                 });
@@ -734,8 +852,30 @@ impl IndexOpen for SeratIndexOpen {
                 publish(IndexState::Opening { reason: None });
             }
         };
+        let unavailable = |message: String| IndexState::Unavailable {
+            message,
+            path: index_dir.display().to_string(),
+        };
+        // Task #394: asked before every attempt, because taking the lock creates
+        // `.serat/`, and again once it is held.
+        let refused = std::cell::RefCell::new(None);
+        let confirm = || {
+            #[cfg(test)]
+            if let Some(hook) = &self.after_lock {
+                (hook.0)();
+            }
+            check_folder(vault_root, self.folder).map_err(|message| {
+                refused.replace(Some(message.clone()));
+                serat_core::IndexError::Io { message }
+            })
+        };
         let result = loop {
-            let attempt = serat_index::open_or_rebuild_observed(
+            if let Err(message) = check_folder(vault_root, self.folder) {
+                clear_reason();
+                publish(unavailable(message));
+                return;
+            }
+            let attempt = serat_index::open_or_rebuild_confirmed(
                 vault_root,
                 index_dir,
                 &source.bulk(),
@@ -763,6 +903,7 @@ impl IndexOpen for SeratIndexOpen {
                     }
                 },
                 self.commit_observer.clone(),
+                &confirm,
             );
             match attempt {
                 Err(serat_core::IndexError::HeldByAnotherProcess { .. })
@@ -772,6 +913,10 @@ impl IndexOpen for SeratIndexOpen {
                         publish(IndexState::Opening {
                             reason: Some(OpeningReason::IndexHeldByAnotherProcess),
                         });
+                    }
+                    #[cfg(test)]
+                    if let Some(hook) = &self.while_waiting {
+                        (hook.0)();
                     }
                     // In slices, so a retired publisher ends the wait promptly.
                     let wake = Instant::now() + self.retry_every;
@@ -788,6 +933,11 @@ impl IndexOpen for SeratIndexOpen {
                 other => break other,
             }
         };
+        if let Some(message) = refused.take() {
+            clear_reason();
+            publish(unavailable(message));
+            return;
+        }
 
         match result {
             Ok((handle, _report)) => match handle.note_count() {
@@ -815,11 +965,7 @@ impl IndexOpen for SeratIndexOpen {
                 });
             }
             Err(err) => publish(IndexState::Unavailable {
-                message: format!(
-                    "the index could not be opened or rebuilt: {err}. Search and queries \
-                     are unavailable for the rest of this session; the vault remains fully \
-                     editable."
-                ),
+                message: format!("the index could not be opened or rebuilt: {err}"),
                 path: index_dir.display().to_string(),
             }),
         }
@@ -831,6 +977,10 @@ impl IndexOpen for SeratIndexOpen {
 
     fn install_commit_observer(&mut self, observer: serat_index::CommitObserver) {
         self.commit_observer = Some(observer);
+    }
+
+    fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
+        self.folder = folder;
     }
 }
 
@@ -864,9 +1014,7 @@ fn map_open_status(status: serat_index::IndexStatus, index_dir: &Path) -> Option
         }),
         serat_index::IndexStatus::Ready => None,
         serat_index::IndexStatus::Unavailable => Some(IndexState::Unavailable {
-            message: "the rebuild failed; search and queries are unavailable for the rest \
-                       of this session, and the vault remains fully editable"
-                .to_owned(),
+            message: "the rebuild of the index failed".to_owned(),
             path: index_dir.display().to_string(),
         }),
     }
@@ -1373,6 +1521,65 @@ mod tests {
         );
     }
 
+    // #402. Mutants, run by hand: clearing on every state, or not clearing, or not gating on
+    // `Ready`, each fail an assertion here.
+    #[test]
+    fn the_unread_count_is_shown_only_while_ready_and_may_arrive_first() {
+        let (publisher, recorder) = publisher(Duration::ZERO);
+        let weak = Arc::downgrade(&publisher);
+        // A snapshot that is faster than the state: it delivers from the observer, which
+        // `publish` calls before it stores `Ready`.
+        publisher.on_publish(move |state| {
+            if matches!(state, IndexState::Ready { note_count: 1 })
+                && let Some(publisher) = weak.upgrade()
+            {
+                publisher.set_left_out(0, 3);
+                assert_eq!(publisher.status().unread_notes, None, "not Ready yet");
+            }
+        });
+        publisher.publish(IndexState::Ready { note_count: 1 });
+        assert_eq!(publisher.status().unread_notes, Some(3));
+        assert_eq!(
+            recorder.taken().last().expect("emitted").unread_notes,
+            Some(3)
+        );
+
+        publisher.publish(IndexState::Rebuilding {
+            reason: crate::ipc::RebuildReason::UserRequested,
+            done: 0,
+            total: 0,
+            walk_complete: false,
+        });
+        assert_eq!(publisher.status().unread_notes, None);
+        publisher.publish(IndexState::Ready { note_count: 2 });
+        assert_eq!(
+            publisher.status().unread_notes,
+            None,
+            "the old index's count is gone"
+        );
+        publisher.set_left_out(0, 0);
+        assert_eq!(publisher.status().unread_notes, Some(0));
+    }
+
+    // #402. Mutant, run by hand: `re_emit()` for the throttled call sends 50 events.
+    #[test]
+    fn a_count_that_keeps_changing_is_throttled_and_the_last_one_arrives() {
+        let (publisher, recorder) = publisher(Duration::from_millis(200));
+        publisher.publish(IndexState::Ready { note_count: 1 });
+        publisher.set_left_out(0, 0);
+        let before = recorder.taken().len();
+        for count in 1..=50 {
+            publisher.set_left_out(0, count);
+        }
+        std::thread::sleep(Duration::from_millis(600));
+        let taken = recorder.taken();
+        assert!(taken.len() <= before + 2, "{} events", taken.len() - before);
+        assert_eq!(taken.last().expect("emitted").unread_notes, Some(50));
+        publisher.set_left_out(0, 50);
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(recorder.taken().len(), taken.len(), "no change, no event");
+    }
+
     // Task #144. Mutant, run by hand: calling `re_emit()` instead of `re_emit_throttled()` in
     // `watch_refusals` makes the first test see 200 events.
     #[test]
@@ -1582,6 +1789,10 @@ mod tests {
                 let _ = observer;
             }
 
+            fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
+                let _ = folder;
+            }
+
             fn open(&mut self, _root: &Path, _dir: &Path, publish: &dyn Fn(IndexState)) {
                 std::thread::sleep(Duration::from_millis(80));
                 publish(IndexState::Rebuilding {
@@ -1741,6 +1952,10 @@ mod tests {
                 let _ = observer;
             }
 
+            fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
+                let _ = folder;
+            }
+
             fn open(&mut self, _root: &Path, _dir: &Path, publish: &dyn Fn(IndexState)) {
                 self.start.wait();
                 publish(IndexState::Rebuilding {
@@ -1894,6 +2109,10 @@ mod tests {
         impl IndexOpen for FailsWithNoHandle {
             fn install_commit_observer(&mut self, observer: serat_index::CommitObserver) {
                 let _ = observer;
+            }
+
+            fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
+                let _ = folder;
             }
 
             fn open(&mut self, _root: &Path, _dir: &Path, publish: &dyn Fn(IndexState)) {

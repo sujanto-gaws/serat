@@ -111,6 +111,17 @@ impl Fixture {
         let conn =
             Connection::open_with_flags(index_path(index.path()), OpenFlags::SQLITE_OPEN_READ_ONLY)
                 .map_err(text("open index"))?;
+        // A note with no text would leave the answers short without any error (#402).
+        let unread: u32 = conn
+            .query_row(
+                "SELECT count(*) FROM notes WHERE unread_reason IS NOT NULL",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(text("unread notes"))?;
+        if unread != 0 {
+            return Err(format!("the rebuild could not read {unread} notes"));
+        }
         let registry = Registry::load(&conn).map_err(text("registry"))?;
 
         let loaded: BTreeMap<&str, &TypeSpec> = registry
