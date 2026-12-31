@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use super::AppState;
 use crate::cli::Boot;
 use crate::ipc::{
-    IndexRead, IndexState, IpcError, OpenVaultArgs, ReadFileArgs, UnreadNote, UnreadNotesListArgs,
-    UnreadReason,
+    IndexRead, IndexState, IpcError, OpenVaultArgs, ReadFileArgs, UNREAD_NOTES_LIST_MAX,
+    UnreadNote, UnreadNotesListArgs, UnreadReason,
 };
 use crate::settings::Settings;
 use crate::startup::Startup;
@@ -64,18 +64,23 @@ impl Refused {
     /// A new refused file `name` in `vault`, freed without an event there: on Unix it is
     /// held through its other name in `outside`.
     pub(crate) fn new(outside: &Path, vault: &Path, name: &str) -> Option<Self> {
+        Self::holding(outside, vault, name, b"# Refused\n")
+    }
+
+    /// [`Refused::new`] with these bytes.
+    fn holding(outside: &Path, vault: &Path, name: &str, bytes: &[u8]) -> Option<Self> {
         let inside = vault.join(name);
         #[cfg(unix)]
         {
             let outside = outside.join(name);
-            std::fs::write(&outside, "# Refused\n").expect("fixture");
+            std::fs::write(&outside, bytes).expect("fixture");
             std::fs::hard_link(&outside, &inside).expect("link");
             Self::hold(&outside)
         }
         #[cfg(windows)]
         {
             let _ = outside;
-            std::fs::write(&inside, "# Refused\n").expect("fixture");
+            std::fs::write(&inside, bytes).expect("fixture");
             Self::hold(&inside)
         }
     }
@@ -221,6 +226,42 @@ fn a_refused_note_that_is_opened_leaves_the_list() {
         })
         .expect("read");
     wait_count(&state, 0);
+}
+
+#[test]
+fn a_refused_note_that_is_not_utf8_is_listed_as_that_once_opened() {
+    let dirs = dirs("opened-latin");
+    let Some(mut refused) = Refused::holding(&dirs.outside, &dirs.vault, "locked.md", &[0xFF])
+    else {
+        return;
+    };
+    let state = state();
+    open(&state, &dirs.vault);
+    wait_count(&state, 1);
+    refused.free();
+    let read = state.read_file(ReadFileArgs {
+        path: "locked.md".into(),
+    });
+    assert!(matches!(read, Err(IpcError::NotUtf8 { .. })), "{read:?}");
+    wait_until("the reason to change", || {
+        list(&state, 0, 10).1 == vec![note("locked.md", UnreadReason::NotUtf8)]
+    });
+}
+
+#[test]
+fn a_page_is_cut_to_the_most_the_contract_allows() {
+    let dirs = dirs("cut");
+    let count = UNREAD_NOTES_LIST_MAX + 1;
+    for i in 0..count {
+        std::fs::write(dirs.vault.join(format!("n{i:04}.md")), [0xFF]).expect("fixture");
+    }
+    let state = state();
+    open(&state, &dirs.vault);
+    wait_count(&state, count);
+    let (total, entries) = list(&state, 0, u32::MAX);
+    assert_eq!(total, count);
+    assert_eq!(entries.len(), UNREAD_NOTES_LIST_MAX as usize);
+    assert_eq!(list(&state, UNREAD_NOTES_LIST_MAX, u32::MAX).1.len(), 1);
 }
 
 #[test]

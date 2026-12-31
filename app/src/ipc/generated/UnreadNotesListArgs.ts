@@ -7,6 +7,9 @@
  * read, so it answers `NotReady` until the index is `Ready`. Reads no note. Two notes can
  * change places while the count stays the same, so an open list is asked for again on
  * `index://changed`, not only when the count moves.
+ *
+ * The answer is for the vault open at the time of the call; the caller drops it if the
+ * vault id has changed since.
  */
 export type UnreadNotesListArgs = { 
 /**

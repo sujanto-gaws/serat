@@ -777,6 +777,15 @@ impl Indexer {
         if self.stopped() {
             return None;
         }
+        {
+            let later = self.later.lock();
+            if later.pending.is_empty() && later.due.is_none_or(|due| now < due) {
+                return later.due;
+            }
+        }
+        // With no handle the paths would be deferred and come back through `index_paths`,
+        // which enters refusals: the try stays owed instead.
+        self.reconciler()?;
         let due = {
             let mut later = self.later.lock();
             let due = later.due.is_some_and(|due| now >= due);
@@ -1297,6 +1306,33 @@ mod tests {
     }
 
     #[test]
+    fn the_later_try_waits_for_an_index_handle() {
+        let dir = vault_dir("later-no-handle");
+        let (indexer, _) = indexer(&dir, slot_with(&dir));
+        let asked = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&asked);
+        indexer.refused_notes_from(move || {
+            flag.store(true, Ordering::SeqCst);
+            vec!["a.md".to_owned()]
+        });
+        indexer.later.arm();
+        let due = Instant::now() + LATER_TRY * 2;
+        let handle = indexer.slot.lock().expect("slot").take();
+        assert_eq!(indexer.try_refused(due), None);
+        assert!(!asked.load(Ordering::SeqCst), "nothing taken");
+        assert!(indexer.later_try_owed());
+        assert!(indexer.deferred().paths.is_empty(), "nothing deferred");
+
+        *indexer.slot.lock().expect("slot") = handle;
+        assert_eq!(indexer.try_refused(due), None);
+        assert!(asked.load(Ordering::SeqCst));
+        assert!(!indexer.later_try_owed());
+        reconciler_flush(&indexer);
+        assert!(hash_of(&dir, "a.md").is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_file_still_refused_is_not_read_a_third_time_and_only_a_watcher_round_enters_one() {
         let dir = vault_dir("refused-again");
         let outside = vault_dir("refused-again-outside");
@@ -1333,6 +1369,49 @@ mod tests {
         let _ = std::fs::remove_dir_all(&outside);
     }
 
+    /// Counts the files it is asked for and gives each one line.
+    #[derive(Default)]
+    struct Lines(std::sync::atomic::AtomicUsize);
+
+    impl serat_core::AssetExtractor for Lines {
+        fn claims(&self, mime: &str) -> Option<serat_core::ExtractorVersion> {
+            (mime == "application/pdf").then_some(serat_core::ExtractorVersion {
+                name: "pdf",
+                version: 1,
+            })
+        }
+
+        fn extract(
+            &self,
+            _: &VaultPath,
+            _: serat_core::ContentHash,
+        ) -> serat_core::ExtractionOutcome {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            let line = serat_core::ExtractedBlock {
+                kind: "para",
+                heading_level: None,
+                text: "the text of the binary".to_owned(),
+                locator: "p:1".to_owned(),
+                heading_path: Vec::new(),
+            };
+            serat_core::ExtractionOutcome::Extracted {
+                extractor: serat_core::ExtractorVersion {
+                    name: "pdf",
+                    version: 1,
+                },
+                extracted_at: 1,
+                page_count: Some(1),
+                needs_ocr: false,
+                truncated: false,
+                blocks: Box::new(std::iter::once(Ok(line))),
+            }
+        }
+
+        fn is_current(&self, _: &str, _: serat_core::ContentHash) -> bool {
+            true
+        }
+    }
+
     #[test]
     fn an_online_only_binary_refused_on_the_disk_is_indexed_by_the_retry() {
         let dir = vault_dir("refused-binary");
@@ -1358,6 +1437,28 @@ mod tests {
         let pdf = VaultPath::new("doc.pdf").expect("path");
         indexer.index_paths(std::slice::from_ref(&pdf));
         assert_eq!(online_only(), 1);
+        // The extraction queue, with an extractor in this process.
+        let extracted = Arc::new(Lines::default());
+        let queue = {
+            let slot = indexer.slot.lock().expect("slot");
+            serat_index::ExtractionQueue::start(
+                &dir.join(".serat"),
+                slot.as_ref().expect("handle").writer(),
+                Arc::clone(&extracted) as Arc<dyn serat_core::AssetExtractor>,
+                serat_index::QueueOptions::default(),
+            )
+            .expect("queue")
+        };
+        let text = || {
+            let conn = rusqlite::Connection::open(dir.join(".serat").join("index.db")).ok()?;
+            conn.query_row(
+                "SELECT b.text FROM blocks b JOIN notes n ON n.id = b.note_id \
+                 WHERE n.path = 'doc.pdf'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .ok()
+        };
 
         away.store(false, Ordering::SeqCst);
         let Some(mut held) = Refused::hold(&dir.join("doc.pdf")) else {
@@ -1367,9 +1468,21 @@ mod tests {
         assert_eq!(online_only(), 1, "the row stays");
         assert_eq!(waiting(&indexer), 1);
 
+        assert_eq!(
+            extracted.0.load(Ordering::SeqCst),
+            0,
+            "online only: not extracted"
+        );
         held.free();
         indexer.retry_refused(Duration::ZERO);
         assert_eq!(online_only(), 0);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while text().is_none() {
+            assert!(Instant::now() < deadline, "no text was extracted");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(text().as_deref(), Some("the text of the binary"));
+        drop(queue);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

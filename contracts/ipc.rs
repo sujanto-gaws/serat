@@ -1817,6 +1817,9 @@ pub const NOT_LOCAL_LIST_MAX: u32 = 500;
 /// the index holds by path only, ordered by path in byte order. An index read, so it
 /// answers `NotReady` until the index is `Ready`. Empty where the platform gives no
 /// signal (Linux, A-09). Downloads nothing.
+///
+/// The answer is for the vault open at the time of the call; the caller drops it if the
+/// vault id has changed since.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct NotLocalListArgs {
@@ -1864,6 +1867,9 @@ pub const UNREAD_NOTES_LIST_MAX: u32 = 500;
 /// read, so it answers `NotReady` until the index is `Ready`. Reads no note. Two notes can
 /// change places while the count stays the same, so an open list is asked for again on
 /// `index://changed`, not only when the count moves.
+///
+/// The answer is for the vault open at the time of the call; the caller drops it if the
+/// vault id has changed since.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct UnreadNotesListArgs {

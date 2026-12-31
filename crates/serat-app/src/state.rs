@@ -1530,15 +1530,15 @@ impl AppState {
         self.slow_read_seam(path.as_str());
         // Never downloads: `hydrate` does that (ADR-0018 item 10).
         let loaded = vault.read(&path).map_err(from_vault_error)?;
+        // A note the disk refused has just been read, whatever its bytes are: the vault
+        // thread indexes it, so it is no longer listed as refused (#404).
+        if switcher.is_not_readable(path.as_str()) {
+            queue.push(path.clone());
+        }
 
         let text = String::from_utf8(loaded.bytes).map_err(|_| IpcError::NotUtf8 {
             path: path.to_string(),
         })?;
-        // A note the disk refused has just been read: the vault thread indexes it, so it
-        // leaves the list (#404).
-        if switcher.is_not_readable(path.as_str()) {
-            queue.push(path.clone());
-        }
 
         Ok(FileContents {
             path: path.to_string(),
