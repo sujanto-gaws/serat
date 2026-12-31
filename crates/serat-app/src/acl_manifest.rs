@@ -339,6 +339,7 @@ mod tests {
             "asset_info",
             "read_asset_range",
             "not_local_list",
+            "unread_notes_list",
             "hydrate",
             "hydrate_cancel",
         ]

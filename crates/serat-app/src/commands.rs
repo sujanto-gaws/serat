@@ -18,7 +18,7 @@ use tauri::ipc::Channel;
 use crate::ipc::{
     AssetArgs, AssetInfo, Backlink, CreateFolderArgs, ExternalChange, FileContents, FileWritten,
     FlushAckArgs, FolderCreated, GitignoreAppended, GitignoreOffer, HydrateArgs, Hydrated,
-    IndexRead, IndexStatus, IpcError, LinkResolution, MarkTreeArgs, NotLocalList, NotLocalListArgs,
+    IndexRead, IndexStatus, IpcError, LinkResolution, MarkTreeArgs, NotLocalList, UnreadNotesList, NotLocalListArgs, UnreadNotesListArgs,
     NoteAnchors, NoteBufferArgs, NotePathArgs, NoteWarnings, OpenVaultArgs, Patch, QueryAnswer,
     QueryArgs, ReadAssetRangeArgs, ReadFileArgs, RebaseBufferArgs, RefusedName, ResolveLinksArgs,
     SavePatchArgs, SearchArgs, SearchOutcome, SetKeybindingArgs, SetLivePreviewArgs,
@@ -546,6 +546,19 @@ pub async fn not_local_list(
     args: NotLocalListArgs,
 ) -> Result<IndexRead<NotLocalList>, IpcError> {
     state.not_local_list_off_thread(args).await
+}
+
+/// `unread_notes_list(args) -> Result<IndexRead<UnreadNotesList>, IpcError>`
+///
+/// # Errors
+///
+/// As [`AppState::unread_notes_list`].
+#[tauri::command]
+pub async fn unread_notes_list(
+    state: State<'_, Arc<AppState>>,
+    args: UnreadNotesListArgs,
+) -> Result<IndexRead<UnreadNotesList>, IpcError> {
+    state.unread_notes_list_off_thread(args).await
 }
 
 /// `hydrate(args) -> Result<Hydrated, IpcError>`

@@ -419,15 +419,14 @@ pub struct IndexStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub not_local: Option<u32>,
-    // RULED, NOT BUILT (task #402; US-05, FR-NAV-01, FR-VLT-01):
-    //
-    //     /// How many notes the index holds by name only because Serat could not read
-    //     /// them, or could not make sense of what it read (`UnreadReason`). Present only while `state` is `Ready` and the notes have been counted;
-    //     /// absent means "not counted", and `Some(0)` means there are none. Sent again
-    //     /// when it changes.
-    //     #[serde(default, skip_serializing_if = "Option::is_none")]
-    //     #[ts(optional)]
-    //     pub unread_notes: Option<u32>,
+    /// How many notes the index holds by name only because Serat could not read them, or
+    /// could not make sense of what it read ([`UnreadReason`]; task #402, US-05,
+    /// FR-NAV-01, FR-VLT-01). Present only while `state` is `Ready` and the notes have
+    /// been counted; absent means "not counted", and `Some(0)` means there are none. Sent
+    /// again when it changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub unread_notes: Option<u32>,
     /// Whether text is being extracted from binaries (task #294; FR-BIN-07, FR-BIN-10,
     /// NFR-USE-03, ADR-0024 Amendment 3). Absent until the extraction queue has been
     /// started, which is after the index is `Ready` and caught up, and with no vault
@@ -1852,30 +1851,61 @@ pub struct NotLocalList {
 }
 
 // ============================================================================
-// Notes Serat could not read. RULED, NOT BUILT (task #402; US-05, FR-NAV-01, FR-VLT-01;
+// Notes Serat could not read (task #402; US-05, FR-NAV-01, FR-VLT-01;
 // architecture.md 3.1.2 *Ruling (task #402)*)
 // ============================================================================
-//
-//     /// The most entries one `unread_notes_list` page holds; a larger `limit` is cut to it.
-//     pub const UNREAD_NOTES_LIST_MAX: u32 = 500;
-//
-//     /// `unread_notes_list(args: UnreadNotesListArgs) -> Result<IndexRead<UnreadNotesList>, IpcError>`
-//     ///
-//     /// The list behind `IndexStatus::unread_notes`, ordered by path in byte order. An
-//     /// index read, so it answers `NotReady` until the index is `Ready`. Reads no note.
-//     /// Two notes can change places while the count stays the same, so an open list is
-//     /// asked for again on `index://changed`, not only when the count moves.
-//     pub struct UnreadNotesListArgs { pub offset: u32, pub limit: u32 }
-//
-//     /// `parser_failed` | `not_utf8` | `not_readable` on the wire. `not_readable`: the disk
-//     /// refused (no permission, a lock, an I/O error; task #404); it may have ended since.
-//     /// Closed: a new reason is a new index version.
-//     pub enum UnreadReason { ParserFailed, NotUtf8, NotReadable }
-//
-//     pub struct UnreadNote { pub path: String, pub reason: UnreadReason }
-//
-//     /// `total` is every such note, from the same read as the page.
-//     pub struct UnreadNotesList { pub total: u32, pub entries: Vec<UnreadNote> }
+
+/// The most entries one `unread_notes_list` page holds; a larger `limit` is cut to it.
+pub const UNREAD_NOTES_LIST_MAX: u32 = 500;
+
+/// `unread_notes_list(args: UnreadNotesListArgs) -> Result<IndexRead<UnreadNotesList>, IpcError>`
+///
+/// The list behind `IndexStatus::unread_notes`, ordered by path in byte order. An index
+/// read, so it answers `NotReady` until the index is `Ready`. Reads no note. Two notes can
+/// change places while the count stays the same, so an open list is asked for again on
+/// `index://changed`, not only when the count moves.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct UnreadNotesListArgs {
+    /// Entries to skip.
+    pub offset: u32,
+    /// Entries wanted, at most [`UNREAD_NOTES_LIST_MAX`].
+    pub limit: u32,
+}
+
+/// Why a note's text is not in the index. Closed: a new reason is a new index version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "snake_case")]
+pub enum UnreadReason {
+    /// The parser failed on the text.
+    ParserFailed,
+    /// The bytes are not UTF-8.
+    NotUtf8,
+    /// The disk refused: no permission, a lock or an I/O error (task #404). It may have
+    /// ended since.
+    NotReadable,
+}
+
+/// One note Serat could not read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct UnreadNote {
+    /// Vault-relative path.
+    pub path: String,
+    /// Why.
+    pub reason: UnreadReason,
+}
+
+/// A page of the notes Serat could not read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct UnreadNotesList {
+    /// Every such note, from the same read as the page.
+    pub total: u32,
+    /// The page asked for.
+    pub entries: Vec<UnreadNote>,
+}
 
 /// `hydrate(args: HydrateArgs) -> Result<Hydrated, IpcError>` and
 /// `hydrate_cancel(args: HydrateArgs) -> Result<(), IpcError>`

@@ -29,7 +29,7 @@ use serat_index::{NoteCheck, TypeCheck as CoreTypeCheck, TypeList, index_path, r
 use crate::index::{HandleEpoch, index_dir_for};
 use crate::ipc::{
     Backlink, BlockLocation, DeclaredKind, ExtractedLocation, HitLocation, IndexRead, IndexState,
-    LinkResolution, Locator, NotLocalEntry, NotLocalList, NoteAnchors, NoteWarnings, SearchHit,
+    LinkResolution, Locator, NotLocalEntry, NotLocalList, UnreadNote, UnreadNotesList, UnreadReason, NoteAnchors, NoteWarnings, SearchHit,
     SearchOutcome, SwitcherCorpus, TreeEntryKind, TypeCheck, TypeDeclaration, TypeField,
     TypeRegistry, TypeWarning,
 };
@@ -188,6 +188,28 @@ pub fn read_when_ready<T>(
                 })
             }
         },
+    }
+}
+
+/// The index's page of unread notes in the contract's terms, with the same rule for a
+/// path that is not a vault path.
+pub fn map_unread_notes(page: serat_index::read::UnreadPage) -> UnreadNotesList {
+    use serat_core::UnreadReason as Core;
+    UnreadNotesList {
+        total: page.total,
+        entries: page
+            .notes
+            .into_iter()
+            .filter(|note| serat_core::VaultPath::new(&note.path).is_ok())
+            .map(|note| UnreadNote {
+                path: note.path,
+                reason: match note.reason {
+                    Core::ParserFailed => UnreadReason::ParserFailed,
+                    Core::NotUtf8 => UnreadReason::NotUtf8,
+                    Core::NotReadable => UnreadReason::NotReadable,
+                },
+            })
+            .collect(),
     }
 }
 

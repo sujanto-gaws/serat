@@ -35,7 +35,7 @@
 //! hash-gated entry points when it is done. The replay reads the disk as it is now, so
 //! a file that was created is re-added and a file that was deleted is removed again.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -56,6 +56,60 @@ const DEFERRED_CAP: usize = 4096;
 
 /// How long after a read gave up on a leased file it is tried again.
 const LEASE_RETRY: Duration = Duration::from_secs(60);
+
+/// How long after a rebuild or a comparison the notes the disk refused are tried once
+/// more (#404).
+const LATER_TRY: Duration = Duration::from_secs(30);
+
+/// How many of them one tick reads; the watcher's events go between two batches.
+const LATER_BATCH: usize = 64;
+
+/// The one later try at the notes the disk refused (#404; US-05, FR-NAV-01): a virus scan
+/// or a short network fault would otherwise leave them listed for the whole session.
+#[derive(Debug, Default)]
+pub struct LaterTry(Mutex<Later>);
+
+#[derive(Debug, Default)]
+struct Later {
+    due: Option<Instant>,
+    /// What is left of the try that is running.
+    pending: VecDeque<VaultPath>,
+    /// Between a `Rebuilding` and its `Ready`.
+    rebuilding: bool,
+}
+
+impl LaterTry {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Later> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn arm(&self) {
+        self.lock().due = Some(Instant::now() + LATER_TRY);
+    }
+
+    /// A rebuild drops the try that was owed and sets its own when it ends: no comparison
+    /// follows one.
+    pub fn index_published(&self, state: &IndexState) {
+        match state {
+            IndexState::Rebuilding { .. } => {
+                *self.lock() = Later {
+                    rebuilding: true,
+                    ..Later::default()
+                };
+            }
+            IndexState::Ready { .. } => {
+                if std::mem::take(&mut self.lock().rebuilding) {
+                    self.arm();
+                }
+            }
+            IndexState::Unavailable { .. } => self.lock().rebuilding = false,
+            IndexState::Opening { .. } => {}
+        }
+    }
+}
+
+/// Which notes the last index snapshot has as `not_readable`.
+type RefusedNotes = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
 
 /// `index://changed`, throttled (architecture 3.1 step 6) and numbered.
 ///
@@ -552,6 +606,8 @@ type CaughtUpHook = Arc<dyn Fn(bool) + Send + Sync>;
 
 /// Brings the index into agreement with the disk, for one open vault.
 pub struct Indexer {
+    later: Arc<LaterTry>,
+    refused: Mutex<Option<RefusedNotes>>,
     vault: Arc<Vault>,
     slot: IndexHandleSlot,
     notifier: Arc<ChangeNotifier>,
@@ -589,6 +645,8 @@ impl Indexer {
     #[must_use]
     pub fn new(vault: Arc<Vault>, slot: IndexHandleSlot, notifier: Arc<ChangeNotifier>) -> Self {
         Self {
+            later: Arc::default(),
+            refused: Mutex::new(None),
             vault,
             slot,
             notifier,
@@ -656,6 +714,65 @@ impl Indexer {
         if !paths.is_empty() {
             self.index_paths_from(&self.bulk_source(), &paths);
         }
+    }
+
+    /// Share `later` with whoever sees the index's states.
+    #[must_use]
+    pub fn with_later_try(mut self, later: Arc<LaterTry>) -> Self {
+        self.later = later;
+        self
+    }
+
+    /// Where the later try gets its paths: no index read on the vault thread.
+    pub fn refused_notes_from(&self, f: impl Fn() -> Vec<String> + Send + Sync + 'static) {
+        *self.refused.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(f));
+    }
+
+    /// One batch of the later try, if it is due. Past the watcher's queue, so it cannot
+    /// overflow it into a rescan, and it sets no further try. Returns `now` while there is
+    /// more, so the loop takes the watcher's events and comes back.
+    fn try_refused(&self, now: Instant) -> Option<Instant> {
+        if self.stopped() {
+            return None;
+        }
+        let due = {
+            let mut later = self.later.lock();
+            let due = later.due.is_some_and(|due| now >= due);
+            if due {
+                later.due = None;
+            }
+            due
+        };
+        if due {
+            let source = self
+                .refused
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            let paths = source.map(|f| f()).unwrap_or_default();
+            self.later.lock().pending = paths
+                .iter()
+                .filter_map(|path| VaultPath::new(path).ok())
+                .collect();
+        }
+        let batch: Vec<VaultPath> = {
+            let mut later = self.later.lock();
+            let count = later.pending.len().min(LATER_BATCH);
+            later.pending.drain(..count).collect()
+        };
+        self.index_paths_from(&self.bulk_source(), &batch);
+        let later = self.later.lock();
+        if later.pending.is_empty() {
+            later.due
+        } else {
+            Some(now)
+        }
+    }
+
+    /// Whether a later try is owed. For tests.
+    #[cfg(test)]
+    pub(crate) fn later_try_owed(&self) -> bool {
+        self.later.lock().due.is_some()
     }
 
     /// The change notifier, shared with the save path.
@@ -787,6 +904,7 @@ impl Indexer {
                     // finished rebuild move the window, nothing else.
                     None,
                 ));
+                self.later.arm();
             }
             Err(_) => self.deferred().rescan = true,
         }
@@ -916,6 +1034,7 @@ impl Indexer {
             Some(self.window_start_ms.load(Ordering::SeqCst)),
         ));
         self.replay_journal(&reconciler);
+        self.later.arm();
         self.activity.touch();
         self.run_caught_up_hook(unclean);
     }
@@ -967,7 +1086,11 @@ impl Indexer {
     /// the tick next has something to do.
     pub fn tick(&self, now: Instant) -> Option<Instant> {
         self.retry_deferred();
-        self.notifier.poll(now)
+        let more = self.try_refused(now);
+        match (more, self.notifier.poll(now)) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 }
 
@@ -976,6 +1099,55 @@ mod tests {
     use super::*;
     use serat_core::IndexWriter as _;
     use serat_index::IndexHandle;
+
+    // #404. Mutants, run by hand: no batching leaves the first tick with nothing more to do;
+    // arming in `try_refused` leaves a try owed after it; no reset on `Rebuilding` keeps the
+    // old time.
+    #[test]
+    fn the_later_try_is_one_in_batches_and_a_rebuild_sets_it_anew() {
+        let dir = vault_dir("later");
+        let (indexer, _) = indexer(&dir, slot_with(&dir));
+        let asked = Arc::new(Mutex::new(0));
+        let count = Arc::clone(&asked);
+        indexer.refused_notes_from(move || {
+            *count.lock().expect("asked") += 1;
+            (0..LATER_BATCH + 1).map(|i| format!("{i}.md")).collect()
+        });
+        let after = || Instant::now() + LATER_TRY + Duration::from_secs(1);
+        let ready = IndexState::Ready { note_count: 0 };
+        let rebuilding = IndexState::Rebuilding {
+            reason: crate::ipc::RebuildReason::UserRequested,
+            done: 0,
+            total: 0,
+            walk_complete: false,
+        };
+
+        // A `Ready` that follows no rebuild owes nothing.
+        indexer.later.index_published(&ready);
+        assert!(!indexer.later_try_owed());
+        indexer.later.index_published(&rebuilding);
+        indexer.later.index_published(&ready);
+        assert!(indexer.later_try_owed());
+        indexer.later.index_published(&rebuilding);
+        assert!(!indexer.later_try_owed(), "the new rebuild sets its own");
+        indexer.later.index_published(&ready);
+
+        assert!(indexer.try_refused(Instant::now()).is_some());
+        assert_eq!(*asked.lock().expect("asked"), 0, "not due");
+        let now = after();
+        assert_eq!(indexer.try_refused(now), Some(now), "a batch is left");
+        assert_eq!(indexer.try_refused(after()), None);
+        assert_eq!(indexer.try_refused(after()), None);
+        assert_eq!(*asked.lock().expect("asked"), 1);
+        assert!(!indexer.later_try_owed(), "it sets no further one");
+
+        // A closing vault reads nothing more.
+        indexer.later.arm();
+        indexer.stop();
+        assert_eq!(indexer.try_refused(after()), None);
+        assert_eq!(*asked.lock().expect("asked"), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn vault_dir(name: &str) -> std::path::PathBuf {
         let dir =

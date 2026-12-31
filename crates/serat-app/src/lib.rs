@@ -730,6 +730,7 @@ pub fn run(startup: Arc<Startup>, boot: Boot) -> Result<ExitCode, Box<dyn std::e
             commands::asset_info,
             commands::read_asset_range,
             commands::not_local_list,
+            commands::unread_notes_list,
             commands::hydrate,
             commands::hydrate_cancel,
         ])
