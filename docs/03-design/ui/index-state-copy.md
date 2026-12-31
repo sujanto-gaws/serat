@@ -72,14 +72,35 @@ Until #96, `Opening` lasted only the open check, 5–8 ms on a warm index, so "i
 
 ## Extraction off or unavailable (#294, renderer #261)
 
-`IndexStatus.extraction` is `{ state: "on" | "off" | "unavailable", reason? }`. It is absent until the index is `Ready` and caught up, and with no vault open. For `on` and for an absent field the strip shows nothing. The other two are **one quiet fact** beside the index state, neutral colour, no modal. Its one action hides it (below); nothing starts, retries or configures extraction from here. Text already extracted stays searchable in both (ADR-0024 Amendment 3).
+`IndexStatus.extraction` is `{ state: "on" | "off" | "unavailable", reason?, detail? }` (`detail` with `off` only). It is absent until the index is `Ready` and caught up, and with no vault open. For `on` and for an absent field the strip shows nothing. The other two are **one quiet fact** beside the index state, neutral colour, no modal. Its one action hides it (below); nothing starts, retries or configures extraction from here. Text already extracted stays searchable in both (ADR-0024 Amendment 3).
 
 | Wire value | Visible text | Tooltip / accessible description |
 |---|---|---|
-| `off`, `confinement_unavailable` | `Extraction off: documents cannot be read safely on this system; cached documents stay searchable` | `Serat reads a document only inside a sandbox, and this system does not provide one. Your notes and files are not changed. You can keep editing.` |
+| `off`, `confinement_unavailable` | `Extraction off: documents cannot be read safely; cached documents stay searchable` | `Serat reads a document only inside a sandbox, and it could not set one up, so it is not reading new documents. Your notes and files are not changed. You can keep editing.` |
 | `unavailable`, `workers_missing` | `Extraction off: the document readers are not installed; cached documents stay searchable` | `The programs that read documents are not beside Serat. Reinstalling Serat restores them. Your notes and files are not changed. You can keep editing.` |
 | `unavailable`, `start_failed` | `Extraction off: it could not start; cached documents stay searchable` | `Serat could not start reading documents. Opening the vault again tries again. Your notes and files are not changed. You can keep editing.` |
 | any other reason | `Extraction off; cached documents stay searchable` | `Serat is not reading new documents. Your notes and files are not changed. You can keep editing.` |
+
+**Detail (#386; ADR-0024 Amendment 9 §5 and §6; FR-BIN-05, NFR-SEC-03).** The cause, in the system's words or Serat's: for a stopped Windows service it names the service and says to start it. The front end never reads it to choose other copy, so the row above is true of every cause. When `detail` is present and not empty, whatever the reason, the panel shows, after the description:
+
+```
+  Extraction off: documents cannot be read safely; cached documents stay searchable
+  Serat reads a document only inside a sandbox, and it could not set one up, …
+
+  What was reported
+  The Windows Defender Firewall service (mpssvc) is not running. Serat needs it
+  to keep a document's reader off the network. Start it and open the vault again.
+
+  If you can put this right, do so, then open the vault again.
+  [ Hide until Serat closes ]
+```
+
+`What was reported` and the closing sentence are Serat's and appear only with a `detail`. With none, the panel is as before. Opening the vault again is what turns extraction back on; the panel has no button for it.
+
+- **Plain text.** Set as text, never as markup, and nothing in it becomes a link. Codes for hidden characters follow the prose rule of `screens/search-panel.md`, *Hits in binaries*, inside one `<bdi>`. Line breaks are kept.
+- **Long text.** Up to 512 bytes, never cut again: it wraps (`overflow-wrap: anywhere`) and can be selected. The strip line and the tooltip never carry it.
+- **Narrow windows and short ones.** The panel spans the window below `layout.breakpoint-compact`, as below. It is never taller than the window above the strip; past that it scrolls.
+- **Screen readers.** The announcement and the button's description do not include it, so nothing long is read unasked. In the panel it follows the description in reading order, with `What was reported` as its group's name (`role="group"`, `aria-labelledby`). A change of `detail` alone updates the panel and announces nothing.
 
 **Announcement.** Once, politely, when the fact appears or its reason changes. Nothing when it goes, and nothing for a hidden fact.
 
