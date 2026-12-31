@@ -5,16 +5,13 @@
 // the same RangeError from the same place (inline parsing). The cases at the end use real depth.
 //
 // Each marker scenario runs twice with the same steps and assertions: with a harmless word it must pass (which
-// shows that the steps and assertions work), and with the marker it is an expected failure until #398 is fixed.
-// An expected failure is an ordinary `it` that passes only if the scenario ends on its file assertion, so it is
-// reported as passed, with "expected failure" in its name. When the fix lands those cases turn red: change
-// `expectedFailure(name, scenario)` to `it(name, scenario, DEADLINE_MS)`. Without `DEADLINE_MS` the deep cases
-// get Vitest's 5 s limit and time out.
+// shows that the steps and assertions work), and with the marker it is an expected failure until the load of a
+// note survives a throw (#398). An expected failure is an ordinary `it` that passes only if the scenario ends on
+// its file assertion, so it is reported as passed, with "expected failure" in its name. When the fix lands those
+// cases turn red: change `expectedFailure(name, scenario)` to `it(name, scenario, DEADLINE_MS)`.
 //
-// Which case turns red says less than its name. The fix to the load order alone (the old buffer stays when the
-// load throws) turns all three "open another note" cases red, the marker, bold and callout ones, so a red bold
-// case does not show that a parser depth guard exists. A parser guard alone does not fix the callout, whose
-// throw is not the parser's.
+// The cases at real depth pass since the parser's depth guard and the loop in calloutFences. Neither reaches the
+// marker, which stands for any other throw.
 //
 // Not modelled here: the parser throwing in CodeMirror's background parse, below the first screen. In the app
 // the next keystroke then throws as it does in the "typed" scenario.
@@ -254,9 +251,7 @@ describe("#398: real nesting depth", () => {
   // The text before the callout keeps the caret out of it, so that it is drawn as a widget.
   const callout = (n: number) => `intro\n\n> [!note]\n> ${"- ".repeat(n)}x\n`;
 
-  expectedFailure("keys typed after opening a deeply nested note reach only the note on screen", () => openAnotherAndType(bold(30_000)));
+  it("keys typed after opening a deeply nested note reach only the note on screen", () => openAnotherAndType(bold(30_000)), DEADLINE_MS);
   it("control, shallow: a callout with nested list markers", () => openAnotherAndType(callout(10)));
-  // 15,000 overflows the stack in the pool in use. Under `--pool=threads` (a 4 MB stack) the scenario passes at
-  // 15,000 to 25,000, so this case turns red there.
-  expectedFailure("keys typed after opening a deeply nested callout reach only the note on screen", () => openAnotherAndType(callout(15_000)));
+  it("keys typed after opening a deeply nested callout reach only the note on screen", () => openAnotherAndType(callout(15_000)), DEADLINE_MS);
 });

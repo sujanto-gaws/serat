@@ -25,6 +25,39 @@ const CH_LBRACKET = 91; // '['
 const CH_CARET = 94; // '^'
 const CH_EQUALS = 61; // '='
 
+/**
+ * A section (a paragraph, heading or table cell) with more openers than this is left as plain text (#398;
+ * NFR-REL-01, FR-EDT-01): @lezer/markdown builds nested emphasis, links and images by recursion, and a few
+ * thousand levels overflow the stack, after which typed text is not saved, or lands in another file. Openers
+ * bound the depth. Measured only in Node, which overflows at about 3,000; not yet in the webviews.
+ */
+export const MAX_SECTION_OPENERS = 1000;
+
+/** A run that may open emphasis or strikethrough (one that a space follows cannot, nor `_` inside a word), a
+ * `[`, or a link that the parsers below take whole, so that its brackets never nest. */
+const OPENER = /\[\[[^[\]\n]*\]\]|\[\^[^\s[\]]+\]|\[|\*+(?=[^\s*])|(?<![\p{L}\p{N}_])_+(?=[^\s_])|~~+(?=[^\s~])/gu;
+
+function tooDeepToParse(text: string): boolean {
+  if (text.length <= MAX_SECTION_OPENERS) return false;
+  let count = 0;
+  for (const [found] of text.matchAll(OPENER)) {
+    const whole = found.length > 1 && found[0] === "[";
+    if (!whole) count += 1;
+    else count += found.split(/[*_~]/).length - 1; // what is inside still counts
+    if (count > MAX_SECTION_OPENERS) return true;
+  }
+  return false;
+}
+
+/** Must run first: at the start of a section that is too deep it takes the whole of it, as text. */
+const depthGuard: InlineParser = {
+  name: "SeratDepthGuard",
+  before: "Escape",
+  parse(cx: InlineContext, _next: number, pos: number): number {
+    return pos === cx.offset && tooDeepToParse(cx.text) ? cx.end : -1;
+  },
+};
+
 /** `[[target]]` and `![[target]]` (FR-EDT-03: links and embeds). Runs before
  * the standard `Image`/`Link` parsers so `![[` is never mistaken for the
  * start of a Markdown image. */
@@ -171,7 +204,7 @@ export const seratInlineSyntax: MarkdownConfig = {
     { name: "SeratField", style: seratTags.field },
     { name: "SeratFootnoteRef", style: seratTags.footnoteRef },
   ],
-  parseInline: [wikiLinkAndEmbed, highlight, blockRef, inlineField, footnoteRef],
+  parseInline: [depthGuard, wikiLinkAndEmbed, highlight, blockRef, inlineField, footnoteRef],
 };
 
 /** Node type names this module adds — used by `reveal.ts` to know which

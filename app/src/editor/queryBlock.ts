@@ -65,16 +65,22 @@ export function queryFence(state: EditorState, node: SyntaxNode): QueryFence | n
  * inside the callout stays text, as a nested callout does, and so do its fences. */
 export function calloutFences(state: EditorState, quote: SyntaxNode): Array<QueryFence & { open: number }> {
   const out: Array<QueryFence & { open: number }> = [];
-  const walk = (node: SyntaxNode): void => {
-    for (let child = node.firstChild; child; child = child.nextSibling) {
-      if (child.type.name === "Blockquote") continue;
-      const fence = queryFence(state, child);
-      if (fence) out.push({ ...fence, open: child.from });
-      else walk(child);
+  // A loop, not recursion: a callout may hold lists nested thousands deep (#398).
+  const cursor = quote.cursor();
+  if (!cursor.firstChild()) return out;
+  for (let depth = 1; ; ) {
+    const name = cursor.name;
+    const fence = name === "FencedCode" ? queryFence(state, cursor.node) : null;
+    if (fence) out.push({ ...fence, open: cursor.from });
+    else if (name !== "Blockquote" && cursor.firstChild()) {
+      depth += 1;
+      continue;
     }
-  };
-  walk(quote);
-  return out;
+    while (!cursor.nextSibling()) {
+      if (--depth === 0) return out;
+      cursor.parent();
+    }
+  }
 }
 
 /** The top-level callout holding `pos`, else null. */
