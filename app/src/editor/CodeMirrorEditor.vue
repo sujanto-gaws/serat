@@ -103,6 +103,8 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   "save-outcome": [outcome: SaveOutcome];
+  /** A save of a note the editor has since dropped (vault switch) failed: the text it held is lost. */
+  "save-lost": [path: string];
   "dirty-changed": [dirty: boolean];
   "toggle-live-preview": [];
   "wikilink-click": [target: string];
@@ -165,15 +167,26 @@ async function performSave(explicit = false): Promise<SaveOutcome | null> {
   }
   const started = buffer;
   const outcome = await started.save(props.ipc, { explicit });
+  reportSave(started, outcome);
+  return outcome;
+}
+
+/** How a save of `started` ended, the first or a queued one. */
+function reportSave(started: EditorBuffer, outcome: SaveOutcome): void {
   markDirty();
+  if (started !== buffer) {
+    // Says nothing about the note now open: only text that is lost is reported.
+    const failed = outcome.kind === "stale" || outcome.kind === "refused" || outcome.kind === "rejected";
+    if (failed && started.isDirty) emit("save-lost", started.path);
+    return;
+  }
   if (outcome.kind === "saved") blocked.value = false;
   emit("save-outcome", outcome);
   // ADR-0016 §2: a StaleHash always asks for the diff right away; it does not
   // wait for an event that may already have been dropped.
-  if (outcome.kind === "stale" && started === buffer && errorKind(outcome.error) === "stale_hash") {
+  if (outcome.kind === "stale" && errorKind(outcome.error) === "stale_hash") {
     void requestFreshDiff(started);
   }
-  return outcome;
 }
 
 function errorKind(error: unknown): string | null {
@@ -506,6 +519,7 @@ async function recreateDeletedNote(): Promise<SaveOutcome | null> {
   const text = view.state.doc.toString();
   try {
     const written = await props.ipc.writeFile({ path: b.path, text, base_hash: null });
+    if (b !== buffer) return { kind: "saved", written }; // dropped meanwhile: the open note is not touched
     b.rebaseOnto(text, written.hash, null);
     deleted.value = false;
     notice.value = null;
@@ -515,7 +529,8 @@ async function recreateDeletedNote(): Promise<SaveOutcome | null> {
     return outcome;
   } catch (error) {
     const outcome: SaveOutcome = { kind: "rejected", error };
-    emit("save-outcome", outcome);
+    if (b !== buffer) emit("save-lost", b.path);
+    else emit("save-outcome", outcome);
     return outcome;
   }
 }
@@ -598,7 +613,7 @@ function startMaxAge(): void {
   }, AUTOSAVE_MAX_AGE_MS);
 }
 
-/** After a save that failed with `io`, and after a close that was called off: unsaved text is tried again
+/** After a save that failed with `io`: unsaved text is tried again
  * 2 s on, typing or not (ADR-0016 §2), also when the editor was unmounted while the save ran. A closing
  * vault is left alone; a conflict or a deletion stops it when the timer fires. */
 function retryUnsaved(): void {
@@ -762,7 +777,8 @@ function freeze(): void {
 function thaw(): void {
   frozen = false;
   view?.dispatch({ effects: freezeCompartment.reconfigure([]) });
-  retryUnsaved();
+  // A clock already running keeps its time: restarting it would put the save off.
+  if (maxAgeTimer === null) startMaxAge();
 }
 
 /** Why a vault switch must not start now, or `null` when nothing would be lost: the close flush cannot
@@ -979,6 +995,7 @@ async function loadNote(text: string, path: string, baseHash: string): Promise<b
   next.onIoFailure = () => {
     if (buffer === next) retryUnsaved();
   };
+  next.onQueuedOutcome = (outcome) => reportSave(next, outcome);
   buffer = next;
   bufferVaultId = props.vaultId ?? null;
   held = [];

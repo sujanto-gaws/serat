@@ -1,0 +1,164 @@
+// Task #374 (NFR-REL-01, FR-EDT-01; ADR-0016 §2): a save queued behind a slow one is reported like any other,
+// and a save of a vault that has been closed speaks for its own note alone.
+
+import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
+import { createPinia } from "pinia";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const SLOW_MS = 1500;
+/** What each `save_patch` in turn ends with: `null` = written. */
+let ends: unknown[] = [];
+const sends: string[] = [];
+const commands: string[] = [];
+const handlers = new Map<string, Array<(e: { payload: unknown }) => void>>();
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn((cmd: string, raw: Record<string, unknown> = {}) => {
+    const args = (raw.args ?? raw) as { path: string };
+    commands.push(cmd);
+    if (cmd === "note_opened" || cmd === "note_closed") return Promise.resolve();
+    if (cmd === "request_external_diff") return Promise.reject({ kind: "stale_hash", path: args.path, current_hash: "x" });
+    if (cmd === "read_file") return Promise.resolve({ path: args.path, text: "b\n", hash: "hb" });
+    if (cmd === "write_file") return new Promise((_, reject) => setTimeout(() => reject({ kind: "io", message: "full" }), SLOW_MS));
+    if (cmd !== "save_patch") return new Promise(() => {});
+    const n = sends.push(args.path) - 1;
+    return new Promise((resolve, reject) =>
+      setTimeout(() => (ends[n] ? reject(ends[n]) : resolve({ path: args.path, hash: `h${n + 1}`, mtime_ms: 0, bytes: 0 })), SLOW_MS),
+    );
+  }),
+  Channel: class {
+    onmessage: unknown = null;
+  },
+}));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn((name: string, handler: (e: { payload: unknown }) => void) => {
+    handlers.set(name, [...(handlers.get(name) ?? []), handler]);
+    return Promise.resolve(() => undefined);
+  }),
+}));
+
+const { default: App } = await import("./App.vue");
+const { default: CodeMirrorEditor } = await import("@/editor/CodeMirrorEditor.vue");
+const { useVaultStore } = await import("@/stores/vault");
+
+const SAID = "Not saved. The status bar says why.";
+const NOT_WRITABLE = { kind: "not_writable", path: "a.md" };
+const STALE = { kind: "stale_hash", path: "a.md", current_hash: "x" };
+type Editor = {
+  getView(): { state: { doc: { length: number } }; dispatch(s: object): void };
+  loadNote(text: string, path: string, hash: string): Promise<boolean>;
+};
+let wrapper: VueWrapper;
+let store: ReturnType<typeof useVaultStore>;
+
+const editor = () => wrapper.findComponent(CodeMirrorEditor).vm as unknown as Editor;
+const type = () => editor().getView().dispatch({ changes: { from: editor().getView().state.doc.length, insert: "k" } });
+const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+/** Every listener, as the backend's event reaches them all. */
+const emit = (name: string, payload: unknown) => handlers.get(name)!.forEach((h) => h({ payload }));
+const failure = () => (wrapper.find(".save-failure").exists() ? wrapper.find(".save-failure").text() : "");
+const said = (id = "save-failure-live") => wrapper.find(`[data-testid="${id}"]`).text();
+const dirty = () => wrapper.findComponent(CodeMirrorEditor).emitted("dirty-changed")?.at(-1)?.[0];
+
+/** A save under way, more typed, and the idle save of that queued behind it. */
+async function queueBehindASlowSave(): Promise<void> {
+  type();
+  await wait(1100);
+  type();
+  await wait(1100);
+  expect(sends).toHaveLength(1);
+}
+
+beforeEach(async () => {
+  vi.useFakeTimers();
+  ends = [];
+  sends.length = commands.length = 0;
+  handlers.clear();
+  window.__SERAT_BOOT__ = { vault: "/v", vault_id: "v1", open: null, exit_after_ready: false } as never;
+  vi.stubGlobal("requestAnimationFrame", () => 0);
+  const pinia = createPinia();
+  wrapper = mount(App, { global: { plugins: [pinia] } });
+  store = useVaultStore(pinia);
+  await flushPromises();
+  await editor().loadNote("", "a.md", "h0");
+});
+afterEach(async () => {
+  wrapper.unmount();
+  await vi.runOnlyPendingTimersAsync();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe("a queued save", () => {
+  it("that is refused is on the strip and spoken", async () => {
+    ends = [null, NOT_WRITABLE];
+    await queueBehindASlowSave();
+    await wait(5000);
+    expect(sends).toHaveLength(2);
+    expect(failure()).toContain("not_writable");
+    expect(said()).toBe(SAID);
+    expect(dirty()).toBe(true);
+  });
+
+  it("that succeeds takes the dirty dot away", async () => {
+    await queueBehindASlowSave();
+    await wait(5000);
+    expect(sends).toHaveLength(2);
+    expect(dirty()).toBe(false);
+    expect(store.baseHash).toBe("h2");
+  });
+
+  it("that finds the file changed says so and asks for the difference", async () => {
+    ends = [null, STALE];
+    await queueBehindASlowSave();
+    await wait(5000);
+    expect(failure()).toContain("changed on disk");
+    expect(commands).toContain("request_external_diff");
+  });
+});
+
+describe("a save of a vault that was closed meanwhile", () => {
+  async function switchVault(): Promise<void> {
+    emit("vault://opened", { vault_id: "v2", vault: "/w", name: "w" });
+    await flushPromises();
+    await editor().loadNote("", "b.md", "hb");
+  }
+  const LOST = "not saved: a.md in the previous vault; your last changes to it are lost";
+
+  it("names the old note when it fails, and stays through the new note's saves", async () => {
+    ends = [NOT_WRITABLE];
+    type();
+    await wait(1100);
+    await switchVault();
+    await wait(2000);
+    expect(failure()).toBe(LOST);
+    expect(said("save-lost-live")).toBe(SAID);
+    expect(said()).toBe("");
+    type();
+    await wait(5000);
+    expect(sends).toEqual(["a.md", "b.md"]);
+    expect(dirty()).toBe(false);
+    expect(failure()).toBe(LOST);
+  });
+
+  it("names the old note when recreating it, deleted on disk, fails", async () => {
+    emit("note://external-change", { vault_id: "v1", path: "a.md", kind: "deleted" });
+    await flushPromises();
+    type();
+    void (editor() as unknown as { triggerSave(): Promise<unknown> }).triggerSave();
+    await switchVault();
+    await wait(2000);
+    expect(commands).toContain("write_file");
+    expect(failure()).toBe(LOST);
+  });
+
+  it("that succeeds says nothing about the new note", async () => {
+    type();
+    await wait(1100);
+    await switchVault();
+    const base = store.baseHash;
+    await wait(2000);
+    expect(failure()).toBe("");
+    expect(store.baseHash).toBe(base);
+  });
+});

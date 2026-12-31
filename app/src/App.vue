@@ -80,27 +80,37 @@ let incoming: { path: string; removed: boolean } | null = null;
  * note: a reopen's read that either happened during is not installed. */
 let bufferTouched = 0;
 /** The "back, but not saved" line on the strip, to be taken down once that text is saved. */
-let unsavedMark: string | null = null;
 const NOT_OPENED = "not opened: the current note has changes that could not be saved yet";
-/** The last "not saved" line a save put on the strip (editor.md, "Saving and the status strip"). */
-let saveFailure: string | null = null;
+// The "not saved" lines have their own place on the strip, so no other message can take one down
+// (editor.md, "Saving and the status strip"). Each holds until the open note's text is safe.
+/** What the last failed save said. */
+const saveFailure = ref<string | null>(null);
+/** A note that came back and could not take the unsaved text. */
+const keptMark = ref<string | null>(null);
+/** Another note was asked for and this one could not be saved first. */
+const notOpened = ref(false);
 /** Said once per failure episode, to screen readers only: empty between episodes. */
 const saveFailureSaid = ref("");
+/** Notes of a closed vault whose last changes were never written. Nothing done in the open one clears these. */
+const lostSaves = ref<string[]>([]);
+const lostSaveSaid = ref("");
+const failureText = computed(() =>
+  [...lostSaves.value, saveFailure.value, keptMark.value, notOpened.value ? NOT_OPENED : null]
+    .filter((line) => line !== null)
+    .join(" \u00b7 "),
+);
 
-function showSaveFailure(message: string): void {
-  saveFailure = message;
-  store.setMark(message);
+function clearSaveFailure(): void {
+  saveFailure.value = null;
+  keptMark.value = null;
+  notOpened.value = false;
+  saveFailureSaid.value = "";
 }
 
-/** The text is safe again: takes the "not saved" lines off the strip and leaves the others. */
-function clearSaveFailure(): void {
-  let marks = ` \u00b7 ${store.marksText} \u00b7 `;
-  for (const mark of [saveFailure, unsavedMark, NOT_OPENED]) {
-    if (mark !== null) marks = marks.split(` \u00b7 ${mark} \u00b7 `).join(" \u00b7 ");
-  }
-  const kept = marks.slice(3, -3);
-  if (kept !== store.marksText) store.setMark(kept);
-  saveFailureSaid.value = "";
+function onSaveLost(path: string): void {
+  const line = `not saved: ${escapeUntrusted(path)} in the previous vault; your last changes to it are lost`;
+  if (!lostSaves.value.includes(line)) lostSaves.value.push(line);
+  lostSaveSaid.value = "Not saved. The status bar says why.";
 }
 /** The editor's backend. A difference the editor asks for is applied to the buffer with no event of its
  * own, and may be the only word that the note was removed. */
@@ -335,8 +345,7 @@ async function showOpenNote(
     }
     if (seq !== openSeq) return null;
     if (unsaved) {
-      unsavedMark = `${escapeUntrusted(path)} is back, but your unsaved text could not be saved over what is there now: it is kept here`;
-      store.setMark(unsavedMark);
+      keptMark.value = `${escapeUntrusted(path)} is back, but your unsaved text could not be saved over what is there now: it is kept here`;
     } else {
       touched = bufferTouched;
       await readAgain();
@@ -415,12 +424,12 @@ async function installFile(file: FileContents, seq: number, afterDownload = fals
   if (seq === openSeq) hydration.reset();
   if (!loaded) {
     // A later open supersedes this load, which is not a failed save.
-    if (seq === openSeq) store.setMark(NOT_OPENED);
+    if (seq === openSeq) notOpened.value = true;
     return null;
   }
   // Loading saved whatever the buffer held.
-  if (store.marksText === unsavedMark) store.setMark("");
-  unsavedMark = null;
+  keptMark.value = null;
+  notOpened.value = false;
   // The editor holds this note now, whatever was opened meanwhile.
   store.setOpenBuffer(file.path, file.hash);
   missingNote.value = null;
@@ -988,14 +997,14 @@ function onSaveOutcome(outcome: SaveOutcome): void {
       if (isIpcError(outcome.error) && outcome.error.kind === "stale_hash") {
         // Only a buffer with unsaved edits saves, and reopening keeps such a buffer: the editor itself asks
         // for the difference, then merges it or puts the choice on the note.
-        showSaveFailure("not saved: changed on disk since it was read — your text is kept; see the notice on the note");
+        saveFailure.value = "not saved: changed on disk since it was read — your text is kept; see the notice on the note";
       } else {
-        showSaveFailure(`not saved: ${JSON.stringify(outcome.error)}`);
+        saveFailure.value = `not saved: ${JSON.stringify(outcome.error)}`;
       }
       break;
     case "refused":
     case "rejected":
-      showSaveFailure(outcome.kind === "refused" ? refusalMessage(outcome.error) : `not saved: ${JSON.stringify(outcome.error)}`);
+      saveFailure.value = outcome.kind === "refused" ? refusalMessage(outcome.error) : `not saved: ${JSON.stringify(outcome.error)}`;
       saveFailureSaid.value = "Not saved. The status bar says why.";
       break;
     case "noop":
@@ -1062,6 +1071,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         placeholder="No note open."
         @toggle-live-preview="toggleLivePreview"
         @save-outcome="onSaveOutcome"
+        @save-lost="onSaveLost"
         @follow-link="onFollowLink"
         @open-note="onQueryOpen"
         @dirty-changed="onDirtyChanged"
@@ -1121,8 +1131,10 @@ function onSaveOutcome(outcome: SaveOutcome): void {
       <button type="button" data-testid="blocked-compare" @click="editorRef?.compareWithDisk()">Compare</button>
     </span>
     <span class="marks" :title="store.marksText">{{ store.marksText }}</span>
+    <span v-if="failureText" class="save-failure" :title="failureText">{{ failureText }}</span>
     <!-- Always mounted: a save failure is spoken once, however often it is retried. -->
     <span class="sr-only" role="status" aria-atomic="true" data-testid="save-failure-live">{{ saveFailureSaid }}</span>
+    <span class="sr-only" role="status" aria-atomic="true" data-testid="save-lost-live">{{ lostSaveSaid }}</span>
     <button
       type="button"
       class="theme-switch"

@@ -80,6 +80,8 @@ export class EditorBuffer {
   onSend: (() => void) | null = null;
   /** Told of every save that fails with `io`, a queued one included: the text is still unsaved. */
   onIoFailure: (() => void) | null = null;
+  /** Told how each queued save ended: `save` answers its caller with the first one's outcome only. */
+  onQueuedOutcome: ((outcome: SaveOutcome) => void) | null = null;
 
   constructor(path: string, baseText: string, baseHash: string) {
     this.path = path;
@@ -157,6 +159,7 @@ export class EditorBuffer {
         while (outcome.kind === "saved" && this.saveAgainRequested && this.pending.length > 0) {
           this.saveAgainRequested = false;
           outcome = await this.runSave(ipc);
+          this.onQueuedOutcome?.(outcome);
         }
       } finally {
         this.saveAgainRequested = false;

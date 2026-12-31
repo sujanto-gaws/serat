@@ -29,6 +29,7 @@ const outcome = (value: object) => emit("save-outcome", value);
 const saved = () => outcome({ kind: "saved", written: { path: "a.md", hash: "h1", mtime_ms: 0, bytes: 12 } });
 const io = (message = "busy") => outcome({ kind: "rejected", error: { kind: "io", message } });
 const marks = () => wrapper.find(".marks").text();
+const failure = () => (wrapper.find(".save-failure").exists() ? wrapper.find(".save-failure").text() : "");
 const live = () => wrapper.find('[data-testid="save-failure-live"]');
 
 beforeEach(async () => {
@@ -49,6 +50,7 @@ describe("the status strip and a save", () => {
   it("says nothing of one that succeeds", async () => {
     await saved();
     expect(marks()).toBe("");
+    expect(failure()).toBe("");
     expect(live().text()).toBe("");
     expect(store.baseHash).toBe("h1");
   });
@@ -59,17 +61,34 @@ describe("the status strip and a save", () => {
     ["a stale base", () => outcome({ kind: "stale", error: { kind: "stale_hash", path: "a.md", current_hash: "x" } })],
   ])("takes down %s once a save succeeds, and leaves another message", async (_name, fail) => {
     await fail();
-    expect(marks()).not.toBe("");
+    expect(failure()).not.toBe("");
     store.appendMark("theme not saved: it applies until Serat closes");
     await saved();
+    expect(failure()).toBe("");
     expect(marks()).toBe("theme not saved: it applies until Serat closes");
     expect(live().text()).toBe("");
+  });
+
+  it("keeps a failure that still holds when another message takes the marks", async () => {
+    await io();
+    store.setMark("link: b.md");
+    await flushPromises();
+    expect(failure()).toContain("busy");
+    expect(marks()).toBe("link: b.md");
+  });
+
+  it("leaves another message alone when a retry fails again", async () => {
+    await io();
+    store.setMark("link: b.md");
+    await io("again");
+    expect(marks()).toBe("link: b.md");
+    expect(failure()).toContain("again");
   });
 
   it("takes it down when the buffer becomes clean without a save", async () => {
     await io("a \u00b7 b");
     await emit("dirty-changed", false);
-    expect(marks()).toBe("");
+    expect(failure()).toBe("");
     expect(live().text()).toBe("");
   });
 
@@ -81,7 +100,7 @@ describe("the status strip and a save", () => {
     observer.observe(live().element, { childList: true, characterData: true, subtree: true });
     await io("second");
     await io("third");
-    expect(marks()).toContain("third");
+    expect(failure()).toContain("third");
     expect(changes).toBe(0);
     observer.disconnect();
   });
@@ -95,9 +114,9 @@ describe("the status strip and a save", () => {
     await emit("dirty-changed", true);
     await io();
     await saved(); // newer text is still unsaved
-    expect(marks()).toBe("");
+    expect(failure()).toBe("");
     await io();
-    expect(marks()).toContain("busy");
+    expect(failure()).toContain("busy");
     expect(live().text()).toBe(SAID);
   });
 });

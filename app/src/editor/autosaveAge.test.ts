@@ -113,6 +113,14 @@ describe("a save at least every 2 s of typing", () => {
     expect(sends.map((s) => s.at)).toEqual([2000, 4000, 6000, 8000, 10_000]);
   });
 
+  it("is not put off by a thaw while the clock runs", async () => {
+    const { view, api } = await open();
+    await typeFor(view, 1600);
+    api.thaw(); // a folder dialog cancelled before anything froze
+    await typeFor(view, 600);
+    expect(sends.map((s) => s.at)).toEqual([2000]);
+  });
+
   it("counts from a key typed while a save runs, not from that save's end", async () => {
     saveMs = 1500;
     const { view } = await open();
