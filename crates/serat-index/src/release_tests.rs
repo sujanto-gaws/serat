@@ -148,6 +148,36 @@ fn an_open_that_cannot_remove_a_file_holds_nothing_afterwards() {
     }
 }
 
+// The second look at the folder (serat-app), on every platform: a refusal under the lock
+// comes before any index file is opened or removed, and gives the lock back.
+#[test]
+fn an_open_refused_under_the_lock_touches_no_index_file() {
+    let (root, index_dir) = built();
+    outdate(&index_dir);
+    let files = || FILES.map(|name| std::fs::read(index_dir.join(name)).ok());
+    let before = files();
+    let refused = crate::open_or_rebuild_confirmed(
+        root.path(),
+        &index_dir,
+        &WHOLE,
+        &NoParser,
+        &|_| {},
+        None,
+        &|| {
+            Err(serat_core::IndexError::Io {
+                message: "another folder".to_owned(),
+            })
+        },
+    );
+    assert!(
+        matches!(&refused, Err(serat_core::IndexError::Io { message }) if message == "another folder"),
+        "{:?}",
+        refused.err()
+    );
+    assert_eq!(files(), before);
+    assert_released(root.path(), &index_dir);
+}
+
 #[test]
 fn an_open_whose_build_fails_holds_nothing_afterwards() {
     let (root, index_dir) = built();

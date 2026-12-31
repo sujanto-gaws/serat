@@ -3486,6 +3486,10 @@ mod tests {
                 let _ = observer;
             }
 
+            fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
+                let _ = folder;
+            }
+
             fn open(&mut self, _root: &Path, _dir: &Path, publish: &dyn Fn(IndexState)) {
                 std::thread::sleep(Duration::from_millis(2_000));
                 publish(IndexState::Ready { note_count: 1 });
@@ -3789,6 +3793,10 @@ mod tests {
         impl IndexOpen for Rebuild {
             fn install_commit_observer(&mut self, observer: serat_index::CommitObserver) {
                 let _ = observer;
+            }
+
+            fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
+                let _ = folder;
             }
 
             fn open(&mut self, _root: &Path, _dir: &Path, publish: &dyn Fn(IndexState)) {
@@ -4264,6 +4272,10 @@ mod tests {
                 let _ = observer;
             }
 
+            fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
+                let _ = folder;
+            }
+
             fn open(&mut self, _root: &Path, _dir: &Path, publish: &dyn Fn(IndexState)) {
                 publish(IndexState::Rebuilding {
                     reason: RebuildReason::NoIndex,
@@ -4326,6 +4338,10 @@ mod tests {
         impl IndexOpen for NeverProducesAHandle {
             fn install_commit_observer(&mut self, observer: serat_index::CommitObserver) {
                 let _ = observer;
+            }
+
+            fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
+                let _ = folder;
             }
 
             fn open(&mut self, _root: &Path, _dir: &Path, publish: &dyn Fn(IndexState)) {
@@ -4764,6 +4780,10 @@ mod tests {
                 let _ = observer;
             }
 
+            fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
+                let _ = folder;
+            }
+
             fn open(&mut self, _: &Path, _: &Path, _: &dyn Fn(IndexState)) {
                 std::thread::sleep(Duration::from_secs(5));
             }
@@ -5085,6 +5105,10 @@ mod tests {
         impl IndexOpen for NeverReady {
             fn install_commit_observer(&mut self, observer: serat_index::CommitObserver) {
                 let _ = observer;
+            }
+
+            fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
+                let _ = folder;
             }
 
             fn open(&mut self, _: &Path, _: &Path, publish: &dyn Fn(IndexState)) {
@@ -5934,6 +5958,10 @@ mod tests {
         fn install_commit_observer(&mut self, observer: serat_index::CommitObserver) {
             self.0.install_commit_observer(observer);
         }
+
+        fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
+            self.0.expect_folder(folder);
+        }
     }
 
     fn state_with(hooks: OpenHooks) -> AppState {
@@ -6198,6 +6226,10 @@ mod tests {
             fn install_commit_observer(&mut self, observer: serat_index::CommitObserver) {
                 self.0.install_commit_observer(observer);
             }
+
+            fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
+                self.0.expect_folder(folder);
+            }
         }
         let dir = fixture("reopen-same-root");
         let state = gateless(&dir);
@@ -6433,6 +6465,10 @@ mod tests {
         impl IndexOpen for StillRebuilding {
             fn install_commit_observer(&mut self, observer: serat_index::CommitObserver) {
                 let _ = observer;
+            }
+
+            fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
+                let _ = folder;
             }
 
             fn open(&mut self, _: &Path, _: &Path, publish: &dyn Fn(IndexState)) {
@@ -6941,6 +6977,10 @@ mod tests {
         fn install_commit_observer(&mut self, observer: serat_index::CommitObserver) {
             self.0.install_commit_observer(observer);
         }
+
+        fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
+            self.0.expect_folder(folder);
+        }
     }
 
     /// Every event kind with the vault id it carries, in emission order. `app://closing`
@@ -7415,6 +7455,10 @@ mod tests {
                 let _ = observer;
             }
 
+            fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
+                let _ = folder;
+            }
+
             fn open(&mut self, _r: &Path, _d: &Path, publish: &dyn Fn(IndexState)) {
                 publish(IndexState::Opening { reason: None });
                 std::thread::sleep(Duration::from_millis(400));
@@ -7466,6 +7510,10 @@ mod tests {
     impl IndexOpen for Counting {
         fn install_commit_observer(&mut self, observer: serat_index::CommitObserver) {
             let _ = observer;
+        }
+
+        fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
+            let _ = folder;
         }
 
         fn open(&mut self, _r: &Path, _d: &Path, publish: &dyn Fn(IndexState)) {

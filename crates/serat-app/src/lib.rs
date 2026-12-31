@@ -2350,6 +2350,10 @@ mod tests {
             let _ = observer;
         }
 
+        fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
+            let _ = folder;
+        }
+
         fn open(
             &mut self,
             _root: &std::path::Path,

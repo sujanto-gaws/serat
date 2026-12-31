@@ -484,7 +484,7 @@ impl<S: StatusSink> StatusPublisher<S> {
             observer(&state);
         }
 
-        let _emitting = self.emit_guard();
+        let emitting = self.emit_guard();
         let ended = is_terminal(&state).then_some(matches!(state, IndexState::Ready { .. }));
         let status = {
             let mut inner = self.lock();
@@ -525,15 +525,19 @@ impl<S: StatusSink> StatusPublisher<S> {
             return false;
         }
         self.sink.emit(&status);
-        if let Some(ready) = ended {
+        // Taken before the next publish can set another, run once that publish is free
+        // to start.
+        let then = ended.and_then(|ready| {
             let then = self
                 .on_ready
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .take();
-            if let Some(then) = then.filter(|_| ready) {
-                then();
-            }
+            then.filter(|_| ready)
+        });
+        drop(emitting);
+        if let Some(then) = then {
+            then();
         }
         true
     }
@@ -621,10 +625,8 @@ pub trait IndexOpen: Send + 'static {
 
     /// The identity the folder at the vault's path had when the vault was opened (task
     /// #394): an opener that makes an index makes none in another folder. Called once,
-    /// before the actor thread starts.
-    fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
-        let _ = folder;
-    }
+    /// before the actor thread starts. No default, for the reason given above.
+    fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>);
 }
 
 /// Whether the folder at `root` may be taken for the vault's (architecture §3.4, *A folder
@@ -656,15 +658,15 @@ pub(crate) fn check_folder(
     }
 }
 
-/// A test hook run once the writer lock is held.
+/// A test hook run at a point of the open, on the actor's thread.
 #[cfg(test)]
 #[derive(Clone)]
-pub(crate) struct LockHook(pub(crate) Arc<dyn Fn() + Send + Sync>);
+pub(crate) struct Hook(pub(crate) Arc<dyn Fn() + Send + Sync>);
 
 #[cfg(test)]
-impl std::fmt::Debug for LockHook {
+impl std::fmt::Debug for Hook {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("LockHook")
+        f.write_str("Hook")
     }
 }
 
@@ -718,7 +720,9 @@ pub struct SeratIndexOpen {
     /// The identity of the folder that was opened as the vault.
     folder: Option<serat_vault::FileIdentity>,
     #[cfg(test)]
-    after_lock: Option<LockHook>,
+    after_lock: Option<Hook>,
+    #[cfg(test)]
+    while_waiting: Option<Hook>,
 }
 
 /// The `Unavailable` text once the wait for another holder of the index writer lock is over
@@ -750,6 +754,8 @@ impl Default for SeratIndexOpen {
             folder: None,
             #[cfg(test)]
             after_lock: None,
+            #[cfg(test)]
+            while_waiting: None,
         }
     }
 }
@@ -767,7 +773,16 @@ impl SeratIndexOpen {
     #[cfg(test)]
     #[must_use]
     pub(crate) fn after_lock(mut self, hook: impl Fn() + Send + Sync + 'static) -> Self {
-        self.after_lock = Some(LockHook(Arc::new(hook)));
+        self.after_lock = Some(Hook(Arc::new(hook)));
+        self
+    }
+
+    /// Run `hook` after each attempt that found the lock held, once the wait has been
+    /// published and before it sleeps.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn while_waiting(mut self, hook: impl Fn() + Send + Sync + 'static) -> Self {
+        self.while_waiting = Some(Hook(Arc::new(hook)));
         self
     }
 }
@@ -876,6 +891,10 @@ impl IndexOpen for SeratIndexOpen {
                         publish(IndexState::Opening {
                             reason: Some(OpeningReason::IndexHeldByAnotherProcess),
                         });
+                    }
+                    #[cfg(test)]
+                    if let Some(hook) = &self.while_waiting {
+                        (hook.0)();
                     }
                     // In slices, so a retired publisher ends the wait promptly.
                     let wake = Instant::now() + self.retry_every;
@@ -1689,6 +1708,10 @@ mod tests {
                 let _ = observer;
             }
 
+            fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
+                let _ = folder;
+            }
+
             fn open(&mut self, _root: &Path, _dir: &Path, publish: &dyn Fn(IndexState)) {
                 std::thread::sleep(Duration::from_millis(80));
                 publish(IndexState::Rebuilding {
@@ -1848,6 +1871,10 @@ mod tests {
                 let _ = observer;
             }
 
+            fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
+                let _ = folder;
+            }
+
             fn open(&mut self, _root: &Path, _dir: &Path, publish: &dyn Fn(IndexState)) {
                 self.start.wait();
                 publish(IndexState::Rebuilding {
@@ -2001,6 +2028,10 @@ mod tests {
         impl IndexOpen for FailsWithNoHandle {
             fn install_commit_observer(&mut self, observer: serat_index::CommitObserver) {
                 let _ = observer;
+            }
+
+            fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
+                let _ = folder;
             }
 
             fn open(&mut self, _root: &Path, _dir: &Path, publish: &dyn Fn(IndexState)) {
