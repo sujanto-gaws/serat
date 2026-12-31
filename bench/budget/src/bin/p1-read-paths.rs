@@ -19,8 +19,8 @@
 //!
 //! Task #363 (FR-NAV-08) adds a report-only arm over **extracted text**: a copy of the
 //! index, on which the note searches are timed, then given 20,000 page blocks of 3 KB
-//! 400 table windows of 4 to 64 KiB and 1,000 of 64 KiB that each match better than the
-//! one before, and timed again. §4.5 expects R1 <= 100 ms p95 for
+//! 400 table windows of 4 to 64 KiB and 1,000 of 64 KiB that all enter the top 50 as
+//! they are read, and timed again. §4.5 expects R1 <= 100 ms p95 for
 //! terms matching at most 20% of blocks, extracted ones included. The text is the
 //! vault's own, so the vault's common words are on the pages too.
 //!
@@ -324,8 +324,9 @@ const PAGES: usize = 20_000;
 const PAGE_BYTES: usize = 3 * 1024;
 const WINDOWS: usize = 400;
 const WINDOW_BYTES: usize = 64 * 1024;
-/// The windows of the worst case for choosing a page: each is a better match than the one
-/// before it, so every one enters the top 50 as it is read.
+/// The windows of the worst case for choosing a page. Each holds its word once more than
+/// the one before, and every one entered the top 50 as it was read (measured in review of
+/// #363), so the row measures the worst case.
 const RISING: usize = 1_000;
 const RISING_WORD: &str = "zzrisingword";
 /// On every fifth page, and on no note.
