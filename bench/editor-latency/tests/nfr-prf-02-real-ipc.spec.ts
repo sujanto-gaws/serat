@@ -196,6 +196,7 @@ for (const [arm, title] of [["open", "backlinks pane open"], ["closed", "backlin
       const rows: string[] = [];
       const verdicts: string[] = [];
       const saved: number[] = [];
+      const reruns: { events: number; answered: number }[] = [];
       let worst = 1;
       let opened = false;
       for (const [label, cadence] of cadences) {
@@ -247,6 +248,11 @@ for (const [arm, title] of [["open", "backlinks pane open"], ["closed", "backlin
         const refused = count("save_patch.refused");
         const saves = count("save_patch") - refused;
         saved.push(saves);
+        const refusedQueries = count("query.refused");
+        reruns.push({ events, answered: count("query") - refusedQueries });
+        if (arm === "query") {
+          await expect(page.locator(`[data-testid="serat-editor"] .serat-query table[aria-rowcount="${QUERY_ROWS + 1}"]`), "the table is still on screen after the typing").toBeInViewport();
+        }
         // Everything typed must end up on disk, where it was typed.
         const caret = lines.slice(0, at).reduce((sum, l) => sum + l.length + 1, 0) + lines[at].length;
         const expected = text.slice(0, caret) + "x".repeat(SUBJECT_KEYS) + text.slice(caret);
@@ -256,12 +262,18 @@ for (const [arm, title] of [["open", "backlinks pane open"], ["closed", "backlin
         verdicts.push(summary.verdict);
         const on = percentOnTime(scores);
         worst = Math.min(worst, on);
-        rows.push(`${label}: saves=${saves}, refused=${refused}, events=${events}, backlinks reads=${count("backlinks")}, query runs=${count("query")}, load ${loadBefore.toFixed(1)} to ${os.loadavg()[0].toFixed(1)}; keys over budget ${scores.filter((s) => s.framesToPaint > 1).length}/${SUBJECT_KEYS} (${pct(on)} on time, p95 frames=${p95FramesToPaint(scores)}, worst ${Math.max(...scores.map((s) => s.framesToPaint))}); frames longer than 1.5R: ${longFrames.over}/${longFrames.of}, longest ${longFrames.max.toFixed(1)} ms (R=${R.toFixed(2)}); ${summary.verdict}`);
+        rows.push(`${label}: saves=${saves}, refused=${refused}, events=${events}, backlinks reads=${count("backlinks")}, query runs=${count("query") - refusedQueries}, refused queries=${refusedQueries}, load ${loadBefore.toFixed(1)} to ${os.loadavg()[0].toFixed(1)}; keys over budget ${scores.filter((s) => s.framesToPaint > 1).length}/${SUBJECT_KEYS} (${pct(on)} on time, p95 frames=${p95FramesToPaint(scores)}, worst ${Math.max(...scores.map((s) => s.framesToPaint))}); frames longer than 1.5R: ${longFrames.over}/${longFrames.of}, longest ${longFrames.max.toFixed(1)} ms (R=${R.toFixed(2)}); ${summary.verdict}`);
         await subject.close();
       }
       console.log(`REAL-IPC ${SUBJECT_LABEL} [saves, ${title}] n=${SUBJECT_KEYS} per cadence, load average ${os.loadavg().map((x) => x.toFixed(1)).join("/")} on ${os.cpus().length} CPUs: ${rows.join(" | ")}`);
       // After the line above, so that a build that does not save while typing (the comparison) still prints its
       // figures; before the frame verdicts, which would otherwise hide that nothing was saved.
+      // A block that did not run again would pass on frames while measuring nothing.
+      if (arm === "query") {
+        for (const { events, answered } of reruns) {
+          if (events > 0) expect(answered, `the block ran again on the ${events} index events`).toBeGreaterThan(0);
+        }
+      }
       expect(Math.min(...saved), `saves while typing, per cadence: ${saved.join(", ")}`).toBeGreaterThanOrEqual(MIN_SAVES);
       expect(verdicts, "every cadence must be PASS; INDETERMINATE is not a pass").toEqual(["PASS", "PASS"]);
       expect(worst).toBeGreaterThanOrEqual(SUBJECT_MIN_ON_TIME);

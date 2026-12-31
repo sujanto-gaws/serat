@@ -297,6 +297,10 @@ fn serve(
                 .or_default()
                 .push(ms);
         }
+        // And refused queries: an answer that is an error did not run the statement.
+        if command == "query" && result.get("__error").is_some() {
+            guard.entry("query.refused".to_owned()).or_default().push(ms);
+        }
         // A refused save stops part-way; its partial phases would skew the table.
         if result.get("__error").is_none() {
             for (index, phase) in phases.iter().enumerate() {

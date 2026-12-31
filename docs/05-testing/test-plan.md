@@ -381,7 +381,7 @@ New tests and the mutants that show each can fail (task #27):
 
 **Margin, and the 2010 ms trial.** 58d0261 starts its save 2.0 s after the oldest unsent change, so a late timer is spent from the bound. One trial (kill at 6 s) lost 2010 ms. No save was running at the kill, as far as the record shows: two saves had started, about 2 and 4 s into the typing, and both had been answered (the longest took 27 ms); the third, due at about the moment of the kill, had not started when the page was read. So it is 10 ms over the 2 s, inside the 50 ms the script can resolve: not a pass by the strict words, and not shown to be a breach. The editor has since moved its timer to 1.8 s.
 
-**Results on 59ae04a** (`task/p1-374-save-failure-item` with `main` 7720228 merged, timer 1.8 s, **not merged into `main`**; release build of the app; same container). Every run of the script on this head:
+**Results on 59ae04a** (`task/p1-374-save-failure-item` with `main` 7720228 merged, timer 1.8 s, **not merged into `main`**; release build of the app; same container). Every run of the script on this head (there were three; the first was the smoke run for the new columns):
 
 | Run | Load average at start and end (1 min) | Oldest lost token at the kill, 8 trials | Lost | Longest save | Verdict |
 |---|---|---|---|---|---|
@@ -389,13 +389,13 @@ New tests and the mutants that show each can fail (task #27):
 | 2 | 1.5 and 3.3 | 0 to 1.43 s | 0 to 15 tokens | 42 ms | passes |
 | 3 | 3.3 and 4.0 | 0 to 1.44 s | 0 to 15 tokens | 21 ms | passes |
 
-No save was in progress at any kill, no pass rests on the resolution or on our addition, and the signal was sent within 8 ms of the reading.
+No save was in progress at any kill, no pass rests on the resolution or on our addition, and the signal was sent within 8 ms of the reading. The runs are repeated on the head that is to merge: 9d8c458 changes the save made when another note is opened and adds one after a recreation.
 
 **Not shown.** Anything on Windows: the script and the workflow have never run there. A real keyboard or an input method (the keys are WebDriver's). A large note, a large vault or a slow disk, where a save takes longer. Loss of power or of the operating system. Text whose save was refused or is in conflict, and a table cell edit still held (ADR-0008 Amendment 2): the owner has not been asked, and each needs its own arm.
 
-### Typing while saves happen, with the backlinks pane open (task #374): TC-208
+### Typing while saves happen, with the backlinks pane open or a query block on screen (task #374): TC-208
 
-**TC-208** (NFR-PRF-02, FR-NAV-08; ADR-0016, ADR-0019). Asked for by the architect: with a save every 2 s, each save's `index://changed` makes the backlinks pane read its list again. The `real-ipc` arm of `bench/editor-latency` delivered no events until now; the bridge (`editor_ipc_bridge`) now hands them to the page by a long poll. The new arm (TC-208 in `nfr-prf-02-real-ipc.spec.ts`) types 500 keys 100 ms apart with no pause, strict and swept, on a note with 679 inbound links (679 source notes, one link each), with the pane reading ("open") and with no note restored ("closed": P1 has no command that hides the pane). Limits unchanged: at least 95% of keys in the first frame. It also requires the note on disk to hold the typed text, and at least 15 saves that were not refused in each cadence, so a build that does not save while typing (`main`) prints its figures and fails. A third arm types on a line with a query block on screen under it (`table` over 100 notes, backlinks pane closed), because every index change runs each visible block again; its line says how many times the query ran. Report only, as the rest of the job is (`continue-on-error`).
+**TC-208** (NFR-PRF-02, FR-NAV-08; ADR-0016, ADR-0019). Asked for by the architect: with a save every 2 s, each save's `index://changed` makes the backlinks pane read its list again. The `real-ipc` arm of `bench/editor-latency` delivered no events until now; the bridge (`editor_ipc_bridge`) now hands them to the page by a long poll. The new arm (TC-208 in `nfr-prf-02-real-ipc.spec.ts`) types 500 keys 100 ms apart with no pause, strict and swept, on a note with 679 inbound links (679 source notes, one link each), with the pane reading ("open") and with no note restored ("closed": P1 has no command that hides the pane). Limits unchanged: at least 95% of keys in the first frame. It also requires the note on disk to hold the typed text, and at least 15 saves that were not refused in each cadence, so a build that does not save while typing (`main`) prints its figures and fails. A third arm types on a line with a query block on screen under it (`from folder:"rows" select status, due, priority, owner`, 100 notes, backlinks pane closed), because every index change runs each visible block again; its line says how many times the query ran and how many runs were refused, and the arm fails if a cadence with index events saw no answered run, or if the table has left the screen by the end of the typing. Report only, as the rest of the job is (`continue-on-error`).
 
 **Results on the first head, 58d0261, before the pane was changed (headless Chromium, the same Linux container, 4 cores, load average 5 to 15, two rounds, controls not run). Keys over budget out of 500, strict and swept.**
 
@@ -420,10 +420,10 @@ On 58d0261 each save brought about two events (47 to 54 saves, 89 to 108 events 
 - **Round 1's query arm is not a product result.** The query written into the spec was not valid SQ (`table ... from "rows"`; the language has `from folder:"rows" select ...`), so neither build drew a table. It was corrected between the rounds; that arm therefore has one round.
 - **In round 2** 59ae04a made 29 to 31 saves and 58 to 61 events a cadence; with the pane open the list was read 58 and 61 times, and with the query block on screen the query ran 58 and 60 times. No frame was longer than 1.5 refresh intervals on either build.
 - **`main` saves nothing while typing**, so its tests fail on the 15-save minimum, as intended; its frame figures are still the comparison.
-- **Round 1** is recorded because it was run. Its worst figures on both builds came at the higher loads, and it is not budget evidence.
-- **Not shown:** WebView2 or Windows, Tauri's own transport (headless Chromium with a bridge process), the reference machine, a slow disk, a larger query result, more than one visible query block.
+- **Round 1** is recorded because it was run. Its worst figures on both builds came at the higher loads, and it is not budget evidence. With the pane closed and similar starting loads in the strict cadence (3.6 for `main`, 2.6 for 59ae04a), 59ae04a had 35 late keys and `main` 10; the load rose during the 59ae04a run, and the quiet round shows no difference.
+- **Not shown:** WebView2 or Windows, Tauri's own transport (headless Chromium with a bridge process), the reference machine, a slow disk, a larger query result, more than one visible query block. **A table drawn again is not measured:** the answer never changed, so `queryBlock.ts` returned early (`signature === shown`), and the arm measures the query and its answer arriving. The draw of a changed table is measured by `sq-fresh-500` in `nfr-prf-02-sq-widget.spec.ts`, with a mocked query.
 
-The editor head has since moved to 9d8c458, which by the lead's account changes only deleted notes, wording and one flush order; nothing here was measured on it.
+The editor head has since moved to 9d8c458 (deleted notes, wording, the save made when another note is opened, a save after a recreation); nothing here was measured on it. The runs are repeated on the head that is to merge.
 
 ## P2 coverage
 
