@@ -144,7 +144,7 @@ In `contracts/ipc.rs` and architecture.md §5.6; the command is not built.
 |---|---|
 | `indexed_hash` | `(as last saved)` |
 | `type_name` | the heading |
-| `check`: `undeclared`, `checked`, `updating`, `type_note { problems }` | which of the states above; only `checked` with no warnings means nothing is wrong |
+| `check`: `undeclared`, `checked`, `updating`, `type_note { problems }` | which of the states above; only `checked` with no warnings means nothing was found (contracts/ipc.rs says what the check cannot see) |
 | `warnings`, `total` | the rows and the count |
 
 `values`, for the `NotInValues` sentence, comes from `type_registry` (`inline-fields.md`).
