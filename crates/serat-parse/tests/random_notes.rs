@@ -4,7 +4,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use serat_core::{ByteRange, LinkKind, NoteParser, ParsedNote, VaultPath};
+use serat_core::{ByteRange, LinkKind, NoteParser, ParsedNote, Task, VaultPath};
 use serat_parse::CommonMarkParser;
 
 const PREFIXES: &[&str] = &[
@@ -186,16 +186,13 @@ fn random_notes_parse_and_their_ranges_are_slices_of_them() {
                     "note {number}: {written:?} in {text:?}"
                 );
             }
-            // comrak 0.54 still misplaces an inline node after a tab, after a NUL, after
-            // frontmatter that holds a lone CR, and after a `(`
-            // that a line leaves open (`[a](` then an indented `b)`), and after a list
-            // item that opens with a reference definition (`* [r]:~` then `[r][l](u)`),
-            // so those notes are only held to the check above.
-            //
-            // One such misplacement loses a link altogether, and so a backlink: after a
-            // tab that follows a list marker in a nested container, a code span's range
-            // covers part of the link before it, as in `[^1]: - \t![[p.png]] `v``
-            // (since #409) and `- - \t![[p.png]] `v``. With a space the link is read.
+            // comrak 0.54 still misplaces an inline node after a NUL, after
+            // frontmatter that holds a lone CR, after a `(` that a line leaves open
+            // (`[a](` then an indented `b)`), after a list item that opens with a
+            // reference definition (`* [r]:~` then `[r][l](u)`, where it takes the
+            // first `[r]` for a checkbox), and on a tab-indented line in a list or
+            // quote that an inline HTML comment runs onto (`1. - |<!--` then a tab
+            // and `-->[l](u)`), so those notes are only held to the check above.
             let is_the_piece = link.kind == LinkKind::Markdown
                 && link.target.note == "u"
                 && link.target.alias.as_deref() == Some("l");
@@ -203,7 +200,8 @@ fn random_notes_parse_and_their_ranges_are_slices_of_them() {
                 && text.replace("\r\n", "").contains('\r');
             if is_the_piece
                 && !definition_in_an_item(&text)
-                && !text.contains(['\t', '\0'])
+                && !text.contains('\0')
+                && (!text.contains('\t') || !text.contains('<'))
                 && !lone_cr_after_frontmatter
                 && !leaves_a_paren_open(&text)
             {
@@ -216,7 +214,14 @@ fn random_notes_parse_and_their_ranges_are_slices_of_them() {
         }
         for task in &note.tasks {
             check("task", task.range);
-            check("marker", task.marker_range);
+            // A box that is stored is a box (#401).
+            if let Some(at) = task.marker_range {
+                check("marker", at);
+                assert!(
+                    Task::is_box(text.as_bytes(), at, task.marker),
+                    "note {number}: {at:?} in {text:?}"
+                );
+            }
         }
         for field in &note.fields {
             check("field", field.range);
@@ -238,9 +243,9 @@ fn random_notes_read_the_same_with_crlf_as_with_lf() {
     let mut random = Random(0x5e7a_7000_0000_0397);
     for number in 0..count {
         // A lone CR is a line ending of its own, so none is left to turn into another.
-        // And no tab or NUL from the pieces: after either, comrak misplaces a node,
+        // And no NUL from the pieces: after one, comrak misplaces a node,
         // and not alike for the two endings.
-        let mut lf = random.note().replace(['\r', '\t', '\0'], "");
+        let mut lf = random.note().replace(['\r', '\0'], "");
         // Wikilinks that run over a line, which pieces seldom make.
         if random.next().is_multiple_of(4) {
             let open = random.of(&["[[a", "![[a", "> [[a", "- [[a", "[[a|b", "[[a#h"]);
@@ -272,7 +277,7 @@ fn random_notes_read_the_same_with_crlf_as_with_lf() {
         }
         for task in &mut expected.tasks {
             task.range = moved(task.range);
-            task.marker_range = moved(task.marker_range);
+            task.marker_range = task.marker_range.map(moved);
         }
         let mut found = read(&crlf);
         // A code span that opens with a space and a line ending: comrak's text of it

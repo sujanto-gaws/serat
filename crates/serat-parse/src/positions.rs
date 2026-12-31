@@ -34,11 +34,105 @@ pub(crate) fn parse_keeping_footnotes<'a>(arena: &'a Arena<'a>, text: &str) -> N
 
 fn placed<'a>(arena: &'a Arena<'a>, text: &str, options: Options<'static>) -> Node<'a> {
     let root = parse_definitions(arena, text, options);
+    // Before the tables, whose own nodes are not in a paragraph.
     // No table without a delimiter row, and no delimiter row without a `-`.
     if text.contains('|') || text.contains('-') {
         place_tables(root, text);
     }
     root
+}
+
+fn parse_on_tabs<'a>(arena: &'a Arena<'a>, text: &str, options: &Options<'_>) -> Node<'a> {
+    let root = parse_document(arena, text, options);
+    if text.contains('\t') {
+        place_after_tabs(root, text);
+    }
+    root
+}
+
+/// comrak 0.54 puts the nodes of a lazy continuation line to the right of where they
+/// are when a quote marker or list indentation takes part of a tab on it: it reads the
+/// rest of the tab as spaces before the line's text and counts them into every column
+/// (`- >a`, then a tab and `[l](u)`). How far is read off the first node after the line
+/// break, which starts where the line's text does (#401).
+fn place_after_tabs(root: Node<'_>, text: &str) {
+    let mut split = Vec::new();
+    for block in root.descendants() {
+        // It ends an HTML block out by the same spaces, and what holds the block with
+        // it, into the next line.
+        if block.data().value.block() {
+            if split.is_empty() {
+                split.extend(lines(text).map(|line| line.trim_end_matches(['\r', '\n'])));
+            }
+            let end = &mut block.data_mut().sourcepos.end;
+            if let Some(line) = split.get(end.line.wrapping_sub(1)) {
+                end.column = end.column.min(line.len().max(1));
+            }
+        }
+        if !matches!(
+            block.data().value,
+            NodeValue::Paragraph | NodeValue::Heading(_)
+        ) {
+            continue;
+        }
+        let first = block.data().sourcepos.start.line;
+        // By line of the block: whether a break ends the line before, and the
+        // leftmost column a node starts at.
+        let mut lines_of: Vec<(bool, usize)> = Vec::new();
+        for node in block.descendants().skip(1) {
+            let data = node.data();
+            let at = data.sourcepos.start;
+            let Some(line) = at.line.checked_sub(first) else {
+                continue;
+            };
+            let broken = matches!(data.value, NodeValue::SoftBreak | NodeValue::LineBreak);
+            let index = line + usize::from(broken);
+            if lines_of.len() <= index {
+                lines_of.resize(index + 1, (false, usize::MAX));
+            }
+            if broken {
+                lines_of[index].0 = true;
+            } else {
+                lines_of[index].1 = lines_of[index].1.min(at.column);
+            }
+        }
+        if lines_of.len() < 2 {
+            continue;
+        }
+        if split.is_empty() {
+            split.extend(lines(text).map(|line| line.trim_end_matches(['\r', '\n'])));
+        }
+        let right: Vec<usize> = lines_of
+            .iter()
+            .enumerate()
+            .map(|(line, &(broken, column))| {
+                let own = split.get(first + line - 1).copied().unwrap_or("");
+                let before = own.len() - own.trim_start_matches([' ', '\t', '>']).len();
+                // The node of an escaped character starts after its backslash.
+                let escape = matches!(
+                    own.as_bytes().get(before..before + 2),
+                    Some([b'\\', next]) if next.is_ascii_punctuation()
+                );
+                let right = column.wrapping_sub(before + 1 + usize::from(escape));
+                // A tab is three columns more than its byte at most.
+                if broken && own[..before].contains('\t') && right <= 3 {
+                    right
+                } else {
+                    0
+                }
+            })
+            .collect();
+        if right.iter().all(|&right| right == 0) {
+            continue;
+        }
+        for node in block.descendants().skip(1) {
+            let pos = &mut node.data_mut().sourcepos;
+            for end in [&mut pos.start, &mut pos.end] {
+                let by = end.line.checked_sub(first).and_then(|line| right.get(line));
+                end.column = end.column.saturating_sub(by.copied().unwrap_or(0)).max(1);
+            }
+        }
+    }
 }
 
 /// comrak 0.54 places a table's body rows as if each were indented like its header
@@ -159,7 +253,7 @@ fn parse_definitions<'a>(
     text: &str,
     mut with_references: Options<'static>,
 ) -> Node<'a> {
-    let root = parse_document(arena, text, &with_references);
+    let root = parse_on_tabs(arena, text, &with_references);
     // Only a paragraph that opens with `[` can have had anything stripped.
     if !text.contains("]:") {
         return root;
@@ -222,7 +316,8 @@ fn parse_definitions<'a>(
 
     with_references.parse.broken_link_callback =
         Some(references(definitions.iter().map(String::as_str)));
-    let root = parse_document(arena, &filled.concat(), &with_references);
+    // Placed while the filled lines and their breaks are still in the tree.
+    let root = parse_on_tabs(arena, &filled.concat(), &with_references);
     let mut remove = Vec::new();
     for node in root.descendants() {
         let data = node.data();
@@ -246,7 +341,7 @@ fn parse_definitions<'a>(
 /// How many lines each definition comrak stripped from the top of a paragraph takes.
 /// Definitions are independent and contiguous, so this goes from one to the next and
 /// stops at the first line that does not start one: the cost is the definitions'.
-fn definitions_at_top(body: &[&str]) -> Vec<usize> {
+pub(crate) fn definitions_at_top(body: &[&str]) -> Vec<usize> {
     let mut found = Vec::new();
     let mut done = 0;
     while let Some(lines) = definition_lines(&body[done..]) {

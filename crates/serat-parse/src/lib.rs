@@ -406,6 +406,31 @@ fn is_html_at(bytes: &[u8], range: ByteRange, html: &str) -> bool {
     found.split('\n').map(bare).eq(html.split('\n').map(bare))
 }
 
+/// The box of the task item at `item`, on the first line of its own text that is not a
+/// reference definition: comrak takes those off a paragraph before it looks for the
+/// box. `None` if that line does not start with one.
+fn box_below_definitions(bytes: &[u8], item: ByteRange, marker: char) -> Option<ByteRange> {
+    let text = std::str::from_utf8(item.slice(bytes)?).ok()?;
+    let body: Vec<&str> = line_index::lines(text)
+        .enumerate()
+        .map(|(number, line)| {
+            // The list marker on the first line, quote markers on the rest.
+            let line = match number {
+                0 => line.trim_start_matches(|c: char| c.is_ascii_digit() || "-*+.)".contains(c)),
+                _ => line,
+            };
+            line.trim_start_matches([' ', '\t', '>'])
+        })
+        .skip_while(|line| line.trim_end_matches(['\r', '\n']).is_empty())
+        .collect();
+    let defined: usize = positions::definitions_at_top(&body).iter().sum();
+    let line = body.get(defined)?;
+    // `line` is a slice of `text`, and its box is one byte in.
+    let start = item.start + (line.as_ptr() as usize - text.as_ptr() as usize) + 1;
+    let at = ByteRange::new(start, start + marker.len_utf8());
+    Task::is_box(bytes, at, marker).then_some(at)
+}
+
 /// A task's display text with the fields the scan found taken out, or `None` if it
 /// holds none. `content` is the source of each of the item's own blocks, the first one
 /// after its checkbox: every child but a nested list. What is left of them once the
@@ -608,7 +633,12 @@ impl<'b> Walker<'b> {
                 let (raw_text, block_ref) = strip_block_ref(self.own_text(node));
                 let marker = task.symbol.unwrap_or(' ');
                 let done = Task::marker_is_done(marker);
-                let marker_range = self.lines.range(self.bytes, task.symbol_sourcepos);
+                // comrak places the box by the paragraph's start, which is wrong if
+                // reference definitions were taken off the top of it. So its place is
+                // held to the bytes, and looked for below them if it is not there.
+                let marker_range = Some(self.lines.range(self.bytes, task.symbol_sourcepos))
+                    .filter(|&at| Task::is_box(self.bytes, at, marker))
+                    .or_else(|| box_below_definitions(self.bytes, range, marker));
                 let heading_path = self.current_heading_path();
                 let block = self.push_block(
                     BlockKind::Task { depth },
@@ -626,18 +656,8 @@ impl<'b> Walker<'b> {
                     range,
                     marker_range,
                 });
-                // Past the marker and its `]`, and never inside a character: the segments
-                // below are sliced. comrak can misplace a marker: in "- [a\u{e9}]:/u\n[x]"
-                // it puts it on the `a` of the first line, one byte short of a two-byte
-                // character (#400).
-                let mut past_marker = marker_range.end + 1;
-                while self
-                    .bytes
-                    .get(past_marker)
-                    .is_some_and(|b| b & 0xc0 == 0x80)
-                {
-                    past_marker += 1;
-                }
+                // Past the marker and its `]`.
+                let past_marker = marker_range.map_or(range.start, |at| at.end + 1);
                 let content = node
                     .children()
                     .filter(|child| !matches!(node_kind(child).0, NodeValue::List(_)))
@@ -1077,7 +1097,10 @@ mod tests {
             .parse(&VaultPath::new("note.md").expect("path"), source.as_bytes())
             .expect("parse");
         let task = &parsed.tasks[0];
-        assert_eq!(task.marker_range.slice(source.as_bytes()), Some(&b"x"[..]));
+        assert_eq!(
+            task.marker_range.and_then(|at| at.slice(source.as_bytes())),
+            Some(&b"x"[..])
+        );
     }
 
     #[test]
