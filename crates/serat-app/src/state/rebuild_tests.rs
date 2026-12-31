@@ -70,7 +70,7 @@ fn hold() -> Hold {
 }
 
 fn start(parts: RebuildParts) -> std::thread::JoinHandle<Result<(), crate::ipc::IpcError>> {
-    std::thread::spawn(move || rebuild_open_index(&parts, RebuildReason::UserRequested))
+    std::thread::spawn(move || rebuild_open_index(&parts, RebuildReason::UserRequested, None))
 }
 
 /// The second opening's actor, noting whether the rebuild had been let go when it ran.
@@ -196,10 +196,16 @@ fn a_rebuild_for_a_vault_that_has_just_closed_only_closes_the_index() {
         let (state, dir) = opened(&format!("retired-{marked_clean}"));
         let parts = state.rebuild_parts().expect("open");
         let (publisher, slot) = (Arc::clone(&parts.publisher), Arc::clone(&parts.slot));
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !parts.extraction.is_running() {
+            assert!(Instant::now() < deadline, "the extraction queue never ran");
+            std::thread::yield_now();
+        }
         // As a close does, before it takes the handle.
         publisher.retire();
-        rebuild_open_index(&parts, reason).expect("nothing to do");
+        rebuild_open_index(&parts, reason, None).expect("nothing to do");
         assert!(slot.lock().expect("slot").is_none());
+        assert!(!parts.extraction.is_running(), "left over a closed writer");
         assert!(matches!(
             state.index_status().state,
             IndexState::Ready { .. }
@@ -216,6 +222,65 @@ fn a_rebuild_for_a_vault_that_has_just_closed_only_closes_the_index() {
         );
         again.close().expect("close");
     }
+}
+
+/// TC-228: a close ends a rebuild's wait for a held batch, so the vault opened again does
+/// not wait for it. The batch is held by a lock on the new index, taken as the rebuild
+/// reads its first file.
+#[test]
+fn a_vault_opened_again_while_a_rebuild_waits_for_a_held_batch_does_not_wait() {
+    let (state, dir) = opened("held-wait");
+    let db = serat_index::index_path(&super::index_dir_for(
+        &std::fs::canonicalize(&*dir).expect("root"),
+    ));
+    let lock: Arc<Mutex<Option<rusqlite::Connection>>> = Arc::default();
+    let (reach, reached) = channel();
+    let taking = Arc::clone(&lock);
+    let mut parts = state.rebuild_parts().expect("open");
+    parts.hooks.loading = Some(Arc::new(move || {
+        let mut held = taking.lock().expect("lock");
+        if held.is_none() {
+            let conn = rusqlite::Connection::open(&db).expect("db");
+            conn.busy_timeout(Duration::from_secs(5)).expect("timeout");
+            conn.execute_batch("BEGIN IMMEDIATE").expect("locked");
+            *held = Some(conn);
+            reach.send(()).expect("the test is waiting");
+        }
+    }));
+    let rebuild = start(parts);
+    reached
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the rebuild reads");
+    // Past the writer's busy timeout, after which the batch is held.
+    std::thread::sleep(Duration::from_secs(7));
+    assert!(!rebuild.is_finished(), "not waiting");
+
+    let (ran, actor) = channel();
+    let closed = Instant::now();
+    state
+        .open_vault_with(
+            args(&dir),
+            Watched(
+                SeratIndexOpen::default(),
+                Arc::new(AtomicBool::new(true)),
+                ran,
+            ),
+        )
+        .expect("open again");
+    actor
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the actor ran");
+    let waited = closed.elapsed();
+    lock.lock().expect("lock").take();
+    // The wait the close ends is 30 s long. The bound only tells the two apart, and says
+    // nothing of how soon a loaded machine gets there.
+    assert!(
+        waited < Duration::from_secs(20),
+        "the actor started after {waited:?}"
+    );
+    assert!(rebuild.join().expect("join").is_err(), "nothing was built");
+    wait_ready(&state);
+    state.close_vault();
 }
 
 #[test]
