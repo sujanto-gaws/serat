@@ -216,6 +216,19 @@ One line per old folder, once per run of Serat, in whatever vault opens first. N
 
 A folder that was moved, renamed or deleted does not get its edits back by itself. The user opens the file, which is readable text, and types them again.
 
+### A list that could not be saved, after a switch to another vault
+
+Reported at once when the other vault is shown, as a non-modal card where the launch line for a missing vault appears. It takes no focus and is announced with `role="alert"`. No values: they belong to the other vault.
+
+```
+  2 table edits from /Users/…/Notes couldn't be saved to a file.
+  Open that vault before quitting Serat to see them. If you quit first,
+  they may be lost.
+                                                        [ Close ]
+```
+
+One edit reads `1 table edit from … couldn't be saved to a file.`, with `to see it` and `it may be lost`. The folder is in full, mono, wrapping. There is no `Not now` (it cannot be put off) and no `Remove` here. `Close`, or `Esc` with the card focused, hides the card and keeps the list; it is reported again after a later switch while it is still only in memory. `Show unwritten table edits` lists it, with `Not saved to a file.` in place of the path and `Remove`, confirmed as below. Serat tries to save it again at each later close and at quit; once saved, the rules above for a file apply.
+
 ### Remove and Not now
 
 - **`Remove` does not delete at once.** The line becomes `Remove the only copy of 2 edits for /Volumes/Work/Notes? Open the file first if you need the values.` with `Delete` and `Keep`; focus goes to `Keep`, and `Esc` keeps. For an unreadable file: `Remove this file? Serat couldn't read it, so what will be lost is unknown.`
