@@ -1249,9 +1249,78 @@ Crash safety needs no mechanism of its own. WAL recovery replays the journal on 
 
 A rebuild is a status line, not a modal and not an error: *"Rebuilding index — search and queries are incomplete until this finishes"*, with a count. Editing works throughout, because editing reads and writes files and never the index (goals 1 and 2). Views and search render the partial index and refresh as `index.changed` arrives.
 
-A rebuild is never retried in a loop. If a rebuild fails to complete twice in one session the state becomes `IndexState::Unavailable` with the path and the operating-system error, and the application runs on as an editor with no search — for the same reason a malformed binary is never re-extracted automatically (§7.1). An indexer that spins forever is worse than an index that is missing, and the vault is unharmed either way.
+**Serat never retries a failed rebuild by itself.** The first failure that leaves no usable index ends in `IndexState::Unavailable` with the path and the reason (since #389 an old index that is still whole goes back into service instead), and the application runs on as an editor with no search. That is the rule by which a malformed binary is never re-extracted automatically (§7.1). An indexer that spins forever is worse than an index that is missing, and the vault is unharmed either way. (This paragraph said "twice in one session"; the code has always stopped at the first.) The one wait that repeats is the one for another process's lock (`IndexHeldByAnotherProcess`, below). **The user may ask for another try,** as often as they like: *Trying an unavailable index again*, next.
 
 The states and reasons in this section are the enum the front end renders; they are defined once, in `contracts/ipc.rs`, as `IndexState` and `RebuildReason`.
+
+##### Trying an unavailable index again (ruled 2026-12-31, task #394; not built)
+
+Serves FR-VLT-04, NFR-REL-01, NFR-REL-02 and NFR-USE-02; C-02, ADR-0001, ADR-0015, ADR-0016. It is built after #388 and #389, whose `IndexError::InUse` and test holds it uses. What follows was read in the code at 3f5b0a8; nothing was run.
+
+**Ruled: *Try again* starts the index again inside the open vault.** The vault is not closed or opened. The vault id stays, no `vault://opened` is sent, and the editor, its text, its undo history and its registered notes are not touched. Reopening the vault would close and rebuild a dozen parts that work, in order to replace the one that does not, and would cost the undo history.
+
+**Why that is sound.** The parts of an open vault already live with an index that comes late, goes and comes back: a deferred open fills the handle slot long after the vault opened (task #96), and a rebuild at run time empties and refills it (`rebuild_open_index`). A new try is a third use of the same slot.
+
+- **Single writer (ADR-0001).** A try starts only from `Unavailable`. In that state the slot is empty and no index actor of this vault works any more. The new actor takes `.serat/index.lock` first, as every open does, so a writer elsewhere still refuses it. It is kept in the vault's `ActorCell`, so a close or a switch during the try finds it, retires it and records it in `DetachedWriters`.
+- **Saves while there is no index** go to the file and never needed the index (ADR-0016). They find no handle and leave their path to the watcher, as during a rebuild.
+- **Changes missed meanwhile (FR-VLT-04).** The watcher ran all the time. Its paths wait in the `Indexer`, or are replaced by a whole rescan above 4,096. That is not enough by itself. If the open ended `Unavailable`, the open's own catch-up was refused and nothing owes it, so what changed while the vault was closed would stay unseen if the old index then opens as `Ready`. **Every try therefore owes one rescan** (`Indexer::owe_rescan`), which compares names, sizes and times of the whole vault as an open does. It runs once the handle is there. Its end also starts the extraction queue, and the background check of an index that was not closed cleanly. After a full rebuild it finds next to nothing and costs one walk.
+
+| New on each try | Left alone |
+|---|---|
+| The index actor's thread, and through it `open_or_rebuild`: the lock, the check, a rebuild if needed, the writer, the checkpointer | `Vault`, vault id, watcher and vault thread, file tree, online-only downloads |
+| The handle in the existing slot, and the handle epoch (the actor raises it), so the next search opens a new connection | `Editor`: registered notes and their bases (ADR-0016) |
+| The extraction queue | `StatusPublisher`, `ChangeNotifier` and its generation, `Switcher` and its history, `QueryService`, `Indexer` and what it holds back |
+| The commit observer on the new writer, from the existing notifier | The front end's stores, apart from the index state |
+
+**The steps of a try,** under `opening`, the lock that serialises open, switch and close:
+
+1. Answer `VaultNotFound` if no vault is open or `vault_id` is not the open one. Answer `Ok` and do nothing if the state is not `Unavailable`.
+2. Wait for the old actor's thread, if there is one. It published its last state as its last work, so this is immediate.
+3. `SearchSlot::close`. A search that began before the failure may have left its connection there, and on Windows that connection would make every later try fail.
+4. `Extraction::resume`: a failed rebuild at run time leaves it paused. Clear the check's problem count (`set_check_problems(None)`), because it described the old index. A damaged index that opens again is marked unclean and is checked again.
+5. `owe_rescan`.
+6. Publish `Opening { reason: None }`, then spawn the actor through `ActorCell::install`, with a new `SeratIndexOpen` that has the commit observer. If the thread cannot start, publish `Unavailable`.
+7. After the actor has published `Ready`, send `index://changed` once, on the actor's thread. A rebuild commits in bulk and announces nothing, and links and backlinks read again only on that event.
+
+The command returns after step 6. The rest is the ordinary sequence of an open: `Opening`, perhaps a wait of at most 60 s for another session's lock, perhaps `Rebuilding`, then `Ready` or `Unavailable`.
+
+**Does a failed try leave anything behind that blocks the next?** *From the code: no.*
+
+- **The lock:** in `open_or_rebuild_observed` it is a local value that only a returned `IndexHandle` keeps. In `rebuild_in_place` it goes into the new handle or is dropped. `IndexLock::drop` unlocks before it closes. Every error path returns, and both places that publish `Unavailable`, the actor and `rebuild_open_index`, do so only after that. So the lock is free when the state is seen.
+- **The three files:** the writer and the checkpointer are joined when their owner is dropped, on errors too. All readers hold a lease, and a rebuild waits up to 10 s for them. The connection of step 3 is the one that could stay.
+- **What is on the disk** may be the old index, a part of the three files, or a half-built database (`state` is `building`). `open_or_rebuild` takes each as a reason to rebuild, or opens the index if it is good after all.
+
+*Open vault…* works for the same reasons. **No test shows any of this today:** `a_lock_held_past_the_bound_ends_in_unavailable_with_the_waited_text` stops at `Unavailable`, and the Windows test of #389 goes on with a handle it was given back.
+
+**The command.** `retry_index(args: RetryIndexArgs { vault_id: String }) -> Result<(), IpcError>`.
+
+- **Errors:** `VaultNotFound` only. A try that fails is a state and not an error: it comes as `Unavailable` on `index://status`.
+- **A second press** while a try runs finds a state other than `Unavailable`: `Ok`, nothing started. Two presses at once are put in order by `opening`.
+- **It runs off the webview's thread,** because `opening` may be held by a switch or a close.
+- **Access (ADR-0012, T-07):** it is named in the command list, the manifest pin and `capabilities/default.json` (`allow-retry-index`). The page passes the id and no path. The id is there so that a press which arrives after a switch does not restart the other vault's index. The worst a hostile page can do is ask again for work that Serat has given up on, one try at a time.
+
+**It does not depend on #390.** Nothing is closed, so nothing has to be saved first. It works with unsaved text, during a conflict, and for a note that cannot be saved.
+
+**What this changes in `docs/03-design/ui/index-state-copy.md`** (frontend-designer): the line under the button about saving, opening again and undo history goes; so do *Unsaved text*, *Refused* and *The folder cannot be opened*. In *Accepted*, the note and the focus stay where they are, unless the focus was in the panel. A vault folder that has gone is one more `Unavailable`. *Fails again* and the palette command stay as they are.
+
+**The messages** must not say that the state lasts. `held_gave_up_message` becomes `Another Serat session still had this vault's index open after waiting {n} seconds.`, and the general one `the index could not be opened or rebuilt: {err}`. The panel says the rest.
+
+**Rejected:** reopening the vault, for the reasons above. Calling `rebuild_index`: it needs a handle, which this state does not have, it always rebuilds, and it runs outside the `ActorCell` (its TODO of #96). Trying again on a timer: the rule at the top of this section.
+
+**Briefs for task #394.**
+
+- **tauri-app-dev** (`crates/serat-app`, `contracts/ipc.rs`): the command and the steps above; the two messages; the doc comments that say "for the rest of this session", "until you reopen the vault" and "failed twice in one session". Tests, in serat-app on Linux and Windows:
+  - (1) The open ends `Unavailable` because a file is held (`hold_against_removal`) while the index needs a rebuild. Released, `retry_index`: `Ready`. The vault id is the same, no `vault://opened` was sent, a note registered before is still registered, and one `index://changed` came after `Ready`.
+  - (2) The same with the file still held: `Unavailable` again. Released and asked again: `Ready`.
+  - (3) Another holder of the lock past the bound: `Unavailable`. The holder ends, `retry_index`: `Ready` **without** a rebuild. A note changed on disk while the vault was closed, and one saved through `save_patch` while there was no index, are both found. This fails without step 5.
+  - (4) A rebuild at run time that ends `Unavailable`, with no handle given back (a test hook that makes the build fail is enough), then a try: `Ready`, search works, and extraction runs. This fails without `resume`.
+  - (5) A search connection put back in the slot before the try: the try ends `Ready`, and does not wait out the 10 s.
+  - (6) Two calls at once: one actor. A call while `Ready`: nothing. A call with another id, and one after a close: `VaultNotFound`.
+  - (7) The vault is closed and opened again during a try: the new open waits for the detached actor, and no status with the old id follows.
+- **rust-core-dev** (`crates/serat-index`), **the proof that nothing stays held.** For each way a rebuild fails (each of the three files held; a source that cannot be enumerated, which leaves a half-built database), through `open_or_rebuild` and through `rebuild_in_place` with no handle given back: afterwards the lock can be taken, `Removal::take` with no wait succeeds, and the next `open_or_rebuild` succeeds once the cause is gone. On top of that, one check for each system, because a removal on Linux succeeds with the file open and so proves nothing:
+  - *Linux:* no entry of `/proc/self/fd` points to `index.db`, `-wal`, `-shm` or `index.lock` of this folder, deleted ones included.
+  - *Windows:* each of the files that is there can be opened with `share_mode(0)`, which Windows refuses while anyone has it open. The cause is a real handle without delete sharing, as in #389's test. The ordinary Windows job runs it.
+- **vue-frontend-dev** (`app/`), after the designer's change: the button and the palette command call `retry_index` with the store's vault id. The `still off` words are for an `Unavailable` that follows an accepted press. Tests: the text, the selection and undo are the same after a try, with unsaved text too; a second press does no harm; `VaultNotFound` leaves the page as it is.
 
 ##### Which vault an event belongs to (task #79)
 
@@ -1989,6 +2058,7 @@ A path in the Where column marked *(planned)* names a repo-ready file **that is 
 | Editor: decorations, link resolution and embeds, preview sanitiser, split preview, command registry, NFR-PRF-02 measurement, scroll ownership and margins | §9.3, threat-model.md T-09 | FR-EDT-01, FR-EDT-02, FR-EDT-03, FR-EDT-10, FR-NAV-06, NFR-PRF-02, NFR-USE-01, NFR-CMP-01, NFR-SEC-01 |
 | Creating a note or folder: a note through `write_file` with `base_hash: None` (the only use ADR-0016 leaves it), a name unique in its folder chosen by the front end (a clash is `StaleHash`, never an overwrite); a folder through `create_folder` (one directory, parent must exist, idempotent, T-07's `VaultPath` boundary, ignored directories refused); both appear in the tree through ADR-0015's live `Upsert`, with no rebuild or rescan | ADR-0016 §2, ADR-0015 §2, contracts/ipc.rs (`write_file`, `create_folder`), threat-model.md T-07 | FR-VLT-11, C-01, NFR-CMP-01 |
 | Extraction state in `IndexStatus.extraction` (additive; `on`, `off` or `unavailable` with a reason) and the queue's start, stop and cache clean-up (task #294) | §7.5, `contracts/ipc.rs` `ExtractionStatus`, `ui/index-state-copy.md` | FR-BIN-07, FR-BIN-10, NFR-PRF-09, NFR-REL-03, NFR-USE-03 |
+| Trying an unavailable index again without reopening the vault: command `retry_index` (task #394; not built) | §3.4 *Trying an unavailable index again*, ADR-0001, ADR-0012, ADR-0015 §2, `ui/index-state-copy.md` | FR-VLT-04, NFR-REL-01, NFR-REL-02, NFR-USE-02 |
 | Cold-start path and phase budgets       | §3.4                       | NFR-PRF-01, FR-VLT-01                                                         |
 | Which vault an event belongs to: `BootInfo::vault_id` at launch, event `vault://opened` before any other event for a later open (task #79) | §3.4 *Which vault an event belongs to*, contracts/ipc.rs (`BootInfo`, `VAULT_OPENED_EVENT`), ADR-0012, ADR-0015, ADR-0016 | FR-VLT-01, FR-VLT-04, FR-VLT-05, NFR-REL-01 |
 | Search over text extracted from binaries: a locator on the hit, one ranked list, and what opening a hit does (built in serat-index and serat-app, #363; the front end is #364) | §4.5 *Ruling (task #363)*, contracts/ipc.rs `HitLocation`, `Locator` | FR-NAV-08, FR-BIN-05, FR-BIN-06, FR-BIN-19, US-05, US-20 |
