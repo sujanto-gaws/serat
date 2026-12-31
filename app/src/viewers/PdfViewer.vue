@@ -105,6 +105,12 @@ function goTo(n: number): void {
   void draw();
 }
 
+/** A search hit's page: the last one if the file is now shorter. Until the file arrives, `startPage` covers it. */
+function showPage(n: number): void {
+  if (state.value === "error") void open(); // a hit clicked again tries the file again
+  else if (doc.value) goTo(Math.min(n, numPages.value));
+}
+
 function commitField(): void {
   goTo(Number(pageField.value.trim() === "" ? NaN : pageField.value));
 }
@@ -151,7 +157,7 @@ onBeforeUnmount(() => {
   doc.value?.destroy();
 });
 watch(() => props.path, () => void open());
-defineExpose({ goTo });
+defineExpose({ goTo, showPage });
 </script>
 
 <template>
@@ -199,7 +205,7 @@ defineExpose({ goTo });
 <style scoped>
 .pdf { display: flex; flex-direction: column; height: 100%; min-height: 0; outline: none; }
 .toolbar { display: flex; align-items: center; gap: 0.4rem; padding: 0.3rem 0.6rem; border-bottom: 1px solid var(--serat-border-hairline); }
-.toolbar button { border: 1px solid var(--serat-border-hairline); background: transparent; border-radius: 3px; padding: 0.1rem 0.5rem; cursor: pointer; }
+.toolbar button { border: 1px solid var(--serat-border-hairline); background: transparent; color: var(--serat-text-primary); border-radius: 3px; padding: 0.1rem 0.5rem; cursor: pointer; }
 .toolbar button[aria-pressed="true"] { background: var(--serat-accent-interactive); color: var(--serat-text-on-indigo); }
 .toolbar button:disabled { opacity: 0.4; cursor: default; }
 .mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; }

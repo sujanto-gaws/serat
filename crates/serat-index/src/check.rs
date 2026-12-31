@@ -36,6 +36,7 @@
 
 use std::path::Path;
 
+use crate::in_use::Lease;
 use rusqlite::{Connection, ErrorCode};
 use serat_core::IndexError;
 
@@ -60,6 +61,7 @@ pub enum QuickCheck {
 /// timeout). A malformed database is `Ok(Problems)`, not an error.
 pub fn quick_check(index_dir: &Path) -> Result<QuickCheck, IndexError> {
     let path = crate::rebuild::index_path(index_dir);
+    let _lease = Lease::take(&path)?;
     let conn = match Connection::open_with_flags(&path, READ_FLAGS) {
         Ok(conn) => conn,
         Err(err) if corrupt(&err) => return Ok(QuickCheck::Problems(vec![err.to_string()])),

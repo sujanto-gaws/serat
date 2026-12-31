@@ -22,7 +22,7 @@ Same overlay chrome as the quick switcher (components.md §5); opened with `⌘`
 
 - Fuzzy-matched over every registered command's name (not id — ids are internal, e.g. `editor.togglePreview`; names are what's shown, e.g. "Toggle live preview," per the writing guidance: name things by what users understand).
 - Each row: command name (`ui`, matched characters bolded in `accent-interactive`) left-aligned; its **effective** keybinding chip-pair right-aligned (components.md §5's keybinding chip) — effective meaning the user's rebinding if one exists, the registry default otherwise. A command with no binding at all (some exist only for palette/API access) shows no chip, not an empty chip.
-- Commands unavailable in the current context (`when` clause false — e.g. "Insert link to selected file" with no tree selection) still appear, greyed (`text-tertiary`), so the palette stays a complete map of the app rather than a moving target; selecting one shows why it's unavailable instead of silently failing.
+- Commands unavailable in the current context (`when` clause false — e.g. "Insert link to selected file" with no tree selection) still appear, greyed (`text-tertiary`, exempt from contrast as disabled; the selected one is `text-secondary` in both themes, so its reason stays readable), so the palette stays a complete map of the app rather than a moving target; selecting one shows why it's unavailable instead of silently failing.
 - Grouping: none by category in the default view — a single ranked list keeps the fuzzy-match behaviour predictable. Typing `>` is reserved for a future category filter (not built in P1; noted so the affordance isn't accidentally claimed by another feature).
 
 ## Rebinding shortcuts (NFR-USE-01)

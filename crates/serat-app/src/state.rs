@@ -2841,13 +2841,11 @@ impl AppState {
     /// asked for it, or an owner of the index found it unusable. Not a command -- the
     /// contract names `RebuildReason::UserRequested` and no command to ask for it yet.
     ///
-    /// **`release`'s obligations (S7, not yet met).** `rebuild_in_place` deletes
-    /// `index.db`, which on Windows fails while any other connection holds it. The search
-    /// slot is suspended here, but the switcher's snapshot build and the reconciler's
-    /// short-lived read connections (`Reconciler::reader`, one per call, on the vault
-    /// thread and the catch-up thread) are not. Before this is reachable from a command,
-    /// `release` must quiesce both: park the switcher's build and make the consumer
-    /// defer, then wait for in-flight reads to finish.
+    /// **Readers.** `rebuild_in_place` deletes `index.db`, which on Windows fails while
+    /// any connection holds it. The search slot is suspended and closed here; every
+    /// other reader (the switcher's build, the reconciler's rounds) holds a lease that
+    /// `rebuild_in_place` waits for, up to 10 s (task #389). If one outlasts that, the
+    /// old index is put back and `Ready` published again.
     ///
     /// Publishes `Rebuilding`, then `Ready` (or `Unavailable`). Runs on the caller's
     /// thread, which must not be the webview's. The search connection is suspended first
@@ -2861,30 +2859,32 @@ impl AppState {
     ///
     /// [`IpcError::VaultNotFound`] with no vault open; [`IpcError::Io`] if there is no
     /// index handle to rebuild (the open check has not produced one, or failed), or if
-    /// the rebuild failed -- in which case the index is `Unavailable` for the rest of the
-    /// session.
+    /// the rebuild failed: the index is then still there and `Ready` when a reader was
+    /// in the way, and `Unavailable` for the rest of the session otherwise.
     pub fn rebuild_index(&self) -> Result<(), IpcError> {
-        // TODO(S7): quiesce the switcher build and the reconciler's readers before the
-        // delete; until then this is for tests and the Linux/macOS unlink semantics.
         // TODO(S7, task #96): this runs `rebuild_in_place` on the caller's thread,
         // outside the index actor and `ActorCell`, so a close during it registers
         // nothing and a re-open can remove the db under it. Before it is wired to a
         // command it must run on the actor, or hold an exit flag in `DetachedWriters`
         // under this root for its whole duration.
-        let parts = {
-            let guard = self.open_lock();
-            let open = guard.as_ref().ok_or_else(Self::not_open)?;
-            RebuildParts {
-                vault: Arc::clone(&open.vault),
-                publisher: Arc::clone(&open.publisher),
-                slot: Arc::clone(&open.index_handle),
-                search: Arc::clone(&open.search),
-                indexer: Arc::clone(&open.indexer),
-                checks: Arc::clone(&open.checks),
-                extraction: Arc::clone(&open.extraction),
-            }
-        };
-        rebuild_open_index(&parts, crate::ipc::RebuildReason::UserRequested)
+        rebuild_open_index(
+            &self.rebuild_parts()?,
+            crate::ipc::RebuildReason::UserRequested,
+        )
+    }
+
+    fn rebuild_parts(&self) -> Result<RebuildParts, IpcError> {
+        let guard = self.open_lock();
+        let open = guard.as_ref().ok_or_else(Self::not_open)?;
+        Ok(RebuildParts {
+            vault: Arc::clone(&open.vault),
+            publisher: Arc::clone(&open.publisher),
+            slot: Arc::clone(&open.index_handle),
+            search: Arc::clone(&open.search),
+            indexer: Arc::clone(&open.indexer),
+            checks: Arc::clone(&open.checks),
+            extraction: Arc::clone(&open.extraction),
+        })
     }
 
     /// Close the open vault, if any: the consumer stops, the index is closed cleanly
@@ -3180,7 +3180,37 @@ fn rebuild_open_index(
             indexer.notifier().changed();
             Ok(())
         }
-        Err(err) => {
+        Err(serat_index::RebuildFailed {
+            error,
+            kept: Some(mut handle),
+        }) => {
+            // A reader outlasted the wait, so nothing was stopped or removed: the old
+            // index serves on, and the caller is told (task #389).
+            if publisher.is_retired() {
+                let _ = handle.close();
+                return Ok(());
+            }
+            if matches!(reason, crate::ipc::RebuildReason::Corrupt) {
+                // The check's problems stay on the status, and the next open checks
+                // again.
+                handle.distrust();
+            }
+            let note_count = handle.note_count().unwrap_or(0);
+            *slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(*handle);
+            search.resume();
+            parts.extraction.resume();
+            // A reconciliation round that met the removal gave up part way.
+            indexer.owe_rescan_after_rebuild();
+            publisher.publish(IndexState::Ready { note_count });
+            indexer.notifier().changed();
+            Err(IpcError::Io {
+                path: index_dir.display().to_string(),
+                message: error.to_string(),
+            })
+        }
+        Err(serat_index::RebuildFailed { error: err, .. }) => {
             // No handle is left (rebuild_in_place's contract): the index is
             // unavailable for the rest of the session and the vault stays editable.
             search.resume();
@@ -4587,7 +4617,7 @@ mod tests {
         };
         assert_eq!(items.len(), 1, "{items:?}");
         assert_eq!(items[0].path, "beta.md");
-        assert!(items[0].block.is_some() && items[0].snippet.is_some());
+        assert!(items[0].location.is_some() && items[0].snippet.is_some());
 
         let nothing = state
             .search(SearchArgs {
@@ -6313,6 +6343,58 @@ mod tests {
             state.rebuild_index(),
             Err(IpcError::VaultNotFound { .. })
         ));
+    }
+
+    /// Task #389: a rebuild that cannot have the file gives up with the index it had,
+    /// and one that was started for damage leaves the next open to check again. This
+    /// waits the whole 10 s.
+    #[test]
+    fn a_rebuild_that_meets_a_reader_goes_back_to_ready() {
+        let (state, dir) = quiet_state("rebuild-meets-reader");
+        let index_dir = index_dir_for(&std::fs::canonicalize(&dir).expect("root"));
+        let held = serat_index::Reader::open(&serat_index::index_path(&index_dir)).expect("reader");
+
+        let parts = state.rebuild_parts().expect("open");
+        let error = rebuild_open_index(&parts, RebuildReason::Corrupt).expect_err("held");
+        assert!(
+            format!("{error:?}").contains("still being read"),
+            "{error:?}"
+        );
+        assert!(matches!(
+            parts.publisher.status().state,
+            IndexState::Ready { .. }
+        ));
+        assert!(
+            !backlink_sources(&state, "other.md")
+                .iter()
+                .any(|p| p == "x")
+        );
+        drop((held, parts));
+
+        state.close_vault();
+        let handle = serat_index::IndexHandle::open(&index_dir).expect("reopen");
+        assert!(handle.opened_after_unclean_shutdown(), "marked clean");
+    }
+
+    /// Task #389: the switcher's build and the extraction queue's idle pass run half a
+    /// second after the last change, which is when a test, or a user, may ask for a
+    /// rebuild; Windows will not remove a file they hold. A reader held here on purpose
+    /// is waited for. Without the wait, Linux removes the file under it and the first
+    /// assertion fails; Windows fails the rebuild.
+    #[test]
+    fn a_rebuild_waits_for_a_reader_before_it_removes_the_index() {
+        let (state, dir) = quiet_state("rebuild-waits");
+        let db =
+            serat_index::index_path(&index_dir_for(&std::fs::canonicalize(&dir).expect("root")));
+        let held = serat_index::Reader::open(&db).expect("reader");
+        let state = Arc::new(state);
+        let rebuilder = Arc::clone(&state);
+        let rebuild = std::thread::spawn(move || rebuilder.rebuild_index());
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!rebuild.is_finished(), "the file was not waited for");
+        drop(held);
+        rebuild.join().expect("join").expect("rebuild");
+        state.close_vault();
     }
 
     // -- switcher_query (task #18c) ---------------------------------------------------

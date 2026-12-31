@@ -125,6 +125,22 @@ describe("tokens.css agrees with tokens.json", () => {
     }
   });
 
+  it("the image checkerboard reads its own role, which differs between the themes", () => {
+    const viewer = readFileSync(join(SRC, "viewers/ImageViewer.vue"), "utf8");
+    expect(/^\.stage \{([^}]*)\}/m.exec(viewer)![1]).toContain("repeating-conic-gradient(var(--serat-surface-checker) ");
+  });
+
+  it("viewer buttons take their text colour from a role, not the engine's default", () => {
+    for (const [file, selector] of [
+      ["viewers/PdfViewer.vue", "\\.toolbar button"],
+      ["viewers/ImageViewer.vue", "\\.toolbar button"],
+      ["viewers/ViewerHost.vue", "button"],
+    ]) {
+      const body = new RegExp(`^${selector} \\{([^}]*)\\}`, "m").exec(readFileSync(join(SRC, file), "utf8"))![1];
+      expect(body, file).toContain("color: var(--serat-text-primary);");
+    }
+  });
+
   it("the shell and page ground read roles", () => {
     const style = readFileSync(join(SRC, "style.css"), "utf8");
     const rule = (selector: string) => declarations(new RegExp(`^${selector} \\{([^}]*)\\}`, "m").exec(style)![1]);
