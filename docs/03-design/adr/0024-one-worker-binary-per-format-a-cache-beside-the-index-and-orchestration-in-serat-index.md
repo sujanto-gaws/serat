@@ -687,6 +687,8 @@ Contract rule 5 asked for an empty environment. Windows does not create a proces
 
 One session on a desktop Windows with a standard account can close both blockers. A user who has turned on full local dumps (`LocalDumps`) gets them for every program, Serat's window included. That is the user's choice and not a blocker.
 
+**Seen on a hosted runner (the run is under "Amendment tested against"):** with full dumps switched on for the program, the confined worker's crash leaves a dump that holds the document text. About a machine where nobody switched them on, nothing has been measured, and the second blocker stays open.
+
 ### 5. The network block and the Windows Firewall service: the supervisor checks the service
 
 **Measured, with the firewall's profiles off and its service running: the block holds.** Hosted run 52879602678 at b03207a, Windows Server 2025 (10.0.26100.34034), elevated, all three profiles off. The confined probe was refused loopback (the listener heard nothing), an outbound connection (error 10013) and a name lookup (error 11001). Unconfined, each was allowed.
@@ -743,3 +745,11 @@ rust-core-dev built the mechanism and code-reviewer has read it; neither has rea
 - **Nothing was run on Windows by the architect.** The hosted run is the evidence, and is recorded here when it is green:
 
 > **Hosted Windows run: green.** Run 52879602678 at b03207a, 2026-12-31, the same Windows version, elevated: all 18 library tests of `serat-extract` passed, the probes among them. The service check of §5 is newer than this run and needs one of its own.
+>
+> **Crash dumps, hosted, at f48aabd:** run 52895720093, job 163758293082 ("firewall off and crash reports", the job passed), 2026-12-31, Windows Server 2025 (10.0.26100), elevated. The probe read a marker text and aborted (exit 0xc0000409), once outside the confinement and once inside it. The script had set `LocalDumps\probe.exe` to full dumps and had cleared the error mode it inherited (0x8003).
+>
+> - **With that setting, the confined worker's crash left a 16 MB dump that holds the marker.** The AppContainer and the job object, `JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION` included, did not keep document text out of a dump once dumps had been switched on.
+> - **About a machine without that setting, the run shows nothing.** Both crashes were made with it on and none without it. The probe is not a worker and reads no document, and the runner runs a server edition. The blocker of §4 is as open as before.
+> - An earlier run, at bd0339f, did not clear the inherited error mode and left no dump from either crash. That the mode was the reason is an inference: that run did not print it, and the branch had changed in other ways by f48aabd.
+>
+> The same job ran the three network probes through `launch`, the service check of §5 included, with the profiles off and both services reported `Running`: all three passed. It did not stop a service.

@@ -208,7 +208,7 @@ jobs:
       # confined one leaves is recorded. The registry key is put back and checked.
       - name: Windows extraction crash reports
         if: always() && runner.environment == 'github-hosted'
-        shell: pwsh
+        shell: powershell
         run: ./crates/serat-extract/tests/desktop-check.ps1 -CrashControlOnly
       # The desktop check's elevation path, which only a real Windows can show: the helper
       # started with Start-Process -Verb RunAs, its set-up, search, signals and undo.

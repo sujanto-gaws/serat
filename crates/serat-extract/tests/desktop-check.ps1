@@ -24,6 +24,17 @@
 # live to do it: power loss, a restart or shutdown, signing out, or an administrator ending
 # the helper's process.
 #
+# Then see once that closing the window undoes it too; the hosted run uses one account and
+# cannot show that. After a run that has finished, start the script again. When the lines
+# "helper: ... listed" appear, close the window. Within a few seconds both of these, typed in
+# a new window, must print False:
+#   Test-Path "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\probe.exe"
+#   Test-Path "$env:ProgramFiles\SeratConfinementCheck"
+# If either still prints True after a minute, that is a failure: report it, and run the
+# command the script printed. A closed window cleans up nothing else, so afterwards delete
+# the folders serat-check-* in %TEMP% and, from the checkout,
+#   cargo test -p serat-extract --lib -- --ignored delete_the_containers
+#
 # Microsoft's page "Collecting User-Mode Dumps" does not say whether the LocalDumps key,
 # which has to exist above probe.exe, turns dumps on for every program with its defaults
 # (a mini dump in the crashing user's own %LOCALAPPDATA%\CrashDumps). Assume that it may,
@@ -49,6 +60,7 @@ $common = {
     $werRoot = "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting"
     $dumpsKey = "$werRoot\LocalDumps"
     $probeKey = "$dumpsKey\probe.exe"
+    $formats = "pdf", "docx", "xlsx", "csv", "pptx", "epub", "eml"
 
     # Full dumps for programs named probe.exe. The caller has seen that the key is not there.
     function Enable-Probe-Dumps([string] $folder) {
@@ -216,7 +228,7 @@ function ConvertTo-Literal([string] $text) {
 }
 
 function Get-Helper-Script([string] $source, [string] $dumpFolder, [string] $search, [string] $done, [string] $marker, [datetime] $since, [datetime] $plainSince) {
-    $hashes = foreach ($format in "pdf", "docx", "xlsx", "csv", "pptx", "epub", "eml") {
+    $hashes = foreach ($format in $formats) {
         "$format = '$(Get-Hash ([IO.File]::ReadAllBytes((Join-Path $source "serat-extract-$format.exe"))))'"
     }
     $inputs = @(
@@ -420,6 +432,7 @@ function Get-End($process) {
     if (-not (Test-Ended $process)) { return "the helper has not ended" }
     try { $code = $process.ExitCode } catch { return "the helper ended, with a code this account may not read" }
     $why = switch ($code) {
+        0 { "the run was already over: the undo signal, this script's end or its folder gone" }
         3 { "its file was changed before it was read" }
         4 { "an earlier run's folder or key is there" }
         5 { "a worker was changed after it was built" }
@@ -444,8 +457,8 @@ function Test-Helper-Path([string] $dumpFolder) {
     $since = (Get-Date).AddSeconds(-1)
     $source = Join-Path $work "workers of a user's"
     New-Item -ItemType Directory -Path $source | Out-Null
-    foreach ($format in "pdf", "docx", "xlsx", "csv", "pptx", "epub", "eml") {
-        Set-Content -LiteralPath (Join-Path $source "serat-extract-$format.exe") -Value "stand-in"
+    foreach ($format in $formats) {
+        Set-Content -LiteralPath (Join-Path $source "serat-extract-$format.exe") -Value "stand-in $format"
     }
     $planted = Join-Path $wer "ReportQueue\AppCrash_probe.exe_serat-check-$id"
     $search = Join-Path $work "search-now"
@@ -468,7 +481,7 @@ function Test-Helper-Path([string] $dumpFolder) {
         $swapped = Start-Helper $text $file
         $null = $swapped.Handle
         Add-Check ($swapped.WaitForExit(60000) -and $swapped.ExitCode -eq 5 -and (& $undone)) "a worker changed after its hash was taken is not copied"
-        Set-Content -LiteralPath $worker -Value "stand-in"
+        Set-Content -LiteralPath $worker -Value "stand-in pdf"
 
         $helperProcess = Start-Helper $text $file
         $null = $helperProcess.Handle
@@ -479,7 +492,13 @@ function Test-Helper-Path([string] $dumpFolder) {
         }
         $set = Get-ItemProperty -Path $probeKey
         Add-Check ($set.DumpFolder -eq $dumpFolder -and $set.DumpType -eq 2) "set-up: LocalDumps\probe.exe"
-        Add-Check (@(Get-ChildItem -Path $installed -Filter "*.exe").Count -eq 7) "set-up: seven files under Program Files"
+        $same = @($formats | Where-Object {
+            $name = "serat-extract-$_.exe"
+            $copy = Join-Path $installed $name
+            (Test-Path -LiteralPath $copy) -and (Get-Hash ([IO.File]::ReadAllBytes($copy))) -eq
+                (Get-Hash ([IO.File]::ReadAllBytes((Join-Path $source $name))))
+        })
+        Add-Check ($same.Count -eq 7 -and @(Get-ChildItem -Path $installed -Filter "*.exe").Count -eq 7) "set-up: seven files under Program Files, each the bytes of its source"
 
         New-Item -ItemType File -Path $search | Out-Null
         $answerFile = Join-Path $installed "answer.txt"
