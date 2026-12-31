@@ -74,7 +74,7 @@ Until #96, `Opening` lasted only the open check, 5–8 ms on a warm index, so "i
 
 Serves: FR-VLT-04, NFR-REL-01, NFR-USE-02. Behaviour: architecture.md §3.4, *Trying an unavailable index again*. C-02: the index is a copy made from the notes, so losing it loses nothing of theirs.
 
-**Built** (#394), except the query block's words, which are editor work and wait for the owner, and the points marked *to change*.
+**Built** (#394), except the query block's words, which are editor work and wait for the owner.
 
 `IndexState::Unavailable` has several causes: another Serat session kept the index for the whole wait, another program holds an index file, the folder cannot be written or the disk is full, a rebuild failed, the index thread did not start. The wire carries only `message` and `path`, so the strip words them all alike and the panel gives the message. A message states the cause; it must not say the state lasts for the rest of the session, which *Try again* makes untrue.
 
@@ -108,9 +108,9 @@ It calls `retry_index` with the vault id, which starts the index again inside th
 
 **Narrow.** Below `layout.breakpoint-compact` the item reads `Search off` alone, the button that opens the panel, and is never cut. The strip's `Try again` is not shown; the panel's is the one to press. The messages give way first. The panel spans the window.
 
-**`Search off` is underlined,** as `What to do` is at wider widths: without it nothing shows that it can be pressed. *To change.*
+**`Search off` is underlined,** as `What to do` is at wider widths: without it nothing shows that it can be pressed.
 
-**Its description is the strip's words,** by `aria-describedby`, at every width; the developer timings stay in the `title` alone. *To change:* with no `aria-describedby` the `title` becomes the description, and the timings are read out.
+**Its description is the strip's words,** by `aria-describedby`, at every width; the developer timings stay in the `title` alone. Without it the `title` would become the description, and the timings would be read out.
 
 ### Panes and query blocks
 
@@ -128,7 +128,7 @@ At `Ready` they refresh by themselves: no key, press or edit is needed. Results 
 
 **With no note open** the backlinks pane shows its heading alone, in every index state: there is no note to have backlinks, and the strip says that the index is off.
 
-**Focus is not lost with a list.** If it was on a result when the line replaced the results, it goes to the search field; on a backlink, to the backlinks pane itself, where `Cmd/Ctrl+3` puts it. *To change:* it falls to `<body>`, and `Esc` no longer closes the search.
+**Focus is not lost with a list.** If it was on a result when the line replaced the results, it goes to the search field; on a backlink, to the backlinks pane itself, where `Cmd/Ctrl+3` puts it. It must not fall to `<body>`, where `Esc` no longer closes the search.
 
 **Until the query block has its words** (editor work), it reads `Results are unavailable: <message>`. The panel's sentence stands: query blocks are not working, and the block says so in other words.
 
