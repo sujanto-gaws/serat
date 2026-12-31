@@ -34,8 +34,9 @@ As a writer, I want formatting to render as I type, so that I read prose rather 
 
 - Given the cursor leaves a bold span, when the selection settles, then the \*\* markers hide within one frame.
 - Given the cursor enters that span, then the raw markers reappear and are editable.
+- Given a web or email link in a note, when I have not acted on it, then nothing is opened or fetched; when I follow it, then it opens in my browser or mail application and my note is as I left it.
 
-### US-03 — Link and traverse  (serves FR-EDT-03, FR-NAV-04, FR-EDT-04, FR-NAV-05, FR-NAV-07)
+### US-03 — Link and traverse  (serves FR-EDT-03, FR-NAV-04, FR-EDT-04, FR-NAV-05, FR-NAV-07; FR-NAV-09 proposed)
 **Phase:** P1 → P4 · **Size:** M
 
 As a note-taker, I want to link notes and see what links back, so that structure emerges from writing rather than filing.
@@ -46,6 +47,9 @@ As a note-taker, I want to link notes and see what links back, so that structure
 - Given a note linked from three paragraphs, when I open it, then three block-precise backlinks are listed.
 - Given an older \[\[note^abc\]\], then it leads to that block and is listed in the note's backlinks.
 - From P2: given I complete a link to a block, then \[\[note#^abc\]\] is written.
+- Given a link to a heading or block, when I follow it by mouse or keyboard, then that note opens there, and what I had not saved is saved first.
+- Given a link to a note that does not exist, when I follow it, then I am told so and nothing is created.
+- Proposed, waits for the owner (FR-NAV-09): given I followed a link, when I go back, then I am where I was; when I go forward, then I am at the link's target again.
 
 ### US-04 — Reach any note instantly  (serves FR-NAV-01, FR-NAV-06, NFR-PRF-06, NFR-USE-01)
 **Phase:** P1 · **Size:** M
