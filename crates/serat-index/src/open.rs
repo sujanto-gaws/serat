@@ -163,12 +163,16 @@ pub fn open_or_rebuild_observed(
         on_status,
         commit_observer,
         &locked,
+        &|| false,
     )
 }
 
 /// As [`open_or_rebuild_observed`], asking `confirm` once the writer lock is held and
 /// before any index file is opened or removed (task #394). The wait for the lock can be
 /// long, and the folder at the path need not be the one it was when the wait began.
+///
+/// `closing` is asked only while a rebuild waits for a held batch, every 50 ms: `true`
+/// ends the wait with the batch's error (#423).
 ///
 /// # Errors
 ///
@@ -181,6 +185,7 @@ pub fn open_or_rebuild_confirmed(
     on_status: &dyn Fn(IndexStatus),
     commit_observer: Option<CommitObserver>,
     confirm: &dyn Fn() -> Result<(), IndexError>,
+    closing: &dyn Fn() -> bool,
 ) -> Result<(IndexHandle, Option<RebuildReport>), IndexError> {
     on_status(IndexStatus::Opening);
 
@@ -239,6 +244,7 @@ pub fn open_or_rebuild_confirmed(
             DEFAULT_QUEUE_DEPTH,
             &lock,
             removal,
+            closing,
         )
     });
     match rebuilt {

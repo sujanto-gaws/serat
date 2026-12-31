@@ -144,6 +144,8 @@ pub fn rebuild_with_queue_depth(
         queue_depth,
         &lock,
         removal,
+        // Nothing closes a rebuild that has no handle.
+        &|| false,
     )
 }
 
@@ -158,9 +160,18 @@ pub(crate) fn rebuild_locked(
     queue_depth: usize,
     _lock: &crate::lock::IndexLock,
     removal: Removal,
+    closing: &dyn Fn() -> bool,
 ) -> Result<RebuildReport, IndexError> {
     remove_index(&index_path(index_dir)).map_err(|failed| failed.error)?;
-    build_locked(source, parser, vault_root, index_dir, queue_depth, removal)
+    build_locked(
+        source,
+        parser,
+        vault_root,
+        index_dir,
+        queue_depth,
+        removal,
+        closing,
+    )
 }
 
 /// How long one rebuild keeps trying to remove files another program holds open. It is
@@ -170,6 +181,9 @@ pub(crate) fn rebuild_locked(
 const REMOVE_LIMIT: Duration = Duration::from_secs(2);
 
 const REMOVE_EVERY: Duration = Duration::from_millis(50);
+
+/// How long a rebuild waits for a batch the writer holds before it fails (#423).
+const HOLD_WAIT: Duration = Duration::from_secs(30);
 
 /// [`remove_index`] failed.
 pub(crate) struct NotRemoved {
@@ -280,10 +294,34 @@ pub(crate) fn build_locked(
     index_dir: &Path,
     queue_depth: usize,
     removal: Removal,
+    closing: &dyn Fn() -> bool,
+) -> Result<RebuildReport, IndexError> {
+    build_waiting(
+        source,
+        parser,
+        vault_root,
+        index_dir,
+        queue_depth,
+        removal,
+        HOLD_WAIT,
+        closing,
+    )
+}
+
+/// [`build_locked`], with how long it waits for a held batch.
+fn build_waiting(
+    source: &dyn NoteSource,
+    parser: &dyn NoteParser,
+    vault_root: &Path,
+    index_dir: &Path,
+    queue_depth: usize,
+    removal: Removal,
+    hold_wait: Duration,
+    closing: &dyn Fn() -> bool,
 ) -> Result<RebuildReport, IndexError> {
     let path = index_path(index_dir);
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|err| IndexError::Corrupt {
+        std::fs::create_dir_all(parent).map_err(|err| IndexError::Io {
             message: format!("could not create {}: {err}", parent.display()),
         })?;
     }
@@ -314,8 +352,8 @@ pub(crate) fn build_locked(
     // catch-up's window.
     let caught_up_from_ms = now_ms();
     let started = Instant::now();
-    let entries = source.entries().map_err(|err| IndexError::Corrupt {
-        message: format!("could not enumerate the vault: {err}"),
+    let entries = source.entries().map_err(|err| IndexError::Vault {
+        message: err.to_string(),
     })?;
     let walk = started.elapsed();
 
@@ -326,6 +364,10 @@ pub(crate) fn build_locked(
         // the rebuild no longer re-derives what the walk already knew. index_one still
         // takes the path because load() is what supplies the hash, and the hash is
         // what the index stores.
+        //
+        // Nothing is read or sent while a batch is held, or the whole vault would be
+        // in memory behind a full disk (#423).
+        wait_for_held_batch(&writer, hold_wait, closing)?;
         match index_one(source, parser, &writer, &entry, &mut timing) {
             Ok(()) => {}
             Err(Skip) => skipped += 1,
@@ -336,7 +378,13 @@ pub(crate) fn build_locked(
     // partial index. What it costs is the writer's backlog — the work the producer
     // did not have to wait for — which is the honest reading of producer_wait.
     let drain = Instant::now();
-    writer.flush()?;
+    if let Err(error) = writer.flush() {
+        if !writer.holding() {
+            return Err(error);
+        }
+        wait_for_held_batch(&writer, hold_wait, closing)?;
+        writer.flush()?;
+    }
     let producer_wait = timing.producer_wait + drain.elapsed();
 
     // Steps 4 and 5: build the FTS index in one pass, then put the triggers back so
@@ -387,6 +435,23 @@ pub(crate) fn build_locked(
     Ok(report)
 }
 
+/// Return once the writer holds no batch, or with the batch's error after `limit`.
+fn wait_for_held_batch(
+    writer: &WriterHandle,
+    limit: Duration,
+    closing: &dyn Fn() -> bool,
+) -> Result<(), IndexError> {
+    let started = Instant::now();
+    while writer.holding() {
+        if closing() || started.elapsed() >= limit {
+            // One more try, which answers for the batch.
+            return writer.flush();
+        }
+        std::thread::sleep(REMOVE_EVERY);
+    }
+    Ok(())
+}
+
 /// Wall-clock milliseconds since the epoch; the unit of `notes.mtime`.
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -425,7 +490,7 @@ fn not_removed(victim: &Path, err: &std::io::Error) -> IndexError {
     if cfg!(windows) && err.raw_os_error() == Some(ERROR_SHARING_VIOLATION) {
         IndexError::InUse { message }
     } else {
-        IndexError::Corrupt { message }
+        IndexError::Io { message }
     }
 }
 
@@ -524,4 +589,202 @@ fn count(path: &Path, skipped: usize) -> Result<RebuildReport, IndexError> {
 #[must_use]
 pub fn index_path(index_dir: &Path) -> std::path::PathBuf {
     index_dir.join("index.db")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use serat_core::{IndexCause, IndexErrorKind, LoadedNote, NoteMeta, ParsedNote};
+
+    use super::*;
+
+    const NOTES: usize = 6000;
+
+    /// A vault of `NOTES` notes, which takes the index's write lock at the tenth read,
+    /// and lets go after `let_go_after`, or when told to.
+    struct Locking {
+        index: PathBuf,
+        reads: AtomicUsize,
+        let_go_after: Option<Duration>,
+        holder: Mutex<Option<std::thread::JoinHandle<()>>>,
+        release: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    }
+
+    impl Locking {
+        fn new(dir: &Path, let_go_after: Option<Duration>) -> Self {
+            Self {
+                index: index_path(dir),
+                reads: AtomicUsize::new(0),
+                let_go_after,
+                holder: Mutex::new(None),
+                release: Mutex::new(None),
+            }
+        }
+
+        fn take_the_lock(&self) {
+            let other = schema::open(&self.index).expect("second connection");
+            let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+            let after = self.let_go_after;
+            let holder = std::thread::spawn(move || {
+                other.execute_batch("BEGIN IMMEDIATE").expect("lock");
+                locked_tx.send(()).expect("send");
+                match after {
+                    Some(after) => std::thread::sleep(after),
+                    None => drop(release_rx.recv()),
+                }
+                other.execute_batch("ROLLBACK").expect("unlock");
+            });
+            locked_rx.recv().expect("locked");
+            *self.holder.lock().expect("holder") = Some(holder);
+            *self.release.lock().expect("release") = Some(release_tx);
+        }
+
+        fn let_go(&self) {
+            self.release.lock().expect("release").take();
+            if let Some(holder) = self.holder.lock().expect("holder").take() {
+                holder.join().expect("join");
+            }
+        }
+    }
+
+    impl NoteSource for Locking {
+        fn entries(&self) -> Result<Vec<SourceEntry>, VaultError> {
+            (0..NOTES)
+                .map(|n| {
+                    Ok(SourceEntry {
+                        path: VaultPath::new(&format!("{n:05}.md"))?,
+                        kind: NoteKind::Note,
+                        size: 1,
+                        mtime_ms: 0,
+                        local: None,
+                    })
+                })
+                .collect()
+        }
+
+        fn load(&self, path: &VaultPath) -> Result<LoadedNote, VaultError> {
+            if self.reads.fetch_add(1, Ordering::SeqCst) == 9 {
+                self.take_the_lock();
+            }
+            Ok(LoadedNote {
+                meta: NoteMeta {
+                    path: path.clone(),
+                    kind: NoteKind::Note,
+                    size: 1,
+                    mtime_ms: 0,
+                    hash: serat_core::ContentHash::from_bytes([1; 32]),
+                },
+                bytes: b"x".to_vec(),
+            })
+        }
+    }
+
+    struct Plain;
+
+    impl NoteParser for Plain {
+        fn parse(&self, _: &VaultPath, _: &[u8]) -> Result<ParsedNote, serat_core::ParseError> {
+            Ok(ParsedNote::default())
+        }
+    }
+
+    fn rebuild_waiting_for(
+        source: &dyn NoteSource,
+        dir: &Path,
+        index_dir: &Path,
+        wait: Duration,
+    ) -> Result<usize, IndexError> {
+        let removal = Removal::take(&index_path(dir), crate::in_use::LIMIT)?;
+        let depth = DEFAULT_QUEUE_DEPTH;
+        build_waiting(
+            source,
+            &Plain,
+            dir,
+            index_dir,
+            depth,
+            removal,
+            wait,
+            &|| false,
+        )
+        .map(|report| report.notes)
+    }
+
+    /// TC-245: a rebuild whose batch is held reads no further and fails after its wait.
+    #[test]
+    fn a_rebuild_behind_a_held_batch_stops_reading_and_fails_after_the_wait() {
+        let dir = tempfile::tempdir().expect("temp");
+        let source = Locking::new(dir.path(), None);
+        let wait = Duration::from_secs(1);
+        let outcome = rebuild_waiting_for(&source, dir.path(), dir.path(), wait);
+        source.let_go();
+        assert_eq!(outcome.expect_err("failed").cause(), IndexCause::Locked);
+        // The queue, one batch, and no more.
+        let most = DEFAULT_QUEUE_DEPTH + crate::BATCH_SIZE + 10;
+        let reads = source.reads.load(Ordering::SeqCst);
+        assert!(reads <= most, "{reads} files read");
+    }
+
+    #[test]
+    fn a_rebuild_goes_on_once_the_held_batch_is_stored() {
+        let dir = tempfile::tempdir().expect("temp");
+        // Past the writer's busy timeout, so that the batch is held.
+        let source = Locking::new(dir.path(), Some(Duration::from_millis(5600)));
+        let wait = Duration::from_secs(30);
+        let outcome = rebuild_waiting_for(&source, dir.path(), dir.path(), wait);
+        source.let_go();
+        assert_eq!(outcome, Ok(NOTES));
+    }
+
+    /// TC-226: what is not wrong inside `index.db` is not damage.
+    #[test]
+    fn a_file_not_removed_and_a_folder_not_made_are_not_damage() {
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let dir = tempfile::tempdir().expect("temp");
+        let file = dir.path().join("a file");
+        std::fs::write(&file, "x").expect("write");
+        let source = Locking::new(dir.path(), None);
+        let no_folder = file.join("index");
+        let not_made = rebuild_waiting_for(&source, dir.path(), &no_folder, Duration::ZERO)
+            .expect_err("no folder");
+        for error in [not_removed(&file, &denied), not_made] {
+            assert!(matches!(error, IndexError::Io { .. }), "{error:?}");
+            let text = error.to_string();
+            assert!(
+                text.starts_with("the index's files could not be used"),
+                "{text}"
+            );
+            assert_eq!(error.kind(), IndexErrorKind::Store);
+            assert_eq!(error.cause(), IndexCause::Other);
+        }
+    }
+
+    #[test]
+    fn a_walk_that_fails_is_not_damage() {
+        struct Unlisted;
+        impl NoteSource for Unlisted {
+            fn entries(&self) -> Result<Vec<SourceEntry>, VaultError> {
+                Err(VaultError::NotFound {
+                    path: "gone".to_owned(),
+                })
+            }
+
+            fn load(&self, path: &VaultPath) -> Result<LoadedNote, VaultError> {
+                Err(VaultError::NotFound {
+                    path: path.as_str().to_owned(),
+                })
+            }
+        }
+        let dir = tempfile::tempdir().expect("temp");
+        let error = rebuild(&Unlisted, &Plain, dir.path(), dir.path())
+            .map(|report| report.notes)
+            .expect_err("no list");
+        assert!(matches!(error, IndexError::Vault { .. }), "{error:?}");
+        let text = error.to_string();
+        assert!(text.starts_with("the vault could not be listed"), "{text}");
+        assert_eq!(error.kind(), IndexErrorKind::Store);
+        assert_eq!(error.cause(), IndexCause::Other);
+    }
 }

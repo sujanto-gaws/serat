@@ -921,6 +921,7 @@ impl IndexOpen for SeratIndexOpen {
                 },
                 self.commit_observer.clone(),
                 &confirm,
+                cancelled,
             );
             match attempt {
                 Err(serat_core::IndexError::HeldByAnotherProcess { .. })

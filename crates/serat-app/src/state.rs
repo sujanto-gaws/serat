@@ -3286,7 +3286,14 @@ fn rebuild_open_index(
     });
     search.suspend();
     let parser = CommonMarkParser::new();
-    let rebuilt = handle.rebuild_in_place(&|| search.close(), &vault.bulk(), &parser, vault.root());
+    let rebuilt = handle.rebuild_in_place(
+        &|| search.close(),
+        &vault.bulk(),
+        &parser,
+        vault.root(),
+        // A held batch ends the wait when the vault closes (#423).
+        &|| publisher.is_retired(),
+    );
     match rebuilt {
         Ok((handle, _report)) => {
             let note_count = handle.note_count().unwrap_or(0);

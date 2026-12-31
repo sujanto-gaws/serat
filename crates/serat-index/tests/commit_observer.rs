@@ -225,6 +225,7 @@ fn the_observer_survives_rebuild_in_place() {
             &DiskVault::new(&root),
             &LineParser::default(),
             &root,
+            &|| false,
         )
         .expect("rebuild in place");
     assert_eq!(
