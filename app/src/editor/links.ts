@@ -222,7 +222,8 @@ function insertAnchor(view: EditorView, from: number, to: number, text: string):
   insertLinkText(view, from - typed.length, to, `${sign === "^" ? "#^" : sign}${text}`);
 }
 
-/** A bar in a table's row ends the cell, so there it is written `\|`, which every reader takes (#414). */
+/** A bar in a table's row ends the cell, so there it is written `\|`, which every reader takes (#414). A header
+ * row typed before its delimiter row exists is no table yet, so an alias there still gets a plain `|` (#436). */
 function barAt(state: EditorState, pos: number): string {
   const tree = ensureSyntaxTree(state, pos, 50) ?? syntaxTree(state);
   for (let node: SyntaxNode | null = tree.resolveInner(pos, -1); node; node = node.parent) {
