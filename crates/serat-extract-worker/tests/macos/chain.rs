@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::process::ExitStatusExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::OnceLock;
@@ -61,17 +61,21 @@ impl Out {
     }
 }
 
-pub fn kill(signal: &str, pid: u32) {
+/// `target` is a process id, or `-id` for a process group.
+pub fn kill(signal: &str, target: &str) {
     drop(
         Command::new("/bin/kill")
-            .args([format!("-{signal}"), pid.to_string()])
+            .args(["-s", signal, "--", target])
             .status(),
     );
 }
 
 /// Runs to the end, or kills after `limit`, which shows as signal 9.
 pub fn run(mut command: Command, stdin: &[u8], limit: Duration) -> Out {
+    // A group of its own, so that the time limit ends what it started as well, which
+    // would otherwise hold the pipes open.
     let mut child = command
+        .process_group(0)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -84,7 +88,7 @@ pub fn run(mut command: Command, stdin: &[u8], limit: Duration) -> Out {
     let (done, wait) = mpsc::channel();
     thread::spawn(move || drop(done.send(child.wait_with_output())));
     let output = wait.recv_timeout(limit).unwrap_or_else(|_| {
-        kill("KILL", pid);
+        kill("KILL", &format!("-{pid}"));
         wait.recv().expect("the waiting thread")
     });
     let output = output.expect("wait");

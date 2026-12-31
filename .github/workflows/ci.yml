@@ -51,6 +51,10 @@ on:
         type: choice
         options: [all, dumps, reports]
         default: dumps
+      mac_only:
+        description: "Run only the jobs on macOS (#445)"
+        type: boolean
+        default: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -59,6 +63,7 @@ env:
 jobs:
   fmt:
     name: cargo fmt --all --check
+    if: ${{ !inputs.mac_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -75,6 +80,7 @@ jobs:
   # verified from the authoring sandbox, so tighten it to a patch tag when runners schedule).
   deny:
     name: cargo deny check (licences, advisories, bans, sources)
+    if: ${{ !inputs.mac_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     continue-on-error: false
@@ -89,6 +95,7 @@ jobs:
 
   clippy:
     name: cargo clippy --workspace --all-targets -- -D warnings
+    if: ${{ !inputs.mac_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 75
     steps:
@@ -117,6 +124,7 @@ jobs:
         # on macOS too (FR-PLT-01), and that runner joins when packaging does —
         # adding it now would buy a third copy of the same failure.
         os: [ubuntu-latest, windows-latest]
+    if: ${{ !inputs.mac_only }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
     steps:
@@ -182,7 +190,7 @@ jobs:
   # and before a Windows release.
   windows-machine-checks:
     name: Windows extraction, firewall off and crash reports
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && !inputs.mac_only
     runs-on: windows-latest
     # A prompt nobody can answer, or a process that never ends, ends here.
     timeout-minutes: 75
@@ -309,6 +317,25 @@ jobs:
           sed 's/^/RESULT: probe10 needed on neither image: /' neither
           test ! -s neither
 
+  # Task #445: the macOS probes compile, from Linux, under the same `-D warnings`. The job
+  # that runs them is started by hand, so nothing else would see them break. A check only:
+  # nothing is linked. blake3's own features turn its C and assembly off, which would need a
+  # compiler for Apple.
+  macos-compile:
+    name: macOS probe code compiles (aarch64-apple-darwin, check only)
+    if: ${{ !inputs.mac_only }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      # The toolchain rust-toolchain.toml selects; see windows-compile.
+      - uses: dtolnay/rust-toolchain@1.92
+        with:
+          targets: aarch64-apple-darwin
+      - run: rustup target add aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --target aarch64-apple-darwin -p serat-extract-worker --all-targets --features blake3/pure,blake3/no_neon -- -D warnings
+
   # Task #77: the Windows-only code compiles, from Linux, under the same `-D warnings`. A
   # `cfg(windows)` body is otherwise first compiled on the Windows runner; this found two
   # dead-code errors that would have failed that leg. Gating since #194 (NFR-CMP-01,
@@ -316,6 +343,7 @@ jobs:
   # was green too, so it is in gate.needs and the results loop like deny (#113).
   windows-compile:
     name: windows code compiles (x86_64-pc-windows-gnu, check only)
+    if: ${{ !inputs.mac_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 75
     continue-on-error: false
@@ -351,6 +379,7 @@ jobs:
   # network (the registry's advisory endpoint); licences and sources read package-lock.json.
   npm-deny:
     name: npm audit, licences, sources (app/)
+    if: ${{ !inputs.mac_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -371,6 +400,7 @@ jobs:
   # emits shows as a deletion.
   ipc-types:
     name: generated IPC types are current
+    if: ${{ !inputs.mac_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -403,6 +433,7 @@ jobs:
   # `git diff` so a file the build adds, which is untracked, fails as well as one it changes.
   frontend-bundle:
     name: committed webview bundle matches app/ source
+    if: ${{ !inputs.mac_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -439,6 +470,7 @@ jobs:
   # nothing of its own shows green over a main that an earlier push broke. About 40 s on a hosted runner.
   strip-layout:
     name: status strip layout in Chromium
+    if: ${{ !inputs.mac_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -476,6 +508,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+    if: ${{ !inputs.mac_only }}
     runs-on: ${{ matrix.os }}
     continue-on-error: ${{ matrix.os == 'windows-latest' }}
     timeout-minutes: 30
@@ -507,6 +540,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+    if: ${{ !inputs.mac_only }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
@@ -527,6 +561,7 @@ jobs:
   # cannot drift away from the workspace.
   members:
     name: enumerate workspace members
+    if: ${{ !inputs.mac_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -550,6 +585,7 @@ jobs:
       fail-fast: false
       matrix:
         crate: ${{ fromJSON(needs.members.outputs.names) }}
+    if: ${{ !inputs.mac_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 75
     steps:
@@ -565,6 +601,7 @@ jobs:
 
   location-independence:
     name: the suite passes outside the repository root
+    if: ${{ !inputs.mac_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -613,6 +650,7 @@ jobs:
   # rule and its tests are in bench/doclint (derived_hashes). NFR-REL-01, NFR-MNT-02.
   derived-hashes:
     name: DERIVED_HASHES pairs on main are unchanged
+    if: ${{ !inputs.mac_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -646,8 +684,8 @@ jobs:
   # `needs` result.
   gate:
     name: definition of done
-    needs: [fmt, clippy, workspace, crate, location-independence, deny, ipc-types, npm-deny, frontend-bundle, windows-compile, vitest, sq-conformance, strip-layout, derived-hashes]
-    if: always()
+    needs: [fmt, clippy, workspace, crate, location-independence, deny, ipc-types, npm-deny, frontend-bundle, windows-compile, macos-compile, vitest, sq-conformance, strip-layout, derived-hashes]
+    if: always() && !inputs.mac_only
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -665,11 +703,12 @@ jobs:
           npm_result="${{ needs['npm-deny'].result }}"
           bundle_result="${{ needs['frontend-bundle'].result }}"
           winc_result="${{ needs['windows-compile'].result }}"
+          macc_result="${{ needs['macos-compile'].result }}"
           vitest_result='${{ needs.vitest.result }}'
           sqc_result="${{ needs['sq-conformance'].result }}"
           strip_result="${{ needs['strip-layout'].result }}"
           hashes_result="${{ needs['derived-hashes'].result }}"
-          results="$fmt_result $clippy_result $workspace_result $crate_result $li_result $deny_result $ipc_result $npm_result $bundle_result $winc_result $vitest_result $sqc_result $strip_result $hashes_result"
+          results="$fmt_result $clippy_result $workspace_result $crate_result $li_result $deny_result $ipc_result $npm_result $bundle_result $winc_result $macc_result $vitest_result $sqc_result $strip_result $hashes_result"
           echo "upstream results: ${results}"
           for r in $results; do
             if [ "$r" != "success" ]; then

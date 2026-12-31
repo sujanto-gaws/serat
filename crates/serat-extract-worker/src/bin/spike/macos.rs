@@ -48,6 +48,8 @@ pub fn run() -> ExitCode {
                 .map_err(io::Error::other)
                 .and_then(|to| TcpStream::connect_timeout(&to, Duration::from_secs(10)).map(drop)),
         ),
+        // A refused bind ends the try, so sending is then never tried; `tcp` covers what
+        // goes out.
         "udp" => answer(
             UdpSocket::bind("127.0.0.1:0")
                 .and_then(|socket| socket.send_to(b"probe", arg(0)).map(drop)),

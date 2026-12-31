@@ -1,6 +1,6 @@
 # Source files allowed to name a socket or network-client API (NFR-SEC-01, T-04).
 # One `workspace-relative/path.rs:pattern` per line, then a `#` reason on the line above it.
-# No shipped file under crates/, bench/ or contracts/ uses a socket; the entries below are a name in a deny-list and one bench-only example. Adding an entry is a
+# No shipped file under crates/, bench/ or contracts/ uses a socket; the entries below are a name in a deny-list, one bench-only example, and the sandbox probes, which are test programs and tests. Adding an entry is a
 # decision for the architect and code-reviewer, not a way to make the test pass.
 
 # serat-core's dependency-rule test spells "reqwest" in its own deny-lists and in synthetic

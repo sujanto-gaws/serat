@@ -36,6 +36,9 @@ fn four_bytes_count_in_a_register_and_eight_elsewhere() {
         &format!("0x{:x}", u64::from_le_bytes(*b"aQ7mZx2L")),
         &format!("{}", u64::from_be_bytes(*b"aQ7mZx2L")),
         "613151376d5a78324c70",
+        // Exactly 16 digits, with no prefix and with `0X`.
+        &format!("{:016x}", u64::from_le_bytes(*b"aQ7mZx2L")),
+        &format!("0X{:016X}", u64::from_le_bytes(*b"aQ7mZx2L")),
     ] {
         assert!(!search(&ips(1, note), MARKER).is_empty(), "{note}");
     }

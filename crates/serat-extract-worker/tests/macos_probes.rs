@@ -6,12 +6,16 @@
 //!
 //! Probe 5 is the arms of probes 1, 3, 4 and 13. Probe 10 here is its lines only, judged
 //! by start, a 1 MiB allocation and a deliberate abort: probe 11 does not exist yet.
+//!
+//! Probe 12 replaces what is on the clipboard and does not put it back.
 #![cfg(target_os = "macos")]
 
 #[path = "macos/chain.rs"]
 mod chain;
 #[path = "macos/crashes.rs"]
 mod crashes;
+#[path = "macos/left.rs"]
+mod left;
 #[path = "macos/lines.rs"]
 mod lines;
 #[path = "macos/refusals.rs"]
@@ -30,6 +34,7 @@ use std::thread;
 use std::time::Duration;
 
 use chain::{DRAFT, LONG, Waiting, command, confined, profile, run, spike, starts};
+use left::{Swept, sweep};
 use lines::without_each;
 use rustix::io::{FdFlags, fcntl_setfd};
 use serat_extract_worker::contract::Limits;
@@ -64,6 +69,10 @@ fn p00_the_draft_profile_starts_a_rust_program() {
                 println!("RESULT: probe0 log: {line}");
             }
         }
+    }
+    if !found.starts || !found.added.is_empty() {
+        // Each start that was refused may have left a report.
+        sweep("serat-extract-spike", &[]);
     }
     assert!(
         found.starts && found.added.is_empty(),
@@ -107,13 +116,13 @@ struct Measured {
 }
 
 /// Under `/usr/bin/time -l`, confined with the limits or not at all.
-fn measured(confine: bool, op: &[&str]) -> Measured {
+fn measured(left: &mut Swept, confine: bool, op: &[&str]) -> Measured {
     let mut args = vec!["mac"];
     if confine {
         args.push("limits=all");
     }
     args.extend_from_slice(op);
-    let inner = command(confine.then(confined), &spike(), &args);
+    let inner = command(confine.then(confined), &left.copy.0, &args);
     let mut timed = Command::new("/usr/bin/time");
     timed
         .arg("-l")
@@ -122,6 +131,7 @@ fn measured(confine: bool, op: &[&str]) -> Measured {
     timed.env_clear();
     let out = run(timed, b"", Duration::from_secs(300));
     let first = |line: &str| line.split_whitespace().next()?.parse().ok();
+    left.timers.push(out.pid);
     Measured {
         given: out
             .stdout
@@ -146,6 +156,7 @@ fn p06_memory() {
     let allowed = limit + (512 << 20);
     let ceiling = 2u64 << 30;
     let mut failures = Vec::new();
+    let mut left = Swept::new("sp6");
     let mut check = |line: String, pass: bool| {
         println!(
             "RESULT: probe6 {line}: {}",
@@ -161,7 +172,7 @@ fn p06_memory() {
         ("a block of the limit and 64 MiB", limit + (64 << 20), false),
     ] {
         let size = size.to_string();
-        let out = measured(true, &["block", &size]);
+        let out = measured(&mut left, true, &["block", &size]);
         let said = out.stdout.trim().to_owned();
         let pass = if given {
             said == "answer ok"
@@ -171,18 +182,18 @@ fn p06_memory() {
         check(format!("{what}: {said:?}"), pass);
         check(
             format!("control, {what}"),
-            measured(false, &["block", &size]).stdout.trim() == "answer ok",
+            measured(&mut left, false, &["block", &size]).stdout.trim() == "answer ok",
         );
     }
 
     for size in [200u64, 4 << 10, 64 << 10, 1 << 20] {
         let (size, stop) = (size.to_string(), ceiling.to_string());
-        let control = measured(false, &["fill", "fallible", &size, &stop]);
+        let control = measured(&mut left, false, &["fill", "fallible", &size, &stop]);
         check(
             format!("control, {size} bytes: given {:?}", control.given),
             control.given.is_some_and(|g| g >= ceiling),
         );
-        let out = measured(true, &["fill", "fallible", &size, &stop]);
+        let out = measured(&mut left, true, &["fill", "fallible", &size, &stop]);
         let (given, footprint) = (out.given.unwrap_or(0), out.footprint.unwrap_or(0));
         let judged = given.max(footprint);
         check(
@@ -203,12 +214,12 @@ fn p06_memory() {
 
     for size in [200u64, 1 << 20] {
         let (size, stop) = (size.to_string(), ceiling.to_string());
-        let control = measured(false, &["fill", "ordinary", &size, &stop]);
+        let control = measured(&mut left, false, &["fill", "ordinary", &size, &stop]);
         check(
             format!("control, {size} bytes, ordinary: given {:?}", control.given),
             control.given.is_some_and(|g| g >= ceiling),
         );
-        let out = measured(true, &["fill", "ordinary", &size, &stop]);
+        let out = measured(&mut left, true, &["fill", "ordinary", &size, &stop]);
         let footprint = out.footprint.unwrap_or(0);
         let aborted = out.signal == Some(6) || out.code == Some(134);
         let said = out.stderr.contains("memory allocation of");
@@ -267,6 +278,14 @@ fn descriptors() -> usize {
         .count()
 }
 
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 /// How many of `STARTS` starts had more descriptors than `usual`, while four threads
 /// make pipes, sockets and files. With `gap`, each pipe stays unmarked for 50 µs.
 fn leaks_under_load(usual: usize, gap: bool) -> usize {
@@ -291,8 +310,10 @@ fn leaks_under_load(usual: usize, gap: bool) -> usize {
             })
         })
         .collect();
+    // Set even if a start fails, so that the threads do not disturb the later probes.
+    let stopping = StopOnDrop(stop);
     let leaked = (0..STARTS).filter(|_| descriptors() > usual).count();
-    stop.store(true, Ordering::Relaxed);
+    drop(stopping);
     for thread in threads {
         drop(thread.join());
     }
@@ -380,13 +401,18 @@ fn p09_the_chain_keeps_the_process_and_hands_on_no_descriptor() {
 // ---- 10: the profile's lines ----
 
 /// What a worker does under a profile: whether it starts, allocates, and aborts.
-fn behaviour(profile: &str) -> (bool, String, Option<i32>) {
+fn behaviour(program: &Path, profile: &str) -> (bool, String, Option<i32>) {
     let allocate = ["mac", "limits=all", "block", "1048576"];
     let abort = ["mac", "limits=all", "crash", "alloc"];
-    let block = run(command(Some(profile), &spike(), &allocate), b"", LONG);
-    let crash = run(command(Some(profile), &spike(), &abort), &[b'a'; 64], LONG);
+    let block = run(command(Some(profile), program, &allocate), b"", LONG);
+    let crash = run(command(Some(profile), program, &abort), &[b'a'; 64], LONG);
+    let hello = run(
+        command(Some(profile), program, &["mac", "hello"]),
+        b"",
+        LONG,
+    );
     (
-        starts(profile).is_ok(),
+        hello.stdout.trim() == "answer ok",
         block.stdout.trim().to_owned(),
         crash.signal,
     )
@@ -395,12 +421,15 @@ fn behaviour(profile: &str) -> (bool, String, Option<i32>) {
 #[test]
 #[ignore = "macos-machine-checks"]
 fn p10_which_lines_of_the_profile_are_needed() {
-    let full = behaviour(confined());
+    let left = Swept::new("sp10");
+    let full = behaviour(&left.copy.0, confined());
     println!("RESULT: probe10 with every line: {full:?}");
-    assert!(full.0, "probe 10: the profile does not start the program");
+    // Every line is compared with this, so it must be whole: it starts, allocates, and
+    // the deliberate crash is an abort.
+    assert_eq!(full, (true, "answer ok".to_owned(), Some(6)), "probe 10");
     let mut table = String::new();
     for (unit, fewer) in without_each(confined()) {
-        let needed = behaviour(&fewer) != full;
+        let needed = behaviour(&left.copy.0, &fewer) != full;
         let word = if needed { "needed" } else { "unneeded" };
         println!("RESULT: probe10 {word}: {unit}");
         table.push_str(&format!("{word}\t{unit}\n"));

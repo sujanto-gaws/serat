@@ -1,13 +1,12 @@
 //! Probe 8: which crashes leave a report, and whether it holds a piece of the marker.
 
-use std::collections::BTreeSet;
 use std::fs;
-use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::chain::{LONG, Waiting, command, confined, kill, random, run, spike, unique};
-use super::report::{Hit, body, prove, search};
+use super::chain::{LONG, Waiting, command, confined, kill, random, run};
+use super::left::{ProbeCopy, all, delete, file_name, pid_of};
+use super::report::{Hit, prove, search};
 
 /// 64 letters and digits, new each time.
 fn marker() -> Vec<u8> {
@@ -18,65 +17,16 @@ fn marker() -> Vec<u8> {
         .collect()
 }
 
-/// A copy of the test program under a name of its own, which is what its report is
-/// named after. macOS may stop writing reports for one name.
-struct Copy(PathBuf);
-
-impl Copy {
-    fn new() -> Self {
-        let name = format!("sp8-{}", &unique()[..8]);
-        // Beside the program that probe 0 starts, so that the profile holds for both.
-        let path = spike().with_file_name(name);
-        fs::copy(spike(), &path).expect("copy the test program");
-        Self(path)
-    }
-
-    fn name(&self) -> &str {
-        self.0.file_name().and_then(|n| n.to_str()).expect("a name")
-    }
-}
-
-impl Drop for Copy {
-    fn drop(&mut self) {
-        drop(fs::remove_file(&self.0));
-    }
-}
-
-fn folders() -> Vec<PathBuf> {
-    let home = std::env::var_os("HOME").expect("HOME");
-    vec![
-        Path::new(&home).join("Library/Logs/DiagnosticReports"),
-        PathBuf::from("/Library/Logs/DiagnosticReports"),
-        PathBuf::from("/cores"),
-    ]
-}
-
-fn files(folder: &Path, found: &mut BTreeSet<PathBuf>) {
-    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            files(&path, found);
-        } else {
-            found.insert(path);
-        }
-    }
-}
-
 /// The report of `name` with `pid`, or the core file of `pid`, once it is whole. It is
 /// deleted, being the job's own.
 fn report_of(name: &str, pid: u32, wait: Duration) -> Option<String> {
     let until = Instant::now() + wait;
     loop {
-        let mut all = BTreeSet::new();
-        for folder in folders() {
-            files(&folder, &mut all);
-        }
-        for path in all {
-            let file = path.file_name().map(|n| n.to_string_lossy().into_owned());
-            let file = file.unwrap_or_default();
+        for path in all() {
+            let file = file_name(&path);
             if file == format!("core.{pid}") {
                 println!("STOP: probe8 a core file was left: {}", path.display());
-                drop(fs::remove_file(&path));
+                delete(&path);
                 continue;
             }
             if !file.starts_with(name) {
@@ -85,11 +35,8 @@ fn report_of(name: &str, pid: u32, wait: Duration) -> Option<String> {
             let Ok(text) = fs::read_to_string(&path) else {
                 continue;
             };
-            let whole = body(&text).is_some_and(|b| b["pid"].as_u64() == Some(u64::from(pid)));
-            if whole {
-                if let Err(e) = fs::remove_file(&path) {
-                    println!("RESULT: probe8 could not delete {}: {e}", path.display());
-                }
+            if pid_of(&text) == Some(pid) {
+                delete(&path);
                 return Some(text);
             }
         }
@@ -100,10 +47,17 @@ fn report_of(name: &str, pid: u32, wait: Duration) -> Option<String> {
     }
 }
 
-/// One crash of a fresh copy with a fresh marker, its report if one came, and whether it
-/// did end by a signal.
-fn crash(how: &str, confine: bool) -> (Vec<u8>, Option<String>, bool) {
-    let (copy, marker) = (Copy::new(), marker());
+/// One crash of a fresh copy with a fresh marker.
+struct Crash {
+    marker: Vec<u8>,
+    report: Option<String>,
+    /// The signal it ended by, if it ended as `how` says: a kill at the time limit, or
+    /// a death while loading, is not the crash that was asked for.
+    signal: Option<i32>,
+}
+
+fn crash(how: &str, confine: bool) -> Crash {
+    let (copy, marker) = (ProbeCopy::new("sp8"), marker());
     let mut args = vec!["mac"];
     if confine {
         args.push("limits=all");
@@ -118,15 +72,23 @@ fn crash(how: &str, confine: bool) -> (Vec<u8>, Option<String>, bool) {
         out.signal,
         report.is_some()
     );
-    if out.signal.is_none() {
-        println!("RESULT: probe8 it did not crash: {}", out.line());
+    let signal = out.signal.filter(|&signal| match how {
+        "alloc" => signal == 6 && out.stderr.contains("memory allocation of"),
+        _ => out.stderr.contains("has overflowed its stack"),
+    });
+    if signal.is_none() {
+        println!("RESULT: probe8 it did not end as asked: {}", out.line());
     }
-    (marker, report, out.signal.is_some())
+    Crash {
+        marker,
+        report,
+        signal,
+    }
 }
 
 /// Ends a program that computes with the marker, from outside.
 fn end_from_outside(confine: bool) -> (Vec<u8>, Option<String>) {
-    let (copy, marker) = (Copy::new(), marker());
+    let (copy, marker) = (ProbeCopy::new("sp8"), marker());
     let mut args = vec!["mac"];
     if confine {
         args.push("limits=all");
@@ -138,7 +100,7 @@ fn end_from_outside(confine: bool) -> (Vec<u8>, Option<String>) {
         Ok(mut waiting) => {
             thread::sleep(Duration::from_millis(200));
             let pid = waiting.0.id();
-            kill("SEGV", pid);
+            kill("SEGV", &pid.to_string());
             drop(waiting.0.wait());
             report_of(copy.name(), pid, Duration::from_secs(60))
         }
@@ -190,32 +152,40 @@ pub fn crash_reports() {
     }
 
     for how in ["alloc", "overflow"] {
-        let (marker, first, _) = crash(how, false);
-        let Some(first) = first else {
+        let control = crash(how, false);
+        let Some(first) = control.report else {
             failures.push(format!("{how}: the control before left no report"));
             continue;
         };
+        let Some(signal) = control.signal else {
+            failures.push(format!("{how}: the control did not end as asked"));
+            continue;
+        };
         // On paper, on the control's own report if the marker is not in it already.
-        let other = self::marker();
-        match prove(&first, &other) {
+        match prove(&first, &self::marker()) {
             Ok(()) => println!("RESULT: probe8 {how}: the planted values are found"),
             Err(e) => failures.push(format!("{how}: the search: {e}")),
         }
         println!(
             "RESULT: probe8 {how} control holds: {}",
-            show(&search(&first, &marker))
+            show(&search(&first, &control.marker))
         );
 
         let mut reports = 0;
         for run in 1..=5 {
-            let (marker, report, crashed) = crash(how, true);
-            if !crashed {
-                // No report of a program that did not crash says nothing.
-                failures.push(format!("{how} {run}: the confined program did not crash"));
+            let confined = crash(how, true);
+            if confined.signal != Some(signal) {
+                // No report of a program that did not crash so says nothing.
+                failures.push(format!(
+                    "{how} {run}: the confined program ended by {:?}, the control by {signal}",
+                    confined.signal
+                ));
             }
-            let Some(report) = report else { continue };
+            let Some(report) = confined.report else {
+                continue;
+            };
             reports += 1;
-            let hits = search(&report, &marker);
+            let hits = search(&report, &confined.marker);
             if hits.is_empty() {
                 println!("RESULT: probe8 {how} {run}: a report without the marker");
                 continue;
@@ -223,8 +193,9 @@ pub fn crash_reports() {
             println!("RESULT: probe8 {how} {run}: a hit: {}", show(&hits));
             // Chance, or real: it must come back with a new marker.
             let again = (0..3).any(|_| {
-                let (marker, report, _) = crash(how, true);
-                report.is_some_and(|r| !search(&r, &marker).is_empty())
+                let next = crash(how, true);
+                next.report
+                    .is_some_and(|r| !search(&r, &next.marker).is_empty())
             });
             if again {
                 println!("STOP: probe8 {how}: a report holds a piece of the marker");
@@ -234,7 +205,7 @@ pub fn crash_reports() {
             }
         }
 
-        if crash(how, false).1.is_none() {
+        if crash(how, false).report.is_none() {
             failures.push(format!(
                 "{how}: the control after left no report, so \"no report\" does not count"
             ));

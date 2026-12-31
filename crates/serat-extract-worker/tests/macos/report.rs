@@ -91,9 +91,13 @@ pub fn search(report: &str, marker: &[u8]) -> Vec<Hit> {
     // Numbers: runs of hexadecimal digits, after `0x` or longer than one number, and runs
     // of decimal digits.
     for token in report.split(|c: char| !c.is_ascii_alphanumeric()) {
-        let (digits, hex) = match token.strip_prefix("0x") {
+        let prefixed = token
+            .strip_prefix("0x")
+            .or_else(|| token.strip_prefix("0X"));
+        let (digits, hex) = match prefixed {
             Some(rest) => (rest, true),
-            None => (token, token.len() > 16),
+            // Sixteen digits without it can hold eight bytes of the marker.
+            None => (token, token.len() >= 16),
         };
         if hex && digits.bytes().all(|b| b.is_ascii_hexdigit()) {
             let bytes: Vec<u8> = digits
