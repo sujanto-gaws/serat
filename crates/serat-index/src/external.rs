@@ -492,6 +492,10 @@ impl Reconciler {
         leftover.sort();
         for path in leftover {
             if let Ok(path) = VaultPath::new(&path) {
+                // Paced like the walk: a mass delete would otherwise fill the writer's
+                // queue, and a save made meanwhile be refused (#433).
+                self.pace(&outcome, &mut flushed)?;
+                self.health.set_round_phase(RoundPhase::Submit);
                 self.send(IndexOp::Remove { path })?;
                 outcome.removed += 1;
             }
@@ -1128,6 +1132,102 @@ mod tests {
             "accepted {accepted} saves before the refusal"
         );
         drop(held);
+        handle.close().expect("close");
+    }
+
+    /// [`held_writer_fixture`], indexed, and then every note but `a.md` deleted outside
+    /// Serat. `GONE` is more than the channel holds.
+    fn deleted_outside_fixture() -> (tempfile::TempDir, DiskVault, IndexHandle, Vec<SourceEntry>) {
+        let (dir, source, handle, entries) = held_writer_fixture(GONE);
+        let parser = LineParser::default();
+        Reconciler::new(&handle)
+            .catch_up(&source, &parser, &entries, CatchUp::PathsAndMtime, None)
+            .expect("index them");
+        std::fs::remove_dir_all(dir.path().join("vault/bulk")).expect("delete");
+        let entries = source.entries().expect("walk");
+        (dir, source, handle, entries)
+    }
+
+    const GONE: usize = 1_100;
+
+    /// Until the round waits for the writer. The bound only ends a test that is going
+    /// to fail: an unpaced round blocks on a full channel and never gets there.
+    fn until_it_flushes(health: &crate::checkpoint::WalHealth) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !health.last_phase_is_flush() {
+            assert!(Instant::now() < deadline, "the removals are not paced");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn rows(dir: &tempfile::TempDir) -> i64 {
+        let conn = schema::open(&crate::index_path(&dir.path().join("index"))).expect("open");
+        conn.query_row("SELECT count(*) FROM notes", [], |row| row.get(0))
+            .expect("count")
+    }
+
+    /// Task #433 (ADR-0011 item 4): the removals a comparison sends after its walk are
+    /// paced too, so a save is accepted however many files are gone.
+    #[test]
+    fn a_mass_delete_leaves_the_channel_to_saves() {
+        let (dir, source, handle, entries) = deleted_outside_fixture();
+        let parser = LineParser::default();
+        let health = handle.wal_health();
+        let held = handle.fault_injector().hold();
+        let writer = handle.writer();
+        let reconciler = Reconciler::new(&handle);
+        // The setup's own catch-up left the phase at `Flush`.
+        health.set_round_phase(RoundPhase::Lookup);
+
+        let outcome = std::thread::scope(|scope| {
+            let catch_up = scope.spawn(|| {
+                reconciler.catch_up(&source, &parser, &entries, CatchUp::PathsAndMtime, None)
+            });
+            until_it_flushes(&health);
+            let saved = save_a(&writer, &source, &parser, 50);
+            drop(held);
+            assert_eq!(saved, (50, 0), "(accepted, refused)");
+            catch_up.join().expect("the catch-up thread panicked")
+        });
+        assert_eq!(outcome.expect("catch up").removed, GONE);
+        assert_eq!(rows(&dir), 1);
+        handle.close().expect("close");
+    }
+
+    /// Task #433: a writer that stops between two rounds of removals loses none of
+    /// them. The next comparison finds the rows that are left.
+    #[test]
+    fn removals_cut_off_by_a_close_are_made_by_the_next_comparison() {
+        let (dir, source, handle, entries) = deleted_outside_fixture();
+        let parser = LineParser::default();
+        let health = handle.wal_health();
+        let held = handle.fault_injector().hold();
+        let writer = handle.writer();
+        let reconciler = Reconciler::new(&handle);
+        health.set_round_phase(RoundPhase::Lookup);
+
+        let cut_off = std::thread::scope(|scope| {
+            let catch_up = scope.spawn(|| {
+                reconciler.catch_up(&source, &parser, &entries, CatchUp::PathsAndMtime, None)
+            });
+            until_it_flushes(&health);
+            writer.queue_stop();
+            drop(held);
+            catch_up.join().expect("the catch-up thread panicked")
+        });
+        assert!(cut_off.is_err(), "{cut_off:?}");
+        drop(handle);
+        let left = rows(&dir);
+        assert!(
+            left > 1,
+            "{left} rows: the writer was not stopped in the middle"
+        );
+
+        let handle = IndexHandle::open(&dir.path().join("index")).expect("reopen");
+        Reconciler::new(&handle)
+            .catch_up(&source, &parser, &entries, CatchUp::PathsAndMtime, None)
+            .expect("next comparison");
+        assert_eq!(rows(&dir), 1);
         handle.close().expect("close");
     }
 
