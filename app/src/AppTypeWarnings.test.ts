@@ -83,6 +83,32 @@ describe("the type warning bar in the app", () => {
     expect(wrapper.find('[data-testid="type-warnings"]').exists()).toBe(true);
   });
 
+  it("asks after ten seconds where the paint mark never settles", async () => {
+    vi.useFakeTimers();
+    try {
+      const { store } = await app({ paint: false });
+      store.setOpenBuffer("Alpha.md", "h0");
+      await vi.advanceTimersByTimeAsync(9_000);
+      expect(calls).not.toContain("note_warnings");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(calls).toContain("note_warnings");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("announces nothing by itself under the compare view", async () => {
+    const { wrapper, store } = await app();
+    const compare = document.createElement("div");
+    compare.dataset.testid = "external-compare";
+    wrapper.get(".editor-column").element.append(compare);
+    store.setOpenBuffer("Alpha.md", "h0");
+    await flushPromises();
+    expect(wrapper.find('[data-testid="type-warnings"]').exists()).toBe(true);
+    expect(wrapper.get('[data-testid="type-warnings-live"]').text()).toBe("");
+    compare.remove();
+  });
+
   it("goes under the online-only pane, and the command is then greyed with why", async () => {
     const { wrapper, store, hydration } = await app();
     store.setOpenBuffer("Alpha.md", "h0");

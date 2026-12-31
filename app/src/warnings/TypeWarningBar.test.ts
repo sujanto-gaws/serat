@@ -363,6 +363,57 @@ describe("the first question", () => {
   });
 });
 
+describe("the command before an answer", () => {
+  it("run before the first question is made waits for its answer", async () => {
+    let release!: () => void;
+    const after = new Promise<void>((done) => (release = done));
+    await open("Alpha.md", { after });
+    const asked = command();
+    release();
+    await asked;
+    await flushPromises();
+    expect(wrapper.emitted("say")).toBeUndefined();
+    expect(document.activeElement).toBe(wrapper.get(".type-warnings-list li").element);
+  });
+
+  it("does not go on saying the index is not ready once it is", async () => {
+    let release!: (value: unknown) => void;
+    await open();
+    await wrapper.setProps({ indexKind: "rebuilding" });
+    answers["Alpha.md"] = () => new Promise((done) => (release = done));
+    await wrapper.setProps({ indexKind: "ready" });
+    const asked = command();
+    await flushPromises();
+    expect(wrapper.emitted("say")).toBeUndefined();
+    answers["Alpha.md"] = ready(answer([missing("owner")])); // for the request the command is waiting for
+    release(ready(answer([missing("owner")])));
+    await asked;
+    await flushPromises();
+    expect(wrapper.emitted("say")).toBeUndefined();
+    expect(bar().exists()).toBe(true);
+  });
+});
+
+describe("listening for changes", () => {
+  it("starts after what it is told to wait for, and before the first question", async () => {
+    vi.mocked(ipc.onIndexChanged).mockClear();
+    const order: string[] = [];
+    let release!: () => void;
+    const after = new Promise<void>((done) => (release = done));
+    vi.mocked(ipc.onIndexChanged).mockImplementationOnce(async (handler) => {
+      order.push("listen");
+      changed = handler;
+      return () => undefined;
+    });
+    answers["Alpha.md"] = () => (order.push("ask"), ready(answer([])));
+    await open("Alpha.md", { after });
+    expect(order).toEqual([]);
+    release();
+    await flushPromises();
+    expect(order).toEqual(["listen", "ask"]);
+  });
+});
+
 describe("what is announced under a cover", () => {
   it("says an answer that came under a viewer when the note comes back", async () => {
     await open();

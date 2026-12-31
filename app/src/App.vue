@@ -70,6 +70,8 @@ const hydration = useHydrationStore();
 const onlineOnlyRef = ref<InstanceType<typeof OnlineOnlyPane> | null>(null);
 const viewerRef = ref<InstanceType<typeof ViewerHost> | null>(null);
 const warningsRef = ref<InstanceType<typeof TypeWarningBar> | null>(null);
+/** How long the warning bar waits for the paint mark at most. */
+const PAINT_WAIT_MS = 10_000;
 /** Settles with the first paint mark: the warning bar asks nothing before it (NFR-PRF-01). */
 let releaseAfterPaint: () => void;
 const firstPaintMarked = new Promise<void>((resolve) => (releaseAfterPaint = resolve));
@@ -1189,7 +1191,12 @@ onMounted(async () => {
   // is synchronous (the rAF pair is registered before this call returns); only
   // *waiting* on the promise it returns happens later, in `hydrateBuffer` below.
   const paintMark = schedulePaintMark(store);
-  void paintMark.finally(releaseAfterPaint);
+  // A mark that never settles must not leave the bar, and its command, waiting for good.
+  const paintWait = setTimeout(releaseAfterPaint, PAINT_WAIT_MS);
+  void paintMark.finally(() => {
+    clearTimeout(paintWait);
+    releaseAfterPaint();
+  });
   store.adoptBoot(window.__SERAT_BOOT__?.vault_id);
   store.setVaultRoot(window.__SERAT_BOOT__?.vault ?? null);
   bootRead.value = true;

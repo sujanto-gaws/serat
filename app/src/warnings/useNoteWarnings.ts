@@ -3,7 +3,7 @@
 // becomes ready and on every `index://changed`, one request in flight, and never from the typing path: what a
 // keystroke can change here (that the buffer is no longer what was saved) is looked at after the next paint.
 
-import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
+import { onBeforeUnmount, ref, shallowRef, watch } from "vue";
 
 import { noteWarnings, onIndexChanged, typeRegistry } from "@/ipc/client";
 import type { IndexState } from "@/ipc/generated/IndexState";
@@ -76,7 +76,7 @@ export function useNoteWarnings(source: WarningsSource, ipc: WarningsIpc = defau
   async function pump(): Promise<void> {
     if (asking) return;
     asking = true;
-    if (after) await after.catch(() => undefined);
+    await listening;
     while (waiting.length > 0) {
       const served = waiting.splice(0);
       await ask();
@@ -121,6 +121,19 @@ export function useNoteWarnings(source: WarningsSource, ipc: WarningsIpc = defau
     }
   }
 
+  // Registered after `after` too (one `listen` fewer before the first paint), and before the first question, so
+  // that no change can fall between them: what changed before is in the first answer.
+  async function listen(): Promise<void> {
+    if (after) await after.catch(() => undefined);
+    if (disposed) return;
+    const stopListening = await ipc.onIndexChanged((changed) => {
+      if (changed.vault_id === source.vaultId()) void refresh();
+    });
+    if (disposed) stopListening();
+    else off = stopListening;
+  }
+  const listening = listen().catch(() => undefined);
+
   // Another note, or another vault: what was shown is not about it, and a late answer is dropped.
   watch(
     () => [source.vaultId(), source.path()],
@@ -135,8 +148,11 @@ export function useNoteWarnings(source: WarningsSource, ipc: WarningsIpc = defau
   watch(
     () => source.indexKind(),
     (kind) => {
-      if (kind === "ready") void refresh();
-      else if (kind !== null) {
+      if (kind === "ready") {
+        // What was said of the index no longer holds; the note is yet to be asked about.
+        if (checked.value === "not_ready") checked.value = "unasked";
+        void refresh();
+      } else if (kind !== null) {
         generation += 1;
         clear("not_ready");
         judge();
@@ -150,17 +166,6 @@ export function useNoteWarnings(source: WarningsSource, ipc: WarningsIpc = defau
     },
   );
 
-  onMounted(() => {
-    void ipc
-      .onIndexChanged((changed) => {
-        if (changed.vault_id === source.vaultId()) void refresh();
-      })
-      .then((stopListening) => {
-        if (disposed) stopListening();
-        else off = stopListening;
-      })
-      .catch(() => undefined);
-  });
   onBeforeUnmount(() => {
     disposed = true;
     off?.();

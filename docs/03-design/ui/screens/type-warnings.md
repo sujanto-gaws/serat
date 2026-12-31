@@ -33,7 +33,7 @@ Not the status strip: it belongs to the window, and FR-STR-01 asks for the warni
 
 ## Closed and open
 
-**Closed** (default): the note's name, its type, and the first two warnings in short form, then `N more`. With one warning it shows that warning's full sentence. **The first warning's field is always named, at every width:** the second warning and then the type are dropped first, the note's name is cut with an ellipsis next, and the first short form wraps rather than being cut. A name takes no more room than its own width, so a short name leaves no gap before the colon; a cut name keeps at least 4em.
+**Closed** (default): the note's name, its type, and the first two warnings in short form, then `N more`. With one warning it shows that warning's full sentence. **The first warning's field is always named, at every width:** the second warning and then the type are dropped first, the note's name is cut with an ellipsis next, and the first short form wraps rather than being cut. When it wraps, the line is ordinary running text: the next line starts at the bar's edge, and `; N more` follows the last word. A name takes no more room than its own width, so a short name leaves no gap before the colon; a cut name keeps at least 4em.
 
 **Nothing more to show, no button.** With one row and nothing unlisted, the closed bar already says the whole sentence, so there is no `Show all`. The command then focuses the bar, and the bar's accessible description is that sentence.
 

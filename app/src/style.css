@@ -190,8 +190,11 @@ body {
   min-width: 0;
   min-height: 0;
 }
+/* The height is named, not only flexed: without it each key in split preview laid the whole preview out several
+   times over (NFR-PRF-02; layout time per key about five times what it was without this wrapper). */
 .note-pane > .serat-editor-surface {
   flex: 1 1 0;
+  height: 0;
 }
 
 /* The CodeMirror 6 host. CM6 manages its own scrolling and content box; this rule

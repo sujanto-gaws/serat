@@ -41,6 +41,7 @@ function mock(): void {
         listeners.set(args.event, [...(listeners.get(args.event) ?? []), args.handler]);
         return ++id;
       }
+      if (command === "get_ui_settings" && w.__split) return { live_preview: false, keybindings: [] };
       if (command === "note_warnings") {
         w.__asked += 1;
         return {
@@ -133,6 +134,8 @@ test("the caret line at the foot stays in view, in the frame the bar appears in"
   });
   await warn(page, WARNINGS);
   await expect(bar(page)).toBeVisible();
+  // The observer is told at the next frame, which on a slow machine is after the bar can be seen.
+  await expect.poll(() => page.evaluate(() => (window as any).__frames.some((f: any) => f.height > 0))).toBe(true);
   const frames: { height: number; under: number }[] = await page.evaluate(() => (window as any).__frames);
   const appeared = frames.filter((f) => f.height > 0);
   expect(appeared.length).toBeGreaterThan(0);
@@ -179,6 +182,7 @@ test("the open list is at most eight rows and 40% of the pane, and scrolls insid
 });
 
 test("every width: the first field is named whole, the second warning goes first, then the type", async ({ page }) => {
+  test.setTimeout(120_000);
   await open(page);
   await warn(page, WARNINGS);
   await expect(bar(page)).toBeVisible();
@@ -201,16 +205,25 @@ test("every width: the first field is named whole, the second warning goes first
       const button = pane.querySelector(".type-warnings-toggle")!.getBoundingClientRect();
       const level = line.dataset.level!;
       levels.add(level);
-      if (f.width === 0 || f.left < box.left || f.right > line.getBoundingClientRect().right + 0.5 || first.scrollWidth > first.clientWidth + 1) {
+      // Word by word: where the text wraps, the space at the break hangs past the edge and is not text.
+      const text = first.firstChild!;
+      const range = document.createRange();
+      const words = [...text.textContent!.matchAll(/\S+/g)].flatMap((word) => {
+        range.setStart(text, word.index!);
+        range.setEnd(text, word.index! + word[0].length);
+        return [...range.getClientRects()];
+      });
+      const edge = line.getBoundingClientRect().right + 0.5;
+      if (f.width === 0 || f.left < box.left || words.length === 0 || words.some((w) => w.right > edge) || first.scrollWidth > first.clientWidth + 1) {
         wrong.push(`${px}: the first warning is cut`);
       }
-      if (level !== "2" && line.scrollWidth > line.clientWidth) wrong.push(`${px}: level ${level} overflows`);
+      if (level < "2" && line.scrollWidth > line.clientWidth) wrong.push(`${px}: level ${level} overflows`);
       // The name is whole wherever the line has room for it beside the first warning on one line.
       const name = line.querySelector<HTMLElement>(".tw-name")!;
       const cutName = name.scrollWidth > name.clientWidth;
-      if (cutName && level !== "2") wrong.push(`${px}: the name is cut before the type went`);
+      if (cutName && level < "2") wrong.push(`${px}: the name is cut before the type went`);
       const used = [...line.children].reduce((sum, child) => sum + child.getBoundingClientRect().width, 0);
-      if (cutName && line.clientWidth - used > 2) wrong.push(`${px}: the name is cut with ${line.clientWidth - used}px to spare`);
+      if (cutName && level === "2" && line.clientWidth - used > 2) wrong.push(`${px}: the name is cut with ${line.clientWidth - used}px to spare`);
       if (line.getBoundingClientRect().right > box.right + 0.5) wrong.push(`${px}: the line leaves the bar`);
       if (shown(".tw-second") && !shown(".tw-type")) wrong.push(`${px}: the type went before the second warning`);
       if (shown(".tw-more-one") === shown(".tw-second")) wrong.push(`${px}: the count does not fit what is shown`);
@@ -220,7 +233,7 @@ test("every width: the first field is named whole, the second warning goes first
     pane.style.flex = "";
     return { widths, levels: [...levels].sort(), wrong: wrong.slice(0, 10) };
   });
-  expect(seen).toEqual({ widths: 901, levels: ["0", "1", "2"], wrong: [] });
+  expect(seen).toEqual({ widths: 901, levels: ["0", "1", "2", "3"], wrong: [] });
 });
 
 test("the bar stays in sight below the compare view, and the command works there", async ({ page }) => {
@@ -299,6 +312,7 @@ for (const [name, warnings] of [
   ["one warning", [missing("a-rather-long-field-name")]],
 ] as const) {
   test(`(as last saved) takes no room at any width: ${name}`, async ({ page }) => {
+    test.setTimeout(120_000);
     await open(page);
     await warn(page, [...warnings]);
     await expect(bar(page)).toBeVisible();
@@ -317,6 +331,78 @@ for (const [name, warnings] of [
     }
   });
 }
+
+// What `height: 0` on the editor surface is for (NFR-PRF-02): without it the pane's content height is the whole
+// preview's, and each key in split preview lays the preview out at that height before laying it out at the pane's.
+// A check of geometry, not of time: the pane, asked for its own height, does not answer with the note's.
+test("split preview: the pane's own height does not come from the note's", async ({ page }) => {
+  await page.addInitScript(() => ((window as any).__split = true));
+  await open(page);
+  const preview = page.locator(".serat-editor-split-preview");
+  await expect(preview).toContainText("line 200");
+  const seen = await page.evaluate(() => {
+    const pane = document.querySelector<HTMLElement>(".note-pane")!;
+    pane.style.alignSelf = "flex-start"; // its height is then its content's
+    const own = pane.getBoundingClientRect().height;
+    pane.style.alignSelf = "";
+    return { own, note: document.querySelector(".serat-editor-split-preview")!.scrollHeight, window: innerHeight };
+  });
+  expect(seen.note).toBeGreaterThan(seen.window * 2);
+  expect(seen.own).toBeLessThan(seen.window);
+});
+
+test("a first warning that wraps runs on as text, with a long name cut, and is measured once", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  await page.addInitScript(() => window.addEventListener("error", (e) => ((window as any).__loop ??= []).push(e.message)));
+  await open(page);
+  await warn(page, WARNINGS);
+  await expect(bar(page)).toBeVisible();
+  await page.evaluate(() => {
+    const pane = document.querySelector<HTMLElement>(".note-pane")!;
+    pane.style.flex = "none";
+    pane.style.width = "300px";
+  });
+  const line = page.locator(".type-warnings-line");
+  await expect(line).toHaveAttribute("data-level", "3");
+  const seen = await line.evaluate((element) => {
+    const em = parseFloat(getComputedStyle(element).fontSize);
+    const name = element.querySelector<HTMLElement>(".tw-name")!;
+    const rects = (s: string) => {
+      const range = document.createRange();
+      range.selectNodeContents(element.querySelector(s)!);
+      return [...range.getClientRects()];
+    };
+    const first = rects(".tw-first");
+    const more = rects(".tw-more-one")[0]!;
+    const last = first[first.length - 1]!;
+    return {
+      name: name.getBoundingClientRect().width / em,
+      cut: name.scrollWidth > name.clientWidth,
+      lines: first.length,
+      secondStartsAtTheEdge: last.left - element.getBoundingClientRect().left,
+      // Right after the last word, or at the edge where it did not fit beside it.
+      follows: Math.min(Math.abs(more.left - last.right), Math.abs(more.left - element.getBoundingClientRect().left)),
+    };
+  });
+  expect(seen.cut).toBe(true);
+  expect(seen.name).toBeLessThanOrEqual(4.05);
+  expect(seen.lines).toBeGreaterThan(1);
+  expect(Math.abs(seen.secondStartsAtTheEdge)).toBeLessThanOrEqual(1);
+  expect(seen.follows).toBeLessThanOrEqual(1);
+  // It has settled: measuring again does not set off another.
+  const changes = await page.evaluate(async () => {
+    let count = 0;
+    new MutationObserver((list) => (count += list.length)).observe(document.querySelector(".type-warnings-slot")!, {
+      subtree: true, childList: true, characterData: true, attributes: true,
+    });
+    for (let i = 0; i < 20; i++) await new Promise((done) => requestAnimationFrame(() => setTimeout(done, 0)));
+    return count;
+  });
+  expect(changes).toBe(0);
+  expect(errors).toEqual([]);
+  expect(await page.evaluate(() => (window as any).__loop ?? [])).toEqual([]);
+});
 
 test("a short name takes no more than its own width", async ({ page }) => {
   await open(page, 1100, 700, "A.md");

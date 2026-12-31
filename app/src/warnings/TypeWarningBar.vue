@@ -162,6 +162,9 @@ function fitLine(): void {
   const name = element.querySelector<HTMLElement>(".tw-name")!;
   name.style.minWidth = "0";
   name.style.minWidth = `min(4em, ${name.scrollWidth}px)`;
+  // Where the first warning wraps, the line is running text, so that `; N more` follows its last word.
+  const first = element.querySelector<HTMLElement>(".tw-first")!;
+  if (level === 2 && first.offsetHeight > name.offsetHeight) element.dataset.level = "3";
 }
 
 /* `(as last saved)` takes no room: the closed bar is laid out without it (it is out of the flow), and it is drawn
@@ -493,7 +496,8 @@ defineExpose({ show });
 }
 .type-warnings-line:not([data-level="0"]) .tw-second,
 .type-warnings-line:not([data-level="0"]) .tw-more-two,
-.type-warnings-line[data-level="2"] .tw-type {
+.type-warnings-line[data-level="2"] .tw-type,
+.type-warnings-line[data-level="3"] .tw-type {
   display: none;
 }
 .type-warnings-line:not([data-level="0"]) .tw-more-one {
@@ -511,6 +515,21 @@ defineExpose({ show });
   flex: 0 1 auto;
   min-width: 0;
   white-space: pre-wrap;
+}
+.type-warnings-line[data-level="3"] {
+  display: block;
+  white-space: pre-wrap;
+}
+.type-warnings-line[data-level="3"] > .tw-name {
+  display: inline-block;
+  max-width: 4em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+  vertical-align: bottom;
+}
+.type-warnings-line[data-level="3"] > .tw-more-one {
+  white-space: nowrap;
 }
 .type-warnings-toggle {
   flex: none;
