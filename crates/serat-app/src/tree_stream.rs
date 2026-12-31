@@ -388,6 +388,9 @@ struct FeedState {
     active: Option<Active>,
 }
 
+/// See [`TreeFeed::on_root_sent`].
+type RootSent = std::sync::OnceLock<Box<dyn Fn(ipc::TreeSource) + Send + Sync>>;
+
 /// What a [`TreeFeed`] needs from the application, injected so the feed is testable
 /// without a window.
 pub struct FeedConfig {
@@ -445,6 +448,10 @@ pub struct TreeFeed {
     populating: AtomicU32,
     /// `on_stopped` has fired for this `open`.
     stopped: AtomicBool,
+    /// Told when a root listing is sent (the startup trace, task #219).
+    on_root_sent: Arc<RootSent>,
+    /// A root listing sent now comes from the index, not from a walk.
+    from_index: Arc<AtomicBool>,
     /// The index's online-only paths, kept for a session that starts later.
     not_local: Mutex<std::collections::HashSet<String>>,
 }
@@ -478,6 +485,8 @@ impl TreeFeed {
     pub fn new(config: FeedConfig) -> Arc<Self> {
         Arc::new(Self {
             config,
+            on_root_sent: Arc::default(),
+            from_index: Arc::default(),
             state: Mutex::new(FeedState::default()),
             marks: Mutex::new(TreeMarks::default()),
             populating: AtomicU32::new(0),
@@ -577,9 +586,22 @@ impl TreeFeed {
         let cancelled = Arc::new(AtomicBool::new(false));
         let sink = CoalescingSink::new(Arc::clone(&send), Arc::clone(&cancelled));
         let paths = Arc::clone(&self.config.paths);
+        let on_root_sent = Arc::clone(&self.on_root_sent);
+        let from_index = Arc::clone(&self.from_index);
         let session = Arc::new(TreeSession::new(move |out| {
+            let root = matches!(
+                &out,
+                TreeOut::Op(TreeOp::Listing { dir, .. }) if dir.is_empty()
+            );
             paths.apply(&out);
             sink.push(out);
+            if root && let Some(told) = on_root_sent.get() {
+                told(if from_index.load(Ordering::SeqCst) {
+                    ipc::TreeSource::Index
+                } else {
+                    ipc::TreeSource::Walk
+                });
+            }
         }));
         session.set_not_local(self.not_local().clone());
         {
@@ -616,10 +638,12 @@ impl TreeFeed {
         if warm && let Some(snapshot) = session.begin_index_read() {
             match serat_index::tree::read_tree_rows(&self.config.index_db) {
                 Ok(rows) => {
+                    self.from_index.store(true, Ordering::SeqCst);
                     let _ = session.populate_from_index(
                         snapshot,
                         rows.iter().map(|(path, kind)| (path.as_str(), *kind)),
                     );
+                    self.from_index.store(false, Ordering::SeqCst);
                 }
                 Err(_) => session.abandon_index_read(snapshot),
             }
@@ -799,6 +823,12 @@ impl TreeFeed {
         if outcome.is_err() || session.is_poisoned() {
             self.restart_if_poisoned();
         }
+    }
+
+    /// Call `told` with its source when a root listing is sent. Only the first call of
+    /// this takes effect, and it is to be made before [`TreeFeed::open`].
+    pub fn on_root_sent(&self, told: impl Fn(ipc::TreeSource) + Send + Sync + 'static) {
+        let _ = self.on_root_sent.set(Box::new(told));
     }
 
     /// `mark_tree`: stamp a front-end mark, if the stream has sent what the front end
@@ -1230,10 +1260,14 @@ mod tests {
         let first = ipc::MarkTreeArgs {
             mark: ipc::TreeMark::FirstScreen,
             entries_in_model: 0,
+            root_applied_ms: None,
+            sent_ms: None,
         };
         let complete = ipc::MarkTreeArgs {
             mark: ipc::TreeMark::Complete,
             entries_in_model: 1,
+            root_applied_ms: None,
+            sent_ms: None,
         };
         // No stream at all.
         feed.mark(&first, 1.0);
@@ -1499,6 +1533,8 @@ mod tests {
         let mark = ipc::MarkTreeArgs {
             mark: ipc::TreeMark::FirstScreen,
             entries_in_model: 0,
+            root_applied_ms: None,
+            sent_ms: None,
         };
         feed.mark(&mark, 10.0);
         assert_eq!(feed.marks().first_screen_ms, Some(10.0));

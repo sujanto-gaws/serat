@@ -110,6 +110,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde::Serialize;
 
+use crate::ipc::{PaintPoints, TreeSource};
+
 /// Environment variable carrying the harness's spawn instant, in nanoseconds since
 /// the Unix epoch.
 pub const T0_ENV: &str = "SERAT_STARTUP_T0_UNIX_NANOS";
@@ -180,11 +182,21 @@ struct Clock {
     source: T0Source,
     /// Milliseconds from t0 to the first line of `main`. Zero when there is no harness.
     main_offset_ms: f64,
+    /// t0 in milliseconds since the Unix epoch, from the same wall-clock reading: what
+    /// places a page's `performance.timeOrigin` on this timeline.
+    t0_unix_ms: f64,
     /// Taken in the same breath as the wall-clock reading above.
     since_main: Instant,
 }
 
 impl Clock {
+    /// A page's `performance.now()` value on this timeline, for a page whose
+    /// `performance.timeOrigin` is `time_origin_ms` (task #219). No clock is read.
+    fn page_ms(&self, time_origin_ms: Option<f64>, value: f64) -> Option<f64> {
+        let ms = time_origin_ms? - self.t0_unix_ms + value;
+        ms.is_finite().then_some(ms)
+    }
+
     fn elapsed_ms(&self) -> f64 {
         self.main_offset_ms + self.since_main.elapsed().as_secs_f64() * 1000.0
     }
@@ -221,6 +233,22 @@ struct Marks {
     notes_walked: Option<u32>,
     last_open: Option<String>,
     vault: Option<String>,
+    /// The points that split two of the trace's terms (task #219), none of them a mark:
+    /// nothing waits for one and a start is complete without any.
+    split: SplitPoints,
+}
+
+/// See [`Marks::split`]. Page values are kept as sent: `mark_tree` may arrive before the
+/// paint call that carries the page's `timeOrigin`.
+#[derive(Debug, Default)]
+struct SplitPoints {
+    page: PaintPoints,
+    root_applied_page_ms: Option<f64>,
+    tree_sent_page_ms: Option<f64>,
+    entry_served: Option<f64>,
+    tree_asked: Option<f64>,
+    root_sent: Option<(f64, TreeSource)>,
+    webview_version: Option<String>,
 }
 
 impl Marks {
@@ -280,19 +308,22 @@ impl Startup {
             .and_then(|nanos| u64::try_from(nanos).ok())
             .and_then(|nanos| SystemTime::UNIX_EPOCH.checked_add(Duration::from_nanos(nanos)));
 
-        let clock = match spawned {
-            Some(t0) => Clock {
-                source: T0Source::Harness,
-                main_offset_ms: wall
-                    .duration_since(t0)
-                    .map_or(0.0, |elapsed| elapsed.as_secs_f64() * 1000.0),
-                since_main,
+        let wall_unix_ms = wall
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0.0, |elapsed| elapsed.as_secs_f64() * 1000.0);
+        let main_offset_ms = spawned.map_or(0.0, |t0| {
+            wall.duration_since(t0)
+                .map_or(0.0, |elapsed| elapsed.as_secs_f64() * 1000.0)
+        });
+        let clock = Clock {
+            source: if spawned.is_some() {
+                T0Source::Harness
+            } else {
+                T0Source::InProcess
             },
-            None => Clock {
-                source: T0Source::InProcess,
-                main_offset_ms: 0.0,
-                since_main,
-            },
+            main_offset_ms,
+            t0_unix_ms: wall_unix_ms - main_offset_ms,
+            since_main,
         };
 
         Self {
@@ -408,6 +439,42 @@ impl Startup {
         drop(marks);
         self.usable.notify_all();
         Ok(true)
+    }
+
+    /// The page's points that came with the accepted paint mark (task #219).
+    pub fn set_paint_points(&self, points: PaintPoints) {
+        self.lock().split.page = points;
+    }
+
+    /// The page's two points that came with the first accepted `FirstScreen` tree mark.
+    pub fn set_tree_points(&self, root_applied_ms: Option<f64>, sent_ms: Option<f64>) {
+        let mut marks = self.lock();
+        marks.split.root_applied_page_ms = root_applied_ms;
+        marks.split.tree_sent_page_ms = sent_ms;
+    }
+
+    /// `entry_served`: Tauri hands the front end's entry script to the web view. Only a
+    /// traced start registers the handler that calls this.
+    pub fn mark_entry_served(&self) {
+        let now = self.elapsed_ms();
+        self.lock().split.entry_served.get_or_insert(now);
+    }
+
+    /// `tree_asked`: `open_tree` arrived.
+    pub fn mark_tree_asked(&self) {
+        let now = self.elapsed_ms();
+        self.lock().split.tree_asked.get_or_insert(now);
+    }
+
+    /// `root_sent`: the tree stream sent the root listing, read from `source`.
+    pub fn mark_root_sent(&self, source: TreeSource) {
+        let now = self.elapsed_ms();
+        self.lock().split.root_sent.get_or_insert((now, source));
+    }
+
+    /// The web view's version, for the trace.
+    pub fn set_webview_version(&self, version: Option<String>) {
+        self.lock().split.webview_version = version;
     }
 
     /// Block until the shell has painted, or `timeout` elapses. Returns whether it
@@ -650,7 +717,25 @@ impl Startup {
                       (architecture §3.4), so it is not usable yet.",
         })?;
 
+        let split = &marks.split;
+        let origin = split.page.time_origin_ms;
+        let page = |value: Option<f64>| value.and_then(|v| self.clock.page_ms(origin, v));
+
         Ok(Trace {
+            t0_to_navigation_ms: page(Some(0.0)),
+            t0_to_entry_served_ms: split.entry_served,
+            t0_to_entry_run_ms: page(split.page.entry_run_ms),
+            t0_to_modules_run_ms: page(split.page.modules_run_ms),
+            t0_to_mounted_ms: page(split.page.mounted_ms),
+            t0_to_frame_1_ms: page(split.page.frame1_ms),
+            t0_to_frame_2_ms: page(split.page.frame2_ms),
+            t0_to_paint_sent_ms: page(split.page.paint_sent_ms),
+            t0_to_tree_asked_ms: split.tree_asked,
+            t0_to_root_sent_ms: split.root_sent.map(|(ms, _)| ms),
+            root_source: split.root_sent.map(|(_, source)| source),
+            t0_to_root_applied_ms: page(split.root_applied_page_ms),
+            t0_to_tree_sent_ms: page(split.tree_sent_page_ms),
+            webview_version: split.webview_version.clone(),
             t0_to_window_visible_ms: window_visible,
             paint_evidence_ms: marks.paint_evidence_ms,
             raf2_ms: marks.raf2_ms,
@@ -933,6 +1018,51 @@ pub struct Trace {
     pub last_open: Option<String>,
     /// See [`USABLE_DEFINITION`].
     pub usable_definition: &'static str,
+    // Task #219 (architecture §3.4): the points that split `S_shell` and `S_settle`, in
+    // milliseconds since t0. No term or check above reads them; one that was not taken
+    // has no key, and whoever splits drops the split for that start. None is a budget.
+    /// The page's `performance.timeOrigin`. May lie before the window was created.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub t0_to_navigation_ms: Option<f64>,
+    /// Tauri handed over `boot.js`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub t0_to_entry_served_ms: Option<f64>,
+    /// The first statement of our code.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub t0_to_entry_run_ms: Option<f64>,
+    /// All modules have run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub t0_to_modules_run_ms: Option<f64>,
+    /// `mount()` has returned.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub t0_to_mounted_ms: Option<f64>,
+    /// The first frame callback ran.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub t0_to_frame_1_ms: Option<f64>,
+    /// The second frame callback ran.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub t0_to_frame_2_ms: Option<f64>,
+    /// The page sent the accepted paint mark.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub t0_to_paint_sent_ms: Option<f64>,
+    /// `open_tree` arrived.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub t0_to_tree_asked_ms: Option<f64>,
+    /// The root listing was sent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub t0_to_root_sent_ms: Option<f64>,
+    /// Where the root listing came from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub root_source: Option<TreeSource>,
+    /// The root listing's rows were in the page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub t0_to_root_applied_ms: Option<f64>,
+    /// The page sent the tree's first-screen mark.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub t0_to_tree_sent_ms: Option<f64>,
+    /// The web view's version.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub webview_version: Option<String>,
 }
 
 impl Trace {
@@ -1808,6 +1938,20 @@ mod tests {
         let whole = |trace: &Trace| trace.serat_main_thread_ms();
 
         let complete_trace = Trace {
+            t0_to_navigation_ms: None,
+            t0_to_entry_served_ms: None,
+            t0_to_entry_run_ms: None,
+            t0_to_modules_run_ms: None,
+            t0_to_mounted_ms: None,
+            t0_to_frame_1_ms: None,
+            t0_to_frame_2_ms: None,
+            t0_to_paint_sent_ms: None,
+            t0_to_tree_asked_ms: None,
+            t0_to_root_sent_ms: None,
+            t0_to_root_applied_ms: None,
+            t0_to_tree_sent_ms: None,
+            root_source: None,
+            webview_version: None,
             t0_to_window_visible_ms: 800.0,
             paint_evidence_ms: Some(798.0),
             raf2_ms: Some(750.0),
@@ -2220,5 +2364,128 @@ mod tests {
         assert_eq!(trace.notes_walked, Some(20_200));
         assert!(trace.t0_to_walk_complete_ms.is_some());
         assert_eq!(trace.vault.as_deref(), Some("D:/bench/vault-20k"));
+    }
+
+    // -- task #219: the points that split two of the terms (TC-246) ----------
+
+    /// A start with no harness, its page's `timeOrigin` a second after t0.
+    fn split_start() -> (Startup, f64) {
+        let startup = in_process();
+        let origin = startup.clock.t0_unix_ms + 1000.0;
+        (startup, origin)
+    }
+
+    fn points(origin: f64) -> PaintPoints {
+        PaintPoints {
+            time_origin_ms: Some(origin),
+            entry_run_ms: Some(10.0),
+            modules_run_ms: Some(20.0),
+            mounted_ms: Some(30.0),
+            frame1_ms: Some(40.0),
+            frame2_ms: Some(50.0),
+            paint_sent_ms: Some(60.0),
+        }
+    }
+
+    fn near(actual: Option<f64>, expected: f64) {
+        let actual = actual.expect("a point");
+        assert!((actual - expected).abs() < 0.01, "{actual} != {expected}");
+    }
+
+    #[test]
+    fn page_times_are_placed_on_the_trace_clock_whichever_call_came_first() {
+        let (startup, origin) = split_start();
+        // The tree's call first: its values wait for the page's origin.
+        startup.set_tree_points(Some(70.0), Some(80.0));
+        startup.set_paint_points(points(origin));
+        complete(&startup);
+        let trace = startup.trace().expect("complete");
+        near(trace.t0_to_navigation_ms, 1000.0);
+        near(trace.t0_to_entry_run_ms, 1010.0);
+        near(trace.t0_to_modules_run_ms, 1020.0);
+        near(trace.t0_to_mounted_ms, 1030.0);
+        near(trace.t0_to_frame_1_ms, 1040.0);
+        near(trace.t0_to_frame_2_ms, 1050.0);
+        near(trace.t0_to_paint_sent_ms, 1060.0);
+        near(trace.t0_to_root_applied_ms, 1070.0);
+        near(trace.t0_to_tree_sent_ms, 1080.0);
+    }
+
+    #[test]
+    fn a_harness_t0_is_the_origin_page_times_are_placed_from() {
+        let spawned = SystemTime::now() - Duration::from_secs(2);
+        let nanos = spawned
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .expect("epoch")
+            .as_nanos();
+        let startup = Startup::begin_with(Some(&nanos.to_string()));
+        let t0_unix_ms = nanos as f64 / 1e6;
+        startup.set_paint_points(points(t0_unix_ms + 500.0));
+        complete(&startup);
+        near(
+            startup.trace().expect("complete").t0_to_navigation_ms,
+            500.0,
+        );
+    }
+
+    #[test]
+    fn a_missing_point_has_no_key_and_the_terms_are_as_they_were() {
+        let (startup, origin) = split_start();
+        complete(&startup);
+        let without: serde_json::Value =
+            serde_json::from_str(&startup.trace().expect("complete").to_line().expect("line"))
+                .expect("json");
+        for key in [
+            "t0_to_navigation_ms",
+            "t0_to_entry_served_ms",
+            "t0_to_entry_run_ms",
+            "t0_to_tree_asked_ms",
+            "t0_to_root_sent_ms",
+            "root_source",
+            "t0_to_root_applied_ms",
+            "webview_version",
+        ] {
+            assert!(without.get(key).is_none(), "{key}");
+        }
+
+        startup.set_paint_points(PaintPoints {
+            mounted_ms: None,
+            frame2_ms: Some(f64::NAN),
+            ..points(origin)
+        });
+        startup.mark_entry_served();
+        startup.mark_tree_asked();
+        startup.mark_root_sent(TreeSource::Index);
+        startup.mark_root_sent(TreeSource::Walk);
+        startup.set_webview_version(Some("2.52.6".to_owned()));
+        let with: serde_json::Value =
+            serde_json::from_str(&startup.trace().expect("complete").to_line().expect("line"))
+                .expect("json");
+        assert!(with.get("t0_to_mounted_ms").is_none());
+        assert!(with.get("t0_to_frame_2_ms").is_none());
+        assert_eq!(with["root_source"], "index", "the first listing");
+        assert_eq!(with["webview_version"], "2.52.6");
+        assert!(with["t0_to_entry_served_ms"].is_number());
+        assert!(with["t0_to_tree_asked_ms"].is_number());
+        assert!(with["t0_to_root_sent_ms"].is_number());
+        // Every key that was there before has the value it had.
+        for (key, value) in without.as_object().expect("object") {
+            assert_eq!(&with[key], value, "{key}");
+        }
+    }
+
+    #[test]
+    fn page_points_without_an_origin_are_left_out() {
+        let startup = in_process();
+        startup.set_tree_points(Some(70.0), Some(80.0));
+        startup.set_paint_points(PaintPoints {
+            time_origin_ms: None,
+            ..points(0.0)
+        });
+        complete(&startup);
+        let trace = startup.trace().expect("complete");
+        assert_eq!(trace.t0_to_navigation_ms, None);
+        assert_eq!(trace.t0_to_entry_run_ms, None);
+        assert_eq!(trace.t0_to_tree_sent_ms, None);
     }
 }

@@ -42,10 +42,11 @@ use crate::ipc::{
     Hydrated, HydrationProgress, IndexChanged, IndexRead, IndexState, IndexStatus, IpcError,
     KeybindingChange, KeybindingOverride, LinkResolution, MarkTreeArgs, NOT_LOCAL_LIST_MAX,
     NotLocalList, NotLocalListArgs, NoteAnchors, NoteBufferArgs, NotePathArgs, NoteWarnings,
-    OpenVaultArgs, Patch, REFUSED_NAMES_CAP, ReadAssetRangeArgs, ReadFileArgs, RebaseBufferArgs,
-    RefusedName, ResolveLinksArgs, RetryIndexArgs, SavePatchArgs, SearchArgs, SearchOutcome,
-    SetKeybindingArgs, SetLivePreviewArgs, SetUiThemeArgs, SwitcherQueryArgs, SwitcherResults,
-    ThemeSetting, TreeStatus, TypeRegistry, UiSettings, VaultOpened, WriteFileArgs,
+    OpenVaultArgs, PaintPoints, Patch, REFUSED_NAMES_CAP, ReadAssetRangeArgs, ReadFileArgs,
+    RebaseBufferArgs, RefusedName, ResolveLinksArgs, RetryIndexArgs, SavePatchArgs, SearchArgs,
+    SearchOutcome, SetKeybindingArgs, SetLivePreviewArgs, SetUiThemeArgs, SwitcherQueryArgs,
+    SwitcherResults, ThemeSetting, TreeStatus, TypeRegistry, UiSettings, VaultOpened,
+    WriteFileArgs,
 };
 use crate::settings::{MAX_BINDING_TEXT, Settings};
 use crate::startup::{self, PaintEvidenceRejected, Startup, WatcherOutcome};
@@ -1355,6 +1356,8 @@ impl AppState {
                 });
             }),
         });
+        let rooted = Arc::clone(&self.startup);
+        tree.on_root_sent(move |source| rooted.mark_root_sent(source));
         let editor = Editor::new(
             Arc::clone(&vault),
             vault_id.clone(),
@@ -2239,6 +2242,7 @@ impl AppState {
     /// [`IpcError::VaultNotFound`] with no vault open; [`IpcError::Io`] if the
     /// operating system refuses a thread.
     pub fn open_tree(&self, send: TreeSender) -> Result<(), IpcError> {
+        self.startup.mark_tree_asked();
         self.tree()?.open(send).map_err(|err| IpcError::Io {
             path: String::new(),
             message: format!("could not start the tree thread: {err}"),
@@ -2253,8 +2257,11 @@ impl AppState {
             tree.mark(args, self.startup.elapsed_ms());
             // The cold start's tree term is the stream's own recorded first screen, never
             // a second clock reading (task #141, ADR-0015 section 5).
-            if let Some(ms) = tree.marks().first_screen_ms {
-                self.startup.mark_tree_first_screen(ms);
+            if let Some(ms) = tree.marks().first_screen_ms
+                && self.startup.mark_tree_first_screen(ms)
+            {
+                self.startup
+                    .set_tree_points(args.root_applied_ms, args.sent_ms);
             }
         }
     }
@@ -2397,10 +2404,15 @@ impl AppState {
         first_contentful_paint_ms: Option<f64>,
         raf1_ms: f64,
         raf2_ms: f64,
+        points: PaintPoints,
     ) -> Result<f64, PaintEvidenceRejected> {
-        self.mark_first_paint_reporting(first_contentful_paint_ms, raf1_ms, raf2_ms, &|line| {
-            eprintln!("{line}");
-        })
+        self.mark_first_paint_reporting(
+            first_contentful_paint_ms,
+            raf1_ms,
+            raf2_ms,
+            points,
+            &|line| eprintln!("{line}"),
+        )
     }
 
     /// [`AppState::mark_first_paint`] with the rejection line sent to `sink` (task #178).
@@ -2411,6 +2423,7 @@ impl AppState {
         first_contentful_paint_ms: Option<f64>,
         raf1_ms: f64,
         raf2_ms: f64,
+        points: PaintPoints,
         sink: &dyn Fn(&str),
     ) -> Result<f64, PaintEvidenceRejected> {
         let marked = startup::validate_paint_evidence(first_contentful_paint_ms, raf1_ms, raf2_ms)
@@ -2420,7 +2433,10 @@ impl AppState {
         {
             startup::report_rejection(sink, self.startup.elapsed_ms(), rejected);
         }
-        marked?;
+        // The points belong to the attempt that was accepted (task #219).
+        if marked? {
+            self.startup.set_paint_points(points);
+        }
         Ok(self.startup.elapsed_ms())
     }
 
@@ -3436,6 +3452,65 @@ mod tests {
         assert!(matches!(err, IpcError::VaultNotFound { .. }), "{err:?}");
     }
 
+    /// TC-246, TC-247 (task #219): what a traced start records between the page's calls
+    /// and Rust: `open_tree` arriving, the root listing's sending and source, and the
+    /// page's points, from the accepted paint attempt and the first tree mark only.
+    #[test]
+    fn a_start_records_the_points_of_the_calls_that_counted() {
+        let dir = fixture("split-points");
+        let state = gateless(&dir);
+        wait_ready(&state);
+        let origin = |ms: f64| PaintPoints {
+            time_origin_ms: Some(ms),
+            ..PaintPoints::default()
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("epoch")
+            .as_secs_f64()
+            * 1000.0;
+        state
+            .mark_first_paint(None, 10.0, 20.0, origin(now + 9e6))
+            .expect_err("refused");
+        state
+            .mark_first_paint(Some(50.0), 10.0, 20.0, origin(now))
+            .expect("accepted");
+        state
+            .mark_first_paint(Some(50.0), 10.0, 20.0, origin(now + 9e6))
+            .expect("a repeat");
+
+        // A tree mark refused before any stream is open leaves its points behind too.
+        state.mark_tree(&MarkTreeArgs {
+            mark: crate::ipc::TreeMark::FirstScreen,
+            entries_in_model: 1,
+            root_applied_ms: Some(9e6),
+            sent_ms: Some(9e6),
+        });
+        let (send, log) = collecting_sender();
+        state.open_tree(send).expect("open_tree");
+        wait_until("WalkSettled", || settled(&log));
+        for root_applied in [100.0, 9e6] {
+            state.mark_tree(&MarkTreeArgs {
+                mark: crate::ipc::TreeMark::FirstScreen,
+                entries_in_model: 1,
+                root_applied_ms: Some(root_applied),
+                sent_ms: Some(root_applied + 1.0),
+            });
+        }
+        state.startup.mark_index_settled();
+        state.startup.mark_buffer_rendered();
+        wait_until("the trace", || state.startup.trace().is_ok());
+        let trace = state.startup.trace().expect("trace");
+        assert!(trace.t0_to_navigation_ms.expect("navigation") < 1e6);
+        assert!(trace.t0_to_tree_asked_ms.expect("asked") > 0.0);
+        assert!(trace.t0_to_root_sent_ms >= trace.t0_to_tree_asked_ms);
+        assert!(trace.root_source.is_some());
+        let applied = trace.t0_to_root_applied_ms.expect("applied");
+        let navigation = trace.t0_to_navigation_ms.expect("navigation");
+        assert!((applied - navigation - 100.0).abs() < 0.01);
+        state.close_vault();
+    }
+
     #[test]
     fn mark_first_paint_forwards_the_real_argument_not_a_hardcoded_one() {
         // F-397 (task #113): the earlier `commands::mark_first_paint` reached into
@@ -3454,7 +3529,7 @@ mod tests {
             Settings::default(),
         );
         let err = state
-            .mark_first_paint(None, 10.0, 20.0)
+            .mark_first_paint(None, 10.0, 20.0, PaintPoints::default())
             .expect_err("None must be forwarded and refused, not replaced by a valid entry");
         assert!(
             err.reason.contains("no first-contentful-paint entry"),
@@ -3467,7 +3542,7 @@ mod tests {
             Settings::default(),
         );
         let err = state
-            .mark_first_paint(Some(50.0), 20.0, 10.0)
+            .mark_first_paint(Some(50.0), 20.0, 10.0, PaintPoints::default())
             .expect_err("a non-increasing raf pair must be forwarded and refused");
         assert!(err.reason.contains("10.0"), "{err:?}");
         assert!(err.reason.contains("20.0"), "{err:?}");
@@ -3482,7 +3557,9 @@ mod tests {
             Settings::default(),
         );
         assert!(
-            state.mark_first_paint(Some(50.0), 10.0, 20.0).is_ok(),
+            state
+                .mark_first_paint(Some(50.0), 10.0, 20.0, PaintPoints::default())
+                .is_ok(),
             "genuinely valid, internally consistent evidence must still be accepted"
         );
     }
@@ -3504,7 +3581,7 @@ mod tests {
             Settings::default(),
         );
         let err = traced
-            .mark_first_paint_reporting(None, 10.0, 20.0, &sink)
+            .mark_first_paint_reporting(None, 10.0, 20.0, PaintPoints::default(), &sink)
             .expect_err("no paint entry is a rejection");
         let got = lines.lock().unwrap().clone();
         assert_eq!(got.len(), 1, "{got:?}");
@@ -3516,13 +3593,13 @@ mod tests {
 
         // The frame gate's rejection is the other path through the same seam.
         traced
-            .mark_first_paint_reporting(Some(50.0), 20.0, 10.0, &sink)
+            .mark_first_paint_reporting(Some(50.0), 20.0, 10.0, PaintPoints::default(), &sink)
             .expect_err("a non-increasing pair is a rejection");
         assert_eq!(lines.lock().unwrap().len(), 2);
 
         // Accepted evidence prints nothing.
         traced
-            .mark_first_paint_reporting(Some(50.0), 10.0, 20.0, &sink)
+            .mark_first_paint_reporting(Some(50.0), 10.0, 20.0, PaintPoints::default(), &sink)
             .expect("valid");
         assert_eq!(lines.lock().unwrap().len(), 2);
 
@@ -3532,7 +3609,7 @@ mod tests {
             Boot::default(),
             Settings::default(),
         );
-        user.mark_first_paint_reporting(None, 10.0, 20.0, &sink)
+        user.mark_first_paint_reporting(None, 10.0, 20.0, PaintPoints::default(), &sink)
             .expect_err("still rejected");
         assert_eq!(
             lines.lock().unwrap().len(),
@@ -5143,6 +5220,8 @@ mod tests {
         state.mark_tree(&MarkTreeArgs {
             mark: crate::ipc::TreeMark::Complete,
             entries_in_model: 0,
+            root_applied_ms: None,
+            sent_ms: None,
         });
     }
 
@@ -5259,6 +5338,8 @@ mod tests {
         let first = MarkTreeArgs {
             mark: crate::ipc::TreeMark::FirstScreen,
             entries_in_model: 0,
+            root_applied_ms: None,
+            sent_ms: None,
         };
         state.mark_tree(&first);
         assert_eq!(state.tree_marks().expect("marks").rejected, 1);
@@ -5270,6 +5351,8 @@ mod tests {
         state.mark_tree(&MarkTreeArgs {
             mark: crate::ipc::TreeMark::Complete,
             entries_in_model: 3,
+            root_applied_ms: None,
+            sent_ms: None,
         });
         let marks = state.tree_marks().expect("marks");
         assert!(marks.first_screen_ms.is_some() && marks.complete_ms.is_some());
@@ -5287,6 +5370,8 @@ mod tests {
         let first = MarkTreeArgs {
             mark: crate::ipc::TreeMark::FirstScreen,
             entries_in_model: 0,
+            root_applied_ms: None,
+            sent_ms: None,
         };
         // Everything but the tree.
         state.startup.mark_window_created();
@@ -5331,6 +5416,8 @@ mod tests {
         let first = MarkTreeArgs {
             mark: crate::ipc::TreeMark::FirstScreen,
             entries_in_model: 0,
+            root_applied_ms: None,
+            sent_ms: None,
         };
         state.startup.mark_window_created();
         state

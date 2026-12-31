@@ -19,9 +19,9 @@ use crate::ipc::{
     AssetArgs, AssetInfo, Backlink, CreateFolderArgs, ExternalChange, FileContents, FileWritten,
     FlushAckArgs, FolderCreated, GitignoreAppended, GitignoreOffer, HydrateArgs, Hydrated,
     IndexRead, IndexStatus, IpcError, LinkResolution, MarkTreeArgs, NotLocalList, NotLocalListArgs,
-    NoteAnchors, NoteBufferArgs, NotePathArgs, NoteWarnings, OpenVaultArgs, Patch, QueryAnswer,
-    QueryArgs, ReadAssetRangeArgs, ReadFileArgs, RebaseBufferArgs, RefusedName, ResolveLinksArgs,
-    RetryIndexArgs, SavePatchArgs, SearchArgs, SearchOutcome, SetKeybindingArgs,
+    NoteAnchors, NoteBufferArgs, NotePathArgs, NoteWarnings, OpenVaultArgs, PaintPoints, Patch,
+    QueryAnswer, QueryArgs, ReadAssetRangeArgs, ReadFileArgs, RebaseBufferArgs, RefusedName,
+    ResolveLinksArgs, RetryIndexArgs, SavePatchArgs, SearchArgs, SearchOutcome, SetKeybindingArgs,
     SetLivePreviewArgs, SetUiThemeArgs, SwitcherQueryArgs, SwitcherResults, TreeMessage,
     TypeRegistry, UiSettings, VaultOpened, WriteFileArgs,
 };
@@ -493,8 +493,34 @@ pub fn mark_first_paint(
     first_contentful_paint_ms: Option<f64>,
     raf1_ms: f64,
     raf2_ms: f64,
+    points: PagePoints,
 ) -> Result<f64, startup::PaintEvidenceRejected> {
-    state.mark_first_paint(first_contentful_paint_ms, raf1_ms, raf2_ms)
+    state.mark_first_paint(first_contentful_paint_ms, raf1_ms, raf2_ms, points.0)
+}
+
+/// [`PaintPoints`] read from the whole of `mark_first_paint`'s arguments, among which the
+/// page sends them flat (task #219). Never an error: points that cannot be read are none,
+/// and the paint mark stands without them.
+#[derive(Debug)]
+pub struct PagePoints(pub PaintPoints);
+
+impl PagePoints {
+    fn read(body: &tauri::ipc::InvokeBody) -> Self {
+        Self(match body {
+            tauri::ipc::InvokeBody::Json(value) => {
+                serde_json::from_value(value.clone()).unwrap_or_default()
+            }
+            tauri::ipc::InvokeBody::Raw(_) => PaintPoints::default(),
+        })
+    }
+}
+
+impl<'de, R: tauri::Runtime> tauri::ipc::CommandArg<'de, R> for PagePoints {
+    fn from_command(
+        command: tauri::ipc::CommandItem<'de, R>,
+    ) -> Result<Self, tauri::ipc::InvokeError> {
+        Ok(Self::read(command.message.payload()))
+    }
 }
 
 /// The file tree has been delivered: in P0, the last-open buffer is rendered and the
@@ -600,4 +626,44 @@ pub async fn read_asset_range(
         .read_asset_range_off_thread(args)
         .await
         .map(tauri::ipc::Response::new)
+}
+
+#[cfg(test)]
+mod page_points_tests {
+    use super::*;
+    use tauri::ipc::InvokeBody;
+
+    /// TC-246: the points travel flat among the paint call's arguments.
+    #[test]
+    fn the_points_are_read_from_among_the_paint_arguments() {
+        let body = InvokeBody::Json(serde_json::json!({
+            "firstContentfulPaintMs": 12.0, "raf1Ms": 1.0, "raf2Ms": 2.0,
+            "timeOriginMs": 1000.0, "entryRunMs": 1.0, "modulesRunMs": 2.0, "mountedMs": 3.0,
+            "frame1Ms": 4.0, "frame2Ms": 5.0, "paintSentMs": 6.0,
+        }));
+        assert_eq!(
+            PagePoints::read(&body).0,
+            PaintPoints {
+                time_origin_ms: Some(1000.0),
+                entry_run_ms: Some(1.0),
+                modules_run_ms: Some(2.0),
+                mounted_ms: Some(3.0),
+                frame1_ms: Some(4.0),
+                frame2_ms: Some(5.0),
+                paint_sent_ms: Some(6.0),
+            }
+        );
+    }
+
+    /// TC-246: an older page, or points that cannot be read, give none and no error.
+    #[test]
+    fn points_that_are_missing_or_unreadable_are_none() {
+        for body in [
+            InvokeBody::Json(serde_json::json!({ "raf1Ms": 1.0, "raf2Ms": 2.0 })),
+            InvokeBody::Json(serde_json::json!({ "timeOriginMs": "soon" })),
+            InvokeBody::Raw(Vec::new()),
+        ] {
+            assert_eq!(PagePoints::read(&body).0, PaintPoints::default());
+        }
+    }
 }

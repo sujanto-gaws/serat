@@ -925,7 +925,7 @@ pub fn run(startup: Arc<Startup>, boot: Boot) -> Result<ExitCode, Box<dyn std::e
                     )
                 );
             }
-            let window = WebviewWindowBuilder::new(
+            let mut builder = WebviewWindowBuilder::new(
                 app,
                 MAIN_WINDOW_LABEL,
                 WebviewUrl::App("index.html".into()),
@@ -965,8 +965,18 @@ pub fn run(startup: Arc<Startup>, boot: Boot) -> Result<ExitCode, Box<dyn std::e
             // owns (design goal 1, T-07). Nothing in P1 wants one.
             .on_download(|_webview, event| {
                 !matches!(event, tauri::webview::DownloadEvent::Requested { .. })
-            })
-            .build()?;
+            });
+            // Task #219: only a traced start watches the files being served, and it
+            // only reads which one.
+            if trace_build {
+                let startup = Arc::clone(&state.startup);
+                builder = builder.on_web_resource_request(move |request, _response| {
+                    if is_entry_script(request.uri().path()) {
+                        startup.mark_entry_served();
+                    }
+                });
+            }
+            let window = builder.build()?;
             if trace_build {
                 eprintln!(
                     "{}",
@@ -1116,6 +1126,12 @@ fn settings_geometry() -> (f64, f64) {
     (window.width, window.height)
 }
 
+/// Whether a served file is the front end's entry script, whose delivery is the trace's
+/// `entry_served` point (task #219, architecture §3.4).
+fn is_entry_script(path: &str) -> bool {
+    path == "/boot.js"
+}
+
 /// Wait for the vault-usable mark, write the trace, and exit.
 ///
 /// On its own thread: the main thread is running the event loop, and a benchmark run
@@ -1173,6 +1189,8 @@ fn spawn_benchmark_exit(
                 Ok(SaveBenchmarkResult::default())
             };
 
+            // Task #219: asked here, off the main thread and after every mark.
+            startup.set_webview_version(tauri::webview_version().ok());
             let code = match save_result {
                 Err(problem) => {
                     eprintln!("serat: {problem}");
@@ -1316,6 +1334,22 @@ pub fn webview_bundle() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    /// TC-247: only `boot.js` is stamped, and the name is the bundle's own.
+    #[test]
+    fn only_the_entry_script_is_the_entry_served_point() {
+        assert!(is_entry_script("/boot.js"));
+        for other in [
+            "/",
+            "/index.html",
+            "/shell.css",
+            "/assets/boot.js",
+            "/boot.js.map",
+        ] {
+            assert!(!is_entry_script(other), "{other}");
+        }
+        assert!(webview_bundle().join("boot.js").is_file());
+    }
+
     use super::*;
 
     #[test]
