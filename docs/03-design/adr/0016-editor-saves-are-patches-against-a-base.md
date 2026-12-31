@@ -1,6 +1,6 @@
 # ADR-0016: Editor saves are patches against a base, and external changes arrive in the same coordinates
 
-**Status:** accepted — code-reviewer approved task #5 (merged at `d0d5300`); these nits folded in afterwards; §2 step 3, §3 and §4 amended from task #33's implementation on 2026-10-20 and after code-reviewer-2's review · **Date:** 2026-09-24 · **Serves:** FR-VLT-03, FR-VLT-05, NFR-REL-01, NFR-CMP-01, C-04, US-06, US-07
+**Status:** accepted — code-reviewer approved task #5 (merged at `d0d5300`); these nits folded in afterwards; §2 step 3, §3 and §4 amended from task #33's implementation on 2026-10-20 and after code-reviewer-2's review; §4 amended on 2026-12-31 (task #390, a vault switch) · **Date:** 2026-09-24 · **Serves:** FR-VLT-03, FR-VLT-05, NFR-REL-01, NFR-CMP-01, C-04, US-06, US-07
 **Extended by ADR-0008 Amendment 1 (P2, task #234):** a view's field write enters an open buffer as a history-recorded change, and holds an arriving `ExternalChange` as a save in flight does (§2, §4)
 **Honours:** ADR-0006 (the document stays text), ADR-0008 (no serialiser in any write path — extended here from view writes to editor saves), ADR-0007 (the wire types are generated)
 
@@ -97,7 +97,7 @@ serat-app records the base bytes and hash of every note open in an editor. When 
 
 A note deleted on disk while open keeps its buffer and shows a notice; the save command then recreates the file through `write_file` with `base_hash: None`.
 
-**A vault switch does not discard a buffer that is not saved (2026-12-31, task #390; NFR-REL-01, FR-EDT-01).** §2 lets the vault close after the flush or after 2 s. For a switch that is no longer enough. The old vault closes only when the editor has confirmed that its flush saved everything. After a conflict, a deleted note, a refused or failed save, or no answer in 2 s, the switch is refused, the old vault stays open and the buffer is as it was. Closing the window keeps §2's rule. The mechanism is in architecture §3.1.1 item 6, *A vault switch may not lose text*.
+**A vault switch does not discard a buffer that is not saved (2026-12-31, task #390; NFR-REL-01, FR-EDT-01).** §2 lets the vault close after the flush or after 2 s. For a switch that is no longer enough. The old vault closes only when the editor has confirmed that its flush saved everything. After a conflict, a note deleted on disk (with or without typed text, because the buffer may be the only copy), a refused or failed save, or no answer in 2 s, the switch is refused, the old vault stays open and the buffer is as it was. Closing the window keeps §2's rule. The mechanism is in architecture §3.1.1 item 6, *A vault switch may not lose text*.
 
 ## Consequences
 
