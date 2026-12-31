@@ -17,8 +17,8 @@ use std::sync::Arc;
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serat_core::coerce::{self, ScalarKind, Typed};
-use serat_core::schema::{self, Declaration, TYPE_NOTE};
-use serat_core::{IndexError, SchemaProvider, TypeSpec, Violation, fold_case};
+use serat_core::schema::{self, Declaration, Problem, TYPE_NOTE};
+use serat_core::{IndexError, RefusalReason, SchemaProvider, TypeSpec, Violation, fold_case};
 
 use crate::schema::sqlite;
 
@@ -36,6 +36,9 @@ pub(crate) const ACTIVE_NAMES: &str = "SELECT name FROM types WHERE active = 1 O
 pub(crate) const NOTE_VALUES: &str =
     "SELECT val_text, val_num IS NULL, val_date IS NULL, val_bool IS NULL
        FROM fields WHERE note_id = ?1 AND key = ?2 AND on_task = 0 ORDER BY id";
+/// Why a note's value for a key was not read, if it was not.
+pub(crate) const REFUSED: &str =
+    "SELECT reason FROM fields_refused WHERE note_id = ?1 AND key = ?2";
 /// Whether a type is being re-coerced.
 pub(crate) const STALE: &str = "SELECT 1 FROM types_stale WHERE name = ?1";
 
@@ -578,6 +581,13 @@ pub(crate) fn assess(
     found: &mut Found,
 ) -> Result<Assessed, IndexError> {
     let Some(written) = written else {
+        // A note whose `type` could not be read is checked against nothing: say why.
+        if let Some(reason) = refused(conn, note_id, "type")? {
+            found.push("type".len(), || Violation::Unreadable {
+                field: "type".to_owned(),
+                reason,
+            });
+        }
         return Ok(Assessed::Undeclared);
     };
     if written == TYPE_NOTE {
@@ -658,7 +668,14 @@ pub(crate) fn assess(
             }
         }
         let name = field.name.len();
-        if count == 0 && field.required {
+        // In place of `Missing`: the value is there and cannot be read.
+        let unreadable = refused(conn, note_id, &field.name)?;
+        if let Some(reason) = unreadable {
+            found.push(name, || Violation::Unreadable {
+                field: field.name.clone(),
+                reason,
+            });
+        } else if count == 0 && field.required {
             found.push(name, || Violation::Missing {
                 field: field.name.clone(),
             });
@@ -696,6 +713,29 @@ pub(crate) fn assess(
     Ok(Assessed::Checked)
 }
 
+fn refused(
+    conn: &Connection,
+    note_id: i64,
+    key: &str,
+) -> Result<Option<RefusalReason>, IndexError> {
+    let stored: Option<String> = conn
+        .prepare_cached(REFUSED)
+        .map_err(sqlite)?
+        .query_row(params![note_id, key], |row| row.get(0))
+        .optional()
+        .map_err(sqlite)?;
+    stored
+        .map(|name| {
+            RefusalReason::ALL
+                .into_iter()
+                .find(|reason| reason.name() == name)
+                .ok_or_else(|| IndexError::Corrupt {
+                    message: format!("note {note_id} has a refusal reason `{name}`"),
+                })
+        })
+        .transpose()
+}
+
 /// Why a type note is not in force although nothing in it was refused. `shadowed`: its
 /// declaration is valid and not the active one.
 pub(crate) fn derived_problem(name: &str, shadowed: bool) -> Option<String> {
@@ -708,6 +748,12 @@ pub(crate) fn derived_problem(name: &str, shadowed: bool) -> Option<String> {
     } else {
         None
     }
+}
+
+/// The words of `types.problems_json`.
+pub(crate) fn problem_texts(stored: &str) -> Result<Vec<String>, IndexError> {
+    let problems: Vec<Problem> = serde_json::from_str(stored).map_err(json_error)?;
+    Ok(problems.into_iter().map(|problem| problem.text).collect())
 }
 
 /// Every type note, by path, with its problems. A valid declaration that is not in
@@ -728,7 +774,7 @@ pub(crate) fn type_notes(conn: &Connection) -> Result<Vec<TypeNote>, IndexError>
             path: row.get(0).map_err(sqlite)?,
             name: row.get(1).map_err(sqlite)?,
             active: row.get(2).map_err(sqlite)?,
-            problems: serde_json::from_str(&problems).map_err(json_error)?,
+            problems: problem_texts(&problems)?,
         };
         if let Some(problem) = derived_problem(&note.name, row.get(4).map_err(sqlite)?) {
             note.problems.push(problem);
@@ -801,6 +847,7 @@ mod tests {
                 hash: ContentHash::from_bytes([0; 32]),
             },
             parsed: Box::new(parsed),
+            unread: None,
         }
     }
 

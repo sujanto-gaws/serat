@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use serat_core::{
     EchoGuard, IndexError, IndexOp, IndexWriter, LoadedNote, NoteKind, NoteParser, NoteSource,
-    VaultPath,
+    ParseError, UnreadReason, VaultPath,
 };
 
 use crate::schema;
@@ -613,9 +613,9 @@ pub fn apply(
 /// stem, and the hash of the bytes that failed so the hash gate works. The writer's
 /// upsert removes the path's earlier rows first, in the same transaction, so no stale
 /// blocks, fields, links or FTS rows survive an edit into a refused form. The note
-/// stays listable, searchable by path and linkable. There is no parse-error column:
-/// a refused note is a `kind = 'note'` row with no `blocks` row. The returned flag
-/// says the parser refused.
+/// stays listable, searchable by path and linkable. `notes.unread_reason` says why the
+/// parser refused it (#402), and the upsert that reads it again clears that. The
+/// returned flag says the parser refused.
 ///
 /// A parser that **panics** on a note refuses it in the same way (#400): every path that
 /// indexes comes through here, so one such note costs its own contents and not the
@@ -624,7 +624,7 @@ pub fn apply(
 /// The bare row holds the hash of the bytes, and an unchanged file is never parsed
 /// again. So **a change that stops a parser panic bumps `INDEX_VERSION`**, as any change
 /// to what is read from unchanged bytes does (ADR-0002). #400's own bump is in
-/// version 20, still to come.
+/// version 20.
 ///
 /// One short-lived state is accepted: a file an outside process is still writing in
 /// place can be read half-written, refused, and held as a bare row until the next
@@ -652,8 +652,13 @@ pub(crate) fn build_op(
                     path.as_str()
                 );
             }
-            let parsed = result.ok().and_then(Result::ok);
-            let refused = parsed.is_none();
+            let (parsed, unread) = match result {
+                Ok(Ok(parsed)) => (Some(parsed), None),
+                Ok(Err(ParseError::NotUtf8 { .. })) => (None, Some(UnreadReason::NotUtf8)),
+                // A panic, or any other error that leaves the note without structure.
+                Ok(Err(_)) | Err(_) => (None, Some(UnreadReason::ParserFailed)),
+            };
+            let refused = unread.is_some();
             let parsed = parsed.unwrap_or_else(|| serat_core::ParsedNote {
                 title: Some(path.stem().to_owned()),
                 ..serat_core::ParsedNote::default()
@@ -662,6 +667,7 @@ pub(crate) fn build_op(
                 IndexOp::UpsertNote {
                     meta: loaded.meta,
                     parsed: Box::new(parsed),
+                    unread,
                 },
                 elapsed,
                 refused,

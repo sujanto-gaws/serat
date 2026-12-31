@@ -72,6 +72,9 @@ pub const SQL_NOTES: &str =
     "SELECT id, path, title, mtime, local FROM notes WHERE kind = 'note' ORDER BY path";
 /// The online-only files, for the count and the tree's marks (ADR-0018 item 10).
 pub const SQL_NOT_LOCAL: &str = "SELECT path FROM notes WHERE local = 0";
+/// The notes Serat could not read, for the count and the paths to try again (#402, #404).
+pub const SQL_UNREAD: &str = "SELECT path, unread_reason = 'not_readable' FROM notes \
+     WHERE unread_reason IS NOT NULL ORDER BY path";
 /// Frontmatter aliases, one row per list item as serat-parse emits them.
 pub const SQL_ALIASES: &str = "SELECT note_id, val_text FROM fields \
      WHERE source = 'frontmatter' AND key IN ('aliases', 'alias') \
@@ -154,6 +157,10 @@ pub struct Corpus {
     by_path: HashMap<String, u32>,
     /// Every online-only path, notes and assets.
     not_local: Vec<String>,
+    /// How many notes have an `unread_reason`.
+    unread_notes: u32,
+    /// Those the disk refused.
+    not_readable: Vec<String>,
 }
 
 fn stem_range(path: &str) -> (u32, u32) {
@@ -177,6 +184,20 @@ impl Corpus {
         &self.not_local
     }
 
+    /// How many notes this snapshot's index could not read, for whatever reason.
+    /// `IndexStatus::unread_notes`.
+    #[must_use]
+    pub fn unread_notes(&self) -> u32 {
+        self.unread_notes
+    }
+
+    /// The notes the disk refused (`not_readable`), in path order: opening one, or the
+    /// later try after a comparison, reads it again (#404).
+    #[must_use]
+    pub fn not_readable(&self) -> &[String] {
+        &self.not_readable
+    }
+
     /// An empty snapshot.
     #[must_use]
     pub fn empty(source: CorpusSource) -> Self {
@@ -187,6 +208,8 @@ impl Corpus {
             headings: Vec::new(),
             by_path: HashMap::new(),
             not_local: Vec::new(),
+            unread_notes: 0,
+            not_readable: Vec::new(),
         }
     }
 
@@ -331,6 +354,14 @@ impl Corpus {
             .map_err(e)?
             .collect::<Result<_, _>>()
             .map_err(e)?;
+        let mut stmt = conn.prepare(SQL_UNREAD).map_err(e)?;
+        let mut q = stmt.query([]).map_err(e)?;
+        while let Some(r) = q.next().map_err(e)? {
+            corpus.unread_notes = corpus.unread_notes.saturating_add(1);
+            if r.get(1).map_err(e)? {
+                corpus.not_readable.push(r.get(0).map_err(e)?);
+            }
+        }
         Ok(corpus)
     }
 }

@@ -26,11 +26,27 @@ pub struct Task {
     /// The whole task line.
     pub range: ByteRange,
     /// Just the character between the brackets. Toggling a task replaces exactly one
-    /// byte, which is the smallest possible instance of ADR-0008.
-    pub marker_range: ByteRange,
+    /// byte, which is the smallest possible instance of ADR-0008. `None` if the parser
+    /// could not tell where it is; otherwise [`Task::is_box`] holds there.
+    pub marker_range: Option<ByteRange>,
 }
 
 impl Task {
+    /// Whether `range` of `bytes` is the state character of a checkbox: `marker`,
+    /// between `[` and `]`. A `:` after the `]` makes it the label of a reference
+    /// definition, not a box.
+    ///
+    /// Whatever patches a box asks this of the bytes it is about to patch, and
+    /// patches nothing if it does not hold (ADR-0008, C-04; #401).
+    #[must_use]
+    pub fn is_box(bytes: &[u8], range: ByteRange, marker: char) -> bool {
+        let mut buffer = [0; 4];
+        range.slice(bytes) == Some(marker.encode_utf8(&mut buffer).as_bytes())
+            && range.start.checked_sub(1).and_then(|open| bytes.get(open)) == Some(&b'[')
+            && bytes.get(range.end) == Some(&b']')
+            && bytes.get(range.end + 1) != Some(&b':')
+    }
+
     /// Whether a marker character counts as done.
     ///
     /// Only `x` and `X` are done. `/`, `-` and `>` are in-progress, cancelled and
@@ -45,6 +61,23 @@ impl Task {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_box_is_its_character_between_brackets() {
+        let is_box = |bytes: &str, start, end, marker| {
+            Task::is_box(bytes.as_bytes(), ByteRange::new(start, end), marker)
+        };
+        assert!(is_box("- [ ] a", 3, 4, ' '));
+        assert!(is_box("- [é] a", 3, 5, 'é'));
+        assert!(is_box("[x]", 1, 2, 'x'));
+        // Another character, no brackets, a definition's label, out of the text.
+        assert!(!is_box("- [ ] a", 3, 4, 'x'));
+        assert!(!is_box("- (x) a", 3, 4, 'x'));
+        assert!(!is_box("x] a", 0, 1, 'x'));
+        assert!(!is_box("- [x a", 3, 4, 'x'));
+        assert!(!is_box("[x]: /u", 1, 2, 'x'));
+        assert!(!is_box("[x", 5, 6, 'x'));
+    }
 
     #[test]
     fn only_x_is_done() {

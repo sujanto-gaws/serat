@@ -44,6 +44,7 @@ fn submit_note(writer: &serat_index::WriterHandle, path: &str, count: usize) {
         .submit(IndexOp::UpsertNote {
             meta: loaded.meta,
             parsed: Box::new(parsed),
+            unread: None,
         })
         .expect("submit");
 }
@@ -154,6 +155,7 @@ fn resolve_links_drains_the_queue_before_querying_it() {
             .submit(IndexOp::UpsertNote {
                 meta: loaded.meta,
                 parsed: Box::new(parsed),
+                unread: None,
             })
             .expect("submit");
     }

@@ -90,6 +90,14 @@ async function decorateEmbed(span: HTMLElement, token: number): Promise<void> {
 const idleSchedule: (cb: () => void) => void =
   typeof requestIdleCallback === "function" ? (cb) => requestIdleCallback(cb) : (cb) => setTimeout(cb, 0);
 
+function asWritten(chunk: string): DocumentFragment {
+  const fragment = document.createDocumentFragment();
+  const source = document.createElement("pre");
+  source.textContent = chunk;
+  fragment.append(source);
+  return fragment;
+}
+
 async function renderNow(input: string | Text): Promise<void> {
   const token = ++renderToken;
   const source = typeof input === "string" ? input : input.toString();
@@ -97,7 +105,8 @@ async function renderNow(input: string | Text): Promise<void> {
   if (!host) return;
 
   const chunks = chunkMarkdownSource(source);
-  const rendered = await Promise.all(chunks.map((chunk) => renderMarkdownToFragment(chunk)));
+  // A part that cannot be rendered is shown as it is written, and the rest of the note is drawn.
+  const rendered = await Promise.all(chunks.map((chunk) => renderMarkdownToFragment(chunk).catch(() => asWritten(chunk))));
   if (token !== renderToken || !container.value) {
     return; // superseded by a later render, or unmounted mid-flight
   }

@@ -9,6 +9,9 @@ export const ANNOUNCE_DEBOUNCE_MS = 1000;
 /** Trailing debounce of the panel's re-fetch when the count changes while it is open. */
 export const REFETCH_DEBOUNCE_MS = 500;
 
+/** How long after a panel is mounted its live region is filled. */
+export const ANNOUNCE_DELAY_MS = 100;
+
 /** First open only: "Loading the list" appears if the call is still pending after this long. */
 export const LOADING_DELAY_MS = 150;
 
