@@ -46,7 +46,7 @@ impl NoteParser for WikiParser {
             let embed = open > 0 && text.as_bytes()[open - 1] == b'!';
             let inner = &text[open + 2..close];
             let (target_part, alias) = match inner.split_once('|') {
-                Some((t, a)) => (t, Some(a.to_owned())),
+                Some((t, a)) => (t.strip_suffix('\\').unwrap_or(t), Some(a.to_owned())),
                 None => (inner, None),
             };
             let (note, heading, block_ref) = match target_part.split_once('#') {

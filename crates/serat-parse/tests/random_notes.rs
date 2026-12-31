@@ -155,6 +155,15 @@ fn random_notes_parse_and_their_ranges_are_slices_of_them() {
         }
         for link in &note.links {
             check("link", link.range);
+            // A wikilink's range is the brackets as written, whatever its target
+            // drops (an escaped pipe's backslash, #408).
+            if matches!(link.kind, LinkKind::Wikilink | LinkKind::Embed) {
+                let written = &text[link.range.start..link.range.end];
+                assert!(
+                    written.trim_start_matches('!').starts_with("[[") && written.ends_with("]]"),
+                    "note {number}: {written:?} in {text:?}"
+                );
+            }
             // comrak 0.54 still misplaces an inline node after an escaped pipe, after a
             // tab, after a NUL, after frontmatter that holds a lone CR, and after a `(`
             // that a line leaves open (`[a](` then an indented `b)`), so those notes are
