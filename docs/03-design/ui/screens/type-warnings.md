@@ -1,6 +1,6 @@
 # Screen: Type warnings on the open note
 
-Serves: FR-STR-01, FR-STR-02, NFR-PRF-02, NFR-USE-01, NFR-USE-02, NFR-USE-03 · US-09
+Serves: FR-STR-01, FR-STR-02, FR-STR-05, NFR-PRF-02, NFR-USE-01, NFR-USE-02, NFR-USE-03 · US-09
 Design basis: ADR-0021 decision 1, decision 4 and Amendment 1, `Reader::violations` (crates/serat-index/src/registry.rs), components.md §5 and §9, `query-block.md` (warning band), `external-change-notice.md` (hide, never lose), `inline-fields.md`.
 
 ## The idea
@@ -64,6 +64,35 @@ A key that the type does not declare is not a warning (FR-STR-01). Its dotted un
 - Properties have no underlines (`inline-fields.md`), so a warning about a property appears only here.
 - The front end does not work out violations itself. A second set of rules could disagree with the index.
 
+## A value that can't be read (#379; FR-STR-01, FR-STR-05, NFR-USE-01)
+
+`unreadable { field, reason }` says that the value in the properties is no property: Serat could not read it, or only a part. **Not built yet:** the bar is editor work and waits for the owner.
+
+**The sentence** has four parts, in this order: the field, why, what follows, and what to write.
+
+> `due` in the properties can't be read: *why*. Queries leave it out and the note is unchanged. *What to write.*
+
+It says "in the properties" because an inline `due::` in the same note is still read. The short form is `due can't be read`, whatever the reason. The field is named as it is everywhere in the bar; the forms to type are set in `mono`, without quotation marks around them.
+
+| `reason` | *why* | *What to write* (for a field `due`) |
+|---|---|---|
+| `syntax` | the line is written in a way Serat doesn't read | Write `due: value`, with a space after the colon and no quotes around `due`. A value that starts with a symbol such as `&`, `!` or `@` goes in quotes. |
+| `unquoted_link` | a link in a list has no quotes | Put each link in quotes: `- "[[Ann]]"` |
+| `continued` | it isn't all on one line | Put the whole value on the `due:` line, or each list item on one line of its own. |
+| `block_text` | it is a block of text, marked `\|` or `>` | Put the text on the `due:` line. |
+| `quote` | the quotes don't hold the whole value | Close the quote on the same line, with nothing after it there or indented below. |
+| `nested` | it has names or lists inside it, or uneven indentation | Write one value, or a list with one item on each line, all indented alike. An item with a colon and a space in it goes in quotes. |
+
+The index gives the reason and no value, so the sentence quotes nothing from the note, and `due: value` is a pattern, not the note's text. The front end does not read the properties to make it more exact.
+
+**`type` itself.** The note then has no type and is not checked, so this is the only row, the check is `undeclared`, and the bar has the note's name without a type. In place of "Queries leave it out and the note is unchanged.": "Until it can, the note has no type and is not checked. The note is unchanged."
+
+**Order.** As for the others, the type's declared field order, as the index returns it: an unreadable value is not moved to the top. Within a field it comes first. It stands in place of `Missing`, and an inline value of the same field can add its own rows after it.
+
+**Several.** One row and one count for each field, with no row that sums them. A field gives one reason, the first fault found, however many lines or items are wrong; another may show after that one is fixed and saved. The closed bar is as for any warnings: `Alpha, project: due can't be read; people can't be read; 1 more`. With one warning in all, it shows the full sentence, wrapped. In the open list, when two or more rows are unreadable, those rows leave out "Queries leave it out and the note is unchanged.", and one line under the list says it once: "Queries leave out values that can't be read. The note is unchanged."
+
+**Which fields.** Those the type declares, and `type`. An unreadable key the type does not declare gives no warning.
+
 ## Go to (built second)
 
 The bar is complete without it. In the second step each row gets a `Go to` button. Positions come from the buffer, by the scanner of `inline-fields.md` and the properties reader; the index answer carries none.
@@ -75,6 +104,7 @@ The bar is complete without it. In the second step each row gets a `Go to` butto
 | Missing, the key present with no value | After the colon |
 | Missing, no key | The end of the last property line, or the start of a note without properties |
 | `TypeCase` | The `type` line |
+| `unreadable` | The key's line in the properties, after its colon |
 
 It moves the caret and writes nothing. Where the field has gone from the buffer since the save, the caret does not move and `status is no longer there. It updates after the next save.` is announced.
 
@@ -93,7 +123,7 @@ It moves the caret and writes nothing. Where the field has gone from the buffer 
 
 No bar is not a claim that the note is valid. Asked by the command below, with nothing to show, it says one of: `No type warnings.` (only for `checked`), `This note has no declared type.` (`undeclared`), `Types are updating.`, `This note hasn't been checked yet.` (`null`) or `This note hasn't been checked: the index is not ready.`
 
-`undeclared` can still carry the one `TypeCase` row. The answer holds at most 200 warnings and 256 KiB of them, with the full count, so the list can be shorter than 200; whenever `total` is more than the warnings received, the open list ends with `and N more not listed`.
+`undeclared` can still carry one row, `TypeCase` or `unreadable` for `type`. The answer holds at most 200 warnings and 256 KiB of them, with the full count, so the list can be shorter than 200; whenever `total` is more than the warnings received, the open list ends with `and N more not listed`.
 
 **No warning received, `total` above 0** (very long names, from a hostile or broken note). The bar reads `Alpha, project: 3 warnings, not listed because a name is very long.` (`1 warning, not listed because a name is very long.`) There is no `Show all` and no open list; a list already open closes, and focus stays on the bar. The sentence wraps, `(as last saved)` follows as usual, and the live region says `Alpha: 3 warnings, not listed because a name is very long.`
 
