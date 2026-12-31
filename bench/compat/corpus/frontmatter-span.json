@@ -168,6 +168,90 @@
       "text": "---\na: 1\n--- \n---",
       "properties_start": null,
       "body_start": null
+    },
+    {
+      "name": "CRLF, the closing line at the end of the file",
+      "text": "---\r\na: 1\r\n---",
+      "properties_start": 5,
+      "body_start": 14
+    },
+    {
+      "name": "byte order mark, the closing line at the end of the file",
+      "text": "\ufeff---\na: 1\n---",
+      "properties_start": 7,
+      "body_start": 15
+    },
+    {
+      "name": "CRLF, closing line at the end of the file after four dashes",
+      "text": "---\r\na: 1\r\n----\r\n---",
+      "properties_start": null,
+      "body_start": null
+    },
+    {
+      "name": "empty block at the end of the file",
+      "text": "---\n---",
+      "properties_start": null,
+      "body_start": null
+    },
+    {
+      "name": "empty block, CRLF",
+      "text": "---\r\n---\r\n",
+      "properties_start": null,
+      "body_start": null
+    },
+    {
+      "name": "lone CR after the closing ---",
+      "text": "---\na: 1\n---\rbody\n",
+      "properties_start": null,
+      "body_start": null
+    },
+    {
+      "name": "lone CR after the opening ---",
+      "text": "---\ra: 1\n---\nbody\n",
+      "properties_start": null,
+      "body_start": null
+    },
+    {
+      "name": "--- with a blank, then a closing line",
+      "text": "---\na: 1\n--- \nb: 2\n---\nbody\n",
+      "properties_start": 4,
+      "body_start": 23
+    },
+    {
+      "name": "CRLF with a blank line after the closing line",
+      "text": "---\r\na: 1\r\n---\r\n\r\nbody\r\n",
+      "properties_start": 5,
+      "body_start": 16
+    },
+    {
+      "name": "two byte order marks",
+      "text": "\ufeff\ufeff---\na: 1\n---\nbody\n",
+      "properties_start": null,
+      "body_start": null
+    },
+    {
+      "name": "a blank before the opening ---",
+      "text": " ---\na: 1\n---\nbody\n",
+      "properties_start": null,
+      "body_start": null
+    },
+    {
+      "name": "a blank before the closing ---",
+      "text": "---\na: 1\n ---\nbody\n",
+      "properties_start": null,
+      "body_start": null
+    },
+    {
+      "name": "a blank line before the opening ---",
+      "text": "\n---\na: 1\n---\nbody\n",
+      "properties_start": null,
+      "body_start": null
+    },
+    {
+      "name": "opened with four dashes",
+      "text": "----\na: 1\n---\nbody\n",
+      "properties_start": null,
+      "body_start": null
     }
   ]
 }
