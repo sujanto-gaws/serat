@@ -44,7 +44,8 @@ As a note-taker, I want to link notes and see what links back, so that structure
 
 - Given I type \[\[, when two characters follow, then ranked completions appear.
 - Given a note linked from three paragraphs, when I open it, then three block-precise backlinks are listed.
-- Given I complete a link to a block, then \[\[note#^abc\]\] is written; given an older \[\[note^abc\]\], then it still leads to that block and is listed in the note's backlinks.
+- Given an older \[\[note^abc\]\], then it leads to that block and is listed in the note's backlinks.
+- From P2: given I complete a link to a block, then \[\[note#^abc\]\] is written.
 
 ### US-04 — Reach any note instantly  (serves FR-NAV-01, FR-NAV-06, NFR-PRF-06, NFR-USE-01)
 **Phase:** P1 · **Size:** M
