@@ -12,9 +12,20 @@ import { computed, inject, onBeforeUnmount, onMounted, ref, shallowRef, watch } 
 import { chordGlyphs, chordSpoken, CommandRegistry, COMMANDS_KEY, type Command } from "@/editor/commands";
 import { detectPlatform } from "@/editor/codemirrorSetup";
 import { fuzzyMatch, splitBySpans } from "@/overlays/fuzzy";
+import { returnFocus } from "@/overlays/returnFocus";
 
-const props = defineProps<{ registry?: CommandRegistry; mac?: boolean }>();
-const emit = defineEmits<{ run: [id: string]; close: [] }>();
+const props = defineProps<{
+  registry?: CommandRegistry;
+  mac?: boolean;
+  /** What the host knows that stops a command and the command does not: a cover over the note. */
+  blocked?: (command: Command) => string | null;
+}>();
+const emit = defineEmits<{
+  run: [id: string];
+  close: [];
+  /** Closed, and focus cannot go back where it came from: the host has the editor's own `focus()`. */
+  "focus-document": [];
+}>();
 
 const registry = props.registry ?? inject(COMMANDS_KEY, undefined) ?? new CommandRegistry();
 const mac = props.mac ?? detectPlatform() === "mac";
@@ -60,7 +71,7 @@ const rows = computed<Row[]>(() => {
       pieces: splitBySpans(command.name, spans),
       chord: binding ? chordGlyphs(binding, mac) : [],
       spoken: binding ? chordSpoken(binding, mac) : [],
-      reason: command.unavailable?.({ focus: origin }) ?? null,
+      reason: props.blocked?.(command) ?? command.unavailable?.({ focus: origin }) ?? null,
     };
   });
 });
@@ -129,12 +140,12 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   unsubscribe();
-  if (restoreFocus && origin && origin.isConnected) origin.focus();
+  if (restoreFocus && !returnFocus(origin)) emit("focus-document");
 });
 </script>
 
 <template>
-  <div class="overlay-scrim" data-testid="command-palette" @mousedown.self="dismiss">
+  <div class="overlay-scrim" data-testid="command-palette" @mousedown.self.prevent="dismiss">
     <div ref="card" class="overlay-card" @focusout="onFocusout">
       <input
         ref="input"

@@ -220,7 +220,14 @@ impl Vault {
     ///
     /// As [`Vault::open`].
     pub fn with_rules(root: impl AsRef<Path>, ignore: IgnoreRules) -> Result<Self, VaultError> {
-        let root = root.as_ref();
+        Self::reading_identity(root.as_ref(), ignore, FileIdentity::of_dir)
+    }
+
+    fn reading_identity(
+        root: &Path,
+        ignore: IgnoreRules,
+        mut identity: impl FnMut(&Path) -> Option<FileIdentity>,
+    ) -> Result<Self, VaultError> {
         // The root is canonicalised once, at open: not a per-entry cost (F-12).
         #[allow(clippy::disallowed_methods)]
         let canonical =
@@ -237,13 +244,23 @@ impl Vault {
             echo: Arc::new(EchoSuppressor::new()),
             refusals: RefusalLog::new(),
             locks: Arc::default(),
-            identity: FileIdentity::of_dir(&canonical),
+            // Read twice (architecture §3.4, task #394): a folder whose identity is not
+            // steady, as on some network shares, must not be compared with.
+            identity: identity(&canonical).filter(|first| identity(&canonical) == Some(*first)),
             platform: Platform::current(),
             #[cfg(any(test, feature = "test-hooks"))]
             seam: Seam::default(),
         };
         vault.reload_ignore_file();
         Ok(vault)
+    }
+
+    /// This vault as one whose root has no identity to compare with (task #394).
+    #[cfg(any(test, feature = "test-hooks"))]
+    #[must_use]
+    pub fn without_identity(mut self) -> Self {
+        self.identity = None;
+        self
     }
 
     /// Judge every name the walk and the watcher meet by `platform`'s rules instead

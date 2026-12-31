@@ -68,8 +68,8 @@ use crate::ipc::{
     FolderCreated, GitignoreAppended, GitignoreOffer, HydrateArgs, Hydrated, IndexRead, IpcError,
     LinkResolution, NotLocalList, NotLocalListArgs, NoteAnchors, NoteBufferArgs, NotePathArgs,
     NoteWarnings, OpenVaultArgs, Patch, ReadAssetRangeArgs, ReadFileArgs, RebaseBufferArgs,
-    ResolveLinksArgs, SavePatchArgs, SetKeybindingArgs, SetLivePreviewArgs, SetUiThemeArgs,
-    ThemeSetting, TypeRegistry, UiSettings, VaultOpened, WriteFileArgs,
+    ResolveLinksArgs, RetryIndexArgs, SavePatchArgs, SetKeybindingArgs, SetLivePreviewArgs,
+    SetUiThemeArgs, ThemeSetting, TypeRegistry, UiSettings, VaultOpened, WriteFileArgs,
 };
 use crate::state::AppState;
 
@@ -114,6 +114,20 @@ impl AppState {
     ) -> Result<Option<VaultOpened>, IpcError> {
         let state = Arc::clone(self);
         blocking(move || state.choose_vault_with(pick)).await
+    }
+
+    /// [`AppState::retry_index`] on the blocking pool: it waits for `opening`, which a
+    /// switch or a close may hold.
+    ///
+    /// # Errors
+    ///
+    /// As [`AppState::retry_index`].
+    pub async fn retry_index_off_thread(
+        self: &Arc<Self>,
+        args: RetryIndexArgs,
+    ) -> Result<(), IpcError> {
+        let state = Arc::clone(self);
+        blocking(move || state.retry_index(&args)).await
     }
 
     /// [`AppState::read_file`] on the blocking pool.

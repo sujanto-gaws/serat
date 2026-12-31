@@ -62,7 +62,7 @@ describe("describeIndexState", () => {
       message: "task I6 not implemented",
       path: "/vault/.serat/index.sqlite3",
     });
-    expect(text).toBe("index: unavailable — task I6 not implemented");
+    expect(text).toBe("Search is off; your notes are not affected"); // the message is the panel's (#394)
   });
 });
 
@@ -189,8 +189,8 @@ describe("index check found problems (P1 #157)", () => {
     store.applyIndexStatus({ state: rebuilding(0), index_check_problems: 2 }, "event");
     store.applyIndexStatus({ state: { kind: "unavailable", message: "x", path: "/p" } }, "event");
     expect(store.indexCheckProblems).toBeNull();
-    expect(store.indexStatusText).toBe("index: unavailable — x");
-    expect(store.indexAnnouncement).toBe("index: unavailable — x"); // announced once, visible text
+    expect(store.indexStatusText).toBe("Search is off; your notes are not affected");
+    expect(store.indexAnnouncement).toBe("Search is off; your notes are not affected"); // announced once, visible text
   });
 
   it("a status without the field, or with 0, shows nothing", () => {
@@ -306,7 +306,7 @@ describe("rebuild reason copy (P1 #158)", () => {
 
     store.setIndexState(rebuilding("corrupt", 0));
     store.setIndexState({ kind: "unavailable", message: "gone", path: "/p" });
-    expect(store.indexAnnouncement).toBe("index: unavailable — gone");
+    expect(store.indexAnnouncement).toBe("Search is off; your notes are not affected");
 
     setActivePinia(createPinia());
     const fresh = useVaultStore();

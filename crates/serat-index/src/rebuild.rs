@@ -225,7 +225,7 @@ fn remove_once(victim: &Path) -> Result<(), IndexError> {
 }
 
 #[cfg(any(test, feature = "test-hooks"))]
-pub use hold::{Held, hold_against_removal};
+pub use hold::{Held, hold_against_removal, refuse_builds};
 
 /// What a program outside this process does on Windows by holding a file open, on every
 /// platform.
@@ -263,6 +263,13 @@ mod hold {
         held().insert(key(file));
         Held(key(file))
     }
+
+    /// Stands for a build that fails: no database can be made at `db` until this drops
+    /// (task #394).
+    #[must_use]
+    pub fn refuse_builds(db: &Path) -> Held {
+        hold_against_removal(&db.with_file_name("build.refused"))
+    }
 }
 
 /// [`rebuild_locked`] once the old files are gone.
@@ -279,6 +286,13 @@ pub(crate) fn build_locked(
         std::fs::create_dir_all(parent).map_err(|err| IndexError::Corrupt {
             message: format!("could not create {}: {err}", parent.display()),
         })?;
+    }
+
+    #[cfg(any(test, feature = "test-hooks"))]
+    if hold::is_held(&path.with_file_name("build.refused")) {
+        return Err(IndexError::Corrupt {
+            message: "a test refuses this build".to_owned(),
+        });
     }
 
     let conn = schema::open(&path)?;
