@@ -1,6 +1,7 @@
 # ADR-0008: Byte-range patching, never round-tripping
 **Status:** accepted (design baseline 1.0) · **Date:** 2026-08 · **Serves:** FR-VIW-06, FR-VIW-08, NFR-MNT-03
 **Amended:** 2026-12-25, Amendment 1 (task #234): the field-write contract, view undo, the echo rule for view writes, and the RISK-001 ruling. It also serves FR-VIW-05, FR-VIW-07, FR-EDT-08, FR-VLT-06 and NFR-REL-01.
+**Amended:** 2026-12-31, Amendment 2 (task #365): view undo with one pane, and a cell edit held at close; the two-pane clause waits for FR-EDT-09.
 **Extended by ADR-0016:** the same rule, with no serialiser in the write path, applies to editor saves. They are patch sets against a base hash, never whole documents.
 **Source:** Serat Design Description §11, decision ADR-08
 
@@ -230,6 +231,117 @@ The PRD allows less than Amendment 1 designed. **Where the two differ, this sect
 
 - **Closed:** block lists, block scalars and multi-line scalars stay read-only in P2 (FR-VIW-05).
 - **Closed:** FR-VLT-06 now allows one redundant reindex when the watcher's event is handled before the echo is recorded.
-- **Open: §5 designs no undo shared by two panes.** It assumes one editor history per note. FR-EDT-08 requires a view write to appear in both panes as one undo step that they share and that is never applied twice. §5 applied to each pane would record the write in two histories, and undoing in both would apply the inverse twice. The architect owes the design, with vue-frontend-dev, **before the cell-editing task starts**. Until then that task is not ready.
+- **Closed for P2 by Amendment 2:** §5 designs no undo shared by two panes. With one pane, §5 is enough. The two-pane clause of FR-EDT-08 waits for FR-EDT-09.
 
 vue-frontend-dev and rust-core-dev have not yet read this section.
+
+## Amendment 2 (2026-12-31, task #365): view undo with one pane, and a cell edit held at close
+
+**Status:** ruled by the architect; the implementing roles have not read it (*Objections*, below) · **Serves:** FR-EDT-08, FR-EDT-09, FR-VIW-05, NFR-REL-01, US-14 · **Honours:** C-02, C-04, ADR-0012, ADR-0016, ADR-0018
+
+**Context.** The application shows one editor pane. FR-EDT-09 (panes) is a Should in P2 and may slip, by the owner's decision of 2026-12-31. FR-EDT-08 is a Must, and one of its clauses needs two panes. Until now the whole cell-editing task waited for that clause.
+
+### 1. One pane now, panes later
+
+1. **With one pane, §5 is the design, and the cell-editing task no longer waits for the architect.** It covers every clause of FR-EDT-08 except the two-pane one.
+2. **The two-pane criterion binds when panes ship.** PRD v1.24 keeps it in FR-EDT-08, unchanged and at Must, binding from the moment FR-EDT-09's panes ship, in whatever phase; panes are not delivered until it passes. Before that there is nothing to show or test it with. **Whether P2 may close without it is the owner's to confirm, and is not confirmed yet** (PRD, open questions; TC-033 in the P2 gate protocol). Building cell editing does not wait for that answer.
+3. **One buffer per note, not per pane.** The base text and hash, the pending changes, the undo history and the save in flight belong to one object per open note, and a pane shows that object. P2 builds it so with one pane. This is what will make a write one step that is never applied twice.
+4. **The contract stays as it is when panes come.** `write_field` returns `edits`, `inverse` and hashes that name a note and no pane. `note_opened` is sent when the first pane shows a note and `note_closed` when the last one stops, so serat-app keeps one base per path, as now. An external change is applied once, to the one buffer.
+
+How two CodeMirror views share a document and its history is left to FR-EDT-09's own design. A history per pane, with writes forwarded between them, is rejected: undo in both would apply the inverse twice.
+
+### 2. View undo, completed
+
+`table-cell-edit.md` proposes that undo on a focused cell undoes the newest view write of the session, wherever it was made. **That is what §5 rules, and the spec's table of refusals is adopted**: what stays in the list, what is dropped, and that one press never falls through to an older write. These rules decide which case applies:
+
+| The note now | Undo |
+|---|---|
+| Not open; the file is at the hash after | `save_patch` with `inverse` and `local_only` |
+| Not open; any other hash | Already undone if it is the hash before, otherwise stale. Dropped |
+| Open, and this buffer took the write; clean, at the hash after, and its pending undo equals `inverse` | Dispatch that undo, and save at once |
+| Open, and this buffer took the write; clean, at the hash before | Already undone in the editor. Dropped |
+| Open, and this buffer took the write; anything else | "Typed since": refused, and stays. If an external change was applied to the buffer since, it is stale and dropped |
+| Open, but opened after the write | As for a note that is not open, if the buffer is clean; then `inverse` is applied to the buffer as a recorded step (§5). A buffer with unsaved text is "typed since" |
+
+- **So each entry records which buffer took the write, if any.** Closing a note ends its history; opening it again makes a new buffer.
+- **An undo from a view saves at once,** without the idle timer: the user is looking at the table, and FR-EDT-08 is about the file.
+- **The list belongs to the open vault** and is emptied when another opens. A new view write empties the redo list.
+
+### 3. A cell edit still held when the application closes
+
+A second edit to a row waits until the index has re-read the first (§3). If the window closes in that time, the edit has been committed by the user and written nowhere.
+
+| Option | Ruling |
+|---|---|
+| Drop it | **Rejected.** It is lost silently. |
+| Ask before closing | **Rejected.** The close would wait for an answer, and an operating system that is shutting down does not. |
+| Write it by key alone, without the index | **Rejected for now.** The file at the first write's hash does say where the one occurrence of a key is, so it could be made sound. It would be a second way to choose the bytes, in the mechanism with the highest risk, for a rare case. |
+| Try within the existing bound, and record what is left | **Adopted.** |
+
+- **The bound does not change.** It is the 2 s of `app://closing` (architecture.md §3.1.1 item 6), shared with the editor's flush. The index is still running during that wait, and a write is normally indexed well inside it.
+- **Unsaved text goes first.** The editor's flush never waits for a cell edit. If saving that text makes a held edit stale, the edit is recorded and not written.
+- **Then the held edits**: the front end waits for `index://changed`, reads the row again, and sends the edit by the ordinary rule of §3. It starts no write after 1.5 s.
+- **serat-app knows the held edits before any close begins.** The front end sends the whole list with `report_held_edits` each time it changes, one call at a time, and the last one received stands. A held edit stays in the list until its own write has been answered. The call ends no wait. **`flush_ack` carries no edits**, so an acknowledgement that comes late or never, because a save hangs on a slow drive, loses none.
+- **From `app://closing` on, cells take no new edit**, as the editor takes no typing.
+- **What is recorded** is the last list, without the edits whose write has succeeded, plus every cell write that was refused or failed during the wait, whose refusal nobody saw. An edit refused earlier was shown to the user and is not in it. A write still running when the wait ends is recorded with `maybe_written: true`, because its outcome is not known. **An edit is the same one if its `edit_id` is equal, and never because its content is** (below). A doubt is settled towards recording: a notice about an edit that was written costs a look, a missing one costs the value.
+- **Each committed edit has an `edit_id`,** a random UUID the front end makes when the user commits it. `write_field` and `report_held_edits` both carry it. Sending the same edit again, after the index has read the row, keeps the id; a new commit gets a new one, also when note, field and value are the same. Comparing content was wrong: a cell set to true (written), to false (written) and to true again (held) would match its own first write, and the held edit would be dropped with no notice while the note keeps false. Comparing with the latest successful write alone would repair that case, but not the one where another program set the note back in between.
+  - serat-app keeps the ids whose write succeeded until the vault closes, because a report sent before the answer can arrive after it. The id is compared and nothing else: it is not in the record. One longer than 64 bytes is not kept and matches nothing, so its edit is recorded.
+- **serat-app writes the record outside the vault**, in a new file of its own (*Where the list is kept*, below), **when the wait ends and before it asks for the open-vault lock.** A hung save holds that lock, and closing the vault waits for it.
+- **At the next open of that vault** a notice, not a modal, names the note, the field and the value, and offers to open the note. **Nothing is written by itself:** the note may have changed.
+- **If the file cannot be written** (no such folder, no permission, a full disk), the close goes on and is not delayed. The reason goes to stderr, without the values. serat-app keeps the list in memory, so after a vault switch the notice still comes when that vault is opened again in the same run. If the application is exiting, the edit is lost.
+- **`app://closing` is sent more often.** Today it needs a note open in the editor. It must also be sent if a `write_field` was accepted since the vault opened, because the table's note may have been closed since (architecture.md §3.1.1 item 6).
+
+#### Where the list is kept
+
+**The folder is `Serat Unwritten Edits`, spelled so on every platform, directly in `dirs::data_local_dir()`:** `~/Library/Application Support` on macOS, `%LOCALAPPDATA%` on Windows, `$XDG_DATA_HOME` or `~/.local/share` on Linux. It is not inside the settings folder `Serat`. On macOS `dirs` 6.0.0 gives the same parent for settings and data, and a file system that ignores case makes `serat` and `Serat` one folder, so a name that differs only in case is not enough.
+
+- **One new file per close, never an update.** The name is the first 16 hex digits of the BLAKE3 of the vault's canonical root, then the UTC time to the millisecond, then `.json`. So a close reads nothing first, **an older file is never overwritten, cut or replaced, readable or not,** and no older edit makes room for a newer one.
+- **The file is created under its final name with `create_new`**, which fails if the name is taken, on every platform and file system. No rename is used, because on Unix a rename replaces its target. If the name is taken, `-2`, `-3` and so on are tried before `.json`, up to 99; after that the file counts as one that cannot be written. This happens when one close writes two lists for one vault, the new one and one still in memory, or when two processes close at once.
+- **It is written, then synced.** If that fails, the part written is deleted and the list stays in memory. If the process is killed in between, a partial file is left and is reported as unreadable. A temporary file would hide that loss instead.
+- **The file is indented JSON that a person can read:** the vault's folder, the time, and for each edit the note, the field and the value.
+- **Only the user's account may read it.** On Unix the folder is created with mode 0700, and set to it if it exists with a wider one. The file is created with mode 0600, not narrowed afterwards. If either call fails, the file counts as one that cannot be written. **On Windows Serat sets no access rule.** The file inherits those of `%LOCALAPPDATA%`, which by default admit the user, SYSTEM and Administrators. Serat does not check them, and this was not tested.
+- **A record holds whole edits up to 256 KiB, and never cuts a value.** serat-app applies the bound itself, whatever it is sent, counting the bytes of note, field and value. **It applies it when a report arrives,** so that no more than that is held in memory, and again when the record is written, because writes refused during the wait are added then. Each time it goes through the list in order and counts each edit that does not fit; the file records the number and the notice says it.
+- **Nothing in the record is trusted as a path.** The note's path is text that serat-app stores and never opens; `Open note` goes through the ordinary `read_file` and its checks (T-07). The vault's folder and the file's name come from serat-app's own state, never from the front end (NFR-SEC-06).
+
+**Why not in `.serat/`.** The file holds the only copy of a value the user typed. C-02 lets nothing depend on state that lives only in `.serat/`, which the user may delete at any time. Outside the vault it also stays out of the vault's git and sync. **Why not beside the settings.** That folder is meant to be put under version control (FR-PLT-05), and on Windows it roams between machines.
+
+**ADR-0024 rejected a per-user folder for the extraction cache,** because nobody would look there and moving a vault would lose it. That was right for a cache: it can be made again, so keeping document text out of sight bought nothing. Here the text cannot be made again, so `.serat/` is ruled out, and the two objections are answered instead: Serat tells the user where the file is, and it speaks up when the vault is gone.
+
+#### What the user sees
+
+- **This vault's files:** the notice names each edit, and the file's place. `Dismiss` deletes exactly the files it showed.
+- **A file that cannot be read** is left as it is. It is reported once per run, at launch and in whatever vault opens first, until `Not now` or `Remove`. Its vault's folder and its counts are null, because only the file could tell them. Only the user's `Remove` deletes it.
+- **A file whose vault is not at its old folder** (moved, renamed, deleted, or on a drive that is not connected) is reported in one line at launch, in whatever vault opens: the old folder, the number of edits, the file's place, `Remove` and `Not now`. The values are not shown there, because the webview showing one vault is not given another's text; the user opens the file to read them.
+- **`Not now` is remembered beside the file it is about.** serat-app creates an empty file with the same name plus `.later`, mode 0600 on Unix. It stops the launch line for that file, at this and later launches, and nothing else. It is deleted after its file is, and one left without its file is ignored and may be deleted, because it holds nothing. So the webview keeps no state, and the settings, which may be under version control, name no vault. If it cannot be created, `Not now` holds for this run only.
+- **A list that could not be saved to a file** is an entry with no place, for as long as the application runs. For the open vault the notice shows its values and says that they are in no file. In another vault it is reported at once, like a missing vault: the folder, the number, and that opening that vault before quitting is the way to see them. serat-app tries to write it again at each later close, the exit included. `Dismiss` drops it from memory. It cannot be put off.
+- **A command, `Show unwritten table edits`,** lists every file in the folder at any time, on the same terms.
+- **Serat never deletes one of these files by itself,** whatever its age. The user documentation names the folder on each platform.
+
+#### What is still lost
+
+- **A held edit when the process is killed or crashes.** serat-app's list is in memory. **There is no limit on how long an edit can be held:** it waits for the index to read the row again, and the index can be busy. Writing the list to disk at each change would close most of this, and would put typed text outside the vault in ordinary use. That is not done unless the owner's answer on NFR-REL-01 asks for it (PRD v1.25, open questions). Until then the requirement is not met for such an edit, as it is not for unsaved text in the editor.
+- **A held edit the front end could not report**, because it froze in the moment between the commit and the call.
+- **An edit left at exit when the file cannot be written**, also at the last try. Only stderr says so.
+- **A list held only in memory**, after a vault switch, if the process is killed or crashes before a later close has saved it.
+- **An edit past the 256 KiB.** The notice gives the number, not the values.
+
+**Known limit: a vault is known by its folder.** If the vault was moved and something else now stands at the old place, its file is not reported as a missing vault's. A different vault opened at that place is shown the edits. A copy of a vault at another place is not shown them. The command lists the file in every case.
+
+### Tests owed by the cell-editing task
+
+- **Undo**, each asserting the bytes on disk: every row of the table in §2; two writes to one note undone in turn; an online-only note refused and not downloaded; the list empty after a vault switch.
+- **A save that hangs past the bound:** the editor's flush never returns and no acknowledgement comes; the held edits are in the file, and the file is there before the vault has closed. The same on a vault switch.
+- **The list in serat-app:** the last report stands; one for another vault is ignored; an edit whose write succeeded is not recorded, also when the report naming it arrives after the write's answer; **a cell set to true (written), false (written) and true again (held) at close: the held true is recorded**; the same when another program set the note back after the first write; one running at the deadline is recorded once, as `maybe_written`; a longer list is cut to 256 KiB when it arrives, and the bound holds again with refused writes added; a note path that leaves the vault is stored as text and nothing is opened.
+- **Close:** a held edit is written when the index answers in time; it is recorded when the index does not, and the close still ends within the bound; unsaved text is saved first; an edit refused during the close is recorded; the event is sent with no note open after a cell write; the notice at the next open, and its dismissal; two closes in a row keep both lists; nothing is written under the vault; a file that cannot be written does not delay the close, and its values are not in the log.
+- **The folder:** on each platform it differs from the settings folder when compared without case, and neither is inside the other. On Unix the folder is 0700, also when it existed with a wider mode, and the file is 0600 from its creation.
+- **Names:** two lists of one vault in one close, at the same millisecond, give two files and both are whole; an existing file of the wanted name is unchanged, byte for byte; a full disk leaves no partial file and the list in memory.
+- **The files:** an unreadable file is unchanged after a close and after a dismissal, and is reported; a dismissal deletes only the files it showed; a file whose vault is gone is reported without its values and is still there after `Not now`; edits past the bound are counted; a name that is not in the folder's own listing is refused.
+- **`Not now` and memory:** `Not now` survives a restart, leaves the file as it is and does not hide a newer file; its marker goes with its file; a list that could not be saved is marked so, is reported after a vault switch, and is written at the next close if that is possible by then.
+
+### Consequences
+
+**Positive.** Cell editing can start without panes, and panes need no change to a command. **Negative.** While panes have not shipped, one criterion of FR-EDT-08, a Must, is untested, and the P2 gate record says so. A folder outside the vault, four small commands and a notice exist for a rare case. Files that the user never removes stay for good. **Risk.** A buffer tied to the pane component would work today and break §1 rule 3 unseen, so the review of the cell-editing change checks for it.
+
+### Objections recorded
+
+**vue-frontend-dev and tauri-app-dev were not consulted**; the architect had no channel to them in this session. The likeliest objection is to §3: that a notice without a stored value would be enough. The value is kept because the user cannot be expected to remember it at the next launch.
