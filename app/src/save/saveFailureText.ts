@@ -1,5 +1,5 @@
 // Copy of the not-saved line (docs/03-design/ui/screens/editor.md, "The not-saved line"; FR-EDT-01,
-// NFR-REL-01). The words are the spec's, verbatim, except the reasons per error kind, which it has none of yet.
+// NFR-REL-01). The words are the spec's, verbatim, reasons included.
 
 import { isIpcError } from "@/ipc/client";
 import type { IpcError } from "@/ipc/generated/IpcError";
@@ -15,26 +15,27 @@ export const LOST_AFTER = " was not saved before its vault closed";
 /** `name` is the path already escaped by the file-name rule. */
 export const lostLine = (name: string): string => `${LOST_BEFORE}${name}${LOST_AFTER}`;
 
-/** Why a save failed, by the kind `save_patch` or `write_file` answered with. */
+/** Why a save failed, by the error's kind (editor.md, "The reason words"). */
 const REASONS: Partial<Record<IpcError["kind"], string>> = {
-  vault_not_found: "the vault folder could not be reached",
-  path_escapes_vault: "the note's path leads outside the vault",
+  io: "the system would not write the file",
+  vault_not_found: "no vault is open",
+  path_escapes_vault: "this path is not allowed in the vault",
   not_local: "the note is stored online only",
   not_found: "the note is no longer there",
-  not_writable: "this file cannot be written",
+  not_writable: "Serat does not write this kind of file",
   not_utf8: "the file is not UTF-8 text",
   stale_hash: "the file changed on disk",
   invalid_patch: "Serat could not prepare the save",
   malformed_hash: "Serat could not prepare the save",
 };
 
-/** Plain words for a failed save, never the error as data. The system's own message can hold a path, so it
- * is shown by the file-name rule. */
+/** Serat's words for a failed save: never the error as data, nor the system's message. */
 export function saveErrorReason(error: unknown): string {
-  if (!isIpcError(error)) return "the save failed";
-  if (error.kind === "io") {
-    const message = error.message.replace(/ \(os error \d+\)$/, "").trim();
-    return message ? escapeUntrusted(message) : "the disk refused the write";
-  }
-  return REASONS[error.kind] ?? "the save failed";
+  return (isIpcError(error) && REASONS[error.kind]) || "an unexpected error";
+}
+
+/** What the system said of an `io` failure, for the panel alone, shown by the file-name rule: it can hold a
+ * path. `null` when there is nothing to show. */
+export function saveSystemMessage(error: unknown): string | null {
+  return isIpcError(error) && error.kind === "io" && error.message ? escapeUntrusted(error.message) : null;
 }

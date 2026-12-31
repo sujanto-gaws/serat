@@ -31,6 +31,11 @@ const outcome = (value: object) => emit("save-outcome", value);
 const saved = () => outcome({ kind: "saved", written: { path: "a.md", hash: "h1", mtime_ms: 0, bytes: 12 } });
 const io = (message = "busy") => outcome({ kind: "rejected", error: { kind: "io", message } });
 const marks = () => wrapper.find(".marks").text();
+/** The panel: the only place that carries the system's message. */
+const panel = () => {
+  const found = wrapper.find('[data-testid="save-failure-panel"]');
+  return found.exists() ? found.text() : "";
+};
 const failure = () => {
   const lines = wrapper.find('[data-testid="save-failure-lines"]');
   return lines.exists() ? lines.text() : "";
@@ -78,7 +83,7 @@ describe("the status strip and a save", () => {
     await io();
     store.setMark("link: b.md");
     await flushPromises();
-    expect(failure()).toContain("busy");
+    expect(panel()).toContain("busy");
     expect(marks()).toBe("link: b.md");
   });
 
@@ -87,7 +92,7 @@ describe("the status strip and a save", () => {
     store.setMark("link: b.md");
     await io("again");
     expect(marks()).toBe("link: b.md");
-    expect(failure()).toContain("again");
+    expect(panel()).toContain("again");
   });
 
   it("takes it down when the buffer becomes clean without a save", async () => {
@@ -105,27 +110,36 @@ describe("the status strip and a save", () => {
     observer.observe(live().element, { childList: true, characterData: true, subtree: true });
     await io("second");
     await io("third");
-    expect(failure()).toContain("third");
+    expect(panel()).toContain("third");
     expect(changes).toBe(0);
     observer.disconnect();
   });
 
-  it("says why in plain words, never the error as data, in the line, its title and the panel", async () => {
+  it("says why in Serat's words, with the system's message in the panel alone", async () => {
     const error: IpcError = { kind: "io", path: "a.md", message: "No space left on device (os error 28)" };
     await outcome({ kind: "rejected", error });
-    const plain = "not saved: No space left on device";
+    const plain = "not saved: the system would not write the file";
     expect(failure()).toBe(plain);
     const button = wrapper.find('[data-testid="save-failure-toggle"]');
     expect(button.attributes("title")).toBe(plain);
-    expect(wrapper.find('[data-testid="save-failure-panel"]').text()).toBe(plain);
+    expect(button.text()).not.toContain("No space");
     expect(live().text()).toBe(SAID);
+    const system = () => wrapper.find('[data-testid="save-failure-system"]');
+    expect(system().text()).toBe("System message: No space left on device (os error 28)");
+    expect(system().find("bdi").text()).toBe("No space left on device (os error 28)");
+    // Gone with the line, and not left under another failure's.
+    await outcome({ kind: "rejected", error: { kind: "not_writable", path: "a.md" } });
+    expect(system().exists()).toBe(false);
+    await io();
+    await saved();
+    expect(system().exists()).toBe(false);
   });
 
   it("shows the system's message as text, never as markup", async () => {
     await io('<img src=x onerror="alert(1)">');
     const item = wrapper.find(".save-failure-item");
     expect(item.find("img").exists()).toBe(false);
-    expect(failure()).toContain("<img src=x");
+    expect(panel()).toContain("<img src=x");
   });
 
   it("adds nothing spoken for a stale base", async () => {
@@ -139,7 +153,7 @@ describe("the status strip and a save", () => {
     await saved(); // newer text is still unsaved
     expect(failure()).toBe("");
     await io();
-    expect(failure()).toContain("busy");
+    expect(panel()).toContain("busy");
     expect(live().text()).toBe(SAID);
   });
 });

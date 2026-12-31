@@ -126,9 +126,9 @@ const emit = defineEmits<{
 const host = ref<HTMLDivElement | null>(null);
 let view: EditorView | null = null;
 let buffer: EditorBuffer | null = null;
-/** Each buffer's latest recreation of its deleted note, a write it does not count as a save: whether it
- * was written. Kept per buffer, so that one that never ends holds back no other note's report. */
-const recreations = new WeakMap<EditorBuffer, Promise<SaveOutcome | null>>();
+/** Per buffer, the recreations of its deleted note, writes it does not count as saves: whether any of them
+ * wrote it. Kept per buffer, so that one that never ends holds back no other note's report. */
+const recreations = new WeakMap<EditorBuffer, Promise<boolean>>();
 let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
 /** Runs from the oldest change no save has taken yet; never restarted by a later one. */
 let maxAgeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -167,8 +167,9 @@ async function performSave(explicit = false): Promise<SaveOutcome | null> {
     // The note was deleted on disk (ADR-0016 §4): only the save command
     // recreates it, never an idle or blur trigger.
     if (!explicit) return null;
+    const before = recreations.get(buffer);
     const recreated = recreateDeletedNote();
-    recreations.set(buffer, recreated);
+    recreations.set(buffer, Promise.all([before, recreated]).then(([done, now]) => done === true || now?.kind === "saved"));
     return recreated;
   }
   const started = buffer;
@@ -207,6 +208,8 @@ interface ExternalConflict {
 
 const conflict = ref<ExternalConflict | null>(null);
 const deleted = ref(false);
+// A new deletion: what recreated the note before says nothing about this one.
+watch(deleted, (now) => now && buffer && recreations.delete(buffer), { flush: "sync" });
 const notice = ref<string | null>(null);
 /** The conflict notice folded into a brass dot (`Esc` on the focused card); the conflict stays pending. */
 const minimised = ref(false);
@@ -987,9 +990,11 @@ async function loadNote(text: string, path: string, baseHash: string): Promise<b
   if (buffer) {
     const old = buffer;
     const clean = await old.flush(props.ipc);
+    // A deleted note that could not be recreated is on no disk: leaving it would lose it as surely.
+    const written = deleted.value ? await recreations.get(old) : undefined;
     markDirty();
     if (token !== loadToken || !view) return false;
-    if (!clean) return false;
+    if (!clean || (deleted.value && written === false)) return false;
     void props.ipc.noteClosed({ path: old.path, base_hash: old.baseHash }).catch(() => undefined);
   }
   const next = new EditorBuffer(path, text, baseHash);
@@ -1027,7 +1032,7 @@ function closeNote(): void {
   if (!view || !buffer) return;
   ++loadToken; // supersede any in-flight loadNote
   cancelSaveTimers();
-  void reportIfLost(buffer, deleted.value);
+  void reportIfLost(buffer);
   buffer = null;
   bufferVaultId = null;
   frozen = false; // the placeholder is read-only anyway; the next loadNote starts editable
@@ -1044,9 +1049,9 @@ function closeNote(): void {
 
 /** The one report of a dropped buffer's text: once nothing is writing it any more, what is still unwritten
  * is lost, whether a save failed, never ran or left newer keys behind. */
-async function reportIfLost(dropped: EditorBuffer, wasDeleted: boolean): Promise<void> {
-  // A note still deleted whose recreation failed is on no disk, with or without newer typing.
-  const unrecreated = (await recreations.get(dropped))?.kind === "rejected" && wasDeleted;
+async function reportIfLost(dropped: EditorBuffer): Promise<void> {
+  // A deleted note that no recreation wrote is on no disk, with or without newer typing.
+  const unrecreated = (await recreations.get(dropped)) === false;
   await dropped.settled();
   if (unrecreated || !dropped.composedPending().empty) emit("save-lost", dropped.path);
 }
