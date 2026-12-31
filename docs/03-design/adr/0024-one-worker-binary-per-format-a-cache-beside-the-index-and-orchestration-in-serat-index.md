@@ -3,7 +3,7 @@
 **Status:** proposed (task #235; review by rust-core-dev, tauri-app-dev and test-engineer owed; the supervisor is implemented by #256 and the queue of decision 4 by #260, architecture §7.5) · **Date:** 2026-12-25 · **Serves:** FR-BIN-04, FR-BIN-05, FR-BIN-06, FR-BIN-07, FR-BIN-08, FR-BIN-09, FR-BIN-10, FR-BIN-19, FR-NAV-08, NFR-SEC-03, NFR-REL-03, NFR-PRF-09, US-20, US-21, US-22, US-23
 **Honours:** C-02, C-06, ADR-0001 (one writer), ADR-0002 (rebuild, not migrate), ADR-0004 (a child process), ADR-0005 (sidecars), ADR-0011 (which producer may block), ADR-0018 (online-only files)
 **Defines:** `contracts/extractor.rs`; amends architecture §2.1, §4.6 and §7
-**Amended:** 2026-12-25, Amendment 1 (task #255): the file reaches the worker as bytes on stdin, and a sandbox kill has its own failure kind. It replaces what decisions 5 and 6 say about the worker opening a file. · 2026-12-25, Amendment 2 (task #284): document metadata, block locators per format, the caching of `Encrypted`, and when a version is bumped. · 2026-12-25, Amendment 3 (task #295): cached text is served without a worker and while extraction is off. · 2026-12-25, Amendment 4 (task #311): DOCX sections, heading levels, caps and zip entry names. · 2026-12-25, Amendment 5 (task #316): XLSX ceilings, the budget over all sheets, time-only and East Asian number formats, and (2026-12-31) unique sheet names. · 2026-12-25, Amendment 6 (task #321): PPTX hidden slides, blocks and notes, what is not read, and ceilings. · 2026-12-25, Amendment 7 (task #325): EPUB locators, damaged and skipped spine items, what is not read, and ceilings. · 2026-12-25, Amendment 8 (task #327): EML part numbers, attachments, charsets, what is not read, and ceilings. · 2026-12-31, Amendment 9 (task #258, proposed): the confinement on Windows, its environment, and the crate that makes the calls.
+**Amended:** 2026-12-25, Amendment 1 (task #255): the file reaches the worker as bytes on stdin, and a sandbox kill has its own failure kind. It replaces what decisions 5 and 6 say about the worker opening a file. · 2026-12-25, Amendment 2 (task #284): document metadata, block locators per format, the caching of `Encrypted`, and when a version is bumped. · 2026-12-25, Amendment 3 (task #295): cached text is served without a worker and while extraction is off. · 2026-12-25, Amendment 4 (task #311): DOCX sections, heading levels, caps and zip entry names. · 2026-12-25, Amendment 5 (task #316): XLSX ceilings, the budget over all sheets, time-only and East Asian number formats, and (2026-12-31) unique sheet names. · 2026-12-25, Amendment 6 (task #321): PPTX hidden slides, blocks and notes, what is not read, and ceilings. · 2026-12-25, Amendment 7 (task #325): EPUB locators, damaged and skipped spine items, what is not read, and ceilings. · 2026-12-25, Amendment 8 (task #327): EML part numbers, attachments, charsets, what is not read, and ceilings. · 2026-12-31, Amendment 9 (task #258, proposed): the confinement on Windows, its environment, and the crate that makes the calls. · 2026-12-31, Amendment 10 (task #259, proposed): the confinement on macOS, its limits and its probes.
 
 ## Context
 
@@ -115,13 +115,13 @@ The supervisor enforces every limit and kills the child when one is passed. No b
 
 - **Linux:** a system-call allow-list, applied before a byte of the file is sent (Amendment 1). It leaves out socket creation, and also `io_uring`, which can open a socket without the socket call. If it cannot be applied, the worker reads nothing.
 - **Windows:** an AppContainer with no capabilities (Amendment 9, proposed; built, its two packages accepted by the owner, and not accepted as a whole until the conditions in its status are met).
-- **macOS** (and, when this was written, Windows)**:** not designed here. The workspace forbids `unsafe`, and whether a safe wrapper gives a no-network child on each is unverified. **`link_only` is not accepted for the P2 gate.** The spike below settles it early, because the owner's PDF demonstration may run on Windows.
+- **macOS:** `sandbox-exec` with a deny-by-default profile, and limits the worker sets on itself (Amendment 10, proposed; not built). When this was written, neither macOS nor Windows was designed. The workspace forbids `unsafe`, and whether a safe wrapper gives a no-network child on each is unverified. **`link_only` is not accepted for the P2 gate.** The spike below settles it early, because the owner's PDF demonstration may run on Windows.
 
-**The memory limit is the supervisor's to set, on every platform.** It applies the limit after spawning the child and before writing the request, so no input arrives until the limit is in force. The worker then lowers its own as the second barrier.
+**The memory limit is the supervisor's to set, on every platform but macOS** (Amendment 10 §3). It applies the limit after spawning the child and before writing the request, so no input arrives until the limit is in force. The worker then lowers its own as the second barrier.
 
 - **Linux:** `RLIMIT_AS`, soft and hard, set on the child with `prlimit`. The kernel enforces it, and an unprivileged process cannot raise a hard limit again. A cgroup was not chosen, because a desktop app cannot count on having one delegated to it.
 - **Windows:** a job object with a memory limit that also ends the child when the app dies. The child is created inside it, so the limit is there before the child runs, and the worker sets none of its own (Amendment 9).
-- **macOS:** no mechanism is named yet.
+- **macOS:** `RLIMIT_AS`, which the worker sets on itself before it is sent the document, because macOS lets no parent set it on a child (Amendment 10, proposed; not built).
 
 **All of this is unproven until task #244** (`[P2/impl] extractor sandbox spike: Linux syscall filter and memory cap, Windows job object, macOS sandbox; NFR-SEC-03`; owner rust-core-dev). For each platform it must show a child that tries to open a socket and to pass the memory limit, and is refused both, without `unsafe` in the workspace. Where that is impossible, an ADR rules on the exception. No worker is accepted on a platform before the spike has passed there.
 
@@ -922,3 +922,193 @@ rust-core-dev built the mechanism and code-reviewer has read it; neither has rea
 > - An earlier run, at bd0339f, did not clear the inherited error mode and left no dump from either crash. That the mode was the reason is an inference: that run did not print it, and the branch had changed in other ways by f48aabd.
 >
 > The same job ran the three network probes through `launch`, the service check of §5 included, with the profiles off and both services reported `Running`: all three passed. It did not stop a service.
+
+## Amendment 10 (2026-12-31, task #259): the confinement on macOS
+
+**Status: proposed; nothing of it is built and nothing was run on a Mac.** It is accepted when these are there: rust-core-dev and test-engineer have read it; the hosted runs of §7 are green on an Apple-silicon and on an Intel image; §5 is measured and decided; and one session on a real Mac under a standard account has passed (§7). Until then no macOS release may extract, and `link_only` does not pass the P2 gate (decision 5) · **Serves:** NFR-SEC-03, FR-BIN-05, FR-BIN-07, NFR-REL-03, FR-PLT-01 · **Honours:** ADR-0004, C-02, design goal 5
+
+**How far each claim can be trusted.** *Read* means read by the architect on 2026-12-31 in Apple's published source or in the other source named (*Amendment tested against*). The shipped system can differ from it. ***Unverified*** means recalled from memory. No claim here was run.
+
+**The ruling in short.** The supervisor starts each worker through `/usr/bin/sandbox-exec` with a deny-by-default profile. The worker then takes away its own right to open anything, start anything and grow past its memory limit, and proves all of it before it says `Hello`. No `unsafe` and no new package is needed for this. Whether crash reports need a package is decided by a measurement (§5).
+
+### 1. The mechanism: two barriers that do not depend on each other
+
+**The profile, applied by `sandbox-exec` before the worker's first instruction.**
+
+- The supervisor runs `/usr/bin/sandbox-exec -D WORKER=<path> -p <profile> <path>`. All of it is given as separate arguments, with no shell. The profile is a constant in the source. The worker's path is a parameter and never part of the profile's text, and it is canonical, because the rules compare real paths (*unverified*).
+- `sandbox-exec` applies the profile to itself and then becomes the worker by `exec`, so the process id stays the same and the supervisor's kill reaches the worker (*unverified*; probe 9).
+- Everything not allowed is refused: the network, name lookup, every system service reached by a Mach message, reading and writing files, starting programs, and signals to other processes.
+
+The first draft of the profile. The hosted run finds which lines are needed:
+
+```
+(version 1)
+(deny default (with no-log))
+(allow process-exec (literal (param "WORKER")))
+(allow file-read* file-map-executable
+  (literal (param "WORKER"))
+  (subpath "/usr/lib")
+  (subpath "/System/Library/dyld")
+  (subpath "/System/Cryptexes/OS")
+  (subpath "/System/Volumes/Preboot/Cryptexes/OS"))
+(allow sysctl-read (sysctl-name-prefix "hw."))
+(allow signal (target self))
+```
+
+- **May be added by rust-core-dev if a run shows that a worker does not start without it:** a read of a system folder that holds nothing of the user's, a named `sysctl`, `/dev/urandom`.
+- **May never be added without an amendment:** `network*`, `mach-lookup`, `process-fork`, `file-write*`, any read or metadata rule that covers `/Users`, `/Volumes`, `/private/var` or `/`, `sysctl-read` without names (it can show other programs' arguments, *unverified*), and `(import "system.sb")`, whose content is Apple's to change.
+- A line that no run needs is removed.
+
+**The limits, set by the worker on itself.** They are ordinary POSIX limits, set through `rustix`, which the worker already uses on Linux. Soft and hard are set to the same value, and only an administrator can raise a hard limit again (*read*).
+
+| Limit | Value | What it gives |
+|---|---|---|
+| `RLIMIT_NOFILE` | 0 | **No new descriptor of any kind, so no socket and no opened file,** whatever the profile says. The kernel takes the number for a new socket, an opened file and a duplicate through one function, and that function refuses at the limit. Descriptors that are open already go on working (*read*). It must be 0 and not 3: with 3, a worker could close one of its own and open a socket in its place. |
+| `RLIMIT_NPROC` | 0 | No child process. It does not bind an administrator's root account (*read*). |
+| `RLIMIT_AS` | what is mapped already, plus the memory limit | §3 |
+| `RLIMIT_CPU` | the time limit in whole seconds, plus 5 | §4 |
+| `RLIMIT_CORE` | 0 | No core file. |
+
+**Why both.** The limits alone would leave what needs no descriptor: deleting or renaming the user's files by path, asking a system service to use the network, and becoming another program by `exec`. The profile alone would rest everything on a tool that Apple calls deprecated. With both, a fault in either still leaves no direct way to a socket or to a file's content.
+
+**The worker proves it before `Hello`.** It cannot ask the system whether it is in a sandbox, because that call needs `unsafe`. So it tries, in this order:
+
+1. With the profile only: bind a TCP port on loopback, open `/private/etc/hosts` for reading, start `/usr/bin/true`. Each must fail with `PermissionDenied`. Success, or any other error, means unconfined. Without a sandbox all three succeed, so a supervisor that skipped it is found out.
+2. Set the limits and read each back.
+3. With the limits: duplicate its own stdin, which must fail, and reserve the memory limit plus 64 MiB, which must fail. The profile governs neither, so this tests the limits alone.
+
+Only then does it report `Enforcement::Os`. The bind and the open are attempts by our own code, before a byte of the document is there. The socket names need an entry in the allow-list of `no_network.rs`, for this one file.
+
+### 2. What else was compared
+
+| Option | Ruling |
+|---|---|
+| **`sandbox-exec` with a profile** | **Chosen.** It needs no signature, no bundle, no package and no `unsafe`, so it can be tested today. *Against it:* its manual page calls it deprecated, and has for years, and the profile language is not documented (both *unverified*). Apple's own Swift package manager starts tools through it today, with `(deny default)` (*read*). Chromium's profiles are written in the same language (*read*). |
+| **App Sandbox entitlement on a signed worker** | **Not now; it is the way out** if Apple removes the tool. It is the documented and supported way. But it needs a signature with entitlements, which Serat has only from P5 (FR-PLT-02); an ad-hoc signature may be enough for a trial. A command-line program also needs a bundle identifier inside it. And it is weaker here: such a process may read much of the system, gets a folder of its own to write in under `~/Library/Containers`, and may start children. All of this is *unverified*. The limits of §1 would have to stay. |
+| An inherited sandbox (`com.apple.security.inherit`) | **Rejected.** The worker would get the app's rights, and with them the network from P4. |
+| Calling `sandbox_init` from the worker | **Rejected** while `unsafe` is forbidden and a tool does the same. It is deprecated too (*unverified*). |
+| The limits of §1 alone | **Rejected,** for the reasons under *Why both*. |
+| The crate `birdcage` | **Rejected.** GPL-3.0-or-later, and no release since April 2024 (crates.io). |
+| Parsers compiled to WebAssembly, run in an interpreter | **Not evaluated.** It would replace ADR-0004's mechanism on every platform. Named as the second way out. |
+
+### 3. The memory limit
+
+**`RLIMIT_AS` works on macOS, against what the spike wrote.** Since macOS 12 (*the version's name is unverified*; xnu 8019 has it and 7195 has not, *read*) the kernel refuses a new mapping that would take the process past the limit (*read*). Three things are different from Linux:
+
+- **The parent cannot set it on a child,** because macOS has no `prlimit`. The worker sets it before it is sent a byte of the document, and cannot raise it again. Contract rule 6 says so now. For a hostile document that is as good as the parent's limit. It is weaker only against a worker file that is itself forged, and such a file is not contained by the limits in any case.
+- **512 MiB cannot be asked for as such.** The kernel refuses a limit below what is mapped already (*read*), and on macOS that includes the shared system libraries, probably several GiB. So the worker finds the smallest value that is accepted, by halving the interval on the soft limit with the hard limit untouched, which takes about 50 calls. It then sets that value plus the memory limit, soft and hard.
+- **On an older system the call succeeds and does nothing.** The attempt to reserve too much finds that, and extraction is off there.
+
+**What macOS does not promise.**
+
+- The limit counts address space and not used memory, as on Linux.
+- **The system's allocator may have reserved address space before the limit is set, and may fill it afterwards without a new mapping.** So the real use can pass the limit by the size of that reservation. **Accepted overshoot: 512 MiB, so at most 1 GiB for each worker** at the default limit, measured with small allocations (probe 6). With up to four workers that is 4 GiB in the worst case, for four hostile documents at once.
+- The check sits on the usual way to new memory. Other calls that add memory were seen without it (*read*, not followed to the end). A worker that is already subverted may get past the limit. It then costs memory until the clock ends it, and nothing leaves the machine.
+
+**If the measured overshoot is larger, extraction stays off and it comes back here.** The candidates then are:
+
+1. `taskpolicy -m`, a system tool that gives a program a limit on used memory, with a kill by the kernel. Its option is in the source of macOS 26 and not in the older versions looked at, and the limit is lost at the next `exec` (both *read*), so it would have to stand inside the profile, directly before the worker. It would help new systems only.
+2. The supervisor watches the worker's memory and kills it. That needs the package `libproc` (MIT, 0.15.0; not read), so it would be a question for the owner. The overshoot is then what a worker can allocate between two looks.
+
+**Neither is needed if probe 6 passes, so there is no question for the owner now.**
+
+### 4. The clock
+
+- **The supervisor holds it, as on Linux:** a deadline, 60 s by default, then `SIGKILL`. The overshoot is the supervisor's polling interval, at most 20 ms, plus the system's time to end the process.
+- **`RLIMIT_CPU` is the second barrier.** The kernel ends a process that passes it, and that signal makes no crash report (*read*). It counts computing time and not the clock.
+- **If the app dies,** a worker that waits sees the end of its input and exits, and one that writes gets an error. One that computes is ended by `RLIMIT_CPU`. macOS has nothing like Linux's signal at the parent's death. A subverted worker could ignore the CPU limit's signal and live on, confined.
+- **Priority:** the worker lowers its own with `nice` before `Hello`. If that fails it goes on, because it is not a control.
+
+### 5. Crash reports
+
+**What macOS keeps.** When a process ends by an abort or a memory fault, the kernel asks the system's crash reporter for a report (*read*). The profile and the limits cannot stop that, because the kernel does it and not the worker. The report is a text file under `~/Library/Logs/DiagnosticReports`. It holds the call stack as addresses, the loaded programs, a summary of the memory map and the values of the processor's registers, **and not the contents of the stack or the heap.** It is sent to Apple only if the user has agreed to share analytics. All of this paragraph after its first sentence is *unverified*.
+
+**So a report may hold a few bytes of document text, in a register,** and not a passage. That is much less than a Windows dump, but it is not nothing, and a hostile file can cause an abort at will, by passing the memory limit or by overflowing the stack.
+
+**Ruling.**
+
+1. Serat changes no crash-report setting of the machine.
+2. **The two crashes a document can cause at will, the failed allocation and the stack overflow, must leave no report that holds any piece of the document,** register values included.
+3. The hosted run measures it (probe 8), and decides:
+
+| Reports of the worker's abort and overflow | Then |
+|---|---|
+| none, or none with any part of the marker | Nothing is added. The probe stays as the proof. |
+| one holds a part of the marker | A question for the owner: the package `signal-hook` (MIT or Apache-2.0; 0.4.7; not read). Its safe interface can turn an abort into an ordinary exit, for which the kernel makes no report. It is *unverified* that this also covers Rust's own handling of a stack overflow. Extraction stays off until it is answered. |
+| the unconfined control leaves no report | The run counts for nothing. |
+
+4. **A memory fault is a recorded risk.** It needs a flaw in a parser or in Rust, not only a hostile file. It can leave a report with register values, on the user's machine, outside the vault, and deleting `.serat/` does not remove it.
+
+**The requirement.** NFR-SEC-03's crash clause speaks of Windows alone. Proposed to product-analyst: *"On macOS, a crash of the process that reads a document, by a failed allocation or by a stack overflow, shall leave no crash report that holds any part of the document."*
+
+### 6. When it cannot be set up: off, with a reason
+
+- **Extraction is off for the session,** with `ConfinementUnavailable` and a `detail` (Amendment 9 §6, the same limits on it). Text already in the cache is served (Amendment 3). There is no weaker way and no setting.
+- **Each of these refuses the worker:** `sandbox-exec` is missing or does not start; it refuses the profile; the worker ends before its `Hello` for any reason; an attempt of §1 succeeds or fails with the wrong error; a limit cannot be set or reads back differently.
+- **The `detail` names the step,** for example: `macOS did not apply the sandbox (sandbox-exec ended with 65).` or `The memory limit could not be set.` `Unconfined` carries no step today and gets one.
+- **A refusal is an error and not a kill,** so `SandboxViolation` does not appear on macOS, as on Windows.
+- **The environment is empty,** as contract rule 5 asks. If a run shows that macOS needs a variable, it takes an amendment, as on Windows.
+- **Until this amendment is accepted,** no build starts a worker on macOS unless the Cargo feature `macos-workers` of `serat-extract` is on. It has the same guards as `windows-workers`: off by default, not in any manifest, and a release build with it does not compile.
+
+**Compared with Windows (Amendment 9).** The same: the parent applies the sandbox, the worker checks it before `Hello`, a refusal is an error, and the switch is off until acceptance. Better: no package, no variable, no access rule or profile left behind, and a second barrier against the network. Worse: the memory limit is the worker's own and its real value has to be measured, a worker can outlive the app for a while, and the main tool is deprecated.
+
+### 7. The probes
+
+**The job is `macos-machine-checks` in `.github/workflows/ci.yml`, started only by `workflow_dispatch`,** beside `windows-machine-checks`. It runs once on an Apple-silicon and once on an Intel image, and prints the macOS version, the account, whether that account is an administrator and whether system integrity protection is on. Each probe has an unconfined control that must succeed. A probe without a working control counts for nothing. When all are green twice, probes 1 to 7 and 9 also run in the regular `ci` if a macOS machine is added there; that is the coordinator's decision, because of its cost.
+
+| # | Probe | Must be |
+|---|---|---|
+| 1 | Network: loopback TCP and UDP, an outbound connection, a name lookup | refused; the listener hears nothing |
+| 2 | Network through another program: the same profile with `/usr/bin/curl` in the worker's place | no request reaches a listener on loopback; without the profile one does. `curl --version` must work under the profile, or the refusal says nothing; the reads it needs for that are added for this probe only |
+| 3 | Files: read one in the home folder, one in the temporary folder and `/private/etc/hosts`; look up a file's metadata; create, rename and delete | refused, and the files are unchanged |
+| 4 | Start a program; become one by `exec` | refused |
+| 5 | **Each barrier alone:** 1, 3 and 4 with the profile and no limits, and with the limits and no profile | the profile alone refuses all. The limits alone refuse sockets, opened files and children; what they let through is recorded |
+| 6 | Memory: one large allocation; many of 200 bytes, all written to; many of 1 MiB | the first is refused. The others end the process, and its peak use, as `/usr/bin/time -l` reports it, is at most the limit plus 512 MiB |
+| 7 | Clock: a worker that computes without end; the same after its supervisor is killed | killed at the deadline; ended by the CPU limit |
+| 8 | Crashes: a marker text is read, then a failed allocation, a stack overflow, an abort | §5. The search covers the marker as text and each register's value as bytes, in both byte orders. It waits up to 60 s for a report. Reports that the job made are deleted |
+| 9 | The chain: the process id before and after `sandbox-exec`; the open descriptors of a running worker, seen from outside with `lsof` while another thread opens files and pipes | the same id; stdin, stdout and stderr and nothing else |
+| 10 | The refusals of §6, one by one, and one line removed from the profile at a time | off with the right `detail`, and no worker left running; a line that is not needed is found |
+| 11 | One document of each format | the same blocks as on Linux |
+
+**Descriptors that leak.** Under Linux a worker cannot read a descriptor it was not meant to have. Under macOS it could, and neither barrier closes one. Rust marks what it opens so that it is not handed on, but macOS makes a pipe and marks it in two steps (*unverified*), so another thread's pipe can slip through. Probe 9 looks for that. If one is found, it blocks.
+
+**What stays unproven without a real Mac.** One session has to show it, and who has such a Mac is not known:
+
+- a standard account that is not an administrator; hosted runners use an administrator;
+- the app started from `/Applications`, and once from the folder it was downloaded to, where macOS may run it from a temporary path;
+- system integrity protection on, if the hosted image has it off;
+- whether a report is offered for sending, and what it holds then.
+
+**What only P5 can show:** a worker that is signed with the hardened runtime and notarised, started through `sandbox-exec`. The probes run again then, before each macOS release and for each new major version of macOS. release-engineer checks that.
+
+### Consequences of the amendment
+
+- **Positive.** Extraction becomes possible on macOS without `unsafe`, without a new package and before Serat can sign. The block on the network no longer rests on one mechanism.
+- **Negative.** The profile language is undocumented, so a macOS update can break it. The failure is safe: extraction is off, with the reason, until Serat is updated.
+- **Negative.** Each worker costs one more program start and about 60 system calls. NFR-PRF-09 has no macOS figure yet. Probe 11 records the time from start to `Hello`.
+- **A Mac App Store edition is not possible with this,** because an app in the App Sandbox cannot apply a second sandbox to a child (*unverified*). None is planned.
+- The profile's text is pinned by a digest beside the extractor versions, like the Linux allow-list (NFR-SEC-03).
+
+### Objections recorded for the amendment
+
+No teammate has read it yet; rust-core-dev and test-engineer owe that. The strongest objection is the architect's own: the main tool is deprecated and was judged by its source, its users and memory, without one run. The answer is that the second barrier does not use it, that the worker trusts neither until it has tried both, and that nothing ships before the probes pass.
+
+### Amendment tested against
+
+- **Read:** Apple's `xnu` (branch `main` on 2026-12-31: `kern_resource.c`, `kern_descrip.c`, `kern_fork.c`, `kern_exec.c`, `kern_exit.c`, `uipc_syscalls.c`, `vfs_syscalls.c`, `vm_map.c`, `kern_memorystatus.c`, `task.c`; and `kern_resource.c` of the versions 7195, 8019, 8792, 10002 and 11215); `taskpolicy` in `system_cmds` (`main`, and its manual page in seven older versions and in 1039, which is macOS 26.0's); the Swift package manager's `Sandbox.swift`; Chromium's `common.sb`; `rustix` 1.1.7; the crates.io entries of `libproc`, `signal-hook` and `birdcage`.
+- **This repository** at f515e8d: `process.rs`, `child.rs` and `windows.rs` of `serat-extract`, and `sandbox.rs` and `worker.rs` of `serat-extract-worker`.
+- **Not done:** nothing was compiled for macOS or run on it, no manual page of `sandbox-exec` could be read, and no workflow of this repository has a macOS job.
+
+### Brief for rust-core-dev
+
+Three changes, in this order. Each cites #259, NFR-SEC-03 and this amendment. No package is added; `rustix` gets a macOS entry in `serat-extract-worker`.
+
+1. **The probe job, before any product code** (with test-engineer). `macos-machine-checks` with probes 1 to 6 and 8, using `serat-extract-spike` and the profile from a file, both limits and profile switchable by argument. It answers whether the profile starts a Rust program at all, what the smallest profile is, the overshoot and the crash reports. **Stop and come back here** if a forbidden line of §1 is needed, if probe 6 passes 512 MiB of overshoot, or if a report holds a part of the marker.
+2. **The confinement, behind `macos-workers`.**
+   - `serat-extract/src/process.rs`: on macOS `start` builds the command of §1, and `limit_memory` does not refuse, because the worker sets the limit. The profile is a file beside it, taken in with `include_str!`. A worker that ends before `Hello` is `ConfinementUnavailable` with the exit code in the `detail`.
+   - `serat-extract-worker`: a file for macOS under `src/sandbox/`, called by `confine`, which does §1's attempts and limits in that order. `Unconfined` gets the name of the step.
+   - `tests/switch.rs` covers the new feature as it does `windows-workers`.
+   - Linux and Windows behave as before.
+3. **The tests:** all probes of §7 against the real code, the digest of the profile, and one test for each refusal of §6 that asserts the `detail` and that no process is left.
+
+Done when the job is green on both images. The run numbers are then recorded here by the architect. The feature stays off.
