@@ -4,7 +4,11 @@
 //
 // The delays are put in from outside, without touching the bundle: into a module by a call Vue's runtime makes while
 // it is evaluated (`createElement("template")`), into `mount` by the call that makes the editor's shadow root, and
-// into the root listing by the mock, late enough to arrive after the paint.
+// into the root listing by the mock, sent after the paint call.
+//
+// The delay tests replace the page's clock: each reading is 0.001 ms after the last, and a delay moves it on. So a
+// part holds its delay and nothing of the machine's speed. Wall times of two runs differed by more than the delay
+// allows (5 of 20 failed at a 6x slower CPU). The order and call-count tests keep the real clock.
 import { test, expect, type Page } from "@playwright/test";
 import fs from "node:fs";
 import path from "node:path";
@@ -13,7 +17,8 @@ import { fileURLToPath } from "node:url";
 const DIST = path.join(path.dirname(fileURLToPath(import.meta.url)), "../../../crates/serat-app/webview");
 const ORIGIN = "http://serat.test";
 const DELAY_MS = 200;
-const OTHERS_MAY_MOVE_MS = 100;
+/** What the stepped clock's own readings may add to a part. */
+const SLACK_MS = 1;
 
 /** The calls before `mark_first_paint` on `main` (ce1e352) with this mock: none may be added. */
 const CALLS_BEFORE_PAINT_ON_MAIN: Record<string, number> = {
@@ -37,17 +42,17 @@ interface Seen {
 }
 
 /** Runs in the page before the bundle. */
-function mock({ delay, delayMs }: { delay: Delay; delayMs: number }): void {
+function mock({ delay, delayMs, stepped }: { delay: Delay; delayMs: number; stepped: boolean }): void {
   const w = window as any;
+  let clock = 100;
+  if (stepped) performance.now = () => (clock += 0.001);
+  let sendLate: (() => void) | undefined;
   const seen: Seen = { calls: [], treeAsked: 0, rootSent: 0, delayed: false };
   w.__seen = seen;
   const busy = () => {
     if (seen.delayed) return;
     seen.delayed = true;
-    const until = performance.now() + delayMs;
-    while (performance.now() < until) {
-      /* the delay under test */
-    }
+    clock += delayMs; // the delay under test
   };
   if (delay === "module") {
     const create = document.createElement.bind(document);
@@ -84,14 +89,20 @@ function mock({ delay, delayMs }: { delay: Delay; delayMs: number }): void {
       if (command === "open_tree") {
         seen.treeAsked = performance.now();
         const send = () => {
-          if (delay === "listing") seen.delayed = true;
           seen.rootSent = performance.now();
           args.onMessage.onmessage({ kind: "listing", dir: "", entries: [{ name: "Note.md", kind: "note", sidecar: false }] });
           args.onMessage.onmessage({ kind: "complete", entries: 1, source: "walk" });
         };
-        // Added after the turn the listing takes anyway, so that the whole delay is on top of the plain start.
-        setTimeout(() => (delay === "listing" ? setTimeout(send, delayMs) : send()), 0);
+        if (delay === "listing") sendLate = send;
+        else setTimeout(send, 0);
         return null;
+      }
+      if (command === "mark_first_paint" && delay === "listing") {
+        setTimeout(() => {
+          seen.delayed = true;
+          clock += delayMs; // the delay under test
+          sendLate?.();
+        }, 0);
       }
       return command in answers ? answers[command] : null;
     },
@@ -99,12 +110,12 @@ function mock({ delay, delayMs }: { delay: Delay; delayMs: number }): void {
   w.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
 }
 
-async function start(page: Page, delay: Delay): Promise<Seen> {
+async function start(page: Page, delay: Delay, stepped = false): Promise<Seen> {
   await page.route(`${ORIGIN}/**`, (route) => {
     const file = path.join(DIST, decodeURIComponent(new URL(route.request().url()).pathname));
     return route.fulfill({ path: fs.existsSync(file) && fs.statSync(file).isFile() ? file : path.join(DIST, "index.html") });
   });
-  await page.addInitScript(mock, { delay, delayMs: DELAY_MS });
+  await page.addInitScript(mock, { delay, delayMs: DELAY_MS, stepped });
   await page.goto(`${ORIGIN}/index.html`);
   await page.waitForFunction(() => {
     const calls = (window as any).__seen.calls as Seen["calls"];
@@ -164,22 +175,20 @@ for (const [delay, own] of [["module", "evaluate"], ["mount", "mount"], ["listin
     const run = async (which: Delay) => {
       const context = await browser.newContext();
       try {
-        return await start(await context.newPage(), which);
+        return await start(await context.newPage(), which, true);
       } finally {
         await context.close();
       }
     };
-    await run("none"); // a browser's first start is slower than its next ones; not compared
     const plain = parts(await run("none"));
     const seen = await run(delay);
     expect(seen.delayed, "the delay was put in").toBe(true);
     const slowed = parts(seen);
     const report = JSON.stringify({ plain, slowed });
-    // The part holds the whole delay (5 ms for the clock's rounding), and has grown by more than the others may.
-    expect(slowed[own], report).toBeGreaterThanOrEqual(DELAY_MS - 5);
-    expect(slowed[own] - plain[own], report).toBeGreaterThan(OTHERS_MAY_MOVE_MS);
+    expect(slowed[own], report).toBeGreaterThanOrEqual(DELAY_MS);
+    expect(Math.abs(slowed[own] - plain[own] - DELAY_MS), report).toBeLessThanOrEqual(SLACK_MS);
     for (const part of Object.keys(plain).filter((p) => p !== own)) {
-      expect(Math.abs(slowed[part] - plain[part]), `${part}: ${report}`).toBeLessThanOrEqual(OTHERS_MAY_MOVE_MS);
+      expect(Math.abs(slowed[part] - plain[part]), `${part}: ${report}`).toBeLessThanOrEqual(SLACK_MS);
     }
     if (delay === "listing") {
       const commands = seen.calls.map((c) => c.command);

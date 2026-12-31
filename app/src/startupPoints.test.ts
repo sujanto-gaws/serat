@@ -64,7 +64,58 @@ describe("the page's start-up points", () => {
     expect(entry).toBeLessThan(bundle.indexOf("[object Map]")); // Vue's runtime, the first of the others
   });
 
-  it("the marks of one start cost under 0.2 ms", async () => {
+  it("the page reads its clock eight times for the points of one start", async () => {
+    vi.resetModules();
+    // Readings are told from others by the file that asks: the three that hold the points.
+    const holds = /[\\/]src[\\/](startupPoints\.ts|startup\.ts|tree[\\/]FileTree\.vue)/;
+    const readers: string[] = [];
+    let clock = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => {
+      // The direct caller only: Vue and jsdom read the clock too, under these files' own frames.
+      const caller = new Error()
+        .stack!.split("\n")
+        .slice(1)
+        .find((line) => !line.includes(".test.ts") && !/node_modules[\\/](@vitest|vitest|tinyspy)[\\/]/.test(line));
+      const held = caller ? holds.exec(caller) : null;
+      if (held) readers.push(held[1]);
+      return (clock += 1);
+    });
+    vi.doMock("./App.vue", async () => {
+      const { defineComponent, h } = await import("vue");
+      return { default: defineComponent({ render: () => h("div") }) };
+    });
+    vi.doMock("@/ipc/client", () => ({ markFirstPaint: async () => 1, markVaultUsable: async () => 1, readFile: async () => null }));
+    document.body.innerHTML = '<div id="app"></div>';
+    await import("./main"); // entry_run, modules_run, mounted
+
+    const { createPinia, setActivePinia } = await import("pinia");
+    setActivePinia(createPinia());
+    const { useVaultStore } = await import("./stores/vault");
+    const { schedulePaintMark } = await import("./startup");
+    await schedulePaintMark(useVaultStore()); // frame_1, frame_2, paint_sent
+
+    const { mount, flushPromises } = await import("@vue/test-utils");
+    const { default: FileTree } = await import("./tree/FileTree.vue");
+    let push: (message: unknown) => void = () => undefined;
+    const ipc = {
+      openTree: async (onMessage: (message: unknown) => void) => void (push = onMessage),
+      markTree: vi.fn(async () => undefined),
+      onIndexChanged: async () => () => undefined,
+    };
+    const tree = mount(FileTree, { props: { ipc: ipc as never } });
+    await flushPromises();
+    push({ kind: "listing", dir: "", entries: [{ name: "a.md", kind: "note", sidecar: false }] });
+    await vi.waitFor(() => expect(ipc.markTree).toHaveBeenCalled()); // root_applied, tree_sent
+    tree.unmount();
+    vi.doUnmock("@/ipc/client");
+
+    const perFile: Record<string, number> = {};
+    for (const file of readers) perFile[file.replace("\\", "/")] = (perFile[file.replace("\\", "/")] ?? 0) + 1;
+    expect(perFile).toEqual({ "startupPoints.ts": 3, "startup.ts": 3, "tree/FileTree.vue": 2 });
+  }, 30_000);
+
+  it("reports what the marks of one start cost", async () => {
+    // A report, not a limit: a time on a shared machine fails without a change in the code.
     vi.resetModules();
     const { takePoint, takenPoints } = await import("./startupPoints");
     const rounds = 2000;
@@ -79,6 +130,6 @@ describe("the page's start-up points", () => {
       kept += paint.paintSentMs <= tree.sent_ms ? 1 : 0;
     }
     expect(kept).toBe(rounds);
-    expect((performance.now() - started) / rounds).toBeLessThan(0.2);
+    console.log(`start-up points: ${((performance.now() - started) / rounds).toFixed(4)} ms per start`);
   });
 });
