@@ -4,11 +4,17 @@
   inside an always-mounted polite live region (1 s trailing debounce), toggling an anchored,
   non-modal dialog that lists each refused path (mono) with the backend's reason. Paths and
   reasons are untrusted: rendered as text with control/bidi characters shown as escapes.
+  Notes Serat could not read share the item and the panel (unread-notes.md; #402, US-05). With refused
+  names alone nothing here differs.
 -->
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch, watchEffect } from "vue";
 
-import { refusedNames } from "@/ipc/client";
+import { refusedNames, unreadNotesList } from "@/ipc/client";
+import type { IndexRead } from "@/ipc/generated/IndexRead";
+import type { UnreadNotesList } from "@/ipc/generated/UnreadNotesList";
+import type { UnreadNotesListArgs } from "@/ipc/generated/UnreadNotesListArgs";
+import { defaultPaneIpc } from "@/ipc/paneAdapter";
 import type { RefusedName } from "@/ipc/generated/RefusedName";
 import {
   ANNOUNCE_DEBOUNCE_MS,
@@ -16,8 +22,10 @@ import {
   LOADING_DELAY_MS,
   REFETCH_DEBOUNCE_MS,
   REFUSED_NAMES_CAP,
-  refusedCountText,
 } from "@/refused/refusedText";
+import UnreadSection from "@/refused/UnreadSection.vue";
+import { leftOutText } from "@/refused/unreadText";
+import { useUnreadNotes } from "@/refused/useUnreadNotes";
 import { usePanelPlacement } from "@/strip/panelPlacement";
 
 const props = withDefaults(
@@ -26,13 +34,27 @@ const props = withDefaults(
     count: number | null;
     /** The `refused_names` command; injectable for tests. */
     load?: () => Promise<RefusedName[]>;
+    /** `IndexStatus.unread_notes`; `null` = not counted. */
+    notes?: number | null;
+    /** The open vault: another one closes the panel. */
+    vaultId?: string | null;
+    loadNotes?: (args: UnreadNotesListArgs) => Promise<IndexRead<UnreadNotesList>>;
+    onIndexChanged?: (handler: () => void) => Promise<() => void>;
   }>(),
-  { load: () => refusedNames() },
+  {
+    load: () => refusedNames(),
+    notes: null,
+    vaultId: null,
+    loadNotes: (args: UnreadNotesListArgs) => unreadNotesList(args),
+    onIndexChanged: (handler: () => void) => defaultPaneIpc.onIndexChanged(handler),
+  },
 );
 
 const emit = defineEmits<{
   /** Focus has nowhere of its own to return to (the button is gone): the host picks the tree row or the editor. */
   "focus-fallback": [];
+  /** `Open` on a note's row; the panel has closed. */
+  "open-note": [path: string];
 }>();
 
 const open = ref(false);
@@ -48,27 +70,58 @@ const button = ref<HTMLButtonElement | null>(null);
 const dialog = ref<HTMLElement | null>(null);
 usePanelPlacement(() => open.value, button, dialog);
 
+const unread = useUnreadNotes({
+  open,
+  count: () => props.notes,
+  load: (args) => props.loadNotes(args),
+  onIndexChanged: (handler) => props.onIndexChanged(handler),
+  settle: (update) => settle(update),
+});
+const unreadPage = unread.page;
+const unreadShown = unread.shown;
+/** The names have their part of the open panel. Not one opened for notes while there are no names. */
+const namesPart = ref(true);
+/** The panel was opened by the notes command or by the search line. */
+const forNotes = ref(false);
+
 // The button text follows the count at once. The screen-reader announcement lives in its own visually
 // hidden status node and is coalesced by a 1 s trailing debounce (a walk raising the count name by name
 // announces once); the first value is announced as it stands.
-const announced = ref<number | null>(props.count);
+const announced = ref({ names: props.count, notes: props.notes });
 let announceTimer: ReturnType<typeof setTimeout> | null = null;
-watch(
-  () => props.count,
-  (next) => {
-    if (announceTimer) clearTimeout(announceTimer);
-    announceTimer = setTimeout(() => {
-      announceTimer = null;
-      announced.value = next;
-    }, ANNOUNCE_DEBOUNCE_MS);
-  },
-);
+watch([() => props.count, () => props.notes], ([names, notes]) => {
+  if (announceTimer) clearTimeout(announceTimer);
+  announceTimer = setTimeout(() => {
+    announceTimer = null;
+    announced.value = { names, notes };
+  }, ANNOUNCE_DEBOUNCE_MS);
+});
 
-const text = computed(() => refusedCountText(props.count));
+const text = computed(() => leftOutText(props.count, props.notes));
 const atCap = computed(() => (props.count ?? 0) >= REFUSED_NAMES_CAP);
-const announcement = computed(() => {
-  const n = announced.value;
-  return n !== null && n >= REFUSED_NAMES_CAP ? `${REFUSED_NAMES_CAP} or more names not shown` : (refusedCountText(n) ?? "");
+const both = computed(() => (props.count ?? 0) > 0 && (props.notes ?? 0) > 0);
+const announcement = computed(() => leftOutText(announced.value.names, announced.value.notes)?.spoken ?? "");
+
+const uncounted = computed(
+  () => (props.notes === null || unread.notReady.value) && (unreadShown.value || forNotes.value),
+);
+const notesPart = computed(
+  () => uncounted.value || unread.failed.value || (unreadPage.value?.total ?? 0) > 0,
+);
+/** The panel has shown notes, and neither they nor any name is left. */
+const nothingLeft = computed(
+  () => unreadShown.value && !notesPart.value && (!namesPart.value || list.value?.length === 0),
+);
+const showNames = computed(() => namesPart.value && !nothingLeft.value);
+const headed = computed(() => notesPart.value && namesPart.value && (props.count ?? 0) > 0);
+/** Kept when neither kind is left, so an open panel does not change its name under the user. */
+const title = ref("Names not shown");
+watchEffect(() => {
+  const names = namesPart.value && (props.count ?? 0) > 0;
+  const notes = notesPart.value || (props.notes ?? 0) > 0;
+  if (names && notes) title.value = "Left out";
+  else if (notes) title.value = "Notes Serat could not read";
+  else if (names) title.value = "Names not shown";
 });
 
 const sentence = computed(() => {
@@ -140,15 +193,23 @@ async function fetchList(): Promise<void> {
   }
 }
 
-async function openPanel(): Promise<void> {
-  if (open.value) return;
+/** Set when something other than the strip or the palette opened the panel: what takes focus back. */
+let returnTo: (() => HTMLElement | null) | null = null;
+
+async function openPanel(options: { forNotes?: boolean; returnTo?: () => HTMLElement | null } = {}): Promise<void> {
+  returnTo = options.returnTo ?? null;
+  if (open.value) return void dialog.value?.focus();
+  forNotes.value = options.forNotes === true;
+  namesPart.value = (props.count ?? 0) > 0 || !(forNotes.value || (props.notes ?? 0) > 0);
+  title.value = forNotes.value || !namesPart.value ? "Notes Serat could not read" : "Names not shown";
   list.value = null;
   failed.value = false;
   slow.value = false;
   panelStatus.value = "";
   opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   open.value = true;
-  void fetchList();
+  if (namesPart.value) void fetchList();
+  unread.start();
   await nextTick();
   dialog.value?.focus();
 }
@@ -165,11 +226,16 @@ function closePanel(restore: boolean): void {
   if (refetchTimer) clearTimeout(refetchTimer);
   refetchTimer = null;
   fetchSeq += 1; // a late answer must not repaint a closed panel
+  unread.stop();
   clearSlow();
   if (!restore) return;
   void nextTick(() => {
     // A click does not focus a button in every browser, so "nothing focused" means the strip button opened it.
-    const target = opener && opener.isConnected && opener !== document.body ? opener : button.value;
+    const target = returnTo
+      ? (returnTo() ?? button.value)
+      : opener && opener.isConnected && opener !== document.body
+        ? opener
+        : button.value;
     opener = null;
     if (target) target.focus();
     else emit("focus-fallback"); // the opener is gone (the count fell to none): the host picks the tree row or the editor
@@ -186,7 +252,20 @@ function onBeforeLeave(el: Element): void {
   for (const node of el.querySelectorAll("[id]")) node.removeAttribute("id");
 }
 
+function openRow(path: string): void {
+  closePanel(false);
+  emit("open-note", path);
+}
+
+watch(
+  () => props.vaultId,
+  (_next, before) => {
+    if (before !== null) closePanel(true);
+  },
+);
+
 function toggle(): void {
+  if (open.value) returnTo = null; // closed from the strip button: focus stays on it
   if (open.value) closePanel(true);
   else void openPanel();
 }
@@ -200,6 +279,11 @@ watch(
       closePanel(true);
       return;
     }
+    if (next > 0 && !namesPart.value) {
+      namesPart.value = true;
+      list.value = null;
+    }
+    if (!namesPart.value) return;
     if (refetchTimer) clearTimeout(refetchTimer);
     refetchTimer = setTimeout(() => {
       refetchTimer = null;
@@ -257,13 +341,21 @@ defineExpose({ open: openPanel, close: () => closePanel(false), isOpen: () => op
       data-testid="refused-names"
       aria-haspopup="dialog"
       :aria-expanded="open"
+      :title="both ? text.spoken : undefined"
       @click="toggle"
     >
       <span class="refused-dot" aria-hidden="true"></span>
-      <template v-if="atCap"
+      <template v-if="both"
+        ><span class="left-out-full"
+          ><template v-if="atCap"
+            ><span aria-hidden="true">{{ text.visible }}</span><span class="sr-only">{{ text.spoken }}</span></template
+          ><template v-else>{{ text.visible }}</template></span
+        ><span class="left-out-short">Left out</span></template
+      >
+      <template v-else-if="atCap && (notes ?? 0) <= 0"
         ><span aria-hidden="true">{{ REFUSED_NAMES_CAP }}+</span><span class="sr-only">{{ REFUSED_NAMES_CAP }} or more</span> names not shown</template
       >
-      <template v-else>{{ text }}</template>
+      <template v-else>{{ text.visible }}</template>
     </button>
 
     <Transition name="refused-panel" @before-leave="onBeforeLeave">
@@ -274,18 +366,32 @@ defineExpose({ open: openPanel, close: () => closePanel(false), isOpen: () => op
         role="dialog"
         aria-modal="false"
         aria-labelledby="refused-title"
-        aria-describedby="refused-sentence"
+        :aria-describedby="notesPart ? 'unread-sentence' : 'refused-sentence'"
         tabindex="-1"
         data-testid="refused-panel"
         @keydown="onKeydown"
       >
         <span role="status" aria-live="polite" aria-atomic="true" class="sr-only" data-testid="refused-panel-status">{{ panelStatus }}</span>
         <div class="refused-head">
-          <h2 id="refused-title">Names not shown</h2>
+          <h2 id="refused-title">{{ title }}</h2>
           <button type="button" class="refused-close" aria-label="Close" data-testid="refused-close" @click="closePanel(true)">&times;</button>
         </div>
 
-        <template v-if="list === null">
+        <UnreadSection
+          v-if="notesPart"
+          :page="unreadPage"
+          :offset="unread.offset.value"
+          :failed="unread.failed.value"
+          :uncounted="uncounted"
+          :headed="headed"
+          @open="openRow"
+          @fetch="unread.fetchPage"
+        />
+        <p v-if="nothingLeft" class="refused-secondary" data-testid="unread-nothing">Nothing to show here.</p>
+        <h3 v-if="headed && showNames" class="refused-section-head">Not shown</h3>
+
+        <template v-if="!showNames"></template>
+        <template v-else-if="list === null">
           <template v-if="failed === 'first'">
             <p id="refused-sentence" class="refused-secondary" data-testid="refused-failed">
               Couldn't load the list. The count in the status strip is still correct.
@@ -379,6 +485,43 @@ defineExpose({ open: openPanel, close: () => closePanel(false), isOpen: () => op
   line-height: 1;
   color: inherit;
   cursor: pointer;
+}
+.refused-section-head {
+  margin: 6px 0 0;
+  font-size: 13px;
+  font-weight: 500;
+}
+.left-out-short {
+  display: none;
+}
+@media (max-width: 719px) {
+  .left-out-full {
+    display: none;
+  }
+  .left-out-short {
+    display: inline;
+  }
+}
+/* With notes in it the panel is the one scroller at every height, under a heading that stays. */
+.refused-panel:has(.unread-section) {
+  padding-top: 0;
+  scroll-padding-top: 38px;
+}
+.refused-panel:has(.unread-section) .refused-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  height: 34px;
+  padding-top: 10px;
+  margin-inline: -12px;
+  padding-inline: 12px;
+  background: var(--serat-surface-overlay);
+}
+.refused-panel:has(.unread-section) .refused-list {
+  flex-shrink: 0;
+  overflow: visible;
 }
 .refused-secondary {
   margin: 6px 0;

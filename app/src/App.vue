@@ -633,6 +633,15 @@ function openListed(path: string, size: number): void {
   void startDownload(path, size);
 }
 
+/** `Open` in the list of notes Serat could not read (#402): the note, with focus in the editor. */
+async function openUnreadNote(path: string): Promise<void> {
+  hide("context"); // opened from the search line in a small window: the flyover would cover the note
+  if (path !== store.openNote || viewing.value !== null || hydration.pane) await openNote(path);
+  await nextTick();
+  focusDocument();
+  keepFocusOffBody();
+}
+
 /** The editor, or what stands in for it: the online-only pane or the viewer. */
 function focusDocument(): void {
   if (hydration.pane) onlineOnlyRef.value?.focus();
@@ -892,6 +901,19 @@ function registerCommands(): Array<() => void> {
       name: "Show names not shown",
       unavailable: () => (store.refusedNames === null ? "Open a vault first" : store.refusedNames === 0 ? "Every name can be shown" : null),
       exec: () => void refusedRef.value?.open(),
+    }),
+    commands.register({
+      id: "vault.unread-notes",
+      name: "Show notes Serat could not read",
+      unavailable: () =>
+        noVault.value
+          ? "Open a vault first"
+          : store.unreadNotes === null
+            ? "Notes are not counted yet"
+            : store.unreadNotes === 0
+              ? "No notes to show"
+              : null,
+      exec: () => void refusedRef.value?.open({ forNotes: true }),
     }),
     commands.register({
       id: "vault.online-only",
@@ -1294,6 +1316,8 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         ref="searchRef"
         v-if="searchOpen"
         :not-local="store.notLocal"
+        :unread-notes="store.unreadNotes"
+        @show-unread-notes="(returnTo) => refusedRef?.open({ forNotes: true, returnTo })"
         @open="openFromPane"
         @close="closeSearch"
         @show-online-only="(returnTo) => notLocalRef?.open(returnTo)"
@@ -1334,7 +1358,14 @@ function onSaveOutcome(outcome: SaveOutcome): void {
     <!-- One-shot snapshot on entering and on leaving the waiting state (index-state-copy.md: announced once). -->
     <span class="sr-only" role="status" aria-live="polite" data-testid="index-live">{{ store.indexAnnouncement }}</span>
     <span class="sr-only" role="status" aria-atomic="true" data-testid="theme-live">{{ themeAnnouncement }}</span>
-    <RefusedNames ref="refusedRef" :count="store.refusedNames" @focus-fallback="focusAfterRefused" />
+    <RefusedNames
+      ref="refusedRef"
+      :count="store.refusedNames"
+      :notes="store.unreadNotes"
+      :vault-id="store.vaultId"
+      @open-note="openUnreadNote"
+      @focus-fallback="focusAfterRefused"
+    />
     <NotLocalFiles ref="notLocalRef" :count="store.notLocal" @open="openListed" @focus-fallback="focusAfterRefused" />
     <SettingsNotice :problems="settingsProblems" @focus-fallback="focusAfterRefused" />
     <span v-if="updatedExternally" class="updated-externally" data-testid="updated-externally">Updated externally</span>
