@@ -42,7 +42,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install Tauri's Linux build dependencies
-        timeout-minutes: 45
+        timeout-minutes: 55
         uses: ./.github/actions/apt-install
         with:
           packages: libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev

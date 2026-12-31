@@ -794,7 +794,7 @@ jobs:
     runs-on: ubuntu-latest
     if: ${{ !inputs.prf01_diagnostic }}
     continue-on-error: true
-    timeout-minutes: 75
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -910,7 +910,7 @@ jobs:
     runs-on: ubuntu-latest
     if: ${{ !inputs.prf01_diagnostic }}
     continue-on-error: true
-    timeout-minutes: 75
+    timeout-minutes: 110
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -927,7 +927,7 @@ jobs:
           npm ci
           npm run build:bench
       - name: Install Tauri's Linux build dependencies
-        timeout-minutes: 45
+        timeout-minutes: 55
         uses: ./.github/actions/apt-install
         with:
           packages: libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev
