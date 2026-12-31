@@ -21,6 +21,8 @@ let holdSave = false;
 let releaseSave: () => void = () => {};
 let readError: unknown = null;
 let diffAnswer: unknown = null;
+let holdDiff = false;
+let releaseDiff: () => void = () => {};
 
 const hashOf = (text: string) => `h:${text}`;
 const offsetOf = (text: string, at: { line: number; col: number }) =>
@@ -69,8 +71,17 @@ vi.mock("@tauri-apps/api/core", () => ({
         held.delete(path);
         return Promise.resolve();
       case "request_external_diff":
-        if (diffAnswer) return Promise.resolve(diffAnswer);
+        if (diffAnswer) {
+          const answer = diffAnswer;
+          if (!holdDiff) return Promise.resolve(answer);
+          return new Promise((resolve) => (releaseDiff = () => resolve(answer)));
+        }
         return held.get(path)?.includes(args.base_hash as string) ? Promise.resolve(null) : stale();
+      case "rebase_buffer": {
+        const lines = now().split("\n"); // Keep mine: the whole file becomes the buffer
+        const to = { line: lines.length - 1, col: lines[lines.length - 1].length };
+        return Promise.resolve([{ from: { line: 0, col: 0 }, to, insert: args.buffer }]);
+      }
       case "write_file":
         disk.set(path, args.text as string);
         return Promise.resolve({ path, hash: hashOf(args.text as string), mtime_ms: 1, bytes: 0 });
@@ -214,6 +225,7 @@ beforeEach(() => {
   holdRead = false;
   readError = null;
   diffAnswer = null;
+  holdDiff = false;
   vi.stubGlobal("requestAnimationFrame", () => 0);
 });
 afterEach(async () => {
@@ -763,4 +775,69 @@ describe("reopening the open note", () => {
     await emitChange({ kind: "deleted" });
     await settle();
   }
+
+  /** A change against a base the editor does not hold: it asks, and learns the note is gone. No event
+   * says so, and the tree says nothing. */
+  const learnsByAsking = async () => {
+    diffAnswer = { kind: "deleted", vault_id: "v1", path: "a.md" };
+    await emitChange(appended(ORIGINAL, `${ORIGINAL}x\n`, "something else"));
+    expect(wrapper.text()).toContain("deleted on disk");
+  };
+
+  it.each([
+    ["clean", ""],
+    ["with unsaved edits", "U "],
+  ])("saves again after a removal the editor learned only by asking, %s", async (_name, before) => {
+    await start();
+    await treeClick("a.md");
+    if (before) type(before);
+    await learnsByAsking();
+    await backlink();
+    expect(wrapper.text()).not.toContain("deleted on disk");
+    type("X ");
+    await idle();
+    expect(disk.get("a.md")).toBe(`X ${before}${ORIGINAL}`);
+  });
+
+  it("does not install a read older than a difference the editor applied while it ran", async () => {
+    await start();
+    await treeClick("a.md");
+    const changed = `${ORIGINAL}outside\n`;
+    diffAnswer = { vault_id: "v1", path: "a.md", ...appended(ORIGINAL, changed) };
+    holdDiff = true;
+    await emitChange(appended(ORIGINAL, changed, "something else"));
+    holdRead = true;
+    await backlink(); // reads the old text
+    releaseDiff();
+    await settle();
+    releaseRead();
+    await settle();
+    expect(editor().getText()).toBe(changed);
+  });
+
+  it("takes the not-saved line down once Keep mine and a switch have saved the text", async () => {
+    await start();
+    await treeClick("a.md");
+    type("X ");
+    await goneAndBack(true, "other\n");
+    held.clear();
+    await backlink();
+    expect(footer()).toContain("could not be saved over what is there now");
+    diffAnswer = {
+      kind: "changed",
+      vault_id: "v1",
+      path: "a.md",
+      base_hash: hashOf(ORIGINAL),
+      new_hash: hashOf("other\n"),
+      edits: [{ from: { line: 0, col: 0 }, to: { line: 4, col: 0 }, insert: "other\n" }],
+      whole: true,
+    };
+    await emitChange(appended(ORIGINAL, "other\n", "something else"));
+    await wrapper.find('[data-testid="keep-mine"]').trigger("click");
+    await settle();
+    await treeClick("b.md");
+    expect(disk.get("a.md")).toBe(`X ${ORIGINAL}`);
+    expect(editor().getText()).toBe("# B\n");
+    expect(footer()).not.toContain("could not be saved");
+  });
 });

@@ -39,6 +39,7 @@ import { NEXT_THEME, THEME_LABELS, useThemeStore } from "@/stores/theme";
 import { CommandRegistry, COMMANDS_KEY } from "@/editor/commands";
 import RefusedNames from "@/refused/RefusedNames.vue";
 import { escapeUntrusted } from "@/refused/refusedText";
+import { defaultEditorIpc, type EditorIpcAdapter } from "@/ipc/editorAdapter";
 import SettingsNotice from "@/settings/SettingsNotice.vue";
 import NotLocalFiles from "@/hydrate/NotLocalFiles.vue";
 import OnlineOnlyPane from "@/hydrate/OnlineOnlyPane.vue";
@@ -78,6 +79,21 @@ let incoming: { path: string; removed: boolean } | null = null;
 /** Bumped when the buffer goes from clean to edited, and by every external change reported for the open
  * note: a reopen's read that either happened during is not installed. */
 let bufferTouched = 0;
+/** The "back, but not saved" line on the strip, to be taken down once that text is saved. */
+let unsavedMark: string | null = null;
+/** The editor's backend. A difference the editor asks for is applied to the buffer with no event of its
+ * own, and may be the only word that the note was removed. */
+const editorIpc: EditorIpcAdapter = {
+  ...defaultEditorIpc,
+  requestExternalDiff: async (args) => {
+    const answer = await defaultEditorIpc.requestExternalDiff(args);
+    if (answer && args.path === store.openNote) {
+      bufferTouched += 1;
+      if (answer.kind === "deleted") removedNote = args.path;
+    }
+    return answer;
+  },
+};
 const editorRef = ref<InstanceType<typeof CodeMirrorEditor> | null>(null);
 let unlistenIndexStatus: UnlistenFn | null = null;
 let unlistenVaultOpened: UnlistenFn | null = null;
@@ -298,9 +314,8 @@ async function showOpenNote(
     }
     if (seq !== openSeq) return null;
     if (unsaved) {
-      store.setMark(
-        `${escapeUntrusted(path)} is back, but your unsaved text could not be saved over what is there now: it is kept here`,
-      );
+      unsavedMark = `${escapeUntrusted(path)} is back, but your unsaved text could not be saved over what is there now: it is kept here`;
+      store.setMark(unsavedMark);
     } else {
       touched = bufferTouched;
       await readAgain();
@@ -382,6 +397,9 @@ async function installFile(file: FileContents, seq: number, afterDownload = fals
     if (seq === openSeq) store.setMark("not opened: the current note has changes that could not be saved yet");
     return null;
   }
+  // Loading saved whatever the buffer held.
+  if (store.marksText === unsavedMark) store.setMark("");
+  unsavedMark = null;
   // The editor holds this note now, whatever was opened meanwhile.
   store.setOpenBuffer(file.path, file.hash);
   missingNote.value = null;
@@ -1014,6 +1032,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
       <CodeMirrorEditor
         v-show="viewing === null && !noVault && !hydration.pane"
         ref="editorRef"
+        :ipc="editorIpc"
         :vault-id="store.vaultId"
         :vault-open="store.vaultOpen"
         :live-preview="livePreview"
