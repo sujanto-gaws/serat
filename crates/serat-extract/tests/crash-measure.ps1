@@ -20,7 +20,10 @@
 # report on the machine (ForceQueue, ConfigureArchive, BypassDataThrottling; put back
 # afterwards). It judges by report files and event 1001, not by event 1000, and prints one
 # line that begins "SHOWN" or "NOTHING SHOWN" for each way of crashing. Nothing is shown if
-# an unconfined crash leaves no report. -Part runs one part alone.
+# an unconfined crash leaves no report. It has arms with error mode 0x3 too. Where the first
+# unconfined crashes leave no report, a second try runs with the default consent set to "all
+# data" (Consent\DefaultConsent = 4), which is put back like the rest. -Part runs one part
+# alone.
 
 param([ValidateSet("all", "dumps", "reports")] [string] $Part = "all")
 
@@ -239,6 +242,18 @@ function Read-New-Events([datetime] $since, $ids, [string] $crash) {
     return @{ First = $first; Second = $second }
 }
 
+# Nothing left under mode 0x3 means the mode arrived and works. Something left says so only
+# if the probe is seen to have had it.
+function Test-Mode-Arrived($arm, [string] $kind, $read, [bool] $something) {
+    $arrived = $null -ne $read -and ($read -band 2) -eq 2
+    if (($arm.Mode -band 2) -and $something -and -not $arrived) {
+        Add-Problem "$($arm.Name), ${kind}: something was left, and the probe is not seen to have had the mode, so this shows nothing"
+    }
+    if (-not ($arm.Mode -band 2) -and $arrived) {
+        Add-Problem "$($arm.Name), ${kind}: the probe had SEM_NOGPFAULTERRORBOX, which this arm is without"
+    }
+}
+
 # One crash of one arm, and what it left. $seen and $ids hold what earlier crashes have
 # been given; a late event of one of them is printed as such and not counted again.
 function Measure-Crash($arm, [string] $kind, [string] $exe, [string] $dumpFolder, $seen, $ids) {
@@ -291,13 +306,7 @@ function Measure-Crash($arm, [string] $kind, [string] $exe, [string] $dumpFolder
     # Nothing left under mode 0x3 means the mode arrived and works. Something left says so
     # only if the probe is seen to have had it.
     $something = $dumps + $reports + $first -gt 0
-    $arrived = $null -ne $crash.Mode -and ($crash.Mode -band 2) -eq 2
-    if (($arm.Mode -band 2) -and $something -and -not $arrived) {
-        Add-Problem "$($arm.Name), ${kind}: something was left, and the probe is not seen to have had the mode, so this shows nothing"
-    }
-    if (-not ($arm.Mode -band 2) -and $arrived) {
-        Add-Problem "$($arm.Name), ${kind}: the probe had SEM_NOGPFAULTERRORBOX, which this arm is without"
-    }
+    Test-Mode-Arrived $arm $kind $crash.Mode $something
     return $left
 }
 
@@ -383,13 +392,15 @@ function Measure-Dumps([string] $exe) {
 # its data, and not held back for being like the last one.
 $reportSettings = [ordered]@{ ForceQueue = 1; ConfigureArchive = 2; BypassDataThrottling = 1 }
 
-# R4 runs only if R3 left something.
+# The controls first and last. R4 runs only if R3 left something.
 $reportArms = @(
-    @{ Id = "R1"; Name = "R1 control, unconfined"; Confined = "unconfined"; Excluded = $null; After = $null },
-    @{ Id = "R2"; Name = "R2 confined, not excluded"; Confined = "confined"; Excluded = $null; After = $null },
-    @{ Id = "R3"; Name = "R3 confined, name excluded for the current user"; Confined = "confined"; Excluded = "HKCU"; After = $null },
-    @{ Id = "R4"; Name = "R4 confined, name excluded for all users"; Confined = "confined"; Excluded = "HKLM"; After = "R3" },
-    @{ Id = "R5"; Name = "R5 control again, unconfined"; Confined = "unconfined"; Excluded = $null; After = $null }
+    @{ Id = "R1"; Name = "R1 control, unconfined"; Confined = "unconfined"; Mode = 0; Excluded = $null; After = $null },
+    @{ Id = "R2"; Name = "R2 confined, not excluded"; Confined = "confined"; Mode = 0; Excluded = $null; After = $null },
+    @{ Id = "R3"; Name = "R3 confined, name excluded for the current user"; Confined = "confined"; Mode = 0; Excluded = "HKCU"; After = $null },
+    @{ Id = "R4"; Name = "R4 confined, name excluded for all users"; Confined = "confined"; Mode = 0; Excluded = "HKLM"; After = "R3" },
+    @{ Id = "R6"; Name = "R6 confined, inherited mode 0x3"; Confined = "confined"; Mode = 3; Excluded = $null; After = $null },
+    @{ Id = "R7"; Name = "R7 unconfined, inherited mode 0x3"; Confined = "unconfined"; Mode = 3; Excluded = $null; After = $null },
+    @{ Id = "R5"; Name = "R5 control again, unconfined"; Confined = "unconfined"; Mode = 0; Excluded = $null; After = $null }
 )
 
 # As Test-File-Holds, looking into a report's cabinet.
@@ -451,12 +462,14 @@ function Measure-Report($arm, [string] $kind, [string] $exe) {
     }
     $events = Read-New-Events $since $ids "$($arm.Name), $kind"
     $mode = if ($null -eq $crash.Mode) { "not read" } else { "0x{0:x}" -f $crash.Mode }
+    $something = $reports -gt 0 -or $events.Second -gt 0 -or $holding -gt 0 -or $dumps -gt 0
+    Test-Mode-Arrived $arm $kind $crash.Mode $something
     $line = "LEFT $($arm.Name), ${kind}: $reports report files, $($events.Second) events 1001, $holding files with the marker, $dumps dumps outside a report, $others other new files ($($events.First) events 1000, which are not judged); error mode in the probe: $mode"
     Write-Host $line
     return @{
         Name = "$($arm.Name), $kind"; Line = $line; Marker = $marker; Holding = $holding
         Report = $reports -gt 0 -or $events.Second -gt 0
-        Left = $reports -gt 0 -or $events.Second -gt 0 -or $holding -gt 0 -or $dumps -gt 0
+        Left = $something
     }
 }
 
@@ -482,31 +495,103 @@ function Read-Late-Reports([datetime] $since, $results) {
     }
 }
 
-# What each way of crashing showed, one line for it.
-function Write-Shown($results) {
-    foreach ($kind in "abort", "overflow") {
-        $controls = @($results["R1|$kind"], $results["R5|$kind"])
-        if (@($controls | Where-Object { $_ -and $_.Report }).Count -ne 2) {
-            [void] $nothing.Add($kind)
-            Write-Host "NOTHING SHOWN, ${kind}: an unconfined crash left no report, so a confined one that leaves none says nothing"
+# Both controls of this way of crashing left a report.
+function Test-Controls($results, [string] $kind) {
+    return @(@($results["R1|$kind"], $results["R5|$kind"]) | Where-Object { $_ -and $_.Report }).Count -eq 2
+}
+
+# What each way of crashing showed in one try, one line for it.
+function Write-Shown($results, $kinds, [string] $try) {
+    foreach ($kind in $kinds) {
+        if (-not (Test-Controls $results $kind)) {
+            Write-Host "NOTHING SHOWN, ${kind}, ${try}: an unconfined crash left no report, so a confined one that leaves none says nothing"
             continue
         }
-        $said = foreach ($arm in $reportArms | Where-Object { $_.Id -match "R[234]" }) {
+        $said = foreach ($arm in $reportArms | Where-Object { $_.Id -notmatch "R[15]" }) {
             $result = $results["$($arm.Id)|$kind"]
             if ($result) { "$($arm.Name): $(if ($result.Left) { 'something left' } else { 'nothing left' })" }
+            elseif (-not $arm.After) { "$($arm.Name): not measured" }
         }
         $note = ""
         if ($results["R2|$kind"] -and -not $results["R2|$kind"].Left) {
-            $note = "; silent without an exclusion too, so this way of crashing does not test one"
+            $note = "; silent without an exclusion or a mode too, so confined, this way of crashing tests neither"
         }
-        if (@($controls | Where-Object { $_.Holding -gt 0 }).Count -eq 0) {
+        if (@(@($results["R1|$kind"], $results["R5|$kind"]) | Where-Object { $_.Holding -gt 0 }).Count -eq 0) {
             $note += "; the controls' reports hold no marker, so 'no marker' says nothing"
         }
         if ($results["R3|$kind"].Left -and -not $results["R4|$kind"]) {
             $note += "; R4 was not run: what R3 left came late, or R4 failed"
         }
-        Write-Host "SHOWN, ${kind}: $($said -join '; ')$note"
+        Write-Host "SHOWN, ${kind}, ${try}: $($said -join '; ')$note"
     }
+}
+
+# A registry value set for the reports part, remembering what was there, and whether its
+# key was.
+function Set-Kept([string] $path, [string] $name, [int] $value, $saved) {
+    $had = Test-Path $path
+    if (-not $had) { New-Item -Path $path -Force | Out-Null }
+    $was = (Get-Item -Path $path).GetValue($name)
+    [void] $saved.Add(@{ Path = $path; Name = $name; Was = $was; HadKey = $had })
+    New-ItemProperty -Path $path -Name $name -PropertyType DWord -Value $value -Force | Out-Null
+    Write-Host "$path $name = $value (was $(if ($null -eq $was) { 'not set' } else { $was }))"
+}
+
+function Restore-Kept($saved) {
+    foreach ($item in $saved) {
+        $path = $item.Path; $name = $item.Name
+        try {
+            if ($null -eq $item.Was) { Remove-ItemProperty -Path $path -Name $name -ErrorAction SilentlyContinue }
+            else { New-ItemProperty -Path $path -Name $name -PropertyType DWord -Value $item.Was -Force | Out-Null }
+            $now = (Get-Item -Path $path).GetValue($name)
+            if ("$now" -ne "$($item.Was)") { throw "it is $now" }
+            Write-Host "$name put back ($(if ($null -eq $now) { 'not set' } else { $now }))"
+            if (-not $item.HadKey) {
+                $key = Get-Item -Path $path
+                if ($key.ValueCount -eq 0 -and $key.SubKeyCount -eq 0) { Remove-Item -Path $path -Force }
+            }
+        } catch { Add-Problem "$name was not put back: $_" }
+    }
+}
+
+# One arm, for each of $kinds.
+function Measure-Report-Arm($arm, $kinds, [string] $exe, $results) {
+    $added = $false
+    try {
+        if ($arm.Excluded) { $added = $true; Add-Name-Exclusion $arm.Excluded }
+        Set-Mode $arm.Mode
+        if ((Get-Mode) -ne $arm.Mode) { throw "the error mode was not set" }
+        foreach ($kind in $kinds) {
+            $results["$($arm.Id)|$kind"] = Measure-Report $arm $kind $exe
+        }
+    } catch {
+        Add-Problem "$($arm.Name) was not measured: $_"
+    } finally {
+        Set-Mode 0
+        if ($added) { Remove-Name-Exclusion $arm.Excluded }
+    }
+}
+
+# Every arm for each of $kinds, under the settings as they are. With $giveUp, a way of
+# crashing whose first control left no report gets no other arm.
+function Measure-Try($kinds, [string] $exe, [bool] $giveUp) {
+    $results = @{}
+    $from = Get-Date
+    Measure-Report-Arm $reportArms[0] $kinds $exe $results
+    $going = @($kinds | Where-Object { -not $giveUp -or ($results["R1|$_"] -and $results["R1|$_"].Report) })
+    foreach ($arm in $reportArms | Select-Object -Skip 1) {
+        if ($going.Count -eq 0) { break }
+        if ($arm.After -and @($going | Where-Object { $results["$($arm.After)|$_"].Left }).Count -eq 0) {
+            Write-Host ""
+            Write-Host "$($arm.Name): not run, as $($arm.After) left nothing"
+            continue
+        }
+        Measure-Report-Arm $arm $going $exe $results
+    }
+    Read-Late-Reports $from $results
+    Write-Host ""
+    $results.Keys | Sort-Object | ForEach-Object { Write-Host $results[$_].Line }
+    return $results
 }
 
 function Measure-Reports([string] $exe) {
@@ -521,14 +606,15 @@ function Measure-Reports([string] $exe) {
     foreach ($path in $excludedKeys.Values) { if ($null -ne (Get-Excluded-Value $path)) { throw "probe.exe is excluded already in $path" } }
     $had = @{}
     foreach ($path in $excludedKeys.Values) { $had[$path] = Test-Path $path }
-    $saved = @{}
+    $saved = New-Object System.Collections.ArrayList
     $started = $false
-    $results = @{}
+    $tries = New-Object System.Collections.ArrayList
     try {
-        foreach ($name in $reportSettings.Keys) {
-            $saved[$name] = (Get-Item -Path $werRoot).GetValue($name)
-            New-ItemProperty -Path $werRoot -Name $name -PropertyType DWord -Value $reportSettings[$name] -Force | Out-Null
-            Write-Host "$name = $($reportSettings[$name]) (was $(if ($null -eq $saved[$name]) { 'not set' } else { $saved[$name] }))"
+        foreach ($name in $reportSettings.Keys) { Set-Kept $werRoot $name $reportSettings[$name] $saved }
+        foreach ($hive in "HKLM", "HKCU") {
+            $consent = if ($hive -eq "HKLM") { "$werRoot\Consent" } else { "HKCU:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\Consent" }
+            $value = if (Test-Path $consent) { (Get-Item -Path $consent).GetValue("DefaultConsent") }
+            Write-Host "$hive Consent\DefaultConsent: $(if ($null -eq $value) { 'not set' } else { $value })"
         }
         # Stopped until something asks for it: started, so that no crash waits on that.
         $service = Get-Service -Name WerSvc
@@ -537,37 +623,23 @@ function Measure-Reports([string] $exe) {
             $started = $true
             Start-Service -Name WerSvc
         }
-        $from = Get-Date
-        foreach ($arm in $reportArms) {
-            if ($arm.After -and @("abort", "overflow" | Where-Object { $results["$($arm.After)|$_"].Left }).Count -eq 0) {
-                Write-Host ""
-                Write-Host "$($arm.Name): not run, as $($arm.After) left nothing"
-                continue
-            }
-            $added = $false
-            try {
-                if ($arm.Excluded) { $added = $true; Add-Name-Exclusion $arm.Excluded }
-                Set-Mode 0
-                foreach ($kind in "abort", "overflow") {
-                    $results["$($arm.Id)|$kind"] = Measure-Report $arm $kind $exe
-                }
-            } catch {
-                Add-Problem "$($arm.Name) was not measured: $_"
-            } finally {
-                if ($added) { Remove-Name-Exclusion $arm.Excluded }
-            }
+        $all = "abort", "overflow"
+        Write-Host ""
+        Write-Host "#### try 1: consent as it is"
+        $first = Measure-Try $all $exe $true
+        [void] $tries.Add(@{ Name = "try 1"; Results = $first; Kinds = $all })
+        $missing = @($all | Where-Object { -not (Test-Controls $first $_) })
+        if ($missing.Count -gt 0) {
+            Write-Host ""
+            Write-Host "#### try 2, for $($missing -join ' and '): with the default consent `"all data`""
+            Set-Kept "$werRoot\Consent" "DefaultConsent" 4 $saved
+            $second = Measure-Try $missing $exe $false
+            [void] $tries.Add(@{ Name = "try 2 (consent 4)"; Results = $second; Kinds = $missing })
+            $missing = @($missing | Where-Object { -not (Test-Controls $second $_) })
         }
-        Read-Late-Reports $from $results
+        foreach ($kind in $missing) { [void] $nothing.Add($kind) }
     } finally {
-        foreach ($name in @($saved.Keys)) {
-            try {
-                if ($null -eq $saved[$name]) { Remove-ItemProperty -Path $werRoot -Name $name -ErrorAction SilentlyContinue }
-                else { New-ItemProperty -Path $werRoot -Name $name -PropertyType DWord -Value $saved[$name] -Force | Out-Null }
-                $now = (Get-Item -Path $werRoot).GetValue($name)
-                if ("$now" -ne "$($saved[$name])") { throw "it is $now" }
-                Write-Host "$name put back ($(if ($null -eq $now) { 'not set' } else { $now }))"
-            } catch { Add-Problem "$name was not put back: $_" }
-        }
+        Restore-Kept $saved
         foreach ($path in $had.Keys) {
             if (-not $had[$path] -and (Test-Path $path)) {
                 $key = Get-Item -Path $path
@@ -580,8 +652,7 @@ function Measure-Reports([string] $exe) {
     }
 
     Write-Host ""
-    $results.Keys | Sort-Object | ForEach-Object { Write-Host $results[$_].Line }
-    Write-Shown $results
+    foreach ($try in $tries) { Write-Shown $try.Results $try.Kinds $try.Name }
 }
 
 # ---- run

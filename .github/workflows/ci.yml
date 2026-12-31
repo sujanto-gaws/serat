@@ -175,7 +175,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     # A prompt nobody can answer, or a process that never ends, ends here.
-    timeout-minutes: 60
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -215,7 +215,7 @@ jobs:
       # leaves is read from the LEFT and SHOWN lines.
       - name: Windows extraction crash measure
         if: always() && runner.environment == 'github-hosted'
-        timeout-minutes: 40
+        timeout-minutes: 50
         shell: powershell
         env:
           CRASH_MEASURE: ${{ inputs.crash_measure }}
