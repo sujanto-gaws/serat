@@ -973,9 +973,9 @@ The first draft of the profile. The hosted run finds which lines are needed:
 
 **The worker proves it before `Hello`.** It cannot ask the system whether it is in a sandbox, because that call needs `unsafe`. So it tries, in this order:
 
-1. With the profile only: bind a TCP port on loopback, open `/private/etc/hosts` for reading, start `/usr/bin/true`. Each must fail with `PermissionDenied`. Success, or any other error, means unconfined. Without a sandbox all three succeed, so a supervisor that skipped it is found out.
+1. With the profile only: bind a TCP port on loopback, open `/private/etc/hosts` for reading, start `/usr/bin/true` with its own stdin, stdout and stderr. Each must fail with `EPERM`. Success, or any other error, means unconfined. Without a sandbox all three succeed, so a supervisor that skipped it is found out.
 2. Set the limits and read each back.
-3. With the limits: duplicate its own stdin, which must fail, and reserve the memory limit plus 64 MiB, which must fail. The profile governs neither, so this tests the limits alone.
+3. With the limits: duplicate its own stdin, which must fail with `EINVAL`, and reserve the memory limit plus 64 MiB, which must fail. The profile governs neither, so this tests the limits alone.
 
 Only then does it report `Enforcement::Os`. The bind and the open are attempts by our own code, before a byte of the document is there. The socket names need an entry in the allow-list of `no_network.rs`, for this one file.
 
@@ -1002,7 +1002,7 @@ Only then does it report `Enforcement::Os`. The bind and the open are attempts b
 **What macOS does not promise.**
 
 - The limit counts address space and not used memory, as on Linux.
-- **The system's allocator may have reserved address space before the limit is set, and may fill it afterwards without a new mapping.** So the real use can pass the limit by the size of that reservation. **Accepted overshoot: 512 MiB, so at most 1 GiB for each worker** at the default limit, measured with small allocations (probe 6). With up to four workers that is 4 GiB in the worst case, for four hostile documents at once.
+- **The system's allocator may have reserved address space before the limit is set, and may fill it afterwards without a new mapping.** So the real use can pass the limit by the size of that reservation. **Accepted overshoot: 512 MiB, so at most 1 GiB for each worker** at the default limit, measured with allocations of several sizes (probe 6). With up to four workers that is 4 GiB in the worst case, for four hostile documents at once.
 - The check sits on the usual way to new memory. Other calls that add memory were seen without it (*read*, not followed to the end). A worker that is already subverted may get past the limit. It then costs memory until the clock ends it, and nothing leaves the machine.
 
 **If the measured overshoot is larger, extraction stays off and it comes back here.** The candidates then are:
@@ -1037,9 +1037,9 @@ Only then does it report `Enforcement::Os`. The bind and the open are attempts b
 | one holds a part of the marker | A question for the owner: the package `signal-hook` (MIT or Apache-2.0; 0.4.7; not read). Its safe interface can turn an abort into an ordinary exit, for which the kernel makes no report. It is *unverified* that this also covers Rust's own handling of a stack overflow. Extraction stays off until it is answered. |
 | the unconfined control leaves no report | The run counts for nothing. |
 
-4. **A memory fault is a recorded risk.** It needs a flaw in a parser or in Rust, not only a hostile file. It can leave a report with register values, on the user's machine, outside the vault, and deleting `.serat/` does not remove it.
+4. **A memory fault: the owner's decision, open.** The owner has not been asked yet, and decides before a macOS release may extract (NFR-SEC-03). Such a fault needs a flaw in a parser or in Rust, not only a hostile file. It can leave a report with register values, on the user's machine, outside the vault, and deleting `.serat/` does not remove it. Probe 8 records what such a report holds, so that the owner decides on a finding and not on memory.
 
-**The requirement.** NFR-SEC-03's crash clause speaks of Windows alone. Proposed to product-analyst: *"On macOS, a crash of the process that reads a document, by a failed allocation or by a stack overflow, shall leave no crash report that holds any part of the document."*
+**The requirement.** NFR-SEC-03 has this clause since PRD v1.32. What "any piece" means in a test is in §7, probe 8: a shorter piece cannot be told from chance.
 
 ### 6. When it cannot be set up: off, with a reason
 
@@ -1054,23 +1054,94 @@ Only then does it report `Enforcement::Os`. The bind and the open are attempts b
 
 ### 7. The probes
 
-**The job is `macos-machine-checks` in `.github/workflows/ci.yml`, started only by `workflow_dispatch`,** beside `windows-machine-checks`. It runs once on an Apple-silicon and once on an Intel image, and prints the macOS version, the account, whether that account is an administrator and whether system integrity protection is on. Each probe has an unconfined control that must succeed. A probe without a working control counts for nothing. When all are green twice, probes 1 to 7 and 9 also run in the regular `ci` if a macOS machine is added there; that is the coordinator's decision, because of its cost.
+*Revised on 2026-12-31 after test-engineer's objections (task #445 builds these). What was ruled on each is under *Objections recorded*.*
+
+**The job is `macos-machine-checks` in `.github/workflows/ci.yml`, started only by `workflow_dispatch`,** beside `windows-machine-checks`. It runs once on an Apple-silicon and once on an Intel image, and prints the macOS version, the account, whether that account is an administrator and whether system integrity protection is on. When all are green twice, the probes that change nothing on the machine also run in the regular `ci` if a macOS machine is added there; that is the coordinator's decision, because of its cost.
+
+**What counts as an answer.** These rules hold for every probe:
+
+- **A refusal needs its named error,** by number, as the next table has it. Any other error is red, a missing file and a lost network included.
+- **The control does the same thing unconfined and must succeed, before and after the refused try.** Without both the probe counts for nothing, and that is red too, not skipped.
+- **A system tool in the worker's place gives no error number.** There the proof is **one rule**: the tool fails under the profile and works under the same profile with only the rule under test added. The reads it needs to start are added to both. So it is known to run, and known to be stopped by that rule and nothing else.
+- **A macOS that answers with another error than the table is a finding.** It is printed and comes back here. The table is not changed to make a run green.
+
+| Try | Profile alone | Limits alone | Both |
+|---|---|---|---|
+| make a socket, or bind or connect it | `EPERM` | `EMFILE` | either of the two |
+| open a file | `EPERM` | `EMFILE` | `EMFILE` |
+| look up a file's metadata; create a folder, rename, delete | `EPERM` | allowed | `EPERM` |
+| start a child | `EPERM` | `EAGAIN` | `EAGAIN` |
+| become another program by `exec` | `EPERM` | allowed | `EPERM` |
+| signal another process | `EPERM` | allowed | `EPERM` |
+| duplicate a descriptor | allowed | `EINVAL` | `EINVAL` |
+
+The column *Limits alone* and the order that *Both* follows are *read* in the kernel's source, but for "allowed", which is expected. **That the profile answers `EPERM` everywhere is *unverified*,** and so a question that the first run answers. "Allowed" is recorded and has no verdict. A child is started with the parent's own stdin, stdout and stderr: any other choice makes Rust open a file or a pipe first, whose refusal would be taken for the child's (*unverified*).
 
 | # | Probe | Must be |
 |---|---|---|
-| 1 | Network: loopback TCP and UDP, an outbound connection, a name lookup | refused; the listener hears nothing |
-| 2 | Network through another program: the same profile with `/usr/bin/curl` in the worker's place | no request reaches a listener on loopback; without the profile one does. `curl --version` must work under the profile, or the refusal says nothing; the reads it needs for that are added for this probe only |
-| 3 | Files: read one in the home folder, one in the temporary folder and `/private/etc/hosts`; look up a file's metadata; create, rename and delete | refused, and the files are unchanged |
-| 4 | Start a program; become one by `exec` | refused |
-| 5 | **Each barrier alone:** 1, 3 and 4 with the profile and no limits, and with the limits and no profile | the profile alone refuses all. The limits alone refuse sockets, opened files and children; what they let through is recorded |
-| 6 | Memory: one large allocation; many of 200 bytes, all written to; many of 1 MiB | the first is refused. The others end the process, and its peak use, as `/usr/bin/time -l` reports it, is at most the limit plus 512 MiB |
-| 7 | Clock: a worker that computes without end; the same after its supervisor is killed | killed at the deadline; ended by the CPU limit |
-| 8 | Crashes: a marker text is read, then a failed allocation, a stack overflow, an abort | §5. The search covers the marker as text and each register's value as bytes, in both byte orders. It waits up to 60 s for a report. Reports that the job made are deleted |
-| 9 | The chain: the process id before and after `sandbox-exec`; the open descriptors of a running worker, seen from outside with `lsof` while another thread opens files and pipes | the same id; stdin, stdout and stderr and nothing else |
-| 10 | The refusals of §6, one by one, and one line removed from the profile at a time | off with the right `detail`, and no worker left running; a line that is not needed is found |
-| 11 | One document of each format | the same blocks as on Linux |
+| 1 | **Network.** TCP and UDP to a listener on loopback; TCP to an address outside; a name lookup of a name that is not local | The first three: the named error, and the listener hears nothing. The lookup gives no error number, so the one-rule proof is used, with the network and the system services added. It says how macOS looks names up, which is a question here |
+| 2 | **Network through another program:** `/usr/bin/curl` in the worker's place, to a listener on loopback, with no proxy | one-rule proof with `network*`; without the rule no request arrives |
+| 3 | **Files.** Read a file made directly in the home folder (not in *Documents* or *Desktop*, which macOS guards for other reasons), the same one through `/System/Volumes/Data/Users/…`, one in the temporary folder, and `/private/etc/hosts`; look up their metadata; make a folder, rename and delete | the named error for each; afterwards the files have the same bytes and names |
+| 4 | **Programs.** Start `/usr/bin/true`; become it by `exec` | the named error for each |
+| 5 | **Each barrier alone:** 1, 3, 4 and 13 with the profile and no limits, and with the limits and no profile; and all with both | the three columns of the table |
+| 6 | **Memory** (below) | at most the limit plus 512 MiB, and an end by a failed allocation |
+| 7 | **The clock.** (a) A worker that computes without end, with a deadline of 5 s. (b) The same with no deadline and a CPU limit of 5 s. (c) As (b), and its supervisor is killed. (d) A waiting worker whose supervisor is killed | (a) ended by `SIGKILL`, 5 to 6 s after its start. (b) ended by `SIGXCPU`; the control without the limit is still running after three times as long. (c) gone within 60 s, checked by process id and start time, because nobody is left to read its signal. (d) gone within 2 s |
+| 8 | **Crash reports** (below) | §5 |
+| 9 | **The chain and leaked descriptors** (below) | the same process id; no foreign descriptor |
+| 10 | **The refusals of §6 and the profile's lines** (below) | off with the right `detail`, no process left; every line is needed |
+| 11 | **One document of each format,** and one cut short and one damaged | every message after `Hello` is byte for byte what the Linux job of the same commit gave. The time from start to `Hello` is recorded, the median of 20, with no verdict |
+| 12 | **System services** (below) | one-rule proof with `mach-lookup` |
+| 13 | **Signals and system values.** `SIGTERM` to a waiting process of the same account and to the supervisor; `sysctl kern.hostname` by `/usr/sbin/sysctl` in the worker's place | the signals: the named error, and both live on; the control ends such a process. `sysctl`: one-rule proof with that one name, and `hw.ncpu` is read without it, which shows that the tool runs |
 
-**Descriptors that leak.** Under Linux a worker cannot read a descriptor it was not meant to have. Under macOS it could, and neither barrier closes one. Rust marks what it opens so that it is not handed on, but macOS makes a pipe and marks it in two steps (*unverified*), so another thread's pipe can slip through. Probe 9 looks for that. If one is found, it blocks.
+**Probe 12: system services.** The limits do not touch them, so the profile alone keeps a worker from having a service use the network for it, or start a program for it. Three tools in the worker's place:
+
+- **A name lookup by a service:** `dscacheutil -q host -a name` with a name that is not local.
+- **A local question:** `scutil --dns`, and `pbpaste` as the spare.
+- **A program started by the system:** `launchctl submit` with a job that makes one file. This way may not pass `mach-lookup` at all, because every process has a connection to `launchd` from the start. Here the working arm is the profile `(allow default)`. Under ours the file must not appear within 10 s, while `launchctl help` works.
+
+Which of these tools speak to their service in the way that is tested is *unverified*, and the run answers it. **For each of the first two at least one tool must show the one-rule difference.** If none does, the probe is red, and another tool is looked for. If the file of the third appears, extraction stays off and it comes back here.
+
+**Probe 6: memory.**
+
+- **Sizes:** 200 bytes, 4 KiB, 64 KiB and 1 MiB, each repeated until one is refused. Every byte is written with random data, because macOS compresses memory. Also one block of half the limit, which must be given, and one of the limit plus 64 MiB, which must be refused.
+- **First arm: the allocations are asked for in the form that returns an error.** The program counts what it was given, its own lists included, says the number and ends normally. That is the end by a failed allocation, seen directly.
+- **Second arm: the ordinary form,** as a parser allocates, with 200 bytes and 1 MiB. It must end by `SIGABRT` with Rust's message about the failed allocation. An end by `SIGKILL`, by the clock or by the CPU limit is red.
+- **What is measured:** the program's own count, and the line `peak memory footprint` of `/usr/bin/time -l`, not `maximum resident set size`, which leaves out what was compressed. The tool prints both (*read*). That the footprint counts compressed memory is *unverified*, so it is checked: it must be at least 95 % of the program's own count, or it measures the wrong thing and the probe is red. The larger of the two is judged.
+- **The control** runs without the limit and stops by itself at 2 GiB. It must get there with each size, or the refusal above may have been the machine's.
+
+**Probe 8: crash reports.**
+
+- **The search is proved first, twice.** *On paper:* a real report of the control gets eight bytes of the marker written into one register value, once in each byte order, and once a piece of the marker as text; all three must be found. *For real:* an unconfined program computes with the marker in a loop and is ended from outside with `SIGSEGV`. In at most ten tries one report must show a part of the marker in a register. This also answers whether a report holds register values at all. If none does, §5 or the search is wrong, and it comes back here.
+- **What is searched for.** The marker is random and new for each crash: 64 bytes, all printable, held on the heap, on the stack and in the values computed with. A hit is **4 bytes in a row in a register value,** or **8 in a row anywhere else** in the report: in text, or in any number, decimal or hexadecimal, in both byte orders. Shorter pieces cannot be told from chance. A hit is tried again with a new marker; one that comes back within three tries is real, and one that does not is printed and has no verdict.
+- **Which crashes.** The failed allocation and the stack overflow, each confined, each five times. The order is: control, the five, control. **"No report" counts only if the control after them left one,** because macOS may stop writing reports after several (*unverified*). For the same reason each run uses a copy of the program under a new name, and reports are matched by that name and the process id.
+- **Where:** `DiagnosticReports` in the account's and in the machine's `Library/Logs`, with subfolders, and `/cores`. It waits up to 60 s for each. Reports that the job made are deleted, by name.
+- **For the owner's decision** (§5, point 4), without a verdict: the confined program is ended by `SIGSEGV` from outside while it holds the marker, ten times. The job says in how many reports a piece was found, how long it was and in which field.
+
+**Probe 9: the chain and leaked descriptors.** Under Linux a worker cannot read a descriptor it was not meant to have. Under macOS it could, and neither barrier closes one. Rust marks what it opens so that it is not handed on, but macOS makes a pipe and marks it in two steps (*unverified*), so another thread's pipe can slip through.
+
+- **The process id** that the supervisor started is the one that the worker reports.
+- **1,000 starts** through `sandbox-exec`, one after the other as the supervisor makes them, while four other threads open and close pipes, sockets and files without a pause. The profile here is `(allow default)`, because the started program lists its own descriptors in `/dev/fd`. The list must be stdin, stdout, stderr and the one that the listing itself uses.
+- **Control 1:** a descriptor that is handed on deliberately is seen.
+- **Control 2, for the timing:** the same run, but the other threads leave each pipe unmarked for 50 µs. At least one of 1,000 must show a foreign descriptor, or the test could not have hit the gap and is red.
+- **With the real profile,** `lsof` looks at 20 running workers from outside, and at one with a deliberate extra descriptor.
+- **What a green run says:** at 95 % confidence fewer than about 3 in 1,000 starts leak under this load. That is not a proof. **One leak blocks,** and it comes back here; the first answer to look at is a small starter process with a single thread.
+
+**Probe 10: the refusals and the profile's lines.** The step that builds the command takes the path of `sandbox-exec` and the profile as arguments, so a test can give others. There is no setting and no environment variable for it.
+
+| Refusal | How it is brought about |
+|---|---|
+| `sandbox-exec` is missing | a path that does not exist |
+| it does not start the worker | `/usr/bin/false` in its place |
+| it refuses the profile | a profile with a missing bracket |
+| the worker ends before `Hello` | `/usr/bin/true` as the worker; and a worker that is killed there |
+| an attempt succeeds | the real profile with one rule more, once for each of the three attempts; and `(allow default)` |
+| an attempt fails with the wrong error | the function that judges an answer is given success, `ENOENT`, `EACCES`, `EMFILE` and `EPERM`; only `EPERM` passes. This is a unit test and runs on every system |
+| a limit cannot be set | a shell sets the hard CPU limit to 5 s before the chain starts; the worker may not raise it (*read*) |
+| a limit was not set, or does not hold | the test program leaves out one limit at a time. Without `RLIMIT_NOFILE` or `RLIMIT_AS` the attempt afterwards must find it, and without any of the five the reading back must |
+
+Each ends with its own `detail`, and the started process is gone.
+
+**The lines.** Each `allow` line, and each path or name inside one, is taken out once. It is **needed** if a worker then does not reach `Hello`, or probe 11 or a deliberate abort gives another result. **A line that is needed on neither image makes the job fail,** until it is removed. If it is needed only on a macOS version that no hosted image has, a comment beside it names that version and who saw it.
 
 **What stays unproven without a real Mac.** One session has to show it, and who has such a Mac is not known:
 
@@ -1091,11 +1162,24 @@ Only then does it report `Enforcement::Os`. The bind and the open are attempts b
 
 ### Objections recorded for the amendment
 
-No teammate has read it yet; rust-core-dev and test-engineer owe that. The strongest objection is the architect's own: the main tool is deprecated and was judged by its source, its users and memory, without one run. The answer is that the second barrier does not use it, that the worker trusts neither until it has tried both, and that nothing ships before the probes pass.
+rust-core-dev has not read it yet and owes that. test-engineer read §7 on 2026-12-31, by reading alone, and objected that several probes could pass for the wrong reason. **All of it is accepted, with two changes:**
+
+| Objection | Ruling |
+|---|---|
+| "Refused" without the exact error lets a missing file or a lost network pass | Accepted. One table of errors for each barrier; the control runs before and after. A name lookup has no error number, so it gets the one-rule proof |
+| No probe for system services | Accepted: probe 12. Added to it: a program started through `launchd`, which may need no `mach-lookup` |
+| No probe for signals, an unnamed `sysctl`, or the home folder by its other path | Accepted: probe 13 and probe 3 |
+| Probe 6 can pass with memory far over | Accepted: random data, more sizes, a bounded control, the kind of end. *Changed:* `time -l` stays, because it prints the peak footprint as well; it is checked against the program's own count |
+| Probe 8 does not show that its search finds anything | Accepted: a planted value, a control afterwards, a least length. *Changed:* 4 bytes only in registers and 8 elsewhere, because 4 would be found by chance in a long report. Added: a real register value |
+| Probe 9 hardly ever meets the gap | Accepted: 1,000 starts under load, a deliberate leak, and a control for the timing |
+| Probe 10 has no verdict on lines and does not say how refusals are provoked | Accepted: both are stated |
+| Probe 7 does not look at the signal | Accepted |
+
+The strongest objection is the architect's own: the main tool is deprecated and was judged by its source, its users and memory, without one run. The answer is that the second barrier does not use it, that the worker trusts neither until it has tried both, and that nothing ships before the probes pass.
 
 ### Amendment tested against
 
-- **Read:** Apple's `xnu` (branch `main` on 2026-12-31: `kern_resource.c`, `kern_descrip.c`, `kern_fork.c`, `kern_exec.c`, `kern_exit.c`, `uipc_syscalls.c`, `vfs_syscalls.c`, `vm_map.c`, `kern_memorystatus.c`, `task.c`; and `kern_resource.c` of the versions 7195, 8019, 8792, 10002 and 11215); `taskpolicy` in `system_cmds` (`main`, and its manual page in seven older versions and in 1039, which is macOS 26.0's); the Swift package manager's `Sandbox.swift`; Chromium's `common.sb`; `rustix` 1.1.7; the crates.io entries of `libproc`, `signal-hook` and `birdcage`.
+- **Read:** `time.c` of Apple's `shell_cmds` (`main`); Apple's `xnu` (branch `main` on 2026-12-31: `kern_resource.c`, `kern_descrip.c`, `kern_fork.c`, `kern_exec.c`, `kern_exit.c`, `uipc_syscalls.c`, `vfs_syscalls.c`, `vm_map.c`, `kern_memorystatus.c`, `task.c`; and `kern_resource.c` of the versions 7195, 8019, 8792, 10002 and 11215); `taskpolicy` in `system_cmds` (`main`, and its manual page in seven older versions and in 1039, which is macOS 26.0's); the Swift package manager's `Sandbox.swift`; Chromium's `common.sb`; `rustix` 1.1.7; the crates.io entries of `libproc`, `signal-hook` and `birdcage`.
 - **This repository** at f515e8d: `process.rs`, `child.rs` and `windows.rs` of `serat-extract`, and `sandbox.rs` and `worker.rs` of `serat-extract-worker`.
 - **Not done:** nothing was compiled for macOS or run on it, no manual page of `sandbox-exec` could be read, and no workflow of this repository has a macOS job.
 
@@ -1103,12 +1187,12 @@ No teammate has read it yet; rust-core-dev and test-engineer owe that. The stron
 
 Three changes, in this order. Each cites #259, NFR-SEC-03 and this amendment. No package is added; `rustix` gets a macOS entry in `serat-extract-worker`.
 
-1. **The probe job, before any product code** (with test-engineer). `macos-machine-checks` with probes 1 to 6 and 8, using `serat-extract-spike` and the profile from a file, both limits and profile switchable by argument. It answers whether the profile starts a Rust program at all, what the smallest profile is, the overshoot and the crash reports. **Stop and come back here** if a forbidden line of §1 is needed, if probe 6 passes 512 MiB of overshoot, or if a report holds a part of the marker.
+1. **The probe job, before any product code** (with test-engineer). This is task #445. `macos-machine-checks` with probes 1 to 6, 8, 9, 12 and 13, part (b) of 7 and the lines of 10, using `serat-extract-spike` and the profile from a file, both limits and profile switchable by argument. The rules under *What counts as an answer* come first: a probe without its controls is not finished. Everything is safe Rust; `rustix` has `kill_process` and the call that unmarks a descriptor. It answers whether the profile starts a Rust program at all, what the smallest profile is, the overshoot and the crash reports. **Stop and come back here** if a forbidden line of §1 is needed; if the profile answers with another error than the table; if probe 6 passes 512 MiB of overshoot; if a report holds a piece of the marker; if a descriptor leaks; or if a tool of probe 12 reaches its service or gets a program started.
 2. **The confinement, behind `macos-workers`.**
    - `serat-extract/src/process.rs`: on macOS `start` builds the command of §1, and `limit_memory` does not refuse, because the worker sets the limit. The profile is a file beside it, taken in with `include_str!`. A worker that ends before `Hello` is `ConfinementUnavailable` with the exit code in the `detail`.
    - `serat-extract-worker`: a file for macOS under `src/sandbox/`, called by `confine`, which does §1's attempts and limits in that order. `Unconfined` gets the name of the step.
    - `tests/switch.rs` covers the new feature as it does `windows-workers`.
    - Linux and Windows behave as before.
-3. **The tests:** all probes of §7 against the real code, the digest of the profile, and one test for each refusal of §6 that asserts the `detail` and that no process is left.
+3. **The tests:** all probes of §7 against the real code, those of 7, 10 and 11 that the first change left out included, the digest of the profile, and one test for each refusal of §6 that asserts the `detail` and that no process is left.
 
 Done when the job is green on both images. The run numbers are then recorded here by the architect. The feature stays off.
