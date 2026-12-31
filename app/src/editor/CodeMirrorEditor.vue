@@ -196,6 +196,7 @@ function reportSave(started: EditorBuffer, outcome: SaveOutcome): void {
   if (started !== buffer) return; // dropped: says nothing about the open note; `reportIfLost` sees to its text
   if (outcome.kind === "saved") {
     blocked.value = false;
+    dropFalseConflict(started);
     void register(started);
   }
   emit("save-outcome", outcome);
@@ -305,6 +306,22 @@ watch(conflict, (c, was) => {
     if (comparing.value?.resolvable) comparing.value = null;
   }
 });
+
+/** Opens or replaces the conflict. One whose new hash is the buffer's base is none: the disk holds what the buffer
+ * is a patch against, so there is nothing to choose, and a choice made later would take older text (#456). */
+function raiseConflict(b: EditorBuffer, c: ExternalConflict): void {
+  if (c.newHash === b.baseHash) resumeAfterDiskMatches(b);
+  else conflict.value = c;
+}
+
+/** The same for a conflict already open when a save or a recreation moves the base under it. */
+function dropFalseConflict(b: EditorBuffer): void {
+  if (b === buffer && conflict.value?.newHash === b.baseHash) resumeAfterDiskMatches(b);
+}
+
+/** A choice could not read the file: said in the notice, which covers the status line. */
+const readFailed = ref(false);
+watch(conflict, () => (readFailed.value = false));
 
 /** A short status line that clears itself (confirmations, "disk matches again"). */
 function flashNotice(text: string): void {
@@ -503,7 +520,7 @@ async function requestFreshDiff(b: EditorBuffer, askAgain = true): Promise<boole
     // The newer state could not be asked for: the compare view must still say that there is one.
     const shown = comparing.value;
     if (shown?.resolvable && conflict.value && diskSeen.value !== null && diskSeen.value !== conflict.value.newHash) {
-      conflict.value = { change: null, newHash: diskSeen.value };
+      raiseConflict(b, { change: null, newHash: diskSeen.value });
     }
     return false;
   }
@@ -520,7 +537,7 @@ async function requestFreshDiff(b: EditorBuffer, askAgain = true): Promise<boole
   // Computed against the base we just sent, so it must match; if it somehow
   // does not, do not loop: treat as an unmergeable conflict.
   if (answer.base_hash !== b.baseHash) {
-    conflict.value = { change: null, newHash: answer.new_hash };
+    raiseConflict(b, { change: null, newHash: answer.new_hash });
     return true;
   }
   applyChange(b, answer);
@@ -537,7 +554,7 @@ function applyChange(b: EditorBuffer, change: Extract<ExternalChange, { kind: "c
   try {
     external = externalChangeSet(b.baseText, change.edits);
   } catch {
-    conflict.value = { change: null, newHash: change.new_hash }; // unusable positions: no merge on guessed coordinates
+    raiseConflict(b, { change: null, newHash: change.new_hash }); // unusable positions: no merge on guessed coordinates
     return;
   }
   const local = b.isDirty ? b.composedPending() : null;
@@ -558,8 +575,8 @@ function applyChange(b: EditorBuffer, change: Extract<ExternalChange, { kind: "c
       emit("external-merged", { path: b.path });
       break;
     case "conflict":
-      conflict.value = { change, newHash: change.new_hash };
       notice.value = null;
+      raiseConflict(b, { change, newHash: change.new_hash });
       return;
   }
   conflict.value = null;
@@ -579,12 +596,19 @@ async function diskTextFor(b: EditorBuffer, c: ExternalConflict): Promise<{ text
       /* fall through to a read */
     }
   }
-  const file = await props.ipc.readFile({ path: b.path });
-  if (frozen) return null; // the answer is dropped, and the conflict stays open
+  readFailed.value = false;
+  let file;
+  try {
+    file = await props.ipc.readFile({ path: b.path });
+  } catch {
+    if (b === buffer) readFailed.value = true;
+    return null;
+  }
+  if (frozen || b !== buffer) return null; // the answer is dropped, and the conflict stays open
   if (file.hash !== c.newHash) {
-    // The disk moved again while the notice was up: ask for a fresh diff.
-    conflict.value = null;
-    await requestFreshDiff(b);
+    // The disk moved again while the notice was up: ask for a fresh diff. The choice stays until that is answered.
+    raiseConflict(b, { change: null, newHash: file.hash });
+    if (conflict.value) await requestFreshDiff(b);
     return null;
   }
   return { text: file.text, hash: file.hash };
@@ -597,7 +621,9 @@ type DiskText = { text: string; hash: string };
 function reportedSince(seen: string | null, answered: string): boolean {
   const newest = diskSeen.value;
   if (newest === null || newest === seen || newest === answered) return false;
-  if (conflict.value && conflict.value.newHash !== newest) conflict.value = { change: null, newHash: newest };
+  if (buffer && conflict.value && conflict.value.newHash !== newest) {
+    raiseConflict(buffer, { change: null, newHash: newest });
+  }
   return true;
 }
 
@@ -621,11 +647,13 @@ async function keepMine(shown?: DiskText): Promise<boolean> {
       patches = await props.ipc.rebaseBuffer({ path: b.path, disk_hash: disk.hash, buffer: sent.toString() });
     } catch (error) {
       if (errorKind(error) === "stale_hash" && !frozen) {
-        // In the view the conflict stays, so that the view stays and takes the newer state (#434).
-        if (shown) diskSeen.value = (error as { current_hash: string }).current_hash;
-        else conflict.value = null;
-        await requestFreshDiff(b);
+        // The conflict stays, so that the choice does, and the view with it takes the newer state (#434, #456).
+        const current = (error as { current_hash: string }).current_hash;
+        if (shown) diskSeen.value = current;
+        else raiseConflict(b, { change: null, newHash: current });
+        if (conflict.value) await requestFreshDiff(b);
       } else if (shown) reportCompare("read-disk");
+      else readFailed.value = true;
       return false;
     }
     if (b !== buffer || !view || frozen) return false;
@@ -711,12 +739,13 @@ async function compareExternal(): Promise<void> {
   diskSeen.value = null;
   const c = await refreshConflict(b, c0);
   if (!c || b !== buffer || !view) return;
-  if (!reportedSince(null, c.newHash)) conflict.value = c;
-  else if (!conflict.value) return; // merged meanwhile: nothing left to compare
+  if (!reportedSince(null, c.newHash)) raiseConflict(b, c);
+  if (!conflict.value) return; // merged meanwhile, or the disk matches the base: nothing left to compare
   const seen = diskSeen.value;
   const disk = await diskTextFor(b, c);
   if (!disk || b !== buffer || !view) return;
   reportedSince(seen, disk.hash);
+  if (!conflict.value) return;
   const mine = view.state.doc.toString();
   emit("compare-external", { path: b.path, mine, disk: disk.text });
   comparing.value = { path: b.path, mine, disk: disk.text, hash: disk.hash, resolvable: true };
@@ -766,6 +795,7 @@ async function showNewer(): Promise<void> {
     if (b !== buffer || comparing.value !== shown || !view || frozen) return;
     // A newer change was reported while the file was read: what was read is shown, and stays the older text.
     const older = reportedSince(seen, file.hash);
+    if (comparing.value !== shown) return; // the newer report was of the last save: the view has closed
     if (!older) {
       // Not for the view from the *Not saved* line: a change that was merged under it also leaves the base at the
       // disk's text, and that view is there to show it.
@@ -800,6 +830,7 @@ async function recreateDeletedNote(): Promise<SaveOutcome | null> {
     // Unless a difference has moved the base meanwhile, the text sent is the base now.
     if (b.baseHash === base) b.recreated(text, written.hash, sent);
     if (b !== buffer) return { kind: "saved", written }; // dropped meanwhile: the open note is not touched
+    dropFalseConflict(b); // a difference answered before this reply may be of the very text just written (#456)
     // Reported gone again while it was written: stays deleted. If that was late news of the first time,
     // the next save finds the file there and lifts it.
     if (deletions === reported) liftDeletion();
@@ -1374,6 +1405,7 @@ async function loadNote(
       // one of these: it lifts the deletion itself, unless the note was reported gone while it ran.
       if (old === buffer && old.baseHash !== before && deletions === reported) liftDeletion();
       markDirty();
+      dropFalseConflict(old);
       if (token !== loadToken || !view) return false;
     } while (clean && (old.isDirty || recreations.get(old) !== recreation));
     // Written meanwhile: `text` may be older than what the file holds.
@@ -1563,6 +1595,7 @@ defineExpose({
       @keydown.esc.stop.prevent="minimised = true"
     >
       <span>This note changed on disk and your unsaved edits overlap the change. Nothing has been discarded.</span>
+      <span v-if="readFailed" data-testid="external-read-failed">Could not read the file on disk.</span>
       <button type="button" data-testid="keep-mine" @click="keepMine()">Keep mine</button>
       <button type="button" data-testid="take-theirs" @click="takeTheirs()">Take theirs</button>
       <button type="button" data-testid="compare" @click="compareExternal">Compare</button>
