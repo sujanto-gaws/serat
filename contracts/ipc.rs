@@ -440,6 +440,21 @@ pub struct IndexStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub not_local: Option<u32>,
+    // RULED, NOT BUILT (task #423; FR-VLT-04, FR-NAV-02, NFR-REL-01; architecture.md
+    // 3.1.2, *A change the index cannot store*):
+    //
+    //     /// Changes on disk have not reached the index for 10 s or more, or the index is
+    //     /// known to be damaged and could not be rebuilt. Search, backlinks and queries may
+    //     /// miss the newest changes. Says nothing about whether a note is saved. Present
+    //     /// only while `state` is `Ready`; sent again when it changes or ends.
+    //     #[serde(default, skip_serializing_if = "Option::is_none")]
+    //     #[ts(optional)]
+    //     pub behind: Option<IndexBehind>,
+    //
+    //     /// Why (architecture.md has the codes). All but `Other` end by themselves once
+    //     /// the cause does.
+    //     #[serde(rename_all = "snake_case")]
+    //     pub enum IndexBehind { Locked, DiskFull, ReadOnly, Other }
     /// How many notes the index holds by name only because Serat could not read them, or
     /// could not make sense of what it read ([`UnreadReason`]; task #402, US-05,
     /// FR-NAV-01, FR-VLT-01). Present only while `state` is `Ready` and the notes have
