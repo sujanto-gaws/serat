@@ -85,7 +85,7 @@ Serves: FR-VLT-04, NFR-REL-01, NFR-USE-02. Behaviour: architecture.md §3.4, *Tr
 | Heading, which names the panel | The strip's first part |
 | Only after a failed *Try again* | `Tried again, and the index still could not be opened.` |
 | Body | `Search, backlinks and query blocks are not working, because Serat could not open or build its index, a copy it makes from your notes.` |
-| What to do | `Another program may be holding the index, such as a virus scanner, a backup tool or a second Serat. Close it, or check that the vault folder is there and can be written to, and that the disk has room. Then try again.` |
+| What to do | `Another program may be holding the index, such as a virus scanner, a backup tool or a second Serat. Close it, or check that the vault folder is there and can be written to, and that the disk has room. Then try again. If the details ask you to open the vault again, do that instead.` |
 | The message, `text-secondary`, unaltered apart from the file-name rule of `screens/search-panel.md`, inside `<bdi>`, wrapping and selectable | `Details: <message>` |
 | Secondary button, at least 24px high | `Try again` |
 
@@ -106,12 +106,14 @@ It calls `retry_index` with the vault id, which starts the index again inside th
 
 ### Panes and query blocks
 
-Each takes its line from the index state as it is now, not from the reply it last had, so all three change at the press and again when the try ends.
+Each takes its line from the index state as it is now, not from the reply it last had, so all three change at the press, whenever the state or the reason for `Opening` changes, and again when the try ends. The lines hold for any open, not only for a try.
 
 | Index state | Search panel | Backlinks pane | Query block |
 |---|---|---|---|
 | `Unavailable` | `Search is off. See the status bar.` | `Backlinks are off. See the status bar.` | `Results are unavailable: search is off. See the status bar.` |
-| `Opening`, `Rebuilding` | `Building the index — search available shortly` | `Building the index — backlinks available shortly.` | As under *Query blocks*, the rows for an index opening or rebuilding |
+| `Opening` with `index_held_by_another_process` | `Waiting for another Serat session. See the status bar.` | The same as search | The same as search |
+| `Opening` with `previous_index_still_closing` | `Waiting for the previous session to finish. See the status bar.` | The same as search | The same as search |
+| `Opening` with no reason, `Rebuilding` | `Building the index — search available shortly` | `Building the index — backlinks available shortly.` | As under *Query blocks*, the rows for an index opening or rebuilding |
 | `Ready` | The waiting query runs | The list is read again | The block runs again |
 
 At `Ready` they refresh by themselves: no key, press or edit is needed.
@@ -268,7 +270,7 @@ Serves: FR-STR-07, FR-STR-10, NFR-PRF-05, NFR-USE-02 · US-11, US-12, US-13. Bas
 | Compile error, each | The same | The message, then `Line L, column C`, the quoted line, and the button `Edit query` |
 | Types updating, rows kept | error `types_updating` | `Types are updating. These rows are from before the change.` |
 | Types updating, no rows | The same | `Types are updating. The query runs again when the index changes.` |
-| Index opening | `index_unavailable`, state `opening` | `Results are not ready yet.` then the strip's opening text for the reason |
+| Index opening | `index_unavailable`, state `opening` | With no reason: `Results are not ready yet.` then the strip's opening text. With a reason: the line under *Panes and query blocks* |
 | Index rebuilding | state `rebuilding` | The reason phrase of *Rebuilding: one line per reason*, then `. Results appear when it finishes.` No done or total |
 | Index unavailable | state `unavailable` | `Results are unavailable: search is off. See the status bar.` |
 | Index read failed | state `ready` | `The index could not be read. The query runs again when the index changes.` |
