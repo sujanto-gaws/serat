@@ -160,7 +160,8 @@ const noteHit = (path: string, text: string, needle: string, ord: number): Searc
   mime: null,
   sidecar_path: null,
   snippet: needle,
-  block: {
+  location: {
+    kind: "note",
     block_id: 1,
     ord,
     heading_path: null,

@@ -372,7 +372,7 @@ pub(crate) fn infer_value(raw: &str) -> (FieldValue, Vec<String>) {
 
 /// Split a flow list's inside on commas that are not within quotes, trimming items and
 /// dropping empty ones. A quote only opens at the start of an item, as in YAML.
-fn split_flow(list: &str) -> Vec<&str> {
+pub(crate) fn split_flow(list: &str) -> Vec<&str> {
     let bytes = list.as_bytes();
     let mut items = Vec::new();
     let (mut start, mut at) = (0, 0);
