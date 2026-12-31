@@ -482,6 +482,11 @@ async function openListPanel(page: Page, p: ListPanel): Promise<void> {
   await page.getByTestId(p.button).click();
   await expect.poll(() => inside(page, p.panel, p.button), { message: p.panel }).toEqual([]);
   await expect(page.getByTestId(p.panel).locator(p.list)).toBeVisible();
+  // The rows are `content-visibility: auto`: until the frame after they arrive they are only their padding and
+  // border (9px for an online-only row), and a list measured then is shorter than it is.
+  const first = page.getByTestId(p.panel).locator(`${p.list} > li`).first();
+  await expect.poll(async () => (await first.boundingBox())!.height, { message: `${p.panel}: rows drawn` }).toBeGreaterThan(20);
+  await settled(page);
 }
 
 async function closeListPanel(page: Page, p: ListPanel): Promise<void> {
