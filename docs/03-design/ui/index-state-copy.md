@@ -24,11 +24,11 @@ Until #96, `Opening` lasted only the open check, 5–8 ms on a warm index, so "i
 | `{ kind: "opening" }` (no reason) | The open check is running. Normally milliseconds. | Nothing beyond "starting". It usually disappears before it is read. | `Opening index…` |
 | `{ kind: "opening", reason: "previous_index_still_closing" }` | A re-open of a vault whose earlier session is still finishing its index (#96). Can last a whole rebuild. | (1) Search, backlinks and views are waiting. (2) Why: the previous session of this vault is still finishing. (3) It will continue by itself. (4) Editing works. | `Finishing the previous session's index — search will start when it's done` |
 | `{ kind: "opening", reason: "index_held_by_another_process" }` | Another Serat session holds this vault's index lock (#154): a second window, a benchmark run still finishing, another open of the same vault in this process, or a lock a crashed process left that Windows has not yet released. The open retries every 2 s for up to 60 s (#155); after that the state becomes `Unavailable`. | (1) Search, backlinks and views are waiting. (2) Why: another Serat session is using this vault's index. (3) It will continue by itself when that session is done. (4) Editing works. | `Another Serat session is using this vault's index — search will start when it's free` |
-| any other | As today | `Ready`, `Unavailable` unchanged; `Rebuilding`: see *Rebuilding: one line per reason* | Unchanged |
+| any other | As today | `Ready` unchanged; `Unavailable`: see *Index unavailable*; `Rebuilding`: see *Rebuilding: one line per reason* | Unchanged |
 
 **Tooltip / accessible description** for the waiting state (on hover and as the status item's `aria-describedby`): `This vault was closed while its index was still being built. Serat finishes that first so two builds never write the same index. You can keep editing.`
 
-**Tooltip / accessible description for `index_held_by_another_process`:** `Only one Serat session can update a vault's index at a time. Serat keeps trying for a while and tells you if it cannot get it. You can keep editing.` After the retry bound the state becomes `Unavailable`, whose message is the Rust side's and is shown as written.
+**Tooltip / accessible description for `index_held_by_another_process`:** `Only one Serat session can update a vault's index at a time. Serat keeps trying for a while and tells you if it cannot get it. You can keep editing.` After the retry bound the state becomes `Unavailable` (see *Index unavailable*).
 
 **Announcement.** The strip's live region announces each waiting state once, politely, when it is entered. It also announces the following `Rebuilding`, `Ready` or `Unavailable` as usual. It does not re-announce while a state holds, and it does not announce the plain `Opening` that follows a cleared reason: that state lasts only until the open check's first state and would be noise.
 
@@ -69,6 +69,42 @@ Until #96, `Opening` lasted only the open check, 5–8 ms on a warm index, so "i
 - **Tooltip / accessible description** (the count appears only here; `problem` when N is 1): `When Serat last closed unexpectedly, its check of the search index found N problems, so it is rebuilding the index from your notes. Your notes are not affected. You can keep editing.`
 - **Announcement:** once, politely, in the same update that moves the strip to `Rebuilding`, as **one** utterance that replaces the `Rebuilding` announcement that update would otherwise queue: `Index check found problems. Rebuilding the index from your notes. You can keep editing.` Not repeated on progress events; nothing when the fact clears; the `Ready` or `Unavailable` that ends the rebuild is announced once, with its visible text.
 - Neutral colour (`text-secondary`), no icon alarm, no modal, no action: the rebuild is already running and there is nothing for the user to do.
+
+## Index unavailable (#394)
+
+Serves: FR-VLT-04, NFR-REL-01, NFR-USE-02. C-02: the index is a copy made from the notes, so losing it loses nothing of theirs.
+
+`IndexState::Unavailable` has several causes: another Serat session kept the index for the whole wait, another program holds an index file, the folder cannot be written or the disk is full, a rebuild failed, the index thread did not start. The wire carries only `message` and `path`, so the strip words them all alike and the panel gives the message. A message states the cause; it must not say the state lasts for the rest of the session, which *Try again* makes untrue.
+
+**In the strip** it takes the index state's place, in `text-secondary`, as one text button (`aria-expanded`): `Search is off; your notes are not affected`, then `What to do`, underlined. The first part is cut by ellipsis when room runs out; `What to do` is never cut. After a *Try again* that ended here, the first part is `Search is still off; your notes are not affected`.
+
+**The panel** is non-modal, built as the extraction panel is (components.md §5 chrome; `Esc`, focus leaving or a press outside closes it). It never opens by itself. In order:
+
+| Part | Words |
+|---|---|
+| Heading, which names the panel | The strip's first part |
+| Only after a failed *Try again* | `Tried again, and the index still could not be opened.` |
+| Body | `Search, backlinks and query blocks are not working, because Serat could not open or build its index, a copy it makes from your notes.` |
+| What to do | `Another program may be holding the index, such as a virus scanner, a backup tool or a second Serat. Close it, or check that the disk has room and the vault folder can be written to. Then try again.` |
+| The message, `text-secondary`, unaltered apart from the file-name rule of `screens/search-panel.md`, inside `<bdi>`, wrapping and selectable | `Details: <message>` |
+| Secondary button, at least 24px high | `Try again` |
+| Under the button, `text-secondary` | `Serat saves your note, then opens this vault again. Undo history starts afresh.` |
+
+### Try again
+
+It opens the same vault again, with no folder dialog. It is one press, never automatic, and may be pressed any number of times.
+
+- **Unsaved text.** It goes through the vault switch of architecture.md §3.1.1 item 6 (#390): the note is saved first, and the vault is not closed unless it is. There is no way past a refusal.
+- **Refused.** The refusal of `screens/editor.md`, *A refused vault switch* (#390), with `not tried again: <path> is not saved` as its line and `then try again` where the text under it says `then open the vault again`. The index item stays.
+- **Accepted.** The panel closes and focus goes to the editor. The strip shows the opening and rebuilding states as on any open. The note that was open is opened again.
+- **Fails again.** The item returns with the `still off` words and is announced again. The panel stays closed, because this can take a minute and the user may be typing. The mark is forgotten when the index is `Ready` or another vault is opened.
+- **The folder cannot be opened.** The vault stays open as it was, and the message is `could not open the vault: the folder is missing or cannot be read` (#393's words). The panel stays open.
+
+**Keyboard and screen reader.** `Tab` reaches the button in the index state's place, `Enter` or `Space` opens the panel, `Tab` goes to `Try again`, `Esc` returns to the button. Palette command `Try the search index again` (`vault.retry-index`), no default binding, always listed; unavailable: `Search is not off`. Entering the state is announced once, politely, with the strip's first part, whatever state came before.
+
+**Narrow.** Below `layout.breakpoint-compact` the item reads `Search off` alone, still the button, and is never cut. The messages give way first. The panel spans the window.
+
+**Elsewhere.** The search panel says `Search is off. See the status bar.` and the backlinks pane `Backlinks are off. See the status bar.` Both say `Building the index` today, which is untrue in this state.
 
 ## Extraction off or unavailable (#294, renderer #261)
 
@@ -224,7 +260,7 @@ Serves: FR-STR-07, FR-STR-10, NFR-PRF-05, NFR-USE-02 · US-11, US-12, US-13. Bas
 | Types updating, no rows | The same | `Types are updating. The query runs again when the index changes.` |
 | Index opening | `index_unavailable`, state `opening` | `Results are not ready yet.` then the strip's opening text for the reason |
 | Index rebuilding | state `rebuilding` | The reason phrase of *Rebuilding: one line per reason*, then `. Results appear when it finishes.` No done or total |
-| Index unavailable | state `unavailable` | `Results are unavailable: ` then the message as written |
+| Index unavailable | state `unavailable` | `Results are unavailable: search is off. See the status bar.` |
 | Index read failed | state `ready` | `The index could not be read. The query runs again when the index changes.` |
 | Anything else | Any other rejection | `The query could not be run.` |
 
