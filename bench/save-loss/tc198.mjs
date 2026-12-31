@@ -7,10 +7,11 @@
 //
 //   node bench/save-loss/tc198.mjs --app <serat> --driver <tauri-driver> [--native-driver <path>]
 //
-// The bound each trial is held to is 2 s plus its longest save. That is more lenient than the
-// criterion's words when no save was in progress at the kill, by no more than that save: the page
-// is read a few ms before the kill, so this script cannot say to the ms whether one had started.
-// The table prints the loss and the save in progress, so the strict figure can be read off it.
+// Each trial is held to 2 s, plus the time so far of a save in progress at the kill (none: zero),
+// plus 50 ms for what the script cannot measure: the page is read a few ms before the kill. A trial
+// with a save over 1 s cannot pass, because a slow or hung save would widen or hide the loss.
+// ("Plus the time of a save in progress" is the team's addition to the owner's 2 s and awaits the
+// owner's confirmation, PRD v1.27.) `--self-test` runs only the checks of these judging rules.
 //
 // The real binary and its real webview, driven over WebDriver (tauri-driver: WebKitWebDriver on
 // Linux, msedgedriver on Windows) on a temporary vault. No dependencies. On Linux it needs a
@@ -32,6 +33,8 @@ const APP = resolve(option("app", windows ? "target/release/serat.exe" : "target
 const DRIVER = option("driver", "tauri-driver");
 const NATIVE = option("native-driver", undefined);
 const ALLOWANCE_MS = 2000;
+const RESOLUTION_MS = 50;
+const MAX_SAVE_MS = 1000;
 /** A gap between keys this long would let the 1 s idle save run: the trial proves nothing. */
 const MAX_GAP_MS = 900;
 const CADENCE_MS = 100;
@@ -41,6 +44,50 @@ const HEAD = "# Typing\n\n";
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const token = (i) => `t${String(i).padStart(5, "0")} `;
+
+// --- the judging rules ---------------------------------------------------------------------------
+
+/** FAIL: the criterion is broken. INVALID: the trial cannot show that it holds. A loss beyond the
+ * bound or a torn file is a FAIL whatever else went wrong with the trial. */
+function judge(r) {
+  const bound = r.control ? 0 : ALLOWANCE_MS + (r.inProgressMs ?? 0) + RESOLUTION_MS;
+  const reasons = [];
+  if (!r.whole) reasons.push("torn or not a prefix");
+  if (r.whileFrozen === false) reasons.push("the file changed while frozen");
+  if (r.lossMs > bound) reasons.push("loss over the bound");
+  if (reasons.length) return { bound, verdict: "FAIL", reasons };
+  if (r.longestSaveMs > MAX_SAVE_MS) reasons.push(`a save over ${MAX_SAVE_MS} ms`);
+  if (r.maxGapMs > MAX_GAP_MS) reasons.push("a gap between keys long enough for the idle save");
+  if (!r.timed) reasons.push("not every token was timed in the page");
+  // The control must also show that a save is seen, or the save columns mean nothing.
+  if (r.control && r.saves === 0) reasons.push("no save seen");
+  return { bound, verdict: reasons.length ? "INVALID" : "pass", reasons };
+}
+
+const exitCode = (verdicts) => (verdicts.includes("FAIL") ? 1 : verdicts.includes("INVALID") ? 2 : 0);
+
+/** Invented trials the rules must judge as stated. */
+function selfTest() {
+  const good = { control: false, whole: true, whileFrozen: null, timed: true, maxGapMs: 150, saves: 3, longestSaveMs: 20, inProgressMs: undefined, lossMs: 1900 };
+  const cases = [
+    ["a good trial", {}, "pass"],
+    ["one slow early save must not widen the bound", { longestSaveMs: 3000, lossMs: 5000 }, "FAIL"],
+    ["a save that hangs must not let 12 s of loss pass", { longestSaveMs: 10000, inProgressMs: 10000, lossMs: 12000 }, "INVALID"],
+    ["a slow save cannot pass even with little lost", { longestSaveMs: 1500, lossMs: 100 }, "INVALID"],
+    ["10 ms over 2 s is within the resolution", { lossMs: 2010 }, "pass"],
+    ["51 ms over 2 s with no save running", { lossMs: 2051 }, "FAIL"],
+    ["a running save adds its time so far", { inProgressMs: 400, longestSaveMs: 400, lossMs: 2420 }, "pass"],
+    ["a torn file", { whole: false }, "FAIL"],
+    ["a file that changed while frozen", { whileFrozen: false }, "FAIL"],
+    ["a control that loses text after a pause", { control: true, lossMs: 300 }, "FAIL"],
+    ["a control that saw no save", { control: true, lossMs: 0, saves: 0 }, "INVALID"],
+    ["a key gap that lets the idle save run", { maxGapMs: 1200 }, "INVALID"],
+  ];
+  const wrong = cases.filter(([, change, want]) => judge({ ...good, ...change }).verdict !== want);
+  if (exitCode(["pass", "INVALID", "FAIL"]) !== 1 || exitCode(["pass", "INVALID"]) !== 2) wrong.push(["exit codes"]);
+  if (wrong.length) throw new Error(`the judging rules are wrong: ${wrong.map(([name]) => name).join("; ")}`);
+  return cases.length;
+}
 
 // --- processes: only descendants of the driver this script started ------------------------------
 
@@ -54,12 +101,15 @@ $nt = Add-Type -MemberDefinition $sig -Name Nt -Namespace Tc198 -PassThru
 while ($line = [Console]::In.ReadLine()) {
   $verb, $ids = $line.Split(' ')
   if ($verb -eq 'list') {
-    $all = Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId),$($_.ParentProcessId),$($_.Name)" }
+    $all = Get-CimInstance Win32_Process | Where-Object CreationDate | ForEach-Object { "$($_.ProcessId),$($_.ParentProcessId),$($_.Name),$([long]($_.CreationDate.ToFileTimeUtc() / 10000))" }
     [Console]::Out.WriteLine(($all -join ';'))
   } else {
-    foreach ($id in $ids) {
+    foreach ($entry in $ids) {
       try {
+        $id, $born = $entry.Split(':')
         $p = [System.Diagnostics.Process]::GetProcessById([int]$id)
+        # The id may have passed to another process: touch only the one that was listed.
+        if ([Math]::Abs([long]($p.StartTime.ToFileTimeUtc() / 10000) - [long]$born) -gt 100) { continue }
         if ($verb -eq 'suspend') { [void]$nt::NtSuspendProcess($p.Handle) } else { $p.Kill() }
       } catch {}
     }
@@ -83,43 +133,59 @@ while ($line = [Console]::In.ReadLine()) {
 async function processes() {
   if (windows) {
     return (await helper.ask("list")).split(";").map((row) => {
-      const [pid, ppid, name] = row.split(",");
-      return { pid: Number(pid), ppid: Number(ppid), name };
+      const [pid, ppid, name, born] = row.split(",");
+      return { pid: Number(pid), ppid: Number(ppid), name, born: Number(born) };
     });
   }
   return readdirSync("/proc")
     .filter((entry) => /^\d+$/.test(entry))
-    .flatMap((entry) => {
-      try {
-        const stat = readFileSync(`/proc/${entry}/stat`, "utf8");
-        const close = stat.lastIndexOf(")");
-        const rest = stat.slice(close + 2).split(" ");
-        return [{ pid: Number(entry), ppid: Number(rest[1]), name: stat.slice(stat.indexOf("(") + 1, close) }];
-      } catch {
-        return [];
-      }
-    });
+    .flatMap((entry) => stat(Number(entry)) ?? []);
 }
 
+/** One Linux process: its parent, its name and when it started (clock ticks after boot). */
+function stat(pid) {
+  try {
+    const text = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const close = text.lastIndexOf(")");
+    const rest = text.slice(close + 2).split(" ");
+    return { pid, ppid: Number(rest[1]), name: text.slice(text.indexOf("(") + 1, close), born: Number(rest[19]) };
+  } catch {
+    return undefined;
+  }
+}
+
+/** `root` and its descendants. A child is never older than its parent: an older process that names
+ * it as parent belongs to an earlier holder of that id and is not ours. */
 function below(all, root) {
   const found = [root];
-  for (let i = 0; i < found.length; i += 1) found.push(...all.filter((p) => p.ppid === found[i].pid));
+  for (let i = 0; i < found.length; i += 1) {
+    found.push(...all.filter((p) => p.ppid === found[i].pid && p.born >= found[i].born));
+  }
   return found;
+}
+
+/** The driver this script started and everything under it. */
+async function driverTree(driverPid) {
+  const all = await processes();
+  const root = all.find((p) => p.pid === driverPid);
+  return root ? below(all, root) : [];
 }
 
 /** The application and everything it started: what "every process of the application" means. */
 async function applicationOf(driverPid) {
-  const all = await processes();
-  const mine = below(all, { pid: driverPid, ppid: 0, name: "driver" });
+  const mine = await driverTree(driverPid);
   const name = basename(APP).slice(0, windows ? undefined : 15);
   const app = mine.find((p) => p.name === name);
   if (!app) throw new Error(`no ${name} below the driver: ${mine.map((p) => p.name).join(" ")}`);
-  return below(all, app);
+  return below(mine, app);
 }
 
 async function signal(tree, kind) {
-  if (windows) return void (await helper.ask(`${kind} ${tree.map((p) => p.pid).join(" ")}`));
-  for (const { pid } of tree) {
+  if (windows) {
+    return void (await helper.ask(`${kind} ${tree.map((p) => `${p.pid}:${p.born}`).join(" ")}`));
+  }
+  for (const { pid, born } of tree) {
+    if (stat(pid)?.born !== born) continue; // gone, or the id is another process's now
     try {
       process.kill(pid, kind === "suspend" ? "SIGSTOP" : "SIGKILL");
     } catch {
@@ -187,9 +253,12 @@ async function trial(plan) {
       XDG_CACHE_HOME: join(home, "cache"),
     },
   });
+  let noDriver;
+  driver.on("error", (error) => (noDriver = error));
   let tree = [];
   try {
     for (let i = 0; ; i += 1) {
+      if (noDriver) throw new Error(`the driver did not start: ${noDriver.message}`);
       try {
         await call("GET", "/status", undefined, 1000);
         break;
@@ -233,13 +302,11 @@ async function trial(plan) {
 
     /** `[sent, acknowledged]` of each token. */
     const sent = [];
-    let maxGap = 0;
     let written = statSync(note).mtimeMs;
     let landedAt;
     const start = Date.now();
     for (let i = 0; ; i += 1) {
       const before = Date.now();
-      if (i > 0) maxGap = Math.max(maxGap, before - sent[i - 1][0]);
       await keys(session, press(token(i)));
       sent.push([before, Date.now()]);
       const elapsed = Date.now() - start;
@@ -274,6 +341,9 @@ async function trial(plan) {
     await signal(tree, "kill");
     await sleep(500);
 
+    // The page's own key times, with the last gap up to the kill (not after a deliberate pause).
+    const times = plan.pause ? typedAt : [...typedAt, at];
+    const maxGap = Math.max(0, ...times.slice(1).map((t, i) => t - times[i]));
     const text = readFileSync(note, "utf8");
     const typed = sent.map((_, i) => token(i)).join("");
     const body = text.slice(HEAD.length);
@@ -300,7 +370,7 @@ async function trial(plan) {
     };
   } finally {
     await signal(tree, "kill");
-    for (const left of below(await processes(), { pid: driver.pid, ppid: 0 }).reverse()) await signal([left], "kill");
+    if (driver.pid) await signal((await driverTree(driver.pid)).reverse(), "kill");
     await sleep(300);
     rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
@@ -321,31 +391,42 @@ const PLANS = [
   { name: "freeze at 8.7 s, kill 4 s later", after: 8700, freeze: 4000 },
 ];
 
-if (windows) helper = startHelper();
-const results = [];
-let code = 0;
+let checked;
 try {
-  for (const plan of PLANS) results.push({ ...(await trial(plan)), control: plan.control === true });
-  console.log(`TC-198  platform=${process.platform}  bound=${ALLOWANCE_MS} ms plus the trial's longest save`);
+  checked = selfTest();
+} catch (error) {
+  console.error(error.message);
+  process.exit(2);
+}
+if (process.argv.includes("--self-test")) {
+  console.log(`TC-198 judging rules: ${checked} invented trials judged as stated`);
+  process.exit(0);
+}
+
+if (windows) helper = startHelper();
+const verdicts = [];
+let code = 2;
+try {
+  console.log(`TC-198  platform=${process.platform}  bound=${ALLOWANCE_MS} ms + save in progress at the kill + ${RESOLUTION_MS} ms`);
   console.log("| trial | typed ms | tokens | lost | oldest lost, ms before | bound ms | saves | longest save ms | save in progress at the kill, ms so far | max key gap ms | file | verdict |");
   console.log("|---|---|---|---|---|---|---|---|---|---|---|---|");
-  for (const r of results) {
-    // The control must also show that a save is seen, or the longest-save column means nothing.
-    const invalid = r.maxGapMs > MAX_GAP_MS || !r.timed || (r.control && r.saves === 0);
-    const limit = r.control ? 0 : ALLOWANCE_MS + r.longestSaveMs;
-    const broken = !r.whole || r.lossMs > limit || r.whileFrozen === false;
-    r.verdict = invalid ? "INVALID" : broken ? "FAIL" : "pass";
-    if (invalid || (r.control && broken)) code = 2;
-    else if (broken && code === 0) code = 1;
+  let processNames;
+  for (const plan of PLANS) {
+    const r = { ...(await trial(plan)), control: plan.control === true };
+    const { bound, verdict, reasons } = judge(r);
+    verdicts.push(verdict);
+    processNames = r.processes;
     console.log(
-      `| ${r.name} | ${r.typedMs} | ${r.tokens} | ${r.lost} | ${r.lossMs} | ${limit} | ${r.saves} | ${r.longestSaveMs} | ${r.inProgressMs ?? "none"} | ${r.maxGapMs} | ${r.whole ? "whole" : "TORN"} | ${r.verdict} |`,
+      `| ${r.name} | ${r.typedMs} | ${r.tokens} | ${r.lost} | ${r.lossMs} | ${bound} | ${r.saves} | ${r.longestSaveMs} | ${r.inProgressMs ?? "none"} | ${r.maxGapMs} | ${r.whole ? "whole" : "TORN"} | ${[verdict, ...reasons].join(": ")} |`,
     );
   }
-  console.log(`processes killed: ${results.at(-1).processes}`);
-  console.log(code === 0 ? "TC-198 PASS" : code === 1 ? "TC-198 FAIL" : "TC-198 NOT MEASURED");
+  console.log(`processes killed: ${processNames}`);
+  code = exitCode(verdicts);
 } catch (error) {
   console.error(error);
-  code = 2;
+  // A trial that could not be run does not undo a FAIL already seen.
+  code = verdicts.includes("FAIL") ? 1 : 2;
 }
+console.log(code === 0 ? "TC-198 PASS" : code === 1 ? "TC-198 FAIL" : "TC-198 NOT MEASURED");
 helper?.stop();
 process.exit(code);

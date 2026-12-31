@@ -1,10 +1,13 @@
 # TC-198 (NFR-REL-01, US-07; task #374): how much typing is lost when the built application is
 # killed, or frozen and then killed, while the typing never pauses. Started by hand only: it
-# drives a real window for about two minutes per platform. Owner: test-engineer.
+# drives a real window on a Windows runner for about two minutes. Owner: test-engineer.
 name: save-loss
 
 on:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always

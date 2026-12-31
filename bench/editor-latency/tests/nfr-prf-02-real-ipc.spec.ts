@@ -161,22 +161,26 @@ for (const arm of ["stub", "real"] as const) {
   });
 }
 
-// Task #374 (NFR-PRF-02, FR-NAV-08; ADR-0016, ADR-0019): typing with no pause at all, so that a save lands
+// TC-208, task #374 (NFR-PRF-02, FR-NAV-08; ADR-0016, ADR-0019): typing with no pause at all, so that a save lands
 // inside the measured keys only if the editor saves while typing, each commit's `index://changed` handed to
 // the page, and the backlinks pane reading a note with 679 inbound links ("open") or no note ("closed": the
 // shell restores nothing, so the pane stays idle; P1 has no command that hides it).
 const INBOUND = 679;
+/** A cadence types 500 keys for 50 s or more: about 25 saves at one every 2 s. Fewer than this and the
+ * arm did not measure typing with saves. */
+const MIN_SAVES = 15;
 const LINKERS = Object.fromEntries(
   Array.from({ length: INBOUND }, (_, i) => [`link-${String(i).padStart(3, "0")}.md`, `# Note ${i}\n\nThis paragraph of note ${i} points at [[bench]] and says a little more about why.\n`]),
 );
 
 for (const pane of ["open", "closed"] as const) {
-  test(`NFR-PRF-02 real-IPC saves while typing, backlinks pane ${pane}: >= 95% in the first frame`, async ({ page }) => {
+  test(`TC-208 NFR-PRF-02 real-IPC saves while typing, backlinks pane ${pane}: >= 95% in the first frame`, async ({ page }) => {
     test.setTimeout(900_000);
     const bridge = await startBridge(LINKERS);
     try {
       const rows: string[] = [];
       const verdicts: string[] = [];
+      const saved: number[] = [];
       let worst = 1;
       let opened = false;
       for (const [label, cadence] of cadences) {
@@ -220,16 +224,25 @@ for (const pane of ["open", "closed"] as const) {
           return { over: gaps.filter((g) => g > 1.5 * r).length, of: gaps.length, max: Math.max(...gaps) };
         }, { from: framesBefore, r: R });
         const count = (c: string) => (after[c]?.count ?? 0) - (before[c]?.count ?? 0);
-        const saves = count("save_patch");
+        const refused = count("save_patch.refused");
+        const saves = count("save_patch") - refused;
+        saved.push(saves);
+        // Everything typed must end up on disk, where it was typed.
+        const caret = LINES.slice(0, at).reduce((sum, l) => sum + l.length + 1, 0) + LINES[at].length;
+        const expected = TEXT.slice(0, caret) + "x".repeat(SUBJECT_KEYS) + TEXT.slice(caret);
+        await expect.poll(async () => (await invoke<{ text: string }>(bridge, "read_file", { path: NOTE })).text === expected, { message: "the note on disk holds the typed text", timeout: 15_000 }).toBe(true);
         if (saves > 1) expect(events, "the saves' index://changed reached the page").toBeGreaterThan(0);
         if (pane === "open" && events > 0) expect(count("backlinks"), "the pane re-read on the events").toBeGreaterThan(0);
         verdicts.push(summary.verdict);
         const on = percentOnTime(scores);
         worst = Math.min(worst, on);
-        rows.push(`${label}: saves=${saves}, events=${events}, backlinks reads=${count("backlinks")}; keys over budget ${scores.filter((s) => s.framesToPaint > 1).length}/${SUBJECT_KEYS} (${pct(on)} on time, p95 frames=${p95FramesToPaint(scores)}, worst ${Math.max(...scores.map((s) => s.framesToPaint))}); frames longer than 1.5R: ${longFrames.over}/${longFrames.of}, longest ${longFrames.max.toFixed(1)} ms (R=${R.toFixed(2)}); ${summary.verdict}`);
+        rows.push(`${label}: saves=${saves}, refused=${refused}, events=${events}, backlinks reads=${count("backlinks")}; keys over budget ${scores.filter((s) => s.framesToPaint > 1).length}/${SUBJECT_KEYS} (${pct(on)} on time, p95 frames=${p95FramesToPaint(scores)}, worst ${Math.max(...scores.map((s) => s.framesToPaint))}); frames longer than 1.5R: ${longFrames.over}/${longFrames.of}, longest ${longFrames.max.toFixed(1)} ms (R=${R.toFixed(2)}); ${summary.verdict}`);
         await subject.close();
       }
       console.log(`REAL-IPC ${SUBJECT_LABEL} [saves, pane ${pane}] n=${SUBJECT_KEYS} per cadence, load average ${os.loadavg().map((x) => x.toFixed(1)).join("/")} on ${os.cpus().length} CPUs: ${rows.join(" | ")}`);
+      // After the line above, so that a build that does not save while typing (the comparison) still prints its
+      // figures; before the frame verdicts, which would otherwise hide that nothing was saved.
+      expect(Math.min(...saved), `saves while typing, per cadence: ${saved.join(", ")}`).toBeGreaterThanOrEqual(MIN_SAVES);
       expect(verdicts, "every cadence must be PASS; INDETERMINATE is not a pass").toEqual(["PASS", "PASS"]);
       expect(worst).toBeGreaterThanOrEqual(SUBJECT_MIN_ON_TIME);
     } finally {

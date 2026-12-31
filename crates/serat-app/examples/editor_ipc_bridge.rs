@@ -285,6 +285,13 @@ fn serve(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.entry(command.to_owned()).or_default().push(ms);
+        // Refused saves are counted apart (task #374): a count of calls is not a count of saves.
+        if command == "save_patch" && result.get("__error").is_some() {
+            guard
+                .entry("save_patch.refused".to_owned())
+                .or_default()
+                .push(ms);
+        }
         // A refused save stops part-way; its partial phases would skew the table.
         if result.get("__error").is_none() {
             for (index, phase) in phases.iter().enumerate() {
