@@ -1292,7 +1292,7 @@ pub enum TypeCheck {
     /// (ADR-0021 decision 2). `warnings` can hold one `type_case`.
     Undeclared,
     /// Checked against the declaration in force, as far as the index could read both.
-    /// Two things give no warning of their own until task #379 (architecture.md, open
+    /// Three things give no warning of their own until task #379 (architecture.md, open
     /// design questions):
     ///
     /// * A frontmatter value the reader refuses, for example a map below the key, or a

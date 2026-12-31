@@ -17,7 +17,9 @@ use crate::ipc::{
 use crate::startup::Startup;
 use crate::state::AppState;
 
-const PROJECT_TYPE: &str = "---\ntype: type\nfields:\n  - name: status\n    type: text\n    required: true\n    values: [doing, done]\n    default: doing\n  - name: ratings\n    type: list\n    items: number\n---\n";
+const PROJECT_TYPE: &str = "---\ntype: type\nfields:\n  - name: status\n    type: text\n    required: true\n    values: [doing, done]\n    default: doing\n  - name: ratings\n    type: list\n    items: number\n  - name: due\n    type: date\n  - name: urgent\n    type: boolean\n---\n";
+// Its one entry is refused.
+const BROKEN_TYPE: &str = "---\ntype: type\nfields:\n  - name: to\n    type: link\n---\n";
 
 struct Open {
     state: AppState,
@@ -107,8 +109,12 @@ fn the_registry_and_a_checked_note_are_answered_in_the_contracts_terms() {
             "---\ntype: project\nstatus: later\nratings: [x]\n---\n",
         ),
         ("b.md", "---\ntype: project\n---\n"),
+        ("c.md", "---\ntype: project\nstatus: [doing, done]\n---\n"),
+        ("_types/broken.md", BROKEN_TYPE),
     ]);
-    let registry = serde_json::to_value(open.registry()).expect("json");
+    let mut registry = open.registry();
+    registry.types.retain(|t| t.name == "project");
+    let registry = serde_json::to_value(registry).expect("json");
     assert_eq!(
         registry,
         serde_json::json!({
@@ -117,6 +123,10 @@ fn the_registry_and_a_checked_note_are_answered_in_the_contracts_terms() {
                 { "name": "status", "kind": "text", "list": false, "required": true,
                   "values": ["doing", "done"], "default": ["doing"] },
                 { "name": "ratings", "kind": "number", "list": true, "required": false,
+                  "values": null, "default": null },
+                { "name": "due", "kind": "date", "list": false, "required": false,
+                  "values": null, "default": null },
+                { "name": "urgent", "kind": "boolean", "list": false, "required": false,
                   "values": null, "default": null },
             ]}],
         })
@@ -154,6 +164,19 @@ fn the_registry_and_a_checked_note_are_answered_in_the_contracts_terms() {
         [TypeWarning::Missing {
             field: "status".into()
         }]
+    );
+    assert_eq!(
+        open.warnings("c.md").warnings,
+        [TypeWarning::SeveralValues {
+            field: "status".into(),
+            count: 2,
+        }]
+    );
+    assert_eq!(
+        open.warnings("_types/broken.md").check,
+        TypeCheck::TypeNote {
+            problems: vec!["entry 1 refused: `link` is not a kind".into()]
+        }
     );
     let type_note = open.warnings("_types/project.md");
     assert_eq!(
