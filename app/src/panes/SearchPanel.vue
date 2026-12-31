@@ -14,9 +14,11 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { defaultPaneIpc, type PaneIpcAdapter } from "@/ipc/paneAdapter";
 import type { BlockLocation } from "@/ipc/generated/BlockLocation";
 import type { SearchHit } from "@/ipc/generated/SearchHit";
-import { APPROXIMATE_FILE, assetHitOf, placeText, type AssetHit } from "@/panes/hitPlace";
+import { APPROXIMATE_FILE, assetHitOf, blockOf, placeParts, type AssetHit, type PlacePart } from "@/panes/hitPlace";
 import { CASE_SENSITIVE_HINT, checkQuery, SECOND_FILTER_MESSAGE, UNBALANCED_QUOTE_MESSAGE } from "@/panes/searchQuery";
 import { folderOf, plainSnippet, splitSnippet, titleOf } from "@/panes/text";
+import { escapeProse, escapeUntrusted } from "@/refused/refusedText";
+import { extensionOf } from "@/viewers/assetKind";
 
 const PAGE = 50;
 
@@ -190,16 +192,16 @@ function removeFilter(): void {
 }
 
 function openHit(hit: SearchHit, newTab: boolean): void {
-  const block = hit.location?.kind === "note" ? hit.location : null;
+  const block = blockOf(hit);
   // A block in a sidecar is opened in the sidecar, where the text is; the row names the asset.
   const path = block ? (hit.sidecar_path ?? hit.path) : hit.path;
   emit("open", { path, block, asset: assetHitOf(hit), newTab });
 }
 
 /** Where in an asset the hit is; `null` for a note's own hit and for a property-only one. */
-function placeOf(hit: SearchHit): string | null {
-  if (hit.location?.kind === "asset") return placeText(hit.location);
-  return hit.location && hit.sidecar_path !== null ? "Metadata note" : null;
+function placeOf(hit: SearchHit): PlacePart[] | null {
+  if (hit.location?.kind === "asset") return placeParts({ ...hit.location, mime: hit.mime ?? null });
+  return hit.location && hit.sidecar_path !== null ? [{ text: "Metadata note", isolate: false }] : null;
 }
 
 function approximateText(hit: SearchHit): string | null {
@@ -207,13 +209,23 @@ function approximateText(hit: SearchHit): string | null {
   return hit.location?.kind === "asset" ? APPROXIMATE_FILE : "approximate \u2014 this note has changed since it was indexed";
 }
 
+function title(hit: SearchHit): string {
+  // A frontmatter title is prose; without one the row shows the file's name.
+  return hit.title?.trim() ? escapeProse(hit.title) : escapeUntrusted(titleOf(hit.path, null));
+}
+
+/** The format as the file's extension, never the MIME type (search-panel.md, *Hits in binaries*). */
+function formatLabel(path: string): string {
+  return escapeUntrusted(extensionOf(path).toUpperCase()) || "file";
+}
+
 function rowName(hit: SearchHit): string {
-  const place = placeOf(hit);
+  const place = placeOf(hit)?.map((part) => part.text).join("");
   const approximate = approximateText(hit);
   return (
-    titleOf(hit.path, hit.title) +
+    title(hit) +
     (place ? `, ${place}` : "") +
-    (hit.snippet ? `: ${plainSnippet(hit.snippet)}` : "") +
+    (hit.snippet ? `: ${escapeProse(plainSnippet(hit.snippet))}` : "") +
     (approximate ? `, ${approximate}` : "")
   );
 }
@@ -362,15 +374,22 @@ defineExpose({ input, run, focus });
             @click="moveTo(i); openHit(hit, false)"
           >
             <div class="serat-hit-head">
-              <span class="serat-hit-title">{{ titleOf(hit.path, hit.title) }}</span>
-              <span v-if="hit.kind === 'asset'" class="serat-hit-kind">{{ hit.mime ?? "file" }}</span>
-              <span class="serat-hit-folder">{{ folderOf(hit.path) }}</span>
+              <span class="serat-hit-title"><bdi>{{ title(hit) }}</bdi></span>
+              <span v-if="hit.kind === 'asset'" class="serat-hit-kind"><bdi>{{ formatLabel(hit.path) }}</bdi></span>
+              <span class="serat-hit-folder"><bdi>{{ escapeUntrusted(folderOf(hit.path)) }}</bdi></span>
             </div>
-            <div v-if="placeOf(hit)" class="serat-hit-place" data-testid="hit-place">{{ placeOf(hit) }}</div>
+            <div v-if="placeOf(hit)" class="serat-hit-place" data-testid="hit-place">
+              <template v-for="(part, k) in placeOf(hit)" :key="k"
+                ><bdi v-if="part.isolate">{{ part.text }}</bdi
+                ><template v-else>{{ part.text }}</template></template
+              >
+            </div>
             <div v-if="hit.snippet" class="serat-hit-snippet">
-              <template v-for="(seg, k) in splitSnippet(hit.snippet)" :key="k"
-                ><b v-if="seg.match">{{ seg.text }}</b
-                ><template v-else>{{ seg.text }}</template></template
+              <bdi
+                ><template v-for="(seg, k) in splitSnippet(hit.snippet)" :key="k"
+                  ><b v-if="seg.match">{{ escapeProse(seg.text) }}</b
+                  ><template v-else>{{ escapeProse(seg.text) }}</template></template
+                ></bdi
               >
             </div>
             <div v-else-if="view.filter" class="serat-hit-field">{{ view.filter.slice(1, -1).replace(':', ': ') }}</div>

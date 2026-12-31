@@ -12,10 +12,17 @@ import type { SearchHit } from "@/ipc/generated/SearchHit";
 const calls: Array<{ cmd: string; args: Record<string, unknown> }> = [];
 const notLocal = new Set<string>();
 let results: SearchHit[] = [];
-let pending: { path: string; resolve: (v: unknown) => void } | null = null;
+let pending: { path: string; resolve: (v: unknown) => void; reject: (e: unknown) => void } | null = null;
 let pages = 10;
 const rendered: number[] = [];
 let loads = 0;
+let missing = false;
+/** Holds the next `read_file` of a path (or the next `save_patch`) until released. */
+let holdRead: string | null = null;
+let releaseRead: () => void = () => {};
+let holdSave = false;
+let releaseSave: () => void = () => {};
+const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 const NOTE = "# Title\n\nfirst paragraph\n\nthe indemnity paragraph\n";
 
 vi.mock("@/viewers/pdfEngine", () => ({
@@ -39,8 +46,19 @@ vi.mock("@tauri-apps/api/core", () => ({
         return Promise.resolve({ kind: "ready", value: { kind: "hits", items: results } });
       case "read_file":
         if (notLocal.has(path)) return Promise.reject({ kind: "not_local", path });
+        if (holdRead === path) {
+          holdRead = null;
+          return new Promise((resolve) => (releaseRead = () => resolve({ path, text: NOTE, hash: "h" })));
+        }
         return Promise.resolve({ path, text: NOTE, hash: "h" });
+      case "save_patch":
+        return new Promise((resolve) => {
+          const done = () => resolve({ hash: "h2", mtime_ms: 1, bytes: 10 });
+          if (holdSave) releaseSave = done;
+          else done();
+        });
       case "asset_info":
+        if (missing) return Promise.reject({ kind: "not_found", path });
         return Promise.resolve({
           path,
           mime: path.endsWith(".pdf") ? "application/pdf" : "text/csv",
@@ -50,7 +68,7 @@ vi.mock("@tauri-apps/api/core", () => ({
           ...(notLocal.has(path) ? { local: false } : {}),
         });
       case "hydrate":
-        return new Promise((resolve) => (pending = { path, resolve }));
+        return new Promise((resolve, reject) => (pending = { path, resolve, reject }));
       default:
         return new Promise(() => {});
     }
@@ -129,6 +147,9 @@ beforeEach(() => {
   pages = 10;
   loads = 0;
   pending = null;
+  missing = false;
+  holdRead = null;
+  holdSave = false;
   vi.stubGlobal("requestAnimationFrame", () => 0);
 });
 afterEach(() => {
@@ -212,7 +233,7 @@ describe("App: opening a search hit", () => {
     [{ kind: "slide", slide: 3 }, "Slide 3"],
     [{ kind: "cells", sheet: "Q3", range: "A1:D50" }, "Sheet “Q3”, cells A1:D50"],
     [{ kind: "cells", sheet: null, range: "A1:D50" }, "Cells A1:D50"],
-    [{ kind: "section", section: 2 }, "Section 2"],
+    [{ kind: "section", section: 2 }, "Part 2"],
   ];
   it.each(cases)("a format with no viewer names the place and never opens in the editor: %o", async (locator, words) => {
     await start();
@@ -230,7 +251,7 @@ describe("App: opening a search hit", () => {
     await start();
     await search([inAsset("d/data.csv", { kind: "section", section: 1 })]);
     await open();
-    expect(find("viewer-hit-place").text()).toBe("Match in: Section 1");
+    expect(find("viewer-hit-place").text()).toBe("Match in: Part 1");
     expect(of("hydrate")).toHaveLength(0);
     expect(of("read_file")).toHaveLength(0);
   });
@@ -261,5 +282,178 @@ describe("App: opening a search hit", () => {
     expect(of("read_file").map((c) => c.args.path)).toEqual(["n.md"]);
     expect(editor().getText()).toBe(NOTE);
     expect(caret()).toBe(NOTE.indexOf("the indemnity"));
+  });
+
+  const settle = async () => {
+    for (let i = 0; i < 4; i += 1) await flushPromises();
+  };
+  const noteHit = (path: string): SearchHit => inAsset(path, null, { kind: "note", location: noteAt });
+  const csvHit = inAsset("d/data.csv", { kind: "cells", sheet: null, range: "A1:B2" });
+
+  it.each([["d/c.pdf", page(8)] as const, ["d/data.csv", { kind: "slide", slide: 1 } as const] as const])(
+    "a note that is read late does not take over a later hit in %s",
+    async (path, locator) => {
+      await start();
+      await search([noteHit("n.md"), inAsset(path, locator, {}, 2)]);
+      holdRead = "n.md";
+      await open(0);
+      await open(1);
+      releaseRead();
+      await settle();
+      expect(find("viewer-host").exists()).toBe(true);
+      expect(editor().getText()).toBe("");
+      expect(document.activeElement).toBe(find("viewer-host").element);
+    },
+  );
+
+  it("of two notes read out of order, the one chosen last is the one open", async () => {
+    await start();
+    await search([noteHit("slow.md"), noteHit("fast.md")]);
+    holdRead = "slow.md";
+    await open(0);
+    await open(1);
+    releaseRead();
+    await settle();
+    expect(of("note_opened").map((c) => c.args.path)).toEqual(["fast.md"]);
+  });
+
+  it("a later asset hit keeps the pane while the note before it is still being saved, and nothing is lost", async () => {
+    await start();
+    await search([noteHit("a.md"), noteHit("b.md"), csvHit]);
+    await open(0);
+    const view = editor().getView() as unknown as { dispatch(spec: object): void };
+    view.dispatch({ changes: { from: 0, insert: "edited " } });
+    holdSave = true;
+    await open(1); // b.md is read, and its load waits for a.md to be saved
+    await open(2);
+    releaseSave();
+    await settle();
+    expect(of("save_patch").map((c) => c.args.path)).toEqual(["a.md"]);
+    expect(find("viewer-host").exists()).toBe(true);
+    // The editor holds b.md, and the app knows it: going back to it reads nothing again.
+    const reads = of("read_file").length;
+    await open(1);
+    expect(find("viewer-host").exists()).toBe(false);
+    expect(of("read_file")).toHaveLength(reads);
+    expect(editor().getText()).toBe(NOTE);
+  });
+
+  it("does not report a failed save when a later note supersedes the one still loading", async () => {
+    await start();
+    await search([noteHit("a.md"), noteHit("b.md"), noteHit("c.md")]);
+    await open(0);
+    (editor().getView() as unknown as { dispatch(spec: object): void }).dispatch({ changes: { from: 0, insert: "edited " } });
+    holdSave = true;
+    await open(1);
+    await open(2);
+    releaseSave();
+    await settle();
+    expect(of("note_opened").map((c) => c.args.path)).toEqual(["a.md", "c.md"]);
+    expect(mark()).not.toContain("not opened");
+  });
+
+  it("takes the approximate message off the status strip at the next exact hit", async () => {
+    await start();
+    await search([inAsset("d/c.pdf", page(2), { changed_since_indexed: true }), inAsset("d/c.pdf", page(3), {}, 2), noteHit("n.md")]);
+    await open(0);
+    await open(1);
+    expect(mark()).not.toContain("approximate location");
+    await open(0);
+    await open(2);
+    expect(mark()).not.toContain("approximate location");
+  });
+
+  it("an asset row with a note location and no sidecar does not open the editor", async () => {
+    await start();
+    await search([inAsset("d/data.csv", null, { location: noteAt })]);
+    await open();
+    expect(of("read_file")).toHaveLength(0);
+    expect(find("viewer-unsupported").exists()).toBe(true);
+  });
+
+  it("tries a missing file again when its hit is clicked again", async () => {
+    await start();
+    await search([inAsset("d/c.pdf", page(4))]);
+    missing = true;
+    await open();
+    expect(find("viewer-missing").exists()).toBe(true);
+    missing = false;
+    await open();
+    expect(pageField()).toBe("4");
+  });
+
+  it("moves focus to the viewer for a property-only hit", async () => {
+    await start();
+    await search([inAsset("d/data.csv", null, { location: null, snippet: null })]);
+    await open();
+    expect(document.activeElement).toBe(find("viewer-host").element);
+  });
+
+  it("says an unreadable place without 'Match in', in the pane and its name", async () => {
+    await start();
+    await search([inAsset("d/data.csv", null)]);
+    await open();
+    expect(find("viewer-hit-place").text()).toBe("Place in the file not known");
+    expect(find("viewer-host").attributes("aria-label")).toBe("data.csv, place in the file not known");
+  });
+
+  it("escapes bidi controls in the pane's file name", async () => {
+    await start();
+    await search([inAsset("d/inv\u202Excod.csv", { kind: "section", section: 1 })]);
+    await open();
+    expect(find("viewer-name").text()).toBe("inv⟨U+202E⟩xcod.csv");
+    expect(find("viewer-host").attributes("aria-label")).toBe("inv⟨U+202E⟩xcod.csv, match in Part 1");
+  });
+
+  it("offers Download for an online-only file with no viewer, and returns to the same hit", async () => {
+    notLocal.add("d/a.docx");
+    await start();
+    await search([inAsset("d/a.docx", { kind: "section", section: 0 }, { mime: DOCX })]);
+    await open();
+    expect(find("viewer-online-only").text()).toBe("Stored online only");
+    expect(find("viewer-download").element.tagName).toBe("BUTTON");
+    expect(find("viewer-download").attributes("tabindex")).toBeUndefined();
+    expect(of("hydrate")).toHaveLength(0);
+    await find("viewer-download").trigger("click");
+    await settle();
+    expect(of("hydrate").map((c) => c.args)).toEqual([{ path: "d/a.docx" }]);
+    await arrive();
+    expect(find("viewer-hit-place").text()).toBe("Match in: Before the first heading");
+    expect(find("viewer-download").exists()).toBe(false);
+    expect(of("read_file")).toHaveLength(0);
+  });
+
+  it("returns to the same hit after Cancel and then Download", async () => {
+    notLocal.add("d/data.csv");
+    await start();
+    await search([csvHit]);
+    await open();
+    await find("viewer-download").trigger("click");
+    await settle();
+    const cancelled = pending!;
+    await find("online-only-cancel").trigger("click");
+    cancelled.reject({ kind: "not_local", path: "d/data.csv" });
+    await settle();
+    await find("online-only-download").trigger("click");
+    await settle();
+    await arrive();
+    expect(find("viewer-hit-place").text()).toBe("Match in: Cells A1:B2");
+    expect(of("read_file")).toHaveLength(0);
+  });
+
+  it("Download from the pane does not reach the editor while a later note is still being read", async () => {
+    notLocal.add("d/data.csv");
+    await start();
+    await search([csvHit, noteHit("n.md")]);
+    await open(0);
+    holdRead = "n.md";
+    await open(1);
+    await find("viewer-download").trigger("click");
+    await settle();
+    await arrive();
+    releaseRead();
+    await settle();
+    expect(find("viewer-hit-place").text()).toBe("Match in: Cells A1:B2");
+    expect(of("read_file").map((c) => c.args.path)).toEqual(["n.md"]);
   });
 });

@@ -38,3 +38,18 @@ export function escapeUntrusted(text: string): string {
   }
   return out;
 }
+
+// Search rows and the viewer pane: two rules, `escapeProse` for what a file says and `escapeUntrusted`
+// for what it is called (every control, format and line-separator character).
+// Callers also isolate each piece in a `<bdi>`, so right-to-left text cannot reorder its neighbours.
+
+// Overrides, embeddings, isolates and control characters; line breaks and tabs are part of prose.
+const PROSE_UNSAFE = /(?![\t\n\r])[\u202A-\u202E\u2066-\u2069\p{Cc}]/gu;
+
+/**
+ * Prose from a file (snippet, heading, sheet name, frontmatter title). The direction marks (LRM, RLM,
+ * ALM) and the zero-width joiner and non-joiner stay: Arabic, Hebrew and Persian text needs them.
+ */
+export function escapeProse(text: string): string {
+  return text.replace(PROSE_UNSAFE, (ch) => escapeUntrusted(ch));
+}

@@ -4,7 +4,8 @@
   `assetUrl` of the path to the image or PDF viewer. The sidecar's metadata is reached through
   "Edit metadata note", which opens `x.pdf.md` as an ordinary note in the editor (creating it
   when absent): this component never edits it. A search hit (`hit`) turns a PDF to its page;
-  for a format with no viewer the pane names the place (FR-NAV-08, FR-BIN-06).
+  for a format with no viewer the pane names the place (FR-NAV-08, FR-BIN-06), and an
+  online-only one offers Download, which opening it does not do (ADR-0018 Amendment 2).
 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
@@ -12,7 +13,8 @@ import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { assetUrl } from "@/editor/assetUrl";
 import { assetInfo, isIpcError, writeFile } from "@/ipc/client";
 import type { AssetInfo } from "@/ipc/generated/AssetInfo";
-import { hitPage, placeText, type AssetHit } from "@/panes/hitPlace";
+import { hitPage, placeParts, placeText, type AssetHit } from "@/panes/hitPlace";
+import { escapeUntrusted } from "@/refused/refusedText";
 
 import ImageViewer from "./ImageViewer.vue";
 import PdfViewer from "./PdfViewer.vue";
@@ -23,6 +25,8 @@ const props = defineProps<{ path: string; hit?: AssetHit | null; pdfLoader?: Pdf
 const emit = defineEmits<{
   (e: "open-note", path: string): void;
   (e: "reveal", path: string): void;
+  /** The Download button of an online-only file with no viewer. */
+  (e: "download", path: string, bytes: number): void;
   /** The file is online only. `restart`: it was freed under an open viewer, which is not an open (ADR-0018). */
   (e: "not-local", path: string, bytes: number, restart: boolean): void;
 }>();
@@ -39,9 +43,14 @@ const resumePage = ref(1);
 const changedNotice = ref(false);
 let noticeTimer: ReturnType<typeof setTimeout> | null = null;
 
-const name = computed(() => props.path.slice(props.path.lastIndexOf("/") + 1));
+const name = computed(() => escapeUntrusted(props.path.slice(props.path.lastIndexOf("/") + 1)));
 const kind = computed(() => openKind(props.path));
 const place = computed(() => (props.hit?.place ? placeText(props.hit.place) : null));
+const unreadable = computed(() => props.hit?.place?.locator === null);
+const paneName = computed(() => {
+  if (state.value !== "unsupported" || !place.value) return name.value;
+  return unreadable.value ? `${name.value}, place in the file not known` : `${name.value}, match in ${place.value}`;
+});
 const pdfRef = ref<InstanceType<typeof PdfViewer> | null>(null);
 
 function formatBytes(n: number): string {
@@ -121,7 +130,12 @@ watch(
       void load(path);
       return;
     }
-    // Another hit in the file already open. Before the PDF has arrived, `resumePage` carries it.
+    // Another hit in the file already open. A pane that failed tries the file again.
+    if (state.value === "missing" || state.value === "error") {
+      void load(path);
+      return;
+    }
+    // Before the PDF has arrived, `resumePage` carries the page.
     const page = hitPage(props.hit);
     if (page === null) return;
     resumePage.value = page;
@@ -159,11 +173,11 @@ async function editMetadata(): Promise<void> {
     ref="root"
     class="viewer-host"
     tabindex="-1"
-    :aria-label="state === 'unsupported' && place ? `${name}, match in ${place}` : name"
+    :aria-label="paneName"
     data-testid="viewer-host"
   >
     <header class="meta" data-testid="viewer-header">
-      <span class="name" data-testid="viewer-name">{{ name }}</span>
+      <span class="name" data-testid="viewer-name"><bdi>{{ name }}</bdi></span>
       <span v-if="info" class="mono info" data-testid="viewer-info"
         >{{ info.mime }} · {{ formatBytes(info.bytes) }}<template v-if="dims"> · {{ dims.w }}×{{ dims.h }}</template></span
       >
@@ -173,7 +187,7 @@ async function editMetadata(): Promise<void> {
       </button>
     </header>
     <div v-if="metaOpen && state !== 'missing'" class="sidecar" data-testid="viewer-sidecar">
-      <span v-if="info?.sidecar_path" class="mono" data-testid="viewer-sidecar-path">{{ info.sidecar_path }}</span>
+      <span v-if="info?.sidecar_path" class="mono" data-testid="viewer-sidecar-path"><bdi>{{ escapeUntrusted(info.sidecar_path) }}</bdi></span>
       <span v-else class="hint">No metadata note yet.</span>
       <button type="button" data-testid="viewer-edit-meta" :disabled="!info" @click="editMetadata">
         {{ info?.sidecar_path ? "Edit metadata note" : "Create metadata note" }}
@@ -195,7 +209,19 @@ async function editMetadata(): Promise<void> {
       <div v-else-if="state === 'unsupported'" class="status" data-testid="viewer-unsupported">
         <p>This file type can't be previewed.</p>
         <p v-if="info" class="mono micro">{{ info.mime }}</p>
-        <p v-if="place" class="place" data-testid="viewer-hit-place">Match in: {{ place }}</p>
+        <p v-if="hit?.place" class="place" data-testid="viewer-hit-place">
+          <template v-if="!unreadable">Match in: </template
+          ><template v-for="(part, k) in placeParts(hit.place)" :key="k"
+            ><bdi v-if="part.isolate">{{ part.text }}</bdi
+            ><template v-else>{{ part.text }}</template></template
+          >
+        </p>
+        <template v-if="info?.local === false">
+          <p data-testid="viewer-online-only">Stored online only</p>
+          <button type="button" class="download" data-testid="viewer-download" @click="emit('download', path, info.bytes)">
+            Download
+          </button>
+        </template>
       </div>
       <div v-else-if="state === 'too-large'" class="status" role="alert" data-testid="viewer-too-large">
         <p>This image couldn't be displayed</p>
@@ -237,6 +263,7 @@ async function editMetadata(): Promise<void> {
 .notice { margin: 0; padding: 0.25rem 0.75rem; color: var(--serat-text-secondary); font-size: 0.85rem; }
 .body { flex: 1; min-height: 0; }
 .place { color: var(--serat-text-primary); overflow-wrap: anywhere; }
+.download { min-height: 24px; }
 .status { padding: 2rem; text-align: center; color: var(--serat-text-secondary); }
 button { border: 1px solid var(--serat-border-hairline); background: transparent; color: var(--serat-text-primary); border-radius: 3px; padding: 0.1rem 0.6rem; cursor: pointer; }
 </style>
