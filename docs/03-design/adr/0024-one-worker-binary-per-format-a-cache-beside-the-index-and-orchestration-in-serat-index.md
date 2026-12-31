@@ -975,7 +975,7 @@ The first draft of the profile. The hosted run finds which lines are needed:
 
 1. With the profile only: bind a TCP port on loopback, open `/private/etc/hosts` for reading, start `/usr/bin/true` with its own stdin, stdout and stderr. Each must fail with `EPERM`. Success, or any other error, means unconfined. Without a sandbox all three succeed, so a supervisor that skipped it is found out.
 2. Set the limits and read each back.
-3. With the limits: duplicate its own stdin, which must fail with `EINVAL`, and reserve the memory limit plus 64 MiB, which must fail. The profile governs neither, so this tests the limits alone.
+3. With the limits: duplicate its own stdin with `fcntl(F_DUPFD_CLOEXEC)`, which is what Rust's `try_clone_to_owned` calls (*unverified* for macOS) and which must fail with `EINVAL`, and reserve the memory limit plus 64 MiB, which must fail. The profile governs neither, so this tests the limits alone.
 
 Only then does it report `Enforcement::Os`. The bind and the open are attempts by our own code, before a byte of the document is there. The socket names need an entry in the allow-list of `no_network.rs`, for this one file.
 
@@ -1073,9 +1073,10 @@ Only then does it report `Enforcement::Os`. The bind and the open are attempts b
 | start a child | `EPERM` | `EAGAIN` | `EAGAIN` |
 | become another program by `exec` | `EPERM` | allowed | `EPERM` |
 | signal another process | `EPERM` | allowed | `EPERM` |
-| duplicate a descriptor | allowed | `EINVAL` | `EINVAL` |
+| duplicate a descriptor with `F_DUPFD` or `F_DUPFD_CLOEXEC` | allowed | `EINVAL` | `EINVAL` |
+| the same with `dup(2)` | recorded | recorded | recorded |
 
-The column *Limits alone* and the order that *Both* follows are *read* in the kernel's source, but for "allowed", which is expected. **That the profile answers `EPERM` everywhere is *unverified*,** and so a question that the first run answers. "Allowed" is recorded and has no verdict. A child is started with the parent's own stdin, stdout and stderr: any other choice makes Rust open a file or a pipe first, whose refusal would be taken for the child's (*unverified*).
+The column *Limits alone* and the order that *Both* follows are *read* in the kernel's source, but for "allowed", which is expected. **That the profile answers `EPERM` everywhere is *unverified*,** and so a question that the first run answers. "Allowed" is recorded and has no verdict. **`dup(2)` is recorded too and not judged:** it probably answers `EMFILE`, as a new socket does, but that is from memory. The Mac run shows it, and the row is then filled in here. The worker's own check does not use it. A child is started with the parent's own stdin, stdout and stderr: any other choice makes Rust open a file or a pipe first, whose refusal would be taken for the child's (*unverified*).
 
 | # | Probe | Must be |
 |---|---|---|
