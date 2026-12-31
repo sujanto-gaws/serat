@@ -1,6 +1,6 @@
 # Screen: Search panel — snippet, jump-to-location, one [key:value] filter
 
-Serves: FR-NAV-02 (this spec covers notes; hits in binaries, FR-NAV-08, are ruled in architecture.md §4.5 *Ruling (task #363)* and their row is specified with #364) · US-05
+Serves: FR-NAV-02, FR-NAV-08, FR-BIN-05, FR-BIN-06, FR-BIN-19 · US-05, US-20
 Design basis: architecture.md §4.5 (R1 search, R3 property lookup, R1+R3)
 
 ## Layout
@@ -35,11 +35,37 @@ A docked panel (not an overlay like the switcher/palette — search results are 
 - **Filter-only search** (a `[key:value]` term with no free text — pure R3): rows show the matching notes/assets with no snippet (there's no text match to excerpt) — instead a small `mono`/`micro` line showing the matched field and value, e.g. `type: project`.
 - **A sidecar hit is returned as its asset** (architecture.md §4.5): the row shows the asset's name and format glyph, not the `.md` sidecar's filename — consistent with the tree's folding rule, so the two surfaces don't disagree about what a paired asset "is." **A free-text match inside a sidecar opens the sidecar at that block** (`SearchHit::location` is `note` and `sidecar_path` is set), because the matched text is there; a property-only hit opens the asset.
 
+## Hits in binaries (FR-NAV-08; architecture.md §4.5 *Ruling (task #363)*)
+
+Notes and binaries share one ranked list. A binary's row has, top to bottom: the file's name and format, the **place**, the snippet, and the approximate line if it applies. The format is the file's extension in capitals (`PDF`, `DOCX`, `CSV`), or `file` if it has none, and never the MIME type. The place is `ui` 11px `--serat-text-secondary` and wraps.
+
+| Locator | Place |
+|---|---|
+| PDF page | `Page 4` |
+| PPTX slide | `Slide 3` |
+| XLSX cells | `Sheet “Q3”, cells A1:D50` |
+| CSV cells | `Cells A1:D50` |
+| DOCX section 1 or more | `Section 2` |
+| DOCX section 0 | `Before the first heading` |
+| EML part 1 | `Message` |
+| EML part 2 or more | `Part 3` |
+| EPUB section, or a section of an unrecognised format | `Part 2` |
+| Unreadable locator | `Place in the file not known` |
+
+- **Section and part.** The contract's one `section` means three things, so the word is chosen from `SearchHit::mime`. "Section" is wrong for an EPUB and an email (ADR-0024 Amendment 7 ruling 1 and Amendment 8 ruling 1).
+- **Cells** are the rows that hold the match, not the matching cell. The wording claims no more than that.
+- **Heading path.** When there is one it follows the place: `Section 2 · Payment terms`.
+- **Untrusted text (T-09).** Sheet name, range and heading path are each cut to 120 characters (code points) with `…`, and then control, format (including bidi) and line-separator characters are shown as `⟨U+202E⟩`. The cut comes first, so an escape is never cut in half.
+- **A property-only hit** has no place and no snippet.
+- **A sidecar's row** whose match is in the metadata note carries `Metadata note` where the place goes. The asset's own match, if any, is a second row.
+
 ## Jump-to-location
 
 - Clicking a result opens the source note (or, for a sidecar/asset hit, the binary viewer) with the cursor/viewport placed at the matched block, using the same byte-range → `{line, col}` mapping the editor's save path uses (ADR-0016's function), so this is never a second, divergent notion of "where."
 - **Approximate location**: when the note's hash has changed since it was indexed (edited since, not yet reindexed), the block is found by its `ord` instead of its byte range, and the jump lands at the block's current position with a small `text-secondary` note beneath the result row (required information about the reliability of what's about to happen on click, so it gets the higher-contrast token, not `text-tertiary`): "approximate — this note has changed since it was indexed." This is stated on the result itself, before the click, not as a surprise after navigating — the design decision in §4.5 is "never a wrong line presented as exact," and the UI honours that by never hiding the distinction.
   - **Where the row learns it (task #79's ruling, architecture.md §4.5):** from `SearchHit::changed_since_indexed`. `true` shows the note on the row; `false` or absent shows none. It is a hint computed from the file's mtime and size, so the click still checks the hash: a row without the note whose hash turns out to differ still lands by `ord`, and then the same sentence appears in the status strip, as it does today. A row with the note whose hash matches jumps exactly and shows nothing further. Until serat-app fills the field it is always absent, and the status-strip message is the only marker.
+- **A binary's row** reads "approximate — this file has changed since it was indexed". If the hit has a place, opening it also puts "approximate location — this file has changed since it was indexed" in the status strip.
+- **Focus.** Opening any hit in a binary, including a property-only one, moves focus to the viewer pane, so that its name and place are announced and its keys work. The panel stays open, and `⌘` `⇧` `F` returns to it. A PDF opens at the hit's page, or at its last page if it is now shorter; an unreadable locator opens page 1. The other formats are in `binary-viewers.md`, *Arriving from a search hit*.
 
 ## States
 
