@@ -192,6 +192,7 @@ fn tc_195_overdue_tasks_from_thirty_notes() {
 /// query is run, then matching PDFs are returned." Both ends of the range are in.
 #[test]
 fn tc_196_a_date_range_over_typed_pdfs() {
+    // Only PDFs are typed here, so this does not show that other typed files are excluded.
     let mut files = vec![type_note("contract", "  - name: expires\n    type: date\n")];
     let mut pdf = |name: &str, sidecar: Option<&str>| {
         files.push(file(format!("files/{name}.pdf"), "%PDF-1.4\n"));
