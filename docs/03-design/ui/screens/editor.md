@@ -27,9 +27,39 @@ Two editor modes, one document, one command registry (architecture.md §9.3: "ed
 - **Reveal rule** (FR-EDT-02): a line is shown "raw" — markers visible and editable — only while the selection intersects it. Raw means the markers: they take `mono-source` styling in `text-secondary`, and the text between them keeps its rendered face, so the caret never sees a line change typeface under it (Live-preview typography, below). Leaving the line hides the markers again **within one frame** (the acceptance criterion, literally: architecture.md §9.3's frame-budget discipline applies here too — no debounce on reveal/hide).
 - Cursor entering a bold span: `**` appears in the same frame, with no fade. This replaces an earlier 120ms fade: FR-EDT-02's criterion is one frame, and CodeMirror recreates the marker spans on edits, so an entry animation would replay on every keystroke typed on the line.
 - Block widgets (tables, embeds, callouts) are inert until clicked/selected; clicking one line inside a table reveals that line's raw `|` syntax the same way, the rest of the table stays rendered.
-- **Image embeds** (`![[image.png]]`, `![[image.png|300]]`) render as a plain `<img>` element whose `src` is the `serat-asset://` URL for that path (ADR-0017), and nothing else: never `<object>`, `<iframe>`, inline SVG markup, or the sanitised HTML string inserted via `v-html`/`innerHTML`. This applies identically to the split-preview pane and to any embed nested inside another note's render — see components.md §3/§4 for the rendering rule stated once, generally, so it doesn't need re-deriving per surface.
+- **Pictures** (`![[image.png]]`, `![[image.png|300]]` and `![alt](image.png)`; *Pictures*, below) render as a plain `<img>` element whose `src` is the `serat-asset://` URL for that path (ADR-0017), and nothing else: never `<object>`, `<iframe>`, inline SVG markup, or the sanitised HTML string inserted via `v-html`/`innerHTML`. This applies identically to the split-preview pane and to any embed nested inside another note's render — see components.md §3/§4 for the rendering rule stated once, generally, so it doesn't need re-deriving per surface.
 - Obsidian syntax Serat doesn't render (Dataview blocks, plugin fences) shows as plain `mono-source` text with a thin left rule in `text-tertiary` and a small inline label "not rendered by Serat" the first time it's seen per session (dismissible), never rewritten (C-01).
 - **External `http(s)://` links** render the same as a resolved wikilink visually (`text-link`, a quiet underline at rest that goes solid on hover/focus, as Live-preview typography specifies) but never navigate the app window on click, hover or hover-adjacent movement. Hovering shows the full URL in a tooltip (so the destination is known before committing to it — the same reasoning as a normal browser's status-bar preview). Only an explicit act opens it (*Following a link*, below) — and it opens in the **system default browser**, via the shell-open command, never inside the webview. Nothing about an external link is prefetched, resolved or fetched by Serat at render time (NFR-SEC-01: the app makes no network request the user didn't directly cause) — this holds identically in live preview, split preview and inside embeds.
+
+### Pictures (#459; FR-EDT-02, FR-EDT-10, NFR-USE-02, NFR-SEC-01, US-02)
+
+**Not built** for `![alt](address)`. Which file an address names, and what counts as outside the vault: architecture.md §9.3, *Pictures written `![alt](address)`*. This section is what the person sees and hears, in live preview and in the split preview, and it is one treatment for both spellings.
+
+**A drawn picture** stands where its source stood, in the line, `max-width: 100%`, `height: auto`, no radius, frame or caption. A width is read from `![[image.png|300]]` only; `![a|300](x.png)` keeps all of `a|300` as its alt text. A picture inside a link stays part of the link, and following it does what following the link's words does.
+
+**What a screen reader hears.** The picture's `alt` is the alt text as the Markdown reader gives it, without markers, set as text. With none (`![](x.png)`), and for `![[…]]` without one of its own, it is what `![[…]]` uses today: the target, or for `![](…)` the file's name. It is never empty: an author who wrote no alt text has not said that the picture is decoration. A picture is no tab stop, and neither it nor a mark is a live region.
+
+**A picture that is not drawn leaves a mark,** plain text in the line, `text-secondary`, in the size of the text around it, breaking anywhere so that a long address never widens the column. It is not a link or a button, has no icon and no error colour, and is read in its place in the sentence. `…` is the alt text, or else the address as written, cut after 120 characters and escaped as untrusted text.
+
+| Why | Mark |
+|---|---|
+| The address is on the web (`http:`, `https:`, or it starts with `//`) | `[web image, never downloaded: …]` |
+| Any other address outside the vault's rules (`data:`, `file:`, a drive letter, any other scheme) | `[image not shown, not a file of this vault: …]` |
+| No such file, a path that leads out of the vault or names nothing, a file that is no picture, or a picture that fails to load | `[image not loaded: …]`, as `![[…]]` says today |
+
+The first two say that Serat has decided not to, so that nobody waits, retries or looks for a setting. The last is something the person can mend: the file or the address. Nothing outside the vault is ever asked for, so the first two are known at once and never turn into pictures. A web address is read by putting the caret on the line, or in the source pane.
+
+**Before the answer.** While the address has not been looked up, the alt text stands without a mark (nothing, if there is none). Before the index is ready the local mark stands, and the picture replaces it when the index is ready. A picture added while the note is open is drawn in both views with no key press.
+
+**Online only.** The placeholder of `![[…]]`, with *Download* (`online-only-files.md`, *Embeds, transclusions and previews*). Drawing it downloads nothing. *Download online-only file* acts on it too when the caret is in `![alt](address)`, which is the keyboard route while the source shows.
+
+**The caret.** While the selection touches a line of the picture, live preview shows the source, markers and address as for a link's, and neither picture nor mark. It is drawn again in the frame the caret leaves. A click on a picture or a mark puts the caret there; the placeholder's buttons do not. The split preview does not depend on the caret.
+
+**What stays as written,** with no picture and no mark:
+
+- In a table or callout of the live preview, both spellings (the owner's open question, FR-EDT-02). The split preview draws them.
+- In live preview, the reference form `![alt][r]`, until #437. The split preview draws it.
+- What is not a picture in CommonMark, such as `![a](my pic.png)` with a bare space.
 
 ### Callouts and the fold marker (#152; FR-EDT-01, FR-EDT-02, NFR-USE-01)
 
