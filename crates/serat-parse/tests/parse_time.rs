@@ -19,16 +19,20 @@ fn a_note_of_a_megabyte_parses_in_proportion_to_its_size() {
         ("tasks with fields", "- [ ] [[a]] [k:: v] #b\n"),
         ("headings", "# h [[a]] #b\n\ntext\n\n"),
     ];
+    let repeated = shapes.map(|(name, unit)| (name, unit.repeat(BYTES / unit.len())));
+    // One paragraph, each image inside the last and each with an unclosed `[[`.
+    let (open, close) = ("![[x](u)", "](u)");
+    let levels = BYTES / (open.len() + close.len());
+    let nested = format!("{}{}\n", open.repeat(levels), close.repeat(levels));
     let path = VaultPath::new("note.md").expect("path");
-    for (name, unit) in shapes {
-        let text = unit.repeat(BYTES / unit.len());
+    for (name, text) in repeated.into_iter().chain([("nested images", nested)]) {
         let started = Instant::now();
         let parsed = CommonMarkParser::new()
             .parse(&path, text.as_bytes())
             .expect("parse");
         let taken = started.elapsed();
         eprintln!("{name}: {taken:?}, {} blocks", parsed.blocks.len());
-        assert!(parsed.blocks.len() > 1_000, "{name}");
+        assert!(parsed.blocks.len() + parsed.links.len() > 1_000, "{name}");
         assert!(taken < LIMIT, "{name}: {taken:?}");
     }
 }
