@@ -3231,6 +3231,32 @@ struct RebuildHooks {
     taken: Option<Arc<dyn Fn() + Send + Sync>>,
     /// In the middle of putting the handle back.
     ending: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Before each file the rebuild reads.
+    loading: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+/// The rebuild's source, with [`RebuildHooks::loading`] in front of each read.
+#[cfg(test)]
+struct Hooked<'a>(
+    &'a dyn serat_core::NoteSource,
+    Option<Arc<dyn Fn() + Send + Sync>>,
+);
+
+#[cfg(test)]
+impl serat_core::NoteSource for Hooked<'_> {
+    fn entries(&self) -> Result<Vec<serat_core::SourceEntry>, serat_core::VaultError> {
+        self.0.entries()
+    }
+
+    fn load(
+        &self,
+        path: &serat_core::VaultPath,
+    ) -> Result<serat_core::LoadedNote, serat_core::VaultError> {
+        if let Some(hook) = &self.1 {
+            hook();
+        }
+        self.0.load(path)
+    }
 }
 
 /// `AppState::rebuild_index`'s work, for `reason`. Holds the check runner's guard for its whole
@@ -3286,9 +3312,12 @@ fn rebuild_open_index(
     });
     search.suspend();
     let parser = CommonMarkParser::new();
+    let source = vault.bulk();
+    #[cfg(test)]
+    let source = Hooked(&source, parts.hooks.loading.clone());
     let rebuilt = handle.rebuild_in_place(
         &|| search.close(),
-        &vault.bulk(),
+        &source,
         &parser,
         vault.root(),
         // A held batch ends the wait when the vault closes (#423).

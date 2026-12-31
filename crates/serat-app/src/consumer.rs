@@ -1961,6 +1961,33 @@ mod tests {
             let _ = std::fs::remove_dir_all(&dir);
         }
 
+        /// TC-240, the serat-app part: a round that is sending when the batch is held
+        /// ends, no other starts, and one comparison stores the rest afterwards. What the
+        /// writer may hold meanwhile is serat-index's to bound.
+        #[test]
+        fn a_round_that_meets_a_held_batch_is_not_started_again_until_it_is_stored() {
+            let (dir, indexer, faults) = caught_up("sending");
+            for i in 0..700 {
+                std::fs::write(dir.join(format!("n{i}.md")), "# n\n").expect("write");
+            }
+            faults.fail_every_commit_with(13);
+            indexer.rescan();
+            assert!(status(&indexer).holding(), "not held");
+            assert!(failing(&indexer).is_none());
+            for _ in 0..20 {
+                tick(&indexer);
+            }
+            assert_eq!(walks(&indexer), 1);
+
+            faults.stop_failing();
+            wait_stored(&status(&indexer));
+            tick(&indexer);
+            assert_eq!(walks(&indexer), 2);
+            assert!(hash_of(&dir, "n699.md").is_some());
+            assert!(!indexer.rescan_owed());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
         /// TC-217: only a failing rescan lengthens the wait, and only one that succeeds
         /// ends it.
         #[test]

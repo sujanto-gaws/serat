@@ -213,6 +213,63 @@ fn a_rebuild_for_a_vault_that_has_just_closed_only_closes_the_index() {
     }
 }
 
+/// TC-228: a close ends a rebuild's wait for a held batch, so the vault opened again does
+/// not wait for it. The batch is held by a lock on the new index, taken as the rebuild
+/// reads its first file.
+#[test]
+fn a_vault_opened_again_while_a_rebuild_waits_for_a_held_batch_does_not_wait() {
+    let (state, dir) = opened("held-wait");
+    let db = serat_index::index_path(&super::index_dir_for(
+        &std::fs::canonicalize(&*dir).expect("root"),
+    ));
+    let lock: Arc<Mutex<Option<rusqlite::Connection>>> = Arc::default();
+    let (reach, reached) = channel();
+    let taking = Arc::clone(&lock);
+    let mut parts = state.rebuild_parts().expect("open");
+    parts.hooks.loading = Some(Arc::new(move || {
+        let mut held = taking.lock().expect("lock");
+        if held.is_none() {
+            let conn = rusqlite::Connection::open(&db).expect("db");
+            conn.busy_timeout(Duration::from_secs(5)).expect("timeout");
+            conn.execute_batch("BEGIN IMMEDIATE").expect("locked");
+            *held = Some(conn);
+            reach.send(()).expect("the test is waiting");
+        }
+    }));
+    let rebuild = start(parts);
+    reached
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the rebuild reads");
+    // Past the writer's busy timeout, after which the batch is held.
+    std::thread::sleep(Duration::from_secs(7));
+    assert!(!rebuild.is_finished(), "not waiting");
+
+    let (ran, actor) = channel();
+    let closed = Instant::now();
+    state
+        .open_vault_with(
+            args(&dir),
+            Watched(
+                SeratIndexOpen::default(),
+                Arc::new(AtomicBool::new(true)),
+                ran,
+            ),
+        )
+        .expect("open again");
+    actor
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the actor ran");
+    let waited = closed.elapsed();
+    lock.lock().expect("lock").take();
+    assert!(
+        waited < Duration::from_secs(1),
+        "the actor started after {waited:?}"
+    );
+    assert!(rebuild.join().expect("join").is_err(), "nothing was built");
+    wait_ready(&state);
+    state.close_vault();
+}
+
 #[test]
 fn a_rebuild_that_panics_lets_go_of_the_index() {
     let (state, dir) = opened("panics");
