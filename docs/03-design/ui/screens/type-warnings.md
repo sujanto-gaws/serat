@@ -93,7 +93,9 @@ It moves the caret and writes nothing. Where the field has gone from the buffer 
 
 No bar is not a claim that the note is valid. Asked by the command below, with nothing to show, it says one of: `No type warnings.` (only for `checked`), `This note has no declared type.` (`undeclared`), `Types are updating.`, `This note hasn't been checked yet.` (`null`) or `This note hasn't been checked: the index is not ready.`
 
-`undeclared` can still carry the one `TypeCase` row. The answer holds at most 200 warnings and the full count, so the open list of a longer one ends with `and N more not listed`.
+`undeclared` can still carry the one `TypeCase` row. The answer holds at most 200 warnings and 256 KiB of them, with the full count, so the list can be shorter than 200; whenever `total` is more than the warnings received, the open list ends with `and N more not listed`.
+
+**No warning received, `total` above 0** (very long names, from a hostile or broken note). The bar reads `Alpha, project: 3 warnings, not listed because a name is very long.` (`1 warning, not listed because a name is very long.`) There is no `Show all` and no open list; a list already open closes, and focus stays on the bar. The sentence wraps, `(as last saved)` follows as usual, and the live region says `Alpha: 3 warnings, not listed because a name is very long.`
 
 Missing rows for an open note are never invented from the buffer: a new note gets its warnings after its first save. No action dismisses a warning: it goes when the note or the type is fixed.
 
