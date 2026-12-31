@@ -58,8 +58,9 @@ fn the_report_counts_rows_that_exist_rather_than_operations_sent() {
 }
 
 #[test]
-fn an_unreadable_file_is_skipped_rather_than_fatal() {
-    // Design goal 5. One bad file must not stop a vault indexing.
+fn an_unreadable_note_is_a_row_by_name_rather_than_fatal() {
+    // Design goal 5. One bad file must not stop a vault indexing, and since task #404
+    // a note the disk refuses is listed rather than left out.
     let dir = tempfile::tempdir().expect("temp");
     let vault = vault_fixture().unreadable("20-systems/indexing.md");
     let report = rebuild(
@@ -70,8 +71,8 @@ fn an_unreadable_file_is_skipped_rather_than_fatal() {
     )
     .expect("rebuild");
 
-    assert_eq!(report.skipped, 1);
-    assert_eq!(report.notes, 2, "the other two files still indexed");
+    assert_eq!(report.skipped, 0);
+    assert_eq!(report.notes, 3);
 }
 
 #[test]

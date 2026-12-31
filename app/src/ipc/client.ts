@@ -18,6 +18,8 @@ import type { Hydrated } from "./generated/Hydrated";
 import type { HydrationProgress } from "./generated/HydrationProgress";
 import type { NotLocalList } from "./generated/NotLocalList";
 import type { NotLocalListArgs } from "./generated/NotLocalListArgs";
+import type { UnreadNotesList } from "./generated/UnreadNotesList";
+import type { UnreadNotesListArgs } from "./generated/UnreadNotesListArgs";
 import type { ReadAssetRangeArgs } from "./generated/ReadAssetRangeArgs";
 import type { Backlink } from "./generated/Backlink";
 import type { ExternalChange } from "./generated/ExternalChange";
@@ -185,6 +187,11 @@ export function assetInfo(args: AssetArgs): Promise<AssetInfo> {
  */
 export function readAssetRange(args: ReadAssetRangeArgs): Promise<ArrayBuffer> {
   return invoke("read_asset_range", { args });
+}
+
+/** `unread_notes_list`: the notes behind `IndexStatus.unread_notes` (#402, US-05). */
+export function unreadNotesList(args: UnreadNotesListArgs): Promise<IndexRead<UnreadNotesList>> {
+  return invoke("unread_notes_list", { args });
 }
 
 /** `not_local_list`: the files behind `IndexStatus.not_local` (FR-VLT-12). */

@@ -7,6 +7,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::refused::RefusalReason;
+
 use crate::coerce::{self, ScalarKind};
 use crate::fold::fold_case;
 
@@ -108,7 +110,36 @@ pub struct Declaration {
     /// `None` if the note declares nothing valid.
     pub spec: Option<TypeSpec>,
     /// Refused entries and notices, for display.
-    pub problems: Vec<String>,
+    pub problems: Vec<Problem>,
+}
+
+/// Something [`declare`] has to say about a type note. Stored in `types.problems_json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Problem {
+    /// Something was refused; `false`: a remark.
+    pub refused: bool,
+    /// The field it is about, when the entry names one.
+    pub field: Option<String>,
+    /// In words, for display.
+    pub text: String,
+}
+
+impl Problem {
+    fn refused(field: Option<&str>, text: String) -> Self {
+        Self {
+            refused: true,
+            field: field.map(str::to_owned),
+            text,
+        }
+    }
+
+    fn remark(field: Option<&str>, text: String) -> Self {
+        Self {
+            refused: false,
+            field: field.map(str::to_owned),
+            text,
+        }
+    }
 }
 
 /// The name of a type note that has no `name` key.
@@ -141,21 +172,22 @@ pub fn declare(raw: &RawTypeNote, stem: &str) -> Declaration {
         for (at, entry) in entries.iter().enumerate() {
             match field_spec(entry, &mut problems) {
                 Ok(field) if fields.iter().any(|f| f.name == field.name) => {
-                    problems.push(format!(
-                        "field `{}` is declared twice; the first stands",
-                        field.name
-                    ));
+                    let text =
+                        format!("field `{}` is declared twice; the first stands", field.name);
+                    problems.push(Problem::refused(Some(&field.name), text));
                 }
                 Ok(field) => {
                     if !is_inline_key(&field.name) {
-                        problems.push(format!(
-                            "field `{}` can only be written in frontmatter",
-                            field.name
-                        ));
+                        let text =
+                            format!("field `{}` can only be written in frontmatter", field.name);
+                        problems.push(Problem::remark(Some(&field.name), text));
                     }
                     fields.push(field);
                 }
-                Err(why) => problems.push(format!("entry {} refused: {why}", at + 1)),
+                Err(why) => {
+                    let text = format!("entry {} refused: {why}", at + 1);
+                    problems.push(Problem::refused(entry_name(entry), text));
+                }
             }
         }
         spec = Some(TypeSpec {
@@ -163,7 +195,8 @@ pub fn declare(raw: &RawTypeNote, stem: &str) -> Declaration {
             fields,
         });
     } else {
-        problems.push("`fields` is missing or is not a list of maps".to_owned());
+        let text = "`fields` is missing or is not a list of maps".to_owned();
+        problems.push(Problem::refused(None, text));
     }
     Declaration {
         name,
@@ -180,7 +213,15 @@ fn is_inline_key(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
-fn field_spec(entry: &RawEntry, problems: &mut Vec<String>) -> Result<FieldSpec, String> {
+/// The `name` an entry of `fields` was given, if it is one value.
+fn entry_name(entry: &RawEntry) -> Option<&str> {
+    entry.keys.iter().find_map(|(key, value)| match value {
+        RawValue::Scalar(value) if key == "name" => Some(value.as_str()),
+        _ => None,
+    })
+}
+
+fn field_spec(entry: &RawEntry, problems: &mut Vec<Problem>) -> Result<FieldSpec, String> {
     if entry.broken {
         return Err("it is not a flat map".to_owned());
     }
@@ -189,7 +230,8 @@ fn field_spec(entry: &RawEntry, problems: &mut Vec<String>) -> Result<FieldSpec,
             return Err(format!("`{key}` is given twice"));
         }
         if !["name", "type", "items", "required", "values", "default"].contains(&key.as_str()) {
-            problems.push(format!("unknown key `{key}` ignored"));
+            let text = format!("unknown key `{key}` ignored");
+            problems.push(Problem::remark(entry_name(entry), text));
         }
     }
     let get = |key: &str| entry.keys.iter().find(|(k, _)| k == key).map(|(_, v)| v);
@@ -302,6 +344,14 @@ pub enum Violation {
         field: String,
         /// How many the note has.
         count: u32,
+    },
+    /// The note has a value for the key that Serat cannot read, or could read only in
+    /// part, so it has no property (task #379).
+    Unreadable {
+        /// The key.
+        field: String,
+        /// Why.
+        reason: RefusalReason,
     },
     /// No type has this name, but one differs only in case.
     TypeCase {

@@ -42,10 +42,10 @@ const VALUE_COST: usize = 8;
 /// of JSON around its name for the 64 it counts.
 const JSON_PER_COUNTED_BYTE: usize = 2;
 
-/// The row of a note the index has read: an online-only file (`local = 0`) has a row
-/// but has not been read.
-const NOTE: &str =
-    "SELECT id, hash, type FROM notes WHERE path = ?1 AND kind = 'note' AND local = 1";
+/// The row of a note the index has read: an online-only file (`local = 0`) and one the
+/// disk refused (`hash = ''`) have a row but have not been read.
+const NOTE: &str = "SELECT id, hash, type FROM notes
+      WHERE path = ?1 AND kind = 'note' AND local = 1 AND hash <> ''";
 /// A type note's own row.
 const TYPE_NOTE_ROW: &str = "SELECT name, problems_json, spec_json IS NOT NULL AND active = 0
        FROM types WHERE note_id = ?1";
@@ -53,12 +53,13 @@ const TYPE_NOTE_ROW: &str = "SELECT name, problems_json, spec_json IS NOT NULL A
 const DECLARATIONS: &str = "SELECT name, spec_json FROM types WHERE active = 1 ORDER BY name";
 
 /// Every statement of the two reads, by name, for the plan check.
-pub const STATEMENTS: [(&str, &str); 7] = [
+pub const STATEMENTS: [(&str, &str); 8] = [
     ("note_check note", NOTE),
     ("note_check spec", registry::SPEC),
     ("note_check names", registry::ACTIVE_NAMES),
     ("note_check stale", registry::STALE),
     ("note_check values", registry::NOTE_VALUES),
+    ("note_check refused", registry::REFUSED),
     ("note_check type note", TYPE_NOTE_ROW),
     ("type_registry", DECLARATIONS),
 ];
@@ -256,7 +257,7 @@ fn type_note_problems(
             message: format!("note {note_id} has `type: {TYPE_NOTE}` and no `types` row"),
         });
     };
-    let mut problems: Vec<String> = serde_json::from_str(&stored).map_err(registry::json_error)?;
+    let mut problems = registry::problem_texts(&stored)?;
     let derived = registry::derived_problem(&name, shadowed);
     problems.truncate(MAX_PROBLEMS - usize::from(derived.is_some()));
     problems.extend(derived);
@@ -293,6 +294,7 @@ mod tests {
                 hash: ContentHash::from_bytes([hash; 32]),
             },
             parsed: Box::new(parsed),
+            unread: None,
         }
     }
 
@@ -404,6 +406,45 @@ mod tests {
         Violation::Missing {
             field: field.to_owned(),
         }
+    }
+
+    /// #379: a refusal's row goes when the note is fixed or deleted, and follows a
+    /// rename.
+    #[test]
+    fn a_refused_key_is_forgotten_with_its_note_and_moves_with_it() {
+        let broken = |at: &str, hash| {
+            upsert(
+                at,
+                hash,
+                ParsedNote {
+                    refused: vec![serat_core::RefusedValue::new(
+                        "due",
+                        serat_core::RefusalReason::Continued,
+                        true,
+                    )],
+                    ..ParsedNote::default()
+                },
+            )
+        };
+        let f = Fixture::new([broken("a.md", 1), broken("b.md", 2), broken("c.md", 3)]);
+        f.send([
+            note("a.md", 4, None, &[("due", "1")]),
+            IndexOp::Rename {
+                from: path("b.md"),
+                to: path("d.md"),
+            },
+            IndexOp::Remove { path: path("c.md") },
+        ]);
+        let rows: Vec<String> = f
+            .reader()
+            .connection()
+            .prepare("SELECT n.path FROM fields_refused r LEFT JOIN notes n ON n.id = r.note_id")
+            .expect("prepare")
+            .query_map([], |row| row.get(0))
+            .expect("query")
+            .collect::<Result<_, _>>()
+            .expect("rows");
+        assert_eq!(rows, ["d.md"]);
     }
 
     fn project(at: &str) -> IndexOp {

@@ -124,6 +124,12 @@ function blocksOf(node: SyntaxNode): SyntaxNode[] {
 export function blockOffsetsById(raw: string, subpath: string): { caret: number; top: number } | null {
   if (!subpath.startsWith("^")) return null;
   const id = subpath.slice(1);
+  if (raw.startsWith("\uFEFF")) {
+    // The parser takes the mark off before it reads; a space in its place would count as indentation.
+    const found = blockOffsetsById(raw.slice(1), subpath);
+    const past = (at: number): number => (at > 0 ? at + 1 : 0);
+    return found && { caret: past(found.caret), top: past(found.top) };
+  }
   let doc = raw.replace(/\r\n/g, "\n");
   const lines = linesOf(doc);
   const body = lines[bodyStart(doc, lines)]?.start ?? doc.length;

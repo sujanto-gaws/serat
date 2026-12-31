@@ -69,7 +69,8 @@ use crate::ipc::{
     LinkResolution, NotLocalList, NotLocalListArgs, NoteAnchors, NoteBufferArgs, NotePathArgs,
     NoteWarnings, OpenVaultArgs, Patch, ReadAssetRangeArgs, ReadFileArgs, RebaseBufferArgs,
     ResolveLinksArgs, RetryIndexArgs, SavePatchArgs, SetKeybindingArgs, SetLivePreviewArgs,
-    SetUiThemeArgs, ThemeSetting, TypeRegistry, UiSettings, VaultOpened, WriteFileArgs,
+    SetUiThemeArgs, ThemeSetting, TypeRegistry, UiSettings, UnreadNotesList, UnreadNotesListArgs,
+    VaultOpened, WriteFileArgs,
 };
 use crate::state::AppState;
 
@@ -412,6 +413,19 @@ impl AppState {
     ) -> Result<IndexRead<NotLocalList>, IpcError> {
         let state = Arc::clone(self);
         blocking(move || state.not_local_list(args)).await
+    }
+
+    /// [`AppState::unread_notes_list`] on the blocking pool (it reads the index).
+    ///
+    /// # Errors
+    ///
+    /// As [`AppState::unread_notes_list`].
+    pub async fn unread_notes_list_off_thread(
+        self: &Arc<Self>,
+        args: UnreadNotesListArgs,
+    ) -> Result<IndexRead<UnreadNotesList>, IpcError> {
+        let state = Arc::clone(self);
+        blocking(move || state.unread_notes_list(args)).await
     }
 
     /// [`AppState::hydrate`] on the blocking pool: it waits for a download.

@@ -62,7 +62,12 @@ Items 8 to 13 were decided on 2026-12-31 (#362):
 
 Also decided on 2026-12-31 (#374):
 
-14. The editor saves at least every 2 seconds while the user types, before the P1 week. The alternative offered, losing no typing at all by bringing FR-PLT-04 forward from P5, was not chosen. The answer covers this change only: whether other editor work may go ahead before the P1 week is still open, and so is what happens to text that is not saved for another reason (a refused or conflicting save, a table cell edit still held).
+14. The editor saves at least every 2 seconds while the user types, before the P1 week. The alternative offered, losing no typing at all by bringing FR-PLT-04 forward from P5, was not chosen. The answer covers this change only. Whether other editor work may go ahead before the P1 week was answered later the same day (item 15). What happens to text that is not saved for another reason (a refused or conflicting save, a table cell edit still held) is still open.
+15. Work on the editor and on how Serat saves, **except cell editing**, may go ahead before the P1 week. That includes the query blocks already merged (#288, #291). The question was: "May work on the editor and on how Serat saves, except cell editing, go ahead before your phase 1 week, including the query blocks already merged?" The owner's answer: "Allow this work."
+    - This changes D1 for that work. The merged query blocks are therefore no open breach of D1 (gate protocol, section 3).
+    - Cell editing still waits until the P1 week has finished (item 9).
+    - Where a design document says that editor or save work waits for the owner's answer on D1, this item is that answer, cell editing excepted.
+    - The answer waives no gate, limit, review or test, and says nothing about the start of the week.
 
 ## Milestones
 
