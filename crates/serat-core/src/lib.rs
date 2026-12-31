@@ -33,6 +33,7 @@ pub mod mime;
 pub mod note;
 pub mod path;
 pub mod query;
+pub mod refused;
 pub mod schema;
 pub mod span;
 pub mod task;
@@ -57,6 +58,7 @@ pub use mime::{
 };
 pub use note::{IndexOp, LoadedNote, NoteKind, NoteMeta, ParsedNote, SourceEntry};
 pub use path::{Platform, VaultPath};
+pub use refused::{RefusalReason, RefusedKey, RefusedValue};
 pub use schema::{Declaration, FieldSpec, SchemaProvider, TypeSpec, Violation};
 pub use span::ByteRange;
 pub use task::Task;

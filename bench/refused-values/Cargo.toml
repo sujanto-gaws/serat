@@ -1,0 +1,24 @@
+# refused-values: the owner's count of frontmatter values Serat cannot read (task #381).
+# Serves FR-STR-01, US-09; honours C-02. See README.md. It only reads the vault, makes
+# no network request and prints numbers only.
+[package]
+name = "refused-values"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Counts frontmatter values Serat cannot read, printing numbers only"
+
+[dependencies]
+serat-core = { path = "../../crates/serat-core" }
+serat-parse = { path = "../../crates/serat-parse" }
+serat-vault = { path = "../../crates/serat-vault" }
+
+[dev-dependencies]
+serat-vault = { path = "../../crates/serat-vault", features = ["test-hooks"] }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

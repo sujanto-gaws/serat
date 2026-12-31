@@ -45,10 +45,14 @@
 //! A key whose value does not fit is skipped rather than failing the note (design
 //! goal 5): the frontmatter's *other* keys, and the whole rest of the file, still
 //! index.
+//!
+//! What is refused, or read only in part, is also reported with a reason (`refusals`,
+//! task #379). The report changes nothing that is read.
 
-use serat_core::{ByteRange, Field, FieldOwner, FieldSource, FieldValue};
+use serat_core::{ByteRange, Field, FieldOwner, FieldSource, FieldValue, RefusedValue};
 
 use crate::inline_fields::infer_value;
+use crate::refusals;
 
 /// What frontmatter parsing found, beyond the field rows themselves.
 pub(crate) struct Frontmatter {
@@ -57,6 +61,8 @@ pub(crate) struct Frontmatter {
     pub(crate) title: Option<String>,
     /// The `type` key, if present and a plain scalar — FR-STR-04's typed-note name.
     pub(crate) note_type: Option<String>,
+    /// Values refused or read only in part, by line order.
+    pub(crate) refused: Vec<RefusedValue>,
 }
 
 /// Parse the frontmatter block's content.
@@ -69,19 +75,14 @@ pub(crate) fn parse(bytes: &[u8], content_range: ByteRange) -> Frontmatter {
     let mut fields = Vec::new();
     let mut title = None;
     let mut note_type = None;
+    let mut refused = Vec::new();
 
-    let Some(slice) = content_range.slice(bytes) else {
+    let Some(Ok(text)) = content_range.slice(bytes).map(std::str::from_utf8) else {
         return Frontmatter {
             fields,
             title,
             note_type,
-        };
-    };
-    let Ok(text) = std::str::from_utf8(slice) else {
-        return Frontmatter {
-            fields,
-            title,
-            note_type,
+            refused,
         };
     };
 
@@ -95,10 +96,19 @@ pub(crate) fn parse(bytes: &[u8], content_range: ByteRange) -> Frontmatter {
         .collect();
 
     let mut at = 0;
+    // Lines before this one are below a value already reported. The loop reads some of
+    // them as keys of their own: those are counted against it, and not reported again.
+    let mut reported_to = 0;
     while at < lines.len() {
         let (line_start, raw_line) = lines[at];
+        let inside = at < reported_to;
         at += 1;
         let Some((key, value_text, value_offset)) = split_key_value(raw_line) else {
+            if !inside && let Some(found) = refusals::key(raw_line) {
+                refused.push(found);
+                let key_indent = raw_line.len() - raw_line.trim_start().len();
+                reported_to = continuation_end(&lines, at, key_indent);
+            }
             continue;
         };
         if value_text.is_empty() || value_text.starts_with('#') {
@@ -109,6 +119,11 @@ pub(crate) fn parse(bytes: &[u8], content_range: ByteRange) -> Frontmatter {
             let end = continuation_end(&lines, at, key_indent);
             if let Some(field) = block_list(key, line_start, &lines[at..end]) {
                 fields.push(field);
+                if inside {
+                    count_false_key(&mut refused, key);
+                }
+            } else if !inside {
+                refused.extend(refusals::block(key, &lines[at..end]));
             }
             at = end;
             continue;
@@ -135,6 +150,19 @@ pub(crate) fn parse(bytes: &[u8], content_range: ByteRange) -> Frontmatter {
             None => infer_value(value_text),
         };
 
+        if inside {
+            count_false_key(&mut refused, key);
+        } else {
+            let key_indent = raw_line.len() - raw_line.trim_start().len();
+            let next = refusals::continuation(&lines[at..], key_indent);
+            if let Some(found) = refusals::inline(key, value_text, next) {
+                refused.push(found);
+                if next.is_some() {
+                    reported_to = continuation_end(&lines, at, key_indent);
+                }
+            }
+        }
+
         fields.push(Field {
             key: key.to_owned(),
             value,
@@ -151,6 +179,17 @@ pub(crate) fn parse(bytes: &[u8], content_range: ByteRange) -> Frontmatter {
         fields,
         title,
         note_type,
+        refused,
+    }
+}
+
+/// A line below a reported value gave a field.
+fn count_false_key(refused: &mut [RefusedValue], key: &str) {
+    if let Some(value) = refused.last_mut() {
+        value.false_keys = value.false_keys.saturating_add(1);
+        if key == "type" {
+            value.false_types = value.false_types.saturating_add(1);
+        }
     }
 }
 
@@ -315,7 +354,7 @@ pub(crate) fn item_scalar(body: &str) -> Option<Option<(FieldValue, &str, usize)
 
 /// The offset of the quote that closes the one `text` starts with, by YAML's rules:
 /// `\\` escapes in a double-quoted scalar, `''` in a single-quoted one.
-fn closing_quote(text: &str) -> Option<usize> {
+pub(crate) fn closing_quote(text: &str) -> Option<usize> {
     let bytes = text.as_bytes();
     let quote = *bytes.first()?;
     let mut at = 1;
