@@ -3,6 +3,8 @@
 Serves: FR-STR-01, FR-STR-02, FR-STR-05, NFR-PRF-02, NFR-USE-01, NFR-USE-02, NFR-USE-03 · US-09
 Design basis: ADR-0021 decision 1, decision 4 and Amendment 1, `Reader::violations` (crates/serat-index/src/registry.rs), components.md §5 and §9, `query-block.md` (warning band), `external-change-notice.md` (hide, never lose), `inline-fields.md`.
 
+**Built** (#370, #379): the bar, closed and open, its words, the command and the live region. **Not built:** `Go to` (*Go to*, below), and the underlines of `inline-fields.md` with their tooltips. **Built otherwise than written here**, until the code follows: the two sentences with no list of values, the room of `(as last saved)`, the command under a cover, the description of a bar with no button, and the width of a short name on a narrow line.
+
 ## The idea
 
 The note's type has something to say about this note, and says it under the note, like a remark at the foot of a page. It names the note and the field and never asks to be dealt with. It stays until the note or the type changes.
@@ -31,7 +33,9 @@ Not the status strip: it belongs to the window, and FR-STR-01 asks for the warni
 
 ## Closed and open
 
-**Closed** (default): the note's name, its type, and the first two warnings in short form, then `N more`. With one warning it shows that warning's full sentence. **The first warning's field is always named, at every width:** the second warning and then the type are dropped first, the note's name is cut with an ellipsis next, and the first short form wraps rather than being cut.
+**Closed** (default): the note's name, its type, and the first two warnings in short form, then `N more`. With one warning it shows that warning's full sentence. **The first warning's field is always named, at every width:** the second warning and then the type are dropped first, the note's name is cut with an ellipsis next, and the first short form wraps rather than being cut. A name takes no more room than its own width, so a short name leaves no gap before the colon; a cut name keeps at least 4em.
+
+**Nothing more to show, no button.** With one row and nothing unlisted, the closed bar already says the whole sentence, so there is no `Show all`. The command then focuses the bar, and the bar's accessible description is that sentence.
 
 **Open** (`Show all`, then `Show fewer`): a heading `Alpha, a project note` and one row per warning. At most 8 rows high, or 40% of the pane if that is less; the list scrolls inside the bar.
 
@@ -48,6 +52,8 @@ The same function words these rows and the tooltips of `inline-fields.md`, so on
 | `NotCoercible` | `due is not a date: “soon”. It is kept as text.` (`not a number`, `not true or false`) | `due is not a date` |
 | `Missing` | `owner is required and missing.` | `owner is missing` |
 | `NotInValues` | `status is “activ”. It can be active, waiting or done.` More than six: the first five, `or one of 7 others` | `status is not a listed value` |
+| `NotInValues`, several of one field | `status has 2 values that are not listed: “a” and “b”. It can be active, waiting or done.` | `status is not a listed value` |
+| `NotInValues`, the registry gives no list (a type left out for its size, or the request failed) | `status is “x”, which is not a listed value.` Several: `status has 2 values that are not listed: “a” and “b”.` and nothing after | `status is not a listed value` |
 | `SeveralValues` | `status has 3 values, and project allows one.` | `status has 3 values` |
 | `TypeCase` | `No type “Project”. Did you mean “project”?` | the same |
 
@@ -60,13 +66,14 @@ A key that the type does not declare is not a warning (FR-STR-01). Its dotted un
 ## With the underlines of `inline-fields.md`
 
 - **One warning, two views.** The underline marks the span; the bar names it. The bar's count is the only count.
-- **The bar states the saved note; the underline states the buffer.** While the buffer is dirty, or the answer's hash is not the buffer's base hash, the bar ends with `(as last saved)` in `text-secondary`. It never claims to be current when it is not. The next answer replaces it.
+- **The bar states the saved note; the underline states the buffer.** While the buffer is dirty, the answer's hash is not the buffer's base hash, or the last request failed, the answer is marked `(as last saved)` in `text-secondary`. The next answer replaces it.
+- **The mark takes no room from the warnings.** The buffer is dirty after every keystroke until the save, so a mark that needs room would drop a warning, or move the editor's edge, while the person types. The closed bar is laid out as though the mark were not there: the same short forms, the same cut of the name, the same number of lines and the same height, dirty or clean. The mark is then drawn only if it fits in the room left over, at the end of the bar, without changing any of those. Where it does not fit it is hidden from sight only: it stays in the bar's text for a screen reader, and the open list always shows it, under the rows. In a narrow pane the line of the button usually has the room.
 - Properties have no underlines (`inline-fields.md`), so a warning about a property appears only here.
 - The front end does not work out violations itself. A second set of rules could disagree with the index.
 
 ## A value that can't be read (#379; FR-STR-01, FR-STR-05, NFR-USE-01)
 
-`unreadable { field, reason }` says that the value in the properties is no property: a part of it is missing or would be cut wrongly. A value that stands whole on its key's line and has no other meaning is read as text and gives no warning (architecture.md §4.5, *Ruling (task #379)*). **Not built yet:** the bar is editor work and waits for the owner.
+`unreadable { field, reason }` says that the value in the properties is no property: a part of it is missing or would be cut wrongly. A value that stands whole on its key's line and has no other meaning is read as text and gives no warning (architecture.md §4.5, *Ruling (task #379)*).
 
 **The sentence** has four parts, in this order: the field, why, what follows, and what to write.
 
@@ -125,7 +132,7 @@ No bar is not a claim that the note is valid. Asked by the command below, with n
 
 `undeclared` can still carry one row, `TypeCase` or `unreadable` for `type`. The answer holds at most 200 warnings and 256 KiB of them, with the full count, so the list can be shorter than 200; whenever `total` is more than the warnings received, the open list ends with `and N more not listed`.
 
-**No warning received, `total` above 0** (very long names, from a hostile or broken note). The bar reads `Alpha, project: 3 warnings, not listed because a name is very long.` (`1 warning, not listed because a name is very long.`) There is no `Show all` and no open list; a list already open closes, and focus stays on the bar. The sentence wraps, `(as last saved)` follows as usual, and the live region says `Alpha: 3 warnings, not listed because a name is very long.`
+**No warning received, `total` above 0** (very long names, from a hostile or broken note). The bar reads `Alpha, project: 3 warnings, not listed because a name is very long.` (`1 warning, not listed because a name is very long.`) There is no `Show all` and no open list; a list already open closes, and focus stays on the bar. The sentence wraps, `(as last saved)` follows where it fits, and the live region says `Alpha: 3 warnings, not listed because a name is very long.`
 
 Missing rows for an open note are never invented from the buffer: a new note gets its warnings after its first save. No action dismisses a warning: it goes when the note or the type is fixed.
 
@@ -137,11 +144,21 @@ When `check` is `type_note`, the same bar lists its `problems`, in the words of 
 
 `Add` for a missing field, rows on other notes about a type note's problems, `F8` stepping, `Hide` with a status strip count, and holding back a warning about a value still being typed.
 
+## The command
+
+`Show type warnings` changes no note. With a bar on screen it opens the list and focuses the first row, or focuses the bar where there is no button.
+
+| In the note's place | The command |
+|---|---|
+| The note | As above; with nothing to show, it says why (*When it changes and disappears*) |
+| The note, under the compare view | The same: the compare view lies over the editor only, and the bar stays in sight below it |
+| A viewer or the online-only pane, or no note | The bar is not shown. The command is greyed, with `Open a note first` |
+
 ## Keyboard
 
 | Action | Binding |
 |---|---|
-| Open the bar and focus it | Command `Show type warnings` (`note.type-warnings`), no default chord; `Tab` from the editor also reaches it |
+| Open the bar and focus it | Command `Show type warnings` (`note.type-warnings`), no default chord; `Tab` from the editor also reaches its button, where there is one |
 | Move between rows | `↑` `↓`; `Home` `End` |
 | Go to the row's field (second step) | `↵` |
 | Close the open list | `Esc` |
@@ -151,7 +168,7 @@ When `check` is `type_note`, the same bar lists its `problems`, in the words of 
 
 ## Accessibility
 
-- A `region` labelled `Type warnings, Alpha`. Rows are a list; each `Go to` button's name includes the field (`Go to due`).
+- A `region` labelled `Type warnings, Alpha`; with no button it is also described by its sentence, since focus lands on the region itself. Rows are a list; each `Go to` button's name includes the field (`Go to due`).
 - A polite live region says, once when the set of warnings changes: `Alpha: due is not a date. owner is missing.` with at most three, then `and N more`. Silent on redraws and on returning to the note.
 - `Show all` carries `aria-expanded`.
 - Both themes: `text-primary` on `accent-secondary-bg` is 14.35 and 8.79; `text-secondary` 6.76 and 5.32; focus ring 7.66 and 5.40. Meaning is in the words; the rule and fill only repeat it. Targets 24px. No motion.
@@ -166,7 +183,7 @@ Nothing runs on a keystroke. The request follows a save or an index change and i
 
 ## IPC data needed
 
-In `contracts/ipc.rs` and architecture.md §5.6; the command is built, and nothing in the front end calls it yet.
+In `contracts/ipc.rs` and architecture.md §5.6; the bar calls it.
 
 `note_warnings(path) -> IndexRead<Option<NoteWarnings>>`, asked on opening a note, when the index becomes ready and on every `index://changed`, with one request in flight.
 
