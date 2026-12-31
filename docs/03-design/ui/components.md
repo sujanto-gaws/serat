@@ -14,7 +14,7 @@ Cited requirement IDs are the ones a component exists to satisfy; screen specs i
 - **P1 scope: vault name only.** architecture.md §9 places a lens switcher and a proposal-count badge in the title bar, but lenses beyond `Notes` are P3 and the AI review queue is P2 — both are **absent from every P1 screen in this set**, including this title bar. Left: window controls (platform-native). Centre/right: vault name, and the `.serat/` gitignore offer when eligible (`gitignore-offer.md`, docked to the tree, not the title bar itself). No default keybinding in the `⌘1..9` range is claimed for a lens switcher in P1 — that range is fully available and is spent instead on pane focus, below.
 - When a lens switcher ships (P3), it will need its own keybinding scheme designed against whatever P1/P2 have claimed by then; this file does not reserve one in advance.
 
-**Three-pane layout**: file tree (`layout.tree-pane-width-*`) | editor | context pane (`layout.context-pane-width-*`). Panes are separated by a 1px hairline (`color.role.border-hairline`), never a shadow. Each pane is to be independently collapsible at any width (`Cmd/Ctrl+B` tree, `Cmd/Ctrl+.` context pane): **not built**. Below `layout.breakpoint-narrow` the context pane is a flyover, and below `layout.breakpoint-compact` the tree is one too and the editor is the only docked pane (*Side panes in a small window*, below).
+**Three-pane layout**: file tree (`layout.tree-pane-width-*`) | editor | context pane (`layout.context-pane-width-*`). Panes are separated by a 1px hairline (`color.role.border-hairline`), never a shadow. Each pane is independently collapsible at any width (`Cmd/Ctrl+B` tree, `Cmd/Ctrl+.` context pane; palette: `Toggle file tree`, `Toggle context pane`). A docked pane that is closed comes back with the same key, or with anything that goes to it (`Cmd/Ctrl+1`, `Cmd/Ctrl+3`, search, a new note); focus that was inside it goes to the editor. Below the pane's breakpoint the key opens and closes its flyover. A closed pane stays closed for this run only: nothing is stored. Neither key does anything while the switcher, the palette or the tree's context menu is open. Below `layout.breakpoint-narrow` the context pane is a flyover, and below `layout.breakpoint-compact` the tree is one too and the editor is the only docked pane (*Side panes in a small window*, below).
 
 **Side panes in a small window** (NFR-USE-01, FR-NAV-04; ADR-0014, #412). A collapsed pane shows only as a flyover over the editor, never beside it, and one at a time. It has the pane's width (at most 85vw), its own side of the window and `elevation.overlay`: it lies over text, so the no-shadow rule for docked panes does not apply.
 
@@ -29,7 +29,7 @@ Cited requirement IDs are the ones a component exists to satisfy; screen specs i
 | `Esc` in a search panel whose flyover the search itself opened | One press closes both. If the flyover was already open, it closes the search only and focus returns to the backlinks. When a hit opened from the search closed that flyover and `Context` shows the results again, one press still closes both |
 | Focus that cannot return (the search panel or a name prompt closes, and where focus came from is hidden or was nowhere) | Goes to the editor, or to what stands in its place |
 | A note that cannot be opened because the open one cannot be saved | The flyover stays open |
-| The window grows past the pane's breakpoint | The pane docks; the flyover is forgotten, so the next shrink does not bring it up. Focus that was on the pane's title bar button, which goes, moves to the editor |
+| The window grows past the pane's breakpoint | The pane docks; the flyover is forgotten, so the next shrink does not bring it up. A pane closed with `Cmd/Ctrl+B` or `Cmd/Ctrl+.` while docked stays closed, unless its flyover is up as the window grows. Focus that was on the pane's title bar button, which goes, moves to the editor |
 | The window shrinks while focus is in the pane | The pane stays up as its flyover, with focus where it was. Otherwise it collapses |
 
 **The two buttons** are text, not icons: `Files` and `Context`, at the right end of the title bar. `Context` is the pane's name wherever it is named, and it holds more than one thing (backlinks, search, later the outline), so no content word would stay true; its `title` is `Backlinks and search results`. The accessible name is the visible word, with no `aria-label` (`aria-expanded` already says it opens and closes). Each is at least 24 by 24px, `small` in the `ui` face, `titlebar-text` on a transparent ground with a 1px border of that colour at 40%. While its flyover is open it is filled: `titlebar-text` ground, `titlebar-bg` text. Its focus ring is 2px of `titlebar-text` at a 2px offset, since the indigo ring does not show on the indigo bar.
@@ -153,8 +153,8 @@ Every P1 default binding, in one place, so it can be checked once for the regist
 | `⌘S` | Save now | `editor.md` |
 | `⌘⇧F` | Open/focus search panel (vault-wide) | `search-panel.md` |
 | `⌘⇧↵` | Focus query result; from a result, edit its query | `query-block.md` |
-| `⌘B` | Toggle tree pane | §1 above. **Not built** |
-| `⌘.` | Toggle context pane | §1 above. **Not built** |
+| `⌘B` | Toggle tree pane | §1 above |
+| `⌘.` | Toggle context pane | §1 above |
 | `⌘1` | Focus tree pane | `editor.md`, `file-tree.md` |
 | `⌘2` | Focus editor pane | `editor.md` |
 | `⌘3` | Focus context pane (outline/backlinks) | `editor.md`, `backlinks-pane.md` |

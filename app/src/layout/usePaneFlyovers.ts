@@ -10,7 +10,11 @@ export type PaneId = "tree" | "context";
 /** `layout.breakpoint-compact` for the tree, `layout.breakpoint-narrow` for the context pane: "below" each. */
 export const COLLAPSED: Record<PaneId, string> = { tree: "(max-width: 719px)", context: "(max-width: 959px)" };
 
-export function usePaneFlyovers(pane: (id: PaneId) => HTMLElement | null): {
+export function usePaneFlyovers(
+  pane: (id: PaneId) => HTMLElement | null,
+  /** The window grew while this pane's flyover was up: the pane is to show docked. */
+  docked?: (id: PaneId) => void,
+): {
   flyover: Ref<PaneId | null>;
   collapsed: (id: PaneId) => boolean;
   show: (id: PaneId) => void;
@@ -52,7 +56,11 @@ export function usePaneFlyovers(pane: (id: PaneId) => HTMLElement | null): {
       const onChange = (event: MediaQueryListEvent): void => {
         was[id] = event.matches;
         // Grown back: the pane is docked again, and the next shrink must not bring it up by itself.
-        if (!event.matches) hide(id);
+        if (!event.matches) {
+          const up = flyover.value === id;
+          hide(id);
+          if (up) docked?.(id);
+        }
         // Shrunk under the focus, in an engine that has not taken it yet: the pane stays up as its flyover.
         else if (pane(id)?.contains(document.activeElement)) flyover.value = id;
       };

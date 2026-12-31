@@ -133,6 +133,25 @@ body {
   }
 }
 
+/* A docked pane the user has closed (#418): out of the flow and unseen, not `display: none`, so that it keeps its
+   scroll position and its rows. */
+@media not all and (max-width: 719px) {
+  .tree-shut .pane-tree {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 260px;
+    visibility: hidden;
+  }
+}
+@media not all and (max-width: 959px) {
+  .context-shut .pane-context {
+    position: absolute;
+    inset: 0 0 0 auto;
+    width: 300px;
+    visibility: hidden;
+  }
+}
+
 .pane {
   overflow: auto;
   min-height: 0;

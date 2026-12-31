@@ -920,3 +920,100 @@ for (const [overlay, chord] of [["the command palette", "Control+k"], ["the quic
     await expect(page.getByTestId("backlinks")).toBeFocused();
   });
 }
+
+// #418 (NFR-USE-01, FR-NAV-01): Ctrl+B and Ctrl+. close and show the side panes.
+const PANE_KEYS = [
+  ["pane-tree", "Control+b", "Control+1", 260, "Toggle file tree"],
+  ["pane-context", "Control+Period", "Control+3", 300, "Toggle context pane"],
+] as const;
+
+test("docked: each side pane closes and shows by its key, and focus inside goes to the editor", async ({ page }) => {
+  await open(page, "all", 1280);
+  const text = () => page.locator(".cm-content").innerText();
+  const docked = await editorWidth(page);
+  for (const [id, key, goTo, width, name] of PANE_KEYS) {
+    const pane = page.locator(`#${id}`);
+    await page.locator(".cm-content").focus();
+    const before = await text();
+    await page.keyboard.press(key);
+    await expect(pane).toBeHidden();
+    expect(await editorWidth(page), `the editor without ${id}`).toBe(docked + width);
+    expect(await focusIn(page), "focus in the editor is left there").toBe("editor");
+    expect(await text(), `${key} writes nothing`).toBe(before);
+    await page.keyboard.press(key);
+    await expect(pane).toBeVisible();
+    expect(await editorWidth(page)).toBe(docked);
+    expect(await focusIn(page), "showing a pane takes no focus").toBe("editor");
+
+    await page.keyboard.press(goTo);
+    await expect.poll(() => focusIn(page)).toBe(id);
+    await page.keyboard.press(key);
+    await expect(pane).toBeHidden();
+    await expect.poll(() => focusIn(page), { message: `focus was in ${id}` }).toBe("editor");
+    await page.keyboard.type("z");
+    await expect(page.locator(".cm-content")).toContainText("z");
+
+    // What goes to the pane brings it back; and it stays closed through a small window and out again.
+    await page.keyboard.press(goTo);
+    await expect(pane).toBeVisible();
+    await expect.poll(() => focusIn(page)).toBe(id);
+    await page.keyboard.press("Control+2");
+    await page.keyboard.press(key);
+    await resize(page, 640, 320);
+    await expect(pane).toBeHidden();
+    await resize(page, 1280);
+    await expect(pane).toBeHidden();
+
+    // The palette command does the same.
+    await page.keyboard.press("Control+k");
+    await page.getByRole("option", { name: new RegExp(`^${name}`) }).click();
+    await expect(pane).toBeVisible();
+    await expect.poll(() => focusIn(page)).toBe("editor");
+  }
+  // Search shows a closed context pane.
+  await page.keyboard.press("Control+Period");
+  await page.keyboard.press("Control+Shift+F");
+  await expect(page.locator("#pane-context input")).toBeFocused();
+});
+
+for (const [width, height] of SMALL) {
+  test(`${width}x${height}: the pane keys open and close the flyovers`, async ({ page }) => {
+    await open(page, "all", width);
+    await resize(page, width, height);
+    await page.locator(".cm-content").focus();
+    for (const [id, key] of PANE_KEYS) {
+      const pane = page.locator(`#${id}`);
+      await page.keyboard.press(key);
+      await expect(pane).toBeVisible();
+      await expect.poll(() => focusIn(page)).toBe(id);
+      expect(await editorWidth(page), "over the editor").toBe(width);
+      await page.keyboard.press(key);
+      await expect(pane).toBeHidden();
+      await expect.poll(() => focusIn(page)).toBe("editor");
+    }
+    // A flyover that is up when the window grows docks, even if the pane had been closed there.
+    await resize(page, 1280);
+    await page.keyboard.press("Control+b");
+    await expect(page.locator("#pane-tree")).toBeHidden();
+    await resize(page, width, height);
+    await page.keyboard.press("Control+b");
+    await resize(page, 1280);
+    await expect(page.locator("#pane-tree")).toBeVisible();
+    await expect.poll(() => focusIn(page)).toBe("pane-tree");
+  });
+}
+
+test("with no note open, focus in a closing pane does not fall to <body>", async ({ page }) => {
+  await open(page, "clean", 1280);
+  for (const width of [1280, 640]) {
+    await resize(page, width);
+    for (const [id, key, goTo] of PANE_KEYS) {
+      await page.keyboard.press(goTo);
+      await expect.poll(() => focusIn(page)).toBe(id);
+      await page.keyboard.press(key);
+      await expect(page.locator(`#${id}`)).toBeHidden();
+      await page.waitForTimeout(100); // the engine's own focus fix-up has run
+      expect(await page.evaluate(() => document.activeElement?.tagName), `${id} at ${width}`).not.toBe("BODY");
+    }
+  }
+});

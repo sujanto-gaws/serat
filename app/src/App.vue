@@ -8,7 +8,7 @@
   `CodeMirrorEditor.vue` rather than driven from here.
 -->
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, provide, ref, watch, type Ref } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, provide, reactive, ref, watch, type Ref } from "vue";
 
 import { usePaneFlyovers, type PaneId } from "@/layout/usePaneFlyovers";
 import BacklinksPane from "@/panes/BacklinksPane.vue";
@@ -187,7 +187,36 @@ const searchRef = ref<InstanceType<typeof SearchPanel> | null>(null);
 const treePane = ref<HTMLElement | null>(null);
 const contextPane = ref<HTMLElement | null>(null);
 const paneRefs: Record<PaneId, Ref<HTMLElement | null>> = { tree: treePane, context: contextPane };
-const { flyover, collapsed, show, hide, keepFocused } = usePaneFlyovers((id) => paneRefs[id].value);
+/* Docked panes the user has closed (#418; components.md, "Three-pane layout"). Kept for this run only. Below its
+   breakpoint a pane is a flyover and this is not looked at. */
+const shut = reactive<Record<PaneId, boolean>>({ tree: false, context: false });
+const { flyover, collapsed, show, hide, keepFocused } = usePaneFlyovers(
+  (id) => paneRefs[id].value,
+  (id) => (shut[id] = false),
+);
+
+/** Brings a pane into view for what is about to use it: docked again, or its flyover up in a small window. */
+function reveal(id: PaneId): void {
+  if (collapsed(id)) show(id);
+  else shut[id] = false;
+}
+
+/** ⌘B and ⌘. : the docked pane, or in a small window its flyover. Focus inside a pane that goes, goes to what is
+ * open (as for any focus that cannot stay, #419). */
+function togglePane(id: PaneId): void {
+  // Not under an overlay (the switcher, the palette, the tree's menu): what it would hide may be where it returns.
+  if (switcherOpen.value || paletteOpen.value || document.activeElement?.closest('[role="menu"]')) return;
+  const small = collapsed(id);
+  if (small ? flyover.value !== id : shut[id]) return small ? toggleFlyover(id) : void (shut[id] = false);
+  const held = paneRefs[id].value?.contains(document.activeElement);
+  if (small) hide(id);
+  else shut[id] = true;
+  if (!held) return;
+  // Let go first: the engine drops focus from a hidden element only later, and with no note open nothing takes
+  // it at once, so the look for <body> would still see it there.
+  (document.activeElement as HTMLElement).blur();
+  focusWhatIsOpen();
+}
 const treeToggle = ref<HTMLButtonElement | null>(null);
 const contextToggle = ref<HTMLButtonElement | null>(null);
 
@@ -314,7 +343,7 @@ function createNoteFromSwitcher(typed: string): Promise<string | null> {
 }
 
 function startCreate(kind: "note" | "folder"): void {
-  show("tree");
+  reveal("tree");
   switcherOpen.value = false;
   paletteOpen.value = false;
   void nextTick(() => (kind === "note" ? treeRef.value?.newNote() : treeRef.value?.newFolder()));
@@ -327,7 +356,7 @@ function openSearch(): void {
   if (!searchOpen.value || brings) focusBeforeSearch = document.activeElement as HTMLElement | null;
   if (brings) searchBrought = true;
   searchOpen.value = true;
-  show("context");
+  reveal("context");
   void nextTick(() => searchRef.value?.focus());
 }
 
@@ -879,7 +908,7 @@ function registerCommands(): Array<() => void> {
       name: "Focus file tree",
       defaultBinding: "Mod-1",
       exec: () => {
-        show("tree"); // docked, this only focuses
+        reveal("tree");
         void nextTick(() => treeRef.value?.focusTree());
       },
     }),
@@ -901,6 +930,8 @@ function registerCommands(): Array<() => void> {
       unavailable: () => (!store.notLocal ? "No online-only files to show" : null),
       exec: () => void notLocalRef.value?.open(),
     }),
+    commands.register({ id: "view.toggle-tree", name: "Toggle file tree", defaultBinding: "Mod-b", exec: () => togglePane("tree") }),
+    commands.register({ id: "view.toggle-context", name: "Toggle context pane", defaultBinding: "Mod-.", exec: () => togglePane("context") }),
     commands.register({ id: "editor.focus", name: "Focus editor pane", defaultBinding: "Mod-2", exec: () => focusDocument() }),
     commands.register({
       id: "file.download",
@@ -931,7 +962,7 @@ function registerCommands(): Array<() => void> {
       name: "Focus backlinks",
       defaultBinding: "Mod-3",
       exec: () => {
-        show("context");
+        reveal("context");
         void nextTick(() => backlinksRef.value?.focus());
       },
     }),
@@ -942,7 +973,7 @@ const disposeCommands = registerCommands();
 /** The panel's button is gone (the count fell to none): focus goes to the tree's selected row, or the editor when compact. */
 function focusAfterRefused(): void {
   // the tree has no collapse control yet; below the compact breakpoint it is hidden unless its flyover is open
-  if (collapsed("tree") && flyover.value !== "tree") editorRef.value?.focus();
+  if (collapsed("tree") ? flyover.value !== "tree" : shut.tree) editorRef.value?.focus();
   else treeRef.value?.focusTree();
   keepFocusOffBody();
 }
@@ -1222,7 +1253,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
     </div>
   </header>
 
-  <main class="workspace" :class="{ 'tree-open': flyover === 'tree', 'context-open': flyover === 'context' }">
+  <main class="workspace" :class="{ 'tree-open': flyover === 'tree', 'context-open': flyover === 'context', 'tree-shut': shut.tree, 'context-shut': shut.context }">
     <aside id="pane-tree" ref="treePane" class="pane pane-tree" aria-label="File tree" @keydown="onFlyoverKeydown('tree', $event)" @focusout="keepFocused('tree', $event)">
       <FileTree
         ref="treeRef"
