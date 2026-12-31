@@ -510,12 +510,19 @@ describe("App: a hit in the properties", () => {
   });
   const APPROXIMATE = /approximate/;
 
-  it("says Properties where a heading would stand, in the row and in its name, and nothing about being approximate", async () => {
+  it("says Properties where a heading would stand, and that a changed note has changed, not that the place is approximate", async () => {
     await start();
     await search([inProperties()]);
     expect(find("hit-place").text()).toBe("Properties");
-    expect(rows()[0].attributes("aria-label")).toBe("n, Properties: soon");
+    expect(find("hit-approximate").text()).toBe("this note has changed since it was indexed");
+    expect(rows()[0].attributes("aria-label")).toBe("n, Properties: soon, this note has changed since it was indexed");
+  });
+
+  it("says nothing about change for a note that has not changed", async () => {
+    await start();
+    await search([inProperties({ changed_since_indexed: false })]);
     expect(find("hit-approximate").exists()).toBe(false);
+    expect(rows()[0].attributes("aria-label")).toBe("n, Properties: soon");
   });
 
   it("says both for a sidecar's properties", async () => {

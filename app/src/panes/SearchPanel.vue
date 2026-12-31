@@ -223,8 +223,10 @@ function placeOf(hit: SearchHit): PlacePart[] | null {
 }
 
 function approximateText(hit: SearchHit): string | null {
-  // Where a hit in the properties lands does not depend on what was indexed, so nothing about it is approximate.
-  if (!mayHaveChanged(hit) || blockOf(hit)?.in_properties) return null;
+  if (!mayHaveChanged(hit)) return null;
+  // Where a hit in the properties lands does not depend on what was indexed, so its place is not approximate;
+  // the snippet may still be out of date, so the change is said.
+  if (blockOf(hit)?.in_properties) return "this note has changed since it was indexed";
   return hit.location?.kind === "asset" ? APPROXIMATE_FILE : "approximate \u2014 this note has changed since it was indexed";
 }
 
