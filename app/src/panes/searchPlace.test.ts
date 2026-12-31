@@ -103,6 +103,14 @@ describe("SearchPanel: where a hit is", () => {
     expect(untitled.get(".serat-hit-title").text()).toBe("n⟨U+200F⟩n.xlsx");
   });
 
+  it("shows a zero-width space or soft hyphen hidden in a file or folder name", async () => {
+    const w = await show([asset(null, null, { path: "a\u200Bb/in\u00ADvoice.p\u200Bdf", location: null })]);
+    const row = w.get(".serat-hit");
+    expect(row.get(".serat-hit-title").text()).toBe("in⟨U+00AD⟩voice.p⟨U+200B⟩df");
+    expect(row.get(".serat-hit-folder").text()).toBe("a⟨U+200B⟩b");
+    expect(row.get(".serat-hit-kind").text()).toBe("P⟨U+200B⟩DF");
+  });
+
   it("cuts a very long untrusted string", () => {
     const text = placeText({ locator: { kind: "cells", sheet: "s".repeat(5000), range: "A1" }, heading_path: "h".repeat(5000), mime: null });
     expect(text.length).toBeLessThan(300);

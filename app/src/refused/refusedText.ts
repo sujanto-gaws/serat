@@ -39,12 +39,12 @@ export function escapeUntrusted(text: string): string {
   return out;
 }
 
-// Search rows and the viewer pane: two rules, one for what a file says and one for what it is called.
+// Search rows and the viewer pane: two rules, `escapeProse` for what a file says and `escapeUntrusted`
+// for what it is called (every control, format and line-separator character).
 // Callers also isolate each piece in a `<bdi>`, so right-to-left text cannot reorder its neighbours.
 
 // Overrides, embeddings, isolates and control characters; line breaks and tabs are part of prose.
 const PROSE_UNSAFE = /(?![\t\n\r])[\u202A-\u202E\u2066-\u2069\p{Cc}]/gu;
-const NAME_UNSAFE = /[\p{Bidi_Control}\p{Cc}]/gu;
 
 /**
  * Prose from a file (snippet, heading, sheet name, frontmatter title). The direction marks (LRM, RLM,
@@ -52,9 +52,4 @@ const NAME_UNSAFE = /[\p{Bidi_Control}\p{Cc}]/gu;
  */
 export function escapeProse(text: string): string {
   return text.replace(PROSE_UNSAFE, (ch) => escapeUntrusted(ch));
-}
-
-/** A file or folder name, where any bidi control can disguise what the file is. */
-export function escapeName(text: string): string {
-  return text.replace(NAME_UNSAFE, (ch) => escapeUntrusted(ch));
 }
