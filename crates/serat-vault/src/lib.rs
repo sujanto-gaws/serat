@@ -27,6 +27,9 @@
 
 mod atomic;
 pub mod diff;
+/// How long a read waits for another process to give up its lease on a file.
+const LEASE_WAIT: Duration = Duration::from_secs(5);
+
 /// Whether the `test-hooks` feature is compiled in. serat-app asserts it is not in a
 /// release build, as it does for serat-index.
 pub const TEST_HOOKS: bool = cfg!(feature = "test-hooks");
@@ -62,6 +65,7 @@ use std::fs;
 use std::ops::ControlFlow;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serat_core::verbatim::strip_verbatim;
 use serat_core::{
@@ -342,7 +346,14 @@ impl Vault {
     /// Only a regular file is read (task #388). Opening a named pipe waits for a
     /// writer, so a reading that never downloads opens with `O_NONBLOCK`; one that may
     /// download asks before the open instead, leaving the open a sync client sees as it
-    /// was.
+    /// was. A file swapped for a pipe between that question and that open can still
+    /// hang it: accepted, the window is small and the vault's owner would have to do it.
+    ///
+    /// `O_NONBLOCK` also refuses at once an ordinary file another process holds a
+    /// lease on (Samba's kernel oplocks), where a blocking open would wait for the
+    /// holder. That is retried for [`LEASE_WAIT`]. A second, blocking open was not
+    /// chosen: it waits as long as the holder likes, up to the kernel's break time (45
+    /// s by default), and for ever if the file has become a pipe.
     fn open_tested(
         &self,
         absolute: &Path,
@@ -368,7 +379,21 @@ impl Vault {
         if hydrate == Hydrate::Yes && fs::metadata(absolute).is_ok_and(|stat| !stat.is_file()) {
             return Err(not_regular());
         }
-        let file = self.open_counted(absolute, &options).map_err(io)?;
+        let asked = Instant::now();
+        let mut pause = Duration::from_millis(1);
+        let file = loop {
+            match self.open_counted(absolute, &options) {
+                Err(err)
+                    if err.kind() == std::io::ErrorKind::WouldBlock
+                        && asked.elapsed() < LEASE_WAIT
+                        && fs::metadata(absolute).is_ok_and(|stat| stat.is_file()) =>
+                {
+                    std::thread::sleep(pause);
+                    pause = (pause * 2).min(Duration::from_millis(50));
+                }
+                opened => break opened.map_err(io)?,
+            }
+        };
         let stat = file.metadata().map_err(io)?;
         if !stat.is_file() {
             return Err(not_regular());

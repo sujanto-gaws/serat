@@ -178,7 +178,8 @@ impl Vault {
                 if file_type.is_symlink() {
                     continue;
                 }
-                // As the walk: a named pipe, socket or device is not listed (task #388).
+                // As the walk: a named pipe, socket or device is not listed, and there is
+                // no entry in `refusals()` for it (task #388; accepted).
                 if !(file_type.is_file() || file_type.is_dir()) {
                     continue;
                 }
