@@ -11,4 +11,6 @@ SERAT_EMPTY_PAGE_BIN="${SERAT_EMPTY_PAGE_BIN:-$built/prf01-empty-page}"
 export SERAT_BIN SERAT_EMPTY_PAGE_BIN
 cargo build --release -p serat-app
 cargo build --release -p budget --features empty-page --bin prf01-empty-page
+echo "Built. Waiting two minutes so that the build is not in the measurement."
+sleep 120
 cargo run --release -p budget --bin prf01-cold-start-terms -- --split --out serat-cold-start.json
