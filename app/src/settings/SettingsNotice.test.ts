@@ -77,6 +77,7 @@ describe("SettingsNotice", () => {
     const placed = added.mock.calls.find(([type]) => type === "resize")![1];
     expect(observer.observe).toHaveBeenCalledWith(strip);
 
+    removed.mockClear(); // opening lets go of an earlier placement first, which is not what is asked about
     await wrapper.find(at("settings-dismiss")).trigger("click");
     await flushPromises();
     expect(removed).toHaveBeenCalledWith("resize", placed);
