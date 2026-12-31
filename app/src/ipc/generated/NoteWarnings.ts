@@ -12,19 +12,24 @@ export type NoteWarnings = {
  */
 indexed_hash: string, 
 /**
- * The note's `type` as indexed.
+ * The note's `type` as indexed, whole: it is here once, and the note holds it.
  */
 type_name: string | null, 
 /**
- * Whether the note was checked. **No warnings means "nothing wrong" only for
- * `checked`.**
+ * Whether the note was checked. **No warnings means "nothing found" only for
+ * `checked`**, and never that the note is valid: a property the index could not
+ * read (a list of unquoted `[[Link]]`, a nested map) gives none of its own yet
+ * (`TypeCheck::Checked`).
  */
 check: TypeCheck, 
 /**
- * In declared field order; at most 200.
+ * In declared field order; at most 200, and at most 256 KiB. Counted are the UTF-8
+ * bytes of each warning's strings, a value as cut, plus 64 for each warning. The
+ * list stops before the first warning that does not fit, so it can be shorter than
+ * 200, or empty, while `total` is not 0. Only very long names do that.
  */
 warnings: Array<TypeWarning>, 
 /**
- * How many there are.
+ * How many there are, exactly, also when `warnings` stopped.
  */
 total: number, };

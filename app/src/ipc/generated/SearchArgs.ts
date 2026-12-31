@@ -5,7 +5,8 @@
  *
  * `search(args: SearchArgs) -> Result<IndexRead<SearchOutcome>, IpcError>`
  *
- * Serves FR-NAV-02 (note bodies; FR-NAV-08 is P2), FR-STR-03, FR-BIN-02. The
+ * Serves FR-NAV-02 (note bodies), FR-NAV-08 (text extracted from binaries, in the
+ * same ranked list; architecture §4.5, task #363), FR-STR-03, FR-BIN-02. The
  * query is free text, `"phrases"` and at most one `[key:value]` (§4.5); it is
  * parsed in Rust into one of three fixed statements and never reaches FTS5 as
  * syntax.

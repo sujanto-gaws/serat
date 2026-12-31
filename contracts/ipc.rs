@@ -70,7 +70,7 @@
 //! | Switcher + link completion | `switcher_query` | §9.2 |
 //! | Search, property lookup | `search` | §4.5 R1/R3 |
 //! | Backlinks | `backlinks` | §4.5 R2 |
-//! | Declared types, and what a note's type says is wrong with it (P2) | `type_registry`, `note_warnings` | §4.6, ADR-0021, tasks #365, #370 |
+//! | Declared types, and what a note's type says is wrong with it (P2) | `type_registry`, `note_warnings` | §5.6, ADR-0021, tasks #365, #370 |
 //! | Links in the editor | `resolve_links` (batched per viewport), `note_anchors` | §9.3 |
 //! | Assets | `asset_info`; bytes via the `serat-asset` scheme (not a command); fallback `read_asset_range` (raw bytes) | §7.4, ADR-0017 |
 //! | Settings, command registry | `get_ui_settings`, `set_live_preview`, `set_keybinding`, `set_ui_theme` | §9.3, FR-PLT-05, NFR-USE-03 |
@@ -1155,8 +1155,16 @@ pub struct QueryDiagnostic {
 }
 
 // ============================================================================
-// P2: declared types (tasks #365, #370; architecture.md §4.6)
+// P2: declared types (tasks #365, #370; architecture.md §5.6)
 // ============================================================================
+//
+// **No name is ever cut.** A type or field name here is whole, so it can be used as a
+// key; an item whose name does not fit is left out. Only a value in a warning and a
+// type note's problem are cut, and neither is a key.
+//
+// A "character" here is a Unicode scalar value (Rust's `char`), not a UTF-16 unit, a
+// byte or a grapheme. In TypeScript, count what `for (const c of text)` yields, not
+// `text.length`.
 
 /// `type_registry() -> Result<IndexRead<TypeRegistry>, IpcError>`
 ///
@@ -1177,12 +1185,19 @@ pub const TYPE_REGISTRY_COMMAND: &str = "type_registry";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct TypeRegistry {
-    /// By name, in byte order. A name whose type notes declare nothing usable is not
-    /// here.
+    /// By name, in byte order. A name whose type notes have no readable `fields` list is
+    /// not here, nor is one that `truncated` is about. One whose entries are all refused
+    /// is here, with no fields (ADR-0021).
     pub types: Vec<TypeDeclaration>,
-    /// The answer stopped at 256 KiB of names, values and defaults. It stops between
-    /// types: a type is here whole or not at all, and one that is left out is treated
-    /// as undeclared. The core still enforces it on a write.
+    /// At least one type was left out, because the answer holds at most 256 KiB. Types
+    /// are taken in the order of `types`; one that does not fit in what is left is
+    /// skipped, whatever its size, and a later one that fits is still here. A type is
+    /// here whole or not at all. One that is left out is treated as undeclared; the
+    /// core still enforces it on a write.
+    ///
+    /// Counted are the UTF-8 bytes of names, values and defaults, plus 64 for each type
+    /// and each field and 8 for each value and each default item, so that empty strings
+    /// are bounded too.
     pub truncated: bool,
 }
 
@@ -1253,14 +1268,19 @@ pub struct NoteWarnings {
     /// The note's hash as indexed, lowercase hex. If it is not the buffer's base hash,
     /// the answer is about an older save.
     pub indexed_hash: String,
-    /// The note's `type` as indexed.
+    /// The note's `type` as indexed, whole: it is here once, and the note holds it.
     pub type_name: Option<String>,
-    /// Whether the note was checked. **No warnings means "nothing wrong" only for
-    /// `checked`.**
+    /// Whether the note was checked. **No warnings means "nothing found" only for
+    /// `checked`**, and never that the note is valid: a property the index could not
+    /// read (a list of unquoted `[[Link]]`, a nested map) gives none of its own yet
+    /// (`TypeCheck::Checked`).
     pub check: TypeCheck,
-    /// In declared field order; at most 200.
+    /// In declared field order; at most 200, and at most 256 KiB. Counted are the UTF-8
+    /// bytes of each warning's strings, a value as cut, plus 64 for each warning. The
+    /// list stops before the first warning that does not fit, so it can be shorter than
+    /// 200, or empty, while `total` is not 0. Only very long names do that.
     pub warnings: Vec<TypeWarning>,
-    /// How many there are.
+    /// How many there are, exactly, also when `warnings` stopped.
     pub total: u32,
 }
 
@@ -1272,7 +1292,18 @@ pub enum TypeCheck {
     /// It has no `type`, or no declaration of that name is in force. Not an error
     /// (ADR-0021 decision 2). `warnings` can hold one `type_case`.
     Undeclared,
-    /// Checked against the declaration in force.
+    /// Checked against the declaration in force, as far as the index could read both.
+    /// Three things give no warning of their own until task #379 (architecture.md, open
+    /// design questions):
+    ///
+    /// * A frontmatter value the reader refuses, for example a map below the key, or a
+    ///   list with an item that is a map or an unquoted `[[Link]]`. The key then counts
+    ///   as absent: `missing` if it is required, otherwise nothing.
+    /// * A frontmatter value that is read in part, for example one that continues on
+    ///   the next line, plain or quoted, or a block text (`|`, `>`). Only what is on
+    ///   the key's own line is checked.
+    /// * An entry the type note declares wrongly. That field is not checked, and only
+    ///   the type note says so (`type_note`).
     Checked,
     /// The type's notes are being re-coerced, so `warnings` is empty and says nothing.
     /// Ask again on `index://changed`.
@@ -1295,13 +1326,15 @@ pub enum TypeWarning {
     NotCoercible {
         /// The key.
         field: String,
-        /// The literal as written, cut to 256 characters. To find it in the buffer,
-        /// compare with the buffer's literal cut the same way.
+        /// The literal as written, cut to 256 characters (Unicode scalar values, not
+        /// UTF-16 units). To find it in the buffer, compare with the buffer's literal
+        /// cut the same way.
         value: String,
         /// What the type declares.
         expected: DeclaredKind,
     },
-    /// A required field the note does not have.
+    /// A required field the note does not have, or has with a value the index could not
+    /// read (see `TypeCheck::Checked`).
     Missing {
         /// The key.
         field: String,
@@ -2045,7 +2078,8 @@ pub struct HeadingRef {
 ///
 /// `search(args: SearchArgs) -> Result<IndexRead<SearchOutcome>, IpcError>`
 ///
-/// Serves FR-NAV-02 (note bodies; FR-NAV-08 is P2), FR-STR-03, FR-BIN-02. The
+/// Serves FR-NAV-02 (note bodies), FR-NAV-08 (text extracted from binaries, in the
+/// same ranked list; architecture §4.5, task #363), FR-STR-03, FR-BIN-02. The
 /// query is free text, `"phrases"` and at most one `[key:value]` (§4.5); it is
 /// parsed in Rust into one of three fixed statements and never reaches FTS5 as
 /// syntax.
@@ -2113,20 +2147,25 @@ pub enum SearchOutcome {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct SearchHit {
-    /// Vault-relative path. For a sidecar hit, the **asset's** path (FR-BIN-02).
+    /// Vault-relative path of the note or asset the row names. For a sidecar hit,
+    /// the **asset's** path (FR-BIN-02). It is not always the file to open: see
+    /// [`HitLocation::Note`].
     pub path: String,
-    /// Note title, when known.
+    /// Title, when known. For an asset, its sidecar's title first.
     pub title: Option<String>,
     /// `note` or `asset`.
     pub kind: TreeEntryKind,
     /// For an asset hit, its MIME type.
     pub mime: Option<String>,
-    /// For an asset hit, the sidecar note that matched.
+    /// For an asset hit, the sidecar note that matched. `None` when the match is in
+    /// the asset's own extracted text.
     pub sidecar_path: Option<String>,
-    /// The matching block for a full-text hit; `None` for a property-only hit.
-    pub block: Option<BlockLocation>,
+    /// Where the matching block is, for a full-text hit; `None` for a property-only
+    /// hit. One hit is one block, so a sidecar and its asset's text are two hits.
+    pub location: Option<HitLocation>,
     /// Snippet with matches delimited by U+0002 … U+0003. Build text nodes only
-    /// (T-09); the delimiters can also occur in note text, harmlessly.
+    /// (T-09); the delimiters can also occur in note text, harmlessly. At most 1 KiB:
+    /// serat-app cuts a longer one around its first match.
     pub snippet: Option<String>,
     /// Whether the file on disk has visibly changed since this hit's block was
     /// indexed, so the result row can say "approximate" **before** the click
@@ -2134,9 +2173,10 @@ pub struct SearchHit {
     /// Serves FR-NAV-02, US-05.
     ///
     /// Computed by serat-app after the statement returns, for hits with a
-    /// `block` only (at most 50 per page, R1's ceiling), as one `stat` per hit
-    /// compared with the `notes.mtime` and `notes.size` the row was indexed
-    /// with. `Some(true)` when either differs or the stat fails; `Some(false)`
+    /// `location` only (at most 50 per page, R1's ceiling), as one `stat` per hit
+    /// of the file the block is in (the sidecar for a sidecar hit, otherwise
+    /// `path`), compared with the `notes.mtime` and `notes.size` the row was
+    /// indexed with. `Some(true)` when either differs or the stat fails; `Some(false)`
     /// when both match. It never reads or hashes the file.
     ///
     /// **A hint, not the authority.** The authority stays the hash compare at
@@ -2148,9 +2188,16 @@ pub struct SearchHit {
     /// and the row's marker was merely cautious. Neither case presents a wrong
     /// line as exact.
     ///
+    /// **For a [`HitLocation::Asset`] it is the only check.** Opening a binary does
+    /// not hash it, so on `Some(true)` the location is approximate and the front
+    /// end says so on the row and after opening.
+    ///
     /// `None` (absent on the wire) for a property-only hit (it has no block to
-    /// be approximate about) and whenever it was not computed. The front end
-    /// shows no marker for `None` and relies on the click-time check.
+    /// be approximate about) and whenever it was not computed. **`None` on a hit
+    /// with a location means not checked, never unchanged.** For a note the front
+    /// end shows no marker and relies on the click-time check. A binary has no
+    /// such check, so for an asset location the front end does not present the
+    /// location as known to be current.
     ///
     /// Filled by serat-app (task #88): `None` = property-only hit, or beyond
     /// `STAT_HITS_PER_PAGE` (50), or the stat phase ran out of time or was
@@ -2160,7 +2207,71 @@ pub struct SearchHit {
     pub changed_since_indexed: Option<bool>,
 }
 
-/// Where a block is, as indexed.
+/// Where a full-text hit is: by bytes in a Markdown file, or by locator in a binary.
+/// Never both, as `blocks` itself has it (FR-NAV-02, FR-NAV-08; task #363).
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export)]
+pub enum HitLocation {
+    /// A block of a Markdown file. **The file is `SearchHit::sidecar_path` when that
+    /// is set, and `SearchHit::path` otherwise**; it opens in the editor.
+    Note(BlockLocation),
+    /// A block of text extracted from the binary at `SearchHit::path`. It never opens
+    /// in the editor, whatever the format (FR-BIN-19).
+    Asset(ExtractedLocation),
+}
+
+/// Where a block of extracted text is in its binary (FR-BIN-06).
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ExtractedLocation {
+    /// `blocks.id`, stable until the file is extracted again. A row key, not a handle.
+    #[ts(type = "number")]
+    pub block_id: i64,
+    /// Enclosing headings, when the format has them. Untrusted text (T-09), cut to
+    /// 512 bytes at a character boundary.
+    pub heading_path: Option<String>,
+    /// The locator. `None` if the stored text could not be read as one, which is a
+    /// defect that serat-app logs: the hit is still shown and opens at the start.
+    pub locator: Option<Locator>,
+}
+
+/// A position in a binary, as the front end needs it. serat-app makes it from
+/// `blocks.locator` with the one parser of that grammar, `contracts/extractor.rs`'s
+/// `Locator`; the front end never parses a locator string.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export)]
+pub enum Locator {
+    /// PDF: the physical page from 1, which the viewer opens at.
+    Page {
+        /// Page number.
+        page: u32,
+    },
+    /// PPTX: the slide from 1, hidden ones counted.
+    Slide {
+        /// Slide number.
+        slide: u32,
+    },
+    /// CSV and XLSX: the rows that hold the match, not the matching cell.
+    Cells {
+        /// Sheet name, or `None` for CSV. Untrusted text (T-09), cut to 512 bytes at a
+        /// character boundary.
+        sheet: Option<String>,
+        /// The rectangle in A1 notation, `A1:D50`.
+        range: String,
+    },
+    /// DOCX: the nth heading, 0 before the first. EPUB: the item's place in the
+    /// spine. EML: the MIME part, the message being 1; an attachment's name is found
+    /// at its own part. `SearchHit::mime` tells them apart, and "section" is the
+    /// wrong word for the last two (ADR-0024 Amendment 8, ruling 1).
+    Section {
+        /// Section number.
+        section: u32,
+    },
+}
+
+/// Where a block of a Markdown file is, as indexed.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct BlockLocation {

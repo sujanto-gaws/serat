@@ -12,7 +12,8 @@
       (`codemirrorSetup.ts`);
     - a per-note `EditorBuffer` (ADR-0016 §2) that turns local edits into
       patch-set saves through a mockable `EditorIpcAdapter`, debounced 1s
-      idle / on blur / on unmount, with at most one save in flight;
+      idle, at most 1.8 s after the oldest unsent change (#374) / on blur / on unmount, with at most one
+      save in flight;
     - split-preview mode (FR-EDT-10): `livePreview: false` turns off the
       reveal rule (source stays fully raw, `mono-source` throughout — no
       hide/reveal in this mode, which is the point of the fallback) and
@@ -65,6 +66,9 @@ import { defaultEditorIpc, type EditorIpcAdapter } from "@/ipc/editorAdapter";
  * "Saves are triggered by 1 s of idle, by blur, by closing the note and by
  * the save command." */
 const AUTOSAVE_IDLE_MS = 1000;
+/** The longest a change waits to be sent (#374, NFR-REL-01). Under the promised 2 s, so that a late timer and
+ * the write itself still fit inside it. */
+const AUTOSAVE_MAX_AGE_MS = 1800;
 
 /** How long a transient notice (confirmation, "disk matches again") stays up. */
 const NOTICE_MS = 3000;
@@ -99,6 +103,8 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   "save-outcome": [outcome: SaveOutcome];
+  /** A note the editor dropped (vault switch) still held unwritten text once its saves ended: it is lost. */
+  "save-lost": [path: string];
   "dirty-changed": [dirty: boolean];
   "toggle-live-preview": [];
   "wikilink-click": [target: string];
@@ -120,7 +126,12 @@ const emit = defineEmits<{
 const host = ref<HTMLDivElement | null>(null);
 let view: EditorView | null = null;
 let buffer: EditorBuffer | null = null;
+/** Each buffer's latest recreation of its deleted note, a write it does not count as a save: whether it
+ * was written. Kept per buffer, so that one that never ends holds back no other note's report. */
+const recreations = new WeakMap<EditorBuffer, Promise<SaveOutcome | null>>();
 let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
+/** Runs from the oldest change no save has taken yet; never restarted by a later one. */
+let maxAgeTimer: ReturnType<typeof setTimeout> | null = null;
 
 const revealCompartment = new Compartment();
 /** Live-preview-only extensions: the inline reveal rule and block widgets. Split
@@ -155,19 +166,28 @@ async function performSave(explicit = false): Promise<SaveOutcome | null> {
   if (deleted.value) {
     // The note was deleted on disk (ADR-0016 §4): only the save command
     // recreates it, never an idle or blur trigger.
-    return explicit ? recreateDeletedNote() : null;
+    if (!explicit) return null;
+    const recreated = recreateDeletedNote();
+    recreations.set(buffer, recreated);
+    return recreated;
   }
   const started = buffer;
   const outcome = await started.save(props.ipc, { explicit });
+  reportSave(started, outcome);
+  return outcome;
+}
+
+/** How a save of `started` ended, the first or a queued one. */
+function reportSave(started: EditorBuffer, outcome: SaveOutcome): void {
   markDirty();
+  if (started !== buffer) return; // dropped: says nothing about the open note; `reportIfLost` sees to its text
   if (outcome.kind === "saved") blocked.value = false;
   emit("save-outcome", outcome);
   // ADR-0016 §2: a StaleHash always asks for the diff right away; it does not
   // wait for an event that may already have been dropped.
-  if (outcome.kind === "stale" && started === buffer && errorKind(outcome.error) === "stale_hash") {
+  if (outcome.kind === "stale" && errorKind(outcome.error) === "stale_hash") {
     void requestFreshDiff(started);
   }
-  return outcome;
 }
 
 function errorKind(error: unknown): string | null {
@@ -498,8 +518,14 @@ async function recreateDeletedNote(): Promise<SaveOutcome | null> {
   const b = buffer;
   if (!b || !view) return null;
   const text = view.state.doc.toString();
+  const sent = b.composedPending();
   try {
     const written = await props.ipc.writeFile({ path: b.path, text, base_hash: null });
+    if (b !== buffer) {
+      // Dropped meanwhile: the open note is not touched. Unless more was typed, its text is on disk.
+      if (b.composedPending().toString() === sent.toString()) b.rebaseOnto(text, written.hash, null);
+      return { kind: "saved", written };
+    }
     b.rebaseOnto(text, written.hash, null);
     deleted.value = false;
     notice.value = null;
@@ -509,7 +535,7 @@ async function recreateDeletedNote(): Promise<SaveOutcome | null> {
     return outcome;
   } catch (error) {
     const outcome: SaveOutcome = { kind: "rejected", error };
-    emit("save-outcome", outcome);
+    if (b === buffer) emit("save-outcome", outcome);
     return outcome;
   }
 }
@@ -551,10 +577,7 @@ async function onClosing(closing: AppClosing): Promise<void> {
   freeze(); // from here to the adoption nothing typed could be saved (#151)
 
   try {
-    if (autosaveTimer) {
-      clearTimeout(autosaveTimer);
-      autosaveTimer = null;
-    }
+    cancelSaveTimers();
     const b = buffer;
     if (b && !deleted.value) {
       // Awaits an in-flight save, then issues the coalesced remainder. A StaleHash, a refusal or an
@@ -585,6 +608,40 @@ function scheduleAutosave(): void {
   autosaveTimer = setTimeout(() => {
     void performSave();
   }, AUTOSAVE_IDLE_MS);
+  if (maxAgeTimer === null) startMaxAge();
+}
+
+function startMaxAge(): void {
+  maxAgeTimer = setTimeout(() => {
+    maxAgeTimer = null;
+    if (maySaveByAge()) void performSave(); // while one is running this queues the next behind it
+  }, AUTOSAVE_MAX_AGE_MS);
+}
+
+/** After a save that failed with `io`: unsaved text is tried again
+ * 1.8 s on, typing or not (ADR-0016 §2), also when the editor was unmounted while the save ran. A closing
+ * vault is left alone; a conflict or a deletion stops it when the timer fires. */
+function retryUnsaved(): void {
+  cancelMaxAge();
+  if (!frozen) startMaxAge();
+}
+
+/** Text that cannot be saved as things are is not retried on a clock: a refused save (until one goes
+ * through or the buffer is reconciled; an `io` failure is not a refusal) and an open conflict keep the behaviour they have with the idle save
+ * alone. A deleted note is `performSave`'s own refusal, and a closing vault's editor is read-only. */
+function maySaveByAge(): boolean {
+  return conflict.value === null && (buffer?.maySaveByAge ?? false);
+}
+
+function cancelMaxAge(): void {
+  if (maxAgeTimer) clearTimeout(maxAgeTimer);
+  maxAgeTimer = null;
+}
+
+function cancelSaveTimers(): void {
+  if (autosaveTimer) clearTimeout(autosaveTimer);
+  autosaveTimer = null;
+  cancelMaxAge();
 }
 
 const resolver = new LinkResolver(props.linkIpc);
@@ -725,6 +782,8 @@ function freeze(): void {
 function thaw(): void {
   frozen = false;
   view?.dispatch({ effects: freezeCompartment.reconfigure([]) });
+  // A clock already running keeps its time: restarting it would put the save off.
+  if (maxAgeTimer === null) startMaxAge();
 }
 
 /** Why a vault switch must not start now, or `null` when nothing would be lost: the close flush cannot
@@ -740,10 +799,7 @@ async function unsafeToClose(): Promise<string | null> {
   if (conflict.value !== null || deleted.value) return refusal();
   if (buffer.isDirty) {
     // A pending autosave is not a reason to refuse: save now, refuse only if that fails.
-    if (autosaveTimer) {
-      clearTimeout(autosaveTimer);
-      autosaveTimer = null;
-    }
+    cancelSaveTimers();
     await performSave().catch(() => null);
     markDirty();
   }
@@ -867,7 +923,7 @@ onBeforeUnmount(() => {
   unlistenExternal = null;
   unlistenClosing?.();
   unlistenClosing = null;
-  if (autosaveTimer) clearTimeout(autosaveTimer);
+  cancelSaveTimers();
   void performSave();
   unlistenFonts?.();
   unlistenFonts = null;
@@ -927,10 +983,7 @@ function replaceState(text: string): void {
 async function loadNote(text: string, path: string, baseHash: string): Promise<boolean> {
   if (!view) return false;
   const token = ++loadToken;
-  if (autosaveTimer) {
-    clearTimeout(autosaveTimer);
-    autosaveTimer = null;
-  }
+  cancelSaveTimers();
   if (buffer) {
     const old = buffer;
     const clean = await old.flush(props.ipc);
@@ -939,7 +992,16 @@ async function loadNote(text: string, path: string, baseHash: string): Promise<b
     if (!clean) return false;
     void props.ipc.noteClosed({ path: old.path, base_hash: old.baseHash }).catch(() => undefined);
   }
-  buffer = new EditorBuffer(path, text, baseHash);
+  const next = new EditorBuffer(path, text, baseHash);
+  // The old note's buffer keeps its own: its saves say nothing about this one's changes.
+  next.onSend = () => {
+    if (buffer === next) cancelMaxAge();
+  };
+  next.onIoFailure = () => {
+    if (buffer === next) retryUnsaved();
+  };
+  next.onQueuedOutcome = (outcome) => reportSave(next, outcome);
+  buffer = next;
   bufferVaultId = props.vaultId ?? null;
   held = [];
   conflict.value = null;
@@ -964,10 +1026,8 @@ async function loadNote(text: string, path: string, baseHash: string): Promise<b
 function closeNote(): void {
   if (!view || !buffer) return;
   ++loadToken; // supersede any in-flight loadNote
-  if (autosaveTimer) {
-    clearTimeout(autosaveTimer);
-    autosaveTimer = null;
-  }
+  cancelSaveTimers();
+  void reportIfLost(buffer, deleted.value);
   buffer = null;
   bufferVaultId = null;
   frozen = false; // the placeholder is read-only anyway; the next loadNote starts editable
@@ -980,6 +1040,15 @@ function closeNote(): void {
   queries.reset(); // the next vault may hold the same path and text
   replaceState("");
   markDirty();
+}
+
+/** The one report of a dropped buffer's text: once nothing is writing it any more, what is still unwritten
+ * is lost, whether a save failed, never ran or left newer keys behind. */
+async function reportIfLost(dropped: EditorBuffer, wasDeleted: boolean): Promise<void> {
+  // A note still deleted whose recreation failed is on no disk, with or without newer typing.
+  const unrecreated = (await recreations.get(dropped))?.kind === "rejected" && wasDeleted;
+  await dropped.settled();
+  if (unrecreated || !dropped.composedPending().empty) emit("save-lost", dropped.path);
 }
 
 /** Back-compat with the P0 shell's placeholder-content path (no note open

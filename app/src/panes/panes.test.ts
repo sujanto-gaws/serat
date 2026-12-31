@@ -297,7 +297,7 @@ const hit = (path: string, snippet: string | null, id = 1): SearchHit => ({
   kind: "note",
   mime: null,
   sidecar_path: null,
-  block: block(id),
+  location: { kind: "note", ...block(id) },
   snippet,
 });
 const hits = (items: SearchHit[]) => ({ kind: "ready" as const, value: { kind: "hits" as const, items } });

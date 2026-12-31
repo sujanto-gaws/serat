@@ -60,6 +60,10 @@ Items 8 to 13 were decided on 2026-12-31 (#362):
 12. These Shoulds may slip from P2: FR-NAV-03, FR-EDT-04, FR-EDT-06, FR-NAV-05, FR-EDT-09, FR-LNS-08, FR-BIN-13, FR-BIN-14 and FR-BIN-20.
 13. A reach for Obsidian during the P2 week fails it only when the reason is not trusting Serat with a note (gate protocol open question 3: no, as the protocol says).
 
+Also decided on 2026-12-31 (#374):
+
+14. The editor saves at least every 2 seconds while the user types, before the P1 week. The alternative offered, losing no typing at all by bringing FR-PLT-04 forward from P5, was not chosen. The answer covers this change only: whether other editor work may go ahead before the P1 week is still open, and so is what happens to text that is not saved for another reason (a refused or conflicting save, a table cell edit still held).
+
 ## Milestones
 
 | Milestone | State |

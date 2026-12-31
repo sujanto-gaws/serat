@@ -48,6 +48,10 @@ function isLineEndingsWouldFuse(error: unknown): boolean {
   );
 }
 
+function isIoError(error: unknown): boolean {
+  return typeof error === "object" && error !== null && (error as { kind?: string }).kind === "io";
+}
+
 function isStaleHash(error: unknown): boolean {
   return typeof error === "object" && error !== null && (error as { kind?: unknown }).kind === "stale_hash";
 }
@@ -70,6 +74,14 @@ export class EditorBuffer {
   private staleError: { error: unknown } | null = null;
   /** Set by a `LineEndingsWouldFuse` refusal; blocks automatic saves only. */
   private refusedError: { error: unknown } | null = null;
+  /** The last save sent was refused. An `io` failure is not a refusal: it may well go through next time. */
+  private failed = false;
+  /** Told when a save takes the pending changes: what is typed from then on is not yet on its way. */
+  onSend: (() => void) | null = null;
+  /** Told of every save that fails with `io`, a queued one included: the text is still unsaved. */
+  onIoFailure: (() => void) | null = null;
+  /** Told how each queued save ended: `save` answers its caller with the first one's outcome only. */
+  onQueuedOutcome: ((outcome: SaveOutcome) => void) | null = null;
 
   constructor(path: string, baseText: string, baseHash: string) {
     this.path = path;
@@ -92,6 +104,12 @@ export class EditorBuffer {
   /** True after a `StaleHash` refusal until `applyExternal`/`rebaseOnto`. */
   get isStale(): boolean {
     return this.staleError !== null;
+  }
+
+  /** False while a save of this text is known not to go through: nothing should then retry it on a
+   * clock. The ordinary triggers (idle, blur, the save command) are not governed by this. */
+  get maySaveByAge(): boolean {
+    return !this.failed;
   }
 
   /** Records one transaction's changes (relative to the document they were
@@ -141,6 +159,7 @@ export class EditorBuffer {
         while (outcome.kind === "saved" && this.saveAgainRequested && this.pending.length > 0) {
           this.saveAgainRequested = false;
           outcome = await this.runSave(ipc);
+          this.onQueuedOutcome?.(outcome);
         }
       } finally {
         this.saveAgainRequested = false;
@@ -175,6 +194,7 @@ export class EditorBuffer {
 
   private async runSave(ipc: EditorIpcAdapter): Promise<SaveOutcome> {
     const sentCount = this.pending.length;
+    this.onSend?.();
     const composed = composeSince(this.baseTextValue, this.pending.slice(0, sentCount));
     if (composed.empty) {
       // Edits that cancelled out (type, then undo): the document equals the
@@ -193,8 +213,11 @@ export class EditorBuffer {
       this.baseTextValue = composed.apply(this.baseTextValue);
       this.baseHashValue = written.hash;
       this.pending = this.pending.slice(sentCount);
+      this.failed = false;
       return { kind: "saved", written };
     } catch (error) {
+      this.failed = !isIoError(error);
+      if (!this.failed) this.onIoFailure?.();
       // A refused save leaves the buffer dirty and the base unmoved. Only a
       // StaleHash means the disk diverged; that blocks all further saves
       // until reconciled. Anything else is a rejection of this patch set.
@@ -231,6 +254,7 @@ export class EditorBuffer {
     this.baseTextValue = external.apply(this.baseTextValue);
     this.baseHashValue = newHash;
     this.pending = rebasedLocal && !rebasedLocal.empty ? [rebasedLocal] : [];
+    this.failed = false;
     this.staleError = null;
     this.refusedError = null;
   }
@@ -247,6 +271,7 @@ export class EditorBuffer {
 
   /** Disk equals the base again after a `StaleHash`: the divergence is gone. */
   clearStale(): void {
+    this.failed = false;
     this.staleError = null;
   }
 
@@ -265,6 +290,7 @@ export class EditorBuffer {
     this.baseTextValue = textFromString(diskText);
     this.baseHashValue = diskHash;
     this.pending = nextPending && !nextPending.empty ? [nextPending] : [];
+    this.failed = false;
     this.staleError = null;
     this.refusedError = null;
   }
