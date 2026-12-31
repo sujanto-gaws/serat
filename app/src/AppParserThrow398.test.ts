@@ -4,11 +4,14 @@
 // the engine's stack size, so these tests throw on a marker word instead: the real parser is wrapped, and throws
 // the same RangeError from the same place (inline parsing). The cases at the end use real depth.
 //
-// Each scenario runs twice with the same steps and assertions: with a harmless word it must pass (which shows
-// that the steps and assertions work), and with the marker it is an expected failure until #398 is fixed. When
-// the fix lands the `it.fails` cases turn red: change them to `it`. A guard that limits nesting depth does not
-// reach the marker stub, so it is the real-depth bold case that shows the guard; the callout case does not
-// pass with a parser guard alone.
+// Each marker scenario runs twice with the same steps and assertions: with a harmless word it must pass (which
+// shows that the steps and assertions work), and with the marker it is an expected failure until #398 is fixed.
+// When the fix lands those cases turn red: change `expectedFailure` to `it`.
+//
+// Which case turns red says less than its name. The fix to the load order alone (the old buffer stays when the
+// load throws) turns all three "open another note" cases red, the marker, bold and callout ones, so a red bold
+// case does not show that a parser depth guard exists. A parser guard alone does not fix the callout, whose
+// throw is not the parser's.
 //
 // Not modelled here: the parser throwing in CodeMirror's background parse, below the first screen. In the app
 // the next keystroke then throws as it does in the "typed" scenario.
@@ -21,6 +24,8 @@ import type { Patch } from "@/ipc/generated/Patch";
 
 const MARK = "BOOM398";
 const CALM = "calm398";
+/** Deep bold takes about 15 s on a loaded machine once the parser no longer throws. */
+const DEADLINE_MS = 150_000;
 
 const disk = new Map<string, string>();
 let tree: ((m: unknown) => void) | null = null;
@@ -104,7 +109,8 @@ type Editor = { getText(): string; getView(): View; triggerSave(): Promise<unkno
 Range.prototype.getClientRects ??= () => [] as unknown as DOMRectList;
 
 // The stub or the overflow can also surface from one of CodeMirror's timers, after the step that caused it.
-// Those are the fault under test; any other stray error still fails the test.
+// Those are the fault under test. Any other stray error is kept: it fails a control, and `expectedFailure`
+// looks for it, because `it.fails` would take a failing hook for the failure it expects.
 let strays: unknown[] = [];
 const onError = (event: ErrorEvent) => {
   event.preventDefault();
@@ -149,6 +155,37 @@ afterEach(async () => {
   expect(strays).toEqual([]);
 });
 
+/** An assertion about what is in the files: the only failure an expected failure is allowed to have. */
+class FileAssertion extends Error {}
+function aboutFiles(check: () => void): void {
+  try {
+    check();
+  } catch (error) {
+    throw new FileAssertion((error as Error).message);
+  }
+}
+
+/** `it.fails` counts any failure as the expected one, a timeout included. So the scenario's error is rethrown
+ * only if it is the file assertion; after anything else the body returns, and the case shows red. */
+function expectedFailure(name: string, scenario: () => Promise<void>): void {
+  // Above the deadline, so that Vitest's own timeout is never what ends the case.
+  it.fails(name, async () => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("deadline")), DEADLINE_MS);
+    });
+    try {
+      await Promise.race([scenario(), late]);
+    } catch (error) {
+      if (error instanceof FileAssertion && strays.length === 0) throw error;
+      process.stderr.write(`#398 "${name}" failed for another reason: ${String(error)} ${strays.join(" ")}\n`);
+      strays = [];
+    } finally {
+      clearTimeout(timer);
+    }
+  }, DEADLINE_MS + 30_000);
+}
+
 /** Open a healthy note, then one the parser may throw on, then type into whatever is on screen. */
 async function openAnotherAndType(second: string): Promise<void> {
   const first = "alpha note\n\nsecond line of alpha\n";
@@ -164,7 +201,7 @@ async function openAnotherAndType(second: string): Promise<void> {
   await save();
 
   // The typed text is in the note on screen, and no other file moved.
-  expect(Object.fromEntries(disk)).toEqual({ "a.md": first, "b.md": second, [shown]: `ZZ${screen}` });
+  aboutFiles(() => expect(Object.fromEntries(disk)).toEqual({ "a.md": first, "b.md": second, [shown]: `ZZ${screen}` }));
 }
 
 /** Native input, as a browser does it: the DOM changes first and CodeMirror reads it back. */
@@ -184,7 +221,7 @@ async function typeIntoLine(word: string): Promise<void> {
 
   const screen = [...view.contentDOM.querySelectorAll(".cm-line")].map((l) => l.textContent).join("\n");
   expect(screen).toContain(`alpha ${word}`);
-  expect(disk.get("a.md")).toBe(screen);
+  aboutFiles(() => expect(disk.get("a.md")).toBe(screen));
 }
 
 // A fix that refuses the paste and says so, instead of taking it, has to change the last assertion.
@@ -197,7 +234,7 @@ async function paste(word: string): Promise<void> {
   editor().getView().contentDOM.dispatchEvent(event);
   await save();
 
-  expect(disk.get("a.md")).toBe(`${word} alpha\n\nbravo\n`);
+  aboutFiles(() => expect(disk.get("a.md")).toBe(`${word} alpha\n\nbravo\n`));
 }
 
 const scenarios: Array<[string, (word: string) => Promise<void>]> = [
@@ -209,7 +246,7 @@ const scenarios: Array<[string, (word: string) => Promise<void>]> = [
 describe("#398: the parser throws (NFR-REL-01, FR-EDT-01)", () => {
   for (const [name, scenario] of scenarios) {
     it(`control, no throw: ${name}`, () => scenario(CALM));
-    it.fails(name, () => scenario(MARK));
+    expectedFailure(name, () => scenario(MARK));
   }
 });
 
@@ -220,7 +257,8 @@ describe("#398: real nesting depth", () => {
   // The text before the callout keeps the caret out of it, so that it is drawn as a widget.
   const callout = (n: number) => `intro\n\n> [!note]\n> ${"- ".repeat(n)}x\n`;
 
-  it.fails("keys typed after opening a deeply nested note reach only the note on screen", () => openAnotherAndType(bold(30_000)), 60_000);
+  expectedFailure("keys typed after opening a deeply nested note reach only the note on screen", () => openAnotherAndType(bold(30_000)));
   it("control, shallow: a callout with nested list markers", () => openAnotherAndType(callout(10)));
-  it.fails("keys typed after opening a deeply nested callout reach only the note on screen", () => openAnotherAndType(callout(15_000)), 60_000);
+  // 40,000: still overflows a worker thread's 4 MB stack, should the tests move to threads.
+  expectedFailure("keys typed after opening a deeply nested callout reach only the note on screen", () => openAnotherAndType(callout(40_000)));
 });
