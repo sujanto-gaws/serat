@@ -32,6 +32,10 @@ Cited requirement IDs are the ones a component exists to satisfy; screen specs i
 | The window grows past the pane's breakpoint | The pane docks; the flyover is forgotten, so the next shrink does not bring it up. A pane closed with `Cmd/Ctrl+B` or `Cmd/Ctrl+.` while docked stays closed, unless its flyover is up as the window grows. Focus that was on the pane's title bar button, which goes, moves to the editor |
 | The window shrinks while focus is in the pane | The pane stays up as its flyover, with focus where it was. Otherwise it collapses |
 
+**Where the document is** (FR-NAV-01, FR-EDT-01, NFR-USE-01). Wherever a rule here or in a screen spec sends focus to the editor or the document (`Cmd/Ctrl+2`, a pane closed with focus in it, a flyover, search or name prompt that closes, a strip panel's return and its fallbacks, the palette and the switcher returning, a jump within the open note), it means **what is on screen in the editor column**: the online-only pane, else a viewer, else the compare view while it is open, else the editor. The editor is never focused while something covers it, since what is typed would change a note nobody sees. On the compare view the view itself takes focus (`external-compare`, its root), not one of its buttons, so that a stray `Enter` chooses nothing; `Esc` there closes it, and `Tab` reaches *Keep mine*, *Take theirs* and *Back to editor*. No change in `app/src/editor` is needed for this: the view is in the light DOM of the editor column, so the host finds it and focuses it, in the one function every such path goes through. *To change:* the pane and the viewers are handled, the compare view is not.
+
+**Waits for editor work** (plan §8, D1): closing the compare view with `Esc` or *Back to editor* drops focus to `<body>`; it should go to the editor. Until then `Cmd/Ctrl+2` recovers it. The view's root also has no accessible name and no visible focus.
+
 **The two buttons** are text, not icons: `Files` and `Context`, at the right end of the title bar, shown below the pane's breakpoint and while its docked pane is closed. `Context` is the pane's name wherever it is named, and it holds more than one thing (backlinks, search, later the outline), so no content word would stay true; its `title` is `Backlinks and search results`. The accessible name is the visible word, with no `aria-label` (`aria-expanded` already says it opens and closes). Each is at least 24 by 24px, `small` in the `ui` face, `titlebar-text` on a transparent ground with a 1px border of that colour at 40%. While its flyover is open it is filled: `titlebar-text` ground, `titlebar-bg` text. Its focus ring is 2px of `titlebar-text` at a 2px offset, since the indigo ring does not show on the indigo bar.
 
 **Status strip** (bottom of window, `typography.small`, mono for the hash/position fields): cursor `line:col` (mono), word count, index state (`Opening…`, with its reason when it has one / `Ready` / `Rebuilding…` / `Unavailable`; copy for `Opening` in `index-state-copy.md`, task #115 — never a blocking spinner over content, per architecture.md §9.1 "extraction/index state is shown on the file, not a global bar"), a failed save (never a successful one: `screens/editor.md`, *Saving and the status strip* and *The not-saved line*, the one strip item led by an `accent-error` dot besides the refused names), and two facts present only when true: the **refused-names count** (below) and **`index WAL pinned`** with its size (`IndexStatus.wal_pinned_bytes`; a quiet `text-secondary` fact, never an error, modal or colour alarm, and absent at `None`; NFR-PRF-03, NFR-REL-01). Facts read from the left; transient messages and the **theme control** (below) sit at the right end, the control last.
@@ -65,6 +69,16 @@ The other strip panels already scroll as one. The settings panel and the not-sav
 | Short, keys | the same | With the panel focused, `End` brings the last of its content into view. `Tab` through it leaves each focused button wholly in view under the heading row. With the list focused, an arrow key scrolls the panel |
 | Below the floor | 640×220 | As *Short*, without the 66px |
 | Normal | 1280×720 | As built: the list is the only part that scrolls, and the heading, sentence and footnote are in view |
+
+**Where focus returns from a strip panel** (NFR-USE-02, FR-NAV-01, #421). It is about the panels that take focus on opening, *Names not shown* and *Files online only*. `Esc` or `×` gives focus back to where it was:
+
+| Opened from | Focus returns to |
+|---|---|
+| Its strip button | That button |
+| A line in the search panel | That line's button (`screens/unread-notes.md`) |
+| The command palette | What had focus before the palette. With the caret in the editor that is the editor, asked through its own `focus()`, since the element the document names there cannot take focus. That holds for the empty editor too, when no note is open |
+
+If what it would return to has gone, or nothing had focus, the strip button takes it, and after that each panel's existing fallback; never `<body>`. Closing with the strip button leaves focus on the button, and a panel closed because focus moved elsewhere leaves it there. **A press outside** closes the panel, and what was pressed takes focus if it can; if it cannot, and the panel had the focus, focus returns as on `Esc`, so that typing still goes somewhere. The panels that do not move focus on opening are unchanged. **Built** for both panels (#421).
 
 ---
 
