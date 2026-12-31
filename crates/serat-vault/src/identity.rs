@@ -86,4 +86,27 @@ mod tests {
         assert_ne!(Some(id), FileIdentity::of_dir(&b));
         assert_eq!(FileIdentity::of_dir(&dir.path().join("missing")), None);
     }
+
+    // Task #394, architecture §3.4: two reads that differ, or one that fails, give none.
+    #[test]
+    fn a_vault_has_an_identity_only_if_two_reads_agree() {
+        let dir = tempfile::tempdir().expect("dir");
+        let (one, two) = (dir.path().join("one"), dir.path().join("two"));
+        std::fs::create_dir(&one).expect("one");
+        std::fs::create_dir(&two).expect("two");
+        let (a, b) = (FileIdentity::of_dir(&one), FileIdentity::of_dir(&two));
+        for (reads, want) in [
+            ([a, a], a),
+            ([a, b], None),
+            ([a, None], None),
+            ([None, a], None),
+        ] {
+            let mut reads = reads.into_iter();
+            let vault = crate::Vault::reading_identity(&one, crate::IgnoreRules::new(), |_| {
+                reads.next().flatten()
+            })
+            .expect("vault");
+            assert_eq!(vault.identity(), want);
+        }
+    }
 }

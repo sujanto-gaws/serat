@@ -43,9 +43,9 @@ use crate::ipc::{
     KeybindingChange, KeybindingOverride, LinkResolution, MarkTreeArgs, NOT_LOCAL_LIST_MAX,
     NotLocalList, NotLocalListArgs, NoteAnchors, NoteBufferArgs, NotePathArgs, NoteWarnings,
     OpenVaultArgs, Patch, REFUSED_NAMES_CAP, ReadAssetRangeArgs, ReadFileArgs, RebaseBufferArgs,
-    RefusedName, ResolveLinksArgs, SavePatchArgs, SearchArgs, SearchOutcome, SetKeybindingArgs,
-    SetLivePreviewArgs, SetUiThemeArgs, SwitcherQueryArgs, SwitcherResults, ThemeSetting,
-    TreeStatus, TypeRegistry, UiSettings, VaultOpened, WriteFileArgs,
+    RefusedName, ResolveLinksArgs, RetryIndexArgs, SavePatchArgs, SearchArgs, SearchOutcome,
+    SetKeybindingArgs, SetLivePreviewArgs, SetUiThemeArgs, SwitcherQueryArgs, SwitcherResults,
+    ThemeSetting, TreeStatus, TypeRegistry, UiSettings, VaultOpened, WriteFileArgs,
 };
 use crate::settings::{MAX_BINDING_TEXT, Settings};
 use crate::startup::{self, PaintEvidenceRejected, Startup, WatcherOutcome};
@@ -482,6 +482,9 @@ pub(crate) struct OpenHooks {
     /// testable end to end on any runner.
     #[cfg(test)]
     pub(crate) platform: Option<serat_core::Platform>,
+    /// Open the vault as one whose root has no identity (task #394).
+    #[cfg(test)]
+    pub(crate) no_identity: bool,
     /// Paths the opened vault treats as online-only (ADR-0018 C9).
     #[cfg(test)]
     pub(crate) not_local: Option<Marked>,
@@ -977,6 +980,12 @@ impl AppState {
             }
             None => opened,
         };
+        #[cfg(test)]
+        let opened = if self.hooks.no_identity {
+            opened.without_identity()
+        } else {
+            opened
+        };
         let vault = Arc::new(opened);
         let root = vault.root().to_path_buf();
 
@@ -1116,6 +1125,7 @@ impl AppState {
             refreshing.index_changed();
         });
         opener.install_commit_observer(notifier.commit_observer());
+        opener.expect_folder(vault.identity());
 
         let epoch = crate::index::HandleEpoch::default();
         #[cfg(test)]
@@ -1246,6 +1256,7 @@ impl AppState {
             search: Arc::downgrade(&search),
             indexer: Arc::downgrade(&indexer),
             extraction: Arc::downgrade(&extraction),
+            detached: Arc::clone(&self.detached),
         };
         let hook_checks = Arc::clone(&checks);
         let timing = self.check_timing;
@@ -2786,17 +2797,103 @@ impl AppState {
     /// [`IpcError::VaultNotFound`] with no vault open; [`IpcError::Io`] if there is no
     /// index handle to rebuild (the open check has not produced one, or failed), or if
     /// the rebuild failed: the index is then still there and `Ready` when the file was
-    /// in use, and `Unavailable` for the rest of the session otherwise.
+    /// in use, and `Unavailable` otherwise, until [`AppState::retry_index`].
     pub fn rebuild_index(&self) -> Result<(), IpcError> {
-        // TODO(S7, task #96): this runs `rebuild_in_place` on the caller's thread,
-        // outside the index actor and `ActorCell`, so a close during it registers
-        // nothing and a re-open can remove the db under it. Before it is wired to a
-        // command it must run on the actor, or hold an exit flag in `DetachedWriters`
-        // under this root for its whole duration.
+        // TODO(S7, task #96): this runs `rebuild_in_place` on the caller's thread, outside
+        // the index actor and `ActorCell`. An opening of the same vault waits for it
+        // (`Rebuild`, #423); an exit does not. Before it is wired to a command it must run
+        // off that thread.
         rebuild_open_index(
             &self.rebuild_parts()?,
             crate::ipc::RebuildReason::UserRequested,
         )
+    }
+
+    /// `retry_index`: try an unavailable index again inside the open vault (task #394;
+    /// architecture §3.4, *Trying an unavailable index again*; FR-VLT-04, NFR-REL-01).
+    /// The vault, its id and the editor are left alone. Returns once the new actor is
+    /// started; how the try ends comes on `index://status`. Does nothing unless the
+    /// state is `Unavailable`. Waits for `opening`: not for the webview's thread.
+    ///
+    /// # Errors
+    ///
+    /// [`IpcError::VaultNotFound`] if `vault_id` is not the open vault's.
+    pub fn retry_index(&self, args: &RetryIndexArgs) -> Result<(), IpcError> {
+        self.retry_index_with(args, SeratIndexOpen::default())
+    }
+
+    /// [`AppState::retry_index`] with the open check injected.
+    pub(crate) fn retry_index_with<O: IndexOpen>(
+        &self,
+        args: &RetryIndexArgs,
+        mut opener: O,
+    ) -> Result<(), IpcError> {
+        let _opening = self.lock_opening();
+        // Cloned out, so that the open-vault lock is not held while anything is published.
+        let (vault, publisher, cell, slot, search, indexer, extraction, watch) = {
+            let guard = self.open_lock();
+            let open = guard
+                .as_ref()
+                .filter(|open| open.publisher.vault_id() == args.vault_id)
+                .ok_or_else(Self::not_open)?;
+            (
+                Arc::clone(&open.vault),
+                Arc::clone(&open.publisher),
+                Arc::clone(&open.index),
+                Arc::clone(&open.index_handle),
+                Arc::clone(&open.search),
+                Arc::clone(&open.indexer),
+                Arc::clone(&open.extraction),
+                open.walk.rewatch(),
+            )
+        };
+        if !matches!(publisher.status().state, IndexState::Unavailable { .. }) {
+            return Ok(());
+        }
+        // The old actor published that as its last work, so this does not wait. Were it
+        // still there past the deadline, the index lock would keep the new one out.
+        let old = cell.lock().actor.take();
+        if let Some(mut actor) = old {
+            actor.join_or_register(self.actor_deadline, vault.identity(), &self.detached);
+        }
+        // A search that began before the failure may have left its connection here.
+        search.close();
+        // A rebuild that failed at run time left the queue paused.
+        extraction.resume();
+        watch.ask();
+        // Whatever changed while there was no index is found by comparing everything.
+        indexer.owe_rescan();
+        publisher.publish(IndexState::Opening { reason: None });
+        // After `Opening`: this sends the status again, and it described the old index.
+        publisher.set_check_problems(None);
+        // A rebuild commits in bulk and announces nothing.
+        let notifier = Arc::downgrade(indexer.notifier());
+        publisher.once_ready(move || {
+            if let Some(notifier) = notifier.upgrade() {
+                notifier.changed();
+            }
+        });
+        opener.install_commit_observer(indexer.notifier().commit_observer());
+        opener.expect_folder(vault.identity());
+        let root = vault.root().to_path_buf();
+        let index_dir = index_dir_for(&root);
+        let installed = cell.install(|| {
+            IndexActor::spawn_into(
+                slot,
+                Arc::clone(&publisher),
+                opener,
+                root,
+                index_dir.clone(),
+                Arc::clone(&search.epoch),
+            )
+        });
+        if let Err(err) = installed {
+            publisher.publish(IndexState::Unavailable {
+                message: format!("could not start the index thread: {err}"),
+                path: index_dir.display().to_string(),
+            });
+        }
+        Ok(())
     }
 
     fn rebuild_parts(&self) -> Result<RebuildParts, IpcError> {
@@ -2810,6 +2907,9 @@ impl AppState {
             indexer: Arc::clone(&open.indexer),
             checks: Arc::clone(&open.checks),
             extraction: Arc::clone(&open.extraction),
+            detached: Arc::clone(&self.detached),
+            #[cfg(test)]
+            hooks: RebuildHooks::default(),
         })
     }
 
@@ -3013,6 +3113,65 @@ struct RebuildParts {
     indexer: Arc<Indexer>,
     checks: Arc<crate::quick_check::QuickCheckRunner>,
     extraction: Arc<Extraction>,
+    /// Where a rebuild says it has the index, for an opening of the same vault.
+    detached: Arc<DetachedWriters>,
+    #[cfg(test)]
+    hooks: RebuildHooks,
+}
+
+/// A rebuild's flag in [`DetachedWriters`] (#423): the rebuild runs outside the index
+/// actor, and a close registers nothing for it. Fired when dropped, so on every way out
+/// and on a panic.
+struct Rebuild(Arc<std::sync::atomic::AtomicBool>);
+
+impl Rebuild {
+    fn register(detached: &DetachedWriters, vault: &Vault) -> Self {
+        let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        detached.register(vault.identity(), Arc::clone(&ended));
+        Self(ended)
+    }
+}
+
+impl Drop for Rebuild {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Put a rebuild's handle back, then see whether the vault closed meanwhile, and close it
+/// if so: in the other order a close between the two leaves a handle in a slot nobody
+/// looks at. `false` when the vault is closed.
+fn put_back(parts: &RebuildParts, handle: serat_index::IndexHandle) -> bool {
+    let slot = || {
+        parts
+            .slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    *slot() = Some(handle);
+    #[cfg(test)]
+    if let Some(hook) = &parts.hooks.ending {
+        hook();
+    }
+    if !parts.publisher.is_retired() {
+        return true;
+    }
+    // Empty if the close came after the handle was back: then it has closed it.
+    let left = slot().take();
+    if let Some(Err(err)) = left.map(serat_index::IndexHandle::close) {
+        eprintln!("serat: the index did not close cleanly: {err}");
+    }
+    false
+}
+
+/// Where a test holds a rebuild.
+#[cfg(test)]
+#[derive(Clone, Default)]
+struct RebuildHooks {
+    /// The handle is out of the slot, and nothing is removed yet.
+    taken: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// In the middle of putting the handle back.
+    ending: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 /// `AppState::rebuild_index`'s work, for `reason`. Holds the check runner's guard for its whole
@@ -3030,6 +3189,9 @@ fn rebuild_open_index(
         &parts.indexer,
     );
     let index_dir = index_dir_for(vault.root());
+    // Before the handle is taken, and before it (and so dropped after): from here until
+    // this returns, an opening of this vault waits.
+    let _registered = Rebuild::register(&parts.detached, vault);
     let handle = slot
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -3038,6 +3200,10 @@ fn rebuild_open_index(
             path: index_dir.display().to_string(),
             message: "there is no open index to rebuild".to_owned(),
         })?;
+    #[cfg(test)]
+    if let Some(hook) = &parts.hooks.taken {
+        hook();
+    }
     // The queue holds this writer and reads this database: stopped before either goes.
     parts.extraction.pause();
     publisher.publish(IndexState::Rebuilding {
@@ -3051,15 +3217,10 @@ fn rebuild_open_index(
     let rebuilt = handle.rebuild_in_place(&|| search.close(), &vault.bulk(), &parser, vault.root());
     match rebuilt {
         Ok((handle, _report)) => {
-            if publisher.is_retired() {
-                // The vault closed while this ran: nothing will look in the slot again.
-                let _ = handle.close();
+            let note_count = handle.note_count().unwrap_or(0);
+            if !put_back(parts, handle) {
                 return Ok(());
             }
-            let note_count = handle.note_count().unwrap_or(0);
-            *slot
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(handle);
             search.epoch.fetch_add(1, Ordering::SeqCst);
             search.resume();
             // `Ready` after `Rebuilding` starts a new queue.
@@ -3080,14 +3241,10 @@ fn rebuild_open_index(
                 // again.
                 handle.distrust();
             }
-            if publisher.is_retired() {
-                let _ = handle.close();
+            let note_count = handle.note_count().unwrap_or(0);
+            if !put_back(parts, *handle) {
                 return Ok(());
             }
-            let note_count = handle.note_count().unwrap_or(0);
-            *slot
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(*handle);
             // The writer may be a new one, over the old file.
             search.epoch.fetch_add(1, Ordering::SeqCst);
             search.resume();
@@ -3103,7 +3260,7 @@ fn rebuild_open_index(
         }
         Err(serat_index::RebuildFailed { error: err, .. }) => {
             // No handle is left (rebuild_in_place's contract): the index is
-            // unavailable for the rest of the session and the vault stays editable.
+            // unavailable until the user asks for another try, and the vault stays editable.
             search.resume();
             // No queue will run again, so nothing is said of extraction.
             publisher.clear_extraction();
@@ -3128,6 +3285,7 @@ struct WeakParts {
     search: std::sync::Weak<crate::reads::SearchSlot>,
     indexer: std::sync::Weak<Indexer>,
     extraction: std::sync::Weak<Extraction>,
+    detached: Arc<DetachedWriters>,
 }
 
 impl WeakParts {
@@ -3141,6 +3299,9 @@ impl WeakParts {
             indexer: self.indexer.upgrade()?,
             extraction: self.extraction.upgrade()?,
             checks: Arc::clone(checks),
+            detached: Arc::clone(&self.detached),
+            #[cfg(test)]
+            hooks: RebuildHooks::default(),
         };
         (!parts.indexer.stopped() && !parts.publisher.is_retired()).then_some(parts)
     }
@@ -3387,6 +3548,10 @@ mod tests {
         impl IndexOpen for Slow {
             fn install_commit_observer(&mut self, observer: serat_index::CommitObserver) {
                 let _ = observer;
+            }
+
+            fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
+                let _ = folder;
             }
 
             fn open(&mut self, _root: &Path, _dir: &Path, publish: &dyn Fn(IndexState)) {
@@ -3692,6 +3857,10 @@ mod tests {
         impl IndexOpen for Rebuild {
             fn install_commit_observer(&mut self, observer: serat_index::CommitObserver) {
                 let _ = observer;
+            }
+
+            fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
+                let _ = folder;
             }
 
             fn open(&mut self, _root: &Path, _dir: &Path, publish: &dyn Fn(IndexState)) {
@@ -4167,6 +4336,10 @@ mod tests {
                 let _ = observer;
             }
 
+            fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
+                let _ = folder;
+            }
+
             fn open(&mut self, _root: &Path, _dir: &Path, publish: &dyn Fn(IndexState)) {
                 publish(IndexState::Rebuilding {
                     reason: RebuildReason::NoIndex,
@@ -4229,6 +4402,10 @@ mod tests {
         impl IndexOpen for NeverProducesAHandle {
             fn install_commit_observer(&mut self, observer: serat_index::CommitObserver) {
                 let _ = observer;
+            }
+
+            fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
+                let _ = folder;
             }
 
             fn open(&mut self, _root: &Path, _dir: &Path, publish: &dyn Fn(IndexState)) {
@@ -4667,6 +4844,10 @@ mod tests {
                 let _ = observer;
             }
 
+            fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
+                let _ = folder;
+            }
+
             fn open(&mut self, _: &Path, _: &Path, _: &dyn Fn(IndexState)) {
                 std::thread::sleep(Duration::from_secs(5));
             }
@@ -4988,6 +5169,10 @@ mod tests {
         impl IndexOpen for NeverReady {
             fn install_commit_observer(&mut self, observer: serat_index::CommitObserver) {
                 let _ = observer;
+            }
+
+            fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
+                let _ = folder;
             }
 
             fn open(&mut self, _: &Path, _: &Path, publish: &dyn Fn(IndexState)) {
@@ -5837,6 +6022,10 @@ mod tests {
         fn install_commit_observer(&mut self, observer: serat_index::CommitObserver) {
             self.0.install_commit_observer(observer);
         }
+
+        fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
+            self.0.expect_folder(folder);
+        }
     }
 
     fn state_with(hooks: OpenHooks) -> AppState {
@@ -6101,6 +6290,10 @@ mod tests {
             fn install_commit_observer(&mut self, observer: serat_index::CommitObserver) {
                 self.0.install_commit_observer(observer);
             }
+
+            fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
+                self.0.expect_folder(folder);
+            }
         }
         let dir = fixture("reopen-same-root");
         let state = gateless(&dir);
@@ -6336,6 +6529,10 @@ mod tests {
         impl IndexOpen for StillRebuilding {
             fn install_commit_observer(&mut self, observer: serat_index::CommitObserver) {
                 let _ = observer;
+            }
+
+            fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
+                let _ = folder;
             }
 
             fn open(&mut self, _: &Path, _: &Path, publish: &dyn Fn(IndexState)) {
@@ -6844,6 +7041,10 @@ mod tests {
         fn install_commit_observer(&mut self, observer: serat_index::CommitObserver) {
             self.0.install_commit_observer(observer);
         }
+
+        fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
+            self.0.expect_folder(folder);
+        }
     }
 
     /// Every event kind with the vault id it carries, in emission order. `app://closing`
@@ -7318,6 +7519,10 @@ mod tests {
                 let _ = observer;
             }
 
+            fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
+                let _ = folder;
+            }
+
             fn open(&mut self, _r: &Path, _d: &Path, publish: &dyn Fn(IndexState)) {
                 publish(IndexState::Opening { reason: None });
                 std::thread::sleep(Duration::from_millis(400));
@@ -7369,6 +7574,10 @@ mod tests {
     impl IndexOpen for Counting {
         fn install_commit_observer(&mut self, observer: serat_index::CommitObserver) {
             let _ = observer;
+        }
+
+        fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
+            let _ = folder;
         }
 
         fn open(&mut self, _r: &Path, _d: &Path, publish: &dyn Fn(IndexState)) {
@@ -8579,3 +8788,7 @@ mod tests {
 mod hydrate_tests;
 #[cfg(test)]
 mod not_local_tests;
+#[cfg(test)]
+mod rebuild_tests;
+#[cfg(test)]
+mod retry_tests;

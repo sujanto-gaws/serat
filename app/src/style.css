@@ -30,6 +30,7 @@ body {
 }
 
 .titlebar {
+  min-width: 0; /* a long vault path is cut, not the buttons pushed out (#418) */
   display: flex;
   align-items: baseline;
   gap: 0.75rem;
@@ -57,9 +58,42 @@ body {
   position: relative;
 }
 
-.tree-toggle {
-  display: none;
+.pane-toggles {
+  display: flex;
+  flex: none;
+  gap: 0.5rem;
   margin-left: auto;
+}
+/* components.md, "The two buttons": text on the title bar's ground, filled while the pane is up. The indigo
+   focus ring does not show on the indigo bar, so theirs is the bar's text colour. */
+.tree-toggle,
+.context-toggle {
+  display: none;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 2px 8px;
+  border: 1px solid color-mix(in srgb, var(--serat-titlebar-text) 40%, transparent);
+  border-radius: var(--serat-radius-sm);
+  background: transparent;
+  color: var(--serat-titlebar-text);
+  font-family: var(--serat-font-ui);
+  font-size: var(--serat-type-small-size);
+  line-height: var(--serat-type-small-line);
+  cursor: pointer;
+}
+.tree-toggle[aria-expanded="true"],
+.context-toggle[aria-expanded="true"] {
+  background: var(--serat-titlebar-text);
+  color: var(--serat-titlebar-bg);
+}
+/* A docked pane the user has closed: its button is the way back that can be seen (#418). */
+.tree-toggle.pane-shut,
+.context-toggle.pane-shut {
+  display: inline-block;
+}
+.titlebar :focus-visible {
+  outline: 2px solid var(--serat-titlebar-text);
+  outline-offset: 2px;
 }
 
 /* file-tree.md, Responsive: below breakpoint-compact (720px) the tree is a flyover. */
@@ -74,12 +108,55 @@ body {
     width: 260px;
     max-width: 85vw;
     background: var(--serat-surface-app);
+    box-shadow: var(--serat-elevation-overlay); /* it lies over text */
     transform: translateX(-100%);
     visibility: hidden;
   }
   .tree-open .pane-tree {
     transform: none;
     visibility: visible;
+  }
+}
+
+/* components.md, Three-pane layout: below breakpoint-narrow (960px) the context pane is a flyover too (#412).
+   No transform: a hidden box pushed past the right edge would give the window a sideways scroll. */
+@media (max-width: 959px) {
+  .context-toggle {
+    display: inline-block;
+  }
+  .pane-context {
+    position: absolute;
+    inset: 0 0 0 auto;
+    z-index: 10;
+    width: 300px;
+    max-width: 85vw;
+    background: var(--serat-surface-app);
+    box-shadow: var(--serat-elevation-overlay);
+    visibility: hidden;
+  }
+  .context-open .pane-context {
+    visibility: visible;
+  }
+}
+
+/* A docked pane the user has closed (#418): out of the flow and unseen, not `display: none`, so that it keeps its
+   scroll position and its rows.
+   Not while its flyover is up: as the window grows, the engine would take the focus from it before the
+   class is gone. */
+@media not all and (max-width: 719px) {
+  .tree-shut:not(.tree-open) .pane-tree {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 260px;
+    visibility: hidden;
+  }
+}
+@media not all and (max-width: 959px) {
+  .context-shut:not(.context-open) .pane-context {
+    position: absolute;
+    inset: 0 0 0 auto;
+    width: 300px;
+    visibility: hidden;
   }
 }
 
@@ -179,9 +256,16 @@ body {
   margin-block: -3px;
 }
 
-.statusbar .blocked-compare {
+/* The panel button style, within the strip's line: 16px of text, 2px padding and the border make 24px. */
+.statusbar button.blocked-compare {
+  padding-block: 2px;
+  border: 1px solid var(--serat-border-hairline);
+  border-radius: var(--serat-radius-sm);
+  background: transparent;
+  color: inherit;
   font: inherit;
   line-height: 16px;
+  cursor: pointer;
 }
 
 /* Every panel opened from the strip: fixed to the window, 6px above the strip and inside the window.
@@ -196,6 +280,11 @@ body {
   line-height: 1.5;
   text-align: left;
   white-space: normal; /* the strip is nowrap, and that would be inherited */
+}
+/* A panel that scrolls is a tab stop (#417): its ring is inside it, so the window's edge does not cut it. */
+.statusbar .strip-panel:focus-visible {
+  outline: var(--serat-focus-ring);
+  outline-offset: -2px;
 }
 /* layout.breakpoint-compact: a panel spans the window. `footer` outranks a component's scoped width. */
 @media (max-width: 719px) {

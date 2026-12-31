@@ -289,6 +289,7 @@ mod tests {
             "allow-read-file",
             "allow-rebase-buffer",
             "allow-flush-ack",
+            "allow-retry-index",
             "allow-refused-names",
             "allow-request-external-diff",
             "allow-save-patch",
