@@ -182,6 +182,14 @@ watch(() => [props.path, props.missing], () => void load());
 
 const BUILDING = "Building the index — backlinks available shortly.";
 const offLine = computed(() => paneLine(props.indexState, "Backlinks are off. See the status bar.", BUILDING));
+// Focus is not lost with a list (#394): a focused entry that gives way to the line leaves it to the pane, where
+// ⌘3 puts it. Asked before the page is redrawn.
+watch(offLine, (line) => {
+  const at = document.activeElement;
+  if (line === null || !at || at === root.value || !root.value?.contains(at)) return;
+  roving.value = false; // the pane is the tab stop again
+  void nextTick(() => root.value?.focus());
+});
 // Ready again: the list is read again, with no key, press or edit.
 watch(
   () => props.indexState?.kind,
@@ -212,7 +220,7 @@ function openEntry(entry: Backlink, newTab: boolean): void {
 
 function onKeydown(event: KeyboardEvent): void {
   const entries = flat.value;
-  if (entries.length === 0) return;
+  if (entries.length === 0 || offLine.value !== null) return; // no key opens what is not shown
   if (event.key === "ArrowDown") {
     moveTo(Math.min(entries.length - 1, focusedIndex.value + 1));
   } else if (event.key === "ArrowUp") {
@@ -234,7 +242,7 @@ function moveTo(index: number): void {
 
 /** Tabbing (or ⌘3) onto the section lands on the current entry. */
 function onSectionFocus(event: FocusEvent): void {
-  if (event.target === root.value && flat.value.length > 0) moveTo(focusedIndex.value);
+  if (event.target === root.value && offLine.value === null && flat.value.length > 0) moveTo(focusedIndex.value);
 }
 
 function onFocusOut(event: FocusEvent): void {

@@ -84,12 +84,13 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", onPointerDown,
       type="button"
       class="index-off-toggle strip-button"
       :title="title"
+      aria-describedby="index-off-words"
       :aria-expanded="open"
       aria-controls="index-panel"
       data-testid="index-off-toggle"
       @click="open = !open"
     >
-      <span class="index-off-words">{{ words }}</span>
+      <span id="index-off-words" class="index-off-words">{{ words }}</span>
       <span class="index-off-short">{{ text.SEARCH_OFF_SHORT }}</span>
       <span class="index-off-what">{{ text.WHAT_TO_DO }}</span>
     </button>
@@ -235,6 +236,7 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", onPointerDown,
   }
   .index-off-short {
     display: inline;
+    text-decoration: underline; /* there it is the only way to the panel, and grey text does not show it */
   }
 }
 </style>

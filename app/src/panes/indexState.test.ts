@@ -31,6 +31,43 @@ describe("the panes and the index state", () => {
     expect(backlinks).toHaveBeenCalledTimes(2);
   });
 
+  it("a focused result that gives way to the line leaves focus in the search field, where Esc closes", async () => {
+    const item = { path: "A.md", title: "A", snippet: "x", kind: "note", location: null, sidecar_path: null };
+    const search = vi.fn().mockResolvedValue({ kind: "ready", value: { kind: "hits", items: [item] } });
+    const ipc = { search, onIndexChanged: () => Promise.resolve(() => undefined) } as unknown as PaneIpcAdapter;
+    const wrapper = mount(SearchPanel, { props: { ipc, indexState: ready }, attachTo: document.body });
+    const input = wrapper.get('[data-testid="search-input"]');
+    await input.setValue("budget");
+    await input.trigger("keydown", { key: "Enter" });
+    await flushPromises();
+    (wrapper.get(".serat-hit").element as HTMLElement).focus();
+    await wrapper.setProps({ indexState: unavailable });
+    await flushPromises();
+    expect(document.activeElement).toBe(input.element);
+    await input.trigger("keydown", { key: "Escape" });
+    expect(wrapper.emitted("close")).toHaveLength(1);
+    wrapper.unmount();
+  });
+
+  it("a focused backlink that gives way to the line leaves focus on the pane, and no key opens it", async () => {
+    const link = { source_path: "B.md", source_title: "B", block: null, excerpt: "x", frontmatter_keys: [] };
+    const backlinks = vi.fn().mockResolvedValue({ kind: "ready", value: [link] });
+    const ipc = { backlinks, onIndexChanged: () => Promise.resolve(() => undefined) } as unknown as PaneIpcAdapter;
+    const wrapper = mount(BacklinksPane, { props: { path: "a.md", ipc, minLoadingMs: 0, indexState: ready }, attachTo: document.body });
+    await vi.waitFor(() => expect(wrapper.find(".serat-backlink").exists()).toBe(true));
+    const pane = wrapper.get('[data-testid="backlinks"]');
+    (pane.element as HTMLElement).focus();
+    await flushPromises();
+    expect(document.activeElement).toBe(wrapper.get(".serat-backlink").element);
+    await wrapper.setProps({ indexState: unavailable });
+    await flushPromises();
+    expect(document.activeElement).toBe(pane.element);
+    expect(pane.attributes("tabindex")).toBe("0");
+    await pane.trigger("keydown", { key: "Enter" });
+    expect(wrapper.emitted("open")).toBeUndefined();
+    wrapper.unmount();
+  });
+
   it("search runs the query again at Ready, with no key or press", async () => {
     const search = vi.fn().mockResolvedValue({ kind: "ready", value: { kind: "hits", items: [] } });
     const ipc = { search, onIndexChanged: () => Promise.resolve(() => undefined) } as unknown as PaneIpcAdapter;

@@ -326,6 +326,20 @@ const onlineOnly = computed(() => {
     button: n === 1 ? "Show it" : "Show them",
   };
 });
+const panelEl = ref<HTMLElement | null>(null);
+// Focus is not lost with a list (#394): if what had it goes when the results give way, the search field takes
+// it, where Esc still closes the panel. Asked before the page is redrawn.
+watch(
+  () => offLine.value === null && view.value.kind === "results",
+  (shown) => {
+    const at = document.activeElement;
+    if (shown || !at || !panelEl.value?.contains(at)) return;
+    void nextTick(() => {
+      if (!at.isConnected) inputEl.value?.focus();
+    });
+  },
+);
+
 const onlineOnlyButton = ref<HTMLButtonElement | null>(null);
 /** Both refs are null once what they name is unmounted. */
 const onlineOnlyReturn = (): HTMLElement | null => onlineOnlyButton.value ?? inputEl.value;
@@ -334,7 +348,7 @@ defineExpose({ input, run, focus });
 </script>
 
 <template>
-  <section class="serat-search" aria-label="Search" data-testid="search-panel" @keydown="onPanelKeydown">
+  <section ref="panelEl" class="serat-search" aria-label="Search" data-testid="search-panel" @keydown="onPanelKeydown">
     <div class="serat-search-bar">
       <input
         ref="inputEl"

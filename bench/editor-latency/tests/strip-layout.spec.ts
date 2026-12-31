@@ -920,7 +920,10 @@ test("search off: the item and its buttons are usable at each width", async ({ p
       const shown = Array.from(button.querySelectorAll("span")).filter((e) => e.checkVisibility());
       return shown.map((e) => ({ text: e.textContent!.trim(), cut: e.scrollWidth > e.clientWidth + 1, width: e.getBoundingClientRect().width }));
     });
+    // Described by the strip's words, not by the title, which also holds the developer timings.
+    await expect(page.getByTestId("index-off-toggle")).toHaveAccessibleDescription("Search is off; your notes are not affected");
     if (compact) {
+      await expect(page.getByTestId("index-off-toggle").locator(".index-off-short")).toHaveCSS("text-decoration-line", "underline");
       expect(words.map((w) => [w.text, w.cut])).toEqual([["Search off", false]]);
     } else {
       expect(words.map((w) => w.text)).toEqual(["Search is off; your notes are not affected", "What to do"]);
