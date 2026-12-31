@@ -235,6 +235,14 @@ pub enum IndexError {
         message: String,
     },
 
+    /// `index.db` could not be replaced because it is open (task #389). Nothing is
+    /// wrong with what is in it.
+    #[error("the index file is in use: {message}")]
+    InUse {
+        /// Who was in the way, or which file.
+        message: String,
+    },
+
     /// Another process, or another open in this one, holds the index's writer lock.
     ///
     /// Task #154. One writer per vault (ADR-0001) is enforced across processes by an

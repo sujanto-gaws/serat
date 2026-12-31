@@ -35,6 +35,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use crate::in_use::Lease;
 use rusqlite::{Connection, ErrorCode, InterruptHandle, OpenFlags, named_params};
 use serat_core::{IndexError, Violation};
 
@@ -595,6 +596,8 @@ pub struct Reader {
     /// The vault's search connection. Free-text searches run there when it is set;
     /// without it (tests, benches) they run on `conn` and cannot be superseded.
     search: Option<Arc<SearchConn>>,
+    /// Declared after `conn` (task #389). `None` for a connection handed in.
+    _lease: Option<Lease>,
 }
 
 /// How many files are listed by path only (ADR-0018 item 10).
@@ -640,6 +643,7 @@ impl Reader {
     ///
     /// [`IndexError::Sqlite`] if it cannot be opened.
     pub fn open(db_path: &Path) -> Result<Self, IndexError> {
+        let lease = Lease::take(db_path)?;
         let conn = Connection::open_with_flags(db_path, READ_FLAGS).map_err(sqlite)?;
         conn.set_prepared_statement_cache_capacity(16);
         conn.execute_batch(READ_PRAGMAS).map_err(sqlite)?;
@@ -647,6 +651,7 @@ impl Reader {
             conn,
             rejections: Cell::new(0),
             search: None,
+            _lease: Some(lease),
         })
     }
 
@@ -686,6 +691,7 @@ impl Reader {
             conn,
             rejections: Cell::new(0),
             search: None,
+            _lease: None,
         }
     }
 
@@ -1065,6 +1071,8 @@ pub struct SearchConn {
     running: Arc<AtomicU64>,
     interrupt: InterruptHandle,
     conn: Mutex<Connection>,
+    /// Declared after `conn` (task #389).
+    _lease: Lease,
     /// Test hook: called after the statement is prepared and bound, before its first step.
     #[cfg(any(test, feature = "test-hooks"))]
     after_prepare: Mutex<Option<TestHook>>,
@@ -1139,6 +1147,7 @@ impl SearchConn {
         db_path: &Path,
         latest: Arc<AtomicU64>,
     ) -> Result<Arc<Self>, IndexError> {
+        let lease = Lease::take(db_path)?;
         let mut conn = Connection::open_with_flags(
             db_path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -1170,6 +1179,7 @@ impl SearchConn {
             running,
             interrupt,
             conn: Mutex::new(conn),
+            _lease: lease,
             #[cfg(any(test, feature = "test-hooks"))]
             after_prepare: Mutex::new(None),
             #[cfg(test)]
