@@ -22,7 +22,7 @@ The supervisor is `serat-extract` (ADR-0024, task #256). It speaks `contracts/ex
 | Memory | `RLIMIT_AS`, set by the parent with `prlimit` and again by the child with `setrlimit` | `JOB_OBJECT_LIMIT_PROCESS_MEMORY`, a limit on committed memory, on a job the child is created inside, suspended | no known kernel cap (below) |
 | Wall clock | parent: deadline, `SIGKILL` | parent: deadline, then the job is terminated | parent: deadline, `SIGKILL` |
 | Parent dies | `PR_SET_PDEATHSIG` | `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` | the child sees EOF or `EPIPE`; a hung child is not killed |
-| Crash dumps | `PR_SET_DUMPABLE` = 0 and `RLIMIT_CORE` = 0 | `JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION`; Windows Error Reporting settings still to be checked | `RLIMIT_CORE` = 0; the system crash reporter still writes a report |
+| Crash dumps | `PR_SET_DUMPABLE` = 0 and `RLIMIT_CORE` = 0 | `JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION`; whether Windows Error Reporting still keeps document text is open and blocks acceptance (ADR-0024 Amendment 9 §4) | `RLIMIT_CORE` = 0; the system crash reporter still writes a report |
 | Cannot enforce | a share of the CPU; resident memory (the cap is on address space); a total over several workers; anything against a kernel flaw. A kill does not say which call caused it (the audit log does) | a system-call filter: the child can still call any Win32 function its token permits, and read what `ALL APPLICATION PACKAGES` may read | a memory cap: `RLIMIT_AS` is not reliably enforced. `sandbox-exec` and the profile language are deprecated and undocumented. A child using `com.apple.security.inherit` gets the app's rights, network included once P4 adds it, so inheritance is not usable |
 
 The workspace forbids `unsafe`, so each platform needs a maintained crate with a safe API. On Linux these are `seccompiler` and `rustix`. On Windows it is `win-custody`, pinned to 0.1.7 (ADR-0024 Amendment 9 §3, with what speaks against it and how it is kept up); for macOS none is named. Where no safe wrapper exists, an ADR must rule on the exception (ADR-0024 decision 5).
@@ -103,7 +103,7 @@ Rejected: `pdf-extract` (built on `lopdf`, and prints to stdout, which is the pr
 
 ## When the sandbox cannot be set up
 
-Capability degrades and nothing else breaks (design goal 5). The worker reads nothing and reports `ConfinementUnavailable`; on a platform with no implementation the parent does not spawn at all. On Windows the parent refuses first, if any step of creating the confined worker fails. The supervisor then turns extraction off for the session. Asset rows stay indexed, typed and linkable, and they stay `pending`, because this failure is not cached. The index status must say that extraction is off and why. `contracts/ipc.rs` has no field for that yet.
+Capability degrades and nothing else breaks (design goal 5). The worker reads nothing and reports `ConfinementUnavailable`; on a platform with no implementation the parent does not spawn at all. On Windows the parent refuses first, if any step of creating the confined worker fails. The supervisor then turns extraction off for the session. Asset rows stay indexed, typed and linkable, and they stay `pending`, because this failure is not cached. The index status says that extraction is off and why: `ExtractionStatus::Off` carries a reason and, where there is one, a short `detail` naming what could not be applied (ADR-0024 Amendment 9 §6).
 
 There is no unconfined fallback and no setting that creates one.
 

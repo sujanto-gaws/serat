@@ -621,7 +621,7 @@ None. rust-core-dev has not been asked about rulings 3, 7, 9 and 10, which chang
 
 ## Amendment 9 (2026-12-31, task #258): the confinement on Windows
 
-**Status: proposed.** It is accepted when both of these are there: a green hosted Windows run of the probes, which decision 5 requires, and the owner's word on the new dependency. Until then no Windows release may extract · **Serves:** NFR-SEC-03, NFR-SEC-07, FR-BIN-07, NFR-REL-03 · **Honours:** ADR-0004, C-02, design goal 5
+**Status: proposed.** It is accepted when all of these are there: a green hosted Windows run of the probes, which decision 5 requires; the owner's word on the new dependency; the two blockers of §4 closed; and §5 answered. Until then no Windows release may extract. The code may merge before that · **Serves:** NFR-SEC-03, NFR-SEC-07, FR-BIN-07, NFR-REL-03 · **Honours:** ADR-0004, C-02, design goal 5
 
 **Context.** Decision 5 left Windows undesigned. rust-core-dev built it on the #258 branch (`crates/serat-extract/src/windows.rs`; the worker's half is `sandbox/windows.rs` in `crates/serat-extract-worker`). The workspace forbids `unsafe`, so the Win32 calls come from a crate.
 
@@ -668,16 +668,45 @@ Contract rule 5 asked for an empty environment. Windows does not create a proces
 - **What `ALL APPLICATION PACKAGES` may read stays readable**: the Windows and Program Files folders, and any file or key that grants it. A Less Privileged AppContainer would refuse most of that, and win-custody does not offer one.
 - **There is no system-call filter.** The worker can call any Win32 function its token allows, so the kernel's surface is wider than under Linux's allow-list.
 - **A refusal is an error and not a kill**, so `SandboxViolation` never appears on Windows (Amendment 1 §2).
-- **All workers share one container.** Whether one running worker can open another's process, and so read another document, was not tested.
 - **An access rule stays behind.** Where the app is not under Program Files, the supervisor grants the container read and execute on each worker's file, and nothing removes the rule but the file's removal. The container's profile also stays until something deletes it; the uninstaller owes that (#262).
+
+**Four things nobody has tested, and what each one holds up** (ruled 2026-12-31 on rust-core-dev's list):
+
+| Untested | Ruling | What closes it |
+|---|---|---|
+| **An account without administrator rights.** Every run so far was elevated. | **Blocks.** Serat is meant to run without elevation, so almost every user is the untested case. Creating the container, writing the access rules and granting the worker's file may each need a right that an administrator has. The expected failure is safe (extraction off, with the reason), but that is not known either. | Under a standard account that never had the container: all the probes pass, and one document of each format is extracted. Once with the workers under Program Files and once in a folder of the user's. |
+| **Whether a crash report or dump of an aborted worker holds document text.** A worker that passes its memory limit aborts by design, so a hostile file can cause this at will. | **Blocks.** A report may be sent to Microsoft, depending on the user's settings. Document text would then leave the machine through a worker that is meant to have no way out. | With a desktop Windows at its default settings, a worker that aborts while it holds a known marker text leaves no report or dump containing it. If one does, reporting is turned off for the workers and the test repeated. The hosted step does not settle this alone: it runs Windows Server, and its probe holds no document. |
+| **Whether one worker can read or change another's memory.** All workers share one container and up to four run at once. | **Recorded risk for P2. Assume that it can.** It needs a subverted worker. With no network, the most it can do is put one document's text into another's cache entry, falsify that entry, or end the other worker so that its file is remembered as failed. All of it stays on the machine and goes away with `.serat/` (C-02). **It blocks FR-AIX-09 in P4:** text from a folder excluded from AI could reach a provider under another file's name. | One container per running worker, or a probe showing that Windows refuses the access. |
+| **What a container may write in its own registry area.** | **Recorded risk. Assume that it can write there.** A subverted worker could leave text for a later worker to find, or leave it behind outside the vault. Nothing in Serat reads it. | A probe. If the write succeeds, the area is closed as the container's folder is, or deleted with the profile. #262 removes it at uninstall in either case. |
+
+One session on a desktop Windows with a standard account can close both blockers. A user who has turned on full local dumps (`LocalDumps`) gets them for every program, Serat's window included. That is the user's choice and not a blocker.
 
 ### 5. Open: does the network block depend on the Windows Firewall service?
 
 It has not been verified whether an AppContainer's network block still holds when that service is stopped or disabled. rust-core-dev is testing it (#258).
 
+**These are two questions, and the first does not answer the second:** the firewall's profiles turned off while the service runs, and the service itself not running. Windows may refuse to stop the service on a running machine. The second is then measured with the service disabled and the machine restarted, or it counts as "does not hold".
+
 > **Result: PENDING (#258).** Write here the Windows version, the service's state, and what the loopback, outbound and name-lookup probes answered.
 
 **The rule for either answer.** If the block holds without the service, nothing changes. If it does not, the token check of §1 proves too little: the supervisor must then also find the service running before it starts a worker, and otherwise refuse with `ConfinementUnavailable`. That check is part of acceptance in that case.
+
+**The CI step is a measurement, not a regression test.** It turns the runner's firewall off, runs the network probes and turns it on again.
+
+- **It does not stay in every `ci` run.** The answer is a property of Windows and not of Serat's code. What our code could break is caught by the same probes with the firewall on, and those stay in every run.
+- **It moves to a job of its own that starts only by `workflow_dispatch`,** so that no other step runs on a machine whose firewall was changed. The crash-report step moves with it, because it changes the machine too and asserts nothing.
+- **It is repeated** when the hosted image moves to another Windows version, when `win-custody` is upgraded, when `windows.rs` changes how the container is made, and before each Windows release. release-engineer checks the last.
+- **It may stay where it is until its first result is recorded above.** It leaves before the branch merges.
+- **It restores what it found.** The step now turns every profile on without having read the state before, and does not check that it worked. It should read the state first and fail if that state is not back.
+
+### 6. `ExtractionStatus::Off` says what could not be applied
+
+**Accepted:** the optional `detail` on `ExtractionStatus::Off` (`contracts/ipc.rs`) and the `detail` on `ExtractionOutcome::Off` (serat-core). The change is additive, and without it a user or a bug report can only say "off". Its limits:
+
+- **At most 512 bytes,** cut at a character boundary, as a worker's `Failed` detail already is. Today only the worker's text is cut and the supervisor's own is not. `serat-extract` applies the bound where it turns extraction off, so that every reader gets the short form.
+- **No path from the user's machine,** and no account, vault, folder or file name. It may name the step, the system's error text and number, and a name inside the container's own folder, which is Serat's. A full path goes to stderr only.
+- **It holds no document text.** A worker can supply this `detail` only before its `Hello` is accepted, and it is sent no byte of the file before that.
+- **It is for showing.** Its language is the system's, so no code branches on it; `reason` is for that. It is rendered as plain text beside the reason's own copy and never instead of it. It is not stored.
 
 ### Consequences of the amendment
 
@@ -692,6 +721,7 @@ rust-core-dev built the mechanism and code-reviewer has read it; neither has rea
 ### Amendment tested against
 
 - **The source** of the #258 branch at 4590a39, and win-custody 0.1.7's README, changelog and security policy, by reading. Its publication dates are crates.io's, read on 2026-12-31.
-- **Nothing was run on Windows for this amendment.** The hosted run is the evidence, and is recorded here when it is green:
+- **A first hosted run, which is not the green one:** run 52872404004 at 4590a39, Windows Server 2025 (10.0.26100.34034), elevated, firewall and its service on. In the step for the confinement, 14 library tests, 3 supervisor tests and 5 PDF tests passed. The probes were refused loopback, an outbound connection, a name lookup, reading and writing files outside, writing the container's folder, and a second process. The job failed on something else: the socket allow-list of `no_network.rs` lacked the new entries.
+- **Nothing was run on Windows by the architect.** The hosted run is the evidence, and is recorded here when it is green:
 
 > **Hosted Windows run: PENDING (#258).** Run number, commit and result.
