@@ -977,11 +977,13 @@ const embeds: EmbedHost | null = getActivePinia()
       resized: () => view?.requestMeasure(),
     }
   : null;
+const MAX_LINK_TARGETS = 1000;
 /** The split preview asks for its files one by one: those of one turn go in one `resolve_links` call, else a note
  * with 200 files it does not find sends 200 at every index change (#452). */
 let asking: { source: string; targets: string[]; answers: Promise<Map<string, LinkResolution>> } | null = null;
 function resolveTogether(source: string, target: string): Promise<LinkResolution | undefined> {
-  if (asking?.source !== source) {
+  // A full call begins another: the backend answers the first 1,000 targets only (`MAX_LINK_TARGETS`).
+  if (asking?.source !== source || asking.targets.length >= MAX_LINK_TARGETS) {
     const targets: string[] = [];
     const answers = Promise.resolve().then(async () => {
       if (asking?.targets === targets) asking = null;
@@ -1550,6 +1552,7 @@ function replay(tr: Transaction, target: EditorView): void {
   target.dispatch({
     changes: tr.changes,
     selection: tr.newSelection,
+    scrollIntoView: tr.scrollIntoView,
     annotations: [
       Transaction.addToHistory.of(tr.annotation(Transaction.addToHistory) ?? true),
       fromDisk.of(tr.annotation(fromDisk) ?? false),

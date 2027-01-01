@@ -65,4 +65,41 @@ describe("files the split preview does not find", () => {
     expect(requests.length).toBeLessThanOrEqual(2);
     wrapper.unmount();
   });
+
+  it("past 1,000 are asked in further requests, since the backend answers only the first 1,000 of one (S1)", async () => {
+    vi.useFakeTimers();
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const requests: number[] = [];
+    const linkIpc = {
+      resolveLinks: vi.fn(async ({ targets }: { targets: string[] }) => {
+        requests.push(targets.length);
+        return targets.slice(0, 1000).map((target) => ({ target, path: null, subpath_found: null, via: "index" }));
+      }),
+      onIndexChanged: vi.fn(async () => () => undefined),
+      onIndexStatus: vi.fn(async () => () => undefined),
+    } as unknown as LinkIpcAdapter;
+    const ipc = {
+      noteOpened: vi.fn().mockResolvedValue(undefined),
+      noteClosed: vi.fn().mockResolvedValue(undefined),
+      onExternalChange: vi.fn(async () => () => undefined),
+      onClosing: vi.fn(async () => () => undefined),
+      onClosingCancelled: vi.fn(async () => () => undefined),
+    } as unknown as EditorIpcAdapter;
+    const wrapper = mount(CodeMirrorEditor, {
+      props: { ipc, linkIpc, livePreview: false },
+      global: { plugins: [pinia] },
+      attachTo: document.body,
+    });
+    const api = wrapper.vm as unknown as { loadNote(t: string, p: string, h: string): Promise<boolean> };
+    const note = Array.from({ length: 1200 }, (_, i) => `![[gone ${i}.png]]`).join(" ");
+    await api.loadNote(`${note}\n`, "a.md", "h");
+    for (let i = 0; i < 4; i += 1) {
+      await vi.advanceTimersByTimeAsync(1000);
+      await flushPromises();
+    }
+    expect(wrapper.find(".serat-preview").text().match(/not loaded/g)).toHaveLength(1200);
+    expect(requests).toContain(200);
+    wrapper.unmount();
+  }, 60_000);
 });

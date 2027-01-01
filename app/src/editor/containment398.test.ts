@@ -192,6 +192,17 @@ describe("#398 round 2", () => {
     expect(undoDepth(view.state)).toBe(1);
   });
 
+  it("what is made again in the plain state is still scrolled into view", async () => {
+    const { view, api } = harness();
+    await api.loadNote("alpha\n", "a.md", "h");
+    view.dispatch({ effects: throwsOn((tr) => tr.newDoc.toString().includes("QQ")) });
+    const dispatched = vi.spyOn(view, "dispatch");
+    view.dispatch({ changes: { from: 5, insert: " QQ" }, selection: { anchor: 8 }, scrollIntoView: true, userEvent: "input.type" });
+    expect(view.state.doc.toString()).toBe("alpha QQ\n");
+    // The first call is the one above; the next is the replay's.
+    expect(dispatched.mock.calls[1]![0]).toMatchObject({ scrollIntoView: true });
+  });
+
   it("a plain state that throws too passes the error on, once", async () => {
     const { view, api } = harness();
     await api.loadNote("BOOM398\n", "a.md", "h");
