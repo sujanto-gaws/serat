@@ -1137,7 +1137,7 @@ This is the text as the owner got it from the coordinator:
 
 **How likely a memory fault is.**
 
-- *Serat's own code:* `unsafe` is forbidden in the whole workspace, so the compiler refuses what could cause one.
+- *Serat's own code:* `unsafe` is forbidden in the whole workspace but for one line that only Windows compiles (Amendment 9), so the compiler refuses what could cause one.
 - *The packages change that.* The PDF reader (`lopdf`), the XML reader (`quick-xml`), and two unpackers (`miniz_oxide`, `weezl`) forbid `unsafe` too. But these have `unsafe` of their own and get bytes of the document: `zip`, `flate2`, `brotli-decompressor`, `encoding_rs`, `memchr`, the checksum and cipher packages, and Rust's own library. `blake3`, which hashes the whole file, is C on Apple silicon and assembler on Intel. Those are small, widely used packages, and an error in any one is enough.
 - *What is known:* the RustSec database of 2026-12-30 has no open notice for any version in the worker's tree. One of the older, mended ones is about memory corruption: `nix`, mended in 2021. That says what was found, and not that nothing is there. The PDF reader has a short, repeatable random test; no reader is fuzzed.
 - *One worker reads one file,* so a report can hold text of that file only. The result is kept, so the same file does not crash it again at every start.
@@ -1162,7 +1162,7 @@ This is the text as the owner got it from the coordinator:
 
 *Revised on 2026-12-31 after test-engineer's objections (task #445 builds these). What was ruled on each is under *Objections recorded*.*
 
-**The job is `macos-machine-checks` in `.github/workflows/ci.yml`, started only by `workflow_dispatch`,** beside `windows-machine-checks`. It runs once on an Apple-silicon and once on an Intel image, and prints the macOS version, the account, whether that account is an administrator and whether system integrity protection is on. When all are green twice, the probes that change nothing on the machine also run in the regular `ci` if a macOS machine is added there; that is the coordinator's decision, because of its cost.
+**The job is `macos-machine-checks` in `.github/workflows/ci.yml`, started only by `workflow_dispatch`,** beside `windows-machine-checks`. It runs once on an Apple-silicon and once on an Intel image, and prints the macOS version, whether the account is an administrator and whether system integrity protection is on. When all are green twice, the probes that change nothing on the machine also run in the regular `ci` if a macOS machine is added there; that is the coordinator's decision, because of its cost.
 
 **What counts as an answer.** These rules hold for every probe:
 
