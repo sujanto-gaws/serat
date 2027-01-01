@@ -17,8 +17,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
-import { flushAck, onClosing } from "./client";
+import { flushAck, onClosing, onClosingCancelled } from "./client";
 import type { AppClosing } from "./generated/AppClosing";
+import type { ClosingCancelled } from "./generated/ClosingCancelled";
 import type { ExternalChange } from "./generated/ExternalChange";
 import type { FlushAckArgs } from "./generated/FlushAckArgs";
 import type { FileContents } from "./generated/FileContents";
@@ -52,7 +53,9 @@ export interface EditorIpcAdapter {
   onExternalChange(handler: (change: ExternalChange) => void): Promise<UnlistenFn>;
   /** Subscribes to `app://closing` (NFR-REL-01): flush, then `flushAck`. */
   onClosing(handler: (closing: AppClosing) => void): Promise<UnlistenFn>;
-  /** `flush_ack(args) -> ()`: "everything I had pending is submitted (or I had nothing)". Never fails. */
+  /** Subscribes to `app://closing-cancelled`: a vault switch was refused, and the editor may write again. */
+  onClosingCancelled(handler: (cancelled: ClosingCancelled) => void): Promise<UnlistenFn>;
+  /** `flush_ack(args) -> ()`: the answer to one `app://closing`, with whether everything is saved. Never fails. */
   flushAck(args: FlushAckArgs): Promise<void>;
 }
 
@@ -86,6 +89,9 @@ export const defaultEditorIpc: EditorIpcAdapter = {
   },
   onClosing(handler) {
     return onClosing(handler);
+  },
+  onClosingCancelled(handler) {
+    return onClosingCancelled(handler);
   },
   flushAck(args) {
     return flushAck(args);

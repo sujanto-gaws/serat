@@ -181,6 +181,22 @@ body {
   overflow: auto;
 }
 
+/* The editor and the type warnings at its foot (#370). The surface's height never comes from its content; the
+   compare view lies over the editor only, and the bar stays in sight below it. */
+.note-pane {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+/* The height is named, not only flexed: without it each key in split preview laid the whole preview out several
+   times over (NFR-PRF-02; layout time per key about five times what it was without this wrapper). */
+.note-pane > .serat-editor-surface {
+  flex: 1 1 0;
+  height: 0;
+}
+
 /* The CodeMirror 6 host. CM6 manages its own scrolling and content box; this rule
    only sets the frame it fills. Editor-internal styling (font, tab size, gutters)
    lives in src/editor/CodeMirrorEditor.vue, next to the extensions that need it. */

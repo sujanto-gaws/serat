@@ -13,6 +13,7 @@ import { seratMarkdown } from "@/editor/markdownLanguage";
 import { DRAW_INLINE_CELLS, queryHost, type QueryHost } from "@/editor/queryBlock";
 import { CHUNK_BATCH } from "@/editor/queryDraw";
 import { type RenderContext, renderQueryState } from "@/editor/queryRender";
+import { sortRows } from "@/editor/querySort";
 import { QUERY_SETTLE_MS, QueryRunner, type QueryState } from "@/editor/queryRunner";
 import type { EditorIpcAdapter } from "@/ipc/editorAdapter";
 import type { IndexStatus } from "@/ipc/generated/IndexStatus";
@@ -607,6 +608,7 @@ describe("in CodeMirrorEditor", () => {
       noteClosed: vi.fn().mockResolvedValue(undefined),
       flushAck: vi.fn(),
       onExternalChange: none,
+      onClosingCancelled: vi.fn().mockResolvedValue(() => undefined),
       onClosing: none,
     } as unknown as EditorIpcAdapter;
     const linkIpc: LinkIpcAdapter = {
@@ -657,5 +659,22 @@ describe("in CodeMirrorEditor", () => {
     await flushPromises();
     expect(wrapper.emitted("open-note")).toEqual([["a.md", null], ["people/Ann.md", null]]);
     expect((wrapper.vm as unknown as { getText(): string }).getText()).toBe(DOC);
+  });
+});
+
+describe("tasks #414 and #415: a link in a result is read as the index reads it", () => {
+  const rows = [row(["[[b|m]]"]), row(["[[a| x]]"]), row(["[[c|]]"]), row(["[[d\\|a]]"])];
+  const links = answer([["title", "text"]], rows);
+
+  it("draws the display text trimmed, no display text as the name, and drops the backslash of a \\|", () => {
+    const { root, ctx } = render({ answer: links });
+    expect(texts(root, "tbody:not(.serat-query-sizer) a[data-target]")).toEqual(["m", "x", "c", "a"]);
+    (root.querySelectorAll("tbody:not(.serat-query-sizer) a[data-target]")[3] as HTMLElement).click();
+    expect(ctx.actions.openLink).toHaveBeenCalledWith("d", "q.md");
+  });
+
+  it("sorts by the label that is drawn", () => {
+    const sorted = sortRows(rows, links, { column: 0, direction: "ascending" });
+    expect(sorted.map((r) => r.cells[0].value)).toEqual(["[[d\\|a]]", "[[c|]]", "[[b|m]]", "[[a| x]]"]);
   });
 });

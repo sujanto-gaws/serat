@@ -116,6 +116,10 @@ describe.each(Object.entries(COVERS))("with %s over the note", (_, cover) => {
     expect(editors.length).toBeGreaterThan(40);
     for (const command of [...editors, commands.get("tree.insertLink")!]) expect(rows.get(command.name), command.id).toBe(cover.reason);
     const stopped = new Set([...editors.map((c) => c.name), commands.get("tree.insertLink")!.name]);
+    // With a viewer or the online-only pane the warning bar is gone with the note; the compare view leaves it in sight.
+    const warnings = commands.get("note.type-warnings")!.name;
+    expect(rows.get(warnings)).toBe(cover.reason === "Open a note first" ? cover.reason : null);
+    stopped.add(warnings);
     for (const [name, reason] of rows) if (!stopped.has(name)) expect(reason, name).not.toBe(cover.reason);
     expect(rows.get("Save now")).toBeNull();
     expect(rows.get("Focus editor pane")).toBeNull();

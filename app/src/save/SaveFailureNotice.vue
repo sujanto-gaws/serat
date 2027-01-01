@@ -18,6 +18,8 @@ const props = defineProps<{
   failures: string[];
   /** What the system said of the failed save, which is then the first failure; escaped. */
   system?: string | null;
+  /** A vault switch that was just refused: its line and what to do. A new `seq` opens the panel. */
+  refused?: { line: string; guidance: string; seq: number } | null;
 }>();
 
 const emit = defineEmits<{
@@ -27,7 +29,11 @@ const emit = defineEmits<{
   "focus-editor": [];
 }>();
 
-const lines = computed(() => [...props.lost.map(lostLine), ...props.failures]);
+const lines = computed(() => [
+  ...props.lost.map(lostLine),
+  ...(props.refused ? [props.refused.line] : []),
+  ...props.failures,
+]);
 const more = computed(() => lines.value.length - 1);
 
 const open = ref(false);
@@ -36,6 +42,22 @@ const button = ref<HTMLButtonElement | null>(null);
 const panel = ref<HTMLElement | null>(null);
 usePanelPlacement(() => open.value, button, panel);
 const overflows = useScrollFocus(panel);
+/** Opened by a refusal: a dialog that holds the focus, the one time the panel opens by itself (editor.md). */
+const asked = ref(false);
+const dialog = computed(() => asked.value && !!props.refused);
+watch(
+  () => props.refused?.seq,
+  async (seq) => {
+    if (seq === undefined) return;
+    open.value = asked.value = true;
+    await nextTick();
+    panel.value?.focus();
+  },
+  { immediate: true },
+);
+watch(open, (value) => {
+  if (!value) asked.value = false;
+});
 
 watch(
   () => lines.value.length,
@@ -57,8 +79,10 @@ function onKeydown(event: KeyboardEvent): void {
   if (!open.value || event.key !== "Escape") return;
   event.preventDefault();
   event.stopPropagation();
+  const fromDialog = dialog.value;
   open.value = false;
-  button.value?.focus();
+  if (fromDialog) emit("focus-editor");
+  else button.value?.focus();
 }
 
 /** Focus moved elsewhere: close and leave focus where it went. */
@@ -90,6 +114,7 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", onPointerDown,
       <span class="save-failure-dot" aria-hidden="true"></span>
       <span class="save-failure-first">
         <template v-if="lost.length">{{ LOST_BEFORE }}<bdi>{{ lost[0] }}</bdi>{{ LOST_AFTER }}</template>
+        <template v-else-if="refused">{{ refused.line }}</template>
         <template v-else>{{ failures[0] }}</template>
       </span>
       <span class="save-failure-short">{{ lost.length ? "Changes lost" : "Not saved" }}</span>
@@ -103,15 +128,22 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", onPointerDown,
       ref="panel"
       id="save-failure-panel"
       class="save-failure-panel strip-panel"
-      :tabindex="overflows ? 0 : -1"
-      :role="overflows ? 'group' : undefined"
-      :aria-label="overflows ? (lost.length ? 'Changes lost' : 'Not saved') : undefined"
+      :tabindex="overflows && !dialog ? 0 : -1"
+      :role="dialog ? 'dialog' : overflows ? 'group' : undefined"
+      :aria-modal="dialog ? 'false' : undefined"
+      :aria-labelledby="dialog ? 'switch-refused-line' : undefined"
+      :aria-describedby="dialog ? 'switch-refused-guidance' : undefined"
+      :aria-label="overflows && !dialog ? (lost.length ? 'Changes lost' : 'Not saved') : undefined"
       data-testid="save-failure-panel"
     >
       <p v-for="path in lost" :key="path">{{ LOST_BEFORE }}<bdi>{{ path }}</bdi>{{ LOST_AFTER }}</p>
       <button v-if="lost.length" type="button" class="save-failure-dismiss" data-testid="save-failure-dismiss" @click="dismiss">
         Dismiss
       </button>
+      <template v-if="refused">
+        <p id="switch-refused-line">{{ refused.line }}</p>
+        <p id="switch-refused-guidance" class="save-failure-guidance">{{ refused.guidance }}</p>
+      </template>
       <template v-for="(line, i) in failures" :key="i">
         <p>{{ line }}</p>
         <p v-if="i === 0 && system" class="save-failure-system" data-testid="save-failure-system">

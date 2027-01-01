@@ -185,14 +185,20 @@ fn a_switch_off_the_calling_thread_still_flushes_before_it_closes() {
         l.lock()
             .expect("log")
             .push(format!("closing:{}", c.vault_id));
-        let (acker, id) = (Arc::clone(&acker), c.vault_id.clone());
+        let acker = Arc::clone(&acker);
+        let ack = FlushAckArgs {
+            vault_id: c.vault_id.clone(),
+            attempt: c.attempt,
+            saved: true,
+        };
         // The ack arrives later, from another thread, as the webview's would.
         let l = Arc::clone(&l);
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(300));
             l.lock().expect("log").push("ack".to_string());
-            acker.flush_ack(&FlushAckArgs { vault_id: id });
+            acker.flush_ack(&ack);
         });
+        true
     });
     let old_id = state.vault_id().expect("vault id");
     let l = Arc::clone(&log);

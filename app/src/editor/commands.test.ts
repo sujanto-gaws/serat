@@ -254,6 +254,7 @@ describe("rebinding editor commands (NFR-USE-01)", () => {
       readFile: vi.fn(),
       writeFile: vi.fn(),
       onExternalChange: vi.fn().mockResolvedValue(() => undefined),
+      onClosingCancelled: vi.fn().mockResolvedValue(() => undefined),
       onClosing: vi.fn().mockResolvedValue(() => undefined),
       flushAck: vi.fn().mockResolvedValue(undefined),
     };
@@ -303,6 +304,7 @@ describe("rebinding editor commands (NFR-USE-01)", () => {
       readFile: vi.fn(),
       writeFile: vi.fn(),
       onExternalChange: vi.fn().mockResolvedValue(() => undefined),
+      onClosingCancelled: vi.fn().mockResolvedValue(() => undefined),
       onClosing: vi.fn().mockResolvedValue(() => undefined),
       flushAck: vi.fn().mockResolvedValue(undefined),
     };
