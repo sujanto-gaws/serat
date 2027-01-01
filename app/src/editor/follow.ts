@@ -14,7 +14,7 @@ import type { SyntaxNode } from "@lezer/common";
 
 import { addressTooltip, readAddress } from "@/editor/address";
 
-import { destinationNode } from "@/editor/linkDestination";
+import { destinationNode, inInlineLabel } from "@/editor/linkDestination";
 import { linkNodeAt } from "@/editor/links";
 import { linkKey, parseLinkInner } from "@/editor/linkState";
 import { selectedLineNumbers } from "@/editor/reveal";
@@ -131,14 +131,14 @@ function urlLink(state: EditorState, start: SyntaxNode): TextLink | null {
   for (let node: SyntaxNode | null = start; node; node = node.parent) {
     const { name } = node;
     if (name === "Image") return null;
-    // A link's destination is that link's: go up to it. So is an address in its label, where it has one.
+    // An address is a link of its own unless it is a destination, or stands in the label of a `[..](..)`, in
+    // bold or italics there too: then the walk goes on up to that link.
     const parent = node.parent;
-    const bare =
-      name === "URL" &&
-      parent?.name !== "Image" &&
-      parent?.name !== "Autolink" &&
-      !(parent?.name === "Link" && destinationNode(parent));
+    const bare = name === "URL" && parent?.name !== "Image" && parent?.name !== "Autolink" && !inInlineLabel(node);
     if (name !== "Link" && name !== "Autolink" && !bare) continue;
+    if (name === "Autolink" && inInlineLabel(node)) continue;
+    // A destination is that link's, not one of its own.
+    if (bare && parent?.name === "Link" && destinationNode(parent)?.from === node.from) continue;
     const url = bare ? node : destinationNode(node);
     if (!url) return null; // `[text]` alone, or a reference: not followed
     return { from: node.from, to: node.to, ref: { kind: "url", address: destination(state.sliceDoc(url.from, url.to)) } };

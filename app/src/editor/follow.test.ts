@@ -273,13 +273,13 @@ describe("web and email links (#440; FR-EDT-02)", () => {
     expect(view().state.selection.main.head).toBe(0);
   });
 
-  it("in a table cell: links with no real address in the page, a note link and code left as written", async () => {
+  it("in a table cell: links with no real address in the page, a note link by its label and code as code", async () => {
     const cell = view().contentDOM.querySelector("td") as HTMLElement;
     const links = [...cell.querySelectorAll("a")];
-    expect(links.map((a) => a.textContent)).toEqual(["cell", "https://a.example/5"]);
+    expect(links.map((a) => a.textContent)).toEqual(["cell", "https://a.example/5", "n"]);
     expect(links.every((a) => a.getAttribute("href") === "#")).toBe(true);
     expect(links[0].title).toBe("Opens in your browser: https://a.example/4");
-    expect(cell.textContent).toContain("[n](note.md)");
+    expect(cell.textContent).not.toContain("note.md"); // v1.35
     await click(links[0]);
     expect(addresses()).toEqual(["https://a.example/4"]);
   });
@@ -449,6 +449,9 @@ describe("a link whose label holds an address goes to its destination", () => {
     "[www.shown.example](https://dest.example/page)",
     "[see https://inner.example/x now](https://outer.example/)",
     "[see https://alone.example/ here]",
+    "[*see www.a.example*](https://b.example/3)",
+    "[~~a@x.example~~](https://b.example/4) [**<https://inner.example/y>**](https://b.example/5)",
+    "[www.empty.example]()",
     "",
     "| a |",
     "|---|",
@@ -464,11 +467,19 @@ describe("a link whose label holds an address goes to its destination", () => {
   });
 
   it("in the text, wherever in the label it is clicked", async () => {
-    for (const part of ["www.shown", "inner.example", "alone.example"]) {
+    for (const part of ["www.shown", "inner.example/x", "alone.example", "www.a.example", "a@x.example", "inner.example/y", "www.empty"]) {
       const el = [...view().contentDOM.querySelectorAll(".cm-line .serat-url")].find((e) => (e as Element).textContent?.includes(part));
       await click(el as Element);
     }
-    expect(addresses()).toEqual(["https://dest.example/page", "https://outer.example/", "https://alone.example/"]);
+    // Inside bold, italics or strikethrough too; and `[..]()` goes nowhere, as in the preview.
+    expect(addresses()).toEqual([
+      "https://dest.example/page",
+      "https://outer.example/",
+      "https://alone.example/",
+      "https://b.example/3",
+      "https://b.example/4",
+      "https://b.example/5",
+    ]);
   });
 
   it("in a table", async () => {

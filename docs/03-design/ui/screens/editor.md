@@ -167,7 +167,13 @@ The three families are bundled with the app as self-hosted variable `woff2` (Sou
 - **Reaching the raw text of a drawn link:** click anywhere else on its line, or past its end, or move the caret in with the keyboard. The line is then raw and the link is text.
 - **During a composition** (an input method) a press on a link follows nothing. After it ends on a link in text the caret is on that line, so the line is raw and `Ctrl`+click (`⌘`-click) opens it; a link in a widget opens on the next click.
 - **A link to nothing** is not opened: a plain click places the caret in it, which reveals it for correction, and the strip says so.
-- **Table, callout:** a click on a link opens it; a click anywhere else in the widget reveals the source, as now, and the fold marker still folds. The widgets draw links and no other inline formatting yet. In a table row the bar before an alias is written `\|`; the backslash is no part of the name.
+- **Table, callout:** a click on a link opens it; a click anywhere else in the widget reveals the source, as now, and the fold marker still folds. In a drawn cell or callout:
+    - bold, italics, strikethrough, highlight and inline code are formatted as in a paragraph;
+    - a link shows its text, a Markdown link to a note or file its label, and an embed that is no image its alias or else its target; each is followed as in a paragraph;
+    - inside a link's label a link is text, so one click follows one link;
+    - `[x]` and `[sic]` keep their brackets; a reference link shows its text;
+    - an image, a footnote reference and block syntax stay as written; an escaped character is shown without its backslash;
+    - in a table row the bar is written `\|`, and the backslash is no part of the name, the code, the highlight or the address.
 - **Embedded notes** are not rendered yet, so `![[Note]]` is drawn and followed as a link. When they are rendered, a link inside one is resolved from that note, not from the note around it.
 - **Query result:** as it is now (links open; a cell is focused and edited as `table-cell-edit.md` says). `⌘` / `Ctrl`+click on a link is the same as a click.
 - **Split preview:** a click opens. Every other anchor does what it does now, nothing, except as *Web links* says.
@@ -215,6 +221,7 @@ The gestures are those above. Nothing is fetched or checked before the person op
 - **Seen before it is opened:** the tooltip on hover; in the editor, the raw line, where the address is text; and, while a web link in the preview or a widget has keyboard focus, `opens https://…` on the strip. What is shown is what is handed to the system, escaped as untrusted text; a long one is cut in the middle, keeping the scheme and host. A mail address is shown otherwise (*A mail link's hint*, below).
 - **No confirmation step** and no message on success: the browser appearing is the answer.
 - **It fails:** `couldn't open the link; copy its address from the note`. Said only when the system was asked to open an address and could not.
+- **A reference link** (`[text][label]`) is not followed, in the editor or a widget; the split preview follows it. An address written in its text is a link of its own. `[text]()` leads nowhere.
 - **A Markdown link to a note** (`[text](Note.md)`) is not followed yet (#437). A click, or `⌘` `↵`, says `Markdown links to notes cannot be followed yet`, in the split preview as in the editor.
 - **Any other scheme** (`file:`, `obsidian:` and the rest) is not opened: `Serat opens only web and email links`.
 - **An address that cannot be read** gets the same sentence, in the editor, the preview and widgets alike: `http:evil.example` (no `//`), or one with a control character, written or decoded. Serat does not suggest copying it, since that would send the person to open what Serat would not.

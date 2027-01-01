@@ -39,6 +39,7 @@ export { isImageTarget };
 import { hasResolutionEffect, innerOfLinkNode, linkKey, parseLinkInner, resolutionsField } from "@/editor/linkState";
 import { linkNodeAt } from "@/editor/links";
 import { ignoresLink } from "@/editor/follow";
+import { definitionsField } from "@/editor/linkDefinitions";
 import { appendInline } from "@/editor/widgetInline";
 import {
   calloutFences,
@@ -124,12 +125,15 @@ export function readTableModel(doc: Text, tableNode: SyntaxNode): TableModel {
 // ---------------------------------------------------------------------------
 
 class TableWidget extends WidgetType {
-  constructor(private readonly model: TableModel) {
+  constructor(
+    private readonly model: TableModel,
+    private readonly definitions: string,
+  ) {
     super();
   }
 
   eq(other: TableWidget): boolean {
-    return JSON.stringify(this.model) === JSON.stringify(other.model);
+    return this.definitions === other.definitions && JSON.stringify(this.model) === JSON.stringify(other.model);
   }
 
   toDOM(view?: EditorView): HTMLElement {
@@ -140,7 +144,7 @@ class TableWidget extends WidgetType {
       const tr = document.createElement("tr");
       for (const cell of this.model.header) {
         const th = document.createElement("th");
-        appendInline(th, cell, view, table, true);
+        appendInline(th, cell, view, table, { cell: true, definitions: this.definitions });
         tr.appendChild(th);
       }
       thead.appendChild(tr);
@@ -151,7 +155,7 @@ class TableWidget extends WidgetType {
       const tr = document.createElement("tr");
       for (const cell of row) {
         const td = document.createElement("td");
-        appendInline(td, cell, view, table, true);
+        appendInline(td, cell, view, table, { cell: true, definitions: this.definitions });
         tr.appendChild(td);
       }
       tbody.appendChild(tr);
@@ -348,9 +352,9 @@ export interface CalloutQueries {
 const calloutBlocks = new WeakMap<HTMLElement, Array<[QueryWidget, HTMLElement]>>();
 
 /** One run of a callout's body, between its queries. */
-function appendLines(body: HTMLElement, lines: string[], view: EditorView | undefined, root: HTMLElement): void {
+function appendLines(body: HTMLElement, lines: string[], view: EditorView | undefined, root: HTMLElement, definitions: string): void {
   const text = lines.join("\n").trim();
-  if (text !== "") appendInline(body, text, view, root);
+  if (text !== "") appendInline(body, text, view, root, { definitions });
 }
 
 class CalloutWidget extends WidgetType {
@@ -366,6 +370,7 @@ class CalloutWidget extends WidgetType {
     /** The block start at build time: only seeds a stable DOM id (not part of `eq`). */
     private readonly from: number = 0,
     private readonly queries: CalloutQueries | null = null,
+    private readonly definitions = "",
   ) {
     super();
     this.lines = countBodyLines(bodyText);
@@ -390,7 +395,7 @@ class CalloutWidget extends WidgetType {
   /** Everything except the fold state: if it differs the DOM is rebuilt, if not it is patched in place so the
    * glyph's turn can transition. */
   private signature(): string {
-    return JSON.stringify([this.header.type, this.header.title, this.header.fold, this.bodyText, this.queries?.path, this.queries?.fences]);
+    return JSON.stringify([this.header.type, this.header.title, this.header.fold, this.bodyText, this.queries?.path, this.queries?.fences, this.definitions]);
   }
 
   private countText(): string {
@@ -443,7 +448,7 @@ class CalloutWidget extends WidgetType {
     title.className = "serat-callout-title";
     const titleText = document.createElement("span");
     titleText.className = "serat-callout-title-text";
-    appendInline(titleText, this.header.title, view, container);
+    appendInline(titleText, this.header.title, view, container, { definitions: this.definitions });
 
     let body: HTMLElement | null = null;
     if (this.lines > 0) {
@@ -457,13 +462,13 @@ class CalloutWidget extends WidgetType {
       const lines = this.bodyText.split("\n");
       let next = 0;
       for (const fence of this.queries?.fences ?? []) {
-        appendLines(body, lines.slice(next, fence.first), view, container);
+        appendLines(body, lines.slice(next, fence.first), view, container, this.definitions);
         const slot = document.createElement("div");
         slot.className = "serat-callout-query";
         body.appendChild(slot);
         next = fence.last + 1;
       }
-      appendLines(body, lines.slice(next), view, container);
+      appendLines(body, lines.slice(next), view, container, this.definitions);
     }
 
     if (this.foldable && body) {
@@ -577,6 +582,9 @@ interface BlockDecoration {
   decoration: ReturnType<typeof Decoration.replace>;
 }
 
+/** A widget draws `[a]` as a link only while the note defines it. */
+const definitionsOf = (state: EditorState): string => state.field(definitionsField, false)?.key ?? "";
+
 function decorationForNode(state: EditorState, node: SyntaxNode): BlockDecoration | null {
   const doc = state.doc;
   if (node.type.name === "Table") {
@@ -584,7 +592,7 @@ function decorationForNode(state: EditorState, node: SyntaxNode): BlockDecoratio
     return {
       from: node.from,
       to: node.to,
-      decoration: Decoration.replace({ widget: new TableWidget(model), block: true }),
+      decoration: Decoration.replace({ widget: new TableWidget(model, definitionsOf(state)), block: true }),
     };
   }
   if (node.type.name === "SeratEmbed") {
@@ -643,7 +651,7 @@ function decorationForNode(state: EditorState, node: SyntaxNode): BlockDecoratio
     return {
       from: node.from,
       to: node.to,
-      decoration: Decoration.replace({ widget: new CalloutWidget(header, body, fold, node.from, queries), block: true }),
+      decoration: Decoration.replace({ widget: new CalloutWidget(header, body, fold, node.from, queries, definitionsOf(state)), block: true }),
     };
   }
   if (node.type.name === "FencedCode") {
@@ -957,7 +965,9 @@ function updateBlockWidgets(value: BlockWidgetState, tr: Transaction): BlockWidg
     // Resolved paths arrived (or were refreshed): embed widgets depend on them
     // and the answer can touch any embed in view, so rebuild once. This is an
     // IPC-arrival event, not a keystroke.
-    if (hasResolutionEffect(tr.effects) || tr.effects.some((e) => e.is(refreshEmbeds))) {
+    // A definition typed or removed can make or unmake a link in any table (rare: most changes leave them).
+    const defined = definitionsOf(tr.state) !== definitionsOf(tr.startState);
+    if (defined || hasResolutionEffect(tr.effects) || tr.effects.some((e) => e.is(refreshEmbeds))) {
       return buildAll(tr.state);
     }
     if (
@@ -1063,7 +1073,9 @@ export function onlineEmbedAtCaret(view: EditorView): string | null {
 /** Minimal widget styling (serat-identity.md tokens). Injected
  * by CodeMirror into the editor's shadow root, so it needs no CSP exception. */
 const widgetTheme = EditorView.baseTheme({
-  ".serat-table-widget": { borderCollapse: "collapse", margin: "0.4em 0" },
+  // `contain`: a key typed above a large formatted table must not lay the table out again (#448, NFR-PRF-02;
+  // `nfr-prf-02-table-widget.spec.ts`).
+  ".serat-table-widget": { borderCollapse: "collapse", margin: "0.4em 0", contain: "layout style" },
   ".serat-table-widget th, .serat-table-widget td": {
     border: "1px solid var(--serat-border-hairline)",
     padding: "2px 8px",
@@ -1139,5 +1151,5 @@ const isFolded = calloutFolded.of((state, from) => {
 export function blockWidgetsExtension(): Extension {
   // `Prec.high`: an inline embed widget must win over the reveal plugin's hidden `![[`, which starts at the
   // same position and would otherwise swallow the whole widget.
-  return [resolutionsField, calloutFoldField, Prec.high(blockWidgetsField), widgetTheme, embedProbePlugin, isFolded, ...queryBlockExtension()];
+  return [resolutionsField, calloutFoldField, definitionsField, Prec.high(blockWidgetsField), widgetTheme, embedProbePlugin, isFolded, ...queryBlockExtension()];
 }
