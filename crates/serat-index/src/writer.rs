@@ -17,6 +17,7 @@
 //! none. A fifth that did would be the signal to redesign rather than to add a return
 //! channel.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
@@ -26,13 +27,14 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, Transaction, TransactionBehavior};
-use serat_core::{IndexCause, IndexError, IndexErrorKind, IndexOp, IndexWriter};
+use serat_core::{IndexCause, IndexError, IndexErrorKind, IndexOp, IndexWriter, VaultPath};
 
 use crate::apply;
 use crate::checkpoint::{Bounds, Checkpointer, WalHealth, WalObserver, WriterHook, tune_writer};
 use crate::extraction::{Wake, Write};
 use crate::registry::{self, Registry, Step};
 use crate::schema::{self, sqlite};
+use crate::set_aside::{self, Stored};
 
 /// How many operations may wait for the writer.
 ///
@@ -305,6 +307,9 @@ pub struct Troubles {
     pub recoercion: Option<Trouble>,
     /// A write of the extraction queue's did.
     pub extraction: Option<Trouble>,
+    /// An operation was set aside and not even the row by name could be stored, so the
+    /// note is in no list (rule 2). The cause is `Other`.
+    pub unstored: Option<Trouble>,
 }
 
 /// What became of one of the extraction queue's writes.
@@ -388,6 +393,7 @@ impl WriterStatus {
             Which::Batch => &mut troubles.batch,
             Which::Recoercion => &mut troubles.recoercion,
             Which::Extraction => &mut troubles.extraction,
+            Which::Unstored => &mut troubles.unstored,
         };
         *slot = failed.map(|cause| Trouble {
             since: slot.map_or_else(Instant::now, |trouble| trouble.since),
@@ -411,6 +417,7 @@ enum Which {
     Batch,
     Recoercion,
     Extraction,
+    Unstored,
 }
 
 /// A handle to the writer. Cloneable, shareable, cheap.
@@ -1067,7 +1074,11 @@ fn run(
             Command::CloseClean(reply) => {
                 let result =
                     closing_commit(&conn, &mut pending, &mut session, bulk_load, fault, hooks)
-                        .and_then(|()| schema::end_session(&conn));
+                        // With a gap the next opening has to read what has changed.
+                        .and_then(|()| match session.gap {
+                            true => Ok(false),
+                            false => schema::end_session(&conn),
+                        });
                 // A handle clone may still send work: it waits as usual.
                 let result = schema::wait_for_locks(&conn, false).and(result);
                 if matches!(result, Ok(true)) {
@@ -1181,6 +1192,8 @@ fn run(
                     Barrier::None => Ok(()),
                     Barrier::Analyze => analyze(&conn, &mut session.since_analyze),
                     Barrier::MarkReady(root, from) => mark_ready(&conn, root, *from),
+                    // The window stays where it was while there is a gap.
+                    Barrier::CaughtUp(_) if session.gap => Ok(()),
                     Barrier::CaughtUp(from) => conn
                         .execute(
                             "UPDATE index_meta SET caught_up_from_ms = ?1 WHERE id = 1",
@@ -1417,6 +1430,36 @@ struct FaultState {
     held: std::sync::Mutex<bool>,
     #[cfg(test)]
     released: std::sync::Condvar,
+    /// [`FaultInjector::fail_operations_on`], [`FaultInjector::fail_in_second_pass`]
+    /// and [`FaultInjector::before_the_second_pass`].
+    #[cfg(test)]
+    operations: Mutex<Operations>,
+}
+
+/// What a test makes go wrong with single operations (task #423, rule 2).
+#[cfg(test)]
+#[derive(Default)]
+struct Operations {
+    /// The path whose operations fail, or every operation and the test note with
+    /// `None`, and the result code.
+    failing: Vec<(Option<String>, i32)>,
+    /// The row by name is let through.
+    spare_rows_by_name: bool,
+    /// How much longer a held batch counts as standing than it has.
+    age: Duration,
+    /// The code an operation of the second pass is followed by.
+    after_operation: Option<i32>,
+    /// The code the second pass's `COMMIT` fails with.
+    at_commit: Option<i32>,
+    /// Run once, between the two passes.
+    between: Option<Box<dyn FnOnce() + Send>>,
+}
+
+#[cfg(test)]
+impl std::fmt::Debug for Operations {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Operations").finish_non_exhaustive()
+    }
 }
 
 /// The writer thread is held until this is dropped ([`FaultInjector::hold`]).
@@ -1518,6 +1561,114 @@ impl FaultInjector {
         self.0.every.store(false, Ordering::SeqCst);
         self.0.extraction.store(false, Ordering::SeqCst);
         self.0.code.store(0, Ordering::SeqCst);
+        #[cfg(test)]
+        self.with_operations(|o| *o = Operations::default());
+    }
+
+    /// Every operation on `path` fails with `code`, or every operation whatever it is
+    /// for with `None`, until [`FaultInjector::stop_failing`].
+    #[cfg(test)]
+    pub(crate) fn fail_operations_on(&self, path: Option<&str>, code: i32) {
+        self.with_operations(|o| o.failing.push((path.map(str::to_owned), code)));
+    }
+
+    /// [`FaultInjector::fail_operations_on`] one path, the row by name let through.
+    #[cfg(test)]
+    pub(crate) fn fail_full_operations_on(&self, path: &str, code: i32) {
+        self.fail_operations_on(Some(path), code);
+        self.with_operations(|o| o.spare_rows_by_name = true);
+    }
+
+    /// Count a held batch as having stood this much longer.
+    #[cfg(test)]
+    pub(crate) fn age_held_batch(&self, by: Duration) {
+        self.with_operations(|o| o.age = by);
+    }
+
+    /// The second pass ends with `code` after its first operation, or at its `COMMIT`.
+    #[cfg(test)]
+    pub(crate) fn fail_in_second_pass(&self, code: i32, at_commit: bool) {
+        self.with_operations(|o| match at_commit {
+            true => o.at_commit = Some(code),
+            false => o.after_operation = Some(code),
+        });
+    }
+
+    /// Run `between` once, after the first pass has failed and before the second.
+    #[cfg(test)]
+    pub(crate) fn before_the_second_pass(&self, between: impl FnOnce() + Send + 'static) {
+        self.with_operations(|o| o.between = Some(Box::new(between)));
+    }
+
+    #[cfg(test)]
+    fn with_operations<T>(&self, f: impl FnOnce(&mut Operations) -> T) -> T {
+        f(&mut self
+            .0
+            .operations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Writer thread: an error if `op`, or the test note with `None`, is to fail.
+    /// Never one in production.
+    pub(crate) fn operation(&self, op: Option<&IndexOp>) -> Result<(), IndexError> {
+        #[cfg(test)]
+        {
+            let by_name = matches!(op, Some(IndexOp::UpsertNote { meta, .. })
+                if meta.hash.as_bytes() == &[0; 32]);
+            let path = op.map(IndexOp::path);
+            let found = self.with_operations(|o| {
+                if by_name && o.spare_rows_by_name {
+                    return None;
+                }
+                let hit = |(failing, _): &&(Option<String>, i32)| {
+                    failing
+                        .as_deref()
+                        .is_none_or(|f| path.is_some_and(|p| p.as_str() == f))
+                };
+                o.failing.iter().find(hit).map(|(_, code)| *code)
+            });
+            if let Some(code) = found {
+                return Err(injected(code));
+            }
+        }
+        #[cfg(not(test))]
+        let _ = op;
+        Ok(())
+    }
+
+    /// Writer thread. Zero in production.
+    pub(crate) fn age(&self) -> Duration {
+        #[cfg(test)]
+        return self.with_operations(|o| o.age);
+        #[cfg(not(test))]
+        Duration::ZERO
+    }
+
+    /// Writer thread. Nothing in production.
+    pub(crate) fn before_second_pass(&self) {
+        #[cfg(test)]
+        if let Some(between) = self.with_operations(|o| o.between.take()) {
+            between();
+        }
+    }
+
+    /// Writer thread. Never an error in production.
+    pub(crate) fn after_second_pass_operation(&self) -> Result<(), IndexError> {
+        #[cfg(test)]
+        if let Some(code) = self.with_operations(|o| o.after_operation) {
+            return Err(injected(code));
+        }
+        Ok(())
+    }
+
+    /// Writer thread. Never an error in production.
+    pub(crate) fn before_second_commit(&self) -> Result<(), IndexError> {
+        #[cfg(test)]
+        if let Some(code) = self.with_operations(|o| o.at_commit) {
+            return Err(injected(code));
+        }
+        Ok(())
     }
 
     /// The error a simulated failure is.
@@ -1718,13 +1869,23 @@ struct Session {
     commit_retry: Option<(Instant, Duration)>,
     /// What the handles are told.
     status: Arc<WriterStatus>,
+    /// Since when a batch has been held.
+    held_since: Option<Instant>,
+    /// The commit under way is the writer's last.
+    closing: bool,
+    /// An operation was set aside and an old row stayed that may look up to date, so
+    /// this session marks no comparison complete and no close clean.
+    gap: bool,
+    /// The notes of which not even the row by name could be stored, until a later
+    /// operation for each is committed.
+    unstored: HashSet<VaultPath>,
 }
 
 /// A transaction that holds the write lock from its start (#420). Every transaction of
 /// the writer is one: each reads before it writes, and SQLite answers a read
 /// transaction that asks for the write lock while another holds it with an error at
 /// once, without calling the busy handler. Taken at the start, the lock is waited for.
-fn write_transaction(conn: &Connection) -> Result<Transaction<'_>, IndexError> {
+pub(crate) fn write_transaction(conn: &Connection) -> Result<Transaction<'_>, IndexError> {
     Transaction::new_unchecked(conn, TransactionBehavior::Immediate).map_err(sqlite)
 }
 
@@ -1859,6 +2020,7 @@ fn commit(
         if had_work && result.is_ok() {
             // The hold is over, and any committed batch shows the store can be written.
             session.commit_retry = None;
+            session.held_since = None;
             session.status.committed();
             session.status.trouble(Which::Extraction, None);
         }
@@ -1889,6 +2051,7 @@ fn commit(
     session.status.met(&result);
     let held = session.commit_retry.is_some();
     session.status.holding.store(held, Ordering::SeqCst);
+    session.held_since = held.then(|| session.held_since.unwrap_or_else(Instant::now));
     if held {
         let error = result.as_ref().err().cloned();
         *lock_held(&session.status) = error;
@@ -1949,7 +2112,48 @@ fn closing_commit(
     hooks: &CommitHooks,
 ) -> Result<(), IndexError> {
     schema::wait_for_locks(conn, true)?;
-    commit(conn, pending, session, bulk_load, fault, hooks)
+    session.closing = true;
+    let result = commit(conn, pending, session, bulk_load, fault, hooks);
+    session.closing = false;
+    result
+}
+
+#[cfg(test)]
+fn injected(code: i32) -> IndexError {
+    IndexError::Sqlite {
+        message: "simulated operation failure".to_owned(),
+        code: Some(code),
+    }
+}
+
+/// After a commit: log what was set aside, and keep what it leaves to be remembered.
+fn note_set_aside(session: &mut Session, batch: &[IndexOp], stored: Stored) {
+    if stored.set_aside > 0 {
+        // No names and no SQLite message, which could hold one.
+        let code = stored
+            .code
+            .map_or_else(|| "none".to_owned(), |c| c.to_string());
+        eprintln!(
+            "serat: index: {} operations set aside, result code {code}",
+            stored.set_aside
+        );
+    }
+    session.gap |= stored.gap;
+    if session.unstored.is_empty() && stored.unstored.is_empty() {
+        return;
+    }
+    for (place, op) in batch.iter().enumerate() {
+        if stored.left_out.contains(&place) {
+            continue;
+        }
+        session.unstored.remove(op.path());
+        if let IndexOp::Rename { from, .. } = op {
+            session.unstored.remove(from);
+        }
+    }
+    session.unstored.extend(stored.unstored);
+    let standing = (!session.unstored.is_empty()).then_some(IndexCause::Other);
+    session.status.trouble(Which::Unstored, standing);
 }
 
 /// `ANALYZE`, once enough notes have changed since the last one.
@@ -1987,7 +2191,7 @@ fn try_commit(
             .map_err(sqlite)?;
     }
     let batch = &pending[..pending.len().min(BATCH_SIZE)];
-    let committed = (|| -> Result<(usize, Registry), IndexError> {
+    let first = (|| -> Result<Stored, IndexError> {
         let tx = write_transaction(conn)?;
         let mut touched = 0usize;
         // A working copy, dropped with the transaction if it does not commit.
@@ -1996,6 +2200,7 @@ fn try_commit(
             None => Registry::load(&tx)?,
         };
         for op in batch {
+            fault.operation(Some(op))?;
             let applied = apply::apply(&tx, op, bulk_load, &mut types)?;
             touched += applied.notes + applied.removed;
         }
@@ -2012,8 +2217,32 @@ fn try_commit(
         // Test seam: hold the batch between its statements and its COMMIT.
         hooks.gate.wait_before_commit();
         tx.commit().map_err(sqlite)?;
-        Ok((touched, types))
+        Ok(Stored {
+            touched,
+            types,
+            ..Stored::default()
+        })
     })();
+    // The batch again, operation by operation, where one of them may be at fault. An
+    // error the table does not name is looked at so only once the batch has stood for a
+    // while, at once in a rebuild, and never at a close (rule 2).
+    let unnamed_too = !session.closing
+        && (bulk_load
+            || session
+                .held_since
+                .is_some_and(|since| since.elapsed() + fault.age() >= set_aside::UNNAMED_AFTER));
+    let committed = match first {
+        Err(error) if set_aside::operations_fault(&error, unnamed_too) => set_aside::second_pass(
+            conn,
+            batch,
+            session.types.as_ref(),
+            unnamed_too,
+            bulk_load,
+            reopen,
+            fault,
+        ),
+        other => other,
+    };
     if reopen {
         let restored = conn.pragma_update(None, "synchronous", schema::SYNCHRONOUS_NORMAL);
         if committed.is_ok() {
@@ -2024,9 +2253,11 @@ fn try_commit(
             eprintln!("serat: index: synchronous stays FULL: {error}");
         }
     }
-    let (touched, mut types) = committed?;
-    session.stale |= std::mem::take(&mut types.marked);
-    session.types = Some(types);
+    let mut stored = committed?;
+    session.stale |= std::mem::take(&mut stored.types.marked);
+    session.types = Some(std::mem::take(&mut stored.types));
+    let touched = stored.touched;
+    note_set_aside(session, batch, stored);
 
     // After COMMIT has returned (ADR-0020 decision 3), outside a bulk-load bracket, and
     // before the ANALYZE below so an announcement does not wait on statistics. The

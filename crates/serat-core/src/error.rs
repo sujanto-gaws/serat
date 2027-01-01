@@ -344,6 +344,9 @@ pub enum IndexCause {
 /// its primary one in the low byte.
 mod code {
     pub const PERM: i32 = 3;
+    pub const NOMEM: i32 = 7;
+    pub const IOERR: i32 = 10;
+    pub const CANTOPEN: i32 = 14;
     pub const BUSY: i32 = 5;
     pub const LOCKED: i32 = 6;
     pub const READONLY: i32 = 8;
@@ -373,6 +376,34 @@ impl IndexError {
             Self::Corrupt { .. } => IndexErrorKind::Damaged,
             _ => IndexErrorKind::Store,
         }
+    }
+
+    /// Whether the table of kinds names no such error: an SQLite code it does not
+    /// list, or none at all. It is *Store*, but can be the fault of the one operation
+    /// that always meets it (architecture 3.1.2, rule 2).
+    #[must_use]
+    pub fn unnamed(&self) -> bool {
+        let Self::Sqlite { code, .. } = self else {
+            return false;
+        };
+        code.is_none_or(|found| {
+            !matches!(
+                found & 0xff,
+                code::PERM
+                    | code::BUSY
+                    | code::LOCKED
+                    | code::NOMEM
+                    | code::READONLY
+                    | code::IOERR
+                    | code::CORRUPT
+                    | code::FULL
+                    | code::CANTOPEN
+                    | code::TOOBIG
+                    | code::CONSTRAINT
+                    | code::MISMATCH
+                    | code::NOTADB
+            )
+        })
     }
 
     /// What the user is told about it.

@@ -131,8 +131,8 @@ fn a_rebuild_in_use_after_the_vault_went_makes_no_folder() {
     f.refused(&error);
 }
 
-#[cfg(unix)]
 /// Every commit fails as on a full disk (`SQLITE_FULL`), until the writer holds the batch.
+#[cfg(unix)]
 fn hold_a_removal(handle: &IndexHandle, path: &str) {
     handle.fault_injector().fail_every_commit_with(13);
     handle
@@ -166,7 +166,8 @@ fn rows(index: &std::path::Path) -> i64 {
 }
 
 /// While a round reads its first file, the writer comes to hold a batch and then the
-/// drive goes. Before that nothing is held, so the round is stopped only at its send.
+/// drive goes. Before that nothing is held. A round over paths is then stopped by
+/// `pace`, before its send; only a comparison depends on the check in `send`.
 #[cfg(unix)]
 struct Going<'a>(&'a Fixture, DiskVault, &'a IndexHandle);
 
@@ -205,6 +206,34 @@ fn a_round_with_a_batch_held_and_the_vault_gone_sends_nothing() {
     let away = f.dir.path().join("away");
     assert_eq!(rows(&away.join(".serat")), 1, "the note's row stays");
     assert!(!f.root.exists(), "the vault folder was made again");
+}
+
+/// The same for a comparison, which has one file here and so is stopped only at its
+/// send.
+#[cfg(unix)]
+#[test]
+fn a_comparison_with_a_batch_held_and_the_vault_gone_sends_nothing() {
+    let f = Fixture::new();
+    let handle = f.open().expect("open");
+    handle.writer().flush().expect("stored");
+    std::fs::write(f.root.join("a.md"), "# A, changed\n").expect("note");
+    let entries: Vec<_> = DiskVault::new(&f.root)
+        .entries()
+        .expect("walk")
+        .into_iter()
+        .filter(|e| e.path == note())
+        .collect();
+    let round = Reconciler::new(&handle).catch_up(
+        &Going(&f, DiskVault::new(&f.root), &handle),
+        &LineParser::default(),
+        &entries,
+        crate::external::CatchUp::PathsAndMtime,
+        None,
+    );
+    handle.fault_injector().stop_failing();
+    handle.writer().flush().expect("stored");
+    assert_eq!(rows(&f.dir.path().join("away").join(".serat")), 1);
+    assert_eq!(round.map(drop), Err(IndexError::Holding));
 }
 
 /// A rebuild of an index that holds a batch, after the vault went: the batch goes with

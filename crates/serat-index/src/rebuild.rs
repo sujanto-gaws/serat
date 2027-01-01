@@ -239,7 +239,15 @@ fn remove_once(victim: &Path) -> Result<(), IndexError> {
 }
 
 #[cfg(any(test, feature = "test-hooks"))]
-pub use hold::{Held, hold_against_removal, refuse_builds};
+pub use hold::{Held, fill_disk, hold_against_removal, refuse_builds};
+
+#[cfg(test)]
+thread_local! {
+    /// The operations on this path, the row by name apart, fail with this code in the next build this thread
+    /// makes (task #423).
+    pub(crate) static FAIL_NEXT_BUILD: std::cell::Cell<Option<(&'static str, i32)>> =
+        const { std::cell::Cell::new(None) };
+}
 
 /// What a program outside this process does on Windows by holding a file open, on every
 /// platform.
@@ -284,6 +292,13 @@ mod hold {
     pub fn refuse_builds(db: &Path) -> Held {
         hold_against_removal(&db.with_file_name("build.refused"))
     }
+
+    /// Stands for a disk that is full while an index is built at `db`: every commit
+    /// fails with `SQLITE_FULL` until this drops (TC-243).
+    #[must_use]
+    pub fn fill_disk(db: &Path) -> Held {
+        hold_against_removal(&db.with_file_name("build.full"))
+    }
 }
 
 /// [`rebuild_locked`] once the old files are gone.
@@ -325,6 +340,18 @@ fn build_waiting(
     drop(removal);
     let actor = IndexActor::with_capacity(conn, queue_depth);
     let writer = actor.handle();
+    #[cfg(any(test, feature = "test-hooks"))]
+    let hold_wait = match hold::is_held(&path.with_file_name("build.full")) {
+        true => {
+            actor.fault_injector().fail_every_commit_with(13);
+            Duration::from_millis(500)
+        }
+        false => hold_wait,
+    };
+    #[cfg(test)]
+    if let Some((path, code)) = FAIL_NEXT_BUILD.with(std::cell::Cell::take) {
+        actor.fault_injector().fail_full_operations_on(path, code);
+    }
 
     // Step 2 of the sequence in schema/001_init.sql: the triggers come off before any
     // row is loaded. Loading 26,000 blocks through them costs about 6x — 2.1 s live

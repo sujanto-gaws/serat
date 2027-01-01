@@ -254,7 +254,10 @@ CREATE TABLE notes (
     hash         TEXT    NOT NULL,         -- blake3 of file bytes; the hash gate (§3.1)
                                            -- and the stale guard (§6.1) read this;
                                            -- '' when the file was never read: local
-                                           -- = 0, or unread_reason = 'not_readable'
+                                           -- = 0, or unread_reason = 'not_readable';
+                                           -- 64 zeros when the writer could store only
+                                           -- the name (#423 rule 2): tried again by
+                                           -- every comparison
     -- 0: an online-only file (cloud placeholder), listed by path, size and mtime and never
     -- read (FR-VLT-12, ADR-0018 item 6). It has no blocks, fields or links. 1 everywhere the
     -- platform gives no signal, Linux included (A-09).

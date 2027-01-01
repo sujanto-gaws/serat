@@ -1662,7 +1662,6 @@ mod tests {
         indexer.stop();
         assert_eq!(indexer.try_refused(after()), None);
         assert_eq!(*asked.lock().expect("asked"), 1);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn reconciler_flush(indexer: &Indexer) {
@@ -1731,8 +1730,6 @@ mod tests {
         assert!(hash_of(&dir, "c.md").is_some());
         assert_eq!(indexer.bulk_loads.load(Ordering::SeqCst), bulk + 2);
         assert_eq!(waiting(&indexer), 0);
-        let _ = std::fs::remove_dir_all(&dir);
-        let _ = std::fs::remove_dir_all(&outside);
     }
 
     #[test]
@@ -1759,7 +1756,6 @@ mod tests {
         assert!(!indexer.later_try_owed());
         reconciler_flush(&indexer);
         assert!(hash_of(&dir, "a.md").is_some());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1795,8 +1791,6 @@ mod tests {
         held.free();
         indexer.rescan();
         assert_eq!(waiting(&indexer), 0);
-        let _ = std::fs::remove_dir_all(&dir);
-        let _ = std::fs::remove_dir_all(&outside);
     }
 
     /// Counts the files it is asked for and gives each one line.
@@ -1913,7 +1907,6 @@ mod tests {
         }
         assert_eq!(text().as_deref(), Some("the text of the binary"));
         drop(queue);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1951,17 +1944,17 @@ mod tests {
         std::fs::create_dir(dir.join("folder.md")).expect("folder");
         indexer.index_paths(&[VaultPath::new("folder.md").expect("path")]);
         assert_eq!(waiting(&indexer), DEFERRED_CAP);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
-    fn vault_dir(name: &str) -> std::path::PathBuf {
+    /// Removed when it goes out of scope, so a test that fails leaves nothing behind.
+    fn vault_dir(name: &str) -> crate::TestDir {
         let dir =
             crate::test_temp_dir().join(format!("serat-consumer-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("fixture");
         std::fs::write(dir.join("a.md"), "# a\n").expect("fixture");
         std::fs::write(dir.join("b.md"), "# b\n").expect("fixture");
-        dir
+        crate::TestDir::new(dir)
     }
 
     fn hash_of(dir: &std::path::Path, path: &str) -> Option<String> {
@@ -2074,7 +2067,6 @@ mod tests {
         indexer.index_paths(&[p("a.md"), p("b.md"), p("never-existed.md")]);
         assert!(hash_of(&dir, "b.md").is_none(), "the delete was applied");
         assert!(seen.lock().expect("seen").len() > announced);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2103,7 +2095,6 @@ mod tests {
             announced + 1,
             "the save's commit is the only one"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2126,7 +2117,6 @@ mod tests {
             hash_of(&dir, "b.md").is_some(),
             "a directory event owes a catch-up"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2140,7 +2130,6 @@ mod tests {
         indexer.rescan();
         assert_ne!(hash_of(&dir, "a.md").expect("indexed"), before);
         assert!(hash_of(&dir, "c.md").is_some());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Session one stores `stored_window`; session two edits `a.md` (same size, mtime
@@ -2179,7 +2168,6 @@ mod tests {
         indexer.walk_started();
         indexer.catch_up(&walk(&indexer));
         let changed = hash_of(&dir, "a.md").expect("indexed") != before;
-        let _ = std::fs::remove_dir_all(&dir);
         changed
     }
 
@@ -2217,7 +2205,6 @@ mod tests {
             indexer.journal().is_none(),
             "the journal ends with the catch-up"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // Task #69 review. Mutant, run by hand: dropping the `hook_owed` store leaves the hook
@@ -2250,7 +2237,6 @@ mod tests {
         // Once: another tick owes nothing.
         indexer.retry_deferred();
         assert_eq!(calls.lock().expect("calls").len(), 1);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2284,7 +2270,6 @@ mod tests {
         assert!(indexer.unclean());
         indexer.catch_up(&walk(&indexer));
         assert_ne!(hash_of(&dir, "a.md").expect("row"), after_clean);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2302,7 +2287,6 @@ mod tests {
             "the replay re-ran the rescan"
         );
         assert!(indexer.journal().is_none());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2327,7 +2311,6 @@ mod tests {
         assert!(indexer.deferred().rescan);
         indexer.tick(Instant::now());
         assert!(hash_of(&dir, "a.md").is_some(), "the owed rescan ran");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2341,7 +2324,6 @@ mod tests {
         *slot.lock().expect("slot") = Some(IndexHandle::open(&dir.join(".serat")).expect("index"));
         indexer.tick(Instant::now());
         assert!(hash_of(&dir, "a.md").is_some());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2352,7 +2334,6 @@ mod tests {
         indexer.catch_up(&walk(&indexer));
         indexer.index_paths(&[p("a.md")]);
         assert!(hash_of(&dir, "a.md").is_none());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2416,7 +2397,6 @@ mod tests {
             .flush()
             .expect("flush");
         assert_eq!(hash_of(&dir, "c.md"), None, "no row for a file never tried");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2431,7 +2411,6 @@ mod tests {
         assert!(guarded.is_err());
         assert!(indexer.journal().is_none());
         assert!(indexer.deferred().rescan);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2509,7 +2488,7 @@ mod tests {
         const SECOND: Duration = Duration::from_secs(1);
 
         /// An indexer over a vault whose open-time catch-up has run.
-        fn caught_up(name: &str) -> (std::path::PathBuf, Indexer, FaultInjector) {
+        fn caught_up(name: &str) -> (crate::TestDir, Indexer, FaultInjector) {
             let dir = vault_dir(name);
             let (indexer, _) = observed_indexer(&dir);
             indexer.walk_started();
@@ -2594,7 +2573,6 @@ mod tests {
             assert_eq!(walks(&indexer), 1);
             assert!(!indexer.rescan_owed());
             assert_ne!(hash_of(&dir, "b.md"), old);
-            let _ = std::fs::remove_dir_all(&dir);
         }
 
         /// TC-216: a save the writer refused is found, with nothing else to say of it.
@@ -2618,7 +2596,6 @@ mod tests {
             assert_eq!(walks(&indexer), 1);
             tick(&indexer);
             assert_eq!(walks(&indexer), 1, "once per refusal");
-            let _ = std::fs::remove_dir_all(&dir);
         }
 
         /// TC-240, the serat-app part: a round that is sending when the batch is held
@@ -2645,14 +2622,13 @@ mod tests {
             assert_eq!(walks(&indexer), 2);
             assert!(hash_of(&dir, "n699.md").is_some());
             assert!(!indexer.rescan_owed());
-            let _ = std::fs::remove_dir_all(&dir);
         }
 
         /// TC-217: only a failing rescan lengthens the wait, and only one that succeeds
         /// ends it.
         #[test]
         fn failing_rescans_wait_longer_each_time_up_to_a_minute() {
-            let (dir, indexer, _) = caught_up("backoff");
+            let (_dir, indexer, _) = caught_up("backoff");
             indexer.stop_clock();
             indexer.walk_fails.store(true, Ordering::SeqCst);
             indexer.rescan();
@@ -2682,7 +2658,6 @@ mod tests {
             indexer.walk_fails.store(true, Ordering::SeqCst);
             indexer.rescan();
             assert_eq!(failing(&indexer), Some((SECOND, IndexCause::Other)));
-            let _ = std::fs::remove_dir_all(&dir);
         }
 
         /// TC-217, TC-230: a round over paths sets the mark, and then neither doubles
@@ -2704,7 +2679,6 @@ mod tests {
             indexer.index_paths(&[p("b.md")]);
             assert_ne!(hash_of(&dir, "b.md"), old, "rounds over paths go on");
             assert_eq!(failing(&indexer), Some((SECOND, IndexCause::Locked)));
-            let _ = std::fs::remove_dir_all(&dir);
         }
 
         /// TC-230: a rescan owed for a held batch does not wait for an older mark, and a
@@ -2732,26 +2706,24 @@ mod tests {
             tick(&indexer);
             assert_eq!(walks(&indexer), before + 1);
             assert!(failing(&indexer).is_none());
-            let _ = std::fs::remove_dir_all(&dir);
         }
 
         /// TC-230: `Holding` is a held batch, also when it has been stored by the time the
         /// round's end is looked at.
         #[test]
         fn a_round_that_ends_with_holding_is_not_failing() {
-            let (dir, indexer, _) = caught_up("holding");
+            let (_dir, indexer, _) = caught_up("holding");
             indexer.fail_next_round(IndexError::Holding);
             indexer.index_paths(&[p("a.md")]);
             assert!(!status(&indexer).holding());
             assert!(failing(&indexer).is_none());
             assert!(indexer.rescan_owed());
-            let _ = std::fs::remove_dir_all(&dir);
         }
 
         /// TC-217: the first failure and the recovery are logged once each.
         #[test]
         fn the_first_failure_and_the_recovery_are_logged_once() {
-            let (dir, indexer, _) = caught_up("logged");
+            let (_dir, indexer, _) = caught_up("logged");
             indexer.stop_clock();
             let said = |i: &Indexer| i.said.lock().expect("said").clone();
             indexer.fail_walks(true);
@@ -2770,7 +2742,6 @@ mod tests {
             indexer.fail_walks(true);
             indexer.rescan();
             assert_eq!(said(&indexer), [FAILED_LINE, RECOVERED_LINE, FAILED_LINE]);
-            let _ = std::fs::remove_dir_all(&dir);
         }
 
         /// TC-220: two troubles past ten seconds, for each pair of neighbours in the order,
@@ -2792,6 +2763,7 @@ mod tests {
                 batch,
                 recoercion,
                 extraction,
+                unstored: None,
             };
             let first = |troubles, failing| first_standing(troubles, failing, now);
             assert_eq!(
@@ -2858,13 +2830,12 @@ mod tests {
             indexer.advance(Duration::from_secs(3600));
             tick(&indexer);
             assert_eq!(told.lock().expect("told").last(), Some(&None));
-            let _ = std::fs::remove_dir_all(&dir);
         }
 
         /// Rule 6: `behind` stays while damage met afterwards waits for its rebuild.
         #[test]
         fn behind_stays_while_damage_waits_for_its_rebuild() {
-            let (dir, indexer, _) = caught_up("damage-waits");
+            let (_dir, indexer, _) = caught_up("damage-waits");
             indexer.stop_clock();
             indexer.on_damage(|_| true);
             indexer.fail_next_round(locked());
@@ -2880,7 +2851,6 @@ mod tests {
             assert!(!indexer.damage_stands());
             tick(&indexer);
             assert_eq!(indexer.behind(), Some(IndexCause::Locked));
-            let _ = std::fs::remove_dir_all(&dir);
         }
 
         /// Rule 6: each thing still owed keeps a `behind` already said, on its own.
@@ -2916,14 +2886,13 @@ mod tests {
             let counted = status.refused_saves();
             indexer.health().refused = Some((status, counted));
             assert_eq!(after_saying(), None);
-            let _ = std::fs::remove_dir_all(&dir);
         }
 
         /// Damage met while `failing` stands, the index kept, the first time and again:
         /// no walk follows from the old mark.
         #[test]
         fn damage_met_while_failing_leaves_no_walk_owed() {
-            let (dir, indexer, _) = caught_up("damage-failing");
+            let (_dir, indexer, _) = caught_up("damage-failing");
             indexer.stop_clock();
             for round in ["first", "second"] {
                 indexer.fail_walks(true);
@@ -2942,26 +2911,24 @@ mod tests {
                 }
                 assert_eq!(walks(&indexer), after, "{round}");
             }
-            let _ = std::fs::remove_dir_all(&dir);
         }
 
         /// A rebuild that read everything leaves nothing to make up for.
         #[test]
         fn a_rebuilt_index_is_neither_failing_nor_stuck() {
-            let (dir, indexer, _) = caught_up("rebuilt");
+            let (_dir, indexer, _) = caught_up("rebuilt");
             indexer.fail_walks(true);
             indexer.rescan();
             indexer.damage_kept();
             indexer.index_rebuilt();
             assert!(failing(&indexer).is_none());
             assert!(!indexer.damage_stands());
-            let _ = std::fs::remove_dir_all(&dir);
         }
 
         /// A rebuild that could not be started is as good as one that kept the index.
         #[test]
         fn damage_whose_rebuild_cannot_start_stands() {
-            let (dir, indexer, _) = caught_up("cannot-start");
+            let (_dir, indexer, _) = caught_up("cannot-start");
             indexer.on_damage(|_| false);
             indexer.fail_next_round(IndexError::Corrupt {
                 message: "injected".to_owned(),
@@ -2969,7 +2936,6 @@ mod tests {
             indexer.rescan();
             assert!(indexer.damage_stands());
             assert_eq!(indexer.behind(), Some(IndexCause::Other));
-            let _ = std::fs::remove_dir_all(&dir);
         }
 
         /// TC-227: the opening's catch-up does not run over a held batch, and the window
@@ -2994,7 +2960,6 @@ mod tests {
             assert_eq!(walks(&indexer), 1);
             assert!(hash_of(&dir, "c.md").is_some());
             assert_eq!(window(&indexer), before);
-            let _ = std::fs::remove_dir_all(&dir);
         }
 
         /// TC-220: ten seconds before anything is said, then the first of what stands.
@@ -3019,7 +2984,6 @@ mod tests {
             wait_stored(&status(&indexer));
             tick(&indexer);
             assert_eq!(indexer.behind(), None);
-            let _ = std::fs::remove_dir_all(&dir);
         }
 
         /// The writer comes to hold a batch as the next file is about to be read, after
@@ -3075,7 +3039,6 @@ mod tests {
             assert!(indexer.deferred().paths.is_empty());
             released(&indexer, &faults);
             assert_ne!(hash_of(&dir, "b.md"), old);
-            let _ = std::fs::remove_dir_all(&dir);
         }
 
         #[test]
@@ -3091,7 +3054,6 @@ mod tests {
             released(&indexer, &faults);
             assert_ne!(hash_of(&dir, "b.md"), old);
             assert_eq!(walks(&indexer), 1);
-            let _ = std::fs::remove_dir_all(&dir);
         }
 
         #[test]
@@ -3110,7 +3072,6 @@ mod tests {
             wait_stored(&status(&indexer));
             indexer.tick(due);
             assert!(hash_of(&dir, "new.md").is_some());
-            let _ = std::fs::remove_dir_all(&dir);
         }
 
         #[test]
@@ -3136,7 +3097,6 @@ mod tests {
                 assert!(hash_of(&dir, &name).is_some(), "{name}");
             }
             assert_eq!(walks(&indexer), 1);
-            let _ = std::fs::remove_dir_all(&dir);
         }
 
         #[test]
@@ -3149,7 +3109,6 @@ mod tests {
             assert!(indexer.rescan_owed());
             released(&indexer, &faults);
             assert_eq!(hash_of(&dir, "b.md"), None);
-            let _ = std::fs::remove_dir_all(&dir);
         }
 
         /// The files go between a comparison's walk and its reads.
@@ -3169,7 +3128,6 @@ mod tests {
             released(&indexer, &faults);
             assert_eq!(hash_of(&dir, "a.md"), None);
             assert_eq!(hash_of(&dir, "b.md"), None);
-            let _ = std::fs::remove_dir_all(&dir);
         }
 
         /// Skipped where rights do not stop a read.
@@ -3187,7 +3145,6 @@ mod tests {
             released(&indexer, &faults);
             // By name only.
             assert_eq!(hash_of(&dir, "zz.md"), Some(String::new()));
-            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 }

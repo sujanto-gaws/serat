@@ -777,3 +777,35 @@ fn a_try_goes_on_when_the_old_actor_is_held_up_in_a_listener() {
     pressing.join().expect("pressed");
     assert_ready(tried(&log, from));
 }
+
+/// TC-243 (task #423): a disk that is full during a rebuild ends it in `Unavailable`,
+/// never in `Ready` with notes set aside, and *Try again* then gives every note.
+#[test]
+fn a_rebuild_on_a_full_disk_ends_unavailable_and_a_retry_gives_every_note() {
+    let dir = folder("full-rebuild");
+    std::fs::write(dir.join("other.md"), "# Other\n").expect("fixture");
+    let (state, log) = state_with(OpenHooks::default());
+    let id = open(&state, &dir, SeratIndexOpen::default());
+    assert_ready(ending(&log, 0));
+
+    let full = serat_index::rebuild::fill_disk(&database(&dir));
+    let from = length(&log);
+    state.rebuild_index().expect_err("no room");
+    message(ending(&log, from));
+    assert!(
+        statuses_from(&log, from)
+            .iter()
+            .all(|s| !matches!(s.state, IndexState::Ready { .. })),
+        "never ready"
+    );
+
+    drop(full);
+    assert_ready(retry(&state, &log, &id));
+    let reader = serat_index::Reader::open(&database(&dir)).expect("reader");
+    for path in [NOTE, "other.md"] {
+        let checked = reader.note_check(path).expect("check");
+        assert!(checked.is_some(), "{path} is read");
+    }
+    drop(reader);
+    state.close_vault();
+}

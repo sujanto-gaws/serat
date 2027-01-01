@@ -39,6 +39,9 @@ mod resolve;
 #[cfg(test)]
 mod root_tests;
 pub mod schema;
+mod set_aside;
+#[cfg(test)]
+mod set_aside_tests;
 pub mod switcher;
 pub mod tree;
 pub mod writer;

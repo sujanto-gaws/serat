@@ -44,6 +44,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crate::in_use::Leased;
+use crate::set_aside::SET_ASIDE_HASH;
 use rusqlite::{Connection, params};
 use serat_core::{
     ContentHash, IndexError, IndexOp, IndexWriter, NoteKind, NoteParser, NoteSource, SourceEntry,
@@ -152,6 +153,12 @@ struct Row {
 impl Row {
     fn never_read(&self) -> bool {
         self.hash.is_empty()
+    }
+
+    /// Whether this row stands for an operation the writer set aside (rule 2 of #423),
+    /// so the file is read whatever the stat says.
+    fn set_aside(&self) -> bool {
+        self.hash == SET_ASIDE_HASH
     }
 
     /// Whether this is already the row of a note the disk refused (`not_readable`), with
@@ -476,6 +483,7 @@ impl Reconciler {
                     // A path-only row whose file is back: read it whatever the
                     // stat says.
                     row.never_read()
+                        || row.set_aside()
                         || row.mtime != entry.mtime_ms
                         || row.size != size_of(entry.size)
                         || row.kind != entry.kind
@@ -517,7 +525,10 @@ impl Reconciler {
                         outcome.removed += 1;
                         continue;
                     }
-                    if known.as_ref().is_some_and(|row| !row.never_read()) {
+                    if known
+                        .as_ref()
+                        .is_some_and(|row| !row.never_read() && !row.set_aside())
+                    {
                         // It has older text, which this comparison still owes a look.
                         // A file without any is tried in every comparison whatever the
                         // window, so it does not hold the window back.

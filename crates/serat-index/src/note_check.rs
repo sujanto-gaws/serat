@@ -43,9 +43,11 @@ const VALUE_COST: usize = 8;
 const JSON_PER_COUNTED_BYTE: usize = 2;
 
 /// The row of a note the index has read: an online-only file (`local = 0`) and one the
-/// disk refused (`hash = ''`) have a row but have not been read.
+/// disk refused (`hash = ''`) have a row but have not been read, and neither has one the
+/// writer could only store by name (`hash` of 64 zeros, rule 2 of #423).
 const NOTE: &str = "SELECT id, hash, type FROM notes
-      WHERE path = ?1 AND kind = 'note' AND local = 1 AND hash <> ''";
+      WHERE path = ?1 AND kind = 'note' AND local = 1 AND hash <> ''
+        AND hash <> '0000000000000000000000000000000000000000000000000000000000000000'";
 /// A type note's own row.
 const TYPE_NOTE_ROW: &str = "SELECT name, problems_json, spec_json IS NOT NULL AND active = 0
        FROM types WHERE note_id = ?1";
