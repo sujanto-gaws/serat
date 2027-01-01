@@ -162,7 +162,14 @@ Serves: FR-NAV-02, FR-VLT-04, NFR-USE-01, NFR-USE-02, NFR-REL-01. Behaviour: arc
 | No `not saved` line stands, cause `disk_full` or `read_only` | `This does not harm the notes Serat has saved. Saving may fail too: if the status bar says a note is not saved, deal with that first.` |
 | A `not saved` line stands (#374), whatever the cause | In `text-primary`, placed above item 2, after the `accent-error` dot of the strip's `not saved` line (`aria-hidden`): `A note is not saved. See to that first, in the status bar, and do not close Serat before it is saved.` No line about the saved notes is added |
 
-A `not saved` line here is any line on the strip that says text is not saved and can still be: a failed save, `Not saved — file changed on disk`, a refused vault switch, and a note that came back without its unsaved text. `Changes lost` does not count: nothing is left to save, and the saved notes are still safe.
+A `not saved` line here is any line on the strip that says text is not saved and can still be: a failed save, `Not saved — file changed on disk`, a refused vault switch, a save that Serat is still waiting for (`… still saving <path>`, #441, from the moment its line is up), and a note that came back without its unsaved text. `Changes lost` does not count: nothing is left to save, and the saved notes are still safe.
+
+**A save that is waited for (#441) is treated as any other `not saved` line,** although nothing has failed: the note is not on disk, and its line is long. The words are the same, `Search behind` in the strip and the `A note is not saved` sentence in the panel. Only the dot before that sentence follows the strip's: `unsaved-dot` (brass) while the wait is all the item holds and no save is blocked, `accent-error` otherwise. When the wait ends with the line gone (`Stay in this vault`, `Stay on this note`, or the save arriving), the ordinary words return at once, also if the save itself is still running: nothing on the strip then says that it is, and the panel's line about the notes says only what the index does.
+
+| Window | Strip, with a wait up and `behind` |
+|---|---|
+| `layout.breakpoint-compact` (720px) and above | The wait's line, cut by ellipsis as any not-saved line, no further than beside `index: ready`; then `Search behind`, holding the width of the index state |
+| Below it, down to 400px | `Still saving` (or `Not saved`, `Changes lost`, as the item says) and `Search behind`, both whole; the strip wraps if they do not fit on one line (*The strip when crowded*) |
 
 The panel follows the strip while it is open: the `not saved` line coming or going changes this line, and a new cause changes item 3.
 
