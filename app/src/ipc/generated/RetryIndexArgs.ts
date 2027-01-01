@@ -13,7 +13,10 @@
  * `Opening`; how it ends comes on `index://status`, and a `Ready` is followed by one
  * `index://changed`.
  *
- * The only error is [`IpcError::VaultNotFound`]: `vault_id` is not the open vault's.
+ * Two errors, and after both nothing was tried. [`IpcError::VaultNotFound`]: `vault_id` is
+ * not the open vault's. [`IpcError::Io`] while [`IndexStatus::vault_folder`] is set (task
+ * #399): its `cause` is absent when the folder does not answer. The page's words for the
+ * folder come from the status, not from this error.
  */
 export type RetryIndexArgs = { 
 /**
