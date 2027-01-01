@@ -62,7 +62,7 @@ fn the_shared_list_holds_for_the_index_and_for_the_tree() {
             .collect();
         let finds = text(&case["finds"]);
         let (index, tree) = answers(&note, &files, std::slice::from_ref(&address));
-        assert_eq!(index, [finds.clone()], "index: {case}");
+        assert_eq!(index, std::slice::from_ref(&finds), "index: {case}");
         assert_eq!(tree, [finds], "tree: {case}");
         let outside = serat_core::read_address(&note, &address) == serat_core::Address::Outside;
         let marked_outside = matches!(case["mark"].as_str(), Some("web" | "other"));
