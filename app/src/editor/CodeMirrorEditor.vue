@@ -979,27 +979,46 @@ const embeds: EmbedHost | null = getActivePinia()
   : null;
 /** The split preview asks for its files one by one: those of one turn go in one `resolve_links` call, else a note
  * with 200 files it does not find sends 200 at every index change (#452). */
-let asking: { source: string; targets: string[]; answers: Promise<Map<string, LinkResolution>> } | null = null;
-function resolveTogether(source: string, target: string): Promise<LinkResolution | undefined> {
-  if (asking?.source !== source) {
-    const targets: string[] = [];
-    const answers = Promise.resolve().then(async () => {
-      if (asking?.targets === targets) asking = null;
-      return new Map((await resolver.resolve(source, targets)).map((a) => [linkKey(a.target), a]));
-    });
-    asking = { source, targets, answers };
-  }
-  asking.targets.push(target);
-  return asking.answers.then((answers) => answers.get(linkKey(target)));
+interface Turn {
+  source: string;
+  targets: string[];
+  addresses: string[];
+  answers: Promise<{ links: Map<string, LinkResolution>; pictures: Map<string, LinkResolution> }>;
 }
+let asking: Turn | null = null;
+function thisTurn(source: string): Turn {
+  if (asking?.source === source) return asking;
+  const targets: string[] = [];
+  const addresses: string[] = [];
+  const answers = Promise.resolve().then(async () => {
+    if (asking?.targets === targets) asking = null;
+    const { links, pictures } = await resolver.resolveBoth(source, targets, addresses);
+    return {
+      links: new Map(links.map((a) => [linkKey(a.target), a])),
+      pictures: new Map(pictures.map((a) => [a.target, a])),
+    };
+  });
+  return (asking = { source, targets, addresses, answers });
+}
+/** No answer is not yet an answer; one with no path says, before the index is ready too, that none is shown
+ * (editor.md, "Pictures"). */
+const pathOf = (answer: LinkResolution | undefined): string | null | undefined => answer && answer.path;
 const previewEmbeds: PreviewEmbeds | undefined = embeds
   ? {
       host: embeds,
       resolve: async (target) => {
         const source = buffer?.path;
-        const answer = source ? await resolveTogether(source, target) : undefined;
-        // Before the index is ready the answer knows notes only (`via: "tree"`): no file is not yet an answer.
-        return answer?.path ?? (answer && answer.via !== "tree" ? null : undefined);
+        if (!source) return undefined;
+        const turn = thisTurn(source);
+        turn.targets.push(target);
+        return pathOf((await turn.answers).links.get(linkKey(target)));
+      },
+      picture: async (address) => {
+        const source = buffer?.path;
+        if (!source) return undefined;
+        const turn = thisTurn(source);
+        turn.addresses.push(address);
+        return pathOf((await turn.answers).pictures.get(address));
       },
     }
   : undefined;

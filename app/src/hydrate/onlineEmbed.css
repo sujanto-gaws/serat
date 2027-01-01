@@ -52,3 +52,15 @@
   height: auto;
   vertical-align: middle;
 }
+
+/* Pictures and the marks that stand where one is not drawn, in the split preview (#459; editor.md, "Pictures").
+   The live preview's are in the editor's own theme. */
+.serat-preview .serat-embed-widget {
+  max-width: 100%;
+  height: auto;
+}
+
+.serat-preview .serat-embed-placeholder {
+  color: var(--serat-text-secondary);
+  overflow-wrap: anywhere;
+}

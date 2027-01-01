@@ -300,6 +300,13 @@ function applyTrustedMarkers(root: ParentNode, nonce: string): void {
   for (const span of Array.from(root.querySelectorAll("span[title]"))) {
     const title = span.getAttribute("title") ?? "";
     const embed = `${prefix}embed:`;
+    const picture = `${prefix}picture:`;
+    if (title.startsWith(picture)) {
+      span.removeAttribute("title");
+      const address = safeDecode(title.slice(picture.length));
+      if (address !== null) span.setAttribute("data-serat-picture", address);
+      continue;
+    }
     if (!title.startsWith(embed)) continue;
     span.removeAttribute("title");
     try {

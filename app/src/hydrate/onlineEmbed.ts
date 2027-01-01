@@ -48,8 +48,10 @@ export function probeEmbed(host: EmbedHost, path: string, again = false): Promis
 export interface EmbedSpec {
   /** Resolved vault path. */
   path: string;
-  /** The name as written. */
+  /** The name as written; an image's `alt`. */
   label: string;
+  /** What an image's mark shows, where that is not `label`. */
+  mark?: string;
   /** `pdf` is a chip that opens the viewer; the others offer Download in place. */
   kind: "image" | "pdf" | "file";
   /** What stands there while the file is local (not for `image`, which draws its `<img>`). */
@@ -86,13 +88,19 @@ function cloud(): HTMLElement {
   return wrap;
 }
 
+/** A mark: plain text where a picture is not drawn. */
+export function embedMark(text: string): HTMLElement {
+  return element("span", "serat-embed-placeholder", text);
+}
+
 export function imageNotLoaded(label: string): HTMLElement {
-  return element("span", "serat-embed-placeholder", `[image not loaded: ${label}]`);
+  return embedMark(label === "" ? "[image not loaded]" : `[image not loaded: ${label}]`);
 }
 
 export function mountEmbed(spec: EmbedSpec, host: EmbedHost): MountedEmbed {
   const dom = element("span", "serat-online-embed-host");
   const name = escapeUntrusted(spec.path.slice(spec.path.lastIndexOf("/") + 1));
+  const failed = spec.mark ?? spec.label;
   let destroyed = false;
   let drawn: "content" | "chip" | "box" | "gone" | null = null;
 
@@ -123,7 +131,7 @@ export function mountEmbed(spec: EmbedSpec, host: EmbedHost): MountedEmbed {
     try {
       src = assetUrl(spec.path); // a path the builder refuses is never requested
     } catch {
-      return imageNotLoaded(spec.label);
+      return imageNotLoaded(failed);
     }
     const img = element("img", "serat-embed-widget");
     img.src = src;
@@ -132,7 +140,7 @@ export function mountEmbed(spec: EmbedSpec, host: EmbedHost): MountedEmbed {
     img.addEventListener(
       "error",
       () => {
-        img.replaceWith(imageNotLoaded(spec.label));
+        img.replaceWith(imageNotLoaded(failed));
         if (!destroyed) void probeEmbed(host, spec.path, true);
       },
       { once: true },
@@ -167,7 +175,7 @@ export function mountEmbed(spec: EmbedSpec, host: EmbedHost): MountedEmbed {
       show("content", () => (spec.kind === "image" ? image() : (spec.content?.() ?? document.createTextNode(""))));
     } else if (record.phase === "gone") {
       show("gone", () =>
-        spec.kind === "image" ? imageNotLoaded(spec.label) : element("span", "serat-embed-placeholder", `[not loaded: ${spec.label}]`),
+        spec.kind === "image" ? imageNotLoaded(failed) : element("span", "serat-embed-placeholder", `[not loaded: ${spec.label}]`),
       );
     } else if (spec.kind === "pdf") {
       show("chip", chip);

@@ -26,6 +26,8 @@ export interface PreviewEmbeds {
   /** Vault path of an embed target as written; null where the vault has no such file; undefined where that is not
    * known yet (no answer, or one from before the index was ready). */
   resolve(target: string): Promise<string | null | undefined>;
+  /** The same for the address of `![alt](address)`, which is not read as a wikilink's target (#459). */
+  picture?(address: string): Promise<string | null | undefined>;
 }
 </script>
 
@@ -36,12 +38,13 @@ import type { Text } from "@codemirror/state";
 import { onBeforeUnmount, ref, watch } from "vue";
 
 import { addressTooltip, readAddress } from "@/editor/address";
-import { isImageTarget } from "@/editor/assetUrl";
+import { isImagePath, isImageTarget } from "@/editor/assetUrl";
 import { readLink } from "@/editor/linkText";
 import { clickFollowed, describeLink, keyboardFocus, type FollowHost } from "@/editor/follow";
 import { chunkMarkdownSource, renderMarkdownToFragment } from "@/editor/preview";
+import { canName, fileName, markText, outsideMarkText, pictureAddress } from "@/editor/pictureAddress";
 import { plainHeadingText } from "@/overlays/headingTarget";
-import { imageNotLoaded, mountEmbed, probeEmbed, type MountedEmbed } from "@/hydrate/onlineEmbed";
+import { embedMark, imageNotLoaded, mountEmbed, probeEmbed, type MountedEmbed } from "@/hydrate/onlineEmbed";
 
 const props = defineProps<{
   /**
@@ -91,17 +94,17 @@ function releaseEmbeds(): void {
 }
 
 /**
- * Looks up the file `target` names, and again after each index change until it has a path (#452; for any embed of a
- * file, `![..](..)` included). `found` draws it; `missing` says that the vault has no such file, and is not called
- * while that is not known.
+ * Looks up a file with `ask`, and again after each index change until it has a path (#452; for any embed of a
+ * file, `![..](..)` included). `found` draws it; `missing` says that it has none, and is not called while there is
+ * no answer.
  */
-async function findFile(target: string, token: number, found: (path: string) => void, missing: () => void): Promise<void> {
+async function findFile(ask: () => Promise<string | null | undefined>, token: number, found: (path: string) => void, missing: () => void): Promise<void> {
   const asked = props.revision;
-  const path = await props.embeds!.resolve(target);
+  const path = await ask();
   if (token !== renderToken) return;
   if (path) return found(path);
   if (path === null) missing();
-  const again = (): void => void findFile(target, token, found, missing);
+  const again = (): void => void findFile(ask, token, found, missing);
   if (props.revision === asked) waiting.push(again);
   else again(); // the index changed while this was being asked
 }
@@ -125,18 +128,49 @@ function fillEmbed(span: HTMLElement, token: number): void {
   const embeds = props.embeds;
   if (!embeds) return;
   const label = readLink(target).note || target;
+  const drawn = { label: image ? label : target, mark: label };
   void findFile(
-    target,
+    () => embeds.resolve(target),
     token,
-    (path) => void decorateEmbed(embeds, span, target, image, path, token),
+    (path) => void decorateEmbed(embeds, span, image, path, drawn, token),
     () => {
       if (image) span.replaceChildren(imageNotLoaded(label));
     },
   );
 }
 
-async function decorateEmbed(embeds: PreviewEmbeds, span: HTMLElement, target: string, image: boolean, path: string, token: number): Promise<void> {
-  const label = readLink(target).note || target;
+/** Fills the span of `![alt](address)` (#459; FR-EDT-10, NFR-SEC-01): the alt text stands until the address has
+ * been looked up. One that is outside the vault is marked at once and never sent. */
+function fillPicture(span: HTMLElement, token: number): void {
+  const address = span.getAttribute("data-serat-picture") ?? "";
+  const alt = span.textContent ?? "";
+  const shown = markText(alt, address);
+  const mark = (node: HTMLElement): void => span.replaceChildren(node);
+  const outside = pictureAddress(address);
+  if (outside !== "vault") return mark(embedMark(outsideMarkText(outside, shown)));
+  if (!canName(address)) return mark(imageNotLoaded(shown));
+  const embeds = props.embeds;
+  if (!embeds?.picture) return;
+  const ask = embeds.picture;
+  void findFile(
+    () => ask(address),
+    token,
+    (path) => {
+      if (!isImagePath(path)) return mark(imageNotLoaded(shown));
+      void decorateEmbed(embeds, span, true, path, { label: alt || fileName(path), mark: shown }, token);
+    },
+    () => mark(imageNotLoaded(shown)),
+  );
+}
+
+async function decorateEmbed(
+  embeds: PreviewEmbeds,
+  span: HTMLElement,
+  image: boolean,
+  path: string,
+  { label, mark }: { label: string; mark: string },
+  token: number,
+): Promise<void> {
   // Asked before anything is requested: an online-only file gets its marker and no `<img>`.
   if (!embeds.host.store.embeds[path]) await probeEmbed(embeds.host, path);
   if (token !== renderToken || (!image && !embeds.host.store.embeds[path])) return;
@@ -148,7 +182,7 @@ async function decorateEmbed(embeds: PreviewEmbeds, span: HTMLElement, target: s
   };
   const kind = image ? "image" : path.toLowerCase().endsWith(".pdf") ? "pdf" : "file";
   const width = span.getAttribute("data-embed-width");
-  const embed = mountEmbed({ path, label: image ? label : target, kind, content, width }, embeds.host);
+  const embed = mountEmbed({ path, label, mark, kind, content, width }, embeds.host);
   mounted.push(embed);
   span.replaceChildren(embed.dom);
   standAgain();
@@ -187,6 +221,7 @@ async function renderNow(input: string | Text): Promise<void> {
     if (index >= rendered.length) return;
     const spans = Array.from(rendered[index].querySelectorAll<HTMLElement>("[data-embed-placeholder]"));
     for (const span of spans) fillEmbed(span, token);
+    for (const span of rendered[index].querySelectorAll<HTMLElement>("[data-serat-picture]")) fillPicture(span, token);
     const anchors = Array.from(rendered[index].querySelectorAll("a"));
     container.value.appendChild(rendered[index]);
     // A dragged link would be a drag of its address, not a selection from where it was pressed.

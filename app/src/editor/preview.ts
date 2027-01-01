@@ -59,6 +59,7 @@ async function getMarkdownIt(): Promise<MarkdownIt> {
         breaks: false,
       });
       md.use(wikiLinkPlugin);
+      md.use(picturePlugin);
       md.use(taskListPlugin);
       md.use(footnoteRefPlugin);
       md.use(footnoteSectionPlugin);
@@ -124,6 +125,79 @@ function wikiLinkPlugin(md: MarkdownIt): void {
     // bar is an image's width; after anything else it is a name.
     const width = isImageTarget(target) && /^\d+$/.test(display) ? `:${display}` : "";
     return `<span title="${markerPrefix(env)}embed:${encodeURIComponent(target)}${width}">${md.utils.escapeHtml(width ? target : display)}</span>`;
+  };
+}
+
+/** What an image's label says, without markers: its alt text. */
+function altOf(tokens: Token[]): string {
+  let out = "";
+  for (const token of tokens) {
+    if (token.type === "softbreak" || token.type === "hardbreak") out += " ";
+    else if (token.type === "serat_wikilink") out += (token.meta as { display: string }).display;
+    else if (token.children) out += altOf(token.children);
+    else out += token.content;
+  }
+  return out;
+}
+
+/** More of an address than this is neither looked up nor shown. */
+const ADDRESS_KEPT = 4200;
+
+/** Where a picture goes: not an `<img>`, but its alt text with its address, which the pane that shows it draws,
+ * marks and looks up (#459). */
+function pictureMarker(md: MarkdownIt, env: RenderEnv | undefined, address: string, alt: string): string {
+  const kept = address.slice(0, ADDRESS_KEPT).replace(/\p{Surrogate}/gu, "\uFFFD");
+  return `<span title="${markerPrefix(env)}picture:${encodeURIComponent(kept)}">${md.utils.escapeHtml(alt)}</span>`;
+}
+
+/**
+ * `![alt](address)` (#459; FR-EDT-10, NFR-SEC-01), read with markdown-it's own helpers ahead of its `image` rule,
+ * which gives the address encoded and takes `![a](file:///x.png)` and most `data:` for plain text, so that they
+ * would get no mark. `validateLink` stays as it is for links. A reference (`![a][r]`) is still the `image` rule's;
+ * only what it draws changes.
+ */
+function picturePlugin(md: MarkdownIt): void {
+  md.inline.ruler.before("image", "serat_picture", (state: StateInline, silent: boolean) => {
+    const { src, posMax: max } = state;
+    const start = state.pos;
+    if (src[start] !== "!" || src[start + 1] !== "[") return false;
+    const labelEnd = md.helpers.parseLinkLabel(state, start + 1, false);
+    if (labelEnd < 0 || src[labelEnd + 1] !== "(") return false;
+    const skip = (at: number): number => {
+      while (at < max && (src[at] === " " || src[at] === "\n")) at++;
+      return at;
+    };
+    let pos = skip(labelEnd + 2);
+    let address = "";
+    const destination = md.helpers.parseLinkDestination(src, pos, max);
+    if (destination.ok) {
+      address = destination.str;
+      pos = destination.pos;
+    }
+    const spaced = pos;
+    pos = skip(pos);
+    const title = md.helpers.parseLinkTitle(src, pos, max);
+    if (pos < max && spaced !== pos && title.ok) pos = skip(title.pos);
+    if (pos >= max || src[pos] !== ")") return false;
+    if (!silent) {
+      const children: Token[] = [];
+      md.inline.parse(src.slice(start + 2, labelEnd), md, state.env, children);
+      const token = state.push("serat_picture", "", 0);
+      token.meta = { address, alt: altOf(children) };
+    }
+    state.pos = pos + 1;
+    return true;
+  });
+
+  md.renderer.rules.serat_picture = (tokens: Token[], idx: number, _o: unknown, env?: RenderEnv) => {
+    const { address, alt } = tokens[idx].meta as { address: string; alt: string };
+    return pictureMarker(md, env, address, alt);
+  };
+  md.renderer.rules.image = (tokens: Token[], idx: number, _o: unknown, env?: RenderEnv) => {
+    const token = tokens[idx];
+    // Read back for the mark, so that it shows what the note says and not the encoding.
+    const address = md.normalizeLinkText(String(token.attrGet("src") ?? ""));
+    return pictureMarker(md, env, address, altOf(token.children ?? []));
   };
 }
 

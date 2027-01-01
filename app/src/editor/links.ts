@@ -23,11 +23,15 @@ import type { SyntaxNode } from "@lezer/common";
 import type { LinkResolver } from "@/editor/linkResolver";
 import { escapeUntrusted } from "@/refused/refusedText";
 import { closeOfLink } from "@/editor/linkText";
+import { canName, pictureAddress } from "@/editor/pictureAddress";
+import { inTableOrCallout, readPicture } from "@/editor/pictureNode";
 import {
+  addressesField,
   hasResolutionEffect,
   innerOfLinkNode,
   linkKey,
   parseLinkInner,
+  setAddresses,
   refreshLinks,
   resolutionsField,
   setResolutions,
@@ -68,6 +72,24 @@ function linkNodesIn(state: EditorState, from: number, to: number): LinkNode[] {
       if (inner !== null) {
         found.push({ from: node.from, to: node.to, isEmbed: node.name === "SeratEmbed", link: parseLinkInner(inner) });
       }
+      return false;
+    },
+  });
+  return found;
+}
+
+/** The addresses of the pictures in `[from, to]` that are looked up: those of the vault, outside tables and
+ * callouts, where they are not drawn (#459). */
+function pictureAddressesIn(state: EditorState, from: number, to: number): string[] {
+  const found: string[] = [];
+  syntaxTree(state).iterate({
+    from,
+    to,
+    enter: (node) => {
+      if (node.name !== "Image") return;
+      if (inTableOrCallout((f, t) => state.sliceDoc(f, t), node.node)) return false;
+      const picture = readPicture((f, t) => state.sliceDoc(f, t), node.node);
+      if (picture && pictureAddress(picture.address) === "vault" && canName(picture.address)) found.push(picture.address);
       return false;
     },
   });
@@ -144,14 +166,19 @@ function makeLinksPlugin(deps: LinkExtensionDeps) {
         const source = deps.getSourcePath();
         if (!source || this.destroyed) return;
         const targets: string[] = [];
+        const addresses: string[] = [];
         for (const { from, to } of this.view.visibleRanges) {
           for (const node of linkNodesIn(this.view.state, from, to)) targets.push(node.link.target);
+          addresses.push(...pictureAddressesIn(this.view.state, from, to));
         }
-        if (targets.length === 0) return;
-        const answers = await deps.resolver.resolve(source, targets);
-        if (this.destroyed || answers.length === 0) return;
+        if (targets.length === 0 && addresses.length === 0) return;
+        const { links, pictures } = await deps.resolver.resolveBoth(source, targets, addresses);
+        if (this.destroyed || links.length + pictures.length === 0) return;
         if (deps.getSourcePath() !== source) return; // note switched meanwhile
-        this.view.dispatch({ effects: setResolutions.of(answers) });
+        const effects = [];
+        if (links.length > 0) effects.push(setResolutions.of(links));
+        if (pictures.length > 0) effects.push(setAddresses.of(pictures));
+        this.view.dispatch({ effects });
       }
 
       destroy(): void {
@@ -332,6 +359,7 @@ export function makeLinkCompletionSource(deps: LinkExtensionDeps): CompletionSou
 export function linkExtensions(deps: LinkExtensionDeps): Extension[] {
   return [
     resolutionsField,
+    addressesField,
     makeLinksPlugin(deps),
     linkTheme,
     autocompletion({

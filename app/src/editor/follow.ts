@@ -15,6 +15,7 @@ import type { SyntaxNode } from "@lezer/common";
 import { addressTooltip, readAddress } from "@/editor/address";
 
 import { destinationNode, inInlineLabel } from "@/editor/linkDestination";
+import { destination } from "@/editor/markdownText";
 import { linkNodeAt } from "@/editor/links";
 import { linkKey, parseLinkInner } from "@/editor/linkState";
 import { selectedLineNumbers } from "@/editor/reveal";
@@ -122,9 +123,6 @@ interface TextLink {
   to: number;
   ref: LinkRef;
 }
-
-/** The destination written in a `URL` node: without backslash escapes, `&amp;` read. */
-export const destination = (text: string): string => text.replace(/\\([!-/:-@[-`{-~])/g, "$1").replace(/&amp;/g, "&");
 
 /** The Markdown link or address a node is, or is in. An image is none. */
 function urlLink(state: EditorState, start: SyntaxNode): TextLink | null {
