@@ -233,7 +233,7 @@ The 0.90 was set by the #207 ruling before any hosted array existed, and it is k
    - the three proofs in §9.3 that the two programs differ in that argument only: in the source, in the files that are measured, and in the command lines while running;
    - part B's own control arms, in the window of `serat-attach`, at their bars;
    - the measured window in front during every control arm and every case;
-   - a run is repeated only because the window was not in front or Windows says that the screen's rate changed, at most twice on one commit, and the first run that is not rejected counts, whatever its figure. This is not the best of three that this ADR rejects, and the gate report names every rejection;
+   - a run is repeated only because the window was not in front or Windows says that the screen's rate changed, at most twice on one commit for each arm or case, and the first run that is not rejected counts, whatever its figure. This is not the best of three that this ADR rejects, and the gate report names every rejection;
    - the result and the gate report name the sister program.
 
    If one is missing, part B has no gate figure, and NFR-PRF-02 has none either.
