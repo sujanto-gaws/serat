@@ -16,8 +16,8 @@ const ORIGIN = "http://serat.test";
  * I/O. `clean`: index ready and the theme. `off`: `all` with the index unavailable (#394). `unread`: `all` with notes
  * Serat could not read as well (#402); `query`: a note with a query result. `bom`: a note that starts with a byte
  * order mark, whose saves succeed (#428). `tables`: a note with a table at its top and one far below (#398). `hint`: the same with a web link in the far one, whose
- * saves succeed. */
-type Scenario = "all" | "paged" | "notsaved" | "clean" | "off" | "unread" | "query" | "rows" | "bom" | "tables" | "hint";
+ * saves succeed. `ime`: a short table between two lines; saves succeed (#460). */
+type Scenario = "all" | "paged" | "notsaved" | "clean" | "off" | "unread" | "query" | "rows" | "bom" | "tables" | "hint" | "ime";
 
 /** Runs in the page before the bundle: the backend, as far as the strip needs it. */
 function mock(scenario: Scenario): void {
@@ -88,6 +88,9 @@ function mock(scenario: Scenario): void {
     const filler = Array.from({ length: 300 }, (_, i) => `line ${i}\n`).join("\n");
     Object.assign(answers.read_file as object, { text: `first\n\n${table("near")}\n${filler}\n${table(scenario === "hint" ? "[w](https://hint.example/)" : "far")}\nafter\n` });
   }
+  if (scenario === "ime") {
+    Object.assign(answers.read_file as object, { text: "first line\n\n| a | b |\n| - | - |\n| x | y |\n\nlast line\n" });
+  }
   let id = 0;
   const callbacks = new Map<number, (event: unknown) => void>();
   const listeners = new Map<string, number[]>();
@@ -116,7 +119,7 @@ function mock(scenario: Scenario): void {
       }
       if (scenario === "rows" && command === "read_file" && (args as any).args.path === "Far.md") throw { kind: "not_local", path: "Far.md", size: 120 };
       if (scenario === "rows" && command === "hydrate") return new Promise(() => {});
-      if ((scenario === "bom" || scenario === "hint") && command === "save_patch") {
+      if ((scenario === "bom" || scenario === "hint" || scenario === "ime") && command === "save_patch") {
         const saves = (w.__saves ||= []) as unknown[];
         saves.push((args as any).args);
         return { path: "Note.md", hash: `s${saves.length}`, mtime_ms: 0, bytes: 0 };
@@ -2071,3 +2074,40 @@ for (const [what, property] of [["hint", "title"], ["link", "draggable"]] as con
     await expect.poll(inserted, { timeout: 10_000 }).toEqual(["0:0 ZQXW"]);
   });
 }
+
+// #460 (NFR-REL-01, FR-EDT-01): composing over a selection that spans a table. With @codemirror/view 6.43.11 the
+// composition's first letter was left in the text and saved ("first kX"); 6.43.15 deletes the selection first.
+test("composing over a selection across a table: only the committed text is saved, and one undo takes it back", async ({ page }) => {
+  await serve(page, "ime", 1280);
+  await expect(page.locator(".serat-table-widget")).toHaveCount(1);
+  const run = (body: string) =>
+    page.evaluate(
+      `(() => { const view = document.querySelector(".cm-editor-host").shadowRoot.querySelector(".cm-content").cmTile.root.view; ${body} })()`,
+    );
+  const original = (await run(`return view.state.doc.toString();`)) as string;
+  const expected = "first \u6f22st line\n";
+  await run(`view.focus(); view.dispatch({ selection: { anchor: 6, head: view.state.doc.toString().indexOf("last") + 2 } });`);
+  const input = await page.context().newCDPSession(page);
+  await input.send("Input.imeSetComposition", { text: "k", selectionStart: 1, selectionEnd: 1 });
+  await input.send("Input.insertText", { text: "\u6f22" });
+  expect(await run(`return view.state.doc.toString();`)).toBe(expected);
+
+  /** The text on disk after each save so far. */
+  const written = async () => {
+    const saves = (await page.evaluate(() => (window as any).__saves ?? [])) as {
+      patches: { from: { line: number; col: number }; to: { line: number; col: number }; insert: string }[];
+    }[];
+    let text = original;
+    return saves.map(({ patches }) => {
+      const lines = text.split("\n");
+      const offset = (at: { line: number; col: number }) => lines.slice(0, at.line).join("\n").length + (at.line ? 1 : 0) + at.col;
+      for (const patch of [...patches].reverse()) text = text.slice(0, offset(patch.from)) + patch.insert + text.slice(offset(patch.to));
+      return text;
+    });
+  };
+  await expect.poll(written, { timeout: 10_000 }).toEqual([expected]);
+
+  await page.keyboard.press("Control+z");
+  expect(await run(`return view.state.doc.toString();`)).toBe(original);
+  await expect.poll(written, { timeout: 10_000 }).toEqual([expected, original]);
+});
