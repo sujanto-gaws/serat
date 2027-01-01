@@ -73,6 +73,18 @@ export class LinkResolver {
   }
 
   /**
+   * Asks the index now, past the cache, and keeps nothing: for a link that is about to be written (#436), where
+   * an old answer would put a wrong link into the file. A failed call answers nothing.
+   */
+  async ask(source: string, targets: string[]): Promise<LinkResolution[]> {
+    try {
+      return await this.ipc.resolveLinks({ source_path: source, targets });
+    } catch {
+      return [];
+    }
+  }
+
+  /**
    * Resolves `targets` written in `source`: cached ones immediately, the rest
    * in ONE `resolve_links` call. An IPC failure leaves those targets
    * unanswered (they are asked again at the next scan) — it never throws, so
@@ -135,7 +147,7 @@ export class LinkResolver {
             const answer = answers.get(key);
             // An answer from before an invalidation is returned but not cached.
             if (answer && generation === this.generation) asking.cache.set(slot, answer);
-            this.inflight.delete(asking.flight(key));
+            if (generation === this.generation) this.inflight.delete(asking.flight(key));
             return answer;
           });
           this.inflight.set(asking.flight(key), one);
@@ -149,7 +161,7 @@ export class LinkResolver {
     return { links: await links.answers(), pictures: await pictures.answers() };
   }
 
-  /** `index://changed`: drop every answer; in-flight ones become uncacheable. */
+  /** `index://changed`, another vault, or the index turned ready: drop every answer; in-flight ones become uncacheable. */
   invalidate(): void {
     this.cache.clear();
     this.pictures.clear();
