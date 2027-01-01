@@ -77,6 +77,28 @@ enum By {
     FolderAlone,
 }
 
+/// Whether the session token is in the folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenLook {
+    /// The file this session wrote is there.
+    Found,
+    /// A session that never wrote one has none to find.
+    NotFound,
+    /// The look ended in another error, which says neither.
+    CouldNotLook,
+}
+
+/// What [`Vault::ask_folder`] saw, all in one look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FolderAnswer {
+    /// The check's no, or `None`: the folder may be taken for the vault's.
+    pub problem: Option<FolderProblem>,
+    /// The identity it saw, or `None` if there is none to be had.
+    pub identity: Option<FileIdentity>,
+    /// The token this session wrote last, looked for whatever the identity.
+    pub token: TokenLook,
+}
+
 /// Whether a lookup says that nothing is at the path. For a path under a file Linux
 /// answers `NotADirectory` and Windows `NotFound`, so the two are one answer.
 pub(crate) fn not_there(err: &io::Error) -> bool {
@@ -209,20 +231,29 @@ impl Vault {
     /// The check's table. `Ok(None)` is a folder with neither proof; an error is a
     /// folder that is missing or cannot be looked at.
     fn recognise_folder(&self) -> io::Result<Option<By>> {
-        let Some(first) = self.identity else {
+        if self.identity.is_none() {
             return if fs::metadata(&self.root)?.is_dir() {
                 Ok(Some(By::FolderAlone))
             } else {
                 Err(ErrorKind::NotFound.into())
             };
-        };
-        let seen = FileIdentity::look(&self.root);
-        if matches!(seen, Ok(seen) if seen == first) {
+        }
+        self.judge(FileIdentity::look(&self.root), || self.look_for_token())
+    }
+
+    /// The table over an identity that was read; `token` is asked only if the
+    /// identity alone does not do.
+    fn judge(
+        &self,
+        seen: io::Result<FileIdentity>,
+        token: impl FnOnce() -> io::Result<bool>,
+    ) -> io::Result<Option<By>> {
+        if matches!(seen, Ok(seen) if Some(seen) == self.identity) {
             return Ok(Some(By::Proof));
         }
-        let (accepted, token, one_proof) = {
+        let (accepted, one_proof) = {
             let state = self.proofs.lock();
-            (state.accepted, state.token.clone(), state.one_proof)
+            (state.accepted, state.one_proof)
         };
         if matches!(seen, Ok(seen) if Some(seen) == accepted) {
             return Ok(Some(By::Proof));
@@ -233,17 +264,15 @@ impl Vault {
             return Err(ErrorKind::NotFound.into());
         }
         let mut failed = None;
-        if let Some(name) = token {
-            match fs::symlink_metadata(self.token_path(&name)) {
-                Ok(_) => {
-                    if let Ok(seen) = seen {
-                        self.proofs.lock().accepted = Some(seen);
-                    }
-                    return Ok(Some(By::Proof));
+        match token() {
+            Ok(true) => {
+                if let Ok(seen) = seen {
+                    self.proofs.lock().accepted = Some(seen);
                 }
-                Err(err) if not_there(&err) => {}
-                Err(err) => failed = Some(err),
+                return Ok(Some(By::Proof));
             }
+            Ok(false) => {}
+            Err(err) => failed = Some(err),
         }
         if one_proof && self.root.is_dir() {
             return Ok(Some(By::FolderAlone));
@@ -252,6 +281,91 @@ impl Vault {
             (Err(err), _) | (_, Some(err)) => Err(err),
             _ => Ok(None),
         }
+    }
+
+    /// Whether the token this session wrote last is in the folder.
+    fn look_for_token(&self) -> io::Result<bool> {
+        // Taken out, so that no lock is held over a drive that may not answer.
+        let token = self.proofs.lock().token.clone();
+        let Some(name) = token else {
+            return Ok(false);
+        };
+        match fs::symlink_metadata(self.token_path(&name)) {
+            Ok(_) => Ok(true),
+            Err(err) if not_there(&err) => Ok(false),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// The check, the identity it saw and the token, for a folder that was lost
+    /// (architecture §3.4, rule 4). The token is looked for also where the identity
+    /// alone would do. It writes nothing and holds no lock while it looks, so a thread
+    /// that hangs on a dead drive holds nothing else up.
+    ///
+    /// # Errors
+    ///
+    /// [`VaultError::Io`] if nothing can be concluded: the folder could not be looked
+    /// at, or it changed during the look.
+    pub fn ask_folder(&self) -> Result<FolderAnswer, VaultError> {
+        self.ask_folder_with(|_| {})
+    }
+
+    /// [`Vault::ask_folder`] with a hook after the look for the token, before the
+    /// identity is read again.
+    pub(crate) fn ask_folder_with(
+        &self,
+        hook: impl FnOnce(&mut io::Result<bool>),
+    ) -> Result<FolderAnswer, VaultError> {
+        let failed = |message: String| VaultError::Io {
+            path: String::new(),
+            message,
+        };
+        let missing = FolderAnswer {
+            problem: Some(FolderProblem::Missing),
+            identity: None,
+            token: TokenLook::NotFound,
+        };
+        if self.identity.is_none() {
+            // One proof at most: no token is written without an identity.
+            let problem = match self.check_folder("") {
+                Ok(()) => None,
+                Err(VaultError::VaultFolder { problem, .. }) => Some(problem),
+                Err(err) => return Err(err),
+            };
+            return Ok(FolderAnswer {
+                problem,
+                identity: FileIdentity::of_dir(&self.root),
+                token: TokenLook::NotFound,
+            });
+        }
+        let before = match FileIdentity::look(&self.root) {
+            Ok(before) => before,
+            Err(err) if not_there(&err) => return Ok(missing),
+            Err(err) => return Err(failed(err.to_string())),
+        };
+        let mut found = self.look_for_token();
+        hook(&mut found);
+        let after = FileIdentity::look(&self.root).map_err(|err| failed(err.to_string()))?;
+        if after != before {
+            return Err(failed(
+                "the folder changed while it was looked at".to_owned(),
+            ));
+        }
+        let token = match found {
+            Ok(true) => TokenLook::Found,
+            Ok(false) => TokenLook::NotFound,
+            Err(_) => TokenLook::CouldNotLook,
+        };
+        let problem = match self.judge(Ok(before), || found) {
+            Ok(Some(_)) => None,
+            Ok(None) => Some(FolderProblem::NotRecognised),
+            Err(err) => return Err(failed(err.to_string())),
+        };
+        Ok(FolderAnswer {
+            problem,
+            identity: Some(before),
+            token,
+        })
     }
 
     /// The second check of a write, directly before its rename: at a no, the
@@ -519,6 +633,14 @@ pub struct TokenKeeper {
     proofs: Arc<Proofs>,
     stop: Arc<Stop>,
     pub(crate) thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl TokenKeeper {
+    /// Look at the token now, as after a save: for a folder that is back. The same
+    /// pause between two attempts applies.
+    pub fn wake(&self) {
+        self.proofs.saved();
+    }
 }
 
 impl Drop for TokenKeeper {

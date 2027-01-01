@@ -14,7 +14,7 @@ use std::time::{Duration, SystemTime};
 use serat_core::{AssetLocator as _, FolderProblem, NoteSource as _};
 
 use crate::folder::{Step, TokenKeeper, create_below, is_token_name, not_there, serat_dir_with};
-use crate::{Edit, Expect, Position, Vault, VaultError, hash_bytes};
+use crate::{Edit, Expect, FolderAnswer, Position, TokenLook, Vault, VaultError, hash_bytes};
 
 const NOT_THERE: &str = "the vault folder is not there";
 const NOT_RECOGNISED: &str = "the vault folder is not recognised; reconnect your drive, or copy \
@@ -978,4 +978,102 @@ fn only_old_empty_token_files_in_a_real_serat_folder_are_removed() {
         f.vault.remove_stale_tokens();
         assert!(outside.join(&gone).exists());
     }
+}
+
+// --- The answer for a folder that was lost. ---
+
+fn answer(problem: Option<FolderProblem>, token: TokenLook, f: &Fixture) -> FolderAnswer {
+    FolderAnswer {
+        problem,
+        identity: crate::FileIdentity::look(&f.root).ok(),
+        token,
+    }
+}
+
+fn no_answer(asked: &Result<FolderAnswer, VaultError>) {
+    assert!(matches!(asked, Err(VaultError::Io { .. })), "{asked:?}");
+}
+
+fn unreadable(found: &mut std::io::Result<bool>) {
+    *found = Err(ErrorKind::PermissionDenied.into());
+}
+
+#[test]
+fn the_answer_says_what_the_look_for_the_token_found() {
+    for other in [false, true] {
+        let mut f = Fixture::new();
+        let (keeper, steps) = keep(&f, |_| {});
+        idle(&steps);
+        let token = f.root.join(".serat").join(&f.tokens(&f.root)[0]);
+        if other {
+            other_identity(&mut f);
+        }
+        let asked = f.vault.ask_folder_with(unreadable);
+        if other {
+            no_answer(&asked);
+        } else {
+            let expected = answer(None, TokenLook::CouldNotLook, &f);
+            assert_eq!(asked.expect("asked"), expected);
+        }
+
+        fs::remove_file(&token).expect("gone");
+        let problem = other.then_some(FolderProblem::NotRecognised);
+        let expected = answer(problem, TokenLook::NotFound, &f);
+        assert_eq!(f.vault.ask_folder().expect("asked"), expected, "{other}");
+
+        fs::write(&token, "").expect("back");
+        let expected = answer(None, TokenLook::Found, &f);
+        assert_eq!(f.vault.ask_folder().expect("asked"), expected, "{other}");
+        // A new identity that holds the token counts from then on.
+        fs::remove_file(&token).expect("gone");
+        f.vault.check_folder("").expect("counts");
+        drop(keeper);
+    }
+}
+
+#[test]
+fn a_session_without_a_token_finds_none() {
+    let mut f = Fixture::new();
+    let expected = answer(None, TokenLook::NotFound, &f);
+    assert_eq!(f.vault.ask_folder().expect("asked"), expected);
+
+    let away = f.empty_in_place();
+    let expected = answer(Some(FolderProblem::NotRecognised), TokenLook::NotFound, &f);
+    assert_eq!(f.vault.ask_folder().expect("asked"), expected);
+    fs::remove_dir(&f.root).expect("no folder");
+    let expected = answer(Some(FolderProblem::Missing), TokenLook::NotFound, &f);
+    assert_eq!(f.vault.ask_folder().expect("asked"), expected);
+    f.back(&away);
+
+    f.vault.identity = None;
+    let expected = answer(None, TokenLook::NotFound, &f);
+    assert_eq!(f.vault.ask_folder().expect("asked"), expected);
+}
+
+#[test]
+fn a_folder_that_changes_during_the_look_gives_no_answer() {
+    let f = Fixture::new();
+    let (keeper, steps) = keep(&f, |_| {});
+    idle(&steps);
+    let mut away = None;
+    no_answer(&f.vault.ask_folder_with(|_| away = Some(f.empty_in_place())));
+    let away = away.expect("swapped");
+    f.back(&away);
+    no_answer(&f.vault.ask_folder_with(|_| {
+        f.away();
+    }));
+    drop(keeper);
+}
+
+#[test]
+fn a_wake_writes_a_token_that_is_gone() {
+    let f = Fixture::new();
+    let (keeper, steps) = keep(&f, |_| {});
+    idle(&steps);
+    let token = f.tokens(&f.root).remove(0);
+    fs::remove_file(f.root.join(".serat").join(token)).expect("gone");
+    keeper.wake();
+    idle(&steps);
+    assert_eq!(f.tokens(&f.root).len(), 1);
+    drop(keeper);
 }

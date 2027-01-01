@@ -88,7 +88,7 @@ use serat_core::{
 };
 
 pub use echo::EchoSuppressor;
-pub use folder::TokenKeeper;
+pub use folder::{FolderAnswer, TokenKeeper, TokenLook};
 pub use gitignore::{GitignoreAppended, gitignore_ignores_serat};
 pub use hash::hash_bytes;
 pub use identity::FileIdentity;
