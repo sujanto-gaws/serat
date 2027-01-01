@@ -5,7 +5,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::chain::{LONG, Stderr, Waiting, command, confined, random, run_with};
-use super::left::{ProbeCopy, all, delete, file_name, pid_of};
+use super::left::{ProbeCopy, all, delete, file_name, pid_of, sweep};
 use super::report::{Hit, prove, search};
 
 /// 64 letters and digits, new each time.
@@ -25,7 +25,7 @@ fn report_of(name: &str, pid: u32, wait: Duration) -> Option<String> {
         for path in all() {
             let file = file_name(&path);
             if file == format!("core.{pid}") {
-                println!("STOP: probe8 a core file was left: {}", path.display());
+                println!("STOP: probe8 a core file was left: {file}");
                 delete(&path);
                 continue;
             }
@@ -144,7 +144,10 @@ fn end_from_outside(confine: bool) -> (Vec<u8>, Option<String>, Option<i32>) {
     (marker, report, signal)
 }
 
+const FAULT_RUNS: usize = 10;
+
 const SIGABRT: i32 = 6;
+const SIGSEGV: i32 = 11;
 const SIGPIPE: i32 = 13;
 
 fn show(hits: &[Hit]) -> String {
@@ -259,12 +262,13 @@ pub fn crash_reports() {
         }
     }
 
-    // For the owner's decision on a memory fault. No verdict. Only runs that ended by
-    // SIGSEGV count.
+    // For the owner's decision on a memory fault. No verdict on what the reports hold,
+    // but the figures count only if all ten runs ended by SIGSEGV, and a report still
+    // comes after them: macOS may stop writing reports part way.
     let (mut faults, mut reports, mut holding) = (0, 0, 0);
-    for run in 1..=10 {
+    for run in 1..=FAULT_RUNS {
         let (marker, report, signal) = end_from_outside(true);
-        if signal != Some(11) {
+        if signal != Some(SIGSEGV) {
             println!("RESULT: probe8 memory fault {run}: ended by {signal:?}, not counted");
             continue;
         }
@@ -281,5 +285,26 @@ pub fn crash_reports() {
     println!(
         "RESULT: probe8 memory fault: of {faults} runs ended by SIGSEGV, {reports} left a report, {holding} of them hold a piece"
     );
+    if faults != FAULT_RUNS {
+        failures.push(format!(
+            "memory fault: {faults} of {FAULT_RUNS} runs ended by SIGSEGV"
+        ));
+    }
+    let (_, after, signal) = end_from_outside(false);
+    println!(
+        "RESULT: probe8 memory fault, the control after: signal {signal:?} report={}",
+        after.is_some()
+    );
+    if signal != Some(SIGSEGV) || after.is_none() {
+        failures.push("memory fault: the control after left no report".to_owned());
+    }
+
+    // Every copy has a name of its own, so what still carries one of them is a report
+    // that came late or could not be read, and "no report" was not so.
+    let left = sweep("sp8-", &[]);
+    if left > 0 {
+        println!("STOP: probe8 {left} reports came late or could not be read");
+        failures.push(format!("{left} reports were not read"));
+    }
     assert!(failures.is_empty(), "{failures:#?}");
 }

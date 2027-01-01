@@ -26,7 +26,7 @@ mod report;
 use std::fs;
 use std::io::Write;
 use std::net::TcpListener;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
@@ -344,6 +344,8 @@ fn probe8() {
 
 const EVERYTHING: &str = "(version 1)(allow default)";
 const STARTS: usize = 1000;
+/// The number of the descriptor that probe 9 hands on deliberately.
+const HANDED: i32 = 131;
 
 /// A start as a worker has it under `(allow default)`, or the same without the closing
 /// step, that lists its descriptors.
@@ -373,9 +375,9 @@ impl Drop for StopOnDrop {
     }
 }
 
-/// How many of `STARTS` starts had more than `usual` descriptors, while four threads
-/// make pipes, sockets and files.
-fn leaks_under_load(usual: usize, close: bool) -> usize {
+/// How many of `STARTS` starts show a number of descriptors that `counts`, while four
+/// threads make pipes, sockets and files.
+fn starts_under_load(close: bool, counts: impl Fn(usize) -> bool) -> usize {
     let stop = Arc::new(AtomicBool::new(false));
     let threads: Vec<_> = (0..4)
         .map(|_| {
@@ -391,18 +393,19 @@ fn leaks_under_load(usual: usize, close: bool) -> usize {
         .collect();
     // Set even if a start fails, so that the threads do not disturb the later probes.
     let stopping = StopOnDrop(stop);
-    let leaked = (0..STARTS).filter(|_| descriptors(close) != usual).count();
+    let counted = (0..STARTS).filter(|_| counts(descriptors(close))).count();
     drop(stopping);
     for thread in threads {
         drop(thread.join());
     }
-    leaked
+    counted
 }
 
-/// A descriptor that every program started from here is handed, at `at` or above.
+/// A descriptor that every program started from here is handed, with the number `at`.
 fn handed_on(at: i32) -> OwnedFd {
     let hosts = fs::File::open("/private/etc/hosts").expect("hosts");
     let handed = fcntl_dupfd_cloexec(&hosts, at).expect("a duplicate");
+    assert_eq!(handed.as_raw_fd(), at, "the number is taken");
     fcntl_setfd(&handed, FdFlags::empty()).expect("unmark");
     handed
 }
@@ -478,18 +481,19 @@ fn probe9() {
     println!(
         "RESULT: probe9 descriptors with no load, the listing's own among them: {quiet} (4 expected), {unclosed_quiet} without the closing step"
     );
-    let handed = handed_on(131);
+    let handed = handed_on(HANDED);
     let (without, with) = (descriptors(false), descriptors(true));
     drop(handed);
     let control1 = without == unclosed_quiet + 1 && with == quiet;
     println!(
         "RESULT: probe9 control 1, descriptor 131 handed on: {without} without the closing step, {with} with it: {control1}"
     );
-    let gap = leaks_under_load(unclosed_quiet, false);
+    // More, and not just another number: the control is for a descriptor too many.
+    let gap = starts_under_load(false, |n| n > unclosed_quiet);
     println!(
         "RESULT: probe9 control 2, without the closing step: {gap} of {STARTS} starts show one more"
     );
-    let leaked = leaks_under_load(4, true);
+    let leaked = starts_under_load(true, |n| n != 4);
     println!(
         "RESULT: probe9 through the closing step: {leaked} of {STARTS} starts do not show exactly four"
     );
@@ -516,12 +520,15 @@ fn probe9() {
     }
     let clean_start = checked(command(Some(confined()), &spike(), &hello), Stderr::Broken);
     // Past the closing step: without it, so that the descriptor arrives.
-    let handed = handed_on(131);
+    let handed = handed_on(HANDED);
     let foreign = checked(unclosed(confined(), &spike(), &hello), Stderr::Broken);
     drop(handed);
     let readable = checked(command(Some(confined()), &spike(), &hello), Stderr::Read);
     let refuses = clean_start == "answer ok"
-        && foreign.starts_with("refused: descriptors")
+        // The runner hands on descriptors of its own, so ours is looked for by number.
+        && foreign
+            .strip_prefix("refused: descriptors ")
+            .is_some_and(|list| list.split_whitespace().any(|n| n == HANDED.to_string()))
         && readable.starts_with("refused: stderr");
     println!("RESULT: probe9 the worker's own check accepts and refuses as it should: {refuses}");
 
@@ -553,7 +560,7 @@ fn probe9() {
         "RESULT: probe9 lsof on 20 workers: only 0, 1, 2: {clean}; first {:?}",
         lists[0]
     );
-    let handed = handed_on(131);
+    let handed = handed_on(HANDED);
     // No closing step and no check of its own, so that it keeps what it is handed.
     let extra = Waiting::start(
         unclosed(confined(), &spike(), &["mac", "limits=all", "wait"]),
@@ -580,7 +587,8 @@ fn probe9() {
         listed && refuses,
         "probe 9: the worker's own listing and check"
     );
-    assert!(clean && extra.len() > 3, "probe 9: lsof");
+    let seen = extra.iter().any(|&n| i64::from(n) == i64::from(HANDED));
+    assert!(clean && seen, "probe 9: lsof");
 }
 
 // ---- 10: the profile's lines ----
@@ -620,7 +628,8 @@ fn probe10() {
     assert_eq!(full, (true, "answer ok".to_owned(), Some(6)), "probe 10");
     let mut table = String::new();
     for (unit, fewer) in without_each(confined()) {
-        let needed = behaviour(&left.copy.0, &fewer) != full;
+        // Three tries, so that one slow or failed start does not call a line needed.
+        let needed = (0..3).all(|_| behaviour(&left.copy.0, &fewer) != full);
         let word = if needed { "needed" } else { "unneeded" };
         println!("RESULT: probe10 {word}: {unit}");
         table.push_str(&format!("{word}\t{unit}\n"));

@@ -7,6 +7,7 @@
 #[allow(dead_code)]
 mod chain;
 
+use std::os::unix::process::CommandExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::process::Command;
 use std::sync::Arc;
@@ -92,4 +93,75 @@ fn a_signal_that_is_taken_once_is_sent_again() {
     let script = r#"ulimit -c 0; trap 'trap - SEGV' SEGV; echo ready; while :; do sleep 0.1; done"#;
     let mut waiting = Waiting::start(shell(script), b"").expect("ready");
     assert_eq!(waiting.end_by("SEGV"), Some(11));
+}
+
+/// Set for the copy of this test program that is to crash: how, and whether a failed
+/// `exec` comes first.
+const CRASH: &str = "SERAT_TEST_CRASH";
+
+#[inline(never)]
+fn recurse(depth: u64) -> u64 {
+    let frame = std::hint::black_box([depth; 64]);
+    // Never true, which the compiler is not let see.
+    if std::hint::black_box(depth) == u64::MAX {
+        return 0;
+    }
+    recurse(depth + 1) + std::hint::black_box(&frame)[0]
+}
+
+fn crash(how: &str) {
+    use rustix::process::{Resource, Rlimit, setrlimit};
+    let none = Rlimit {
+        current: Some(0),
+        maximum: Some(0),
+    };
+    setrlimit(Resource::Core, none).expect("no core file");
+    if how.starts_with("exec") {
+        let failed = Command::new("/nonexistent/serat").exec();
+        assert_eq!(failed.kind(), std::io::ErrorKind::NotFound);
+    }
+    if how.ends_with("alloc") {
+        std::hint::black_box(Vec::<u8>::with_capacity(isize::MAX as usize));
+    } else {
+        std::hint::black_box(recurse(0));
+    }
+}
+
+/// What ADR-0024 Amendment 10 section 5 rests on, guarded in every `ci` run: after a
+/// failed `exec`, Rust leaves `SIGPIPE` at its default, so a worker whose stderr cannot
+/// be read is ended by the message of a crash, before it can abort and be reported.
+#[test]
+fn a_crash_after_a_failed_exec_ends_by_sigpipe_if_stderr_is_broken() {
+    const NAME: &str = "a_crash_after_a_failed_exec_ends_by_sigpipe_if_stderr_is_broken";
+    const SIGABRT: i32 = 6;
+    const SIGPIPE: i32 = 13;
+    if let Ok(how) = std::env::var(CRASH) {
+        crash(&how);
+        return;
+    }
+    let copy = |how: &str, stderr| {
+        let mut command = Command::new(std::env::current_exe().expect("this program"));
+        command.args(["--exact", NAME, "--nocapture", "--test-threads=1"]);
+        command.env(CRASH, how);
+        run_with(command, b"", LONG, stderr)
+    };
+    for (what, said) in [
+        ("alloc", "memory allocation of"),
+        ("overflow", "has overflowed its stack"),
+    ] {
+        let after_exec = format!("exec-{what}");
+        let broken = copy(&after_exec, Stderr::Broken);
+        assert_eq!(broken.signal, Some(SIGPIPE), "{what}: {}", broken.line());
+        // Each half is needed, and the message says the crash was the one asked for.
+        for (how, stderr) in [
+            (after_exec.as_str(), Stderr::Read),
+            (what, Stderr::Broken),
+            (what, Stderr::Read),
+        ] {
+            let readable = stderr == Stderr::Read;
+            let out = copy(how, stderr);
+            assert_eq!(out.signal, Some(SIGABRT), "{how}: {}", out.line());
+            assert!(!readable || out.stderr.contains(said), "{}", out.line());
+        }
+    }
 }

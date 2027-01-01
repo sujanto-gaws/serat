@@ -75,9 +75,10 @@ pub fn pid_of(report: &str) -> Option<u32> {
 
 pub fn delete(path: &Path) {
     if let Err(e) = fs::remove_file(path) {
+        // The name alone: the log is public, and a path can hold the user's name.
         println!(
             "RESULT: could not delete the report {}: {e}",
-            path.display()
+            file_name(path)
         );
     }
 }
@@ -85,7 +86,8 @@ pub fn delete(path: &Path) {
 /// Deletes the reports whose name starts with `name`, and those of `/usr/bin/time` for
 /// one of `timers` (it ends by the signal its child ended by). Reports are written after
 /// the process is gone, so it waits until no new one has come for 15 s, at most 90 s.
-pub fn sweep(name: &str, timers: &[u32]) {
+/// Says how many there were.
+pub fn sweep(name: &str, timers: &[u32]) -> usize {
     let ours = || -> BTreeSet<PathBuf> {
         all()
             .into_iter()
@@ -112,6 +114,7 @@ pub fn sweep(name: &str, timers: &[u32]) {
         delete(path);
     }
     println!("RESULT: deleted {} crash reports of {name}", found.len());
+    found.len()
 }
 
 /// Sweeps when dropped, so that a probe that fails leaves none either.

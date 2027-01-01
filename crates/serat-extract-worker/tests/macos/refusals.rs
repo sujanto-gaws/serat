@@ -707,6 +707,18 @@ pub fn top_folder(form: usize) {
 
 // ---- 12: system services ----
 
+/// Whether a tool found its text, and how it ended. Never what it wrote on stdout,
+/// which is the machine's own: its name servers, or its clipboard. The log is public.
+fn found(out: &Out, worked: bool) -> (bool, String) {
+    let said = format!(
+        "exit {:?} signal {:?} stderr {:?}",
+        out.code,
+        out.signal,
+        out.stderr.trim()
+    );
+    (worked, said)
+}
+
 pub fn system_services() {
     let base = format!("{TOOL_BASE}{ANY_SYSCTL}");
     // Straight, and turned round: either shows the difference. Whether it reached its
@@ -722,19 +734,19 @@ pub fn system_services() {
     };
     let dns = prove("probe12 scutil", &|profile| {
         let out = tool(profile, "/usr/sbin/scutil", &["--dns"], b"");
-        (out.stdout.contains("resolver #"), out.line())
+        found(&out, out.stdout.contains("resolver #"))
     });
     let mark = unique();
     tool(None, "/usr/bin/pbcopy", &[], mark.as_bytes());
     let pasteboard = prove("probe12 pbpaste", &|profile| {
         let out = tool(profile, "/usr/bin/pbpaste", &[], b"");
-        (out.stdout.contains(&mark), out.line())
+        found(&out, out.stdout.contains(&mark))
     });
     // Not through `mach-lookup`: a second witness to probe 1.
     let lookup = turned_round("probe12 dscacheutil", "(deny network*)", |profile| {
         let args = ["-q", "host", "-a", "name", "example.com"];
         let out = tool(profile, "/usr/bin/dscacheutil", &args, b"");
-        (out.stdout.contains("address"), out.line())
+        found(&out, out.stdout.contains("address"))
     });
     if lookup.ours {
         println!("STOP: probe12 dscacheutil reaches its service from inside our profile");
@@ -859,5 +871,9 @@ pub fn signals_and_sysctl() {
     if !ncpu.0 {
         failures.push("probe13 hw.ncpu does not show that the tool runs".to_owned());
     }
+    // Recorded: if the tool does not run under our profile, its failure to read the
+    // host name there says nothing about the name.
+    let ours = value(Some(confined()), "hw.ncpu");
+    println!("RESULT: probe13 hw.ncpu under our profile: {ours:?}");
     settle(&failures);
 }
