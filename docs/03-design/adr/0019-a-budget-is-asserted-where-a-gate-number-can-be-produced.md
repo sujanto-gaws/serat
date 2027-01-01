@@ -1,5 +1,5 @@
 # ADR-0019: A budget is asserted where a gate number can be produced
-**Status:** accepted; the amendment of 2027-01-01 is **proposed and not in force** · **Date:** 2026-11-23 · **Serves:** C-06, NFR-PRF-08, NFR-PRF-04, FR-VLT-04, NFR-PRF-01, NFR-PRF-03
+**Status:** accepted; the second amendment of 2027-01-01 (task #483, the hub-note save) is **proposed and not in force** · **Date:** 2026-11-23 · **Serves:** C-06, NFR-PRF-08, NFR-PRF-04, FR-VLT-04, NFR-PRF-01, NFR-PRF-03
 **Honours:** ADR-0013 (when a merge may proceed with a budget red), ADR-0014 (cold start as two terms), ADR-0011 (the watcher path FR-VLT-04 measures), ADR-0008 and ADR-0020 (the save path the second amendment's phases split); RISK-012, RISK-013, RISK-017
 **Source:** ruling requested by test-engineer in task #166, on the evidence in `docs/05-testing/nfr-prf-04-gate-quality.md` ("Task #166") and the FR-VLT-04 triage of task #165.
 
@@ -227,9 +227,9 @@ No decision changes. **Serves:** NFR-PRF-05, NFR-PRF-09.
 
 **`prf09-extraction` asserts nothing because there is no limit to assert**, not because it is in the report-only class. It fails when a measurement cannot be taken. It gains an assertion when the PRD states a threshold. It runs on ubuntu-latest only, the one platform where a worker can be confined.
 
-## Amendment 2027-01-01 (task #483, architect): how the hub-note save is judged. PROPOSED, waiting for the owner
+## Second amendment 2027-01-01 (task #483, architect): how the hub-note save is judged. PROPOSED, waiting for the owner
 
-**Status:** proposed, not in force. To loosen a rule by which a budget is judged is the owner's decision. Until the answer, the rule in force applies: a run with saves on both sides of the limit has decided nothing. **Serves:** NFR-PRF-03, NFR-PRF-08, C-06. **Honours:** ADR-0001 and ADR-0011 (the one writer, and the checkpoints beside it).
+**Status:** proposed, not in force. The first amendment of that day (task #480, which program is measured) is a separate matter and does not depend on this one. To loosen a rule by which a budget is judged is the owner's decision. Until the answer, the rule in force applies: a run with saves on both sides of the limit has decided nothing. **Serves:** NFR-PRF-03, NFR-PRF-08, C-06. **Honours:** ADR-0001 and ADR-0011 (the one writer, and the checkpoints beside it).
 
 **The question.** NFR-PRF-03 asks for 50 ms at p95 over 1,000 saves, in two scenarios, and the worse one counts. One of them is the note with the most links to it, saved 1,000 times with a second between saves. `p1-save-tail` measures it, and nothing judges it. Point 8 accepts only a "determinate" figure. May this scenario be judged by its p95 when a few saves are above 50 ms?
 
