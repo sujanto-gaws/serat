@@ -51,6 +51,10 @@ on:
         type: choice
         options: [all, dumps, reports]
         default: dumps
+      hang_481:
+        description: "Repeat serat-app's lib tests on Windows until one hangs, and print its threads (#481)"
+        type: boolean
+        default: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -176,6 +180,76 @@ jobs:
           # A probe with no internet for its control arm fails instead of skipping.
           SERAT_WINDOWS_STRICT: "1"
         run: cargo test -p serat-extract --features windows-workers --lib --test windows --test pdf --no-fail-fast -- --nocapture --test-threads=1
+  # Task #481 (NFR-REL-01): a serat-app lib test once never ended on windows-latest. This
+  # runs the lib tests over and over, by hand only and not in `gate`; at a run past its
+  # limit it prints every thread's stack. Remove it when #481 is closed.
+  windows-hang-481:
+    name: Windows serat-app lib tests, repeated (#481)
+    if: github.event_name == 'workflow_dispatch' && inputs.hang_481
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Repeat until one run does not end
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          # The console debugger of the Windows SDK. Without it a hang would show nothing.
+          $cdb = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe"
+          if (-not (Test-Path $cdb)) { throw "no cdb at $cdb" }
+          $exe = cargo test -p serat-app --lib --no-run --message-format=json |
+            ForEach-Object { $_ | ConvertFrom-Json } |
+            Where-Object { $_.reason -eq 'compiler-artifact' -and $_.profile.test -and $_.executable } |
+            Select-Object -ExpandProperty executable -Last 1
+          if (-not $exe) { throw 'no test program' }
+          $logs = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\hang-481"
+          Set-Location crates/serat-app
+          $end = (Get-Date).AddMinutes(45)
+          $run = 0
+          $failed = 0
+          while ((Get-Date) -lt $end) {
+            $run++
+            # By turns all lib tests, as in the run that hung, and the retry tests alone.
+            $what = if ($run % 2) { @('--nocapture') } else { @('state::retry_tests', '--nocapture') }
+            $out = "$logs\$run.out"
+            $err = "$logs\$run.err"
+            $p = Start-Process -FilePath $exe -ArgumentList $what -PassThru -NoNewWindow `
+              -RedirectStandardOutput $out -RedirectStandardError $err
+            $null = $p.Handle
+            # A whole run takes about two minutes.
+            if (-not $p.WaitForExit(360000)) {
+              Write-Host "run $run ($what) did not end in 6 minutes"
+              Write-Host '--- threads'
+              & $cdb -pv -p $p.Id -y (Split-Path $exe) -c '~*kv 60; qd' | Tee-Object "$logs\$run.threads"
+              Write-Host '--- tests past 60 s, panics and waits given up'
+              Select-String -Path $out, $err -Pattern 'has been running|panicked|timed out' |
+                ForEach-Object { $_.Line }
+              Write-Host '--- the last lines'
+              Get-Content $out -Tail 80
+              Get-Content $err -Tail 80
+              Stop-Process -Id $p.Id -Force
+              exit 1
+            }
+            if ($p.ExitCode -ne 0) {
+              $failed++
+              Write-Host "run $run ($what) failed with $($p.ExitCode)"
+              Select-String -Path $out, $err -Pattern 'panicked|FAILED|test result' -Context 0, 3 |
+                ForEach-Object { $_.ToString() }
+            } else {
+              Remove-Item $out, $err
+            }
+          }
+          Write-Host "$run runs, $failed failed, none hung"
+          if ($failed) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: hang-481
+          path: ${{ runner.temp }}/hang-481
+
   # Task #258, ADR-0024 Amendment 9 section 5: two measurements that change the machine
   # they run on, so they have a job and a runner of their own, started by hand only. Not in
   # `gate`: they are repeated when the image, win-custody or the container's making changes,
