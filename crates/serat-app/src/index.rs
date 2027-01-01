@@ -94,6 +94,8 @@ pub struct StatusPublisher<S> {
     not_local: std::sync::atomic::AtomicU64,
     /// 0: not behind.
     behind: std::sync::atomic::AtomicU8,
+    /// `IndexStatus::vault_folder` (#399): also what says that the folder is lost.
+    vault_folder: Mutex<Option<crate::ipc::VaultFolderProblem>>,
     /// `u64::MAX`: not counted.
     unread_notes: std::sync::atomic::AtomicU64,
     /// The extraction queue's state, once it has been started (task #294).
@@ -180,6 +182,7 @@ impl<S: StatusSink> StatusPublisher<S> {
             check_problems: std::sync::atomic::AtomicU32::new(0),
             not_local: std::sync::atomic::AtomicU64::new(u64::MAX),
             behind: std::sync::atomic::AtomicU8::new(0),
+            vault_folder: Mutex::new(None),
             unread_notes: std::sync::atomic::AtomicU64::new(u64::MAX),
             extraction: Mutex::new(None),
             emit_lock: Mutex::new(()),
@@ -345,9 +348,32 @@ impl<S: StatusSink> StatusPublisher<S> {
             index_check_problems: self.check_problems(),
             not_local: self.not_local(),
             behind: self.behind(&inner.state),
+            vault_folder: self.vault_folder(),
             unread_notes: self.unread_notes(&inner.state),
             extraction: self.extraction(),
             root: None,
+        }
+    }
+
+    /// What is said of the vault's folder; `Some` while it is lost.
+    pub(crate) fn vault_folder(&self) -> Option<crate::ipc::VaultFolderProblem> {
+        *self
+            .vault_folder
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Record what is wrong with the vault's folder, and send the status when that changes.
+    pub(crate) fn set_vault_folder(&self, problem: Option<crate::ipc::VaultFolderProblem>) {
+        let changed = std::mem::replace(
+            &mut *self
+                .vault_folder
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            problem,
+        ) != problem;
+        if changed {
+            self.re_emit();
         }
     }
 
@@ -575,6 +601,7 @@ impl<S: StatusSink> StatusPublisher<S> {
                 index_check_problems: self.check_problems(),
                 not_local: self.not_local(),
                 behind: self.behind(&inner.state),
+                vault_folder: self.vault_folder(),
                 unread_notes: self.unread_notes(&inner.state),
                 extraction: self.extraction(),
                 root: None,

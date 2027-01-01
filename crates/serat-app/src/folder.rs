@@ -112,6 +112,7 @@ pub fn create_folder_with(
                         Err(IpcError::Io {
                             path: path.to_string(),
                             message: "a file already exists at this path".to_owned(),
+                            cause: None,
                         })
                     }
                 }
@@ -134,6 +135,7 @@ fn io(path: &VaultPath, err: &std::io::Error) -> IpcError {
     IpcError::Io {
         path: path.to_string(),
         message: err.to_string(),
+        cause: None,
     }
 }
 

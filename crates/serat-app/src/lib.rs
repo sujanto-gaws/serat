@@ -78,6 +78,7 @@ pub mod editor;
 pub mod error;
 mod extraction;
 pub mod folder;
+mod folder_watch;
 pub mod gitignore;
 mod hydrate;
 pub mod index;
@@ -2588,3 +2589,5 @@ mod type_check_tests;
 mod root_lost_tests;
 #[cfg(test)]
 mod spawn_guard_tests;
+#[cfg(all(test, unix))]
+mod vault_folder_tests;

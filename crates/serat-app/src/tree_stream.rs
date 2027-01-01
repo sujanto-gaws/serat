@@ -447,6 +447,8 @@ pub struct TreeFeed {
     stopped: AtomicBool,
     /// The index's online-only paths, kept for a session that starts later.
     not_local: Mutex<std::collections::HashSet<String>>,
+    /// A walk was passed over because the vault's folder was lost (#399).
+    skipped: AtomicBool,
 }
 
 impl std::fmt::Debug for FeedConfig {
@@ -483,6 +485,7 @@ impl TreeFeed {
             populating: AtomicU32::new(0),
             stopped: AtomicBool::new(false),
             not_local: Mutex::default(),
+            skipped: AtomicBool::new(false),
         })
     }
 
@@ -625,6 +628,11 @@ impl TreeFeed {
             }
         }
         (self.config.gate)();
+        // #399: no listing of a folder that is not the vault's.
+        if self.folder_gone() {
+            self.skipped.store(true, Ordering::SeqCst);
+            return;
+        }
         // One walk at open (ADR-0015 section 2): the claimed walk carries size and
         // mtime and feeds the catch-up; any other stays name-and-kind. The claim is
         // taken here, after the gate and the index's settling, so an `open_tree` that
@@ -663,6 +671,33 @@ impl TreeFeed {
             && std::ptr::eq(Arc::as_ptr(&active.session), session)
         {
             active.restarts = 0;
+        }
+    }
+
+    /// The folder at the vault's path is not the vault's (#399). A check that itself
+    /// fails is not that.
+    fn folder_gone(&self) -> bool {
+        self.config
+            .vault
+            .check_folder("")
+            .is_err_and(|err| crate::error::folder_no(&err).is_some())
+    }
+
+    /// The vault's folder is back: a stream whose walk was passed over starts afresh.
+    /// Any other is brought up to date by the watcher's rescan.
+    pub(crate) fn folder_back(self: &Arc<Self>) {
+        if !self.skipped.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        let send = self
+            .state()
+            .active
+            .as_ref()
+            .map(|active| Arc::clone(&active.send));
+        if let Some(send) = send
+            && let Err(err) = self.start(send, 0)
+        {
+            eprintln!("serat: the file tree could not be listed again: {err}");
         }
     }
 
@@ -733,6 +768,10 @@ impl TreeFeed {
             .ok()
             .and_then(|real| std::fs::symlink_metadata(real).ok())
             .filter(|meta| !meta.file_type().is_symlink());
+        // #399: nothing is removed, and no folder listed, on the word of a lost folder.
+        if present.as_ref().is_none_or(std::fs::Metadata::is_dir) && self.folder_gone() {
+            return;
+        }
         let outcome = catch_unwind(AssertUnwindSafe(|| match present {
             Some(meta) => {
                 let kind = if meta.is_dir() {
@@ -779,6 +818,9 @@ impl TreeFeed {
         let Some(session) = self.session() else {
             return;
         };
+        if self.folder_gone() {
+            return;
+        }
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             let _ = session.rescan(&self.config.vault, dir.as_str());
         }));
@@ -793,6 +835,9 @@ impl TreeFeed {
         let Some(session) = self.session() else {
             return;
         };
+        if self.folder_gone() {
+            return;
+        }
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             let _ = session.rescan(&self.config.vault, "");
         }));

@@ -527,6 +527,7 @@ pub async fn mark_vault_usable(
             owned.remember_open(&note).map_err(|message| IpcError::Io {
                 path: String::new(),
                 message,
+                cause: None,
             })
         })
         .await;

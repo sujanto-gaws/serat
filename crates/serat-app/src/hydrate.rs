@@ -133,6 +133,7 @@ fn wait(
     let failed = |message: String| IpcError::Io {
         path: flight.path.to_string(),
         message,
+        cause: None,
     };
     let (vault, reading) = (Arc::clone(vault), Arc::clone(flight));
     let reader = std::thread::Builder::new()

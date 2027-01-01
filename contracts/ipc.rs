@@ -482,6 +482,11 @@ pub struct IndexStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub behind: Option<BehindCause>,
+    /// The vault's folder cannot be used; absent when all is well. Sent again whenever it
+    /// changes, and on every status meanwhile, so that a reloaded page has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub vault_folder: Option<VaultFolderProblem>,
     /// Whether text is being extracted from binaries (task #294; FR-BIN-07, FR-BIN-10,
     /// NFR-USE-03, ADR-0024 Amendment 3). Absent until the extraction queue has been
     /// started, which is after the index is `Ready` and caught up, and with no vault
@@ -824,6 +829,37 @@ pub enum RebuildReason {
 // Errors
 // ============================================================================
 
+/// `IndexStatus.vault_folder` (task #399; NFR-REL-01, FR-VLT-04, FR-VLT-01;
+/// architecture.md 3.4, rule 6): the folder of the open vault cannot be used. While it is
+/// set there is no index, nothing is saved, and the search is off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export)]
+pub enum VaultFolderProblem {
+    /// There is no folder at the vault's path.
+    Missing,
+    /// The check of the folder has not answered in time.
+    NotAnswering,
+    /// There is a folder, and Serat cannot tell that it is this vault.
+    NotRecognised {
+        /// Rises whenever another folder is found at the path, or one is found there
+        /// again after none.
+        seen: u32,
+    },
+}
+
+/// Why an [`IpcError::Io`] happened, where the page has words of its own for it (task
+/// #399). The second cut adds `no_note_to_check`, which only `accept_vault_folder` answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum IoCause {
+    /// There is no folder at the vault's path.
+    VaultFolderMissing,
+    /// There is one, and Serat cannot tell that it is this vault.
+    VaultFolderNotRecognised,
+}
+
 /// The only error type that crosses the boundary.
 ///
 /// A broken index is a *state* — `IndexState::Rebuilding` or
@@ -956,27 +992,13 @@ pub enum IpcError {
         path: String,
         /// The operating system's message, for the user.
         message: String,
-        // RULED, NOT BUILT (task #399; NFR-REL-01, FR-VLT-04; architecture.md 3.4, *When the
-        // vault folder goes away while the vault is open*, rules 5 and 6):
-        //
-        //     /// Set only where the page has words of its own for the cause. Absent for every
-        //     /// other error, a full disk for example, which keeps its own words. The page
-        //     /// goes by this field and never by the text of `message`.
-        //     #[serde(default, skip_serializing_if = "Option::is_none")]
-        //     #[ts(optional)]
-        //     cause: Option<IoCause>,
-        //
-        // with, in snake_case on the wire:
-        //
-        //     pub enum IoCause {
-        //         /// There is no folder at the vault's path.
-        //         VaultFolderMissing,
-        //         /// There is one, and Serat cannot tell that it is this vault.
-        //         VaultFolderNotRecognised,
-        //         /// `accept_vault_folder` only (second cut): no open note that was in the
-        //         /// vault, so nothing to check the folder with. Nothing was done.
-        //         NoNoteToCheck,
-        //     }
+        /// Set only where the page has words of its own for the cause. Absent for every
+        /// other error, a full disk for example, which keeps its own words. The page
+        /// goes by this field and never by the text of `message` (task #399;
+        /// NFR-REL-01, FR-VLT-04; architecture.md 3.4, rule 5).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        cause: Option<IoCause>,
     },
 
     /// `read_asset_range` only: the asset changed since the load began.

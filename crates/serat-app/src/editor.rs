@@ -28,6 +28,7 @@
 //! it, and announcing now would hand the pane a base the registry cannot diff from.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serat_core::{ContentHash, VaultError, VaultPath};
@@ -44,6 +45,9 @@ use crate::state::Events;
 
 /// Bases kept per open note (see the module doc).
 pub const KEPT_BASES: usize = 3;
+
+/// How many replaced hashes are kept per open note (#399, rule 5).
+const KEPT_REPLACED: usize = 64;
 
 /// How many times a diff is retried when the disk moves between its two reads.
 const DIFF_ATTEMPTS: usize = 3;
@@ -65,6 +69,11 @@ struct Entry {
     opens: u32,
     /// Oldest first; the last is the newest.
     bases: Vec<Base>,
+    /// The hashes this pane's saves replaced, oldest first.
+    replaced: Vec<ContentHash>,
+    /// The note's file differed when the vault's folder came back without the token:
+    /// its text is not known to be a later version, so none of it is merged.
+    vouched: bool,
 }
 
 /// The base registry. One lock, held for a map operation and nothing else (no I/O, no
@@ -85,6 +94,8 @@ impl Buffers {
         let mut open = self.lock();
         let entry = open.entry(path.clone()).or_default();
         entry.opens += 1;
+        // Read again from where it is now.
+        entry.vouched = false;
         Self::push_base(entry, base);
     }
 
@@ -131,6 +142,37 @@ impl Buffers {
         }
     }
 
+    /// A save of an open note replaced the bytes with hash `old`.
+    fn saved_over(&self, path: &VaultPath, old: ContentHash) {
+        if let Some(entry) = self.lock().get_mut(path) {
+            entry.vouched = false;
+            entry.replaced.retain(|hash| *hash != old);
+            entry.replaced.push(old);
+            if entry.replaced.len() > KEPT_REPLACED {
+                entry.replaced.remove(0);
+            }
+        }
+    }
+
+    fn vouch(&self, path: &VaultPath) {
+        if let Some(entry) = self.lock().get_mut(path) {
+            entry.vouched = true;
+        }
+    }
+
+    /// Whether text with this hash must not be merged into the pane. `lost_once`: an
+    /// older version of this session's own is held back only after the folder was lost,
+    /// so that an ordinary restore arrives as ever.
+    fn held_back(&self, path: &VaultPath, new: ContentHash, lost_once: bool) -> bool {
+        self.lock()
+            .get(path)
+            .is_some_and(|e| e.vouched || (lost_once && e.replaced.contains(&new)))
+    }
+
+    fn paths(&self) -> Vec<VaultPath> {
+        self.lock().keys().cloned().collect()
+    }
+
     /// How many notes are open.
     #[must_use]
     pub fn open_count(&self) -> usize {
@@ -144,6 +186,10 @@ pub struct Editor {
     vault_id: String,
     events: Arc<Events>,
     buffers: Buffers,
+    /// The vault's folder is lost (#399): nothing is announced of a file in it.
+    lost: AtomicBool,
+    /// It has been lost since the vault was opened.
+    lost_once: AtomicBool,
 }
 
 impl std::fmt::Debug for Editor {
@@ -199,7 +245,47 @@ impl Editor {
             vault_id,
             events,
             buffers: Buffers::default(),
+            lost: AtomicBool::new(false),
+            lost_once: AtomicBool::new(false),
         })
+    }
+
+    /// The vault's folder is lost (task #399).
+    pub(crate) fn folder_lost(&self) {
+        self.lost_once.store(true, Ordering::SeqCst);
+        self.lost.store(true, Ordering::SeqCst);
+    }
+
+    /// It is back. `vouched`: it was not recognised by this session's token, so every open
+    /// note whose file differs from its base is marked, and Serat asks (rule 5).
+    pub(crate) fn folder_back(&self, vouched: bool) {
+        if vouched {
+            for path in self.buffers.paths() {
+                let Some(base) = self.buffers.newest(&path) else {
+                    continue;
+                };
+                if matches!(
+                    self.vault.diff_against_disk(&path, base.hash, &base.text),
+                    Ok(Some(_))
+                ) {
+                    self.buffers.vouch(&path);
+                }
+            }
+        }
+        self.lost.store(false, Ordering::SeqCst);
+    }
+
+    /// Compare every open note with the disk: the watcher's events of the time away are
+    /// gone.
+    pub(crate) fn compare_all(&self) {
+        for path in self.buffers.paths() {
+            self.path_changed(&path);
+        }
+    }
+
+    /// A write outside [`Editor::save_patch`] replaced a note a pane may hold.
+    pub(crate) fn saved_over(&self, path: &VaultPath, old: ContentHash) {
+        self.buffers.saved_over(path, old);
     }
 
     /// The registry, for tests and for the live bridge.
@@ -284,6 +370,7 @@ impl Editor {
             .map_err(from_vault_error)?;
         let new_hash = wrote.hash;
         phases::mark("app.write_patch_return");
+        self.buffers.saved_over(&path, base_hash);
 
         if let Some(base) = held {
             let applied = apply_edits(&base.text, &edits, path.as_str());
@@ -352,6 +439,12 @@ impl Editor {
         path: &VaultPath,
         base: &Base,
     ) -> Result<Option<ExternalChange>, IpcError> {
+        // Nothing of a file in a lost folder is a change, and least of all a deletion.
+        if self.lost.load(Ordering::SeqCst) {
+            self.vault
+                .check_folder(path.as_str())
+                .map_err(from_vault_error)?;
+        }
         // The stat before the read (ADR-0018 item 5): an online-only file that was freed
         // and not changed has nothing to reconcile, and is not downloaded to prove it.
         if self.vault.locality(path).ok().flatten() == Some(false)
@@ -365,6 +458,14 @@ impl Editor {
             match self.vault.diff_against_disk(path, base.hash, &base.text) {
                 Ok(None) => return Ok(None),
                 Ok(Some((new_hash, script))) => {
+                    // Rule 5: no `ExternalChange`, and the refused save is a conflict.
+                    let lost_once = self.lost_once.load(Ordering::SeqCst);
+                    if self.buffers.held_back(path, new_hash, lost_once) {
+                        return Err(IpcError::StaleHash {
+                            path: path.to_string(),
+                            current_hash: new_hash.to_hex(),
+                        });
+                    }
                     let Ok(loaded) = self.vault.read_hydrating(path) else {
                         continue;
                     };
@@ -441,6 +542,9 @@ impl Editor {
     /// watcher wins the race and reports first, the pane drops that change on its base
     /// check (ADR-0016 §2) and the next save or `request_external_diff` settles it.
     pub fn path_changed(&self, path: &VaultPath) {
+        if self.lost.load(Ordering::SeqCst) {
+            return;
+        }
         let Some(base) = self.buffers.newest(path) else {
             return;
         };

@@ -302,7 +302,9 @@ fn run<F: Fn(Stage)>(
             watch.end.store(false, Ordering::SeqCst);
         }
         if watch.asked.swap(false, Ordering::SeqCst)
-            && crate::index::check_folder(vault.root(), vault.identity()).is_ok()
+            // #399's check, so that a folder that came back with another identity and
+            // this session's token is watched again.
+            && vault.check_folder("").is_ok()
         {
             // Watch first, then compare: nothing falls between the two.
             drop(watcher.take());

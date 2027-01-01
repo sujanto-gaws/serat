@@ -323,6 +323,8 @@ struct OpenVault {
     catch_up: Arc<OpenCatchUp>,
     /// The downloads in flight, cancelled when the vault closes.
     hydrations: Arc<crate::hydrate::Hydrations>,
+    /// Watches for the vault's folder going away (#399); dropping it ends the watch.
+    folder: crate::folder_watch::FolderWatch,
     /// Dropping this stops the watcher and the consumer.
     walk: VaultThread,
 }
@@ -534,6 +536,12 @@ pub(crate) struct OpenHooks {
     /// Runs between a download and the re-queue.
     #[cfg(test)]
     pub(crate) after_download: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// How often the vault folder is asked about, and how long an answer may take.
+    #[cfg(test)]
+    pub(crate) folder_timing: Option<(std::time::Duration, std::time::Duration)>,
+    /// Runs on the prober before each check of the vault folder.
+    #[cfg(test)]
+    pub(crate) folder_probe: Option<crate::folder_watch::ProbeHook>,
     /// Mutant switch for task #96's test: ignore the detached-writer registry.
     #[cfg(test)]
     pub(crate) skip_registry_check: bool,
@@ -995,6 +1003,7 @@ impl AppState {
             return Err(IpcError::Io {
                 path: root.display().to_string(),
                 message: format!("injected failure at {at:?} after vault://opened"),
+                cause: None,
             });
         }
         Ok(())
@@ -1159,6 +1168,7 @@ impl AppState {
         .map_err(|err| IpcError::Io {
             path: root.display().to_string(),
             message: format!("could not start the switcher thread: {err}"),
+            cause: None,
         })?;
         let observing = Arc::clone(&switcher);
         let queries = Arc::new(crate::query::QueryService::default());
@@ -1263,6 +1273,7 @@ impl AppState {
                 .map_err(|err| IpcError::Io {
                     path: root.display().to_string(),
                     message: format!("could not start the index thread: {err}"),
+                    cause: None,
                 })?;
         } else {
             let spawned = IndexActor::spawn_into(
@@ -1282,6 +1293,7 @@ impl AppState {
             let index = spawned.map_err(|err| IpcError::Io {
                 path: root.display().to_string(),
                 message: format!("could not start the index thread: {err}"),
+                cause: None,
             })?;
             let _ = index_cell.install(|| Ok(index));
         }
@@ -1551,6 +1563,7 @@ impl AppState {
         let walk = spawned.map_err(|err| IpcError::Io {
             path: root.display().to_string(),
             message: format!("could not start the vault thread: {err}"),
+            cause: None,
         })?;
 
         // The open's own trigger (ADR-0015 section 2, FR-VLT-04): a vault reconciles what
@@ -1606,6 +1619,26 @@ impl AppState {
             }
         }
 
+        // #399: from here on the folder is asked about once a second.
+        let folder = self
+            .watch_folder(
+                &vault,
+                &publisher,
+                &index_cell,
+                &index_handle,
+                &search,
+                &indexer,
+                &extraction,
+                &editor,
+                &tree,
+                &walk,
+            )
+            .map_err(|err| IpcError::Io {
+                path: root.display().to_string(),
+                message: format!("could not start watching the vault folder: {err}"),
+                cause: None,
+            })?;
+
         self.startup.set_vault(Some(root.display().to_string()));
 
         // Read the state before publishing the handle, so the value returned is the one
@@ -1633,6 +1666,7 @@ impl AppState {
             editor,
             catch_up: catch_up_gate,
             hydrations: Arc::default(),
+            folder,
             walk,
         });
         // The vault that was open is closed cleanly, outside the lock.
@@ -1650,6 +1684,82 @@ impl AppState {
             vault_id,
             index: index_state,
         })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn watch_folder(
+        &self,
+        vault: &Arc<Vault>,
+        publisher: &Arc<Publisher>,
+        cell: &Arc<ActorCell>,
+        slot: &IndexHandleSlot,
+        search: &Arc<crate::reads::SearchSlot>,
+        indexer: &Arc<Indexer>,
+        extraction: &Arc<Extraction>,
+        editor: &Arc<Editor>,
+        tree: &Arc<TreeFeed>,
+        walk: &VaultThread,
+    ) -> std::io::Result<crate::folder_watch::FolderWatch> {
+        let (vault_weak, publisher_weak, slot_weak) = (
+            Arc::downgrade(vault),
+            Arc::downgrade(publisher),
+            Arc::downgrade(slot),
+        );
+        let (cell, search, indexer, extraction) = (
+            Arc::downgrade(cell),
+            Arc::downgrade(search),
+            Arc::downgrade(indexer),
+            Arc::downgrade(extraction),
+        );
+        let (watch, detached, actor_deadline) = (
+            walk.rewatch(),
+            Arc::clone(&self.detached),
+            self.actor_deadline,
+        );
+        let (restart_vault, restart_publisher, restart_slot, restart_detached) = (
+            vault_weak.clone(),
+            publisher_weak.clone(),
+            slot_weak.clone(),
+            Arc::clone(&detached),
+        );
+        let restart = Box::new(move || {
+            Some(RestartParts {
+                vault: restart_vault.upgrade()?,
+                publisher: restart_publisher.upgrade()?,
+                cell: cell.upgrade()?,
+                slot: restart_slot.upgrade()?,
+                search: search.upgrade()?,
+                indexer: indexer.upgrade()?,
+                extraction: extraction.upgrade()?,
+                watch: watch.clone(),
+                detached: Arc::clone(&restart_detached),
+                actor_deadline,
+            })
+        });
+        let timing = (
+            crate::folder_watch::EVERY,
+            crate::folder_watch::ANSWER_WITHIN,
+        );
+        #[cfg(test)]
+        let timing = self.hooks.folder_timing.unwrap_or(timing);
+        #[cfg(test)]
+        let probe = self.hooks.folder_probe.clone();
+        #[cfg(not(test))]
+        let probe = None;
+        crate::folder_watch::FolderWatch::spawn(
+            crate::folder_watch::Parts {
+                vault: vault_weak,
+                publisher: publisher_weak,
+                editor: Arc::downgrade(editor),
+                tree: Arc::downgrade(tree),
+                restart,
+                slot: slot_weak,
+                detached,
+            },
+            vault.identity(),
+            timing,
+            probe,
+        )
     }
 
     /// `read_file`. FR-VLT-02.
@@ -1983,6 +2093,9 @@ impl AppState {
         // different facts: the command answers for the vault write below, and
         // `index.changed` is how a caller learns the rest.
         self.submit_to_index(open, &path);
+        if let Some(old) = base_hash {
+            open.editor.saved_over(&path, old);
+        }
 
         // Hash, mtime and size come from the write itself (ADR-0015 §2): the mtime was
         // statted right after the rename under the path lock, never from a later read
@@ -2018,6 +2131,7 @@ impl AppState {
                 behind: None,
                 unread_notes: None,
                 extraction: None,
+                vault_folder: None,
                 root: None,
             },
         }
@@ -2094,6 +2208,7 @@ impl AppState {
         let bad = |what: &str| IpcError::Io {
             path: args.command_id.chars().take(MAX_BINDING_TEXT).collect(),
             message: format!("{what} is not acceptable"),
+            cause: None,
         };
         let valid = |text: &str| {
             !text.is_empty()
@@ -2154,6 +2269,7 @@ impl AppState {
             next.save_to(path).map_err(|message| IpcError::Io {
                 path: path.display().to_string(),
                 message,
+                cause: None,
             })?;
         }
         *guard = next;
@@ -2435,6 +2551,7 @@ impl AppState {
         self.tree()?.open(send).map_err(|err| IpcError::Io {
             path: String::new(),
             message: format!("could not start the tree thread: {err}"),
+            cause: None,
         })
     }
 
@@ -3021,75 +3138,33 @@ impl AppState {
     pub(crate) fn retry_index_with<O: IndexOpen>(
         &self,
         args: &RetryIndexArgs,
-        mut opener: O,
+        opener: O,
     ) -> Result<(), IpcError> {
         let _opening = self.lock_opening();
         // Cloned out, so that the open-vault lock is not held while anything is published.
-        let (vault, publisher, cell, slot, search, indexer, extraction, watch) = {
+        let (parts, folder) = {
             let guard = self.open_lock();
             let open = guard
                 .as_ref()
                 .filter(|open| open.publisher.vault_id() == args.vault_id)
                 .ok_or_else(Self::not_open)?;
+            // #399: no try while the folder is lost, which would create `.serat/` there.
+            if let Some(problem) = open.publisher.vault_folder() {
+                open.folder.check_now();
+                return Err(folder_lost(&open.vault, problem));
+            }
             (
-                Arc::clone(&open.vault),
-                Arc::clone(&open.publisher),
-                Arc::clone(&open.index),
-                Arc::clone(&open.index_handle),
-                Arc::clone(&open.search),
-                Arc::clone(&open.indexer),
-                Arc::clone(&open.extraction),
-                open.walk.rewatch(),
+                RestartParts::of(open, &self.detached, self.actor_deadline),
+                open.folder.identity(),
             )
         };
-        if !matches!(publisher.status().state, IndexState::Unavailable { .. }) {
+        if !matches!(
+            parts.publisher.status().state,
+            IndexState::Unavailable { .. }
+        ) {
             return Ok(());
         }
-        // The old actor published that as its last work, so this does not wait. Were it
-        // still there past the deadline, the index lock would keep the new one out.
-        let old = cell.lock().actor.take();
-        if let Some(mut actor) = old {
-            actor.join_or_register(self.actor_deadline, vault.identity(), &self.detached);
-        }
-        // A search that began before the failure may have left its connection here.
-        search.close();
-        // A rebuild that failed at run time left the queue paused.
-        extraction.resume();
-        watch.ask();
-        // Whatever changed while there was no index is found by comparing everything.
-        // #423: a press is somebody asking, so everything starts afresh.
-        indexer.reset_health();
-        indexer.owe_rescan();
-        publisher.publish(IndexState::Opening { reason: None });
-        // After `Opening`: this sends the status again, and it described the old index.
-        publisher.set_check_problems(None);
-        // A rebuild commits in bulk and announces nothing.
-        let notifier = Arc::downgrade(indexer.notifier());
-        publisher.once_ready(move || {
-            if let Some(notifier) = notifier.upgrade() {
-                notifier.changed();
-            }
-        });
-        opener.install_commit_observer(indexer.notifier().commit_observer());
-        opener.expect_folder(vault.identity());
-        let root = vault.root().to_path_buf();
-        let index_dir = index_dir_for(&root);
-        let installed = cell.install(|| {
-            IndexActor::spawn_into(
-                slot,
-                Arc::clone(&publisher),
-                opener,
-                root,
-                index_dir.clone(),
-                Arc::clone(&search.epoch),
-            )
-        });
-        if let Err(err) = installed {
-            publisher.publish(IndexState::Unavailable {
-                message: format!("could not start the index thread: {err}"),
-                path: index_dir.display().to_string(),
-            });
-        }
+        restart_index(&parts, opener, folder);
         Ok(())
     }
 
@@ -3378,13 +3453,136 @@ struct RebuildParts {
     hooks: RebuildHooks,
 }
 
+/// What starting the index of an open vault again needs: *Try again* (#394) and the return
+/// of the vault's folder (#399).
+pub(crate) struct RestartParts {
+    vault: Arc<Vault>,
+    publisher: Arc<Publisher>,
+    cell: Arc<ActorCell>,
+    slot: IndexHandleSlot,
+    pub(crate) search: Arc<crate::reads::SearchSlot>,
+    indexer: Arc<Indexer>,
+    pub(crate) extraction: Arc<Extraction>,
+    watch: crate::vault::Rewatch,
+    detached: Arc<DetachedWriters>,
+    actor_deadline: std::time::Duration,
+}
+
+impl RestartParts {
+    fn of(
+        open: &OpenVault,
+        detached: &Arc<DetachedWriters>,
+        actor_deadline: std::time::Duration,
+    ) -> Self {
+        Self {
+            vault: Arc::clone(&open.vault),
+            publisher: Arc::clone(&open.publisher),
+            cell: Arc::clone(&open.index),
+            slot: Arc::clone(&open.index_handle),
+            search: Arc::clone(&open.search),
+            indexer: Arc::clone(&open.indexer),
+            extraction: Arc::clone(&open.extraction),
+            watch: open.walk.rewatch(),
+            detached: Arc::clone(detached),
+            actor_deadline,
+        }
+    }
+}
+
+/// Steps 2 to 7 of *Trying an unavailable index again* (architecture 3.4). `folder` is the
+/// identity the vault's folder has now.
+pub(crate) fn restart_index<O: IndexOpen>(
+    parts: &RestartParts,
+    mut opener: O,
+    folder: Option<serat_vault::FileIdentity>,
+) {
+    let RestartParts {
+        vault,
+        publisher,
+        cell,
+        slot,
+        search,
+        indexer,
+        extraction,
+        watch,
+        detached,
+        actor_deadline,
+    } = parts;
+    // The old actor published `Unavailable` as its last work, so this does not wait. Were
+    // it still there past the deadline, the index lock would keep the new one out.
+    let old = cell.lock().actor.take();
+    if let Some(mut actor) = old {
+        actor.join_or_register(*actor_deadline, vault.identity(), detached);
+    }
+    // A search that began before the failure may have left its connection here.
+    search.close();
+    search.resume();
+    // A rebuild that failed at run time, or a lost folder, left the queue paused.
+    extraction.resume();
+    watch.ask();
+    // Whatever changed while there was no index is found by comparing everything.
+    // #423: somebody asks, or the folder is back, so everything starts afresh.
+    indexer.reset_health();
+    indexer.owe_rescan();
+    publisher.publish(IndexState::Opening { reason: None });
+    // After `Opening`: this sends the status again, and it described the old index.
+    publisher.set_check_problems(None);
+    // A rebuild commits in bulk and announces nothing.
+    let notifier = Arc::downgrade(indexer.notifier());
+    publisher.once_ready(move || {
+        if let Some(notifier) = notifier.upgrade() {
+            notifier.changed();
+        }
+    });
+    opener.install_commit_observer(indexer.notifier().commit_observer());
+    opener.expect_folder(folder);
+    let root = vault.root().to_path_buf();
+    let index_dir = index_dir_for(&root);
+    let (slot, publisher_of_actor, epoch) = (
+        Arc::clone(slot),
+        Arc::clone(publisher),
+        Arc::clone(&search.epoch),
+    );
+    let actor_dir = index_dir.clone();
+    let installed = cell.install(|| {
+        IndexActor::spawn_into(slot, publisher_of_actor, opener, root, actor_dir, epoch)
+    });
+    if let Err(err) = installed {
+        publisher.publish(IndexState::Unavailable {
+            message: format!("could not start the index thread: {err}"),
+            path: index_dir.display().to_string(),
+        });
+    }
+}
+
+/// The answer to a command that needs the index while the vault's folder is lost (#399).
+fn folder_lost(vault: &Vault, problem: crate::ipc::VaultFolderProblem) -> IpcError {
+    use crate::ipc::VaultFolderProblem as Problem;
+    let (message, cause) = match problem {
+        Problem::Missing => (
+            "the vault folder is not there",
+            Some(crate::ipc::IoCause::VaultFolderMissing),
+        ),
+        Problem::NotRecognised { .. } => (
+            "the vault folder is not recognised",
+            Some(crate::ipc::IoCause::VaultFolderNotRecognised),
+        ),
+        Problem::NotAnswering => ("the vault folder is not answering", None),
+    };
+    IpcError::Io {
+        path: vault.root().display().to_string(),
+        message: message.to_owned(),
+        cause,
+    }
+}
+
 /// A rebuild's flag in [`DetachedWriters`] (#423): the rebuild runs outside the index
 /// actor, and a close registers nothing for it. Fired when dropped, so on every way out
 /// and on a panic.
-struct Rebuild(Arc<std::sync::atomic::AtomicBool>);
+pub(crate) struct Rebuild(Arc<std::sync::atomic::AtomicBool>);
 
 impl Rebuild {
-    fn register(detached: &DetachedWriters, vault: &Vault) -> Self {
+    pub(crate) fn register(detached: &DetachedWriters, vault: &Vault) -> Self {
         let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
         detached.register(vault.identity(), Arc::clone(&ended));
         Self(ended)
@@ -3478,6 +3676,10 @@ fn rebuild_open_index(
         &parts.indexer,
     );
     let index_dir = index_dir_for(vault.root());
+    // #399: no rebuild in a folder that is lost, asked for or not.
+    if let Some(problem) = publisher.vault_folder() {
+        return Err(folder_lost(vault, problem));
+    }
     // Asked under the guard: another rebuild for the same damage has let go of it.
     let replaced = damaged.is_some_and(|met| {
         slot.lock()
@@ -3498,6 +3700,7 @@ fn rebuild_open_index(
         .ok_or_else(|| IpcError::Io {
             path: index_dir.display().to_string(),
             message: "there is no open index to rebuild".to_owned(),
+            cause: None,
         })?;
     // Closed just now: nobody to rebuild for, and the next opening is waiting.
     if publisher.is_retired() {
@@ -3582,6 +3785,7 @@ fn rebuild_open_index(
             Err(IpcError::Io {
                 path: index_dir.display().to_string(),
                 message: error.to_string(),
+                cause: None,
             })
         }
         Err(serat_index::RebuildFailed { error: err, .. }) => {
@@ -3597,6 +3801,7 @@ fn rebuild_open_index(
             Err(IpcError::Io {
                 path: index_dir.display().to_string(),
                 message: err.to_string(),
+                cause: None,
             })
         }
     }

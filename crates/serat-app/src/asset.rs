@@ -795,6 +795,7 @@ fn read_range_with(
     read.map_err(|err| IpcError::Io {
         path: path.to_string(),
         message: err.to_string(),
+        cause: None,
     })
 }
 

@@ -12,11 +12,45 @@
 
 use serat_core::{ParseError, VaultError};
 
-use crate::ipc::IpcError;
+use crate::ipc::{IoCause, IpcError};
+
+/// Why the folder at the vault's path is not the vault's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FolderNo {
+    Missing,
+    NotRecognised,
+}
+
+/// Whether `error` is serat-vault's check of the vault folder saying no (task #399).
+///
+/// **The one place that knows what that looks like.** serat-vault answers `Io` with one of
+/// two sentences today; when it has a variant of its own, this match takes it instead.
+pub(crate) fn folder_no(error: &VaultError) -> Option<FolderNo> {
+    match error {
+        VaultError::Io { message, .. } if message == "the vault folder is not there" => {
+            Some(FolderNo::Missing)
+        }
+        VaultError::Io { message, .. }
+            if message.starts_with("the vault folder is not recognised;") =>
+        {
+            Some(FolderNo::NotRecognised)
+        }
+        _ => None,
+    }
+}
+
+/// [`IpcError::Io`]'s `cause` for a folder that is not the vault's.
+pub(crate) fn io_cause(no: FolderNo) -> IoCause {
+    match no {
+        FolderNo::Missing => IoCause::VaultFolderMissing,
+        FolderNo::NotRecognised => IoCause::VaultFolderNotRecognised,
+    }
+}
 
 /// Map a `VaultError` onto the boundary taxonomy.
 #[must_use]
 pub fn from_vault_error(error: VaultError) -> IpcError {
+    let cause = folder_no(&error).map(io_cause);
     match error {
         // Both are "the path may not be used", and the front end has one thing to say
         // about either. Collapsing them here is the contract's decision, not a
@@ -31,16 +65,25 @@ pub fn from_vault_error(error: VaultError) -> IpcError {
         // user a conflict with another writer that never happened.
         VaultError::MalformedHash { value } => IpcError::MalformedHash { value },
         VaultError::NotLocal { path, .. } => IpcError::NotLocal { path },
-        VaultError::Io { path, message } => IpcError::Io { path, message },
+        VaultError::Io { path, message } => IpcError::Io {
+            path,
+            message,
+            cause,
+        },
         // Only the vault thread's reads are stopped, and none of them answers a command.
         VaultError::Stopped { path } => IpcError::Io {
             path,
             message: "the vault is closing".to_owned(),
+            cause: None,
         },
         // An atomic write that failed left the original file intact (§6.1 step 5), so
         // there is nothing for the user to recover — it is an I/O failure with a better
         // message.
-        VaultError::AtomicWriteFailed { path, message } => IpcError::Io { path, message },
+        VaultError::AtomicWriteFailed { path, message } => IpcError::Io {
+            path,
+            message,
+            cause: None,
+        },
         // serat-vault's own T-06 guard (P0 finding F-14). The boundary refuses this
         // first, so reaching it means something inside the application tried to write a
         // binary — which is exactly the case the two guards exist to make impossible
@@ -54,6 +97,7 @@ pub fn from_vault_error(error: VaultError) -> IpcError {
         VaultError::Watcher { message } => IpcError::Io {
             path: String::new(),
             message,
+            cause: None,
         },
         // ADR-0016 §2's editor-save path (task #33, serat-vault::Vault::write_patch).
         // `IpcError::StaleHash` already exists for exactly this — the optimistic lock
@@ -89,7 +133,11 @@ pub fn from_vault_error(error: VaultError) -> IpcError {
 pub fn from_parse_error(error: ParseError) -> IpcError {
     match error {
         ParseError::NotUtf8 { path, .. } => IpcError::NotUtf8 { path },
-        ParseError::Frontmatter { path, message } => IpcError::Io { path, message },
+        ParseError::Frontmatter { path, message } => IpcError::Io {
+            path,
+            message,
+            cause: None,
+        },
     }
 }
 
@@ -143,6 +191,7 @@ mod tests {
                 IpcError::Io {
                     path: "a.md".into(),
                     message: "disk full".into(),
+                    cause: None,
                 },
             ),
             (
@@ -153,6 +202,7 @@ mod tests {
                 IpcError::Io {
                     path: "a.md".into(),
                     message: "rename failed".into(),
+                    cause: None,
                 },
             ),
             (
@@ -273,6 +323,7 @@ mod tests {
             IpcError::Io {
                 path: "a.md".into(),
                 message: "denied".into(),
+                cause: None,
             },
         ];
         for case in cases {

@@ -84,6 +84,7 @@ pub(crate) async fn blocking<T: Send + 'static>(
         .map_err(|err| IpcError::Io {
             path: String::new(),
             message: err.to_string(),
+            cause: None,
         })?
 }
 
