@@ -269,6 +269,8 @@ describe("FR-EDT-03: following a link", () => {
     disk.set("Other.md", "other");
     view().dispatch({ changes: { from: view().state.doc.length, insert: "\n[[Other]]\nend" } });
     view().dispatch({ selection: { anchor: 0 } });
+    // Under load the new line is not highlighted at once.
+    await vi.waitFor(() => linkShown("Other"));
     holdResolve = [];
     click(linkShown("Target"));
     click(linkShown("Other"));

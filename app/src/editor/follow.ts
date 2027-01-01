@@ -14,6 +14,7 @@ import type { SyntaxNode } from "@lezer/common";
 
 import { addressTooltip, readAddress } from "@/editor/address";
 
+import { destinationNode, inInlineLabel } from "@/editor/linkDestination";
 import { linkNodeAt } from "@/editor/links";
 import { linkKey, parseLinkInner } from "@/editor/linkState";
 import { selectedLineNumbers } from "@/editor/reveal";
@@ -130,10 +131,15 @@ function urlLink(state: EditorState, start: SyntaxNode): TextLink | null {
   for (let node: SyntaxNode | null = start; node; node = node.parent) {
     const { name } = node;
     if (name === "Image") return null;
-    // A URL inside a link is that link's: go up to it.
-    const bare = name === "URL" && !["Link", "Image", "Autolink"].includes(node.parent?.name ?? "");
+    // An address is a link of its own unless it is a destination, or stands in the label of a `[..](..)`, in
+    // bold or italics there too: then the walk goes on up to that link.
+    const parent = node.parent;
+    const bare = name === "URL" && parent?.name !== "Image" && parent?.name !== "Autolink" && !inInlineLabel(node);
     if (name !== "Link" && name !== "Autolink" && !bare) continue;
-    const url = bare ? node : node.getChild("URL");
+    if (name === "Autolink" && inInlineLabel(node)) continue;
+    // A destination is that link's, not one of its own.
+    if (bare && parent?.name === "Link" && destinationNode(parent)?.from === node.from) continue;
+    const url = bare ? node : destinationNode(node);
     if (!url) return null; // `[text]` alone, or a reference: not followed
     return { from: node.from, to: node.to, ref: { kind: "url", address: destination(state.sliceDoc(url.from, url.to)) } };
   }
@@ -439,7 +445,12 @@ export function widgetLink(view: EditorView, host: FollowHost, root: HTMLElement
     // Set now, so that it is the link's description before it is pointed at.
     const address = readAddress(ref.address);
     if (address.kind === "web") {
-      a.title = addressTooltip(address.href);
+      // A widget is built inside the view's update: a hint that fails costs the hint, never the view.
+      try {
+        a.title = addressTooltip(address.href);
+      } catch {
+        /* no title */
+      }
       a.addEventListener("focus", () => {
         if (keyboardFocus(a)) host.focused(address.href);
       });

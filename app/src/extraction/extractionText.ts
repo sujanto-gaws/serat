@@ -8,13 +8,15 @@ export interface ExtractionCopy {
   key: string;
   text: string;
   detail: string;
+  /** What could not be applied, as the back end reported it (`off` only). Shown in the panel, read by nothing. */
+  reported?: string;
 }
 
-const ROWS: Record<string, Omit<ExtractionCopy, "key">> = {
+const ROWS: Record<string, Omit<ExtractionCopy, "key" | "reported">> = {
   "off,confinement_unavailable": {
-    text: "Extraction off: documents cannot be read safely on this system; cached documents stay searchable",
+    text: "Extraction off: documents cannot be read safely; cached documents stay searchable",
     detail:
-      "Serat reads a document only inside a sandbox, and this system does not provide one. Your notes and files are not changed. You can keep editing.",
+      "Serat reads a document only inside a sandbox, and it has none to use here, so it is not reading new documents. Your documents stay listed in Files and are not changed. You can keep editing and searching your notes.",
   },
   "unavailable,workers_missing": {
     text: "Extraction off: the document readers are not installed; cached documents stay searchable",
@@ -38,5 +40,6 @@ const GENERIC = {
 export function describeExtraction(status: ExtractionStatus | null): ExtractionCopy | null {
   if (status === null || status.state === "on") return null;
   const key = `${status.state},${status.reason}`;
-  return { key, ...(Object.hasOwn(ROWS, key) ? ROWS[key] : GENERIC) };
+  const reported = status.state === "off" ? status.detail : undefined;
+  return { key, ...(Object.hasOwn(ROWS, key) ? ROWS[key] : GENERIC), ...(reported?.trim() ? { reported } : {}) };
 }

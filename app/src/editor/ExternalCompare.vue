@@ -7,8 +7,16 @@
   changes the buffer or the file (C-04, NFR-REL-01). Text is rendered by interpolation,
   never as HTML.
 -->
+<script lang="ts">
+/** What the second row says once. `seq` rises with each, so that the same words are spoken again. */
+export interface CompareReport {
+  kind: "shown" | "read-newer" | "read-disk";
+  seq: number;
+}
+</script>
+
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
 
 const props = defineProps<{
   path: string;
@@ -16,16 +24,65 @@ const props = defineProps<{
   disk: string;
   /** True when an overlap is pending: the header then offers Keep mine / Take theirs. */
   resolvable: boolean;
+  /** The file has changed again: the columns stay as they are and the choices are held (#434). */
+  held?: boolean;
+  report?: CompareReport | null;
 }>();
 
 const emit = defineEmits<{
   close: [];
   "keep-mine": [];
   "take-theirs": [];
+  "show-newer": [];
 }>();
 
 const root = ref<HTMLElement | null>(null);
 onMounted(() => root.value?.focus());
+
+const OLDER = "The file changed on disk again. This is the older text.";
+const SAID: Record<CompareReport["kind"], string> = {
+  shown: "Showing the newer text.",
+  "read-newer": "Serat could not read the newer text. Nothing was changed.",
+  "read-disk": "Serat could not read the file on disk. Nothing was changed.",
+};
+/** The words of the live region, which is in the page before it has any. */
+const words = ref("");
+onMounted(() => {
+  if (props.held) words.value = OLDER;
+});
+// Said once: a further change while the row stands leaves the words as they are.
+watch(
+  () => props.held,
+  (held) => {
+    if (held) words.value = OLDER;
+    else if (words.value !== SAID.shown) words.value = "";
+  },
+);
+watch(
+  () => props.report?.seq,
+  async (seq) => {
+    const report = props.report;
+    if (seq === undefined || !report) {
+      words.value = props.held ? OLDER : "";
+      return;
+    }
+    // Focus to the view and not to a choice, so that a stray Enter chooses nothing.
+    if (report.kind === "shown") root.value?.focus();
+    words.value = "";
+    await nextTick();
+    words.value = SAID[report.kind];
+  },
+);
+
+function choose(choice: "keep-mine" | "take-theirs"): void {
+  if (props.held) return;
+  if (choice === "keep-mine") emit("keep-mine");
+  else emit("take-theirs");
+}
+function showNewer(event: MouseEvent): void {
+  if (event.detail > 1) return; // the second press of a double click
+  emit("show-newer");
+}
 
 /** Common-prefix/suffix line trim: the middle is the differing range (inclusive start, exclusive end). */
 function differingRange(a: string[], b: string[]): { a: [number, number]; b: [number, number] } {
@@ -64,11 +121,33 @@ const hot = (side: "a" | "b", i: number): boolean => {
       <strong>{{ path }}</strong>
       <span v-if="identical">The disk version and your buffer are identical.</span>
       <template v-if="resolvable">
-        <button type="button" data-testid="compare-keep-mine" @click="emit('keep-mine')">Keep mine</button>
-        <button type="button" data-testid="compare-take-theirs" @click="emit('take-theirs')">Take theirs</button>
+        <button
+          type="button"
+          data-testid="compare-keep-mine"
+          :aria-disabled="held ? 'true' : undefined"
+          :aria-describedby="held ? 'compare-older' : undefined"
+          @click="choose('keep-mine')"
+        >
+          Keep mine
+        </button>
+        <button
+          type="button"
+          data-testid="compare-take-theirs"
+          :aria-disabled="held ? 'true' : undefined"
+          :aria-describedby="held ? 'compare-older' : undefined"
+          @click="choose('take-theirs')"
+        >
+          Take theirs
+        </button>
       </template>
       <button type="button" data-testid="compare-close" @click="emit('close')">Back to editor (Esc)</button>
     </header>
+    <!-- Under the header's buttons, so that none of them moves when the row comes or goes. -->
+    <div class="serat-compare-stale" :class="{ shown: held || (words !== '' && words !== SAID.shown) }">
+      <span role="status" data-testid="compare-status" :class="{ 'sr-only': words === SAID.shown }">{{ words }}</span>
+      <span id="compare-older" hidden>{{ OLDER }}</span>
+      <button v-if="held" type="button" data-testid="compare-show-newer" @click="showNewer">Show newer text</button>
+    </div>
     <div class="serat-compare-columns">
       <section class="serat-compare-col" aria-label="On disk" data-testid="compare-disk">
         <h3>On disk</h3>
@@ -98,6 +177,22 @@ const hot = (side: "a" | "b", i: number): boolean => {
   outline-offset: -2px;
 }
 .serat-compare-header {
+  display: flex;
+  gap: 0.5em;
+  align-items: center;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--serat-border-hairline);
+}
+.serat-compare-header button[aria-disabled="true"] {
+  color: var(--serat-text-tertiary);
+  cursor: default;
+}
+.serat-compare-header button[aria-disabled="true"]:hover,
+.serat-compare-header button[aria-disabled="true"]:focus-visible {
+  color: var(--serat-text-secondary);
+  background: var(--serat-surface-selected);
+}
+.serat-compare-stale.shown {
   display: flex;
   gap: 0.5em;
   align-items: center;

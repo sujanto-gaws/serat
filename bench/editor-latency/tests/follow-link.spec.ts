@@ -285,3 +285,19 @@ test("inline formatting is drawn in a table cell", async ({ page }) => {
   await expect(cell.locator("code")).not.toHaveCSS("font-family", plain);
   await expect(cell.locator("mark")).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
 });
+
+// Task #457: an address in a link's label is its text, not syntax to hide, and the link goes to its destination.
+test("a link labelled with an address is drawn and opens its destination", async ({ page }) => {
+  await page.evaluate(() => {
+    const view = (document.querySelector(".cm-editor-host")!.shadowRoot!.querySelector(".cm-content") as any).cmTile.root.view;
+    const insert = "para [www.para.example](https://dest.example/p) end\n\n- [www.list.example](https://dest.example/l)\n\n## [www.head.example](https://dest.example/h)\n\nrest\n\n";
+    view.dispatch({ changes: { from: view.state.doc.line(3).from, insert }, selection: { anchor: 0 } });
+  });
+  for (const [name, address] of [["para", "p"], ["list", "l"], ["head", "h"]]) {
+    const label = page.locator(".cm-line .serat-url", { hasText: `www.${name}.example` });
+    await expect(label).toBeVisible();
+    await expect(page.locator(".cm-line", { hasText: `www.${name}.example` })).not.toContainText("dest.example");
+    await label.click();
+    await expect.poll(async () => (await page.evaluate(() => (window as any).__opened as string[])).at(-1)).toBe(`https://dest.example/${address}`);
+  }
+});

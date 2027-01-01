@@ -37,6 +37,7 @@ const ipc = {
   readFile: vi.fn(),
   writeFile: vi.fn(),
   onExternalChange: vi.fn().mockResolvedValue(() => undefined),
+  onClosingCancelled: vi.fn().mockResolvedValue(() => undefined),
   onClosing: vi.fn().mockResolvedValue(() => undefined),
   flushAck: vi.fn().mockResolvedValue(undefined),
 } as unknown as EditorIpcAdapter;

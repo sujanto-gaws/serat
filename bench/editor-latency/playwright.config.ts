@@ -44,14 +44,16 @@ export default defineConfig({
     // control skips the subject tests. `--no-deps` skips the controls; never use it for a gated run (`-g` does not bypass them).
     { name: "subject", testMatch: /nfr-prf-02-subject\.spec\.ts/, dependencies: ["controls"], use: chromiumUse },
     // Task #61: the other §9.3 scenarios and the CRLF / BOM+CRLF fixture variants. Report only; same controls gate.
-    // Task #290: the fenced sq block widget's draw cost runs in the same step, on the same terms.
-    { name: "scenarios", testMatch: /nfr-prf-02-(scenarios|sq-widget)\.spec\.ts/, dependencies: ["controls"], use: chromiumUse },
+    // Task #290: the fenced sq block widget's draw cost runs in the same step, on the same terms. So does a formatted
+    // table's (#448).
+    { name: "scenarios", testMatch: /nfr-prf-02-(scenarios|sq-widget|table-widget)\.spec\.ts/, dependencies: ["controls"], use: chromiumUse },
     // Task #61: the real-IPC arm (needs the editor_ipc_bridge example binary). Report only.
     { name: "real-ipc", testMatch: /nfr-prf-02-real-ipc\.spec\.ts/, dependencies: ["controls"], use: chromiumUse },
     // Task #369: theme-switch cost and the first frame's ground colour, about 30 s. Report only.
     { name: "theme", testMatch: /theme-cost\.spec\.ts/, use: chromiumUse },
     // Task #410: the crowded status strip's layout, on the committed bundle. Gates (ci.yml job strip-layout).
-    { name: "strip", testMatch: /strip-layout\.spec\.ts/, use: chromiumUse },
+    // Task #370: the type warning bar's layout runs with it, so that the same CI job holds it.
+    { name: "strip", testMatch: /(strip-layout|type-warnings)\.spec\.ts/, use: chromiumUse },
     // Tasks #439, #440: following a link with real mouse gestures, on the committed bundle. No timing is asserted.
     // Gates (ci.yml job strip-layout).
     { name: "follow", testMatch: /follow-link\.spec\.ts/, use: chromiumUse },

@@ -3,12 +3,15 @@
   ADR-0024 Amendment 3). One quiet status-strip fact, absent for `on` or an absent field. It is a disclosure:
   the panel holds the whole line (the strip may ellipsise it), the description, and a dismissal that lasts
   until Serat closes and only for that reason. Announced once, politely, when the fact appears or changes.
+  What the back end reported (#386, Amendment 9 §5) is in the panel alone, as plain text: never in the line,
+  the tooltip, the description or the announcement.
 -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 
 import { describeExtraction } from "@/extraction/extractionText";
 import type { ExtractionStatus } from "@/ipc/generated/ExtractionStatus";
+import { escapeProse } from "@/refused/refusedText";
 import { usePanelPlacement } from "@/strip/panelPlacement";
 
 /** `IndexStatus.extraction`; `null` = absent (not started yet, or no vault open). */
@@ -91,6 +94,11 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", onPointerDown,
       <div v-show="open" ref="panel" id="extraction-panel" class="extraction-panel strip-panel" data-testid="extraction-panel">
         <p>{{ shown.text }}</p>
         <p class="extraction-secondary">{{ shown.detail }}</p>
+        <div v-if="shown.reported" role="group" aria-labelledby="extraction-reported-title" data-testid="extraction-reported">
+          <p id="extraction-reported-title">What was reported</p>
+          <p class="extraction-reported-text"><bdi>{{ escapeProse(shown.reported) }}</bdi></p>
+          <p class="extraction-secondary">Serat checks again when you open the vault.</p>
+        </div>
         <button type="button" class="extraction-dismiss" data-testid="extraction-dismiss" @click="dismiss">
           Hide until Serat closes
         </button>
@@ -139,6 +147,9 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", onPointerDown,
 }
 .extraction-panel {
   width: min(440px, 90vw);
+  /* Never taller than the window above the 30px strip and the 6px gap. */
+  max-height: calc(100vh - 36px);
+  overflow: auto;
   padding: 10px 12px;
   background: var(--serat-surface-overlay);
   color: var(--serat-text-primary);
@@ -151,6 +162,11 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", onPointerDown,
 }
 .extraction-secondary {
   color: var(--serat-text-secondary);
+}
+.extraction-panel .extraction-reported-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
 }
 .extraction-dismiss {
   min-height: 24px;

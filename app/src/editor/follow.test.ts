@@ -273,13 +273,13 @@ describe("web and email links (#440; FR-EDT-02)", () => {
     expect(view().state.selection.main.head).toBe(0);
   });
 
-  it("in a table cell: links with no real address in the page, a note link and code left as written", async () => {
+  it("in a table cell: links with no real address in the page, a note link by its label and code as code", async () => {
     const cell = view().contentDOM.querySelector("td") as HTMLElement;
     const links = [...cell.querySelectorAll("a")];
-    expect(links.map((a) => a.textContent)).toEqual(["cell", "https://a.example/5"]);
+    expect(links.map((a) => a.textContent)).toEqual(["cell", "https://a.example/5", "n"]);
     expect(links.every((a) => a.getAttribute("href") === "#")).toBe(true);
     expect(links[0].title).toBe("Opens in your browser: https://a.example/4");
-    expect(cell.textContent).toContain("[n](note.md)");
+    expect(cell.textContent).not.toContain("note.md"); // v1.35
     await click(links[0]);
     expect(addresses()).toEqual(["https://a.example/4"]);
   });
@@ -435,4 +435,67 @@ it("a repeating key is forgotten on blur: the command run next, from the palette
   view().contentDOM.dispatchEvent(new FocusEvent("blur")); // the key came up in another window
   await run();
   expect(followed()).toEqual(["Alpha"]);
+});
+
+it("draws a table whose mail link has a domain outside the BMP", async () => {
+  await api().loadNote("x\n\n| a |\n|---|\n| [write](mailto:a@\u{1F600}/x.com) |\n", "emoji.md", "h6");
+  await settle();
+  expect((view().contentDOM.querySelector("td a") as HTMLElement).title).toBe("Opens in your mail app\nTo: a@%F0%9F%98%80/x.com");
+});
+
+describe("a link whose label holds an address goes to its destination", () => {
+  const NOTE = [
+    "start",
+    "[www.shown.example](https://dest.example/page)",
+    "[see https://inner.example/x now](https://outer.example/)",
+    "[see https://alone.example/ here]",
+    "[*see www.a.example*](https://b.example/3)",
+    "[~~a@x.example~~](https://b.example/4) [**<https://inner.example/y>**](https://b.example/5)",
+    "[www.empty.example]()",
+    "",
+    "| a |",
+    "|---|",
+    "| [www.shown.example](https://dest.example/page) |",
+    "| [see https://inner.example/x now](https://outer.example/) |",
+    "| [see https://alone.example/ here] |",
+  ].join("\n");
+  const addresses = () => (wrapper.emitted("external-link-click") ?? []).map((e) => (e as string[])[0]);
+
+  beforeEach(async () => {
+    await api().loadNote(NOTE, "labels.md", "h7");
+    await settle();
+  });
+
+  it("in the text, wherever in the label it is clicked", async () => {
+    for (const part of ["www.shown", "inner.example/x", "alone.example", "www.a.example", "a@x.example", "inner.example/y", "www.empty"]) {
+      const el = [...view().contentDOM.querySelectorAll(".cm-line .serat-url")].find((e) => (e as Element).textContent?.includes(part));
+      await click(el as Element);
+    }
+    // Inside bold, italics or strikethrough too; and `[..]()` goes nowhere, as in the preview.
+    expect(addresses()).toEqual([
+      "https://dest.example/page",
+      "https://outer.example/",
+      "https://alone.example/",
+      "https://b.example/3",
+      "https://b.example/4",
+      "https://b.example/5",
+    ]);
+  });
+
+  it("in a table", async () => {
+    const links = [...view().contentDOM.querySelectorAll("td a")] as HTMLAnchorElement[];
+    expect(links.map((a) => a.textContent)).toEqual(["www.shown.example", "see https://inner.example/x now", "https://alone.example/"]);
+    for (const a of links) await click(a);
+    expect(addresses()).toEqual(["https://dest.example/page", "https://outer.example/", "https://alone.example/"]);
+  });
+
+  it("is drawn with its label, in a paragraph, a list and a heading (#457)", async () => {
+    await api().loadNote("x\n\npara [www.shown.example](https://dest.example/page) end\n\n- [www.a.example](https://b.example/)\n\n## [www.h.example](https://c.example/)", "p.md", "h8");
+    await settle();
+    const lines = [...view().contentDOM.querySelectorAll(".cm-line")].map((l) => (l as Element).textContent);
+    expect(lines).toContain("para www.shown.example end");
+    expect(lines.filter((l) => l?.includes("dest.example") || l?.includes("b.example") || l?.includes("c.example"))).toEqual([]);
+    expect(lines.some((l) => l?.endsWith("www.a.example"))).toBe(true);
+    expect(lines.some((l) => l?.endsWith("www.h.example"))).toBe(true);
+  });
 });
