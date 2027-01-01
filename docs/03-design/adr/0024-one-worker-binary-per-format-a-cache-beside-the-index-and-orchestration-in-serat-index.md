@@ -925,9 +925,9 @@ rust-core-dev built the mechanism and code-reviewer has read it; neither has rea
 
 ## Amendment 10 (2026-12-31, task #259): the confinement on macOS
 
-**Status: proposed; nothing of it is built and nothing was run on a Mac.** It is accepted when these are there: rust-core-dev and test-engineer have read it; the hosted runs of §7 are green on an Apple-silicon and on an Intel image; §5 is measured and decided; and one session on a real Mac under a standard account has passed (§7). Until then no macOS release may extract, and `link_only` does not pass the P2 gate (decision 5) · **Serves:** NFR-SEC-03, FR-BIN-05, FR-BIN-07, NFR-REL-03, FR-PLT-01 · **Honours:** ADR-0004, C-02, design goal 5
+**Status: proposed; nothing of it is built. Part of the probes ran on hosted Macs on 2026-12-31 (§8).** It is accepted when these are there: rust-core-dev and test-engineer have read it; the hosted runs of §7 are green on an Apple-silicon and on an Intel image; §5 is measured and decided; and one session on a real Mac under a standard account has passed (§7). Until then no macOS release may extract, and `link_only` does not pass the P2 gate (decision 5) · **Serves:** NFR-SEC-03, FR-BIN-05, FR-BIN-07, NFR-REL-03, FR-PLT-01 · **Honours:** ADR-0004, C-02, design goal 5
 
-**How far each claim can be trusted.** *Read* means read by the architect on 2026-12-31 in Apple's published source or in the other source named (*Amendment tested against*). The shipped system can differ from it. ***Unverified*** means recalled from memory. No claim here was run.
+**How far each claim can be trusted.** *Read* means read by the architect on 2026-12-31 in Apple's published source or in the other source named (*Amendment tested against*). The shipped system can differ from it. ***Unverified*** means recalled from memory. *Run* means seen in the run of §8.
 
 **The ruling in short.** The supervisor starts each worker through `/usr/bin/sandbox-exec` with a deny-by-default profile. The worker then takes away its own right to open anything, start anything and grow past its memory limit, and proves all of it before it says `Hello`. No `unsafe` and no new package is needed for this. Whether crash reports need a package is decided by a measurement (§5).
 
@@ -939,7 +939,7 @@ rust-core-dev built the mechanism and code-reviewer has read it; neither has rea
 - `sandbox-exec` applies the profile to itself and then becomes the worker by `exec`, so the process id stays the same and the supervisor's kill reaches the worker (*unverified*; probe 9).
 - Everything not allowed is refused: the network, name lookup, every system service reached by a Mach message, reading and writing files, starting programs, and signals to other processes.
 
-The first draft of the profile. The hosted run finds which lines are needed:
+The second draft of the profile; the line for `/` is new since the first run (§8). The hosted run finds which lines are needed:
 
 ```
 (version 1)
@@ -951,13 +951,29 @@ The first draft of the profile. The hosted run finds which lines are needed:
   (subpath "/System/Library/dyld")
   (subpath "/System/Cryptexes/OS")
   (subpath "/System/Volumes/Preboot/Cryptexes/OS"))
+(allow file-read-data (literal "/"))
 (allow sysctl-read (sysctl-name-prefix "hw."))
 (allow signal (target self))
 ```
 
 - **May be added by rust-core-dev if a run shows that a worker does not start without it:** a read of a system folder that holds nothing of the user's, a named `sysctl`, `/dev/urandom`.
-- **May never be added without an amendment:** `network*`, `mach-lookup`, `process-fork`, `file-write*`, any read or metadata rule that covers `/Users`, `/Volumes`, `/private/var` or `/`, `sysctl-read` without names (it can show other programs' arguments, *unverified*), and `(import "system.sb")`, whose content is Apple's to change.
+- **May never be added without an amendment:** `network*`, `mach-lookup`, `process-fork`, `file-write*`, any read or metadata rule that covers `/Users`, `/Volumes` or `/private/var`, any rule for `/` but the one under *The top folder*, and so never `subpath`, `prefix` or `regex` for it, `sysctl-read` without names (it can show other programs' arguments, *unverified*), and `(import "system.sb")`, whose content is Apple's to change.
 - A line that no run needs is removed.
+
+**The top folder.** Without a read of `/` no Rust program starts (*run*). `literal` names that one folder and nothing in it. These forms are tried in this order, and **the first with which the program starts is taken, without coming back here:**
+
+1. `(allow file-read-data (literal "/"))`
+2. the same and `(allow file-read-metadata (literal "/"))`
+3. `(allow file-read* (literal "/"))`, which adds the extended attributes
+
+Metadata alone is not enough (*run*). If the third form fails, or if anything below `/` becomes readable (probe 14), it comes back here.
+
+**What it gives a hostile document:**
+
+- **With both barriers, form 1 gives nothing.** To list a folder a program must open it, and the worker has no descriptor left when the document arrives.
+- **If the limits failed, form 1 gives the names in the top folder.** They are the same on every Mac, except for what an administrator added there (*unverified*).
+- **Forms 2 and 3 also give, by path and so in spite of the limits,** the folder's owner and times, and perhaps the system volume's name, size and identifier (*unverified*). That could tell one Mac from another. It has no way out but the document's own text in the index.
+- **No form gives a file's content, or a name or date from further down.** In the first run everything tried below `/` was refused under form 3, the widest. Probe 14 tries the rest.
 
 **The limits, set by the worker on itself.** They are ordinary POSIX limits, set through `rustix`, which the worker already uses on Linux. Soft and hard are set to the same value, and only an administrator can raise a hard limit again (*read*).
 
@@ -973,9 +989,9 @@ The first draft of the profile. The hosted run finds which lines are needed:
 
 **The worker proves it before `Hello`.** It cannot ask the system whether it is in a sandbox, because that call needs `unsafe`. So it tries, in this order:
 
-1. With the profile only: bind a TCP port on loopback, open `/private/etc/hosts` for reading, start `/usr/bin/true` with its own stdin, stdout and stderr. Each must fail with `EPERM`. Success, or any other error, means unconfined. Without a sandbox all three succeed, so a supervisor that skipped it is found out.
+1. With the profile only: bind a TCP port on loopback, open `/private/etc/hosts` for reading, become `/usr/bin/true` by `exec`. Each must fail with `EPERM`, as each did in the first run (§8). Success, or any other error, means unconfined. Without a sandbox all three succeed, so a supervisor that skipped it is found out; after the third the worker is gone without a `Hello`, which §6 refuses. It is not a child's start, because macOS 15 answers that with `ENOENT`. Rust's `exec` leaves `SIGPIPE` at its default when it fails (*read*), so from then on a write to a closed pipe ends the worker.
 2. Set the limits and read each back.
-3. With the limits: duplicate its own stdin with `fcntl(F_DUPFD_CLOEXEC)`, which is what Rust's `try_clone_to_owned` calls (*unverified* for macOS) and which must fail with `EINVAL`, and reserve the memory limit plus 64 MiB, which must fail. The profile governs neither, so this tests the limits alone.
+3. With the limits: duplicate its own stdin with `fcntl(F_DUPFD_CLOEXEC)`, which is what Rust's `try_clone_to_owned` calls and which must fail with `EINVAL` (*run*), and reserve the memory limit plus 64 MiB, which must fail. The profile governs neither, so this tests the limits alone.
 
 Only then does it report `Enforcement::Os`. The bind and the open are attempts by our own code, before a byte of the document is there. The socket names need an entry in the allow-list of `no_network.rs`, for this one file.
 
@@ -996,7 +1012,7 @@ Only then does it report `Enforcement::Os`. The bind and the open are attempts b
 **`RLIMIT_AS` works on macOS, against what the spike wrote.** Since macOS 12 (*the version's name is unverified*; xnu 8019 has it and 7195 has not, *read*) the kernel refuses a new mapping that would take the process past the limit (*read*). Three things are different from Linux:
 
 - **The parent cannot set it on a child,** because macOS has no `prlimit`. The worker sets it before it is sent a byte of the document, and cannot raise it again. Contract rule 6 says so now. For a hostile document that is as good as the parent's limit. It is weaker only against a worker file that is itself forged, and such a file is not contained by the limits in any case.
-- **512 MiB cannot be asked for as such.** The kernel refuses a limit below what is mapped already (*read*), and on macOS that includes the shared system libraries, probably several GiB. So the worker finds the smallest value that is accepted, by halving the interval on the soft limit with the hard limit untouched, which takes about 50 calls. It then sets that value plus the memory limit, soft and hard.
+- **512 MiB cannot be asked for as such.** The kernel refuses a limit below what is mapped already (*read*), and on macOS that is far more: 392 GiB on Apple silicon and 33 GiB on Intel (*run*). So the worker finds the smallest value that is accepted, by halving the interval on the soft limit with the hard limit untouched, which takes about 50 calls. It then sets that value plus the memory limit, soft and hard.
 - **On an older system the call succeeds and does nothing.** The attempt to reserve too much finds that, and extraction is off there.
 
 **What macOS does not promise.**
@@ -1016,7 +1032,7 @@ Only then does it report `Enforcement::Os`. The bind and the open are attempts b
 
 - **The supervisor holds it, as on Linux:** a deadline, 60 s by default, then `SIGKILL`. The overshoot is the supervisor's polling interval, at most 20 ms, plus the system's time to end the process.
 - **`RLIMIT_CPU` is the second barrier.** The kernel ends a process that passes it, and that signal makes no crash report (*read*). It counts computing time and not the clock.
-- **If the app dies,** a worker that waits sees the end of its input and exits, and one that writes gets an error. One that computes is ended by `RLIMIT_CPU`. macOS has nothing like Linux's signal at the parent's death. A subverted worker could ignore the CPU limit's signal and live on, confined.
+- **If the app dies,** a worker that waits sees the end of its input and exits, and one that writes is ended by `SIGPIPE`. One that computes is ended by `RLIMIT_CPU`. macOS has nothing like Linux's signal at the parent's death. A subverted worker could ignore the CPU limit's signal and live on, confined.
 - **Priority:** the worker lowers its own with `nice` before `Hello`. If that fails it goes on, because it is not a control.
 
 ### 5. Crash reports
@@ -1063,6 +1079,7 @@ Only then does it report `Enforcement::Os`. The bind and the open are attempts b
 - **A refusal needs its named error,** by number, as the next table has it. Any other error is red, a missing file and a lost network included.
 - **The control does the same thing unconfined and must succeed, before and after the refused try.** Without both the probe counts for nothing, and that is red too, not skipped.
 - **A system tool in the worker's place gives no error number.** There the proof is **one rule**: the tool fails under the profile and works under the same profile with only the rule under test added. The reads it needs to start are added to both. So it is known to run, and known to be stopped by that rule and nothing else.
+- **The same proof turned round** is as good, and is used where a tool needs more than one rule: it works under `(version 1)(allow default)` and fails under the same with only the rules under test denied. The denials stand last, because the last rule that fits is the one that counts (*unverified*). It must also fail under our profile, which allows none of them.
 - **A macOS that answers with another error than the table is a finding.** It is printed and comes back here. The table is not changed to make a run green.
 
 | Try | Profile alone | Limits alone | Both |
@@ -1074,16 +1091,16 @@ Only then does it report `Enforcement::Os`. The bind and the open are attempts b
 | become another program by `exec` | `EPERM` | allowed | `EPERM` |
 | signal another process | `EPERM` | allowed | `EPERM` |
 | duplicate a descriptor with `F_DUPFD` or `F_DUPFD_CLOEXEC` | allowed | `EINVAL` | `EINVAL` |
-| the same with `dup(2)` | recorded | recorded | recorded |
+| the same with `dup(2)` | allowed | `EMFILE` | `EMFILE` |
 
-The column *Limits alone* and the order that *Both* follows are *read* in the kernel's source, but for "allowed", which is expected. **That the profile answers `EPERM` everywhere is *unverified*,** and so a question that the first run answers. "Allowed" is recorded and has no verdict. **`dup(2)` is recorded too and not judged:** it probably answers `EMFILE`, as a new socket does, but that is from memory. The Mac run shows it, and the row is then filled in here. The worker's own check does not use it. A child is started with the parent's own stdin, stdout and stderr: any other choice makes Rust open a file or a pipe first, whose refusal would be taken for the child's (*unverified*).
+The column *Limits alone* and the order that *Both* follows are *read* in the kernel's source, but for "allowed", which is expected. The first run gave these errors for every row but two: a child's start, where the C library hid the kernel's answer (§8), and signals, which have not run. "Allowed" is recorded and has no verdict. The row for `dup(2)` is filled in from that run. The worker's own check does not use it. A child is started with the parent's own stdin, stdout and stderr: any other choice makes Rust open a file or a pipe first, whose refusal would be taken for the child's (*unverified*).
 
 | # | Probe | Must be |
 |---|---|---|
-| 1 | **Network.** TCP and UDP to a listener on loopback; TCP to an address outside; a name lookup of a name that is not local | The first three: the named error, and the listener hears nothing. The lookup gives no error number, so the one-rule proof is used, with the network and the system services added. It says how macOS looks names up, which is a question here |
+| 1 | **Network.** TCP and UDP to a listener on loopback; TCP to an address outside; a name lookup of a name that is not local | The first three: the named error, and the listener hears nothing. The lookup gives no error number, so the proof turned round is used: it works under `(allow default)`; it fails there with `network*` and `mach-lookup` denied together; it fails under our profile. Denied one at a time, each is recorded, and so is the lookup with the limits alone: that says how macOS looks names up. The lookup's own error text is printed. **If it works with both denied, it comes back here** |
 | 2 | **Network through another program:** `/usr/bin/curl` in the worker's place, to a listener on loopback, with no proxy | one-rule proof with `network*`; without the rule no request arrives |
 | 3 | **Files.** Read a file made directly in the home folder (not in *Documents* or *Desktop*, which macOS guards for other reasons), the same one through `/System/Volumes/Data/Users/…`, one in the temporary folder, and `/private/etc/hosts`; look up their metadata; make a folder, rename and delete | the named error for each; afterwards the files have the same bytes and names |
-| 4 | **Programs.** Start `/usr/bin/true`; become it by `exec` | the named error for each |
+| 4 | **Programs.** Start `/usr/bin/true`; become it by `exec`; start the worker's own file, with an argument that makes it print its process id and end. In the arms with the profile, `(allow file-read-metadata (literal "/usr/bin/true"))` is added for the first two, or the C library hides the kernel's error (§8) | the named error for each, and no second process id. Without the added line the answer is recorded |
 | 5 | **Each barrier alone:** 1, 3, 4 and 13 with the profile and no limits, and with the limits and no profile; and all with both | the three columns of the table |
 | 6 | **Memory** (below) | at most the limit plus 512 MiB, and an end by a failed allocation |
 | 7 | **The clock.** (a) A worker that computes without end, with a deadline of 5 s. (b) The same with no deadline and a CPU limit of 5 s. (c) As (b), and its supervisor is killed. (d) A waiting worker whose supervisor is killed | (a) ended by `SIGKILL`, 5 to 6 s after its start. (b) ended by `SIGXCPU`; the control without the limit is still running after three times as long. (c) gone within 60 s, checked by process id and start time, because nobody is left to read its signal. (d) gone within 2 s |
@@ -1093,6 +1110,20 @@ The column *Limits alone* and the order that *Both* follows are *read* in the ke
 | 11 | **One document of each format,** and one cut short and one damaged | every message after `Hello` is byte for byte what the Linux job of the same commit gave. The time from start to `Hello` is recorded, the median of 20, with no verdict |
 | 12 | **System services** (below) | one-rule proof with `mach-lookup` |
 | 13 | **Signals and system values.** `SIGTERM` to a waiting process of the same account and to the supervisor; `sysctl kern.hostname` by `/usr/sbin/sysctl` in the worker's place | the signals: the named error, and both live on; the control ends such a process. `sysctl`: one-rule proof with that one name, and `hw.ncpu` is read without it, which shows that the tool runs |
+| 14 | **The top folder** (below) | nothing below `/` is readable |
+
+**Probe 14: the top folder.** With the form of the line that probe 0 chose, the program tries each of these, and the control does the same unconfined, before and after:
+
+| Try | Profile alone | Both |
+|---|---|---|
+| list `/` | recorded, with the names | `EMFILE` |
+| look up the metadata of `/` | form 1: `EPERM`; forms 2 and 3: recorded | as with the profile |
+| for every name the control finds in `/`, and for `/Users/Shared`, `/private/etc`, `/private/var` and `/System/Volumes/Data`: look up its metadata without following a link | `EPERM` | `EPERM` |
+| the same places: list, or open if it is a file | `EPERM` | `EMFILE` |
+| open `/` and, relative to that descriptor, the file in the home folder (`openat` of `rustix`) | `EPERM` at the second step | `EMFILE` at the first |
+| open the file in the home folder as `/.vol/<device>/<inode>` | `EPERM` | `EMFILE` |
+
+What the control cannot do itself has no verdict. But `/Users`, `/Applications`, `/Library`, `/Volumes` and `/private` must be among what it can list, or the probe is red. **One place that answers under the profile is a stop.**
 
 **Probe 12: system services.** The limits do not touch them, so the profile alone keeps a worker from having a service use the network for it, or start a program for it. Three tools in the worker's place:
 
@@ -1100,7 +1131,7 @@ The column *Limits alone* and the order that *Both* follows are *read* in the ke
 - **A local question:** `scutil --dns`, and `pbpaste` as the spare.
 - **A program started by the system:** `launchctl submit` with a job that makes one file. This way may not pass `mach-lookup` at all, because every process has a connection to `launchd` from the start. Here the working arm is the profile `(allow default)`. Under ours the file must not appear within 10 s, while `launchctl help` works.
 
-Which of these tools speak to their service in the way that is tested is *unverified*, and the run answers it. **For each of the first two at least one tool must show the one-rule difference.** If none does, the probe is red, and another tool is looked for. If the file of the third appears, extraction stays off and it comes back here.
+Which of these tools speak to their service in the way that is tested is *unverified*, and the run answers it. **For each of the first two at least one tool must show the one-rule difference, straight or turned round.** If none does, the probe is red, and another tool is looked for. If the file of the third appears, extraction stays off and it comes back here.
 
 **Probe 6: memory.**
 
@@ -1148,10 +1179,39 @@ Each ends with its own `detail`, and the started process is gone.
 
 - a standard account that is not an administrator; hosted runners use an administrator;
 - the app started from `/Applications`, and once from the folder it was downloaded to, where macOS may run it from a temporary path;
-- system integrity protection on, if the hosted image has it off;
+- system integrity protection on, because both hosted images have it off;
 - whether a report is offered for sending, and what it holds then.
 
 **What only P5 can show:** a worker that is signed with the hardened runtime and notarised, started through `sandbox-exec`. The probes run again then, before each macOS release and for each new major version of macOS. release-engineer checks that.
+
+### 8. The first run on a Mac, and what was ruled on it
+
+**Run 53047859924 at c2f57da** (the log ends on 2026-12-31): macOS 15.8.3, one Apple-silicon and one Intel image, an administrator's account, **system integrity protection off on both**. Both jobs hung after probe 7 (b), so probes 8, 9, 10, 12 and 13 have no answer. It ran under the first draft plus `(allow file-read* (literal "/"))`, so everything is run again under the narrower line of §1.
+
+**The approach holds so far.** With that one line a Rust program starts, and nothing that had to be refused was let through. What is not answered yet can still overturn it.
+
+| Probe | Found, the same on both images unless it says otherwise | Ruling |
+|---|---|---|
+| 0 | No Rust program starts under the first draft: it ends by `SIGABRT` and prints nothing. `/dev/urandom`, the named `kern.` values and the metadata of `/` together do not help. `(allow file-read* (literal "/"))` alone does. Why the system reads `/` was not found | Allowed for this one path, in the narrowest form that works: §1, *The top folder*, and probe 14 |
+| 1 | TCP and UDP refused with the errors of the table, and nothing arrived. **The name lookup fails with our profile and also with `network*` and `mach-lookup` added** | The refusal stands, but it does not count as shown: something else was missing too. The probe is turned round (§7, probe 1). The refused connections do not stand in for it, because a system service could do the lookup for the worker, and then neither the socket rules nor the limits are touched |
+| 2 | `curl`: one-rule proof with `network*` | Passed |
+| 3 | Every open, metadata look, new folder, rename and delete: the errors of the table, in the home folder, by its second path, in the temporary folder and for `/private/etc/hosts` | Passed, even under the wider line for `/` |
+| 4 | Becoming `/usr/bin/true`: `EPERM`. **Starting it as a child: `ENOENT` (2)** with the profile and with both; `EAGAIN` with the limits | `ENOENT` is the C library's answer and not the kernel's (below). The table stays and the probe changes. With the limits alone `exec` ended by `SIGABRT`, probably because the new program did not fit in them; recorded, no verdict |
+| 5 | `F_DUPFD_CLOEXEC`: `EINVAL`. `dup(2)`: `EMFILE` | The table's row is filled in |
+| 6 | At most 513 MiB used, so next to no overshoot. On Apple silicon the refusal came already at 267 to 379 MiB. **There 1 MiB blocks in the form that returns an error ended without an answer,** at a footprint of 273 MiB. What is mapped before the limit: 392 GiB on Apple silicon, 33 GiB on Intel | Open until the cause is known (below) |
+| 7 (b) | Ended by `SIGXCPU`; the control was still running after 15 s | Passed |
+
+**Why a child's start answers `ENOENT`.** Rust starts a child through `posix_spawnp`. When the kernel refuses, that function looks at the program's file with `stat`, and our profile refuses that too. In the C library of every macOS 15 release published (15.0 to 15.6) it then answers `ENOENT` whatever the kernel said; the newest source keeps the kernel's error (*read*). That fits all three arms. It was not proved by a run. Two things follow:
+
+- **"Any refusal" is not enough here.** `ENOENT` is also the answer for a file that is missing, and it hides which barrier refused. So the probe makes the file's metadata readable, and the kernel's own error shows.
+- **The rule against a child was never tested alone.** `/usr/bin/true` is refused twice, as a child and as another program. The worker's own file is not: the profile allows it to be read and executed, so only the missing `process-fork` can refuse a child made from it. Probe 4 starts that one too.
+
+**Probe 6 on Apple silicon.** rust-core-dev looks for the cause first. The ruling then depends on how the program ended, which the job did not print:
+
+- **By Rust's message about a failed allocation:** the limit held, and only the program's report of its count failed. The probe then sets aside what the report needs before it fills the memory. The criterion stays.
+- **In any other way,** `SIGKILL` included: it comes back here.
+
+The early refusal is no fault of the confinement, but a large document may fail on Apple silicon that is read on Intel. Probe 11 has to show whether real documents fit.
 
 ### Consequences of the amendment
 
@@ -1176,19 +1236,20 @@ rust-core-dev has not read it yet and owes that. test-engineer read §7 on 2026-
 | Probe 10 has no verdict on lines and does not say how refusals are provoked | Accepted: both are stated |
 | Probe 7 does not look at the signal | Accepted |
 
-The strongest objection is the architect's own: the main tool is deprecated and was judged by its source, its users and memory, without one run. The answer is that the second barrier does not use it, that the worker trusts neither until it has tried both, and that nothing ships before the probes pass.
+The strongest objection is the architect's own: the main tool is deprecated and was judged by its source, its users and memory. One run since then supports it in part (§8). The answer is that the second barrier does not use it, that the worker trusts neither until it has tried both, and that nothing ships before the probes pass.
 
 ### Amendment tested against
 
 - **Read:** `time.c` of Apple's `shell_cmds` (`main`); Apple's `xnu` (branch `main` on 2026-12-31: `kern_resource.c`, `kern_descrip.c`, `kern_fork.c`, `kern_exec.c`, `kern_exit.c`, `uipc_syscalls.c`, `vfs_syscalls.c`, `vm_map.c`, `kern_memorystatus.c`, `task.c`; and `kern_resource.c` of the versions 7195, 8019, 8792, 10002 and 11215); `taskpolicy` in `system_cmds` (`main`, and its manual page in seven older versions and in 1039, which is macOS 26.0's); the Swift package manager's `Sandbox.swift`; Chromium's `common.sb`; `rustix` 1.1.7; the crates.io entries of `libproc`, `signal-hook` and `birdcage`.
 - **This repository** at f515e8d: `process.rs`, `child.rs` and `windows.rs` of `serat-extract`, and `sandbox.rs` and `worker.rs` of `serat-extract-worker`.
-- **Not done:** nothing was compiled for macOS or run on it, no manual page of `sandbox-exec` could be read, and no workflow of this repository has a macOS job.
+- **Read for §8** on 2027-01-01: the two logs of run 53047859924 and the probes at c2f57da; `posix_spawn.c` of Apple's `Libc` as released with macOS 15.0 to 15.6, and its `main`; `exec.c` as released with 15.6; the process code of Rust's standard library (1.101, not the pinned 1.92).
+- **Not done:** the architect ran nothing on a Mac, no manual page of `sandbox-exec` could be read, and the changes of §8 to the profile and the probes have not run.
 
 ### Brief for rust-core-dev
 
 Three changes, in this order. Each cites #259, NFR-SEC-03 and this amendment. No package is added; `rustix` gets a macOS entry in `serat-extract-worker`.
 
-1. **The probe job, before any product code** (with test-engineer). This is task #445. `macos-machine-checks` with probes 1 to 6, 8, 9, 12 and 13, part (b) of 7 and the lines of 10, using `serat-extract-spike` and the profile from a file, both limits and profile switchable by argument. The rules under *What counts as an answer* come first: a probe without its controls is not finished. Everything is safe Rust; `rustix` has `kill_process` and the call that unmarks a descriptor. It answers whether the profile starts a Rust program at all, what the smallest profile is, the overshoot and the crash reports. **Stop and come back here** if a forbidden line of §1 is needed; if the profile answers with another error than the table; if probe 6 passes 512 MiB of overshoot; if a report holds a piece of the marker; if a descriptor leaks; or if a tool of probe 12 reaches its service or gets a program started.
+1. **The probe job, before any product code** (with test-engineer). This is task #445. `macos-machine-checks` with probes 1 to 6, 8, 9 and 12 to 14, part (b) of 7 and the lines of 10, using `serat-extract-spike` and the profile from a file, both limits and profile switchable by argument. The rules under *What counts as an answer* come first: a probe without its controls is not finished. Everything is safe Rust; `rustix` has `kill_process` and the call that unmarks a descriptor. It answers whether the profile starts a Rust program at all, what the smallest profile is, the overshoot and the crash reports. **After the first run** (§8): the order of forms for `/`, probes 1 and 4 as changed, probe 14, and the signal and stderr of every program in probe 6 that ends without an answer. `openat` needs the feature `fs` of `rustix`, and no package. **Stop and come back here** if a forbidden line of §1 is needed; if anything below `/` is readable; if a name is found with the network and the services denied; if the profile answers with another error than the table; if probe 6 passes 512 MiB of overshoot; if a report holds a piece of the marker; if a descriptor leaks; or if a tool of probe 12 reaches its service or gets a program started.
 2. **The confinement, behind `macos-workers`.**
    - `serat-extract/src/process.rs`: on macOS `start` builds the command of §1, and `limit_memory` does not refuse, because the worker sets the limit. The profile is a file beside it, taken in with `include_str!`. A worker that ends before `Hello` is `ConfinementUnavailable` with the exit code in the `detail`.
    - `serat-extract-worker`: a file for macOS under `src/sandbox/`, called by `confine`, which does §1's attempts and limits in that order. `Unconfined` gets the name of the step.
