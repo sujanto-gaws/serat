@@ -2263,9 +2263,9 @@ impl AppState {
         ))
     }
 
-    /// `resolve_links`. FR-EDT-03, NFR-CMP-01. One batch, one answer per target, in
-    /// request order. Never waits for the index: before `Ready` it answers from the
-    /// tree (`via: Tree`).
+    /// `resolve_links`. FR-EDT-02, FR-EDT-03, NFR-CMP-01. One batch: an answer for each
+    /// target and then for each address, in request order, up to the command's limit.
+    /// Never waits for the index: before `Ready` it answers from the tree (`via: Tree`).
     ///
     /// # Errors
     ///
@@ -9150,7 +9150,6 @@ mod tests {
                 })
                 .expect("resolve_links")
         };
-        // A target is cut at `#`; an address decodes `%23` into the name.
         let answers = ask(
             vec!["serat".into(), "gone".into()],
             vec!["./serat.md".into(), "../../x.png".into()],

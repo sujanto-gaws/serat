@@ -2670,8 +2670,14 @@ pub struct ResolveLinksArgs {
     ///
     /// Their answers follow those for `targets`, in order: `target` is the address as
     /// sent, and `subpath_found` is `None`. An address outside the vault, one that names
-    /// nothing and a miss all have `path: None`. The limit of 1,000 is for both lists
-    /// together, the targets first.
+    /// nothing and a miss all have `path: None`. One over 4,096 bytes names nothing, so it
+    /// need not be sent.
+    ///
+    /// The limit of 1,000 is for both lists together, the targets first. An address past it
+    /// has **no entry** in the answer: send the rest in another call.
+    ///
+    /// Before the index is `Ready`, `path: None` with `via: Tree` means "not known yet",
+    /// not "no such file": the tree has no attachments.
     #[serde(default)]
     #[ts(optional, as = "Option<Vec<String>>")]
     pub addresses: Vec<String>,
