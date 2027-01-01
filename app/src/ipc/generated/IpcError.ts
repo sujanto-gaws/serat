@@ -47,7 +47,7 @@ path: string, } | { "kind": "not_local",
 /**
  * Vault-relative path.
  */
-path: string, } | { "kind": "not_found", 
+path: string, } | { "kind": "vault_not_closed" } | { "kind": "not_found", 
 /**
  * Vault-relative path.
  */

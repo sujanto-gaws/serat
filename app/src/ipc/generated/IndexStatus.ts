@@ -96,4 +96,12 @@ unread_notes?: number,
  * started, which is after the index is `Ready` and caught up, and with no vault
  * open. Text already cached stays searchable in every state.
  */
-extraction?: ExtractionStatus, };
+extraction?: ExtractionStatus, 
+/**
+ * The open vault's root, in `VaultOpened::root`'s form. Filled in the answer of the
+ * `index_status` command only, never in the event (task #391): a page that was
+ * reloaded learns from it which vault is open. Absent with no vault open.
+ * `serat-app` also sends the status once more right after it has installed a
+ * vault, so there is always an event after which the command names it.
+ */
+root?: string, };
