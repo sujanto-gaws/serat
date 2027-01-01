@@ -165,13 +165,17 @@ impl Extraction {
                 reason: ExtractionReason::StartFailed,
             });
         };
+        let vault = Arc::clone(&self.vault);
         let extractor = match Extractor::new(
             self.workers.clone(),
             index_dir.clone(),
             Arc::clone(&self.vault) as Arc<dyn serat_core::AssetLocator>,
             Limits::default(),
         ) {
-            Ok(extractor) => Arc::new(extractor),
+            Ok(extractor) => Arc::new(
+                // Task #399: the cache makes no `.serat/` in an empty mount point.
+                extractor.confirm_folders_with(move || vault.check_folder_and_witness("")),
+            ),
             Err(err) => return failed(&err),
         };
         // Published before the queue runs, so that an `off` it finds is not overwritten.

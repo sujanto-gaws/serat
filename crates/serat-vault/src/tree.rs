@@ -103,9 +103,9 @@ impl Vault {
     /// has vanished (a rename racing the walk) nothing is listed and that is not an
     /// error: the event that renamed it is on its way to the stream.
     ///
-    /// [`VaultError::VaultFolder`] if the folder is lost when the walk ends, or when a
-    /// part of it cannot be read, whatever `on_dir` has been given by then: such a walk
-    /// feeds no catch-up.
+    /// [`VaultError::VaultFolder`] if the folder is lost before the walk starts, and
+    /// then `on_dir` is given nothing, or when the walk ends, or when a part of it cannot
+    /// be read, whatever `on_dir` has been given by then: such a walk feeds no catch-up.
     pub fn walk_tree(
         &self,
         start: &str,

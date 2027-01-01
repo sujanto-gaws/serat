@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
-use serat_core::ContentHash;
+use serat_core::{ContentHash, VaultError};
 
 use crate::contract::{
     CACHE_RECORD_VERSION, CacheHeader, ExtractorId, Limits, MAX_LINE_BYTES, Message,
@@ -32,10 +32,13 @@ const STAMP: &str = "cleaned";
 /// message is far shorter: its detail is at most 512 bytes before JSON escaping.
 const TAIL_BYTES: u64 = 8 * 1024;
 
-#[derive(Debug)]
+/// Whether the folder is still the vault's, asked before a folder of the cache is made.
+pub(crate) type Confirm = Box<dyn Fn() -> Result<(), VaultError> + Send + Sync>;
+
 pub(crate) struct Cache {
     /// The vault's `.serat` directory.
     serat: PathBuf,
+    pub confirm: Confirm,
 }
 
 /// A complete, checked entry.
@@ -49,7 +52,10 @@ pub(crate) struct Entry {
 
 impl Cache {
     pub(crate) fn new(serat: PathBuf) -> Self {
-        Self { serat }
+        Self {
+            serat,
+            confirm: Box::new(|| Ok(())),
+        }
     }
 
     /// `.serat/extract/<relative>`, having checked that no existing part of it is a
@@ -76,6 +82,8 @@ impl Cache {
                 }
                 Ok(_) => {}
                 Err(e) if e.kind() == io::ErrorKind::NotFound && create && !is_file => {
+                    // Task #399: no `.serat/` in an empty mount point.
+                    (self.confirm)().map_err(io::Error::other)?;
                     match fs::create_dir(&path) {
                         Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
                         _ => {}
@@ -413,6 +421,24 @@ fn read_entry(path: &Path, id: ExtractorId, hash: &str, limits: &Limits) -> io::
 mod tests {
     use super::*;
     use crate::contract::{DocumentMeta, Done, MAX_AUTHOR_BYTES, MAX_DATE_BYTES, MAX_TITLE_BYTES};
+
+    /// Task #399: at a no, no `.serat/` and no folder under it is made.
+    #[test]
+    fn a_folder_is_made_only_at_a_yes() {
+        let dir = tempfile::tempdir().expect("temp");
+        let serat = dir.path().join(".serat");
+        let mut cache = Cache::new(serat.clone());
+        cache.confirm = Box::new(|| {
+            Err(VaultError::NotFound {
+                path: String::new(),
+            })
+        });
+        assert!(cache.path("ab/entry", true).is_err());
+        assert!(!serat.exists(), "made in a folder that was refused");
+        cache.confirm = Box::new(|| Ok(()));
+        cache.path("ab/entry", true).expect("made");
+        assert!(serat.join("extract/ab").is_dir());
+    }
 
     /// [`Cache::current`] finds the last line in the entry's tail, whatever its
     /// metadata (ADR-0024 Amendment 2).

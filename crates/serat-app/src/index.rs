@@ -905,9 +905,15 @@ impl IndexOpen for SeratIndexOpen {
         // Task #394: asked before every attempt, because taking the lock creates
         // `.serat/`, and again once it is held.
         let refused = std::cell::RefCell::new(None);
+        // serat-index asks before the lock and again under it (task #399): the hook is
+        // for the second.
+        #[cfg(test)]
+        let asked = std::cell::Cell::new(0);
         let confirm = || {
             #[cfg(test)]
-            if let Some(hook) = &self.after_lock {
+            if let Some(hook) = &self.after_lock
+                && asked.replace(asked.get() + 1) == 1
+            {
                 (hook.0)();
             }
             check_folder(vault_root, self.folder).map_err(|message| {
@@ -925,6 +931,8 @@ impl IndexOpen for SeratIndexOpen {
             #[cfg(test)]
             let bulk =
                 crate::state::Hooked(&bulk, self.loading.as_ref().map(|hook| Arc::clone(&hook.0)));
+            #[cfg(test)]
+            asked.set(0);
             let attempt = serat_index::open_or_rebuild_confirmed(
                 vault_root,
                 index_dir,

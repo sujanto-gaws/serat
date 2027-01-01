@@ -1101,11 +1101,13 @@ fn a_folder_back_after_the_root_was_listed_gives_no_empty_walk() {
     }
     for dir in [None, Some("notes")] {
         let away = f.empty_in_place();
+        // With this folder in the empty one, `walk_dir` gets to its listing.
+        fs::create_dir(f.root.join("notes")).expect("empty");
         let (root, from) = (f.root.clone(), away.clone());
         let mut back = false;
         crate::walk::before_directory::set(move |_| {
             if !std::mem::replace(&mut back, true) {
-                fs::remove_dir(&root).expect("empty");
+                fs::remove_dir_all(&root).expect("empty");
                 fs::rename(&from, &root).expect("return");
             }
         });
@@ -1164,13 +1166,34 @@ fn a_folder_back_between_the_two_looks_adopts_nothing() {
     idle(&steps);
     let away = f.empty_in_place();
     // The identity is the empty folder's, and the token is found in the vault's.
+    let point = f.dir.path().join("point");
     f.vault
-        .recognise_folder_with(|| f.back(&away))
+        .recognise_folder_with(|| {
+            fs::rename(&f.root, &point).expect("aside");
+            fs::rename(&away, &f.root).expect("return");
+        })
         .expect("the token");
-    let away = f.empty_in_place();
+    // The very same empty folder stands there again, as a mount point does.
+    fs::rename(&f.root, &away).expect("go");
+    fs::rename(&point, &f.root).expect("the mount point");
     unrecognised(&f.vault.check_folder(""));
     f.back(&away);
     drop(keeper);
+}
+
+/// The tree on screen is not emptied: a rescan over an empty mount point sends nothing.
+#[test]
+fn a_rescan_of_a_folder_that_is_not_the_vaults_sends_nothing() {
+    let f = Fixture::new();
+    let sent = std::sync::Arc::new(Mutex::new(0));
+    let count = std::sync::Arc::clone(&sent);
+    let session = crate::tree::TreeSession::new(move |_| *count.lock().expect("count") += 1);
+    session.rescan(&f.vault, "").expect("listed");
+    let listed = *sent.lock().expect("count");
+    assert!(listed > 0);
+    f.empty_in_place();
+    unrecognised(&session.rescan(&f.vault, ""));
+    assert_eq!(*sent.lock().expect("count"), listed);
 }
 
 #[test]
@@ -1181,4 +1204,193 @@ fn a_vault_without_an_identity_reports_its_missing_folder() {
     let expected = answer(Some(FolderProblem::Missing), TokenLook::NotFound, &f);
     assert_eq!(f.vault.ask_folder().expect("asked"), expected);
     f.back(&away);
+}
+
+// --- Serat does not make its own witness; and the user's word for a folder. ---
+
+#[test]
+fn a_folder_without_the_serat_it_had_is_not_the_vaults_return() {
+    for identity in [true, false] {
+        let mut f = one_proof(true);
+        if !identity {
+            f.vault.identity = None;
+        }
+        let away = f.empty_in_place();
+        let asked = f.vault.ask_folder().expect("asked");
+        assert_eq!(
+            asked.problem,
+            Some(FolderProblem::NotRecognised),
+            "{identity}"
+        );
+        unrecognised(&f.vault.check_folder_and_witness(""));
+        unrecognised(&f.vault.update_prefs(|_| Some(b"{}".to_vec())));
+        unrecognised(&f.vault.update_history(|_| Some(b"{}".to_vec())));
+        assert_eq!(fs::read_dir(&f.root).expect("folder").count(), 0);
+
+        f.vault.with_a_failing_look_for_serat();
+        no_answer(&f.vault.ask_folder());
+        f.back(&away);
+    }
+}
+
+#[test]
+fn a_folder_with_its_serat_back_has_returned() {
+    let f = one_proof(true);
+    let away = f.empty_in_place();
+    f.back(&away);
+    assert_eq!(f.vault.ask_folder().expect("asked").problem, None);
+    f.vault.check_folder_and_witness("").expect("the vault's");
+}
+
+#[test]
+fn a_vault_that_never_had_serat_makes_one_in_an_empty_folder() {
+    let f = one_proof(false);
+    f.empty_in_place();
+    assert_eq!(f.vault.ask_folder().expect("asked").problem, None);
+    f.vault
+        .update_prefs(|_| Some(b"{}".to_vec()))
+        .expect("made");
+    assert!(f.root.join(".serat/prefs.json").is_file());
+    // From now on it has had one.
+    fs::remove_dir_all(f.root.join(".serat")).expect("gone");
+    unrecognised(&f.vault.check_folder_and_witness(""));
+}
+
+fn shown(f: &Fixture) -> Option<crate::FileIdentity> {
+    f.vault.ask_folder().expect("asked").identity
+}
+
+#[test]
+fn a_folder_the_user_accepts_is_the_vaults() {
+    let mut f = Fixture::new();
+    fs::create_dir(f.root.join(".serat")).expect("fixture");
+    f.vault = Vault::open(&f.root).expect("open");
+    let (keeper, steps) = keep(&f, |_| {});
+    idle(&steps);
+    let away = f.empty_in_place();
+    unrecognised(&f.vault.check_folder(""));
+
+    let seen = shown(&f);
+    f.vault.accept_folder(seen).expect("accepted");
+    assert_eq!(f.vault.identity(), seen);
+    f.vault.check_folder_and_witness("").expect("the vault's");
+    assert_eq!(f.vault.ask_folder().expect("asked").problem, None);
+    f.new_note("new.md").expect("save");
+    keeper.wake();
+    idle(&steps);
+    assert_eq!(f.tokens(&f.root).len(), 1);
+    drop(keeper);
+
+    // The first folder counts no more, with its old token and identity.
+    assert_eq!(f.tokens(&away).len(), 1);
+    let accepted = f.dir.path().join("accepted");
+    fs::rename(&f.root, &accepted).expect("away");
+    fs::rename(&away, &f.root).expect("the first");
+    unrecognised(&f.vault.check_folder(""));
+    // The same button accepts it again.
+    f.vault.accept_folder(shown(&f)).expect("accepted");
+    f.vault.check_folder("").expect("the vault's");
+}
+
+#[test]
+fn an_accepted_folder_may_get_a_serat_of_its_own() {
+    for identity in [true, false] {
+        let mut f = one_proof(true);
+        if !identity {
+            f.vault.identity = None;
+        }
+        f.empty_in_place();
+        unrecognised(&f.vault.check_folder_and_witness(""));
+        f.vault.accept_folder(shown(&f)).expect("accepted");
+        f.vault
+            .update_prefs(|_| Some(b"{}".to_vec()))
+            .expect("made");
+    }
+}
+
+/// The folder that was shown is gone or another one, at the first read and at the
+/// second: nothing changes.
+#[test]
+fn only_the_folder_that_was_shown_is_accepted() {
+    for at_second in [false, true] {
+        for gone in [false, true] {
+            let f = Fixture::new();
+            let away = f.empty_in_place();
+            let seen = shown(&f);
+            let change = || {
+                // Made aside, so that it cannot get the shown folder's inode.
+                let other = f.dir.path().join("other");
+                fs::create_dir(&other).expect("other");
+                fs::remove_dir(&f.root).expect("gone");
+                if !gone {
+                    fs::rename(&other, &f.root).expect("another");
+                }
+            };
+            let accepted = if at_second {
+                f.vault.accept_folder_with(seen, change)
+            } else {
+                change();
+                f.vault.accept_folder(seen)
+            };
+            let expected = if gone {
+                FolderProblem::Missing
+            } else {
+                FolderProblem::NotRecognised
+            };
+            assert!(
+                matches!(&accepted, Err(VaultError::VaultFolder { problem, .. })
+                    if *problem == expected),
+                "{at_second} {gone}: {accepted:?}"
+            );
+            f.back(&away);
+            f.vault.check_folder("").expect("as before");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_looked_at_is_not_accepted() {
+    let f = Fixture::new();
+    let away = f.away();
+    std::os::unix::fs::symlink(&f.root, &f.root).expect("a loop");
+    no_accept(&f.vault.accept_folder(None));
+    fs::remove_file(&f.root).expect("gone");
+    f.back(&away);
+    f.vault.check_folder("").expect("as before");
+}
+
+#[cfg(unix)]
+fn no_accept(accepted: &Result<(), VaultError>) {
+    assert!(
+        matches!(accepted, Err(VaultError::Io { .. })),
+        "{accepted:?}"
+    );
+}
+
+#[test]
+fn a_token_attempt_that_began_before_an_acceptance_counts_for_nothing() {
+    let f = Fixture::new();
+    let (reached, at) = channel();
+    let (go, wait) = channel::<()>();
+    let (reached, wait) = (Mutex::new(Some(reached)), Mutex::new(wait));
+    let (keeper, steps) = keep(&f, move |step| {
+        if step == Step::Look
+            && let Some(reached) = reached.lock().expect("reached").take()
+        {
+            reached.send(()).expect("send");
+            wait.lock().expect("wait").recv().expect("go");
+        }
+    });
+    at.recv_timeout(Duration::from_secs(20)).expect("hangs");
+    // The same folder, so that nothing but the acceptance speaks against it.
+    f.vault.accept_folder(shown(&f)).expect("accepted");
+    go.send(()).expect("go");
+    idle(&steps);
+    assert_eq!(
+        f.vault.ask_folder().expect("asked").token,
+        TokenLook::NotFound
+    );
+    assert!(f.tokens(&f.root).is_empty());
+    drop(keeper);
 }
