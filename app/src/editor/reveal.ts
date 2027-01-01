@@ -26,7 +26,7 @@
 // structurally load-bearing, not typographic decoration)".
 
 import { syntaxTree } from "@codemirror/language";
-import type { EditorState, Range, Text } from "@codemirror/state";
+import { StateField, type EditorState, type Range, type Text } from "@codemirror/state";
 import { Decoration, ViewPlugin, type DecorationSet, type EditorView, type ViewUpdate } from "@codemirror/view";
 
 import { SafeWidget } from "@/editor/safeWidget";
@@ -114,18 +114,54 @@ export interface RevealScan {
  * attribute under the app's CSP, so the depth is a class). */
 export const MAX_LIST_DEPTH = 8;
 
-/** The last line of a leading `---` YAML properties block, or 0 when the note has none. The rule is the
- * index's (crates/serat-parse/src/frontmatter.rs): the opener and the closer are exactly `---` (CodeMirror
- * has already split off any `\r`), and there is no `...` closer. Bounded: a note that opens with a rule and
- * never closes it is scanned for 200 lines at most. */
+/** The opening line of a properties block, behind the byte order mark if the note has one. */
+const OPENER = /^\uFEFF?---$/;
+
+/** The last line of the properties block at the top of a note, or 0 when it has none: `frontmatterSpan`'s rule
+ * (panes/locate.ts), which is the index's, read line by line so that the note is never made one string. Both
+ * delimiter lines are exactly `---`, the second line closes nothing, and a closing line that ends the file has
+ * no line end, so it counts only if no line before it starts with `---`. One difference: the editor also splits
+ * lines at a lone CR (ADR-0016 §1), which the index does not count as a line end. Reads as far as the closing
+ * line; all of a note that has an opening line and no closing one. */
 export function frontmatterEndLine(doc: Text): number {
-  if (doc.lines < 2 || doc.line(1).text !== "---") return 0;
-  const last = Math.min(doc.lines, 200);
-  for (let n = 2; n <= last; n++) {
-    if (doc.line(n).text === "---") return n;
+  if (doc.lines < 3 || !OPENER.test(doc.line(1).text)) return 0;
+  let n = 3;
+  let dashed = false;
+  for (const text of doc.iterLines(3)) {
+    if (text === "---" && (n < doc.lines || !dashed)) return n;
+    dashed ||= text.startsWith("---");
+    n++;
   }
   return 0;
 }
+
+function dashLine(doc: Text, from: number, to: number): boolean {
+  for (let n = doc.lineAt(from).number, end = doc.lineAt(to).number; n <= end; n++) {
+    if (doc.line(n).text.startsWith("---")) return true;
+  }
+  return false;
+}
+
+/** `frontmatterEndLine` of the document, read again only after an edit that can move it (NFR-PRF-02): one of
+ * line 1; with a block, one that reaches its closing line or above; without one, one that touches a line that
+ * starts with `---`, before or after. */
+export const frontmatterField = StateField.define<number>({
+  create: (state) => frontmatterEndLine(state.doc),
+  update(end, tr) {
+    if (!tr.docChanged) return end;
+    const { doc: before } = tr.startState;
+    const { doc: after } = tr.state;
+    let again = false;
+    tr.changes.iterChangedRanges((fromA, toA, fromB, toB) => {
+      if (again) return;
+      const line = before.lineAt(fromA).number;
+      if (line === 1) again = true;
+      else if (end > 0) again = line <= end;
+      else again = dashLine(before, fromA, toA) || dashLine(after, fromB, toB);
+    });
+    return again ? frontmatterEndLine(after) : end;
+  },
+});
 
 /** One walk of the syntax tree over `ranges`: the marker spans to hide, which markers stay visible and
  * the per-line classes. Cost follows the viewport, never the note (architecture.md section 9.3): a node
@@ -244,7 +280,7 @@ export function scanReveal(state: EditorState, ranges: readonly Span[], selected
 
   // The properties block is raw, whatever the Markdown parse made of it (`---`, `key: v`, `---` reads as a
   // rule and a Setext heading): its lines carry only the frontmatter class and none of its syntax is hidden.
-  const fmEnd = frontmatterEndLine(doc);
+  const fmEnd = state.field(frontmatterField, false) ?? frontmatterEndLine(doc);
   if (fmEnd > 0) {
     const fmTo = doc.line(fmEnd).to;
     for (const { from, to } of ranges) {
@@ -344,5 +380,5 @@ export const revealMarkersPlugin = ViewPlugin.fromClass(
       }
     }
   },
-  { decorations: (plugin) => plugin.decorations },
+  { decorations: (plugin) => plugin.decorations, provide: () => frontmatterField },
 );

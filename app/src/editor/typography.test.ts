@@ -256,7 +256,7 @@ describe("markdown corner cases in the reveal scan", () => {
   });
 
   it("frontmatter follows the index's rule: a --- pair is a block, a ... closer is not", () => {
-    expect(frontmatterEndLine(EditorState.create({ doc: "---\n---\nbody" }).doc)).toBe(2); // an empty block, as comrak and Obsidian read it
+    expect(frontmatterEndLine(EditorState.create({ doc: "---\n---\nbody" }).doc)).toBe(0); // no block: comrak reads a rule and a rule
     expect(frontmatterEndLine(EditorState.create({ doc: "---\na: 1\n...\nbody" }).doc)).toBe(0);
     expect(frontmatterEndLine(EditorState.create({ doc: "--- \na: 1\n---\n" }).doc)).toBe(0); // the opener is exactly ---
   });

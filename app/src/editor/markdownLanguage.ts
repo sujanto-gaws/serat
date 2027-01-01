@@ -67,11 +67,36 @@ const neverThrows: MarkdownConfig = {
   }),
 };
 
+/** An ATX heading on the first line behind a byte order mark, which the parser would take as text (#425). The
+ * mark stays outside the heading. */
+const headingBehindMark: MarkdownConfig = {
+  parseBlock: [
+    {
+      name: "HeadingBehindMark",
+      parse(cx, line) {
+        const found = cx.lineStart === 0 ? /^(\uFEFF {0,3})(#{1,6})(?=[ \t]|$)/.exec(line.text) : null;
+        if (!found) return false;
+        const start = found[1]!.length;
+        const textFrom = start + found[2]!.length;
+        const closing = /[ \t]#+[ \t]*$/.exec(line.text.slice(textFrom));
+        const textTo = closing ? textFrom + closing.index : line.text.length;
+        const marks = [cx.elt("HeaderMark", start, textFrom)];
+        const inline = cx.parser.parseInline(line.text.slice(textFrom, textTo), textFrom);
+        if (closing) marks.push(cx.elt("HeaderMark", textTo + 1, textTo + 1 + closing[0].trim().length));
+        const children = [marks[0]!, ...inline, ...marks.slice(1)];
+        cx.addElement(cx.elt(`ATXHeading${found[2]!.length}`, start, line.text.length, children));
+        cx.nextLine();
+        return true;
+      },
+    },
+  ],
+};
+
 /** The one Markdown language configuration used everywhere a Lezer parse of
  * a note happens: the live editor and the reveal-rule decorator. (The
  * preview renderer — split mode and embeds — uses `markdown-it` instead,
  * per §9.3's "three Markdown parsers" note; this module is not that one.) */
 export function seratMarkdown(): LanguageSupport {
-  const parser = (commonmarkLanguage.parser as MarkdownParser).configure([GFM, seratInlineSyntax, neverThrows]);
+  const parser = (commonmarkLanguage.parser as MarkdownParser).configure([GFM, seratInlineSyntax, headingBehindMark, neverThrows]);
   return new LanguageSupport(new Language(commonmarkLanguage.data, parser, [], "markdown"));
 }

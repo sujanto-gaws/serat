@@ -409,7 +409,8 @@ describe("#428: other marks, and other ways to the start", () => {
     expectMarkFirst(view, "  a\n  b\n");
   });
 
-  it("a change that is rewritten keeps its annotations, and its effects keep their places", async () => {
+  // At the very start the change is rewritten, so that the mark stays first; right after the mark it is not.
+  it.each([0, 1])("a change at %i keeps its annotations, and its effects keep their places", async (from) => {
     const view = await load(NOTE);
     const tag = Annotation.define<string>();
     const here = StateEffect.define<number>({ map: (pos, changes) => changes.mapPos(pos) });
@@ -417,27 +418,66 @@ describe("#428: other marks, and other ways to the start", () => {
     view.dispatch({
       effects: StateEffect.appendConfig.of(EditorView.updateListener.of((u) => (seen = u.transactions.find((t) => t.docChanged) ?? seen))),
     });
-    // Inserted at the very start: the mark stays before it, so what follows the insertion does not move.
-    view.dispatch({ changes: { from: 0, insert: "ab" }, annotations: [tag.of("kept"), isolateHistory.of("full")], effects: here.of(5), userEvent: "input" });
+    // The mark stays before what is inserted, so what follows the insertion does not move.
+    view.dispatch({ changes: { from, insert: "ab" }, annotations: [tag.of("kept"), isolateHistory.of("full")], effects: here.of(5), userEvent: "input" });
     expect(seen?.annotation(tag)).toBe("kept");
     expect(seen?.annotation(isolateHistory)).toBe("full");
     expect(seen?.effects.find((e) => e.is(here))?.value).toBe(5);
+    expect(doc(view).startsWith(`${BOM}ab# Title`)).toBe(true);
   });
 });
 
 describe("#425: what the parser reads as properties is drawn as properties", () => {
   const end = (text: string) => frontmatterEndLine(textFromString(text));
 
-  it.fails("behind a byte order mark", () => {
+  it("behind a byte order mark", () => {
     expect(end(`${BOM}---\ntitle: x\n---\nbody\n`)).toBe(3);
   });
 
-  it.fails("longer than 200 lines", () => {
+  it("longer than 200 lines", () => {
     const keys = Array.from({ length: 230 }, (_, i) => `k${i}: v\n`).join("");
     expect(end(`---\n${keys}---\nbody\n`)).toBe(232);
   });
 
-  it.fails("when the second line is ---, which closes nothing", () => {
+  it("when the second line is ---, which closes nothing", () => {
     expect(end("---\n---\nkey: v\n---\nbody\n")).toBe(4);
+  });
+
+  it("in the editor itself: a comment in them is no heading, and their --- no rule", async () => {
+    const view = await load(`${BOM}---\n# comment\nkey: v\n---\n\nbody`);
+    view.dispatch({ selection: { anchor: view.state.doc.length } });
+    const lines = [...view.contentDOM.querySelectorAll(".cm-line")].slice(0, 4);
+    expect(lines.map((l) => l.className)).toEqual(Array(4).fill("cm-line serat-frontmatter"));
+    expect(lines[1]!.textContent).toBe("# comment");
+  });
+});
+
+describe("#425: a heading on the first line behind a byte order mark", () => {
+  const first = async (text: string) => {
+    const view = await load(text);
+    view.dispatch({ selection: { anchor: view.state.doc.length } });
+    return () => view.contentDOM.querySelector(".cm-line")!;
+  };
+
+  it.each([
+    ["# Title", "serat-h1", "Title"],
+    ["### Title ###", "serat-h3", "Title "],
+    ["  ## *Title*", "serat-h2", "  Title"],
+  ])("%j is drawn as it is without the mark", async (line, cls, text) => {
+    const line1 = await first(`${BOM}${line}\n\nbody`);
+    expect(line1().classList).toContain(cls);
+    expect(line1().textContent!.replace(BOM, "")).toBe(text);
+    const plain = await first(`${line}\n\nbody`);
+    expect(plain().textContent).toBe(text);
+  });
+
+  it("a --- right after it is a rule, not its underline", async () => {
+    const line1 = await first(`${BOM}# Title\n---\nbody`);
+    expect(line1().className).toBe("cm-line serat-h1");
+  });
+
+  it.each(["#tag", "####### seven", "text # no"])("%j is no heading", async (line) => {
+    const line1 = await first(`${BOM}${line}\n\nbody`);
+    expect(line1().className).toBe("cm-line");
   });
 });
