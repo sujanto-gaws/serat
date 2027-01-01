@@ -89,6 +89,17 @@ fn a_batch_is_answered_in_order() {
     assert_eq!(tree, expected);
 }
 
+#[test]
+fn an_address_over_4096_bytes_names_nothing() {
+    let files = ["a.png".to_owned()];
+    let of_length = |bytes: usize| format!("a.png#{}", "x".repeat(bytes - "a.png#".len()));
+    let asked = [of_length(4096), of_length(4097)];
+    let (index, tree) = answers("n.md", &files, &asked);
+    let expected = [Some("a.png".to_owned()), None];
+    assert_eq!(index, expected);
+    assert_eq!(tree, expected);
+}
+
 /// The statement and the tree's form choose the same file.
 #[test]
 fn the_index_and_the_tree_agree_on_random_vaults() {

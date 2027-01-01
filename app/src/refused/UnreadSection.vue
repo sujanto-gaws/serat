@@ -7,15 +7,16 @@ import { computed } from "vue";
 
 import type { UnreadNotesList } from "@/ipc/generated/UnreadNotesList";
 import { escapeUntrusted } from "@/refused/refusedText";
-import { NOT_COUNTED, unreadFailure, unreadReason, unreadSentence } from "@/refused/unreadText";
+import { unreadFailure, unreadReason, unreadSentence } from "@/refused/unreadText";
 import { UNREAD_PAGE } from "@/refused/useUnreadNotes";
 
 const props = defineProps<{
   page: UnreadNotesList | null;
   offset: number;
   failed: boolean;
-  /** `Notes are not counted yet.` stands in place of the rows. */
+  /** `uncountedLine` stands in place of the rows. */
   uncounted: boolean;
+  uncountedLine: string;
   /** Names are in the panel too, so the section has a heading. */
   headed: boolean;
 }>();
@@ -32,7 +33,7 @@ const range = computed(() => {
 <template>
   <section class="unread-section" data-testid="unread-section">
     <h3 v-if="headed">Not read</h3>
-    <p v-if="uncounted" id="unread-sentence" class="refused-secondary" data-testid="unread-uncounted">{{ NOT_COUNTED }}</p>
+    <p v-if="uncounted" id="unread-sentence" class="refused-secondary" data-testid="unread-uncounted">{{ uncountedLine }}</p>
     <template v-else>
       <div v-if="failed" class="unread-failed">
         <p id="unread-failure" class="refused-secondary" data-testid="unread-failed">{{ unreadFailure((page?.total ?? 0) > 0) }}</p>
