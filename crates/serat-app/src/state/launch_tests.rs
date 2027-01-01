@@ -21,6 +21,16 @@ use crate::startup::Startup;
 const SHORT: Duration = Duration::from_millis(1);
 const NEVER: Duration = Duration::from_secs(3600);
 
+/// `work`'s result. What it does must not wait for the held folder: if it does, the test
+/// fails here and does not hang. No passing run comes near the bound.
+fn unheld<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    let (done, finished) = channel();
+    std::thread::spawn(move || done.send(work()));
+    finished
+        .recv_timeout(Duration::from_secs(30))
+        .expect("it waits for the held folder")
+}
+
 /// A fresh vault with one note, `a.md`.
 fn folder(name: &str) -> crate::TestDir {
     let dir =
@@ -310,11 +320,14 @@ fn a_pick_while_the_folder_is_held_overtakes_the_launch() {
         let waiting = Arc::clone(&state);
         let asked = std::thread::spawn(move || waiting.launch_result());
         let picked = if same { &dir } else { &other };
-        let opened = state
-            .choose_vault_with(|| Some(picked.to_path_buf()))
+        let (picking, path) = (Arc::clone(&state), picked.to_path_buf());
+        let opened = unheld(move || picking.choose_vault_with(|| Some(path)))
             .expect("pick")
             .expect("opened");
-        assert_eq!(asked.join().expect("answered"), LaunchEnd::Overtaken);
+        assert_eq!(
+            unheld(move || asked.join().expect("answered")),
+            LaunchEnd::Overtaken
+        );
         assert_eq!(seen.opened.load(Ordering::SeqCst), 1);
 
         gate.release.send(()).expect("release");
@@ -367,8 +380,9 @@ fn a_close_while_a_folder_is_held_goes_through_and_nothing_is_written_after_it()
         assert!(crate::on_close_requested(&state, move || {
             let _ = destroyed.send(());
         }));
-        closed.recv().expect("the window closes while held");
-        assert_eq!(state.launch_result(), LaunchEnd::Overtaken);
+        unheld(move || closed.recv().expect("the window closes"));
+        let asking = Arc::clone(&state);
+        assert_eq!(unheld(move || asking.launch_result()), LaunchEnd::Overtaken);
 
         gate.release.send(()).expect("release");
         match pick {

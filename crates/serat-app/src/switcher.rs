@@ -889,7 +889,14 @@ mod tests {
             seq: 1,
         });
         assert!(!answer.discarded);
-        switcher.shut_down();
+        let (done, shut) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            switcher.shut_down();
+            done.send(())
+        });
+        // No passing run comes near the bound: without a limit this fails, not hangs.
+        shut.recv_timeout(Duration::from_secs(30))
+            .expect("the shut down waits for the held load");
         assert!(!dir.join(".serat").exists());
         release.send(()).expect("release");
     }
