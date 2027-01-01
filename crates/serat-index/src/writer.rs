@@ -365,6 +365,26 @@ impl WriterStatus {
             .clone()
     }
 
+    /// Of those, the ones a round over `paths` covers: each path itself and what is
+    /// beneath it. The lock is held for these lookups, not for a copy of the list.
+    pub(crate) fn unstored_at(&self, paths: &[VaultPath]) -> BTreeSet<String> {
+        let unstored = self.unstored.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut covered = BTreeSet::new();
+        for path in paths {
+            // What starts with the path's text stands together, from the path on; a
+            // sibling such as `a.md` for `a` is among it.
+            let starting = unstored
+                .range(path.clone()..)
+                .map_while(|listed| Some((listed, listed.as_str().strip_prefix(path.as_str())?)));
+            covered.extend(
+                starting
+                    .filter(|(_, rest)| rest.is_empty() || rest.starts_with('/'))
+                    .map(|(listed, _)| listed.as_str().to_owned()),
+            );
+        }
+        covered
+    }
+
     /// What has failed and not yet succeeded again.
     #[must_use]
     pub fn troubles(&self) -> Troubles {

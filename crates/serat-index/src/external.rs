@@ -212,10 +212,8 @@ impl Reconciler {
         Ok(())
     }
 
-    /// The paths the writer has as unstored. Each that a round covers gets an operation,
-    /// also where there is neither a file nor a row, or the row already fits: only a
-    /// committed one takes it off the list (#423).
-    fn unstored(&self) -> BTreeSet<String> {
+    /// The whole list, for a comparison of the vault.
+    fn all_unstored(&self) -> BTreeSet<String> {
         let paths = self.writer.status().unstored();
         paths.iter().map(|path| path.as_str().to_owned()).collect()
     }
@@ -274,7 +272,7 @@ impl Reconciler {
                 .map(|path| Ok((row(&reader, path)?, descendants(&reader, path.as_str())?)))
                 .collect::<Result<Vec<_>, IndexError>>()?
         };
-        let listed = self.unstored();
+        let listed = self.writer.status().unstored_at(paths);
         let mut flushed = 0;
         // The files this batch has found so far, and what it has removed.
         let mut found: BTreeMap<&str, &VaultPath> = BTreeMap::new();
@@ -302,8 +300,8 @@ impl Reconciler {
                             // Not online only any more, or a row by name only that a
                             // listed path is owed again.
                             .filter(|row| {
-                                row.kind == NoteKind::Note
-                                    && (!row.local || (is_listed && row.never_read()))
+                                let by_name = row.never_read() || row.set_aside();
+                                row.kind == NoteKind::Note && (!row.local || (is_listed && by_name))
                             })
                     {
                         self.not_readable(path, row.size.max(0).unsigned_abs(), row.mtime)?;
@@ -371,13 +369,11 @@ impl Reconciler {
         // Closed before the comparison, which holds no connection (task #389).
         let rows = rows_under(&*self.reader()?, Some(dir.as_str()))?;
         let mut scan = Scan {
-            listed: self.unstored(),
+            listed: self.writer.status().unstored_at(std::slice::from_ref(dir)),
             ..Scan::default()
         };
-        scan.listed.retain(|path| {
-            path.strip_prefix(dir.as_str())
-                .is_some_and(|rest| rest.starts_with('/'))
-        });
+        // The walk is of what is beneath the directory, not of its own path.
+        scan.listed.remove(dir.as_str());
         let outcome = self.compare(
             source,
             parser,
@@ -431,7 +427,10 @@ impl Reconciler {
         let mut scan = Scan {
             window: Some(window),
             unread_from: None,
-            listed: self.unstored(),
+            // A path the writer has as unstored gets an operation, also where there
+            // is neither a file nor a row, or the row already fits: only a committed
+            // one takes it off the list (#423).
+            listed: self.all_unstored(),
         };
         let outcome = self.compare(source, parser, entries, rows, mode, &mut scan)?;
         let outcome = self.finish(outcome)?;

@@ -9,7 +9,8 @@ use rusqlite::{Connection, OptionalExtension};
 use serat_core::schema::{RawEntry, RawTypeNote, RawValue, TYPE_NOTE, declare};
 use serat_core::{
     ByteRange, ContentHash, Field, FieldOwner, FieldSource, FieldValue, IndexError, IndexErrorKind,
-    IndexOp, IndexWriter, NoteKind, NoteMeta, NoteSource, ParsedNote, UnreadReason, VaultPath,
+    IndexOp, IndexWriter, LoadedNote, NoteKind, NoteMeta, NoteSource, ParsedNote, SourceEntry,
+    UnreadReason, VaultError, VaultPath,
 };
 
 use crate::external::support::{DiskVault, LineParser};
@@ -954,4 +955,170 @@ fn the_order_in_a_batch_decides_whether_a_note_is_unstored() {
     assert_eq!(f.row("a.md"), None);
     f.store([plain("a.md", 1), refused()]).expect("set aside");
     assert!(f.unstored(), "the later one is not there");
+}
+
+fn listed(f: &Fixture) -> Vec<String> {
+    let paths = f.handle.writer_status().unstored();
+    paths.iter().map(|at| at.as_str().to_owned()).collect()
+}
+
+/// TC-225: a round over a folder takes up the listed notes in that folder and no
+/// others. `dir.md` starts with the folder's name and is not in it.
+#[test]
+fn a_folder_round_takes_up_the_listed_notes_of_that_folder_only() {
+    let f = Fixture::new();
+    std::fs::create_dir(f.root.join("dir")).expect("folder");
+    old_file(&f, "dir.md", "# A1\n");
+    f.compare(Some(now_ms()));
+    old_file(&f, "dir.md", "# A longer text\n");
+    old_file(&f, "dir/new.md", "# B\n");
+    let faults = f.handle.fault_injector();
+    faults.fail_operations_on(Some("dir.md"), CONSTRAINT);
+    faults.fail_operations_on(Some("dir/new.md"), CONSTRAINT);
+    round(&f, Some(&["dir.md", "dir/new.md"]));
+    assert_eq!(listed(&f), ["dir.md", "dir/new.md"]);
+    let outside = f.row("dir.md").expect("the earlier row");
+    faults.stop_failing();
+
+    std::fs::remove_dir_all(f.root.join("dir")).expect("delete");
+    Reconciler::new(&f.handle)
+        .reconcile_dir(
+            &DiskVault::new(&f.root),
+            &LineParser::default(),
+            &path("dir"),
+            &[],
+        )
+        .expect("round");
+    assert_eq!(listed(&f), ["dir.md"]);
+    assert_eq!(f.row("dir.md"), Some(outside));
+}
+
+/// TC-225: an online-only file whose row already fits gets its operation all the same.
+#[test]
+fn an_unstored_online_only_note_whose_row_fits_leaves_the_list() {
+    let f = Fixture::new();
+    f.write("a.md", "# A\n");
+    let source = DiskVault::new(&f.root);
+    let mut entries = source.entries().expect("walk");
+    entries[0].local = Some(false);
+    let compare = || {
+        Reconciler::new(&f.handle)
+            .catch_up(
+                &source,
+                &LineParser::default(),
+                &entries,
+                CatchUp::PathsAndMtime,
+                None,
+            )
+            .expect("comparison");
+    };
+    compare();
+    let row = f.row("a.md").expect("the path-only row");
+    let faults = f.handle.fault_injector();
+    faults.fail_operations_on(Some("a.md"), CONSTRAINT);
+    f.store([plain("a.md", 1)]).expect("set aside");
+    assert_eq!(listed(&f), ["a.md"]);
+    assert_eq!(f.row("a.md"), Some(row));
+    faults.stop_failing();
+    compare();
+    assert!(listed(&f).is_empty());
+}
+
+/// The vault's files, of which `refused` cannot be read.
+struct Refusing<'a> {
+    disk: DiskVault,
+    refused: &'a str,
+}
+
+impl NoteSource for Refusing<'_> {
+    fn entries(&self) -> Result<Vec<SourceEntry>, VaultError> {
+        self.disk.entries()
+    }
+
+    fn load(&self, at: &VaultPath) -> Result<LoadedNote, VaultError> {
+        if at.as_str() == self.refused {
+            return Err(VaultError::Io {
+                path: self.refused.to_owned(),
+                message: "refused".to_owned(),
+            });
+        }
+        self.disk.load(at)
+    }
+}
+
+/// TC-225: a listed note that the disk refuses. It stays listed where nothing is sent
+/// for it: older text is kept, and a watcher's round makes no new row.
+#[test]
+fn a_listed_note_that_cannot_be_read_leaves_the_list_unless_nothing_is_sent() {
+    #[derive(Debug, Clone, Copy)]
+    enum Earlier {
+        Nothing,
+        Text,
+        NotReadable,
+        ByName,
+        OnlineOnly,
+    }
+    use Earlier::{ByName, NotReadable, Nothing, OnlineOnly, Text};
+
+    for watched in [true, false] {
+        for earlier in [Nothing, Text, NotReadable, ByName, OnlineOnly] {
+            let f = Fixture::new();
+            old_file(&f, "a.md", "# A\n");
+            match earlier {
+                Nothing => {}
+                Text => f.store([plain("a.md", 1)]).expect("stored"),
+                // The row that fits the file, so that only the list has it sent again.
+                NotReadable => {
+                    let file = DiskVault::new(&f.root).entries().expect("walk").remove(0);
+                    f.store([IndexOp::UpsertNotReadable {
+                        path: file.path,
+                        size: file.size,
+                        mtime_ms: file.mtime_ms,
+                    }])
+                    .expect("stored");
+                }
+                ByName => {
+                    f.refuse(
+                        "t_note",
+                        "INSERT ON notes",
+                        &format!("new.hash <> '{ZEROS}'"),
+                    );
+                    f.store([plain("a.md", 1)]).expect("set aside");
+                    f.sql("DROP TRIGGER t_note");
+                    assert_eq!(f.row("a.md").expect("row").hash, ZEROS);
+                }
+                OnlineOnly => f.store([not_local("a.md")]).expect("stored"),
+            }
+            let row = f.row("a.md");
+            let faults = f.handle.fault_injector();
+            faults.fail_operations_on(Some("a.md"), CONSTRAINT);
+            f.store([plain("a.md", 2)]).expect("set aside");
+            assert_eq!(listed(&f), ["a.md"]);
+            assert_eq!(f.row("a.md"), row);
+            faults.stop_failing();
+
+            let source = Refusing {
+                disk: DiskVault::new(&f.root),
+                refused: "a.md",
+            };
+            let (reconciler, parser) = (Reconciler::new(&f.handle), LineParser::default());
+            if watched {
+                let paths = [path("a.md")];
+                reconciler
+                    .index_paths(&source, &parser, &|_, _| false, &paths)
+                    .expect("round");
+            } else {
+                let entries = source.entries().expect("walk");
+                reconciler
+                    .catch_up(&source, &parser, &entries, CatchUp::PathsAndMtime, None)
+                    .expect("comparison");
+            }
+            let stays = matches!(earlier, Text) || (watched && matches!(earlier, Nothing));
+            assert_eq!(
+                !listed(&f).is_empty(),
+                stays,
+                "{earlier:?} watched={watched}"
+            );
+        }
+    }
 }
