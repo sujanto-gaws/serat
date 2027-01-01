@@ -306,6 +306,7 @@ mod tests {
         let granted = granted_commands();
         let expected: BTreeSet<String> = [
             "choose_vault",
+            "open_last_vault",
             "read_file",
             "write_file",
             "index_status",

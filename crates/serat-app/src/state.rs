@@ -489,9 +489,41 @@ impl serat_core::NoteSource for LoadHook<'_> {
 #[cfg(test)]
 pub(crate) type Marked = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
+/// What a look into a folder found: the failure to open it, or its first entry if it has one.
+type FirstEntry = std::io::Result<Option<std::io::Result<()>>>;
+
+fn first_entry(folder: &std::path::Path) -> FirstEntry {
+    std::fs::read_dir(folder).map(|mut dir| dir.next().map(|entry| entry.map(drop)))
+}
+
+/// Stands in for [`first_entry`] in a test.
+#[cfg(test)]
+type LookHook = Arc<dyn Fn(&std::path::Path) -> FirstEntry + Send + Sync>;
+
+/// What is to become of the remembered vault (task #464).
+enum Remembered {
+    /// Nothing is remembered, or it is not to be opened by itself for another reason.
+    Nothing,
+    /// Its folder, as the settings have it, is left alone: empty, or not there.
+    Left(String),
+    Opens(PathBuf),
+}
+
+/// How the open at launch ended ([`AppState::open_at_launch`]).
+#[derive(Debug, Default)]
+pub struct LaunchOpen {
+    /// The vault that was opened, for `BootInfo::vault` and `vault_id`.
+    pub opened: Option<VaultOpened>,
+    /// `BootInfo::vault_left`.
+    pub vault_left: Option<String>,
+}
+
 /// Test seams on the open path, so the orderings §3.4 states can be forced.
 #[derive(Default, Clone)]
 pub(crate) struct OpenHooks {
+    /// Answers the look into the remembered folder (task #464).
+    #[cfg(test)]
+    pub(crate) look: Option<LookHook>,
     /// Called on the vault thread first on every stage, before it is acted on.
     pub(crate) on_stage: Option<Arc<dyn Fn(Stage) + Send + Sync>>,
     /// Called when the open's authoritative walk is about to start, with who runs it:
@@ -2718,28 +2750,123 @@ impl AppState {
     }
 
     /// The vault to open at launch when `--vault` was not given (task #151): the remembered
-    /// one, if it is a folder with an entry in it. `None` otherwise, silently: a vault that
-    /// moved is "no vault", not an error.
+    /// one, unless a look into its folder succeeds and finds nothing. `None` otherwise,
+    /// silently: a vault that moved is "no vault", not an error. Never under
+    /// `--exit-after-ready` or `--exit-after-walk` (a measurement opens only what it was
+    /// told to), and never when `--vault` was given.
     ///
     /// A folder that was open before holds at least `.serat/`, so an empty one is most
     /// likely the mount point of a drive that is not connected, and a note written into it
     /// would be hidden once the drive is (task #464; FR-VLT-01, NFR-REL-01, US-01;
-    /// architecture §3.4). It counts like a missing folder, as does one that cannot be
-    /// listed: `last_vault` stays and nothing is written. A folder the user picks is opened
-    /// whatever it holds. Never under `--exit-after-ready` or
-    /// `--exit-after-walk` (a measurement opens only what it was told to), and never when
-    /// `--vault` was given.
+    /// architecture §3.4, gap a). It is left like a missing one: `last_vault` stays and
+    /// nothing is written. An error, at opening the folder or at its first entry, shows
+    /// nothing about what it holds: it is opened if it is still a directory, and the index
+    /// says why it is unavailable. A folder the user picks is opened whatever it holds.
     #[must_use]
     pub fn launch_last_vault(&self) -> Option<PathBuf> {
-        if self.boot.vault.is_some() || self.boot.exit_after_ready || self.boot.exit_after_walk {
-            return None;
+        match self.remembered_at_launch() {
+            Remembered::Opens(path) => Some(path),
+            Remembered::Nothing | Remembered::Left(_) => None,
         }
-        let remembered = self.lock_settings().last_vault.clone()?;
-        let path = PathBuf::from(remembered);
-        // One look at the first entry, not a listing. It fails on a file or a missing path.
-        let has_an_entry = std::fs::read_dir(&path)
-            .is_ok_and(|mut dir| dir.next().is_some_and(|entry| entry.is_ok()));
-        has_an_entry.then_some(path)
+    }
+
+    fn remembered_at_launch(&self) -> Remembered {
+        if self.boot.vault.is_some() || self.boot.exit_after_ready || self.boot.exit_after_walk {
+            return Remembered::Nothing;
+        }
+        self.look_at_remembered()
+    }
+
+    /// The one look that launch and *Try again* both take: at the first entry, not a
+    /// listing. It can hang on a dead share, so no lock is held for it.
+    fn look_at_remembered(&self) -> Remembered {
+        let Some(remembered) = self.lock_settings().last_vault.clone() else {
+            return Remembered::Nothing;
+        };
+        let path = PathBuf::from(&remembered);
+        #[cfg(test)]
+        let look = match &self.hooks.look {
+            Some(hook) => hook(&path),
+            None => first_entry(&path),
+        };
+        #[cfg(not(test))]
+        let look = first_entry(&path);
+        let opens = match look {
+            Ok(Some(Ok(()))) => true,
+            Ok(None) => false,
+            Err(_) | Ok(Some(Err(_))) => path.is_dir(),
+        };
+        if opens {
+            Remembered::Opens(path)
+        } else {
+            Remembered::Left(remembered)
+        }
+    }
+
+    /// The open at launch, on the caller's thread: `--vault`, else the remembered vault
+    /// (task #151). No vault is not an error; a failed open is logged.
+    pub fn open_at_launch(&self) -> LaunchOpen {
+        let (path, remembered) = match &self.boot.vault {
+            Some(path) => (path.clone(), false),
+            None => match self.remembered_at_launch() {
+                Remembered::Opens(path) => (path, true),
+                Remembered::Left(left) => {
+                    return LaunchOpen {
+                        opened: None,
+                        vault_left: Some(left),
+                    };
+                }
+                Remembered::Nothing => return LaunchOpen::default(),
+            },
+        };
+        let root = path.display().to_string();
+        match self.open_vault(OpenVaultArgs { root: root.clone() }) {
+            Ok(opened) => LaunchOpen {
+                opened: Some(opened),
+                vault_left: None,
+            },
+            // The remembered folder went away between the look and the open.
+            Err(IpcError::VaultNotFound { .. }) if remembered => LaunchOpen {
+                opened: None,
+                vault_left: Some(root),
+            },
+            Err(err) => {
+                eprintln!("serat: {root} could not be opened: {err:?}");
+                LaunchOpen::default()
+            }
+        }
+    }
+
+    /// `open_last_vault`, *Try again* on the start screen (task #464; FR-VLT-01,
+    /// NFR-USE-02, US-01; ADR-0012, ADR-0015): launch's look at the remembered folder and
+    /// then the ordinary open, `vault://opened` included. It never switches: once any vault
+    /// has been announced since the process started it answers `None` and changes nothing,
+    /// as it does when the folder is left again and once the window is closing. Not for the
+    /// webview's thread.
+    ///
+    /// # Errors
+    ///
+    /// As [`AppState::choose_vault_with`], but for `VaultNotFound`, which is `Ok(None)`.
+    pub fn open_last_vault(&self) -> Result<Option<VaultOpened>, IpcError> {
+        // Before `opening`: the look can hang, and closing the window waits for that lock.
+        let Remembered::Opens(path) = self.look_at_remembered() else {
+            return Ok(None);
+        };
+        let opening = self.lock_opening();
+        if self.closed_for_exit.load(Ordering::SeqCst)
+            || self.window_destroyed.load(Ordering::SeqCst)
+            || self.vaults_opened.load(Ordering::Relaxed) != 0
+        {
+            return Ok(None);
+        }
+        let args = OpenVaultArgs {
+            root: path.display().to_string(),
+        };
+        match self.open_vault_guarded(&opening, args, SeratIndexOpen::default()) {
+            Ok(opened) => Ok(Some(opened)),
+            Err(IpcError::VaultNotFound { .. }) => Ok(None),
+            Err(err) => Err(err),
+        }
     }
 
     /// `choose_vault`, with the folder dialog supplied as `pick` (task #151, US-01). The
@@ -8148,6 +8275,215 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    // -- task #464: the start screen (architecture §3.4, gap a, tests 1 to 9) -------
+    //
+    // The look's answer is injected: a test that runs as root can list everything.
+    // Test 9, the command in the manifest, the capability and the pinned list, is in
+    // `acl_manifest.rs` and `security_config.rs`.
+
+    fn answering(look: impl Fn() -> FirstEntry + Send + Sync + 'static) -> OpenHooks {
+        OpenHooks {
+            look: Some(Arc::new(move |_: &Path| look())),
+            ..OpenHooks::default()
+        }
+    }
+
+    fn refused() -> std::io::Error {
+        std::io::Error::from(std::io::ErrorKind::PermissionDenied)
+    }
+
+    type Answer = fn() -> FirstEntry;
+
+    fn with_an_entry() -> FirstEntry {
+        Ok(Some(Ok(())))
+    }
+
+    fn opened_events(state: &AppState) -> Arc<Mutex<usize>> {
+        let count = Arc::new(Mutex::new(0));
+        let seen = Arc::clone(&count);
+        state
+            .events
+            .install_opened(move |_| *seen.lock().expect("count") += 1);
+        count
+    }
+
+    /// (1) An error, at opening the folder or at its first entry, opens what is still a
+    /// directory; (4) and `vault_left` is then absent.
+    #[test]
+    fn a_folder_that_answers_with_an_error_is_opened_if_it_is_a_directory() {
+        let at_open: fn() -> FirstEntry = || Err(refused());
+        let at_entry: fn() -> FirstEntry = || Ok(Some(Err(refused())));
+        for (name, look) in [("look-open", at_open), ("look-entry", at_entry)] {
+            let dir = fixture(name);
+            let state = state_remembering(Some(dir.display().to_string()), Boot::default())
+                .with_open_hooks(answering(look));
+            let launch = state.open_at_launch();
+            assert!(launch.opened.is_some(), "{name}");
+            assert_eq!(launch.vault_left, None, "{name}");
+            state.close_vault();
+        }
+    }
+
+    /// (2) An error and no directory, and (3) an empty folder: left, `vault_left` set,
+    /// nothing written. The same for a folder that goes between the look and the open.
+    #[test]
+    fn a_folder_that_is_empty_or_gone_is_left_and_named() {
+        let dir = fixture("look-left");
+        let gone = dir.join("gone");
+        let empty = dir.join("empty");
+        std::fs::create_dir(&empty).expect("empty");
+        let cases: [(&Path, Answer); 3] = [
+            (&gone, || Err(refused())),
+            (&empty, || Ok(None)),
+            (&gone, with_an_entry),
+        ];
+        for (folder, look) in cases {
+            let shown = folder.display().to_string();
+            let state = state_remembering(Some(shown.clone()), Boot::default())
+                .with_open_hooks(answering(look));
+            let launch = state.open_at_launch();
+            assert!(launch.opened.is_none());
+            assert_eq!(launch.vault_left, Some(shown.clone()));
+            assert_eq!(state.vault_id(), None);
+            assert_eq!(state.lock_settings().last_vault, Some(shown));
+        }
+        assert_eq!(std::fs::read_dir(&empty).expect("list").count(), 0);
+        assert!(!gone.exists());
+    }
+
+    /// (4) `vault_left` is absent when nothing is remembered, under `--vault`, also one
+    /// that fails to open, under a benchmark flag, and when the open fails otherwise.
+    #[test]
+    fn vault_left_is_absent_unless_the_remembered_folder_was_left() {
+        let dir = fixture("look-absent");
+        let shown = dir.display().to_string();
+        let missing = Boot {
+            vault: Some(dir.join("no-such-vault")),
+            ..Boot::default()
+        };
+        let benchmark = Boot {
+            exit_after_walk: true,
+            ..Boot::default()
+        };
+        for (remembered, boot) in [
+            (None, Boot::default()),
+            (Some(shown.clone()), missing),
+            (Some(shown.clone()), benchmark),
+        ] {
+            let state = state_remembering(remembered, boot).with_open_hooks(answering(|| Ok(None)));
+            let launch = state.open_at_launch();
+            assert!(launch.opened.is_none());
+            assert_eq!(launch.vault_left, None);
+        }
+        let state = state_remembering(Some(shown), Boot::default()).with_open_hooks(OpenHooks {
+            fail_at: Some(FailAt::VaultThread),
+            ..OpenHooks::default()
+        });
+        let launch = state.open_at_launch();
+        assert!(launch.opened.is_none());
+        assert_eq!(launch.vault_left, None);
+    }
+
+    /// (5) *Try again* on a folder still empty changes nothing; with an entry it opens,
+    /// with one `vault://opened`.
+    #[test]
+    fn try_again_opens_the_remembered_folder_once_it_has_an_entry() {
+        let dir = fixture("try-again");
+        let mount = dir.join("mount-point");
+        std::fs::create_dir(&mount).expect("empty");
+        let state = state_remembering(Some(mount.display().to_string()), Boot::default());
+        let events = opened_events(&state);
+
+        assert!(state.open_last_vault().expect("empty").is_none());
+        assert_eq!(state.vault_id(), None);
+        assert_eq!(std::fs::read_dir(&mount).expect("list").count(), 0);
+
+        std::fs::write(mount.join("a.md"), "# a\n").expect("the drive is back");
+        let opened = state.open_last_vault().expect("open").expect("opened");
+        assert_eq!(state.vault_id(), Some(opened.vault_id));
+        assert_eq!(*events.lock().expect("count"), 1);
+        state.close_vault();
+    }
+
+    /// (6) Once a vault has been announced it never switches: open, the remembered one or
+    /// another, or announced with an open that then failed.
+    #[test]
+    fn try_again_never_switches_away_from_a_vault() {
+        let (dir, other) = (fixture("no-switch-a"), fixture("no-switch-b"));
+        for remembered in [&dir, &other] {
+            let state = state_remembering(None, Boot::default());
+            let first = state
+                .open_vault(OpenVaultArgs {
+                    root: dir.display().to_string(),
+                })
+                .expect("open");
+            state.lock_settings().last_vault = Some(remembered.display().to_string());
+            let events = opened_events(&state);
+            let closings = Arc::new(Mutex::new(0));
+            let seen = Arc::clone(&closings);
+            state.events.install_closing(move |_| {
+                *seen.lock().expect("count") += 1;
+                true
+            });
+            assert!(state.open_last_vault().expect("ignored").is_none());
+            assert_eq!(state.vault_id(), Some(first.vault_id));
+            assert_eq!(*events.lock().expect("count"), 0);
+            assert_eq!(*closings.lock().expect("count"), 0);
+            state.close_vault();
+        }
+
+        let state = state_remembering(Some(dir.display().to_string()), Boot::default())
+            .with_open_hooks(OpenHooks {
+                fail_at: Some(FailAt::VaultThread),
+                ..OpenHooks::default()
+            });
+        let events = opened_events(&state);
+        state.open_last_vault().expect_err("the injected failure");
+        assert_eq!(*events.lock().expect("count"), 1, "announced");
+        assert!(state.open_last_vault().expect("ignored").is_none());
+        assert_eq!(*events.lock().expect("count"), 1);
+    }
+
+    /// (7) and (8): a look that hangs does not hold up the window's close, and its answer
+    /// after the close opens nothing.
+    #[test]
+    fn a_hanging_look_does_not_hold_up_the_close_and_opens_nothing_after_it() {
+        use std::sync::mpsc::channel;
+        let dir = fixture("hanging-look");
+        let (reach, reached) = channel::<()>();
+        let (release, released) = channel::<()>();
+        let released = Mutex::new(released);
+        let state = Arc::new(
+            state_remembering(Some(dir.display().to_string()), Boot::default()).with_open_hooks(
+                answering(move || {
+                    reach.send(()).expect("waiting");
+                    let _ = released.lock().expect("released").recv();
+                    with_an_entry()
+                }),
+            ),
+        );
+        let trying = {
+            let state = Arc::clone(&state);
+            std::thread::spawn(move || state.open_last_vault())
+        };
+        reached
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the look is asked");
+        let (done, closed) = channel();
+        let closing = Arc::clone(&state);
+        std::thread::spawn(move || {
+            let _opening = closing.lock_opening();
+            closing.mark_closed_for_exit();
+            let _ = done.send(());
+        });
+        closed
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the close is not held up");
+        release.send(()).expect("release");
+        assert!(trying.join().expect("join").expect("ignored").is_none());
+        assert_eq!(state.vault_id(), None);
+    }
+
     #[test]
     fn every_successful_open_remembers_the_vault_but_a_benchmark_does_not() {
         let (a, b) = (fixture("remember-a"), fixture("remember-b"));
@@ -8733,6 +9069,7 @@ mod tests {
             open: None,
             exit_after_ready: false,
             settings_problems: Vec::new(),
+            vault_left: None,
         };
         wait_ready(&state);
         assert_eq!(

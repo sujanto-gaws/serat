@@ -77,6 +77,20 @@ pub async fn choose_vault(
         .await
 }
 
+/// `open_last_vault() -> Result<Option<VaultOpened>, IpcError>`: *Try again* on the start
+/// screen (task #464). No arguments: the path is the remembered one, never the webview's
+/// (ADR-0012).
+///
+/// # Errors
+///
+/// As [`AppState::open_last_vault`].
+#[tauri::command]
+pub async fn open_last_vault(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Option<VaultOpened>, IpcError> {
+    state.open_last_vault_off_thread().await
+}
+
 /// `read_file(args) -> Result<FileContents, IpcError>`
 ///
 /// # Errors

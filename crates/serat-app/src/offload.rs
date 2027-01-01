@@ -117,6 +117,19 @@ impl AppState {
         blocking(move || state.choose_vault_with(pick)).await
     }
 
+    /// [`AppState::open_last_vault`] on the blocking pool: its look into the folder can
+    /// hang on a dead share.
+    ///
+    /// # Errors
+    ///
+    /// As [`AppState::open_last_vault`].
+    pub async fn open_last_vault_off_thread(
+        self: &Arc<Self>,
+    ) -> Result<Option<VaultOpened>, IpcError> {
+        let state = Arc::clone(self);
+        blocking(move || state.open_last_vault()).await
+    }
+
     /// [`AppState::retry_index`] on the blocking pool: it waits for `opening`, which a
     /// switch or a close may hold.
     ///

@@ -30,6 +30,7 @@ fn main() {
         tauri_build::AppManifest::new().commands(&[
             "open_vault",
             "choose_vault",
+            "open_last_vault",
             "read_file",
             "write_file",
             "index_status",

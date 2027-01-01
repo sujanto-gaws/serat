@@ -198,7 +198,7 @@ impl Drop for TestDir {
 }
 
 use cli::Boot;
-use ipc::{BootInfo, INDEX_STATUS_EVENT, OpenVaultArgs};
+use ipc::{BootInfo, INDEX_STATUS_EVENT};
 use security_config::MAIN_WINDOW_LABEL;
 use startup::Startup;
 use state::AppState;
@@ -697,6 +697,7 @@ pub fn run(startup: Arc<Startup>, boot: Boot) -> Result<ExitCode, Box<dyn std::e
         .invoke_handler(tauri::generate_handler![
             commands::open_vault,
             commands::choose_vault,
+            commands::open_last_vault,
             commands::read_file,
             commands::write_file,
             commands::index_status,
@@ -847,26 +848,14 @@ pub fn run(startup: Arc<Startup>, boot: Boot) -> Result<ExitCode, Box<dyn std::e
             // 2. Open the vault first. This spawns the index actor and the vault thread
             //    and returns; §3.4's "in parallel" column starts here, before the
             //    expensive part of the main thread's own row.
-            let mut vault_root = None;
-            let mut vault_id = None;
-            // `--vault`, else the remembered vault if it still exists (task #151); neither
-            // under a benchmark flag, and no vault is not an error.
-            let launch_vault = state
-                .boot
-                .vault
-                .clone()
-                .or_else(|| state.launch_last_vault());
-            if let Some(root) = launch_vault {
-                match state.open_vault(OpenVaultArgs {
-                    root: root.display().to_string(),
-                }) {
-                    Ok(opened) => {
-                        vault_root = Some(opened.root);
-                        vault_id = Some(opened.vault_id);
-                    }
-                    Err(err) => eprintln!("serat: {} could not be opened: {err:?}", root.display()),
-                }
-            }
+            // `--vault`, else the remembered vault unless its folder is empty or gone
+            // (tasks #151, #464); neither under a benchmark flag, and no vault is not an
+            // error.
+            let launch = state.open_at_launch();
+            let (vault_root, vault_id) = match launch.opened {
+                Some(opened) => (Some(opened.root), Some(opened.vault_id)),
+                None => (None, None),
+            };
             // 2b. `vault://opened` only for opens *after* launch: the window does not exist
             //     yet, `BootInfo::vault_id` carries the launch vault's id, so the sink
             //     goes in after the boot open (contract: not emitted for the launch vault).
@@ -911,6 +900,7 @@ pub fn run(startup: Arc<Startup>, boot: Boot) -> Result<ExitCode, Box<dyn std::e
                 open: note,
                 exit_after_ready: state.boot.exit_after_ready,
                 settings_problems,
+                vault_left: launch.vault_left,
             })?;
 
             // Our work on the main thread ends here; everything after it until the
@@ -1374,6 +1364,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::ipc::OpenVaultArgs;
     use crate::ipc::PaintPoints;
 
     /// Task #440: the webview gets no click handler from the opener plugin. Not on Windows:
@@ -1836,6 +1827,7 @@ mod tests {
                 found: "3".into(),
                 replaced_with: "system".into(),
             }],
+            vault_left: Some("E:/notes".into()),
         })
         .expect("serialise");
         assert!(json.contains("\"vault\":\"D:/vault\""), "{json}");
@@ -1843,6 +1835,7 @@ mod tests {
         assert!(json.contains("\"open\":\"a.md\""), "{json}");
         assert!(json.contains("\"exit_after_ready\":true"), "{json}");
         assert!(json.contains("\"key\":\"ui.theme\""), "{json}");
+        assert!(json.contains("\"vault_left\":\"E:/notes\""), "{json}");
     }
 
     #[test]

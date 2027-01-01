@@ -177,6 +177,15 @@ export function chooseVault(): Promise<VaultOpened | null> {
   return invoke("choose_vault");
 }
 
+/**
+ * `open_last_vault`: *Try again* on the start screen. Opens the remembered vault if launch would
+ * now open it. `null` means that nothing was opened or changed: the folder is still empty or not
+ * there, a vault has been opened since Serat started, or the window is closing.
+ */
+export function openLastVault(): Promise<VaultOpened | null> {
+  return invoke("open_last_vault");
+}
+
 /** `asset_info`: MIME, size and sidecar of a vault file (FR-BIN-01; ADR-0017). */
 export function assetInfo(args: AssetArgs): Promise<AssetInfo> {
   return invoke("asset_info", { args });
