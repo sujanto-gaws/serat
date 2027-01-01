@@ -598,6 +598,9 @@ pub struct SaveBenchmarkTrace {
     /// `submitted_ms`. Empty when the application did not report them; otherwise all
     /// [`crate::save_tags::PHASES`] series are present, each as long as `submitted_ms`.
     pub phase_ms: Vec<Vec<f64>>,
+    /// The parts of the `hash` phase (task #473), in `save_tags::HASH_PARTS` order; empty
+    /// when not reported.
+    pub hash_part_ms: Vec<Vec<f64>>,
     /// Saves whose FTS5 segment probe failed (counted as no merge).
     pub flag_probe_failures: u64,
     /// Idle checkpoints deferred to work in flight, over the run.
@@ -696,8 +699,36 @@ impl SaveBenchmarkTrace {
                 missing.join(", ")
             ));
         }
+        // Task #473: the parts of `hash`, held to the same contract.
+        let mut hash_part_ms: Vec<Vec<f64>> = Vec::new();
+        let mut absent = Vec::new();
+        for name in crate::save_tags::HASH_PARTS {
+            let key = format!("save_hash_part_{name}_ms");
+            if !line.contains(&format!("\"{key}\":")) {
+                absent.push(key);
+                continue;
+            }
+            let series = number_array(line, &key).ok_or_else(|| {
+                format!("the save benchmark report's {key} is not an array of numbers: {line}")
+            })?;
+            if series.len() != submitted.len() {
+                return Err(format!(
+                    "the save benchmark report's {key} has {} entries for {} submitted saves",
+                    series.len(),
+                    submitted.len()
+                ));
+            }
+            hash_part_ms.push(series);
+        }
+        if !hash_part_ms.is_empty() && !absent.is_empty() {
+            return Err(format!(
+                "the save benchmark report carries some hash part series but not {}",
+                absent.join(", ")
+            ));
+        }
         Ok(SaveBenchmarkTrace {
             phase_ms,
+            hash_part_ms,
             attempted: count("save_attempted")?,
             submitted_ms: submitted.clone(),
             handle_missing: counter("save_handle_missing")?,
@@ -1210,6 +1241,31 @@ mod tests {
         // Only some of the eight is refused, naming what is missing.
         let err = SaveBenchmarkTrace::parse(&with(&all[..3])).expect_err("partial");
         assert!(err.contains("save_phase_submit_ms"), "{err}");
+    }
+
+    #[test]
+    fn the_hash_part_series_parse_when_complete_and_are_refused_by_name_otherwise() {
+        // Task #473, NFR-PRF-03: report-only, strict by name like the phases.
+        let plain = save_report(2, "12.5,8.3", 0, 0, "");
+        let parsed = SaveBenchmarkTrace::parse(&plain).expect("none reported");
+        assert!(parsed.hash_part_ms.is_empty());
+        let with = |names: &[&str], body: &str| {
+            let extra: String = names
+                .iter()
+                .map(|name| format!(",\"save_hash_part_{name}_ms\":[{body}]"))
+                .collect();
+            plain.replace(
+                "\"save_writer_refused_ms\":[]",
+                &format!("\"save_writer_refused_ms\":[]{extra}"),
+            )
+        };
+        let all = crate::save_tags::HASH_PARTS;
+        let t = SaveBenchmarkTrace::parse(&with(&all, "1.0,2.0")).expect("complete");
+        assert_eq!(t.hash_part_ms, vec![vec![1.0, 2.0]; 7]);
+        let err = SaveBenchmarkTrace::parse(&with(&all, "1.0")).expect_err("short");
+        assert!(err.contains("save_hash_part_wait_ms"), "{err}");
+        let err = SaveBenchmarkTrace::parse(&with(&all[..6], "1.0,2.0")).expect_err("partial");
+        assert!(err.contains("save_hash_part_read_ms"), "{err}");
     }
 
     #[test]
