@@ -2707,8 +2707,15 @@ impl AppState {
     }
 
     /// The vault to open at launch when `--vault` was not given (task #151): the remembered
-    /// one, if it still exists and is a directory. `None` otherwise, silently: a vault that
-    /// moved is "no vault", not an error. Never under `--exit-after-ready` or
+    /// one, if it is a folder with an entry in it. `None` otherwise, silently: a vault that
+    /// moved is "no vault", not an error.
+    ///
+    /// A folder that was open before holds at least `.serat/`, so an empty one is most
+    /// likely the mount point of a drive that is not connected, and a note written into it
+    /// would be hidden once the drive is (task #464; FR-VLT-01, NFR-REL-01, US-01;
+    /// architecture §3.4). It counts like a missing folder, as does one that cannot be
+    /// listed: `last_vault` stays and nothing is written. A folder the user picks is opened
+    /// whatever it holds. Never under `--exit-after-ready` or
     /// `--exit-after-walk` (a measurement opens only what it was told to), and never when
     /// `--vault` was given.
     #[must_use]
@@ -2718,7 +2725,10 @@ impl AppState {
         }
         let remembered = self.lock_settings().last_vault.clone()?;
         let path = PathBuf::from(remembered);
-        path.is_dir().then_some(path)
+        // One look at the first entry, not a listing. It fails on a file or a missing path.
+        let has_an_entry = std::fs::read_dir(&path)
+            .is_ok_and(|mut dir| dir.next().is_some_and(|entry| entry.is_ok()));
+        has_an_entry.then_some(path)
     }
 
     /// `choose_vault`, with the folder dialog supplied as `pick` (task #151, US-01). The
@@ -7930,6 +7940,33 @@ mod tests {
                 None
             );
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Task #464: an empty folder where the remembered vault was is not opened by itself,
+    /// but is when the user picks it.
+    #[test]
+    fn launch_leaves_an_empty_folder_alone_and_the_users_pick_opens_it() {
+        let dir = fixture("last-vault-empty");
+        let mount = dir.join("mount-point");
+        std::fs::create_dir(&mount).expect("empty folder");
+        let shown = mount.display().to_string();
+        let state = with_saved_editor(state_remembering(Some(shown.clone()), Boot::default()));
+        assert_eq!(state.launch_last_vault(), None);
+        assert_eq!(state.lock_settings().last_vault, Some(shown.clone()));
+        assert_eq!(std::fs::read_dir(&mount).expect("list").count(), 0);
+
+        // `.serat/` alone is enough: the vault was open here before.
+        std::fs::create_dir(mount.join(".serat")).expect(".serat");
+        assert_eq!(state.launch_last_vault(), Some(mount.clone()));
+        std::fs::remove_dir(mount.join(".serat")).expect("remove");
+
+        let picked = mount.clone();
+        let opened = state
+            .choose_vault_with(move || Some(picked))
+            .expect("an empty folder is a good new vault");
+        assert!(opened.is_some());
+        state.close_vault();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
