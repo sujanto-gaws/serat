@@ -633,14 +633,14 @@ impl Vault {
         rel: &str,
         custom_flags: i32,
     ) -> Result<fs::File, VaultError> {
-        self.open_tested(
+        let opened = self.open_tested(
             absolute,
             rel,
             custom_flags,
             Hydrate::No,
             &mut LEASE_WAIT.clone(),
-        )
-        .map(|(file, _)| file)
+        );
+        self.only_found_missing_here(opened).map(|(file, _)| file)
     }
 
     /// Whether the file's bytes are on this machine, without reading it (ADR-0018 item
@@ -651,9 +651,9 @@ impl Vault {
     /// As [`Vault::stat`].
     pub fn locality(&self, path: &VaultPath) -> Result<Option<bool>, VaultError> {
         let (_, meta) = self.resolve_meta(path)?;
-        let meta = meta.ok_or_else(|| VaultError::NotFound {
+        let meta = self.only_found_missing_here(meta.ok_or_else(|| VaultError::NotFound {
             path: path.as_str().to_owned(),
-        })?;
+        }))?;
         Ok(self.locality_of(path.as_str(), &meta))
     }
 
@@ -769,7 +769,7 @@ impl Vault {
     /// [`VaultError::NotFound`] if it is gone, [`VaultError::PathEscapesVault`] if it
     /// resolves through a symlink (T-07), [`VaultError::Io`] otherwise.
     pub fn read(&self, path: &VaultPath) -> Result<LoadedNote, VaultError> {
-        self.read_hooked(path, || {})
+        self.of_this_folder(path, self.read_hooked(path, || {})?)
     }
 
     /// [`Vault::read`] that may download, for the diff and the rebase of a note open in
@@ -781,13 +781,22 @@ impl Vault {
     /// As [`Vault::read`], without `NotLocal`.
     pub fn read_hydrating(&self, path: &VaultPath) -> Result<LoadedNote, VaultError> {
         refuse_index_dir(path)?;
-        self.read_via(
+        let loaded = self.read_via(
             path,
             Hydrate::Yes,
             &mut LEASE_WAIT.clone(),
             || {},
             |file| file,
-        )
+        )?;
+        self.of_this_folder(path, loaded)
+    }
+
+    /// What was read of a note that is open, if the folder it came from is the vault's:
+    /// a stranger's note must not be shown as a change or a conflict (architecture
+    /// §3.4, rule 1). One stat in the usual case. The index's reads do not ask.
+    fn of_this_folder<T>(&self, path: &VaultPath, read: T) -> Result<T, VaultError> {
+        self.check_folder(path.as_str())?;
+        Ok(read)
     }
 
     /// Download a file the user explicitly opened (ADR-0018 item 5), without holding it
@@ -810,8 +819,12 @@ impl Vault {
         if on_chunk(0).is_break() {
             return Ok(());
         }
-        let (mut file, _) =
-            self.open_bytes(&absolute, path.as_str(), meta.as_ref(), Hydrate::Yes)?;
+        let (mut file, _) = self.only_found_missing_here(self.open_bytes(
+            &absolute,
+            path.as_str(),
+            meta.as_ref(),
+            Hydrate::Yes,
+        ))?;
         let mut chunk = vec![0; HYDRATE_CHUNK];
         let mut done = 0u64;
         loop {
@@ -840,8 +853,9 @@ impl Vault {
     /// resolves through a symlink (T-07), [`VaultError::Io`] otherwise.
     pub fn stat(&self, path: &VaultPath) -> Result<(i64, u64), VaultError> {
         let absolute = self.resolve(path)?;
-        let stat =
-            fs::symlink_metadata(&absolute).map_err(|err| VaultError::io(path.as_str(), &err))?;
+        let stat = self.only_found_missing_here(
+            fs::symlink_metadata(&absolute).map_err(|err| VaultError::io(path.as_str(), &err)),
+        )?;
         Ok((walk::mtime_ms(&stat), stat.len()))
     }
 
@@ -868,6 +882,17 @@ impl Vault {
     /// returns fewer bytes than `stat.len()`; that is `Ok`, and the hash or mtime check
     /// catches the change.
     fn read_via<R: std::io::Read>(
+        &self,
+        path: &VaultPath,
+        hydrate: Hydrate,
+        left: &mut Duration,
+        after_stat: impl FnOnce(),
+        wrap: impl FnOnce(fs::File) -> R,
+    ) -> Result<LoadedNote, VaultError> {
+        self.only_found_missing_here(self.read_unchecked(path, hydrate, left, after_stat, wrap))
+    }
+
+    fn read_unchecked<R: std::io::Read>(
         &self,
         path: &VaultPath,
         hydrate: Hydrate,
@@ -1338,7 +1363,13 @@ impl Vault {
     ) -> Result<Option<(ContentHash, diff::EditScript)>, VaultError> {
         let target = self.resolve(path)?;
         // Reconciliation of an open pane is explicit too.
-        let bytes = self.read_bytes(&target, path.as_str(), None, Hydrate::Yes)?;
+        let bytes = self.only_found_missing_here(self.read_bytes(
+            &target,
+            path.as_str(),
+            None,
+            Hydrate::Yes,
+        ))?;
+        let bytes = self.of_this_folder(path, bytes)?;
         let hash = hash_bytes(&bytes);
         if hash == base_hash {
             return Ok(None);
@@ -2168,9 +2199,9 @@ impl Vault {
     fn load_within(&self, path: &VaultPath, left: &mut Duration) -> Result<LoadedNote, VaultError> {
         // The index never holds what the ignore file hides (see `NoteSource::load`).
         if self.ignore.user_ignores_path(path.as_str()) {
-            return Err(VaultError::NotFound {
+            return self.only_found_missing_here(Err(VaultError::NotFound {
                 path: path.as_str().to_owned(),
-            });
+            }));
         }
         self.read_via(path, Hydrate::No, left, || {}, |file| file)
     }
@@ -2201,11 +2232,11 @@ impl serat_core::AssetLocator for Vault {
     fn locate(&self, path: &VaultPath) -> Result<PathBuf, VaultError> {
         refuse_index_dir(path)?;
         let (absolute, meta) = self.resolve_meta(path)?;
-        let meta = meta
-            .filter(|meta| meta.is_file() && !self.ignore.user_ignores_path(path.as_str()))
-            .ok_or_else(|| VaultError::NotFound {
-                path: path.as_str().to_owned(),
-            })?;
+        let meta =
+            meta.filter(|meta| meta.is_file() && !self.ignore.user_ignores_path(path.as_str()));
+        let meta = self.only_found_missing_here(meta.ok_or_else(|| VaultError::NotFound {
+            path: path.as_str().to_owned(),
+        }))?;
         self.refuse_not_local(path.as_str(), &meta)?;
         Ok(absolute)
     }

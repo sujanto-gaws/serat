@@ -15,10 +15,10 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel}
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
+use serat_core::{FolderProblem, VaultError};
 use serat_vault::{FileIdentity, Vault};
 
 use crate::editor::Editor;
-use crate::error::{FolderNo, folder_no};
 use crate::index::{DetachedWriters, SeratIndexOpen, index_dir_for};
 use crate::ipc::{IndexState, VaultFolderProblem};
 use crate::state::{Publisher, Rebuild, RestartParts, restart_index};
@@ -29,12 +29,15 @@ pub(crate) const EVERY: Duration = Duration::from_secs(1);
 /// How long a check may take before the state is *not answering* (rule 2).
 pub(crate) const ANSWER_WITHIN: Duration = Duration::from_secs(5);
 
+/// What is said when the check does not answer.
+pub(crate) const NOT_ANSWERING: &str = "the vault folder is not answering";
+
 /// A test's stand-in for what the disk does, run on the prober before each check.
 pub(crate) type ProbeHook = Arc<dyn Fn() + Send + Sync>;
 
 /// What one check found. `None`: the folder may be taken for the vault's.
 struct Answer {
-    no: Option<FolderNo>,
+    no: Option<FolderProblem>,
     /// The check itself failed, so nothing is concluded from it.
     unknown: bool,
     identity: Option<FileIdentity>,
@@ -113,10 +116,14 @@ fn probe(
             return;
         };
         let checked = vault.check_folder("");
-        let no = checked.as_ref().err().and_then(folder_no);
+        let (no, unknown) = match checked {
+            Ok(()) => (None, false),
+            Err(VaultError::VaultFolder { problem, .. }) => (Some(problem), false),
+            Err(_) => (None, true),
+        };
         let answer = Answer {
             no,
-            unknown: checked.is_err() && no.is_none(),
+            unknown,
             identity: FileIdentity::of_dir(vault.root()),
         };
         drop(vault);
@@ -175,12 +182,12 @@ impl Watch {
                 }
             };
             match answer.no {
-                Some(FolderNo::Missing) => {
+                Some(FolderProblem::Missing) => {
                     // Found again after none counts as another.
                     self.seen_identity = None;
                     self.lose(VaultFolderProblem::Missing);
                 }
-                Some(FolderNo::NotRecognised) => {
+                Some(FolderProblem::NotRecognised) => {
                     if !matches!(self.lost, Some(VaultFolderProblem::NotRecognised { .. }))
                         || self.seen_identity != answer.identity
                     {
@@ -244,13 +251,15 @@ impl Watch {
         }
         if !matches!(publisher.status().state, IndexState::Unavailable { .. }) {
             let message = match problem {
-                VaultFolderProblem::Missing => "the vault folder is not there",
-                VaultFolderProblem::NotAnswering => "the vault folder is not answering",
-                VaultFolderProblem::NotRecognised { .. } => "the vault folder is not recognised",
+                VaultFolderProblem::Missing => FolderProblem::Missing.to_string(),
+                VaultFolderProblem::NotAnswering => NOT_ANSWERING.to_owned(),
+                VaultFolderProblem::NotRecognised { .. } => {
+                    FolderProblem::NotRecognised.to_string()
+                }
             };
             publisher.clear_extraction();
             publisher.publish(IndexState::Unavailable {
-                message: message.to_owned(),
+                message,
                 path: index_dir_for(vault.root()).display().to_string(),
             });
         }
@@ -266,10 +275,15 @@ impl Watch {
         if publisher.is_retired() {
             return;
         }
-        *self.identity.lock().unwrap_or_else(PoisonError::into_inner) = identity;
-        // serat-vault does not yet say whether the token was found. Until it does every
-        // return is treated as one without it: nothing is merged into an open note (rule 5).
-        let vouched = true;
+        let before = std::mem::replace(
+            &mut *self.identity.lock().unwrap_or_else(PoisonError::into_inner),
+            identity,
+        );
+        // serat-vault does not say whether the token was found. Only an identity not yet
+        // known shows that it was, since nothing else vouches for one. Every other return
+        // is taken to be without it: nothing is merged into an open note (rule 5).
+        let opening = self.parts.vault.upgrade().and_then(|v| v.identity());
+        let vouched = identity == before || identity == opening;
         let editor = self.parts.editor.upgrade();
         if let Some(editor) = &editor {
             editor.folder_back(vouched);

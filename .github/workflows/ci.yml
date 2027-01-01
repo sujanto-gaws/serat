@@ -130,6 +130,24 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --no-fail-fast
+      # Task #399 (NFR-REL-01): the one test with a real filesystem taken off the vault's
+      # folder, which the suite above skips. It needs root to mount and a mount namespace
+      # of its own, so whatever it mounts goes with the process, however it ends. Built
+      # as the runner's user and only the test program run as root.
+      - name: The vault folder's drive is unmounted (real mount)
+        if: always() && runner.os == 'Linux'
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -euo pipefail
+          program=$(cargo test -p serat-vault --test root_lost_mount --no-run --message-format=json \
+            | jq -r 'select(.executable != null and .target.name == "root_lost_mount") | .executable')
+          test -x "$program"
+          out=$(sudo unshare --mount --propagation private \
+            env SERAT_ROOTLOST_MOUNT=1 timeout 120 "$program" --ignored --nocapture)
+          echo "$out"
+          # A run that matched no test passes too.
+          grep -q "test result: ok. 1 passed" <<<"$out"
       # Task #77: the Windows-only checks, listed by name so a runner's log shows each one
       # (`--nocapture` prints the SKIPPED lines of the tests that skip themselves: no
       # administrative share, no `subst`, no symlink privilege, 8.3 names off). They are

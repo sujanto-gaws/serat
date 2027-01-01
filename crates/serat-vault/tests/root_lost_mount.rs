@@ -7,8 +7,21 @@
 #![cfg(target_os = "linux")]
 #![allow(clippy::disallowed_methods)] // Test code builds its own fixtures.
 
-use serat_core::VaultPath;
+use serat_core::{FolderProblem, VaultError, VaultPath};
 use serat_vault::{Expect, Vault};
+
+/// Takes the drive off again if the test fails while it is on, so that the temporary
+/// folder is not removed through it.
+struct Mounted(String);
+
+impl Drop for Mounted {
+    fn drop(&mut self) {
+        // Fails, harmlessly, when the test took the drive off itself.
+        let _ = std::process::Command::new("umount")
+            .args(["-q", "-l", &self.0])
+            .status();
+    }
+}
 
 #[test]
 #[ignore = "needs root and `unshare -m`"]
@@ -33,8 +46,24 @@ fn nothing_is_written_into_the_mount_point_of_a_drive_that_went() {
     run("truncate", &["-s", "32M", &image]);
     run("mkfs.ext4", &["-q", &image]);
     run("mount", &["-o", "loop", &image, &at]);
+    let _mounted = Mounted(at.clone());
+    std::fs::write(root.join("on-drive.md"), "on the drive\n").expect("fixture");
     let vault = Vault::open(&root).expect("open");
+    let there = VaultPath::new("on-drive.md").expect("path");
+    vault.read(&there).expect("read from the drive");
     run("umount", &["-l", &at]);
+    for answer in [vault.read(&there).map(drop), vault.stat(&there).map(drop)] {
+        assert!(
+            matches!(
+                answer,
+                Err(VaultError::VaultFolder {
+                    problem: FolderProblem::NotRecognised,
+                    ..
+                })
+            ),
+            "{answer:?}"
+        );
+    }
     let note = VaultPath::new("notes/a.md").expect("path");
     let answer = vault.write_atomic_if(&note, Expect::Absent, b"new\n");
     assert!(answer.is_err(), "{answer:?}");

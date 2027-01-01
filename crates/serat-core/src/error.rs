@@ -15,6 +15,21 @@ use serde::{Deserialize, Serialize};
 
 use crate::note::NoteKind;
 
+/// Why the folder at the vault's path is not taken for the vault's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[serde(rename_all = "snake_case")]
+pub enum FolderProblem {
+    /// There is no folder at the path.
+    #[error("the vault folder is not there")]
+    Missing,
+    /// There is one, and it has neither of the vault's proofs.
+    #[error(
+        "the vault folder is not recognised; reconnect your drive, or copy unsaved text \
+         to another app and start Serat again"
+    )]
+    NotRecognised,
+}
+
 /// Failures from the filesystem layer: walking, reading, watching, writing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -82,6 +97,18 @@ pub enum VaultError {
         path: String,
         /// The operating system's message.
         message: String,
+    },
+
+    /// The folder at the vault's path is not there, or is not taken for the vault's
+    /// (task #399; NFR-REL-01; architecture §3.4, *When the vault folder goes away*).
+    /// It takes the place of `NotFound`, which is said of the vault's own folder only,
+    /// and of a write: nothing was read or written.
+    #[error("io error on {path}: {problem}")]
+    VaultFolder {
+        /// What was to be read or written, vault-relative.
+        path: String,
+        /// Which of the two it is.
+        problem: FolderProblem,
     },
 
     /// The temp-file-and-rename write did not complete.
@@ -430,6 +457,10 @@ mod tests {
             SeratError::from(VaultError::Io {
                 path: "a.md".into(),
                 message: "disk full".into(),
+            }),
+            SeratError::from(VaultError::VaultFolder {
+                path: "a.md".into(),
+                problem: FolderProblem::NotRecognised,
             }),
             SeratError::from(ParseError::NotUtf8 {
                 path: "a.md".into(),

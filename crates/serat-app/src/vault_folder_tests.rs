@@ -160,6 +160,22 @@ impl Open {
         })
     }
 
+    /// A drive that comes back under another device number: a new folder at the path,
+    /// with this session's token and `text` in the note.
+    fn come_back_as_a_copy(&self, text: &str) {
+        let copy = self.dir.join("copy");
+        std::fs::create_dir_all(copy.join(".serat")).expect("copy");
+        for entry in std::fs::read_dir(self.away().join(".serat")).expect(".serat") {
+            let name = entry.expect("entry").file_name();
+            if name.to_string_lossy().starts_with("session-") {
+                std::fs::write(copy.join(".serat").join(name), "").expect("token");
+            }
+        }
+        std::fs::write(copy.join(NOTE), text).expect("copy");
+        std::fs::rename(&copy, &self.root).expect("in place");
+        self.back();
+    }
+
     fn changes(&self) -> Vec<ExternalChange> {
         self.changes.lock().expect("changes").clone()
     }
@@ -261,18 +277,7 @@ fn a_folder_with_the_token_is_back_and_its_changes_merge() {
     open.move_away();
     open.lost(VaultFolderProblem::Missing);
 
-    let copy = open.dir.join("copy");
-    std::fs::create_dir_all(copy.join(".serat")).expect("copy");
-    for entry in std::fs::read_dir(open.away().join(".serat")).expect(".serat") {
-        let name = entry.expect("entry").file_name();
-        if name.to_string_lossy().starts_with("session-") {
-            std::fs::write(copy.join(".serat").join(name), "").expect("token");
-        }
-    }
-    std::fs::write(copy.join(NOTE), "six\n").expect("copy");
-    std::fs::rename(&copy, &open.root).expect("in place");
-
-    open.back();
+    open.come_back_as_a_copy("six\n");
     wait_until(
         "the change of the time away",
         || matches!(open.changes().as_slice(), [ExternalChange::Changed { base_hash, .. }, ..] if *base_hash == base),
@@ -311,6 +316,51 @@ fn an_older_version_after_a_return_is_asked_about() {
         open.save(&second, "six"),
         Err(IpcError::StaleHash { .. })
     ));
+}
+
+/// The same, where the token shows that the folder is the vault's: only the version this
+/// session's own save replaced is held back.
+#[test]
+fn an_older_version_in_a_folder_with_the_token_is_asked_about() {
+    let open = Open::quick("older-token");
+    let first = open.pane();
+    let second = open.save(&first, "two").expect("save");
+    open.move_away();
+    open.lost(VaultFolderProblem::Missing);
+    open.come_back_as_a_copy("one\n");
+
+    std::thread::sleep(EVERY * 6);
+    assert!(open.changes().is_empty(), "{:?}", open.changes());
+    assert!(matches!(
+        open.state.request_external_diff(&buffer(&second)),
+        Err(IpcError::StaleHash { .. })
+    ));
+}
+
+/// Rule 5, *Take theirs*: the pane takes the file's text and saves it; from then on
+/// changes arrive as ever.
+#[test]
+fn a_held_back_note_merges_again_once_it_is_saved() {
+    let open = Open::quick("saved-there");
+    let first = open.pane();
+    open.move_away();
+    open.lost(VaultFolderProblem::Missing);
+    std::fs::write(open.away().join(NOTE), "two\n").expect("changed while away");
+    open.move_back();
+    open.back();
+
+    let Err(IpcError::StaleHash { current_hash, .. }) =
+        open.state.request_external_diff(&buffer(&first))
+    else {
+        panic!("not asked about");
+    };
+    let saved = open.save(&current_hash, "six").expect("the save there");
+    std::fs::write(open.root.join(NOTE), "ten\n").expect("outside change");
+    wait_until("the outside change", || {
+        open.changes()
+            .iter()
+            .any(|c| matches!(c, ExternalChange::Changed { base_hash, .. } if *base_hash == saved))
+    });
 }
 
 /// Without a loss nothing changes: a restore arrives as ever.

@@ -264,9 +264,10 @@ impl Editor {
                 let Some(base) = self.buffers.newest(&path) else {
                     continue;
                 };
-                if matches!(
+                // A note that cannot be compared is not known to be unchanged.
+                if !matches!(
                     self.vault.diff_against_disk(&path, base.hash, &base.text),
-                    Ok(Some(_))
+                    Ok(None)
                 ) {
                     self.buffers.vouch(&path);
                 }
@@ -439,12 +440,6 @@ impl Editor {
         path: &VaultPath,
         base: &Base,
     ) -> Result<Option<ExternalChange>, IpcError> {
-        // Nothing of a file in a lost folder is a change, and least of all a deletion.
-        if self.lost.load(Ordering::SeqCst) {
-            self.vault
-                .check_folder(path.as_str())
-                .map_err(from_vault_error)?;
-        }
         // The stat before the read (ADR-0018 item 5): an online-only file that was freed
         // and not changed has nothing to reconcile, and is not downloaded to prove it.
         if self.vault.locality(path).ok().flatten() == Some(false)
@@ -458,14 +453,6 @@ impl Editor {
             match self.vault.diff_against_disk(path, base.hash, &base.text) {
                 Ok(None) => return Ok(None),
                 Ok(Some((new_hash, script))) => {
-                    // Rule 5: no `ExternalChange`, and the refused save is a conflict.
-                    let lost_once = self.lost_once.load(Ordering::SeqCst);
-                    if self.buffers.held_back(path, new_hash, lost_once) {
-                        return Err(IpcError::StaleHash {
-                            path: path.to_string(),
-                            current_hash: new_hash.to_hex(),
-                        });
-                    }
                     let Ok(loaded) = self.vault.read_hydrating(path) else {
                         continue;
                     };
@@ -475,6 +462,11 @@ impl Editor {
                     let Ok(text) = String::from_utf8(loaded.bytes) else {
                         continue;
                     };
+                    // Asked before the advance, which the answer does not depend on.
+                    let lost_once = self.lost_once.load(Ordering::SeqCst);
+                    let held = self.buffers.held_back(path, new_hash, lost_once);
+                    // Kept as a base also when held back: *Take theirs* takes this text
+                    // without another word to serat-app.
                     self.buffers.advance(
                         path,
                         Base {
@@ -483,6 +475,13 @@ impl Editor {
                             mtime_ms: loaded.meta.mtime_ms,
                         },
                     );
+                    // Rule 5: no `ExternalChange`, and the refused save is a conflict.
+                    if held {
+                        return Err(IpcError::StaleHash {
+                            path: path.to_string(),
+                            current_hash: new_hash.to_hex(),
+                        });
+                    }
                     return Ok(Some(ExternalChange::Changed {
                         vault_id: self.vault_id.clone(),
                         path: path.to_string(),

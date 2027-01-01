@@ -10,47 +10,13 @@
 //! The mapping table is stated in `contracts/ipc.rs` and reproduced by
 //! [`from_vault_error`]. If the two ever disagree, the contract is right.
 
-use serat_core::{ParseError, VaultError};
+use serat_core::{FolderProblem, ParseError, VaultError};
 
 use crate::ipc::{IoCause, IpcError};
-
-/// Why the folder at the vault's path is not the vault's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FolderNo {
-    Missing,
-    NotRecognised,
-}
-
-/// Whether `error` is serat-vault's check of the vault folder saying no (task #399).
-///
-/// **The one place that knows what that looks like.** serat-vault answers `Io` with one of
-/// two sentences today; when it has a variant of its own, this match takes it instead.
-pub(crate) fn folder_no(error: &VaultError) -> Option<FolderNo> {
-    match error {
-        VaultError::Io { message, .. } if message == "the vault folder is not there" => {
-            Some(FolderNo::Missing)
-        }
-        VaultError::Io { message, .. }
-            if message.starts_with("the vault folder is not recognised;") =>
-        {
-            Some(FolderNo::NotRecognised)
-        }
-        _ => None,
-    }
-}
-
-/// [`IpcError::Io`]'s `cause` for a folder that is not the vault's.
-pub(crate) fn io_cause(no: FolderNo) -> IoCause {
-    match no {
-        FolderNo::Missing => IoCause::VaultFolderMissing,
-        FolderNo::NotRecognised => IoCause::VaultFolderNotRecognised,
-    }
-}
 
 /// Map a `VaultError` onto the boundary taxonomy.
 #[must_use]
 pub fn from_vault_error(error: VaultError) -> IpcError {
-    let cause = folder_no(&error).map(io_cause);
     match error {
         // Both are "the path may not be used", and the front end has one thing to say
         // about either. Collapsing them here is the contract's decision, not a
@@ -68,7 +34,15 @@ pub fn from_vault_error(error: VaultError) -> IpcError {
         VaultError::Io { path, message } => IpcError::Io {
             path,
             message,
-            cause,
+            cause: None,
+        },
+        VaultError::VaultFolder { path, problem } => IpcError::Io {
+            path,
+            message: problem.to_string(),
+            cause: Some(match problem {
+                FolderProblem::Missing => IoCause::VaultFolderMissing,
+                FolderProblem::NotRecognised => IoCause::VaultFolderNotRecognised,
+            }),
         },
         // Only the vault thread's reads are stopped, and none of them answers a command.
         VaultError::Stopped { path } => IpcError::Io {

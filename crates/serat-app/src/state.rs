@@ -3558,22 +3558,19 @@ pub(crate) fn restart_index<O: IndexOpen>(
 /// The answer to a command that needs the index while the vault's folder is lost (#399).
 fn folder_lost(vault: &Vault, problem: crate::ipc::VaultFolderProblem) -> IpcError {
     use crate::ipc::VaultFolderProblem as Problem;
-    let (message, cause) = match problem {
-        Problem::Missing => (
-            "the vault folder is not there",
-            Some(crate::ipc::IoCause::VaultFolderMissing),
-        ),
-        Problem::NotRecognised { .. } => (
-            "the vault folder is not recognised",
-            Some(crate::ipc::IoCause::VaultFolderNotRecognised),
-        ),
-        Problem::NotAnswering => ("the vault folder is not answering", None),
+    let path = vault.root().display().to_string();
+    let problem = match problem {
+        Problem::Missing => serat_core::FolderProblem::Missing,
+        Problem::NotRecognised { .. } => serat_core::FolderProblem::NotRecognised,
+        Problem::NotAnswering => {
+            return IpcError::Io {
+                path,
+                message: crate::folder_watch::NOT_ANSWERING.to_owned(),
+                cause: None,
+            };
+        }
     };
-    IpcError::Io {
-        path: vault.root().display().to_string(),
-        message: message.to_owned(),
-        cause,
-    }
+    from_vault_error(serat_core::VaultError::VaultFolder { path, problem })
 }
 
 /// A rebuild's flag in [`DetachedWriters`] (#423): the rebuild runs outside the index

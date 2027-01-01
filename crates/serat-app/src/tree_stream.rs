@@ -680,7 +680,7 @@ impl TreeFeed {
         self.config
             .vault
             .check_folder("")
-            .is_err_and(|err| crate::error::folder_no(&err).is_some())
+            .is_err_and(|err| matches!(err, serat_core::VaultError::VaultFolder { .. }))
     }
 
     /// The vault's folder is back: a stream whose walk was passed over starts afresh.
