@@ -2891,8 +2891,9 @@ impl AppState {
     /// `choose_vault`, with the folder dialog supplied as `pick` (task #151, US-01). The
     /// webview never sends a path: `pick` is the native dialog, run on the calling thread,
     /// which must not be the webview's. A cancelled dialog is `Ok(None)` and changes
-    /// nothing; a chosen folder goes through the same switch as any open (validate it,
-    /// flush and close the current vault, spawn the new one, all under `opening`).
+    /// nothing; a chosen folder goes through the same switch as any open: the folder is
+    /// asked first, with no lock held (task #468), then the current vault is flushed and
+    /// closed and the new one spawned, under `opening`.
     ///
     /// # Errors
     ///

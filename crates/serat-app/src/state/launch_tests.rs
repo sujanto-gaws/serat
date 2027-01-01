@@ -194,6 +194,44 @@ fn a_held_folder_leaves_the_window_to_go_ahead_and_arrives_afterwards() {
     state.close_vault();
 }
 
+/// `--open` names a note, but a window that went ahead without the vault cannot read it:
+/// `BootInfo` then has no note, and `launch_result` names it (`--vault` held, and the
+/// remembered vault that arrives after the wait).
+#[test]
+fn a_window_without_its_vault_is_named_no_note() {
+    let dir = folder("held-note");
+    for explicit in [true, false] {
+        let boot = Boot {
+            vault: explicit.then(|| dir.to_path_buf()),
+            open: Some("a.md".to_owned()),
+            ..Boot::default()
+        };
+        let gate = gate(&dir);
+        let (state, seen) = build(Some(&dir), boot, held_ask(&gate));
+        let late = launch(&state, &seen);
+        assert_eq!(late.opening, shown(&dir));
+        assert_eq!(late.note, None, "--vault {explicit}");
+        gate.release.send(()).expect("release");
+        assert_eq!(
+            state.launch_result(),
+            LaunchEnd::Opened {
+                vault_id: "v1".to_owned(),
+                open: Some("a.md".to_owned()),
+            }
+        );
+        state.close_vault();
+    }
+
+    // In time, the note is `BootInfo`'s, as before.
+    let boot = Boot {
+        open: Some("a.md".to_owned()),
+        ..Boot::default()
+    };
+    let (state, seen) = build(Some(&dir), boot, prompt());
+    assert_eq!(launch(&state, &seen).note, Some("a.md".to_owned()));
+    state.close_vault();
+}
+
 #[test]
 fn a_launch_with_no_thread_opens_on_the_callers() {
     let dir = folder("no-thread");

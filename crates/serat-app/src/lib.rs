@@ -632,8 +632,11 @@ pub(crate) fn apply_window_theme<R: tauri::Runtime>(
 /// The order here is architecture §3.4's first row, and the order is the point:
 ///
 /// 1. Load settings (main thread, cheap, cannot fail the start).
-/// 2. Open the vault — which starts the index actor and the vault thread and returns
-///    immediately, so both are running while the webview loads.
+/// 2. Open the vault on a thread of its own and wait for it, for at most
+///    [`state::LAUNCH_WAIT`] (200 ms; without a limit under a benchmark flag). The open
+///    starts the index actor and the vault thread and waits for neither, so both are
+///    running while the webview loads. A folder that has not answered by then leaves the
+///    window to be built without its vault (task #468).
 /// 3. Create the window and load the bundle.
 ///
 /// Nothing in steps 1 to 3 is proportional to the size of the vault.
@@ -870,7 +873,6 @@ pub fn run(startup: Arc<Startup>, boot: Boot) -> Result<ExitCode, Box<dyn std::e
                     );
                 }
             });
-            let note = state.note_to_open();
 
             // A benchmark run that cannot produce a number must fail cleanly and say
             // why. Deliberately not `return Err(...)` from `setup`: Tauri turns a setup
@@ -899,7 +901,7 @@ pub fn run(startup: Arc<Startup>, boot: Boot) -> Result<ExitCode, Box<dyn std::e
             let boot_info = serde_json::to_string(&BootInfo {
                 vault: vault_root,
                 vault_id,
-                open: note,
+                open: launch.note,
                 exit_after_ready: state.boot.exit_after_ready,
                 settings_problems,
                 vault_left: launch.vault_left,

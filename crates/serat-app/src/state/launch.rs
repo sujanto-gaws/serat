@@ -31,6 +31,9 @@ pub struct LaunchOpen {
     /// The folder it was to open, if it has not answered yet or the open failed
     /// (`BootInfo::opening`).
     pub opening: Option<String>,
+    /// The note for `BootInfo::open`. Never with `opening`: there is no vault to read it
+    /// from yet, and `launch_result` names it.
+    pub note: Option<String>,
 }
 
 /// How the launch open ended.
@@ -116,6 +119,14 @@ impl AppState {
     /// wait for it: until it has ended, or for [`LAUNCH_WAIT`]. Under a benchmark flag
     /// the wait has no limit. No vault is not an error; a failed open is logged.
     pub fn open_at_launch(self: &Arc<Self>) -> LaunchOpen {
+        let mut launch = self.launch_and_wait();
+        if launch.opening.is_none() {
+            launch.note = self.note_to_open();
+        }
+        launch
+    }
+
+    fn launch_and_wait(self: &Arc<Self>) -> LaunchOpen {
         let benchmark = self.boot.exit_after_ready || self.boot.exit_after_walk;
         // Out of memory: no folder is asked here.
         let folder = match &self.boot.vault {
