@@ -152,6 +152,7 @@ const BENCH_CRATES: &[&str] = &[
     "sq-conformance",
     "dataview-export",
     "refused-values",
+    "webview2-host",
 ];
 
 /// External crates each product crate may **not** take, and why.
@@ -395,6 +396,7 @@ const NO_FORBID_LIST_YET: &[&str] = &[
     "doclint",
     "reporoot",
     "sq-conformance",
+    "webview2-host",
 ];
 
 #[test]
