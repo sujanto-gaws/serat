@@ -2762,8 +2762,8 @@ impl AppState {
     /// nothing is written. An error, at opening the folder or at its first entry, shows
     /// nothing about what it holds: it is opened if it is still a directory, and the index
     /// says why it is unavailable. A folder the user picks is opened whatever it holds.
-    #[must_use]
-    pub fn launch_last_vault(&self) -> Option<PathBuf> {
+    #[cfg(test)]
+    fn launch_last_vault(&self) -> Option<PathBuf> {
         match self.remembered_at_launch() {
             Remembered::Opens(path) => Some(path),
             Remembered::Nothing | Remembered::Left(_) => None,
@@ -2780,7 +2780,9 @@ impl AppState {
     /// The one look that launch and *Try again* both take: at the first entry, not a
     /// listing. It can hang on a dead share, so no lock is held for it.
     fn look_at_remembered(&self) -> Remembered {
-        let Some(remembered) = self.lock_settings().last_vault.clone() else {
+        let last = self.lock_settings().last_vault.clone();
+        // An empty path, from a hand edit of the file, names no folder.
+        let Some(remembered) = last.filter(|path| !path.is_empty()) else {
             return Remembered::Nothing;
         };
         let path = PathBuf::from(&remembered);
@@ -8442,6 +8444,94 @@ mod tests {
         assert_eq!(*events.lock().expect("count"), 1, "announced");
         assert!(state.open_last_vault().expect("ignored").is_none());
         assert_eq!(*events.lock().expect("count"), 1);
+    }
+
+    /// A hand-edited `last_vault = ""` is nothing remembered: no `vault_left` with an
+    /// empty path, and nothing to try again.
+    #[test]
+    fn an_empty_remembered_path_is_nothing_remembered() {
+        let state = state_remembering(Some(String::new()), Boot::default());
+        let launch = state.open_at_launch();
+        assert!(launch.opened.is_none());
+        assert_eq!(launch.vault_left, None);
+        assert!(state.open_last_vault().expect("nothing").is_none());
+    }
+
+    /// (6) Two presses at once, each with its look done before either opens: one opens.
+    #[test]
+    fn two_presses_at_once_open_the_folder_once() {
+        // Repeated: which press gets to the lock first is the machine's choice, and only
+        // some orders show a check made before it.
+        for _ in 0..20 {
+            two_presses_open_once();
+        }
+    }
+
+    fn two_presses_open_once() {
+        let dir = fixture("two-presses");
+        let both = Arc::new(std::sync::Barrier::new(2));
+        let looked = Arc::clone(&both);
+        let state = Arc::new(
+            state_remembering(Some(dir.display().to_string()), Boot::default()).with_open_hooks(
+                answering(move || {
+                    looked.wait();
+                    with_an_entry()
+                }),
+            ),
+        );
+        let events = opened_events(&state);
+        let presses: Vec<_> = (0..2)
+            .map(|_| {
+                let state = Arc::clone(&state);
+                std::thread::spawn(move || state.open_last_vault())
+            })
+            .collect();
+        let opened = presses
+            .into_iter()
+            .map(|press| press.join().expect("pressed").expect("no error"))
+            .filter(Option::is_some)
+            .count();
+        assert_eq!(opened, 1);
+        assert_eq!(*events.lock().expect("count"), 1);
+        state.close_vault();
+    }
+
+    /// (6) A press whose look is done while another folder is being opened: whether a
+    /// vault has been announced is asked under `opening`, so it does not switch.
+    #[test]
+    fn a_press_during_another_open_does_not_switch() {
+        let (dir, other) = (fixture("press-remembered"), fixture("press-other"));
+        let (looking, looked) = std::sync::mpsc::channel::<()>();
+        let state = Arc::new(
+            state_remembering(Some(dir.display().to_string()), Boot::default()).with_open_hooks(
+                answering(move || {
+                    let _ = looking.send(());
+                    with_an_entry()
+                }),
+            ),
+        );
+        let events = opened_events(&state);
+        let opening = state.lock_opening();
+        let pressing = Arc::clone(&state);
+        let press = std::thread::spawn(move || pressing.open_last_vault());
+        looked.recv().expect("looked");
+        // The test passes without this wait. It gives a check made before the lock, which
+        // is the fault looked for, the time to be made too early.
+        std::thread::sleep(Duration::from_millis(200));
+        let picked = state
+            .open_vault_guarded(
+                &opening,
+                OpenVaultArgs {
+                    root: other.display().to_string(),
+                },
+                SeratIndexOpen::default(),
+            )
+            .expect("the other folder");
+        drop(opening);
+        assert!(press.join().expect("pressed").expect("no error").is_none());
+        assert_eq!(state.vault_id(), Some(picked.vault_id));
+        assert_eq!(*events.lock().expect("count"), 1);
+        state.close_vault();
     }
 
     /// (7) and (8): a look that hangs does not hold up the window's close, and its answer
