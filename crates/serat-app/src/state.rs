@@ -3543,7 +3543,7 @@ fn rebuild_open_index(
     // #455: an empty mount point where the vault was gets no index made in it.
     let refused = std::cell::RefCell::new(None);
     let confirm = || {
-        vault.check_folder("").map_err(|err| {
+        vault.check_folder_and_witness("").map_err(|err| {
             // The sentence of the check itself, as a refused save has it.
             let message = match &err {
                 serat_core::VaultError::VaultFolder { problem, .. } => problem.to_string(),
@@ -3617,13 +3617,15 @@ fn rebuild_open_index(
             search.resume();
             // No queue will run again, so nothing is said of extraction.
             publisher.clear_extraction();
+            // The folder's own sentence, where the build ended on it (#455).
+            let why = refused.take().unwrap_or_else(|| err.to_string());
             publisher.publish(IndexState::Unavailable {
-                message: format!("the index could not be rebuilt: {err}"),
+                message: format!("the index could not be rebuilt: {why}"),
                 path: index_dir.display().to_string(),
             });
             Err(IpcError::Io {
                 path: index_dir.display().to_string(),
-                message: err.to_string(),
+                message: why,
             })
         }
     }

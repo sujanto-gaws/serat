@@ -401,7 +401,8 @@ impl IndexHandle {
     /// `asks.confirm` is asked once the readers are gone, before the writer is stopped:
     /// the folder at the path may by now be an empty mount point, where a rebuild would
     /// make an index of nothing (#455). At a no nothing is removed, and this handle
-    /// comes back in [`RebuildFailed::kept`].
+    /// comes back in [`RebuildFailed::kept`]. It is asked again after each read that
+    /// the disk refuses, and at a no there the build fails.
     ///
     /// `asks.closing` is asked only while the rebuild waits for a held batch, every
     /// 50 ms: `true` ends the wait with the batch's error (#423).
@@ -482,6 +483,7 @@ impl IndexHandle {
                 vault_root,
                 index_dir: &index_dir,
                 queue_depth: DEFAULT_QUEUE_DEPTH,
+                confirm: asks.confirm,
             },
             removal,
             asks.closing,

@@ -172,7 +172,8 @@ pub fn open_or_rebuild_observed(
 /// What [`open_or_rebuild_confirmed`] asks its caller while it works.
 pub struct OpenAsks<'a> {
     /// Whether the folder is still the one meant. At an open it is asked before the
-    /// writer lock is taken, which makes `.serat/`, and again once it is held.
+    /// writer lock is taken, which makes `.serat/`, and again once it is held. A build
+    /// asks it after each read that the disk refuses, and ends with its error.
     pub confirm: &'a dyn Fn() -> Result<(), IndexError>,
     /// Asked every 50 ms, and only while a rebuild waits for a held batch: `true` ends
     /// the wait with the batch's error (#423).
@@ -261,6 +262,7 @@ pub fn open_or_rebuild_confirmed(
                 vault_root,
                 index_dir,
                 queue_depth: DEFAULT_QUEUE_DEPTH,
+                confirm: asks.confirm,
             },
             &lock,
             removal,
