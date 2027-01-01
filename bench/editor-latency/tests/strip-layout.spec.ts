@@ -2035,36 +2035,39 @@ test("a block that cannot be drawn while scrolling: the keys still go in at the 
   await expect(page.getByTestId("plain-text-note")).toHaveCount(0);
 });
 
-// #398 (NFR-REL-01), joined to #439: the hint of a link is made while a table is drawn, also in the measure step.
-test("a link hint that throws in a table drawn on scroll shows the source, and typed keys are saved at the caret", async ({ page }) => {
-  await serve(page, "hint", 1280);
-  await expect(page.locator(".serat-table-widget")).toHaveCount(1); // the far table is not drawn yet
-  const run = (body: string) =>
-    page.evaluate(
-      `(() => { const view = document.querySelector(".cm-editor-host").shadowRoot.querySelector(".cm-content").cmTile.root.view; ${body} })()`,
+// #398 (NFR-REL-01), joined to #439: a link of a table is drawn in the measure step too. A hint that throws costs
+// the hint (#440); anything else thrown by the link costs the table, which shows its source.
+for (const [what, property] of [["hint", "title"], ["link", "draggable"]] as const) {
+  test(`a ${what} that throws in a table drawn on scroll: typed keys are saved at the caret`, async ({ page }) => {
+    await serve(page, "hint", 1280);
+    await expect(page.locator(".serat-table-widget")).toHaveCount(1); // the far table is not drawn yet
+    const run = (body: string) =>
+      page.evaluate(
+        `(() => { const view = document.querySelector(".cm-editor-host").shadowRoot.querySelector(".cm-content").cmTile.root.view; ${body} })()`,
+      );
+    await page.evaluate(
+      (name) =>
+        Object.defineProperty(HTMLAnchorElement.prototype, name, {
+          configurable: true,
+          get: () => "",
+          set() {
+            throw new Error("stub, #398");
+          },
+        }),
+      property,
     );
-  await page.evaluate(() =>
-    Object.defineProperty(HTMLAnchorElement.prototype, "title", {
-      configurable: true,
-      get() {
-        return this.getAttribute("title") ?? "";
-      },
-      set(value: string) {
-        if (value.includes("hint.example")) throw new Error("stub, #398");
-        this.setAttribute("title", value);
-      },
-    }),
-  );
-  await run(`view.focus(); view.dispatch({ selection: { anchor: 0 } });`);
-  await run(`view.scrollDOM.scrollTop = view.lineBlockAt(view.state.doc.toString().indexOf("hint.example")).top - 100;`);
-  await expect(page.locator(".serat-undrawn")).toContainText("| [w](https://hint.example/) | y |");
-  await page.keyboard.type("ZQXW");
-  expect(await run(`return view.state.doc.line(1).text;`)).toBe("ZQXWfirst");
-  const inserted = () =>
-    page.evaluate(() =>
-      ((window as any).__saves ?? []).flatMap((s: { patches: { from: { line: number; col: number }; insert: string }[] }) =>
-        s.patches.map((p) => `${p.from.line}:${p.from.col} ${p.insert}`),
-      ),
-    );
-  await expect.poll(inserted, { timeout: 10_000 }).toEqual(["0:0 ZQXW"]);
-});
+    await run(`view.focus(); view.dispatch({ selection: { anchor: 0 } });`);
+    await run(`view.scrollDOM.scrollTop = view.lineBlockAt(view.state.doc.toString().indexOf("hint.example")).top - 100;`);
+    if (what === "link") await expect(page.locator(".serat-undrawn")).toContainText("| [w](https://hint.example/) | y |");
+    else await expect(page.locator(".serat-table-widget a", { hasText: "w" })).toBeVisible();
+    await page.keyboard.type("ZQXW");
+    expect(await run(`return view.state.doc.line(1).text;`)).toBe("ZQXWfirst");
+    const inserted = () =>
+      page.evaluate(() =>
+        ((window as any).__saves ?? []).flatMap((s: { patches: { from: { line: number; col: number }; insert: string }[] }) =>
+          s.patches.map((p) => `${p.from.line}:${p.from.col} ${p.insert}`),
+        ),
+      );
+    await expect.poll(inserted, { timeout: 10_000 }).toEqual(["0:0 ZQXW"]);
+  });
+}
