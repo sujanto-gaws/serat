@@ -90,6 +90,7 @@ function harness(overrides: Partial<EditorIpcAdapter> = {}, extraProps: { vaultI
     rebaseBuffer: vi.fn().mockResolvedValue([]),
     readFile: vi.fn(),
     writeFile: vi.fn(),
+    onClosingCancelled: vi.fn().mockResolvedValue(() => undefined),
     onClosing: vi.fn().mockResolvedValue(() => undefined),
     flushAck: vi.fn().mockResolvedValue(undefined),
     onExternalChange: vi.fn(async (handler: (c: ExternalChange) => void) => {

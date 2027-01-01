@@ -37,16 +37,17 @@ use crate::index::{
 };
 use crate::ipc::SettingsProblem;
 use crate::ipc::{
-    AppClosing, AssetArgs, AssetInfo, Backlink, CreateFolderArgs, ExternalChange, FileContents,
-    FileWritten, FlushAckArgs, FolderCreated, GitignoreAppended, GitignoreOffer, HydrateArgs,
-    Hydrated, HydrationProgress, IndexChanged, IndexRead, IndexState, IndexStatus, IpcError,
-    KeybindingChange, KeybindingOverride, LinkResolution, MarkTreeArgs, NOT_LOCAL_LIST_MAX,
-    NotLocalList, NotLocalListArgs, NoteAnchors, NoteBufferArgs, NotePathArgs, NoteWarnings,
-    OpenVaultArgs, PaintPoints, Patch, REFUSED_NAMES_CAP, ReadAssetRangeArgs, ReadFileArgs,
-    RebaseBufferArgs, RefusedName, ResolveLinksArgs, RetryIndexArgs, SavePatchArgs, SearchArgs,
-    SearchOutcome, SetKeybindingArgs, SetLivePreviewArgs, SetUiThemeArgs, SwitcherQueryArgs,
-    SwitcherResults, ThemeSetting, TreeStatus, TypeRegistry, UNREAD_NOTES_LIST_MAX, UiSettings,
-    UnreadNotesList, UnreadNotesListArgs, VaultOpened, WriteFileArgs,
+    AppClosing, AssetArgs, AssetInfo, Backlink, ClosingCancelled, CreateFolderArgs, ExternalChange,
+    FileContents, FileWritten, FlushAckArgs, FolderCreated, GitignoreAppended, GitignoreOffer,
+    HydrateArgs, Hydrated, HydrationProgress, IndexChanged, IndexRead, IndexState, IndexStatus,
+    IpcError, KeybindingChange, KeybindingOverride, LinkResolution, MarkTreeArgs,
+    NOT_LOCAL_LIST_MAX, NotLocalList, NotLocalListArgs, NoteAnchors, NoteBufferArgs, NotePathArgs,
+    NoteWarnings, OpenVaultArgs, PaintPoints, Patch, REFUSED_NAMES_CAP, ReadAssetRangeArgs,
+    ReadFileArgs, RebaseBufferArgs, RefusedName, ResolveLinksArgs, RetryIndexArgs, SavePatchArgs,
+    SearchArgs, SearchOutcome, SetKeybindingArgs, SetLivePreviewArgs, SetUiThemeArgs,
+    SwitcherQueryArgs, SwitcherResults, ThemeSetting, TreeStatus, TypeRegistry,
+    UNREAD_NOTES_LIST_MAX, UiSettings, UnreadNotesList, UnreadNotesListArgs, VaultOpened,
+    WriteFileArgs,
 };
 use crate::settings::{MAX_BINDING_TEXT, Settings};
 use crate::startup::{self, PaintEvidenceRejected, Startup, WatcherOutcome};
@@ -71,14 +72,18 @@ pub struct Events {
     changed: RwLock<Option<ChangedFn>>,
     hydrating: std::sync::RwLock<Option<HydratingFn>>,
     closing: RwLock<Option<ClosingFn>>,
+    closing_cancelled: RwLock<Option<ClosingCancelledFn>>,
     opened: RwLock<Option<OpenedFn>>,
 }
 
 /// The installed `vault://opened` sink.
 type OpenedFn = Box<dyn Fn(&VaultOpened) + Send + Sync>;
 
-/// The installed `app://closing` sink.
-type ClosingFn = Box<dyn Fn(&AppClosing) + Send + Sync>;
+/// The installed `app://closing` sink. It answers whether the event was emitted.
+type ClosingFn = Box<dyn Fn(&AppClosing) -> bool + Send + Sync>;
+
+/// The installed `app://closing-cancelled` sink.
+type ClosingCancelledFn = Box<dyn Fn(&ClosingCancelled) + Send + Sync>;
 
 /// The installed `vault://hydrating` sink.
 type HydratingFn = Box<dyn Fn(&HydrationProgress) + Send + Sync>;
@@ -197,16 +202,17 @@ impl Events {
         }
     }
 
-    /// Direct every future `app://closing` at `sink`.
-    pub fn install_closing(&self, sink: impl Fn(&AppClosing) + Send + Sync + 'static) {
+    /// Direct every future `app://closing` at `sink`, which returns whether the event
+    /// was emitted.
+    pub fn install_closing(&self, sink: impl Fn(&AppClosing) -> bool + Send + Sync + 'static) {
         *self
             .closing
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(sink));
     }
 
-    /// Announce that the vault is about to close. Returns whether a sink took it: with
-    /// none installed nobody can ack, so the caller must not wait.
+    /// Announce that the vault is about to close. Returns whether it was emitted: if it
+    /// was not (or no sink is installed) nobody can ack, so the caller must not wait.
     pub fn emit_closing(&self, closing: &AppClosing) -> bool {
         if let Some(sink) = self
             .closing
@@ -214,10 +220,32 @@ impl Events {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
         {
-            sink(closing);
-            true
+            sink(closing)
         } else {
             false
+        }
+    }
+
+    /// Direct every future `app://closing-cancelled` at `sink`.
+    pub fn install_closing_cancelled(
+        &self,
+        sink: impl Fn(&ClosingCancelled) + Send + Sync + 'static,
+    ) {
+        *self
+            .closing_cancelled
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(sink));
+    }
+
+    /// Announce that a switch was refused and the vault stays open.
+    pub fn emit_closing_cancelled(&self, cancelled: &ClosingCancelled) {
+        if let Some(sink) = self
+            .closing_cancelled
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            sink(cancelled);
         }
     }
 
@@ -483,6 +511,9 @@ pub(crate) struct OpenHooks {
     /// testable end to end on any runner.
     #[cfg(test)]
     pub(crate) platform: Option<serat_core::Platform>,
+    /// Runs right before the opened vault is installed, on the opening thread.
+    #[cfg(test)]
+    pub(crate) before_install: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Open the vault as one whose root has no identity (task #394).
     #[cfg(test)]
     pub(crate) no_identity: bool,
@@ -676,10 +707,14 @@ pub struct AppState {
     /// ADR-0017: bytes the `serat-asset` handler and `read_asset_range` may hold in
     /// flight at once, across every concurrent request.
     asset_budget: crate::asset::ByteBudget,
-    /// The bounded flush before close (NFR-REL-01): the vault id being waited on, and
-    /// whether the editor has acked.
+    /// The bounded flush before close (NFR-REL-01): what is being waited on, and the
+    /// editor's answer.
     flush: Mutex<FlushState>,
     flush_cv: std::sync::Condvar,
+    /// How many `app://closing` this process has asked with; the last one's number.
+    closing_attempts: std::sync::atomic::AtomicU32,
+    /// The wait for `flush_ack`, [`CLOSING_FLUSH_DEADLINE`] in the application.
+    flush_deadline: std::time::Duration,
     window_destroyed: std::sync::atomic::AtomicBool,
     /// How long the writer must be idle before the background index check, and the least
     /// spacing between two (task #69). Tests shorten both.
@@ -728,18 +763,28 @@ impl Drop for CloseGuard<'_> {
 /// One bounded wait for `flush_ack`.
 struct FlushWait {
     vault_id: String,
-    acked: bool,
+    attempt: u32,
+    /// The ack's `saved`, once one has arrived.
+    ack: Option<bool>,
 }
 
-/// How a [`AppState::close_after_flush`] call ended.
+/// What [`AppState::flush_editor`] found. The vault is still open.
+struct Flush {
+    outcome: FlushOutcome,
+    /// The `app://closing` that was emitted, if one was.
+    asked: Option<AppClosing>,
+    /// Closing loses no text: there was nothing to ask about, or the editor said so.
+    saved: bool,
+}
+
+/// How the wait of a [`AppState::close_after_flush`] call ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FlushOutcome {
-    /// No vault was open, or no note is open in the editor (nothing to flush): closed
-    /// at once.
+    /// No wait: no vault was open, or the editor could not be told.
     Immediate,
-    /// The editor acked; the vault was closed.
+    /// The editor acked.
     Acked,
-    /// No ack inside the deadline; the vault was closed anyway.
+    /// No ack inside the deadline.
     TimedOut,
 }
 
@@ -765,6 +810,8 @@ impl AppState {
             events: Arc::new(Events::default()),
             flush: Mutex::new(FlushState::default()),
             flush_cv: std::sync::Condvar::new(),
+            closing_attempts: std::sync::atomic::AtomicU32::new(0),
+            flush_deadline: CLOSING_FLUSH_DEADLINE,
             window_destroyed: std::sync::atomic::AtomicBool::new(false),
             check_timing: (
                 crate::quick_check::IDLE_BEFORE_CHECK,
@@ -804,6 +851,8 @@ impl AppState {
             events: Arc::new(Events::default()),
             flush: Mutex::new(FlushState::default()),
             flush_cv: std::sync::Condvar::new(),
+            closing_attempts: std::sync::atomic::AtomicU32::new(0),
+            flush_deadline: CLOSING_FLUSH_DEADLINE,
             window_destroyed: std::sync::atomic::AtomicBool::new(false),
             check_timing: (
                 crate::quick_check::IDLE_BEFORE_CHECK,
@@ -840,6 +889,18 @@ impl AppState {
     pub fn with_walk_gate(mut self, gate: std::time::Duration) -> Self {
         self.walk_gate = gate;
         self
+    }
+
+    /// How long a window close and a vault switch wait for `flush_ack` (default
+    /// [`CLOSING_FLUSH_DEADLINE`]). For tests.
+    #[must_use]
+    pub fn with_flush_deadline(mut self, deadline: std::time::Duration) -> Self {
+        self.flush_deadline = deadline;
+        self
+    }
+
+    pub(crate) fn flush_deadline(&self) -> std::time::Duration {
+        self.flush_deadline
     }
 
     /// Look for the extraction workers in `dir`, an absolute path, instead of beside
@@ -994,8 +1055,10 @@ impl AppState {
         // one's actor, watcher and consumer exist. Two writers on one `index.db` (the
         // same root reopened), or the old close setting `clean_close` after the new
         // open cleared it, are the failures this order rules out. The editor gets its
-        // bounded flush first (NFR-REL-01): this runs off the webview's thread.
-        self.close_after_flush(opening, CLOSING_FLUSH_DEADLINE);
+        // bounded flush first (NFR-REL-01): this runs off the webview's thread. Unless it
+        // says that nothing is unsaved the old vault stays, and the new one, of which
+        // nothing exists yet, is dropped (task #390).
+        self.close_for_switch(opening, self.flush_deadline)?;
 
         let vault_id = format!(
             "v{}",
@@ -1487,6 +1550,12 @@ impl AppState {
         // the actor had at this moment rather than one that raced it.
         let index_state = publisher.status().state;
 
+        #[cfg(test)]
+        if let Some(hook) = &self.hooks.before_install {
+            hook();
+        }
+
+        let installed = Arc::clone(&publisher);
         let previous = self.open_lock_mut().replace(OpenVault {
             vault,
             publisher,
@@ -1509,6 +1578,9 @@ impl AppState {
             previous.shut_down(&self.detached);
         }
         attempt.commit();
+        // Every status so far may have been sent while `index_status` still answered
+        // with no vault: one more, after which it names this one (task #391).
+        installed.re_emit();
         self.record_last_vault(&root);
 
         Ok(VaultOpened {
@@ -1869,7 +1941,10 @@ impl AppState {
     #[must_use]
     pub fn index_status(&self) -> IndexStatus {
         match self.open_lock().as_ref() {
-            Some(open) => open.publisher.status(),
+            Some(open) => IndexStatus {
+                root: Some(open.vault.root().display().to_string()),
+                ..open.publisher.status()
+            },
             None => IndexStatus {
                 vault_id: String::new(),
                 state: IndexState::Opening { reason: None },
@@ -1880,6 +1955,7 @@ impl AppState {
                 not_local: None,
                 unread_notes: None,
                 extraction: None,
+                root: None,
             },
         }
     }
@@ -3013,9 +3089,9 @@ impl AppState {
             .map(|open| open.publisher.status().vault_id)
     }
 
-    /// `flush_ack`: the editor has submitted what it had pending. Ends the wait of
-    /// [`AppState::close_after_flush`] early. An ack for any other vault, or with no
-    /// wait in progress, is ignored.
+    /// `flush_ack`: the editor's answer to `app://closing`. Ends the wait in progress.
+    /// An ack for another vault or another attempt, a second one for the same attempt,
+    /// or one with no wait in progress, is ignored.
     pub fn flush_ack(&self, args: &FlushAckArgs) {
         let mut state = self
             .flush
@@ -3023,86 +3099,136 @@ impl AppState {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(wait) = state.wait.as_mut()
             && wait.vault_id == args.vault_id
+            && wait.attempt == args.attempt
+            && wait.ack.is_none()
         {
-            wait.acked = true;
+            wait.ack = Some(args.saved);
             self.flush_cv.notify_all();
         }
     }
 
-    /// Give the editor a bounded chance to flush, then close the vault (NFR-REL-01).
-    ///
-    /// With at least one note open it emits `app://closing`, then waits for `flush_ack`
-    /// or `deadline`, whichever is first; with none there is nothing to flush and the
-    /// close is immediate. Throughout, `save_patch` and `write_file` are accepted
-    /// because the vault is still open; only then is it closed. Blocks the caller: run
-    /// it on a thread of its own, never the webview's.
+    /// Give the editor a bounded chance to flush, then close the vault whatever came of
+    /// it (NFR-REL-01). For the window's close: a page that hangs must never keep the
+    /// application open. A vault switch uses [`AppState::close_for_switch`].
     ///
     /// Callers hold `opening` (proved by the guard argument; lock order: `opening`, then
     /// the close wait), so a window close and a vault switch are serialised: the later
     /// one finds the vault already closed and does nothing.
     pub(crate) fn close_after_flush(
         &self,
-        _opening: &std::sync::MutexGuard<'_, ()>,
+        opening: &std::sync::MutexGuard<'_, ()>,
         deadline: std::time::Duration,
     ) -> FlushOutcome {
-        // The guard clears the wait however this ends.
-        let _guard = CloseGuard(self);
-        let pending = self.open_lock().as_ref().map(|open| {
-            (
-                open.publisher.status().vault_id,
-                open.editor.buffers().open_count(),
-            )
-        });
-        let outcome = match pending {
-            Some((vault_id, open_notes)) if open_notes > 0 => {
-                self.flush
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .wait = Some(FlushWait {
-                    vault_id: vault_id.clone(),
-                    acked: false,
-                });
-                // Outside the lock; a panicking sink is treated as no listener.
-                let event = AppClosing {
-                    vault_id,
-                    deadline_ms: u64::try_from(deadline.as_millis()).unwrap_or(u64::MAX),
-                };
-                let announced = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    self.events.emit_closing(&event)
-                }))
-                .unwrap_or(false);
-                if announced {
-                    self.wait_for_ack(deadline)
-                } else {
-                    FlushOutcome::Immediate
-                }
-            }
-            _ => FlushOutcome::Immediate,
-        };
-        self.close_vault_now();
-        outcome
-    }
-
-    fn wait_for_ack(&self, deadline: std::time::Duration) -> FlushOutcome {
-        let state = self
-            .flush
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (_state, result) = self
-            .flush_cv
-            .wait_timeout_while(state, deadline, |s| {
-                s.wait.as_ref().is_some_and(|w| !w.acked)
-            })
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if result.timed_out() {
+        let flush = self.flush_editor(opening, deadline);
+        if flush.outcome == FlushOutcome::TimedOut {
             eprintln!(
                 "serat: the editor did not acknowledge the flush within {deadline:?}; \
                  closing the vault anyway"
             );
-            FlushOutcome::TimedOut
-        } else {
-            FlushOutcome::Acked
         }
+        self.close_vault_now();
+        flush.outcome
+    }
+
+    /// The same flush, for a vault switch: the vault is closed only if nothing typed is
+    /// unsaved (architecture §3.1.1 item 6, task #390; NFR-REL-01, FR-EDT-01).
+    /// Otherwise it stays open and untouched, and `app://closing-cancelled` is emitted
+    /// if `app://closing` was. It takes the open-vault lock only shared before that
+    /// answer, because a save that hangs may hold it.
+    fn close_for_switch(
+        &self,
+        opening: &std::sync::MutexGuard<'_, ()>,
+        deadline: std::time::Duration,
+    ) -> Result<(), IpcError> {
+        let flush = self.flush_editor(opening, deadline);
+        if flush.saved {
+            self.close_vault_now();
+            return Ok(());
+        }
+        if let Some(closing) = flush.asked {
+            self.events.emit_closing_cancelled(&ClosingCancelled {
+                vault_id: closing.vault_id,
+                attempt: closing.attempt,
+            });
+        }
+        Err(IpcError::VaultNotClosed)
+    }
+
+    /// Ask the editor to flush and wait for its answer or `deadline`. With no vault open
+    /// there is nothing to ask; with one it is always asked, whatever is registered as
+    /// open, because the editor can hold a buffer that never was (`note_opened` refuses a
+    /// stale base; tasks #390 and #391). `save_patch` and `write_file` are accepted
+    /// throughout,
+    /// because the vault stays open. Blocks the caller: run it on a thread of its own,
+    /// never the webview's.
+    fn flush_editor(
+        &self,
+        _opening: &std::sync::MutexGuard<'_, ()>,
+        deadline: std::time::Duration,
+    ) -> Flush {
+        // The guard clears the wait however this ends.
+        let _guard = CloseGuard(self);
+        let open_vault = self
+            .open_lock()
+            .as_ref()
+            .map(|open| open.publisher.status().vault_id);
+        let Some(vault_id) = open_vault else {
+            return Flush {
+                outcome: FlushOutcome::Immediate,
+                asked: None,
+                saved: true,
+            };
+        };
+        let attempt = self.closing_attempts.fetch_add(1, Ordering::Relaxed) + 1;
+        self.flush
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .wait = Some(FlushWait {
+            vault_id: vault_id.clone(),
+            attempt,
+            ack: None,
+        });
+        // Outside the lock; a panicking sink is treated as not emitted.
+        let event = AppClosing {
+            vault_id,
+            deadline_ms: u64::try_from(deadline.as_millis()).unwrap_or(u64::MAX),
+            attempt,
+        };
+        let announced = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.events.emit_closing(&event)
+        }))
+        .unwrap_or(false);
+        if !announced {
+            return Flush {
+                outcome: FlushOutcome::Immediate,
+                asked: None,
+                saved: false,
+            };
+        }
+        let ack = self.wait_for_ack(deadline);
+        Flush {
+            outcome: match ack {
+                Some(_) => FlushOutcome::Acked,
+                None => FlushOutcome::TimedOut,
+            },
+            asked: Some(event),
+            saved: ack == Some(true),
+        }
+    }
+
+    /// The `saved` of the ack, or `None` if the deadline passed first.
+    fn wait_for_ack(&self, deadline: std::time::Duration) -> Option<bool> {
+        let state = self
+            .flush
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (state, _) = self
+            .flush_cv
+            .wait_timeout_while(state, deadline, |s| {
+                s.wait.as_ref().is_some_and(|w| w.ack.is_none())
+            })
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.wait.as_ref().and_then(|w| w.ack)
     }
 
     /// The open/switch lock. Lock order (architecture §3.1.1 item 6): this is taken
@@ -3443,6 +3569,9 @@ fn background_index_check(
         crate::quick_check::Ran::Skipped(_) => {}
     }
 }
+
+#[cfg(test)]
+mod switch_flush_tests;
 
 #[cfg(test)]
 mod tests {
@@ -4053,6 +4182,7 @@ mod tests {
             Boot::default(),
             Settings::default(),
         );
+        let state = with_saved_editor(state);
         let first = state
             .open_vault(OpenVaultArgs {
                 root: dir.display().to_string(),
@@ -4114,13 +4244,23 @@ mod tests {
             )
             .expect("open");
 
+        // The status sent after the install may still say `Opening`, and then comes
+        // before the actor's own: only leading ones are dropped.
+        let actors = || {
+            let mut seen = seen.lock().expect("not poisoned").clone();
+            let leading = seen
+                .iter()
+                .take_while(|state| matches!(state, IndexState::Opening { .. }))
+                .count();
+            seen.split_off(leading)
+        };
         for _ in 0..200 {
-            if seen.lock().expect("not poisoned").len() >= 2 {
+            if matches!(actors().last(), Some(IndexState::Ready { .. })) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        let seen = seen.lock().expect("not poisoned").clone();
+        let seen = actors();
         assert!(
             matches!(seen.first(), Some(IndexState::Rebuilding { .. })),
             "{seen:?}"
@@ -6217,7 +6357,7 @@ mod tests {
     fn opening_another_vault_closes_the_first_cleanly() {
         let first = fixture("close-switch-a");
         let second = fixture("close-switch-b");
-        let state = gateless(&first);
+        let state = with_saved_editor(gateless(&first));
         wait_ready(&state);
         std::thread::sleep(Duration::from_millis(50));
         state
@@ -6537,7 +6677,7 @@ mod tests {
             }
         }
         let dir = fixture("reopen-same-root");
-        let state = gateless(&dir);
+        let state = with_saved_editor(gateless(&dir));
         wait_ready(&state);
         let seen: Arc<Mutex<Option<i64>>> = Arc::default();
         state
@@ -6910,11 +7050,33 @@ mod tests {
         let state = Arc::new(settled_state(dir));
         let seen = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&seen);
-        state
-            .events
-            .install_closing(move |event| sink.lock().expect("seen").push(event.clone()));
+        state.events.install_closing(move |event| {
+            sink.lock().expect("seen").push(event.clone());
+            true
+        });
         open_note(&state);
         (state, seen)
+    }
+
+    /// The ack of an editor whose buffers are all saved.
+    fn saved(closing: &AppClosing) -> FlushAckArgs {
+        FlushAckArgs {
+            vault_id: closing.vault_id.clone(),
+            attempt: closing.attempt,
+            saved: true,
+        }
+    }
+
+    /// `state` with an editor that answers every `app://closing` with "saved", for the
+    /// tests that open a second vault.
+    fn with_saved_editor(state: AppState) -> Arc<AppState> {
+        let state = Arc::new(state);
+        let editor = Arc::downgrade(&state);
+        state.events.install_closing(move |c| {
+            editor.upgrade().expect("state").flush_ack(&saved(c));
+            true
+        });
+        state
     }
 
     /// The editor has a note open, so a close has something to flush.
@@ -6963,9 +7125,7 @@ mod tests {
         assert_eq!(event.deadline_ms, 10_000);
         // The window has been asked to close; the debounced save still gets in.
         state.save_patch(&args).expect("accepted during the wait");
-        state.flush_ack(&FlushAckArgs {
-            vault_id: event.vault_id,
-        });
+        state.flush_ack(&saved(&event));
         assert_eq!(closing.join().expect("close"), FlushOutcome::Acked);
         let text = std::fs::read_to_string(dir.join("10-projects/serat.md")).expect("read");
         assert!(text.starts_with("LAST-SECOND "), "{text}");
@@ -6987,16 +7147,18 @@ mod tests {
         wait_until("the closing event", || {
             !seen.lock().expect("seen").is_empty()
         });
+        let asked = seen.lock().expect("seen")[0].clone();
         state.flush_ack(&FlushAckArgs {
             vault_id: "not-this-vault".into(),
+            ..saved(&asked)
         });
         std::thread::sleep(Duration::from_millis(150));
         assert!(
             !closing.is_finished(),
             "an ack for another vault ended the wait"
         );
-        let id = seen.lock().expect("seen")[0].vault_id.clone();
-        state.flush_ack(&FlushAckArgs { vault_id: id });
+        let event = seen.lock().expect("seen")[0].clone();
+        state.flush_ack(&saved(&event));
         assert_eq!(closing.join().expect("close"), FlushOutcome::Acked);
         assert!(started.elapsed() < Duration::from_secs(10));
         assert!(state.vault_root().is_none(), "closed after the ack");
@@ -7045,14 +7207,16 @@ mod tests {
     }
 
     #[test]
-    fn with_a_listener_but_no_note_open_the_close_is_immediate() {
+    fn with_a_listener_but_no_vault_open_the_close_is_immediate() {
         let dir = fixture("flush-none");
         let state = Arc::new(settled_state(&dir));
+        state.close_vault();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&seen);
-        state
-            .events
-            .install_closing(move |event| sink.lock().expect("seen").push(event.clone()));
+        state.events.install_closing(move |event| {
+            sink.lock().expect("seen").push(event.clone());
+            true
+        });
         let started = Instant::now();
         assert_eq!(
             close_flush(&state, Duration::from_secs(30)),
@@ -7130,8 +7294,8 @@ mod tests {
         assert!(crate::on_close_requested(&state, destroy));
         std::thread::sleep(Duration::from_millis(150));
         assert_eq!(count.load(Ordering::SeqCst), 0, "still waiting for the ack");
-        let id = seen.lock().expect("seen")[0].vault_id.clone();
-        state.flush_ack(&FlushAckArgs { vault_id: id });
+        let event = seen.lock().expect("seen")[0].clone();
+        state.flush_ack(&saved(&event));
         wait_count(&count, 1);
         std::thread::sleep(Duration::from_millis(150));
         assert_eq!(count.load(Ordering::SeqCst), 1);
@@ -7167,8 +7331,8 @@ mod tests {
                 .map(|r| r.ends_with(dir.file_name().unwrap())),
             Some(true)
         );
-        let id = seen.lock().expect("seen")[0].vault_id.clone();
-        state.flush_ack(&FlushAckArgs { vault_id: id });
+        let event = seen.lock().expect("seen")[0].clone();
+        state.flush_ack(&saved(&event));
         switching.join().expect("switch").expect("opened");
         wait_count(&count, 1);
         assert_eq!(count.load(Ordering::SeqCst), 1);
@@ -7200,8 +7364,8 @@ mod tests {
         assert!(crate::on_close_requested(&state, destroy));
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(count.load(Ordering::SeqCst), 0, "waits for the same close");
-        let id = seen.lock().expect("seen")[0].vault_id.clone();
-        state.flush_ack(&FlushAckArgs { vault_id: id });
+        let event = seen.lock().expect("seen")[0].clone();
+        state.flush_ack(&saved(&event));
         switching.join().expect("switch").expect("opened");
         wait_count(&count, 1);
         std::thread::sleep(Duration::from_millis(150));
@@ -7234,8 +7398,8 @@ mod tests {
         wait_until("the closing event", || {
             !seen.lock().expect("seen").is_empty()
         });
-        let id = seen.lock().expect("seen")[0].vault_id.clone();
-        state.flush_ack(&FlushAckArgs { vault_id: id });
+        let event = seen.lock().expect("seen")[0].clone();
+        state.flush_ack(&saved(&event));
         wait_count(&count, 1);
         std::thread::sleep(Duration::from_millis(150));
         assert_eq!(count.load(Ordering::SeqCst), 1);
@@ -7331,9 +7495,8 @@ mod tests {
             l.lock()
                 .expect("log")
                 .push(("app://closing", c.vault_id.clone()));
-            acker.flush_ack(&FlushAckArgs {
-                vault_id: c.vault_id.clone(),
-            });
+            acker.flush_ack(&saved(c));
+            true
         });
     }
 
@@ -7635,7 +7798,7 @@ mod tests {
     #[test]
     fn every_successful_open_remembers_the_vault_but_a_benchmark_does_not() {
         let (a, b) = (fixture("remember-a"), fixture("remember-b"));
-        let state = state_remembering(None, Boot::default());
+        let state = with_saved_editor(state_remembering(None, Boot::default()));
         let opened = state
             .open_vault(OpenVaultArgs {
                 root: a.display().to_string(),

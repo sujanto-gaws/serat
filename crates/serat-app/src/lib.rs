@@ -820,13 +820,26 @@ pub fn run(startup: Arc<Startup>, boot: Boot) -> Result<ExitCode, Box<dyn std::e
                 }
             });
 
-            // 1e. And app://closing: the bounded flush before the vault closes.
+            // 1e. And app://closing: the bounded flush before the vault closes, and its
+            // withdrawal when a switch is refused.
             let closing = handle.clone();
             state.events.install_closing(move |event| {
-                if let Err(err) = closing.emit(ipc::APP_CLOSING_EVENT, event) {
+                closing
+                    .emit(ipc::APP_CLOSING_EVENT, event)
+                    .inspect_err(|err| {
+                        eprintln!(
+                            "serat: {} could not be emitted: {err}",
+                            ipc::APP_CLOSING_EVENT
+                        );
+                    })
+                    .is_ok()
+            });
+            let cancelled = handle.clone();
+            state.events.install_closing_cancelled(move |event| {
+                if let Err(err) = cancelled.emit(ipc::APP_CLOSING_CANCELLED_EVENT, event) {
                     eprintln!(
                         "serat: {} could not be emitted: {err}",
-                        ipc::APP_CLOSING_EVENT
+                        ipc::APP_CLOSING_CANCELLED_EVENT
                     );
                 }
             });
@@ -1076,7 +1089,7 @@ pub(crate) fn on_close_requested(
                 // Whoever holds `opening` runs the whole flush and close; a vault switch
                 // in progress finishes first (lock order: `opening`, then the close wait).
                 let _opening = state.lock_opening();
-                state.close_after_flush(&_opening, state::CLOSING_FLUSH_DEADLINE);
+                state.close_after_flush(&_opening, state.flush_deadline());
                 state.mark_closed_for_exit();
             }
             if state.claim_window_destroy() {

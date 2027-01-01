@@ -209,7 +209,9 @@ pub struct RetryIndexArgs {
 // to the webview, which is what lets `open_vault` stay withheld (ADR-0012). `Ok(None)` is a
 // cancelled dialog and changes nothing. `Ok(Some(_))` is the same [`VaultOpened`] that
 // [`VAULT_OPENED_EVENT`] carries, after the previous vault was flushed and closed; `Err` is
-// as for `open_vault`, and the event can precede it (see [`VaultOpened::vault_id`]).
+// as for `open_vault`, and the event can precede it (see [`VaultOpened::vault_id`]). The
+// exception is `Err(VaultNotClosed)` (task #390): no event preceded it, and the previous
+// vault is still open and untouched.
 
 /// A vault is open. Everything else is still arriving.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -479,6 +481,14 @@ pub struct IndexStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub extraction: Option<ExtractionStatus>,
+    /// The open vault's root, in `VaultOpened::root`'s form. Filled in the answer of the
+    /// `index_status` command only, never in the event (task #391): a page that was
+    /// reloaded learns from it which vault is open. Absent with no vault open.
+    /// `serat-app` also sends the status once more right after it has installed a
+    /// vault, so there is always an event after which the command names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub root: Option<String>,
 }
 
 /// The most refused names the log holds, the status counts and `refused_names`
@@ -624,7 +634,8 @@ pub struct BootInfo {
 /// switcher, spawning the index actor and spawning the vault thread. If one
 /// fails, `choose_vault` answers `Err`. The front end then treats the window
 /// as having **no vault open**. Three rules then hold (task #103, on #90's
-/// implementation):
+/// implementation). `Err(VaultNotClosed)` is not such a failure: it comes before the
+/// emit, and the previous vault stays open (task #390).
 ///
 /// 1. **An `index://status` for the announced id may be emitted before the
 ///    `Err`, and may be delivered after it.** The index actor exists from
@@ -860,6 +871,11 @@ pub enum IpcError {
         /// Vault-relative path.
         path: String,
     },
+
+    /// Another vault was not opened, because the editor did not confirm that everything
+    /// typed in the open one is saved: it said no, did not say, gave no answer in time,
+    /// or could not be asked. The open vault is untouched (task #390, NFR-REL-01).
+    VaultNotClosed,
 
     /// No such file in the vault.
     NotFound {
@@ -2140,10 +2156,23 @@ pub const INDEX_CHANGED_EVENT: &str = "index://changed";
 
 /// Event `app://closing`: the open vault is about to be closed (the window was asked
 /// to close, or another vault is being opened). The editor flushes its pending patch
-/// set with `save_patch` and then calls `flush_ack`. `save_patch` and `write_file`
-/// are still accepted until the ack arrives or `deadline_ms` has passed; after that
-/// the vault is closed and they answer `VaultNotFound`. Emitted once per close, and only
-/// when a note is open in the editor (otherwise there is nothing to flush).
+/// set with `save_patch` and then calls `flush_ack`, once per `attempt`. `save_patch`
+/// and `write_file` are accepted while the vault is open.
+///
+/// A vault switch and a window close emit it whenever a vault is open, and the editor
+/// answers also when it holds no note (tasks #390, #391).
+///
+/// What the ack decides depends on why the vault is closing (architecture §3.1.1 item
+/// 6, task #390):
+///
+/// * **Closing the window** ignores `saved` and closes at the ack or at `deadline_ms`,
+///   whichever is first.
+/// * **A vault switch** closes the old vault only on an ack for this `attempt` with
+///   `saved: true`. Anything else, and no ack by `deadline_ms`, keeps the old vault
+///   open and untouched: `app://closing-cancelled` is emitted and `choose_vault`
+///   answers `VaultNotClosed`.
+///
+/// After a close, `save_patch` and `write_file` answer `VaultNotFound`.
 ///
 /// Serves NFR-REL-01, FR-EDT-01, US-35.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -2151,26 +2180,59 @@ pub const INDEX_CHANGED_EVENT: &str = "index://changed";
 pub struct AppClosing {
     /// The vault being closed; echo it in `flush_ack`.
     pub vault_id: String,
-    /// How long `serat-app` waits for the ack before closing anyway.
+    /// How long `serat-app` waits for the ack.
     #[ts(type = "number")]
     pub deadline_ms: u64,
+    /// Which request this is: 1 for the first `app://closing` of the process, and higher
+    /// for each one after it. A refused switch can be tried again on the same vault, so
+    /// `vault_id` alone does not identify one. Echo it in `flush_ack`.
+    pub attempt: u32,
 }
 
 /// Arguments to `flush_ack`.
 ///
 /// `flush_ack(args: FlushAckArgs) -> ()`
 ///
-/// "Everything I had pending is submitted (or I had nothing)." Ends the wait early.
-/// An ack for a vault that is not closing is ignored. Never fails. Serves NFR-SEC-06.
+/// The answer to one `app://closing`: the flush is over, and `saved` says how it went.
+/// It ends the wait. An ack for a vault that is not closing, or for another attempt, is
+/// ignored, and so is a second one for the same attempt: the first answer stands. Never
+/// fails. Serves NFR-REL-01, NFR-SEC-06.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct FlushAckArgs {
     /// The `vault_id` from `app://closing`.
     pub vault_id: String,
+    /// The `attempt` from `app://closing`. An ack without it is for no attempt.
+    #[serde(default)]
+    pub attempt: u32,
+    /// `true` only if no buffer is dirty, in conflict or deleted on disk, and no save is
+    /// running. A note deleted on disk answers `false` also with nothing typed, because
+    /// the buffer may be the only copy. An ack without it means "not saved".
+    #[serde(default)]
+    pub saved: bool,
 }
 
 /// The closing event name.
 pub const APP_CLOSING_EVENT: &str = "app://closing";
+
+/// Event `app://closing-cancelled`: a vault switch was refused and the vault named here
+/// stays open (task #390). The editor becomes writable again. Emitted only if this
+/// attempt's `app://closing` was, after it, and before `choose_vault` answers
+/// `Err(VaultNotClosed)`. The `Err` alone is not enough, because answers and events are
+/// not ordered against each other.
+///
+/// Serves NFR-REL-01, FR-EDT-01, FR-VLT-01.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ClosingCancelled {
+    /// The vault that stays open.
+    pub vault_id: String,
+    /// The `attempt` of the `app://closing` being withdrawn.
+    pub attempt: u32,
+}
+
+/// The cancelled-closing event name.
+pub const APP_CLOSING_CANCELLED_EVENT: &str = "app://closing-cancelled";
 
 /// The bound on the wait for `flush_ack`, in milliseconds.
 pub const CLOSING_FLUSH_DEADLINE_MS: u64 = 2000;

@@ -222,6 +222,8 @@ export interface EditorHandle {
   /** Installs the note and its buffer in one step (no gap in which edits could
    * be mistaken for the on-disk text). */
   loadNote(text: string, path: string, baseHash: string): Promise<boolean>;
+  /** Whether a note is in the editor by now. */
+  holdsNote(): boolean;
 }
 
 /**
@@ -241,6 +243,8 @@ export async function hydrateBuffer(
   paintMark: Promise<number | null>,
   /** The restored note is online only: the host offers Download. Restoring never downloads (ADR-0018). */
   onNotLocal?: (path: string) => void,
+  /** The launch note is no longer to be shown: the vault that is open is not the one it was named in. */
+  outdated: () => boolean = () => false,
 ): Promise<void> {
   const open = window.__SERAT_BOOT__?.open ?? null;
 
@@ -256,12 +260,15 @@ export async function hydrateBuffer(
 
   try {
     const file = await readFile({ path: open });
-    store.setOpenBuffer(file.path, file.hash);
-    await editor.loadNote(file.text, file.path, file.hash);
+    // A note opened while this was read is newer than the launch read, which is then dropped (#392).
+    if (!outdated() && !editor.holdsNote()) {
+      store.setOpenBuffer(file.path, file.hash);
+      await editor.loadNote(file.text, file.path, file.hash);
+    }
   } catch (err) {
     // A refused read is an explanation, not a modal (§9.1).
     if (onNotLocal && isIpcError(err) && err.kind === "not_local") onNotLocal(open);
-    else editor.setText(`${open} could not be read: ${JSON.stringify(err)}`);
+    else if (!editor.holdsNote()) editor.setText(`${open} could not be read: ${JSON.stringify(err)}`);
   }
 
   await paintMark;

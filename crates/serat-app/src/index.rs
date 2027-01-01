@@ -342,6 +342,7 @@ impl<S: StatusSink> StatusPublisher<S> {
             not_local: self.not_local(),
             unread_notes: self.unread_notes(&inner.state),
             extraction: self.extraction(),
+            root: None,
         }
     }
 
@@ -537,6 +538,7 @@ impl<S: StatusSink> StatusPublisher<S> {
                 not_local: self.not_local(),
                 unread_notes: self.unread_notes(&inner.state),
                 extraction: self.extraction(),
+                root: None,
             }
         };
 
