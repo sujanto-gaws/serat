@@ -1088,24 +1088,28 @@ Only then does it report `Enforcement::Os`. The bind and the open are attempts b
 
 #### The question for the owner (asked on 2027-01-01, unanswered; nothing of it is decided)
 
-The coordinator asked it, with the amount in the words below, the four answers A to D, and A recommended. The rest of the text is this amendment's draft; the message itself was not seen by the architect.
+This is the text as the owner got it from the coordinator:
 
-> Serat reads PDF, Office, e-book, mail and CSV files in a separate, locked-down helper program. If a programming error makes that helper touch memory it must not, macOS stops it and saves a crash report in your user folder. The report can hold a small piece of the document that was being read. It is a text file outside your vault, and deleting Serat's data does not remove it. As far as we know, it goes to Apple only if you have agreed to share crash data with them.
+> Serat reads PDFs, Office files, e-books, mail and CSV files in a separate, locked-down helper program. The two ordinary kinds of crash we tried left no crash report. One rare kind still does: if a programming error makes the helper touch memory it mustn't, macOS stops it and saves a report in your user folder.
 >
-> **How much:** in our test the report held all 64 characters we had planted, every time. That test kept them where the report looks, on purpose. So it shows that such text can get into a report, and not how often a real crash would put it there. It can be up to about 270 characters on an Apple chip and 140 on Intel, usually less.
+> **What's in the report:** it can hold a small piece of the document being read. By our calculation that's up to about 270 characters on an Apple chip and 140 on Intel, usually less.
 >
-> **How likely:** we think it is rare, but we cannot give a number. A damaged or hostile file alone is not enough; it needs an error in a package we use, or in Rust itself.
+> **Where it goes:** it stays on your Mac, outside your vault. As far as we know, it's sent to Apple only if you've agreed to share crash data.
 >
-> **May a macOS release read documents with this known risk?**
+> **How likely:** we think it's rare, but can't give a number. A damaged or hostile file isn't enough on its own; it also needs an error in a package we use or in Rust itself.
+>
+> **What we haven't tested:** we triggered the crash from outside, not with a real memory error, and haven't tried this on an ordinary Mac with all its protections on.
+>
+> **May a Mac release of Serat read documents with this known crash-report risk?**
 
-*The amount* is the calculated limit of §10, 272 and 144 characters. "Usually less" is a judgement and was not measured: it stands for the registers that hold addresses, which carry text only after a wild jump or a bad address.
+| | The choice, as the owner got it | What it means for the design |
+|---|---|---|
+| **A** | "Accept it as a known risk (my recommendation): nothing more is built; the risk goes into the release notes." | It goes into the threat model too. The rest of this amendment goes on |
+| **B** | "Try to prevent it: this needs a second "unsafe" line, this time for the Mac. It's untested and may not work." | The helper installs its own handler for memory faults, which writes to the broken stderr and so ends the worker as in point 3. No new package. It needs a small trial, a review and one more Mac run |
+| **C** | "Delete the report afterwards: the report exists for a while and may already have been sent. Serat would also be deleting a file outside your vault." | No `unsafe` and no package. Serat looks for the report of its own helper after such a crash, and at its next start. macOS writes it some seconds later. Serat deletes nothing outside the vault today |
+| **D** | "No document reading on the Mac: there's no risk, but search won't find text inside those files, and the phase 2 goals would have to change for the Mac." | The files can still be linked and opened. This changes FR-BIN-05 and the P2 gate for macOS, so the requirements have to say it |
 
-| Answer | What happens |
-|---|---|
-| **A. Yes, as a known risk** *(recommended)* | Nothing is built for it. It is written down in the threat model and in the release notes. The rest of this amendment goes on |
-| **B. Prevent it, with one `unsafe` statement** | The helper installs its own handler for memory faults, which writes to the broken stderr and so ends the worker as in point 3. No new package, but a second exception to the owner's rule against `unsafe`. It is not tried: it needs a small trial, a review and one more Mac run, and it may turn out not to work |
-| **C. Delete the report afterwards** | No `unsafe` and no package. Serat looks for the report of its own helper after such a crash, and at its next start, and deletes it. macOS writes it some seconds later, so it exists for a while and may have been sent by then. Serat would delete a file outside the vault, which it does nowhere else |
-| **D. No document reading on the Mac** | No risk. On a Mac, PDF, Office, e-book, mail and CSV files can be linked and opened, but search does not find their text. This changes FR-BIN-05 and the P2 gate for macOS, so the requirements have to say it |
+*The amount* is the calculated limit of §10, 272 and 144 characters. "Usually less" is a judgement and was not measured: it stands for the registers that hold addresses, which carry text only after a wild jump or a bad address. *Not in the question:* every report of the test held all 64 characters that were planted, where the report looks and on purpose (§10), and deleting Serat's data does not remove a report.
 
 **`signal-hook` is not an answer to this question** (*read*, 0.4.7 and its `signal-hook-registry` 1.4.9). Its safe functions refuse `SIGSEGV` and `SIGILL`. The function without that check is `unsafe` too, and its handler does not ask for the separate stack (`SA_ONSTACK`), so the stack overflow would lose the cover it has now. It stays the way out for an abort without a message (above), which is a different case. So B is a direct call of `sigaction` through `libc`, which is in the tree already, for the signals of a memory fault (`SIGSEGV`, `SIGBUS`), on the separate stack that Rust sets up.
 
