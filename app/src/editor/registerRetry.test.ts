@@ -251,21 +251,6 @@ describe("a registration refused for something else than a missing file", () => 
     expect(h.api.getText()).toBe("new");
   });
 
-  it("finds other bytes where a refused save had found no file: the user is asked, nothing stays unsaid", async () => {
-    const { h, b } = await opened((disk) => (disk.refusal = IO), "!");
-    b.savePatch.mockRejectedValueOnce({ ...STALE, current_hash: "h7" });
-    // The difference is asked for after the refusal, and by then the file is gone.
-    b.requestExternalDiff.mockResolvedValueOnce({ kind: "deleted", path: "a.md", vault_id: "vA" } as never);
-    await vi.advanceTimersByTimeAsync(1000);
-    expect(saysDeleted(h)).toBe(true);
-    Object.assign(b.disk, { refusal: null, text: "new", hash: "h7" });
-    await later();
-    expect(card(h)).toBe(true);
-    expect(saysDeleted(h)).toBe(false);
-    expect(h.api.getText()).toBe("one!");
-    expect(b.writeFile).not.toHaveBeenCalled();
-  });
-
   it.each(["another note is opened", "the note is closed", "the editor is unmounted"])("is asked no more once %s", async (leave) => {
     const { h, b } = await opened((disk) => (disk.refusal = IO));
     if (leave === "another note is opened") {
@@ -286,5 +271,89 @@ describe("a registration refused for something else than a missing file", () => 
     const calls = b.noteOpened.mock.calls.length;
     await later(10_000);
     expect(b.noteOpened).toHaveBeenCalledTimes(calls);
+  });
+});
+
+// A save was refused and the file then gone. The difference is answered here as serat-app answers it for a note
+// that is not registered (editor.rs, `stale_against_disk`): an error, `not_found` while there is no file.
+describe("a refused save that no conflict explains", () => {
+  async function refusedThenGone() {
+    const { h, b } = await opened((disk) => (disk.refusal = IO), "!");
+    Object.assign(b.disk, { refusal: null, text: null });
+    b.savePatch.mockRejectedValueOnce({ ...STALE, current_hash: "h7" });
+    await vi.advanceTimersByTimeAsync(1000);
+    return { h, b };
+  }
+  const back = (b: ReturnType<typeof backend>) => Object.assign(b.disk, { text: "new", hash: "h7" });
+  const userIsAsked = (h: ReturnType<typeof harness>, b: ReturnType<typeof backend>) => {
+    expect(card(h)).toBe(true);
+    expect(saysDeleted(h)).toBe(false);
+    expect(h.api.getText()).toBe("one!");
+    expect(b.writeFile).not.toHaveBeenCalled();
+    expect(b.disk.text).toBe("new");
+  };
+
+  it("is said as deleted by the next registration, and asked about when the file is back", async () => {
+    const { h, b } = await refusedThenGone();
+    await later();
+    expect(saysDeleted(h)).toBe(true);
+    back(b);
+    await later();
+    userIsAsked(h, b);
+  });
+
+  it("is asked about when the file is back before a registration has seen it gone", async () => {
+    const { h, b } = await refusedThenGone();
+    back(b);
+    await later();
+    userIsAsked(h, b);
+  });
+
+  it("is asked about after a switch that held the editor when the answer came, and was refused", async () => {
+    const { h, b } = await refusedThenGone();
+    await later();
+    back(b);
+    let answer!: () => void;
+    b.noteOpened.mockImplementationOnce(() => new Promise((_, reject) => (answer = () => reject({ ...STALE, current_hash: "h7" }))));
+    await later();
+    await h.close();
+    answer();
+    await tick();
+    expect(card(h)).toBe(false); // nothing is asked while the editor is held
+    await h.cancel();
+    await later();
+    userIsAsked(h, b);
+  });
+
+  it.each([
+    ["on I/O", IO],
+    ["because the file is gone again", GONE],
+  ])("is asked about again when the question fails %s", async (_, failure) => {
+    const { h, b } = await refusedThenGone();
+    await later();
+    back(b);
+    b.requestExternalDiff.mockRejectedValueOnce(failure);
+    await later();
+    expect(card(h)).toBe(false);
+    await later();
+    userIsAsked(h, b);
+  });
+
+  it("a failed read that ends late for the note before leaves this note's retry alone", async () => {
+    const b = backend();
+    let fail!: () => void;
+    b.noteOpened.mockRejectedValueOnce({ ...STALE, current_hash: "h7" }).mockRejectedValue(IO);
+    b.readFile.mockImplementationOnce(() => new Promise((_, reject) => (fail = () => reject(IO))));
+    const h = harness(b);
+    await h.api.loadNote("one", "a.md", "h0");
+    await tick();
+    await h.api.loadNote("two", "b.md", "h0");
+    await tick();
+    fail();
+    await tick();
+    const calls = b.noteOpened.mock.calls.length;
+    await later();
+    expect(b.noteOpened.mock.calls.length).toBe(calls + 1);
+    expect(b.noteOpened.mock.calls.at(-1)![0]).toMatchObject({ path: "b.md" });
   });
 });

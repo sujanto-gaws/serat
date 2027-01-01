@@ -450,11 +450,14 @@ async function register(b: EditorBuffer): Promise<void> {
       if (deleted.value && kind !== "stale_hash") retryRegistration(b);
       // Back, with other bytes.
       if (kind === "stale_hash" && deletions === reported) {
-        const wasDeleted = deleted.value;
         liftDeletion();
-        // A save was refused before the file went: none will run now, so the difference is asked for here.
-        if (wasDeleted && b.isStale && conflict.value === null && !frozen) {
-          await requestFreshDiff(b);
+        // A refused save that no conflict explains: none will run to ask for the difference, so it is asked for
+        // here, whether or not there was a deletion (ADR-0016 §3, *What a refusal means*).
+        if (b.isStale && conflict.value === null && !frozen) {
+          const told = await requestFreshDiff(b);
+          if (b !== buffer) return;
+          if (!told) retryRegistration(b); // the question failed, or the file has gone again
+          else if (!registrationHeld(b)) continue; // explained without a conflict: still to be registered
           return;
         }
       }
@@ -466,7 +469,8 @@ async function register(b: EditorBuffer): Promise<void> {
       try {
         file = await props.ipc.readFile({ path: b.path });
       } catch (error) {
-        if (errorKind(error) === "io" || errorKind(error) === "not_found") retryRegistration(b);
+        // Not for a note that has left the editor: there is one clock, and it may be the next note's.
+        if (b === buffer && (errorKind(error) === "io" || errorKind(error) === "not_found")) retryRegistration(b);
         return;
       }
       await b.settled();
