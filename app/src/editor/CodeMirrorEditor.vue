@@ -54,7 +54,8 @@ import type { NotSavedCause } from "@/save/switchRefusalText";
 import type { ExternalChange } from "@/ipc/generated/ExternalChange";
 import { LinkResolver } from "@/editor/linkResolver";
 import { linkExtensions } from "@/editor/links";
-import { parseLinkInner, refreshLinks } from "@/editor/linkState";
+import { linkKey, parseLinkInner, refreshLinks } from "@/editor/linkState";
+import type { LinkResolution } from "@/ipc/generated/LinkResolution";
 import { followExtensions, installDoubleClickGuard, linkAt, setArrival, type FollowHost, type LinkRef } from "@/editor/follow";
 import { focusQueryResult, queryHost, type QueryHost } from "@/editor/queryBlock";
 import { chordMatches } from "@/editor/commands";
@@ -976,12 +977,27 @@ const embeds: EmbedHost | null = getActivePinia()
       resized: () => view?.requestMeasure(),
     }
   : null;
+/** The split preview asks for its files one by one: those of one turn go in one `resolve_links` call, else a note
+ * with 200 files it does not find sends 200 at every index change (#452). */
+let asking: { source: string; targets: string[]; answers: Promise<Map<string, LinkResolution>> } | null = null;
+function resolveTogether(source: string, target: string): Promise<LinkResolution | undefined> {
+  if (asking?.source !== source) {
+    const targets: string[] = [];
+    const answers = Promise.resolve().then(async () => {
+      if (asking?.targets === targets) asking = null;
+      return new Map((await resolver.resolve(source, targets)).map((a) => [linkKey(a.target), a]));
+    });
+    asking = { source, targets, answers };
+  }
+  asking.targets.push(target);
+  return asking.answers.then((answers) => answers.get(linkKey(target)));
+}
 const previewEmbeds: PreviewEmbeds | undefined = embeds
   ? {
       host: embeds,
       resolve: async (target) => {
         const source = buffer?.path;
-        const [answer] = source ? await resolver.resolve(source, [target]) : [];
+        const answer = source ? await resolveTogether(source, target) : undefined;
         // Before the index is ready the answer knows notes only (`via: "tree"`): no file is not yet an answer.
         return answer?.path ?? (answer && answer.via !== "tree" ? null : undefined);
       },
@@ -1304,6 +1320,7 @@ onMounted(() => {
       const ready = status.state.kind === "ready";
       if (ready && !indexReady) {
         resolver.invalidate();
+        view?.dispatch({ effects: refreshLinks.of(null) });
         indexRevision.value += 1;
       }
       indexReady = ready;

@@ -39,7 +39,8 @@ function mock(files: Record<string, string>): void {
   w.__emit = (event: string, payload: unknown) => (listeners[event] ?? []).forEach((n) => callbacks[n]({ event, id: 0, payload }));
   // The split preview (FR-EDT-10), with notes of the test's own (#452).
   const split = JSON.parse(sessionStorage.getItem("split") ?? "null") as Record<string, string> | null;
-  if (split) Object.assign(files, split);
+  // As `split` without the split preview: notes of the test's own in the live view.
+  Object.assign(files, split, JSON.parse(sessionStorage.getItem("notes") ?? "null") as Record<string, string> | null);
   w.__TAURI_INTERNALS__ = {
     metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
     transformCallback: (callback: (event: unknown) => void) => {
@@ -377,4 +378,36 @@ test.describe("pictures in the split preview", () => {
     });
     await expect(pane.locator("img")).toHaveAttribute("src", "/asset/pics/late.png");
   });
+
+  // A later opening with nothing changed announces only that the index is ready: no `index://changed` follows.
+  for (const view of ["split preview", "live view"] as const) {
+    test(`the index becoming ready draws a picture it did not know, in the ${view}`, async ({ page }) => {
+      const files = { "Home.md": "# Home\n\n[[Target]] ![[late.png]]\n\nlast\n" };
+      let pane = page.locator(".cm-content");
+      if (view === "split preview") pane = await openSplit(page, files);
+      else {
+        await page.route(`${ORIGIN}/asset/**`, (route) => route.fulfill({ contentType: "image/svg+xml", body: SVG }));
+        await page.addInitScript(() => {
+          const src = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "src")!;
+          Object.defineProperty(HTMLImageElement.prototype, "src", {
+            ...src,
+            set(value: string) {
+              src.set!.call(this, value.replace("serat-asset://localhost/", "/asset/"));
+            },
+          });
+        });
+        await page.evaluate((notes) => sessionStorage.setItem("notes", JSON.stringify(notes)), files);
+        await page.reload();
+      }
+      await expect(pane).toContainText(view === "live view" ? "image not loaded" : "late.png");
+      await expect(pane.locator("img:not(.cm-widgetBuffer)")).toHaveCount(0);
+      // Past the start's own redraws, which would ask again by themselves and hide a missing refresh.
+      await page.waitForTimeout(1500);
+      await page.evaluate(() => {
+        (window as any).__indexed = true;
+        (window as any).__emit("index://status", { vault_id: "v1", state: { kind: "ready", note_count: 2 } });
+      });
+      await expect(pane.locator("img:not(.cm-widgetBuffer)")).toHaveAttribute("src", "/asset/pics/late.png");
+    });
+  }
 });
