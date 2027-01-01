@@ -55,6 +55,14 @@ The weight change does not reflow: JetBrains Mono has the same advance width at 
 
 Contrast (both themes, `theme-matrix.md`): `text-primary` and `text-secondary` pass 4.5:1 on every editor ground including `selection`; `accent-error` as an underline is over 3:1 on `surface` and `surface-sunken` (6.08 and 4.94 light, 7.78 and 8.40 dark).
 
+### In a drawn table or callout (FR-EDT-02, FR-STR-04, NFR-PRF-02)
+
+**Not built, and it may come later:** it does not hold up #366. A key in a widget is readable as written, and `type-warnings.md` still lists every fault of the note.
+
+A field that live preview draws inside a table or callout gets the **quiet look only**, whatever the type says: `key::` in mono, weight 400, `text-secondary`, and the brackets of a bracketed field as `serat-marker`. The value is as the text around it. No bold key, no underline, no `title`, no pointer and no hover: a dotted underline would read as a link there, and nothing here answers a click but as the rest of the widget does. The full marks appear when the caret brings the source back.
+
+The look needs no type and no registry, so a widget is never drawn again because one arrived. It is found while the widget is drawn, by the grammar above, in the text that is drawn; nothing is done on a keystroke elsewhere. In a table cell only the bracketed form is a field.
+
 ### Two faults in the shipped editor that this work removes
 
 1. Lezer reads `[due:: 2026-01-09]` as a link (checked against `@lezer/markdown` on 2026-12-31: `Paragraph(Link(LinkMark,LinkMark))`), so live preview hides the brackets and styles the text as a link. A bracketed field must not parse as a link. A real Markdown link or wikilink still does.
@@ -180,11 +188,13 @@ No IPC on any keystroke. A line longer than 5,000 characters is not scanned for 
 
 ## IPC data needed
 
-In `contracts/ipc.rs` and architecture.md §5.6; the command is built, and nothing in the front end calls it yet. A type left out of a `truncated` answer is treated as undeclared.
+In `contracts/ipc.rs` and architecture.md §5.6; the command is built, and the editor calls it (#366). A type left out of a `truncated` answer is treated as undeclared.
 
 | Need | Shape | Refresh |
 |---|---|---|
 | Active declarations | `type_registry() -> IndexRead<TypeRegistry>`: each type's `name`, and its `fields` in order with `name`, `kind`, `list`, `required`, `values`, `default` | Vault open, index becoming ready, every `index://changed`; redraw only if the answer differs |
+
+**The types belong to one vault.** After a vault switch they are *loading* until the new vault has answered: nothing is marked or offered from the old vault's types, and an answer that arrives late for the old vault is dropped. Meanwhile keys are quiet and the field popup reads `Reading types…`, as at a first open.
 
 The note's own type needs no command: it is read from the buffer. Value checks repeat `serat_core::coerce` (`number`, `date`, `boolean`) in TypeScript, on the value with its matching quotes removed (`due:: "2026-01-09"` fits a date). One shared fixture is run by both sides so they cannot drift. It covers literals and their verdicts, and field positions: every row of the tables of ADR-0021 Amendment 1 §1 (whose field it is) and §2 (the grammar).
 
