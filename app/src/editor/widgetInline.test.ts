@@ -157,4 +157,27 @@ describe("links by their text (v1.35)", () => {
     await flushPromises();
     expect(shown()).toEqual(["[a][b] [C][]", "para [a][b] [C][] end"]);
   });
+
+  it("a table is drawn again only when a label it names is defined or no longer defined", async () => {
+    const content = await draw(`${table("[a][b]")}\n\nmiddle\n\n> [!note] t\n> [sic]\n\nend`);
+    const drawn = () => [content.querySelector("table"), content.querySelector(".serat-callout")];
+    const first = drawn();
+    const at = view().state.doc.length;
+    view().dispatch({ changes: { from: at, insert: "\n\n[other]: Note.md" } });
+    await flushPromises();
+    expect(drawn()[0]).toBe(first[0]);
+    expect(drawn()[1]).toBe(first[1]);
+    view().dispatch({ changes: { from: view().state.doc.length, insert: "\n[b]: Note.md" } });
+    await flushPromises();
+    expect(drawn()[0]).not.toBe(first[0]);
+    expect(drawn()[1]).toBe(first[1]);
+    expect(cells(content)[0]!.textContent).toBe("a");
+  });
+
+  it("a blank label stays as written, with no link to focus", async () => {
+    const written = ["![[ ]]", "[[ ]]", "[](https://a.example/)", "[ ](Note.md)", "[a][ ]", "[ ]", "[]"];
+    const content = await draw(table(...written));
+    expect(cells(content).map((c) => c.textContent)).toEqual(written);
+    expect(content.querySelector("td a")).toBeNull();
+  });
 });

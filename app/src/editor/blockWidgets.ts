@@ -39,7 +39,7 @@ export { isImageTarget };
 import { hasResolutionEffect, innerOfLinkNode, linkKey, parseLinkInner, resolutionsField } from "@/editor/linkState";
 import { linkNodeAt } from "@/editor/links";
 import { ignoresLink } from "@/editor/follow";
-import { definitionsField } from "@/editor/linkDefinitions";
+import { definedIn, definitionsField } from "@/editor/linkDefinitions";
 import { appendInline } from "@/editor/widgetInline";
 import {
   calloutFences,
@@ -125,15 +125,19 @@ export function readTableModel(doc: Text, tableNode: SyntaxNode): TableModel {
 // ---------------------------------------------------------------------------
 
 class TableWidget extends WidgetType {
+  /** The labels in the cells that the note defines. */
+  private readonly defined: ReadonlySet<string>;
+
   constructor(
     private readonly model: TableModel,
-    private readonly definitions: string,
+    definitions: ReadonlyMap<string, number>,
   ) {
     super();
+    this.defined = definedIn([...model.header, ...model.rows.flat()], definitions);
   }
 
   eq(other: TableWidget): boolean {
-    return this.definitions === other.definitions && JSON.stringify(this.model) === JSON.stringify(other.model);
+    return sameLabels(this.defined, other.defined) && JSON.stringify(this.model) === JSON.stringify(other.model);
   }
 
   toDOM(view?: EditorView): HTMLElement {
@@ -144,7 +148,7 @@ class TableWidget extends WidgetType {
       const tr = document.createElement("tr");
       for (const cell of this.model.header) {
         const th = document.createElement("th");
-        appendInline(th, cell, view, table, { cell: true, definitions: this.definitions });
+        appendInline(th, cell, view, table, { cell: true, defined: this.defined });
         tr.appendChild(th);
       }
       thead.appendChild(tr);
@@ -155,7 +159,7 @@ class TableWidget extends WidgetType {
       const tr = document.createElement("tr");
       for (const cell of row) {
         const td = document.createElement("td");
-        appendInline(td, cell, view, table, { cell: true, definitions: this.definitions });
+        appendInline(td, cell, view, table, { cell: true, defined: this.defined });
         tr.appendChild(td);
       }
       tbody.appendChild(tr);
@@ -352,15 +356,17 @@ export interface CalloutQueries {
 const calloutBlocks = new WeakMap<HTMLElement, Array<[QueryWidget, HTMLElement]>>();
 
 /** One run of a callout's body, between its queries. */
-function appendLines(body: HTMLElement, lines: string[], view: EditorView | undefined, root: HTMLElement, definitions: string): void {
+function appendLines(body: HTMLElement, lines: string[], view: EditorView | undefined, root: HTMLElement, defined: ReadonlySet<string>): void {
   const text = lines.join("\n").trim();
-  if (text !== "") appendInline(body, text, view, root, { definitions });
+  if (text !== "") appendInline(body, text, view, root, { defined });
 }
 
 class CalloutWidget extends WidgetType {
   /** Foldable = has a `-`/`+` marker AND a non-empty body (editor.md). */
   private readonly lines: number;
   private readonly foldable: boolean;
+  /** The labels in the title and body that the note defines. */
+  private readonly defined: ReadonlySet<string>;
 
   constructor(
     private readonly header: CalloutHeader,
@@ -370,9 +376,10 @@ class CalloutWidget extends WidgetType {
     /** The block start at build time: only seeds a stable DOM id (not part of `eq`). */
     private readonly from: number = 0,
     private readonly queries: CalloutQueries | null = null,
-    private readonly definitions = "",
+    definitions: ReadonlyMap<string, number> = new Map(),
   ) {
     super();
+    this.defined = definedIn([header.title, bodyText], definitions);
     this.lines = countBodyLines(bodyText);
     this.foldable = header.fold !== null && this.lines > 0;
   }
@@ -395,7 +402,7 @@ class CalloutWidget extends WidgetType {
   /** Everything except the fold state: if it differs the DOM is rebuilt, if not it is patched in place so the
    * glyph's turn can transition. */
   private signature(): string {
-    return JSON.stringify([this.header.type, this.header.title, this.header.fold, this.bodyText, this.queries?.path, this.queries?.fences, this.definitions]);
+    return JSON.stringify([this.header.type, this.header.title, this.header.fold, this.bodyText, this.queries?.path, this.queries?.fences, [...this.defined]]);
   }
 
   private countText(): string {
@@ -448,7 +455,7 @@ class CalloutWidget extends WidgetType {
     title.className = "serat-callout-title";
     const titleText = document.createElement("span");
     titleText.className = "serat-callout-title-text";
-    appendInline(titleText, this.header.title, view, container, { definitions: this.definitions });
+    appendInline(titleText, this.header.title, view, container, { defined: this.defined });
 
     let body: HTMLElement | null = null;
     if (this.lines > 0) {
@@ -462,13 +469,13 @@ class CalloutWidget extends WidgetType {
       const lines = this.bodyText.split("\n");
       let next = 0;
       for (const fence of this.queries?.fences ?? []) {
-        appendLines(body, lines.slice(next, fence.first), view, container, this.definitions);
+        appendLines(body, lines.slice(next, fence.first), view, container, this.defined);
         const slot = document.createElement("div");
         slot.className = "serat-callout-query";
         body.appendChild(slot);
         next = fence.last + 1;
       }
-      appendLines(body, lines.slice(next), view, container, this.definitions);
+      appendLines(body, lines.slice(next), view, container, this.defined);
     }
 
     if (this.foldable && body) {
@@ -583,7 +590,9 @@ interface BlockDecoration {
 }
 
 /** A widget draws `[a]` as a link only while the note defines it. */
-const definitionsOf = (state: EditorState): string => state.field(definitionsField, false)?.key ?? "";
+const definitionsOf = (state: EditorState): ReadonlyMap<string, number> => state.field(definitionsField, false)?.counts ?? new Map();
+
+const sameLabels = (a: ReadonlySet<string>, b: ReadonlySet<string>): boolean => a.size === b.size && [...a].every((label) => b.has(label));
 
 function decorationForNode(state: EditorState, node: SyntaxNode): BlockDecoration | null {
   const doc = state.doc;
@@ -966,7 +975,7 @@ function updateBlockWidgets(value: BlockWidgetState, tr: Transaction): BlockWidg
     // and the answer can touch any embed in view, so rebuild once. This is an
     // IPC-arrival event, not a keystroke.
     // A definition typed or removed can make or unmake a link in any table (rare: most changes leave them).
-    const defined = definitionsOf(tr.state) !== definitionsOf(tr.startState);
+    const defined = tr.state.field(definitionsField, false)?.key !== tr.startState.field(definitionsField, false)?.key;
     if (defined || hasResolutionEffect(tr.effects) || tr.effects.some((e) => e.is(refreshEmbeds))) {
       return buildAll(tr.state);
     }
@@ -1073,7 +1082,7 @@ export function onlineEmbedAtCaret(view: EditorView): string | null {
 /** Minimal widget styling (serat-identity.md tokens). Injected
  * by CodeMirror into the editor's shadow root, so it needs no CSP exception. */
 const widgetTheme = EditorView.baseTheme({
-  // `contain`: a key typed above a large formatted table must not lay the table out again (#448, NFR-PRF-02;
+  // `contain`: a key typed above a large formatted table must not paint the table again (#448, NFR-PRF-02;
   // `nfr-prf-02-table-widget.spec.ts`).
   ".serat-table-widget": { borderCollapse: "collapse", margin: "0.4em 0", contain: "layout style" },
   ".serat-table-widget th, .serat-table-widget td": {
