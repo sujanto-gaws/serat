@@ -7,7 +7,6 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use super::rebuild_tests::saving_editor;
 use super::{AppState, OpenHooks, index_dir_for};
 use serat_core::{IndexOp, IndexWriter as _, VaultPath};
 
@@ -50,13 +49,12 @@ fn opened_with(name: &str, hooks: OpenHooks) -> (Arc<AppState>, crate::TestDir, 
     )
     .with_walk_gate(Duration::ZERO)
     .with_open_hooks(hooks);
-    let state = Arc::new(state);
-    saving_editor(&state);
     let log = Log::default();
     let sink = Arc::clone(&log);
     state
         .events
         .install(move |status| sink.lock().expect("log").push(status.clone()));
+    let state = super::rebuild_tests::with_editor(state);
     open(&state, &dir);
     (state, dir, log)
 }
