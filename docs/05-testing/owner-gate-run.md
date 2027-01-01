@@ -94,8 +94,9 @@ marked as not a gate figure and is run again next time.
 
 Dispatch `budgets.yml` with `owner_gate_run` on (and `owner_gate_sample` for a short run). It runs
 the script twice under Windows PowerShell 5.1 with `-Rehearsal`, which reports a wrong condition
-and goes on, and marks the file as not gate figures. It gates nothing. The other jobs of the
-workflow run too.
+and goes on, and marks the file as not gate figures. It gates nothing, and every other job of the
+workflow is skipped. With `prf01_diagnostic` or `prf01_split` also set, the run only says so
+and fails.
 
 A hosted run cannot show these, which are untried until the first run on the reference computer:
 the stops for scanner, battery, load and a running Serat; the wait for a quiet processor; the
