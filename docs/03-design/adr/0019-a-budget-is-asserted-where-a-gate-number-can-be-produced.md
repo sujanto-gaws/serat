@@ -1,5 +1,5 @@
 # ADR-0019: A budget is asserted where a gate number can be produced
-**Status:** accepted; the second amendment of 2027-01-01 (task #483, the hub-note save) is **proposed and not in force** · **Date:** 2026-11-23 · **Serves:** C-06, NFR-PRF-08, NFR-PRF-04, FR-VLT-04, NFR-PRF-01, NFR-PRF-03
+**Status:** accepted; the second and the third amendment of 2027-01-01 (task #483, the hub-note save; task #477, the wait before the external-change figure) are **proposed and not in force** · **Date:** 2026-11-23 · **Serves:** C-06, NFR-PRF-08, NFR-PRF-04, FR-VLT-04, NFR-PRF-01, NFR-PRF-03
 **Honours:** ADR-0013 (when a merge may proceed with a budget red), ADR-0014 (cold start as two terms), ADR-0011 (the watcher path FR-VLT-04 measures), ADR-0008 and ADR-0020 (the save path the second amendment's phases split); RISK-012, RISK-013, RISK-017
 **Source:** ruling requested by test-engineer in task #166, on the evidence in `docs/05-testing/nfr-prf-04-gate-quality.md` ("Task #166") and the FR-VLT-04 triage of task #165.
 
@@ -287,5 +287,43 @@ No decision changes. **Serves:** NFR-PRF-05, NFR-PRF-09.
 **What is built before the answer** (task #485): the number of saves above 50 ms with their causes, the p95, the longest save and the number that overlapped a checkpoint are printed. The verdict is made in one function by the rule in force: within if no save is above 50 ms, over if all are, and otherwise undecided. The answer changes only the last of these (architecture §3.1.1). A run on the reference computer can be read under either outcome afterwards.
 
 **Objections recorded.** code-reviewer, who refused the first text: the rule stood in `architecture.md`, and a wider excuse is an amendment of this ADR. Upheld. test-engineer has not been asked yet; task #485 is that exchange.
+
+**The owner's answer:** none yet.
+
+## Third amendment 2027-01-01 (task #477, architect): may the external-change figure wait for the checkpoint after a rebuild? PROPOSED, waiting for the owner
+
+Serves FR-VLT-04 and NFR-PRF-08; RISK-017.
+
+**The question.** `p1-external-change` builds the index and makes its first edit about a second later. In the hosted Windows trial 53210624449 that measured nothing: after 10 s the first change was not in the index, a checkpoint had been running for 10.1 s with the writer idle, and the consumer had been in its lookup for 9.8 s. That the checkpoint held up the lookup is an inference, not shown. The owner's script was therefore given `--quiesce-checkpointer`: it waits until no checkpoint has run for 3 s, for at most 180 s, and only then makes the first edit. The CI jobs do not wait.
+
+**This is a loosening, so the owner decides it.** The 500 ms, the p95 and the 100 changes stay. But a computer on which a change right after the rebuild takes ten seconds has no passing run today, and would have one with the wait. For the wait speaks that the PRD says "with a warm index". Against it: no document says that "warm" means "after the checkpoint", and both CI jobs measure without the wait.
+
+**In force until the owner has answered:**
+1. **The gate figure is the run without the wait,** with the arguments of the CI jobs: `--vault 20k --single 100 --batches 20 --assert`. The script runs it first.
+2. **Then the script runs the part once more with the wait,** whatever the first run said. That run is reported and judges nothing.
+3. If the first run is within 500 ms, FR-VLT-04 is met and the owner need not be asked. If it is over, the limit is missed. If it ends because a change was not seen within 10 s, there is no figure and FR-VLT-04 stays open. The report then says "a change took longer than 10 s", and not only "could not measure", because that is what a user would have seen.
+
+**What the run with the wait must report,** in the result file and beside its figure in any report:
+- **How long the wait was,** without the 3 s of quiet. More than 10 s, the time after which the harness gives up on a single change, is a finding of its own under RISK-017 and comes to the architect with the checkpointer line. It fails nothing.
+- **A wait that reaches 180 s** gives no figure, and is the same finding. The 180 s may not be raised to get one.
+- **How many checkpoints ran during the 100 changes.** The wait is meant to leave out the one after the rebuild and not the ordinary ones, which the edits themselves cause: 23 in the series and 12 changes of 100 overlapping one, on Linux (`docs/05-testing/reports/fr-vlt-04-windows-tail-triage.md`). With none, the run does not show the ordinary case and may not be used as the gate figure under outcome A.
+
+**The time right after a rebuild is measured too, as a report-only figure.** In the run with the wait, one change is made where the run without it would make its first, and before the wait. Its time until it is visible is printed with its phases. It has up to 180 s, so that there is a number where the run in force gives up. It is in no percentile. No requirement has a limit for it, and this amendment sets none. If it is above 10 s on the reference computer, the product-analyst is asked whether one is needed: a change in the first seconds after the first index build is rare, but a user can make it.
+
+**The owner's choice:**
+- **Outcome A (the architect's recommendation): the run with the wait gives the gate figure,** under the three conditions above, and "warm" is then written into FR-VLT-04 as "after the checkpoint that follows the index build". *For it:* the limit is about a change in daily use, and the harness builds a whole index only to have one. *Against it:* the first seconds after a build have no limit, only a printed number.
+- **Outcome B: the run without the wait stays the gate figure.** *For it:* nothing is left out. *Against it:* one checkpoint after a rebuild can leave the requirement without a figure, whatever daily use is like.
+
+**The CI jobs stay as they are,** without the wait. They are regression checks (point 3).
+
+**What changes for the test-engineer** (not built; `bench/budget` and the owner's script, 61fc5a5):
+1. `external-change` loses `--quiesce-checkpointer` in both argument lists, and stays the judged part.
+2. A new part `external-change-after-wait`, reported only: `--quiesce-checkpointer` and the single change before it. The batches and deletions may be left out if the harness can do without them.
+3. The harness prints the wait without the 3 s, the time of the first change and the number of checkpoints during the 100 changes, on standard output, so that the result file has them.
+4. An end at the 10 s limit says "a change took longer than 10 s" in the script's summary.
+5. `owner-gate-run.md`: the paragraph on the wait, the parts table and the estimate (about 8 minutes more).
+6. Tests: the run with the wait never asserts, also with `--assert`; the change before the wait is in no percentile; a wait that reaches its limit exits 2 and names the time; a run without the flag behaves as before.
+
+**Objections recorded.** test-engineer, for the wait: FR-VLT-04 speaks of a warm index, and no requirement covers the first seconds. Taken up as outcome A. Not followed is that the script may already judge by it: that is the owner's to allow.
 
 **The owner's answer:** none yet.
