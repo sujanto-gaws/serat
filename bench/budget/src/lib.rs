@@ -6877,6 +6877,7 @@ mod tests {
         let tags = save_tags::SaveTags {
             rows,
             phases: None,
+            hash_parts: None,
             probe_failures: 0,
             deferred_busy: 0,
             checkpointer_runs: 0,
@@ -7165,6 +7166,7 @@ mod tests {
                 })
                 .collect(),
             phases: None,
+            hash_parts: None,
             probe_failures: 0,
             deferred_busy: 0,
             checkpointer_runs: 0,
@@ -7270,6 +7272,7 @@ mod tests {
                 })
                 .collect(),
             phases: Some(phases),
+            hash_parts: None,
             probe_failures: 0,
             deferred_busy: 0,
             checkpointer_runs: 0,

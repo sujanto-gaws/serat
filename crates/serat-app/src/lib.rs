@@ -291,6 +291,39 @@ struct SavePhaseSeries {
     save_phase_parse_ms: Vec<f64>,
     save_phase_submit_ms: Vec<f64>,
     save_phase_other_ms: Vec<f64>,
+    #[serde(flatten)]
+    hash_parts: HashPartSeries,
+}
+
+/// What `save_phase_hash_ms` is made of (task #473), one array per
+/// [`serat_vault::save_phases::HashPart`], each parallel to `save_submitted_ms` and summing
+/// to it. Report-only.
+#[derive(Debug, Default, Serialize)]
+struct HashPartSeries {
+    save_hash_part_wait_ms: Vec<f64>,
+    save_hash_part_digest_ms: Vec<f64>,
+    save_hash_part_folder_ms: Vec<f64>,
+    save_hash_part_resolve_ms: Vec<f64>,
+    save_hash_part_lock_ms: Vec<f64>,
+    save_hash_part_open_ms: Vec<f64>,
+    save_hash_part_read_ms: Vec<f64>,
+}
+
+impl HashPartSeries {
+    fn push(&mut self, parts: &[std::time::Duration; serat_vault::save_phases::HASH_PARTS]) {
+        let series = [
+            &mut self.save_hash_part_wait_ms,
+            &mut self.save_hash_part_digest_ms,
+            &mut self.save_hash_part_folder_ms,
+            &mut self.save_hash_part_resolve_ms,
+            &mut self.save_hash_part_lock_ms,
+            &mut self.save_hash_part_open_ms,
+            &mut self.save_hash_part_read_ms,
+        ];
+        for (series, part) in series.into_iter().zip(parts) {
+            series.push(part.as_secs_f64() * 1000.0);
+        }
+    }
 }
 
 impl SavePhaseSeries {
@@ -503,6 +536,7 @@ fn run_save_benchmark(
         });
         let ended = std::time::Instant::now();
         let elapsed_ms = ended.duration_since(started).as_secs_f64() * 1000.0;
+        let parts = serat_vault::save_phases::hash_parts();
         let spent = serat_vault::save_phases::finish();
         written.map_err(|err| format!("--bench-save-list: saving {path}: {err:?}"))?;
         let (overlap, kind, merge, probe_failed) = tagger.after(&tag_before);
@@ -513,8 +547,9 @@ fn run_save_benchmark(
             checkpoint_overlap.push(overlap);
             checkpoint_kind.push(kind);
             fts_merge.push(merge);
-            if let Some(spent) = &spent {
+            if let (Some(spent), Some(parts)) = (&spent, &parts) {
                 phases.push(spent, elapsed_ms);
+                phases.hash_parts.push(parts);
             }
             flag_probe_failures += u64::from(probe_failed);
             windows.push((started, ended));
@@ -2330,6 +2365,20 @@ mod tests {
         }
         // They ride the exit line under the names the harness parses.
         let line = serde_json::to_string(&result.phases).expect("serialises");
+        // Task #473: the parts of `hash`, under their own names, sum to it.
+        let parsed: serde_json::Value = serde_json::from_str(&line).expect("parses");
+        let at = |key: &str, i: usize| parsed[key][i].as_f64().expect("a number");
+        for i in 0..n {
+            let sum: f64 = serat_vault::save_phases::HashPart::ALL
+                .iter()
+                .map(|part| at(&format!("save_hash_part_{}_ms", part.name()), i))
+                .sum();
+            assert!((sum - p.save_phase_hash_ms[i]).abs() < 0.001, "{p:?}");
+            assert!(
+                at("save_hash_part_read_ms", i) > 0.0,
+                "a real read took time"
+            );
+        }
         for key in [
             "hash", "write", "sync", "rename", "load", "parse", "submit", "other",
         ] {
@@ -2339,6 +2388,22 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Task #473: each part is reported under its own name.
+    #[test]
+    fn each_part_of_hash_is_reported_under_its_own_name() {
+        use serat_vault::save_phases::HashPart;
+        let mut series = HashPartSeries::default();
+        series.push(&std::array::from_fn(|i| {
+            std::time::Duration::from_millis(i as u64 + 1)
+        }));
+        let line = serde_json::to_value(&series).expect("serialises");
+        for (i, part) in HashPart::ALL.iter().enumerate() {
+            let key = format!("save_hash_part_{}_ms", part.name());
+            let ms = line[&key][0].as_f64().expect("a number");
+            assert!((ms - (i as f64 + 1.0)).abs() < 1e-9, "{key}: {ms}");
+        }
     }
 
     #[test]

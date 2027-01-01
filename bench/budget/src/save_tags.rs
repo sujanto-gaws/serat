@@ -220,11 +220,19 @@ pub struct SaveTags {
     /// Per row, the milliseconds of each phase in [`PHASES`] order (task #207); `None`
     /// when the application did not report them.
     pub phases: Option<Vec<[f64; 8]>>,
+    /// Per row, what its `hash` phase was made of, in [`HASH_PARTS`] order (task #473);
+    /// `None` when not reported. Printed only: no limit, excusal or verdict reads it.
+    pub hash_parts: Option<Vec<[f64; 7]>>,
 }
 
 /// The smallest overlapped class whose nearest-rank p95 is not its own maximum
 /// (rank ceil(0.95 n) < n needs n >= 20). Below it the class p95 is the outlier itself.
 pub const MIN_EXCUSING_CLASS: usize = 20;
+
+/// What the `hash` phase is made of (task #473), as `save_hash_part_<name>_ms`.
+pub const HASH_PARTS: [&str; 7] = [
+    "wait", "digest", "folder", "resolve", "lock", "open", "read",
+];
 
 /// The phases (indices into [`PHASES`]) that are the vault's own file I/O: `write`
 /// (create the temp file, `write_all`), `sync` (the file fsync) and `rename` (the rename
@@ -372,9 +380,17 @@ impl SaveTags {
                 .map(|i| std::array::from_fn(|p| trace.phase_ms[p][i]))
                 .collect()
         });
+        let hash_parts = (trace.hash_part_ms.len() == HASH_PARTS.len()
+            && trace.hash_part_ms.iter().all(|series| series.len() == n))
+        .then(|| {
+            (0..n)
+                .map(|i| std::array::from_fn(|p| trace.hash_part_ms[p][i]))
+                .collect()
+        });
         Some(SaveTags {
             rows,
             phases,
+            hash_parts,
             probe_failures: trace.flag_probe_failures,
             deferred_busy: trace.checkpointer_deferred_busy,
             checkpointer_runs: trace.checkpointer_runs,
@@ -521,6 +537,16 @@ impl SaveTags {
         Some((text, PHASES[at]))
     }
 
+    /// Nearest-rank p95 of each part of `hash` over every submitted save.
+    #[must_use]
+    pub fn hash_part_p95(&self) -> Option<[f64; 7]> {
+        let parts = self.hash_parts.as_ref().filter(|p| !p.is_empty())?;
+        Some(std::array::from_fn(|p| {
+            let series: Vec<f64> = parts.iter().map(|row| row[p]).collect();
+            crate::percentile_of(&series, 0.95)
+        }))
+    }
+
     /// The report lines, indented to sit inside the report block.
     #[must_use]
     pub fn describe(&self, limit_ms: f64) -> Vec<String> {
@@ -551,6 +577,17 @@ impl SaveTags {
             lines.push(format!(
                 "  phase p95   {} — reported, not asserted",
                 PHASES
+                    .iter()
+                    .zip(p95)
+                    .map(|(name, ms)| format!("{name} {ms:.2} ms"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        if let Some(p95) = self.hash_part_p95() {
+            lines.push(format!(
+                "  hash p95    {} — parts of the hash phase; reported, not asserted",
+                HASH_PARTS
                     .iter()
                     .zip(p95)
                     .map(|(name, ms)| format!("{name} {ms:.2} ms"))
@@ -589,6 +626,18 @@ impl SaveTags {
                         row.index, row.ms
                     ));
                 }
+                if let Some(parts) = self.hash_parts.as_ref().and_then(|p| p.get(row.index)) {
+                    lines.push(format!(
+                        "      sample {} hash parts: {}",
+                        row.index,
+                        HASH_PARTS
+                            .iter()
+                            .zip(parts)
+                            .map(|(name, ms)| format!("{name} {ms:.1}"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ));
+                }
             }
         }
         lines
@@ -613,6 +662,15 @@ impl SaveTags {
                 .collect::<Vec<_>>()
                 .join(", ");
             let _ = writeln!(s, "    \"phase_p95_ms\": {{ {body} }},");
+        }
+        if let Some(p95) = self.hash_part_p95() {
+            let body = HASH_PARTS
+                .iter()
+                .zip(p95)
+                .map(|(name, ms)| format!("\"{name}\": {ms:.3}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let _ = writeln!(s, "    \"hash_part_p95_ms\": {{ {body} }},");
         }
         let _ = writeln!(s, "    \"split\": {{");
         let num = |v: Option<f64>| v.map_or("null".to_owned(), |v| format!("{v:.3}"));
@@ -685,9 +743,23 @@ impl SaveTags {
                     format!(", \"phase_ms\": {{ {body} }}")
                 })
                 .unwrap_or_default();
+            let hash_part_ms = self
+                .hash_parts
+                .as_ref()
+                .and_then(|rows| rows.get(row.index))
+                .map(|ms| {
+                    let body = HASH_PARTS
+                        .iter()
+                        .zip(ms)
+                        .map(|(name, v)| format!("\"{name}\": {v:.3}"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!(", \"hash_part_ms\": {{ {body} }}")
+                })
+                .unwrap_or_default();
             let _ = writeln!(
                 s,
-                "      {{ \"index\": {}, \"ms\": {:.3}, \"checkpoint_overlap\": {}, \"checkpoint_kind\": \"{}\", \"fts_merge\": {}, \"slow_commit\": {}{phase_ms} }}{}",
+                "      {{ \"index\": {}, \"ms\": {:.3}, \"checkpoint_overlap\": {}, \"checkpoint_kind\": \"{}\", \"fts_merge\": {}, \"slow_commit\": {}{phase_ms}{hash_part_ms} }}{}",
                 row.index,
                 row.ms,
                 row.checkpoint,
@@ -726,6 +798,7 @@ mod tests {
         SaveTags {
             rows,
             phases: None,
+            hash_parts: None,
             probe_failures: 0,
             deferred_busy: 0,
             checkpointer_runs: 0,
@@ -961,6 +1034,44 @@ mod tests {
         assert!(
             !text.contains("phase p95") && !text.contains("carried by"),
             "{text}"
+        );
+    }
+
+    /// NFR-PRF-03 evidence (task #473), NFR-PRF-08: the parts of `hash` are printed for an
+    /// over-limit save and in the JSON, and change neither the excusal nor the over-limit set.
+    #[test]
+    fn the_parts_of_hash_are_printed_and_decide_nothing() {
+        let rows: Vec<SaveTag> = (0..20)
+            .map(|i| {
+                let ms = if i == 7 { 118.7 } else { 2.0 };
+                tag(i, ms, false, false, false)
+            })
+            .collect();
+        let mut phases = vec![[0.2, 0.4, 0.6, 0.5, 0.3, 0.0, 0.0, 0.0]; 20];
+        phases[7] = [93.8, 0.4, 23.3, 0.5, 0.3, 0.3, 0.0, 0.1];
+        let without = with_phases(tags(rows), phases);
+        let mut with = without.clone();
+        let mut parts = vec![[0.0, 0.05, 0.05, 0.05, 0.0, 0.03, 0.02]; 20];
+        parts[7] = [0.0, 0.1, 0.1, 0.1, 0.0, 93.4, 0.1];
+        with.hash_parts = Some(parts);
+        assert_eq!(with.excusal(50.0), without.excusal(50.0));
+        assert_eq!(with.excusal(50.0), None, "hash is not vault I/O");
+        assert_eq!(with.over_limit(50.0), without.over_limit(50.0));
+        let text = with.describe(50.0).join("\n");
+        assert!(
+            text.contains("sample 7 hash parts: wait 0.0, digest 0.1, folder 0.1, resolve 0.1, lock 0.0, open 93.4, read 0.1"),
+            "{text}"
+        );
+        assert!(text.contains("hash p95    wait 0.00 ms"), "{text}");
+        let json = with.to_json(50.0);
+        assert!(json.contains("\"hash_part_p95_ms\": {"), "{json}");
+        assert!(
+            json.contains("\"hash_part_ms\": { \"wait\": 0.000, \"digest\": 0.100"),
+            "{json}"
+        );
+        assert!(
+            !without.to_json(50.0).contains("hash_part"),
+            "absent stays absent"
         );
     }
 

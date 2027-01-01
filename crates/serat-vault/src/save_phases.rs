@@ -5,10 +5,15 @@
 //! feature carries nothing), this is **armed at run time**, because the binary the budget
 //! jobs spawn is the shipped build and must stay so (ADR-0017). Nothing arms it but the
 //! `--bench-save-list` driver. What the product path pays while it is not armed is one
-//! relaxed load of a `static AtomicBool` per mark and per `begin`: five per
-//! `write_file` (four marks, and the arm test in `serat-app`'s `submit_to_index`) against a
-//! write that fsyncs; no clock is read, no thread-local touched, nothing
-//! allocated.
+//! relaxed load of a `static AtomicBool` per mark, per part mark and per `begin`: twelve per
+//! `write_file` (four marks, seven [`HashPart`] marks, and the arm test in `serat-app`'s
+//! `submit_to_index`) against a write that fsyncs; no clock is read, no thread-local
+//! touched, nothing allocated.
+//!
+//! **Inside `hash` (task #473).** [`SavePhase::Hash`] is everything up to the end of the
+//! pre-write check, not only hashing, so it is also split into [`HashPart`]s. The parts sum
+//! to the phase exactly. They are reported only: no limit, excusal or verdict reads them.
+//! An armed mark reads the monotonic clock and does nothing else.
 //!
 //! **Who marks what.** serat-vault owns the clock and the four write-side marks
 //! ([`SavePhase::Hash`], [`SavePhase::Write`], [`SavePhase::Sync`], [`SavePhase::Rename`]).
@@ -57,6 +62,57 @@ pub enum SavePhase {
 /// How many phases there are.
 pub const COUNT: usize = 8;
 
+/// What [`SavePhase::Hash`] is made of (task #473; NFR-PRF-03 evidence, report-only).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HashPart {
+    /// From `begin` to the start of the vault write: the caller's argument checks and the
+    /// wait for the open-vault lock.
+    Wait,
+    /// The hashing itself: the new text, then what was read from disk and its comparison
+    /// with the caller's base. The [`SavePhase::Hash`] mark charges what is left here.
+    Digest,
+    /// The vault folder check (task #399).
+    Folder,
+    /// The `lstat` of each segment of the path.
+    Resolve,
+    /// The wait for the per-path lock.
+    Lock,
+    /// Opening the note and the `fstat` of the handle.
+    Open,
+    /// Reading the note's bytes.
+    Read,
+}
+
+/// How many parts there are.
+pub const HASH_PARTS: usize = 7;
+
+impl HashPart {
+    /// Every part, in report order.
+    pub const ALL: [HashPart; HASH_PARTS] = [
+        HashPart::Wait,
+        HashPart::Digest,
+        HashPart::Folder,
+        HashPart::Resolve,
+        HashPart::Lock,
+        HashPart::Open,
+        HashPart::Read,
+    ];
+
+    /// The name the exit report and the harness use (`save_hash_part_<name>_ms`).
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            HashPart::Wait => "wait",
+            HashPart::Digest => "digest",
+            HashPart::Folder => "folder",
+            HashPart::Resolve => "resolve",
+            HashPart::Lock => "lock",
+            HashPart::Open => "open",
+            HashPart::Read => "read",
+        }
+    }
+}
+
 impl SavePhase {
     /// Every phase, in the order they end.
     pub const ALL: [SavePhase; COUNT] = [
@@ -96,11 +152,12 @@ pub(crate) enum Fsync {
     Dir,
 }
 
-/// One entry of the `cfg(test)` event log: a phase mark or an fsync, in call order.
+/// One entry of the `cfg(test)` event log: a phase or part mark or an fsync, in call order.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Event {
     Mark(SavePhase),
+    Part(HashPart),
     Fsync(Fsync),
 }
 
@@ -135,6 +192,15 @@ thread_local! {
 struct Run {
     last: Instant,
     spent: [Duration; COUNT],
+    part_last: Instant,
+    parts: [Duration; HASH_PARTS],
+}
+
+impl Run {
+    fn charge_part(&mut self, part: HashPart, now: Instant) {
+        self.parts[part as usize] += now.duration_since(self.part_last);
+        self.part_last = now;
+    }
 }
 
 /// Turn collection on for the process. Called once by `--bench-save-list`; never by the
@@ -158,9 +224,12 @@ pub fn armed() -> bool {
 pub fn begin() {
     if armed() {
         RUN.with(|run| {
+            let now = Instant::now();
             run.set(Some(Run {
-                last: Instant::now(),
+                last: now,
                 spent: [Duration::ZERO; COUNT],
+                part_last: now,
+                parts: [Duration::ZERO; HASH_PARTS],
             }));
         });
     }
@@ -184,9 +253,40 @@ fn mark_armed(phase: SavePhase) {
             let now = Instant::now();
             r.spent[phase as usize] += now.duration_since(r.last);
             r.last = now;
+            if phase == SavePhase::Hash {
+                r.charge_part(HashPart::Digest, now);
+            }
             run.set(Some(r));
         }
     });
+}
+
+/// Add the time since the previous part mark (or [`begin`]) to `part`. Only for marks
+/// before the [`SavePhase::Hash`] mark. A no-op unless armed and this thread has begun.
+#[inline]
+pub(crate) fn mark_part(part: HashPart) {
+    #[cfg(test)]
+    log_event(Event::Part(part));
+    if armed() {
+        mark_part_armed(part);
+    }
+}
+
+#[cold]
+fn mark_part_armed(part: HashPart) {
+    RUN.with(|run| {
+        if let Some(mut r) = run.get() {
+            r.charge_part(part, Instant::now());
+            run.set(Some(r));
+        }
+    });
+}
+
+/// What [`SavePhase::Hash`] was made of so far on this thread, in [`HashPart::ALL`] order.
+/// Read it before [`finish`]. `None` when nothing was begun here.
+#[must_use]
+pub fn hash_parts() -> Option<[Duration; HASH_PARTS]> {
+    RUN.with(Cell::get).map(|r| r.parts)
 }
 
 /// Stop collecting on this thread and return what each phase took, in [`SavePhase::ALL`]
@@ -218,6 +318,45 @@ mod tests {
         assert!(spent[SavePhase::Sync as usize] >= Duration::from_millis(3));
         assert_eq!(spent[SavePhase::Hash as usize], Duration::ZERO);
         assert!(finish().is_none(), "finish took it");
+    }
+
+    /// NFR-PRF-03 evidence (task #473): the parts of `hash` sum to it exactly, and nothing
+    /// after the `Hash` mark reaches them.
+    #[test]
+    fn the_hash_parts_partition_the_hash_phase() {
+        arm();
+        begin();
+        for part in HashPart::ALL {
+            std::thread::sleep(Duration::from_millis(1));
+            mark_part(part);
+        }
+        std::thread::sleep(Duration::from_millis(1));
+        mark(SavePhase::Hash);
+        std::thread::sleep(Duration::from_millis(1));
+        mark(SavePhase::Write);
+        let parts = hash_parts().expect("a run was begun");
+        let spent = finish().expect("a run was begun");
+        assert_eq!(
+            parts.iter().sum::<Duration>(),
+            spent[SavePhase::Hash as usize]
+        );
+        assert!(parts.iter().all(|d| *d >= Duration::from_millis(1)));
+        assert!(parts[HashPart::Digest as usize] >= Duration::from_millis(2));
+        assert!(hash_parts().is_none(), "finish took the run");
+    }
+
+    #[test]
+    fn the_part_names_are_the_report_keys() {
+        let names: Vec<_> = HashPart::ALL.iter().map(|p| p.name()).collect();
+        assert_eq!(
+            names,
+            [
+                "wait", "digest", "folder", "resolve", "lock", "open", "read"
+            ]
+        );
+        for (i, p) in HashPart::ALL.iter().enumerate() {
+            assert_eq!(*p as usize, i, "the array index is the order");
+        }
     }
 
     #[test]

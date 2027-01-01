@@ -175,6 +175,13 @@ pub struct Written {
     pub size: u64,
 }
 
+/// The bytes of a file [`Vault::open_bytes`] opened and tested.
+fn read_opened(mut file: fs::File, stat: &fs::Metadata, rel: &str) -> Result<Vec<u8>, VaultError> {
+    let mut bytes = Vec::with_capacity(usize::try_from(stat.len()).unwrap_or(0));
+    std::io::Read::read_to_end(&mut file, &mut bytes).map_err(|err| VaultError::io(rel, &err))?;
+    Ok(bytes)
+}
+
 /// An open vault: a root directory, and the rules for what inside it counts.
 #[derive(Debug, Clone)]
 pub struct Vault {
@@ -468,11 +475,8 @@ impl Vault {
         before: Option<&fs::Metadata>,
         hydrate: Hydrate,
     ) -> Result<Vec<u8>, VaultError> {
-        let (mut file, stat) = self.open_bytes(absolute, rel, before, hydrate)?;
-        let mut bytes = Vec::with_capacity(usize::try_from(stat.len()).unwrap_or(0));
-        std::io::Read::read_to_end(&mut file, &mut bytes)
-            .map_err(|err| VaultError::io(rel, &err))?;
-        Ok(bytes)
+        let (file, stat) = self.open_bytes(absolute, rel, before, hydrate)?;
+        read_opened(file, &stat, rel)
     }
 
     /// Re-read the ignore file ([`IGNORE_FILE`], at the root) into the rules in
@@ -1014,7 +1018,9 @@ impl Vault {
             });
         }
 
+        save_phases::mark_part(save_phases::HashPart::Wait);
         let hash = hash_bytes(bytes);
+        save_phases::mark_part(save_phases::HashPart::Digest);
         // No echo recording here (architecture §3.2, amended by F-226). It used to
         // happen at this point, before the write — and that placement is why F-196 and
         // F-222 were findable at all: it recorded regardless of whether anything ever
@@ -1026,6 +1032,7 @@ impl Vault {
 
         // Before anything is read or created (task #399).
         self.check_folder(path.as_str())?;
+        save_phases::mark_part(save_phases::HashPart::Folder);
 
         let (target, target_meta) = self.resolve_meta(path)?;
         let parent = target.parent().ok_or_else(|| VaultError::InvalidPath {
@@ -1037,16 +1044,22 @@ impl Vault {
             message,
         };
 
+        save_phases::mark_part(save_phases::HashPart::Resolve);
+
         // ADR-0016 §2: no other in-process writer of this path between here and the
         // rename.
         let lock = self.locks.lock_for(path.as_str());
         let _held = lock.hold();
+        save_phases::mark_part(save_phases::HashPart::Lock);
 
         // Step 1 of ADR-0016 §2, under the lock: what the caller believes is on disk.
         if let Some(expect) = expect {
             // Never downloads (SF-13): what is not here cannot be compared.
-            let current =
-                self.read_bytes(&target, path.as_str(), target_meta.as_ref(), Hydrate::No);
+            // `read_bytes` in its two halves, so that an armed save times each (#473).
+            let opened = self.open_bytes(&target, path.as_str(), target_meta.as_ref(), Hydrate::No);
+            save_phases::mark_part(save_phases::HashPart::Open);
+            let current = opened.and_then(|(file, stat)| read_opened(file, &stat, path.as_str()));
+            save_phases::mark_part(save_phases::HashPart::Read);
             match (current, expect) {
                 (Err(VaultError::NotLocal { .. }), expect) => {
                     return Err(VaultError::StaleHash {
