@@ -119,6 +119,8 @@ function appendNode(d: Drawing, parent: Node, node: SyntaxNode): void {
       const link = parseLinkInner(source.slice(isEmbed ? 3 : 2, -2));
       if (!d.view || !d.host || (isEmbed && isImageTarget(link.note))) return appendText(parent, source);
       const shown = link.display ?? link.target;
+      // A blank label would draw a link with nothing to see that still takes the focus.
+      if (shown.trim() === "") return appendText(parent, source);
       if (d.inLink) return appendText(parent, shown);
       const ref: LinkRef = { kind: "wiki", target: link.target, isEmbed };
       const a = widgetLink(d.view, d.host, d.root, ref, source);
@@ -137,6 +139,7 @@ function appendNode(d: Drawing, parent: Node, node: SyntaxNode): void {
       }
       const url = name === "URL" ? node : destinationNode(node);
       const marks = node.getChildren("LinkMark");
+      if (name === "Link" && d.text.slice(marks[0]!.to, marks[1]!.from).trim() === "") return appendText(parent, source);
       const label = (into: Node): void => {
         if (name === "Link") appendRange({ ...d, inLink: true }, into, node, marks[0]!.to, marks[1]!.from);
         else appendText(into, unbar(d, url ? d.text.slice(url.from, url.to) : source));
@@ -153,6 +156,8 @@ function appendNode(d: Drawing, parent: Node, node: SyntaxNode): void {
   }
 }
 
+const NONE: ReadonlySet<string> = new Set();
+
 /**
  * Appends `text`, one table cell or one part of a callout, to `parent`, drawn as it is in a paragraph. `root` is
  * the widget, whose place in the note a link asks at the moment of a gesture.
@@ -162,7 +167,7 @@ export function appendInline(
   text: string,
   view: EditorView | undefined,
   root: HTMLElement,
-  { cell = false, definitions = "" } = {},
+  { cell = false, defined = NONE }: { cell?: boolean; defined?: ReadonlySet<string> } = {},
 ): void {
   if (!MARKUP.test(text)) return appendText(parent, text);
   const d: Drawing = {
@@ -171,7 +176,7 @@ export function appendInline(
     view,
     host: view?.state.facet(followHost) ?? null,
     root,
-    defined: new Set(definitions.split("\n")),
+    defined,
     inLink: false,
   };
   appendRange(d, parent, read(text).topNode, 0, text.length);

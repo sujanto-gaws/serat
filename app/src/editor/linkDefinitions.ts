@@ -1,13 +1,19 @@
 // Which `[text]` of a note is a reference link (#448; FR-EDT-02 v1.35; NFR-PRF-02): the labels the note
 // defines, `[label]: destination`. Brackets are hidden only around a link, so `[x]` and `[sic]` keep theirs.
-// The whole note is read once, when its state is made; after that only the lines a change touches. A line that
-// looks like a definition counts wherever it stands (in a code fence too).
+// The whole note is read once, when its state is made; after that only the lines a change touches. The match is
+// by line, not by block: a line that looks like a definition counts wherever it stands (in a code fence too),
+// and one whose destination is on the next line does not count, so its brackets stay.
 
 import { StateField, type Text } from "@codemirror/state";
 import type { SyntaxNode } from "@lezer/common";
 
-/** `^` first is a footnote's definition. */
-const DEFINITION = /^(?: {0,3}> ?)* {0,3}\[(?!\^)((?:\\.|[^\\[\]])+)\]:/;
+/**
+ * A definition's line: quote marks, `[label]:`, a destination, and after it nothing or a title. `^` first in the
+ * label is a footnote's definition. No part can be matched in two ways (a line is read on the input path): each
+ * space after a `>` belongs to that `>`, and the text after the destination starts with a blank.
+ */
+const DEFINITION =
+  /^ {0,3}(?:> {0,4})*\[(?!\^)((?:\\.|[^\\[\]])+)\]:[ \t]*(?:<[^<>]*>|[^\s<]\S*)(?:[ \t]+(?:"[^"]*(?:"[ \t]*)?|'[^']*(?:'[ \t]*)?|\([^()]*(?:\)[ \t]*)?)|[ \t]*)$/;
 
 export const normalLabel = (label: string): string => label.trim().replace(/\s+/g, " ").toLowerCase();
 
@@ -22,6 +28,7 @@ function count(counts: Map<string, number>, line: string, by: 1 | -1): boolean {
   const found = DEFINITION.exec(line);
   if (!found) return false;
   const label = normalLabel(found[1]!);
+  if (label === "") return false;
   const now = (counts.get(label) ?? 0) + by;
   if (now > 0) counts.set(label, now);
   else counts.delete(label);
@@ -59,6 +66,23 @@ export const definitionsField = StateField.define<Definitions>({
     return touched ? made(counts) : value;
   },
 });
+
+/** Anything in square brackets that could name a definition. */
+const LABEL = /\[((?:\\.|[^\\[\]])+)\]/g;
+
+/** The defined labels that `texts` name: all that a widget drawing them depends on. */
+export function definedIn(texts: readonly string[], counts: ReadonlyMap<string, number>): ReadonlySet<string> {
+  const used = new Set<string>();
+  if (counts.size === 0) return used;
+  for (const text of texts) {
+    if (text.indexOf("[") < 0) continue;
+    for (const found of text.matchAll(LABEL)) {
+      const label = normalLabel(found[1]!);
+      if (counts.has(label)) used.add(label);
+    }
+  }
+  return used;
+}
 
 /**
  * Whether the brackets of a `Link` or `Image` are a link's: a destination in round brackets after them, or a
