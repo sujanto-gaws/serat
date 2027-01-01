@@ -764,7 +764,6 @@ The crash at the machine's own settings, the offline repeat and the question abo
 
 *Still owed:*
 
-- The last change to `tests/unsafe_rule.rs`, from the fourth review (*What the rule test catches*, under 3). It is a test only, so the ordinary ci has to pass again and the crash measurement does not have to run again.
 - The desktop session (#375) before a Windows release extracts. It also looks at whether Windows still makes a report.
 
 ***Shown with the built line:*** run 53184780846 at 9035168, job 164696420897, 2027-01-01, Windows Server 2025 (10.0.26100.34034), elevated, full dumps switched on for the probe. The script's own error mode was 0 each time, so no mode was inherited. Each probe had read a marker text before it crashed. The first run with the line, 53169027452 at 4d63929, had the same result. Since then `confirm` was split so that its refusals can be tested; the call itself is the same.
