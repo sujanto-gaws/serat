@@ -51,4 +51,16 @@ exit_after_ready: boolean,
  * is absent on the wire. Settings are read once, at launch, so there is no
  * event for this.
  */
-settings_problems?: Array<SettingsProblem>, };
+settings_problems?: Array<SettingsProblem>, 
+/**
+ * The remembered vault's path, if launch left that folder alone because it is empty
+ * or cannot be found (task #464; FR-VLT-01, NFR-USE-02, US-01; architecture 3.4,
+ * gap a). Display only: *Try again* is `open_last_vault`, which takes no path.
+ *
+ * Absent if a vault was opened, nothing was remembered, `--vault` or a benchmark flag
+ * was given, or the open failed for another reason. A folder that is there but cannot
+ * be listed is opened, not left, so no reason is needed beside the path. Not updated
+ * after launch: the front end ignores it once a vault has been open in this window,
+ * also after a reload, when this value arrives again.
+ */
+vault_left?: string, };

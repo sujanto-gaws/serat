@@ -64,7 +64,7 @@
 //! |---|---|---|
 //! | File tree | `open_tree` + `Channel<TreeMessage>` (streaming), `mark_tree` | ADR-0015, §3.5 |
 //! | Creating notes and folders | `write_file` with `base_hash: None` (a note), `create_folder` (a folder) | FR-VLT-11, ADR-0016, T-07 |
-//! | Choosing a vault | `choose_vault` (native dialog, no path parameter) | T-08 |
+//! | Choosing a vault | `choose_vault` (native dialog, no path parameter); `open_last_vault` (*Try again* at the start screen, no arguments; task #464, not built) | T-08 |
 //! | Editor buffers | `note_opened`, `note_closed`, `save_patch`, `request_external_diff`, `rebase_buffer`, event `note://external-change`, `flush_ack` + event `app://closing` (bounded flush before close) | ADR-0016, §3.3 |
 //! | Invalidation | event `index://changed` (throttled, invalidation only) | §3.1 step 6 |
 //! | Switcher + link completion | `switcher_query` | §9.2 |
@@ -99,7 +99,7 @@
 //! `capabilities/default.json`, and the app manifest names them all. `open_vault`
 //! stays withheld: a webview must not move the boundary T-07 guards, which is why
 //! a user-initiated open is `choose_vault`, whose only input is the user's choice
-//! in a native dialog.
+//! in a native dialog. `open_last_vault` opens only the folder the user opened last.
 //!
 //! P2 adds the query surface — `query` (rows capped at 500, so one answer and no
 //! stream), cell anchors and write-back; P4 the proposal queue. None of them
@@ -617,10 +617,22 @@ pub struct BootInfo {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(optional, as = "Option<Vec<SettingsProblem>>")]
     pub settings_problems: Vec<SettingsProblem>,
+    /// The remembered vault's path, if launch left that folder alone because it is empty
+    /// or cannot be found (task #464; FR-VLT-01, NFR-USE-02, US-01; architecture 3.4,
+    /// gap a). Display only: *Try again* is `open_last_vault`, which takes no path.
+    ///
+    /// Absent if a vault was opened, nothing was remembered, `--vault` or a benchmark flag
+    /// was given, or the open failed for another reason. A folder that is there but cannot
+    /// be listed is opened, not left, so no reason is needed beside the path. Not updated
+    /// after launch: the front end ignores it once a vault has been open in this window,
+    /// also after a reload, when this value arrives again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub vault_left: Option<String>,
 }
 
 /// Event `vault://opened`: a vault was opened in this window after launch
-/// (`choose_vault`, or task #80's in-window switch). Payload: [`VaultOpened`],
+/// (`choose_vault`, `open_last_vault`, or task #80's in-window switch). Payload: [`VaultOpened`],
 /// the same value the command returns. Serves FR-VLT-01, FR-VLT-04; task #79.
 ///
 /// **Ordering guarantee.** serat-app emits it from `open_vault_with` after the
@@ -1565,6 +1577,25 @@ pub struct Span {
 /// (ADR-0012), and this command moves it only to where the user pointed in a
 /// native dialog. The FR-VLT-01 clock (ADR-0015 §3) starts when it returns.
 pub const CHOOSE_VAULT_COMMAND: &str = "choose_vault";
+
+/// `open_last_vault() -> Result<Option<VaultOpened>, IpcError>`
+///
+/// Serves FR-VLT-01, NFR-USE-02 (US-01; task #464; **not built**). *Try again* on the start
+/// screen: looks at the remembered folder exactly as launch does and, if launch would open
+/// it, opens it as `choose_vault` opens a picked one, `vault://opened` included. **Takes no
+/// arguments**: the path is the one in the settings, never the webview's (ADR-0012).
+///
+/// `Ok(None)` means that this call opened nothing and changed nothing:
+///
+/// * the folder is still empty or cannot be found, or nothing is remembered;
+/// * **a vault has been opened since the process started**, whichever it is and even if it
+///   is closed again: this command never switches. The front end has an open vault from
+///   [`VAULT_OPENED_EVENT`], so it says "still empty" only if it still has no vault;
+/// * the window is closing.
+///
+/// `Err` is as for `choose_vault`, and the event can precede it. `VaultNotClosed` does not
+/// occur, since no vault is open, nor does `VaultNotFound`, which is `Ok(None)` here.
+pub const OPEN_LAST_VAULT_COMMAND: &str = "open_last_vault";
 
 /// Arguments to `create_folder`.
 ///
