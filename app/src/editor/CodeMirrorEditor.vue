@@ -700,7 +700,9 @@ async function keepMine(shown?: DiskText): Promise<boolean> {
     try {
       patches = await props.ipc.rebaseBuffer({ path: b.path, disk_hash: disk.hash, buffer: sent.toString() });
     } catch (error) {
-      if (errorKind(error) === "stale_hash" && !frozen) {
+      // About a note no longer here: nothing of it may show on the next one.
+      if (b !== buffer || frozen) return false;
+      if (errorKind(error) === "stale_hash") {
         // The conflict stays, so that the choice does, and the view with it takes the newer state (#434, #456).
         const current = (error as { current_hash: string }).current_hash;
         if (shown) diskSeen.value = current;
@@ -1464,6 +1466,8 @@ async function loadNote(
       if (old === buffer && old.baseHash !== before && deletions === reported) liftDeletion();
       markDirty();
       dropFalseConflict(old);
+      // Given up (*Stay on this note*) before the refusal came: a file that changed is still said.
+      if (token !== loadToken && old === buffer && old.isStale && !frozen) void requestFreshDiff(old);
       if (token !== loadToken || !view) return false;
     } while (clean && (old.isDirty || recreations.get(old) !== recreation));
     // Written meanwhile: `text` may be older than what the file holds.
