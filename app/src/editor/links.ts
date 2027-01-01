@@ -179,9 +179,13 @@ function makeLinksPlugin(deps: LinkExtensionDeps) {
           addresses.push(...pictureAddressesIn(this.view.state, from, to));
         }
         if (targets.length === 0 && addresses.length === 0) return;
+        const asOf = deps.resolver.asOf;
         const { links, pictures } = await deps.resolver.resolveBoth(source, targets, addresses);
         if (this.destroyed || links.length + pictures.length === 0) return;
         if (deps.getSourcePath() !== source) return; // note switched meanwhile
+        // Overtaken: a late answer from the file tree would stand over the index's (#459). Whatever dropped the
+        // answers has asked for another scan.
+        if (deps.resolver.asOf !== asOf) return;
         const effects = [];
         if (links.length > 0) effects.push(setResolutions.of(links));
         if (pictures.length > 0) effects.push(setAddresses.of(pictures));

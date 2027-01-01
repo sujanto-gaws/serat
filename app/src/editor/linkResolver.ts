@@ -161,6 +161,11 @@ export class LinkResolver {
     return { links: await links.answers(), pictures: await pictures.answers() };
   }
 
+  /** Moves at each `invalidate`: whoever kept it when asking knows that an answer has been overtaken. */
+  get asOf(): number {
+    return this.generation;
+  }
+
   /** `index://changed`, another vault, or the index turned ready: drop every answer; in-flight ones become uncacheable. */
   invalidate(): void {
     this.cache.clear();
