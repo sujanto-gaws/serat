@@ -219,6 +219,31 @@ The 0.90 was set by the #207 ruling before any hosted array existed, and it is k
 
 **Objections recorded.** None yet. test-engineer owns the job and has not been asked whether splitting it costs too much runner time. C-06 is the lead's to read, and the lead asked for this ruling.
 
+## Amendment 2027-01-01 (task #480, architect): which program a gate figure comes from
+
+**Serves:** NFR-PRF-02, NFR-PRF-08, C-06, NFR-SEC-01. **Honours:** ADR-0014 (the start is timed on the program as it ships).
+
+**The gap.** This ADR says on which computer, in which profile and under which conditions a gate figure is taken. It does not say of which program. `budget-harness.md` says that the program the budget jobs start is the shipped build and must stay so, and names ADR-0017 for it, which has no such rule.
+
+**Decision.**
+
+1. **Where a budget is measured by starting Serat, the program is the shipped build:** `serat`, in the release profile, with no feature that a release does not have. Budgets that a bench program measures on a crate directly, without starting Serat, are not touched by this.
+2. **One exception: part B of the NFR-PRF-02 run** (architecture §9.3, *The run on the reference machine*). Its figure may come from `serat-attach`, which is Serat with one more browser argument and is never shipped. The shipped program cannot be measured there: it opens no port, and must not, and the variable of WebView2 that could open one had no effect in the trial of run 53210621933.
+3. **The exception holds only if all of these do:**
+   - the three proofs in §9.3 that the two programs differ in that argument only: in the source, in the files that are measured, and in the command lines while running;
+   - part B's own control arms, in the window of `serat-attach`, at their bars;
+   - the measured window in front during every case;
+   - the result and the gate report name the sister program.
+
+   If one is missing, part B has no gate figure, and NFR-PRF-02 has none either.
+4. **It is no precedent.** Another budget that wants a program other than the shipped one needs an amendment of its own, with its own reason why the shipped program cannot be measured.
+
+**This tightens.** Until now nothing here named the program, and the PRD's text for NFR-PRF-02 names none. Cases, numbers of keys and the 95% are as before. To drop one of the conditions in 3 would loosen a rule, and that is the owner's decision.
+
+**Rejected:** a figure from the bare window alone, which shows nothing of what Serat does beside the typing; and a recorder in the shipped page, which would be a hook in every release. Two more are in §9.3.
+
+**Objections recorded.** code-reviewer asked for this amendment, so that the exception is not taken for a rule, and for the control arms, without which part B could pass falsely. Both upheld. tauri-app-dev and test-engineer have not been asked; task #486 is that exchange.
+
 ## Note 2026-12-25 (task #242, test-engineer): eligibility of the two P2 jobs
 
 No decision changes. **Serves:** NFR-PRF-05, NFR-PRF-09.
