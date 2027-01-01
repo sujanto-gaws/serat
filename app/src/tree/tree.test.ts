@@ -293,7 +293,15 @@ describe("FileTree component", () => {
     expect(ipc.markTree).not.toHaveBeenCalled(); // not before the double rAF
     await vi.advanceTimersByTimeAsync(5);
     expect(ipc.markTree).toHaveBeenCalledTimes(1);
-    expect(ipc.markTree).toHaveBeenLastCalledWith({ mark: "first_screen", entries_in_model: 2 });
+    // Task #219: with the page's two tree points, which only the start-up trace reads.
+    expect(ipc.markTree).toHaveBeenLastCalledWith({
+      mark: "first_screen",
+      entries_in_model: 2,
+      root_applied_ms: expect.any(Number),
+      sent_ms: expect.any(Number),
+    });
+    const [first] = vi.mocked(ipc.markTree).mock.calls[0] as unknown as [{ root_applied_ms: number; sent_ms: number }];
+    expect(first.sent_ms).toBeGreaterThanOrEqual(first.root_applied_ms);
 
     push(listing("D", [note("c.md")]));
     push({ kind: "complete", entries: 3, source: "index" });

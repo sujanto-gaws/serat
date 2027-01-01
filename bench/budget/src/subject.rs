@@ -634,7 +634,7 @@ pub fn measure_open_check(vault_path: &Path, index_dir: &Path) -> Result<OpenChe
 ///
 /// # Errors
 /// The vault cannot be opened, or the rebuild-or-open itself fails.
-fn prewarm_index(vault: &Path) -> Result<(), String> {
+pub(crate) fn prewarm_index(vault: &Path) -> Result<(), String> {
     let index_dir = vault.join(".serat");
     if index_dir.exists() {
         return Ok(());
