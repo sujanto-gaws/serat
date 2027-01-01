@@ -6,6 +6,13 @@
 //! supervisor, well or badly as the name of the link's directory says (the supervisor
 //! passes no argument and no environment). The real workers are the other binaries.
 
+#![forbid(unsafe_code)]
+
+// Nested and not named with `path`: tests/unsafe_rule.rs counts those.
+#[cfg(target_os = "macos")]
+mod spike {
+    pub mod macos;
+}
 #[path = "spike/protocol.rs"]
 mod protocol;
 
@@ -16,6 +23,9 @@ use std::time::Duration;
 
 use serat_extract_worker::contract::{EXIT_FAILED, Limits};
 use serat_extract_worker::sandbox::confine;
+
+#[cfg(target_os = "macos")]
+use spike::macos;
 
 /// What stdin holds, on the heap and its first bytes on the stack, after saying how much
 /// that is: what a parser holds of a document when it crashes. A small dump has the stack
@@ -49,6 +59,11 @@ fn main() -> ExitCode {
     if let Some(code) = protocol::run_if_linked() {
         return code;
     }
+    // The macOS probes (#445) have their own arguments.
+    #[cfg(target_os = "macos")]
+    if std::env::args().nth(1).as_deref() == Some("mac") {
+        return macos::run();
+    }
     let mut args = std::env::args().skip(1);
     let mode = args.next().unwrap_or_default();
     let memory = args
@@ -63,15 +78,21 @@ fn main() -> ExitCode {
     let socket = std::os::unix::net::UnixDatagram::unbound();
     let file = std::env::current_exe().and_then(std::fs::File::open);
 
-    // `-unconfined` modes are the tests' control arm.
-    let mode = match mode.strip_suffix("-unconfined") {
-        Some(mode) => mode,
-        None => {
-            if confine(memory).is_err() {
-                return ExitCode::from(EXIT_FAILED as u8);
-            }
-            mode.as_str()
+    // `-unconfined` modes are the tests' control arm. A `-confirm` mode is run outside a
+    // container, asks to be confined and is refused: on Windows it then has the error
+    // mode a worker sets on itself, and nothing else of the confinement (#258).
+    let mode = if let Some(mode) = mode.strip_suffix("-unconfined") {
+        mode
+    } else if let Some(mode) = mode.strip_suffix("-confirm") {
+        if confine(memory).is_ok() {
+            return ExitCode::from(EXIT_FAILED as u8);
         }
+        mode
+    } else {
+        if confine(memory).is_err() {
+            return ExitCode::from(EXIT_FAILED as u8);
+        }
+        mode.as_str()
     };
 
     let done: io::Result<()> = match mode {
