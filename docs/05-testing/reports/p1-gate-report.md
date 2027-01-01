@@ -65,7 +65,7 @@ Columns: **Verify** is the PRD method. **Witness** names the test case, bench re
 | FR-VLT-11 | Test | `app/src/AppTreeOps.test.ts`, `app/src/tree/treeOps.test.ts`, `crates/serat-app/src/folder.rs` | tested |
 | FR-EDT-01 | Test | `app/src/editor/preview.test.ts`, `app/src/editor/mdExtensions.test.ts` | tested |
 | FR-EDT-02 | Demo | proxy: `app/src/editor/reveal.test.ts`, `app/src/editor/typography.test.ts` (TC-144), `app/src/styles/fonts.test.ts` (TC-147); TC-145 and TC-146 serve NFR-USE-01 and TC-148 serves NFR-SEC-07. The protocol requires a watch on every one of the 7 days | pending the week |
-| FR-EDT-03 | Test | `app/src/editor/links.test.ts`, `app/src/editor/previewLinks.test.ts` | **not met until index version 20** (PRD v1.30, task #415): the editor follows `[[note^abc]]` but the index does not read it, so the link is missing from the note's backlinks |
+| FR-EDT-03 | Test | `app/src/editor/links.test.ts`, `app/src/editor/previewLinks.test.ts`, `app/src/editor/follow.test.ts`, `app/src/AppFollowLink.test.ts`, `bench/editor-latency/tests/follow-link.spec.ts`, `crates/serat-index/tests/compat_links.rs` | tested (updated 2027-01-01): the index reads `[[note^abc]]` (version 20, #415) and links can be followed (PRD v1.31, #439), both on `main`; ci run 53172360301 on 6591b3b passed. Not checked in WebKitGTK or WebView2 (TC-274) |
 | FR-EDT-10 | Demo | proxy: `app/src/editor/CodeMirrorEditor.test.ts` ("split preview fallback") | pending the week |
 | FR-NAV-01 | Bench | `crates/serat-index/tests/switcher_corpus.rs`, `app/src/overlays/overlays.test.ts`; budget `p1-switcher` (see NFR-PRF-06) | reported, unattested |
 | FR-NAV-02 | Test | `crates/serat-index/tests/read_paths.rs`, `crates/serat-app/src/reads.rs`, `app/src/panes/panes.test.ts` | tested |
@@ -94,14 +94,14 @@ Columns: **Verify** is the PRD method. **Witness** names the test case, bench re
 
 | State | Count | IDs |
 |---|---:|---|
-| Tested (automated, recorded green by the merge gate, not re-run here) | 13 | FR-VLT-03, FR-VLT-05, FR-VLT-07, FR-VLT-11, FR-EDT-01, FR-NAV-02, FR-NAV-04, FR-BIN-01, FR-BIN-02, NFR-SEC-01 (static half), NFR-SEC-06 (Linux), NFR-SEC-07, NFR-CMP-03 |
-| **Not met as written** (NFR-REL-01: some unsaved input, item 5; FR-STR-03: some frontmatter forms; FR-EDT-03: backlinks from `[[note^abc]]` until index version 20) | 3 | NFR-REL-01, FR-STR-03, FR-EDT-03 |
+| Tested (automated, recorded green by the merge gate, not re-run here) | 14 | FR-VLT-03, FR-VLT-05, FR-VLT-07, FR-VLT-11, FR-EDT-01, FR-EDT-03, FR-NAV-02, FR-NAV-04, FR-BIN-01, FR-BIN-02, NFR-SEC-01 (static half), NFR-SEC-06 (Linux), NFR-SEC-07, NFR-CMP-03 |
+| **Not met as written** (NFR-REL-01: some unsaved input, item 5; FR-STR-03: some frontmatter forms) | 2 | NFR-REL-01, FR-STR-03 |
 | Reported, not attested on the current head (bench job exists; a loaded figure or the 2026-11-09 CI result is recorded) | 4 | FR-VLT-01 (CI PASS), FR-VLT-04 (**CI intermittent, last run FAIL**; report-only on hosted Windows (#166); asserted on ubuntu-latest by `p1-external-change-linux` (#168), unrun), FR-NAV-01, NFR-PRF-06 (CI within budget) |
 | **Not witnessed** | 1 | NFR-PRF-02 (budget evidence) |
 | Pending the owner's week (Demo 8: FR-VLT-08, FR-EDT-02, FR-EDT-10, FR-BIN-03, FR-BIN-11, FR-BIN-12, NFR-CMP-01, NFR-CMP-04; Inspect 4: FR-NAV-06, NFR-CMP-02, NFR-USE-01, NFR-MNT-01) | 12 | see the Demo/Inspect section |
 | Non-additive memo (not part of the 33): Bench IDs with attested evidence | 0 of 5 Bench | no Bench ID has attested P1 evidence; NFR-PRF-03 is attested but is a P0-phase ID |
 
-Caveats on the 13: the front-end tests are jsdom/vitest, not a real webview; FR-EDT-01 and FR-NAV-02 cover the P1 note-body scope only (FR-NAV-08 is P2); Windows and macOS paths were verified by reading only (`status-p1-editor.md` §Open risks).
+Caveats on the 14: the front-end tests are jsdom/vitest, not a real webview; FR-EDT-01 and FR-NAV-02 cover the P1 note-body scope only (FR-NAV-08 is P2); Windows and macOS paths were verified by reading only (`status-p1-editor.md` §Open risks).
 
 ## Budgets (NFR-PRF-01..09)
 

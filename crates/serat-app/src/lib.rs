@@ -1398,11 +1398,17 @@ mod tests {
     /// application registers. Reads the source, so it runs on every system.
     #[test]
     fn the_only_opener_plugin_registered_is_the_one_without_its_script() {
-        // A checkout on Windows may have CRLF line endings.
+        // A precaution only: .gitattributes sets eol=lf, so a checkout has no CRLF.
         let source = include_str!("lib.rs").replace('\r', "");
         let (product, _) = source
             .split_once("\n#[cfg(test)]\nmod tests {")
             .expect("the tests module");
+        // Code only: a comment neither registers a plugin nor turns its script off.
+        let product: String = product
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .map(|line| format!("{line}\n"))
+            .collect();
         assert_eq!(product.matches("tauri_plugin_opener::").count(), 1);
         assert!(product.contains(".plugin(opener_plugin())"));
         assert!(product.contains(".open_js_links_on_click(false)"));
