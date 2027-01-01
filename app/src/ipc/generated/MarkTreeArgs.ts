@@ -20,4 +20,15 @@ mark: TreeMark,
  * File entries the front-end model holds at this mark; the budget job
  * checks it against the manifest at `Complete`.
  */
-entries_in_model: number, };
+entries_in_model: number, 
+/**
+ * `root_applied`, with [`TreeMark::FirstScreen`]: the page's `performance.now()` when
+ * the root listing's rows were in the page. Only the startup trace reads it (task
+ * #219, architecture §3.4); it is placed on the trace's clock with
+ * [`PaintPoints::time_origin_ms`].
+ */
+root_applied_ms?: number, 
+/**
+ * `tree_sent`: the page's `performance.now()` as this call is sent.
+ */
+sent_ms?: number, };

@@ -135,8 +135,12 @@ async function renderNow(input: string | Text): Promise<void> {
       // Over whatever title the note wrote: what is shown is what would be handed to the system.
       if (a.getAttribute("data-external") !== "true") continue;
       const address = readAddress(a.getAttribute("href") ?? "");
-      if (address.kind === "web") a.title = addressTooltip(address.href);
-      else a.removeAttribute("title");
+      a.removeAttribute("title");
+      try {
+        if (address.kind === "web") a.title = addressTooltip(address.href);
+      } catch {
+        /* a hint that fails costs the hint, not the rest of the note */
+      }
     }
     index += 1;
     const whole = index >= rendered.length;
