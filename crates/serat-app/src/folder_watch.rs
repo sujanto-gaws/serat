@@ -8,9 +8,8 @@
 //!
 //! Two threads, because a stat on a dead network share can hang. The **prober** does the
 //! asking, one check at a time. The **watch** waits for the answer, says `not_answering`
-//! when none has come in time, and acts; it reads the vault only on a return, to compare
-//! the open notes. Neither is ever joined, so a close does not wait for a check that
-//! hangs.
+//! when none has come in time, and acts, without reading the vault itself. Neither is
+//! ever joined, so a close does not wait for a check that hangs.
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -243,6 +242,9 @@ impl Watch {
             return;
         }
         parts.search.suspend();
+        // The queue that ran when the folder went may print "unable to open database
+        // file" until this is reached: it is the old queue ending. None starts before a
+        // new index is open, because a queue needs the handle in the slot.
         parts.extraction.pause_aside();
         let handle = self
             .parts
@@ -269,7 +271,7 @@ impl Watch {
     }
 
     /// Rule 4, once for each return.
-    fn come_back(&mut self, identity: Option<FileIdentity>) {
+    fn come_back(&mut self, seen: Option<FileIdentity>) {
         let (Some(publisher), Some(parts)) =
             (self.parts.publisher.upgrade(), (self.parts.restart)())
         else {
@@ -278,18 +280,18 @@ impl Watch {
         if publisher.is_retired() {
             return;
         }
-        let before = std::mem::replace(
-            &mut *self.identity.lock().unwrap_or_else(PoisonError::into_inner),
-            identity,
-        );
-        // serat-vault does not say whether the token was found. Only an identity not yet
-        // known shows that it was, since nothing else vouches for one. Every other return
-        // is taken to be without it: nothing is merged into an open note (rule 5).
+        let (before, identity) = {
+            let mut known = self.identity.lock().unwrap_or_else(PoisonError::into_inner);
+            let before = *known;
+            // One that cannot be read now leaves the one that counted.
+            *known = seen.or(before);
+            (before, *known)
+        };
+        // serat-vault does not say whether the token was found, so the marks of the loss
+        // stay on unless the identity itself shows it (rules 4 and 5).
         let opening = self.parts.vault.upgrade().and_then(|v| v.identity());
-        let vouched = identity == before || identity == opening;
-        let editor = self.parts.editor.upgrade();
-        if let Some(editor) = &editor {
-            editor.folder_back(vouched);
+        if let Some(editor) = self.parts.editor.upgrade() {
+            editor.folder_back(token_shown(opening, before, seen));
         }
         self.lost = None;
         publisher.set_vault_folder(None);
@@ -304,6 +306,17 @@ impl Watch {
             tree.folder_back();
         }
     }
+}
+
+/// Whether the identity `seen` on a return shows that the session token was found there:
+/// serat-vault does not say it, and only a token vouches for an identity not known before.
+/// One that cannot be read shows nothing, and without one at the opening there is no token.
+fn token_shown(
+    opening: Option<FileIdentity>,
+    before: Option<FileIdentity>,
+    seen: Option<FileIdentity>,
+) -> bool {
+    opening.is_some() && seen.is_some() && seen != before && seen != opening
 }
 
 /// Drop the handle on a thread of its own, and not `close()` it: a close writes, and the
@@ -324,5 +337,30 @@ fn drop_aside(handle: serat_index::IndexHandle, parts: &Parts, vault: &Vault) {
         });
     if let Err(err) = spawned {
         eprintln!("serat: the index was let go on the watch's own thread: {err}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_identity_not_known_before_shows_the_token() {
+        let dirs = [
+            tempfile::tempdir().expect("dir"),
+            tempfile::tempdir().expect("dir"),
+        ];
+        let [first, other] = dirs.each_ref().map(|d| FileIdentity::of_dir(d.path()));
+        assert!(token_shown(first, first, other));
+        assert!(!token_shown(first, first, first));
+        assert!(!token_shown(first, other, first), "the opening's");
+        assert!(
+            !token_shown(first, other, other),
+            "the one it came back with"
+        );
+        // It could not be read after a good check: that is not "found".
+        assert!(!token_shown(first, first, None));
+        // Without an identity at the opening there is no token.
+        assert!(!token_shown(None, None, other));
     }
 }

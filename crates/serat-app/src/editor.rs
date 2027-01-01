@@ -62,6 +62,9 @@ pub struct Base {
     /// The file's mtime when it held this text: with the length, what says an
     /// online-only file has not changed without reading it (ADR-0018 item 5).
     pub mtime_ms: i64,
+    /// Held when the vault's folder was lost (#399, rule 5): no text is merged into it
+    /// until the token shows that the folder is the same, or the file is found equal to it.
+    marked: bool,
 }
 
 #[derive(Debug, Default)]
@@ -71,9 +74,6 @@ struct Entry {
     bases: Vec<Base>,
     /// The hashes this pane's saves replaced, oldest first.
     replaced: Vec<ContentHash>,
-    /// The note's file differed when the vault's folder came back without the token:
-    /// its text is not known to be a later version, so none of it is merged.
-    vouched: bool,
 }
 
 /// The base registry. One lock, held for a map operation and nothing else (no I/O, no
@@ -94,8 +94,6 @@ impl Buffers {
         let mut open = self.lock();
         let entry = open.entry(path.clone()).or_default();
         entry.opens += 1;
-        // Read again from where it is now.
-        entry.vouched = false;
         Self::push_base(entry, base);
     }
 
@@ -145,7 +143,6 @@ impl Buffers {
     /// A save of an open note replaced the bytes with hash `old`.
     fn saved_over(&self, path: &VaultPath, old: ContentHash) {
         if let Some(entry) = self.lock().get_mut(path) {
-            entry.vouched = false;
             entry.replaced.retain(|hash| *hash != old);
             entry.replaced.push(old);
             if entry.replaced.len() > KEPT_REPLACED {
@@ -154,19 +151,37 @@ impl Buffers {
         }
     }
 
-    fn vouch(&self, path: &VaultPath) {
-        if let Some(entry) = self.lock().get_mut(path) {
-            entry.vouched = true;
+    /// Mark, or unmark, every base that is held.
+    fn mark_all(&self, marked: bool) {
+        for base in self.lock().values_mut().flat_map(|e| &mut e.bases) {
+            base.marked = marked;
         }
     }
 
-    /// Whether text with this hash must not be merged into the pane. `lost_once`: an
+    /// The file was found equal to the base with this hash.
+    fn unmark(&self, path: &VaultPath, hash: ContentHash) {
+        if let Some(entry) = self.lock().get_mut(path) {
+            for base in entry.bases.iter_mut().filter(|b| b.hash == hash) {
+                base.marked = false;
+            }
+        }
+    }
+
+    /// Whether text with hash `new` must not be merged into `base`. `lost_once`: an
     /// older version of this session's own is held back only after the folder was lost,
     /// so that an ordinary restore arrives as ever.
-    fn held_back(&self, path: &VaultPath, new: ContentHash, lost_once: bool) -> bool {
-        self.lock()
-            .get(path)
-            .is_some_and(|e| e.vouched || (lost_once && e.replaced.contains(&new)))
+    fn held_back(&self, path: &VaultPath, base: &Base, new: ContentHash, lost_once: bool) -> bool {
+        let open = self.lock();
+        let Some(entry) = open.get(path) else {
+            return base.marked;
+        };
+        // As it is now: the mark may have been set since `base` was taken.
+        let marked = entry
+            .bases
+            .iter()
+            .find(|b| b.hash == base.hash)
+            .map_or(base.marked, |b| b.marked);
+        marked || (lost_once && entry.replaced.contains(&new))
     }
 
     fn paths(&self) -> Vec<VaultPath> {
@@ -250,28 +265,19 @@ impl Editor {
         })
     }
 
-    /// The vault's folder is lost (task #399).
+    /// The vault's folder is lost (task #399): from now on, what is read at its path is
+    /// not known to follow what the panes hold.
     pub(crate) fn folder_lost(&self) {
+        self.buffers.mark_all(true);
         self.lost_once.store(true, Ordering::SeqCst);
         self.lost.store(true, Ordering::SeqCst);
     }
 
-    /// It is back. `vouched`: it was not recognised by this session's token, so every open
-    /// note whose file differs from its base is marked, and Serat asks (rule 5).
-    pub(crate) fn folder_back(&self, vouched: bool) {
-        if vouched {
-            for path in self.buffers.paths() {
-                let Some(base) = self.buffers.newest(&path) else {
-                    continue;
-                };
-                // A note that cannot be compared is not known to be unchanged.
-                if !matches!(
-                    self.vault.diff_against_disk(&path, base.hash, &base.text),
-                    Ok(None)
-                ) {
-                    self.buffers.vouch(&path);
-                }
-            }
+    /// It is back. The marks of the loss come off only if the session token was found
+    /// there (rules 4 and 5). Touches memory only.
+    pub(crate) fn folder_back(&self, token_found: bool) {
+        if token_found {
+            self.buffers.mark_all(false);
         }
         self.lost.store(false, Ordering::SeqCst);
     }
@@ -324,6 +330,7 @@ impl Editor {
                 hash,
                 text: text.into(),
                 mtime_ms: loaded.meta.mtime_ms,
+                marked: false,
             },
         );
         Ok(())
@@ -386,6 +393,7 @@ impl Editor {
                             hash: new_hash,
                             text: text.into(),
                             mtime_ms: wrote.mtime_ms,
+                            marked: false,
                         },
                     );
                 }
@@ -451,7 +459,10 @@ impl Editor {
         }
         for _ in 0..DIFF_ATTEMPTS {
             match self.vault.diff_against_disk(path, base.hash, &base.text) {
-                Ok(None) => return Ok(None),
+                Ok(None) => {
+                    self.buffers.unmark(path, base.hash);
+                    return Ok(None);
+                }
                 Ok(Some((new_hash, script))) => {
                     let Ok(loaded) = self.vault.read_hydrating(path) else {
                         continue;
@@ -464,15 +475,16 @@ impl Editor {
                     };
                     // Asked before the advance, which the answer does not depend on.
                     let lost_once = self.lost_once.load(Ordering::SeqCst);
-                    let held = self.buffers.held_back(path, new_hash, lost_once);
-                    // Kept as a base also when held back: *Take theirs* takes this text
-                    // without another word to serat-app.
+                    let held = self.buffers.held_back(path, base, new_hash, lost_once);
+                    // Kept as a base also when held back, without a mark: *Take theirs*
+                    // takes this text without another word to serat-app.
                     self.buffers.advance(
                         path,
                         Base {
                             hash: new_hash,
                             text: text.into(),
                             mtime_ms: loaded.meta.mtime_ms,
+                            marked: false,
                         },
                     );
                     // Rule 5: no `ExternalChange`, and the refused save is a conflict.
@@ -531,6 +543,7 @@ impl Editor {
                 hash: disk_hash,
                 text: disk.into(),
                 mtime_ms: loaded.meta.mtime_ms,
+                marked: false,
             },
         );
         Ok(script.edits.into_iter().map(to_patch).collect())
@@ -897,6 +910,7 @@ mod tests {
             hash: serat_vault::hash_bytes(&[n]),
             text: String::from("t").into(),
             mtime_ms: 0,
+            marked: false,
         };
         buffers.opened(&path, base(0));
         for n in 1..=5 {

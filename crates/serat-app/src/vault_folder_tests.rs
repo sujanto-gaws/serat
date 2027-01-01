@@ -446,7 +446,8 @@ fn a_check_that_hangs_is_not_answering_and_holds_nothing_up() {
     let started = checks.load(Ordering::SeqCst);
     assert!(matches!(
         open.try_again(),
-        Err(IpcError::Io { cause: None, .. })
+        Err(IpcError::Io { cause: None, ref message, .. })
+            if message == "the vault folder is not answering"
     ));
     std::thread::sleep(EVERY * 10);
     assert_eq!(checks.load(Ordering::SeqCst), started, "a second check");
@@ -725,26 +726,94 @@ fn the_index_check_waits_while_the_folder_is_lost() {
         std::fs::copy(entry.path(), marker.join(entry.file_name())).expect("restore");
     }
 
-    // Skipped checks are counted too: this says when the first one has given up.
-    let ended = Arc::new(AtomicUsize::new(0));
-    let counted = Arc::clone(&ended);
+    let idle = Duration::from_secs(5);
     let open = Open::in_dir(
         first.dir,
         OpenHooks {
             folder_timing: Some((EVERY, Duration::from_secs(30))),
-            after_check: Some(Arc::new(move || {
-                counted.fetch_add(1, Ordering::SeqCst);
-            })),
             ..OpenHooks::default()
         },
-        |state| state.with_check_timing(Duration::from_secs(5), Duration::ZERO),
+        move |state| state.with_check_timing(idle, Duration::ZERO),
     );
+    // Long enough for the catch-up to ask for the check, well within its wait for quiet.
+    std::thread::sleep(Duration::from_secs(1));
     open.move_away();
     open.lost(VaultFolderProblem::Missing);
-    wait_until("the first check", || ended.load(Ordering::SeqCst) > 0);
+    std::thread::sleep(idle + Duration::from_secs(2));
     assert_eq!(open.state.index_checks_run(), 0, "checked a lost folder");
 
     open.move_back();
     open.back();
     wait_until("the check", || open.state.index_checks_run() > 0);
+}
+
+/// Rule 5: the drive is back and no check has seen it yet. A save repeated then is
+/// refused, and the question gets no change to merge.
+#[test]
+fn a_question_before_the_return_is_seen_is_not_answered_with_a_change() {
+    let hang = Hang::default();
+    let open = Open::new(
+        "unseen",
+        OpenHooks {
+            folder_timing: Some((EVERY, Duration::from_secs(60))),
+            folder_probe: Some(hang.hook()),
+            ..OpenHooks::default()
+        },
+    );
+    let base = open.pane();
+    open.move_away();
+    open.lost(VaultFolderProblem::Missing);
+    let checks = hang.reached.load(Ordering::SeqCst);
+    hang.set(true);
+    wait_until("the held check", || {
+        hang.reached.load(Ordering::SeqCst) > checks
+    });
+    std::fs::write(open.away().join(NOTE), "six\n").expect("changed while away");
+    open.move_back();
+    assert_eq!(open.folder(), Some(VaultFolderProblem::Missing));
+
+    assert!(matches!(
+        open.save(&base, "two"),
+        Err(IpcError::StaleHash { .. })
+    ));
+    let answer = open.state.request_external_diff(&buffer(&base));
+    assert!(
+        matches!(answer, Err(IpcError::StaleHash { .. })),
+        "{answer:?}"
+    );
+    assert!(open.changes().is_empty(), "{:?}", open.changes());
+    hang.set(false);
+    open.back();
+}
+
+/// Rule 5, *Take theirs* without an edit: serat-app hears nothing of it, and the next
+/// change is still announced, against the text that was taken.
+#[test]
+fn a_change_after_take_theirs_is_announced_against_the_text_taken() {
+    let open = Open::quick("theirs");
+    let base = open.pane();
+    open.move_away();
+    open.lost(VaultFolderProblem::Missing);
+    std::fs::write(open.away().join(NOTE), "two\n").expect("changed while away");
+    open.move_back();
+    open.back();
+    let Err(IpcError::StaleHash {
+        current_hash: taken,
+        ..
+    }) = open.state.request_external_diff(&buffer(&base))
+    else {
+        panic!("not asked about");
+    };
+
+    std::fs::write(open.root.join(NOTE), "ten\n").expect("outside change");
+    wait_until("the outside change", || {
+        open.changes()
+            .iter()
+            .any(|c| matches!(c, ExternalChange::Changed { base_hash, .. } if *base_hash == taken))
+    });
+    // The pane's first base keeps its mark: a pane that did not take the text is asked.
+    assert!(matches!(
+        open.state.request_external_diff(&buffer(&base)),
+        Err(IpcError::StaleHash { .. })
+    ));
 }
