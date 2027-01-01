@@ -8,7 +8,7 @@ mod lines;
 mod report;
 
 use lines::without_each;
-use report::{prove, search};
+use report::{holders, prove, search, thread_state};
 
 const MARKER: &[u8] = b"k3J9aQ7mZx2LpW8cVt5NrB1yHd6FsG4eUo0iMnKjQz7XhTqRa2PvCw9DbEl5Sg8Y";
 
@@ -44,6 +44,41 @@ fn four_bytes_count_in_a_register_and_eight_elsewhere() {
     }
     let three = u64::from_le_bytes(*b"aQ7\0\0\0\0\0");
     assert_eq!(search(&ips(three, ""), MARKER), []);
+}
+
+/// A report with two threads, the second the one that crashed, and the marker in a
+/// register, in a vector register's text, in a field outside and in a field's name.
+#[test]
+fn the_field_names_are_listed_and_no_value() {
+    let piece = u64::from_le_bytes(*b"aQ7mZx2L");
+    let report = format!(
+        "{{\"app_name\":\"sp8\"}}\n{{\"faultingThread\":1,\"threads\":[{{\"id\":5}},\
+         {{\"triggered\":true,\"threadState\":{{\"x\":[{{\"value\":{piece}}},{{\"value\":2,\"symbol\":\"main\"}}],\
+         \"flavor\":\"ARM\",\"v\":[\"aQ7mZx2L\"],\"sp\":{{\"value\":6102}}}}}}],\
+         \"vmSummary\":\"L2xZm7Qa\",\"aQ7mZx2L\":1,\"images\":[{{\"base\":{piece}}}]}}"
+    );
+    let state = thread_state(&report).expect("the crashed thread");
+    assert_eq!(
+        state,
+        [
+            "flavor: text of 3 bytes",
+            "sp: {value: a number}",
+            "v: 1 items, with []",
+            "x: 2 items, with [\"symbol\", \"value\"]",
+        ]
+    );
+    let found = holders(&report, MARKER);
+    let found: Vec<&str> = found.iter().map(String::as_str).collect();
+    assert_eq!(
+        found,
+        [
+            ".images[].base",
+            ".threads[].threadState.v[]",
+            ".vmSummary",
+            ": the name of a field",
+        ]
+    );
+    assert!(!format!("{state:?}{found:?}").contains("aQ7mZx2"));
 }
 
 #[test]

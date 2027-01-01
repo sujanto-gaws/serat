@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use super::chain::{LONG, Stderr, Waiting, command, confined, random, run_with};
 use super::left::{ProbeCopy, all, delete, file_name, pid_of, sweep};
-use super::report::{Hit, prove, search};
+use super::report::{Hit, holders, prove, search, thread_state};
 
 /// 64 letters and digits, new each time.
 fn marker() -> Vec<u8> {
@@ -157,6 +157,23 @@ fn show(hits: &[Hit]) -> String {
         .join("; ")
 }
 
+/// For the figure the owner is given: a report that lists vector registers could hold
+/// more of a document than the general ones. Names and lengths, never a value.
+fn fields(report: &str, marker: &[u8]) {
+    match thread_state(report) {
+        Some(fields) => {
+            for field in fields {
+                println!("RESULT: probe8 memory fault, under threadState: {field}");
+            }
+        }
+        None => println!("RESULT: probe8 memory fault: no threadState of a crashed thread"),
+    }
+    println!(
+        "RESULT: probe8 memory fault, other fields that hold a piece: {:?}",
+        holders(report, marker)
+    );
+}
+
 pub fn crash_reports() {
     let mut failures = Vec::new();
 
@@ -278,6 +295,9 @@ pub fn crash_reports() {
             continue;
         };
         reports += 1;
+        if reports == 1 {
+            fields(&report, &marker);
+        }
         let hits = search(&report, &marker);
         holding += usize::from(!hits.is_empty());
         println!("RESULT: probe8 memory fault {run}: {}", show(&hits));

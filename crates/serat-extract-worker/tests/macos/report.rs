@@ -5,6 +5,8 @@
 //!
 //! The marker is letters and digits, so JSON escapes none of it.
 
+use std::collections::BTreeSet;
+
 use serde_json::Value;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,7 +76,13 @@ pub fn search(report: &str, marker: &[u8]) -> Vec<Hit> {
             len: 0,
         }),
     }
+    text_hits(report, marker, &mut hits);
+    hits
+}
 
+/// The part of the search that reads text: pieces of the marker in it, and numbers
+/// written in it that hold one.
+fn text_hits(report: &str, marker: &[u8], hits: &mut Vec<Hit>) {
     // Text, as it is and reversed.
     let backwards: Vec<u8> = marker.iter().rev().copied().collect();
     for (name, needle) in [("text", marker), ("text reversed", &backwards[..])] {
@@ -126,7 +134,109 @@ pub fn search(report: &str, marker: &[u8]) -> Vec<Hit> {
             hits.push(Hit { field, len: 8 });
         }
     }
-    hits
+}
+
+/// What one field is, and how long: never what it holds. For an array also the names of
+/// the fields of its items.
+fn kind(value: &Value) -> String {
+    match value {
+        Value::Null => "nothing".to_owned(),
+        Value::Bool(_) => "a truth value".to_owned(),
+        Value::Number(_) => "a number".to_owned(),
+        Value::String(text) => format!("text of {} bytes", text.len()),
+        Value::Array(items) => {
+            let mut names: Vec<&str> = items
+                .iter()
+                .filter_map(Value::as_object)
+                .flat_map(|item| item.keys().map(String::as_str))
+                .collect();
+            names.sort_unstable();
+            names.dedup();
+            format!("{} items, with {names:?}", items.len())
+        }
+        Value::Object(map) => {
+            let fields: Vec<String> = map
+                .iter()
+                .map(|(name, value)| format!("{name}: {}", kind(value)))
+                .collect();
+            format!("{{{}}}", fields.join(", "))
+        }
+    }
+}
+
+/// The names of the fields under the crashed thread's `threadState`, each with its kind
+/// and length, so that it shows whether a report lists vector registers. No value.
+pub fn thread_state(report: &str) -> Option<Vec<String>> {
+    let body = body(report)?;
+    let threads = body["threads"].as_array()?;
+    let crashed = threads
+        .iter()
+        .find(|thread| thread["triggered"] == true)
+        .or_else(|| threads.get(usize::try_from(body["faultingThread"].as_u64()?).ok()?))?;
+    let state = crashed["threadState"].as_object()?;
+    Some(
+        state
+            .iter()
+            .map(|(name, value)| format!("{name}: {}", kind(value)))
+            .collect(),
+    )
+}
+
+/// The names of the fields that hold a piece of the marker, the register values under
+/// `threadState` apart, which `search` names. An array's items count as one field.
+pub fn holders(report: &str, marker: &[u8]) -> BTreeSet<String> {
+    fn walk(path: &str, value: &Value, inside: bool, marker: &[u8], found: &mut BTreeSet<String>) {
+        match value {
+            Value::Object(map) => {
+                for (key, child) in map {
+                    // A key that holds a piece is not printed.
+                    let mut in_key = Vec::new();
+                    text_hits(key, marker, &mut in_key);
+                    let key = if in_key.is_empty() {
+                        key.as_str()
+                    } else {
+                        found.insert(format!("{path}: the name of a field"));
+                        "(such a name)"
+                    };
+                    let register = inside && key == "value" && child.is_number();
+                    if !register {
+                        let path = format!("{path}.{key}");
+                        walk(&path, child, inside || key == "threadState", marker, found);
+                    }
+                }
+            }
+            Value::Array(items) => {
+                for child in items {
+                    walk(&format!("{path}[]"), child, inside, marker, found);
+                }
+            }
+            Value::String(text) => {
+                let mut hits = Vec::new();
+                text_hits(text, marker, &mut hits);
+                if !hits.is_empty() {
+                    found.insert(path.to_owned());
+                }
+            }
+            Value::Number(n) => {
+                let n = n.as_u64().or_else(|| n.as_i64().map(|n| n as u64));
+                if n.is_some_and(|n| number(n, marker) >= 8) {
+                    found.insert(path.to_owned());
+                }
+            }
+            Value::Null | Value::Bool(_) => {}
+        }
+    }
+    let mut found = BTreeSet::new();
+    let (header, _) = report.split_once('\n').unwrap_or((report, ""));
+    let mut in_header = Vec::new();
+    text_hits(header, marker, &mut in_header);
+    if !in_header.is_empty() {
+        found.insert("the first line".to_owned());
+    }
+    if let Some(body) = body(report) {
+        walk("", &body, false, marker, &mut found);
+    }
+    found
 }
 
 /// A copy of `report` with `value` written into the first register, to prove the search.
