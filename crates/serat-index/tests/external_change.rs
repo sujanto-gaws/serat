@@ -1520,7 +1520,10 @@ fn a_runtime_rebuild_releases_the_file_before_it_deletes_it() {
             &DiskVault::new(&f.root),
             &f.parser,
             &f.root,
-            &|| false,
+            &serat_index::OpenAsks {
+                confirm: &|| Ok(()),
+                closing: &|| false,
+            },
         )
         .expect("rebuild in place");
 

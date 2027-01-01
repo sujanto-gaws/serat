@@ -122,7 +122,7 @@ fn a_rebuild_in_use_after_the_vault_went_makes_no_folder() {
         &DiskVault::new(&f.root),
         &LineParser::default(),
         &f.root,
-        &|| false,
+        &crate::UNASKED,
     );
     let Err(RebuildFailed { error, kept }) = rebuilt else {
         panic!("rebuilt without a vault");
@@ -223,7 +223,7 @@ fn a_rebuild_with_a_batch_held_and_the_vault_gone_writes_nothing() {
         &DiskVault::new(&f.root),
         &LineParser::default(),
         &f.root,
-        &|| false,
+        &crate::UNASKED,
     );
     let Err(RebuildFailed { error, kept }) = rebuilt else {
         panic!("rebuilt without a vault");

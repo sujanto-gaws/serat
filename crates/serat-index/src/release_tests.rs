@@ -227,7 +227,7 @@ fn a_rebuild_in_place_that_cannot_remove_a_file_holds_nothing_afterwards() {
         let (handle, _) = open(root.path(), &index_dir, &WHOLE).expect("open");
         let held = hold(&index_dir.join(name));
         let failed = handle
-            .rebuild_in_place(&|| {}, &WHOLE, &NoParser, root.path(), &|| false)
+            .rebuild_in_place(&|| {}, &WHOLE, &NoParser, root.path(), &crate::UNASKED)
             .expect_err(name);
         // Given back or not, once it is dropped nothing is left of it.
         drop(failed);
@@ -241,7 +241,7 @@ fn a_rebuild_in_place_whose_build_fails_gives_no_handle_and_holds_nothing() {
     let (root, index_dir) = built();
     let (handle, _) = open(root.path(), &index_dir, &WHOLE).expect("open");
     let failed = handle
-        .rebuild_in_place(&|| {}, &BROKEN, &NoParser, root.path(), &|| false)
+        .rebuild_in_place(&|| {}, &BROKEN, &NoParser, root.path(), &crate::UNASKED)
         .expect_err("broken");
     assert!(failed.kept.is_none());
     assert_released(root.path(), &index_dir);

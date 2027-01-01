@@ -24,6 +24,9 @@ pub(crate) struct Build<'a> {
     pub(crate) vault_root: &'a Path,
     pub(crate) index_dir: &'a Path,
     pub(crate) queue_depth: usize,
+    /// [`crate::OpenAsks::confirm`], asked after each read that the disk refused: one
+    /// note's fault and a drive that refuses everything look alike from here (#455).
+    pub(crate) confirm: &'a dyn Fn() -> Result<(), IndexError>,
 }
 
 /// What a rebuild produced.
@@ -154,6 +157,8 @@ pub fn rebuild_with_queue_depth(
             vault_root,
             index_dir,
             queue_depth,
+            // No caller of this form has a folder to ask about.
+            confirm: &|| Ok(()),
         },
         &lock,
         removal, // Nothing closes a rebuild that has no handle.
@@ -308,6 +313,7 @@ fn build_waiting(
         vault_root,
         index_dir,
         queue_depth,
+        confirm,
     } = build;
     let path = index_path(index_dir);
     crate::lock::create_index_dir(index_dir)?;
@@ -354,16 +360,13 @@ fn build_waiting(
         // Nothing is read or sent while a batch is held, or the whole vault would be
         // in memory behind a full disk (#423).
         wait_for_held_batch(&writer, hold_wait, closing)?;
-        match index_one(source, parser, &writer, &entry, &mut timing) {
+        match index_one(source, parser, confirm, &writer, &entry, &mut timing) {
             Ok(()) => {}
             Err(Unindexed::Skip) => skipped += 1,
-            // The folder is not the vault's: every later note would be skipped too,
-            // and the index marked ready without them.
-            Err(Unindexed::Lost(err)) => {
-                return Err(IndexError::Vault {
-                    message: err.to_string(),
-                });
-            }
+            // The folder is not the vault's, or cannot be looked at: every later note
+            // would be skipped or refused too, and the index marked ready without
+            // their text.
+            Err(Unindexed::Lost(error)) => return Err(error),
         }
     }
 
@@ -474,7 +477,7 @@ enum Unindexed {
     /// This file: it is counted, and the build goes on.
     Skip,
     /// The vault's folder: the build ends.
-    Lost(VaultError),
+    Lost(IndexError),
 }
 
 /// Time spent in each phase, accumulated across files.
@@ -500,6 +503,7 @@ fn not_removed(victim: &Path, err: &std::io::Error) -> IndexError {
 fn index_one(
     source: &dyn NoteSource,
     parser: &dyn NoteParser,
+    confirm: &dyn Fn() -> Result<(), IndexError>,
     writer: &WriterHandle,
     entry: &SourceEntry,
     timing: &mut Phases,
@@ -528,17 +532,26 @@ fn index_one(
                 mtime_ms,
                 ..
             }) => (path_only(path, note_kind, size, mtime_ms), Duration::ZERO),
-            // The disk refused a note the walk listed: a row by name only, so that
-            // the vault's account of itself holds it (#404). A binary stays without.
-            Err(VaultError::Io { .. }) if entry.kind == NoteKind::Note => (
-                IndexOp::UpsertNotReadable {
+            // The disk refused a file the walk listed. In the vault's folder the fault
+            // is the file's: a note gets a row by name only, so that the vault's
+            // account of itself holds it (#404), and a binary stays without.
+            Err(VaultError::Io { .. }) => {
+                confirm().map_err(Unindexed::Lost)?;
+                if entry.kind != NoteKind::Note {
+                    return Err(Unindexed::Skip);
+                }
+                let op = IndexOp::UpsertNotReadable {
                     path: path.clone(),
                     size: entry.size,
                     mtime_ms: entry.mtime_ms,
-                },
-                Duration::ZERO,
-            ),
-            Err(err @ VaultError::VaultFolder { .. }) => return Err(Unindexed::Lost(err)),
+                };
+                (op, Duration::ZERO)
+            }
+            Err(err @ VaultError::VaultFolder { .. }) => {
+                return Err(Unindexed::Lost(IndexError::Vault {
+                    message: err.to_string(),
+                }));
+            }
             Err(_) => return Err(Unindexed::Skip),
         }
     };
@@ -732,6 +745,7 @@ mod tests {
                 vault_root: dir,
                 index_dir,
                 queue_depth: depth,
+                confirm: &|| Ok(()),
             },
             removal,
             wait,
@@ -830,6 +844,150 @@ mod tests {
     }
 
     /// Task #455: the folder goes while the notes are read.
+    /// Thirty notes and a binary after them. Every read past the tenth is refused by
+    /// the disk, if `refusing`.
+    struct Failing {
+        refusing: bool,
+        reads: AtomicUsize,
+    }
+
+    impl NoteSource for Failing {
+        fn entries(&self) -> Result<Vec<SourceEntry>, VaultError> {
+            Ok((0..30)
+                .map(|i| format!("n{i}.md"))
+                .chain(["b.png".to_owned()])
+                .map(|name| SourceEntry {
+                    kind: if name.ends_with(".md") {
+                        serat_core::NoteKind::Note
+                    } else {
+                        serat_core::NoteKind::Asset
+                    },
+                    path: VaultPath::new(name).expect("path"),
+                    size: 1,
+                    mtime_ms: 1,
+                    local: None,
+                })
+                .collect())
+        }
+
+        fn load(&self, path: &VaultPath) -> Result<LoadedNote, VaultError> {
+            let read = self.reads.fetch_add(1, Ordering::SeqCst);
+            if self.refusing && read >= 10 {
+                return Err(VaultError::Io {
+                    path: path.as_str().to_owned(),
+                    message: "the drive is gone".to_owned(),
+                });
+            }
+            Ok(LoadedNote {
+                meta: NoteMeta {
+                    path: path.clone(),
+                    kind: serat_core::NoteKind::Note,
+                    size: 1,
+                    mtime_ms: 1,
+                    hash: serat_core::ContentHash::from_bytes([1; 32]),
+                },
+                bytes: b"x".to_vec(),
+            })
+        }
+    }
+
+    struct Empty;
+
+    impl NoteSource for Empty {
+        fn entries(&self) -> Result<Vec<SourceEntry>, VaultError> {
+            Ok(Vec::new())
+        }
+
+        fn load(&self, path: &VaultPath) -> Result<LoadedNote, VaultError> {
+            unreachable!("no entry names {}", path.as_str())
+        }
+    }
+
+    /// An open and a rebuild in use over [`Failing`], with a question that says yes
+    /// before the reading and then as `answers`. The rows that landed, and how often
+    /// it was asked.
+    fn built_over(refusing: bool, answers: bool) -> [(Result<usize, IndexError>, usize); 2] {
+        [false, true].map(|in_use| {
+            let dir = tempfile::tempdir().expect("temp");
+            let index = dir.path().join("index");
+            // Before the reading: before the lock and under it at an open, and before
+            // the writer stops in use.
+            let before = if in_use { 1 } else { 2 };
+            let asked = std::cell::Cell::new(0);
+            let confirm = || {
+                asked.set(asked.get() + 1);
+                if asked.get() <= before || answers {
+                    Ok(())
+                } else {
+                    Err(IndexError::Vault {
+                        message: "not looked at".to_owned(),
+                    })
+                }
+            };
+            let asks = crate::OpenAsks {
+                confirm: &confirm,
+                closing: &|| false,
+            };
+            let source = Failing {
+                refusing,
+                reads: AtomicUsize::new(0),
+            };
+            let built = if in_use {
+                rebuild(&Empty, &Plain, dir.path(), &index).expect("an index to replace");
+                let handle = crate::IndexHandle::open(&index).expect("open");
+                handle
+                    .rebuild_in_place(&|| {}, &source, &Plain, dir.path(), &asks)
+                    .map(|(handle, report)| {
+                        handle.close().expect("close");
+                        report.notes
+                    })
+                    .map_err(|failed| {
+                        assert!(failed.kept.is_none(), "the old index is gone");
+                        failed.error
+                    })
+            } else {
+                crate::open_or_rebuild_confirmed(
+                    dir.path(),
+                    &index,
+                    &source,
+                    &Plain,
+                    &|_| {},
+                    None,
+                    &asks,
+                )
+                .map(|(handle, report)| {
+                    handle.close().expect("close");
+                    report.expect("built").notes
+                })
+            };
+            (built, asked.get() - before)
+        })
+    }
+
+    #[test]
+    fn a_drive_that_refuses_every_read_ends_the_build() {
+        for (built, asked) in built_over(true, false) {
+            assert!(
+                matches!(&built, Err(IndexError::Vault { message }) if message == "not looked at"),
+                "{built:?}"
+            );
+            assert_eq!(asked, 1);
+        }
+    }
+
+    #[test]
+    fn a_refused_file_in_the_vaults_folder_is_named_and_the_build_goes_on() {
+        for (built, asked) in built_over(true, true) {
+            // Ten read, twenty by name only; the binary has no row.
+            assert_eq!(built.expect("ready"), 30);
+            assert_eq!(asked, 21);
+        }
+        for (built, asked) in built_over(false, false) {
+            assert_eq!(built.expect("ready"), 31);
+            assert_eq!(asked, 0, "asked of a file that was read");
+        }
+    }
+
     #[test]
     fn a_folder_lost_while_the_notes_are_read_ends_the_build() {
         use crate::external::support::LineParser;
