@@ -1151,7 +1151,10 @@ fn a_token_attempt_in_another_folder_remembers_no_serat() {
     });
     idle(&steps);
     drop(keeper);
-    assert!(root.join(".serat").is_dir(), "made in the other folder");
+    assert!(
+        is_empty(&root),
+        "the .serat/ made in the other folder was left"
+    );
     f.back(&away);
     other_identity(&mut f);
     f.vault.with_one_proof();
@@ -1410,8 +1413,9 @@ fn a_vault_without_an_identity_gets_its_token_after_an_acceptance() {
         .expect("aged");
     let (keeper, steps) = keep(&f, |_| {});
     idle(&steps);
+    // The save wakes the thread. A wake() as well could make two passes, and the next
+    // idle() would return on the second one's step, before the token is written.
     f.save("top.md").expect("save");
-    keeper.wake();
     idle(&steps);
     assert_eq!(
         f.tokens(&f.root).len(),
@@ -1427,8 +1431,82 @@ fn a_vault_without_an_identity_gets_its_token_after_an_acceptance() {
     idle(&steps);
     assert_eq!(f.tokens(&f.root).len(), 1, "the token");
     // Recognised by it under another identity, as a drive that returns may be.
-    drop(keeper);
+    // The thread is kept, idle: once dropped it removes its token in its own time,
+    // which can be during the copy.
     let away = another_identity(&f, true);
     f.vault.check_folder("").expect("by the token");
     f.back(&away);
+    drop(keeper);
+}
+
+/// Nothing of the folder before counts once the user has accepted another: not its
+/// token, not an identity it took on, and not the word of a vault with one proof.
+#[test]
+fn an_acceptance_forgets_the_proofs_of_the_folder_before() {
+    let f = Fixture::new();
+    let (keeper, steps) = keep(&f, |_| {});
+    idle(&steps);
+    // The vault comes back as another folder with its token, which is adopted.
+    let copy = f.dir.path().join("copy");
+    fs::create_dir(&copy).expect("copy");
+    let away = f.away();
+    for entry in fs::read_dir(&away).expect("list") {
+        let entry = entry.expect("entry");
+        fs::rename(entry.path(), copy.join(entry.file_name())).expect("move");
+    }
+    fs::rename(&copy, &f.root).expect("back");
+    f.vault.check_folder("").expect("by its token");
+    let back = f.empty_in_place();
+    f.vault.accept_folder(shown(&f)).expect("accepted");
+    // No new token yet: the old one is the last that was written.
+    let accepted = f.dir.path().join("accepted");
+    fs::rename(&f.root, &accepted).expect("away");
+    fs::rename(&back, &f.root).expect("the first");
+    unrecognised(&f.vault.check_folder(""));
+    for entry in f.tokens(&f.root) {
+        fs::remove_file(f.root.join(".serat").join(entry)).expect("token");
+    }
+    unrecognised(&f.vault.check_folder(""));
+    drop(keeper);
+}
+
+#[test]
+fn an_accepted_folder_has_a_proof_and_has_had_no_serat() {
+    let f = one_proof(true);
+    f.empty_in_place();
+    f.vault.accept_folder(shown(&f)).expect("accepted");
+    let another = || {
+        let other = f.dir.path().join("another");
+        fs::create_dir(&other).expect("other");
+        fs::remove_dir(&f.root).expect("gone");
+        fs::rename(&other, &f.root).expect("another");
+    };
+    another();
+    unrecognised(&f.vault.check_folder(""));
+    f.vault.with_one_proof();
+    f.vault.check_folder_and_witness("").expect("never had one");
+}
+
+#[test]
+fn no_identity_is_accepted_only_of_a_folder_without_one() {
+    let f = Fixture::new();
+    f.empty_in_place();
+    unrecognised(&f.vault.accept_folder(None));
+}
+
+#[test]
+fn a_failed_attempt_that_began_before_an_acceptance_counts_for_nothing() {
+    let f = Fixture::new();
+    let (vault, root) = (f.vault.clone(), f.root.clone());
+    let (keeper, steps) = keep(&f, move |step| {
+        if step == Step::Directory {
+            let seen = vault.ask_folder().expect("asked").identity;
+            vault.accept_folder(seen).expect("accepted");
+            fs::write(root.join(".serat"), b"").expect("no folder");
+        }
+    });
+    idle(&steps);
+    f.empty_in_place();
+    unrecognised(&f.vault.check_folder(""));
+    drop(keeper);
 }

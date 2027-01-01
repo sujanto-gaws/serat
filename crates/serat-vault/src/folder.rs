@@ -680,6 +680,11 @@ impl Vault {
         if self.counts(&FileIdentity::look(&self.root)).is_some() {
             let mut state = self.proofs.lock();
             state.had_serat |= state.acceptances == began;
+        } else if made {
+            // Another folder took its place: in an empty one this would stay as the
+            // witness. Only an empty folder goes.
+            let _ = fs::remove_dir(&dir);
+            return Err(ErrorKind::NotFound.into());
         }
         stop.at(Step::File, hook)?;
         // Flushed, with its folders: a drive pulled out early is the case it is for.
