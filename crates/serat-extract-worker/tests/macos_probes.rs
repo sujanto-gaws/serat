@@ -344,8 +344,8 @@ fn probe8() {
 
 const EVERYTHING: &str = "(version 1)(allow default)";
 const STARTS: usize = 1000;
-/// The number of the descriptor that probe 9 hands on deliberately.
-const HANDED: i32 = 131;
+/// Probe 9 hands on a descriptor deliberately, with this number or the next free one.
+const HANDED_FROM: i32 = 131;
 
 /// A start as a worker has it under `(allow default)`, or the same without the closing
 /// step, that lists its descriptors.
@@ -401,13 +401,14 @@ fn starts_under_load(close: bool, counts: impl Fn(usize) -> bool) -> usize {
     counted
 }
 
-/// A descriptor that every program started from here is handed, with the number `at`.
-fn handed_on(at: i32) -> OwnedFd {
+/// A descriptor that every program started from here is handed, and its number: the first
+/// free one from `at` on. The hosted runner hands on descriptors of its own, 131 among them.
+fn handed_on(at: i32) -> (OwnedFd, i32) {
     let hosts = fs::File::open("/private/etc/hosts").expect("hosts");
     let handed = fcntl_dupfd_cloexec(&hosts, at).expect("a duplicate");
-    assert_eq!(handed.as_raw_fd(), at, "the number is taken");
     fcntl_setfd(&handed, FdFlags::empty()).expect("unmark");
-    handed
+    let number = handed.as_raw_fd();
+    (handed, number)
 }
 
 fn lsof(pid: u32) -> Vec<u32> {
@@ -481,12 +482,12 @@ fn probe9() {
     println!(
         "RESULT: probe9 descriptors with no load, the listing's own among them: {quiet} (4 expected), {unclosed_quiet} without the closing step"
     );
-    let handed = handed_on(HANDED);
+    let (handed, number) = handed_on(HANDED_FROM);
     let (without, with) = (descriptors(false), descriptors(true));
     drop(handed);
     let control1 = without == unclosed_quiet + 1 && with == quiet;
     println!(
-        "RESULT: probe9 control 1, descriptor 131 handed on: {without} without the closing step, {with} with it: {control1}"
+        "RESULT: probe9 control 1, descriptor {number} handed on: {without} without the closing step, {with} with it: {control1}"
     );
     // More, and not just another number: the control is for a descriptor too many.
     let gap = starts_under_load(false, |n| n > unclosed_quiet);
@@ -520,15 +521,16 @@ fn probe9() {
     }
     let clean_start = checked(command(Some(confined()), &spike(), &hello), Stderr::Broken);
     // Past the closing step: without it, so that the descriptor arrives.
-    let handed = handed_on(HANDED);
+    let (handed, number) = handed_on(HANDED_FROM);
     let foreign = checked(unclosed(confined(), &spike(), &hello), Stderr::Broken);
     drop(handed);
+    println!("RESULT: probe9 the descriptor handed past the closing step is {number}");
     let readable = checked(command(Some(confined()), &spike(), &hello), Stderr::Read);
     let refuses = clean_start == "answer ok"
         // The runner hands on descriptors of its own, so ours is looked for by number.
         && foreign
             .strip_prefix("refused: descriptors ")
-            .is_some_and(|list| list.split_whitespace().any(|n| n == HANDED.to_string()))
+            .is_some_and(|list| list.split_whitespace().any(|n| n == number.to_string()))
         && readable.starts_with("refused: stderr");
     println!("RESULT: probe9 the worker's own check accepts and refuses as it should: {refuses}");
 
@@ -560,7 +562,7 @@ fn probe9() {
         "RESULT: probe9 lsof on 20 workers: only 0, 1, 2: {clean}; first {:?}",
         lists[0]
     );
-    let handed = handed_on(HANDED);
+    let (handed, number) = handed_on(HANDED_FROM);
     // No closing step and no check of its own, so that it keeps what it is handed.
     let extra = Waiting::start(
         unclosed(confined(), &spike(), &["mac", "limits=all", "wait"]),
@@ -569,7 +571,7 @@ fn probe9() {
     .expect("a worker");
     let extra = lsof(extra.0.id());
     drop(handed);
-    println!("RESULT: probe9 lsof on a worker handed one more: {extra:?}");
+    println!("RESULT: probe9 lsof on a worker handed one more, {number}: {extra:?}");
 
     assert!(same, "probe 9: the process id changed");
     assert!(
@@ -587,7 +589,7 @@ fn probe9() {
         listed && refuses,
         "probe 9: the worker's own listing and check"
     );
-    let seen = extra.iter().any(|&n| i64::from(n) == i64::from(HANDED));
+    let seen = extra.iter().any(|&n| i64::from(n) == i64::from(number));
     assert!(clean && seen, "probe 9: lsof");
 }
 
