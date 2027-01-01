@@ -59,7 +59,10 @@ function mock(files: Record<string, string>): void {
       if (command === "asset_info") return { path: args.path, mime: "image/png", bytes: 5, viewable: true, sidecar_path: null, local: true };
       if (command === "read_file") return { path: args.path, text: files[args.path], hash: `h${args.path}` };
       if (command === "resolve_links") {
-        return args.targets.map((target: string) => {
+        // Pictures written `![alt](address)` (#459): `ok.png` is the one file there is.
+        w.__addresses = [...(w.__addresses ?? []), ...(args.addresses ?? [])];
+        const pictures = (args.addresses ?? []).map((address: string) => ({ target: address, path: address === "ok.png" ? "pics/ok.png" : null, subpath_found: null, via: "index" }));
+        const links = args.targets.map((target: string) => {
           const note = target.split(/[#^]/)[0];
           // Pictures are found once the index is ready; `late.png` stands for a file it has not seen yet.
           if (note.endsWith(".png")) {
@@ -69,6 +72,7 @@ function mock(files: Record<string, string>): void {
           const to = note === "" ? args.source_path : files[`${note}.md`] !== undefined ? `${note}.md` : null;
           return { target, path: to, subpath_found: /[#^]/.test(target) && to ? true : null, via: "index" };
         });
+        return [...links, ...pictures];
       }
       if (command === "plugin:opener|open_url") {
         w.__opened.push(raw.url);
@@ -369,8 +373,7 @@ test.describe("pictures in the split preview", () => {
   test("a picture the index did not know yet is drawn after the index changes, with no edit", async ({ page }) => {
     const pane = await openSplit(page, { "Home.md": "# Home\n\n[[Target]] ![[late.png]]\n" });
     await page.waitForTimeout(300);
-    await expect(pane).toContainText("late.png");
-    await expect(pane).not.toContainText("not loaded");
+    await expect(pane).toContainText("[image not loaded: late.png]");
     await expect(pane.locator("img")).toHaveCount(0);
     await page.evaluate(() => {
       (window as any).__indexed = true;
@@ -399,7 +402,7 @@ test.describe("pictures in the split preview", () => {
         await page.evaluate((notes) => sessionStorage.setItem("notes", JSON.stringify(notes)), files);
         await page.reload();
       }
-      await expect(pane).toContainText(view === "live view" ? "image not loaded" : "late.png");
+      await expect(pane).toContainText("[image not loaded: late.png]");
       await expect(pane.locator("img:not(.cm-widgetBuffer)")).toHaveCount(0);
       // Past the start's own redraws, which would ask again by themselves and hide a missing refresh.
       await page.waitForTimeout(1500);
@@ -410,4 +413,77 @@ test.describe("pictures in the split preview", () => {
       await expect(pane.locator("img:not(.cm-widgetBuffer)")).toHaveAttribute("src", "/asset/pics/late.png");
     });
   }
+});
+
+// Task #459 (FR-EDT-02, FR-EDT-10, NFR-SEC-01, NFR-SEC-06): pictures written `![alt](address)`. Where none is drawn
+// there is a mark, no `<img>`, and the browser asks for nothing; jsdom requests nothing either way.
+const LIST = JSON.parse(fs.readFileSync(path.join(APP, "../../bench/compat/corpus/markdown-images.json"), "utf8")) as {
+  cases: Array<{ written: string; address: string; mark: "web" | "other" | "not-loaded" | null }>;
+};
+const REFUSED = LIST.cases.filter((c) => c.mark !== null);
+const MARKS = { web: "[web image, never downloaded: ", other: "[image not shown, not a file of this vault: ", "not-loaded": "[image not loaded" };
+
+test.describe("pictures written with an address", () => {
+  const SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"/>';
+  const note = (first: string) => [first, "", ...REFUSED.map((c, i) => `n${i} ![a${i}](${c.written}) end\n`), "![ok](ok.png)", "", "last", ""].join("\n");
+
+  /** Every address the page asks for, but those of the app itself. */
+  async function openPictures(page: Page, setting: "split" | "notes", text: string): Promise<string[]> {
+    const requested: string[] = [];
+    await page.addInitScript(() => {
+      const src = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "src")!;
+      Object.defineProperty(HTMLImageElement.prototype, "src", {
+        ...src,
+        set(value: string) {
+          src.set!.call(this, value.replace("serat-asset://localhost/", "/asset/"));
+        },
+      });
+    });
+    await page.route(`${ORIGIN}/asset/**`, (route) => route.fulfill({ contentType: "image/svg+xml", body: SVG }));
+    await page.evaluate(([key, files]) => sessionStorage.setItem(key, files), [setting, JSON.stringify({ "Home.md": text })]);
+    page.on("request", (request) => {
+      const url = request.url();
+      const own = url.startsWith(`${ORIGIN}/`) && /\.(html|js|css|woff2?)$|\/mock\.js$/.test(new URL(url).pathname);
+      if (!own) requested.push(url);
+    });
+    await page.reload();
+    return requested;
+  }
+
+  const shown = (pane: Locator) => pane.locator(".serat-embed-placeholder").allTextContents();
+
+  for (const view of ["live", "split"] as const) {
+    test(`each refused one has its mark, no <img> and no request, in the ${view} view`, async ({ page }) => {
+      const requested = await openPictures(page, view === "split" ? "split" : "notes", note("# Home [[Target]]"));
+      const pane = page.locator(view === "split" ? ".serat-preview" : ".cm-content");
+      await expect(pane.locator(".serat-embed-placeholder")).toHaveCount(REFUSED.length);
+      const marks = await shown(pane);
+      REFUSED.forEach((c, i) => expect(marks[i], c.written).toBe(`${MARKS[c.mark!]}${c.mark === "not-loaded" ? ": " : ""}a${i}]`));
+      await expect(pane.locator("img:not(.cm-widgetBuffer)")).toHaveCount(1);
+      // Typed in too: nothing is asked for but the one picture.
+      if (view === "live") {
+        await page.locator(".cm-line", { hasText: "last" }).click();
+        await page.keyboard.type(" and more");
+        await page.waitForTimeout(600);
+      }
+      expect(requested).toEqual([`${ORIGIN}/asset/pics/ok.png`]);
+      // What is outside the vault is not even sent to be looked up.
+      const sent = await page.evaluate(() => (window as any).__addresses as string[]);
+      expect(sent.filter((a) => /^(\/\/|[a-z][a-z0-9+.-]*:)/i.test(a) || a === "")).toEqual([]);
+    });
+  }
+
+  test("a click on a picture or a mark puts the caret there; a picture in a link follows the link", async ({ page }) => {
+    await openPictures(page, "notes", "# Home [[Target]]\n\n![a](ok.png)\n\nmid ![gone](no.png) end\n\n[![w](ok.png)](https://web.example/x) end\n\nlast\n");
+    const content = page.locator(".cm-content");
+    await expect(content.locator("img:not(.cm-widgetBuffer)")).toHaveCount(2);
+    await content.locator("img:not(.cm-widgetBuffer)").first().click();
+    await expect.poll(async () => (await state(page)).line).toBe("![a](ok.png)");
+    await expect(content).toContainText("![a](ok.png)");
+    await content.locator(".serat-embed-placeholder").click();
+    await expect.poll(async () => (await state(page)).line).toBe("mid ![gone](no.png) end");
+    await content.locator("img:not(.cm-widgetBuffer)").last().click();
+    await expect.poll(() => page.evaluate(() => (window as any).__opened as string[])).toEqual(["https://web.example/x"]);
+    expect((await state(page)).line).toBe("mid ![gone](no.png) end");
+  });
 });

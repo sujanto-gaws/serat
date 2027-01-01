@@ -264,15 +264,21 @@ class PictureTextWidget extends SafeWidget {
   }
 
   protected draw(): HTMLElement {
-    if (this.marked) return embedMark(this.text);
+    if (this.marked) return picture(embedMark(this.text));
     const alt = document.createElement("span");
     alt.textContent = this.text;
-    return alt;
+    return picture(alt);
   }
 
   ignoreEvent(): boolean {
     return false;
   }
+}
+
+/** What stands for a picture, marked so that a press on it finds the link it is in (`follow.ts`). */
+function picture(dom: HTMLElement): HTMLElement {
+  dom.classList.add("serat-picture");
+  return dom;
 }
 
 /** An image embed. With a RESOLVED vault path it renders a plain
@@ -307,6 +313,10 @@ class ImageEmbedWidget extends SafeWidget {
   }
 
   protected draw(): HTMLElement {
+    return picture(this.box());
+  }
+
+  private box(): HTMLElement {
     // components.md §4's rule, restated once and enforced everywhere: "a
     // plain <img src='serat-asset://…'>, and nothing else". Never
     // <object>/<iframe>/inline SVG/v-html.

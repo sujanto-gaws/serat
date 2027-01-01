@@ -12,6 +12,21 @@ import CodeMirrorEditor from "@/editor/CodeMirrorEditor.vue";
 import type { EditorIpcAdapter } from "@/ipc/editorAdapter";
 import type { LinkIpcAdapter } from "@/ipc/linkAdapter";
 
+/** The files that are stored online only, and what `asset_info` was asked. */
+const online = new Set<string>();
+const infos: Array<{ path: string; hydrate?: boolean }> = [];
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn((cmd: string, raw: { args?: { path: string; hydrate?: boolean } } = {}) => {
+    if (cmd !== "asset_info") return new Promise(() => {});
+    const { path } = raw.args!;
+    infos.push(raw.args!);
+    return Promise.resolve({ path, mime: "image/png", bytes: 5, viewable: true, sidecar_path: null, local: !online.has(path) });
+  }),
+  Channel: class {
+    onmessage: unknown = null;
+  },
+}));
+
 Range.prototype.getClientRects ??= () => [] as unknown as DOMRectList;
 
 interface Case {
@@ -35,6 +50,8 @@ let sent: Array<{ targets: string[]; addresses?: string[] }> = [];
 beforeEach(() => {
   vi.useFakeTimers();
   sent = [];
+  online.clear();
+  infos.length = 0;
 });
 afterEach(() => {
   wrapper?.unmount();
@@ -50,8 +67,8 @@ const settle = async (): Promise<void> => {
   }
 };
 
-/** Opens `text` as `note`, with a lookup that answers an address from `found`. */
-async function open(text: string, note: string, found: Record<string, string | null>, livePreview: boolean) {
+/** Opens `text` as `note`, with a lookup that answers an address from `found` and a wikilink's target from `named`. */
+async function open(text: string, note: string, found: Record<string, string | null>, livePreview: boolean, named: Record<string, string> = {}) {
   const pinia = createPinia();
   setActivePinia(pinia);
   let changed: () => void = () => undefined;
@@ -59,7 +76,7 @@ async function open(text: string, note: string, found: Record<string, string | n
     resolveLinks: vi.fn(async (args: { targets: string[]; addresses?: string[] }) => {
       sent.push(args);
       return [
-        ...args.targets.map((target) => ({ target, path: null, subpath_found: null, via: "index" })),
+        ...args.targets.map((target) => ({ target, path: named[target] ?? null, subpath_found: null, via: "index" })),
         ...(args.addresses ?? []).map((address) => ({ target: address, path: found[address] ?? null, subpath_found: null, via: "index" })),
       ].slice(0, 1000);
     }),
@@ -230,5 +247,30 @@ describe("where the split preview differs", () => {
     const { pane } = await open(note, "a.md", { "é.png": "é.png", "%C3%A9.png": "é.png", "p.png": "p.png" }, false);
     expect(sources(pane)).toEqual([url("é.png"), url("é.png"), url("p.png")]);
     expect(marks(pane)).toEqual(["[web image, never downloaded: d]"]);
+  });
+});
+
+describe("a picture stored online only (ADR-0018)", () => {
+  const atCaret = () => (wrapper!.vm as unknown as { onlineEmbedAtCaret(): string | null }).onlineEmbedAtCaret();
+
+  it("has its placeholder in the split preview, no <img>, and nothing is downloaded", async () => {
+    online.add("cloud.png");
+    const { pane } = await open("![a](cloud.png)\n", "a.md", { "cloud.png": "cloud.png" }, false);
+    expect(pane.querySelector('[data-testid="online-embed"]')).not.toBeNull();
+    expect(sources(pane)).toEqual([]);
+    expect(infos.every((args) => !args.hydrate)).toBe(true);
+  });
+
+  it.each(["![a](cloud.png)", "![[cloud.png]]"])("is found on the line of the caret, so that the command has it: %s", async (line) => {
+    online.add("cloud.png");
+    // The note opens with the caret on the picture's line: no `<img>` is ever drawn to fail.
+    const { pane } = await open(`${line}\n`, "a.md", { "cloud.png": "cloud.png" }, true, { "cloud.png": "cloud.png" });
+    const view = (await import("@codemirror/view")).EditorView.findFromDOM(pane)!;
+    view.dispatch({ selection: { anchor: 3 } });
+    await settle();
+    expect(sources(pane)).toEqual([]);
+    expect(atCaret()).toBe("cloud.png");
+    expect(infos.filter((args) => args.path === "cloud.png")).toHaveLength(1);
+    expect(infos.every((args) => !args.hydrate)).toBe(true);
   });
 });
