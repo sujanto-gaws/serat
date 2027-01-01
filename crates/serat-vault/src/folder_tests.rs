@@ -223,6 +223,42 @@ fn no_read_and_no_stat_says_not_found_of_a_folder_that_is_not_the_vaults() {
 }
 
 #[test]
+fn a_walk_of_a_folder_that_is_not_the_vaults_lists_nothing() {
+    let f = Fixture::new();
+    let sub = path("deep");
+    let walks = || {
+        [
+            f.vault.walk().map(drop),
+            f.vault.walk_dir(&sub).map(drop),
+            f.vault.walk_tree("", |_, _| {}).map(drop),
+            f.vault.walk_tree_with_metadata("", |_, _| {}).map(drop),
+        ]
+    };
+    let refused = |expected| {
+        for walk in walks() {
+            assert!(
+                matches!(&walk, Err(VaultError::VaultFolder { problem, .. })
+                    if *problem == expected),
+                "{walk:?}"
+            );
+        }
+    };
+    let away = f.away();
+    refused(FolderProblem::Missing);
+    fs::create_dir(&f.root).expect("empty");
+    refused(FolderProblem::NotRecognised);
+    f.back(&away);
+    for walk in walks() {
+        walk.expect("the vault's own folder");
+    }
+    assert!(!f.vault.walk().expect("walk").is_empty());
+    let under = f.vault.walk_dir(&sub).expect("walk");
+    // A folder that is really gone from the vault still lists nothing, without error.
+    assert!(under.is_empty(), "{under:?}");
+    assert!(f.vault.walk_dir(&path("no-such")).expect("gone").is_empty());
+}
+
+#[test]
 fn a_read_of_a_note_that_is_really_gone_is_still_not_found() {
     let f = Fixture::new();
     fs::remove_file(f.root.join("top.md")).expect("delete");
