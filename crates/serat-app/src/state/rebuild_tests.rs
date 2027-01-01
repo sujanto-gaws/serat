@@ -350,12 +350,22 @@ fn a_folder_that_goes_during_a_rebuild_leaves_the_index_unavailable() {
             std::fs::create_dir(&swap.0).expect("the mount point");
         }
     }));
-    start(parts)
+    let error = start(parts)
         .join()
         .expect("rebuild")
         .expect_err("no folder to build in");
+    // The folder's sentence alone: the note that happened to be read says nothing.
+    let sentence = serat_core::FolderProblem::NotRecognised.to_string();
+    assert!(
+        matches!(&error, crate::ipc::IpcError::Io { message, .. } if *message == sentence),
+        "{error:?}"
+    );
     let now = state.index_status().state;
-    assert!(matches!(now, IndexState::Unavailable { .. }), "{now:?}");
+    let said = format!("the index could not be rebuilt: {sentence}");
+    assert!(
+        matches!(&now, IndexState::Unavailable { message, .. } if *message == said),
+        "{now:?}"
+    );
     assert!(std::fs::read_dir(&root).expect("dir").next().is_none());
 
     std::fs::remove_dir(&root).expect("the mount point goes");
@@ -541,4 +551,38 @@ fn copy(from: &Path, to: &Path) {
             std::fs::copy(entry.path(), target).expect("copy");
         }
     }
+}
+
+/// #455: where the question itself ends in an error during the build and no handle is
+/// left, the user sees what the question said, not what the build made of it.
+#[cfg(unix)]
+#[test]
+fn a_question_that_fails_during_a_rebuild_is_said_in_its_own_words() {
+    let vault = unwatched("no-look-in-build", false);
+    let mut parts = vault.state.rebuild_parts().expect("open");
+    let swap = (vault.root.clone(), vault.away.clone());
+    let done = AtomicBool::new(false);
+    parts.hooks.loading = Some(Arc::new(move || {
+        if !done.swap(true, Ordering::SeqCst) {
+            std::fs::rename(&swap.0, &swap.1).expect("move away");
+            std::os::unix::fs::symlink(&swap.0, &swap.0).expect("loop");
+        }
+    }));
+    let error = start(parts)
+        .join()
+        .expect("rebuild")
+        .expect_err("no folder to look at");
+    let crate::ipc::IpcError::Io { message, .. } = &error else {
+        panic!("{error:?}");
+    };
+    assert!(
+        !message.contains("could not be listed"),
+        "the build's words: {message}"
+    );
+    let now = vault.state.index_status().state;
+    let said = format!("the index could not be rebuilt: {message}");
+    assert!(
+        matches!(&now, IndexState::Unavailable { message, .. } if *message == said),
+        "{now:?}"
+    );
 }

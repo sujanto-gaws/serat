@@ -4016,7 +4016,13 @@ fn rebuild_open_index(
             // No queue will run again, so nothing is said of extraction.
             publisher.clear_extraction();
             // The folder's own sentence, where the build ended on it (#455).
-            let why = refused.take().unwrap_or_else(|| err.to_string());
+            let why = refused.take().unwrap_or_else(|| match &err {
+                // A read that met the folder's no carries its sentence alone.
+                serat_core::IndexError::Vault { message } if is_folder_sentence(message) => {
+                    message.clone()
+                }
+                _ => err.to_string(),
+            });
             publisher.publish(IndexState::Unavailable {
                 message: format!("the index could not be rebuilt: {why}"),
                 path: index_dir.display().to_string(),
@@ -4028,6 +4034,14 @@ fn rebuild_open_index(
             })
         }
     }
+}
+
+/// Whether `message` is what the check of the vault's folder says when it says no.
+fn is_folder_sentence(message: &str) -> bool {
+    use serat_core::FolderProblem as Problem;
+    [Problem::Missing, Problem::NotRecognised]
+        .iter()
+        .any(|problem| problem.to_string() == message)
 }
 
 /// [`RebuildParts`] held weakly, for the background index check's long wait.
