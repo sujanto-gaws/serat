@@ -1,5 +1,5 @@
 # ADR-0019: A budget is asserted where a gate number can be produced
-**Status:** accepted · **Date:** 2026-11-23 · **Serves:** C-06, NFR-PRF-08, NFR-PRF-04, FR-VLT-04, NFR-PRF-01, NFR-PRF-03
+**Status:** accepted; the second amendment of 2027-01-01 (task #483, the hub-note save) is **proposed and not in force** · **Date:** 2026-11-23 · **Serves:** C-06, NFR-PRF-08, NFR-PRF-04, FR-VLT-04, NFR-PRF-01, NFR-PRF-03
 **Honours:** ADR-0013 (when a merge may proceed with a budget red), ADR-0014 (cold start as two terms), ADR-0011 (the watcher path FR-VLT-04 measures), ADR-0008 and ADR-0020 (the save path the second amendment's phases split); RISK-012, RISK-013, RISK-017
 **Source:** ruling requested by test-engineer in task #166, on the evidence in `docs/05-testing/nfr-prf-04-gate-quality.md` ("Task #166") and the FR-VLT-04 triage of task #165.
 
@@ -252,3 +252,40 @@ No decision changes. **Serves:** NFR-PRF-05, NFR-PRF-09.
 **`prf05-query-shapes` is `Always` on ubuntu-latest and windows-latest.** Entry into the report-only class needs all of point 2's conditions from recorded hosted runs, and this job has none. (a) is on record for hosted windows-latest (scanner off). It is false on ubuntu-latest, which `Environment::gate_eligible()` rates eligible, so report-only is not available there. (b) and (c) are shown for neither runner. A red first windows run is judged under point 2 on its own figures. No row is owed: every asserted shape, p95-only misses included, is in `prf05-query-shapes`.
 
 **`prf09-extraction` asserts nothing because there is no limit to assert**, not because it is in the report-only class. It fails when a measurement cannot be taken. It gains an assertion when the PRD states a threshold. It runs on ubuntu-latest only, the one platform where a worker can be confined.
+
+## Second amendment 2027-01-01 (task #483, architect): how the hub-note save is judged. PROPOSED, waiting for the owner
+
+**Status:** proposed, not in force. The first amendment of that day (task #480, which program is measured) is a separate matter and does not depend on this one. To loosen a rule by which a budget is judged is the owner's decision. Until the answer, the rule in force applies: a run with saves on both sides of the limit has decided nothing. **Serves:** NFR-PRF-03, NFR-PRF-08, C-06. **Honours:** ADR-0001 and ADR-0011 (the one writer, and the checkpoints beside it).
+
+**The question.** NFR-PRF-03 asks for 50 ms at p95 over 1,000 saves, in two scenarios, and the worse one counts. One of them is the note with the most links to it, saved 1,000 times with a second between saves. `p1-save-tail` measures it, and nothing judges it. Point 8 accepts only a "determinate" figure. May this scenario be judged by its p95 when a few saves are above 50 ms?
+
+**Evidence: run 3 of task #62** (`docs/05-testing/p1-save-tail-2026-11.md`; 2026-11-23, 6655230, Linux container, 4 cores, no other build running). It is the only run on a quiet computer.
+- p50 11.54 ms, **p95 17.01 ms**, longest 148.86 ms. How many saves were above 50 ms was not written down; it is at least one and at most 50.
+- The longest was save 9. 133.6 ms of it were statements in a transaction of 4,043 frames, with 0.2% foreign processor time. The report calls it the first merge of the search index.
+- Of the 50 slowest saves 45 had such a merge, and none a checkpoint.
+- So a long save now and then is Serat's own work and comes back in every run. It is not noise of the computer.
+
+**What it means for a user.** The note is on the disk before this clock starts, and typing does not wait for it. After a long save, search and backlinks are behind by that much once.
+
+**Outcome A: the p95 alone** (the architect's recommendation).
+- The run is within the limit if the p95 of the 1,000 saves is at most 50 ms, so if at most 50 saves are above it. The 50 ms and the PRD do not change.
+- For this scenario "determinate" in point 8 then means: all 1,000 saves were measured, at the 1 s gap, on the 20k vault, and the computer was quiet. Saves on both sides of 50 ms no longer make it undecided.
+- Every report gives the number of saves above 50 ms and the longest one beside the p95.
+- *For it:* it is what the PRD's words say, and FR-VLT-04 is judged this way. With 1,000 saves one slow save cannot move the p95, which is the fault that the rule in force protects against in a short series.
+- *Against it:* up to 50 saves in 1,000 may take any time at all, and the run is still green. The printed count and the longest save show it, but nothing fails.
+
+**Outcome B: the rule in force, with its one excused save.**
+- The amendments of 2026-11-26 are extended from `prf03-save-to-index` to this scenario, word for word: one save above 50 ms is excused if it overlapped a checkpoint and at least 20 saves of the run did, or if the vault's files took the time. Two or more leave the run undecided.
+- **Run 3 would then be undecided.** Its longest save had neither cause, no save of that run overlapped a checkpoint, and a merge is not an excuse in that rule. The file excuse can never apply here, because `p1-save-tail` has no phases for writing the note's file.
+- *For it:* no save above 50 ms goes by without a cause that is not Serat's work.
+- *Against it:* on this evidence the scenario would probably stay undecided on the reference computer too, and with it the P1 figure for NFR-PRF-03. First the merge would have to leave the save, for example into idle time on the writer's own thread (architecture §3.1.1). That is a change to the index writer, not planned and not measured.
+
+**Not proposed:** a third excuse, for a save that carries a merge. 45 of the 50 slowest had one, and merges ran during 874 of the 1,000 saves, so it would excuse nearly everything.
+
+**If hosted Linux proves too noisy** (either outcome). The Linux job of point 3 asserts once the owner has answered. If two of its first ten runs on `main` are red and the commits did not touch the save path, the job prints its figures and asserts no more, with those runs recorded here. Point 2 cannot give that by itself, since its condition (a) is never true for a computer that the harness rates as eligible; so this amendment allows it for this one job. Two in ten is a chosen number. The gate figure is not affected: it comes from the reference computer only.
+
+**What is built before the answer** (task #485): the number of saves above 50 ms with their causes, the p95, the longest save and the number that overlapped a checkpoint are printed. The verdict is made in one function by the rule in force: within if no save is above 50 ms, over if all are, and otherwise undecided. The answer changes only the last of these (architecture §3.1.1). A run on the reference computer can be read under either outcome afterwards.
+
+**Objections recorded.** code-reviewer, who refused the first text: the rule stood in `architecture.md`, and a wider excuse is an amendment of this ADR. Upheld. test-engineer has not been asked yet; task #485 is that exchange.
+
+**The owner's answer:** none yet.

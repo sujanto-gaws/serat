@@ -73,8 +73,14 @@ Also decided on 2026-12-31 (#258):
 
 16. Serat may use the packages `win-custody` and `windows-service` for the Windows document sandbox. The question was: "May Serat use the packages `win-custody` and `windows-service` for the Windows document sandbox?" The owner's answer: "Allow both packages".
     - It covers the pinned versions 0.1.7 and 0.8.1, for this sandbox only. A newer version is read again before it is taken (ADR-0024 Amendment 9 §3).
-    - It does not answer the question about the one `unsafe` line that keeps Windows from saving a crashed worker's memory. That is still open, and nothing of it is built.
+    - It did not answer the question about the one `unsafe` line that keeps Windows from saving a crashed worker's memory. Item 17 does.
     - No Windows release may extract documents yet. Still owed: the hosted run on the merged head, the reason for a refusal shown in the app (#386), that line or another way, and the desktop session (#375).
+
+Decided on 2027-01-01 (#258):
+
+17. The Windows document reader may contain one line marked `unsafe`: the `SetErrorMode` call of ADR-0024 Amendment 9, "The proposal". The question was: "May the Windows document reader contain this one "unsafe" line, which stops Windows from saving crash files with document text?" The owner's answer: "Allow the line".
+    - It answers that question only. It covers this one call, and building and merging it. No other `unsafe` code is allowed.
+    - The amendment's other conditions stay as they are, among them the tests of that line and the session on a real PC (#375) before a Windows release reads documents.
 
 ## Milestones
 

@@ -501,9 +501,10 @@ fn an_abort_holding_a_marker() {
     let memory = MEMORY.to_string();
     let probe = probe();
     let (code, said) = match arm.as_str() {
-        "unconfined" => {
+        // "confirm": unconfined too, but it calls `confine`, which refuses it.
+        "unconfined" | "confirm" => {
             let mut child = Command::new(&probe.exe)
-                .args([&format!("{mode}-unconfined"), &memory])
+                .args([&format!("{mode}-{arm}"), &memory])
                 .env_clear()
                 .envs(
                     ENVIRONMENT
