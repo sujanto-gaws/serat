@@ -166,15 +166,22 @@ test("no more calls before the paint than on main", async ({ page }) => {
   noMoreThan(await start(page, "none"), CALLS_BEFORE_PAINT_ON_MAIN);
 });
 
-// A table that holds a link is drawn with the first frame, and asks where the link leads: one call, no more.
-test("a note with links in a table asks for them at most once before the paint", async ({ page }) => {
-  const note = "# Note\n\n| to | and |\n| --- | --- |\n| [[One]] | [[Two]] |\n| [[Three]] | [[One]] |\n\nText.\n";
-  const seen = await start(page, "none", false, note);
-  noMoreThan(seen, { ...CALLS_BEFORE_PAINT_ON_MAIN, resolve_links: 1 });
-  // The case can see the call: without it, a note whose table stopped asking would pass unnoticed.
-  await expect.poll(() => page.evaluate(() => (window as any).__seen.calls.filter((c: any) => c.command === "resolve_links").length)).toBeGreaterThan(0);
-  console.log(`resolve_links before the paint: ${beforePaint(seen).resolve_links ?? 0}`);
-});
+// A table that holds a link is drawn with the first frame, and asks where its links lead: one call more than `main`
+// makes, and no more. With links in the table only, that is one; with links in the text too, `main`'s one and this.
+// The page often gathers both into one call, and a call may fall after the paint, so each case only has a limit.
+const TABLE = "| to | and |\\n| --- | --- |\\n| [[One]] | [[Two]] |\\n| [[Three]] | [[One]] |";
+for (const [where, note, limit] of [
+  ["a table", `# Note\\n\\n${TABLE}\\n\\nText.\\n`, 1],
+  ["a table and in the text", `# Note\\n\\nSee [[Four]].\\n\\n${TABLE}\\n`, 2],
+] as const) {
+  test(`a note with links in ${where} asks for them at most ${limit === 1 ? "once" : "twice"} before the paint`, async ({ page }) => {
+    const seen = await start(page, "none", false, note);
+    noMoreThan(seen, { ...CALLS_BEFORE_PAINT_ON_MAIN, resolve_links: limit });
+    // The case can see the call: without this, a note that stopped asking would pass unnoticed.
+    await expect.poll(() => page.evaluate(() => (window as any).__seen.calls.filter((c: any) => c.command === "resolve_links").length)).toBeGreaterThan(0);
+    console.log(`resolve_links before the paint, links in ${where}: ${beforePaint(seen).resolve_links ?? 0}`);
+  });
+}
 
 test("the points are there, in order, in the two calls that already exist", async ({ page }) => {
   const seen = await start(page, "none");
