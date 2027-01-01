@@ -2,6 +2,7 @@
 import type { BehindCause } from "./BehindCause";
 import type { ExtractionStatus } from "./ExtractionStatus";
 import type { IndexState } from "./IndexState";
+import type { VaultFolderProblem } from "./VaultFolderProblem";
 
 /**
  * `index_status() -> IndexStatus`
@@ -99,6 +100,11 @@ unread_notes?: number,
  * while `state` is `Ready`; absent means it is not behind.
  */
 behind?: BehindCause, 
+/**
+ * The vault's folder cannot be used; absent when all is well. Sent again whenever it
+ * changes, and on every status meanwhile, so that a reloaded page has it.
+ */
+vault_folder?: VaultFolderProblem, 
 /**
  * Whether text is being extracted from binaries (task #294; FR-BIN-07, FR-BIN-10,
  * NFR-USE-03, ADR-0024 Amendment 3). Absent until the extraction queue has been

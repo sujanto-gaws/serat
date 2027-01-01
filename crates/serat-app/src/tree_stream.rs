@@ -656,6 +656,10 @@ impl TreeFeed {
         } else {
             session.populate_from_walk(&self.config.vault)
         };
+        // #399: lost during the walk. What it did not list is listed on the return.
+        if matches!(walked, Err(serat_core::VaultError::VaultFolder { .. })) {
+            self.skipped.store(true, Ordering::SeqCst);
+        }
         if let Ok(summary) = walked {
             (self.config.on_walk_complete)(summary.files);
         }

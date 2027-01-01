@@ -290,12 +290,9 @@ impl Watch {
         }
         self.lost = None;
         publisher.set_vault_folder(None);
-        // Starts the new watch, and with it `rescan_required`, then the index.
+        // Starts the new watch, after which the vault thread compares the tree, the index
+        // and the open notes; then the index.
         restart_index(&parts, SeratIndexOpen::default(), identity);
-        // The events of the time away are gone.
-        if let Some(editor) = editor {
-            editor.compare_all();
-        }
         if let Some(tree) = self.parts.tree.upgrade() {
             tree.folder_back();
         }

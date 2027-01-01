@@ -656,6 +656,14 @@ impl Live for LiveBridge {
         }));
     }
 
+    fn rewatched(&self) {
+        self.rescan_required();
+        // The open notes too: a watcher event would have named each of them.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.editor.compare_all();
+        }));
+    }
+
     fn tick(&self, now: std::time::Instant) -> Option<std::time::Instant> {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.indexer.tick(now)))
             .unwrap_or(None)

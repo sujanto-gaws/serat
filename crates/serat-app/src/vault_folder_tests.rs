@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use crate::cli::Boot;
 use crate::ipc::{
     ExternalChange, IndexState, IoCause, IpcError, NoteBufferArgs, OpenVaultArgs, Patch, Pos,
-    ReadFileArgs, RetryIndexArgs, SavePatchArgs, VaultFolderProblem,
+    ReadFileArgs, RetryIndexArgs, SavePatchArgs, TreeMessage, VaultFolderProblem,
 };
 use crate::settings::Settings;
 use crate::startup::Startup;
@@ -192,9 +192,37 @@ fn buffer(base: &str) -> NoteBufferArgs {
 fn a_folder_renamed_away_and_back_is_used_again() {
     let open = Open::quick("back");
     let base = open.pane();
+    std::fs::write(open.root.join("b.md"), "b\n").expect("fixture");
+    let tree = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&tree);
+    open.state
+        .open_tree(Arc::new(move |message| {
+            sink.lock().expect("tree").push(message);
+            true
+        }))
+        .expect("tree");
+    wait_until("the listing", || {
+        tree.lock()
+            .expect("tree")
+            .iter()
+            .any(|m| matches!(m, TreeMessage::WalkSettled { .. }))
+    });
 
     open.move_away();
+    // The old watch follows the folder, and reports this under the path it was given.
+    std::fs::remove_file(open.away().join("b.md")).expect("remove");
     open.lost(VaultFolderProblem::Missing);
+    std::thread::sleep(EVERY * 20);
+    // The tree keeps its last listing.
+    assert!(
+        !tree
+            .lock()
+            .expect("tree")
+            .iter()
+            .any(|m| matches!(m, TreeMessage::Remove { .. })),
+        "{:?}",
+        tree.lock().expect("tree")
+    );
     assert!(
         !open.root.exists(),
         "something was made where the vault was"

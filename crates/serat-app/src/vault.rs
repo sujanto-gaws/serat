@@ -255,6 +255,11 @@ pub trait Live: Send + Sync {
     /// The watcher lost events, or the queue overflowed: the whole vault may disagree
     /// with what was last said.
     fn rescan_required(&self);
+    /// A new watch has started because it was asked for (#394, #399): whatever changed
+    /// before it is found by looking.
+    fn rewatched(&self) {
+        self.rescan_required();
+    }
     /// The loop's tick, once per turn. Returns when it next has something to do, so the
     /// loop sleeps no longer than that.
     fn tick(&self, _now: Instant) -> Option<Instant> {
@@ -310,7 +315,7 @@ fn run<F: Fn(Stage)>(
             drop(watcher.take());
             watcher = start();
             if let Some(live) = live {
-                live.rescan_required();
+                live.rewatched();
             }
         }
         let wait = next_due.map_or(IDLE_TICK, |due| {
