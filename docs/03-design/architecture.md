@@ -998,11 +998,17 @@ So the rule, binding on both paths through one shared function:
 
 **Ruling (task #403, 2026-12-31; built): the search panel also says that online-only files were not searched (US-05, FR-VLT-12).** The status strip says where those files are, not that search passes over them, and "No matches" is where a reader draws the wrong conclusion. It is a sentence of its own with its own count and its own way to the online-only list, never part of the sum of files left out: there can be hundreds, the remedy is to open the file, and one faulty note would disappear among them. It is shown under the same conditions as the line for files left out. It needs nothing from the backend, because `IndexStatus::not_local` is there already. On Linux that count is zero, so nothing is shown (A-09).
 
-##### A change the index cannot store (ruled 2026-12-31, task #423; not built on `main`, but for the flag around a rebuild, the last point of rule 5)
+##### A change the index cannot store (ruled 2026-12-31, task #423; built, but for rule 2)
 
 Serves FR-VLT-04, FR-BIN-07, NFR-REL-01, NFR-MNT-01 and FR-NAV-02; C-02, ADR-0001, ADR-0003, ADR-0011, ADR-0015. Read in the code at 4e5e07e, and for serat-app at f2b0bb9; what SQLite does was tried in a small script, the rest was not run.
 
-**Today** the writer keeps a failed batch and tries it at most every 5 s (#420). Every later operation joins the same batch, so one row that can never be stored holds back everything, and the list grows. Each round then answers with the error, `Indexer::settle` owes a walk of the whole vault, and the next tick (50 ms) starts it and submits the same changes again. The state says `Ready` throughout. In a rebuild the same row ends in `Unavailable`, and *Try again* ends there too.
+**What is built, at 297444c (2027-01-01).** "Today" in the rules below means before this task.
+
+- **Built:** rules 1, 3, 4, 5 and 6, in serat-core, serat-index, serat-app (`consumer.rs`, `state.rs`, `IndexStatus::behind`) and the front end (`SearchBehind.vue`, the words in search). The test plan's status column says which test stands for what.
+- **Not built: rule 2,** a brief of its own for rust-core-dev. That is the second pass with its savepoints and test note; the bare row with 64 zeros, and the comparison and `note_check` that know it; the gap; `UpsertNotReadable` set aside; `Troubles::unstored`, and in serat-app its place in `behind`. TC-212 to TC-214, TC-223 to TC-225, TC-239 and TC-263 wait for it. TC-243 has no test yet either.
+- **Until rule 2 is there,** an operation that can never be stored still holds its batch and everything behind it. No walk starts meanwhile and the list keeps its bound, and after 10 s search is `behind: other`. In a rebuild it still ends in `Unavailable`.
+
+**Before this task** the writer kept a failed batch and tried it at most every 5 s (#420). Every later operation joined the same batch, so one row that could never be stored held back everything, and the list grew. Each round then answered with the error, `Indexer::settle` owed a walk of the whole vault, and the next tick (50 ms) started it and submitted the same changes again. The state said `Ready` throughout. In a rebuild the same row ended in `Unavailable`, and *Try again* ended there too.
 
 **An operation is only a copy of what the disk says.** It may be refused or dropped if two things hold: something will compare that file with its row again, and the row does not match the file until then.
 
@@ -1121,7 +1127,7 @@ The tests' `FaultInjector` answers `Corrupt` for every fault today. It gets a co
       pub fn troubles(&self) -> Troubles;   // a mutex the writer takes only when one changes
   }
   pub struct Troubles { pub batch: Option<Trouble>, pub recoercion: Option<Trouble>, pub extraction: Option<Trouble>,
-                         pub unstored: Option<Trouble> }  // rule 2: not even the row by name; cause Other
+                         pub unstored: Option<Trouble> }  // NOT BUILT, rule 2: not even the row by name; cause Other
   pub struct Trouble { pub since: Instant, pub cause: IndexCause }
   ```
 
@@ -1168,7 +1174,7 @@ The tests' `FaultInjector` answers `Corrupt` for every fault today. It gets a co
 
 Smaller points go into the cases there are: the upper limits of the waits into TC-217 and TC-218, damage met by the consumer and a second opening into TC-219, which cause wins and a note set aside that is not `behind` into TC-220, the log line without names into TC-212.
 
-**Briefs, one PR each.** *rust-core-dev, now:* the kinds and causes (serat-core, `schema.rs`), the fault hook, `WriterStatus` as written under rule 6, rules 3 and 4 in serat-index, with TC-215, TC-226 and the parts of TC-216 to TC-218 that are there; then, in the same PR or the next, tries of 512, the rebuild that waits, the order of the extraction queue, the renamed errors, the one way out of the `Reconciler` and the argument `closing`, with TC-240 in serat-index, TC-244 and TC-245. *rust-core-dev, now that version 20 is on `main`:* rule 2, with TC-212 to TC-214, TC-223 to TC-225 and TC-263, and a comment on `notes.hash` in `schema/001_init.sql`. *tauri-app-dev, done:* the flag around the rebuild (rule 5, last point), with TC-228 but for the case of a held batch. *tauri-app-dev, with rule 2:* `unstored` as one more trouble in `behind` (TC-220). *tauri-app-dev, after the first and that one:* `consumer.rs` with `failing` and `replay_journal`, the rest of rule 5 and the field, with the rest of TC-216 and TC-217, TC-219 to TC-222, TC-227, TC-229, TC-230 and TC-240, and the addition to TC-228: it passes `closing` and treats `Holding` as a held batch. *rust-core-dev, a small one before rule 5:* the write at the close of a distrusted handle (`IndexHandle::close`). *vue-frontend-dev, after that:* the designer's words in the strip and in search, with TC-231 to TC-238. The first PR also runs `prf03-save-to-index` and `prf04-full-rebuild` before and after, since the writer's loop changes.
+**Briefs, one PR each.** Only the two for rule 2 are open. *rust-core-dev, done:* the kinds and causes (serat-core, `schema.rs`), the fault hook, `WriterStatus` as written under rule 6, rules 3 and 4 in serat-index, with TC-215, TC-226 and the parts of TC-216 to TC-218 that are there; then, in the same PR or the next, tries of 512, the rebuild that waits, the order of the extraction queue, the renamed errors, the one way out of the `Reconciler` and the argument `closing`, with TC-240 in serat-index, TC-244 and TC-245. ***rust-core-dev, open:*** rule 2, with TC-212 to TC-214, TC-223 to TC-225, TC-239 and TC-263, and a comment on `notes.hash` in `schema/001_init.sql`. *tauri-app-dev, done:* the flag around the rebuild (rule 5, last point), with TC-228 but for the case of a held batch. ***tauri-app-dev, open, after rule 2:*** `unstored` as one more trouble in `behind` (TC-220). *tauri-app-dev, done:* `consumer.rs` with `failing` and `replay_journal`, the rest of rule 5 and the field, with the rest of TC-216 and TC-217, TC-219 to TC-222, TC-227, TC-229, TC-230 and TC-240, and the addition to TC-228: it passes `closing` and treats `Holding` as a held batch. *rust-core-dev, done:* the write at the close of a distrusted handle (`IndexHandle::close`). *vue-frontend-dev, done:* the designer's words in the strip and in search, with TC-231 to TC-238. The first PR also runs `prf03-save-to-index` and `prf04-full-rebuild` before and after, since the writer's loop changes.
 
 #### 3.2 Echo suppression
 
@@ -1647,7 +1653,7 @@ The command returns after step 6. The rest is the ordinary sequence of an open: 
 - **Is it the same folder?** `SeratIndexOpen` compares the root's `FileIdentity` with the open vault's, at an ordinary open as at a try. It asks **before every attempt to take the lock,** because `IndexLock::acquire` creates `.serat/` and the wait lasts up to 60 s, **and once more when it holds the lock,** before it opens or removes an index file. At a no it lets go of the lock and stops waiting. If the folder differs or is not there, the state is `Unavailable` and no index is made in it. *What remains:* a folder that goes between the question and `acquire` can leave an empty `.serat/` with a lock file in the mount point. Message for a different one: `the folder at this path is not the one that was opened; open the vault again`. Some remounts give the same drive a new identity. That case needs the vault reopened too, and with it #390 for unsaved text.
 - **When there is no identity to compare.** `Vault::open` reads the identity **twice**. If the two differ, or one cannot be read, `Vault::identity()` is `None`: a folder whose identity is not steady, as on some network shares, must not be compared, or search would go off in a healthy vault at every open. Then the only question is whether there is a folder, so that a try can succeed. An empty mount point is then indexed as an empty vault. That loses no note (C-02), and the next open or try puts it right. If the vault has an identity and the folder's cannot be read now, the state is `Unavailable` with the system's message, and the next try asks again. Two missing values are never compared.
 - **Not caught: an identity that changes later,** after two equal reads. The index then ends `Unavailable` in a healthy vault, with the message above. Opening the vault again takes the new identity and helps, unless it changes again between that opening and the lock. No note is touched. #399's token closes this for a vault that has one.
-- **Once #399's first cut is built,** its check (*When the vault folder goes away while the vault is open*, rule 1) takes the place of this comparison, at the same moments.
+- **#399's check** (*When the vault folder goes away while the vault is open*, rule 1) is to take the place of this comparison, at the same moments. It is built in serat-vault, but these places still compare the identity alone (`check_folder` in serat-app's `index.rs`), so the token does not help here yet.
 - **Every try starts the watch again,** whatever the cause was. An equal identity does not show that the watch still lives, because the same drive usually returns with the same one. The vault thread does it at the top of its next turn: compare the identity, drop the old `Watcher`, start a new one on the same queue, then call `rescan_required` as after an overflow. The tree is then compared too, and nothing falls between the watch and the comparison. (That path does not read the open notes again; their saves are guarded by the hash, ADR-0016.) If the folder differs, it does neither. If the new watch cannot be started, that is reported as at an open, and the next try does it again.
 
 **The same hole exists without any try, and #394 does not close it.** If the drive goes and comes back while the index is `Ready`, the watch is dead, the index's own files were on that drive, and nothing in the application looks. That is task #399, ruled next. **It also corrects the first bullet:** an equal `FileIdentity` was measured for two different drives, so it does not prove that the folder is the same.
@@ -1699,11 +1705,16 @@ The command returns after step 6. The rest is the ordinary sequence of an open: 
   - *Windows:* each of the files that is there can be opened with `share_mode(0)`, which Windows refuses while anyone has it open. The cause is a real handle without delete sharing, as in the test that comes with #388. The ordinary Windows job runs it.
 - **vue-frontend-dev** (`app/`), after the designer's change: the button and the palette command call `retry_index` with the store's vault id. The mark for the `still off` words is set at the press, because the first status can arrive before the reply, and is dropped if the call is rejected. Tests: the text, the selection and undo are the same after a try, with unsaved text too; a second press does no harm; `VaultNotFound` leaves the page as it is.
 
-##### When the vault folder goes away while the vault is open (ruled 2026-12-31, task #399, amended the same day and after review; not built)
+##### When the vault folder goes away while the vault is open (ruled 2026-12-31, task #399, amended the same day and after review; the check in the write path is built, the rest is not)
 
 Serves FR-VLT-01, FR-VLT-04, NFR-REL-01, NFR-USE-02 and NFR-PRF-03; C-02, ADR-0001, ADR-0015, ADR-0016. The code was read at 3f5b0a8.
 
-**Nobody builds this yet.** It comes in two cuts (7, below). The first changes the write path, and the plan's decision D1 (`docs/01-planning/plan-p2-structure.md` §8) makes that wait until the owner's week with P1 is over, or until the owner says otherwise. The second needs the first.
+**What is built, at 297444c (2027-01-01).** It comes in two cuts (7, below). Neither waits for the owner any more: the owner allowed work on the editor and on saving, except cell editing, before the week with P1 (`docs/01-planning/status-p2-structure.md`, decision 15).
+
+- **Built, of the first cut:** in serat-vault the check, made twice by both write paths and by the writers of `.gitignore`, `prefs.json` and `history.json`; folders made only below the root; the token with its thread, its repeats and its removal. In serat-app the check around `create_folder`, and the token's thread started after the watcher. serat-index has no part in the first cut and was not changed.
+- **Not built, of the first cut:** the check in reads (`read`, `read_hydrating`, `diff_against_disk`), so a read in a folder that has gone still says "not found"; `VaultError::VaultFolder` and `IoCause`, so a refused save reaches the page as `Io` with the message and no cause; the page's words for it; a CI step for the test with a real mount, which is ignored until then.
+- **serat-app's part is being built** on `task/p2-399-vault-folder-app`. The front end's words come after it.
+- **The second cut is not built,** `accept_vault_folder` among it.
 
 **Measured** on Linux 6.18 with a small program around `notify` 8.2.0, SQLite 3.55 and mounts in a namespace of their own:
 
@@ -1719,7 +1730,7 @@ Serves FR-VLT-01, FR-VLT-04, NFR-REL-01, NFR-USE-02 and NFR-PRF-03; C-02, ADR-00
 - After a forced unmount the open index still accepts writes: a `DELETE` of every row succeeded and was there after the drive was mounted again.
 - Closing our index while a stranger's `index.db` stood at the same path left the stranger's files alone.
 
-**What goes wrong today.** *Reproduced* in serat-app on Linux (464a54a, six tests that fail). With the folder missing, or an empty one in its place:
+**What went wrong before the first cut.** *Reproduced* in serat-app on Linux (464a54a, six tests that failed; five are ordinary tests now, in `root_lost_tests.rs`, and the sixth, with a real mount, is ignored in serat-vault's `root_lost_mount.rs`). With the folder missing, or an empty one in its place:
 
 - A save against a base is refused with `NotFound`, as if the note had been deleted. Nothing is written.
 - **A save without a base and a new folder are carried out there and answered as saved.** That is a new note, and also the save command after a `Deleted` event: `write_atomic` first creates every missing folder.
@@ -1866,7 +1877,7 @@ The folder's words take the place of `Search is off; your notes are not affected
 - The button is not shipped before the editor can ask for a clean note too. Otherwise such a note would keep its text on the screen and not say that the file is another.
 - If it is not the user's vault, copying the text stays the way out. Saving a copy to a place the user picks would be better, but it is a new function and needs a requirement first (product-analyst).
 
-**7. What can be built when.** Nothing before the owner's answer (D1, above).
+**7. What can be built when.** What is there already is said at the top of this section.
 
 | | **First cut:** no write in the wrong place | **Second cut:** noticing it and coming back |
 |---|---|---|
@@ -1897,7 +1908,7 @@ Each of (1) to (6) must fail without its rule. For (1) that is the test that the
 
 **Briefs for task #399.**
 
-*First cut, one PR, rust-core-dev; reviewed as a change to the write path:*
+*First cut, rust-core-dev; reviewed as a change to the write path. Built, but for the reads and the CI step with `sudo`:*
 
 - `crates/serat-vault/src/lib.rs` and `identity.rs`: the check; both write functions with it twice; the reads named in rule 1; `NotFound` in one place; folders created below the root only. The token of rule 4, with its attempts and the removal. `gitignore.rs`: the check twice in `replace_guarded`, and before `update_serat_file` creates `.serat/`.
 - `crates/serat-app` (`folder.rs`, the vault thread): the check around `create_folder`, the token's thread, started after `WatcherRegistered`, woken by a save, and its removal at the close. serat-index is not touched.
@@ -1908,10 +1919,10 @@ Each of (1) to (6) must fail without its rule. For (1) that is the test that the
 - Two stats a save and the same fsyncs as before. Each check taken out turns a test red.
 - prf03 and prf01 before and after, on Linux and Windows, in the PR.
 
-- `contracts/ipc.rs`, `crates/serat-core` and `crates/serat-app/src/error.rs`: `IoCause`, `VaultError::VaultFolder` and its mapping, and the generated types. Tests: this error is an `io` with the cause; a full disk is an `io` without one; the field is absent on the wire when empty.
-- **vue-frontend-dev,** when the save path is free and #374 is merged: the reason from the cause, with no `System message:` line. Tests: with the cause, without it, and the save is repeated in both cases.
+- *Not built at 297444c:* `contracts/ipc.rs`, `crates/serat-core` and `crates/serat-app/src/error.rs`: `IoCause`, `VaultError::VaultFolder` and its mapping, and the generated types. Tests: this error is an `io` with the cause; a full disk is an `io` without one; the field is absent on the wire when empty.
+- *Not built:* **vue-frontend-dev,** after that: the reason from the cause, with no `System message:` line. Tests: with the cause, without it, and the save is repeated in both cases.
 
-*Second cut, after #394:*
+*Second cut, not built; #394, which it needed, is:*
 
 - **rust-core-dev:** the check at the end of both walks, and in the extraction cache before it creates a folder. Tests 4 and 8, and the cache part of 1.
 - **tauri-app-dev** (`crates/serat-app`, `contracts/ipc.rs`), after that: the checking thread, which never writes the token itself, the order of rule 3, the return, the check in the file tree, the older version of rule 5, `retry_index` meanwhile, `accept_vault_folder` with its access rule, the field. Close, switch and window close end the thread without waiting for a check that hangs. Tests 2, 3, 5, 6, 7 and 9; an older version after a return, with and without unsaved text; `accept_vault_folder` on an empty folder (refused), with no note open, and with only a deleted one (refused with the cause `no_note_to_check`), when the disk answers with an error (`Io` without it), with a note only the page knows of (that note is looked for), with an old `seen` and after the return (`false`, nothing done), on a copy (saved), and on a folder where the open note has other text, in the same place and in another place, with and without unsaved text (always a conflict; after *Keep mine* or *Take theirs* a later change from outside is merged again).
@@ -2851,7 +2862,7 @@ A path in the Where column marked *(planned)* names a repo-ready file **that is 
 | Save-path threading: read and parse on the command thread, the slot lock dropped before the parse, a save's `index.changed` after its commit (task #173) | §3.1.1 *Where the parse runs*, ADR-0020 | NFR-PRF-03, FR-VLT-04, US-01 |
 | Sections the editor leaves plain while the index reads their links and tags (task #398, not built, comes with #398) | §9.3 *Text the editor leaves plain, and the index still reads* | FR-EDT-02, FR-NAV-01, NFR-REL-01, NFR-CMP-01 |
 | Links read alike by the index and the editor (#415: the index half built in `INDEX_VERSION` 20, the editor half not, with #414); when a `#` opens a tag, and the space before a link's `#` (#402, built in version 20) | §9.3 | FR-NAV-01, FR-NAV-03, FR-NAV-04, FR-EDT-02, FR-EDT-03, FR-EDT-04, FR-STR-06, NFR-CMP-01 |
-| A change the index cannot store: four kinds of error, one bad operation set aside, no walks while a batch is held, and `IndexStatus::behind` (ruled, #423, not built but for the flag around a rebuild) | §3.1.2 *A change the index cannot store*, ADR-0001, ADR-0011, ADR-0015, `contracts/ipc.rs` | FR-VLT-04, FR-BIN-07, NFR-REL-01, NFR-MNT-01, FR-NAV-02 |
+| A change the index cannot store: four kinds of error, one bad operation set aside, no walks while a batch is held, and `IndexStatus::behind` (#423; built, but for the one bad operation set aside, rule 2) | §3.1.2 *A change the index cannot store*, ADR-0001, ADR-0011, ADR-0015, `contracts/ipc.rs` | FR-VLT-04, FR-BIN-07, NFR-REL-01, NFR-MNT-01, FR-NAV-02 |
 | Echo suppression, keyed by (path, hash), and only while the row has that hash (the second half ruled, #406, built) | §3.2                       | FR-VLT-06, FR-VLT-04, NFR-REL-01                                              |
 | Diff-based reconciliation               | §3.3                       | FR-VLT-05                                                                     |
 | Editor saves as patch sets; reconciliation with unsaved edits; the conflict path | §3.3, ADR-0016 | FR-VLT-03, FR-VLT-05, NFR-REL-01, NFR-CMP-01, C-04 |
@@ -2859,7 +2870,7 @@ A path in the Where column marked *(planned)* names a repo-ready file **that is 
 | Creating a note or folder: a note through `write_file` with `base_hash: None` (the only use ADR-0016 leaves it), a name unique in its folder chosen by the front end (a clash is `StaleHash`, never an overwrite); a folder through `create_folder` (one directory, parent must exist, idempotent, T-07's `VaultPath` boundary, ignored directories refused); both appear in the tree through ADR-0015's live `Upsert`, with no rebuild or rescan | ADR-0016 §2, ADR-0015 §2, contracts/ipc.rs (`write_file`, `create_folder`), threat-model.md T-07 | FR-VLT-11, C-01, NFR-CMP-01 |
 | Extraction state in `IndexStatus.extraction` (additive; `on`, `off` or `unavailable` with a reason) and the queue's start, stop and cache clean-up (task #294) | §7.5, `contracts/ipc.rs` `ExtractionStatus`, `ui/index-state-copy.md` | FR-BIN-07, FR-BIN-10, NFR-PRF-09, NFR-REL-03, NFR-USE-03 |
 | Trying an unavailable index again without reopening the vault: command `retry_index`, the strip's button and the palette command (task #394; built, except the query block's words and its new run when the state or the reason for `Opening` changes, which wait for the owner) | §3.4 *Trying an unavailable index again*, ADR-0001, ADR-0012, ADR-0015 §2, `ui/index-state-copy.md` | FR-VLT-04, NFR-REL-01, NFR-REL-02, NFR-USE-02 |
-| The vault folder goes away while the vault is open: no "not found" and no write unless the folder is the vault's, a check once a second, the index closed, the return recognised by the folder's identity or a token (task #399; not built, waits for the owner under D1) | §3.4 *When the vault folder goes away while the vault is open*, ADR-0001, ADR-0015, ADR-0016 §2 | FR-VLT-01, FR-VLT-04, NFR-REL-01, NFR-USE-02, NFR-PRF-03 |
+| The vault folder goes away while the vault is open: no "not found" and no write unless the folder is the vault's, a check once a second, the index closed, the return recognised by the folder's identity or a token (task #399; the check before a write and the token are built, the rest is not) | §3.4 *When the vault folder goes away while the vault is open*, ADR-0001, ADR-0015, ADR-0016 §2 | FR-VLT-01, FR-VLT-04, NFR-REL-01, NFR-USE-02, NFR-PRF-03 |
 | Cold-start path and phase budgets       | §3.4                       | NFR-PRF-01, FR-VLT-01                                                         |
 | Which vault an event belongs to: `BootInfo::vault_id` at launch, event `vault://opened` before any other event for a later open (task #79) | §3.4 *Which vault an event belongs to*, contracts/ipc.rs (`BootInfo`, `VAULT_OPENED_EVENT`), ADR-0012, ADR-0015, ADR-0016 | FR-VLT-01, FR-VLT-04, FR-VLT-05, NFR-REL-01 |
 | Search over text extracted from binaries: a locator on the hit, one ranked list, and what opening a hit does (built in serat-index and serat-app, #363; the front end is #364) | §4.5 *Ruling (task #363)*, contracts/ipc.rs `HitLocation`, `Locator` | FR-NAV-08, FR-BIN-05, FR-BIN-06, FR-BIN-19, US-05, US-20 |
