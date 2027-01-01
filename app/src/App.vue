@@ -246,13 +246,29 @@ function endNoteWait(): void {
   if (wait && wait.next !== null) endWait();
 }
 
-/** The note chosen is given up: the one in the editor stays, and its save goes on. */
-function giveUpNote(): void {
+/** Whatever was chosen and is not yet shown is not shown: its read or load installs nothing. */
+function dropPendingOpen(): void {
   ++openSeq;
   editorRef.value?.giveUpLoad();
   loading = null;
   refusedOpens += 1; // nothing was opened: a pane that was to close stays
+}
+
+/** The note chosen is given up: the one in the editor stays, and its save goes on. */
+function giveUpNote(): void {
+  dropPendingOpen();
   endWait();
+}
+
+/** Choices that `Open vault…` gave up: what was to follow one of them (taking the focus) is not done. */
+let droppedChoices = 0;
+
+/** `Open vault…` has a save to wait for: a note chosen before it and not yet shown is given up (editor.md). */
+function giveUpPendingNote(): void {
+  droppedChoices += 1;
+  const pane = hydration.pane;
+  if (pane?.phase === "downloading" && pendingTarget.asset === null && !isViewerPath(pane.path)) hydration.close();
+  dropPendingOpen();
 }
 
 /** Counts the attempts at a switch: an answer to one that was given up opens nothing. */
@@ -652,6 +668,12 @@ async function openNote(
 /** A second choice while a note waits for a save: the last one counts (editor.md). */
 function chooseWhileWaiting(path: string, asset: AssetHit | null, keepFocus: boolean): void {
   const w = wait!;
+  // A downloaded note that waits, chosen again: its pane is still up, and it stays the choice.
+  if (path === w.next && hydration.pane?.path === path) {
+    w.untouched = true;
+    if (w.saying) showWaitLine(!keepFocus);
+    return;
+  }
   const needsNoSave =
     asset !== null || isViewerPath(path) || hydration.pane?.path === path || path === w.current;
   if (needsNoSave) {
@@ -686,6 +708,7 @@ function clearApproximateMark(): void {
 
 /** The viewer pane's Download, for a file with no viewer: an explicit open that returns to the same pane. */
 function downloadShown(path: string, bytes: number): void {
+  if (wait && wait.next !== null) giveUpNote(); // the last choice counts
   ++openSeq; // a note still being read must not take the pane over
   downloaded = null;
   pendingTarget = { block: null, heading: null, asset: viewerHit.value ?? { place: null, approximate: false } };
@@ -787,18 +810,18 @@ async function readIntoEditor(path: string, seq: number, afterDownload = false):
     if (seq !== openSeq) return null; // a later open has the pane
     return await installFile(file, seq, afterDownload);
   } catch (error) {
-    if (seq === openSeq) endNoteWait(); // the note chosen cannot be read: nothing waits for the save for it
+    if (seq !== openSeq) return null; // a later choice has the pane: nothing is said of this one
+    endNoteWait(); // the note chosen cannot be read: nothing waits for the save for it
     if (isIpcError(error) && error.kind === "not_local") {
-      if (seq !== openSeq) return null;
       if (afterDownload) hydration.offer(path);
       else void startDownload(path);
       return null;
     }
     if (afterDownload) {
-      if (seq === openSeq) hydration.fail(path, error); // the pane says why, with Retry
+      hydration.fail(path, error); // the pane says why, with Retry
       return null;
     }
-    if (seq === openSeq) hydration.reset();
+    hydration.reset();
     store.setMark(`could not open ${path}: ${JSON.stringify(error)}`);
     return null;
   }
@@ -815,7 +838,8 @@ async function installFile(file: FileContents, seq: number, afterDownload = fals
   const current = store.openNote;
   // The load saves the note held first, and waits with no end: said from here, so that a slow read does not count.
   if (current !== null && current !== file.path && editor.hasUnsaved()) {
-    if (openingVault) giveUpSwitch(); // the last choice counts
+    // The last choice counts. Not once the folder dialog is open: the switch waits for nothing then.
+    if (wait && wait.next === null) giveUpSwitch();
     if (!wait) startWait(current, file.path, chosenKeepingFocus);
   }
   /** The save came back after the line, and the person has moved on: the note held stays. */
@@ -905,7 +929,11 @@ function onViewerNotLocal(path: string, bytes: number, restart: boolean): void {
 function openListed(path: string, size: number): void {
   // The panel has closed under the focused button. A new pane is focused by the watcher below.
   if (hydration.pane?.path === path || path === store.openNote) void nextTick(focusDocument);
-  if (hydration.pane?.path === path && hydration.pane.phase === "downloading") return;
+  if (hydration.pane?.path === path && hydration.pane.phase === "downloading") {
+    if (wait?.next === path) chooseWhileWaiting(path, null, false);
+    return;
+  }
+  if (wait && wait.next !== null) giveUpNote(); // the last choice counts
   // The editor already holds it: re-reading would replace the buffer and its undo history.
   if (path === store.openNote) {
     if (viewing.value !== null || hydration.pane) void openNote(path);
@@ -924,7 +952,9 @@ function openListed(path: string, size: number): void {
 /** `Open` in the list of notes Serat could not read (#402): the note, with focus in the editor. */
 async function openUnreadNote(path: string, fromSearch: boolean): Promise<void> {
   const refusals = refusedOpens;
+  const dropped = droppedChoices;
   if (path !== store.openNote || viewing.value !== null || hydration.pane) await openNote(path);
+  if (dropped !== droppedChoices) return;
   if (refusals !== refusedOpens) {
     // The open note cannot be saved: nothing was opened, and a flyover stays, with the focus.
     if (flyover.value === "context") focusPane("context");
@@ -1113,7 +1143,9 @@ async function onSwitcherOpen(payload: {
   heading: { text: string; byteStart: number } | null;
 }): Promise<void> {
   switcherOpen.value = false; // `newTab` is ignored: there are no tabs in P1
+  const dropped = droppedChoices;
   await openNote(payload.path, null, payload.heading);
+  if (dropped !== droppedChoices) return;
   await nextTick();
   focusDocument();
 }
@@ -1269,6 +1301,7 @@ async function openVaultDialog(): Promise<void> {
   if (openingVault) {
     // Chosen again while a save is waited for: the line at once, and no second save or wait (#441).
     if (wait && wait.next === null) {
+      giveUpPendingNote();
       wait.untouched = true;
       showWaitLine(true);
     }
@@ -1281,7 +1314,10 @@ async function openVaultDialog(): Promise<void> {
   switchSaid.value = "";
   switchRefused.value = null;
   const current = store.openNote;
-  if (current !== null && editorRef.value?.hasUnsaved()) startWait(current, null);
+  if (current !== null && editorRef.value?.hasUnsaved()) {
+    giveUpPendingNote(); // the later choice wins, for a note still being read or downloaded too
+    startWait(current, null);
+  }
   // A switch that cannot succeed is refused before the dialog opens (#151, #390).
   const unsafe = (await editorRef.value?.unsafeToClose(() => attempt !== switchAttempt)) ?? null;
   if (attempt !== switchAttempt) return; // given up: the answer opens nothing
@@ -1289,7 +1325,7 @@ async function openVaultDialog(): Promise<void> {
   endWait();
   const behind = !!waited && waited.lineUp && !waited.untouched;
   if (unsafe !== null) {
-    showSwitchRefusal(unsafe, !behind);
+    showSwitchRefusal(unsafe, !waited || waited.untouched);
     openingVault = false;
     return;
   }

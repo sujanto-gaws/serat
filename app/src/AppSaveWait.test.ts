@@ -34,6 +34,9 @@ vi.mock("@tauri-apps/api/event", () => ({
 const { default: App } = await import("./App.vue");
 const { default: CodeMirrorEditor } = await import("@/editor/CodeMirrorEditor.vue");
 const { default: FileTree } = await import("@/tree/FileTree.vue");
+const { default: NotLocalFiles } = await import("@/hydrate/NotLocalFiles.vue");
+const { default: ViewerHost } = await import("@/viewers/ViewerHost.vue");
+const { default: QuickSwitcher } = await import("@/overlays/QuickSwitcher.vue");
 const { useVaultStore } = await import("@/stores/vault");
 
 type Editor = {
@@ -704,5 +707,193 @@ describe("another note that waits for a save", () => {
     expect(editor().getText() === "a!?" || disk.get("a.md") === "a!?").toBe(true);
     if (how === "fail") expect(shown()).toEqual(["a.md", "a!?"]);
     else expect(disk.get("a.md")).toBe("a!?");
+  });
+});
+
+describe("the review of 1af6976, and the later choice that wins over an earlier one", () => {
+  /** `read_file` of one path waits for the test; every other path answers. */
+  function slow(path: string) {
+    const read = { arrive: () => undefined as void, fail: () => undefined as void };
+    replies.read_file = (args: never) => {
+      const p = (args as { path: string }).path;
+      const file = { path: p, text: disk.get(p), hash: "h0", mtime_ms: 0 };
+      if (p !== path) return Promise.resolve(file);
+      return new Promise((resolve, reject) => {
+        read.arrive = () => void resolve(file);
+        read.fail = () => void reject({ kind: "io", path: p, message: "x" });
+      });
+    };
+    return read;
+  }
+  /** `d.md` is online only until `hydrate` is answered. */
+  function onlineOnly() {
+    const cloud = { arrive: () => undefined as void };
+    let local = false;
+    disk.set("d.md", "d");
+    replies.read_file = (args: never) => {
+      const p = (args as { path: string }).path;
+      if (p === "d.md" && !local) return Promise.reject({ kind: "not_local", path: p, size: 1 });
+      return Promise.resolve({ path: p, text: disk.get(p), hash: "h0", mtime_ms: 0 });
+    };
+    replies.hydrate = () =>
+      new Promise((resolve) => {
+        cloud.arrive = () => {
+          local = true;
+          resolve({ path: "d.md", size: 1 });
+        };
+      });
+    replies.hydrate_cancel = () => Promise.resolve();
+    return cloud;
+  }
+  async function listed(path: string) {
+    wrapper.findComponent(NotLocalFiles).vm.$emit("open", path, 1);
+    await idle();
+  }
+  const pane = () => at("online-only").exists();
+  const dialogs = () => sent("choose_vault").length;
+  const shown = () => [store.openNote, editor().getText()];
+
+  it("B1: a row of the online-only list ends the wait for the note chosen before it", async () => {
+    onlineOnly();
+    await start();
+    await type("!");
+    await choose("b.md");
+    await idle(2000);
+    await listed("d.md");
+    expect([said(), lines()]).toEqual(["", ""]);
+    await release();
+    expect(store.openNote).toBe("a.md");
+    expect(pane()).toBe(true);
+  });
+
+  it("B1: so does the viewer's Download", async () => {
+    onlineOnly();
+    await start();
+    await type("!");
+    await choose("p.png");
+    await choose("b.md");
+    await idle(2000);
+    wrapper.findComponent(ViewerHost).vm.$emit("download", "p.png", 1);
+    await idle();
+    expect([said(), lines()]).toEqual(["", ""]);
+    await release();
+    expect(store.openNote).toBe("a.md");
+    expect(pane()).toBe(true);
+  });
+
+  it.each(["tree", "list"])("S1: a downloaded note that waits, chosen again from the %s, is still opened", async (from) => {
+    const cloud = onlineOnly();
+    await start();
+    await type("!");
+    await choose("d.md");
+    cloud.arrive();
+    await idle(2000);
+    if (from === "tree") await choose("d.md");
+    else await listed("d.md");
+    await release();
+    expect(shown()).toEqual(["d.md", "d"]);
+    expect(pane()).toBe(false);
+  });
+
+  it("S2: after *Stay on this note*, a late refusal of a changed file is said", async () => {
+    let refuse: () => void = () => undefined;
+    replies.save_patch = () =>
+      new Promise((_, reject) => (refuse = () => reject({ kind: "stale_hash", path: "a.md", current_hash: "h9" })));
+    replies.request_external_diff = () => Promise.reject({ kind: "stale_hash", path: "a.md", current_hash: "h9" });
+    await start();
+    await type("!");
+    await choose("b.md");
+    await idle(2000);
+    await stay();
+    await idle(2000);
+    refuse();
+    await idle();
+    expect(at("external-conflict").exists()).toBe(true);
+  });
+
+  it("S3: a save that fails early takes no focus from someone typing", async () => {
+    await start();
+    await type("!");
+    await openVault();
+    await press("x");
+    await idle(1000);
+    await answer("fail");
+    expect(panelOpen()).toBe(false);
+    expect(panelHasFocus()).toBe(false);
+  });
+
+  it("S4: a note that arrives with the folder dialog open does not let a second one open", async () => {
+    const read = slow("b.md");
+    replies.choose_vault = () => new Promise(() => {});
+    await start();
+    await type("!");
+    await openVault();
+    await choose("b.md");
+    await answer();
+    expect(dialogs()).toBe(1);
+    await type("?");
+    read.arrive();
+    await idle();
+    await openVault();
+    await release(); // a second dialog would open once the text is saved
+    expect(dialogs()).toBe(1);
+  });
+
+  it.each([
+    ["arrives", false],
+    ["fails", false],
+    ["arrives", true],
+    ["fails", true],
+  ] as const)("*Open vault…* gives up a note being read, which %s later (chosen again: %s)", async (end, again) => {
+    const read = slow("b.md");
+    await start();
+    await type("!");
+    if (again) await openVault();
+    await choose("b.md");
+    await openVault();
+    const before = store.marksText;
+    if (end === "arrives") read.arrive();
+    else read.fail();
+    await idle(2000);
+    expect(lines()).toBe(LINE);
+    expect(store.marksText).toBe(before);
+    expect(shown()).toEqual(["a.md", "a!"]);
+    await release();
+    expect(dialogs()).toBe(1);
+    expect(shown()).toEqual(["a.md", "a!"]);
+  });
+
+  it("*Open vault…* gives up a download, cancels it and closes its pane", async () => {
+    const cloud = onlineOnly();
+    await start();
+    await type("!");
+    await choose("d.md");
+    expect(pane()).toBe(true);
+    await openVault();
+    expect(pane()).toBe(false);
+    expect(sent("hydrate_cancel")).toHaveLength(1);
+    cloud.arrive();
+    await idle(2000);
+    expect(lines()).toBe(LINE);
+    expect(shown()).toEqual(["a.md", "a!"]);
+    await release();
+    expect(dialogs()).toBe(1);
+    expect(shown()).toEqual(["a.md", "a!"]);
+  });
+
+  it("a note given up from the quick switcher does not take the focus from the panel when it arrives", async () => {
+    const read = slow("b.md");
+    await start();
+    await type("!");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "o", ctrlKey: true, bubbles: true }));
+    await idle();
+    wrapper.findComponent(QuickSwitcher).vm.$emit("open", { path: "b.md", newTab: false, heading: null });
+    await idle();
+    await openVault();
+    await idle(2000);
+    expect(panelHasFocus()).toBe(true);
+    read.arrive();
+    await idle();
+    expect(panelHasFocus()).toBe(true);
   });
 });
