@@ -145,7 +145,9 @@ fn answer(tried: io::Result<()>) -> ExitCode {
     }
 }
 
-/// The names in a folder, one line, and then the answer.
+/// The names in `/`, or how many any other folder holds, on one line, and then the
+/// answer. Only `/`'s are needed, and what the probes print may be passed on: the names
+/// in `/Users` are the accounts of the Mac.
 fn list(folder: &str) -> ExitCode {
     let names = std::fs::read_dir(folder).and_then(|entries| {
         entries
@@ -154,7 +156,11 @@ fn list(folder: &str) -> ExitCode {
     });
     match names {
         Ok(names) => {
-            let _ = say(&format!("names {}", names.join("/")));
+            let _ = say(&if folder == "/" {
+                format!("names {}", names.join("/"))
+            } else {
+                format!("{} names", names.len())
+            });
             answer(Ok(()))
         }
         Err(e) => answer(Err(e)),

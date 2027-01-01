@@ -709,7 +709,8 @@ jobs:
   gate:
     name: definition of done
     needs: [fmt, clippy, workspace, crate, location-independence, deny, ipc-types, npm-deny, frontend-bundle, windows-compile, macos-compile, vitest, sq-conformance, strip-layout, derived-hashes]
-    if: always() && !inputs.mac_only
+    # With `no_mac` too, `mac_only` leaves no job to run: this one then runs, and fails.
+    if: always() && (!inputs.mac_only || inputs.no_mac)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -717,6 +718,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          if [ '${{ inputs.mac_only && inputs.no_mac }}' = 'true' ]; then
+            echo "mac_only and no_mac together leave no job to run"
+            exit 1
+          fi
           fmt_result='${{ needs.fmt.result }}'
           clippy_result='${{ needs.clippy.result }}'
           workspace_result='${{ needs.workspace.result }}'
