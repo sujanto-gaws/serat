@@ -150,7 +150,7 @@ describe.each(Object.entries(COVERS))("with %s over the note", (_, cover) => {
     const inTree = document.createElement("button");
     document.getElementById("pane-tree")!.append(inTree);
     inTree.focus();
-    tree.vm.$emit("insert-link", { path: "b.md", text: "[[b]]" });
+    tree.vm.$emit("insert-link", { path: "b.md", note: true });
     await flushPromises();
     expect(view.state.doc.toString()).toBe(before);
     expect(document.activeElement).toBe(inTree);
@@ -186,7 +186,56 @@ it("without a cover the editor's commands and Insert link are as before", async 
   expect(rows.get("Undo")).toBeNull();
   const tree = wrapper.findComponent(FileTree);
   expect((tree.props("insertBlocked") as () => string | null)()).toBeNull();
-  tree.vm.$emit("insert-link", { path: "b.md", text: "[[b]]" });
+  indexAnswers();
+  tree.vm.$emit("insert-link", { path: "b.md", note: true });
   await flushPromises();
   expect(view.state.doc.toString()).toContain("[[b]]");
+});
+
+/** `resolve_links` answers that each target names `target.md`, once `release` lets it. */
+function indexAnswers(release: Promise<void> = Promise.resolve()) {
+  vi.mocked(invoke).mockImplementation(async (command, payload) => {
+    if (command !== "resolve_links") return new Promise(() => {});
+    await release;
+    const { targets } = (payload as { args: { targets: string[] } }).args;
+    return targets.map((target) => ({ target, path: `${target}.md`, subpath_found: null, via: "index" }));
+  });
+}
+
+describe("#436: Insert link waits for the index", () => {
+  it("writes nothing when a viewer has come over the note by then", async () => {
+    const { view } = await open();
+    let release = () => {};
+    indexAnswers(new Promise((done) => (release = done)));
+    wrapper.findComponent(FileTree).vm.$emit("insert-link", { path: "b.md", note: true });
+    await flushPromises();
+    await COVERS["a viewer"].raise();
+    await flushPromises();
+    release();
+    await flushPromises();
+    expect(view.state.doc.toString()).not.toContain("[[b]]");
+  });
+
+  it("a file that cannot be linked leaves the note alone and says why", async () => {
+    const { view } = await open();
+    const before = view.state.doc.toString();
+    wrapper.findComponent(FileTree).vm.$emit("insert-link", { path: "C# notes.md", note: true });
+    await flushPromises();
+    expect(view.state.doc.toString()).toBe(before);
+    expect(wrapper.get(".marks").text()).toContain("\u201CC# notes\u201D cannot be linked: # in the name.");
+  });
+
+  it("a row dropped on the note does what Insert link does", async () => {
+    const { view } = await open();
+    indexAnswers();
+    vi.spyOn(view, "posAtCoords").mockReturnValue(0 as never);
+    const data = new Map([["application/x-serat-file", JSON.stringify({ path: "b.md", note: true })], ["text/plain", "[[b]]"]]);
+    const drop = new MouseEvent("drop", { bubbles: true, cancelable: true });
+    Object.defineProperty(drop, "dataTransfer", { value: { getData: (type: string) => data.get(type) ?? "", files: [] } });
+    view.contentDOM.dispatchEvent(drop);
+    await flushPromises();
+    expect(drop.defaultPrevented).toBe(true);
+    expect(view.state.doc.toString().startsWith("[[b]]")).toBe(true);
+    expect(view.state.doc.toString().split("[[b]]")).toHaveLength(2);
+  });
 });

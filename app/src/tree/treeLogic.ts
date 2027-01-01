@@ -2,6 +2,7 @@
 // keyboard navigation, and the link text for "insert link to attachment". Kept
 // separate from the component so each rule is unit-testable without a DOM.
 
+import { linkForms, linkMarkup, type LinkFile } from "@/editor/linkText";
 import type { TreeModel, TreeRow } from "@/tree/treeModel";
 
 export interface VisibleWindow {
@@ -96,25 +97,21 @@ export function navigate(rows: readonly TreeRow[], focusedPath: string | null, k
   }
 }
 
-const EMBED_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "svg", "pdf"]);
-
-function extensionOf(name: string): string {
-  const dot = name.lastIndexOf(".");
-  return dot < 0 ? "" : name.slice(dot + 1).toLowerCase();
+/** The file a row stands for, as a link names it. */
+export function linkFileOf(row: Pick<TreeRow, "path" | "kind">): LinkFile {
+  return { path: row.path, note: row.kind === "note" };
 }
 
 /**
- * The link `Insert link` writes at the editor's cursor (file-tree.md,
- * architecture.md §7.4): `![[name.png]]` for an image or PDF, `[[name.ext]]`
- * for other assets, `[[stem]]` for a note. The shortest form that resolves:
- * the bare file name when no other listed entry shares it, else the vault path.
+ * The `text/plain` of a dragged row, for other programs (file-tree.md; #436): the link by the bare file name when
+ * no other listed entry shares it, else by the path, if that reads as this file's name; else the name alone. The
+ * editor itself asks the index, as *Insert link* does.
  */
-export function insertLinkText(row: Pick<TreeRow, "path" | "name" | "kind">, nameIsUnique: boolean): string {
-  const isNote = row.kind === "note";
+export function dragText(row: Pick<TreeRow, "path" | "name" | "kind">, nameIsUnique: boolean): string {
+  const file = linkFileOf(row);
   const written = nameIsUnique ? row.name : row.path;
-  const target = isNote ? written.replace(/\.md$/i, "") : written;
-  const embed = row.kind === "asset" && EMBED_EXTENSIONS.has(extensionOf(row.name));
-  return embed ? `![[${target}]]` : `[[${target}]]`;
+  const form = file.note ? written.replace(/\.md$/i, "") : written;
+  return linkForms(file).includes(form) ? linkMarkup(form, file) : row.name;
 }
 
 /** Whether `name` is carried by exactly one listed entry in the model. */

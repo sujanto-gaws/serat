@@ -444,7 +444,15 @@ test("a short window: the closed bar scrolls, by keyboard too, and cuts nothing"
   await expect(bar(page)).toHaveAttribute("tabindex", "0");
   await bar(page).focus();
   await page.keyboard.press("End");
-  await expect.poll(async () => (await sizes()).top).toBeGreaterThanOrEqual(before.content - before.client - 1);
+  // The scroll that End starts is animated and goes on after it is nearly there: words sent meanwhile do not
+  // start at the top, as the animation's last steps move the bar again. So wait until it stands still.
+  const settled = () =>
+    bar(page).evaluate(async (box) => {
+      const top = box.scrollTop;
+      for (let frame = 0; frame < 10; frame++) await new Promise(requestAnimationFrame);
+      return box.scrollTop === top ? top : -1;
+    });
+  await expect.poll(settled).toBeGreaterThanOrEqual(before.content - before.client - 1);
   // New words start at the top.
   await warn(page, [{ kind: "unreadable", field: "another-field-with-a-long-name", reason: "continued" }]);
   await expect.poll(async () => (await sizes()).top).toBe(0);

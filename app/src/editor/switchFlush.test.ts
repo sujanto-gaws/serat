@@ -154,7 +154,7 @@ describe("which closing and which cancel count", () => {
 
 describe("(8) nothing changes the note while the editor is read-only", () => {
   const changes = async (h: ReturnType<typeof harness>) => {
-    expect(h.api.insertAtCursor("[[b]]")).toBe(true);
+    await expect(h.api.insertLink({ path: "b.md", note: true })).resolves.toBeNull();
     undo(h.view);
     h.view.dispatch({ changes: { from: 0, insert: "[[c]]" }, userEvent: "input.complete" });
     await h.external(changed("h2", "h1", 0, "Y"));
