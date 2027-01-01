@@ -1341,7 +1341,11 @@ pub fn webview_bundle() -> PathBuf {
 mod tests {
     use super::*;
 
-    /// Task #440: the webview gets no click handler from the opener plugin.
+    /// Task #440: the webview gets no click handler from the opener plugin. Not on Windows:
+    /// building a plugin for `Wry` links the window runtime into this test binary, which
+    /// then fails to start there (`STATUS_ENTRYPOINT_NOT_FOUND`, F-345, ADR-0012; see
+    /// `tests/acl_behaviour.rs`). The next test holds the registration on every system.
+    #[cfg(not(windows))]
     #[test]
     fn the_opener_plugin_injects_no_script() {
         use tauri::plugin::Plugin;
@@ -1352,13 +1356,20 @@ mod tests {
         // The plugin's own default does inject one, so the check above can see it.
         let theirs = tauri_plugin_opener::init::<tauri::Wry>();
         assert!(theirs.initialization_script().is_some());
+    }
 
-        // And ours is the only opener plugin the application registers.
-        let (product, _) = include_str!("lib.rs")
+    /// Task #440: ours, built with its click handler off, is the only opener plugin the
+    /// application registers. Reads the source, so it runs on every system.
+    #[test]
+    fn the_only_opener_plugin_registered_is_the_one_without_its_script() {
+        // A checkout on Windows may have CRLF line endings.
+        let source = include_str!("lib.rs").replace('\r', "");
+        let (product, _) = source
             .split_once("\n#[cfg(test)]\nmod tests {")
             .expect("the tests module");
         assert_eq!(product.matches("tauri_plugin_opener::").count(), 1);
         assert!(product.contains(".plugin(opener_plugin())"));
+        assert!(product.contains(".open_js_links_on_click(false)"));
     }
 
     #[test]
