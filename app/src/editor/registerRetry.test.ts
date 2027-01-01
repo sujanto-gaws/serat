@@ -251,6 +251,21 @@ describe("a registration refused for something else than a missing file", () => 
     expect(h.api.getText()).toBe("new");
   });
 
+  it("finds other bytes where a refused save had found no file: the user is asked, nothing stays unsaid", async () => {
+    const { h, b } = await opened((disk) => (disk.refusal = IO), "!");
+    b.savePatch.mockRejectedValueOnce({ ...STALE, current_hash: "h7" });
+    // The difference is asked for after the refusal, and by then the file is gone.
+    b.requestExternalDiff.mockResolvedValueOnce({ kind: "deleted", path: "a.md", vault_id: "vA" } as never);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(saysDeleted(h)).toBe(true);
+    Object.assign(b.disk, { refusal: null, text: "new", hash: "h7" });
+    await later();
+    expect(card(h)).toBe(true);
+    expect(saysDeleted(h)).toBe(false);
+    expect(h.api.getText()).toBe("one!");
+    expect(b.writeFile).not.toHaveBeenCalled();
+  });
+
   it.each(["another note is opened", "the note is closed", "the editor is unmounted"])("is asked no more once %s", async (leave) => {
     const { h, b } = await opened((disk) => (disk.refusal = IO));
     if (leave === "another note is opened") {

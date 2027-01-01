@@ -443,7 +443,15 @@ async function register(b: EditorBuffer): Promise<void> {
       // Any other answer to a note held as deleted (online only by now, say): go on looking.
       if (deleted.value && kind !== "stale_hash") retryRegistration(b);
       // Back, with other bytes.
-      if (kind === "stale_hash" && deletions === reported) liftDeletion();
+      if (kind === "stale_hash" && deletions === reported) {
+        const wasDeleted = deleted.value;
+        liftDeletion();
+        // A save was refused before the file went: none will run now, so the difference is asked for here.
+        if (wasDeleted && b.isStale && conflict.value === null && !frozen) {
+          await requestFreshDiff(b);
+          return;
+        }
+      }
       if (registrationHeld(b)) return;
       if (b.baseHash !== sent) continue; // the editor's own save moved it
       if (kind !== "stale_hash") return;
