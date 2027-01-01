@@ -103,9 +103,9 @@ impl Vault {
     /// has vanished (a rename racing the walk) nothing is listed and that is not an
     /// error: the event that renamed it is on its way to the stream.
     ///
-    /// [`VaultError::VaultFolder`] if the folder is lost when the walk ends, or when a
-    /// part of it cannot be read, whatever `on_dir` has been given by then: such a walk
-    /// feeds no catch-up.
+    /// [`VaultError::VaultFolder`] if the folder is lost before the walk starts, and
+    /// then `on_dir` is given nothing, or when the walk ends, or when a part of it cannot
+    /// be read, whatever `on_dir` has been given by then: such a walk feeds no catch-up.
     pub fn walk_tree(
         &self,
         start: &str,
@@ -137,6 +137,8 @@ impl Vault {
         metadata: bool,
         mut on_dir: impl FnMut(&str, Vec<RawEntry>),
     ) -> Result<WalkSummary, VaultError> {
+        // As `Vault::walk`: asked before the walk as well as at its end.
+        self.part_unread()?;
         let start_path = if start.is_empty() {
             self.root().to_path_buf()
         } else {
@@ -163,6 +165,8 @@ impl Vault {
                     for entry in listing {
                         match entry {
                             Ok(entry) => entries.push(entry),
+                            // No test, nor for an entry's type and stat below:
+                            // on Linux none of the three can be made to fail here.
                             Err(_) => self.part_unread()?,
                         }
                     }

@@ -161,9 +161,11 @@ impl Vault {
             path: label.to_owned(),
             message,
         };
-        // Before `.serat/` is made (task #399).
-        self.check_folder(label)?;
+        // Before `.serat/` is made, and with the witness (task #399).
+        self.check_folder_and_witness(label)?;
         folder::serat_dir(&dir).map_err(|e| failed(e.to_string()))?;
+        // It is there from now on; a look that fails changes nothing about this write.
+        let _ = self.look_for_serat();
         self.replace_guarded(&dir.join(file), label, update, |_| {})
             .map(|_| ())
     }

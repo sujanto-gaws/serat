@@ -156,6 +156,42 @@ fn an_open_refused_under_the_lock_touches_no_index_file() {
     outdate(&index_dir);
     let files = || FILES.map(|name| std::fs::read(index_dir.join(name)).ok());
     let before = files();
+    // Yes before the lock, no under it.
+    let asked = std::cell::Cell::new(0);
+    let refused = crate::open_or_rebuild_confirmed(
+        root.path(),
+        &index_dir,
+        &WHOLE,
+        &NoParser,
+        &|_| {},
+        None,
+        &crate::OpenAsks {
+            confirm: &|| {
+                asked.set(asked.get() + 1);
+                if asked.get() == 1 {
+                    return Ok(());
+                }
+                Err(serat_core::IndexError::Io {
+                    message: "another folder".to_owned(),
+                })
+            },
+            closing: &|| false,
+        },
+    );
+    assert!(
+        matches!(&refused, Err(serat_core::IndexError::Io { message }) if message == "another folder"),
+        "{:?}",
+        refused.err()
+    );
+    assert_eq!(files(), before);
+    assert_released(root.path(), &index_dir);
+}
+
+// Task #399: taking the lock makes `.serat/`, so the first question comes before it.
+#[test]
+fn an_open_refused_before_the_lock_makes_nothing() {
+    let root = tempfile::tempdir().expect("temp");
+    let index_dir = root.path().join(".serat");
     let refused = crate::open_or_rebuild_confirmed(
         root.path(),
         &index_dir,
@@ -172,13 +208,8 @@ fn an_open_refused_under_the_lock_touches_no_index_file() {
             closing: &|| false,
         },
     );
-    assert!(
-        matches!(&refused, Err(serat_core::IndexError::Io { message }) if message == "another folder"),
-        "{:?}",
-        refused.err()
-    );
-    assert_eq!(files(), before);
-    assert_released(root.path(), &index_dir);
+    assert!(refused.is_err());
+    assert!(!index_dir.exists(), "made before the question");
 }
 
 #[test]

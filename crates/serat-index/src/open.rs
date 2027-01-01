@@ -171,7 +171,8 @@ pub fn open_or_rebuild_observed(
 
 /// What [`open_or_rebuild_confirmed`] asks its caller while it works.
 pub struct OpenAsks<'a> {
-    /// Asked once the writer lock is held: whether the folder is still the one meant.
+    /// Whether the folder is still the one meant. At an open it is asked before the
+    /// writer lock is taken, which makes `.serat/`, and again once it is held.
     pub confirm: &'a dyn Fn() -> Result<(), IndexError>,
     /// Asked every 50 ms, and only while a rebuild waits for a held batch: `true` ends
     /// the wait with the batch's error (#423).
@@ -184,8 +185,9 @@ impl std::fmt::Debug for OpenAsks<'_> {
     }
 }
 
-/// As [`open_or_rebuild_observed`], asking `asks.confirm` once the writer lock is held and
-/// before any index file is opened or removed (task #394). The wait for the lock can be
+/// As [`open_or_rebuild_observed`], asking `asks.confirm` before the writer lock is taken,
+/// so that at a no nothing is made, and again once it is held, before any index file is
+/// opened or removed (tasks #394, #399). The wait for the lock can be
 /// long, and the folder at the path need not be the one it was when the wait began.
 ///
 /// # Errors
@@ -201,6 +203,9 @@ pub fn open_or_rebuild_confirmed(
     asks: &OpenAsks<'_>,
 ) -> Result<(IndexHandle, Option<RebuildReport>), IndexError> {
     on_status(IndexStatus::Opening);
+
+    // Task #399: the lock makes `.serat/`, which the question under it would then find.
+    (asks.confirm)()?;
 
     // Task #154: one writer per vault across processes. Taken before the check, the
     // rebuild and the handle open, and kept by the handle. A holder elsewhere means

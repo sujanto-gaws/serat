@@ -45,11 +45,20 @@ struct State {
     /// An attempt failed in the right folder and none has succeeded since: there is
     /// only one proof, so Serat cannot tell and asks only for a folder.
     one_proof: bool,
+    /// The identity of the folder the user accepted last, which then counts in place
+    /// of the opening's.
+    replaced: Option<Option<FileIdentity>>,
+    /// How many folders the user has accepted: what began before the last one counts
+    /// for nothing.
+    acceptances: u32,
     /// `.serat/` has been seen in the folder in this session: an absence in a folder
     /// without it is then no witness (architecture §3.4).
     had_serat: bool,
     /// A save went through since the token's thread last looked.
     saved: bool,
+    /// The look for `.serat/` fails: nothing on Linux makes it, for root.
+    #[cfg(test)]
+    look_fails: bool,
 }
 
 impl Proofs {
@@ -70,7 +79,7 @@ impl Proofs {
 
 /// What a folder was recognised by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum By {
+pub(crate) enum By {
     /// The identity or the token.
     Proof,
     /// Being a folder, which is all there is to ask with one proof or none.
@@ -194,20 +203,46 @@ impl Vault {
         }
     }
 
-    /// The check before Serat says that something is not there: a "not found", or the
-    /// end of a walk. An empty mount point is a folder too, so where being a folder is
-    /// all there is to ask, it must also hold `.serat/` if this vault has had one in
-    /// this session (architecture §3.4, *An absence needs a witness*).
-    pub(crate) fn check_folder_for_absence(&self, label: &str) -> Result<(), VaultError> {
+    /// The check before Serat says that something is not there (a "not found", the
+    /// start and the end of a walk), and before anything makes `.serat/` or a folder
+    /// under it. An empty mount point is a folder too, so where being a folder is all
+    /// there is to ask, it must also hold `.serat/` if this vault has had one in this
+    /// session (architecture §3.4, rule 1).
+    ///
+    /// # Errors
+    ///
+    /// As [`Vault::check_folder`], and [`VaultError::VaultFolder`] for a folder without
+    /// the `.serat/` it has had. At any error, make nothing.
+    pub fn check_folder_and_witness(&self, label: &str) -> Result<(), VaultError> {
         if self.recognised(label)? == By::Proof {
             return Ok(());
         }
-        match self.look_for_serat() {
-            Ok(false) if self.proofs.lock().had_serat => Err(VaultError::VaultFolder {
+        match self.unwitnessed(label, self.serat_there())? {
+            Some(problem) => Err(VaultError::VaultFolder {
                 path: label.to_owned(),
-                problem: FolderProblem::NotRecognised,
+                problem,
             }),
-            Ok(_) => Ok(()),
+            None => Ok(()),
+        }
+    }
+
+    /// What is wrong with a folder that was recognised by being a folder, given the
+    /// look for its `.serat/`.
+    fn unwitnessed(
+        &self,
+        label: &str,
+        there: io::Result<bool>,
+    ) -> Result<Option<FolderProblem>, VaultError> {
+        match there {
+            Ok(true) => {
+                self.proofs.lock().had_serat = true;
+                Ok(None)
+            }
+            Ok(false) => Ok(self
+                .proofs
+                .lock()
+                .had_serat
+                .then_some(FolderProblem::NotRecognised)),
             Err(err) => Err(VaultError::Io {
                 path: label.to_owned(),
                 message: err.to_string(),
@@ -215,30 +250,116 @@ impl Vault {
         }
     }
 
-    /// Whether the folder holds `.serat/` as a real folder, remembering that it did.
-    pub(crate) fn look_for_serat(&self) -> io::Result<bool> {
-        let found = match fs::symlink_metadata(self.root.join(SERAT_DIR)) {
-            Ok(meta) => meta.is_dir(),
-            Err(err) if not_there(&err) => false,
-            Err(err) => return Err(err),
+    /// Whether the folder holds `.serat/` as a real folder.
+    fn serat_there(&self) -> io::Result<bool> {
+        let looked = fs::symlink_metadata(self.root.join(SERAT_DIR));
+        #[cfg(test)]
+        let looked = if self.proofs.lock().look_fails {
+            Err(ErrorKind::PermissionDenied.into())
+        } else {
+            looked
         };
+        match looked {
+            Ok(meta) => Ok(meta.is_dir()),
+            Err(err) if not_there(&err) => Ok(false),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// [`Vault::serat_there`], remembering that it was: for a folder that has just been
+    /// recognised.
+    pub(crate) fn look_for_serat(&self) -> io::Result<bool> {
+        let found = self.serat_there()?;
         if found {
             self.proofs.lock().had_serat = true;
         }
         Ok(found)
     }
 
+    /// The user says that the folder at the path is the vault (architecture §3.4,
+    /// rule 6): the folder of identity `seen`, which they were shown, and no other. The
+    /// vault then stands as after a fresh opening of it: that identity counts, also for
+    /// [`Vault::identity`], the opening's, every later one and the old token count no
+    /// more, and it has had no `.serat/` until a look finds one. Wake the token's
+    /// thread afterwards.
+    ///
+    /// # Errors
+    ///
+    /// [`VaultError::VaultFolder`] if there is no folder or it is another one;
+    /// [`VaultError::Io`] if it cannot be looked at. Nothing has changed then.
+    pub fn accept_folder(&self, seen: Option<FileIdentity>) -> Result<(), VaultError> {
+        self.accept_folder_with(seen, || {})
+    }
+
+    /// [`Vault::accept_folder`] with a hook between its two reads of the identity.
+    pub(crate) fn accept_folder_with(
+        &self,
+        seen: Option<FileIdentity>,
+        between: impl FnOnce(),
+    ) -> Result<(), VaultError> {
+        self.is_the_folder(seen)?;
+        between();
+        self.is_the_folder(seen)?;
+        let mut state = self.proofs.lock();
+        *state = State {
+            replaced: Some(seen),
+            acceptances: state.acceptances + 1,
+            saved: state.saved,
+            ..State::default()
+        };
+        Ok(())
+    }
+
+    /// A folder is at the path and its identity is `seen`.
+    fn is_the_folder(&self, seen: Option<FileIdentity>) -> Result<(), VaultError> {
+        let no = |problem| VaultError::VaultFolder {
+            path: String::new(),
+            problem,
+        };
+        let failed = |err: io::Error| VaultError::Io {
+            path: String::new(),
+            message: err.to_string(),
+        };
+        let is = match FileIdentity::look(&self.root) {
+            Ok(is) => Some(is),
+            Err(err) if not_there(&err) => return Err(no(FolderProblem::Missing)),
+            // A folder that never has an identity to give is accepted without one.
+            Err(_) if seen.is_none() && self.root.is_dir() => None,
+            Err(err) => return Err(failed(err)),
+        };
+        if is == seen {
+            Ok(())
+        } else {
+            Err(no(FolderProblem::NotRecognised))
+        }
+    }
+
+    /// The identity that counts without a token: the opening's, or that of the folder
+    /// the user has accepted since.
+    pub(crate) fn opening(&self) -> Option<FileIdentity> {
+        self.proofs.lock().replaced.unwrap_or(self.identity)
+    }
+
     /// The check's table. `Ok(None)` is a folder with neither proof; an error is a
     /// folder that is missing or cannot be looked at.
     fn recognise_folder(&self) -> io::Result<Option<By>> {
-        if self.identity.is_none() {
+        self.recognise_folder_with(|| {})
+    }
+
+    /// [`Vault::recognise_folder`] with a hook between the read of the identity and the
+    /// look for the token.
+    pub(crate) fn recognise_folder_with(&self, between: impl FnOnce()) -> io::Result<Option<By>> {
+        if self.opening().is_none() {
             return if fs::metadata(&self.root)?.is_dir() {
                 Ok(Some(By::FolderAlone))
             } else {
                 Err(ErrorKind::NotFound.into())
             };
         }
-        self.judge(FileIdentity::look(&self.root), || self.look_for_token())
+        self.judge(FileIdentity::look(&self.root), || {
+            between();
+            self.look_for_token()
+        })
     }
 
     /// The table over an identity that was read; `token` is asked only if the
@@ -248,12 +369,12 @@ impl Vault {
         seen: io::Result<FileIdentity>,
         token: impl FnOnce() -> io::Result<bool>,
     ) -> io::Result<Option<By>> {
-        if matches!(seen, Ok(seen) if Some(seen) == self.identity) {
+        if matches!(seen, Ok(seen) if Some(seen) == self.opening()) {
             return Ok(Some(By::Proof));
         }
-        let (accepted, one_proof) = {
+        let (accepted, one_proof, acceptances) = {
             let state = self.proofs.lock();
-            (state.accepted, state.one_proof)
+            (state.accepted, state.one_proof, state.acceptances)
         };
         if matches!(seen, Ok(seen) if Some(seen) == accepted) {
             return Ok(Some(By::Proof));
@@ -266,8 +387,15 @@ impl Vault {
         let mut failed = None;
         match token() {
             Ok(true) => {
-                if let Ok(seen) = seen {
-                    self.proofs.lock().accepted = Some(seen);
+                // Read again: a drive that returned between the two looks has the
+                // token, and `seen` is the identity of what stood in its place.
+                if let Ok(seen) = seen
+                    && matches!(FileIdentity::look(&self.root), Ok(now) if now == seen)
+                {
+                    let mut state = self.proofs.lock();
+                    if state.acceptances == acceptances {
+                        state.accepted = Some(seen);
+                    }
                 }
                 return Ok(Some(By::Proof));
             }
@@ -302,6 +430,9 @@ impl Vault {
     /// alone would do. It writes nothing and holds no lock while it looks, so a thread
     /// that hangs on a dead drive holds nothing else up.
     ///
+    /// Two swaps within one look, away and back between the two reads of the identity,
+    /// can still fool it. A drive that is pulled out and put back does not do that.
+    ///
     /// # Errors
     ///
     /// [`VaultError::Io`] if nothing can be concluded: the folder could not be looked
@@ -325,16 +456,18 @@ impl Vault {
             identity: None,
             token: TokenLook::NotFound,
         };
-        if self.identity.is_none() {
-            // One proof at most: no token is written without an identity.
-            let problem = match self.check_folder("") {
-                Ok(()) => None,
+        if self.opening().is_none() {
+            // One proof at most: no token is written without an identity. One look
+            // gives both answers; the check is asked only when it gives none.
+            let identity = FileIdentity::look(&self.root).ok();
+            let problem = match identity.map_or_else(|| self.check_folder(""), |_| Ok(())) {
+                Ok(()) => self.unwitnessed("", self.serat_there())?,
                 Err(VaultError::VaultFolder { problem, .. }) => Some(problem),
                 Err(err) => return Err(err),
             };
             return Ok(FolderAnswer {
                 problem,
-                identity: FileIdentity::of_dir(&self.root),
+                identity,
                 token: TokenLook::NotFound,
             });
         }
@@ -344,6 +477,8 @@ impl Vault {
             Err(err) => return Err(failed(err.to_string())),
         };
         let mut found = self.look_for_token();
+        // Between the two reads too: both answers are of one folder.
+        let serat = self.serat_there();
         hook(&mut found);
         let after = FileIdentity::look(&self.root).map_err(|err| failed(err.to_string()))?;
         if after != before {
@@ -357,7 +492,13 @@ impl Vault {
             Err(_) => TokenLook::CouldNotLook,
         };
         let problem = match self.judge(Ok(before), || found) {
-            Ok(Some(_)) => None,
+            Ok(Some(By::Proof)) => {
+                if matches!(serat, Ok(true)) {
+                    self.proofs.lock().had_serat = true;
+                }
+                None
+            }
+            Ok(Some(By::FolderAlone)) => self.unwitnessed("", serat)?,
             Ok(None) => Some(FolderProblem::NotRecognised),
             Err(err) => return Err(failed(err.to_string())),
         };
@@ -383,13 +524,18 @@ impl Vault {
         result: Result<T, VaultError>,
     ) -> Result<T, VaultError> {
         if let Err(VaultError::NotFound { path }) = &result {
-            self.check_folder_for_absence(path)?;
+            self.check_folder_and_witness(path)?;
         }
         result
     }
 
     fn token_path(&self, name: &str) -> PathBuf {
         self.root.join(SERAT_DIR).join(name)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_a_failing_look_for_serat(&self) {
+        self.proofs.lock().look_fails = true;
     }
 
     /// The state after an attempt at the token failed in the right folder.
@@ -418,7 +564,7 @@ impl Vault {
         let stop = Arc::clone(&keeper.stop);
         let vault = self.clone();
         // Without an identity there is nothing a token could be checked against.
-        let thread = self.identity.is_some().then(|| {
+        let thread = self.opening().is_some().then(|| {
             std::thread::Builder::new()
                 .name("serat-folder-token".to_owned())
                 .spawn(move || vault.keep_token(&stop, retry_after, &hook))
@@ -474,19 +620,20 @@ impl Vault {
     /// Whether the folder's identity is one that counts.
     fn counts(&self, seen: &io::Result<FileIdentity>) -> Option<FileIdentity> {
         let seen = *seen.as_ref().ok()?;
-        (Some(seen) == self.identity || Some(seen) == self.proofs.lock().accepted).then_some(seen)
+        (Some(seen) == self.opening() || Some(seen) == self.proofs.lock().accepted).then_some(seen)
     }
 
     /// One attempt at a new token. It counts only if the folder had the identity
     /// before and after, and the file was seen on both sides of the second look.
     fn attempt_token(&self, stop: &Stop, hook: &dyn Fn(Step)) {
+        let began = self.proofs.lock().acceptances;
         let Some(before) = self.counts(&FileIdentity::look(&self.root)) else {
             return;
         };
         // A new name each time: what a failed attempt left behind vouches for nothing.
         let name = format!("{PREFIX}{:016x}{:016x}", random(), random());
         let path = self.token_path(&name);
-        let written = self.write_token(stop, hook, &path);
+        let written = self.write_token(stop, hook, &path, began);
         // A write that failed in the right folder says something about the vault. A
         // file or a folder that is not where it was put says only that it moved.
         let cannot_write = written
@@ -495,8 +642,14 @@ impl Vault {
         match written.and_then(|()| self.see_token(stop, hook, before, &path)) {
             Ok(()) => {
                 let mut state = self.proofs.lock();
-                state.token = Some(name);
-                state.one_proof = false;
+                // A folder was accepted meanwhile: this one was written for another.
+                if state.acceptances == began {
+                    state.token = Some(name);
+                    state.one_proof = false;
+                } else {
+                    drop(state);
+                    let _ = fs::remove_file(&path);
+                }
             }
             Err(_) => {
                 let _ = fs::remove_file(&path);
@@ -504,18 +657,26 @@ impl Vault {
                     && !stop.is_set()
                     && self.counts(&FileIdentity::look(&self.root)).is_some()
                 {
-                    self.proofs.lock().one_proof = true;
+                    let mut state = self.proofs.lock();
+                    state.one_proof |= state.acceptances == began;
                 }
             }
         }
     }
 
-    fn write_token(&self, stop: &Stop, hook: &dyn Fn(Step), path: &Path) -> io::Result<()> {
+    fn write_token(
+        &self,
+        stop: &Stop,
+        hook: &dyn Fn(Step),
+        path: &Path,
+        began: u32,
+    ) -> io::Result<()> {
         let dir = self.root.join(SERAT_DIR);
         stop.at(Step::Directory, hook)?;
         let made = serat_dir(&dir)?;
         if self.counts(&FileIdentity::look(&self.root)).is_some() {
-            self.proofs.lock().had_serat = true;
+            let mut state = self.proofs.lock();
+            state.had_serat |= state.acceptances == began;
         }
         stop.at(Step::File, hook)?;
         // Flushed, with its folders: a drive pulled out early is the case it is for.

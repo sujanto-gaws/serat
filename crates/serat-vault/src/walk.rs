@@ -100,6 +100,8 @@ fn scan(vault: &Vault, start: PathBuf, start_rel: &str) -> Result<Vec<SourceEntr
 
         for entry in listing {
             let Ok(entry) = entry else {
+                // No test here or at the stat below: on Linux neither can be made to
+                // fail for an entry of a folder that was just opened.
                 vault.part_unread()?;
                 continue;
             };
