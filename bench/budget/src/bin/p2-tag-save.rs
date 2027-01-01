@@ -435,6 +435,8 @@ fn paired(
     work: &Path,
     build: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<[Arm; 2], String> {
+    // The index makes its own folder and nothing above it (#443).
+    std::fs::create_dir_all(work).map_err(text)?;
     let dirs: [PathBuf; 2] = [work.join("without"), work.join("with")];
     build(&dirs[1])?;
     let copy = index_path(&dirs[0]);

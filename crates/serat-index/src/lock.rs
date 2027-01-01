@@ -65,6 +65,25 @@ impl Drop for IndexLock {
     }
 }
 
+/// Make `.serat/`, and nothing above it (task #443; FR-VLT-04, NFR-REL-01). A vault
+/// folder that is not there is a drive that has gone: made again on the disk below, it
+/// would be taken for the vault. "Already there" is no error.
+///
+/// # Errors
+///
+/// [`IndexError::Io`], an index that cannot be had rather than a damaged one.
+pub(crate) fn create_index_dir(index_dir: &Path) -> Result<(), IndexError> {
+    match std::fs::create_dir(index_dir) {
+        Ok(()) => Ok(()),
+        // Whatever the answer: some network drives say something else than "already
+        // exists". The root cannot have been made by this.
+        Err(_) if index_dir.is_dir() => Ok(()),
+        Err(err) => Err(IndexError::Io {
+            message: format!("could not create {}: {err}", index_dir.display()),
+        }),
+    }
+}
+
 impl IndexLock {
     /// Take the lock for `index_dir`, creating the directory and the lock file.
     ///
@@ -81,7 +100,7 @@ impl IndexLock {
                 path.display()
             ),
         };
-        std::fs::create_dir_all(index_dir).map_err(|err| io("create the directory of", &err))?;
+        create_index_dir(index_dir)?;
         let file = OpenOptions::new()
             .read(true)
             .write(true)

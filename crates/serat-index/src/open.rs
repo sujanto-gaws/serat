@@ -162,17 +162,35 @@ pub fn open_or_rebuild_observed(
         parser,
         on_status,
         commit_observer,
-        &locked,
+        &OpenAsks {
+            confirm: &locked,
+            closing: &|| false,
+        },
     )
 }
 
-/// As [`open_or_rebuild_observed`], asking `confirm` once the writer lock is held and
+/// What [`open_or_rebuild_confirmed`] asks its caller while it works.
+pub struct OpenAsks<'a> {
+    /// Asked once the writer lock is held: whether the folder is still the one meant.
+    pub confirm: &'a dyn Fn() -> Result<(), IndexError>,
+    /// Asked every 50 ms, and only while a rebuild waits for a held batch: `true` ends
+    /// the wait with the batch's error (#423).
+    pub closing: &'a dyn Fn() -> bool,
+}
+
+impl std::fmt::Debug for OpenAsks<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("OpenAsks(..)")
+    }
+}
+
+/// As [`open_or_rebuild_observed`], asking `asks.confirm` once the writer lock is held and
 /// before any index file is opened or removed (task #394). The wait for the lock can be
 /// long, and the folder at the path need not be the one it was when the wait began.
 ///
 /// # Errors
 ///
-/// As [`open_or_rebuild`]; and `confirm`'s error, with the lock released again.
+/// As [`open_or_rebuild`]; and `asks.confirm`'s error, with the lock released again.
 pub fn open_or_rebuild_confirmed(
     vault_root: &Path,
     index_dir: &Path,
@@ -180,7 +198,7 @@ pub fn open_or_rebuild_confirmed(
     parser: &dyn NoteParser,
     on_status: &dyn Fn(IndexStatus),
     commit_observer: Option<CommitObserver>,
-    confirm: &dyn Fn() -> Result<(), IndexError>,
+    asks: &OpenAsks<'_>,
 ) -> Result<(IndexHandle, Option<RebuildReport>), IndexError> {
     on_status(IndexStatus::Opening);
 
@@ -195,7 +213,7 @@ pub fn open_or_rebuild_confirmed(
         }
     };
 
-    confirm()?;
+    (asks.confirm)()?;
 
     let path = rebuild::index_path(index_dir);
     // The resolved directory, not the bytes of the argument. `serat-app` reaches this
@@ -232,13 +250,16 @@ pub fn open_or_rebuild_confirmed(
     let db = crate::index_path(index_dir);
     let rebuilt = crate::in_use::Removal::take(&db, crate::in_use::LIMIT).and_then(|removal| {
         rebuild::rebuild_locked(
-            source,
-            parser,
-            vault_root,
-            index_dir,
-            DEFAULT_QUEUE_DEPTH,
+            &rebuild::Build {
+                source,
+                parser,
+                vault_root,
+                index_dir,
+                queue_depth: DEFAULT_QUEUE_DEPTH,
+            },
             &lock,
             removal,
+            asks.closing,
         )
     });
     match rebuilt {
