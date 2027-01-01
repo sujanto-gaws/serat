@@ -2622,8 +2622,7 @@ Capitals do not count (`fold_case`), and each path is tried with `.md` added too
 | Outside, on the web: the address starts with `//`, `http:` or `https:`, capitals or not | `[web image, never downloaded: …]` |
 | Outside, any other scheme: `data:`, `file:`, `serat-asset:`, a drive letter | `[image not shown, not a file of this vault: …]` |
 | Not outside, but no such file, a way out of the vault, an empty address, a file that is no image, or a picture that fails to load | `[image not loaded: …]` |
-| Not outside, and not answered yet | the alt text, without a mark |
-| Before the index is `Ready` | as for `![[picture.png]]`: the tree knows no attachments, so `[image not loaded: …]`; the picture comes when the index is ready |
+| Not outside, and no final answer: not answered yet, or answered from the tree (`via: Tree`) with no path, as before the index is `Ready`, since the tree knows no attachments | `…` alone, without a mark, as for `![[picture.png]]`; the picture or the mark comes with the final answer |
 | The selection touches one of its lines (live preview) | the source |
 | In a table or callout of the live preview | as written (FR-EDT-02, the owner's open question) |
 
