@@ -15,6 +15,7 @@ import type { SyntaxNode } from "@lezer/common";
 import { addressTooltip, readAddress } from "@/editor/address";
 
 import { destinationNode, inInlineLabel } from "@/editor/linkDestination";
+import { destination } from "@/editor/markdownText";
 import { linkNodeAt } from "@/editor/links";
 import { linkKey, parseLinkInner } from "@/editor/linkState";
 import { selectedLineNumbers } from "@/editor/reveal";
@@ -123,9 +124,6 @@ interface TextLink {
   ref: LinkRef;
 }
 
-/** The destination written in a `URL` node: without backslash escapes, `&amp;` read. */
-export const destination = (text: string): string => text.replace(/\\([!-/:-@[-`{-~])/g, "$1").replace(/&amp;/g, "&");
-
 /** The Markdown link or address a node is, or is in. An image is none. */
 function urlLink(state: EditorState, start: SyntaxNode): TextLink | null {
   for (let node: SyntaxNode | null = start; node; node = node.parent) {
@@ -156,8 +154,22 @@ export function linkAt(state: EditorState, pos: number): TextLink | null {
 
 const LINK_CLASSES = ".serat-wikilink, .serat-link-resolved, .serat-link-unresolved, .serat-md-link, .serat-url, .serat-marker";
 
+/** The Markdown link that the picture written at `pos` is part of (#459): the highlighting does not reach a
+ * widget, and a link that only stands beside it is another. */
+function linkAround(state: EditorState, pos: number): TextLink | null {
+  for (let node: SyntaxNode | null = syntaxTree(state).resolveInner(pos, 1); node; node = node.parent) {
+    if (node.name === "Image" || node.name === "SeratEmbed") return node.parent && urlLink(state, node.parent);
+  }
+  return null;
+}
+
 /** The link the pointer is on, read from what is highlighted as one: past a line's end is no link. */
 function linkUnder(view: EditorView, target: EventTarget | null): (TextLink & { element: Element }) | null {
+  const picture = target instanceof Element ? target.closest(".serat-picture") : null;
+  if (picture && view.contentDOM.contains(picture)) {
+    const link = linkAround(view.state, view.posAtDOM(picture));
+    return link && { element: picture, ...link };
+  }
   const element = target instanceof Element ? target.closest(LINK_CLASSES) : null;
   if (!element || !view.contentDOM.contains(element)) return null;
   const link = linkAt(view.state, view.posAtDOM(element));

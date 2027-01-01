@@ -262,7 +262,7 @@ describe("the tree context menu", () => {
     const open = await mountTree(vi.fn().mockResolvedValue(null), { openPath: "Untitled.md" });
     await open.wrapper.get('[data-path="pic.png"]').trigger("contextmenu", { clientX: 1, clientY: 1 });
     await open.wrapper.get('[role="menu"]').trigger("keydown", { key: "Enter" });
-    expect(open.wrapper.emitted("insert-link")?.[0][0]).toEqual({ path: "pic.png", text: "![[pic.png]]" });
+    expect(open.wrapper.emitted("insert-link")?.[0][0]).toEqual({ path: "pic.png", note: false });
     open.wrapper.unmount();
   });
 

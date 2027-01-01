@@ -78,7 +78,7 @@ export function harness(overrides: Partial<EditorIpcAdapter> = {}) {
   const api = wrapper.vm as unknown as {
     loadNote(t: string, p: string, h: string): Promise<boolean>;
     getText(): string;
-    insertAtCursor(t: string): boolean;
+    insertLink(file: { path: string; note: boolean }): Promise<string | false | null>;
     switchRefusal(): { path: string; cause: string } | null;
     unsafeToClose(): Promise<{ path: string; cause: string } | null>;
   };

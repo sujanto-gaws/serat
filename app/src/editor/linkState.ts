@@ -28,6 +28,9 @@ export function innerOfLinkNode(nodeText: string): string | null {
 /** Results arriving from `resolve_links`; merged into the state field. */
 export const setResolutions = StateEffect.define<LinkResolution[]>();
 
+/** The same for the addresses of pictures (#459), each answer's `target` the address as it was sent. */
+export const setAddresses = StateEffect.define<LinkResolution[]>();
+
 /** Asks the links plugin to rebuild its decorations (cache invalidated, viewport rescan). */
 export const refreshLinks = StateEffect.define<null>();
 
@@ -45,7 +48,31 @@ export const resolutionsField = StateField.define<ReadonlyMap<string, LinkResolu
   },
 });
 
+/** What the addresses of `![alt](address)` name, by the address as it is: not trimmed, not folded, and apart from
+ * the wikilinks' keys, since `[[b.png]]` and `(b.png)` can differ. */
+export const addressesField = StateField.define<ReadonlyMap<string, LinkResolution>>({
+  create: () => new Map(),
+  update(value, tr) {
+    let next: Map<string, LinkResolution> | null = null;
+    for (const effect of tr.effects) {
+      if (effect.is(setAddresses)) {
+        next ??= new Map(value);
+        for (const resolution of effect.value) next.set(resolution.target, resolution);
+      }
+    }
+    return next ?? value;
+  },
+});
+
+/**
+ * The path a lookup gives an embedded file or a picture: null says that the index has none, so its mark stands;
+ * undefined that this is not known yet, so its text stays. An answer is final when it names a file or the index
+ * gave it: before the index is ready (`via: "tree"`) the answer knows notes only (editor.md, "Before the answer").
+ */
+export const picturePath = (answer: LinkResolution | undefined): string | null | undefined =>
+  answer?.path ?? (answer && answer.via !== "tree" ? null : undefined);
+
 /** Whether any transaction in `tr` carried a resolution update. */
 export function hasResolutionEffect(effects: readonly StateEffect<unknown>[]): boolean {
-  return effects.some((e) => e.is(setResolutions));
+  return effects.some((e) => e.is(setResolutions) || e.is(setAddresses));
 }

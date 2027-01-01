@@ -54,10 +54,14 @@ import type { ClosingCancelled } from "@/ipc/generated/ClosingCancelled";
 import type { NotSavedCause } from "@/save/switchRefusalText";
 import type { ExternalChange } from "@/ipc/generated/ExternalChange";
 import { LinkResolver } from "@/editor/linkResolver";
-import { linkExtensions } from "@/editor/links";
-import { linkKey, parseLinkInner, refreshLinks } from "@/editor/linkState";
-import type { LinkResolution } from "@/ipc/generated/LinkResolution";
 import { followExtensions, installDoubleClickGuard, linkAt, setArrival, type FollowHost, type LinkRef } from "@/editor/follow";
+import { choiceActivity, watchChoice } from "@/editor/linkChoice";
+import { reachOf } from "@/editor/linkReach";
+import { changedLine, refusalLine } from "@/editor/linkRefusal";
+import { linkExtensions } from "@/editor/links";
+import { FILE_DRAG, linkMarkup, linkName, writeLink, type LinkFile } from "@/editor/linkText";
+import { linkKey, parseLinkInner, refreshLinks, picturePath } from "@/editor/linkState";
+import type { LinkResolution } from "@/ipc/generated/LinkResolution";
 import { focusQueryResult, queryHost, type QueryHost } from "@/editor/queryBlock";
 import { chordMatches } from "@/editor/commands";
 import { QueryRunner } from "@/editor/queryRunner";
@@ -99,6 +103,8 @@ const props = withDefaults(
      * compared. Captured per buffer at `loadNote`, so an `app://closing` for the OLD
      * vault of a switch still reaches the buffer that belongs to it (architecture 3.1.1 item 6.7). */
     vaultId?: string | null;
+    /** Whether the host shows something over the note: a link asked for is then not written (#436). */
+    covered?: () => boolean;
     /** `false` = no vault open (after a failed open): every event is dropped, whatever its id. */
     vaultOpen?: boolean;
     /** The app-wide command registry (architecture.md §9.3). The editor adds its commands to
@@ -107,7 +113,7 @@ const props = withDefaults(
     /** Moves with every open the host starts, finished or not: a link's answer from before it is dropped. */
     openGeneration?: () => number;
   }>(),
-  { livePreview: true, dark: false, vaultId: null, vaultOpen: true, ipc: () => defaultEditorIpc, linkIpc: () => defaultLinkIpc, queryIpc: () => defaultQueryIpc },
+  { livePreview: true, dark: false, vaultId: null, covered: () => false, vaultOpen: true, ipc: () => defaultEditorIpc, linkIpc: () => defaultLinkIpc, queryIpc: () => defaultQueryIpc },
 );
 
 const emit = defineEmits<{
@@ -118,6 +124,10 @@ const emit = defineEmits<{
   "toggle-live-preview": [];
   /** Whether the open note is shown whole as plain text (#398); `opening` counts the notes shown. */
   "plain-text": [{ shown: boolean; opening: number }];
+  /** A line for the status strip. */
+  say: [message: string];
+  /** A file row of the tree was dropped on the note; the caret is where it was dropped. */
+  "drop-file": [file: LinkFile];
   /** A Markdown link or address was followed, as written: the host says what it is and opens it, or not. */
   "external-link-click": [url: string];
   /** A web link in a widget or the preview gained (its address) or lost (null) the keyboard. */
@@ -854,6 +864,8 @@ watch(
     // fallback can only fill an empty id at launch and never after an announcement), so this can no
     // longer tag a B buffer with A's id (#91; #80's switch UI builds on it).
     if (id && buffer && bufferVaultId === null) bufferVaultId = id;
+    indexReady = false;
+    forgetResolutions(); // the other vault's answers are not this one's (#436)
   },
 );
 
@@ -862,6 +874,11 @@ let closingAttempt = 0;
 let cancelledAttempt = 0;
 /** What the check of the newest attempt found, for the message of a refused switch. */
 let closingCheck: { attempt: number; cause: NotSavedCause | null } | null = null;
+/** Drops every cached link answer and has the links on screen asked again. */
+function forgetResolutions(): void {
+  resolver.invalidate();
+  view?.dispatch({ effects: refreshLinks.of(null) });
+}
 
 /** Why the open note is not safely on disk, or `null` when it is. */
 function notSavedCause(): NotSavedCause | null {
@@ -982,28 +999,45 @@ const embeds: EmbedHost | null = getActivePinia()
 const MAX_LINK_TARGETS = 1000;
 /** The split preview asks for its files one by one: those of one turn go in one `resolve_links` call, else a note
  * with 200 files it does not find sends 200 at every index change (#452). */
-let asking: { source: string; targets: string[]; answers: Promise<Map<string, LinkResolution>> } | null = null;
-function resolveTogether(source: string, target: string): Promise<LinkResolution | undefined> {
-  // A full call begins another: the backend answers the first 1,000 targets only (`MAX_LINK_TARGETS`).
-  if (asking?.source !== source || asking.targets.length >= MAX_LINK_TARGETS) {
-    const targets: string[] = [];
-    const answers = Promise.resolve().then(async () => {
-      if (asking?.targets === targets) asking = null;
-      return new Map((await resolver.resolve(source, targets)).map((a) => [linkKey(a.target), a]));
-    });
-    asking = { source, targets, answers };
-  }
-  asking.targets.push(target);
-  return asking.answers.then((answers) => answers.get(linkKey(target)));
+interface Turn {
+  source: string;
+  targets: string[];
+  addresses: string[];
+  answers: Promise<{ links: Map<string, LinkResolution>; pictures: Map<string, LinkResolution> }>;
+}
+let asking: Turn | null = null;
+function thisTurn(source: string): Turn {
+  // A full call begins another: the backend answers the first 1,000 of targets and addresses together
+  // (`MAX_LINK_TARGETS`).
+  if (asking?.source === source && asking.targets.length + asking.addresses.length < MAX_LINK_TARGETS) return asking;
+  const targets: string[] = [];
+  const addresses: string[] = [];
+  const answers = Promise.resolve().then(async () => {
+    if (asking?.targets === targets) asking = null;
+    const { links, pictures } = await resolver.resolveBoth(source, targets, addresses);
+    return {
+      links: new Map(links.map((a) => [linkKey(a.target), a])),
+      pictures: new Map(pictures.map((a) => [a.target, a])),
+    };
+  });
+  return (asking = { source, targets, addresses, answers });
 }
 const previewEmbeds: PreviewEmbeds | undefined = embeds
   ? {
       host: embeds,
       resolve: async (target) => {
         const source = buffer?.path;
-        const answer = source ? await resolveTogether(source, target) : undefined;
-        // Before the index is ready the answer knows notes only (`via: "tree"`): no file is not yet an answer.
-        return answer?.path ?? (answer && answer.via !== "tree" ? null : undefined);
+        if (!source) return undefined;
+        const turn = thisTurn(source);
+        turn.targets.push(target);
+        return picturePath((await turn.answers).links.get(linkKey(target)));
+      },
+      picture: async (address) => {
+        const source = buffer?.path;
+        if (!source) return undefined;
+        const turn = thisTurn(source);
+        turn.addresses.push(address);
+        return picturePath((await turn.answers).pictures.get(address));
       },
     }
   : undefined;
@@ -1258,10 +1292,21 @@ function buildExtensions(livePreview: boolean, plain = false): Extension[] {
     revealCompartment.of(livePreview && !plain ? liveExtensions : []),
     modeCompartment.of(modeClass(livePreview ? "live" : "source")),
     ...typographyExtensions(),
-    parsed(linkExtensions({ ipc: props.linkIpc, resolver, getSourcePath: () => buffer?.path ?? null })),
+    parsed(
+      linkExtensions({
+        ipc: props.linkIpc,
+        resolver,
+        getSourcePath: () => buffer?.path ?? null,
+        say: (m) => emit("say", m),
+        covered,
+      }),
+    ),
+    // In a plain note too, which has no links: *Insert link* still writes, and watches for what is done meanwhile.
+    choiceActivity,
     // Kept in a plain note: it holds the arrival mark, and with no tree there is no link to find.
     ...followExtensions(followHostForEditor),
     repeats,
+    fileDrop,
     keymapCompartment.of(buildEditorExtensions(registry)),
     EditorView.lineWrapping,
     ...editorScrollExtensions(), // NFR-PRF-02: CM owns the scroll; see codemirrorSetup.ts
@@ -1319,12 +1364,12 @@ onMounted(() => {
     });
   props.queryIpc
     .onIndexStatus((status) => {
-      if (status.state.kind === "ready") queries.indexReady();
-      // What was answered before the index was ready is asked again once.
       const ready = status.state.kind === "ready";
+      if (ready) queries.indexReady();
+      // An open that commits nothing sends no `index://changed`, and what was answered before the index was ready,
+      // from the tree, would stay (#436, #452).
       if (ready && !indexReady) {
-        resolver.invalidate();
-        view?.dispatch({ effects: refreshLinks.of(null) });
+        forgetResolutions();
         indexRevision.value += 1;
       }
       indexReady = ready;
@@ -1652,6 +1697,9 @@ async function loadNote(text: string, path: string, baseHash: string): Promise<b
  * The editor returns to its read-only placeholder. No-op without a buffer.
  */
 function closeNote(): void {
+  // The cache's key is a note's path and a target, with no vault in it: a note of the next vault at the same path
+  // would be given this one's pictures and links (#459). With no note open too.
+  resolver.invalidate();
   if (!view || !buffer) return;
   ++loadToken; // supersede any in-flight loadNote
   cancelSaveTimers();
@@ -1699,17 +1747,54 @@ function focus(): void {
   view?.focus();
 }
 
+/** Whether something lies over the note: the compare view here, or what the host shows. */
+function covered(): boolean {
+  return comparing.value !== null || props.covered();
+}
+
+/** A row dragged from the tree does what *Insert link* does, where it is dropped (#436). */
+const fileDrop = EditorView.domEventHandlers({
+  drop(event, v) {
+    const carried = event.dataTransfer?.getData(FILE_DRAG);
+    if (!carried) return false;
+    event.preventDefault();
+    let file: Partial<LinkFile> | null;
+    try {
+      file = JSON.parse(carried) as Partial<LinkFile> | null;
+    } catch {
+      return true;
+    }
+    if (typeof file !== "object" || file === null || typeof file.path !== "string" || file.path === "") return true;
+    // With no note open, or a read-only one, there is no drop point: *Insert link* says why nothing is written.
+    if (!v.state.readOnly) {
+      v.dispatch({ selection: { anchor: v.posAtCoords({ x: event.clientX, y: event.clientY }, false) } });
+      v.focus();
+    }
+    emit("drop-file", { path: file.path, note: file.note === true });
+    return true;
+  },
+});
+
 /**
- * Inserts `text` at the cursor (file-tree "insert link"). An ordinary edit:
- * it enters the undo stack and the buffer like typing. False when no note is
- * open (the editor is read-only), so the caller can say why it did nothing.
+ * *Insert link* (#436; FR-EDT-03): writes a link to `file` at the cursor, once the index has said which form
+ * reaches it, and only if the person has done nothing meanwhile and the same note may still be changed (§3.4).
+ * `false`: there is no note to write into. A string is why nothing was written, for the status strip.
  */
-function insertAtCursor(text: string): boolean {
-  if (!view || !buffer) return false;
-  if (frozen) return true; // nothing changes the note during a switch, and there is nothing to say of it
-  view.dispatch({ ...view.state.replaceSelection(text), scrollIntoView: true, userEvent: "input" });
-  view.focus();
-  return true;
+async function insertLink(file: LinkFile, focus = true): Promise<string | false | null> {
+  const into = buffer;
+  if (frozen) return into ? null : false; // nothing changes the note during a switch, and there is nothing to say of it
+  if (!view || !into || view.state.readOnly) return false;
+  const since = watchChoice(view, () => buffer !== into || covered());
+  const [reaches] = await reachOf(resolver, into.path, [file]);
+  const happened = since();
+  if (happened === "moved on" || !view) return null;
+  const written = writeLink(file, {}, reaches);
+  if ("refused" in written) return refusalLine(written.refused, linkName(file));
+  if (happened === "outside") return changedLine(linkName(file));
+  const change = view.state.replaceSelection(linkMarkup(written.inner, file));
+  view.dispatch({ ...change, scrollIntoView: true, userEvent: "input" });
+  if (focus) view.focus();
+  return null;
 }
 
 /** Puts the cursor at `offset` (a document offset) and scrolls it into view (jump-to-block). */
@@ -1739,7 +1824,7 @@ defineExpose({
   setText,
   getText,
   focus,
-  insertAtCursor,
+  insertLink,
   revealOffset,
   arrive,
   loadNote,

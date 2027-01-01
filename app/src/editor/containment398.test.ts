@@ -1,13 +1,15 @@
 // #398 (NFR-REL-01, FR-EDT-01; ADR-0016): a throw in the editor that is not the parser's never leaves one note on
 // screen with another's buffer, or text on screen that no save will carry.
 
+import { completionStatus, startCompletion } from "@codemirror/autocomplete";
 import { insertNewlineAndIndent, redo, redoDepth, undo, undoDepth } from "@codemirror/commands";
-import { StateEffect, StateField, type Transaction } from "@codemirror/state";
+import { EditorState, StateEffect, StateField, type Transaction } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType } from "@codemirror/view";
 import { mount } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import CodeMirrorEditor from "@/editor/CodeMirrorEditor.vue";
+import { watchChoice } from "@/editor/linkChoice";
 import type { EditorIpcAdapter } from "@/ipc/editorAdapter";
 import type { FileWritten } from "@/ipc/generated/FileWritten";
 import type { Patch } from "@/ipc/generated/Patch";
@@ -66,7 +68,7 @@ function harness() {
   const api = wrapper.vm as unknown as { loadNote(t: string, p: string, h: string): Promise<boolean>; triggerSave(): Promise<unknown> };
   /** What the editor last said of the plain line. */
   const told = () => (wrapper.emitted("plain-text")?.at(-1) as [{ shown: boolean; opening: number }] | undefined)?.[0];
-  return { wrapper, view, api, saved, told };
+  return { wrapper, view, api, saved, told, linkIpc };
 }
 
 beforeEach(() => void vi.spyOn(console, "warn").mockImplementation(() => undefined));
@@ -294,5 +296,58 @@ describe("#398 round 2", () => {
     await api.loadNote("fine\n", "b.md", "h");
     expect(told()!.shown).toBe(false);
     expect(told()!.opening).toBeGreaterThan(first);
+  });
+});
+
+// #436 joined to #398: a plain note is made without the editor's usual parts, and a link can still be chosen in it.
+describe("#436 in a note shown as plain text", () => {
+  type Api = { insertLink(file: { path: string; note: boolean }): Promise<string | false | null> };
+  const b = { path: "b.md", note: true };
+
+  async function plainNote() {
+    const made = harness();
+    vi.mocked(made.linkIpc.resolveLinks).mockImplementation(async ({ targets }) =>
+      targets.map((target) => ({ target, path: "b.md", subpath_found: null, via: "index" as const })),
+    );
+    await made.api.loadNote("# BOOM398\n", "a.md", "h");
+    expect(made.told()?.shown).toBe(true);
+    return { ...made, insertLink: (made.api as unknown as Api).insertLink };
+  }
+
+  it("Insert link writes the link, and one undo takes it back", async () => {
+    const { view, insertLink } = await plainNote();
+    await expect(insertLink(b)).resolves.toBeNull();
+    expect(view.state.doc.toString()).toBe("[[b]]# BOOM398\n");
+    undo(view);
+    expect(view.state.doc.toString()).toBe("# BOOM398\n");
+  });
+
+  it("writes nothing and says nothing when the caret moved while the index was asked", async () => {
+    const { view, insertLink } = await plainNote();
+    const asked = insertLink(b);
+    view.dispatch({ selection: { anchor: 3 } });
+    await expect(asked).resolves.toBeNull();
+    expect(view.state.doc.toString()).toBe("# BOOM398\n");
+  });
+
+  it("completion offers nothing, asks nothing and throws nothing", async () => {
+    const { view, linkIpc } = await plainNote();
+    view.dispatch({ changes: { from: 0, insert: "[[bb" }, selection: { anchor: 4 }, userEvent: "input.type" });
+    startCompletion(view);
+    await new Promise((done) => setTimeout(done, 200));
+    expect(completionStatus(view.state)).toBeNull();
+    expect(linkIpc.switcherQuery).not.toHaveBeenCalled();
+  });
+
+  it("the watch over a choice copes with a state that does not keep its count", () => {
+    const view = new EditorView({ state: EditorState.create({ doc: "ab" }) });
+    const since = watchChoice(view, () => false);
+    expect(since()).toBe("nothing");
+    view.dispatch({ selection: { anchor: 1 } });
+    expect(since()).toBe("moved on");
+    const again = watchChoice(view, () => false);
+    view.dispatch({ changes: { from: 0, insert: "x" } });
+    expect(again()).toBe("moved on");
+    view.destroy();
   });
 });

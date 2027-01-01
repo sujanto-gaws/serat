@@ -27,9 +27,39 @@ Two editor modes, one document, one command registry (architecture.md §9.3: "ed
 - **Reveal rule** (FR-EDT-02): a line is shown "raw" — markers visible and editable — only while the selection intersects it. Raw means the markers: they take `mono-source` styling in `text-secondary`, and the text between them keeps its rendered face, so the caret never sees a line change typeface under it (Live-preview typography, below). Leaving the line hides the markers again **within one frame** (the acceptance criterion, literally: architecture.md §9.3's frame-budget discipline applies here too — no debounce on reveal/hide).
 - Cursor entering a bold span: `**` appears in the same frame, with no fade. This replaces an earlier 120ms fade: FR-EDT-02's criterion is one frame, and CodeMirror recreates the marker spans on edits, so an entry animation would replay on every keystroke typed on the line.
 - Block widgets (tables, embeds, callouts) are inert until clicked/selected; clicking one line inside a table reveals that line's raw `|` syntax the same way, the rest of the table stays rendered.
-- **Image embeds** (`![[image.png]]`, `![[image.png|300]]`) render as a plain `<img>` element whose `src` is the `serat-asset://` URL for that path (ADR-0017), and nothing else: never `<object>`, `<iframe>`, inline SVG markup, or the sanitised HTML string inserted via `v-html`/`innerHTML`. This applies identically to the split-preview pane and to any embed nested inside another note's render — see components.md §3/§4 for the rendering rule stated once, generally, so it doesn't need re-deriving per surface.
+- **Pictures** (`![[image.png]]`, `![[image.png|300]]` and `![alt](image.png)`; *Pictures*, below) render as a plain `<img>` element whose `src` is the `serat-asset://` URL for that path (ADR-0017), and nothing else: never `<object>`, `<iframe>`, inline SVG markup, or the sanitised HTML string inserted via `v-html`/`innerHTML`. This applies identically to the split-preview pane and to any embed nested inside another note's render — see components.md §3/§4 for the rendering rule stated once, generally, so it doesn't need re-deriving per surface.
 - Obsidian syntax Serat doesn't render (Dataview blocks, plugin fences) shows as plain `mono-source` text with a thin left rule in `text-tertiary` and a small inline label "not rendered by Serat" the first time it's seen per session (dismissible), never rewritten (C-01).
 - **External `http(s)://` links** render the same as a resolved wikilink visually (`text-link`, a quiet underline at rest that goes solid on hover/focus, as Live-preview typography specifies) but never navigate the app window on click, hover or hover-adjacent movement. Hovering shows the full URL in a tooltip (so the destination is known before committing to it — the same reasoning as a normal browser's status-bar preview). Only an explicit act opens it (*Following a link*, below) — and it opens in the **system default browser**, via the shell-open command, never inside the webview. Nothing about an external link is prefetched, resolved or fetched by Serat at render time (NFR-SEC-01: the app makes no network request the user didn't directly cause) — this holds identically in live preview, split preview and inside embeds.
+
+### Pictures (#459; FR-EDT-02, FR-EDT-10, NFR-USE-02, NFR-SEC-01, US-02)
+
+**Not built** for `![alt](address)`. Which file an address names, and what counts as outside the vault: architecture.md §9.3, *Pictures written `![alt](address)`*. This section is what the person sees and hears, in live preview and in the split preview, and it is one treatment for both spellings.
+
+**A drawn picture** stands where its source stood, in the line, `max-width: 100%`, `height: auto`, no radius, frame or caption. A width is read from `![[image.png|300]]` only; `![a|300](x.png)` keeps all of `a|300` as its alt text. A picture inside a link stays part of the link, and following it does what following the link's words does.
+
+**What a screen reader hears.** The picture's `alt` is the alt text as the Markdown reader gives it, without markers, set as text. With none (`![](x.png)`), and for `![[…]]` without one of its own, it is what `![[…]]` uses today: the target, or for `![](…)` the file's name. It is never empty: an author who wrote no alt text has not said that the picture is decoration. A picture is no tab stop, and neither it nor a mark is a live region.
+
+**A picture that is not drawn leaves a mark,** plain text in the line, `text-secondary`, in the size of the text around it, breaking anywhere so that a long address never widens the column. It is not a link or a button, has no icon and no error colour, and is read in its place in the sentence. `…` is the alt text, or else the address as written, cut after 120 characters and escaped as untrusted text. With neither (`![]()`) the mark is `[image not loaded]`, with no colon.
+
+| Why | Mark |
+|---|---|
+| The address is on the web (`http:`, `https:`, or it starts with `//`) | `[web image, never downloaded: …]` |
+| Any other address outside the vault's rules (`data:`, `file:`, a drive letter, any other scheme) | `[image not shown, not a file of this vault: …]` |
+| No such file, a path that leads out of the vault or names nothing, a file that is no picture, or a picture that fails to load | `[image not loaded: …]`, as `![[…]]` says today |
+
+The first two say that Serat has decided not to, so that nobody waits, retries or looks for a setting. The last is something the person can mend: the file or the address. Nothing outside the vault is ever asked for, so the first two are known at once and never turn into pictures. A web address is read by putting the caret on the line, or in the source pane.
+
+**Before the answer is final** nothing is marked: a mark that a picture then replaces would have said something untrue. An answer is final when it names a file, or when the index has answered; until the index is ready, "no file" only means that the tree knows notes. Until then the words stand as plain text, with no mark and no style of their own, in both views: for `![alt](address)` the alt text, or else the address as written, cut and escaped as in a mark; for `![[…]]` the alias, or else the target (a width is not an alias). The picture or the mark replaces them with no key press and no announcement. While the index is unavailable they stay. The marks that need only the address, web and other addresses outside the vault, and an empty address, are shown at once. A picture added while the note is open is drawn in both views with no key press.
+
+**Online only.** The placeholder of `![[…]]`, with *Download* (`online-only-files.md`, *Embeds, transclusions and previews*). Drawing it downloads nothing. *Download online-only file* acts on it too when the caret is in `![alt](address)`, which is the keyboard route while the source shows.
+
+**The caret.** While the selection touches a line of the picture, live preview shows the source, markers and address as for a link's, and neither picture nor mark. It is drawn again in the frame the caret leaves. A click on a picture or a mark puts the caret there; the placeholder's buttons do not. The split preview does not depend on the caret.
+
+**What stays as written,** with no picture and no mark:
+
+- In a table or callout of the live preview, both spellings (the owner's open question, FR-EDT-02). The split preview draws them.
+- In live preview, the reference form `![alt][r]`, until #437. The split preview draws it.
+- What is not a picture in CommonMark, such as `![a](my pic.png)` with a bare space.
 
 ### Callouts and the fold marker (#152; FR-EDT-01, FR-EDT-02, NFR-USE-01)
 
@@ -461,6 +491,69 @@ Ratified by architect from #42 (`task/p1-42-prf02-stalls` @ `be0724a`), which in
 - **Why, in two parts.** The first is reading comfort, as above. The second is measured. On headless Chromium 153, typing with the caret line flush against the scroller's bottom edge stalled presentation for seconds, and these two behaviours together clear it. So they are **load-bearing for NFR-PRF-02's headless measurement, and not only a UX choice**. Removing either one, or changing a margin value, is a change to that measurement as well as to this screen. It needs the end-of-document scenario re-run and architecture.md §9.3 updated in the same change.
 - **Ruling (#75): 48 px stays, as a named measured exception.** 24 px is `space.7`. 48 px is not on the `space` scale, which has 40 px (`space.9`) and 56 px (`space.10`), and it is deliberately not rounded to either. It is the figure that cleared the end-of-document stall (architecture.md §9.3, #42). Either neighbour would serve reading comfort equally well, so moving buys nothing and costs a harness run. It is recorded in `tokens.json` as `editor.scroll-margin-bottom` = 48 px, beside `editor.scroll-margin-top` = `space.7`. The constant that implements it is `EDITOR_SCROLL_MARGINS` in `app/src/editor/codemirrorSetup.ts`. **Changing the bottom margin to 40 or 56 is allowed only after a new end/strict harness run is archived and §9.3 is updated in the same change.**
 - Scroll is never animated by these rules. They adjust the scroll position in the same frame as the edit that moved the caret (§9.3's frame budget), so a keystroke never waits on a scroll transition.
+
+## A link that cannot be written (#436; FR-EDT-03, FR-NAV-04, NFR-USE-01, NFR-USE-02; US-03, ADR-0008)
+
+Which links are refused is architecture.md §9.3, *Ruling (task #436)*. This is how it looks and what it says. **Built** (#436).
+
+**The reason** is one short phrase, the same everywhere. It names the first thing that stands in the way.
+
+| What stands in the way | Reason |
+|---|---|
+| `#`, `^`, `\|`, `[` or `]]` in the name (each by its own sign) | `# in the name`, `]] in the name` |
+| The same in a folder that the link would have to name | `# in a folder's name` |
+| A space at an end | `name starts with a space`, `name ends with a space`, `a folder's name starts with a space`, `a folder's name ends with a space` |
+| A heading with `#`, `\|`, `[` or `]]` | `# in the heading` |
+| A heading with `^` first, or `]` last | `heading starts with ^`, `heading ends with ]` |
+
+**In the completion list** the entry keeps its place in the ranking.
+
+```
+│ C notes   projects/C notes.md      │
+│ C# notes                           │
+│ cannot be linked: # in the name    │
+│ Cooking   Cooking.md               │
+```
+
+- **Told apart without colour** by its shape and its words: it has two lines, the name and then `cannot be linked: ` and the reason, where other entries have one. The second line starts under the name, is upright, and wraps (`white-space: normal`); it is never cut with an ellipsis, however narrow the list. It takes the place of the path or alias detail.
+- **Colour** only repeats it: both lines are `text-secondary` (8.32 light, 7.60 dark on the list's ground). While the entry is selected it takes the list's selection colours like any other, so no grey sits on the selection fill.
+- **Keyboard.** `↑` `↓` stop on it like on any entry, also when it is first and already selected. `↵` and a click write nothing, keep the typed text, add nothing to undo, close the list (it has to be closed by the code, since no edit closes it) and put the strip line below. `↵` adds no line break. Focus stays in the editor. **`Tab` does not accept a completion:** it is not bound, so it does what it does with no list open. (`inline-fields.md` gives it to the popup with `editor.completion-accept`, which is not built; when it is, this entry takes `Tab` as it takes `↵`.)
+- **Screen readers.** The option's name is the note's name followed by the whole second line, so the reason is heard before anything is pressed. It is not `aria-disabled`: choosing it answers. The strip line is announced once, politely.
+- **A heading** that cannot be linked is shown and chosen the same way, with its text as the first line.
+- **An alias** that would break the link is left out of the link without a word; `[[Note]]` is written and the entry looks as any other.
+
+**The strip line**, after choosing such an entry, pressing the chord or dropping a row: `“C# notes” cannot be linked: # in the name. Rename it outside Serat to link to it.` The quoted name is the file's, or the heading's text, escaped as untrusted text and cut at 40 characters with `…`. The second sentence is, by cause:
+
+| Cause | Second sentence |
+|---|---|
+| The file's name | `Rename it outside Serat to link to it.` |
+| A folder's name | `Rename the folder outside Serat to link to it.` |
+| A heading | `Change the heading to link to it.` |
+
+**When the index does not confirm the link.** Nothing is wrong in the text, but no form is confirmed. Which words apply depends on what came back:
+
+| What came back | In the completion list | The strip line |
+|---|---|---|
+| The index answers, and the link would lead to a file that differs from this one only in capitals (`Q.md` beside `q.MD`) | Refused: `cannot be linked: only capitals differ from Q.md` | `“q.MD” cannot be linked: only capitals differ from “Q.md”. Rename one of them outside Serat to link to it.` |
+| The index answers, and the link would lead to some other file | As any other entry | `“Alpha” was not linked: the link would lead to “projects/Alpha.md”. Try again.` |
+| No answer: the request failed, or the index knows no such file yet | As any other entry | `“Alpha” was not linked: Serat could not check where the link would lead. Try again.` |
+
+- **Capitals are lasting,** so that entry is shown refused like the others, and `cannot be linked` is said. The other two may not be there next time: the entry is not shown as refused, and the line says `was not linked`. A failed request therefore does not turn every entry into a refusal.
+- The other file's name, or its path where the name is the same, is escaped and cut as the first one is. The words hold also where only a folder's capitals differ.
+- **A folder is blamed only on an answer.** With none, a file in a folder that has a `#` gets the last row's words, not the folder's.
+- *Insert link*, the chord and a drop say the same lines. The tree's item is not greyed for any of them, since only the index can tell.
+
+**Choosing an entry that is not yet confirmed.** The list closes at once, the typed text stays, and then Serat asks once more. Nothing is shown while it asks. When it is confirmed and the person has done nothing meanwhile, the link is written.
+
+**When a line is shown: only for what the person did not do.**
+
+| Between the choice and the answer | Link | Line |
+|---|---|---|
+| Nothing, and the check fails | Not written | The line of the table above |
+| The person typed, moved the caret or selection, opened something else or covered the note | Not written | None, whatever the answer: they have moved on, and the text on screen shows that no link was made |
+| The note was changed from outside (a merge from disk), and the person did nothing | Not written | If the check failed, its line. If it succeeded: `“Alpha” was not linked: the note changed meanwhile. Choose it again.` |
+
+`outside Serat` stays only while `Rename` in Serat is greyed (`file-tree.md`); it goes when renaming is built.
 
 ## Keyboard map (both modes)
 

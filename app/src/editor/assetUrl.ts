@@ -66,7 +66,11 @@ const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp", "avif", "
  * signal available in P1 without an index lookup (matches ADR-0017's own
  * extension-table approach for `serat-asset:`). */
 export function isImageTarget(target: string): boolean {
-  const clean = target.split(/[|#]/, 1)[0]?.trim() ?? "";
+  return isImagePath(target.split(/[|#]/, 1)[0]?.trim() ?? "");
+}
+
+/** The same for a path that was found, whose name may hold a `#`. */
+export function isImagePath(clean: string): boolean {
   const dot = clean.lastIndexOf(".");
   if (dot < 0) return false;
   return IMAGE_EXTENSIONS.has(clean.slice(dot + 1).toLowerCase());

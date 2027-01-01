@@ -31,6 +31,7 @@
 //! stay on the pool and are never interrupted.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -455,6 +456,48 @@ const R6: &str = concat!(
     " FROM json_each(:targets) t ORDER BY t.key"
 );
 
+/// R6 for Markdown addresses (§9.3, task #459): one statement for the whole batch, each
+/// row of the JSON array `[near, plain, name]`, all folded and any of them null. `near`
+/// is looked for by path only; only if it finds nothing is `plain` looked for, by path,
+/// and by the file name `name`. Null equals no column, so an absent place costs a seek
+/// that finds nothing. The order among several is [`resolver_choice!`]'s.
+const R6_ADDRESSES: &str = "SELECT t.key, COALESCE(
+      (SELECT c.path FROM (
+          SELECT n.path AS path FROM notes n WHERE n.path_fold = t.value ->> 0
+          UNION ALL
+          SELECT n.path FROM notes n WHERE n.path_fold = (t.value ->> 0) || '.md'
+       ) c ORDER BY length(c.path), c.path LIMIT 1),
+      (SELECT c.path FROM (
+          SELECT n.path AS path FROM notes n WHERE n.path_fold = t.value ->> 1
+          UNION ALL
+          SELECT n.path FROM notes n WHERE n.path_fold = (t.value ->> 1) || '.md'
+          UNION ALL
+          SELECT n.path FROM notes n WHERE n.file_name_fold = t.value ->> 2
+          UNION ALL
+          SELECT n.path FROM notes n WHERE n.file_name_fold = (t.value ->> 2) || '.md'
+       ) c ORDER BY length(c.path), c.path LIMIT 1))
+ FROM json_each(:addresses) t ORDER BY t.key";
+
+/// The longest address that is looked up.
+const MAX_ADDRESS_BYTES: usize = 4096;
+
+/// One address as the lookups take it: `near`, `plain`, and the name if `plain` is also
+/// looked for by file name, folded. All `None` for an address that names nothing, which
+/// one over [`MAX_ADDRESS_BYTES`] does: a note can hold addresses of megabytes, and no
+/// file has such a name.
+fn folded_places(note: &str, address: &str) -> [Option<String>; 3] {
+    if address.len() > MAX_ADDRESS_BYTES {
+        return [None, None, None];
+    }
+    let serat_core::Address::Places(places) = serat_core::read_address(note, address) else {
+        return [None, None, None];
+    };
+    let near = places.near.as_deref().map(serat_core::fold_case);
+    let plain = places.plain.as_deref().map(serat_core::fold_case);
+    let name = plain.clone().filter(|_| places.by_name);
+    [near, plain, name]
+}
+
 /// R7, a note's anchors (§9.3): headings and block ids in document order. `LEFT JOIN`
 /// from `notes`, so a note with no anchors answers one row of NULLs and a path that is
 /// not a note answers no row at all: the two are different answers.
@@ -527,6 +570,31 @@ impl PathResolver {
         out
     }
 
+    /// The path each Markdown `address` written in the note at `note` leads to, as
+    /// [`Reader::resolve_addresses`] answers from the index.
+    #[must_use]
+    pub fn resolve_address(&self, note: &str, address: &str) -> Option<&str> {
+        let [near, plain, name] = folded_places(note, address);
+        near.and_then(|near| self.at_path(&near)).or_else(|| {
+            let plain = plain?;
+            match name {
+                // A name has no `/`, so this is the rule for a wikilink's target.
+                Some(_) => self.resolve(&plain),
+                None => self.at_path(&plain),
+            }
+        })
+    }
+
+    /// The choice among the two paths `folded` can be.
+    fn at_path(&self, folded: &str) -> Option<&str> {
+        let with_md = format!("{folded}.md");
+        [self.by_path.get(folded), self.by_path.get(&with_md)]
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .reduce(|a, b| if shorter(b, a) { b } else { a })
+    }
+
     /// The path the resolver chooses for `folded_target` (already
     /// [`serat_core::fold_case`]d), or `None`.
     #[must_use]
@@ -578,7 +646,7 @@ const ATTACHMENTS: &str = concat!(
 
 /// The statements, for tests that check their plans.
 #[doc(hidden)]
-pub const STATEMENTS: [(&str, &str); 9] = [
+pub const STATEMENTS: [(&str, &str); 10] = [
     ("R1", R1),
     ("R1+type", R1_TYPE),
     ("R1+field", R1_FIELD),
@@ -587,6 +655,7 @@ pub const STATEMENTS: [(&str, &str); 9] = [
     ("R3 field", R3_FIELD),
     ("attachments", ATTACHMENTS),
     ("R6 resolve", R6),
+    ("R6 addresses", R6_ADDRESSES),
     ("R7 anchors", R7),
 ];
 
@@ -1020,6 +1089,54 @@ impl Reader {
             out.push(row.get(1).map_err(sqlite)?);
         }
         Ok(out)
+    }
+
+    /// R6 for Markdown addresses (task #459): the path of the file each address, written
+    /// in the note at `note`, leads to, in request order. `None` is an address outside
+    /// the vault, one that names nothing, or a miss. Addresses come as the Markdown
+    /// reader hands them on: not trimmed, not folded, not decoded. One statement for the
+    /// batch; an empty batch runs nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`IndexError::Sqlite`] if the statement fails.
+    pub fn resolve_addresses(
+        &self,
+        note: &str,
+        addresses: &[String],
+    ) -> Result<Vec<Option<String>>, IndexError> {
+        if addresses.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Each different address once: a note may repeat one, and many files of a name
+        // make a lookup slow.
+        let mut seen = HashMap::new();
+        let mut places = Vec::new();
+        let asked: Vec<usize> = addresses
+            .iter()
+            .map(|address| {
+                *seen.entry(address.as_str()).or_insert_with(|| {
+                    places.push(folded_places(note, address));
+                    places.len() - 1
+                })
+            })
+            .collect();
+        let json = serde_json::to_string(&places).map_err(|e| IndexError::Sqlite {
+            message: format!("R6 addresses: {e}"),
+            code: None,
+        })?;
+        let mut stmt = self.conn.prepare_cached(R6_ADDRESSES).map_err(sqlite)?;
+        let mut rows = stmt
+            .query(named_params! { ":addresses": json })
+            .map_err(sqlite)?;
+        let mut found: Vec<Option<String>> = Vec::with_capacity(places.len());
+        while let Some(row) = rows.next().map_err(sqlite)? {
+            found.push(row.get(1).map_err(sqlite)?);
+        }
+        Ok(asked
+            .into_iter()
+            .map(|at| found.get(at).cloned().flatten())
+            .collect())
     }
 
     /// R7: the anchors of the note at `path`, or `None` when no note has that path.

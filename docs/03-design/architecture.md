@@ -757,7 +757,7 @@ The fix was 15× (from 924 ms p95), but the hub-note p95 still misses NFR-PRF-03
        - **A switch asks whenever a vault is open, and does not look at how many notes are registered.** The registry can miss a note that is on the screen: `note_opened` answers `StaleHash` when the file changed after it was read, and the editor ignores that answer. Step 2 would then have closed A without a question. An editor with nothing to save answers at once, so asking costs one round trip.
        - **The page answers every `app://closing`, whatever vault it believes is open.** Only the open vault is ever closed, so the question is always about the page that receives it. The boot script is fixed at launch: a page that is reloaded after a switch holds the launch vault's id until it has asked again (§3.4, *After a page reload*). It would ignore the event, and the switch would be refused. So: a page without unsaved text answers `saved: true`. A page with unsaved text flushes it, whatever id the text carries, and answers with the real result. A window close ends on any answer, so an early "no" would lose text that could have been saved. The flush cannot harm a wrong vault: the text was read through the vault that is open, and `save_patch` refuses a file whose content is not the base.
        - **What `saved: true` means.** After the flush, for every buffer: the document equals its base, there is no conflict, no save is running, and the note is not deleted on disk. **A deleted note always answers `saved: false`, also when nothing was typed,** because the buffer may be the only copy left. `unsafeToClose` already refuses it, and ADR-0016 §4 says the same.
-       - **Nothing may change the note while the editor is read-only.** Read-only in CodeMirror stops typing and not a change that code dispatches: *Insert link* from the file tree (`insertAtCursor`) goes through. It could change the note after `saved: true`. So the block sits in one place that every change passes, and not in each caller: the view's own dispatch function (`dispatchTransactions`). A change filter is not that place, because CodeMirror sends undo and redo with `filter: false`. Three actions change the document and its base together: an external change, *Take theirs* and *Keep mine*. They must be stopped as a whole, never by half, or the next patch is computed against the wrong text. A changed text is held, as it is during a save, and handled after a cancel. **A deletion is not held:** it changes neither document nor base, and it counts at once, so a note deleted before the answer gives `saved: false`. The two buttons do nothing. If one was pressed before and its answer arrives now, the answer is dropped, and the conflict stays open for after a cancel.
+       - **Nothing may change the note while the editor is read-only.** Read-only in CodeMirror stops typing and not a change that code dispatches: *Insert link* from the file tree (`insertLink`) goes through. It could change the note after `saved: true`. So the block sits in one place that every change passes, and not in each caller: the view's own dispatch function (`dispatchTransactions`). A change filter is not that place, because CodeMirror sends undo and redo with `filter: false`. Three actions change the document and its base together: an external change, *Take theirs* and *Keep mine*. They must be stopped as a whole, never by half, or the next patch is computed against the wrong text. A changed text is held, as it is during a save, and handled after a cancel. **A deletion is not held:** it changes neither document nor base, and it counts at once, so a note deleted before the answer gives `saved: false`. The two buttons do nothing. If one was pressed before and its answer arrives now, the answer is dropped, and the conflict stays open for after a cancel.
        - **What a refusal does.** B is dropped. Nothing of it exists yet: no `.serat/`, no `vault://opened`, no new id, and `last_vault` is unchanged. A's index, watcher, tree and id are untouched. `choose_vault` answers `Err(VaultNotClosed)`. The front end makes the editor writable again with its text, selection and undo history as they were, restarts its save timer, and says that the vault was not changed and why. The timer is the one for the greatest age (1.8 s), so text that is still unsaved goes out within that time, and not at once. This path never takes the open-vault lock exclusively, because a save that hangs may hold it.
        - **It says so and does not ask.** There is no "switch anyway": it would be a button that discards text, on the path that exists to prevent that. The sentence, the guidance for each cause and the panel are the designer's: `docs/03-design/ui/screens/editor.md`, *A refused vault switch*. This document repeats none of them.
        - **The ways out, by the causes of that table.**
@@ -1707,7 +1707,7 @@ The states and reasons in this section are the enum the front end renders; they 
 
 ##### Trying an unavailable index again (ruled 2026-12-31, task #394; built, except the query block's part)
 
-Serves FR-VLT-04, NFR-REL-01, NFR-REL-02 and NFR-USE-02; C-02, ADR-0001, ADR-0015, ADR-0016. **Built:** the command, the steps, the watch and the folder check (8143749); the strip's button and panel, the palette command, and the lines of the search panel and the backlinks pane (b9f6afc). **Not built, waits for the owner** (editor work, plan §8 D1): the query block's own words, and its new run when the state or the reason for `Opening` changes. A block that was refused does run again at `Ready`, as before. The reasons below were read in the code at 3f5b0a8, before it was built.
+Serves FR-VLT-04, NFR-REL-01, NFR-REL-02 and NFR-USE-02; C-02, ADR-0001, ADR-0015, ADR-0016. **Built:** the command, the steps, the watch and the folder check (8143749); the strip's button and panel, the palette command, and the lines of the search panel and the backlinks pane (b9f6afc). **Not built** (editor work, allowed by the owner since 2026-12-31, decision 15): the query block's own words, and its new run when the state or the reason for `Opening` changes. A block that was refused does run again at `Ready`, as before. The reasons below were read in the code at 3f5b0a8, before it was built.
 
 **Ruled: *Try again* starts the index again inside the open vault.** The vault is not closed or opened. The vault id stays, no `vault://opened` is sent, and the editor, its text, its undo history and its registered notes are not touched. Reopening the vault would close and rebuild a dozen parts that work, in order to replace the one that does not, and would cost the undo history.
 
@@ -1965,7 +1965,7 @@ The folder's words take the place of `Search is off; your notes are not affected
 - The button is not shipped before the editor can ask for a clean note too. Otherwise such a note would keep its text on the screen and not say that the file is another.
 - If it is not the user's vault, copying the text stays the way out. Saving a copy to a place the user picks would be better, but it is a new function and needs a requirement first (product-analyst).
 
-**7. What can be built when.** What is there already is said at the top of this section.
+**7. What can be built when.** What is there already is said at the top of this section. The owner has allowed this work since 2026-12-31 (decision 15 in `status-p2-structure.md`), so only the order below holds.
 
 | | **First cut:** no write in the wrong place | **Second cut:** noticing it and coming back |
 |---|---|---|
@@ -2677,11 +2677,97 @@ Everything else opens a tag, as today. Only the bytes in front are looked at, so
 
 **Known and not in version 20:** a tag ends at the first character that is not an ASCII letter, a digit, `_`, `-` or `/`. So `#café` is stored as `caf`, `#тег` is no tag, and `_#tag_` gives `tag_`, although `grammar/sq.ebnf` lets a query name a tag with any letter. A change needs a later version (*Open design questions*).
 
-**The editor resolves through one batched command per viewport change.** Results are cached for the session and invalidated by `index.changed`. Before the index is `Ready`, links resolve by file name against the ADR-0015 tree listings (goal 5). **The commands (task #181).** `resolve_links(source_path, targets) -> Result<Vec<LinkResolution>, IpcError>` and `note_anchors(path) -> Result<IndexRead<NoteAnchors>, IpcError>` are registered in `generate_handler!`, in the app manifest and in the `main` capability, and run through `offload::blocking` like `backlinks` (ADR-0011). `resolve_links` opens a reader per call, so a call made on `index://changed` sees the commit that caused it (ADR-0020). With a `Ready` index it answers `via: Index`: one R6 statement for the batch, plus one R7 per distinct note a subpath must be checked in; otherwise (not `Ready`, or the read fails) it answers `via: Tree` from the tree's note paths with the same rule in Rust (`serat_index::read::resolve_among_paths`, pinned equal to R6 by a test), `subpath_found: None`, and **asset targets are misses in that window** (the tree corpus is notes only). The only error is `VaultNotFound`. `note_anchors` answers `IndexRead::NotReady` before `Ready` and `IpcError::NotFound` for a path with no note. **Nested subpaths (task #184).** R7 returns each heading's level beside its text (`blocks.heading_level`, NULL for other kinds, `INDEX_VERSION` 13, one rebuild under ADR-0002; still one statement, ADR-0010). `reads::subpath_exists` walks the headings in document order: for `#A#B#C` each segment must match a heading inside the previous one's section, that is after it and before the next heading at its level or shallower, so deeper than it. Every candidate for a segment is tried, so `A` twice with `B` under the second still resolves. A single `#A` matches anywhere, `#^id` is unchanged, and text is compared folded and trimmed per segment. `NoteAnchors` (the IPC type) is unchanged: levels stay inside serat-app (`Anchors.headings` carries text and level together); exposing levels in `NoteAnchors` is a follow-up for heading completion. Home of `heading_path_exists`: `serat_index::read` beside `resolve_among_paths`, task to come (not moved now because #185 is editing `read.rs`). `resolve_links` answers at most 1,000 targets per call (`MAX_LINK_TARGETS`). The tree fallback folds the paths once per tree generation (`PathResolver`, cached in `TreePaths` on the generation the switcher's tree corpus uses; task #185), so a call on an unchanged tree is O(targets); it ties by character count, as SQLite `length()` does, and `p1-read-paths` reports its cost. `app/src` may only `invoke("...")` names that `generate_handler!` registers: `acl_manifest::tests::every_command_the_front_end_invokes_is_registered` scans the shipped sources, because the editor invoked these two for several tasks with nothing behind them and the editor-latency stub answered them.
+**The editor resolves through one batched command per viewport change.** Results are cached for the session. All are dropped, those still on their way too, on `index.changed`, on a vault switch, and when the index becomes `Ready`: an open that commits nothing sends no `index.changed`, and answers from the tree would stay. Before the index is `Ready`, links resolve by file name against the ADR-0015 tree listings (goal 5). **The commands (task #181).** `resolve_links(source_path, targets) -> Result<Vec<LinkResolution>, IpcError>` and `note_anchors(path) -> Result<IndexRead<NoteAnchors>, IpcError>` are registered in `generate_handler!`, in the app manifest and in the `main` capability, and run through `offload::blocking` like `backlinks` (ADR-0011). `resolve_links` opens a reader per call, so a call made on `index://changed` sees the commit that caused it (ADR-0020). With a `Ready` index it answers `via: Index`: one R6 statement for the batch, plus one R7 per distinct note a subpath must be checked in; otherwise (not `Ready`, or the read fails) it answers `via: Tree` from the tree's note paths with the same rule in Rust (`serat_index::read::resolve_among_paths`, pinned equal to R6 by a test), `subpath_found: None`, and **asset targets are misses in that window** (the tree corpus is notes only). The only error is `VaultNotFound`. `note_anchors` answers `IndexRead::NotReady` before `Ready` and `IpcError::NotFound` for a path with no note. **Nested subpaths (task #184).** R7 returns each heading's level beside its text (`blocks.heading_level`, NULL for other kinds, `INDEX_VERSION` 13, one rebuild under ADR-0002; still one statement, ADR-0010). `reads::subpath_exists` walks the headings in document order: for `#A#B#C` each segment must match a heading inside the previous one's section, that is after it and before the next heading at its level or shallower, so deeper than it. Every candidate for a segment is tried, so `A` twice with `B` under the second still resolves. A single `#A` matches anywhere, `#^id` is unchanged, and text is compared folded and trimmed per segment. `NoteAnchors` (the IPC type) is unchanged: levels stay inside serat-app (`Anchors.headings` carries text and level together); exposing levels in `NoteAnchors` is a follow-up for heading completion. Home of `heading_path_exists`: `serat_index::read` beside `resolve_among_paths`, task to come (not moved now because #185 is editing `read.rs`). `resolve_links` answers at most 1,000 targets per call (`MAX_LINK_TARGETS`). The tree fallback folds the paths once per tree generation (`PathResolver`, cached in `TreePaths` on the generation the switcher's tree corpus uses; task #185), so a call on an unchanged tree is O(targets); it ties by character count, as SQLite `length()` does, and `p1-read-paths` reports its cost. `app/src` may only `invoke("...")` names that `generate_handler!` registers: `acl_manifest::tests::every_command_the_front_end_invokes_is_registered` scans the shipped sources, because the editor invoked these two for several tasks with nothing behind them and the editor-latency stub answered them.
 
 **Query blocks call one command (task #285).** `query` is registered in `generate_handler!`, in the app manifest and in the `main` capability, and runs through `offload::blocking` like `backlinks` (§5.5). It only reads.
 
-**Autocompletion.** `[[` followed by two characters queries the §9.2 switcher in link mode: same corpus, same ranking. Choosing an entry inserts the shortest link that resolves back to it — the file stem if its name is unique, otherwise the vault path without `.md`. Then `#` completes that note's headings and `^` its block ids. FR-EDT-03's "inserts a resolving link" is tested by re-resolving every inserted link.
+**Autocompletion.** `[[` followed by two characters queries the §9.2 switcher in link mode: same corpus, same ranking. Choosing an entry inserts the shortest link that resolves back to it — the file stem if its name is unique, otherwise the vault path without `.md`; *Ruling (task #436)* below has the names for which that is not enough. Then `#` completes that note's headings and `^` its block ids. FR-EDT-03's "inserts a resolving link" is tested by re-resolving every inserted link.
+
+**Ruling (task #436, 2026-12-31, built): Serat writes a link only if its own reader reads it back as that file.** Serves FR-EDT-03, FR-NAV-04, FR-VLT-08, NFR-CMP-01, US-03; ADR-0008, ADR-0006, C-01.
+
+*Before this* Insert link and completion put the name between the brackets as it is. `C# notes` became `[[C# notes]]`, which is note `C`; `x^2` became note `x`; `p|q` became note `p`. The reader also sees another backlink on the wrong note. Two more were found:
+
+- **A sidecar.** Completing `c.pdf.md` wrote `[[c.pdf]]`, which is the PDF. The same happened to `LICENSE.md` beside a file `LICENSE`.
+- **A name used twice.** Insert link called a name unique if no other *opened* folder had it. A folder that was never opened was not looked at, so the link could go to the other note.
+
+**The rule, for every place that writes a link:** Insert link, dragging a row into the editor, and completion of notes, aliases, headings and blocks.
+
+1. **The forms, in this order:** for a note its name without `.md`, its name with `.md`, its path without `.md`, its path; for any other file its name, then its path. The first that passes 2 and 3 is written. Completion starts at the `link_text` of `switcher_query`, which is already the path if two notes share the name.
+2. **The text is read back.** `readLink`, the front end's only reader, must take all of it as one link that names exactly that form, with no heading or block that was not meant.
+3. **The target is read back.** `resolve_links` must answer that file. It is one more call before the list is shown or the link is written, never on a keystroke.
+   - A second call is made only for notes whose first form names another file.
+   - **A link that is written is never decided from a cached answer.** The writer asks `resolve_links` itself and does not read the cache that colours links (above). Answers fetched for a completion list serve that list only. A stale answer in the cache costs a wrong colour; here it would put a wrong link into the file.
+   - **An answer from the tree (`via: Tree`) confirms only the file's full path,** with `.md` for a note: `[[c.pdf.md]]`, `[[d/n.md]]`. No shorter form is written then. The tree's list has no attachments, so it confirms `c.pdf` for the note `c.pdf.md`, and that link is the PDF once the index is `Ready`. Until the walk is complete it also lacks notes: `n.md` for `folder/n.md` would go to `a/b/n.md`, a shorter path, if that is listed later. So a form that ends in `.md` is not enough. The full path wins over every name.
+     - For a note the tree must also answer that very file, because another note's path can differ in capitals alone.
+     - **Accepted: before the index is `Ready`, the link can go to a twin,** a file whose path differs only in capitals. It takes two attachments, which the tree never lists, or two notes while the walk is not complete. Example: `B.md` and `b.MD` are in one folder, and the walk has listed only `b.MD`. The tree confirms it, `[[b.MD]]` is written, and once the index is `Ready` that link is `B.md`. Writing nothing until the walk is complete would refuse every link in that time, for two names that only a case-sensitive disk can hold side by side.
+     - If the full path fails step 2 (`C#/only.md`), nothing is written until the index can answer.
+4. **If no form passes, no link is written,** and the user is told why. When the text is sound, the words depend on what the index answered: a file that differs only in capitals, some other file, or no file (`ui/screens/editor.md`, *When the index does not confirm the link*). An answer from the tree is not the index's, so it counts there as no answer: it blames neither capitals nor a folder.
+
+**What cannot be linked:** a `#`, `^`, `|`, `[` or `]]` in the name or, when the path is needed, in a folder's name; and a space at the start or end. `C#/only.md` is linked as `[[only]]`. A single `]` is no obstacle: `a]` is written `[[a].md]]`.
+
+**Why no Markdown link instead.** It is plain Markdown and would be the natural way out, but Serat does not read it back today. Each line was tried in the index:
+
+| Written | Read as |
+|---|---|
+| `[t](C%23%20notes.md)` | a file with that very name: the index does not decode `%23` |
+| `[t](<C# notes.md>)` | note `C` |
+| `[t](<x^2.md>)`, `[t](<p\|q.md>)`, `[t](<a[b.md>)` | the right note |
+
+`#` is the likeliest of these characters, and for it nothing works. For the others the index has the backlink, but the editor neither marks nor follows a Markdown link to a note, so the user would get a link that does nothing. `[[x^2#]]` was looked at too: it reaches the note and is drawn as a missing heading. **When Serat reads encoded addresses and its editor follows them (*Open design questions*), step 4 writes the Markdown link instead,** in the same function.
+
+**Aliases, headings, blocks:**
+
+- **An alias** that would break the link (`[`, `]]`, or a `]` at its end) is left out: `[[Note]]` is written. The entry stays usable.
+- **In a table row** the bar before an alias is written `\|`. An alias that has a bar itself is left out there. Outside a table it stays, because only the first bar counts.
+- **A heading** with `#`, `|`, `[`, `]]` or a `]` at its end, or with `^` as its first character, is not linked. `[[Note#C# basics]]` means a heading `basics` below `C`. A `^` further on is fine.
+- **A block id** has only letters, digits and `-`, and is always safe.
+
+**What the user sees** is settled in `ui/screens/editor.md`, *A link that cannot be written*, and for the tree in `ui/screens/file-tree.md`, *A file that cannot be linked*: the reasons, the entry in the list, the greyed `Insert link`, the strip line. Three things there rest on this ruling:
+
+- **The entry is shown and not left out,** because the user would look for a note that seems to be gone. Choosing it writes nothing and leaves the undo history as it was.
+- **`Insert link` is greyed only when the text check alone decides it** (step 2). When only `resolve_links` can tell, it is enabled and answers on the strip.
+- After `[[C#` the list offers the headings of `C`, as it must. The entry for `C# notes` is seen after `[[C` or `[[no`.
+
+**Not changed:** links that are typed or already in a file, whatever they name (C-01); creating or renaming a file to such a name. Obsidian warns about such names when a file is named, from memory and not checked.
+
+*Brief, vue-frontend-dev (after #414; no Rust but tests, no contract change, no `INDEX_VERSION`):*
+
+- `app/src/editor/linkText.ts` gets the one function that gives a file, an optional alias, heading or block, and "in a table row" as its input, and returns the text or the reason. It checks with `readLink` and `closeOfLink` and has no imports, as today.
+- `links.ts` uses it for all four kinds of entry. This replaces the filters that leave entries out. `link_text` of `switcher_query` stays the first form tried.
+- `treeLogic.ts`, `insertLinkText` and `isNameUnique`: replaced by it. Insert link waits for `resolve_links`, and writes only if the same note is still open and may still be changed (§3.4).
+- A dragged row carries its path in a type of its own, and the editor's drop does what Insert link does. `text/plain`, for other programs, stays the text of today if it passes step 2, and is the file's name if not.
+- `Attachment::link` in serat-index has the same fault and no user in the front end. Whoever uses it first goes through this function.
+- A guard test: no other shipped file under `app/src` builds a string that starts with `[[` or `![[`. `queryRender.ts` shows one as text and is the listed exception.
+
+*Tests.* Everything written below is read back through `readLink`, and by Rust tests through serat-parse and through `PathResolver`, from one shared list beside #414's. `PathResolver` is not the index's own query (R6). That the two agree is pinned by `the_tree_resolver_agrees_with_the_index_on_the_same_paths` in serat-app's `state::tests`, so far with notes only. It gains `c.pdf` beside `c.pdf.md`, and `LICENSE` beside `d/LICENSE.md`; by reading, neither side looks at the kind of a file.
+
+| File, with these beside it | Written |
+|---|---|
+| `Note.md` | `[[Note]]` |
+| `d/n.md`, with `n.md` | `[[d/n]]` |
+| `e/n.md`, with `d/n.md` in a folder that was never opened | `[[e/n]]` |
+| `c.pdf.md`, with `c.pdf` | `[[c.pdf.md]]` |
+| `d/LICENSE.md`, with `LICENSE` | `[[LICENSE.md]]` |
+| `C#/only.md` | `[[only]]` |
+| `a].md`; `a]b.md` | `[[a].md]]`; `[[a]b]]` |
+| `q%20r.md`; `n<o>.md` | `[[q%20r]]`; `[[n<o>]]` |
+| `pic.png`; `data.xlsx` | `![[pic.png]]`; `[[data.xlsx]]` |
+| `C# notes.md`, `x^2.md`, `p\|q.md`, `a[b.md`, `a]]b.md`, `C#1.png`, each with and without a note `C`, `x`, `p` | nothing, with the reason |
+| `C#/n.md`, with `n.md` | nothing: `# in a folder's name` |
+| `q.MD`, with `Q.md` | nothing: `only capitals differ from Q.md` |
+| ` sp.md` | nothing: `name starts with a space` |
+
+- *Alias `al` of `Note`:* `[[Note|al]]`, and `[[Note\|al]]` in a table row.
+- *Alias `x|y`:* `[[Note|x|y]]`, and `[[Note]]` in a table row.
+- *Aliases `see [1]` and `a]`:* `[[Note]]`.
+- *Headings `A^b` and `Plan 2`:* `[[Note#A^b]]` and `[[Note#Plan 2]]`.
+- *Headings `C# basics`, `^top`, `a [b]`, `a|b`:* nothing, with the reason.
+- *Block `b1`:* `[[Note#^b1]]`.
+- In the list: the refused entry is there, in its place, with its reason; choosing it leaves the text and the undo history as they were.
+- Before `Ready`: a note and an attachment are each written with their full path, `c.pdf.md` beside `c.pdf` and `folder/n.md` with `a/b/n.md` not listed yet among them; `C#/only.md` gives nothing, and the line says that the link could not be checked. The shared list is run with answers from the tree too: what is written is the full path or nothing.
+- The cache is not asked: after a vault switch, and after the index has become `Ready` with no `index.changed`, the written link is that of the new answer.
+- When another note is opened while Insert link waits, nothing is written.
+- FR-EDT-03's own test, which resolves every inserted link again, gets the names of the first table.
 
 **Embeds.** `![[note]]`, `![[note#Heading]]` and `![[note#^id]]` render the target's Markdown read-only, as a block widget, through the preview renderer below. Nesting is capped at depth 2 and cycles render as a link. `![[image.png|300]]` renders the image through the asset path of task #6. PDFs and other binaries render as a link chip that opens the viewer (FR-BIN-11). The widget yields to raw source when the selection enters its line, as any other syntax does.
 
@@ -2699,6 +2785,128 @@ Serves FR-EDT-02, FR-NAV-01, NFR-REL-01, NFR-CMP-01. The editor's Markdown parse
 - **An ordinary note can reach the first limit in one way:** a list of more than 1,000 `[a](b)` links with neither bullets nor blank lines between them is one paragraph. It is then shown as written. A blank line or a bullet makes it several sections again. Wikilinks do not have this limit; more than 5,000 wikilinks and footnotes in one section reach the second.
 - **Lists and quotes are not counted.** From about 3,000 levels of nesting (measured in Chromium), CodeMirror's colouring stops until the note is loaded again. The text is safe, and the index reads such a note too. Accepted as a known limit.
 - *Not measured:* how deep the parsers of WebView2, WKWebView and WebKitGTK can go. If one of them overflows below 1,000 levels, the limit goes down. The read-only preview has a reader of its own, to which these limits do not apply.
+
+##### Pictures written `![alt](address)` (ruled 2026-12-31, task #459; built)
+
+Serves FR-EDT-02, FR-EDT-10, NFR-SEC-01, NFR-SEC-06, NFR-CMP-01, US-02; ADR-0017, ADR-0018, C-01, C-02.
+
+**There is a route that needs no new `INDEX_VERSION`, and it is the final one, built earlier.** Task #437 needs version 21 because it *stores* what a Markdown link leads to, for backlinks and queries. Drawing a picture stores nothing. It only asks which file an address names, now, and the index of version 20 already has every file's path and name. So the part of #437 that answers this question is taken out of version 21 and built first: one function in serat-core, and one new field of `resolve_links`. No column, no parser change, no rebuild, no new command, no package. It waits for nothing from the owner.
+
+**Not taken:**
+
+- *The front end works out the path and sends it as an ordinary target.* `resolve_links` reads a target as the inside of a wikilink: it cuts at `#` and `^` (`C%231.png`), trims spaces, and looks by file name when there is no `/`. Tried on random small vaults: in 1,358 of 24,000 cases near and plain, sent as two targets, gave another file than the rule. It would also be a second reading of addresses, beside #437's.
+- *`asset_info` with the path.* It looks on the disk for one exact path. It cannot find a bare name, and it reads capitals as the disk does, not as links do. A picture could then change when #437 comes.
+
+**How an address becomes a path.** The Markdown reader first removes what is Markdown (`<…>`, a title, backslashes, entities). Then, in this order:
+
+1. **Outside or not.** An address that starts with `//`, or with a scheme (a letter, then letters, digits, `+`, `-`, `.`, then `:`), is outside: `https:`, `data:`, `file:`, `C:`, and also `serat-asset:`. Decided before decoding.
+2. **What follows the first `#`** is cut off. `%23` does not cut.
+3. **`%XX` is decoded,** once, character by character. What is not valid UTF-8, or not two hex digits, stays as written (`100%.png`).
+4. **Where it is looked for:**
+
+| It is | Looked for |
+|---|---|
+| starts with `./` or `../` | that path from the note's folder, nothing else |
+| starts with `/` | that path from the top of the vault, nothing else |
+| anything else, a bare name too | first from the note's folder, then as a wikilink is: from the top of the vault, then, if it has no `/`, by file name, shortest path first |
+| goes above the top of the vault on the way | nowhere, for that place |
+| empty, ends in `/`, `/.` or `/..`, or has `//` in it | no picture |
+| longer than 4,096 bytes as the Markdown reader hands it on | no picture |
+
+Capitals do not count (`fold_case`), and each path is tried with `.md` added too, as for every link. Spaces at the ends belong to the name; a `?` and a `\` are ordinary characters. **It is a picture if the file that was found has an image extension** (`isImageTarget` on the found path, never on the address).
+
+**This is #437's rule, word for word where it concerns files.** The order of places matters only when more than one of them has the file. Which one Obsidian takes then is still to be tried by the owner; that check need not come first. Nothing is stored, so if the order is turned round later, only such double pictures change, and nothing has to be rebuilt.
+
+**Nothing outside the vault, nothing from the network** (NFR-SEC-01, NFR-SEC-06, T-09):
+
+- The address itself never becomes a URL, a path on the disk or an attribute of the page. It is only compared with the paths the index or the tree has. `../../etc/x.png` and `..%2F..%2Fx.png` name nothing.
+- The only `src` is `assetUrl(path)` with the path that came back. The scheme handler checks containment again, as for `![[…]]` (ADR-0017).
+- An outside address is not even sent to `resolve_links`: the front end knows it by rule 1 alone, and a `data:` address can be megabytes.
+- The CSP and the sanitiser stay as they are, behind this. `![a](serat-asset://localhost/x.png)`, which the split preview draws today, gets the second mark below.
+
+**What is shown.** The words, the look and what a screen reader hears are in `ui/screens/editor.md`, *Pictures*, which leads for them.
+
+| Case | Shown |
+|---|---|
+| The path is an image of the vault | the picture, by the same `mountEmbed` as `![[picture.png]]`. Its `alt` is the alt text, or with none the name of the file that was found |
+| It is stored online only | the marker `![[…]]` has, with *Download*. Drawing it downloads nothing (ADR-0018, FR-VLT-12) |
+| Outside, on the web: the address starts with `//`, `http:` or `https:`, capitals or not | `[web image, never downloaded: …]` |
+| Outside, any other scheme: `data:`, `file:`, `serat-asset:`, a drive letter | `[image not shown, not a file of this vault: …]` |
+| Not outside, but no such file, a way out of the vault, an empty address, a file that is no image, or a picture that fails to load | `[image not loaded: …]` |
+| Not outside, and no final answer: not answered yet, or answered from the tree (`via: Tree`) with no path, as before the index is `Ready`, since the tree knows no attachments | `…` alone, without a mark, as for `![[picture.png]]`; the picture or the mark comes with the final answer |
+| The selection touches one of its lines (live preview) | the source |
+| In a table or callout of the live preview | as written (FR-EDT-02, the owner's open question) |
+
+`…` is the alt text, or the address as written if there is none, cut after 120 characters and escaped as untrusted text (`escapeUntrusted`). With neither (`![]()`) it is `[image not loaded]`.
+
+**The three marks need nothing but the address and the answer.** The first two are read from the address, before anything is asked, and are final. Only the third depends on `resolve_links`: `path` is null or no image, or the `<img>` fails. The command does not have to say why, so the contract gets no reason field. The test is one small function without imports, tried on 20 addresses:
+
+```ts
+const pictureAddress = (a: string): "web" | "other" | "vault" =>
+  /^(?:\/\/|https?:)/i.test(a) ? "web" : /^[a-z][a-z0-9+.-]*:/i.test(a) ? "other" : "vault";
+```
+
+`logo@2x.png` and `www.x.png` are `vault`. "Outside" in serat-core means the first two together; the shared list holds both sides to it.
+
+`![a](my pic.png)`, with a bare space, is no image in CommonMark and stays text. A number in the alt text (`![a|300](x.png)`) is not read as a width.
+
+**Not in this step:** such a picture gives no backlink until version 21 stores its row. In the live preview the reference form (`![alt][r]`) waits for #437's editor half; the split preview draws it now, since markdown-it puts the address in. A change of the note's folder needs nothing: the address is read afresh.
+
+*Brief 1, one Rust PR: rust-core-dev for serat-core and serat-index, tauri-app-dev for serat-app and the contract.*
+
+- **serat-core:** a pure function, the note's path and the address in; out come outside, nothing, or two paths, `near` (from the note's folder, or the only place allowed) and `plain` (as a wikilink), and the decoded part after `#`. No I/O. This is the function of #437.
+- **serat-index:** a second statement beside R6, for pairs: `COALESCE(` the choice by path for `near`, today's choice for `plain` `)`. `near` is looked for by path only, never by name. `PathResolver` gets the same. R6 for wikilinks keeps its text. The query plan is checked like R6's: only searches of `ix_notes_path_fold` and `ix_notes_file_name`.
+- **Contract:** `ResolveLinksArgs` gets `addresses: Vec<String>`, empty if absent and optional in TypeScript. The answers come after those for `targets`, in order; `target` is the address as sent; the limit of 1,000 is for both together. For an address `subpath_found` is `None` until #437 checks headings there. An outside address has `path: None`.
+- `p1-read-paths` gets a line for a batch of addresses (NFR-PRF-08). In a trial outside Serat (22,000 files, SQLite in memory) 50 pairs took 0.15 ms median and 1,000 took 2.9 ms.
+
+*Brief 2, one app PR: vue-frontend-dev, after Brief 1 and #452, whose `fillEmbed` it extends.*
+
+- **`LinkResolver`** gets a second list for addresses, sent in the same call as the targets. Its key is the address as it is, not trimmed and not folded, apart from the wikilinks' keys: `[[b.png]]` and `(b.png)` can differ. Answers are told apart by their place in the list, not by `target`. The editor's state gets a field of its own for them, and an answer rebuilds the widgets as `setResolutions` does.
+- **Do not use `readAddress` to tell what is outside.** It takes `logo@2x.png` for a mail address and `www.x.png` for a web one. `pictureAddress` above is the only test; what is not `vault` gets its mark at once and is never sent.
+- **Live preview:** `blockWidgets.ts` takes the `Image` node of the Lezer tree beside `SeratEmbed`. The address is its `URL` child, without `<>`, through `destination`, which also has to read `&#…;`, `&lt;`, `&gt;` and `&quot;`. Other named entities may stay unread there. No `URL` child but a `(` after the text is an empty address: `[image not loaded: …]`. Neither is a reference or plain text: left alone. The scan in `links.ts` collects the addresses after the pause, never on a keystroke (NFR-PRF-02). Nothing new is loaded at the start: markdown-it stays out of `boot.js`.
+- **Split preview:** no `<img>` comes from markdown-it, only a marker with the nonce that holds the address and the alt text, as `serat_embed` does; `Preview.vue` fills it like an embed. A rule of its own before `image` reads the inline form with markdown-it's `parseLinkLabel`, `parseLinkDestination` and `parseLinkTitle`. Two reasons:
+  - The `image` rule gives an encoded address (`é.png` becomes `%C3%A9.png`), so a mark would show something else than the live preview. The helper gives it as written.
+  - It takes `![a](file:///x.png)`, `javascript:` and most `data:` for plain text, so they would get no mark. `validateLink` is not loosened for that.
+
+  The reference form stays with the `image` rule; only its output changes to the marker. markdown-it refuses a definition whose address is `file:`, `javascript:`, `vbscript:` or most `data:`, so `![r][x]` on such a definition stays as written, without a mark or a request, and definitions that follow it in the same paragraph are not read either.
+- **`mountEmbed`** has one `label` for the `alt` and for the mark. It gets the two apart, because without an alt text the `alt` is the file's name and the mark shows the address. For `![[…]]` both stay as today.
+- **The command *Download online-only file*** takes the new form too, and so does cancelling. `onlineEmbedAtCaret` looks for wikilinks only; it also takes the innermost `Image` at the caret, and finds its path in the field for addresses. It works only for a file already known to be online only, and a picture is found out when its `<img>` fails. On the caret's line none is drawn, so in a note that opens there the command would find nothing. `embedProbePlugin` therefore also asks about pictures on a line whose source shows, in both spellings: once per path, after the pause, without `hydrate`.
+- **Asked again.** When `index.changed` comes, and when the index becomes `Ready` (#436 drops the answers then), both views ask again, for `![[…]]` too. The split preview does not do that today, so a picture that is added later would stay "not loaded" until the next key.
+- C-01, C-04: nothing is written, and no undo step is made.
+
+*Tests.* One list, `markdown-images.json`, beside the link corpus in `bench/compat/corpus`, read by a Rust test against the index and the tree and by an app test through both views. The note is `p/q/n.md`:
+
+| Address | With these files | Picture |
+|---|---|---|
+| `my%20pic.png`, `<my pic.png>` | `p/q/my pic.png` | it |
+| `pic.png`, `PIC.PNG` | `pic.png`, `p/q/pic.png` | `p/q/pic.png` |
+| `pic.png` | `pic.png`, `x/pic.png` | `pic.png` |
+| `pic.png` | `a/b/pic.png`, `z/pic.png` | `z/pic.png` |
+| `./pic.png` | `pic.png` | none |
+| `../img/pic.png` | `p/img/pic.png` | it |
+| `/img/pic.png` | `img/pic.png`, `p/q/img/pic.png` | `img/pic.png` |
+| `img/pic.png` | `img/pic.png`, `p/q/img/pic.png` | `p/q/img/pic.png` |
+| `../../../pic.png`, `..%2F..%2F..%2Fpic.png` | `pic.png` | none |
+| `C%231.png`; `a%5Eb.png`; `100%.png`; `%C3%A9.png`; `logo@2x.png` | `C#1.png`; `a^b.png`; `100%.png`; `é.png`; `logo@2x.png` | each its own |
+| `a%2520b.png` | `a b.png`, `a%20b.png` | `a%20b.png` |
+| `pic.png#x`; `pic.png "title"` | `pic.png` | it |
+| `pic.png?x=1`, `..\..\pic.png`, an empty address | `pic.png` | none |
+| `doc.pdf`; `n2` | `doc.pdf`; `n2.md` | none: no image |
+| `https://x.org/pic.png`, `//x.org/pic.png`, `data:image/png;base64,AA`, `data:image/svg+xml,x`, `file:///pic.png`, `C:/pic.png`, `serat-asset://localhost/pic.png` | `pic.png` | none, and not asked for: the first two `web`, the others `other` |
+
+- For every "none": the right one of the three marks is there, the same words in both views, there is no `<img>`, and the browser made no request. In a browser test, not in jsdom.
+- For `./pic.png` in a note at the top of the vault with only `x/pic.png`: none. This is the case the name lookup would get wrong.
+- `![](pic.png)`: the `alt` is `pic.png`; if the file is missing, the mark shows the address.
+- An online-only picture: its marker, no download. With the caret in `![a](cloud.png)`, also in a note that opened there, *Download online-only file* fetches it. A picture that appears while the note is open is drawn in both views without a key press. A note with a remote picture sends nothing to the network when it is opened, typed in or shown in the split preview.
+
+**What #437 must keep, so that no picture changes when version 21 comes:**
+
+1. The same function in serat-core, with the same order of places. If the owner's check in Obsidian turns the order round, it is turned in that one function, for links and pictures together.
+2. The pair statement and `PathResolver`'s pair. The pass that fills `dst_near` must choose the same file; a test compares the two over the shared lists.
+3. Pictures go on asking `resolve_links`, and are never drawn from a stored row of `links` (C-02).
+4. The three marks and what counts as outside. #437's own list and this one are both run.
+
+*When the branches meet:* the address rules then stand twice, here and in *Ruling (task #437)*. That ruling keeps the full table, for headings too, and this section points to it. From *Brief for version 21* go the address function, R6 and `PathResolver`, which exist by then; from #437's front-end brief goes the point *Images*.
 
 ##### The preview renderer, and what it may not do (T-09)
 
@@ -2944,12 +3152,14 @@ A path in the Where column marked *(planned)* names a repo-ready file **that is 
 | Open-time catch-up compares mtimes after every open (task #64): `PathsOnly` deleted, `notes.size` and the racy window `index_meta.caught_up_from_ms` as further candidate conditions, `Vault::read` stats before reading | §3.1.1 item 6, §3.1.2 step 1, ADR-0015 §2, ADR-0011, ADR-0002 | FR-VLT-04, NFR-REL-02, A-03, C-02 |
 | Ignore rules: built-in list plus `.seratignore` (gitignore syntax; `.gitignore` not read), one `IgnoreRules` for walk and watcher, rescan only when the effective patterns change | §3.1.2 *What the walk and the watcher refuse to index* | FR-VLT-07, NFR-CMP-01, C-02 |
 | A note the parser refuses is a bare row on both build paths, replacing its earlier structure | §3.1.2 step 4, *A note that cannot be parsed is still a note* | NFR-REL-01, C-02 |
+| A link is written only if Serat reads it back as that file: Insert link, dragging, completion (task #436, built) | §9.3 *Ruling (task #436)*, ADR-0006, ADR-0008 | FR-EDT-03, FR-NAV-04, FR-VLT-08, NFR-CMP-01 |
 | Notes Serat could not read: the reason on the row, the count and the list, with `INDEX_VERSION` 20 (#402 and #404, built; the line under a query's answer is not; the owner allows it); a failed or late snapshot (built, #402); search also names online-only files (#403, built) | §3.1.2, the rulings for tasks #402, #403 and #404, schema/001_init.sql, contracts/ipc.rs, ADR-0002, ADR-0018 | US-05, FR-NAV-01, FR-VLT-01, FR-VLT-12, C-02 |
 | Indexing pipeline                       | §3, Fig. 2                 | FR-VLT-04, FR-VLT-07, NFR-PRF-02, NFR-PRF-03, NFR-PRF-04                      |
 | NFR-PRF-03's measurable interval, and the branch a serat-index-scoped harness cannot see | §3.1.1 *What NFR-PRF-03's benchmark may enter*, F-382, F-19 | NFR-PRF-03, NFR-PRF-08, C-06 |
 | Save-path threading: read and parse on the command thread, the slot lock dropped before the parse, a save's `index.changed` after its commit (task #173) | §3.1.1 *Where the parse runs*, ADR-0020 | NFR-PRF-03, FR-VLT-04, US-01 |
 | Sections the editor leaves plain while the index reads their links and tags (task #398, built) | §9.3 *Text the editor leaves plain, and the index still reads* | FR-EDT-02, FR-NAV-01, NFR-REL-01, NFR-CMP-01 |
 | Links read alike by the index and the editor (#415: the index half built in `INDEX_VERSION` 20, the editor half not, with #414); when a `#` opens a tag, and the space before a link's `#` (#402, built in version 20) | §9.3 | FR-NAV-01, FR-NAV-03, FR-NAV-04, FR-EDT-02, FR-EDT-03, FR-EDT-04, FR-STR-06, NFR-CMP-01 |
+| Pictures written `![alt](address)`: how the address becomes a path of the vault, and what is shown when it does not (task #459, built, no new `INDEX_VERSION`) | §9.3 *Pictures written `![alt](address)`*, ADR-0017, ADR-0018 | FR-EDT-02, FR-EDT-10, NFR-SEC-01, NFR-SEC-06, NFR-CMP-01 |
 | A change the index cannot store: four kinds of error, one bad operation set aside, no walks while a batch is held, and `IndexStatus::behind` (#423; built, but for the one bad operation set aside, rule 2) | §3.1.2 *A change the index cannot store*, ADR-0001, ADR-0011, ADR-0015, `contracts/ipc.rs` | FR-VLT-04, FR-BIN-07, NFR-REL-01, NFR-MNT-01, FR-NAV-02 |
 | Echo suppression, keyed by (path, hash), and only while the row has that hash (the second half ruled, #406, built) | §3.2                       | FR-VLT-06, FR-VLT-04, NFR-REL-01                                              |
 | Diff-based reconciliation               | §3.3                       | FR-VLT-05                                                                     |
@@ -2957,7 +3167,7 @@ A path in the Where column marked *(planned)* names a repo-ready file **that is 
 | Editor: decorations, link resolution and embeds, preview sanitiser, split preview, command registry, NFR-PRF-02 measurement, scroll ownership and margins | §9.3, threat-model.md T-09 | FR-EDT-01, FR-EDT-02, FR-EDT-03, FR-EDT-10, FR-NAV-06, NFR-PRF-02, NFR-USE-01, NFR-CMP-01, NFR-SEC-01 |
 | Creating a note or folder: a note through `write_file` with `base_hash: None` (the only use ADR-0016 leaves it), a name unique in its folder chosen by the front end (a clash is `StaleHash`, never an overwrite); a folder through `create_folder` (one directory, parent must exist, idempotent, T-07's `VaultPath` boundary, ignored directories refused); both appear in the tree through ADR-0015's live `Upsert`, with no rebuild or rescan | ADR-0016 §2, ADR-0015 §2, contracts/ipc.rs (`write_file`, `create_folder`), threat-model.md T-07 | FR-VLT-11, C-01, NFR-CMP-01 |
 | Extraction state in `IndexStatus.extraction` (additive; `on`, `off` or `unavailable` with a reason) and the queue's start, stop and cache clean-up (task #294) | §7.5, `contracts/ipc.rs` `ExtractionStatus`, `ui/index-state-copy.md` | FR-BIN-07, FR-BIN-10, NFR-PRF-09, NFR-REL-03, NFR-USE-03 |
-| Trying an unavailable index again without reopening the vault: command `retry_index`, the strip's button and the palette command (task #394; built, except the query block's words and its new run when the state or the reason for `Opening` changes, which wait for the owner) | §3.4 *Trying an unavailable index again*, ADR-0001, ADR-0012, ADR-0015 §2, `ui/index-state-copy.md` | FR-VLT-04, NFR-REL-01, NFR-REL-02, NFR-USE-02 |
+| Trying an unavailable index again without reopening the vault: command `retry_index`, the strip's button and the palette command (task #394; built, except the query block's words and its new run when the state or the reason for `Opening` changes, which the owner allows) | §3.4 *Trying an unavailable index again*, ADR-0001, ADR-0012, ADR-0015 §2, `ui/index-state-copy.md` | FR-VLT-04, NFR-REL-01, NFR-REL-02, NFR-USE-02 |
 | The vault folder goes away while the vault is open: no "not found" and no write unless the folder is the vault's, a check once a second, the index closed, the return recognised by the folder's identity or a token (task #399; the check before a write and the token are built, the rest is not) | §3.4 *When the vault folder goes away while the vault is open*, ADR-0001, ADR-0015, ADR-0016 §2 | FR-VLT-01, FR-VLT-04, NFR-REL-01, NFR-USE-02, NFR-PRF-03 |
 | Cold-start path and phase budgets       | §3.4                       | NFR-PRF-01, FR-VLT-01                                                         |
 | Which vault an event belongs to: `BootInfo::vault_id` at launch, event `vault://opened` before any other event for a later open (task #79) | §3.4 *Which vault an event belongs to*, contracts/ipc.rs (`BootInfo`, `VAULT_OPENED_EVENT`), ADR-0012, ADR-0015, ADR-0016 | FR-VLT-01, FR-VLT-04, FR-VLT-05, NFR-REL-01 |
@@ -3032,7 +3242,8 @@ Recorded rather than resolved, because resolving them now would mean guessing. E
 | Does the no-index tree meet FR-VLT-01 at 20k with the rebuild running beside it? | Task #9's first run: `walk_complete − window_visible` from today's `--exit-after-walk` trace as the post-strip baseline, then the ADR-0015 no-index arm once task #13 emits the marks. If the arm lands within 20% of 2000 ms, ADR-0015's first remedy is to hold the rebuild's read-and-hash phase behind `tree_complete`; its trigger to revisit adds `tree_prioritise`. |
 | Does Obsidian apply Unicode normalisation (NFC against NFD) when it resolves a link? (The second half of this row, whether `dst_fold` fits NFR-PRF-04, is closed. #15 merged with the fold columns, and its full rebuild measured 13.2 s at 20k on its 4-core box.) | **What Serat does today, measured.** test-engineer's fold corpus (task #53 at `551d503`: `crates/serat-index/tests/compat_fold.rs`, with fixtures in `bench/compat/corpus/fold/`) runs four checks:<br>- An NFD-named `Café.md` (`e` + U+0301) is found by a link in its own spelling.<br>- **An NFC-spelled `[[Café]]` (U+00E9) does not resolve to it**, because `fold_case` has no normalisation step. That test is `#[ignore]`d until Obsidian's answer is known.<br>- Greek final sigma behaves as ruled in §4.5.<br>- Turkish dotted and dotless I behave as ruled in §4.5.<br>**What settles it is one run of Obsidian against `bench/compat/corpus/fold/`**, on the owner's machine, opening the NFC link and recording whether it reaches the NFD file. The run must be on **Linux or Windows**. An APFS volume normalises names and cannot hold both spellings side by side, and git on macOS recomposes NFD names. That is why the test builds the NFD file at test time rather than storing it. **If Obsidian does not cross-resolve,** today's behaviour is the compatible one. The ignored test is inverted to assert non-resolution and un-ignored, and this row closes. **If Obsidian cross-resolves,** `fold_case` gains NFC normalisation, and that is a schema change under ADR-0002 (an `INDEX_VERSION` bump and a rebuild):<br>- **Which values change:** `notes.file_name_fold`, `notes.path_fold` and `links.dst_fold`, plus every link target that Rust folds before binding it. `notes.path` and `links.dst_path` stay raw, so the file on disk is still named byte for byte.<br>- **The order:** `fold(s) = nfc(lower(nfd(s)))`. The name is decomposed first, then put through §4.5's per-character lowercase and sigma mapping, then recomposed. This follows Unicode's canonical caseless matching, which decomposes before it folds case, so a precomposed capital with a mark folds the same as its decomposed spelling. Then `Cafe` + U+0301 and `Caf` + U+00E9 fold to the same key, whichever case either was written in. **The corpus adds a precomposed capital plus a further mark:** a note named `Ǘ.md` (U+01D7) linked as `[[ǘ]]` (U+01D8), in both NFC and NFD spellings, with the NFD side built on Linux at test time like the `Café` case.<br>- **Compositionality, restated rather than lost.** NFC is not compositional across an arbitrary concatenation boundary: `nfc("e") + nfc("\u{301}")` is not `nfc("e\u{301}")`. So `fold(a + b) == fold(a) + fold(b)` no longer holds for every `b`, only when `b` starts with a character that never composes with what precedes it. `/` and `.` are such characters, and they are the only boundaries the resolver joins at (`fold(target) + ".md"`, and paths across `/`). **The rule is to normalise whole names only:** a whole file name, path or link target is folded, and a fold result is never joined to a fragment that starts with a combining mark. #15's property test changes from all `b` to `b` starting with `/` or `.`, and adds idempotence: `fold(fold(s)) == fold(s)`.<br>- **The normalisation crate's Unicode version is pinned.** Changing it is a schema change, as changing `fold_case` is.<br>- **Two names that differ only in normal form** (both can exist on Linux) then fold to one key, and §9.3's tie rule (shortest path, then byte order) picks one, as it does for `ς` against `σ`. |
 | How does Obsidian read `[[a [[b]]`, `\[[a]]`, `\![[a]]` (a link, an embed or text), `\#t`, `[[a\| x ]]`, `[[a\|]]`, `[[a\|see [1]]]`, a link in an HTML comment inside a paragraph, a tag in an HTML attribute (`<a href="x#top">`), frontmatter with lone CRs, `[[a #H]]`, and a tag in `foo#bar`, `a/#b`, `(#tag)`, `#a#b` and `会议#tag` (NFR-CMP-01, FR-NAV-01, FR-STR-06)? Neither the link corpus nor the PRD says. §9.3's rulings (tasks #415 and #402) decide them on other grounds. | Somebody with Obsidian opens one note with these lines and looks at how each is drawn and at the backlinks. Where Obsidian differs, the rule follows it; an index-side change after version 20 costs every user one more rebuild. |
-| Which characters may a tag in a note's text hold (FR-NAV-03, FR-STR-06, NFR-CMP-01)? Today only ASCII letters, digits, `_`, `-` and `/`: `#café` is stored as `caf`, and `#тег` is not a tag, though a query may name either (`grammar/sq.ebnf`). Tags in frontmatter are not affected. | A ruling with the next `INDEX_VERSION`. It should take any letter, as the query grammar does, and say how such tags compare without case. It costs every user a rebuild if nothing else needs that version. |
+| Which characters may a tag in a note's text hold (FR-NAV-03, FR-STR-06, NFR-CMP-01; task #438)? Today only ASCII letters, digits, `_`, `-` and `/`: `#café` is stored as `caf`, and `#тег` is not a tag, though a query may name either (`grammar/sq.ebnf`). **Tried 2026-12-31** with the letters and digits of any script, in a throwaway parser with the real index and queries:<br>- *Capitals:* `from #été` finds `#Été` in the text and not `tags: [Été]` in the properties. Text is compared with all capitals folded, properties with ASCII ones only.<br>- *Marks:* a decomposed `#café` in a query is refused (`no token starts here`). Without marks in the name it is stored as `cafe`, and `#हिन्दी` as `हिन`.<br>- *Composed and decomposed* are two tags, because nothing in Serat unifies them.<br>- *No space after the tag:* `#标签正文` is one tag, where today there is none. `#work会议` becomes `work会议`, and `#work` no longer finds it.<br>- *Addresses:* `[t](Café#Übersicht)` starts to give a tag.<br>- *Emoji* end a name in the text and in a query. | A ruling under #438, in `INDEX_VERSION` 21 together with #437: names, marks, capitals, the query language and addresses in one. |
+| How does Serat read a Markdown link to a note (FR-NAV-04, NFR-CMP-01, FR-EDT-03)? Three gaps, found in task #436. `[t](my%20note.md)` is stored as written and never resolves, so the note lists no backlink; `[t](<my note.md>)` does. `[t](../x.md)` and `[t](./x.md)` do not resolve either. The editor and the preview neither mark nor follow any Markdown link to a note. From memory, not checked, Obsidian writes the `%20` form when wikilinks are switched off, so a vault written that way would lack most of its backlinks. | A count of such links in the owner's vault, then a ruling with the next `INDEX_VERSION`: decode the address, resolve it from the note's own folder, and follow it in the editor. #436 then writes such a link where a wikilink cannot name the file. |
 | Does a common-term full-text search (R1, about 230 ms at 20k and 560 ms at 50k for a term in half of all blocks) matter on a real vault? | The P1 gate's week in Serat on the owner's vault, together with #15's bench re-run on that vault's index, reporting the share of blocks matched by the vault's top ten terms. If a common-term search is something the user notices, the next candidate is a document-frequency guard: an `fts5vocab` lookup decides before ranking, and a term above the line is searched within a narrower scope or reported as too common. That would be a second statement per search, so it would come back to §4.5 as a ruling. It is not designed now (§4.5, #15 ruling). |
 | Does the hub-note save meet NFR-PRF-03 once checkpoints are off the save path? Its outliers are attributed (#53, `ecaeee0`): the WAL auto-checkpoint on every second hub save is the dominant cause, an FTS5 flush or merge in `COMMIT` is a second, unisolated cause, and load amplifies both. **Status (task #95):** pre-spacing it passed attested and quiet at p95 23.3 ms. Post-spacing, two unattested runs at `6857025` with up to 12 concurrent build processes (present in 87/102 and 49/102 samples) gave 42.0 and 44.5 ms, with 0 checkpoints on the save path. Task #62's quiet run is owed. | The remedy task's run: the checkpointer and `wal_autocheckpoint = 0` (§2.2, §3.1.1), with 1,000 hub saves at the 1 s cadence, **on an attested quiet machine**, with the same per-phase table. If `COMMIT` is still a material share, the idle FTS5 merge on the writer is ruled next. If the p95 still misses 50 ms, the hub save's own work is ruled on. It is never a re-baseline. |
 | Does Tauri v2 deliver one window's events in the order they were enqueued, across emitting threads? §3.4's `vault://opened` ordering guarantee rests on it (task #79). | tauri-app-dev's follow-up test: emit `vault://opened` from the opening thread, then an event from a second thread that starts after it, many times, and assert the webview never sees the second first. If it fails, the front end buffers events for an unknown id until `vault://opened` arrives, and this row records that. |

@@ -36,9 +36,11 @@ import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate
 import { SafeWidget } from "@/editor/safeWidget";
 import type { SyntaxNode } from "@lezer/common";
 
-import { assetUrl, isImageTarget } from "@/editor/assetUrl";
+import { assetUrl, isImagePath, isImageTarget } from "@/editor/assetUrl";
 export { isImageTarget };
-import { hasResolutionEffect, innerOfLinkNode, linkKey, parseLinkInner, resolutionsField } from "@/editor/linkState";
+import { addressesField, hasResolutionEffect, innerOfLinkNode, linkKey, parseLinkInner, picturePath, resolutionsField } from "@/editor/linkState";
+import { canName, fileName, markText, outsideMarkText, pictureAddress } from "@/editor/pictureAddress";
+import { inTableOrCallout, readPicture } from "@/editor/pictureNode";
 import { linkNodeAt } from "@/editor/links";
 import { ignoresLink } from "@/editor/follow";
 import { definedIn, definitionsField } from "@/editor/linkDefinitions";
@@ -56,7 +58,7 @@ import {
   QueryWidget,
 } from "@/editor/queryBlock";
 import { selectedLineNumbers, type Span } from "@/editor/reveal";
-import { imageNotLoaded, mountEmbed, probeEmbed, type EmbedHost, type MountedEmbed } from "@/hydrate/onlineEmbed";
+import { embedMark, imageNotLoaded, mountEmbed, probeEmbed, type EmbedHost, type MountedEmbed } from "@/hydrate/onlineEmbed";
 
 // ---------------------------------------------------------------------------
 // Pure helpers — unit tested directly (blockWidgets.test.ts), independent of
@@ -280,6 +282,43 @@ class FileEmbedWidget extends SafeWidget {
   }
 }
 
+/** Where a picture is not drawn: its mark, or, until the answer is final, its text. A
+ * click on it puts the caret there, and in a link it is part of the link (#459). */
+class PictureTextWidget extends SafeWidget {
+  constructor(
+    private readonly text: string,
+    private readonly marked: boolean,
+    private readonly source: string,
+  ) {
+    super();
+  }
+
+  eq(other: PictureTextWidget): boolean {
+    return this.text === other.text && this.marked === other.marked;
+  }
+
+  protected get asText(): string {
+    return this.source;
+  }
+
+  protected draw(): HTMLElement {
+    if (this.marked) return picture(embedMark(this.text));
+    const alt = document.createElement("span");
+    alt.textContent = this.text;
+    return picture(alt);
+  }
+
+  ignoreEvent(): boolean {
+    return false;
+  }
+}
+
+/** What stands for a picture, marked so that a press on it finds the link it is in (`follow.ts`). */
+function picture(dom: HTMLElement): HTMLElement {
+  dom.classList.add("serat-picture");
+  return dom;
+}
+
 /** An image embed. With a RESOLVED vault path it renders a plain
  * `<img src=serat-asset…>` (platform-aware URL, ADR-0017); with none (not
  * resolved yet, or the scheme handler is not there) or when the image fails
@@ -291,18 +330,20 @@ class ImageEmbedWidget extends SafeWidget {
     private readonly widthAttr: string | null,
     private readonly host: EmbedHost | null,
     private readonly source: string,
+    /** What the mark shows, where that is not the `alt`. */
+    private readonly mark: string = label,
   ) {
     super();
   }
 
   eq(other: ImageEmbedWidget): boolean {
     return (
-      this.label === other.label && this.resolvedPath === other.resolvedPath && this.widthAttr === other.widthAttr
+      this.label === other.label && this.mark === other.mark && this.resolvedPath === other.resolvedPath && this.widthAttr === other.widthAttr
     );
   }
 
   private placeholder(): HTMLElement {
-    return imageNotLoaded(this.label);
+    return imageNotLoaded(this.mark);
   }
 
   protected get asText(): string {
@@ -310,12 +351,16 @@ class ImageEmbedWidget extends SafeWidget {
   }
 
   protected draw(): HTMLElement {
+    return picture(this.box());
+  }
+
+  private box(): HTMLElement {
     // components.md §4's rule, restated once and enforced everywhere: "a
     // plain <img src='serat-asset://…'>, and nothing else". Never
     // <object>/<iframe>/inline SVG/v-html.
     if (this.resolvedPath === null) return this.placeholder();
     if (this.host) {
-      return keep(mountEmbed({ path: this.resolvedPath, label: this.label, kind: "image", width: this.widthAttr }, this.host));
+      return keep(mountEmbed({ path: this.resolvedPath, label: this.label, mark: this.mark, kind: "image", width: this.widthAttr }, this.host));
     }
     const img = document.createElement("img");
     try {
@@ -672,7 +717,8 @@ function decorationForNode(state: EditorState, node: SyntaxNode): BlockDecoratio
     if (inner === null) return null;
     const link = parseLinkInner(inner);
     const resolution = state.field(resolutionsField, false)?.get(linkKey(link.target));
-    const resolvedPath = resolution?.path ?? null;
+    const found = picturePath(resolution);
+    const resolvedPath = found ?? null;
     const host = state.facet(embedHost);
     if (!isImageTarget(link.note.trim()) && !(resolvedPath !== null && isImageTarget(resolvedPath))) {
       if (!host || resolvedPath === null || !host.store.embeds[resolvedPath]) return null;
@@ -685,6 +731,11 @@ function decorationForNode(state: EditorState, node: SyntaxNode): BlockDecoratio
       };
     }
     const width = link.display !== null && /^\d+$/.test(link.display.trim()) ? link.display.trim() : null;
+    if (found === undefined) {
+      // Until the answer is final: the alias, else the target, as plain text.
+      const text = width === null ? (link.display ?? link.target) : link.target;
+      return { from: node.from, to: node.to, decoration: Decoration.replace({ widget: new PictureTextWidget(text, false, doc.sliceString(node.from, node.to)) }) };
+    }
     return {
       from: node.from,
       to: node.to,
@@ -693,6 +744,7 @@ function decorationForNode(state: EditorState, node: SyntaxNode): BlockDecoratio
       }),
     };
   }
+  if (node.type.name === "Image") return pictureDecoration(state, node);
   if (node.type.name === "Blockquote") {
     const source = doc.sliceString(node.from, node.to);
     const firstLine = source.split("\n", 1)[0];
@@ -736,6 +788,25 @@ function decorationForNode(state: EditorState, node: SyntaxNode): BlockDecoratio
   return null;
 }
 
+/** `![alt](address)` (#459): the picture, through the same box as `![[picture.png]]`, or what stands for it. The
+ * URL is built from the path that was found, never from the address. */
+function pictureDecoration(state: EditorState, node: SyntaxNode): BlockDecoration | null {
+  const picture = readPicture((from, to) => state.sliceDoc(from, to), node);
+  if (!picture) return null;
+  const { address, alt } = picture;
+  const source = state.sliceDoc(node.from, node.to);
+  const shown = markText(alt, address);
+  const place = (widget: SafeWidget): BlockDecoration => ({ from: node.from, to: node.to, decoration: Decoration.replace({ widget }) });
+  const outside = pictureAddress(address);
+  if (outside !== "vault") return place(new PictureTextWidget(outsideMarkText(outside, shown), true, source));
+  const notLoaded = (): BlockDecoration => place(new ImageEmbedWidget(shown, null, null, null, source));
+  if (!canName(address)) return notLoaded();
+  const path = picturePath(state.field(addressesField, false)?.get(address));
+  if (path === undefined) return place(new PictureTextWidget(shown, false, source));
+  if (path === null || !isImagePath(path)) return notLoaded();
+  return place(new ImageEmbedWidget(alt || fileName(path), path, null, state.facet(embedHost), source, shown));
+}
+
 /** Every top-level block node (Table, SeratEmbed, Blockquote, `sq` fence) within
  * `[from, to]`, decorated, unless its line range intersects `selectedLines`
  * — the reveal rule extended to block constructs. */
@@ -745,9 +816,11 @@ function decorationsInRange(state: EditorState, from: number, to: number, select
     from,
     to,
     enter: (node) => {
-      if (node.type.name !== "Table" && node.type.name !== "SeratEmbed" && node.type.name !== "Blockquote" && node.type.name !== "FencedCode") {
+      const inline = node.type.name === "SeratEmbed" || node.type.name === "Image";
+      if (!inline && node.type.name !== "Table" && node.type.name !== "Blockquote" && node.type.name !== "FencedCode") {
         return;
       }
+      if (node.type.name === "Image" && inTableOrCallout((f, t) => state.sliceDoc(f, t), node.node)) return false;
       const startLine = state.doc.lineAt(node.from);
       const endLine = state.doc.lineAt(node.to);
       // A block widget replaces whole lines. A table or callout nested in a
@@ -755,7 +828,7 @@ function decorationsInRange(state: EditorState, from: number, to: number, select
       // it stays raw source rather than getting a block replace that cuts a line.
       // An `sq` fence is the exception: inside a list or quote its whole lines, markers included, are
       // replaced.
-      if (node.type.name !== "SeratEmbed" && (node.from !== startLine.from || node.to !== endLine.to)) {
+      if (!inline && (node.from !== startLine.from || node.to !== endLine.to)) {
         const nestedQuery =
           node.type.name === "FencedCode" && node.to === endLine.to && NESTING_PREFIX.test(state.sliceDoc(startLine.from, node.from)) && queryFence(state, node.node) !== null;
         if (!nestedQuery) return undefined;
@@ -1081,8 +1154,21 @@ function updateBlockWidgets(value: BlockWidgetState, tr: Transaction): BlockWidg
 /** How long after the last change the visible non-image embeds are asked about. */
 const EMBED_PROBE_DEBOUNCE_MS = 200;
 
+/** The picture whose source holds `pos`, the innermost one, and what its address was found to name. */
+function pictureAt(state: EditorState, pos: number): string | null {
+  for (const side of [1, -1] as const) {
+    for (let node: SyntaxNode | null = syntaxTree(state).resolveInner(pos, side); node; node = node.parent) {
+      if (node.name !== "Image" || inTableOrCallout((f, t) => state.sliceDoc(f, t), node)) continue;
+      const picture = readPicture((from, to) => state.sliceDoc(from, to), node);
+      return (picture && state.field(addressesField, false)?.get(picture.address)?.path) ?? null;
+    }
+  }
+  return null;
+}
+
 /** Asks, once per path (`probeEmbed`) and off the input path, whether the visible non-image embeds are online only (an
- * image says so by failing to load). Downloads nothing. */
+ * image says so by failing to load), and the pictures of either spelling on a line whose source shows, which have no
+ * `<img>` to fail, so that *Download online-only file* finds them (#459). Downloads nothing. */
 export const embedProbePlugin = ViewPlugin.fromClass(
   class {
     private timer: ReturnType<typeof setTimeout> | null = null;
@@ -1096,7 +1182,7 @@ export const embedProbePlugin = ViewPlugin.fromClass(
         if (tr.effects.length === 0) continue; // every keystroke: nothing to read
         resolved ||= hasResolutionEffect(tr.effects);
       }
-      if (update.docChanged || update.viewportChanged || resolved) this.schedule();
+      if (update.docChanged || update.viewportChanged || update.selectionSet || resolved) this.schedule();
     }
 
     private schedule(): void {
@@ -1110,18 +1196,33 @@ export const embedProbePlugin = ViewPlugin.fromClass(
       const state = this.view.state;
       const host = state.facet(embedHost);
       const resolutions = state.field(resolutionsField, false);
-      if (!host || !resolutions) return;
+      const addresses = state.field(addressesField, false);
+      if (!host || !resolutions || !addresses) return;
+      const selected = selectedLineNumbers(state.doc, state.selection.ranges);
+      const shows = (from: number, to: number): boolean => {
+        for (let line = state.doc.lineAt(from).number, end = state.doc.lineAt(to).number; line <= end; line++) {
+          if (selected.has(line)) return true;
+        }
+        return false;
+      };
       for (const { from, to } of this.view.visibleRanges) {
         syntaxTree(state).iterate({
           from,
           to,
           enter: (node) => {
-            if (node.type.name !== "SeratEmbed") return;
-            const inner = innerOfLinkNode(state.sliceDoc(node.from, node.to));
-            if (inner === null) return;
-            const path = resolutions.get(linkKey(parseLinkInner(inner).target))?.path;
-            if (!path || isImageTarget(path)) return;
-            void probeEmbed(host, path);
+            let path: string | null | undefined;
+            if (node.type.name === "SeratEmbed") {
+              const inner = innerOfLinkNode(state.sliceDoc(node.from, node.to));
+              if (inner === null) return;
+              path = resolutions.get(linkKey(parseLinkInner(inner).target))?.path;
+              if (path && isImageTarget(path) && !shows(node.from, node.to)) return;
+            } else if (node.type.name === "Image") {
+              if (!shows(node.from, node.to) || inTableOrCallout((f, t) => state.sliceDoc(f, t), node.node)) return;
+              const picture = readPicture((f, t) => state.sliceDoc(f, t), node.node);
+              path = picture && addresses.get(picture.address)?.path;
+              if (path && !isImagePath(path)) return;
+            } else return;
+            if (path) void probeEmbed(host, path);
           },
         });
       }
@@ -1133,14 +1234,14 @@ export const embedProbePlugin = ViewPlugin.fromClass(
   },
 );
 
-/** The online-only (or downloading) file of the embed the cursor is in, for the palette commands. */
+/** The online-only (or downloading) file of the embed or picture the cursor is in, for the palette commands. */
 export function onlineEmbedAtCaret(view: EditorView): string | null {
   const state = view.state;
   const host = state.facet(embedHost);
+  if (!host) return null;
   const head = state.selection.main.head;
   const node = linkNodeAt(state, head);
-  if (!host || !node?.isEmbed) return null;
-  const path = state.field(resolutionsField, false)?.get(linkKey(node.link.target))?.path;
+  const path = node?.isEmbed ? state.field(resolutionsField, false)?.get(linkKey(node.link.target))?.path : pictureAt(state, head);
   return path && host.store.embeds[path] ? path : null;
 }
 
@@ -1160,7 +1261,9 @@ const widgetTheme = EditorView.baseTheme({
   // A windowed table: its columns are held, so a longer word breaks inside its own (`tableWindow.ts`).
   ".serat-table-widget[aria-rowcount] :is(th, td)": { overflowWrap: "anywhere" },
   ".serat-table-widget .serat-table-spacer > td": { padding: "0", border: "0" },
-  ".serat-embed-widget": { maxWidth: "100%", verticalAlign: "middle" },
+  ".serat-embed-widget": { maxWidth: "100%", height: "auto", verticalAlign: "middle" },
+  // A mark where a picture is not drawn: plain text in the line, which a long address never widens (#459).
+  ".serat-embed-placeholder": { color: "var(--serat-text-secondary)", overflowWrap: "anywhere" },
   ".serat-callout": {
     borderLeft: "3px solid var(--serat-accent-interactive)",
     background: "var(--serat-surface-raised)",
@@ -1229,5 +1332,5 @@ const isFolded = calloutFolded.of((state, from) => {
 export function blockWidgetsExtension(): Extension {
   // `Prec.high`: an inline embed widget must win over the reveal plugin's hidden `![[`, which starts at the
   // same position and would otherwise swallow the whole widget.
-  return [resolutionsField, calloutFoldField, definitionsField, Prec.high(blockWidgetsField), widgetTheme, tableWindows, embedProbePlugin, isFolded, ...queryBlockExtension()];
+  return [resolutionsField, addressesField, calloutFoldField, definitionsField, Prec.high(blockWidgetsField), widgetTheme, tableWindows, embedProbePlugin, isFolded, ...queryBlockExtension()];
 }

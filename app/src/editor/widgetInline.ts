@@ -10,10 +10,11 @@ import type { EditorView } from "@codemirror/view";
 import type { SyntaxNode, Tree } from "@lezer/common";
 
 import { isImageTarget } from "@/editor/assetUrl";
-import { destination, followHost, widgetLink, type FollowHost, type LinkRef } from "@/editor/follow";
+import { followHost, widgetLink, type FollowHost, type LinkRef } from "@/editor/follow";
 import { isLink } from "@/editor/linkDefinitions";
 import { destinationNode } from "@/editor/linkDestination";
 import { parseLinkInner } from "@/editor/linkState";
+import { destination } from "@/editor/markdownText";
 import { seratMarkdown } from "@/editor/markdownLanguage";
 
 const parser = seratMarkdown().language.parser;
