@@ -34,13 +34,16 @@ fn set_error_mode(mode: u32) -> u32 {
     unsafe { SetErrorMode(mode) }
 }
 
+/// Sets the mode through `set` and refuses unless it holds. The call reports no failure
+/// and returns the mode that was set before: the second one reads what the first did.
+fn apply_mode(set: impl Fn(u32) -> u32) -> Result<(), Unconfined> {
+    set(NO_DUMPS);
+    (set(NO_DUMPS) == NO_DUMPS).then_some(()).ok_or(Unconfined)
+}
+
 pub(super) fn confirm() -> Result<(), Unconfined> {
-    // First, so that it holds for everything after it. The call reports no failure and
-    // returns the mode that was set before: the second one reads what the first did.
-    set_error_mode(NO_DUMPS);
-    if set_error_mode(NO_DUMPS) != NO_DUMPS {
-        return Err(Unconfined);
-    }
+    // First, so that it holds for everything after it.
+    apply_mode(set_error_mode)?;
     let me = Process::open(std::process::id(), ProcessAccess::QueryLimited);
     let me = me.map_err(|_| Unconfined)?;
     let contained = me.is_app_container().map_err(|_| Unconfined)?
@@ -52,7 +55,23 @@ pub(super) fn confirm() -> Result<(), Unconfined> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
     use super::*;
+
+    /// A worker is refused when the mode cannot be applied.
+    #[test]
+    fn a_mode_that_does_not_hold_refuses() {
+        for (read_back, applied) in [(0x0, false), (0x1, false), (0x7, false), (0x3, true)] {
+            let asked = RefCell::new(Vec::new());
+            let got = apply_mode(|mode| {
+                asked.borrow_mut().push(mode);
+                read_back
+            });
+            assert_eq!(got.is_ok(), applied, "read back {read_back:#x}");
+            assert_eq!(*asked.borrow(), [NO_DUMPS, NO_DUMPS]);
+        }
+    }
 
     /// A test process is in no container, so `confirm` refuses it, with the mode set by
     /// then.

@@ -291,12 +291,17 @@ function Measure-Crash($arm, [string] $kind, [string] $exe, [string] $dumpFolder
 
     $dumps = 0; $holding = 0; $reports = 0; $others = 0; $marks = 0; $empty = 0
     $werTemp = "$env:ProgramData\Microsoft\Windows\WER\Temp\"
-    $filled = @()
+    $filled = @(); $unread = @()
     foreach ($file in @(Get-New-Files $since $dumpFolder $seen)) {
         $seen[$file.FullName] = $true
         $holds = Test-File-Holds $file.FullName $marker
         $marked = if ($null -eq $holds) { "not readable" } elseif ($holds) { "HOLDS THE MARKER" } else { "no marker" }
         if ($holds) { $marks += 1 }
+        # What cannot be read may hold the marker, wherever it lies.
+        if ($null -eq $holds) {
+            $file.Refresh()
+            if ($file.Length -gt 0) { $unread += "$($file.FullName) ($($file.Length) bytes)" }
+        }
         if ($file.FullName.StartsWith($werTemp, [StringComparison]::OrdinalIgnoreCase)) {
             # The size as it is now: the listing may be from before it was written to.
             $file.Refresh()
@@ -326,6 +331,13 @@ function Measure-Crash($arm, [string] $kind, [string] $exe, [string] $dumpFolder
     if ($arm.Asserted -and ($dumps + $reports + $first + $second + $marks + $filled.Count) -gt 0) {
         $also = if ($filled) { "; with content in WER\Temp: $($filled -join ', ')" } else { "" }
         Add-Problem "$($arm.Name), ${kind}: something was left, so the measure did not hold$also"
+    }
+    if ($arm.Asserted -and $unread) {
+        Add-Problem "$($arm.Name), ${kind}: a file that could not be read, so nothing is shown: $($unread -join ', ')"
+    }
+    # One crash, one dump: a second is a late one of the arm before.
+    if ($arm.Control -and $dumps -gt 1) {
+        Add-Problem "$($arm.Name), ${kind}: $dumps dumps for one crash"
     }
     $something = $dumps + $reports + $first -gt 0
     Test-Mode-Arrived $arm $kind $crash.Mode $something

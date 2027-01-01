@@ -728,7 +728,7 @@ One session on a desktop Windows with a standard account can close both blockers
 - **Only B does:** B is built. The rule against `unsafe` is then relaxed for one function of `serat-extract-worker`, by an amendment that names it. It would be the first in the workspace, so nothing is built before the owner's yes. That yes came on 2027-01-01 (*The proposal*).
 - **Neither does:** nothing is built, extraction on Windows stays off, and it comes back here.
 
-**After it is built,** the same arms run with the real mechanism in place of the script's. The worker arm is then asserted, in this job. A further test shows that a worker is refused when the measure cannot be applied (being built: on 2027-01-01 no test showed it). The control stays asserted, so that a runner that stops making dumps cannot pass as a success. It is repeated when the measurements of §5 are.
+**After it is built,** the same arms run with the real mechanism in place of the script's. The worker arm is then asserted, in this job. A further test shows that a worker is refused when the measure cannot be applied (built: `a_mode_that_does_not_hold_refuses` in `sandbox/windows.rs`; it runs on the Windows job). The control stays asserted, so that a runner that stops making dumps cannot pass as a success. It is repeated when the measurements of §5 are.
 
 **What the desktop session still shows (#375).** It is needed for the account without administrator rights in any case. For crashes it does this and no more:
 
@@ -764,7 +764,7 @@ The crash at the machine's own settings, the offline repeat and the question abo
 
 *Still owed:*
 
-- The test that a worker is refused when the mode cannot be set, and a test that finds every second `unsafe` block. The review found ways around the one at 4d63929.
+- The review of the two tests built after it: that a worker is refused when the mode cannot be set, and `tests/unsafe_rule.rs`, which the review of 4d63929 found ways around.
 - The crash measurement green on the commit that is merged, if the code of the call has changed since 4d63929.
 - The desktop session (#375) before a Windows release extracts. It also looks at whether Windows still makes a report.
 

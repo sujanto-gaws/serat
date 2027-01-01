@@ -3,11 +3,13 @@
 //! workspace, on every platform, and fails on a second one.
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 /// Spelled in two halves, so that this file does not count itself.
 const LINT: &str = concat!("unsafe", "_code");
 
-/// The one file that may allow the lint.
+/// The one crate and file that may allow the lint.
+const WORKER: &str = "crates/serat-extract-worker";
 const EXCEPTION: &str = "crates/serat-extract-worker/src/sandbox/windows.rs";
 
 fn root() -> PathBuf {
@@ -18,15 +20,38 @@ fn read(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
-/// The members, as the workspace's manifest lists them.
+/// The members, as cargo has them: a crate that is only a path dependency is one too.
+/// Each as its folder below the root.
 fn members() -> Vec<String> {
-    let manifest = read(&root().join("Cargo.toml"));
-    let (_, list) = manifest.split_once("members = [").expect("members");
-    let (list, _) = list.split_once(']').expect("the end of members");
-    let members: Vec<String> = list
-        .lines()
-        .filter_map(|line| line.trim().strip_prefix('"')?.split_once('"'))
-        .map(|(member, _)| member.to_string())
+    let out = Command::new(env!("CARGO"))
+        .args([
+            "metadata",
+            "--no-deps",
+            "--offline",
+            "--format-version",
+            "1",
+        ])
+        .arg("--manifest-path")
+        .arg(root().join("Cargo.toml"))
+        .output()
+        .expect("cargo metadata");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let metadata: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
+    let workspace = metadata["workspace_root"].as_str().expect("the root");
+    let members: Vec<String> = metadata["packages"]
+        .as_array()
+        .expect("packages")
+        .iter()
+        .map(|package| {
+            let manifest = package["manifest_path"].as_str().expect("a manifest");
+            let folder = Path::new(manifest).parent().expect("a folder");
+            let folder = folder.strip_prefix(workspace).expect("below the root");
+            folder.to_str().expect("UTF-8").replace('\\', "/")
+        })
         .collect();
     assert!(members.len() >= 10, "{members:?}");
     members
@@ -73,7 +98,7 @@ fn only_the_worker_has_its_own_lints_and_they_differ_in_the_exception_alone() {
     copy.sort();
     for member in members() {
         let lints = tables(&read(&root().join(&member).join("Cargo.toml")), "lints");
-        if member == "crates/serat-extract-worker" {
+        if member == WORKER {
             assert_eq!(lints, copy, "{member}");
         } else {
             assert_eq!(lints, [" workspace = true"], "{member}");
@@ -128,24 +153,41 @@ fn the_lint_is_lifted_in_one_place() {
         }
     }
     assert_eq!(lifted, [PathBuf::from(EXCEPTION)]);
+    // A compiler flag would lift it with no attribute at all.
+    for config in [".cargo/config.toml", ".cargo/config"] {
+        let path = root().join(config);
+        assert!(!path.exists() || !read(&path).contains(LINT), "{config}");
+    }
 }
 
-/// The attribute covers a function; this holds it to the one call.
+/// The attribute stands on the one function, and the whole crate has the one block, in it.
 #[test]
 fn the_exception_is_one_block_with_the_one_call() {
-    let code = code(&root().join(EXCEPTION));
     let word = concat!("uns", "afe");
-    assert_eq!(code.matches(&format!("{word}{{")).count(), 1);
-    assert!(code.contains(&format!("{word}{{SetErrorMode(mode)}}")));
-    for other in ["fn", "impl", "extern", "trait"] {
-        assert!(!code.contains(&format!("{word}{other}")), "{word} {other}");
+    let exception = code(&root().join(EXCEPTION));
+    let (_, after) = exception
+        .split_once(&format!("#[expect({LINT},reason="))
+        .expect("the attribute");
+    let (_, item) = after.split_once(")]").expect("its end");
+    let function = format!("fnset_error_mode(mode:u32)->u32{{{word}{{SetErrorMode(mode)}}}}");
+    assert!(
+        item.starts_with(&function),
+        "the attribute is not on the function with the one call"
+    );
+
+    let mut files = Vec::new();
+    sources(&root().join(WORKER), &mut files);
+    let all: String = files.iter().map(|file| code(file)).collect();
+    assert_eq!(all.matches(&format!("{word}{{")).count(), 1);
+    for other in ["fn", "impl", "extern", "trait", "("] {
+        assert!(!all.contains(&format!("{word}{other}")), "{word} {other}");
     }
 }
 
 /// `deny` in the library can be lifted again by whoever writes it; `forbid` cannot.
 #[test]
 fn every_binary_forbids_it() {
-    let bins = root().join("crates/serat-extract-worker/src/bin");
+    let bins = root().join(WORKER).join("src/bin");
     let mut seen = 0;
     for entry in std::fs::read_dir(&bins).expect("src/bin") {
         let path = entry.expect("an entry").path();
@@ -163,6 +205,6 @@ fn every_binary_forbids_it() {
         );
     }
     assert!(seen >= 8, "{seen}");
-    let manifest = read(&root().join("crates/serat-extract-worker/Cargo.toml"));
+    let manifest = read(&root().join(WORKER).join("Cargo.toml"));
     assert!(!manifest.contains("[[bin]]"), "a binary outside src/bin");
 }
