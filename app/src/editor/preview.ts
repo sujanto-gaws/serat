@@ -20,6 +20,7 @@
 
 import type { MarkdownIt, StateBlock, StateInline, Token } from "markdown-it";
 
+import { isImageTarget } from "@/editor/assetUrl";
 import { closeOfLink, readLink } from "@/editor/linkText";
 import { sanitizeToFragment } from "@/editor/sanitize";
 
@@ -120,8 +121,8 @@ function wikiLinkPlugin(md: MarkdownIt): void {
   md.renderer.rules.serat_embed = (tokens: Token[], idx: number, _o: unknown, env?: RenderEnv) => {
     const { target, display } = tokens[idx].meta as { target: string; display: string };
     // Not an <img> here: the file is found, and asked about, by the pane that shows it. A number after the
-    // bar is an image's width, not a name.
-    const width = /^\d+$/.test(display) ? `:${display}` : "";
+    // bar is an image's width; after anything else it is a name.
+    const width = isImageTarget(target) && /^\d+$/.test(display) ? `:${display}` : "";
     return `<span title="${markerPrefix(env)}embed:${encodeURIComponent(target)}${width}">${md.utils.escapeHtml(width ? target : display)}</span>`;
   };
 }

@@ -978,7 +978,8 @@ const previewEmbeds: PreviewEmbeds | undefined = embeds
       resolve: async (target) => {
         const source = buffer?.path;
         const [answer] = source ? await resolver.resolve(source, [target]) : [];
-        return answer?.path ?? null;
+        // Before the index is ready the answer knows notes only (`via: "tree"`): no file is not yet an answer.
+        return answer?.path ?? (answer && answer.via !== "tree" ? null : undefined);
       },
     }
   : undefined;
@@ -989,6 +990,9 @@ if (embeds) {
     () => view?.dispatch({ effects: refreshEmbeds.of(null) }),
   );
 }
+/** For the split preview: it asks again about the files it has not found. */
+const indexRevision = ref(0);
+let indexReady = false;
 let unlistenIndexChanged: (() => void) | null = null;
 let unlistenIndexStatus: (() => void) | null = null;
 const queries = new QueryRunner(props.queryIpc);
@@ -1247,6 +1251,7 @@ onMounted(() => {
       queries.invalidate();
       embeds?.store.asked.clear(); // a file may have been freed or fetched since it was asked about
       view?.dispatch({ effects: refreshLinks.of(null) });
+      indexRevision.value += 1;
     })
     .then((unlisten) => {
       if (view) unlistenIndexChanged = unlisten;
@@ -1258,6 +1263,13 @@ onMounted(() => {
   props.queryIpc
     .onIndexStatus((status) => {
       if (status.state.kind === "ready") queries.indexReady();
+      // What was answered before the index was ready is asked again once.
+      const ready = status.state.kind === "ready";
+      if (ready && !indexReady) {
+        resolver.invalidate();
+        indexRevision.value += 1;
+      }
+      indexReady = ready;
     })
     .then((unlisten) => {
       if (view) unlistenIndexStatus = unlisten;
@@ -1626,6 +1638,7 @@ defineExpose({
       :inert="underCompare"
       :source="previewSource"
       :embeds="previewEmbeds"
+      :revision="indexRevision"
       :place="previewPlace"
       :links="followHostForEditor"
       @wikilink-click="(t) => followHostForEditor.follow({ kind: 'wiki', target: t, isEmbed: false })"
