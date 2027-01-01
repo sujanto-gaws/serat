@@ -2700,7 +2700,7 @@ Serves FR-EDT-02, FR-NAV-01, NFR-REL-01, NFR-CMP-01. The editor's Markdown parse
 - **Lists and quotes are not counted.** From about 3,000 levels of nesting (measured in Chromium), CodeMirror's colouring stops until the note is loaded again. The text is safe, and the index reads such a note too. Accepted as a known limit.
 - *Not measured:* how deep the parsers of WebView2, WKWebView and WebKitGTK can go. If one of them overflows below 1,000 levels, the limit goes down. The read-only preview has a reader of its own, to which these limits do not apply.
 
-##### Pictures written `![alt](address)` (ruled 2026-12-31, task #459; not built)
+##### Pictures written `![alt](address)` (ruled 2026-12-31, task #459; the lookup in serat-core and serat-index built, the command's field and the views not)
 
 Serves FR-EDT-02, FR-EDT-10, NFR-SEC-01, NFR-SEC-06, NFR-CMP-01, US-02; ADR-0017, ADR-0018, C-01, C-02.
 
@@ -2725,6 +2725,7 @@ Serves FR-EDT-02, FR-EDT-10, NFR-SEC-01, NFR-SEC-06, NFR-CMP-01, US-02; ADR-0017
 | anything else, a bare name too | first from the note's folder, then as a wikilink is: from the top of the vault, then, if it has no `/`, by file name, shortest path first |
 | goes above the top of the vault on the way | nowhere, for that place |
 | empty, ends in `/`, `/.` or `/..`, or has `//` in it | no picture |
+| longer than 4,096 bytes as the Markdown reader hands it on | no picture |
 
 Capitals do not count (`fold_case`), and each path is tried with `.md` added too, as for every link. Spaces at the ends belong to the name; a `?` and a `\` are ordinary characters. **It is a picture if the file that was found has an image extension** (`isImageTarget` on the found path, never on the address).
 
@@ -3072,7 +3073,7 @@ A path in the Where column marked *(planned)* names a repo-ready file **that is 
 | Save-path threading: read and parse on the command thread, the slot lock dropped before the parse, a save's `index.changed` after its commit (task #173) | §3.1.1 *Where the parse runs*, ADR-0020 | NFR-PRF-03, FR-VLT-04, US-01 |
 | Sections the editor leaves plain while the index reads their links and tags (task #398, built) | §9.3 *Text the editor leaves plain, and the index still reads* | FR-EDT-02, FR-NAV-01, NFR-REL-01, NFR-CMP-01 |
 | Links read alike by the index and the editor (#415: the index half built in `INDEX_VERSION` 20, the editor half not, with #414); when a `#` opens a tag, and the space before a link's `#` (#402, built in version 20) | §9.3 | FR-NAV-01, FR-NAV-03, FR-NAV-04, FR-EDT-02, FR-EDT-03, FR-EDT-04, FR-STR-06, NFR-CMP-01 |
-| Pictures written `![alt](address)`: how the address becomes a path of the vault, and what is shown when it does not (task #459, not built, no new `INDEX_VERSION`) | §9.3 *Pictures written `![alt](address)`*, ADR-0017, ADR-0018 | FR-EDT-02, FR-EDT-10, NFR-SEC-01, NFR-SEC-06, NFR-CMP-01 |
+| Pictures written `![alt](address)`: how the address becomes a path of the vault, and what is shown when it does not (task #459; the lookup built, the command's field and the views not; no new `INDEX_VERSION`) | §9.3 *Pictures written `![alt](address)`*, ADR-0017, ADR-0018 | FR-EDT-02, FR-EDT-10, NFR-SEC-01, NFR-SEC-06, NFR-CMP-01 |
 | A change the index cannot store: four kinds of error, one bad operation set aside, no walks while a batch is held, and `IndexStatus::behind` (#423; built, but for the one bad operation set aside, rule 2) | §3.1.2 *A change the index cannot store*, ADR-0001, ADR-0011, ADR-0015, `contracts/ipc.rs` | FR-VLT-04, FR-BIN-07, NFR-REL-01, NFR-MNT-01, FR-NAV-02 |
 | Echo suppression, keyed by (path, hash), and only while the row has that hash (the second half ruled, #406, built) | §3.2                       | FR-VLT-06, FR-VLT-04, NFR-REL-01                                              |
 | Diff-based reconciliation               | §3.3                       | FR-VLT-05                                                                     |
