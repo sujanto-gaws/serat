@@ -5,7 +5,9 @@
 
 import { syntaxTree } from "@codemirror/language";
 import { type EditorState, Facet, type Range, StateEffect } from "@codemirror/state";
-import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType } from "@codemirror/view";
+import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, } from "@codemirror/view";
+
+import { SafeWidget } from "@/editor/safeWidget";
 import type { SyntaxNode } from "@lezer/common";
 
 import { cellFullText } from "@/editor/queryCellBox";
@@ -65,16 +67,22 @@ export function queryFence(state: EditorState, node: SyntaxNode): QueryFence | n
  * inside the callout stays text, as a nested callout does, and so do its fences. */
 export function calloutFences(state: EditorState, quote: SyntaxNode): Array<QueryFence & { open: number }> {
   const out: Array<QueryFence & { open: number }> = [];
-  const walk = (node: SyntaxNode): void => {
-    for (let child = node.firstChild; child; child = child.nextSibling) {
-      if (child.type.name === "Blockquote") continue;
-      const fence = queryFence(state, child);
-      if (fence) out.push({ ...fence, open: child.from });
-      else walk(child);
+  // A loop, not recursion: a callout may hold lists nested thousands deep (#398).
+  const cursor = quote.cursor();
+  if (!cursor.firstChild()) return out;
+  for (let depth = 1; ; ) {
+    const name = cursor.name;
+    const fence = name === "FencedCode" ? queryFence(state, cursor.node) : null;
+    if (fence) out.push({ ...fence, open: cursor.from });
+    else if (name !== "Blockquote" && cursor.firstChild()) {
+      depth += 1;
+      continue;
     }
-  };
-  walk(quote);
-  return out;
+    while (!cursor.nextSibling()) {
+      if (--depth === 0) return out;
+      cursor.parent();
+    }
+  }
 }
 
 /** The top-level callout holding `pos`, else null. */
@@ -190,7 +198,7 @@ function refineCards(view: HTMLElement, rows: number): void {
 const unsubscribers = new WeakMap<HTMLElement, () => void>();
 const focusers = new WeakMap<HTMLElement, () => void>();
 
-export class QueryWidget extends WidgetType {
+export class QueryWidget extends SafeWidget {
   constructor(
     private readonly host: QueryHost,
     private readonly text: string,
@@ -205,7 +213,11 @@ export class QueryWidget extends WidgetType {
     return this.text === other.text && this.path === other.path && this.host === other.host && this.nested === other.nested;
   }
 
-  toDOM(view: EditorView): HTMLElement {
+  protected get asText(): string {
+    return this.text;
+  }
+
+  protected draw(view: EditorView): HTMLElement {
     const root = document.createElement("div");
     root.className = this.nested ? "serat-query serat-query-nested" : "serat-query";
     root.setAttribute("role", "group");
@@ -394,7 +406,7 @@ export class QueryWidget extends WidgetType {
     return root;
   }
 
-  destroy(dom: HTMLElement): void {
+  protected override release(dom: HTMLElement): void {
     unsubscribers.get(dom)?.();
     unsubscribers.delete(dom);
     focusers.delete(dom);
