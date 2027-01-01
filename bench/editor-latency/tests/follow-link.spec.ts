@@ -34,18 +34,37 @@ function mock(files: Record<string, string>): void {
   w.__SERAT_BOOT__ = { vault: "/demo", vault_id: "v1", open: "Home.md", settings_problems: [] };
   w.__opened = [];
   let id = 0;
+  const callbacks: Record<number, (event: unknown) => void> = {};
+  const listeners: Record<string, number[]> = {};
+  w.__emit = (event: string, payload: unknown) => (listeners[event] ?? []).forEach((n) => callbacks[n]({ event, id: 0, payload }));
+  // The split preview (FR-EDT-10), with notes of the test's own (#452).
+  const split = JSON.parse(sessionStorage.getItem("split") ?? "null") as Record<string, string> | null;
+  if (split) Object.assign(files, split);
   w.__TAURI_INTERNALS__ = {
     metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
-    transformCallback: () => ++id,
+    transformCallback: (callback: (event: unknown) => void) => {
+      callbacks[++id] = callback;
+      return id;
+    },
     unregisterCallback() {},
     convertFileSrc: (file: string) => file,
     invoke: async (command: string, raw: any) => {
       const args = raw?.args ?? raw;
-      if (command === "plugin:event|listen") return ++id;
+      if (command === "plugin:event|listen") {
+        (listeners[args.event] ??= []).push(args.handler);
+        return ++id;
+      }
+      if (split && command === "get_ui_settings") return { live_preview: false, keybindings: [] };
+      if (command === "asset_info") return { path: args.path, mime: "image/png", bytes: 5, viewable: true, sidecar_path: null, local: true };
       if (command === "read_file") return { path: args.path, text: files[args.path], hash: `h${args.path}` };
       if (command === "resolve_links") {
         return args.targets.map((target: string) => {
           const note = target.split(/[#^]/)[0];
+          // Pictures are found once the index is ready; `late.png` stands for a file it has not seen yet.
+          if (note.endsWith(".png")) {
+            const known = note !== "late.png" || w.__indexed;
+            return { target, path: known ? `pics/${note}` : null, subpath_found: null, via: known ? "index" : "tree" };
+          }
           const to = note === "" ? args.source_path : files[`${note}.md`] !== undefined ? `${note}.md` : null;
           return { target, path: to, subpath_found: /[#^]/.test(target) && to ? true : null, via: "index" };
         });
@@ -300,4 +319,62 @@ test("a link labelled with an address is drawn and opens its destination", async
     await label.click();
     await expect.poll(async () => (await page.evaluate(() => (window as any).__opened as string[])).at(-1)).toBe(`https://dest.example/${address}`);
   }
+});
+
+// Task #452 (FR-EDT-10, FR-EDT-03, FR-NAV-04): pictures in the split preview. jsdom loads and scrolls nothing.
+test.describe("pictures in the split preview", () => {
+  const SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="300"/>';
+
+  async function openSplit(page: Page, notes: Record<string, string>): Promise<Locator> {
+    // The asset scheme is the app's own: here it is answered late, by the test.
+    await page.addInitScript(() => {
+      const src = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "src")!;
+      Object.defineProperty(HTMLImageElement.prototype, "src", {
+        ...src,
+        set(value: string) {
+          src.set!.call(this, value.replace("serat-asset://localhost/", "/asset/"));
+        },
+      });
+    });
+    await page.route(`${ORIGIN}/asset/**`, async (route) => {
+      await new Promise((r) => setTimeout(r, 700));
+      await route.fulfill({ contentType: "image/svg+xml", body: SVG });
+    });
+    await page.evaluate((files) => sessionStorage.setItem("split", JSON.stringify(files)), notes);
+    await page.reload();
+    const pane = page.locator(".serat-preview");
+    await expect(pane.locator("a").first()).toBeVisible();
+    return pane;
+  }
+
+  test("a heading stays in view when pictures above it arrive, without scroll anchoring", async ({ page }) => {
+    const pane = await openSplit(page, {
+      "Home.md": "# Home\n\nto [[Pictures#Risks]]\n",
+      "Pictures.md": `# Pictures\n\n![[a.png]]\n\n![[b.png]]\n\n![[c.png]]\n\n## Risks\n\n${"text\n\n".repeat(40)}`,
+    });
+    await pane.evaluate((el) => ((el as HTMLElement).style.overflowAnchor = "none")); // WebKit has none
+    await pane.locator("a", { hasText: "Pictures#Risks" }).click();
+    await expect.poll(() => pane.locator("img").evaluateAll((all) => all.filter((i) => (i as HTMLImageElement).complete && i.clientHeight === 300).length)).toBe(3);
+    await expect(pane.locator("h2", { hasText: "Risks" })).toBeInViewport();
+    // Once the person has scrolled, nothing moves the pane back.
+    await pane.hover();
+    await page.mouse.wheel(0, -2000);
+    await expect.poll(() => pane.evaluate((el) => el.scrollTop)).toBe(0);
+    await pane.locator("img").first().evaluate((img) => img.dispatchEvent(new Event("load")));
+    await page.waitForTimeout(100);
+    expect(await pane.evaluate((el) => el.scrollTop)).toBe(0);
+  });
+
+  test("a picture the index did not know yet is drawn after the index changes, with no edit", async ({ page }) => {
+    const pane = await openSplit(page, { "Home.md": "# Home\n\n[[Target]] ![[late.png]]\n" });
+    await page.waitForTimeout(300);
+    await expect(pane).toContainText("late.png");
+    await expect(pane).not.toContainText("not loaded");
+    await expect(pane.locator("img")).toHaveCount(0);
+    await page.evaluate(() => {
+      (window as any).__indexed = true;
+      (window as any).__emit("index://changed", { vault_id: "v1", seq: 1 });
+    });
+    await expect(pane.locator("img")).toHaveAttribute("src", "/asset/pics/late.png");
+  });
 });
