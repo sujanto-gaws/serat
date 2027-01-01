@@ -1275,14 +1275,14 @@ function replaceState(text: string): void {
   newOpening();
   suppressChangeTracking = true;
   try {
-    plainOnly = false;
     view.setState(stateFor(text, at, false));
+    plainOnly = false; // set once the state is in: a `setState` that throws leaves the one there was
   } catch (error) {
     // The buffer is already this note's: left as it was, the screen would still show the one before, and the
     // keys typed there would be written into this one (#398; NFR-REL-01). Show this note, as plain text.
     console.warn("The editor could not lay out this note; it is shown as plain text.", error);
-    plainOnly = true;
     view.setState(stateFor(text, at, true));
+    plainOnly = true;
     failedOn = view.state.doc;
   } finally {
     suppressChangeTracking = false;
@@ -1303,9 +1303,9 @@ function keepPlace(target: EditorView): () => void {
 
 /** The note of `from` as plain text, with its selection and undo history. */
 function showPlain(target: EditorView, from: EditorState): void {
+  target.setState(stateFor(from.doc, from.selection, true, from.field(historyField, false)));
   plainOnly = true;
   failedOn = from.doc;
-  target.setState(stateFor(from.doc, from.selection, true, from.field(historyField, false)));
   previewSource.value = target.state.doc;
   tellPlain();
 }
@@ -1323,8 +1323,8 @@ function tryLayout(): void {
   const plain = view.state;
   const putBack = keepPlace(view);
   try {
-    plainOnly = false;
     view.setState(stateFor(plain.doc, plain.selection, false, plain.field(historyField, false)));
+    plainOnly = false;
   } catch (error) {
     console.warn("The editor still cannot lay out this note.", error);
     showPlain(view, plain);
@@ -1337,7 +1337,9 @@ function tryLayout(): void {
  * Applies `transactions`, and keeps what was typed when that throws (#398; NFR-REL-01, FR-EDT-01). Thrown while
  * the view draws, the state has changed and the update listeners have not run: the change is recorded here.
  * Thrown while the new state is computed, nothing was taken: the changes are made again in a plain state. Either
- * way the note goes on as plain text, with its undo history.
+ * way the note goes on as plain text, with its undo history. The error goes on if there is nothing to keep or
+ * nothing to fall back to: a transaction made for another text (CodeMirror refuses it), or a plain state that
+ * throws too.
  */
 function applyTransactions(transactions: readonly Transaction[], target: EditorView): void {
   const before = target.state;
@@ -1346,7 +1348,7 @@ function applyTransactions(transactions: readonly Transaction[], target: EditorV
   } catch (error) {
     const taken = target.state !== before;
     const changes = transactions.filter((tr) => tr.docChanged);
-    if (!taken && changes.length === 0) throw error;
+    if (!taken && (changes.length === 0 || transactions[0]!.startState !== before || plainOnly)) throw error;
     console.warn("The editor could not show a change; the note is shown as plain text.", error);
     if (taken) {
       if (!suppressChangeTracking && changes.length > 0) recordEdit(transactions);
@@ -1355,19 +1357,26 @@ function applyTransactions(transactions: readonly Transaction[], target: EditorV
     }
     showPlain(target, before);
     for (const tr of changes) {
-      const event = tr.annotation(Transaction.userEvent);
-      target.dispatch({
-        changes: tr.changes,
-        selection: tr.newSelection,
-        annotations: [
-          Transaction.addToHistory.of(tr.annotation(Transaction.addToHistory) ?? true),
-          fromDisk.of(tr.annotation(fromDisk) ?? false),
-          ...(event === undefined ? [] : [Transaction.userEvent.of(event)]),
-        ],
-      });
+      // An undo or a redo is asked of the history again: made as a new edit it would leave nothing to redo.
+      if (tr.isUserEvent("undo")) undo(target);
+      else if (tr.isUserEvent("redo")) redo(target);
+      else replay(tr, target);
     }
     failedOn = target.state.doc;
   }
+}
+
+function replay(tr: Transaction, target: EditorView): void {
+  const event = tr.annotation(Transaction.userEvent);
+  target.dispatch({
+    changes: tr.changes,
+    selection: tr.newSelection,
+    annotations: [
+      Transaction.addToHistory.of(tr.annotation(Transaction.addToHistory) ?? true),
+      fromDisk.of(tr.annotation(fromDisk) ?? false),
+      ...(event === undefined ? [] : [Transaction.userEvent.of(event)]),
+    ],
+  });
 }
 
 /**
