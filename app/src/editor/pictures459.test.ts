@@ -61,7 +61,7 @@ async function open(text: string, note: string, found: Record<string, string | n
       return [
         ...args.targets.map((target) => ({ target, path: null, subpath_found: null, via: "index" })),
         ...(args.addresses ?? []).map((address) => ({ target: address, path: found[address] ?? null, subpath_found: null, via: "index" })),
-      ];
+      ].slice(0, 1000);
     }),
     onIndexChanged: vi.fn(async (handler: () => void) => {
       changed = handler;
@@ -83,6 +83,11 @@ async function open(text: string, note: string, found: Record<string, string | n
   const host = [...(wrapper.element as HTMLElement).querySelectorAll("*")].find((el) => el.shadowRoot);
   const pane = (livePreview ? host?.shadowRoot?.querySelector<HTMLElement>(".cm-content") : (wrapper.element as HTMLElement).querySelector<HTMLElement>(".serat-preview"))!;
   expect(pane).not.toBeNull();
+  // The split preview imports its Markdown reader when first used, which the fake clock does not wait for.
+  if (!livePreview) {
+    await vi.waitFor(() => expect(pane.firstElementChild).not.toBeNull(), { timeout: 10_000 });
+    await settle();
+  }
   return { pane, changed: () => changed() };
 }
 
@@ -142,6 +147,22 @@ describe.each([["live preview", true], ["split preview", false]] as const)("pict
     expect(marks(pane)).toEqual(["[image not loaded: a]", "[image not loaded: b]"]);
     expect(asked()).toEqual([]);
   });
+
+  it("an address outside the vault keeps its own mark whatever its length", async () => {
+    const { pane } = await draw(`![a](data:image/png;base64,${"A".repeat(5000)}) ![b](https://x.org/${"p".repeat(5000)})`);
+    expect(marks(pane)).toEqual(["[image not shown, not a file of this vault: a]", "[web image, never downloaded: b]"]);
+    expect(asked()).toEqual([]);
+  });
+
+  it("past 1,000 targets and addresses together, every one is still answered", async () => {
+    const targets = Array.from({ length: 700 }, (_, i) => `![[w${i}.png]]`);
+    const addresses = Array.from({ length: 700 }, (_, i) => `![a](p${i}.png)`);
+    const found = Object.fromEntries(Array.from({ length: 700 }, (_, i) => [`p${i}.png`, `p${i}.png`]));
+    const { pane } = await draw([...targets, ...addresses].join(" "), found);
+    expect(sources(pane)).toHaveLength(700);
+    expect(marks(pane)).toHaveLength(700);
+    expect(sent.every((call) => call.targets.length + (call.addresses?.length ?? 0) <= 1000)).toBe(true);
+  }, 60_000);
 
   it("the pictures and the wikilinks of a note are asked for in one call, each picture once", async () => {
     const { pane } = await draw("![[w.png]] ![a](p.png) ![b](p.png) [![c](q.png)](https://x.org)", { "p.png": "p.png", "q.png": "q.png" });

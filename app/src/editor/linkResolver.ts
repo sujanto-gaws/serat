@@ -7,6 +7,7 @@
 import { linkKey } from "@/editor/linkState";
 import type { LinkIpcAdapter } from "@/ipc/linkAdapter";
 import type { LinkResolution } from "@/ipc/generated/LinkResolution";
+import type { ResolveLinksArgs } from "@/ipc/generated/ResolveLinksArgs";
 
 /** The most targets and addresses, together, that one `resolve_links` call answers. */
 const MAX_PER_CALL = 1000;
@@ -106,7 +107,7 @@ export class LinkResolver {
       const from = Math.max(0, at - links.missing.length);
       const written = pictures.missing.slice(from, from + MAX_PER_CALL - named.length);
       const generation = this.generation;
-      const args = {
+      const args: ResolveLinksArgs = {
         source_path: source,
         targets: named.map(([, spelling]) => spelling),
         ...(written.length > 0 ? { addresses: written.map(([, address]) => address) } : {}),
