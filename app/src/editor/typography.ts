@@ -32,7 +32,7 @@ export const seratHighlightStyle = HighlightStyle.define([
   { tag: seratTags.footnoteRef, class: "serat-footnote" },
   { tag: tags.link, class: "serat-md-link" },
   { tag: seratTags.highlight, class: "serat-highlight" },
-  { tag: [seratTags.blockRef, seratTags.field], class: "serat-machine" },
+  { tag: seratTags.blockRef, class: "serat-machine" },
   { tag: tags.processingInstruction, class: "serat-marker" },
   { tag: tags.labelName, class: "serat-code-info" },
 ]);

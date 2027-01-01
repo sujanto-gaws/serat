@@ -55,6 +55,9 @@ import type { ExternalChange } from "@/ipc/generated/ExternalChange";
 import { LinkResolver } from "@/editor/linkResolver";
 import { linkExtensions } from "@/editor/links";
 import { parseLinkInner, refreshLinks } from "@/editor/linkState";
+import { definitionsField } from "@/editor/linkDefinitions";
+import { fieldMarks } from "@/fields/marks";
+import { fieldHost, TypeDeclarations, typesChanged } from "@/fields/registry";
 import { followExtensions, installDoubleClickGuard, linkAt, setArrival, type FollowHost, type LinkRef } from "@/editor/follow";
 import { focusQueryResult, queryHost, type QueryHost } from "@/editor/queryBlock";
 import { chordMatches } from "@/editor/commands";
@@ -995,7 +998,10 @@ if (embeds) {
 }
 let unlistenIndexChanged: (() => void) | null = null;
 let unlistenIndexStatus: (() => void) | null = null;
+let typesReady = false;
 const queries = new QueryRunner(props.queryIpc);
+// The declared types, for the marks on inline fields and their completion (#366).
+const types = new TypeDeclarations(props.queryIpc.typeRegistry, () => view?.dispatch({ effects: typesChanged.of(null) }));
 const queryBlocks: QueryHost = {
   runner: queries,
   getPath: () => buffer?.path ?? null,
@@ -1237,6 +1243,8 @@ function buildExtensions(livePreview: boolean, plain = false): Extension[] {
     parsed(linkExtensions({ ipc: props.linkIpc, resolver, getSourcePath: () => buffer?.path ?? null })),
     // Kept in a plain note: it holds the arrival mark, and with no tree there is no link to find.
     ...followExtensions(followHostForEditor),
+    fieldHost.of(types),
+    parsed([definitionsField, fieldMarks]),
     repeats,
     keymapCompartment.of(buildEditorExtensions(registry)),
     EditorView.lineWrapping,
@@ -1284,6 +1292,7 @@ onMounted(() => {
       queries.invalidate();
       embeds?.store.asked.clear(); // a file may have been freed or fetched since it was asked about
       view?.dispatch({ effects: refreshLinks.of(null) });
+      void types.refresh();
     })
     .then((unlisten) => {
       if (view) unlistenIndexChanged = unlisten;
@@ -1295,6 +1304,8 @@ onMounted(() => {
   props.queryIpc
     .onIndexStatus((status) => {
       if (status.state.kind === "ready") queries.indexReady();
+      if (status.state.kind === "ready" && !typesReady) void types.refresh();
+      typesReady = status.state.kind === "ready";
     })
     .then((unlisten) => {
       if (view) unlistenIndexStatus = unlisten;
@@ -1331,6 +1342,7 @@ onMounted(() => {
     .catch(() => {
       /* no event channel (tests, early boot) */
     });
+  void types.refresh();
   view = new EditorView({
     parent: shadowRoot,
     // The one place every change passes (architecture §3.1.1 item 6): read-only stops typing and not a change

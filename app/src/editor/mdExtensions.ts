@@ -22,6 +22,8 @@ import { closeOfLink } from "@/editor/linkText";
 
 const CH_BANG = 33; // '!'
 const CH_LBRACKET = 91; // '['
+const CH_RBRACKET = 93; // ']'
+const FIELD_OPEN = /^\[[A-Za-z_][\w-]*::/;
 const CH_CARET = 94; // '^'
 const CH_EQUALS = 61; // '='
 
@@ -157,20 +159,45 @@ const blockRef: InlineParser = {
   },
 };
 
-/** `key:: value` inline fields (Obsidian/Dataview convention), only when
- * `key::` opens the block's inline content — components.md §3's "always
- * visible" rule applies to this marker too. */
-const inlineField: InlineParser = {
-  name: "SeratField",
-  parse(cx: InlineContext, _next: number, pos: number): number {
-    if (pos !== cx.offset) {
-      return -1;
+/**
+ * The brackets of a bracketed field `[key:: value]` (#366; ADR-0021 Amendment 1 §2): they are the field's, so that
+ * `[due:: 2026-01-09]` is no link, and what stands between them is read as text is. `[a:: b](url)` is a link still.
+ * The closers of a section are found in one pass.
+ */
+const fieldClosers = new WeakMap<InlineContext, { openers: Map<number, number>; closers: Set<number> }>();
+
+function bracketsOf(cx: InlineContext): { openers: Map<number, number>; closers: Set<number> } {
+  let found = fieldClosers.get(cx);
+  if (!found) {
+    found = { openers: new Map(), closers: new Set() };
+    const open: number[] = [];
+    const text = cx.text;
+    for (let at = 0; at < text.length; at += 1) {
+      const c = text[at];
+      if (c === "\\") at += 1;
+      else if (c === "\n") open.length = 0;
+      else if (c === "[") open.push(at);
+      else if (c === "]" && open.length) found.openers.set(open.pop()!, at);
     }
-    const match = /^[A-Za-z_][\w-]*::(?=\s|$)/.exec(cx.text);
-    if (!match) {
-      return -1;
+    fieldClosers.set(cx, found);
+  }
+  return found;
+}
+
+const fieldBracket: InlineParser = {
+  name: "SeratFieldBracket",
+  before: "Link",
+  parse(cx: InlineContext, next: number, pos: number): number {
+    if (next === CH_RBRACKET) {
+      return fieldClosers.get(cx)?.closers.has(pos) ? cx.addElement(cx.elt("SeratFieldBracket", pos, pos + 1)) : -1;
     }
-    return cx.addElement(cx.elt("SeratField", pos, cx.offset + match[0].length));
+    if (next !== CH_LBRACKET) return -1;
+    const at = pos - cx.offset;
+    if (!FIELD_OPEN.test(cx.text.slice(at, at + 200))) return -1;
+    const close = bracketsOf(cx).openers.get(at);
+    if (close === undefined || cx.text[close + 1] === "(") return -1;
+    bracketsOf(cx).closers.add(cx.offset + close);
+    return cx.addElement(cx.elt("SeratFieldBracket", pos, pos + 1));
   },
 };
 
@@ -206,7 +233,6 @@ export const seratTags = {
   embed: Tag.define("embed", tags.link),
   highlight: Tag.define("highlight"),
   blockRef: Tag.define("blockRef"),
-  field: Tag.define("field"),
   footnoteRef: Tag.define("footnoteRef", tags.link),
   /** An address that is itself the link: bare, or in `<..>` (#440). */
   bareUrl: Tag.define("bareUrl", tags.url),
@@ -221,11 +247,11 @@ export const seratInlineSyntax: MarkdownConfig = {
     { name: "SeratEmbed", style: seratTags.embed },
     { name: "SeratHighlight", style: seratTags.highlight },
     { name: "SeratBlockRef", style: seratTags.blockRef },
-    { name: "SeratField", style: seratTags.field },
+    { name: "SeratFieldBracket" },
     { name: "SeratFootnoteRef", style: seratTags.footnoteRef },
   ],
   props: [styleTags({ "Link/URL Image/URL LinkReference/URL": tags.url, "*/URL": seratTags.bareUrl, "*/Autolink": seratTags.bareUrl })],
-  parseInline: [depthGuard, wikiLinkAndEmbed, highlight, blockRef, inlineField, footnoteRef],
+  parseInline: [depthGuard, wikiLinkAndEmbed, highlight, blockRef, fieldBracket, footnoteRef],
 };
 
 /** Node type names this module adds — used by `reveal.ts` to know which
@@ -239,4 +265,4 @@ export const SERAT_REVEALABLE_NODE_TYPES = new Set([
 ]);
 
 /** components.md §3: never hidden by the reveal rule. */
-export const SERAT_ALWAYS_VISIBLE_NODE_TYPES = new Set(["SeratBlockRef", "SeratField"]);
+export const SERAT_ALWAYS_VISIBLE_NODE_TYPES = new Set(["SeratBlockRef"]);

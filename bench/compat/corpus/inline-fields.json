@@ -1,0 +1,667 @@
+{
+ "comment": "Inline field positions (#366; ADR-0021 Amendment 1 §1 and §2), read by crates/serat-parse/tests/field_cases.rs and app/src/fields/scan.test.ts so that the editor and the index cannot drift. Each field is [key, the value's source text, whether it is on a task]; empty values are no field in the index.",
+ "cases": [
+  {
+   "name": "two bracketed",
+   "text": "ship [due:: 2026-01-09] with (owner:: Ana)",
+   "fields": [
+    [
+     "due",
+     "2026-01-09",
+     false
+    ],
+    [
+     "owner",
+     "Ana",
+     false
+    ]
+   ]
+  },
+  {
+   "name": "wikilink value",
+   "text": "[owner:: [[Ann]]]",
+   "fields": [
+    [
+     "owner",
+     "[[Ann]]",
+     false
+    ]
+   ]
+  },
+  {
+   "name": "link value",
+   "text": "[owner:: [Ann](people/ann.md)]",
+   "fields": [
+    [
+     "owner",
+     "[Ann](people/ann.md)",
+     false
+    ]
+   ]
+  },
+  {
+   "name": "parens inside",
+   "text": "(note:: f(x) holds)",
+   "fields": [
+    [
+     "note",
+     "f(x) holds",
+     false
+    ]
+   ]
+  },
+  {
+   "name": "list value",
+   "text": "[lens:: [pm, eng]]",
+   "fields": [
+    [
+     "lens",
+     "[pm, eng]",
+     false
+    ]
+   ]
+  },
+  {
+   "name": "no nesting",
+   "text": "[a:: [b:: c]]",
+   "fields": [
+    [
+     "a",
+     "[b:: c]",
+     false
+    ]
+   ]
+  },
+  {
+   "name": "a link is not a field",
+   "text": "[a:: b](url)",
+   "fields": []
+  },
+  {
+   "name": "a wikilink is not a field",
+   "text": "[[a:: b]]",
+   "fields": []
+  },
+  {
+   "name": "no closer",
+   "text": "[a:: b",
+   "fields": []
+  },
+  {
+   "name": "first bracket never closes",
+   "text": "[a:: x [b:: y]",
+   "fields": [
+    [
+     "b",
+     "y",
+     false
+    ]
+   ]
+  },
+  {
+   "name": "space before key",
+   "text": "[ a:: b]",
+   "fields": []
+  },
+  {
+   "name": "escaped bracket",
+   "text": "\\[a:: b]",
+   "fields": []
+  },
+  {
+   "name": "empty bracketed",
+   "text": "[a::]",
+   "fields": []
+  },
+  {
+   "name": "line and bracket in a list item",
+   "text": "- due:: 2026-01-01 [est:: 3]",
+   "fields": [
+    [
+     "due",
+     "2026-01-01",
+     false
+    ],
+    [
+     "est",
+     "3",
+     false
+    ]
+   ]
+  },
+  {
+   "name": "bracket ends a line value",
+   "text": "note:: see [due:: 2026-01-01] first",
+   "fields": [
+    [
+     "note",
+     "see",
+     false
+    ],
+    [
+     "due",
+     "2026-01-01",
+     false
+    ]
+   ]
+  },
+  {
+   "name": "line value empty before bracket",
+   "text": "note:: [due:: 2026-01-01]",
+   "fields": [
+    [
+     "due",
+     "2026-01-01",
+     false
+    ]
+   ]
+  },
+  {
+   "name": "two wikilinks",
+   "text": "owner:: [[Ann]], [[Bo]]",
+   "fields": [
+    [
+     "owner",
+     "[[Ann]], [[Bo]]",
+     false
+    ]
+   ]
+  },
+  {
+   "name": "quoted",
+   "text": "due:: \"2026-01-09\"",
+   "fields": [
+    [
+     "due",
+     "\"2026-01-09\"",
+     false
+    ]
+   ]
+  },
+  {
+   "name": "quotes within",
+   "text": "said:: \"yes\" and \"no\"",
+   "fields": [
+    [
+     "said",
+     "\"yes\" and \"no\"",
+     false
+    ]
+   ]
+  },
+  {
+   "name": "mid-sentence",
+   "text": "see the due:: 2026-01-01 line",
+   "fields": []
+  },
+  {
+   "name": "markers and checkboxes",
+   "text": "- due:: a\n* [ ] due:: b\n\n12. [x] due:: c\n\n3) due:: d",
+   "fields": [
+    [
+     "due",
+     "a",
+     false
+    ],
+    [
+     "due",
+     "b",
+     true
+    ],
+    [
+     "due",
+     "c",
+     true
+    ],
+    [
+     "due",
+     "d",
+     false
+    ]
+   ]
+  },
+  {
+   "name": "a later line of a paragraph",
+   "text": "text\n   due:: x",
+   "fields": [
+    [
+     "due",
+     "x",
+     false
+    ]
+   ]
+  },
+  {
+   "name": "block reference",
+   "text": "status:: active ^abc-1",
+   "fields": [
+    [
+     "status",
+     "active",
+     false
+    ]
+   ]
+  },
+  {
+   "name": "only a block reference",
+   "text": "status:: ^abc",
+   "fields": []
+  },
+  {
+   "name": "caret inside",
+   "text": "status:: 2^10",
+   "fields": [
+    [
+     "status",
+     "2^10",
+     false
+    ]
+   ]
+  },
+  {
+   "name": "no space",
+   "text": "due::2026-01-01",
+   "fields": [
+    [
+     "due",
+     "2026-01-01",
+     false
+    ]
+   ]
+  },
+  {
+   "name": "heading line",
+   "text": "## due:: x",
+   "fields": []
+  },
+  {
+   "name": "heading bracket",
+   "text": "## Plan [due:: x]",
+   "fields": [
+    [
+     "due",
+     "x",
+     false
+    ]
+   ]
+  },
+  {
+   "name": "quote line form is no field",
+   "text": "> due:: x",
+   "fields": []
+  },
+  {
+   "name": "quote bracketed",
+   "text": "> see [due:: x]",
+   "fields": [
+    [
+     "due",
+     "x",
+     false
+    ]
+   ]
+  },
+  {
+   "name": "non-ascii key",
+   "text": "échéance:: x",
+   "fields": []
+  },
+  {
+   "name": "digit first",
+   "text": "1a:: x",
+   "fields": []
+  },
+  {
+   "name": "underscore and dash",
+   "text": "_a-b_2:: x",
+   "fields": [
+    [
+     "_a-b_2",
+     "x",
+     false
+    ]
+   ]
+  },
+  {
+   "name": "cplusplus",
+   "text": "a (std::vector) b",
+   "fields": [
+    [
+     "std",
+     "vector",
+     false
+    ]
+   ]
+  },
+  {
+   "name": "continuation of a task",
+   "text": "- [ ] ship\n  due:: 2026-01-09\n  more [est:: 6]",
+   "fields": [
+    [
+     "due",
+     "2026-01-09",
+     true
+    ],
+    [
+     "est",
+     "6",
+     true
+    ]
+   ]
+  },
+  {
+   "name": "lazy continuation of a task",
+   "text": "- [ ] ship\nestimate:: 6",
+   "fields": [
+    [
+     "estimate",
+     "6",
+     true
+    ]
+   ]
+  },
+  {
+   "name": "later paragraph of a task",
+   "text": "- [ ] ship\n\n  due:: x",
+   "fields": [
+    [
+     "due",
+     "x",
+     true
+    ]
+   ]
+  },
+  {
+   "name": "child bullet under a task",
+   "text": "- [ ] ship\n  - due:: x",
+   "fields": [
+    [
+     "due",
+     "x",
+     false
+    ]
+   ]
+  },
+  {
+   "name": "child task",
+   "text": "- plain\n  - [ ] t [due:: x]",
+   "fields": [
+    [
+     "due",
+     "x",
+     true
+    ]
+   ]
+  },
+  {
+   "name": "code span",
+   "text": "a `[due:: x]` b",
+   "fields": []
+  },
+  {
+   "name": "code span in line value",
+   "text": "due:: `x`",
+   "fields": [
+    [
+     "due",
+     "`x`",
+     false
+    ]
+   ]
+  },
+  {
+   "name": "key in code",
+   "text": "`due:: x`",
+   "fields": []
+  },
+  {
+   "name": "fence",
+   "text": "```\ndue:: x\n[a:: b]\n```\n\ndue:: y",
+   "fields": [
+    [
+     "due",
+     "y",
+     false
+    ]
+   ]
+  },
+  {
+   "name": "tilde fence unclosed",
+   "text": "~~~\ndue:: x",
+   "fields": []
+  },
+  {
+   "name": "fence in a list",
+   "text": "- a\n\n  ```\n  due:: x\n  ```",
+   "fields": []
+  },
+  {
+   "name": "fence in a quote",
+   "text": "> ```\n> [due:: x]\n> ```",
+   "fields": []
+  },
+  {
+   "name": "indented code",
+   "text": "text\n\n    due:: x",
+   "fields": []
+  },
+  {
+   "name": "html block",
+   "text": "<div>\ndue:: x\n[a:: b]\n</div>\n\ndue:: y",
+   "fields": [
+    [
+     "due",
+     "y",
+     false
+    ]
+   ]
+  },
+  {
+   "name": "html comment block",
+   "text": "<!--\ndue:: x\n-->",
+   "fields": []
+  },
+  {
+   "name": "inline comment",
+   "text": "a <!-- [due:: x] --> b",
+   "fields": []
+  },
+  {
+   "name": "inline tag attribute",
+   "text": "a <span title=\"[due:: x]\">b</span>",
+   "fields": []
+  },
+  {
+   "name": "between inline tags",
+   "text": "<span>[due:: x]</span>",
+   "fields": [
+    [
+     "due",
+     "x",
+     false
+    ]
+   ]
+  },
+  {
+   "name": "inside a link label",
+   "text": "[see (due:: x)](u.md)",
+   "fields": []
+  },
+  {
+   "name": "inside an image",
+   "text": "![(due:: x)](u.png)",
+   "fields": []
+  },
+  {
+   "name": "inside a wikilink alias",
+   "text": "[[N|(due:: x)]]",
+   "fields": []
+  },
+  {
+   "name": "autolink",
+   "text": "<https://a.example/(k::v)>",
+   "fields": []
+  },
+  {
+   "name": "bare url",
+   "text": "https://a.example/(k::v)",
+   "fields": []
+  },
+  {
+   "name": "rule",
+   "text": "a\n\n---\n\ndue:: x",
+   "fields": [
+    [
+     "due",
+     "x",
+     false
+    ]
+   ]
+  },
+  {
+   "name": "footnote definition",
+   "text": "a[^1]\n\n[^1]: due:: x [b:: c]",
+   "fields": []
+  },
+  {
+   "name": "reference definition",
+   "text": "[x]: http://a.example/(k::v)",
+   "fields": []
+  },
+  {
+   "name": "a defined reference is a link",
+   "text": "[a (k:: v)][r]\n\n[r]: x.md",
+   "fields": []
+  },
+  {
+   "name": "undefined reference text",
+   "text": "[a (k:: v)][r]",
+   "fields": [
+    [
+     "k",
+     "v",
+     false
+    ]
+   ]
+  },
+  {
+   "name": "a footnote definition runs on to the next line",
+   "text": "[^1]: note\ndue:: x",
+   "fields": []
+  },
+  {
+   "name": "a footnote definition ends the paragraph",
+   "text": "text (a:: 1)\n[^1]: due:: x",
+   "fields": [
+    [
+     "a",
+     "1",
+     false
+    ]
+   ]
+  },
+  {
+   "name": "after a footnote definition and a blank line",
+   "text": "[^1]: note\n\ndue:: x",
+   "fields": [
+    [
+     "due",
+     "x",
+     false
+    ]
+   ]
+  },
+  {
+   "name": "any character in a checkbox",
+   "text": "- [r] ship [due:: x]",
+   "fields": [
+    [
+     "due",
+     "x",
+     true
+    ]
+   ]
+  },
+  {
+   "name": "table cell bracketed",
+   "text": "| a | b |\n|---|---|\n| [due:: x] | (o:: y) |",
+   "fields": [
+    [
+     "due",
+     "x",
+     false
+    ],
+    [
+     "o",
+     "y",
+     false
+    ]
+   ]
+  },
+  {
+   "name": "table line form",
+   "text": "| a |\n|---|\n| due:: x |",
+   "fields": []
+  },
+  {
+   "name": "table without leading pipe",
+   "text": "a | b\n--|--\ndue:: x | y",
+   "fields": [
+    [
+     "due",
+     "x | y",
+     false
+    ]
+   ]
+  },
+  {
+   "name": "properties",
+   "text": "---\ntype: project\nk:: v\n---\ndue:: x",
+   "fields": [
+    [
+     "due",
+     "x",
+     false
+    ]
+   ]
+  },
+  {
+   "name": "rule not properties",
+   "text": "---\n\ndue:: x",
+   "fields": [
+    [
+     "due",
+     "x",
+     false
+    ]
+   ]
+  },
+  {
+   "name": "crlf",
+   "text": "---\r\ntype: a\r\n---\r\n- [ ] t [due:: x]\r\nstatus:: y ^b1\r\n```\r\nk:: v\r\n```\r\n",
+   "fields": [
+    [
+     "due",
+     "x",
+     true
+    ],
+    [
+     "status",
+     "y",
+     true
+    ]
+   ]
+  },
+  {
+   "name": "bom",
+   "text": "﻿due:: x",
+   "fields": [
+    [
+     "due",
+     "x",
+     false
+    ]
+   ]
+  }
+ ]
+}

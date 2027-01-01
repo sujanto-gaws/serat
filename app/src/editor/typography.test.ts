@@ -88,7 +88,6 @@ describe("highlight style", () => {
       [tags.processingInstruction, "serat-marker"],
       [seratTags.highlight, "serat-highlight"],
       [seratTags.blockRef, "serat-machine"],
-      [seratTags.field, "serat-machine"],
       [seratTags.footnoteRef, "serat-footnote"],
       [seratTags.wikiLink, "serat-wikilink"],
       [seratTags.embed, "serat-wikilink"],

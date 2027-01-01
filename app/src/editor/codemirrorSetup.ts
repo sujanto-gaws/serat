@@ -12,7 +12,8 @@ import {
   redo,
   undo,
 } from "@codemirror/commands";
-import { acceptCompletion, closeCompletion, moveCompletionSelection, startCompletion } from "@codemirror/autocomplete";
+import { acceptCompletion, closeCompletion, completionStatus, currentCompletions, moveCompletionSelection, startCompletion } from "@codemirror/autocomplete";
+import { dismissFieldPopup, fieldRow, leaveUnasked } from "@/fields/completion";
 import type { Extension } from "@codemirror/state";
 import { EditorView, keymap, scrollPastEnd, type KeyBinding } from "@codemirror/view";
 
@@ -296,7 +297,11 @@ export function createEditorCommandRegistry(
     when: "editor",
     // An open completion popup takes Enter first (accept), exactly as the
     // autocompletion keymap would — but through this registry.
-    run: (view) => acceptCompletion(view) || insertNewlineContinueMarkup(view) || insertNewlineAndIndent(view),
+    // A field popup that typing opened takes no Enter: it closes, and the line ends.
+    run: (view) => {
+      leaveUnasked(view);
+      return acceptCompletion(view) || insertNewlineContinueMarkup(view) || insertNewlineAndIndent(view);
+    },
   });
 
   // Completion popup navigation: each key first drives the popup when one is
@@ -320,9 +325,32 @@ export function createEditorCommandRegistry(
       name,
       defaultBinding: bind(id, key),
       when: "editor",
-      run: (view) => popupRun(view) || (fallback ? fallback(view) : false),
+      run: (view) => {
+        if (key === "Escape") dismissFieldPopup(view);
+        else leaveUnasked(view); // the arrows of a popup that typing opened move the caret
+        return popupRun(view) || (fallback ? fallback(view) : false);
+      },
     });
   }
+  registry.register({
+    id: "editor.completion-accept",
+    name: "Accept completion",
+    defaultBinding: bind("editor.completion-accept", "Tab"),
+    when: "editor",
+    // Without a popup the key stays the webview's, and leaves the editor.
+    preventDefault: false,
+    run: (view) => {
+      if (completionStatus(view.state) === null && currentCompletions(view.state).length === 0) return false;
+      if (fieldRow(view.state)?.inert) {
+        closeCompletion(view);
+        return false;
+      }
+      if (currentCompletions(view.state).length === 0) return false;
+      // Taken also in the popup's first moments, when nothing is accepted yet.
+      acceptCompletion(view);
+      return true;
+    },
+  });
   registry.register({
     id: "editor.start-completion",
     name: "Show completions",

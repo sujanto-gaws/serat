@@ -54,6 +54,10 @@ function mock(files: Record<string, string>): void {
         w.__opened.push(raw.url);
         return null;
       }
+      if (command === "type_registry") {
+        const field = (name: string) => ({ name, kind: "text", list: false, required: false, values: null, default: null });
+        return { kind: "ready", value: { types: [{ name: "project", fields: [field("status"), field("owner")] }], truncated: false } };
+      }
       if (command === "index_status") return { vault_id: "v1", state: { kind: "ready", note_count: 2 } };
       if (command.startsWith("mark_")) return 1;
       if (["note_opened", "note_closed", "set_live_preview"].includes(command)) return null;
@@ -300,4 +304,29 @@ test("a link labelled with an address is drawn and opens its destination", async
     await label.click();
     await expect.poll(async () => (await page.evaluate(() => (window as any).__opened as string[])).at(-1)).toBe(`https://dest.example/${address}`);
   }
+});
+
+// Task #366 (inline-fields.md): the marks and the popup as a browser draws them, under the app's CSP.
+test("a field of the note's type is completed with Tab and marked bold in mono", async ({ page }) => {
+  await page.evaluate(() => {
+    const view = (document.querySelector(".cm-editor-host")!.shadowRoot!.querySelector(".cm-content") as any).cmTile.root.view;
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "---\ntype: project\n---\n\n" } });
+    view.dispatch({ selection: { anchor: view.state.doc.length } });
+    view.focus();
+  });
+  await page.keyboard.type("st");
+  const row = page.locator(".cm-tooltip-autocomplete li[aria-selected]");
+  await expect(row.locator(".cm-completionLabel")).toHaveText("status");
+  await expect(row.locator(".serat-tab-chip kbd")).toBeVisible();
+  await page.waitForTimeout(150);
+  await page.keyboard.press("Tab");
+  await page.keyboard.type("on");
+  const key = page.locator(".cm-line .serat-field-declared");
+  await expect(key).toHaveText("status::");
+  await expect(key).toHaveCSS("font-weight", "600");
+  await expect(key).toHaveCSS("font-family", /JetBrains Mono/);
+  await expect(page.locator(".cm-line", { hasText: "status" })).toHaveText("status:: on");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("statsu:: x");
+  await expect(page.locator(".cm-line .serat-field-undeclared")).toHaveCSS("text-decoration-style", "dotted");
 });

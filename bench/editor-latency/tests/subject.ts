@@ -134,6 +134,8 @@ const TAURI_STUB = `
         // Stub arm only: with a bridge, resolve_links and note_anchors were forwarded above to the real commands (task #181).
         if (cmd === "resolve_links") return Promise.resolve([]);
         if (cmd === "note_anchors") return Promise.resolve({ kind: "not_ready", state: { kind: "opening" } });
+        // Task #366: the declared types, where a spec gives them.
+        if (cmd === "type_registry" && window.__SERAT_STUB_TYPES__) return Promise.resolve({ kind: "ready", value: window.__SERAT_STUB_TYPES__ });
         if (cmd === "get_ui_settings") return Promise.resolve(window.__SERAT_STUB_UI_SETTINGS__ || null);
         return Promise.resolve(null);
       },
@@ -152,6 +154,8 @@ export interface OpenOptions {
   text?: string;
   /** What `get_ui_settings` answers; `{ live_preview: false }` selects the split-preview mode (FR-EDT-10). */
   uiSettings?: { live_preview: boolean; keybindings: unknown[] };
+  /** What `type_registry` answers with (task #366). */
+  types?: unknown;
   /** Base URL of the editor_ipc_bridge example: every IPC command is answered by a real `serat-app`. */
   ipcBridge?: string;
   /** The per-run token the bridge printed on its READY line; sent as `x-serat-bridge-token`. */
@@ -179,6 +183,7 @@ export async function openNoteForLatencyTest(page: Page, options: OpenOptions = 
   if (options.ipcBridge) {
     await page.addInitScript({ content: `window.__SERAT_IPC_BRIDGE__ = ${JSON.stringify(options.ipcBridge)}; window.__SERAT_IPC_BRIDGE_TOKEN__ = ${JSON.stringify(options.ipcToken ?? "")};` });
   }
+  if (options.types) await page.addInitScript({ content: `window.__SERAT_STUB_TYPES__ = ${JSON.stringify(options.types)};` });
   await page.addInitScript({ content: TAURI_STUB });
   if (options.bootOpen) await page.addInitScript({ content: `window.__SERAT_BOOT__.open = ${JSON.stringify(options.bootOpen)};` });
   // Starvation repro for the harness (task #202): SERAT_CPU_THROTTLE=6 slows the page 6x. Never set in CI.

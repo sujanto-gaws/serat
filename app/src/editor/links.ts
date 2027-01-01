@@ -14,6 +14,7 @@
 // C-01/C-04: link text is never rewritten. Completion replaces only the
 // fragment the user typed after `[[`; decorations are display-only.
 
+import { fieldCompletionSource, fieldCompletionState, tabChip } from "@/fields/completion";
 import { autocompletion, type Completion, type CompletionContext, type CompletionSource } from "@codemirror/autocomplete";
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import { type EditorState, type Extension, RangeSetBuilder } from "@codemirror/state";
@@ -327,6 +328,15 @@ export function makeLinkCompletionSource(deps: LinkExtensionDeps): CompletionSou
 // Assembly
 // ---------------------------------------------------------------------------
 
+const fieldPopupTheme = EditorView.baseTheme({
+  ".cm-tooltip-autocomplete li.serat-field-option .cm-completionLabel": { fontFamily: "var(--serat-font-mono)" },
+  ".cm-tooltip-autocomplete li.serat-field-option .cm-completionDetail": { color: "var(--serat-text-secondary)" },
+  ".serat-tab-chip": { display: "none" },
+  ".cm-tooltip-autocomplete li[aria-selected] .serat-tab-chip": { display: "inline", float: "right", marginLeft: "1em" },
+  ".serat-tab-chip kbd": { fontFamily: "var(--serat-font-mono)", border: "1px solid currentColor", borderRadius: "3px", padding: "0 3px" },
+  ".serat-sr-only": { position: "absolute", width: "1px", height: "1px", overflow: "hidden", clipPath: "inset(50%)", whiteSpace: "nowrap" },
+});
+
 /** Everything the editor needs for links, as one extension. The caller owns
  * `resolver` (it must be invalidated on `index://changed`). */
 export function linkExtensions(deps: LinkExtensionDeps): Extension[] {
@@ -334,13 +344,17 @@ export function linkExtensions(deps: LinkExtensionDeps): Extension[] {
     resolutionsField,
     makeLinksPlugin(deps),
     linkTheme,
+    fieldPopupTheme,
     autocompletion({
-      override: [makeLinkCompletionSource(deps)],
+      override: [makeLinkCompletionSource(deps), fieldCompletionSource],
       activateOnTyping: true,
       // Keys come from the command registry (architecture.md §9.3), never from
       // a keymap this extension installs itself.
       defaultKeymap: false,
       icons: false,
+      addToOptions: [{ render: tabChip, position: 90 }],
+      optionClass: (completion) => ("seratField" in completion ? "serat-field-option" : ""),
     }),
+    fieldCompletionState,
   ];
 }
