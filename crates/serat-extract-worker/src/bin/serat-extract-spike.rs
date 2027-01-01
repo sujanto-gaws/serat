@@ -8,6 +8,11 @@
 
 #![forbid(unsafe_code)]
 
+// Nested and not named with `path`: tests/unsafe_rule.rs counts those.
+#[cfg(target_os = "macos")]
+mod spike {
+    pub mod macos;
+}
 #[path = "spike/protocol.rs"]
 mod protocol;
 
@@ -18,6 +23,9 @@ use std::time::Duration;
 
 use serat_extract_worker::contract::{EXIT_FAILED, Limits};
 use serat_extract_worker::sandbox::confine;
+
+#[cfg(target_os = "macos")]
+use spike::macos;
 
 /// What stdin holds, on the heap and its first bytes on the stack, after saying how much
 /// that is: what a parser holds of a document when it crashes. A small dump has the stack
@@ -50,6 +58,11 @@ fn overflow(depth: u64, held: &[u8; 256]) -> u64 {
 fn main() -> ExitCode {
     if let Some(code) = protocol::run_if_linked() {
         return code;
+    }
+    // The macOS probes (#445) have their own arguments.
+    #[cfg(target_os = "macos")]
+    if std::env::args().nth(1).as_deref() == Some("mac") {
+        return macos::run();
     }
     let mut args = std::env::args().skip(1);
     let mode = args.next().unwrap_or_default();

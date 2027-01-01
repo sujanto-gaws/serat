@@ -54,7 +54,9 @@
 //!    file only after a `Hello` it accepts**: this protocol, the expected extractor, and
 //!    [`Enforcement::Os`]. On Windows only the supervisor can apply the confinement, when
 //!    it creates the worker; the worker asks its own token whether it did, and reports
-//!    that. If a control its platform requires cannot be applied, the
+//!    that. On macOS the supervisor starts it through `sandbox-exec` and the worker sets
+//!    limits on itself, then tries both (ADR-0024 Amendment 10, proposed, not built). If
+//!    a control its platform requires cannot be applied, the
 //!    worker reports `ConfinementUnavailable`; a `Hello` with
 //!    [`Enforcement::LinkOnly`] is given that verdict by the supervisor. **Until a
 //!    `Hello` is accepted, no failure of the worker is the file's**, so none is cached
@@ -71,19 +73,26 @@
 //! 4. **stdout carries the protocol and nothing else.** A library that prints there
 //!    produces a `ProtocolViolation`. stderr is for a developer: the supervisor drains
 //!    it, keeps at most [`MAX_STDERR_BYTES`], and never stores it, because it can quote
-//!    the document.
+//!    the document. **On macOS stderr is a pipe that nobody can read,** and a write to it
+//!    ends the worker, so that it leaves no crash report (ADR-0024 Amendment 10 §5, not
+//!    built). A library that prints there is not usable on macOS.
 //! 5. **The supervisor spawns the worker by absolute path from the app's own
 //!    installation, never through `PATH`,** with an empty environment and a working
 //!    directory that is not inside the vault. **On Windows the environment holds
 //!    `SystemRoot` and `LOCALAPPDATA` and nothing else,** because Windows does not create
 //!    a process in an AppContainer without them. A worker reads no environment variable,
-//!    so rule 7 holds (ADR-0024 Amendment 9).
+//!    so rule 7 holds (ADR-0024 Amendment 9). On macOS the program that is started is
+//!    `/bin/bash` with a fixed text that closes every descriptor but the first three. It
+//!    becomes `/usr/bin/sandbox-exec`, and that becomes the worker, all by absolute path
+//!    (Amendment 10, not built).
 //! 6. **The supervisor enforces every limit itself.** The worker's own limits are the
 //!    second barrier: they are set by the process they are meant to contain. The
 //!    supervisor puts the memory limit on the child before it writes the `Request`, so
 //!    the limit holds before any input arrives (ADR-0024 decision 5 names the mechanism
 //!    per platform; on Windows the child is created inside its limit). The worker allocates nothing of
-//!    note until it has read that line.
+//!    note until it has read that line. **On macOS no parent can set it,** so the worker
+//!    sets it on itself before `Hello`, and so before any byte of the file, and cannot
+//!    raise it again (Amendment 10, not built).
 //! 7. **Output is deterministic.** The same bytes, extractor version and limits give
 //!    the same messages after `Hello`. The cache depends on it, and it is why a cache
 //!    entry records its limits ([`CacheHeader::serves`]).
