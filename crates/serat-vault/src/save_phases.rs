@@ -152,11 +152,12 @@ pub(crate) enum Fsync {
     Dir,
 }
 
-/// One entry of the `cfg(test)` event log: a phase mark or an fsync, in call order.
+/// One entry of the `cfg(test)` event log: a phase or part mark or an fsync, in call order.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Event {
     Mark(SavePhase),
+    Part(HashPart),
     Fsync(Fsync),
 }
 
@@ -264,6 +265,8 @@ fn mark_armed(phase: SavePhase) {
 /// before the [`SavePhase::Hash`] mark. A no-op unless armed and this thread has begun.
 #[inline]
 pub(crate) fn mark_part(part: HashPart) {
+    #[cfg(test)]
+    log_event(Event::Part(part));
     if armed() {
         mark_part_armed(part);
     }

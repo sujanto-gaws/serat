@@ -225,7 +225,8 @@ mod tests {
         let path = VaultPath::new("note.md").expect("path");
         drain_log();
         vault.write_atomic(&path, b"# one\n").expect("write");
-        let log = drain_log();
+        let mut log = drain_log();
+        log.retain(|event| !matches!(event, Event::Part(_)));
         #[cfg(unix)]
         let expected = vec![
             Event::Mark(SavePhase::Hash),
@@ -244,6 +245,39 @@ mod tests {
             Event::Mark(SavePhase::Rename),
         ];
         assert_eq!(log, expected);
+    }
+
+    /// Task #473: a checked save marks every part of `hash` once, in the order of the work.
+    /// The sum cannot show a mark that is missing or has another part's name.
+    #[test]
+    fn a_checked_save_marks_every_part_of_hash_once_and_in_order() {
+        use crate::save_phases::HashPart;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let vault = crate::Vault::open(dir.path()).expect("open vault");
+        let path = VaultPath::new("note.md").expect("path");
+        let base = vault.write_atomic(&path, b"# one\n").expect("write");
+        drain_log();
+        vault
+            .write_atomic_if(&path, crate::Expect::Hash(base), b"# two\n")
+            .expect("save");
+        let log = drain_log();
+        assert_eq!(
+            log[..8],
+            [
+                Event::Part(HashPart::Wait),
+                Event::Part(HashPart::Digest),
+                Event::Part(HashPart::Folder),
+                Event::Part(HashPart::Resolve),
+                Event::Part(HashPart::Lock),
+                Event::Part(HashPart::Open),
+                Event::Part(HashPart::Read),
+                Event::Mark(SavePhase::Hash),
+            ]
+        );
+        assert!(
+            !log[8..].iter().any(|event| matches!(event, Event::Part(_))),
+            "a part after the phase ended"
+        );
     }
 
     /// Test files that are `#[cfg(test)]` modules in their entirety (declared so in lib.rs).

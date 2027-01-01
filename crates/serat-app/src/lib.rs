@@ -2390,6 +2390,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Task #473: each part is reported under its own name.
+    #[test]
+    fn each_part_of_hash_is_reported_under_its_own_name() {
+        use serat_vault::save_phases::HashPart;
+        let mut series = HashPartSeries::default();
+        series.push(&std::array::from_fn(|i| {
+            std::time::Duration::from_millis(i as u64 + 1)
+        }));
+        let line = serde_json::to_value(&series).expect("serialises");
+        for (i, part) in HashPart::ALL.iter().enumerate() {
+            let key = format!("save_hash_part_{}_ms", part.name());
+            let ms = line[&key][0].as_f64().expect("a number");
+            assert!((ms - (i as f64 + 1.0)).abs() < 1e-9, "{key}: {ms}");
+        }
+    }
+
     #[test]
     fn run_save_benchmark_attempts_every_listed_path_and_buckets_it_submitted() {
         let (dir, state) = open_fixture_for_save_benchmark("save-bench-happy");
