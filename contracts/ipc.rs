@@ -64,7 +64,8 @@
 //! |---|---|---|
 //! | File tree | `open_tree` + `Channel<TreeMessage>` (streaming), `mark_tree` | ADR-0015, §3.5 |
 //! | Creating notes and folders | `write_file` with `base_hash: None` (a note), `create_folder` (a folder) | FR-VLT-11, ADR-0016, T-07 |
-//! | Choosing a vault | `choose_vault` (native dialog, no path parameter); `open_last_vault` (*Try again* at the start screen, no arguments; task #464, not built) | T-08 |
+//! | Choosing a vault | `choose_vault` (native dialog, no path parameter); `open_last_vault` (*Try again* at the start screen, no arguments; task #464) | T-08 |
+//! | A launch folder that does not answer at once | `BootInfo::opening`, `launch_result` (no arguments; task #468, not built) | §3.4 |
 //! | Editor buffers | `note_opened`, `note_closed`, `save_patch`, `request_external_diff`, `rebase_buffer`, event `note://external-change`, `flush_ack` + event `app://closing` (bounded flush before close) | ADR-0016, §3.3 |
 //! | Invalidation | event `index://changed` (throttled, invalidation only) | §3.1 step 6 |
 //! | Switcher + link completion | `switcher_query` | §9.2 |
@@ -629,10 +630,57 @@ pub struct BootInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub vault_left: Option<String>,
+    /// The folder launch was to open, if this value carries no vault for it: it had not
+    /// answered when the window was built, or the open failed (task #468, not built;
+    /// NFR-PRF-01, FR-VLT-01, NFR-USE-02, US-01; architecture 3.4, *When the launch folder
+    /// does not answer at once*). `vault`, `vault_id`, `open` and `vault_left` are then
+    /// absent, and the front end asks `launch_result`. Display only.
+    ///
+    /// Never set if nothing was to be opened, or under a benchmark flag. Ignored, like
+    /// `vault_left`, once a vault has been open in this window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub opening: Option<String>,
+}
+
+/// How the open at launch ended, for a page whose `BootInfo` has `opening`: the answer of
+/// `launch_result` (task #468, not built; NFR-PRF-01, FR-VLT-01, NFR-USE-02, US-01).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export)]
+pub enum LaunchEnd {
+    /// The launch vault is installed, so its file tree can be asked for.
+    Opened {
+        /// Its id. The vault itself comes from `vault://opened` or `index_status`; if the
+        /// page's vault has another id, this answer is out of date and is dropped.
+        vault_id: String,
+        /// The note `BootInfo::open` would have named, if any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        open: Option<String>,
+    },
+    /// The remembered folder is empty or cannot be found: `BootInfo::vault_left`'s case.
+    /// The path is `BootInfo::opening`.
+    Left,
+    /// It could not be opened for another reason. A `--vault` that cannot be found is
+    /// this and not `left`. `open_last_vault` is no way on from here.
+    Failed {
+        /// The id, if the vault had been announced before it failed. A page that has
+        /// adopted it has no vault open now.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        vault_id: Option<String>,
+        /// Why.
+        error: IpcError,
+    },
+    /// Another vault has been announced since the process started, or the window is
+    /// closing. Nothing more comes of the launch open.
+    Overtaken,
 }
 
 /// Event `vault://opened`: a vault was opened in this window after launch
-/// (`choose_vault`, `open_last_vault`, or task #80's in-window switch). Payload: [`VaultOpened`],
+/// (`choose_vault`, `open_last_vault`, task #80's in-window switch, or a launch open that
+/// the window did not wait for, task #468). Payload: [`VaultOpened`],
 /// the same value the command returns. Serves FR-VLT-01, FR-VLT-04; task #79.
 ///
 /// **Ordering guarantee.** serat-app emits it from `open_vault_with` after the
@@ -1580,7 +1628,7 @@ pub const CHOOSE_VAULT_COMMAND: &str = "choose_vault";
 
 /// `open_last_vault() -> Result<Option<VaultOpened>, IpcError>`
 ///
-/// Serves FR-VLT-01, NFR-USE-02 (US-01; task #464; **not built**). *Try again* on the start
+/// Serves FR-VLT-01, NFR-USE-02 (US-01; task #464). *Try again* on the start
 /// screen: looks at the remembered folder exactly as launch does and, if launch would open
 /// it, opens it as `choose_vault` opens a picked one, `vault://opened` included. **Takes no
 /// arguments**: the path is the one in the settings, never the webview's (ADR-0012).
@@ -1596,6 +1644,18 @@ pub const CHOOSE_VAULT_COMMAND: &str = "choose_vault";
 /// `Err` is as for `choose_vault`, and the event can precede it. `VaultNotClosed` does not
 /// occur, since no vault is open, nor does `VaultNotFound`, which is `Ok(None)` here.
 pub const OPEN_LAST_VAULT_COMMAND: &str = "open_last_vault";
+
+/// `launch_result() -> Result<LaunchEnd, IpcError>`
+///
+/// Serves NFR-PRF-01, FR-VLT-01, NFR-USE-02 (US-01; task #468; **not built**). Waits, off the
+/// webview's thread, until the open at launch has ended, and says how. Asked only if
+/// `BootInfo::opening` is there, once per page load, after the page listens to
+/// [`VAULT_OPENED_EVENT`]. **Takes no arguments** (ADR-0012).
+///
+/// The answer is worked out when it is given: once another vault has been announced it is
+/// `overtaken`, at once, even if the launch folder is still silent. So it is right after a
+/// reload too. `Err` means only that the wait itself failed.
+pub const LAUNCH_RESULT_COMMAND: &str = "launch_result";
 
 /// Arguments to `create_folder`.
 ///

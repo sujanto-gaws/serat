@@ -63,4 +63,15 @@ settings_problems?: Array<SettingsProblem>,
  * after launch: the front end ignores it once a vault has been open in this window,
  * also after a reload, when this value arrives again.
  */
-vault_left?: string, };
+vault_left?: string, 
+/**
+ * The folder launch was to open, if this value carries no vault for it: it had not
+ * answered when the window was built, or the open failed (task #468, not built;
+ * NFR-PRF-01, FR-VLT-01, NFR-USE-02, US-01; architecture 3.4, *When the launch folder
+ * does not answer at once*). `vault`, `vault_id`, `open` and `vault_left` are then
+ * absent, and the front end asks `launch_result`. Display only.
+ *
+ * Never set if nothing was to be opened, or under a benchmark flag. Ignored, like
+ * `vault_left`, once a vault has been open in this window.
+ */
+opening?: string, };
