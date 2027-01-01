@@ -70,6 +70,8 @@ asks you to close it yourself.
   If it does not, the parts that start Serat are not run.
 - It does not run as administrator: WebView2 might then ignore the folder it is given.
 - Written to: this checkout, the temporary folder, and cargo's folder for downloaded libraries.
+- A port for attaching a debugger is open only while part B of the typing run runs (task #486; not
+  in the script yet), on a made-up vault with a profile of its own.
 - It changes no Windows setting. While it runs it asks Windows to stay awake.
 - It sends nothing anywhere.
 

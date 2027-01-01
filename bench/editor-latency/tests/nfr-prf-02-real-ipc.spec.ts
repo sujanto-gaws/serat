@@ -28,7 +28,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { installCapture, runKeystrokes, percentOnTime, p95FramesToPaint, latencyDiagnostic, type Cadence } from "./measure";
+import { installCapture, judge, runKeystrokes, percentOnTime, p95FramesToPaint, latencyDiagnostic, type Cadence } from "./measure";
 import { SUBJECT_MIN_ON_TIME, SUBJECT_KEYS } from "./arms";
 import { openNoteForLatencyTest, buildFixtureNote, benchDistDir } from "./subject";
 import { goToLine, placeOnLine, findLine } from "./caret";
@@ -157,8 +157,10 @@ for (const arm of ["stub", "real"] as const) {
         await subject.close();
       }
       console.log(`REAL-IPC ${SUBJECT_LABEL} [${arm}] report-only; n=${SUBJECT_KEYS} per cadence, R=${rs.map((r) => r.toFixed(2)).join("/")}, load average ${os.loadavg().map((x) => x.toFixed(1)).join("/")} on ${os.cpus().length} CPUs, ${ENGINE(chromiumVersion)}: ${rows.join(" | ")}`);
-      expect(verdicts, "every cadence must be PASS; INDETERMINATE is not a pass").toEqual(["PASS", "PASS"]);
-      expect(worst).toBeGreaterThanOrEqual(SUBJECT_MIN_ON_TIME);
+      judge(Math.min(...rs), () => {
+        expect(verdicts, "every cadence must be PASS; INDETERMINATE is not a pass").toEqual(["PASS", "PASS"]);
+        expect(worst).toBeGreaterThanOrEqual(SUBJECT_MIN_ON_TIME);
+      });
     } finally {
       await bridge?.stop();
     }
@@ -234,6 +236,7 @@ for (const [arm, title] of [["open", "backlinks pane open"], ["closed", "backlin
       let tableNote = "";
       let worst = 1;
       let opened = false;
+      const screens: number[] = [];
       for (const [label, cadence] of cadences) {
         if (opened) await invoke(bridge, "note_closed", { path: NOTE, base_hash: "" }).catch(() => undefined);
         fs.writeFileSync(path.join(bridge.vault, NOTE), text);
@@ -260,6 +263,7 @@ for (const [arm, title] of [["open", "backlinks pane open"], ["closed", "backlin
           })().catch((error) => (w.__eventsError = String(error)));
         }, { url: bridge.url, token: bridge.token });
         const { refreshIntervalMs: R } = await installCapture(page);
+        screens.push(R);
         const at = TYPED_LINE;
         const n = /^Paragraph (\d+) /.exec(lines[at])![1];
         const line = await goToLine(page, subject.editor, lines, at, `Paragraph ${n} links`);
@@ -348,8 +352,10 @@ for (const [arm, title] of [["open", "backlinks pane open"], ["closed", "backlin
         if (arm === "open") expect.soft(warnings, `answered warnings reads on ${events} events`).toBeGreaterThanOrEqual(MIN_SAVES);
       }
       if (pane === "closed") expect.soft(readsSeen, "no backlinks reads with the pane closed").toEqual([0, 0]);
-      expect.soft(verdicts, "every cadence must be PASS; INDETERMINATE is not a pass").toEqual(["PASS", "PASS"]);
-      expect.soft(worst).toBeGreaterThanOrEqual(SUBJECT_MIN_ON_TIME);
+      judge(Math.min(...screens), () => {
+        expect.soft(verdicts, "every cadence must be PASS; INDETERMINATE is not a pass").toEqual(["PASS", "PASS"]);
+        expect.soft(worst).toBeGreaterThanOrEqual(SUBJECT_MIN_ON_TIME);
+      });
       figures = `REAL-IPC ${SUBJECT_LABEL} [saves, ${title}] ${buildIdentity()}; n=${SUBJECT_KEYS} per cadence, load average ${os.loadavg().map((x) => x.toFixed(1)).join("/")} on ${os.cpus().length} CPUs: ${rows.join(" | ")}`;
     } finally {
       await bridge.stop();

@@ -7,9 +7,9 @@
 //
 // How it attaches: the host is given a port (`SERAT_WEBVIEW2_PORT`) and passes
 // `--remote-debugging-port` to WebView2 itself, beside wry's default arguments, and a new,
-// empty data folder (`SERAT_WEBVIEW2_DATA`). The first trial showed that the loader's own
-// variable, given from outside, opened no port on a hosted runner; `webview2-attach.spec.ts`
-// says what it does. The port is on 127.0.0.1 only and lives as long as one test.
+// empty data folder (`SERAT_WEBVIEW2_DATA`). The loader's own variable, given from outside,
+// opens no port (README, *In a WebView2 window*). The port is on 127.0.0.1 only and lives as
+// long as one test.
 //
 // One host process per document: a WebView2 window has no second tab to open, so
 // `context.newPage()` starts another host, and `page.close()` on it ends that host.
@@ -28,6 +28,8 @@ export interface Host {
   browser: Browser;
   page: Page;
   port: number;
+  /** What the host has written to its standard error. */
+  said: () => string;
   close: () => Promise<void>;
 }
 
@@ -73,7 +75,11 @@ export async function startHost(exe: string): Promise<Host> {
       const browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`, { timeout: 5_000 });
       const page = browser.contexts()[0]?.pages()[0];
       if (page) {
+        // The host's own document. Before it, the window is still navigating and an evaluation
+        // there is lost ("Execution context was destroyed").
+        await page.waitForFunction(() => document.title === "serat-bench-host" && document.readyState === "complete", null, { timeout: 15_000 });
         return {
+          said: () => said,
           browser,
           page,
           port,
@@ -96,9 +102,12 @@ export async function startHost(exe: string): Promise<Host> {
 
 /** The window must show the viewport the scenarios were written for; a screen too small or scaled so that
  * Windows shrinks the window would measure something else. */
-async function assertViewport(page: Page): Promise<void> {
+export async function assertViewport({ page, said }: Host): Promise<void> {
+  await page
+    .waitForFunction((v) => window.innerWidth === v.width && window.innerHeight === v.height, VIEWPORT, { timeout: 10_000 })
+    .catch(() => undefined); // the comparison below says what it is instead
   const size = await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
-  expect(size, "the WebView2 window's viewport (use a screen on which a 1280x720 window fits)").toEqual(VIEWPORT);
+  expect(size, `the WebView2 window's viewport (use a screen on which a 1280x720 window fits); ${said().trim()}`).toEqual(VIEWPORT);
 }
 
 const webview2Test = base.extend({
@@ -118,7 +127,7 @@ const webview2Test = base.extend({
     const open = async (): Promise<Page> => {
       const host = await startHost(WEBVIEW2_HOST!);
       hosts.push(host);
-      await assertViewport(host.page);
+      await assertViewport(host);
       host.page.close = () => host.close();
       return host.page;
     };

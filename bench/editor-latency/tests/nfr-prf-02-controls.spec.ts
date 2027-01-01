@@ -13,7 +13,7 @@
 // Engine label: headless Chromium. Presentation timing there is a proxy for a real compositor, so a
 // result is NOT gate-eligible for NFR-PRF-02 until reproduced on a reference machine (WebView2).
 import { test, expect } from "./webview2";
-import { namespaceSource, percentLate, percentOnTime, p95FramesToPaint, type Cadence } from "./measure";
+import { judge, namespaceSource, percentLate, percentOnTime, p95FramesToPaint, type Cadence } from "./measure";
 import { measureArm, POSITIVE_MIN_ON_TIME, NEGATIVE_MIN_LATE, gradedBandNote, type ArmName } from "./arms";
 import { ENGINE, RULE_STATEMENT, fmt, pct } from "./report";
 
@@ -32,7 +32,7 @@ for (const [label, cadence] of CADENCES) {
     expect(scores.length, "exactly 300 positive keys, none dropped").toBe(300);
     const on = percentOnTime(scores);
     console.log(`positive ${label}: n=300 R=${refreshIntervalMs.toFixed(2)} ${pct(on)} on time, p95 frames=${p95FramesToPaint(scores)}; ${fmt(summary)}; ${ENGINE(page.context().browser()?.version())}`);
-    expect(on, `positive control ${pct(on)} < ${pct(POSITIVE_MIN_ON_TIME)}: the harness or machine cannot show a trivial editor keeping up; the subject result cannot be trusted`).toBeGreaterThanOrEqual(POSITIVE_MIN_ON_TIME);
+    judge(refreshIntervalMs, () => expect(on, `positive control ${pct(on)} < ${pct(POSITIVE_MIN_ON_TIME)}: the harness or machine cannot show a trivial editor keeping up; the subject result cannot be trusted`).toBeGreaterThanOrEqual(POSITIVE_MIN_ON_TIME));
   });
 }
 

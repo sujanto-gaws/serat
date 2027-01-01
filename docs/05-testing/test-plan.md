@@ -736,6 +736,12 @@ The automated tests named here are on `main` unless the row says otherwise; each
 
 **Numbers reserved; the row is written when the task merges.** TC-278 for #448, TC-279 for #452, TC-280 for #456, TC-281 for #441, TC-282 for #444, TC-283 for #459, TC-284 for #458, TC-285 for #464, TC-286 for #366. A task that needs more than one case takes the next free number.
 
+### The typing run in WebView2: TC-296
+
+| Test ID | Verifies | Preconditions | Steps | Expected | Where | Status |
+|---|---|---|---|---|---|---|
+| TC-296 | NFR-PRF-02, NFR-PRF-08, US-35, ADR-0019, tasks #480 and #486: the editor's typing latency in WebView2 (`architecture.md` §9.3, *The run on the reference machine*) | Windows; `webview2-host`; the bench bundle; a screen on which a 1280x720 viewport fits | Automated: the `attach`, `subject`, `scenarios`, `real-ipc` and `margins` projects with `SERAT_WEBVIEW2_HOST`. Part B attaches to `serat-attach` | Part A: the three gated arms (positive 99% on time, negative and `render2` 95% late), the mutant red, 95% on time in every case; above 60 Hz both deadlines reported and neither judged; `margins` reported only | `bench/editor-latency`, `bench/webview2-host`; `budgets.yml` job `editor-latency-webview2` | part A built, no figure; part B not built (#486); no run on the reference machine |
+
 ## Flake log
 
 ### 2026-11-12, task #131: `npm test` in `app/` exits 1 with `[vitest-worker]: Timeout calling "onTaskUpdate"` (NFR-MNT-01, NFR-PRF-08)

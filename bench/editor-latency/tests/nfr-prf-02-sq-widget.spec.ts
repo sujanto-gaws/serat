@@ -25,7 +25,7 @@
 import os from "node:os";
 import { test, expect } from "./webview2";
 import { type Page } from "@playwright/test";
-import { installCapture, runKeystrokes, p95FramesToPaint, percentOnTime, mulberry32, type Cadence, type KeystrokeScore, type RunSummary } from "./measure";
+import { installCapture, judge, runKeystrokes, p95FramesToPaint, percentOnTime, mulberry32, type Cadence, type KeystrokeScore, type RunSummary } from "./measure";
 import { SUBJECT_MIN_ON_TIME, SUBJECT_KEYS } from "./arms";
 import { openNoteForLatencyTest, buildFixtureNote, FIXTURE_NOTE_LINE_COUNT } from "./subject";
 import { caretLineText } from "./caret";
@@ -139,6 +139,7 @@ async function scoreKeys(page: Page, keys0: number, offset: number, step: number
     const cap = w.__seratCapture;
     for (const e of w.__seratObs.takeRecords()) cap.entries.push({ name: e.name, startTime: e.startTime, duration: e.duration });
     const times = (cap.keydowns.slice(keys0) as number[]).filter((_, i) => i % step === offset);
+    cap.ns.assertRefreshIntervalStable(cap.R, cap.ns.medianRefreshInterval(cap.frames.slice(-121)));
     const scores = cap.ns.scoreAll(cap.frames, cap.entries, times, cap.R);
     return { scores, summary: cap.ns.summarise(scores, bar, cap.R) };
   }, { keys0, offset, step, bar: SUBJECT_MIN_ON_TIME });
@@ -242,7 +243,7 @@ test.describe("sq block widget", () => {
         lines.push(`${label}: leave+draw ${e0(leave.scores, leave.summary)}; ${keyMs(leave.scores)}; to paint ${ms(toPaint)}; longest frame ${longest.toFixed(1)} ms; reveal (no table) ${pct(percentOnTime(reveal.scores))} on time, ${keyMs(reveal.scores)}`);
       }
       console.log(`SCENARIO ${SUBJECT_LABEL} [sq-cached-100] report-only; ${rows} rows x ${COLUMNS} columns, ${where(rs, version)}: ${lines.join(" | ")}`);
-      expect(verdicts, "every cadence must be PASS").toEqual(["PASS", "PASS"]);
+      judge(Math.min(...rs), () => expect(verdicts, "every cadence must be PASS").toEqual(["PASS", "PASS"]));
     } finally {
       console.log(`SCENARIO-PROGRESS [sq-cached-100] finished in ${Math.round((Date.now() - startedAt) / 1000)} s`);
       await subject.close();
@@ -344,7 +345,7 @@ test.describe("sq block widget", () => {
         lines.push(`${label}: first paint, answer to paint ${ms(paints)}; longest frame ${longestFirst.toFixed(1)} ms; key sent as it arrives (${inside}/${FIRST_PAINTS} landed inside the draw) ${keyMs(met.scores)}, ${pct(percentOnTime(met.scores))} on time; typing with ${redraws} redraws, one per ${REDRAW_EVERY_MS} ms: ${e0(typed.scores, typed.summary)}; ${keyMs(typed.scores)}; longest frame ${longestTyped.toFixed(1)} ms; typing with no redraw ${pct(percentOnTime(still.scores))} on time (${still.summary.verdict}), ${keyMs(still.scores)}`);
       }
       console.log(`SCENARIO ${SUBJECT_LABEL} [sq-fresh-500] report-only; ${rows} rows x ${COLUMNS} columns, ${where(rs, version)}: ${lines.join(" | ")}`);
-      expect(verdicts, "typing with redraws: every cadence must be PASS").toEqual(["PASS", "PASS"]);
+      judge(Math.min(...rs), () => expect(verdicts, "typing with redraws: every cadence must be PASS").toEqual(["PASS", "PASS"]));
     } finally {
       console.log(`SCENARIO-PROGRESS [sq-fresh-500] finished in ${Math.round((Date.now() - startedAt) / 1000)} s`);
       await subject.close();

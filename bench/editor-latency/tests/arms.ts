@@ -10,7 +10,7 @@
 //              frame timing alone cannot see it). REQUIRED second negative control, >= 95% late.
 //   graded   : 1.5R in the input handler. Reported only; its band is recorded per Chromium version (GRADED_BANDS).
 import type { Page } from "@playwright/test";
-import { installCapture, namespaceSource, runKeystrokes, type Cadence, type KeystrokeScore, type RunSummary } from "./measure";
+import { frameBudget, installCapture, namespaceSource, runKeystrokes, type Cadence, type KeystrokeScore, type RunSummary } from "./measure";
 
 export type ArmName = "positive" | "negative" | "render2" | "graded";
 
@@ -69,7 +69,8 @@ export async function measureArm(
         };
         target.addEventListener("input", () => (viaRaf ? requestAnimationFrame(spin) : spin()));
       },
-      { ms: mult * refreshIntervalMs, viaRaf: arm === "render2" },
+      // Multiples of F, not of R: 2.2 R on a 144 Hz screen is 15 ms, which is on time.
+      { ms: mult * frameBudget(refreshIntervalMs), viaRaf: arm === "render2" },
     );
   }
   const { scores, summary } = await runKeystrokes(page, page.locator("#arm-target"), count, {

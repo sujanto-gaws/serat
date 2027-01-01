@@ -20,7 +20,7 @@
 import os from "node:os";
 import { test, expect } from "./webview2";
 import { type Page } from "@playwright/test";
-import { installCapture, runKeystrokes, percentOnTime, p95FramesToPaint, latencyDiagnostic, type Cadence } from "./measure";
+import { installCapture, judge, runKeystrokes, percentOnTime, p95FramesToPaint, latencyDiagnostic, type Cadence } from "./measure";
 import { SUBJECT_MIN_ON_TIME, SUBJECT_KEYS } from "./arms";
 import { openNoteForLatencyTest, buildFixtureNote, fixtureVariant, type FixtureVariant, type OpenOptions } from "./subject";
 import { goToLine, placeOnLine, move, findLine, caretLineText } from "./caret";
@@ -174,8 +174,10 @@ test.describe("scenarios", () => {
           }
         }
         console.log(`SCENARIO ${SUBJECT_LABEL} [${sc.id}] report-only; n=${SUBJECT_KEYS} per cadence, R=${rs.map((r) => r.toFixed(2)).join("/")}, load average ${os.loadavg().map((x) => x.toFixed(1)).join("/")} on ${os.cpus().length} CPUs, ${ENGINE(chromiumVersion)}: ${rows.join(" | ")}`);
-        expect(verdicts, "every cadence must be PASS; INDETERMINATE (95% between the -4 and +4 ms shares) is not a pass").toEqual(["PASS", "PASS"]);
-        expect(worst).toBeGreaterThanOrEqual(SUBJECT_MIN_ON_TIME);
+        judge(Math.min(...rs), () => {
+          expect(verdicts, "every cadence must be PASS; INDETERMINATE (95% between the -4 and +4 ms shares) is not a pass").toEqual(["PASS", "PASS"]);
+          expect(worst).toBeGreaterThanOrEqual(SUBJECT_MIN_ON_TIME);
+        });
       } finally {
         console.log(`SCENARIO-PROGRESS [${sc.id}] finished in ${Math.round((Date.now() - startedAt) / 1000)} s`);
         await subject.close();

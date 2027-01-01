@@ -49,6 +49,8 @@ export default defineConfig({
     // Task #290: the fenced sq block widget's draw cost runs in the same step, on the same terms. So does a formatted
     // table's (#448).
     { name: "scenarios", testMatch: /nfr-prf-02-(scenarios|sq-widget|table-widget)\.spec\.ts/, dependencies: ["controls"], use: chromiumUse },
+    // Task #480: end of the note without the scroll margins. Report only; run last.
+    { name: "margins", testMatch: /nfr-prf-02-margins\.spec\.ts/, dependencies: ["controls"], use: chromiumUse },
     // Task #61: the real-IPC arm (needs the editor_ipc_bridge example binary). Report only.
     { name: "real-ipc", testMatch: /nfr-prf-02-real-ipc\.spec\.ts/, dependencies: ["controls"], use: chromiumUse },
     // Task #369: theme-switch cost and the first frame's ground colour, about 30 s. Report only.

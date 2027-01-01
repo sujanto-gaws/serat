@@ -10,19 +10,25 @@
 //! what Serat's editor bundle does in the WebView2 runtime, set up by the same version of
 //! wry with wry's default arguments.
 
+/// The wry whose defaults `WRY_DEFAULT` was copied from; a test holds it to Cargo.lock.
+#[cfg(test)]
+const WRY_COPIED_FROM: &str = "0.55.1";
+
+/// wry's default browser arguments (`create_environment`, with autoplay, which its
+/// attributes have on). Giving any argument replaces all of them, so all are given again.
+#[cfg(any(windows, test))]
+const WRY_DEFAULT: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+     --autoplay-policy=no-user-gesture-required";
+
 #[cfg(windows)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use std::io::Read as _;
 
     use tao::dpi::{LogicalPosition, LogicalSize};
-    use tao::event::{Event, WindowEvent};
+    use tao::event::{Event, StartCause, WindowEvent};
     use tao::event_loop::{ControlFlow, EventLoop};
     use tao::window::WindowBuilder;
     use wry::{WebContext, WebViewBuilder, WebViewBuilderExtWindows as _};
-
-    /// wry 0.55.1's default (`create_environment`). Giving any argument replaces it, so it is
-    /// given again.
-    const WRY_DEFAULT: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
 
     // The harness closes the pipe when it is done, or dies and takes the pipe with it.
     std::thread::spawn(|| {
@@ -42,7 +48,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build(&event_loop)?;
     let mut context = WebContext::new(std::env::var_os("SERAT_WEBVIEW2_DATA").map(Into::into));
     let mut builder = WebViewBuilder::new_with_web_context(&mut context)
-        .with_url("about:blank")
+        // The harness waits for this title: a document before it is still being replaced.
+        .with_html("<!doctype html><title>serat-bench-host</title>")
         .with_focused(true);
     let port = std::env::var("SERAT_WEBVIEW2_PORT").ok();
     if let Some(port) = &port {
@@ -64,12 +71,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
-        if let Event::WindowEvent {
-            event: WindowEvent::CloseRequested,
-            ..
-        } = event
-        {
-            *control_flow = ControlFlow::Exit;
+        match event {
+            // The first trials gave a window of another size than asked for; ask again
+            // once the loop runs, and say what Windows made of it.
+            Event::NewEvents(StartCause::Init) => {
+                window.set_maximized(false);
+                window.set_inner_size(LogicalSize::new(1280.0, 720.0));
+                window.set_outer_position(LogicalPosition::new(0.0, 0.0));
+            }
+            Event::WindowEvent {
+                event: WindowEvent::Resized(size),
+                ..
+            } => eprintln!(
+                "webview2-host: window inside {}x{} pixels at scale {}",
+                size.width,
+                size.height,
+                window.scale_factor()
+            ),
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => *control_flow = ControlFlow::Exit,
+            _ => {}
         }
     })
 }
@@ -78,4 +101,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 fn main() {
     eprintln!("webview2-host: WebView2 exists on Windows only");
     std::process::exit(2);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// NFR-PRF-02, task #480: part A runs with Serat's browser arguments only as long as
+    /// these are wry's. A new wry fails here until its `create_environment` is read again.
+    #[test]
+    fn the_copied_arguments_are_from_the_wry_in_the_lock_file() {
+        let lock = include_str!("../../../Cargo.lock");
+        let wry = format!("name = \"wry\"\nversion = \"{WRY_COPIED_FROM}\"\n");
+        let lock = lock.replace("\r\n", "\n");
+        assert_eq!(lock.matches("name = \"wry\"\n").count(), 1);
+        assert!(
+            lock.contains(&wry),
+            "wry is no longer {WRY_COPIED_FROM}: compare WRY_DEFAULT with its create_environment"
+        );
+        assert!(WRY_DEFAULT.contains("--autoplay-policy=no-user-gesture-required"));
+        assert!(!WRY_DEFAULT.contains("  "));
+    }
 }

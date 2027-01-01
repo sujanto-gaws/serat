@@ -57,12 +57,19 @@ export interface KeystrokeScore {
   /** `null`: no Event Timing entry >= 16 ms, i.e. presented in time. */
   etEnd: number | null;
   late: boolean;
+  /** Late against the first frame of this screen, ts_j + 2R; the same as `late` when R >= 16 ms. */
+  lateFirstFrame?: boolean;
   framesToPaint: number;
   /** Spread (max - min) of this key's Event Timing entry ends, ms; 0 with fewer than two entries. */
   spreadMs?: number;
 }
 
 export interface RunSummary {
+  refreshIntervalMs?: number;
+  /** F: D = ts_j + R + F. */
+  frameBudgetMs?: number;
+  /** On-time shares against ts_j + 2R at -4, 0 and +4 ms. */
+  firstFrame?: number[];
   n: number;
   onTimeAtMinus4: number;
   onTimeAtZero: number;
@@ -111,6 +118,19 @@ export function lastFrameAtOrBefore(frameStarts: number[], t: number): number {
 
 /** D = ts_j + 2R: the vsync that ends the first display frame after the keystroke. */
 export function deadline(tsJ: number, refreshIntervalMs: number): number {
+  return tsJ + refreshIntervalMs + frameBudget(refreshIntervalMs);
+}
+
+/** F, the time a key has from the next frame's start (architecture 9.3, *The run on the reference machine*,
+ * point 2): one frame of this screen, R, when R >= 16 ms, so that D = ts_j + 2R as before; one 60 Hz frame on a
+ * faster screen. */
+export function frameBudget(refreshIntervalMs: number): number {
+  return refreshIntervalMs >= 16 ? refreshIntervalMs : 1000 / 60;
+}
+
+/** The stricter reading, reported beside D on a screen faster than 60 Hz: the first frame of that screen,
+ * ts_j + 2R. At R >= 16 ms it is D. */
+export function firstFrameDeadline(tsJ: number, refreshIntervalMs: number): number {
   return tsJ + 2 * refreshIntervalMs;
 }
 
@@ -195,6 +215,7 @@ export function scoreKeystroke(
     deadline: d,
     etEnd,
     late: isLate(etEnd, d),
+    lateFirstFrame: isLate(etEnd, firstFrameDeadline(tsJ, refreshIntervalMs)),
     framesToPaint: framesToPaint(etEnd, d, refreshIntervalMs),
   };
 }
@@ -254,22 +275,33 @@ export function summarise(
     if ((scores[i].spreadMs || 0) > widest) widest = scores[i].spreadMs as number;
   }
   const verdict = strict >= bar ? "PASS" : lenient < bar ? "FAIL" : "INDETERMINATE";
-  return { n: scores.length, onTimeAtMinus4: strict, onTimeAtZero: nominal, onTimeAtPlus4: lenient, scoredOnTimeByAbsence: absent, staleAnchors: stale, worstAbsentMarginMs: worstAbsent, widestSpreadMs: widest, verdict };
+  // The stricter reading, by the same three shifts. It differs from the shares above only when R < 16 ms.
+  const firstFrame = [-4, 0, 4].map((theta) => {
+    let on = 0;
+    for (let i = 0; i < scores.length; i++) {
+      if (!isLate(scores[i].etEnd, firstFrameDeadline(scores[i].tsJ, refreshIntervalMs) + theta)) on++;
+    }
+    return on / scores.length;
+  });
+  return { refreshIntervalMs, frameBudgetMs: frameBudget(refreshIntervalMs), firstFrame, n: scores.length, onTimeAtMinus4: strict, onTimeAtZero: nominal, onTimeAtPlus4: lenient, scoredOnTimeByAbsence: absent, staleAnchors: stale, worstAbsentMarginMs: worstAbsent, widestSpreadMs: widest, verdict };
 }
 
 /** Smallest refresh interval at which "no Event Timing entry means presented in time" holds. */
 export const MIN_VALID_REFRESH_INTERVAL_MS = 16;
 
-/** A gated run is REJECTED at R < 16 ms (120/144 Hz): the absence argument needs
- * D - t > R >= 16, i.e. an unreported event (< 16 ms) is before D. Not a verdict, an invalid run.
- * @throws when R is below 16 ms. */
+/** No R, no run. An absent Event Timing entry (< 16 ms) is before D at any rate: D - t > F > 16 ms.
+ * @throws when R is not a positive number. */
 export function assertRefreshIntervalValid(refreshIntervalMs: number): void {
-  if (!(refreshIntervalMs >= 16)) {
-    throw new Error(
-      "run rejected: refresh interval R=" + refreshIntervalMs + " ms is below 16 ms (>= 120 Hz). " +
-        "An absent Event Timing entry (duration < 16 ms) is scored on time only when R >= 16 ms, so " +
-        "this machine/display cannot produce a gated figure",
-    );
+  if (!(refreshIntervalMs > 0 && refreshIntervalMs < 1000)) {
+    throw new Error("run rejected: refresh interval R=" + refreshIntervalMs + " ms is not a refresh interval");
+  }
+}
+
+/** Architecture 9.3, point 2: "R is measured again at the end of each case. If it moved by more than 5%, the
+ * case is rejected". @throws when it did. */
+export function assertRefreshIntervalStable(atStart: number, atEnd: number): void {
+  if (!(Math.abs(atEnd - atStart) <= 0.05 * atStart)) {
+    throw new Error("run rejected: the refresh interval moved from " + atStart.toFixed(2) + " ms to " + atEnd.toFixed(2) + " ms during the case (more than 5%)");
   }
 }
 
@@ -277,7 +309,9 @@ export function assertRefreshIntervalValid(refreshIntervalMs: number): void {
 export const SeratLatencyFns = {
   medianRefreshInterval,
   lastFrameAtOrBefore,
+  frameBudget,
   deadline,
+  firstFrameDeadline,
   inKeyWindow,
   keystrokeEventEnd,
   checkKeyInvariants,
@@ -288,6 +322,7 @@ export const SeratLatencyFns = {
   shareOnTime,
   summarise,
   assertRefreshIntervalValid,
+  assertRefreshIntervalStable,
 } as const;
 
 export type SeratLatencyNamespace = typeof SeratLatencyFns;
@@ -312,6 +347,19 @@ export function loadNamespace(src: string = namespaceSource()): SeratLatencyName
 // ---------------------------------------------------------------------
 // Aggregates
 // ---------------------------------------------------------------------
+
+/** Why a run at this R has no verdict, or null. Above 60 Hz the millisecond deadline counts only once the PRD
+ * says it (architecture 9.3, point 2), and the owner has not chosen between it and the first frame. */
+export function noVerdict(refreshIntervalMs: number): string | null {
+  return refreshIntervalMs >= 16 ? null : `NO VERDICT, not a gate figure: R=${refreshIntervalMs.toFixed(2)} ms is a screen faster than 60 Hz; both deadlines are reported and neither decides`;
+}
+
+/** Runs the assertions of a case unless its R gives no verdict; then says so. */
+export function judge(refreshIntervalMs: number, assertions: () => void): void {
+  const why = noVerdict(refreshIntervalMs);
+  if (why) console.log(why);
+  else assertions();
+}
 
 export function percentOnTime(scores: KeystrokeScore[]): number {
   if (scores.length === 0) throw new Error("percentOnTime of zero scores is undefined");
@@ -464,6 +512,8 @@ export async function runKeystrokes(
         cap.entries.push({ name: e.name, startTime: e.startTime, duration: e.duration });
       }
       const times = cap.keydowns.slice(keys0);
+      // R again, over the last 120 frame deltas: a screen that changed its rate rejects the case.
+      cap.ns.assertRefreshIntervalStable(cap.R, cap.ns.medianRefreshInterval(cap.frames.slice(-121)));
       const r = {
         keydowns: times.length,
         inputs: cap.inputs - inputs0,

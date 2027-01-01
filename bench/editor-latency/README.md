@@ -8,7 +8,7 @@ The NFR-PRF-02 budget harness, per **architecture.md §9.3** ("NFR-PRF-02: what 
 
 Rule E0 (header of `tests/measure.ts`; selected empirically from `record/`): for each trusted keydown at time `t`, `ts_j` is the last rAF timestamp at or before `t`, `D = ts_j + 2R` (`R` = median rAF delta over 120 frames, measured per run), and `ETend` is the maximum `startTime + duration` of the key's keydown/keypress/beforeinput/input Event Timing entries (time window `[t, t+4 ms]`, keyup excluded). The key is **late iff `ETend > D`**.
 
-- **Validity:** a run with `R < 16 ms` is rejected (throws): an absent entry (duration < 16 ms) is only provably on time when `D - t > R >= 16`.
+- **Validity:** R is measured again at the end of each case and a move over 5% rejects it. A run with `R < 16 ms` or `R > 17 ms` is not a gate figure; above 60 Hz the deadline is another one and no verdict is given (see *Refresh rate* below).
 - **Absent key:** no entry means presented in < 16 ms; scored on time, counted as "on time by absence", worst margin `D - t - 16` printed.
 - **Per-key invariants (rejects the run, naming the key index):** a key with any entry must have its keydown entry; its entry ends lie within 8 ms of each other. The widest spread of the run is printed (limit 8).
 - **Verdict:** shares of on-time keys at threshold shifts -4, 0, +4 ms. PASS iff the -4 share meets the bar, FAIL iff even the +4 share misses it, else INDETERMINATE (not a pass).
@@ -64,16 +64,13 @@ Do not read a red subject test as "the editor is over budget" unless the control
 
 Serves NFR-PRF-02, NFR-PRF-08; ADR-0019. Architecture §9.3 asks for a WebView2 run on the reference machine before the budget is signed off. The harness does that in `bench/webview2-host`, a window holding a WebView2 and nothing else.
 
-**How it attaches, and what was found first.**
+**How it attaches.**
 
-- The WebView2 loader has its own variable, `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`. The name is in the loader library Serat links (`webview2-com-sys` 0.38.2). Microsoft documents its value as added to the arguments the program passes, not replacing them.
-- wry 0.55.1 always passes arguments of its own (`create_environment`: `--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection`). Serat sets none, so its window runs with those. wry neither reads nor clears the variable.
-- **Observed on the first trial (hosted runner, e6cd98c):** given from outside through that variable, the port never opened. Why is not yet known.
-- So the bare window passes `--remote-debugging-port` to WebView2 itself, beside wry's default arguments, and names its own new data folder, both through wry. Nothing in part A depends on the loader's variables.
-- The `attach` project checks that on Windows, and on a hosted runner also reports what the variable does (rights of the job, data folder, processes, command lines). The shipped app can be given a port only through the variable.
-- If the variable does work somewhere, it works on any WebView2 application, a release build of Serat included: that is the platform's doing. This work adds nothing to Serat.
+The bare window passes `--remote-debugging-port` to WebView2 itself, through wry, and names its own new data folder. Giving any browser argument replaces all of wry's defaults (0.55.1, `create_environment`: `--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection` and `--autoplay-policy=no-user-gesture-required`), so both are given again; a test in the host fails when `Cargo.lock` moves to another wry. The harness waits for the host's own page before it evaluates anything. The `attach` project checks on Windows that the window has the port, wry's arguments and a 1280x720 viewport, and prints R.
 
-**Why not Serat itself.** Serat loads only its own embedded release bundle (its navigation guard refuses the harness's loopback page), and that bundle has no `__seratBenchOpenNote`. Attaching would need a build of the app that differs from the shipped one, which is the architect's question.
+**Record: WebView2's own variable does not give a port.** `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` (the loader's variable; Microsoft documents its value as added to the program's arguments) was tried from outside on a hosted runner (2027-01-01, WebView2 158.0.4370.61, wry 0.55.1, run 53210621933): with a data folder of its own, with none, and not elevated. In all three the browser's command line had wry's arguments and no `--remote-debugging-port`. So it is not a matter of administrator rights. It did reach a developer's computer in September 2026 (F-393, F-423), with another runtime. Nothing here depends on it, and the probe is no longer run.
+
+**Why not Serat itself.** The shipped `serat.exe` gives no browser arguments and so cannot be attached to. Architecture §9.3 (*The run on the reference machine*) rules part B: a second program, `serat-attach`, built from the same commit with one more argument (task #486). It is not built yet, so this harness has part A only and **no run of it is NFR-PRF-02's gate figure**.
 
 **What a run here shows.** The bench build of the editor, in the installed WebView2 runtime, with its real compositor and the display's refresh rate, set up by the same wry version with its default arguments, driven through the browser's input pipeline.
 
@@ -89,9 +86,13 @@ SERAT_WEBVIEW2_HOST=<target>/release/webview2-host.exe npx playwright test --pro
 SERAT_WEBVIEW2_HOST=... SERAT_BENCH_DIST=<checkout>/app/dist-bench npx playwright test --project=subject
 ```
 
-`scenarios` and `real-ipc` run the same way. Without `SERAT_WEBVIEW2_HOST` the harness is the Chromium one, unchanged.
+`scenarios`, `real-ipc` and `margins` run the same way. Without `SERAT_WEBVIEW2_HOST` the harness is the Chromium one, unchanged.
 
-**Conditions.** A 1280x720 viewport must fit on the screen (checked for every window). The display must refresh at 60 Hz: a run with R < 16 ms is rejected (§9.3), and a person sets the refresh rate. The windows stay on top; do not cover or use them. Architecture §9.3 also asks that run to compare a build with and one without the editor's scroll margins; this harness runs whichever bundle it is given.
+**Conditions.** A 1280x720 viewport must fit on the screen (checked for every window). The windows stay on top; do not cover or use them.
+
+**Refresh rate.** R is measured from 120 frames before each case and again at its end; a move over 5% rejects the case. R, F and the deadline in ms are on every result line. At R >= 16 ms, D = ts_j + 2R. On a screen faster than 60 Hz (R < 16) the run is **reported and neither passes nor fails**: the shares are given by D = ts_j + R + 16.7 ms (the 60 Hz limit, as ruled) and, beside them, by the first frame of that screen, ts_j + 2R, which is an upper bound because a key with no Event Timing entry counts as on time. The owner has not chosen between the two, and the PRD does not yet word either. The late control arms block 2.2 F (graded 1.5 F) and are still asserted; the positive control and the subject are not. A run with R > 17 ms is not a gate figure.
+
+**Without the scroll margins** (`--project=margins`, report only, run last): end of the note, strict, 500 keys, with the bottom padding of `.cm-content` set to 0 in the editor's shadow root, so that the caret's line stays flush with the lower edge. It says `NOT REPRODUCED` when the line is not within 1 px of it. In headless Chromium 159 in the development container (load average about 20, so no figure of it is a measurement) it stalls: p95 369 to 381 frames to paint and 28 to 35% on time, against 2 to 3 frames and 42 to 49% for the end of the note as shipped in the same minutes.
 
 **On a hosted runner:** dispatch `budgets.yml` with `webview2_latency` on (`webview2_attach_only` stops after the controls). Report only.
 

@@ -150,12 +150,7 @@ left end of the status strip; the line is in its tooltip, under the state's own 
 Before #407 is built it is in the status strip's message text
 (`store.setMark`, `app/src/startup.ts`).
 
-**Attaching a debugger (Mode B only).** F-393 and F-423 both read in-page state over the
-Chrome DevTools Protocol by launching with
-`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=<port>` and evaluating in
-the live page. **I have not run this myself** — it is recorded here because it is the
-technique those two findings used and its author offered it forward; treat the exact
-invocation as theirs, not as verified by me.
+**Attaching a debugger does not work this way any more.** F-393 and F-423 (September 2026) read in-page state over the Chrome DevTools Protocol by launching with `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=<port>`. On 2027-01-01, on hosted Windows with WebView2 158.0.4370.61 and wry 0.55.1, that variable did not reach the browser and no port opened (task #480, run 53210621933). Do not rely on it. `architecture.md` §9.3 rules a separate program for attaching (`serat-attach`, task #486, not built yet).
 
 ## Reading the result
 

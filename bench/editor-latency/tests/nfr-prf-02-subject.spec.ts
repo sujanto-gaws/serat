@@ -11,7 +11,7 @@
 // The positions are independent tests: one failing does not hide the others.
 import { test, expect } from "./webview2";
 import { type Locator, type Page } from "@playwright/test";
-import { installCapture, runKeystrokes, percentOnTime, p95FramesToPaint, latencyDiagnostic, type Cadence } from "./measure";
+import { installCapture, judge, runKeystrokes, percentOnTime, p95FramesToPaint, latencyDiagnostic, type Cadence } from "./measure";
 import { SUBJECT_MIN_ON_TIME, SUBJECT_KEYS } from "./arms";
 import { openNoteForLatencyTest } from "./subject";
 import { buildFixtureNote } from "./subject";
@@ -117,8 +117,10 @@ test.describe("subject positions", () => {
           }
         }
         console.log(`SUBJECT ${SUBJECT_LABEL} [${where}] ${COVERAGE}; n=${SUBJECT_KEYS} per cadence, R=${refreshIntervalMs.toFixed(2)}, ${ENGINE(chromiumVersion)}: ${rows.join(" | ")}`);
-        expect(verdicts, "every cadence must be PASS; INDETERMINATE (95% between the -4 and +4 ms shares) is not a pass").toEqual(["PASS", "PASS"]);
-        expect(worst).toBeGreaterThanOrEqual(SUBJECT_MIN_ON_TIME);
+        judge(refreshIntervalMs, () => {
+          expect(verdicts, "every cadence must be PASS; INDETERMINATE (95% between the -4 and +4 ms shares) is not a pass").toEqual(["PASS", "PASS"]);
+          expect(worst).toBeGreaterThanOrEqual(SUBJECT_MIN_ON_TIME);
+        });
       } finally {
         await subject.close();
       }

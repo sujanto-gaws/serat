@@ -379,6 +379,10 @@ jobs:
   #                                            and throttling its frames (hypothesis 3; the
   #                                            rejected evidence was two requestAnimationFrame
   #                                            callbacks carrying the same timestamp)
+  # Task #480: on 2027-01-01 (WebView2 158, wry 0.55.1) an argument given through
+  # WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS did not reach the browser beside wry's own. So the
+  # folder+flags arm may have run with neither flag, and its occlusion finding may have tested
+  # nothing. The browser's command line was not read here.
   # Every step that pipes has `shell: bash` (GitHub then adds `-o pipefail`), the #168 rule.
   prf01-diagnostic-cold-start:
     name: "NFR-PRF-01 · DIAGNOSTIC (gates nothing) cold-start launches, ${{ matrix.arm }}"
@@ -1149,6 +1153,11 @@ jobs:
         if: ${{ !cancelled() && !inputs.webview2_attach_only }}
         working-directory: bench/editor-latency
         run: npx playwright test --project=real-ipc --workers=1
+      - name: Without the scroll margins (report only, last)
+        if: ${{ !cancelled() && !inputs.webview2_attach_only }}
+        continue-on-error: true
+        working-directory: bench/editor-latency
+        run: npx playwright test --project=margins --no-deps --workers=1
       - uses: actions/upload-artifact@v4
         if: always()
         with:

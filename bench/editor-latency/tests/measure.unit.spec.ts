@@ -131,12 +131,36 @@ for (const [label, ns] of impls) {
       expect(none.worstAbsentMarginMs).toBeNull();
     });
 
-    test("R below 16 ms is rejected as an invalid run; 16 and above are accepted", () => {
-      expect(() => ns.assertRefreshIntervalValid(8.33)).toThrow(/below 16 ms/);
-      expect(() => ns.assertRefreshIntervalValid(15.99)).toThrow();
+    // NFR-PRF-02, architecture 9.3 "The run on the reference machine" point 2.
+    test("above 60 Hz the deadline is R + one 60 Hz frame; at 60 Hz it is 2R as before", () => {
+      expect(ns.deadline(100, 16.7)).toBeCloseTo(133.4, 9);
+      expect(ns.deadline(100, 16)).toBeCloseTo(132, 9);
+      expect(ns.frameBudget(6.94)).toBeCloseTo(1000 / 60, 9);
+      expect(ns.deadline(100, 6.94)).toBeCloseTo(106.94 + 1000 / 60, 9);
+      expect(ns.firstFrameDeadline(100, 6.94)).toBeCloseTo(113.88, 9);
+    });
+
+    test("a key late for the first frame of a fast screen can be within the 60 Hz limit: both are scored", () => {
+      const r = 6.94;
+      const frames = [0, r, 2 * r, 3 * r, 4 * r, 5 * r];
+      const t = r + 1;
+      // Presented 16 ms after the key: after ts_j + 2R (20.82), before ts_j + R + 16.67 (30.55).
+      const s = ns.scoreAll(frames, [{ name: "keydown", startTime: t, duration: 16 }], [t], r);
+      expect(s[0].late).toBe(false);
+      expect(s[0].lateFirstFrame).toBe(true);
+      const sum = ns.summarise(s, 0.95, r);
+      expect(sum.onTimeAtZero).toBe(1);
+      expect(sum.firstFrame).toEqual([0, 0, 1]);
+      expect(sum.frameBudgetMs).toBeCloseTo(1000 / 60, 9);
+    });
+
+    test("only a value that is no refresh interval rejects the run; a move over 5% rejects the case", () => {
       expect(() => ns.assertRefreshIntervalValid(Number.NaN)).toThrow();
-      expect(() => ns.assertRefreshIntervalValid(16)).not.toThrow();
-      expect(() => ns.assertRefreshIntervalValid(16.7)).not.toThrow();
+      expect(() => ns.assertRefreshIntervalValid(0)).toThrow();
+      expect(() => ns.assertRefreshIntervalValid(6.94)).not.toThrow();
+      expect(() => ns.assertRefreshIntervalStable(16.7, 17.5)).not.toThrow();
+      expect(() => ns.assertRefreshIntervalStable(16.7, 17.6)).toThrow(/moved/);
+      expect(() => ns.assertRefreshIntervalStable(16.7, 6.94)).toThrow(/moved/);
     });
 
     test("scoreAll maps keystrokes one to one", () => {
