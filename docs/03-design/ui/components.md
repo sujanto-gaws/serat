@@ -339,6 +339,7 @@ The rendered `sq` fence. All text is in the `ui` family except the quoted source
 
 | Component | Variants and states |
 |---|---|
+| Note table, drawn (`screens/editor.md`, *Large tables*; not a query block) | whole (100 body rows or fewer), windowed (more), source while the selection touches it |
 | Query block | loading, result, empty, truncated, stale, refused, error |
 | Warning band | costly, unresolved link, compiler warning; above the view, `accent-secondary` rule |
 | Refusal | too expensive, types updating, index unavailable, failed; `accent-error` rule |

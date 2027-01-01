@@ -145,6 +145,20 @@ The three families are bundled with the app as self-hosted variable `woff2` (Sou
 10. Contrast: every text and fill pair above measures at least 4.5:1 for text and 3:1 for the quote rule and link underline, checked once with a script and recorded in the PR; `text-tertiary` appears on no text needed to understand the note.
 11. The inline themes in `links.ts` and `blockWidgets.ts` that duplicate these colours are removed or yield to `livePreview.css`; their fallback hex values are not edited to match.
 
+### Large tables (#458; FR-EDT-02, FR-EDT-03, NFR-PRF-02, NFR-USE-01; ADR-0009)
+
+**Not built.** A drawn table with more than 100 body rows draws only its header, the rows in view and a few beyond each edge; blank spacers hold the room of the others. A table of 100 rows or fewer is drawn whole, as now. It looks the same either way: no scroll box of its own, no fixed row height, no note that rows are left out. Cells wrap. The count is taken each time the table is drawn. While the caret or a selection touches it, it is source, so it never changes form under the person who is editing it. This is for tables of the live preview that are blocks of their own; a table inside a callout is drawn as it is today.
+
+- **Column widths** do not change while scrolling. They are set when the table is drawn, from the header and the cell with the longest shown text in each column, and then held. They are set again only when the editor's width changes. A longer unbroken word further down breaks inside its column.
+- **Heights** of rows not yet drawn are estimated from those drawn, and a measured height is kept. **The text being read does not move:** when an estimate is corrected above the first whole row in view, or above the caret's line below the table, the scroll position takes up the difference in the same frame. The scroll bar's thumb may change size or creep as the estimates are corrected. Dragging it anywhere shows the rows there, blank for a frame at most.
+- **Selecting and copying lose nothing.** A selection that touches any line of the table shows the whole table as source (the reveal rule), by mouse or keyboard, Select all included, and what is copied is the source. There is no selection of drawn rows to keep.
+- **Screen readers** get `aria-rowcount` on the table (all rows and the header) and `aria-rowindex` on each row drawn, with the header always drawn and the spacers `aria-hidden`. Reading by the screen reader's own cursor reaches only the rows drawn; this is accepted, because moving the caret into the table gives the whole of it as source.
+- **Links** in rows not drawn are reached as every link is by keyboard: the caret in its source, then `⌘` `↵`. The row that holds focus stays drawn, and `Tab` from link to link scrolls the next rows in.
+- **Find and print.** Serat has neither a find in the note nor printing. Vault search reads the index and finds the text as before. A find in the note, when built, searches the source, and going to a match shows the source there. A web view's own find reaches only what is drawn.
+- **Split preview:** unchanged, every row. Its pane is not editable, and the cost measured is that of the editor's editable area.
+
+**Done when,** with a 500-row formatted table: fewer than 60 rows are in the DOM; a key typed above it costs about what it does with a 40-row table; scrolling from either end moves no column edge and does not shift the row being read; a table of 100 rows is drawn whole and one of 101 is not.
+
 ## Following a link (#439, #440; FR-EDT-03, FR-EDT-02, FR-NAV-04, NFR-USE-01, NFR-USE-02; US-03, ADR-0008)
 
 **Built** (#439, #440). A link is **drawn** when its markers are hidden: in live preview on a line the selection does not touch, and always in a widget (table, callout, query result) and in the split preview. A link is **raw** on a revealed line and in the source pane.
