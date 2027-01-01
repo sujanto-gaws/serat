@@ -122,7 +122,7 @@ serat-app records the base bytes and hash of every note open in an editor. When 
 
 A run calls `note_opened` at most three times, and a failed read ends it. The note then stays editable and is not registered. A new run starts when its base next moves (a save, *Keep mine*, *Take theirs*), when the window gets the focus, when a refused vault switch gives the editor back, or when the clock of the next part runs out. One run at a time for each buffer.
 
-**What a refusal means (2027-01-01, task #444; built at ebba979 but for the two cases named below).** Until the note is registered, serat-app reports nothing about it. So the answer to `note_opened` is the only news of a file that has gone, and it must not be dropped.
+**What a refusal means (2027-01-01, task #444; built).** Until the note is registered, serat-app reports nothing about it. So the answer to `note_opened` is the only news of a file that has gone, and it must not be dropped.
 
 | Answer to `note_opened` | Then |
 |---|---|
@@ -137,10 +137,10 @@ A run calls `note_opened` at most three times, and a failed read ends it. The no
 - **The price** is one try to read a missing or unreadable file every 1.8 s while its note is open. A note that was registered when it was deleted costs nothing, because serat-app watches it.
 - **`NotFound` can be believed only where a lost vault folder is not reported as one.** That is the check of #399 (architecture §3.4, rule 1), which is not in this branch. Until both are together, a drive that goes before the registration shows as a deleted note. The text stays, and nothing is written unasked.
 
-***Not built:* the question depends on the state and not on the moment.** The code asks only directly after it has lifted a deletion. Both cases were shown by a test at ebba979. The fourth row covers them as it is written, because it does not ask whether there was a deletion:
+**The question depends on the state and not on the moment** (built). The fourth row does not ask whether there was a deletion, which covers two cases that ebba979 missed:
 
-- **The answer arrives while a vault switch holds the editor.** The deletion is lifted, nothing is asked, and when the switch is refused nothing is asked either. The typed text stays unsaved with no notice and no conflict. While the editor is held nothing is asked; the run after the switch is refused does it.
-- **The question itself fails** (`Io`, or the file has gone again). The not-saved line is shown, and Serat never asks again. So the clock starts then too.
+- **The answer arrives while a vault switch holds the editor.** While the editor is held nothing is asked; the run after the switch is refused does it.
+- **The question itself fails** (`Io`, or the file has gone again). The not-saved line is shown, and the clock starts.
 
 If the question ends without a conflict, the run goes to 1, because the note is still not registered.
 
