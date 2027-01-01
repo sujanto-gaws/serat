@@ -64,6 +64,7 @@ describe("the status strip when crowded", () => {
       "extraction/ExtractionNotice.vue",
       "hydrate/NotLocalFiles.vue",
       "index/IndexUnavailable.vue",
+      "index/SearchBehind.vue",
       "refused/RefusedNames.vue",
       "save/SaveFailureNotice.vue",
       "settings/SettingsNotice.vue",
@@ -78,7 +79,7 @@ describe("the status strip when crowded", () => {
     const buttons = [FOOTER, ...STRIP.map((file) => outside(template(file)))].flatMap((markup) =>
       tags(markup).filter((tag) => tag.name === "button"),
     );
-    expect(buttons).toHaveLength(10);
+    expect(buttons).toHaveLength(11);
     for (const button of buttons) expect(button.classes, button.attributes).toContain("strip-button");
     expect(rule(".statusbar button.strip-button")).toContain("min-height: 24px;");
     expect(rule(".statusbar button.strip-button")).toContain("min-width: 24px;");

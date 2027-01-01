@@ -977,6 +977,7 @@ const embeds: EmbedHost | null = getActivePinia()
       resized: () => view?.requestMeasure(),
     }
   : null;
+const MAX_LINK_TARGETS = 1000;
 /** The split preview asks for its files one by one: those of one turn go in one `resolve_links` call, else a note
  * with 200 files it does not find sends 200 at every index change (#452). */
 interface Turn {
@@ -987,7 +988,9 @@ interface Turn {
 }
 let asking: Turn | null = null;
 function thisTurn(source: string): Turn {
-  if (asking?.source === source) return asking;
+  // A full call begins another: the backend answers the first 1,000 of targets and addresses together
+  // (`MAX_LINK_TARGETS`).
+  if (asking?.source === source && asking.targets.length + asking.addresses.length < MAX_LINK_TARGETS) return asking;
   const targets: string[] = [];
   const addresses: string[] = [];
   const answers = Promise.resolve().then(async () => {
@@ -1569,6 +1572,7 @@ function replay(tr: Transaction, target: EditorView): void {
   target.dispatch({
     changes: tr.changes,
     selection: tr.newSelection,
+    scrollIntoView: tr.scrollIntoView,
     annotations: [
       Transaction.addToHistory.of(tr.annotation(Transaction.addToHistory) ?? true),
       fromDisk.of(tr.annotation(fromDisk) ?? false),

@@ -21,7 +21,9 @@ export function leftOutText(names: number | null, unread: number | null): { visi
   return { visible: said(`${REFUSED_NAMES_CAP}+`), spoken: said(`${REFUSED_NAMES_CAP} or more`) };
 }
 
-export const NOT_COUNTED = "Notes are not counted yet.";
+/** Why none is counted: while the index is `Unavailable` it will not be by waiting. The palette adds no period. */
+export const notCounted = (searchOff: boolean): string =>
+  searchOff ? "Notes are not counted while search is off" : "Notes are not counted yet";
 export const NOTHING_LEFT = "Nothing to show here.";
 
 /** A first load that failed, or a later one with the rows of the last good load still up. */
