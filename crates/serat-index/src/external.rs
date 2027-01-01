@@ -947,9 +947,32 @@ mod tests {
         let index = dir.path().join("index");
         std::fs::create_dir_all(&root).expect("mkdir");
         std::fs::write(root.join("a.md"), "# A\n").expect("write");
+        std::fs::write(root.join("b.png"), "png").expect("write");
         let parser = LineParser::default();
-        crate::rebuild::rebuild(&DiskVault::new(&root), &parser, &root, &index).expect("rebuild");
+        let disk = DiskVault::new(&root);
+        crate::rebuild::rebuild(&disk, &parser, &root, &index).expect("rebuild");
         let handle = IndexHandle::open(&index).expect("open");
+        // The row of the binary is that of a file that is online only.
+        let mut entries = disk.entries().expect("walk");
+        for entry in &mut entries {
+            if entry.path.as_str() == "b.png" {
+                entry.local = Some(false);
+            }
+        }
+        let reconciler = Reconciler::new(&handle);
+        let compare = |source: &dyn NoteSource, entries: &[SourceEntry]| {
+            reconciler
+                .catch_up(source, &parser, entries, CatchUp::PathsAndMtime, None)
+                .expect("a comparison")
+        };
+        compare(&disk, &entries);
+        // It is here now, and its read meets the folder in the vault's place.
+        for entry in &mut entries {
+            entry.local = None;
+        }
+        let compared = compare(&Elsewhere, &entries);
+        assert_eq!(compared.removed, 0, "{compared:?}");
+        assert!(compared.unreadable > 0, "the binary was not read");
         let path = VaultPath::new("a.md").expect("path");
         let outcome = Reconciler::new(&handle)
             .index_paths(
@@ -961,7 +984,7 @@ mod tests {
             .expect("a round");
         assert_eq!((outcome.removed, outcome.unreadable), (0, 1));
         handle.writer().flush().expect("stored");
-        assert_eq!(rows(&dir), 1);
+        assert_eq!(rows(&dir), 2);
         let _ = handle.close();
     }
 

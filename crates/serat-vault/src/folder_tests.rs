@@ -1077,3 +1077,108 @@ fn a_wake_writes_a_token_that_is_gone() {
     assert_eq!(f.tokens(&f.root).len(), 1);
     drop(keeper);
 }
+
+// --- Asked before a walk, and three details of the witness. ---
+
+#[test]
+fn a_folder_back_after_the_root_was_listed_gives_no_empty_walk() {
+    let f = Fixture::new();
+    for metadata in [false, true] {
+        let away = f.empty_in_place();
+        let mut back = false;
+        let on_dir = |_: &str, _: Vec<serat_core::RawEntry>| {
+            if !std::mem::replace(&mut back, true) {
+                f.back(&away);
+            }
+        };
+        let walked = if metadata {
+            f.vault.walk_tree_with_metadata("", on_dir)
+        } else {
+            f.vault.walk_tree("", on_dir)
+        };
+        unrecognised(&walked);
+        f.back(&away);
+    }
+    for dir in [None, Some("notes")] {
+        let away = f.empty_in_place();
+        let (root, from) = (f.root.clone(), away.clone());
+        let mut back = false;
+        crate::walk::before_directory::set(move |_| {
+            if !std::mem::replace(&mut back, true) {
+                fs::remove_dir(&root).expect("empty");
+                fs::rename(&from, &root).expect("return");
+            }
+        });
+        match dir {
+            None => unrecognised(&f.vault.walk()),
+            Some(dir) => unrecognised(&f.vault.walk_dir(&path(dir))),
+        }
+        crate::walk::before_directory::set(|_| {});
+        f.back(&away);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_called_serat_is_no_witness() {
+    let f = one_proof(true);
+    f.empty_in_place();
+    std::os::unix::fs::symlink(f.dir.path(), f.root.join(".serat")).expect("link");
+    unrecognised(&f.vault.read(&path("missing.md")));
+}
+
+#[test]
+fn a_look_for_serat_that_fails_concludes_nothing() {
+    let f = one_proof(true);
+    f.empty_in_place();
+    f.vault.with_a_failing_look_for_serat();
+    let read = f.vault.read(&path("missing.md"));
+    assert!(matches!(read, Err(VaultError::Io { .. })), "{read:?}");
+}
+
+#[test]
+fn a_token_attempt_in_another_folder_remembers_no_serat() {
+    let mut f = Fixture::new();
+    let (root, away) = (f.root.clone(), f.dir.path().join("away"));
+    let (from, to) = (root.clone(), away.clone());
+    let (keeper, steps) = keep(&f, move |step| {
+        if step == Step::Directory && !to.exists() {
+            fs::rename(&from, &to).expect("move");
+            fs::create_dir(&from).expect("another");
+        }
+    });
+    idle(&steps);
+    drop(keeper);
+    assert!(root.join(".serat").is_dir(), "made in the other folder");
+    f.back(&away);
+    other_identity(&mut f);
+    f.vault.with_one_proof();
+    let read = f.vault.read(&path("missing.md"));
+    assert!(matches!(read, Err(VaultError::NotFound { .. })), "{read:?}");
+}
+
+#[test]
+fn a_folder_back_between_the_two_looks_adopts_nothing() {
+    let f = Fixture::new();
+    let (keeper, steps) = keep(&f, |_| {});
+    idle(&steps);
+    let away = f.empty_in_place();
+    // The identity is the empty folder's, and the token is found in the vault's.
+    f.vault
+        .recognise_folder_with(|| f.back(&away))
+        .expect("the token");
+    let away = f.empty_in_place();
+    unrecognised(&f.vault.check_folder(""));
+    f.back(&away);
+    drop(keeper);
+}
+
+#[test]
+fn a_vault_without_an_identity_reports_its_missing_folder() {
+    let mut f = Fixture::new();
+    f.vault.identity = None;
+    let away = f.away();
+    let expected = answer(Some(FolderProblem::Missing), TokenLook::NotFound, &f);
+    assert_eq!(f.vault.ask_folder().expect("asked"), expected);
+    f.back(&away);
+}

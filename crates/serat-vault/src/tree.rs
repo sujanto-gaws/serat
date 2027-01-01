@@ -137,6 +137,8 @@ impl Vault {
         metadata: bool,
         mut on_dir: impl FnMut(&str, Vec<RawEntry>),
     ) -> Result<WalkSummary, VaultError> {
+        // As `Vault::walk`: asked before the walk as well as at its end.
+        self.part_unread()?;
         let start_path = if start.is_empty() {
             self.root().to_path_buf()
         } else {
@@ -163,6 +165,8 @@ impl Vault {
                     for entry in listing {
                         match entry {
                             Ok(entry) => entries.push(entry),
+                            // No test, nor for an entry's type and stat below:
+                            // on Linux none of the three can be made to fail here.
                             Err(_) => self.part_unread()?,
                         }
                     }

@@ -50,6 +50,9 @@ struct State {
     had_serat: bool,
     /// A save went through since the token's thread last looked.
     saved: bool,
+    /// The look for `.serat/` fails: nothing on Linux makes it, for root.
+    #[cfg(test)]
+    look_fails: bool,
 }
 
 impl Proofs {
@@ -70,7 +73,7 @@ impl Proofs {
 
 /// What a folder was recognised by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum By {
+pub(crate) enum By {
     /// The identity or the token.
     Proof,
     /// Being a folder, which is all there is to ask with one proof or none.
@@ -217,7 +220,14 @@ impl Vault {
 
     /// Whether the folder holds `.serat/` as a real folder, remembering that it did.
     pub(crate) fn look_for_serat(&self) -> io::Result<bool> {
-        let found = match fs::symlink_metadata(self.root.join(SERAT_DIR)) {
+        let looked = fs::symlink_metadata(self.root.join(SERAT_DIR));
+        #[cfg(test)]
+        let looked = if self.proofs.lock().look_fails {
+            Err(ErrorKind::PermissionDenied.into())
+        } else {
+            looked
+        };
+        let found = match looked {
             Ok(meta) => meta.is_dir(),
             Err(err) if not_there(&err) => false,
             Err(err) => return Err(err),
@@ -231,6 +241,12 @@ impl Vault {
     /// The check's table. `Ok(None)` is a folder with neither proof; an error is a
     /// folder that is missing or cannot be looked at.
     fn recognise_folder(&self) -> io::Result<Option<By>> {
+        self.recognise_folder_with(|| {})
+    }
+
+    /// [`Vault::recognise_folder`] with a hook between the read of the identity and the
+    /// look for the token.
+    pub(crate) fn recognise_folder_with(&self, between: impl FnOnce()) -> io::Result<Option<By>> {
         if self.identity.is_none() {
             return if fs::metadata(&self.root)?.is_dir() {
                 Ok(Some(By::FolderAlone))
@@ -238,7 +254,10 @@ impl Vault {
                 Err(ErrorKind::NotFound.into())
             };
         }
-        self.judge(FileIdentity::look(&self.root), || self.look_for_token())
+        self.judge(FileIdentity::look(&self.root), || {
+            between();
+            self.look_for_token()
+        })
     }
 
     /// The table over an identity that was read; `token` is asked only if the
@@ -266,7 +285,11 @@ impl Vault {
         let mut failed = None;
         match token() {
             Ok(true) => {
-                if let Ok(seen) = seen {
+                // Read again: a drive that returned between the two looks has the
+                // token, and `seen` is the identity of what stood in its place.
+                if let Ok(seen) = seen
+                    && matches!(FileIdentity::look(&self.root), Ok(now) if now == seen)
+                {
                     self.proofs.lock().accepted = Some(seen);
                 }
                 return Ok(Some(By::Proof));
@@ -302,6 +325,9 @@ impl Vault {
     /// alone would do. It writes nothing and holds no lock while it looks, so a thread
     /// that hangs on a dead drive holds nothing else up.
     ///
+    /// Two swaps within one look, away and back between the two reads of the identity,
+    /// can still fool it. A drive that is pulled out and put back does not do that.
+    ///
     /// # Errors
     ///
     /// [`VaultError::Io`] if nothing can be concluded: the folder could not be looked
@@ -326,15 +352,17 @@ impl Vault {
             token: TokenLook::NotFound,
         };
         if self.identity.is_none() {
-            // One proof at most: no token is written without an identity.
-            let problem = match self.check_folder("") {
+            // One proof at most: no token is written without an identity. One look
+            // gives both answers; the check is asked only when it gives none.
+            let identity = FileIdentity::look(&self.root).ok();
+            let problem = match identity.map_or_else(|| self.check_folder(""), |_| Ok(())) {
                 Ok(()) => None,
                 Err(VaultError::VaultFolder { problem, .. }) => Some(problem),
                 Err(err) => return Err(err),
             };
             return Ok(FolderAnswer {
                 problem,
-                identity: FileIdentity::of_dir(&self.root),
+                identity,
                 token: TokenLook::NotFound,
             });
         }
@@ -390,6 +418,11 @@ impl Vault {
 
     fn token_path(&self, name: &str) -> PathBuf {
         self.root.join(SERAT_DIR).join(name)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_a_failing_look_for_serat(&self) {
+        self.proofs.lock().look_fails = true;
     }
 
     /// The state after an attempt at the token failed in the right folder.

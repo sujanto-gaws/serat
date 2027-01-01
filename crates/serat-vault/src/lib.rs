@@ -505,6 +505,7 @@ impl Vault {
     ///
     /// [`VaultError::Io`] only if the vault root cannot be read.
     pub fn walk_dir(&self, dir: &VaultPath) -> Result<Vec<serat_core::SourceEntry>, VaultError> {
+        self.part_unread()?;
         walk::walk_dir(self, dir)
     }
 
@@ -761,6 +762,9 @@ impl Vault {
     /// [`VaultError::VaultFolder`] if the folder is lost when the walk ends: the index
     /// drops the rows a walk does not list, and an empty mount point lists nothing.
     pub fn walk(&self) -> Result<Vec<serat_core::SourceEntry>, VaultError> {
+        // Before too: an empty mount point that is listed, with the drive back by the
+        // end, would pass the check there with nothing listed.
+        self.part_unread()?;
         walk::walk(self)
     }
 
@@ -772,8 +776,9 @@ impl Vault {
         Ok(())
     }
 
-    /// A part of a walk failed. The walk goes on without it only in the vault's folder:
-    /// a folder that has gone, and may be back by the end, would leave a short listing.
+    /// Asked before a walk, and where a part of one fails. The walk starts, or goes on
+    /// without that part, only in the vault's folder: a folder that has gone, and may be
+    /// back by the end, would leave a short listing.
     pub(crate) fn part_unread(&self) -> Result<(), VaultError> {
         self.check_folder_for_absence(&display(self.root()))
     }
