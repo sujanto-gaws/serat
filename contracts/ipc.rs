@@ -466,21 +466,6 @@ pub struct IndexStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub not_local: Option<u32>,
-    // RULED, NOT BUILT (task #423; FR-VLT-04, FR-NAV-02, NFR-REL-01; architecture.md
-    // 3.1.2, *A change the index cannot store*):
-    //
-    //     /// Changes on disk have not reached the index for 10 s or more, or the index is
-    //     /// known to be damaged and could not be rebuilt. Search, backlinks and queries may
-    //     /// miss the newest changes. Says nothing about whether a note is saved. Present
-    //     /// only while `state` is `Ready`; sent again when it changes or ends.
-    //     #[serde(default, skip_serializing_if = "Option::is_none")]
-    //     #[ts(optional)]
-    //     pub behind: Option<IndexBehind>,
-    //
-    //     /// Why (architecture.md has the codes). All but `Other` end by themselves once
-    //     /// the cause does.
-    //     #[serde(rename_all = "snake_case")]
-    //     pub enum IndexBehind { Locked, DiskFull, ReadOnly, Other }
     /// How many notes the index holds by name only because Serat could not read them, or
     /// could not make sense of what it read ([`UnreadReason`]; task #402, US-05,
     /// FR-NAV-01, FR-VLT-01). Present only while `state` is `Ready` and the notes have
@@ -489,9 +474,11 @@ pub struct IndexStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub unread_notes: Option<u32>,
-    /// Search is behind (task #423; FR-VLT-04, FR-NAV-02, NFR-USE-01): the index has not
-    /// taken in changes for 10 seconds, or is damaged, and still answers from what it
-    /// stored before. Present only while `state` is `Ready`; absent means it is not behind.
+    /// Search is behind (task #423; FR-VLT-04, FR-NAV-02, NFR-USE-01): changes on disk,
+    /// one note's or all of them, have not reached the index for 10 seconds, or the index
+    /// is damaged. Search, backlinks and queries still answer from what it stored before,
+    /// and may miss some changes. Says nothing about whether a note is saved. Present only
+    /// while `state` is `Ready`; absent means it is not behind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub behind: Option<BehindCause>,
@@ -1774,6 +1761,55 @@ pub struct MarkTreeArgs {
     /// File entries the front-end model holds at this mark; the budget job
     /// checks it against the manifest at `Complete`.
     pub entries_in_model: u32,
+    /// `root_applied`, with [`TreeMark::FirstScreen`]: the page's `performance.now()` when
+    /// the root listing's rows were in the page. Only the startup trace reads it (task
+    /// #219, architecture §3.4); it is placed on the trace's clock with
+    /// [`PaintPoints::time_origin_ms`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub root_applied_ms: Option<f64>,
+    /// `tree_sent`: the page's `performance.now()` as this call is sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sent_ms: Option<f64>,
+}
+
+/// The page's points of a start, sent as further arguments of `mark_first_paint`, beside
+/// its paint evidence (task #219, architecture §3.4; NFR-PRF-01). All optional: they only
+/// split two terms of the startup trace, and the call is the same without them. Every
+/// value but `time_origin_ms` is the page's `performance.now()`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(default, rename_all = "camelCase")]
+#[ts(export)]
+pub struct PaintPoints {
+    /// `performance.timeOrigin`, milliseconds since the Unix epoch: the `navigation` point.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub time_origin_ms: Option<f64>,
+    /// `entry_run`: the first statement of our code.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub entry_run_ms: Option<f64>,
+    /// `modules_run`: all modules have run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub modules_run_ms: Option<f64>,
+    /// `mounted`: `mount()` has returned.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub mounted_ms: Option<f64>,
+    /// `frame_1`: the clock as the first frame callback of this attempt runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub frame1_ms: Option<f64>,
+    /// `frame_2`: the clock as the second runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub frame2_ms: Option<f64>,
+    /// `paint_sent`: the clock as this attempt is sent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub paint_sent_ms: Option<f64>,
 }
 
 /// The two tree marks.

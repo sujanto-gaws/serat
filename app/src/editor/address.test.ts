@@ -133,6 +133,8 @@ describe("who a mail link writes to cannot be taken for another (#440; NFR-SEC-0
     ["a@pay\u200Bpal.com", "To: a@pay%E2%80%8Bpal.com"],
     ["a@\uFF50aypal.com", "To: a@%EF%BD%90aypal.com"],
     ["a@\u0430%2Fb.com", "To: a@%D0%B0/b.com"],
+    ["a@\u{1D429}aypal.com", "To: a@%F0%9D%90%A9aypal.com"],
+    ["a@\u{1F600}%2Fx.com", "To: a@%F0%9F%98%80/x.com"],
   ])("a domain with no xn-- form to show keeps its odd characters encoded: %s", (written, shown) => {
     expect(to(`mailto:${written}`).shown).toBe(shown);
   });

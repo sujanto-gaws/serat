@@ -26,7 +26,7 @@ import {
 } from "@/refused/refusedText";
 import { returnAfterPress, returnFromPanel } from "@/overlays/returnFocus";
 import UnreadSection from "@/refused/UnreadSection.vue";
-import { leftOutText, NOT_COUNTED, NOTHING_LEFT, unreadFailure, unreadSentence } from "@/refused/unreadText";
+import { leftOutText, notCounted, NOTHING_LEFT, unreadFailure, unreadSentence } from "@/refused/unreadText";
 import { useUnreadNotes } from "@/refused/useUnreadNotes";
 import { usePanelPlacement } from "@/strip/panelPlacement";
 
@@ -36,6 +36,8 @@ const props = withDefaults(
     count: number | null;
     /** The `refused_names` command; injectable for tests. */
     load?: () => Promise<RefusedName[]>;
+    /** The index is `Unavailable`: the notes are not counted while search is off. */
+    searchOff?: boolean;
     /** `IndexStatus.unread_notes`; `null` = not counted. */
     notes?: number | null;
     /** The open vault: another one closes the panel. */
@@ -46,6 +48,7 @@ const props = withDefaults(
   {
     load: () => refusedNames(),
     notes: null,
+    searchOff: false,
     vaultId: null,
     loadNotes: (args: UnreadNotesListArgs) => unreadNotesList(args),
     onIndexChanged: (handler: () => void) => defaultPaneIpc.onIndexChanged(handler),
@@ -88,9 +91,10 @@ const namesPart = ref(true);
 /** The panel was opened by the notes command or by the search line. */
 const forNotes = ref(false);
 
+const uncountedLine = computed(() => `${notCounted(props.searchOff)}.`);
 /** The line that stands for the notes' sentence, or says that nothing is left; empty while there is neither. */
 const notesLine = computed(() => {
-  if (uncounted.value) return NOT_COUNTED;
+  if (uncounted.value) return uncountedLine.value;
   if (unread.failed.value) return unreadFailure((unreadPage.value?.total ?? 0) > 0);
   return nothingLeft.value ? NOTHING_LEFT : "";
 });
@@ -111,18 +115,26 @@ const describedBy = computed(() => {
 
 // The button text follows the count at once. The screen-reader announcement lives in its own visually
 // hidden status node and is coalesced by a 1 s trailing debounce (a walk raising the count name by name
-// announces once); the first value is announced as it stands.
+// announces once); the first value is announced as it stands. It changes only when a count differs from the
+// last one known in this vault: a count of notes that goes absent, or comes back the same, changes nothing.
 const announced = ref({ names: props.count, notes: props.notes });
+let known = { names: props.count, notes: props.notes };
 let announceTimer: ReturnType<typeof setTimeout> | null = null;
 watch([() => props.count, () => props.notes], ([names, notes]) => {
   if (announceTimer) clearTimeout(announceTimer);
   announceTimer = setTimeout(() => {
     announceTimer = null;
+    if (names === known.names && (notes === null || notes === known.notes)) return;
+    known = { names, notes: notes ?? known.notes };
     announced.value = { names, notes };
   }, ANNOUNCE_DEBOUNCE_MS);
 });
 
 const text = computed(() => leftOutText(props.count, props.notes));
+// The button that goes while it has the focus would leave it on <body>. Asked before the page is redrawn.
+watch(text, (now) => {
+  if (now === null && button.value && document.activeElement === button.value) void nextTick(() => emit("focus-fallback"));
+});
 const atCap = computed(() => (props.count ?? 0) >= REFUSED_NAMES_CAP);
 const both = computed(() => (props.count ?? 0) > 0 && (props.notes ?? 0) > 0);
 const announcement = computed(() => leftOutText(announced.value.names, announced.value.notes)?.spoken ?? "");
@@ -313,6 +325,8 @@ function openRow(path: string): void {
 watch(
   () => props.vaultId,
   (_next, before) => {
+    known = { names: null, notes: null }; // another vault's counts are its own
+    announced.value = { names: null, notes: null };
     if (before !== null) closePanel(true);
   },
 );
@@ -446,6 +460,7 @@ defineExpose({ open: openPanel, close: () => closePanel(false), isOpen: () => op
           :offset="unread.offset.value"
           :failed="unread.failed.value"
           :uncounted="uncounted"
+          :uncounted-line="uncountedLine"
           :headed="headed"
           @open="openRow"
           @fetch="unread.fetchPage"
