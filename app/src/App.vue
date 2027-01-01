@@ -1786,7 +1786,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
     <!-- In the index state's place while it is behind (#423): "index: ready" would read as all is well. -->
     <SearchBehind
       :cause="store.behind"
-      :unsaved="failureLines.length > 0 || saveBlocked"
+      :unsaved="failureLines.length > 0 || saveBlocked || switchRefused !== null"
       :state-text="store.indexStatusText"
       :timings="[store.paintLine, store.usableLine]"
       @focus-fallback="focusAfterRetry"
