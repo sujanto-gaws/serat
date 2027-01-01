@@ -1,5 +1,5 @@
 // A long drawn table draws only the rows near the view (#458; editor.md, "Large tables"; NFR-PRF-02, NFR-USE-01;
-// ADR-0009). Blank rows hold the room of the others. The column widths are taken once, from the header and the
+// ADR-0006). Blank rows hold the room of the others. The column widths are taken once, from the header and the
 // longest cells, and held until the editor's width changes. It has no scroll box of its own: the editor scrolls,
 // and a row's height is what it turns out to be. Nothing here runs on a keystroke elsewhere beyond one look at
 // where the table stands. Display only (C-03, C-04).
@@ -33,6 +33,8 @@ export interface TableMemory {
   at?: number;
   columns?: number[];
   width?: number;
+  /** The count of `faces` the widths were taken at. */
+  face?: number;
   heights: Map<number, number>;
   /** The height the whole table last had. */
   total?: number;
@@ -78,6 +80,8 @@ export function rowsBetween(count: number, height: (row: number) => number, top:
 const MAY_LINK = /\[|<|@|:\/\/|www\./;
 
 const live = new WeakMap<EditorView, Set<TableWindow>>();
+/** How many times a face has arrived: a table drawn before the latest, in the DOM then or not, is measured again. */
+const faces = new WeakMap<EditorView, number>();
 
 /** Has CodeMirror measure, and apply a scroll it still owes, now. `coordsAtPos` reads the layout, which does that. */
 function measureNow(view: EditorView): void {
@@ -146,9 +150,8 @@ class TableWindow {
     });
   };
 
-  /** Widths and heights are taken again: a face has arrived. */
+  /** Looks again: a face has arrived. */
   forget(): void {
-    this.memory.at = -1;
     this.drawn = "";
     this.schedule();
   }
@@ -262,10 +265,11 @@ class TableWindow {
     this.average = sum / this.memory.heights.size;
   }
 
-  /** Widths are taken again when the editor's text is wider or narrower than when they were. */
+  /** Widths are taken again when the editor's text is wider or narrower than when they were, or a face has arrived
+   * since. */
   private retake(): void {
     const at = this.view.contentDOM.clientWidth;
-    if (!this.memory.columns || !at || this.memory.at === at) return;
+    if (!this.memory.columns || !at || (this.memory.at === at && this.memory.face === faces.get(this.view))) return;
     delete this.memory.columns;
     this.memory.heights.clear();
     this.table.style.tableLayout = "";
@@ -295,6 +299,7 @@ class TableWindow {
     this.memory.columns = columns;
     this.memory.width = width;
     this.memory.at = this.view.contentDOM.clientWidth;
+    this.memory.face = faces.get(this.view);
     this.hold();
     const step = Math.max(1, Math.floor(this.source.rows.length / SAMPLES));
     const samples: number[] = [];
@@ -337,7 +342,8 @@ class TableWindow {
         }
       }
       this.reading = anchor ? Number(anchor.getAttribute("aria-rowindex")) - 2 : null;
-      // Sizing takes the rows out: the box holds the room meanwhile, or the browser would pull the view up.
+      // Sizing takes the rows out: the box holds the room meanwhile, so that the browser cannot pull the view up.
+      // A cheap guard: the correction below puts the place back in the cases tried without it.
       const box = this.table.parentElement!;
       if (pass === 0) {
         box.style.minHeight = `${box.getBoundingClientRect().height}px`;
@@ -362,10 +368,12 @@ class TableWindow {
       // CodeMirror takes up the new height, and moves the view itself where its own place is below the table.
       measureNow(this.view);
       if (this.frame < 0 || !this.table.isConnected) return;
-      // What it left is corrected here: a change above the place being read, within the table. A table that
-      // starts in view has nothing above it to correct.
+      // What it left is corrected here: a change above the place being read, in the table or, with the table wholly
+      // above the view, before what follows it. A table that starts in view has nothing above it to correct.
       const after = this.table.getBoundingClientRect();
-      if (now.bottom > top && now.top < top && (anchor?.isConnected || (!anchor && now.bottom < bottom))) {
+      // Wholly above, that is only when the widths were just taken again: CodeMirror left the first change. In a
+      // plain scroll it keeps the place itself.
+      if ((now.bottom > top || resized) && now.top < top && (anchor?.isConnected || (!anchor && now.bottom < bottom))) {
         const is = anchor ? anchor.getBoundingClientRect().top : after.bottom;
         if (Math.abs(is - was) >= 0.5) {
           scroller.scrollTop += is - was;
@@ -393,6 +401,7 @@ export function windowTable(view: EditorView, table: HTMLTableElement, source: T
 
 /** Every long table takes its widths and row heights again. */
 export function retakeTables(view: EditorView): void {
+  faces.set(view, (faces.get(view) ?? 0) + 1);
   for (const table of live.get(view) ?? []) table.forget();
 }
 

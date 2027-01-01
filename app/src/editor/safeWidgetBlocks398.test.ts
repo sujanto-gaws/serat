@@ -87,6 +87,16 @@ describe("a table drawn through the other modules", () => {
     expect(content.querySelector(".serat-undrawn")).toBeNull();
   });
 
+  it("of more than 100 rows: a row that cannot be drawn shows its cells' source, and the table stands (#458)", () => {
+    const rows = Array.from({ length: 150 }, (_, i) => (i === 3 || i === 5 ? `| **BOOMCELL** ${i} | x |` : `| **r${i}** | x |`));
+    const content = shown(["| a | b |", "| - | - |", ...rows].join("\n"));
+    expect(content.querySelector(".serat-undrawn")).toBeNull();
+    const table = content.querySelector("table.serat-table-widget")!;
+    expect(table.querySelector('tr[aria-rowindex="5"] td')?.textContent).toBe("**BOOMCELL** 3");
+    expect(table.querySelector('tr[aria-rowindex="2"] strong')?.textContent).toBe("r0");
+    expect(console.warn).toHaveBeenCalledTimes(1);
+  });
+
   it("draws the table when nothing throws", () => {
     const content = shown("| a |\n| - |\n| [w](https://ok.example/) |");
     expect(content.querySelector("table a")?.textContent).toBe("w");

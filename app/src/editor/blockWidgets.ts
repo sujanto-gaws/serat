@@ -165,6 +165,23 @@ class TableWidget extends SafeWidget {
     return tr;
   }
 
+  /** Builds the rows of a windowed table, most of them long after `draw`, where no `try` of `SafeWidget` is around
+   * (#398): a row that cannot be drawn shows the source of its cells. */
+  private lateRows(view: EditorView): (cells: readonly string[], root: HTMLElement) => HTMLTableRowElement {
+    let warned = false;
+    return (cells, root) => {
+      try {
+        return this.row("td", cells, view, root);
+      } catch (error) {
+        if (!warned) console.warn("A table row could not be drawn; its source is shown.", error);
+        warned = true;
+        const tr = document.createElement("tr");
+        for (const cell of cells) tr.appendChild(document.createElement("td")).textContent = cell;
+        return tr;
+      }
+    };
+  }
+
   protected get asText(): string {
     return this.source;
   }
@@ -183,7 +200,7 @@ class TableWidget extends SafeWidget {
       const box = document.createElement("div");
       box.className = "serat-table-window";
       box.appendChild(table);
-      windowTable(view, table, { rows: this.model.rows, build: (cells, root) => this.row("td", cells, view, root) }, this.memory);
+      windowTable(view, table, { rows: this.model.rows, build: this.lateRows(view) }, this.memory);
       return box;
     } else {
       for (const row of this.model.rows) tbody.appendChild(this.row("td", row, view, table));

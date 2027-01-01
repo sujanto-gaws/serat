@@ -512,7 +512,7 @@ test.describe("large tables", () => {
     expect(cell.x + cell.width).toBeLessThanOrEqual(whole.x + whole.width + 0.5);
   });
 
-  test("a face that arrives after the columns were taken has them taken again", async ({ page }) => {
+  for (const away of [false, true]) test(`a face that arrives after the columns were taken has them taken again${away ? ", the table out of the editor's viewport" : ""}`, async ({ page }) => {
     // The cells ask for a family that is not there yet, so the columns are taken in the fallback.
     await page.evaluate(() => {
       // A constructed sheet: the app's CSP refuses a `<style>` element.
@@ -521,13 +521,17 @@ test.describe("large tables", () => {
       const root = document.querySelector(".cm-editor-host")!.shadowRoot!;
       root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
     });
-    await put(page, ["above", "", "| a | b | c |", "|---|---|---|", ...rows(200)].join("\n"));
+    await put(page, ["above", "", "| a | b | c |", "|---|---|---|", ...rows(200), "", ...Array.from({ length: 300 }, (_, i) => `after ${i}\n`)].join("\n"));
     const columns = () =>
       page.evaluate(() => {
         const cells = document.querySelector(".cm-editor-host")!.shadowRoot!.querySelectorAll("table.serat-table-widget thead th");
         return [...cells].map((th) => Math.round(th.getBoundingClientRect().width)).join(" ");
       });
     const before = await columns();
+    if (away) {
+      await scroll(page, 1e7);
+      await expect(page.locator("table.serat-table-widget")).toHaveCount(0);
+    }
     // A face of the bundle under that name: the editor's width stays, and only `loadingdone` tells of it.
     const face = fs.readdirSync(path.join(DIST, "assets")).find((name) => /^bricolage-grotesque.*woff2$/.test(name))!;
     await page.evaluate(async (url) => {
@@ -535,8 +539,34 @@ test.describe("large tables", () => {
       document.fonts.add(late);
       await late.load();
     }, `/assets/${face}`);
+    if (away) await scroll(page, -1e7);
     await expect.poll(columns).not.toBe(before);
   });
+
+  for (const cause of ["a narrower window", "a face that arrives"]) {
+    test(`the line just below the table stays at the view's top edge through ${cause}`, async ({ page }) => {
+      await show(page, 500);
+      await scroll(page, 1e7);
+      // Where the line `below` stands, from the view's top edge.
+      const below = () =>
+        page.evaluate(() => {
+          const root = document.querySelector(".cm-editor-host")!.shadowRoot!;
+          const line = [...root.querySelectorAll(".cm-line")].find((l) => l.textContent === "below");
+          return line ? Math.round(line.getBoundingClientRect().top - root.querySelector(".cm-scroller")!.getBoundingClientRect().top) : null;
+        });
+      // Up until the line is drawn, then it is put at the edge.
+      for (let i = 0; i < 20 && (await below()) === null; i += 1) await scroll(page, -300);
+      await scroll(page, (await below())!);
+      await page.waitForTimeout(300);
+      expect(Math.abs((await below())!)).toBeLessThan(3);
+      if (cause === "a narrower window") await page.setViewportSize({ width: 1000, height: 720 });
+      else await page.evaluate(() => void document.fonts.dispatchEvent(new Event("loadingdone")));
+      await page.waitForTimeout(700);
+      const at = await below();
+      expect(at, "the line is still drawn").not.toBeNull();
+      expect(Math.abs(at!)).toBeLessThan(3);
+    });
+  }
 
   test("the row with the focus keeps it when the window's width changes", async ({ page }) => {
     const table = await show(page, 500);
