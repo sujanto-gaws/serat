@@ -2282,6 +2282,7 @@ impl AppState {
             &root,
             &args.source_path,
             &args.targets,
+            &args.addresses,
             || switcher.tree_resolver(),
         ))
     }
@@ -8836,6 +8837,7 @@ mod tests {
             .resolve_links(&ResolveLinksArgs {
                 source_path: source.into(),
                 targets: targets.iter().map(|t| (*t).to_owned()).collect(),
+                addresses: Vec::new(),
             })
             .expect("resolve_links")
     }
@@ -9028,6 +9030,7 @@ mod tests {
             std::path::Path::new("/nonexistent-vault-root"),
             "Target.md",
             &["target#Heading".to_owned(), "gone".to_owned()],
+            &[],
             || {
                 std::sync::Arc::new(serat_index::read::PathResolver::new([
                     "Target.md",
@@ -9052,9 +9055,135 @@ mod tests {
             std::path::Path::new("/nonexistent-vault-root"),
             "a.md",
             &targets,
+            &[],
             std::sync::Arc::default,
         );
         assert_eq!(answers.len(), crate::reads::MAX_LINK_TARGETS);
+    }
+
+    /// Task #459 (FR-EDT-02, NFR-SEC-01, US-02): `resolve_links` answers Markdown
+    /// addresses as the shared list says, from the index through the command and from the
+    /// tree's form before it is `Ready`.
+    #[test]
+    fn resolve_links_answers_the_shared_list_of_picture_addresses() {
+        let list = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../bench/compat/corpus/markdown-images.json");
+        let list: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(list).expect("list")).expect("JSON");
+        let text = |value: &serde_json::Value| value.as_str().map(str::to_owned);
+        let cases = list["cases"].as_array().expect("cases");
+        assert!(!cases.is_empty());
+        for (number, case) in cases.iter().enumerate() {
+            let note = text(&case["note"])
+                .or_else(|| text(&list["note"]))
+                .expect("note");
+            let address = text(&case["address"]).expect("address");
+            let files: Vec<String> = case["files"]
+                .as_array()
+                .expect("files")
+                .iter()
+                .map(|file| text(file).expect("file"))
+                .collect();
+            let finds = text(&case["finds"]);
+
+            let dir = crate::test_temp_dir().join(format!(
+                "serat-app-state-addresses-{number}-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            for file in files.iter().chain([&note]) {
+                let path = dir.join(file);
+                std::fs::create_dir_all(path.parent().expect("parent")).expect("folders");
+                std::fs::write(path, "x\n").expect("file");
+            }
+            let dir = crate::TestDir::new(dir);
+            let state = plain_state(Duration::from_secs(5));
+            state
+                .open_vault(OpenVaultArgs {
+                    root: dir.display().to_string(),
+                })
+                .expect("open");
+            wait_ready(&state);
+            let from_index = state
+                .resolve_links(&ResolveLinksArgs {
+                    source_path: note.clone(),
+                    targets: Vec::new(),
+                    addresses: vec![address.clone()],
+                })
+                .expect("resolve_links");
+            state.close_vault();
+
+            let tree = serat_index::read::PathResolver::new(files.iter().map(String::as_str));
+            let from_tree = crate::reads::resolve_links(
+                IndexState::Opening { reason: None },
+                Path::new("/nonexistent-vault-root"),
+                &note,
+                &[],
+                std::slice::from_ref(&address),
+                || Arc::new(tree),
+            );
+
+            for (answers, via) in [
+                (from_index, SwitcherCorpus::Index),
+                (from_tree, SwitcherCorpus::Tree),
+            ] {
+                assert_eq!(answers.len(), 1, "{case}");
+                assert_eq!(answers[0].target, address, "{case}");
+                assert_eq!(answers[0].path, finds, "{via:?}: {case}");
+                assert_eq!(answers[0].subpath_found, None, "{case}");
+                assert_eq!(answers[0].via, via, "{case}");
+            }
+        }
+    }
+
+    /// Task #459: the addresses' answers follow the targets', each found in its own way,
+    /// and the limit is for both lists together, the targets first.
+    #[test]
+    fn resolve_links_answers_addresses_after_targets_within_one_limit() {
+        let (state, _dir) = link_vault("addresses");
+        let ask = |targets: Vec<String>, addresses: Vec<String>| {
+            state
+                .resolve_links(&ResolveLinksArgs {
+                    source_path: "10-projects/serat.md".into(),
+                    targets,
+                    addresses,
+                })
+                .expect("resolve_links")
+        };
+        // A target is cut at `#`; an address decodes `%23` into the name.
+        let answers = ask(
+            vec!["serat".into(), "gone".into()],
+            vec!["./serat.md".into(), "../../x.png".into()],
+        );
+        let got: Vec<(&str, Option<&str>)> = answers
+            .iter()
+            .map(|a| (a.target.as_str(), a.path.as_deref()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("serat", Some("10-projects/serat.md")),
+                ("gone", None),
+                ("./serat.md", Some("10-projects/serat.md")),
+                ("../../x.png", None),
+            ]
+        );
+
+        let max = crate::reads::MAX_LINK_TARGETS;
+        let many = |prefix: &str, count: usize| -> Vec<String> {
+            (0..count).map(|i| format!("{prefix}{i}")).collect()
+        };
+        let answers = ask(many("t", max - 1), many("a", 5));
+        assert_eq!(answers.len(), max);
+        assert_eq!(answers[max - 1].target, "a0");
+        assert_eq!(ask(many("t", max + 1), many("a", 5)).len(), max);
+        assert_eq!(ask(Vec::new(), many("a", max + 1)).len(), max);
+        state.close_vault();
+
+        // A front end that sends no addresses is still understood.
+        let args: ResolveLinksArgs =
+            serde_json::from_str(r#"{"source_path":"a.md","targets":["b"]}"#).expect("args");
+        assert!(args.addresses.is_empty());
     }
 
     #[test]
@@ -9108,6 +9237,7 @@ mod tests {
             bare.resolve_links(&ResolveLinksArgs {
                 source_path: "a.md".into(),
                 targets: vec!["b".into()],
+                addresses: Vec::new(),
             }),
             Err(IpcError::VaultNotFound { .. })
         ));

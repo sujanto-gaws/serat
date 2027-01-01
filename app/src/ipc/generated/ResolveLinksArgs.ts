@@ -22,4 +22,15 @@ source_path: string,
  * the answer has that many entries. A viewport batch is tens; the editor never
  * sends more.
  */
-targets: Array<string>, };
+targets: Array<string>, 
+/**
+ * Markdown addresses written in that note, as in `![alt](address)`, as the Markdown
+ * reader hands them on: not trimmed, not folded, not decoded (task #459; FR-EDT-02,
+ * NFR-SEC-01, NFR-CMP-01; architecture §9.3). Absent means none.
+ *
+ * Their answers follow those for `targets`, in order: `target` is the address as
+ * sent, and `subpath_found` is `None`. An address outside the vault, one that names
+ * nothing and a miss all have `path: None`. The limit of 1,000 is for both lists
+ * together, the targets first.
+ */
+addresses?: Array<string>, };

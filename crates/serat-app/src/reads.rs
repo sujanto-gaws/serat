@@ -582,9 +582,12 @@ fn subpath_exists(anchors: &serat_index::read::Anchors, subpath: &Subpath<'_>) -
     }
 }
 
-/// `resolve_links` (FR-EDT-03, NFR-CMP-01): every target of the batch, answered.
+/// `resolve_links` (FR-EDT-03, NFR-CMP-01): every target of the batch, answered, and then
+/// every Markdown address written in `source` (task #459; FR-EDT-02, NFR-SEC-01). An
+/// address is only compared with the paths the index or the tree has: nothing is opened,
+/// and no answer names a place outside the vault.
 ///
-/// `Ready` index: one R6 statement for the whole batch, plus one R7 per distinct note
+/// `Ready` index: one R6 statement for the targets and one for the addresses, plus one R7 per distinct note
 /// that a `#heading` or `^block` subpath must be checked in (`via: Index`). Anything
 /// else, including an index that fails to open or read, answers from the tree's paths
 /// (`via: Tree`, `subpath_found: None`: headings are not known yet), through the
@@ -596,9 +599,11 @@ pub fn resolve_links(
     root: &Path,
     source: &str,
     targets: &[String],
+    addresses: &[String],
     tree_resolver: impl FnOnce() -> Arc<read::PathResolver>,
 ) -> Vec<LinkResolution> {
     let targets = &targets[..targets.len().min(MAX_LINK_TARGETS)];
+    let addresses = &addresses[..addresses.len().min(MAX_LINK_TARGETS - targets.len())];
     let writtens: Vec<Written<'_>> = targets.iter().map(|t| split_written(t)).collect();
     let folded: Vec<String> = writtens
         .iter()
@@ -608,10 +613,12 @@ pub fn resolve_links(
         && let Ok(reader) = open_reader(root, None)
         && let Ok(paths) = reader.resolve_targets(&folded)
         && paths.len() == targets.len()
+        && let Ok(found) = reader.resolve_addresses(source, addresses)
+        && found.len() == addresses.len()
     {
         let mut anchors: std::collections::HashMap<String, Option<serat_index::read::Anchors>> =
             std::collections::HashMap::new();
-        let mut out = Vec::with_capacity(targets.len());
+        let mut out = Vec::with_capacity(targets.len() + addresses.len());
         for ((target, written), path) in targets.iter().zip(&writtens).zip(paths) {
             let subpath_found = match (&path, &written.subpath) {
                 (Some(path), Some(subpath)) => {
@@ -629,6 +636,17 @@ pub fn resolve_links(
                 via: SwitcherCorpus::Index,
             });
         }
+        out.extend(
+            addresses
+                .iter()
+                .zip(found)
+                .map(|(address, path)| LinkResolution {
+                    target: address.clone(),
+                    path,
+                    subpath_found: None,
+                    via: SwitcherCorpus::Index,
+                }),
+        );
         return out;
     }
     let resolver = tree_resolver();
@@ -641,6 +659,12 @@ pub fn resolve_links(
             subpath_found: None,
             via: SwitcherCorpus::Tree,
         })
+        .chain(addresses.iter().map(|address| LinkResolution {
+            target: address.clone(),
+            path: resolver.resolve_address(source, address).map(str::to_owned),
+            subpath_found: None,
+            via: SwitcherCorpus::Tree,
+        }))
         .collect()
 }
 
