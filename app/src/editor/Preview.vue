@@ -149,6 +149,8 @@ function fillPicture(span: HTMLElement, token: number): void {
   const outside = pictureAddress(address);
   if (outside !== "vault") return mark(embedMark(outsideMarkText(outside, shown)));
   if (!canName(address)) return mark(imageNotLoaded(shown));
+  // Until the answer is final: plain text, the address where there is no alt text.
+  span.textContent = shown;
   const embeds = props.embeds;
   if (!embeds?.picture) return;
   const ask = embeds.picture;

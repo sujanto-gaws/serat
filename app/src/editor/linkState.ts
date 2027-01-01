@@ -65,11 +65,12 @@ export const addressesField = StateField.define<ReadonlyMap<string, LinkResoluti
 });
 
 /**
- * The path a lookup gives a picture: null says that none is shown, so its mark stands; undefined that this is not
- * known, so its text stays. Both views ask here what an answer given before the index is ready (`via: "tree"`)
- * means: it counts as final (editor.md, "Pictures").
+ * The path a lookup gives an embedded file or a picture: null says that the index has none, so its mark stands;
+ * undefined that this is not known yet, so its text stays. An answer is final when it names a file or the index
+ * gave it: before the index is ready (`via: "tree"`) the answer knows notes only (editor.md, "Before the answer").
  */
-export const picturePath = (answer: LinkResolution | undefined): string | null | undefined => answer && answer.path;
+export const picturePath = (answer: LinkResolution | undefined): string | null | undefined =>
+  answer?.path ?? (answer && answer.via !== "tree" ? null : undefined);
 
 /** Whether any transaction in `tr` carried a resolution update. */
 export function hasResolutionEffect(effects: readonly StateEffect<unknown>[]): boolean {

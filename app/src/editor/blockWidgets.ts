@@ -244,7 +244,7 @@ class FileEmbedWidget extends SafeWidget {
   }
 }
 
-/** Where `![alt](address)` is not drawn: its mark, or, while the address has not been looked up, its alt text. A
+/** Where a picture is not drawn: its mark, or, until the answer is final, its text. A
  * click on it puts the caret there, and in a link it is part of the link (#459). */
 class PictureTextWidget extends SafeWidget {
   constructor(
@@ -679,7 +679,8 @@ function decorationForNode(state: EditorState, node: SyntaxNode): BlockDecoratio
     if (inner === null) return null;
     const link = parseLinkInner(inner);
     const resolution = state.field(resolutionsField, false)?.get(linkKey(link.target));
-    const resolvedPath = resolution?.path ?? null;
+    const found = picturePath(resolution);
+    const resolvedPath = found ?? null;
     const host = state.facet(embedHost);
     if (!isImageTarget(link.note.trim()) && !(resolvedPath !== null && isImageTarget(resolvedPath))) {
       if (!host || resolvedPath === null || !host.store.embeds[resolvedPath]) return null;
@@ -692,6 +693,11 @@ function decorationForNode(state: EditorState, node: SyntaxNode): BlockDecoratio
       };
     }
     const width = link.display !== null && /^\d+$/.test(link.display.trim()) ? link.display.trim() : null;
+    if (found === undefined) {
+      // Until the answer is final: the alias, else the target, as plain text.
+      const text = width === null ? (link.display ?? link.target) : link.target;
+      return { from: node.from, to: node.to, decoration: Decoration.replace({ widget: new PictureTextWidget(text, false, doc.sliceString(node.from, node.to)) }) };
+    }
     return {
       from: node.from,
       to: node.to,
@@ -758,7 +764,7 @@ function pictureDecoration(state: EditorState, node: SyntaxNode): BlockDecoratio
   const notLoaded = (): BlockDecoration => place(new ImageEmbedWidget(shown, null, null, null, source));
   if (!canName(address)) return notLoaded();
   const path = picturePath(state.field(addressesField, false)?.get(address));
-  if (path === undefined) return place(new PictureTextWidget(alt, false, source));
+  if (path === undefined) return place(new PictureTextWidget(shown, false, source));
   if (path === null || !isImagePath(path)) return notLoaded();
   return place(new ImageEmbedWidget(alt || fileName(path), path, null, state.facet(embedHost), source, shown));
 }

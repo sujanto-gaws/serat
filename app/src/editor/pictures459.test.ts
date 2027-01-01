@@ -50,6 +50,7 @@ let sent: Array<{ targets: string[]; addresses?: string[] }> = [];
 beforeEach(() => {
   vi.useFakeTimers();
   sent = [];
+  tree = false;
   online.clear();
   infos.length = 0;
 });
@@ -67,6 +68,10 @@ const settle = async (): Promise<void> => {
   }
 };
 
+/** The index is not ready: a miss is answered from the file tree, which knows notes only. */
+let tree = false;
+const via = (path: string | null): "tree" | "index" => (tree && path === null ? "tree" : "index");
+
 /** Opens `text` as `note`, with a lookup that answers an address from `found` and a wikilink's target from `named`. */
 async function open(text: string, note: string, found: Record<string, string | null>, livePreview: boolean, named: Record<string, string> = {}) {
   const pinia = createPinia();
@@ -76,8 +81,8 @@ async function open(text: string, note: string, found: Record<string, string | n
     resolveLinks: vi.fn(async (args: { targets: string[]; addresses?: string[] }) => {
       sent.push(args);
       return [
-        ...args.targets.map((target) => ({ target, path: named[target] ?? null, subpath_found: null, via: "index" })),
-        ...(args.addresses ?? []).map((address) => ({ target: address, path: found[address] ?? null, subpath_found: null, via: "index" })),
+        ...args.targets.map((target) => ({ target, path: named[target] ?? null, subpath_found: null, via: via(named[target] ?? null) })),
+        ...(args.addresses ?? []).map((address) => ({ target: address, path: found[address] ?? null, subpath_found: null, via: via(found[address] ?? null) })),
       ].slice(0, 1000);
     }),
     onIndexChanged: vi.fn(async (handler: () => void) => {
@@ -135,6 +140,32 @@ for (const [view, livePreview] of [["live preview", true], ["split preview", fal
 
 describe.each([["live preview", true], ["split preview", false]] as const)("pictures, %s", (_view, livePreview) => {
   const draw = (line: string, found: Record<string, string | null> = {}) => open(`top\n\n${line}\n`, "a.md", found, livePreview);
+
+  it("before the index has answered: plain text and no mark, then the picture or the mark (editor.md, \"Before the answer\")", async () => {
+    tree = true;
+    const found: Record<string, string | null> = {};
+    const named: Record<string, string> = {};
+    const line = "one ![a](late.png) two ![](sub/gone.png) three ![[w.png|the alias]] four ![[x.png|40]] five ![b](https://x.org/p.png) ![]()";
+    const { pane, changed } = await open(`top\n\n${line}\n`, "a.md", found, livePreview, named);
+    // What is outside, and an empty address, are marked at once.
+    expect(marks(pane)).toEqual(["[web image, never downloaded: b]", "[image not loaded]"]);
+    expect(sources(pane)).toEqual([]);
+    for (const text of ["one a two", "two sub/gone.png three", "three the alias four", "four x.png five"]) expect(pane.textContent).toContain(text);
+
+    // The index answers: one of each spelling is there, one of each is not.
+    tree = false;
+    found["late.png"] = "late.png";
+    named["x.png"] = "x.png";
+    changed();
+    await settle();
+    expect(sources(pane)).toEqual([url("late.png"), url("x.png")]);
+    expect(marks(pane)).toEqual([
+      "[image not loaded: sub/gone.png]",
+      "[image not loaded: w.png]",
+      "[web image, never downloaded: b]",
+      "[image not loaded]",
+    ]);
+  });
 
   it("without alt text the alt is the found file's name, and the mark shows the address", async () => {
     const { pane } = await draw("![](sub/p.png) ![](sub/gone.png) ![]()", { "sub/p.png": "x/sub/p.png" });

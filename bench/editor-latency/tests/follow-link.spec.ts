@@ -373,7 +373,8 @@ test.describe("pictures in the split preview", () => {
   test("a picture the index did not know yet is drawn after the index changes, with no edit", async ({ page }) => {
     const pane = await openSplit(page, { "Home.md": "# Home\n\n[[Target]] ![[late.png]]\n" });
     await page.waitForTimeout(300);
-    await expect(pane).toContainText("[image not loaded: late.png]");
+    await expect(pane).toContainText("late.png");
+    await expect(pane).not.toContainText("not loaded");
     await expect(pane.locator("img")).toHaveCount(0);
     await page.evaluate(() => {
       (window as any).__indexed = true;
@@ -402,7 +403,8 @@ test.describe("pictures in the split preview", () => {
         await page.evaluate((notes) => sessionStorage.setItem("notes", JSON.stringify(notes)), files);
         await page.reload();
       }
-      await expect(pane).toContainText("[image not loaded: late.png]");
+      await expect(pane).toContainText("late.png");
+      await expect(pane).not.toContainText("not loaded");
       await expect(pane.locator("img:not(.cm-widgetBuffer)")).toHaveCount(0);
       // Past the start's own redraws, which would ask again by themselves and hide a missing refresh.
       await page.waitForTimeout(1500);
