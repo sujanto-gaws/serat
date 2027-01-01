@@ -52,3 +52,18 @@ describe("a greyed menu item", () => {
     menu.unmount();
   });
 });
+
+// The second press of a double click runs nothing (#429). A click with no count is one made by a script or by
+// assistive technology, and runs.
+describe("a click's count", () => {
+  it.each([
+    [0, [["new-note"]]],
+    [2, undefined],
+  ])("detail %i on an enabled item", async (detail, selected) => {
+    const menu = open();
+    // `trigger` cannot set `detail`, which is read-only once the event is made.
+    menu.get('[data-item="new-note"]').element.dispatchEvent(new MouseEvent("click", { bubbles: true, detail }));
+    expect(menu.emitted("select")).toEqual(selected);
+    menu.unmount();
+  });
+});

@@ -46,6 +46,9 @@ fn leased_files() -> std::sync::MutexGuard<'static, BTreeMap<PathBuf, BTreeMap<S
 pub const TEST_HOOKS: bool = cfg!(feature = "test-hooks");
 
 pub mod echo;
+pub mod folder;
+#[cfg(test)]
+mod folder_tests;
 mod gitignore;
 pub mod hash;
 pub mod identity;
@@ -85,6 +88,7 @@ use serat_core::{
 };
 
 pub use echo::EchoSuppressor;
+pub use folder::TokenKeeper;
 pub use gitignore::{GitignoreAppended, gitignore_ignores_serat};
 pub use hash::hash_bytes;
 pub use identity::FileIdentity;
@@ -191,6 +195,8 @@ pub struct Vault {
     locks: Arc<atomic::PathLocks>,
     /// The root's identity, read once at open; no handle is kept (task #96).
     identity: Option<FileIdentity>,
+    /// What else says that the folder at `root` is still the vault's (task #399).
+    proofs: Arc<folder::Proofs>,
     /// The name rules every walked and watched name is judged by. Always
     /// [`Platform::current`] unless a test overrides it.
     platform: Platform,
@@ -247,6 +253,7 @@ impl Vault {
             // Read twice (architecture §3.4, task #394): a folder whose identity is not
             // steady, as on some network shares, must not be compared with.
             identity: identity(&canonical).filter(|first| identity(&canonical) == Some(*first)),
+            proofs: Arc::default(),
             platform: Platform::current(),
             #[cfg(any(test, feature = "test-hooks"))]
             seam: Seam::default(),
@@ -971,7 +978,7 @@ impl Vault {
         expect: Expect,
         bytes: &[u8],
     ) -> Result<Written, VaultError> {
-        self.write_atomic_hooked(path, bytes, Some(expect), || {})
+        self.only_found_missing_here(self.write_atomic_hooked(path, bytes, Some(expect), || {}))
     }
 
     /// The shared body, with a hook that runs after the temporary file is complete and
@@ -1016,6 +1023,9 @@ impl Vault {
         // that would ever have indexed the note. `write_atomic` is a write and nothing
         // else now; recording is [`EchoGuard::record_echo`], called by the index's save
         // path only after a submit has actually been accepted (F-224).
+
+        // Before anything is read or created (task #399).
+        self.check_folder(path.as_str())?;
 
         let (target, target_meta) = self.resolve_meta(path)?;
         let parent = target.parent().ok_or_else(|| VaultError::InvalidPath {
@@ -1076,7 +1086,9 @@ impl Vault {
         }
         save_phases::mark(save_phases::SavePhase::Hash);
 
-        fs::create_dir_all(parent).map_err(|err| failed(err.to_string()))?;
+        // Never the vault's own folder or anything above it: a drive that has gone
+        // must not come back as a new folder on the disk below (task #399).
+        folder::create_below(&self.root, parent).map_err(|err| failed(err.to_string()))?;
 
         // F-33. The replacement inherits the original's permissions, because a
         // temp-and-rename write creates a *new* file and a new file gets the process
@@ -1092,12 +1104,14 @@ impl Vault {
             atomic::write_temp(parent, path.file_name(), bytes, existing_permissions)
                 .map_err(|err| failed(err.to_string()))?;
         before_rename();
+        self.check_before_rename(path.as_str(), &temp)?;
         atomic::commit(&temp, &target).map_err(|err| failed(err.to_string()))?;
         save_phases::mark(save_phases::SavePhase::Rename);
 
         // `mtime_ms` is the temp handle's, taken before the rename and preserved by it:
         // no stat of the target here, so an external write cannot be paired with our hash.
         after_commit();
+        self.proofs.saved();
         Ok(Written {
             hash,
             mtime_ms,
@@ -1146,7 +1160,7 @@ impl Vault {
         base_hash: ContentHash,
         edits: &[patch::Edit],
     ) -> Result<Written, VaultError> {
-        self.write_patch_hooked(path, base_hash, edits, || {}, || {})
+        self.only_found_missing_here(self.write_patch_hooked(path, base_hash, edits, || {}, || {}))
     }
 
     /// [`Vault::write_patch`] with a hook that runs after the temporary file is
@@ -1203,6 +1217,8 @@ impl Vault {
                 path: path.as_str().to_owned(),
             });
         }
+
+        self.check_folder(path.as_str())?;
 
         let target = self.resolve(path)?;
         phases::mark("vault.resolve");
@@ -1284,6 +1300,7 @@ impl Vault {
         }
 
         before_rename();
+        self.check_before_rename(path.as_str(), &temp)?;
 
         atomic::commit(&temp, &target).map_err(|err| failed(err.to_string()))?;
         phases::mark("vault.rename_syncdir");
@@ -1291,6 +1308,7 @@ impl Vault {
         // `mtime_ms` is the temp handle's, taken before the rename and preserved by it:
         // no stat of the target here, so an external write cannot be paired with our hash.
         after_commit();
+        self.proofs.saved();
         Ok(Written {
             hash: new_hash,
             mtime_ms,

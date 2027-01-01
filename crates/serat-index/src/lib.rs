@@ -36,6 +36,8 @@ mod registry;
 #[cfg(test)]
 mod release_tests;
 mod resolve;
+#[cfg(test)]
+mod root_tests;
 pub mod schema;
 pub mod switcher;
 pub mod tree;
@@ -51,7 +53,7 @@ pub use identity::canonical_root;
 pub use incremental::{IndexHandle, RebuildFailed, apply, parse_pool_threads};
 pub use note_check::{NoteCheck, TypeCheck, TypeList};
 pub use open::{
-    IndexStatus, RebuildReason, open_or_rebuild, open_or_rebuild_confirmed,
+    IndexStatus, OpenAsks, RebuildReason, open_or_rebuild, open_or_rebuild_confirmed,
     open_or_rebuild_observed,
 };
 pub use read::{
@@ -63,9 +65,11 @@ pub use registry::{Registry, Staleness, TypeNote};
 pub use schema::{DDL, INDEX_VERSION, IndexState, UnusableReason, bootstrap, inspect, open};
 #[cfg(any(test, feature = "test-hooks"))]
 pub use writer::CommitHold;
+#[cfg(any(test, feature = "test-hooks"))]
+pub use writer::FaultInjector;
 pub use writer::{
     ActorOptions, BATCH_SIZE, CommitGate, CommitObserver, CommittedBatch, DEFAULT_QUEUE_DEPTH,
-    IndexActor, WriterHandle,
+    IndexActor, Trouble, Troubles, WriterHandle, WriterStatus,
 };
 
 /// The version of SQLite compiled into this binary.
