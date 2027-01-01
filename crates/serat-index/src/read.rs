@@ -31,6 +31,7 @@
 //! stay on the pool and are never interrupted.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -477,9 +478,17 @@ const R6_ADDRESSES: &str = "SELECT t.key, COALESCE(
        ) c ORDER BY length(c.path), c.path LIMIT 1))
  FROM json_each(:addresses) t ORDER BY t.key";
 
+/// The longest address that is looked up.
+const MAX_ADDRESS_BYTES: usize = 4096;
+
 /// One address as the lookups take it: `near`, `plain`, and the name if `plain` is also
-/// looked for by file name, folded. All `None` for an address that names nothing.
+/// looked for by file name, folded. All `None` for an address that names nothing, which
+/// one over [`MAX_ADDRESS_BYTES`] does: a note can hold addresses of megabytes, and no
+/// file has such a name.
 fn folded_places(note: &str, address: &str) -> [Option<String>; 3] {
+    if address.len() > MAX_ADDRESS_BYTES {
+        return [None, None, None];
+    }
     let serat_core::Address::Places(places) = serat_core::read_address(note, address) else {
         return [None, None, None];
     };
@@ -1099,9 +1108,18 @@ impl Reader {
         if addresses.is_empty() {
             return Ok(Vec::new());
         }
-        let places: Vec<_> = addresses
+        // Each different address once: a note may repeat one, and many files of a name
+        // make a lookup slow.
+        let mut seen = HashMap::new();
+        let mut places = Vec::new();
+        let asked: Vec<usize> = addresses
             .iter()
-            .map(|address| folded_places(note, address))
+            .map(|address| {
+                *seen.entry(address.as_str()).or_insert_with(|| {
+                    places.push(folded_places(note, address));
+                    places.len() - 1
+                })
+            })
             .collect();
         let json = serde_json::to_string(&places).map_err(|e| IndexError::Sqlite {
             message: format!("R6 addresses: {e}"),
@@ -1111,11 +1129,14 @@ impl Reader {
         let mut rows = stmt
             .query(named_params! { ":addresses": json })
             .map_err(sqlite)?;
-        let mut out = Vec::with_capacity(addresses.len());
+        let mut found: Vec<Option<String>> = Vec::with_capacity(places.len());
         while let Some(row) = rows.next().map_err(sqlite)? {
-            out.push(row.get(1).map_err(sqlite)?);
+            found.push(row.get(1).map_err(sqlite)?);
         }
-        Ok(out)
+        Ok(asked
+            .into_iter()
+            .map(|at| found.get(at).cloned().flatten())
+            .collect())
     }
 
     /// R7: the anchors of the note at `path`, or `None` when no note has that path.
