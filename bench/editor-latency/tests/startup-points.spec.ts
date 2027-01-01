@@ -42,7 +42,7 @@ interface Seen {
 }
 
 /** Runs in the page before the bundle. */
-function mock({ delay, delayMs, stepped }: { delay: Delay; delayMs: number; stepped: boolean }): void {
+function mock({ delay, delayMs, stepped, note }: { delay: Delay; delayMs: number; stepped: boolean; note: string }): void {
   const w = window as any;
   let clock = 100;
   if (stepped) performance.now = () => (clock += 0.001);
@@ -71,7 +71,7 @@ function mock({ delay, delayMs, stepped }: { delay: Delay; delayMs: number; step
   w.__SERAT_BOOT__ = { vault: "/demo/vault", vault_id: "v1", open: "Note.md", settings_problems: [] };
   const answers: Record<string, unknown> = {
     index_status: { vault_id: "v1", state: { kind: "ready", note_count: 1 } },
-    read_file: { path: "Note.md", hash: "h0", text: "# Note\n" },
+    read_file: { path: "Note.md", hash: "h0", text: note },
     mark_first_paint: 12.5,
     mark_vault_usable: 20,
     resolve_links: [],
@@ -110,12 +110,12 @@ function mock({ delay, delayMs, stepped }: { delay: Delay; delayMs: number; step
   w.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
 }
 
-async function start(page: Page, delay: Delay, stepped = false): Promise<Seen> {
+async function start(page: Page, delay: Delay, stepped = false, note = "# Note\n"): Promise<Seen> {
   await page.route(`${ORIGIN}/**`, (route) => {
     const file = path.join(DIST, decodeURIComponent(new URL(route.request().url()).pathname));
     return route.fulfill({ path: fs.existsSync(file) && fs.statSync(file).isFile() ? file : path.join(DIST, "index.html") });
   });
-  await page.addInitScript(mock, { delay, delayMs: DELAY_MS, stepped });
+  await page.addInitScript(mock, { delay, delayMs: DELAY_MS, stepped, note });
   await page.goto(`${ORIGIN}/index.html`);
   await page.waitForFunction(() => {
     const calls = (window as any).__seen.calls as Seen["calls"];
@@ -146,17 +146,42 @@ function parts(seen: Seen): Record<string, number> {
   };
 }
 
-test("no more calls before the paint than on main", async ({ page }) => {
-  const { calls } = await start(page, "none");
+/** How often each command was called before the paint. */
+function beforePaint({ calls }: Seen): Record<string, number> {
   const made: Record<string, number> = {};
   for (const { command } of calls.slice(0, calls.findIndex((c) => c.command === "mark_first_paint"))) {
     made[command] = (made[command] ?? 0) + 1;
   }
-  // Fewer is timing (a call that came after the paint); more, or another command, is a new call.
-  for (const [command, count] of Object.entries(made)) {
-    expect(count, `${command} before the paint`).toBeLessThanOrEqual(CALLS_BEFORE_PAINT_ON_MAIN[command] ?? 0);
+  return made;
+}
+
+/** Fewer is timing (a call that came after the paint); more, or another command, is a new call. */
+function noMoreThan(seen: Seen, allowed: Record<string, number>): void {
+  for (const [command, count] of Object.entries(beforePaint(seen))) {
+    expect(count, `${command} before the paint`).toBeLessThanOrEqual(allowed[command] ?? 0);
   }
+}
+
+test("no more calls before the paint than on main", async ({ page }) => {
+  noMoreThan(await start(page, "none"), CALLS_BEFORE_PAINT_ON_MAIN);
 });
+
+// A table that holds a link is drawn with the first frame, and asks where its links lead: one call more than `main`
+// makes, and no more. With links in the table only, that is one; with links in the text too, `main`'s one and this.
+// The page often gathers both into one call, and a call may fall after the paint, so each case only has a limit.
+const TABLE = "| to | and |\\n| --- | --- |\\n| [[One]] | [[Two]] |\\n| [[Three]] | [[One]] |";
+for (const [where, note, limit] of [
+  ["a table", `# Note\\n\\n${TABLE}\\n\\nText.\\n`, 1],
+  ["a table and in the text", `# Note\\n\\nSee [[Four]].\\n\\n${TABLE}\\n`, 2],
+] as const) {
+  test(`a note with links in ${where} asks for them at most ${limit === 1 ? "once" : "twice"} before the paint`, async ({ page }) => {
+    const seen = await start(page, "none", false, note);
+    noMoreThan(seen, { ...CALLS_BEFORE_PAINT_ON_MAIN, resolve_links: limit });
+    // The case can see the call: without this, a note that stopped asking would pass unnoticed.
+    await expect.poll(() => page.evaluate(() => (window as any).__seen.calls.filter((c: any) => c.command === "resolve_links").length)).toBeGreaterThan(0);
+    console.log(`resolve_links before the paint, links in ${where}: ${beforePaint(seen).resolve_links ?? 0}`);
+  });
+}
 
 test("the points are there, in order, in the two calls that already exist", async ({ page }) => {
   const seen = await start(page, "none");
