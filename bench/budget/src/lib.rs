@@ -21,6 +21,7 @@
 pub mod env;
 pub mod gate;
 pub mod save_tags;
+pub mod split;
 pub mod subject;
 pub mod tag_overlay;
 pub mod trace;
@@ -5442,6 +5443,7 @@ mod tests {
         vault_usable: f64,
     ) -> trace::StartupTrace {
         trace::StartupTrace {
+            points: Default::default(),
             main_ms: main,
             state_ready_ms: state_ready,
             runtime_ready_ms: runtime_ready,
