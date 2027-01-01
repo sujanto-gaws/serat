@@ -54,7 +54,8 @@ import type { NotSavedCause } from "@/save/switchRefusalText";
 import type { ExternalChange } from "@/ipc/generated/ExternalChange";
 import { LinkResolver } from "@/editor/linkResolver";
 import { linkExtensions } from "@/editor/links";
-import { parseLinkInner, refreshLinks } from "@/editor/linkState";
+import { linkKey, parseLinkInner, refreshLinks } from "@/editor/linkState";
+import type { LinkResolution } from "@/ipc/generated/LinkResolution";
 import { definitionsField } from "@/editor/linkDefinitions";
 import { fieldRow } from "@/fields/completion";
 import { fieldMarks } from "@/fields/marks";
@@ -980,13 +981,31 @@ const embeds: EmbedHost | null = getActivePinia()
       resized: () => view?.requestMeasure(),
     }
   : null;
+const MAX_LINK_TARGETS = 1000;
+/** The split preview asks for its files one by one: those of one turn go in one `resolve_links` call, else a note
+ * with 200 files it does not find sends 200 at every index change (#452). */
+let asking: { source: string; targets: string[]; answers: Promise<Map<string, LinkResolution>> } | null = null;
+function resolveTogether(source: string, target: string): Promise<LinkResolution | undefined> {
+  // A full call begins another: the backend answers the first 1,000 targets only (`MAX_LINK_TARGETS`).
+  if (asking?.source !== source || asking.targets.length >= MAX_LINK_TARGETS) {
+    const targets: string[] = [];
+    const answers = Promise.resolve().then(async () => {
+      if (asking?.targets === targets) asking = null;
+      return new Map((await resolver.resolve(source, targets)).map((a) => [linkKey(a.target), a]));
+    });
+    asking = { source, targets, answers };
+  }
+  asking.targets.push(target);
+  return asking.answers.then((answers) => answers.get(linkKey(target)));
+}
 const previewEmbeds: PreviewEmbeds | undefined = embeds
   ? {
       host: embeds,
       resolve: async (target) => {
         const source = buffer?.path;
-        const [answer] = source ? await resolver.resolve(source, [target]) : [];
-        return answer?.path ?? null;
+        const answer = source ? await resolveTogether(source, target) : undefined;
+        // Before the index is ready the answer knows notes only (`via: "tree"`): no file is not yet an answer.
+        return answer?.path ?? (answer && answer.via !== "tree" ? null : undefined);
       },
     }
   : undefined;
@@ -997,6 +1016,9 @@ if (embeds) {
     () => view?.dispatch({ effects: refreshEmbeds.of(null) }),
   );
 }
+/** For the split preview: it asks again about the files it has not found. */
+const indexRevision = ref(0);
+let indexReady = false;
 let unlistenIndexChanged: (() => void) | null = null;
 let unlistenIndexStatus: (() => void) | null = null;
 let typesReady = false;
@@ -1299,6 +1321,7 @@ onMounted(() => {
       embeds?.store.asked.clear(); // a file may have been freed or fetched since it was asked about
       view?.dispatch({ effects: refreshLinks.of(null) });
       void types.refresh();
+      indexRevision.value += 1;
     })
     .then((unlisten) => {
       if (view) unlistenIndexChanged = unlisten;
@@ -1312,6 +1335,14 @@ onMounted(() => {
       if (status.state.kind === "ready") queries.indexReady();
       if (status.state.kind === "ready" && !typesReady) void types.refresh();
       typesReady = status.state.kind === "ready";
+      // What was answered before the index was ready is asked again once.
+      const ready = status.state.kind === "ready";
+      if (ready && !indexReady) {
+        resolver.invalidate();
+        view?.dispatch({ effects: refreshLinks.of(null) });
+        indexRevision.value += 1;
+      }
+      indexReady = ready;
     })
     .then((unlisten) => {
       if (view) unlistenIndexStatus = unlisten;
@@ -1539,6 +1570,7 @@ function replay(tr: Transaction, target: EditorView): void {
   target.dispatch({
     changes: tr.changes,
     selection: tr.newSelection,
+    scrollIntoView: tr.scrollIntoView,
     annotations: [
       Transaction.addToHistory.of(tr.annotation(Transaction.addToHistory) ?? true),
       fromDisk.of(tr.annotation(fromDisk) ?? false),
@@ -1797,6 +1829,7 @@ defineExpose({
       :inert="underCompare"
       :source="previewSource"
       :embeds="previewEmbeds"
+      :revision="indexRevision"
       :place="previewPlace"
       :links="followHostForEditor"
       @wikilink-click="(t) => followHostForEditor.follow({ kind: 'wiki', target: t, isEmbed: false })"

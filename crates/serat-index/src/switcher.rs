@@ -34,6 +34,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use crate::in_use::Lease;
+use crate::schema;
 use rusqlite::{Connection, OpenFlags};
 use serat_core::IndexError;
 
@@ -162,12 +163,6 @@ pub struct Corpus {
     not_readable: Vec<String>,
 }
 
-fn sqlite(e: &rusqlite::Error) -> IndexError {
-    IndexError::Sqlite {
-        message: e.to_string(),
-    }
-}
-
 fn stem_range(path: &str) -> (u32, u32) {
     let name_start = path.rfind('/').map_or(0, |i| i + 1);
     let name = &path[name_start..];
@@ -280,9 +275,9 @@ impl Corpus {
             db_path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
-        .map_err(|e| sqlite(&e))?;
+        .map_err(schema::sqlite)?;
         conn.execute_batch("PRAGMA query_only = ON; PRAGMA busy_timeout = 5000;")
-            .map_err(|e| sqlite(&e))?;
+            .map_err(schema::sqlite)?;
         Self::from_connection(&conn)
     }
 
@@ -292,7 +287,7 @@ impl Corpus {
     ///
     /// [`IndexError::Sqlite`] if a read fails.
     pub fn from_connection(conn: &Connection) -> Result<Self, IndexError> {
-        let e = |e: rusqlite::Error| sqlite(&e);
+        let e = schema::sqlite;
         // Notes in path order, so the corpus is deterministic and ids can be binary-searched.
         let mut rows: Vec<(i64, String, Option<String>, i64, bool)> = Vec::new();
         {
