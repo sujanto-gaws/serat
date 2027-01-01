@@ -48,6 +48,15 @@ Non-Markdown files are listed exactly like notes, with a format-specific glyph (
 - **Drag**: dragging a tree row onto the editor inserts the same link form at the drop point. A drop target line (2px `accent-interactive`) shows the insertion point in the prose while dragging.
 - Feedback: a brief inline confirmation is unnecessary — the inserted link appearing in the editor *is* the confirmation (writing guidance: don't narrate what the user can already see happen).
 
+### A file that cannot be linked (#436; FR-EDT-03, NFR-USE-01, FR-VLT-08)
+
+The words and the reasons are in `editor.md`, *A link that cannot be written*. The row in the tree looks as any other: nothing is wrong with the file.
+
+- **The menu item and the palette.** `Insert link` is greyed, as below, with `Cannot be linked: ` and the reason: `Cannot be linked: # in the name`. It has no full stop, like the other reasons. Where there is no note to insert into, or the note is covered, that reason is given instead.
+- **The chord** writes nothing, keeps focus in the tree and puts the strip line of `editor.md` on the status strip.
+- **A dragged row** drops nothing and gives the same line.
+- **Greyed only when it is already certain:** when no form of the link passes on the name and path alone, with nothing asked of the index. Where only the index can tell (a second file of the same name makes the path needed, and a folder in the path cannot be written), the item is enabled, and choosing it writes nothing and gives the strip line.
+
 ### Why a menu item is greyed (#427; NFR-USE-01, FR-NAV-06)
 
 A tooltip and an accessible description are not enough. The menu is opened and walked by keyboard, where no tooltip appears, so `↵` on a greyed item does nothing and says nothing.
