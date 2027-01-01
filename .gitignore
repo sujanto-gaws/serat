@@ -11,6 +11,7 @@ node_modules/
 /bench/out/
 /serat-cold-start.json
 /serat-cold-start.part
+/serat-gate-run*.json
 /bench/.out/
 
 # OS / editor

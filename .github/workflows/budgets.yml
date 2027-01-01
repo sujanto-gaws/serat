@@ -39,6 +39,16 @@ on:
         description: "Report only, gates nothing: the split of S_shell and S_settle on Linux (task #219)"
         type: boolean
         default: false
+      # Task #477. Report only: adds the owner-gate-run job, the hosted test of
+      # bench/budget/owner-gate-run.ps1. The other jobs run as on any dispatch.
+      owner_gate_run:
+        description: "Report only, gates nothing: try the owner's gate-run script on hosted Windows (task #477)"
+        type: boolean
+        default: false
+      owner_gate_sample:
+        description: "With owner_gate_run: very few samples, to see only that the script works"
+        type: boolean
+        default: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -1016,6 +1026,46 @@ jobs:
           name: prf01-split-linux
           path: serat-cold-start.json
           if-no-files-found: error
+
+  # REPORT ONLY (task #477, NFR-PRF-08, ADR-0019). A test of the script the owner runs on
+  # the reference computer, not a budget run: a hosted runner has no gate figure. It is not
+  # in `budgets-gate`. It runs the script under Windows PowerShell 5.1, as the owner will,
+  # then a second time to see that finished parts are skipped. Red means the script stopped
+  # or left a part unmeasured, not that a limit was missed.
+  owner-gate-run:
+    name: "owner gate-run script on hosted Windows (report only, by hand)"
+    if: ${{ inputs.owner_gate_run }}
+    runs-on: windows-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.92
+      - uses: Swatinem/rust-cache@v2
+      - name: Run the script
+        shell: powershell
+        env:
+          SAMPLE: ${{ inputs.owner_gate_sample }}
+        run: |
+          $extra = @('-Rehearsal')
+          if ($env:SAMPLE -eq 'true') { $extra += '-Sample' }
+          powershell -NoProfile -ExecutionPolicy Bypass -File bench\budget\owner-gate-run.ps1 -Commit $env:GITHUB_SHA @extra
+          exit $LASTEXITCODE
+      - name: Run it again, which should find nothing left to do
+        shell: powershell
+        env:
+          SAMPLE: ${{ inputs.owner_gate_sample }}
+        run: |
+          $extra = @('-Rehearsal')
+          if ($env:SAMPLE -eq 'true') { $extra += '-Sample' }
+          powershell -NoProfile -ExecutionPolicy Bypass -File bench\budget\owner-gate-run.ps1 -Commit $env:GITHUB_SHA @extra
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: owner-gate-run
+          path: serat-gate-run.json
+          if-no-files-found: ignore
+
 
   # A job skipped because a `needs` failed (build-app failing skips the three
   # app-driving jobs) is reported as skipped, and branch protection treats a skipped
