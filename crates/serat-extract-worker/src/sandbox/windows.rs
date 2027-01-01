@@ -42,15 +42,27 @@ fn apply_mode(set: impl Fn(u32) -> u32) -> Result<(), Unconfined> {
 }
 
 pub(super) fn confirm() -> Result<(), Unconfined> {
+    confirm_with(set_error_mode, in_container)
+}
+
+/// [`confirm`] over the setter and the container check it is given.
+fn confirm_with(
+    set: impl Fn(u32) -> u32,
+    contained: impl FnOnce() -> Result<bool, Unconfined>,
+) -> Result<(), Unconfined> {
     // First, so that it holds for everything after it.
-    apply_mode(set_error_mode)?;
+    apply_mode(set)?;
+    contained()?.then_some(()).ok_or(Unconfined)
+}
+
+/// Whether this process is in an AppContainer that has no network capability.
+fn in_container() -> Result<bool, Unconfined> {
     let me = Process::open(std::process::id(), ProcessAccess::QueryLimited);
     let me = me.map_err(|_| Unconfined)?;
-    let contained = me.is_app_container().map_err(|_| Unconfined)?
+    Ok(me.is_app_container().map_err(|_| Unconfined)?
         && NETWORK
             .iter()
-            .all(|name| matches!(me.has_capability(name), Ok(false)));
-    contained.then_some(()).ok_or(Unconfined)
+            .all(|name| matches!(me.has_capability(name), Ok(false))))
 }
 
 #[cfg(test)]
@@ -70,6 +82,17 @@ mod tests {
             });
             assert_eq!(got.is_ok(), applied, "read back {read_back:#x}");
             assert_eq!(*asked.borrow(), [NO_DUMPS, NO_DUMPS]);
+        }
+    }
+
+    /// Being in a container does not make up for a mode that does not hold.
+    #[test]
+    fn a_contained_worker_is_refused_without_the_mode() {
+        for (read_back, contained, confirmed) in
+            [(0x0, true, false), (0x3, false, false), (0x3, true, true)]
+        {
+            let got = confirm_with(|_| read_back, || Ok(contained));
+            assert_eq!(got.is_ok(), confirmed, "{read_back:#x}, {contained}");
         }
     }
 

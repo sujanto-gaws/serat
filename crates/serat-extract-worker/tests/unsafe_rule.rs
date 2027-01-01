@@ -54,6 +54,21 @@ fn members() -> Vec<String> {
         })
         .collect();
     assert!(members.len() >= 10, "{members:?}");
+    // A path dependency that is no member (under `exclude`) would escape every check here.
+    for dependency in metadata["packages"]
+        .as_array()
+        .expect("packages")
+        .iter()
+        .flat_map(|package| package["dependencies"].as_array().expect("dependencies"))
+    {
+        if let Some(path) = dependency["path"].as_str() {
+            let folder = Path::new(path)
+                .strip_prefix(workspace)
+                .expect("below the root");
+            let folder = folder.to_str().expect("UTF-8").replace('\\', "/");
+            assert!(members.contains(&folder), "{folder} is no member");
+        }
+    }
     members
 }
 
@@ -106,13 +121,22 @@ fn only_the_worker_has_its_own_lints_and_they_differ_in_the_exception_alone() {
     }
 }
 
-fn sources(dir: &Path, found: &mut Vec<PathBuf>) {
+fn sources(member: &Path, found: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(member).unwrap_or_else(|e| panic!("{}: {e}", member.display())) {
+        let path = entry.expect("an entry").path();
+        if path.is_dir() && path.file_name().is_some_and(|name| name != "target") {
+            below(&path, found);
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            found.push(path);
+        }
+    }
+}
+
+fn below(dir: &Path, found: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
         let path = entry.expect("an entry").path();
         if path.is_dir() {
-            if path.file_name().is_some_and(|name| name != "target") {
-                sources(&path, found);
-            }
+            below(&path, found);
         } else if path.extension().is_some_and(|ext| ext == "rs") {
             found.push(path);
         }
@@ -156,7 +180,14 @@ fn the_lint_is_lifted_in_one_place() {
     // A compiler flag would lift it with no attribute at all.
     for config in [".cargo/config.toml", ".cargo/config"] {
         let path = root().join(config);
-        assert!(!path.exists() || !read(&path).contains(LINT), "{config}");
+        let text = if path.exists() {
+            read(&path)
+        } else {
+            String::new()
+        };
+        // `--cap-lints` switches the lint off without naming it.
+        assert!(!text.contains(LINT), "{config}");
+        assert!(!text.contains("rustflags"), "{config}");
     }
 }
 
@@ -175,13 +206,47 @@ fn the_exception_is_one_block_with_the_one_call() {
         "the attribute is not on the function with the one call"
     );
 
-    let mut files = Vec::new();
-    sources(&root().join(WORKER), &mut files);
-    let all: String = files.iter().map(|file| code(file)).collect();
-    assert_eq!(all.matches(&format!("{word}{{")).count(), 1);
-    for other in ["fn", "impl", "extern", "trait", "("] {
-        assert!(!all.contains(&format!("{word}{other}")), "{word} {other}");
+    // Every member and not the worker alone: a macro exported by another crate brings its
+    // block into the worker, and the compiler's lint passes it, `forbid` too.
+    let mut blocks = Vec::new();
+    for member in members() {
+        let mut files = Vec::new();
+        sources(&root().join(&member), &mut files);
+        for file in files {
+            let code = code(&file);
+            let name = file
+                .strip_prefix(root())
+                .expect("under the root")
+                .to_owned();
+            for other in ["{", "fn", "impl", "extern", "trait", "("] {
+                let found = code.matches(&format!("{word}{other}")).count();
+                blocks.extend(std::iter::repeat_n(name.clone(), found));
+            }
+        }
     }
+    // The second is a line of text that a test searches for.
+    blocks.retain(|file| file != Path::new("crates/serat-app/tests/no_network.rs"));
+    assert_eq!(blocks, [PathBuf::from(EXCEPTION)]);
+
+    // The worker takes in no code that is not read above.
+    let mut files = Vec::new();
+    sources(&root().join(WORKER).join("src"), &mut files);
+    let all: String = files.iter().map(|file| code(file)).collect();
+    let mut taken: Vec<&str> = all
+        .split("#[path=\"")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .collect();
+    taken.sort_unstable();
+    assert_eq!(
+        taken,
+        [
+            "../../../contracts/extractor.rs",
+            "../../serat-extract/src/versions.rs",
+            "spike/protocol.rs"
+        ]
+    );
+    assert!(!all.contains("include!("), "code from a file not read here");
 }
 
 /// `deny` in the library can be lifted again by whoever writes it; `forbid` cannot.
