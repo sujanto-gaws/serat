@@ -316,6 +316,11 @@ fn build_waiting(
         confirm,
     } = build;
     let path = index_path(index_dir);
+    // Gone since the question: the folder may have gone with it, and `.serat/` made in
+    // the one in its place would pass for the vault's (#399).
+    if !index_dir.is_dir() {
+        confirm()?;
+    }
     crate::lock::create_index_dir(index_dir)?;
 
     #[cfg(any(test, feature = "test-hooks"))]
@@ -547,9 +552,11 @@ fn index_one(
                 };
                 (op, Duration::ZERO)
             }
-            Err(err @ VaultError::VaultFolder { .. }) => {
+            // The folder's own sentence, as the question's answer has it (#455): the
+            // file that happened to be read says nothing to the user.
+            Err(VaultError::VaultFolder { problem, .. }) => {
                 return Err(Unindexed::Lost(IndexError::Vault {
-                    message: err.to_string(),
+                    message: problem.to_string(),
                 }));
             }
             Err(_) => return Err(Unindexed::Skip),
@@ -843,7 +850,6 @@ mod tests {
         }
     }
 
-    /// Task #455: the folder goes while the notes are read.
     /// Thirty notes and a binary after them. Every read past the tenth is refused by
     /// the disk, if `refusing`.
     struct Failing {
@@ -988,6 +994,7 @@ mod tests {
         }
     }
 
+    /// Task #455: the folder goes while the notes are read.
     #[test]
     fn a_folder_lost_while_the_notes_are_read_ends_the_build() {
         use crate::external::support::LineParser;
@@ -1032,8 +1039,28 @@ mod tests {
             &dir.path().join("index"),
         )
         .expect_err("not ready without its notes");
-        assert!(matches!(error, IndexError::Vault { .. }), "{error:?}");
+        let sentence = serat_core::FolderProblem::NotRecognised.to_string();
+        let is_the_sentence = |error: &IndexError| matches!(error, IndexError::Vault { message } if *message == sentence);
+        assert!(is_the_sentence(&error), "{error:?}");
         assert_eq!(source.reads.load(Ordering::SeqCst), 11);
+
+        // In use, where the old index is gone and no handle is left to say more.
+        let index = dir.path().join("in-use");
+        rebuild(&Empty, &Plain, dir.path(), &index).expect("an index to replace");
+        let handle = crate::IndexHandle::open(&index).expect("open");
+        let source = Lost {
+            reads: AtomicUsize::new(0),
+        };
+        let asks = crate::OpenAsks {
+            confirm: &|| Ok(()),
+            closing: &|| false,
+        };
+        let failed = handle
+            .rebuild_in_place(&|| {}, &source, &LineParser::default(), dir.path(), &asks)
+            .map(|_| ())
+            .expect_err("not ready without its notes");
+        assert!(failed.kept.is_none(), "the old index is gone");
+        assert!(is_the_sentence(&failed.error), "{:?}", failed.error);
     }
 
     #[test]
