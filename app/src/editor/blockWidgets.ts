@@ -40,6 +40,7 @@ import { hasResolutionEffect, innerOfLinkNode, linkKey, parseLinkInner, resoluti
 import { linkNodeAt } from "@/editor/links";
 import { ignoresLink } from "@/editor/follow";
 import { definedIn, definitionsField } from "@/editor/linkDefinitions";
+import { releaseTable, tableWindows, windowTable, WINDOW_AFTER_ROWS, type TableMemory } from "@/editor/tableWindow";
 import { appendInline } from "@/editor/widgetInline";
 import {
   calloutFences,
@@ -127,6 +128,8 @@ export function readTableModel(doc: Text, tableNode: SyntaxNode): TableModel {
 class TableWidget extends WidgetType {
   /** The labels in the cells that the note defines. */
   private readonly defined: ReadonlySet<string>;
+  /** A windowed table's column widths and measured row heights. */
+  private readonly memory: TableMemory = { heights: new Map() };
 
   constructor(
     private readonly model: TableModel,
@@ -140,32 +143,44 @@ class TableWidget extends WidgetType {
     return sameLabels(this.defined, other.defined) && JSON.stringify(this.model) === JSON.stringify(other.model);
   }
 
+  /** Only the rows near the view are drawn (`tableWindow.ts`). */
+  private get windowed(): boolean {
+    return this.model.rows.length > WINDOW_AFTER_ROWS;
+  }
+
+  get estimatedHeight(): number {
+    return this.windowed ? (this.model.rows.length + 1) * 30 : -1;
+  }
+
+  private row(tag: "th" | "td", cells: readonly string[], view: EditorView | undefined, root: HTMLElement): HTMLTableRowElement {
+    const tr = document.createElement("tr");
+    for (const cell of cells) {
+      const made = document.createElement(tag);
+      appendInline(made, cell, view, root, { cell: true, defined: this.defined });
+      tr.appendChild(made);
+    }
+    return tr;
+  }
+
   toDOM(view?: EditorView): HTMLElement {
     const table = document.createElement("table");
     table.className = "serat-table-widget";
     if (this.model.header.length > 0) {
       const thead = document.createElement("thead");
-      const tr = document.createElement("tr");
-      for (const cell of this.model.header) {
-        const th = document.createElement("th");
-        appendInline(th, cell, view, table, { cell: true, defined: this.defined });
-        tr.appendChild(th);
-      }
-      thead.appendChild(tr);
+      thead.appendChild(this.row("th", this.model.header, view, table));
       table.appendChild(thead);
     }
-    const tbody = document.createElement("tbody");
-    for (const row of this.model.rows) {
-      const tr = document.createElement("tr");
-      for (const cell of row) {
-        const td = document.createElement("td");
-        appendInline(td, cell, view, table, { cell: true, defined: this.defined });
-        tr.appendChild(td);
-      }
-      tbody.appendChild(tr);
+    const tbody = table.appendChild(document.createElement("tbody"));
+    if (view && this.windowed) {
+      windowTable(view, table, { rows: this.model.rows, build: (cells, root) => this.row("td", cells, view, root) }, this.memory);
+    } else {
+      for (const row of this.model.rows) tbody.appendChild(this.row("td", row, view, table));
     }
-    table.appendChild(tbody);
     return table;
+  }
+
+  destroy(dom: HTMLElement): void {
+    releaseTable(dom);
   }
 
   ignoreEvent(event: Event): boolean {
@@ -1091,6 +1106,9 @@ const widgetTheme = EditorView.baseTheme({
     textAlign: "left",
   },
   ".serat-table-widget th": { fontWeight: "600" },
+  // A windowed table: its columns are held, so a longer word breaks inside its own (`tableWindow.ts`).
+  ".serat-table-widget[aria-rowcount] :is(th, td)": { overflowWrap: "anywhere" },
+  ".serat-table-widget .serat-table-spacer > td": { padding: "0", border: "0" },
   ".serat-embed-widget": { maxWidth: "100%", verticalAlign: "middle" },
   ".serat-callout": {
     borderLeft: "3px solid var(--serat-accent-interactive)",
@@ -1160,5 +1178,5 @@ const isFolded = calloutFolded.of((state, from) => {
 export function blockWidgetsExtension(): Extension {
   // `Prec.high`: an inline embed widget must win over the reveal plugin's hidden `![[`, which starts at the
   // same position and would otherwise swallow the whole widget.
-  return [resolutionsField, calloutFoldField, definitionsField, Prec.high(blockWidgetsField), widgetTheme, embedProbePlugin, isFolded, ...queryBlockExtension()];
+  return [resolutionsField, calloutFoldField, definitionsField, Prec.high(blockWidgetsField), widgetTheme, tableWindows, embedProbePlugin, isFolded, ...queryBlockExtension()];
 }

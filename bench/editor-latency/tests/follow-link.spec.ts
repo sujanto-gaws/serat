@@ -301,3 +301,127 @@ test("a link labelled with an address is drawn and opens its destination", async
     await expect.poll(async () => (await page.evaluate(() => (window as any).__opened as string[])).at(-1)).toBe(`https://dest.example/${address}`);
   }
 });
+
+// Task #458 (editor.md, "Large tables"; NFR-PRF-02, NFR-USE-01): jsdom lays nothing out, so which rows stand in
+// view, the held columns and the reader's place are only seen here.
+test.describe("large tables", () => {
+  /** Every seventh row wraps over several lines, and the longest cell is near the end: estimates are wrong. */
+  const rows = (count: number) =>
+    Array.from({ length: count }, (_, i) =>
+      i === count - 5
+        ? `| r${i} | ${"the longest cell of all ".repeat(8)} | [[Target]] |`
+        : `| r${i} | ${i % 7 === 3 ? "words that wrap ".repeat(6) : `**b${i}**`} | [[Target\\|n${i}]] |`,
+    );
+
+  async function show(page: Page, count: number): Promise<Locator> {
+    await page.evaluate((note) => {
+      const view = (document.querySelector(".cm-editor-host")!.shadowRoot!.querySelector(".cm-content") as any).cmTile.root.view;
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: note }, selection: { anchor: 0 }, scrollIntoView: true });
+    }, ["above", "", "| a | b | c |", "|---|---|---|", ...rows(count), "", "below", "", ...Array.from({ length: 40 }, (_, i) => `after ${i}\n`)].join("\n"));
+    const table = page.locator("table.serat-table-widget");
+    await expect(table.locator("tbody tr:not(.serat-table-spacer) td").first()).toBeAttached();
+    return table;
+  }
+
+  /** Scrolls by `by` and, two frames later, says where each drawn row and column stands. */
+  const scroll = (page: Page, by: number) =>
+    page.evaluate(async (by) => {
+      const root = document.querySelector(".cm-editor-host")!.shadowRoot!;
+      const scroller = root.querySelector(".cm-scroller")!;
+      const read = () => {
+        const edge = scroller.getBoundingClientRect();
+        const table = root.querySelector("table.serat-table-widget");
+        const drawn = [...(table?.querySelectorAll("tbody tr[aria-rowindex]") ?? [])].map((tr) => {
+          const box = tr.getBoundingClientRect();
+          return { row: Number(tr.getAttribute("aria-rowindex")), top: box.top - edge.top, bottom: box.bottom - edge.top };
+        });
+        const columns = [...(table?.querySelectorAll("thead th") ?? [])].map((th) => th.getBoundingClientRect().left + "+" + th.getBoundingClientRect().width);
+        const lines = [...root.querySelectorAll(".cm-line")].map((line) => ({ text: line.textContent!, top: line.getBoundingClientRect().top - edge.top }));
+        return { drawn, lines: lines.filter((l) => l.text !== ""), columns: columns.join(" "), height: edge.height, at: scroller.scrollTop };
+      };
+      const before = read();
+      scroller.scrollTop += by;
+      const asked = scroller.scrollTop - before.at;
+      for (let i = 0; i < 3; i += 1) await new Promise((r) => requestAnimationFrame(r));
+      return { before, after: read(), asked };
+    }, by);
+
+  for (const from of ["start", "end"] as const) {
+    // From the end, the rows above have never been drawn: every height there is an estimate.
+    test(`only the rows near the view are drawn, and from the ${from} scrolling moves neither a column nor the place read`, async ({ page }) => {
+      const table = await show(page, 500);
+      await expect(table).toHaveAttribute("aria-rowcount", "501");
+      const by = from === "start" ? 300 : -300;
+      if (from === "end") await scroll(page, 1e7);
+      const columns = (await scroll(page, 0)).after.columns;
+      let seen = 0;
+      // Every step is smaller than the view.
+      for (let step = 0; step < 200; step += 1) {
+        const { before, after, asked } = await scroll(page, by);
+        expect(after.drawn.length).toBeLessThan(60);
+        if (after.columns) expect(columns === "" || after.columns === columns).toBe(true);
+        const inView = after.drawn.filter((r) => r.bottom > 0 && r.top < after.height);
+        // No blank where rows belong.
+        if (inView.length) expect(inView.every((r, i) => i === 0 || r.row === inView[i - 1]!.row + 1)).toBe(true);
+        // A row in view before and after moved by what was scrolled and nothing else.
+        const stayed = before.drawn.find((r) => r.top >= 0 && r.top < before.height && after.drawn.some((a) => a.row === r.row));
+        if (stayed) {
+          seen += 1;
+          expect(Math.abs(after.drawn.find((a) => a.row === stayed.row)!.top - (stayed.top - asked))).toBeLessThan(2);
+        }
+        // So did a line of text below the table, where one was being read.
+        const line = before.lines.find((l) => l.text.startsWith("after ") && l.top >= 0 && l.top < before.height - 300);
+        const now = line && after.lines.find((l) => l.text === line.text);
+        if (line && now) expect(Math.abs(now.top - (line.top - asked))).toBeLessThan(2);
+        const last = after.drawn.find((r) => r.row === (from === "start" ? 501 : 2));
+        if (asked === 0 || (last && last.top >= 0 && last.bottom <= after.height)) break;
+      }
+      await expect(table.locator(`tr[aria-rowindex="${from === "start" ? 501 : 2}"]`)).toBeVisible();
+      expect(seen).toBeGreaterThan(20);
+    });
+  }
+
+  test("a jump shows the rows there, and a table of 100 rows is drawn whole", async ({ page }) => {
+    await show(page, 500);
+    const { after } = await scroll(page, 9000);
+    expect(after.drawn.some((r) => r.top >= 0 && r.top < after.height)).toBe(true);
+    const whole = await show(page, 100);
+    await expect(whole.locator("tbody tr")).toHaveCount(100);
+    await expect((await show(page, 101)).locator(".serat-table-spacer")).not.toHaveCount(0);
+  });
+
+  test("the columns are taken again when the editor's width changes, and then held", async ({ page }) => {
+    await show(page, 500);
+    const wide = (await scroll(page, 0)).after.columns;
+    await page.setViewportSize({ width: 700, height: 700 });
+    await expect.poll(async () => (await scroll(page, 0)).after.columns).not.toBe(wide);
+    const narrow = (await scroll(page, 0)).after.columns;
+    for (const by of [400, 4000, 400]) expect((await scroll(page, by)).after.columns).toBe(narrow);
+  });
+
+  test("the row with the focus stays drawn, and Tab goes on through the table", async ({ page }) => {
+    const table = await show(page, 500);
+    await table.locator('tr[aria-rowindex="4"] a').focus();
+    await scroll(page, 5000);
+    await expect(table.locator('tr[aria-rowindex="4"] a')).toBeFocused();
+    for (let i = 5; i <= 60; i += 1) {
+      await page.keyboard.press("Tab");
+      await expect(table.locator(`tr[aria-rowindex="${i}"] a`)).toBeFocused();
+    }
+  });
+
+  test("keys typed above the table leave its rows alone", async ({ page }) => {
+    const table = await show(page, 500);
+    await page.evaluate(() => {
+      const t = document.querySelector(".cm-editor-host")!.shadowRoot!.querySelector("table.serat-table-widget")!;
+      (window as any).__changes = 0;
+      new MutationObserver((list) => ((window as any).__changes += list.length)).observe(t, { subtree: true, childList: true, attributes: true, characterData: true });
+    });
+    await page.locator(".cm-line", { hasText: "above" }).click();
+    await page.keyboard.type("typed text");
+    await page.waitForTimeout(200);
+    await expect(page.locator(".cm-line", { hasText: "typed text" })).toBeVisible();
+    expect(await page.evaluate(() => (window as any).__changes)).toBe(0);
+    await expect(table.locator("tbody tr[aria-rowindex]").first()).toBeAttached();
+  });
+});
