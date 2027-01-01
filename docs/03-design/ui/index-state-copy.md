@@ -162,7 +162,7 @@ Serves: FR-NAV-02, FR-VLT-04, NFR-USE-01, NFR-USE-02, NFR-REL-01. Behaviour: arc
 | No `not saved` line stands, cause `disk_full` or `read_only` | `This does not harm the notes Serat has saved. Saving may fail too: if the status bar says a note is not saved, deal with that first.` |
 | A `not saved` line stands (#374), whatever the cause | In `text-primary`, placed above item 2, after the `accent-error` dot of the strip's `not saved` line (`aria-hidden`): `A note is not saved. See to that first, in the status bar, and do not close Serat before it is saved.` No line about the saved notes is added |
 
-A `not saved` line here is any line on the strip that says text is not saved and can still be: a failed save, `Not saved — file changed on disk`, and a note that came back without its unsaved text. `Changes lost` does not count: nothing is left to save, and the saved notes are still safe.
+A `not saved` line here is any line on the strip that says text is not saved and can still be: a failed save, `Not saved — file changed on disk`, a refused vault switch, and a note that came back without its unsaved text. `Changes lost` does not count: nothing is left to save, and the saved notes are still safe.
 
 The panel follows the strip while it is open: the `not saved` line coming or going changes this line, and a new cause changes item 3.
 
