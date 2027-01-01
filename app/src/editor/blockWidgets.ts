@@ -38,7 +38,7 @@ import type { SyntaxNode } from "@lezer/common";
 
 import { assetUrl, isImagePath, isImageTarget } from "@/editor/assetUrl";
 export { isImageTarget };
-import { addressesField, hasResolutionEffect, innerOfLinkNode, linkKey, parseLinkInner, resolutionsField } from "@/editor/linkState";
+import { addressesField, hasResolutionEffect, innerOfLinkNode, linkKey, parseLinkInner, picturePath, resolutionsField } from "@/editor/linkState";
 import { canName, fileName, markText, outsideMarkText, pictureAddress } from "@/editor/pictureAddress";
 import { inTableOrCallout, readPicture } from "@/editor/pictureNode";
 import { linkNodeAt } from "@/editor/links";
@@ -757,9 +757,8 @@ function pictureDecoration(state: EditorState, node: SyntaxNode): BlockDecoratio
   if (outside !== "vault") return place(new PictureTextWidget(outsideMarkText(outside, shown), true, source));
   const notLoaded = (): BlockDecoration => place(new ImageEmbedWidget(shown, null, null, null, source));
   if (!canName(address)) return notLoaded();
-  const answer = state.field(addressesField, false)?.get(address);
-  if (!answer) return place(new PictureTextWidget(alt, false, source));
-  const path = answer.path;
+  const path = picturePath(state.field(addressesField, false)?.get(address));
+  if (path === undefined) return place(new PictureTextWidget(alt, false, source));
   if (path === null || !isImagePath(path)) return notLoaded();
   return place(new ImageEmbedWidget(alt || fileName(path), path, null, state.facet(embedHost), source, shown));
 }

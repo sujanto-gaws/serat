@@ -54,7 +54,7 @@ import type { NotSavedCause } from "@/save/switchRefusalText";
 import type { ExternalChange } from "@/ipc/generated/ExternalChange";
 import { LinkResolver } from "@/editor/linkResolver";
 import { linkExtensions } from "@/editor/links";
-import { linkKey, parseLinkInner, refreshLinks } from "@/editor/linkState";
+import { linkKey, parseLinkInner, refreshLinks, picturePath } from "@/editor/linkState";
 import type { LinkResolution } from "@/ipc/generated/LinkResolution";
 import { followExtensions, installDoubleClickGuard, linkAt, setArrival, type FollowHost, type LinkRef } from "@/editor/follow";
 import { focusQueryResult, queryHost, type QueryHost } from "@/editor/queryBlock";
@@ -1003,9 +1003,6 @@ function thisTurn(source: string): Turn {
   });
   return (asking = { source, targets, addresses, answers });
 }
-/** No answer is not yet an answer; one with no path says, before the index is ready too, that none is shown
- * (editor.md, "Pictures"). */
-const pathOf = (answer: LinkResolution | undefined): string | null | undefined => answer && answer.path;
 const previewEmbeds: PreviewEmbeds | undefined = embeds
   ? {
       host: embeds,
@@ -1014,14 +1011,14 @@ const previewEmbeds: PreviewEmbeds | undefined = embeds
         if (!source) return undefined;
         const turn = thisTurn(source);
         turn.targets.push(target);
-        return pathOf((await turn.answers).links.get(linkKey(target)));
+        return picturePath((await turn.answers).links.get(linkKey(target)));
       },
       picture: async (address) => {
         const source = buffer?.path;
         if (!source) return undefined;
         const turn = thisTurn(source);
         turn.addresses.push(address);
-        return pathOf((await turn.answers).pictures.get(address));
+        return picturePath((await turn.answers).pictures.get(address));
       },
     }
   : undefined;
