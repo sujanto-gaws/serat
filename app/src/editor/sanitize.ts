@@ -303,7 +303,10 @@ function applyTrustedMarkers(root: ParentNode, nonce: string): void {
     if (!title.startsWith(embed)) continue;
     span.removeAttribute("title");
     try {
-      span.setAttribute("data-embed-placeholder", decodeURIComponent(title.slice(embed.length)));
+      // The target is encoded, so the only `:` left stands before an image's width.
+      const [target, width] = title.slice(embed.length).split(":");
+      span.setAttribute("data-embed-placeholder", decodeURIComponent(target!));
+      if (width && /^\d+$/.test(width)) span.setAttribute("data-embed-width", width);
     } catch {
       /* leave unmarked */
     }

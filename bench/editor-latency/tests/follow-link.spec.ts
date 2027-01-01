@@ -16,7 +16,7 @@ const HOME = [
   "# Home", "",
   "to [[Target#Risks]] and [[Target]] end", "",
   "to [[Nobody]] here", "",
-  "| a | b |", "|---|---|", "| [[Target#^abc]] | plain |", "| [[Target\\|the alias]] | two |", "",
+  "| a | b |", "|---|---|", "| [[Target#^abc]] | plain |", "| [[Target\\|the alias]] | two |", "| **bold** *it* ~~gone~~ ==hi== `code` | three |", "",
   "> [!note] Title [[Target]]", "> body [[Target#Risks]] here", "",
   "see [site](https://b\u00FCcher.example/a) <mailto:a@example.com> https://bare.example/x end", "",
   "| web |", "|---|", "| https://cell.example/t |", "",
@@ -34,18 +34,38 @@ function mock(files: Record<string, string>): void {
   w.__SERAT_BOOT__ = { vault: "/demo", vault_id: "v1", open: "Home.md", settings_problems: [] };
   w.__opened = [];
   let id = 0;
+  const callbacks: Record<number, (event: unknown) => void> = {};
+  const listeners: Record<string, number[]> = {};
+  w.__emit = (event: string, payload: unknown) => (listeners[event] ?? []).forEach((n) => callbacks[n]({ event, id: 0, payload }));
+  // The split preview (FR-EDT-10), with notes of the test's own (#452).
+  const split = JSON.parse(sessionStorage.getItem("split") ?? "null") as Record<string, string> | null;
+  // As `split` without the split preview: notes of the test's own in the live view.
+  Object.assign(files, split, JSON.parse(sessionStorage.getItem("notes") ?? "null") as Record<string, string> | null);
   w.__TAURI_INTERNALS__ = {
     metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
-    transformCallback: () => ++id,
+    transformCallback: (callback: (event: unknown) => void) => {
+      callbacks[++id] = callback;
+      return id;
+    },
     unregisterCallback() {},
     convertFileSrc: (file: string) => file,
     invoke: async (command: string, raw: any) => {
       const args = raw?.args ?? raw;
-      if (command === "plugin:event|listen") return ++id;
+      if (command === "plugin:event|listen") {
+        (listeners[args.event] ??= []).push(args.handler);
+        return ++id;
+      }
+      if (split && command === "get_ui_settings") return { live_preview: false, keybindings: [] };
+      if (command === "asset_info") return { path: args.path, mime: "image/png", bytes: 5, viewable: true, sidecar_path: null, local: true };
       if (command === "read_file") return { path: args.path, text: files[args.path], hash: `h${args.path}` };
       if (command === "resolve_links") {
         return args.targets.map((target: string) => {
           const note = target.split(/[#^]/)[0];
+          // Pictures are found once the index is ready; `late.png` stands for a file it has not seen yet.
+          if (note.endsWith(".png")) {
+            const known = note !== "late.png" || w.__indexed;
+            return { target, path: known ? `pics/${note}` : null, subpath_found: null, via: known ? "index" : "tree" };
+          }
           const to = note === "" ? args.source_path : files[`${note}.md`] !== undefined ? `${note}.md` : null;
           return { target, path: to, subpath_found: /[#^]/.test(target) && to ? true : null, via: "index" };
         });
@@ -274,6 +294,18 @@ test("an aliased link in a table is named by its alias and opens its note", asyn
   await expect.poll(async () => (await state(page)).note).toBe("# Target");
 });
 
+// Task #448 (FR-EDT-02): what a paragraph shows as formatted, a drawn table does too (livePreview.css).
+test("inline formatting is drawn in a table cell", async ({ page }) => {
+  const cell = page.locator("table td", { hasText: "bold" });
+  await expect(cell).toHaveText("bold it gone hi code");
+  await expect(cell.locator("strong")).toHaveCSS("font-weight", "700");
+  await expect(cell.locator("em")).toHaveCSS("font-style", "italic");
+  await expect(cell.locator("del")).toHaveCSS("text-decoration-line", "line-through");
+  const plain = await cell.evaluate((el) => getComputedStyle(el).fontFamily);
+  await expect(cell.locator("code")).not.toHaveCSS("font-family", plain);
+  await expect(cell.locator("mark")).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+});
+
 // Task #457: an address in a link's label is its text, not syntax to hide, and the link goes to its destination.
 test("a link labelled with an address is drawn and opens its destination", async ({ page }) => {
   await page.evaluate(() => {
@@ -287,5 +319,95 @@ test("a link labelled with an address is drawn and opens its destination", async
     await expect(page.locator(".cm-line", { hasText: `www.${name}.example` })).not.toContainText("dest.example");
     await label.click();
     await expect.poll(async () => (await page.evaluate(() => (window as any).__opened as string[])).at(-1)).toBe(`https://dest.example/${address}`);
+  }
+});
+
+// Task #452 (FR-EDT-10, FR-EDT-03, FR-NAV-04): pictures in the split preview. jsdom loads and scrolls nothing.
+test.describe("pictures in the split preview", () => {
+  const SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="300"/>';
+
+  async function openSplit(page: Page, notes: Record<string, string>): Promise<Locator> {
+    // The asset scheme is the app's own: here it is answered late, by the test.
+    await page.addInitScript(() => {
+      const src = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "src")!;
+      Object.defineProperty(HTMLImageElement.prototype, "src", {
+        ...src,
+        set(value: string) {
+          src.set!.call(this, value.replace("serat-asset://localhost/", "/asset/"));
+        },
+      });
+    });
+    await page.route(`${ORIGIN}/asset/**`, async (route) => {
+      await new Promise((r) => setTimeout(r, 700));
+      await route.fulfill({ contentType: "image/svg+xml", body: SVG });
+    });
+    await page.evaluate((files) => sessionStorage.setItem("split", JSON.stringify(files)), notes);
+    await page.reload();
+    const pane = page.locator(".serat-preview");
+    await expect(pane.locator("a").first()).toBeVisible();
+    return pane;
+  }
+
+  test("a heading stays in view when pictures above it arrive, without scroll anchoring", async ({ page }) => {
+    const pane = await openSplit(page, {
+      "Home.md": "# Home\n\nto [[Pictures#Risks]]\n",
+      "Pictures.md": `# Pictures\n\n![[a.png]]\n\n![[b.png]]\n\n![[c.png]]\n\n## Risks\n\n${"text\n\n".repeat(40)}`,
+    });
+    await pane.evaluate((el) => ((el as HTMLElement).style.overflowAnchor = "none")); // WebKit has none
+    await pane.locator("a", { hasText: "Pictures#Risks" }).click();
+    await expect.poll(() => pane.locator("img").evaluateAll((all) => all.filter((i) => (i as HTMLImageElement).complete && i.clientHeight === 300).length)).toBe(3);
+    await expect(pane.locator("h2", { hasText: "Risks" })).toBeInViewport();
+    // Once the person has scrolled, nothing moves the pane back.
+    await pane.hover();
+    await page.mouse.wheel(0, -2000);
+    await expect.poll(() => pane.evaluate((el) => el.scrollTop)).toBe(0);
+    await pane.locator("img").first().evaluate((img) => img.dispatchEvent(new Event("load")));
+    await page.waitForTimeout(100);
+    expect(await pane.evaluate((el) => el.scrollTop)).toBe(0);
+  });
+
+  test("a picture the index did not know yet is drawn after the index changes, with no edit", async ({ page }) => {
+    const pane = await openSplit(page, { "Home.md": "# Home\n\n[[Target]] ![[late.png]]\n" });
+    await page.waitForTimeout(300);
+    await expect(pane).toContainText("late.png");
+    await expect(pane).not.toContainText("not loaded");
+    await expect(pane.locator("img")).toHaveCount(0);
+    await page.evaluate(() => {
+      (window as any).__indexed = true;
+      (window as any).__emit("index://changed", { vault_id: "v1", seq: 1 });
+    });
+    await expect(pane.locator("img")).toHaveAttribute("src", "/asset/pics/late.png");
+  });
+
+  // A later opening with nothing changed announces only that the index is ready: no `index://changed` follows.
+  for (const view of ["split preview", "live view"] as const) {
+    test(`the index becoming ready draws a picture it did not know, in the ${view}`, async ({ page }) => {
+      const files = { "Home.md": "# Home\n\n[[Target]] ![[late.png]]\n\nlast\n" };
+      let pane = page.locator(".cm-content");
+      if (view === "split preview") pane = await openSplit(page, files);
+      else {
+        await page.route(`${ORIGIN}/asset/**`, (route) => route.fulfill({ contentType: "image/svg+xml", body: SVG }));
+        await page.addInitScript(() => {
+          const src = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "src")!;
+          Object.defineProperty(HTMLImageElement.prototype, "src", {
+            ...src,
+            set(value: string) {
+              src.set!.call(this, value.replace("serat-asset://localhost/", "/asset/"));
+            },
+          });
+        });
+        await page.evaluate((notes) => sessionStorage.setItem("notes", JSON.stringify(notes)), files);
+        await page.reload();
+      }
+      await expect(pane).toContainText(view === "live view" ? "image not loaded" : "late.png");
+      await expect(pane.locator("img:not(.cm-widgetBuffer)")).toHaveCount(0);
+      // Past the start's own redraws, which would ask again by themselves and hide a missing refresh.
+      await page.waitForTimeout(1500);
+      await page.evaluate(() => {
+        (window as any).__indexed = true;
+        (window as any).__emit("index://status", { vault_id: "v1", state: { kind: "ready", note_count: 2 } });
+      });
+      await expect(pane.locator("img:not(.cm-widgetBuffer)")).toHaveAttribute("src", "/asset/pics/late.png");
+    });
   }
 });
