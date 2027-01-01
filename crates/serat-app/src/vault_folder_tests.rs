@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 
 use crate::cli::Boot;
 use crate::ipc::{
-    ExternalChange, FlushAckArgs, IndexState, IoCause, IpcError, NoteBufferArgs, OpenVaultArgs,
-    OpeningReason, Patch, Pos, ReadFileArgs, RetryIndexArgs, SavePatchArgs, TreeMessage,
-    VaultFolderProblem,
+    CreateFolderArgs, ExternalChange, FlushAckArgs, IndexState, IoCause, IpcError, NoteBufferArgs,
+    OpenVaultArgs, OpeningReason, Patch, Pos, ReadFileArgs, RetryIndexArgs, SavePatchArgs,
+    TreeMessage, VaultFolderProblem, WriteFileArgs,
 };
 use crate::settings::Settings;
 use crate::startup::Startup;
@@ -191,6 +191,16 @@ impl Open {
         std::fs::write(copy.join(NOTE), text).expect("copy");
         std::fs::rename(&copy, &self.root).expect("in place");
         self.back();
+    }
+
+    /// Remove the session token from the folder while it is away.
+    fn forget_token(&self) {
+        for entry in std::fs::read_dir(self.away().join(".serat")).expect(".serat") {
+            let entry = entry.expect("entry");
+            if entry.file_name().to_string_lossy().starts_with("session-") {
+                std::fs::remove_file(entry.path()).expect("token");
+            }
+        }
     }
 
     fn changes(&self) -> Vec<ExternalChange> {
@@ -391,6 +401,7 @@ fn a_held_back_note_merges_again_once_it_is_saved() {
     open.move_away();
     open.lost(VaultFolderProblem::Missing);
     std::fs::write(open.away().join(NOTE), "two\n").expect("changed while away");
+    open.forget_token();
     open.move_back();
     open.back();
 
@@ -577,12 +588,7 @@ fn a_return_with_the_first_identity_and_no_token_asks() {
     let base = open.pane();
     open.move_away();
     open.lost(VaultFolderProblem::Missing);
-    for entry in std::fs::read_dir(open.away().join(".serat")).expect(".serat") {
-        let entry = entry.expect("entry");
-        if entry.file_name().to_string_lossy().starts_with("session-") {
-            std::fs::remove_file(entry.path()).expect("token");
-        }
-    }
+    open.forget_token();
     std::fs::write(open.away().join(NOTE), "six\n").expect("changed while away");
     open.move_back();
     open.back();
@@ -795,6 +801,7 @@ fn a_change_after_take_theirs_is_announced_against_the_text_taken() {
     open.move_away();
     open.lost(VaultFolderProblem::Missing);
     std::fs::write(open.away().join(NOTE), "two\n").expect("changed while away");
+    open.forget_token();
     open.move_back();
     open.back();
     let Err(IpcError::StaleHash {
@@ -816,4 +823,142 @@ fn a_change_after_take_theirs_is_announced_against_the_text_taken() {
         open.state.request_external_diff(&buffer(&base)),
         Err(IpcError::StaleHash { .. })
     ));
+}
+
+/// Rule 4: the same folder with this session's token is the same drive, and what changed
+/// elsewhere is merged as ever.
+#[test]
+fn a_return_with_the_token_merges_a_change_made_elsewhere() {
+    let open = Open::quick("same-token");
+    let base = open.pane();
+    open.move_away();
+    open.lost(VaultFolderProblem::Missing);
+    std::fs::write(open.away().join(NOTE), "six\n").expect("changed while away");
+    open.move_back();
+    open.back();
+    wait_until("the change", || {
+        open.changes()
+            .iter()
+            .any(|c| matches!(c, ExternalChange::Changed { base_hash, .. } if *base_hash == base))
+    });
+}
+
+/// A `.serat` that links to itself: the token can be neither found nor missed.
+fn make_the_token_unreadable(folder: &Path) {
+    std::fs::rename(folder.join(".serat"), folder.with_extension("serat")).expect("aside");
+    std::os::unix::fs::symlink(".serat", folder.join(".serat")).expect("loop");
+}
+
+#[test]
+fn a_return_where_the_token_cannot_be_looked_for_asks() {
+    let open = Open::quick("unreadable");
+    let base = open.pane();
+    open.move_away();
+    open.lost(VaultFolderProblem::Missing);
+    std::fs::write(open.away().join(NOTE), "six\n").expect("changed while away");
+    make_the_token_unreadable(&open.away());
+    open.move_back();
+    wait_until("the return", || open.folder().is_none());
+
+    assert!(matches!(
+        open.state.request_external_diff(&buffer(&base)),
+        Err(IpcError::StaleHash { .. })
+    ));
+    assert!(open.changes().is_empty(), "{:?}", open.changes());
+}
+
+/// Rule 4: another identity and a look that failed is neither back nor a stranger.
+#[test]
+fn another_folder_whose_token_cannot_be_looked_for_is_not_concluded() {
+    let open = Open::quick("unreadable-other");
+    open.move_away();
+    open.lost(VaultFolderProblem::Missing);
+    std::fs::create_dir_all(open.dir.join("copy")).expect("copy");
+    std::os::unix::fs::symlink(".serat", open.dir.join("copy/.serat")).expect("loop");
+    std::fs::rename(open.dir.join("copy"), &open.root).expect("in place");
+
+    std::thread::sleep(EVERY * 10);
+    assert_eq!(open.folder(), Some(VaultFolderProblem::Missing));
+}
+
+/// Rule 4: a return writes the token again, with no save to wake its thread.
+#[test]
+fn a_return_without_the_token_writes_it_again() {
+    let open = Open::quick("wake");
+    open.move_away();
+    open.lost(VaultFolderProblem::Missing);
+    open.forget_token();
+    open.move_back();
+    open.back();
+    // The thread pauses 30 s from one look to the next.
+    wait_until("the token", || token_there(&open.root));
+}
+
+/// Rule 1: while the folder is lost no new note and no new folder is made, whatever is at
+/// the path by then.
+fn nothing_new_is_made_in(name: &str, problem: VaultFolderProblem, cause: IoCause) {
+    let hang = Hang::default();
+    let open = Open::new(
+        name,
+        OpenHooks {
+            folder_timing: Some((EVERY, Duration::from_secs(60))),
+            folder_probe: Some(hang.hook()),
+            ..OpenHooks::default()
+        },
+    );
+    open.move_away();
+    open.lost(VaultFolderProblem::Missing);
+    if problem != VaultFolderProblem::Missing {
+        std::fs::create_dir_all(&open.root).expect("stranger");
+        open.lost(problem);
+    }
+    let checks = hang.reached.load(Ordering::SeqCst);
+    hang.set(true);
+    wait_until("the held check", || {
+        hang.reached.load(Ordering::SeqCst) > checks
+    });
+    // The folder is back, and no check has seen it.
+    if problem != VaultFolderProblem::Missing {
+        std::fs::remove_dir(&open.root).expect("stranger goes");
+    }
+    open.move_back();
+    assert_eq!(open.folder(), Some(problem));
+
+    let note = open.state.write_file(WriteFileArgs {
+        path: "new.md".into(),
+        text: "new\n".into(),
+        base_hash: None,
+    });
+    assert!(
+        matches!(note, Err(IpcError::Io { cause: Some(c), .. }) if c == cause),
+        "{note:?}"
+    );
+    let folder = open
+        .state
+        .create_folder(CreateFolderArgs { path: "new".into() });
+    assert!(
+        matches!(folder, Err(IpcError::Io { cause: Some(c), .. }) if c == cause),
+        "{folder:?}"
+    );
+    assert!(!open.root.join("new.md").exists() && !open.root.join("new").exists());
+    hang.set(false);
+    open.back();
+}
+
+#[test]
+fn nothing_new_is_made_while_the_folder_is_missing() {
+    nothing_new_is_made_in(
+        "new-missing",
+        VaultFolderProblem::Missing,
+        IoCause::VaultFolderMissing,
+    );
+}
+
+#[test]
+fn nothing_new_is_made_while_the_folder_is_not_recognised() {
+    nothing_new_is_made_in(
+        "new-stranger",
+        VaultFolderProblem::NotRecognised { seen: 1 },
+        IoCause::VaultFolderNotRecognised,
+    );
 }

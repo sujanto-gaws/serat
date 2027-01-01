@@ -2104,6 +2104,11 @@ impl AppState {
         let open = guard.as_ref().ok_or_else(Self::not_open)?;
         let vault = &open.vault;
 
+        // #399: no new note while the folder is lost.
+        if base_hash.is_none() {
+            refuse_new_while_lost(open)?;
+        }
+
         // Rule 4 — the optimistic lock of §6.1 step 2, checked by the vault under its
         // per-path lock so no other in-process writer can land between the check and
         // the rename (ADR-0016 §2). `None` asserts the file does not exist.
@@ -2537,6 +2542,10 @@ impl AppState {
     /// As [`crate::folder::create_folder`], plus [`IpcError::VaultNotFound`] with no
     /// vault open.
     pub fn create_folder(&self, args: CreateFolderArgs) -> Result<FolderCreated, IpcError> {
+        // #399: nor a new folder.
+        if let Some(open) = self.open_lock().as_ref() {
+            refuse_new_while_lost(open)?;
+        }
         crate::folder::create_folder(&*self.vault()?, &args.path)
     }
 
@@ -3648,6 +3657,19 @@ fn folder_lost(vault: &Vault, problem: crate::ipc::VaultFolderProblem) -> IpcErr
         }
     };
     from_vault_error(serat_core::VaultError::VaultFolder { path, problem })
+}
+
+/// While the state is `missing` or `not_recognised` nothing new is made, whatever is at
+/// the path by now (architecture 3.4, rule 1): serat-vault's own check could let it into an
+/// empty folder.
+fn refuse_new_while_lost(open: &OpenVault) -> Result<(), IpcError> {
+    use crate::ipc::VaultFolderProblem as Problem;
+    match open.publisher.vault_folder() {
+        Some(problem @ (Problem::Missing | Problem::NotRecognised { .. })) => {
+            Err(folder_lost(&open.vault, problem))
+        }
+        Some(Problem::NotAnswering) | None => Ok(()),
+    }
 }
 
 /// A rebuild's flag in [`DetachedWriters`] (#423): the rebuild runs outside the index

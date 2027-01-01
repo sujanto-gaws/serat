@@ -294,7 +294,7 @@ fn run<F: Fn(Stage)>(
 
     // The session token (task #399), after the watcher so that a slow drive does not
     // delay it. It has a thread of its own; dropping this ends it without waiting.
-    let _token = vault.keep_folder_token();
+    let token = vault.keep_folder_token();
 
     // 2. Then consume, so the queue does not fill and latch an overflow that would be
     //    reported as data loss when in fact there is no consumer yet (P0 finding F-11
@@ -311,6 +311,9 @@ fn run<F: Fn(Stage)>(
             // this session's token is watched again.
             && vault.check_folder("").is_ok()
         {
+            // The token is written again if it is gone (#399, rule 4), with the pause
+            // its thread keeps.
+            token.wake();
             // Watch first, then compare: nothing falls between the two.
             drop(watcher.take());
             watcher = start();

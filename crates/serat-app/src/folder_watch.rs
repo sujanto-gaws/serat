@@ -2,9 +2,9 @@
 //! NFR-REL-01, FR-VLT-04, FR-VLT-01, NFR-USE-02; architecture.md §3.4, *When the vault
 //! folder goes away while the vault is open*, rules 2, 3, 4 and 6; ADR-0015).
 //!
-//! No domain logic: whether the folder is the vault's is
-//! [`Vault::check_folder`](serat_vault::Vault::check_folder)'s answer. This module asks it
-//! once a second and carries out what follows.
+//! No domain logic: whether the folder is the vault's is serat-vault's answer,
+//! [`Vault::check_folder`] while nothing is lost and [`Vault::ask_folder`] while it is. This
+//! module asks once a second and carries out what follows.
 //!
 //! Two threads, because a stat on a dead network share can hang. The **prober** does the
 //! asking, one check at a time. The **watch** waits for the answer, says `not_answering`
@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use serat_core::{FolderProblem, VaultError};
-use serat_vault::{FileIdentity, Vault};
+use serat_vault::{FileIdentity, TokenLook, Vault};
 
 use crate::editor::Editor;
 use crate::index::{DetachedWriters, SeratIndexOpen, index_dir_for};
@@ -35,12 +35,43 @@ pub(crate) const NOT_ANSWERING: &str = "the vault folder is not answering";
 /// A test's stand-in for what the disk does, run on the prober before each check.
 pub(crate) type ProbeHook = Arc<dyn Fn() + Send + Sync>;
 
-/// What one check found. `None`: the folder may be taken for the vault's.
-struct Answer {
-    no: Option<FolderProblem>,
-    /// The check itself failed, so nothing is concluded from it.
-    unknown: bool,
-    identity: Option<FileIdentity>,
+/// What one look found. [`look`] is the one place that decides it.
+enum Saw {
+    /// The plain check said yes. It ends no loss: only [`Saw::Back`] does.
+    Well,
+    /// The folder is the vault's again.
+    Back {
+        identity: Option<FileIdentity>,
+        token_found: bool,
+    },
+    No(FolderProblem, Option<FileIdentity>),
+    /// The look itself failed, so nothing is concluded from it.
+    Nothing,
+}
+
+/// While the folder is lost, the question that also says what proves it (rule 4);
+/// otherwise the plain check, which costs less.
+fn look(vault: &Vault, lost: bool) -> Saw {
+    if lost {
+        return match vault.ask_folder() {
+            Ok(answer) => match answer.problem {
+                Some(problem) => Saw::No(problem, answer.identity),
+                None => Saw::Back {
+                    identity: answer.identity,
+                    // *Could not look* counts as not found.
+                    token_found: answer.token == TokenLook::Found,
+                },
+            },
+            Err(_) => Saw::Nothing,
+        };
+    }
+    match vault.check_folder("") {
+        Ok(()) => Saw::Well,
+        Err(VaultError::VaultFolder { problem, .. }) => {
+            Saw::No(problem, FileIdentity::of_dir(vault.root()))
+        }
+        Err(_) => Saw::Nothing,
+    }
 }
 
 /// What the watch acts on. Weak, so that it keeps nothing of a closed vault alive.
@@ -73,7 +104,7 @@ impl FolderWatch {
         hook: Option<ProbeHook>,
     ) -> std::io::Result<Self> {
         let (kick, kicked) = channel();
-        let (ask, asked) = channel::<()>();
+        let (ask, asked) = channel::<bool>();
         let (tell, answers) = channel();
         let vault = Weak::clone(&parts.vault);
         std::thread::Builder::new()
@@ -106,30 +137,20 @@ impl FolderWatch {
 
 fn probe(
     vault: &Weak<Vault>,
-    asked: &Receiver<()>,
-    tell: &Sender<Answer>,
+    asked: &Receiver<bool>,
+    tell: &Sender<Saw>,
     hook: Option<&ProbeHook>,
 ) {
-    while asked.recv().is_ok() {
+    while let Ok(lost) = asked.recv() {
         if let Some(hook) = hook {
             hook();
         }
         let Some(vault) = vault.upgrade() else {
             return;
         };
-        let checked = vault.check_folder("");
-        let (no, unknown) = match checked {
-            Ok(()) => (None, false),
-            Err(VaultError::VaultFolder { problem, .. }) => (Some(problem), false),
-            Err(_) => (None, true),
-        };
-        let answer = Answer {
-            no,
-            unknown,
-            identity: FileIdentity::of_dir(vault.root()),
-        };
+        let saw = look(&vault, lost);
         drop(vault);
-        if tell.send(answer).is_err() {
+        if tell.send(saw).is_err() {
             return;
         }
     }
@@ -149,8 +170,8 @@ impl Watch {
     fn run(
         mut self,
         kicked: &Receiver<()>,
-        ask: &Sender<()>,
-        answers: &Receiver<Answer>,
+        ask: &Sender<bool>,
+        answers: &Receiver<Saw>,
         every: Duration,
         answer_within: Duration,
     ) {
@@ -159,7 +180,7 @@ impl Watch {
                 Ok(()) | Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
-            if ask.send(()).is_err() {
+            if ask.send(self.lost.is_some()).is_err() {
                 return;
             }
             let answer = match answers.recv_timeout(answer_within) {
@@ -183,24 +204,27 @@ impl Watch {
                     }
                 }
             };
-            match answer.no {
-                Some(FolderProblem::Missing) => {
+            match answer {
+                Saw::No(FolderProblem::Missing, _) => {
                     // Found again after none counts as another.
                     self.seen_identity = None;
                     self.lose(VaultFolderProblem::Missing);
                 }
-                Some(FolderProblem::NotRecognised) => {
+                Saw::No(FolderProblem::NotRecognised, identity) => {
                     if !matches!(self.lost, Some(VaultFolderProblem::NotRecognised { .. }))
-                        || self.seen_identity != answer.identity
+                        || self.seen_identity != identity
                     {
                         self.seen += 1;
-                        self.seen_identity = answer.identity;
+                        self.seen_identity = identity;
                     }
                     self.lose(VaultFolderProblem::NotRecognised { seen: self.seen });
                 }
-                None if answer.unknown => {}
-                None if self.lost.is_some() => self.come_back(answer.identity),
-                None => {}
+                Saw::Back {
+                    identity,
+                    token_found,
+                } if self.lost.is_some() => self.come_back(identity, token_found),
+                // A plain check that was under way when the loss was said ends nothing.
+                Saw::Well | Saw::Back { .. } | Saw::Nothing => {}
             }
             self.hold_closed();
         }
@@ -271,7 +295,7 @@ impl Watch {
     }
 
     /// Rule 4, once for each return.
-    fn come_back(&mut self, seen: Option<FileIdentity>) {
+    fn come_back(&mut self, seen: Option<FileIdentity>, token_found: bool) {
         let (Some(publisher), Some(parts)) =
             (self.parts.publisher.upgrade(), (self.parts.restart)())
         else {
@@ -280,18 +304,14 @@ impl Watch {
         if publisher.is_retired() {
             return;
         }
-        let (before, identity) = {
+        let identity = {
             let mut known = self.identity.lock().unwrap_or_else(PoisonError::into_inner);
-            let before = *known;
-            // One that cannot be read now leaves the one that counted.
-            *known = seen.or(before);
-            (before, *known)
+            *known = seen.or(*known);
+            *known
         };
-        // serat-vault does not say whether the token was found, so the marks of the loss
-        // stay on unless the identity itself shows it (rules 4 and 5).
-        let opening = self.parts.vault.upgrade().and_then(|v| v.identity());
+        // The marks of the loss come off only with the token (rules 4 and 5).
         if let Some(editor) = self.parts.editor.upgrade() {
-            editor.folder_back(token_shown(opening, before, seen));
+            editor.folder_back(token_found);
         }
         self.lost = None;
         publisher.set_vault_folder(None);
@@ -306,17 +326,6 @@ impl Watch {
             tree.folder_back();
         }
     }
-}
-
-/// Whether the identity `seen` on a return shows that the session token was found there:
-/// serat-vault does not say it, and only a token vouches for an identity not known before.
-/// One that cannot be read shows nothing, and without one at the opening there is no token.
-fn token_shown(
-    opening: Option<FileIdentity>,
-    before: Option<FileIdentity>,
-    seen: Option<FileIdentity>,
-) -> bool {
-    opening.is_some() && seen.is_some() && seen != before && seen != opening
 }
 
 /// Drop the handle on a thread of its own, and not `close()` it: a close writes, and the
@@ -337,30 +346,5 @@ fn drop_aside(handle: serat_index::IndexHandle, parts: &Parts, vault: &Vault) {
         });
     if let Err(err) = spawned {
         eprintln!("serat: the index was let go on the watch's own thread: {err}");
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_an_identity_not_known_before_shows_the_token() {
-        let dirs = [
-            tempfile::tempdir().expect("dir"),
-            tempfile::tempdir().expect("dir"),
-        ];
-        let [first, other] = dirs.each_ref().map(|d| FileIdentity::of_dir(d.path()));
-        assert!(token_shown(first, first, other));
-        assert!(!token_shown(first, first, first));
-        assert!(!token_shown(first, other, first), "the opening's");
-        assert!(
-            !token_shown(first, other, other),
-            "the one it came back with"
-        );
-        // It could not be read after a good check: that is not "found".
-        assert!(!token_shown(first, first, None));
-        // Without an identity at the opening there is no token.
-        assert!(!token_shown(None, None, other));
     }
 }
