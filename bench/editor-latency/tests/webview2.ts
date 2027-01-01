@@ -5,11 +5,11 @@
 // every page is a real WebView2 window of that program, driven over the DevTools protocol.
 // Scenarios, sample counts, controls and rules are the specs' own and are the same.
 //
-// How it attaches: the WebView2 loader reads WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS and adds
-// it to the arguments the program passes, so `--remote-debugging-port` can be given from
-// outside with no code in the program. WEBVIEW2_USER_DATA_FOLDER gives each window a new,
-// empty profile, so it cannot join a browser process that has no port. The port is on
-// 127.0.0.1 only and lives as long as one test.
+// How it attaches: the host is given a port (`SERAT_WEBVIEW2_PORT`) and passes
+// `--remote-debugging-port` to WebView2 itself, beside wry's default arguments, and a new,
+// empty data folder (`SERAT_WEBVIEW2_DATA`). The first trial showed that the loader's own
+// variable, given from outside, opened no port on a hosted runner; `webview2-attach.spec.ts`
+// says what it does. The port is on 127.0.0.1 only and lives as long as one test.
 //
 // One host process per document: a WebView2 window has no second tab to open, so
 // `context.newPage()` starts another host, and `page.close()` on it ends that host.
@@ -31,7 +31,7 @@ export interface Host {
   close: () => Promise<void>;
 }
 
-function freePort(): Promise<number> {
+export function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const server = net.createServer();
     server.on("error", reject);
@@ -47,13 +47,11 @@ export async function startHost(exe: string): Promise<Host> {
   const port = await freePort();
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "serat-webview2-"));
   const child = spawn(exe, [], {
-    stdio: ["pipe", "inherit", "inherit"],
-    env: {
-      ...process.env,
-      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
-      WEBVIEW2_USER_DATA_FOLDER: profile,
-    },
+    stdio: ["pipe", "inherit", "pipe"],
+    env: { ...process.env, SERAT_WEBVIEW2_PORT: String(port), SERAT_WEBVIEW2_DATA: profile },
   });
+  let said = "";
+  child.stderr!.on("data", (d) => { said += String(d); });
   const ended = new Promise<void>((resolve) => child.once("exit", () => resolve()));
   const stop = async () => {
     child.stdin?.end();
@@ -70,7 +68,7 @@ export async function startHost(exe: string): Promise<Host> {
   let last = "";
   const until = Date.now() + 30_000;
   while (Date.now() < until) {
-    if (child.exitCode !== null) throw new Error(`the WebView2 host exited with ${child.exitCode} before it could be attached to`);
+    if (child.exitCode !== null) throw new Error(`the WebView2 host exited with ${child.exitCode} before it could be attached to: ${said.trim()}`);
     try {
       const browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`, { timeout: 5_000 });
       const page = browser.contexts()[0]?.pages()[0];
@@ -93,7 +91,7 @@ export async function startHost(exe: string): Promise<Host> {
     await new Promise((r) => setTimeout(r, 200));
   }
   await stop();
-  throw new Error(`could not attach to the WebView2 host over the DevTools protocol within 30 s: ${last}`);
+  throw new Error(`could not attach to the WebView2 host over the DevTools protocol within 30 s: ${last}; host exit code ${child.exitCode}; host said: ${said.trim() || "nothing"}`);
 }
 
 /** The window must show the viewport the scenarios were written for; a screen too small or scaled so that

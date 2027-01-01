@@ -68,9 +68,10 @@ Serves NFR-PRF-02, NFR-PRF-08; ADR-0019. Architecture §9.3 asks for a WebView2 
 
 - The WebView2 loader has its own variable, `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`. The name is in the loader library Serat links (`webview2-com-sys` 0.38.2). Microsoft documents its value as added to the arguments the program passes, not replacing them.
 - wry 0.55.1 always passes arguments of its own (`create_environment`: `--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection`). Serat sets none, so its window runs with those. wry neither reads nor clears the variable.
-- So `--remote-debugging-port` can be given from outside, and Playwright attaches with `connectOverCDP`. Each window also gets a new `WEBVIEW2_USER_DATA_FOLDER`, so that it cannot join a running browser process without the port.
-- The `attach` project checks both on Windows, from the browser process's command line: the port arrived, and wry's arguments are still there. **Until that has passed on Windows, the two points above are read from code and documentation, not observed.**
-- The same variable would work on any WebView2 application, a release build of Serat included: that is the platform's doing. This work adds nothing to Serat and never starts it.
+- **Observed on the first trial (hosted runner, e6cd98c):** given from outside through that variable, the port never opened. Why is not yet known.
+- So the bare window passes `--remote-debugging-port` to WebView2 itself, beside wry's default arguments, and names its own new data folder, both through wry. Nothing in part A depends on the loader's variables.
+- The `attach` project checks that on Windows, and on a hosted runner also reports what the variable does (rights of the job, data folder, processes, command lines). The shipped app can be given a port only through the variable.
+- If the variable does work somewhere, it works on any WebView2 application, a release build of Serat included: that is the platform's doing. This work adds nothing to Serat.
 
 **Why not Serat itself.** Serat loads only its own embedded release bundle (its navigation guard refuses the harness's loopback page), and that bundle has no `__seratBenchOpenNote`. Attaching would need a build of the app that differs from the shipped one, which is the architect's question.
 
