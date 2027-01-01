@@ -245,3 +245,36 @@ fn a_file_where_serat_should_be_is_refused_and_left() {
     assert!(matches!(error, IndexError::Io { .. }), "{error:?}");
     assert_eq!(std::fs::read(&f.index).expect("kept"), b"a file");
 }
+
+/// The folder goes once the question was answered, while the writer stops, and an empty
+/// one stands in its place: no `.serat/` is made there, which would then be taken for
+/// the sign that it is the vault (#455, #399).
+#[cfg(unix)]
+#[test]
+fn a_folder_that_goes_after_the_question_gets_no_serat() {
+    let f = Fixture::new();
+    let handle = f.open().expect("open");
+    let gone = std::cell::Cell::new(false);
+    let confirm = || {
+        if !gone.replace(true) {
+            f.away();
+            std::fs::create_dir(&f.root).expect("empty");
+            return Ok(());
+        }
+        if f.index.is_dir() {
+            return Ok(());
+        }
+        Err(IndexError::Vault {
+            message: "not recognised".to_owned(),
+        })
+    };
+    let asks = crate::OpenAsks {
+        confirm: &confirm,
+        closing: &|| false,
+    };
+    let vault = DiskVault::new(&f.root);
+    let rebuilt = handle.rebuild_in_place(&|| {}, &vault, &LineParser::default(), &f.root, &asks);
+    let rebuilt = rebuilt.map(|(_, report)| report.notes);
+    assert!(rebuilt.is_err(), "ready with {rebuilt:?} notes");
+    assert!(!f.index.exists(), "`.serat/` made in the empty folder");
+}
