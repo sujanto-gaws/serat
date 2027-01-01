@@ -145,3 +145,19 @@ describe("who a mail link writes to cannot be taken for another (#440; NFR-SEC-0
     expect(href).toContain("%C2%A0%20%C2%A0");
   });
 });
+
+describe("a bare email address (#448)", () => {
+  it.each(["a@b.c", "a@b..", "a@..."])("%s has a dot inside its domain", (written) => {
+    expect(readAddress(written)).toMatchObject({ kind: "web" });
+  });
+
+  it.each(["a@b", "a@.b", "a@b.", "a@", "@b.c", "a@b@c.d"])("%s is not one", (written) => {
+    expect(readAddress(written)).toEqual({ kind: "path" });
+  });
+
+  it("a very long domain that is none is read at once", () => {
+    const before = performance.now();
+    expect(readAddress(`a@${".".repeat(100_000)}/`)).toEqual({ kind: "path" });
+    expect(performance.now() - before).toBeLessThan(1000);
+  });
+});

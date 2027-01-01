@@ -4,24 +4,16 @@
 // the engine's stack size, so these tests throw on a marker word instead: the real parser is wrapped, and throws
 // the same RangeError from the same place (inline parsing). The cases at the end use real depth.
 //
-// Each marker scenario runs twice with the same steps and assertions: with a harmless word it must pass (which
-// shows that the steps and assertions work), and with the marker it is an expected failure until #398 is fixed.
-// An expected failure is an ordinary `it` that passes only if the scenario ends on its file assertion, so it is
-// reported as passed, with "expected failure" in its name. When the fix lands those cases turn red: change
-// `expectedFailure(name, scenario)` to `it(name, scenario, DEADLINE_MS)`. Without `DEADLINE_MS` the deep cases
-// get Vitest's 5 s limit and time out.
+// Each marker scenario runs twice with the same steps and assertions: with a harmless word, which shows that they
+// work, and with the marker. The marker stands for any throw of the parser; the cases at real depth are kept
+// from it by the parser's depth guard and the loop in calloutFences.
 //
-// Which case turns red says less than its name. The fix to the load order alone (the old buffer stays when the
-// load throws) turns all three "open another note" cases red, the marker, bold and callout ones, so a red bold
-// case does not show that a parser depth guard exists. A parser guard alone does not fix the callout, whose
-// throw is not the parser's.
-//
-// Not modelled here: the parser throwing in CodeMirror's background parse, below the first screen. In the app
-// the next keystroke then throws as it does in the "typed" scenario.
 
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { createPinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { ensureSyntaxTree } from "@codemirror/language";
 
 import type { Patch } from "@/ipc/generated/Patch";
 
@@ -157,32 +149,6 @@ afterEach(async () => {
   expect(strays).toEqual([]);
 });
 
-/** An assertion about what is in the files: the only failure an expected failure is allowed to have. */
-class FileAssertion extends Error {}
-function aboutFiles(check: () => void): void {
-  try {
-    check();
-  } catch (error) {
-    throw new FileAssertion((error as Error).message);
-  }
-}
-
-/** Passes only if the scenario ends on its file assertion. Not `it.fails`, which takes a timeout or a failing
- * hook for the failure it expects. */
-function expectedFailure(name: string, scenario: () => Promise<void>): void {
-  it(
-    `expected failure: ${name}`,
-    async () => {
-      const error = await scenario().then(
-        () => new Error("passed: #398 is fixed here"),
-        (e: unknown) => e,
-      );
-      if (!(error instanceof FileAssertion)) throw error;
-    },
-    DEADLINE_MS,
-  );
-}
-
 /** Open a healthy note, then one the parser may throw on, then type into whatever is on screen. */
 async function openAnotherAndType(second: string): Promise<void> {
   const first = "alpha note\n\nsecond line of alpha\n";
@@ -198,7 +164,7 @@ async function openAnotherAndType(second: string): Promise<void> {
   await save();
 
   // The typed text is in the note on screen, and no other file moved.
-  aboutFiles(() => expect(Object.fromEntries(disk)).toEqual({ "a.md": first, "b.md": second, [shown]: `ZZ${screen}` }));
+  expect(Object.fromEntries(disk)).toEqual({ "a.md": first, "b.md": second, [shown]: `ZZ${screen}` });
 }
 
 /** Native input, as a browser does it: the DOM changes first and CodeMirror reads it back. */
@@ -218,7 +184,7 @@ async function typeIntoLine(word: string): Promise<void> {
 
   const screen = [...view.contentDOM.querySelectorAll(".cm-line")].map((l) => l.textContent).join("\n");
   expect(screen).toContain(`alpha ${word}`);
-  aboutFiles(() => expect(disk.get("a.md")).toBe(screen));
+  expect(disk.get("a.md")).toBe(screen);
 }
 
 // A fix that refuses the paste and says so, instead of taking it, has to change the last assertion.
@@ -231,7 +197,7 @@ async function paste(word: string): Promise<void> {
   editor().getView().contentDOM.dispatchEvent(event);
   await save();
 
-  aboutFiles(() => expect(disk.get("a.md")).toBe(`${word} alpha\n\nbravo\n`));
+  expect(disk.get("a.md")).toBe(`${word} alpha\n\nbravo\n`);
 }
 
 const scenarios: Array<[string, (word: string) => Promise<void>]> = [
@@ -243,8 +209,24 @@ const scenarios: Array<[string, (word: string) => Promise<void>]> = [
 describe("#398: the parser throws (NFR-REL-01, FR-EDT-01)", () => {
   for (const [name, scenario] of scenarios) {
     it(`control, no throw: ${name}`, () => scenario(CALM));
-    expectedFailure(name, () => scenario(MARK));
+    it(name, () => scenario(MARK));
   }
+});
+
+describe("#398: the parser throws far below the first screen, in the background parse", () => {
+  it("typed text is saved, and the note says that it is plain", async () => {
+    const note = `${"ordinary words\n\n".repeat(4000)}${MARK} last\n`;
+    disk.set("a.md", note);
+    await open("a.md");
+    const line = () => wrapper.find('[data-testid="plain-text-note"]');
+    ensureSyntaxTree(editor().getView().state, note.length, 10_000);
+    editor().getView().dispatch({ changes: { from: 0, insert: "ZZ" } });
+    ensureSyntaxTree(editor().getView().state, note.length + 2, 10_000);
+    editor().getView().dispatch({ selection: { anchor: 1 } });
+    await save();
+    expect(disk.get("a.md")).toBe(`ZZ${note}`);
+    expect(line().exists()).toBe(true);
+  }, DEADLINE_MS);
 });
 
 describe("#398: real nesting depth", () => {
@@ -254,9 +236,7 @@ describe("#398: real nesting depth", () => {
   // The text before the callout keeps the caret out of it, so that it is drawn as a widget.
   const callout = (n: number) => `intro\n\n> [!note]\n> ${"- ".repeat(n)}x\n`;
 
-  expectedFailure("keys typed after opening a deeply nested note reach only the note on screen", () => openAnotherAndType(bold(30_000)));
+  it("keys typed after opening a deeply nested note reach only the note on screen", () => openAnotherAndType(bold(30_000)), DEADLINE_MS);
   it("control, shallow: a callout with nested list markers", () => openAnotherAndType(callout(10)));
-  // 15,000 overflows the stack in the pool in use. Under `--pool=threads` (a 4 MB stack) the scenario passes at
-  // 15,000 to 25,000, so this case turns red there.
-  expectedFailure("keys typed after opening a deeply nested callout reach only the note on screen", () => openAnotherAndType(callout(15_000)));
+  it("keys typed after opening a deeply nested callout reach only the note on screen", () => openAnotherAndType(callout(15_000)), DEADLINE_MS);
 });

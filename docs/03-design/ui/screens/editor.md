@@ -167,7 +167,13 @@ The three families are bundled with the app as self-hosted variable `woff2` (Sou
 - **Reaching the raw text of a drawn link:** click anywhere else on its line, or past its end, or move the caret in with the keyboard. The line is then raw and the link is text.
 - **During a composition** (an input method) a press on a link follows nothing. After it ends on a link in text the caret is on that line, so the line is raw and `Ctrl`+click (`⌘`-click) opens it; a link in a widget opens on the next click.
 - **A link to nothing** is not opened: a plain click places the caret in it, which reveals it for correction, and the strip says so.
-- **Table, callout:** a click on a link opens it; a click anywhere else in the widget reveals the source, as now, and the fold marker still folds. The widgets draw links and no other inline formatting yet. In a table row the bar before an alias is written `\|`; the backslash is no part of the name.
+- **Table, callout:** a click on a link opens it; a click anywhere else in the widget reveals the source, as now, and the fold marker still folds. In a drawn cell or callout:
+    - bold, italics, strikethrough, highlight and inline code are formatted as in a paragraph;
+    - a link shows its text, a Markdown link to a note or file its label, and an embed that is no image its alias or else its target; each is followed as in a paragraph;
+    - inside a link's label a link is text, so one click follows one link;
+    - `[x]` and `[sic]` keep their brackets; a reference link shows its text;
+    - an image, a footnote reference and block syntax stay as written; an escaped character is shown without its backslash;
+    - in a table row the bar is written `\|`, and the backslash is no part of the name, the code, the highlight or the address.
 - **Embedded notes** are not rendered yet, so `![[Note]]` is drawn and followed as a link. When they are rendered, a link inside one is resolved from that note, not from the note around it.
 - **Query result:** as it is now (links open; a cell is focused and edited as `table-cell-edit.md` says). `⌘` / `Ctrl`+click on a link is the same as a click.
 - **Split preview:** a click opens. Every other anchor does what it does now, nothing, except as *Web links* says.
@@ -215,6 +221,7 @@ The gestures are those above. Nothing is fetched or checked before the person op
 - **Seen before it is opened:** the tooltip on hover; in the editor, the raw line, where the address is text; and, while a web link in the preview or a widget has keyboard focus, `opens https://…` on the strip. What is shown is what is handed to the system, escaped as untrusted text; a long one is cut in the middle, keeping the scheme and host. A mail address is shown otherwise (*A mail link's hint*, below).
 - **No confirmation step** and no message on success: the browser appearing is the answer.
 - **It fails:** `couldn't open the link; copy its address from the note`. Said only when the system was asked to open an address and could not.
+- **A reference link** (`[text][label]`) is not followed, in the editor or a widget; the split preview follows it. An address written in its text is a link of its own. `[text]()` leads nowhere. Whether a label is defined is decided line by line: a line `[label]: destination`, with at most a title after it, counts wherever it stands (in a code fence too, so `[sic]` can lose its brackets there); one with its destination on the next line does not count.
 - **A Markdown link to a note** (`[text](Note.md)`) is not followed yet (#437). A click, or `⌘` `↵`, says `Markdown links to notes cannot be followed yet`, in the split preview as in the editor.
 - **Any other scheme** (`file:`, `obsidian:` and the rest) is not opened: `Serat opens only web and email links`.
 - **An address that cannot be read** gets the same sentence, in the editor, the preview and widgets alike: `http:evil.example` (no `//`), or one with a control character, written or decoded. Serat does not suggest copying it, since that would send the person to open what Serat would not.
@@ -285,6 +292,16 @@ p04@example.com, p05@example.com, p06@example.com,       │ scrolls
 | Embed loading / embed depth-2 cycle | A cycle renders as a plain link, per architecture.md §9.3, with a small tooltip "embedded here would repeat itself." |
 | Sidecar note open | A sidecar (`x.pdf.md`) is an **ordinary, fully editable note** — nothing distinguishes its editor state from any other note's (US-18/FR-BIN-02 treat it as real frontmatter someone edits directly, and the file-tree's "Edit metadata note" escape hatch would be pointless if this view refused input). There is no "read-only" state modelled here for it. |
 | Genuinely non-writable content (e.g. a future read-only view, out of scope for these nine screens) | Where a view truly cannot accept edits, it **refuses input at the point of typing** — keystrokes simply don't insert, with a one-time tooltip explaining why on the first attempt — rather than accepting text into a buffer whose Save button is then disabled. Accepting typing that can never be saved is a worse lie than not accepting it. |
+
+### A note shown as plain text (#398; NFR-REL-01, FR-EDT-02, NFR-USE-01)
+
+When the editor cannot lay out a note, it shows the whole note as plain text. Typing and saving work. The note looks different, so it says why.
+
+- **The line** is an item of its own in the status strip, not one of the passing messages, so nothing replaces it: `this note is shown as plain text; typing and saving work`, in `text-secondary`, with no dot, since nothing is lost or left to do. Below `layout.breakpoint-compact` it reads `plain text`. It is cut with an ellipsis like the other quiet facts, with the whole sentence in `title`. It is the same in live preview and in source mode.
+- **No action.** Serat tries again by itself, after a pause in typing and when live preview is switched on, and never twice for the same text. A `Try again` button would do nothing for the text that just failed.
+- **It goes** when a try succeeds, or when the pane shows another note. There is no success message and no `Dismiss`. A try that fails changes nothing on screen. Coming back to the full layout keeps the selection, the undo history and the place of the caret line.
+- **One block or paragraph that cannot be drawn** stays as its source text. There is no line and nothing is said: the rest of the note is as usual, and the text is all there.
+- **Screen readers.** The line's own always-mounted `role="status"` node says `This note is shown as plain text. Typing and saving work.` once each time the note is opened, however many tries follow, and also if it recovers and fails again. Recovery is silent. The line is text, not a button, and is not a tab stop.
 
 ### Saving and the status strip (#374; NFR-REL-01, US-07)
 
