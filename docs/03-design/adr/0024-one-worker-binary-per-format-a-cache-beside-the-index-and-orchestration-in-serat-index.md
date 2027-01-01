@@ -929,7 +929,7 @@ rust-core-dev built the mechanism and code-reviewer has read it; neither has rea
 
 ## Amendment 10 (2026-12-31, task #259): the confinement on macOS
 
-**Status: proposed; nothing of it is built. The third run of the probes on hosted Macs is the first in which all pass, on both images (§10).** Three things are open before anything can be accepted: the owner's answer on the memory fault (§5, point 5), the product code with the probes that need it, and the session on a real Mac. It is accepted when these are there: rust-core-dev and test-engineer have read it; the hosted runs of §7 are green on an Apple-silicon and on an Intel image; §5 is measured and decided; and one session on a real Mac under a standard account has passed (§7). Until then no macOS release may extract, and `link_only` does not pass the P2 gate (decision 5) · **Serves:** NFR-SEC-03, FR-BIN-05, FR-BIN-07, NFR-REL-03, FR-PLT-01 · **Honours:** ADR-0004, C-02, design goal 5
+**Status: proposed; nothing of it is built. All probes pass on hosted Macs, on both images, in the third run (§10) and in the fourth (§11).** Three things are open before anything can be accepted: the owner's answer on the memory fault (§5, point 5; asked on 2027-01-01, unanswered), the product code with the probes that need it, and the session on a real Mac. It is accepted when these are there: rust-core-dev and test-engineer have read it; the hosted runs of §7 are green on an Apple-silicon and on an Intel image; §5 is measured and decided; and one session on a real Mac under a standard account has passed (§7). Until then no macOS release may extract, and `link_only` does not pass the P2 gate (decision 5) · **Serves:** NFR-SEC-03, FR-BIN-05, FR-BIN-07, NFR-REL-03, FR-PLT-01 · **Honours:** ADR-0004, C-02, design goal 5
 
 **How far each claim can be trusted.** *Read* means read by the architect on 2026-12-31 in Apple's published source or in the other source named (*Amendment tested against*). The shipped system can differ from it. ***Unverified*** means recalled from memory. *Run* means seen in a run of §8, §9 or §10. *Tried on Linux* means what it says: it shows that the idea works, not that it works on macOS.
 
@@ -1084,17 +1084,21 @@ Only then does it report `Enforcement::Os`. The bind and the open are attempts b
 
 **Other ways without a package, looked at and not taken:** an allocator of our own needs `unsafe`; the hook for a failed allocation is not in stable Rust; no limit and no profile rule stops the report; a system-wide setting is excluded by point 1.
 
-5. **A memory fault: the owner's decision, open.** All 20 of 20 left a report, and each held the whole marker (§10). The broken stderr does not help here, because nothing is written before such a fault. The owner decides before a macOS release may extract (NFR-SEC-03). What is asked, with the ways out and their price, is below.
+5. **A memory fault: the owner's decision, open.** In the third and the fourth run, 40 of 40 left a report, and each held the whole marker (§10, §11). The broken stderr does not help here, because nothing is written before such a fault. The owner decides before a macOS release may extract (NFR-SEC-03). The owner was asked on 2027-01-01 and has not answered; what was asked, with the ways out and their price, is below.
 
-#### The question for the owner (a draft; nothing of it is decided)
+#### The question for the owner (asked on 2027-01-01, unanswered; nothing of it is decided)
+
+The coordinator asked it, with the amount in the words below, the four answers A to D, and A recommended. The rest of the text is this amendment's draft; the message itself was not seen by the architect.
 
 > Serat reads PDF, Office, e-book, mail and CSV files in a separate, locked-down helper program. If a programming error makes that helper touch memory it must not, macOS stops it and saves a crash report in your user folder. The report can hold a small piece of the document that was being read. It is a text file outside your vault, and deleting Serat's data does not remove it. As far as we know, it goes to Apple only if you have agreed to share crash data with them.
 >
-> **How much:** in our test the report held all 64 characters we had planted, every time. That test kept them where the report looks, on purpose. So it shows that such text can get into a report, and not how often a real crash would put it there. By calculation it can be about 230 characters on a Mac with Apple's chip and about 120 on one with Intel's.
+> **How much:** in our test the report held all 64 characters we had planted, every time. That test kept them where the report looks, on purpose. So it shows that such text can get into a report, and not how often a real crash would put it there. It can be up to about 270 characters on an Apple chip and 140 on Intel, usually less.
 >
 > **How likely:** we think it is rare, but we cannot give a number. A damaged or hostile file alone is not enough; it needs an error in a package we use, or in Rust itself.
 >
 > **May a macOS release read documents with this known risk?**
+
+*The amount* is the calculated limit of §10, 272 and 144 characters. "Usually less" is a judgement and was not measured: it stands for the registers that hold addresses, which carry text only after a wild jump or a bad address.
 
 | Answer | What happens |
 |---|---|
@@ -1171,7 +1175,7 @@ The column *Limits alone* and the order that *Both* follows are *read* in the ke
 | 10 | **The refusals of §6 and the profile's lines** (below) | off with the right `detail`, no process left; every line is needed |
 | 11 | **One document of each format,** and one cut short and one damaged | every message after `Hello` is byte for byte what the Linux job of the same commit gave. The time from start to `Hello` is recorded, the median of 20, with no verdict |
 | 12 | **System services** (below) | proof with `mach-lookup`, straight or turned round; nothing started |
-| 13 | **Signals and system values.** `SIGTERM` to a waiting process of the same account and to the supervisor; `sysctl kern.hostname` by `/usr/sbin/sysctl` in the worker's place | the signals: the named error, and both live on; the control ends such a process. `sysctl`: the proof turned round with that one name denied, and `hw.ncpu` is read in the same arm, which shows that the tool runs. It must fail under our profile |
+| 13 | **Signals and system values.** `SIGTERM` to a waiting process of the same account and to the supervisor; `sysctl kern.hostname` by `/usr/sbin/sysctl` in the worker's place | the signals: the named error, and both live on; the control ends such a process. `sysctl`: the proof turned round with that one name denied, and `hw.ncpu` is read in the same arm, which shows that the tool runs. It must fail under our profile, which shows nothing about that name: the tool cannot read `hw.ncpu` there either (§11) |
 | 14 | **The top folder** (below) | nothing below `/` is readable |
 
 **Probe 14: the top folder.** With the form of the line that probe 0 chose, the program tries each of these, and the control does the same unconfined, before and after:
@@ -1337,7 +1341,7 @@ The early refusal is no fault of the confinement, but a large document may fail 
 | 10 | Each line of the profile is needed | The refusals of §6, which need the product code |
 | 11 | Not run | All of it: the real readers |
 | 12 | `scutil`, `pbpaste` and the lookup tool fail for want of the rule. A program started through `launchctl` does not start | Whether our profile alone stops `launchctl` (§7) |
-| 13 | Signals are refused. `kern.hostname` cannot be read | That `hw.ncpu` can be read under our own profile was not tried, so there the refusal of `sysctl` may have another cause. The arm with the one denial is sound |
+| 13 | Signals are refused. `kern.hostname` cannot be read | That `hw.ncpu` can be read under our own profile was not tried, so there the refusal of `sysctl` may have another cause (it has: §11). The arm with the one denial is sound |
 
 *A label in the log is wrong:* "descriptor 131 handed on". 131 is one of the runner's own five, so the deliberate one got 132. The step closes both, and the check and `lsof` list both, so the result holds (code-reviewer).
 
@@ -1353,11 +1357,38 @@ The early refusal is no fault of the confinement, but a large document may fail 
 
 - **64 bytes is no ceiling. It is the whole marker,** which the test program keeps in eight registers on purpose. Nothing larger was there to be found.
 - **The ceiling is a calculation:** every ordinary register full of text. That is 29 registers or 232 bytes on Apple silicon, and 15 or 120 bytes on Intel. With the registers that hold addresses, which a wild jump or a bad address can fill with text too, it is 272 and 144.
-- **The calculation rests on one thing that is *unverified*:** that a report lists no vector registers. Text is often copied through them, and they would add 512 bytes on Apple silicon and at least 256 on Intel. The log prints only what was found, not which fields a report has. **The next Mac run is to print the names of the fields under `threadState`, without values.** If vector registers are among them, the question to the owner gets the larger figure.
+- **The calculation rests on a report listing no vector registers.** Text is often copied through them, and they would add 512 bytes on Apple silicon and at least 256 on Intel. This run's log did not show which fields a report has. The fourth run printed them, and there are none (§11).
 - No piece of 8 bytes or more was found outside the registers, in any report that was searched. The marker was on the stack and on the heap each time.
 - **How often a real fault would have document text in its registers was not measured.**
 
 **What a hosted Mac cannot show, and the session on a real Mac must** (§7): system integrity protection on; a standard account; the app started from `/Applications` and from the folder it was downloaded to; whether a report is offered for sending, and what it holds then. **What hosted Macs can show and have not yet:** the product's worker with the probes that need it (7, 10, 11), a real bad access, and other versions of macOS.
+
+### 11. The fourth run: what a report lists, and the third run again
+
+**Run 53180789515 at e705ba8** (2027-01-01): macOS 15.8.3 (24H241), Apple silicon and Intel, an administrator's account, system integrity protection off on both. All 13 tests passed on both, and the whole of `ci` ran and is green.
+
+**A report lists no vector registers.** The fields under `threadState` of the crashed thread, printed by name and length for one report of a memory fault on each image:
+
+| | Apple silicon | Intel |
+|---|---|---|
+| Ordinary registers | `x`, 29 items: 232 bytes | `rax`, `rbx`, `rcx`, `rdx`, `rdi`, `rsi`, `rbp`, `r8` to `r15`: 120 bytes |
+| Registers that hold addresses | `fp`, `lr`, `sp`, `pc`, `far` | `rsp`, `rip`, `cr2` |
+| Both together | **272 bytes** | **144 bytes** |
+| The rest, which holds no data of the program | `cpsr`, `esr`, `flavor` | `rflags`, `err`, `trap`, `cpu`, `flavor` |
+
+- So the calculation of §10 holds **for this version of macOS.** Another version can list more, and the probe prints the names again.
+- **No other field of these two reports held a piece of the marker,** the first line and the fields' names included.
+
+| Probe | The fourth run, on both images |
+|---|---|
+| 8, the two ordinary crashes | No report from 10 workers on each image, five for each crash; all ended by `SIGPIPE`. Every control left one, and so did the worker with a readable stderr. With the third run: none from 40 workers |
+| 8, the memory fault | A report in 10 of 10 on each image, each with all 64 bytes, in the same registers as before. New: the control after the ten left one too, and at the end no report of the probe was left over that had come late or could not be read |
+| 9 | 0 of 1,000 starts through the closing step had a foreign descriptor; 353 on Apple silicon and 517 on Intel without it. The deliberate one is now looked for by its number, 132 |
+| 10 | The same five lines are needed, each now tried three times |
+| 13 | **Under our profile `/usr/sbin/sysctl` cannot read `hw.ncpu` either,** because it asks for the value's format first. So its failure on `kern.hostname` there says nothing about that name. The proof is the arm with the one denial, where `hw.ncpu` is read and the name is not. That our profile hides the name follows from its `deny default` and is not shown by a run of its own |
+| The others | As in the third run. Memory ends at 305 to 383 MiB on Apple silicon and 471 to 512 on Intel. The closing step costs 4 and 5 ms |
+
+**Still not tested:** a real bad access, since the signal still comes from outside; system integrity protection on; a standard account; the product's readers; and the rest that §10 leaves open. **The run changes nothing in the question to the owner** but the caveat that it takes away.
 
 ### Consequences of the amendment
 
@@ -1391,6 +1422,7 @@ The strongest objection is the architect's own: the main tool is deprecated and 
 - **Read for §8** on 2027-01-01: the two logs of run 53047859924 and the probes at c2f57da; `posix_spawn.c` of Apple's `Libc` as released with macOS 15.0 to 15.6, and its `main`; `exec.c` as released with 15.6; the process code of Rust's standard library (1.101, not the pinned 1.92).
 - **Read for §9** on 2027-01-01: the three logs of run 53061387099 and the probes at a40b028; `signalvar.h`, `kern_sig.c` and `kern_exit.c` of `xnu` (`main`), `sys_generic.c` and `sys_pipe.c` of 11417.140.69; `abort.c` of `Libc` 1698.140.3; `signal-hook` 0.4.7 and `signal-hook-registry` 1.4.9 from crates.io; how Rust's library (1.101) makes pipes and sockets; `exec.def` and `variables.c` of Apple's `bash` 3.2 (`main`). **Tried on Linux:** the broken stderr with Rust 1.92, and the closing step with bash 5.2, with `exec` and with `exec -c`.
 - **Read for §10 and the owner's question** on 2027-01-01: the two logs of run 53172286110 and the probes at ac04312; `threadsignal` in `kern_sig.c`; `signal-hook-registry` 1.4.9; the worker's dependency tree for both kinds of Mac and the sources of its packages, searched for `unsafe` and C; the RustSec database of 2026-12-30. **Tried on Linux:** a stack overflow with `SIGSEGV` ignored, with Rust 1.101 and not the pinned 1.92.
+- **Read for §11** on 2027-01-01: the two logs of run 53180789515, its list of jobs, and what changed in the probes from bfe4c51 to e705ba8.
 - **Not done:** the architect ran nothing on a Mac, and no manual page of `sandbox-exec` could be read. No crash report was seen whole. Answer B of the question was not tried anywhere.
 
 ### Brief for rust-core-dev
@@ -1405,6 +1437,6 @@ Three changes, in this order. Each cites #259, NFR-SEC-03 and this amendment. No
    - Linux and Windows behave as before.
 3. **The tests:** all probes of §7 against the real code, those of 7, 10 and 11 that the first change left out included, the digest of the profile, and one test for each refusal of §6 that asserts the `detail` and that no process is left.
 
-**After the third run** (§10): print the names of the fields under `threadState`, without values, in the next run.
+**After the third run** (§10): print the names of the fields under `threadState`, without values, in the next run. *Done* (§11).
 
 Done when the job is green on both images. The run numbers are then recorded here by the architect. The feature stays off.
