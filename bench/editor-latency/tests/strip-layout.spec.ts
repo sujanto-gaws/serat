@@ -2075,9 +2075,10 @@ for (const [what, property] of [["hint", "title"], ["link", "draggable"]] as con
   });
 }
 
-// #460 (NFR-REL-01, FR-EDT-01): composing over a selection that spans a table. With @codemirror/view 6.43.11 the
-// composition's first letter was left in the text and saved ("first kX"); 6.43.15 deletes the selection first.
-test("composing over a selection across a table: only the committed text is saved, and one undo takes it back", async ({ page }) => {
+// #460 (NFR-REL-01, FR-EDT-01): composing over a selection that runs from a table's row into the text below it.
+// With @codemirror/view 6.43.11 the composition's first letter was left in the text and saved; 6.43.15 deletes the
+// selection first.
+test("composing over a selection from inside a table: only the committed text is saved, and one undo takes it back", async ({ page }) => {
   await serve(page, "ime", 1280);
   await expect(page.locator(".serat-table-widget")).toHaveCount(1);
   const run = (body: string) =>
@@ -2085,8 +2086,9 @@ test("composing over a selection across a table: only the committed text is save
       `(() => { const view = document.querySelector(".cm-editor-host").shadowRoot.querySelector(".cm-content").cmTile.root.view; ${body} })()`,
     );
   const original = (await run(`return view.state.doc.toString();`)) as string;
-  const expected = "first \u6f22st line\n";
-  await run(`view.focus(); view.dispatch({ selection: { anchor: 6, head: view.state.doc.toString().indexOf("last") + 2 } });`);
+  const expected = "first line\n\n| a | b |\n| - | - |\n\u6f22st line\n";
+  await run(`view.focus(); const text = view.state.doc.toString();
+    view.dispatch({ selection: { anchor: text.indexOf("| x"), head: text.indexOf("last") + 2 } });`);
   const input = await page.context().newCDPSession(page);
   await input.send("Input.imeSetComposition", { text: "k", selectionStart: 1, selectionEnd: 1 });
   await input.send("Input.insertText", { text: "\u6f22" });
