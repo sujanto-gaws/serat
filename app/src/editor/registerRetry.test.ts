@@ -357,3 +357,45 @@ describe("a refused save that no conflict explains", () => {
     expect(b.noteOpened.mock.calls.at(-1)![0]).toMatchObject({ path: "b.md" });
   });
 });
+
+// What follows the question in `register` (review of 600e244, S1).
+describe("after the difference has been asked for at registration", () => {
+  /** A refused save whose question failed, and the next registration asking again, with its answer held. */
+  async function askingAgain() {
+    const { h, b } = await opened((disk) => (disk.refusal = IO), "!");
+    b.savePatch.mockRejectedValueOnce({ ...STALE, current_hash: "h7" });
+    let answer!: (refusal: unknown) => void;
+    b.requestExternalDiff
+      .mockRejectedValueOnce(IO)
+      .mockImplementationOnce(() => new Promise((_, reject) => (answer = reject)));
+    await vi.advanceTimersByTimeAsync(1000);
+    b.noteOpened.mockRejectedValueOnce({ ...STALE, current_hash: "h7" });
+    await later(800);
+    expect(b.requestExternalDiff).toHaveBeenCalledTimes(2);
+    return { h, b, answer: (refusal: unknown) => answer(refusal) };
+  }
+
+  it("a late failure for the note before leaves this note's retry where it was", async () => {
+    const { h, b, answer } = await askingAgain();
+    h.view.dispatch({ changes: { from: 3, to: 4 } });
+    await h.api.loadNote("two", "b.md", "h0");
+    await tick();
+    await vi.advanceTimersByTimeAsync(900);
+    const calls = b.noteOpened.mock.calls.length;
+    answer(IO);
+    await tick();
+    await vi.advanceTimersByTimeAsync(900);
+    expect(b.noteOpened.mock.calls.length).toBe(calls + 1);
+    expect(b.noteOpened.mock.calls.at(-1)![0]).toMatchObject({ path: "b.md" });
+  });
+
+  it("*the disk matches again* is followed by the registration", async () => {
+    const { b, answer } = await askingAgain();
+    b.savePatch.mockRejectedValue(IO);
+    b.noteOpened.mockResolvedValueOnce(undefined);
+    answer({ ...STALE, current_hash: "h0" });
+    await tick();
+    await later(20_000);
+    expect(b.noteOpened).toHaveBeenCalledTimes(3);
+  });
+});
