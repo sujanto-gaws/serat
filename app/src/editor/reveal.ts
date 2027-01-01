@@ -95,7 +95,7 @@ function isStandardMarkNode(typeName: string): boolean {
 }
 
 export interface RevealScan {
-  /** Marker spans to hide: every marker not on a selected line. */
+  /** Marker spans to hide: every marker, or part of one, not on a selected line. None crosses a line break. */
   hidden: Span[];
   /** The custom-syntax markers (`[[`, `==`, `[^`) left showing on a selected line. They take the
    * `serat-marker` class (mono, text-secondary); the standard markers get it from the highlighter. */
@@ -150,6 +150,17 @@ export function scanReveal(state: EditorState, ranges: readonly Span[], selected
     for (let n = doc.lineAt(a).number, end = doc.lineAt(b).number; n <= end; n++) addClass(doc.line(n).from, cls);
   };
 
+  /** Hides [from, to] on the lines that are not selected, one span per line: a marker can run over a line
+   * break (a link's title), and a view plugin may not replace one. */
+  const hide = (from: number, to: number) => {
+    for (let line = doc.lineAt(from); ; line = doc.line(line.number + 1)) {
+      const a = Math.max(from, line.from);
+      const b = Math.min(to, line.to);
+      if (a < b && !selectedLines.has(line.number)) hidden.push({ from: a, to: b });
+      if (to <= line.to) return;
+    }
+  };
+
   const tree = syntaxTree(state);
   for (const { from, to } of ranges) {
     let listDepth = 0;
@@ -200,16 +211,6 @@ export function scanReveal(state: EditorState, ranges: readonly Span[], selected
         if (!isCustom && !isStandard) {
           return;
         }
-        const lineNumber = doc.lineAt(node.from).number;
-        if (selectedLines.has(lineNumber)) {
-          // this line is revealed: leave the raw syntax alone
-          if (isCustom) {
-            for (const span of customMarkerSpans(name, node.from, node.to, state.sliceDoc(node.from, node.to))) {
-              if (span.from < span.to) revealedMarkers.push(span);
-            }
-          }
-          return;
-        }
         if (isStandard) {
           if (node.from < node.to) {
             // The space after `#` / `>` is part of the marker as far as the reader goes: left behind it
@@ -225,15 +226,15 @@ export function scanReveal(state: EditorState, ranges: readonly Span[], selected
               const lineEnd = doc.lineAt(node.to).to;
               while (end < lineEnd && /[ \t]/.test(state.sliceDoc(end, end + 1))) end++;
             }
-            hidden.push({ from: start, to: end });
+            hide(start, end);
           }
-        } else {
-          const text = state.sliceDoc(node.from, node.to);
-          for (const span of customMarkerSpans(name, node.from, node.to, text)) {
-            if (span.from < span.to) {
-              hidden.push(span);
-            }
-          }
+          return;
+        }
+        for (const span of customMarkerSpans(name, node.from, node.to, state.sliceDoc(node.from, node.to))) {
+          if (span.from >= span.to) continue;
+          // A construct may be broken over lines: each marker goes by the line it is on (#475).
+          if (selectedLines.has(doc.lineAt(span.from).number)) revealedMarkers.push(span);
+          else hidden.push(span);
         }
       },
       leave: (node) => {
