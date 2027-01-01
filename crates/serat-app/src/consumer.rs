@@ -97,7 +97,9 @@ const FAILED_LINE: &str = "the index could not be brought up to date; trying aga
 const RECOVERED_LINE: &str = "the index is up to date again";
 
 /// Of what has stood for [`BEHIND_AFTER`] at `now`, the cause of the first in rule 6's
-/// order: the held batch, `failing`, re-coercion, extraction.
+/// order: the held batch, `failing`, re-coercion, extraction, and last a note set aside
+/// that not even its row by name could be stored for (rule 2), which has no list and no
+/// count that would tell of it.
 fn first_standing(
     troubles: serat_index::Troubles,
     failing: Option<(Instant, IndexCause)>,
@@ -108,6 +110,7 @@ fn first_standing(
         failing,
         troubles.recoercion.map(|t| (t.since, t.cause)),
         troubles.extraction.map(|t| (t.since, t.cause)),
+        troubles.unstored.map(|t| (t.since, t.cause)),
     ]
     .into_iter()
     .flatten()
@@ -2789,6 +2792,96 @@ mod tests {
                 Some(other),
                 "a batch not yet 10 s old"
             );
+
+            // A note in no list is last: it starts `behind` on its own, and the cause of
+            // anything else that has stood is the one told.
+            let unstored = |rest| Troubles {
+                unstored: trouble(other),
+                ..rest
+            };
+            assert_eq!(
+                first(unstored(of(None, None, None)), None),
+                Some(other),
+                "on its own"
+            );
+            assert_eq!(
+                first(unstored(of(None, None, trouble(locked))), None),
+                Some(locked)
+            );
+        }
+
+        /// A statement of `before` on a note that `when` names raises, as a bad row does.
+        fn refuse_insert(dir: &std::path::Path, when: &str) {
+            let db = dir.join(".serat").join("index.db");
+            let conn = rusqlite::Connection::open(db).expect("db");
+            conn.execute_batch(&format!(
+                "CREATE TRIGGER t_bad BEFORE INSERT ON notes WHEN {when}
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END;"
+            ))
+            .expect("trigger");
+        }
+
+        fn allow_insert(dir: &std::path::Path) {
+            let db = dir.join(".serat").join("index.db");
+            let conn = rusqlite::Connection::open(db).expect("db");
+            conn.execute_batch("DROP TRIGGER t_bad").expect("drop");
+        }
+
+        /// `bad.md`, new, with only its row by name let through: 64 zeros for a hash.
+        fn set_one_aside(dir: &std::path::Path, indexer: &Indexer) {
+            let zeros = "0".repeat(64);
+            refuse_insert(
+                dir,
+                &format!("new.path = 'bad.md' AND new.hash <> '{zeros}'"),
+            );
+            std::fs::write(dir.join("bad.md"), "# bad\n").expect("write");
+            std::fs::write(dir.join("good.md"), "# good\n").expect("write");
+            indexer.index_paths(&[p("bad.md"), p("good.md")]);
+        }
+
+        /// TC-212, the consumer's half, and TC-220: a note set aside is no error for the
+        /// round. No comparison is owed, nothing walks, and `behind` is not said, since
+        /// the note is in the list and the count.
+        #[test]
+        fn a_note_set_aside_owes_no_comparison_and_says_nothing() {
+            let (dir, indexer, _) = caught_up("set-aside");
+            indexer.stop_clock();
+            set_one_aside(&dir, &indexer);
+            assert!(hash_of(&dir, "good.md").is_some());
+            assert_eq!(hash_of(&dir, "bad.md"), Some("0".repeat(64)));
+            assert!(!status(&indexer).holding());
+            assert!(!indexer.rescan_owed());
+            assert!(failing(&indexer).is_none());
+            tick(&indexer);
+            assert_eq!(walks(&indexer), 0);
+            indexer.advance(Duration::from_secs(3600));
+            assert_eq!(indexer.behind(), None);
+        }
+
+        /// TC-214 and TC-220, rule 2: not even the row by name can be stored, so the note
+        /// is in no list. Search is behind after 10 s, until a later operation for the
+        /// path is committed.
+        #[test]
+        fn a_note_in_no_list_starts_behind_and_ends_it_when_it_is_stored() {
+            let (dir, indexer, _) = caught_up("unstored");
+            indexer.stop_clock();
+            refuse_insert(&dir, "new.path = 'bad.md'");
+            std::fs::write(dir.join("bad.md"), "# bad\n").expect("write");
+            indexer.index_paths(&[p("bad.md")]);
+            assert!(status(&indexer).troubles().unstored.is_some());
+            assert!(!indexer.rescan_owed());
+
+            indexer.advance(Duration::from_secs(9));
+            assert_eq!(indexer.behind(), None);
+            // The writer stamps with its own clock, a moment after this one stopped.
+            indexer.advance(Duration::from_secs(3600));
+            assert_eq!(indexer.behind(), Some(IndexCause::Other));
+            tick(&indexer);
+            assert_eq!(walks(&indexer), 0);
+
+            allow_insert(&dir);
+            indexer.index_paths(&[p("bad.md")]);
+            assert_eq!(indexer.behind(), None);
         }
 
         /// Rule 6: a held batch is stored and the comparison after it fails. `behind`
