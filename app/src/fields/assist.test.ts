@@ -20,11 +20,11 @@ const HEAD = "---\ntype: project\n---\n\n";
 let wrapper: VueWrapper;
 let view: EditorView;
 
-async function open(body: string, head = HEAD): Promise<void> {
+async function open(body: string, head = HEAD, registry?: () => Promise<unknown>): Promise<void> {
   const queryIpc = {
     query: vi.fn(() => new Promise<never>(() => {})),
     onIndexStatus: vi.fn(async () => () => undefined),
-    typeRegistry: vi.fn(async () => ({ kind: "ready" as const, value: REGISTRY })),
+    typeRegistry: vi.fn((registry ?? (async () => ({ kind: "ready", value: REGISTRY }))) as () => Promise<any>),
   };
   wrapper = mount(CodeMirrorEditor, { attachTo: document.body, props: { queryIpc } });
   await flushPromises();
@@ -59,6 +59,10 @@ const caretLine = () => {
   return `${l.text.slice(0, at)}‸${l.text.slice(at)}`;
 };
 const marks = () => [...content().querySelectorAll(".serat-field-key")].map((el) => [el.textContent, el.className, el.getAttribute("title")]);
+
+// jsdom has no layout, and CodeMirror measures text on a frame of its own.
+Range.prototype.getClientRects ??= () => [] as unknown as DOMRectList;
+Range.prototype.getBoundingClientRect ??= () => new DOMRect();
 
 afterEach(() => {
   wrapper.unmount();
@@ -187,6 +191,17 @@ describe("field completion", () => {
       wrapper.unmount();
     }
     await open("‸");
+  });
+
+  it("asked for while the types are being read, the list takes the row's place when they arrive", async () => {
+    let answer!: (value: unknown) => void;
+    await open("‸", HEAD, () => new Promise((resolve) => (answer = resolve)));
+    startCompletion(view);
+    await settle();
+    expect(labels()).toEqual(["Reading types\u2026"]);
+    answer({ kind: "ready", value: REGISTRY });
+    await settle();
+    expect(labels()).toEqual(["status", "started"]);
   });
 
   it("after Esc stays closed for the same word", async () => {

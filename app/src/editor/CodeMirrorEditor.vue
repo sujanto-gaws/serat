@@ -29,7 +29,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onErrorCaptured, onMounted, ref, shallowRef, watch } from "vue";
 
-import { autocompletion } from "@codemirror/autocomplete";
+import { autocompletion, startCompletion } from "@codemirror/autocomplete";
 import { historyField, isolateHistory, redo, undo } from "@codemirror/commands";
 import { ChangeSet, Compartment, type EditorSelection, EditorState, type Extension, Prec, type Text, Transaction } from "@codemirror/state";
 import { EditorView, placeholder } from "@codemirror/view";
@@ -56,6 +56,7 @@ import { LinkResolver } from "@/editor/linkResolver";
 import { linkExtensions } from "@/editor/links";
 import { parseLinkInner, refreshLinks } from "@/editor/linkState";
 import { definitionsField } from "@/editor/linkDefinitions";
+import { fieldRow } from "@/fields/completion";
 import { fieldMarks } from "@/fields/marks";
 import { fieldHost, TypeDeclarations, typesChanged } from "@/fields/registry";
 import { followExtensions, installDoubleClickGuard, linkAt, setArrival, type FollowHost, type LinkRef } from "@/editor/follow";
@@ -1001,7 +1002,12 @@ let unlistenIndexStatus: (() => void) | null = null;
 let typesReady = false;
 const queries = new QueryRunner(props.queryIpc);
 // The declared types, for the marks on inline fields and their completion (#366).
-const types = new TypeDeclarations(props.queryIpc.typeRegistry, () => view?.dispatch({ effects: typesChanged.of(null) }));
+const types = new TypeDeclarations(props.queryIpc.typeRegistry, () => {
+  if (!view) return;
+  view.dispatch({ effects: typesChanged.of(null) });
+  // `Reading types…` gives way to the list.
+  if (fieldRow(view.state)?.inert) startCompletion(view);
+});
 const queryBlocks: QueryHost = {
   runner: queries,
   getPath: () => buffer?.path ?? null,
